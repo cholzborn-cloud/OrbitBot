@@ -1,0 +1,12 @@
+<domain> {
+	# Stream server-sent events as they arrive.
+	handle /api/events {
+		reverse_proxy localhost:7420 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy localhost:7420
+	}
+}

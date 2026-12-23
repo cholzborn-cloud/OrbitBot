@@ -1,0 +1,3 @@
+; Claude Code's login (ADR 37), only to read
+(allow file-read* file-read-metadata file-test-existence (subpath (param "CLAUDE_LOGIN")))
+(allow file-read-metadata file-test-existence (path-ancestors (param "CLAUDE_LOGIN")))

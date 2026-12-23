@@ -1,0 +1,499 @@
+/* OrbitBot tokens, named like the Figma variables (ADR 8) with "/" as "-". Since ADR 19 the
+   colours, lines, states and shadows point at the HeroUI theme block first in this file; radius,
+   spacing and type stay OrbitBot's own. The usage guide is at the top of orbitbot.css. */
+/* HeroUI theme (ADR 19): the values below were measured with getComputedStyle on the live HeroUI
+   Pro docs (default theme, light and dark). Every OrbitBot token underneath points at one of them,
+   so the old names keep working and the whole app takes the HeroUI look. HeroUI names on purpose,
+   so the rebuilt components (core/<name>.css) read like their documentation. Dark is the default. */
+:root {
+  --white: lab(100% 0 0);
+  --black: lab(0% 0 0);
+  --snow: lab(98.9676% 0 0);
+  --eclipse: lab(8.34178% .607349 -2.12998);
+  --background: lab(5.1% .2 -.7);          /* about #111113: the window */
+  --foreground: var(--snow);
+  --surface: lab(11.2% .3 -1.1);            /* about #1e1e20: every card, bubble and dialog */
+  --surface-secondary: lab(15.6% .4 -1.4);
+  --surface-tertiary: lab(17.6% .4 -1.4);
+  --overlay: lab(12.6% .35 -1.25);
+  --muted: lab(67.5% .9 -3.2);
+  --default: lab(19.4% .5 -1.7);            /* about #2f2f32: a quiet button, a tile, a hovered row on a card */
+  --default-foreground: var(--snow);
+  --accent: #1265ce; /* Blue with readable white button labels outside the chat. */
+  --accent-foreground: var(--snow);
+  --success: lab(71.4376% -59.4106 38.0321);
+  --success-foreground: var(--eclipse);
+  --warning: lab(79.1095% 16.747 59.9157);
+  --warning-foreground: var(--eclipse);
+  --danger: lab(50.9109% 62.2712 37.59);
+  --danger-foreground: var(--snow);
+  --field-background: lab(15.6% .4 -1.4);
+  --field-foreground: var(--foreground);
+  --segment: lab(33% .8 -2.8);
+  --segment-foreground: var(--foreground);
+  --border: lab(20.5% .5 -1.7);
+  --separator: lab(16.4% .4 -1.4);          /* about 6 % white on a card */
+  --backdrop: #0009;
+  --accent-soft: color-mix(in oklab, var(--accent) 12%, transparent);
+  --accent-soft-foreground: color-mix(in oklab, var(--accent) 80%, var(--foreground) 30%);
+  --accent-soft-hover: color-mix(in oklab, var(--accent) 16%, transparent);
+  --danger-soft-foreground: color-mix(in oklab, var(--danger) 80%, var(--foreground) 30%);
+  --warning-soft: color-mix(in oklab, var(--warning) 12%, transparent);
+  --warning-soft-foreground: color-mix(in oklab, var(--warning) 80%, var(--foreground) 30%);
+  --warning-soft-hover: color-mix(in oklab, var(--warning) 16%, transparent);
+  --success-soft: color-mix(in oklab, var(--success) 12%, transparent);
+  --success-soft-foreground: color-mix(in oklab, var(--success) 80%, var(--foreground) 30%);
+  --success-soft-hover: color-mix(in oklab, var(--success) 16%, transparent);
+  --surface-shadow: 0 0 0 0 transparent inset;
+  --field-border: lab(24.5% .6 -2);      /* a field shows its edge on a dialog, a card and the window alike */
+  --switch-off: lab(38% .8 -3);            /* a switch that is off is still a switch */
+  --toast: lab(21% .5 -1.7);
+  --dialog-line: rgb(255 255 255 / .09);
+  --overlay-shadow: 0 0 1px 0 #ffffff4d inset;
+  --field-shadow: 0 0 0 0 transparent inset;
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --accent: #0664ce;
+  --background: lab(96.5432% 0 0);
+  --foreground: var(--eclipse);
+  --surface: var(--white);
+  --surface-secondary: lab(94.4672% .129223 -.473213);
+  --surface-tertiary: lab(92.7156% .129253 -.473213);
+  --overlay: var(--white);
+  --muted: lab(40% 1.41454 -4.98644);
+  --default: lab(93.0314% .0993609 -.364041);
+  --default-foreground: var(--eclipse);
+  --warning: #925000;
+  --success: #16723a; /* the dark-mode green is 2:1 on white; this one reads at 6:1 ("Beantwortet", "Erlaubt") */
+  --success-foreground: var(--snow);
+  --danger: lab(57.4234% 73.5589 48.0136);
+  --field-background: lab(96.2% .08 -.3);
+  --field-border: lab(83% .25 -1);
+  --switch-off: lab(68% .9 -3.4);
+  --toast: var(--white);
+  --dialog-line: rgb(0 0 0 / .08);
+  --flaeche-seitenleiste: var(--surface-secondary);
+  --field-foreground: lab(8.34178% .607349 -2.12998);
+  --segment: var(--white);
+  --segment-foreground: var(--eclipse);
+  --border: lab(88.3653% .399351 -1.45447);
+  --separator: lab(90.6853% .399232 -1.45452);
+  --backdrop: #00000080;
+  --accent-soft: color-mix(in oklab, var(--accent) 15%, transparent);
+  --accent-soft-foreground: color-mix(in oklab, var(--accent) 70%, var(--foreground) 30%);
+  --accent-soft-hover: color-mix(in oklab, var(--accent) 20%, transparent);
+  --danger-soft-foreground: color-mix(in oklab, var(--danger) 70%, var(--foreground) 40%);
+  --warning-soft: color-mix(in oklab, var(--warning) 15%, transparent);
+  --warning-soft-foreground: color-mix(in oklab, var(--warning) 80%, var(--foreground) 70%);
+  --warning-soft-hover: color-mix(in oklab, var(--warning) 20%, transparent);
+  --success-soft: color-mix(in oklab, var(--success) 15%, transparent);
+  --success-soft-foreground: color-mix(in oklab, var(--success) 80%, var(--foreground) 60%);
+  --success-soft-hover: color-mix(in oklab, var(--success) 20%, transparent);
+  --surface-shadow: 0 2px 4px 0 #0000000a, 0 1px 2px 0 #0000000f, 0 0 1px 0 #0000000f;
+  --overlay-shadow: 0 2px 8px 0 #0000000f, 0 -6px 12px 0 #00000008, 0 14px 28px 0 #00000014;
+  --field-shadow: 0 2px 4px 0 #0000000a, 0 1px 2px 0 #0000000f, 0 0 1px 0 #0000000f;
+  color-scheme: light;
+}
+/* Text and switch thumbs on the accent stay white, like macOS does for every accent color.
+   contrast-color() picks black for the mid blue in WebKit (black switch dots, black button text). */
+
+/* Derived and mode-independent HeroUI values (same formulas in light and dark). */
+:root {
+  --accent-app: var(--accent); /* the app blue, resolved here: a chat view overrides --accent with its Orbi colour */
+  --muted-tertiary: color-mix(in oklab, var(--muted) 95%, var(--background));
+  --background-secondary: color-mix(in oklab, var(--background) 96%, var(--foreground) 4%);
+  --background-tertiary: color-mix(in oklab, var(--background) 92%, var(--foreground) 8%);
+  --surface-foreground: var(--foreground);
+  --overlay-foreground: var(--foreground);
+  --surface-hover: color-mix(in oklab, var(--surface) 92%, var(--surface-foreground) 8%);
+  --surface-tertiary-hover: color-mix(in oklab, var(--default) 90%, var(--default-foreground) 10%);
+  --default-hover: color-mix(in oklab, var(--default) 96%, var(--default-foreground) 4%);
+  --default-soft: color-mix(in oklab, var(--default) 50%, transparent);
+  --default-soft-hover: color-mix(in oklab, var(--default) 60%, transparent);
+  --success-hover: color-mix(in oklab, var(--success) 90%, var(--success-foreground) 10%);
+  --warning-hover: color-mix(in oklab, var(--warning) 90%, var(--warning-foreground) 10%);
+  --danger-hover: color-mix(in oklab, var(--danger) 90%, var(--danger-foreground) 10%);
+  --danger-soft: color-mix(in oklab, var(--danger) 15%, transparent);
+  --danger-soft-hover: color-mix(in oklab, var(--danger) 20%, transparent);
+  --field-placeholder: var(--muted);
+  --field-hover: color-mix(in oklab, var(--field-background) 90%, var(--field-foreground) 2%);
+  --field-focus: var(--field-background);
+  --field-border-hover: color-mix(in oklab, var(--border) 88%, var(--field-foreground) 10%);
+  --field-border-focus: color-mix(in oklab, var(--border) 74%, var(--field-foreground) 22%);
+  --separator-secondary: color-mix(in oklab, var(--surface) 85%, var(--surface-foreground) 15%);
+  --separator-tertiary: color-mix(in oklab, var(--surface) 81%, var(--surface-foreground) 19%);
+  --border-secondary: color-mix(in oklab, var(--surface) 78%, var(--surface-foreground) 22%);
+  --border-tertiary: color-mix(in oklab, var(--surface) 66%, var(--surface-foreground) 34%);
+  --link: var(--foreground);
+  --scrollbar-thumb: color-mix(in oklch, var(--foreground) 15%, transparent);
+  /* Scale: HeroUI's 4 px spacing and 8 px base radius; components use calc(var(--radius) * n). */
+  --spacing: 4px;
+  --radius: 8px;
+  --field-radius: calc(var(--radius) * 1.5);
+  --border-width: 1px;
+  --field-border-width: 1px;
+  --disabled-opacity: .5;
+  --ring-offset-width: 2px;
+  --text-xs: 12px; --text-xs--line-height: 16px;
+  --text-2xs: 11px; --text-3xs: 10px; --text-4xs: 9px; --text-5xs: 7px; /* tiny labels: logo letters, map credit, weather icon captions */
+  --text-chat-sm: 15px; --text-display: 32px; /* chat card figures: a time, a temperature */
+  --text-sm: 14px; --text-sm--line-height: 20px;
+  --text-base: 16px; --text-base--line-height: 24px;
+  --text-lg: 18px; --text-lg--line-height: 28px;
+  --text-xl: 20px; --text-xl--line-height: 28px;
+  --font-weight-normal: 400; --font-weight-medium: 500; --font-weight-semibold: 600;
+  --ease-smooth: ease;
+  --ease-out: cubic-bezier(0, 0, .2, 1);
+  --ease-in-out: cubic-bezier(.4, 0, .2, 1);
+  --ease-out-quad: cubic-bezier(.25, .46, .45, .94);
+  --ease-out-quart: cubic-bezier(.165, .84, .44, 1);
+  --ease-out-quint: cubic-bezier(.23, 1, .32, 1);
+  --ease-out-fluid: cubic-bezier(.32, .72, 0, 1);
+  --ease-in-out-quart: cubic-bezier(.77, 0, .175, 1);
+  --cursor-interactive: pointer;
+  --cursor-disabled: not-allowed;
+}
+
+:root {
+  --flaeche-hintergrund: var(--background);
+  --flaeche-seitenleiste: var(--background-secondary);
+  --flaeche-flaeche: var(--surface-secondary);
+  --flaeche-erhoeht: var(--surface);
+  --flaeche-eigene-blase: var(--default);
+  --flaeche-feld: var(--field-background);
+  --flaeche-orbi-blase: var(--surface);
+  --flaeche-popover: var(--overlay);
+  --flaeche-glas: var(--default-soft);
+  --text-primaer: var(--foreground);
+  --text-sekundaer: var(--muted);
+  --text-tertiaer: var(--muted-tertiary);
+  --text-auf-blase: var(--foreground);
+  --text-auf-akzent-hell: #fff;
+  --text-auf-akzent-dunkel: #121212;
+  --text-auf-akzent-schwarz: #000;
+  --linie-fein: var(--separator);
+  --linie-stark: var(--border);
+  --linie-bedienelement-weich: var(--field-border);
+  --linie-bedienelement: var(--border-tertiary);
+  --linie-bedienelement-auf-feld: var(--border-tertiary);
+  --linie-menue: var(--separator);
+  --zustand-hover: var(--default);
+  --zustand-aktiv: var(--default);
+  --zustand-gedrueckt: var(--default-hover);
+  --zustand-ausgewaehlt: var(--default);
+  --zustand-ausgewaehlt-hover: var(--default-hover);
+  --zustand-spur: var(--default);
+  --zustand-schieber: var(--segment);
+  --status-gefahr: var(--danger);              /* icons and fills */
+  --status-gefahr-text: var(--danger-soft-foreground); /* words: the red above is too weak for small text (WCAG AA) */
+  --status-gefahr-weich: var(--danger-soft);
+  --status-braucht-dich: var(--warning);
+  --status-braucht-dich-text: var(--warning-soft-foreground);
+  --status-fertig: #2563eb;
+  --status-erfolg: var(--success);
+  --fokus-eingabe: var(--field-border-focus);
+  --regler-aus: var(--switch-off);
+  --overlay-abdunkeln: var(--backdrop);
+  --anbieter-claude-code: #e08a6c;
+  --anbieter-codex: #6aa2f8;
+  --anbieter-cursor: #8e8e96;
+  --anbieter-antigravity: #4cc26c;
+
+  /* Orbi colours: figur = body, akzent = own bubble/controls, blase = Figma bubble, auf-* = text on it. */
+  --orbi-pink-figur: #e74897; --orbi-pink-akzent: #e74897; --orbi-pink-blase: #d82987; --orbi-pink-auf-blase: #fff; --orbi-pink-auf-akzent: var(--text-auf-akzent-dunkel);
+  --orbi-blau-figur: #3e82f4; --orbi-blau-akzent: #3e82f4; --orbi-blau-blase: #2871e9; --orbi-blau-auf-blase: #fff; --orbi-blau-auf-akzent: var(--text-auf-akzent-dunkel);
+  --orbi-gruen-figur: #5ac078; --orbi-gruen-akzent: #5ac078; --orbi-gruen-blase: #148843; --orbi-gruen-auf-blase: #fff; --orbi-gruen-auf-akzent: var(--text-auf-akzent-dunkel);
+  --orbi-orange-figur: #e87031; --orbi-orange-akzent: #e87031; --orbi-orange-blase: #c75200; --orbi-orange-auf-blase: #fff; --orbi-orange-auf-akzent: var(--text-auf-akzent-dunkel);
+  --orbi-violett-figur: #895df3; --orbi-violett-akzent: #895df3; --orbi-violett-blase: #824fef; --orbi-violett-auf-blase: #fff; --orbi-violett-auf-akzent: var(--text-auf-akzent-schwarz);
+  --orbi-himmel-figur: #32b3e6; --orbi-himmel-akzent: #32b3e6; --orbi-himmel-blase: #0c7fa6; --orbi-himmel-auf-blase: #fff; --orbi-himmel-auf-akzent: var(--text-auf-akzent-dunkel);
+  --orbi-gelborange-figur: #e9993a; --orbi-gelborange-akzent: #e9993a; --orbi-gelborange-blase: #aa6709; --orbi-gelborange-auf-blase: #fff; --orbi-gelborange-auf-akzent: var(--text-auf-akzent-dunkel);
+  --orbi-tuerkis-figur: #55b5a4; --orbi-tuerkis-akzent: #55b5a4; --orbi-tuerkis-blase: #168576; --orbi-tuerkis-auf-blase: #fff; --orbi-tuerkis-auf-akzent: var(--text-auf-akzent-dunkel);
+  --orbi-weiss-figur: #fff; --orbi-weiss-akzent: #fff; --orbi-weiss-blase: #3a3a3c; --orbi-weiss-auf-blase: #fff; --orbi-weiss-auf-akzent: var(--text-auf-akzent-dunkel);
+  --orbi-braun-figur: #996e42; --orbi-braun-akzent: #996e42; --orbi-braun-blase: #8b5f35; --orbi-braun-auf-blase: #fff; --orbi-braun-auf-akzent: var(--text-auf-akzent-hell);
+  --orbi-rot-figur: #e84447; --orbi-rot-akzent: #e84447; --orbi-rot-blase: #dc343a; --orbi-rot-auf-blase: #fff; --orbi-rot-auf-akzent: var(--text-auf-akzent-dunkel);
+  --orbi-limette-figur: #a5d046; --orbi-limette-akzent: #a5d046; --orbi-limette-blase: #628106; --orbi-limette-auf-blase: #fff; --orbi-limette-auf-akzent: var(--text-auf-akzent-dunkel);
+  --orbi-indigo-figur: #626df5; --orbi-indigo-akzent: #626df5; --orbi-indigo-blase: #4e58e4; --orbi-indigo-auf-blase: #fff; --orbi-indigo-auf-akzent: var(--text-auf-akzent-schwarz);
+  --orbi-fuchsia-figur: #c849e4; --orbi-fuchsia-akzent: #c849e4; --orbi-fuchsia-blase: #b735ce; --orbi-fuchsia-auf-blase: #fff; --orbi-fuchsia-auf-akzent: var(--text-auf-akzent-dunkel);
+  --orbi-grau-figur: #7d8797; --orbi-grau-akzent: #7d8797; --orbi-grau-blase: #6b7484; --orbi-grau-auf-blase: #fff; --orbi-grau-auf-akzent: var(--text-auf-akzent-dunkel);
+
+  /* Shadows from the frame JSON (effects). */
+  --schatten-karte: var(--surface-shadow);
+  --schatten-karte-leise: var(--surface-shadow);
+  --seitenleiste-hover: var(--default-soft);
+  --schatten-menue: var(--overlay-shadow);
+  --schatten-dialog: var(--overlay-shadow);
+  --schatten-knauf: 0 1px 2px rgba(0, 0, 0, .25);    /* switch knob */
+
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --anbieter-claude-code: #d97757;
+  --anbieter-codex: #4c8df6;
+  --anbieter-cursor: #a1a1aa;
+  --anbieter-antigravity: #34a853;
+
+  --orbi-pink-figur: #de3a8e; --orbi-pink-akzent: #de3a8e;
+  --orbi-blau-figur: #3378ec; --orbi-blau-akzent: #3378ec;
+  --orbi-gruen-figur: #43a561; --orbi-gruen-akzent: #41a15f;
+  --orbi-orange-figur: #df6521; --orbi-orange-akzent: #df6521;
+  --orbi-violett-figur: #8152eb; --orbi-violett-akzent: #8152eb;
+  --orbi-himmel-figur: #199ecd; --orbi-himmel-akzent: #189ac8;
+  --orbi-gelborange-figur: #cf811e; --orbi-gelborange-akzent: #ca7e1d;
+  --orbi-tuerkis-figur: #43a191; --orbi-tuerkis-akzent: #429e8e;
+  --orbi-weiss-figur: #e8e8ea; --orbi-weiss-akzent: #1c1c1e;
+  --orbi-braun-figur: #8a6038; --orbi-braun-akzent: #8a6038;
+  --orbi-rot-figur: #d93a3d; --orbi-rot-akzent: #d93a3d;
+  --orbi-limette-figur: #8fb82f; --orbi-limette-akzent: #799b28;
+  --orbi-indigo-figur: #4f5ae0; --orbi-indigo-akzent: #4f5ae0;
+  --orbi-fuchsia-figur: #b53acb; --orbi-fuchsia-akzent: #b53acb;
+  --orbi-grau-figur: #6b7483; --orbi-grau-akzent: #6b7483;
+
+  color-scheme: light;
+}
+
+/* Portal overlays carry the same Orbi accent as their chat trigger. */
+:is(.chat-view[data-color], .chat-view[data-group]) {
+  --accent: var(--bubble-bg);
+  --accent-foreground: var(--on-bubble);
+}
+
+:root, :is(.chat-view[data-color], .chat-view[data-group]), [data-orbi-overlay] {
+  --accent-hover: color-mix(in oklab, var(--accent) 90%, var(--accent-foreground) 10%);
+  --focus: var(--accent);
+  --aktion-primaer: var(--accent);
+  --aktion-auf-primaer: var(--accent-foreground);
+  --fokus-ring: var(--focus);
+}
+
+:is(.chat-view[data-color], .chat-view[data-group]), [data-orbi-overlay] {
+  --accent-soft: color-mix(in oklab, var(--accent) 15%, transparent);
+  --accent-soft-foreground: color-mix(in oklab, var(--accent) 70%, var(--foreground) 30%);
+  --accent-soft-hover: color-mix(in oklab, var(--accent) 20%, transparent);
+}
+
+/* Mode-independent Figma variables: radius, spacing, sizes, grid. */
+:root {
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-klein: 10px;
+  --radius-bedien: 999px;     /* every button and every segmented control is a pill, an icon button a disc */
+  --radius-kachel-klein: 9px; /* the 32 px icon tile at the start of a card or a row */
+  --radius-menue-zeile: calc(var(--radius) * 2); /* HeroUI .menu-item, .list-box-item */
+  --radius-gross: 12px;
+  --radius-zeile: 12px;
+  --radius-kachel: 12px;
+  --radius-feld: 12px;
+  --radius-menue: calc(var(--radius) * 3);    /* HeroUI .popover */
+  --radius-xl: 14px;
+  --radius-karte: 16px;       /* list cards in settings and panels */
+  --radius-karte-gross: 20px;  /* chat cards, library tiles, the setup's lists */
+  --radius-blase-antwort: 16px;
+  --radius-blase: 18px;
+  --radius-xxxl: 22px;
+  --radius-dialog: 20px;      /* dialogs and chat cards share one corner */
+  --radius-leiste: 24px;
+  --radius-checkbox: calc(var(--radius) * .75); /* HeroUI .checkbox__control */
+  --radius-blase-innen: 8px;
+  --radius-voll: 999px;
+
+  --abstand-4: 4px;
+  --abstand-8: 8px;
+  --abstand-12: 12px;
+  --abstand-16: 16px;
+  --abstand-20: 20px;
+  --abstand-24: 24px;
+  --abstand-32: 32px;
+
+  --groesse-symbol-klein: 12px;
+  --groesse-symbol-menue: 14px;
+  --groesse-symbol-mittel: 16px;
+  --groesse-symbol-gross: 20px;
+  --groesse-symbol-xl: 24px;
+  --groesse-status-punkt: 8px;
+  --groesse-kopf-pille: 40px;
+  --groesse-chatkarte: 640px;
+  --groesse-menue-min: 240px;
+  --groesse-menue-breit: 280px;
+  --raster-leiste-oben: 52px;
+  --raster-schiene: 104px;  /* Schienenkarte 88 = Ampel-Slot (14 + 60 + 14): the real macOS lights sit exactly centred */
+  --raster-einstellungen-inhalt: 680px;
+  --deckkraft-deaktiviert: var(--disabled-opacity);
+  --deckkraft-gedaempft: .55;   /* a chosen-away option, not disabled */
+
+  /* ONE avatar palette (profile avatar, setup monogram, both pickers): the same pastels in light and dark, dark ink on top. */
+  --avatar-blau: #b4d2f3;
+  --avatar-gruen: #b7d9c2;
+  --avatar-rosa: #edc3da;
+  --avatar-violett: #d4c2f2;
+  --avatar-sand: #edcfad;
+  --avatar-tinte: #202124;
+
+  /* Window shell (Figma 01_01, 05_05): card inset and the "Fensterleiste" pill. */
+  --fenster-rand: 8px;
+  --fensterleiste-x: var(--fenster-rand);   /* the pill sits flush in the sidebar card's top-left corner */
+  --fensterleiste-y: var(--fenster-rand);
+  --fensterleiste-breite: 200px;
+  --pille-platz: calc(var(--fenster-rand) * 2 + var(--groesse-kopf-pille));  /* pill + gaps: where the cards below it start */
+  /* Sidebar card corner = the window pill's corner where they meet (half the pill's shorter side), so both outlines coincide. */
+  --radius-seitenleiste: calc(var(--groesse-kopf-pille) / 2);
+  --radius-seitenleiste-schiene: var(--radius-seitenleiste);  /* rail keeps the same calm corner, no capsule */
+  --ampel-rand: 14px;   /* even padding around the 14 pt traffic lights (slot 88 x 40), measured in the Mac app */
+  --ampel-abstand: 23px; /* pitch of the three lights as macOS draws them (14 pt + 9 pt gap) */
+  --z-fensterleiste: 45;   /* above screens (settings, hub), below .modal (50) and menus */
+
+  /* Type: Inter everywhere; Figma letter-spacing 1% = .01em. */
+  --font: Inter, -apple-system, system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; /* Figma: Geist Mono (not bundled) */
+  --font-serif: Georgia, "Times New Roman", serif;   /* avatar font "Mit Serifen" */
+  --ls: .01em;
+  --t-anzeige: 600 44px/52px var(--font);       /* Orbit/Anzeige, ls -1.5% */
+  --t-seitentitel: 600 22px/28px var(--font);   /* Orbit/Seitentitel */
+  --t-kennzahl: 600 20px/26px var(--font);      /* Orbit/Kennzahl, ls 0 */
+  --t-titel: 600 17px/24px var(--font);         /* Orbit/Titel */
+  --t-chat: 400 15px/22px var(--font);          /* Orbit/Chat */
+  --t-chat-betont: 500 15px/22px var(--font);   /* Orbit/Chat betont */
+  --t-text: 400 14px/20px var(--font);          /* Orbit/Text */
+  --t-text-betont: 500 14px/20px var(--font);   /* Orbit/Text betont */
+  --t-klein: 400 13px/18px var(--font);         /* Orbit/Klein */
+  --t-klein-betont: 500 13px/20px var(--font);  /* Inter/13 Medium, ls 0 */
+  --t-mini: 400 12px/16px var(--font);          /* Orbit/Mini */
+  --t-mini-betont: 500 12px/18px var(--font);   /* Inter/12 Medium, ls 0 */
+  --t-code: 400 13px/18px var(--font-mono);     /* schrift/code */
+  /* Sizes that only a few Figma frames use (same values as before, now named): */
+  --t-text-eng: 400 14px/17px var(--font);      /* inline file tag in chat */
+  --t-mini-eng: 400 12px/15px var(--font);      /* @-mention rows */
+  --t-code-feld: 400 13px/17px var(--font-mono); /* skill content field */
+  --t-code-gross: 600 20px/28px var(--font-mono); /* sign-in code */
+  --t-klein-mittel: 500 13px/18px var(--font);  /* avatar initials in the sidebar */
+  --t-suche: 400 22px/28px var(--font);         /* search input */
+  --t-suche-treffer: 400 17px/24px var(--font); /* search hit title */
+  --t-setup-titel: 600 37px/44px var(--font);   /* setup: big title */
+  --t-setup-fertig: 600 18.5px/23.5px var(--font); /* setup: finish heading */
+  --t-setup-text: 400 13px/18.5px var(--font);  /* setup: small text */
+  --t-emoji: 400 18px/1 var(--font);            /* emoji buttons */
+  --t-marke: 700 13px/1 var(--font);            /* tiny bold mark (the "!" badge) */
+  /* Font sizes alone (the line height comes from the context): */
+  --fs-mini: 12px;
+  --fs-klein: 13px;
+  --fs-text: 14px;
+  --fs-chat: 15px;
+  /* THE chat card, for every card in the chat: one surface (--flaeche-erhoeht), a hairline (--linie-fein), 20 px corners
+     (--radius-karte-gross), a 32 px tile (.chat-tile), three text levels (title --t-chat-betont, line --t-text in
+     --text-sekundaer, source --t-klein in --text-tertiaer). No box in the card, no lines between its rows. */
+  --karte-innen: 16px 16px 14px 18px;
+  --karte-gap: 12px;          /* between the parts of a card, and between its tile and its words */
+  --karte-kachel: 32px;
+  --karte-einzug: 44px;       /* tile and gap: where the words start, for everything that stands under them */
+  --karte-breite: 440px;      /* a card with one action, or one that asks: never wider */
+  --karte-primaer: var(--bubble-bg, var(--aktion-primaer)); /* THE primary button of every card: the Orbi's colour */
+  --karte-auf-primaer: var(--on-bubble, var(--aktion-auf-primaer));
+  --fs-titel: 17px;
+  --fs-suche-schmal: 18px;
+  --fs-hello-schmal: 22px;
+  --fs-hello: 24px;
+
+  /* Fade of the header gradient over the chat (the .main:before band). */
+  --window-fade: color-mix(in srgb, var(--flaeche-hintergrund) 0%, transparent);
+  --window-soft: color-mix(in srgb, var(--flaeche-hintergrund) 55%, transparent);
+  --window-solid: color-mix(in srgb, var(--flaeche-hintergrund) 93%, transparent);
+
+  /* Layout (core/app.js sets --sw and --rw). */
+  --sw: 336px;
+  --rw: 340px;
+  --col: 960px;
+
+  /* Motion (motion.css): ONE scale. Durations 150 / 220 / 280 ms, one ease-out for everything that
+     arrives or moves, one standard curve for state changes (hover, colour), one gentle spring for pops.
+     --orbit-tempo scales all of them (1 = normal, 0 = reduced motion, 8 = slow motion for frame checks). */
+  --orbit-tempo: 1;
+  --orbit-dur: calc(150ms * var(--orbit-tempo));         /* hover, press, small state changes */
+  --orbit-dur-slow: calc(220ms * var(--orbit-tempo));    /* menus, dialogs, fades, entries */
+  --orbit-dur-leiste: calc(280ms * var(--orbit-tempo));  /* layout moves: sidebar, panel, settings, search */
+  --orbit-dur-gleiten: calc(340ms * var(--orbit-tempo)); /* the long glide: right-panel pages and tabs, the header pill, segmented sliders */
+  --orbit-ease: cubic-bezier(.4, 0, .2, 1);
+  --orbit-ease-out: cubic-bezier(.32, .72, 0, 1);
+  --orbit-ease-leiste: var(--orbit-ease-out);
+  --orbit-ease-spring: cubic-bezier(.34, 1.3, .64, 1);
+  --orbit-dur-intro: calc(560ms * var(--orbit-tempo));  /* first-run setup choreography only */
+  /* No faux bold or small caps. Italic stays: the UI font has no italic face, so without a slant every *kursiv* and every
+     font-style: italic showed upright. Text that should stay upright says font-style: normal (<i> boxes below, .chat-system em, path chips). */
+  font-synthesis: style;
+}
+
+/* Base */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+[hidden] { display: none !important; }
+/* <i> is the app's icon and badge box (logo letters, dots, bars), never emphasis: Markdown italic is <em>. With italic synthesis on,
+   a letter badge would slant. */
+i { font-style: normal; }
+html, body { height: 100%; }
+body {
+  background: var(--flaeche-hintergrund);
+  color: var(--text-primaer);
+  font: var(--t-text);
+  letter-spacing: var(--ls);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+button, input, textarea, select { font: inherit; color: inherit; letter-spacing: inherit; }
+button { background: none; border: 0; cursor: pointer; -webkit-user-select: none; user-select: none; } /* a right-click or double-click never selects a button label */
+button:disabled { cursor: not-allowed; opacity: var(--deckkraft-deaktiviert); }
+input, textarea, select { background: none; border: 0; outline: 0; min-width: 0; }
+textarea { resize: none; }
+a { color: inherit; text-decoration: none; }
+svg { flex: none; display: block; }
+code, pre, kbd, samp { font-family: var(--font-mono); }
+.orbi { display: inline-grid; place-items: center; }
+.orbi svg { overflow: visible; pointer-events: none; } /* hover belongs to the stable .orbi span: the SVG is replaced every frame */
+[data-i] { display: inline-flex; align-items: center; justify-content: center; flex: none; }
+::selection { background: color-mix(in srgb, var(--fokus-ring) 30%, transparent); color: inherit; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--linie-stark); border-radius: 10px; border: 2px solid transparent; background-clip: padding-box; }
+:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 2px; }
+/* Inputs never get the blue ring: their own field shows a thin grey line instead (var(--fokus-eingabe)). */
+input:focus-visible, textarea:focus-visible, select:focus-visible, [contenteditable]:focus-visible { outline: 0; }
+input, textarea, select { -webkit-tap-highlight-color: transparent; }
+
+/* Numbers that change or line up (times, counts, usage, the sign-in code, shortcuts) use equal-width digits, so nothing jitters. */
+time, kbd, .t-metric, .chat-time, .st-usage, .st-chart, .st-text > small, .rt-run-row, .lg-code, .search-key, .chat-dictation-status { font-variant-numeric: tabular-nums; }
+
+/* Text styles as classes (same names as Figma "Orbit/*"). Colour: add .secondary / .tertiary. */
+.t-display { font: var(--t-anzeige); letter-spacing: -.015em; }
+.t-page-title { font: var(--t-seitentitel); letter-spacing: var(--ls); }
+.t-metric { font: var(--t-kennzahl); letter-spacing: 0; }
+.t-title { font: var(--t-titel); letter-spacing: var(--ls); }
+.t-chat { font: var(--t-chat); letter-spacing: var(--ls); }
+.t-chat-strong { font: var(--t-chat-betont); letter-spacing: var(--ls); }
+.t-text { font: var(--t-text); letter-spacing: var(--ls); }
+.t-text-strong { font: var(--t-text-betont); letter-spacing: var(--ls); }
+.t-small { font: var(--t-klein); letter-spacing: var(--ls); }
+.t-small-strong { font: var(--t-klein-betont); letter-spacing: 0; }
+.t-mini { font: var(--t-mini); letter-spacing: var(--ls); }
+.t-mini-strong { font: var(--t-mini-betont); letter-spacing: 0; }
+.t-code { font: var(--t-code); letter-spacing: 0; }
+.secondary { color: var(--text-sekundaer); }
+.tertiary { color: var(--text-tertiaer); }
+
+/* Map: the ground under the server's picture (land in map_render.rs, LIGHT and DARK) and the shadows of what stands on it. */
+:root {
+  --map-boden: #1c1e23;
+  --map-schatten: rgb(0 0 0 / .3);
+  --map-schatten-tief: rgb(0 0 0 / .55);
+  --karten-akzent: #0a6fe8; /* Apple Maps: the blue of its icon, a little deeper so white text reads on it (4.7:1) */
+  /* Weather block: rain chance and the min-max bar are blue to teal in every Orbi colour. */
+  --wetter-regen: #6aa8ff;
+  --prod-stern: lab(82% 14 66);
+  --wetter-balken: linear-gradient(90deg, #4f8ff7, #5ccfb6);
+}
+:root[data-theme="light"] {
+  --map-boden: #f6f4ef;
+  --map-schatten: rgb(40 34 20 / .14);
+  --map-schatten-tief: rgb(40 34 20 / .32);
+  --wetter-regen: #1f6fe0;
+  --prod-stern: lab(72% 22 74);
+  --wetter-balken: linear-gradient(90deg, #2f7cf0, #2fb59a);
+}

@@ -1,0 +1,115 @@
+# A v* tag builds both Linux server archives and a DMG for the macos-latest runner's
+# CPU. The release stays a draft until a maintainer publishes it.
+# Optional repository secrets: MACOS_CERT_P12_BASE64 holds a base64-encoded PKCS#12
+# containing one self-signed code-signing certificate and its private key.
+# MACOS_CERT_PASSWORD unlocks that export. If either is absent the workflow warns
+# and skips certificate signing. This workflow does not notarize the app.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  server-bundles:
+    uses: ./.github/workflows/server-bundles.yml
+
+  dmg:
+    needs: server-bundles
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install tauri-cli --version '^2' --locked
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: orbitbot-server-linux-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bundles
+
+      - name: Prepare temporary signing keychain
+        shell: bash
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          if [[ -z "$CERT_P12" || -z "$CERT_PASSWORD" ]]; then
+            echo "::warning::Signing secrets are incomplete. Skipping certificate signing: this DMG is ad-hoc signed and macOS will ask again for every permission after installing it."
+            echo 'ORBITBOT_SKIP_SIGNING=1' >> "$GITHUB_ENV"
+            exit 0
+          fi
+          umask 077
+          keychain="$RUNNER_TEMP/orbitbot-release.keychain-db"
+          p12="$RUNNER_TEMP/orbitbot-release.p12"
+          trap 'rm -f -- "$p12"' EXIT
+          printf '%s' "$CERT_P12" | base64 -D > "$p12"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          identity=$(security find-identity -p codesigning "$keychain" | awk '$2 ~ /^[A-Fa-f0-9]+$/ && length($2) == 40 {print $2}' | sort -u)
+          [[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] || { echo "::error::Expected one signing identity in the export."; exit 1; }
+          echo "ORBITBOT_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "ORBITBOT_SIGNING_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
+      - name: Build DMG with this tag's bundles
+        shell: bash
+        run: |
+          apps/macos/build-dmg.sh \
+            --server-bundle-arm64 "$RUNNER_TEMP/bundles/orbitbot-server-linux-aarch64.tar.gz" \
+            --server-bundle-x86_64 "$RUNNER_TEMP/bundles/orbitbot-server-linux-x86_64.tar.gz"
+          if [[ -n "${ORBITBOT_SIGNING_IDENTITY:-}" ]]; then
+            dmg=(apps/macos/target/OrbitBot-*.dmg)
+            codesign --force --timestamp=none --keychain "$ORBITBOT_SIGNING_KEYCHAIN" --sign "$ORBITBOT_SIGNING_IDENTITY" "${dmg[0]}"
+            codesign --verify --strict "${dmg[0]}"
+          fi
+      - name: Remove temporary signing keychain
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/orbitbot-release.keychain-db"
+          if [[ -e "$keychain" ]]; then security delete-keychain "$keychain"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbitbot-dmg
+          path: apps/macos/target/OrbitBot-*.dmg
+          if-no-files-found: error
+
+  draft:
+    needs: dmg
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: orbitbot-*
+          merge-multiple: true
+          path: dist
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum OrbitBot-*.dmg orbitbot-server-linux-{aarch64,x86_64}.tar.gz > SHA256SUMS
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: dist/*
+      # Tauri updater: generate a signed update archive and latest.json here once
+      # the app has an updater public key and a published update endpoint.
+      - name: Upload to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if state=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft'); then
+            [[ "$state" == true ]] || { echo "::error::Release is already published."; exit 1; }
+            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes
+          fi

@@ -1,0 +1,229 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createMarkdown, markdownHtml, pathChipHtml, parseBlocks, repairMarkdown, inlineMarkdown, bindMarkdown, plainPreview, siteName } from '../../../crates/server/assets/core/markdown.js';
+
+afterEach(() => { document.body.innerHTML = ''; delete document.documentElement.dataset.motion; });
+const mount = html => { document.body.innerHTML = html; return document.body.firstElementChild; };
+
+describe('markdown markup (HeroUI anatomy)', () => {
+  it('keeps a link whole when its address holds brackets', () => {
+    const url = 'https://www.kfw.de/Heizungsf%C3%B6rderung-(458)/';
+    const el = mount(markdownHtml(`Zuschuss ([KfW](${url})). Ende.`));
+    expect(el.querySelector('a').getAttribute('href')).toBe(url);
+    expect(el.textContent).toBe('Zuschuss (KfW). Ende.');
+    expect(plainPreview(`Siehe [KfW](${url}).`)).toBe('Siehe KfW.');
+  });
+
+  it('wraps every block in .markdown__block inside .markdown', () => {
+    const el = mount(markdownHtml('# Title\n\nText with `code`.\n\n- a\n- b'));
+    expect(el.matches('.markdown[data-slot="markdown"][data-markdown]')).toBe(true);
+    const blocks = el.querySelectorAll(':scope > .markdown__block[data-slot="markdown-block"]');
+    expect(blocks.length).toBe(3);
+    expect(blocks[0].firstElementChild.tagName).toBe('H1');
+    expect(el.querySelector('code.markdown__inline-code').textContent).toBe('code');
+    expect(el.querySelectorAll('ul > li').length).toBe(2);
+  });
+
+  it('fenced code becomes a code block without a header, the copy button floats in its corner', () => {
+    const el = mount(markdownHtml('```tsx\n<A b="c" />\n```'));
+    expect(el.querySelector('.code-block').dataset.language).toBe('tsx');
+    expect(el.querySelector('.code-block__header, .markdown__code-language')).toBeNull();
+    expect(el.querySelector('.code-block > .code-block__tools--floating > .code-block__copy-button')).not.toBeNull();
+    expect(mount(markdownHtml('$ npm run check')).querySelector('.code-block__tools--floating .code-block__copy-button')).not.toBeNull();
+    expect(el.querySelector('.code-block__code code').textContent).toBe('<A b="c" />');
+  });
+
+  it('keeps the chat parser rules: tables with alignment, tasks, nested lists, quotes, rules, the one-item date rule', () => {
+    const el = mount(markdownHtml('| a | b |\n|:-:|--:|\n| 1 | 2 |\n\n- [x] done\n- [ ] open\n- top\n  - inner\n    1. third\n\n> quote\n\n---\n\n12. bis 23. Juli'));
+    expect(el.querySelector('th').dataset.align).toBe('center');
+    expect(el.querySelectorAll('td')[1].dataset.align).toBe('right');
+    expect(el.querySelector('[style]')).toBeNull(); // the app's CSP blocks inline style attributes
+    expect(el.querySelector('ul.contains-task-list > li.task-list-item > input[type="checkbox"][checked][disabled]')).not.toBeNull();
+    expect(el.querySelector('ul > li > ul > li > ol > li').textContent).toBe('third');
+    expect(el.querySelector('blockquote p').textContent).toBe('quote');
+    expect(el.querySelector('hr')).not.toBeNull();
+    expect(el.querySelector('ol[start="12"]')).toBeNull();
+    expect([...el.querySelectorAll('p')].pop().textContent).toBe('12. bis 23. Juli');
+  });
+
+  it('links: https and mailto only, new tab; unsafe schemes stay text; everything is escaped', () => {
+    const html = inlineMarkdown('[ok](https://a.example) [bad](javascript:alert(1)) <img src=x> https://b.example/x.');
+    const host = mount(`<p>${html}</p>`);
+    const links = host.querySelectorAll('a');
+    expect(links.length).toBe(2);
+    expect(links[0].getAttribute('rel')).toBe('noopener noreferrer');
+    expect(links[0].target).toBe('_blank');
+    expect(links[1].getAttribute('href')).toBe('https://b.example/x');
+    expect(host.querySelector('img')).toBeNull();
+  });
+
+  it('file paths become path chips; sourceChips turns bare URLs into the site name in accent text, no chip', () => {
+    const el = mount(markdownHtml('See `src/main.rs:12` and [plan](datei:docs/plan.md) at https://heroui.com', { sourceChips: true }));
+    const chips = el.querySelectorAll('[data-slot="markdown-path"]');
+    expect(chips.length).toBe(2);
+    expect(chips[0].dataset.path).toBe('src/main.rs');
+    expect(chips[0].getAttribute('role')).toBe('button');
+    const link = el.querySelector('a.markdown__link');
+    expect(link.textContent).toBe('Heroui');
+    expect(link.getAttribute('href')).toBe('https://heroui.com/');
+    expect(el.querySelector('.chat-source')).toBeNull();
+    expect(mount(markdownHtml('`src/main.rs`', { paths: false })).querySelector('[data-slot="markdown-path"]')).toBeNull();
+  });
+});
+
+it('a chat link shows only the site name, a Markdown link its own words', () => {
+  expect(siteName('https://www.amazon.de/dp/B0?tag=x')).toBe('Amazon');
+  expect(siteName('https://news.bbc.co.uk/a')).toBe('Bbc');
+  expect(siteName('https://docs.rs/serde')).toBe('Docs');
+  expect(siteName('http://amazon.de')).toBe('');
+  expect(siteName('https://www.münchen.de/rathaus')).toBe('München');
+  expect(siteName('https://anna.github.io/blog')).toBe('Anna');
+  expect(siteName('https://github.com/anna')).toBe('Github');
+  expect(siteName('https://user:pw@shop.example.com:8443/x')).toBe('Example');
+  expect(siteName('https://amazon.com.br/x')).toBe('Amazon');
+  // The label names the host the browser opens, never one written before a \\ or an @.
+  expect(siteName('https://amazon.de@evil.com/x')).toBe('Evil');
+  expect(siteName('https://evil.com\\@amazon.de/x')).toBe('Evil');
+  expect(siteName('https://x@amazon.com@3627733000/')).toBe('216.58.208.8');
+  // A look-alike letter from another script shows the whole host the browser uses, not "Аmazon".
+  expect(siteName('https://\u0430mazon.de/x')).toBe('xn--mazon-3ve.de');
+  expect(siteName('https://xn--mnchen-3ya.de/')).toBe('xn--mnchen-3ya.de');
+  const el = mount(markdownHtml('Hier: [**Amazon** Angebot](https://www.amazon.de/dp/B0) und https://www.idealo.de/preis.', { sourceChips: true }));
+  const links = [...el.querySelectorAll('a.markdown__link')];
+  expect(links.map(link => link.textContent)).toEqual(['Amazon Angebot', 'Idealo']);
+  expect(links[1].getAttribute('href')).toBe('https://www.idealo.de/preis');
+  expect(el.textContent).not.toContain('idealo.de');
+});
+
+it('a Markdown link whose words are an address shows the site name of the link itself', () => {
+  const text = (markdown) => [...mount(markdownHtml(markdown, { sourceChips: true })).querySelectorAll('a.markdown__link')].map(link => link.textContent);
+  expect(text('Quellen: [learn.chatgpt.com](https://learn.chatgpt.com/x), [testingcatalog](https://www.testingcatalog.com/y)')).toEqual(['Chatgpt', 'testingcatalog']);
+  expect(text('[Space.com](https://www.space.com/a) und [https://www.amazon.de/dp/B0](https://www.amazon.de/dp/B0)')).toEqual(['Space', 'Amazon']);
+  // Words that name another site than the link opens show the site it opens.
+  expect(text('[**amazon.de**](https://evil.com/x)')).toEqual(['Evil']);
+  // A name with a dot stays a name.
+  expect(text('[Node.js](https://nodejs.org/en) und [etwa 3,8 Zentimeter](https://www.livescience.com/x)')).toEqual(['Node.js', 'etwa 3,8 Zentimeter']);
+  // Without site names (a reply to another Orbi) the words stay as written.
+  expect([...mount(markdownHtml('[learn.chatgpt.com](https://learn.chatgpt.com/x)')).querySelectorAll('a')].map(link => link.textContent)).toEqual(['learn.chatgpt.com']);
+});
+
+it('table alignment comes from markdown.css', async () => {
+  document.head.insertAdjacentHTML('beforeend', '<link rel="stylesheet" href="/crates/server/assets/core/markdown.css">');
+  await Promise.all([...document.querySelectorAll('link[rel="stylesheet"]')].map(link => link.sheet || new Promise((resolve, reject) => { link.onload = resolve; link.onerror = reject; })));
+  const el = mount(markdownHtml('| a | b |\n|:-:|--:|\n| 1 | 2 |'));
+  expect(getComputedStyle(el.querySelector('th')).textAlign).toBe('center');
+  expect(getComputedStyle(el.querySelectorAll('td')[1]).textAlign).toBe('right');
+});
+
+it('a heading after a paragraph or list sits closer to its own part than to the one above', async () => {
+  document.head.insertAdjacentHTML('beforeend', '<link rel="stylesheet" href="/crates/server/assets/core/tokens.css"><link rel="stylesheet" href="/crates/server/assets/core/markdown.css">');
+  await Promise.all([...document.querySelectorAll('link[rel="stylesheet"]')].map(link => link.sheet || new Promise((resolve, reject) => { link.onload = resolve; link.onerror = reject; })));
+  for (const source of ['Erster Teil.\n\n### Stimmung\n\nZweiter Teil.', '- eins\n- zwei\n\n## Ausklang\n\nDritter Teil.']) {
+    const el = mount(markdownHtml(source));
+    const [before, heading, after] = [...el.querySelectorAll('.markdown__block')].map(block => block.getBoundingClientRect());
+    const above = heading.top - before.bottom, below = after.top - heading.bottom;
+    expect(above, source).toBeGreaterThan(below);
+  }
+});
+
+describe('streaming', () => {
+  it('parseBlocks keys each block by its source', () => {
+    expect(parseBlocks('a\n\nb').map(block => block.src)).toEqual(['a', 'b']);
+  });
+
+  it('only re-renders blocks whose source changed (memoized)', () => {
+    const answer = createMarkdown({ text: '# Title\n\nFirst', streaming: true });
+    document.body.append(answer.el);
+    const heading = answer.el.querySelector('h1').closest('.markdown__block');
+    answer.append(' paragraph');
+    expect(answer.el.querySelector('h1').closest('.markdown__block')).toBe(heading);
+    expect(answer.el.querySelectorAll('.markdown__block')[1].textContent).toContain('First paragraph');
+    answer.append('\n\n- item');
+    expect(answer.el.querySelector('h1').closest('.markdown__block')).toBe(heading);
+    expect(answer.el.querySelectorAll('.markdown__block').length).toBe(3);
+    answer.setText('# Title');
+    expect(answer.el.querySelectorAll('.markdown__block').length).toBe(1);
+    expect(answer.text()).toBe('# Title');
+  });
+
+  it('shows a caret and aria-busy while streaming, none after', () => {
+    const answer = createMarkdown({ text: 'Hello', streaming: true });
+    document.body.append(answer.el);
+    expect(answer.el.querySelector('p [data-slot="markdown-caret"]')).not.toBeNull();
+    expect(answer.el.getAttribute('aria-busy')).toBe('true');
+    answer.setStreaming(false);
+    expect(answer.el.querySelector('[data-slot="markdown-caret"]')).toBeNull();
+    expect(answer.el.getAttribute('aria-busy')).toBe('false');
+    expect(createMarkdown({ text: 'x', streaming: true, caret: false }).el.querySelector('[data-slot="markdown-caret"]')).toBeNull();
+  });
+
+  it('repairs half-written markdown', () => {
+    expect(repairMarkdown('so **bold')).toBe('so **bold**');
+    expect(repairMarkdown('a `co')).toBe('a `co`');
+    expect(repairMarkdown('see [docs](https://x')).toBe('see docs');
+    expect(repairMarkdown('```js\nlet a')).toBe('```js\nlet a');
+    const answer = createMarkdown({ text: 'so **bold', streaming: true });
+    expect(answer.el.querySelector('strong').textContent).toBe('bold');
+  });
+
+  it('new blocks fade in while streaming, not with reduced motion', () => {
+    const answer = createMarkdown({ text: 'a', streaming: true });
+    document.body.append(answer.el);
+    answer.append('\n\nb');
+    expect(answer.el.lastElementChild.dataset.entering).toBe('true');
+    document.documentElement.dataset.motion = 'reduce';
+    answer.append('\n\nc');
+    expect(answer.el.lastElementChild.dataset.entering).toBeUndefined();
+  });
+});
+
+describe('copy behaviour', () => {
+  it('a path chip copies on click and on Enter, then shows the result and resets', async () => {
+    const onCopy = vi.fn();
+    const answer = createMarkdown({ text: 'Open `docs/api.md`', onCopy });
+    document.body.append(answer.el);
+    const chip = answer.el.querySelector('[data-slot="markdown-path"]');
+    chip.click();
+    await vi.waitFor(() => expect(onCopy).toHaveBeenCalledWith('path', 'docs/api.md', expect.any(Boolean)));
+    expect(chip.dataset.copied).toMatch(/true|false/);
+    expect(chip.querySelector('[data-slot="markdown-path-ok"]')).not.toBeNull();
+    chip.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await vi.waitFor(() => expect(onCopy).toHaveBeenCalledTimes(2));
+    chip.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(onCopy).toHaveBeenCalledTimes(2);
+  });
+
+  it('bindMarkdown handles code copy in HTML strings and cleans up', async () => {
+    document.body.innerHTML = `<div id="feed">${markdownHtml('```\nls\n```')}</div>`;
+    const feed = document.getElementById('feed'), onCopy = vi.fn();
+    const off = bindMarkdown(feed, { onCopy });
+    feed.querySelector('.code-block__copy-button').click();
+    await vi.waitFor(() => expect(onCopy).toHaveBeenCalledWith('code', 'ls', expect.any(Boolean)));
+    off();
+    feed.querySelector('.code-block__copy-button').click();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(onCopy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('every path form is the same chip', () => {
+  it('bare /orbitbot, inline code and datei: give the identical chip', () => {
+    const bare = markdownHtml('Ordner /orbitbot/workspace/features/ liegt dort');
+    expect(bare).toContain('data-path="/orbitbot/workspace/features/"');
+    const chip = pathChipHtml('/orbitbot/workspace/features/');
+    expect(bare).toContain(chip);
+    expect(markdownHtml('`/orbitbot/workspace/features/`')).toContain(chip);
+    expect(markdownHtml('[x](datei:/orbitbot/workspace/features/)')).toContain(pathChipHtml('/orbitbot/workspace/features/', 'x'));
+    expect(chip).toMatch(/role="button"[^>]*title="[^"]+" aria-label="Pfad kopieren: /);
+  });
+});
+
+it('a chat link carries the site icon: a mark for known sites, a kept favicon with a globe beneath for others', () => {
+  const el = mount(markdownHtml('[OrbitBot](https://github.com/x/y), https://www.amazon.de/dp/B0 und https://example.org/a', { sourceChips: true }));
+  const icons = [...el.querySelectorAll('a.markdown__link > [data-slot="markdown-link-icon"]')];
+  expect(icons).toHaveLength(3);
+  expect(icons[0].querySelector('svg.brand-logo')).not.toBeNull();
+  expect(icons[2].querySelector('img[data-logo]').getAttribute('src')).toBe('/api/logos/example.org?cached=1'); // only what the server keeps: a link never makes it call the site
+  expect(icons[2].querySelector('svg')).not.toBeNull();
+  expect([...el.querySelectorAll('a.markdown__link')].map(link => link.textContent)).toEqual(['OrbitBot', 'Amazon', 'Example']);
+});

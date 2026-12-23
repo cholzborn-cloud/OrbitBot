@@ -1,0 +1,28 @@
+name: Server bundles
+
+# Release calls this matrix for tags. Dispatch it manually to build bundles for any commit.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-24.04 }
+          - { arch: aarch64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: share/release/build-server-bundle.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbitbot-server-linux-${{ matrix.arch }}
+          path: apps/macos/resources/orbitbot-server-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error

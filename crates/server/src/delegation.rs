@@ -1,0 +1,1441 @@
+//! Delegations (`botctl ask`, ADR 14): asking, limits, the answer, cancelling and the sweep.
+//! A child module of `runner`, so it shares its private state.
+
+use super::mission_run::AskOptions;
+use super::{App, RunEnd, RunKill, lock};
+use crate::adapters;
+use crate::chat::handoff::{self, HandoffView};
+use crate::db::{
+    Attachment, Bot, DELEGATION_OPEN, Delegation, Message, NewDelegation, Report, SentRow,
+};
+use crate::prompt;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use tokio::sync::oneshot;
+
+/// A chain of delegations is at most this deep (A asks B asks C asks D).
+pub const MAX_DELEGATION_DEPTH: i64 = 4;
+
+/// Two Orbis ask each other at most this often inside one root task (either direction).
+pub const MAX_PAIR_DELEGATIONS: i64 = 6;
+
+/// A `botctl ask` waiting for its delegation. When the request is cut off (botctl killed), the
+/// waiter leaves the map and an answer that came meanwhile is delivered the normal way.
+struct DelegationWait {
+    app: Arc<App>,
+    id: i64,
+    number: u64,
+}
+
+impl Drop for DelegationWait {
+    fn drop(&mut self) {
+        {
+            let mut waiters = lock(&self.app.delegation_waiters);
+            if let Some(list) = waiters.get_mut(&self.id) {
+                list.retain(|(number, _)| *number != self.number);
+                if list.is_empty() {
+                    waiters.remove(&self.id);
+                }
+            }
+        }
+        self.app.deliver_answer(self.id);
+    }
+}
+
+/// What the asked Orbi has to show for a delegation that stays open after one of its turns (it
+/// waits for a delegation of its own, or a follow-up brings a correction). Kept until the
+/// delegation ends: a later turn may stay silent or fail, and this must not be lost with it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Interim {
+    /// The turn that ended last. While the delegation still points at it, nobody works on it.
+    turn: i64,
+    text: String,
+    /// The list of the files carried to the asker (`carry_files`).
+    files: String,
+}
+
+fn interim_key(id: i64) -> String {
+    format!("delegation_interim:{id}")
+}
+
+/// What a turn that ended well answers with: what `botctl say` sent and the final text, "" for
+/// a silent end. Both belong to the answer: a result sent with `say` must not be lost behind a
+/// final "Erledigt.".
+fn answer_text(end: &RunEnd) -> String {
+    let last = end.text.as_deref().unwrap_or("").trim();
+    let mut parts: Vec<&str> = end.said.iter().map(|s| s.trim()).collect();
+    parts.retain(|part| !last.contains(part));
+    let silent_end = last == "(Keine Antwort.)";
+    if !silent_end && !parts.iter().any(|part| part.contains(last)) {
+        parts.push(last);
+    }
+    parts.join("\n\n").trim().to_string()
+}
+
+fn joined(parts: &[&str]) -> String {
+    let parts: Vec<&str> = parts
+        .iter()
+        .map(|part| part.trim())
+        .filter(|part| !part.is_empty())
+        .collect();
+    parts.join("\n\n")
+}
+
+/// The answer of a delegation whose last turn ended well: that turn's text, or what an earlier
+/// turn already had when it stayed silent. The files of all turns go along.
+fn final_answer(interim: &Interim, text: &str, files: &str) -> String {
+    let text = if text.is_empty() { &interim.text } else { text };
+    joined(&[text, &interim.files, files])
+}
+
+/// A finished delegation's status in the words of the `[task done]` text.
+fn status_de(status: &str) -> &'static str {
+    match status {
+        "answered" => "beantwortet",
+        "cancelled" => "abgebrochen",
+        "expired" => "abgelaufen",
+        _ => "fehlgeschlagen",
+    }
+}
+
+/// The text of `delegation_text`; `step_line` is set for an ended delegation tied to a step.
+fn compose_delegation_text(d: &Delegation, to: &str, step_line: Option<&str>) -> String {
+    let reply = d.reply.as_deref().unwrap_or("").trim();
+    let text = match d.status.as_str() {
+        "answered" if reply.is_empty() => {
+            format!(
+                "{to} hat die Übergabe #{} still beendet, ohne etwas zurückzumelden.",
+                d.id
+            )
+        }
+        "answered" => reply.to_string(),
+        "queued" | "running" => format!(
+            "Läuft als Übergabe #{} an {to}. Die Antwort kommt von selbst als [task done]; warte nicht darauf und beende deinen Turn, wenn sonst nichts zu tun ist. Stand: `botctl ask --status {}`.",
+            d.id, d.id
+        ),
+        status => format!(
+            "Übergabe #{} an {to} ist {}: {reply}",
+            d.id,
+            status_de(status)
+        ),
+    };
+    match step_line {
+        Some(line) => format!("{text}\n{line}"),
+        None => text,
+    }
+}
+
+/// The `[task done]` text, or None when the answer was silent and tied to no step.
+fn compose_delivery(d: &Delegation, user: &str, step_line: Option<&str>) -> Option<String> {
+    // A step-linked brief carries the answer-format frame; quote only the request itself.
+    let own = crate::mission::text::without_frame(&d.brief);
+    let brief = adapters::short(own);
+    let reply = d.reply.as_deref().unwrap_or("").trim();
+    if d.status == "answered" {
+        return match (reply.is_empty(), step_line) {
+            (true, Some(line)) => Some(format!(
+                "Übergabe #{} („{brief}“) ist still beendet, ohne Ergebnis.\n{line}\nEntscheide selbst, wie es weitergeht, oder frag {user}.",
+                d.id
+            )),
+            (true, None) => None,
+            (false, line) => {
+                let text = format!("Antwort auf Übergabe #{} („{brief}“):\n\n{reply}", d.id);
+                Some(match line {
+                    Some(line) => format!("{text}\n\n{line}"),
+                    None => text,
+                })
+            }
+        };
+    }
+    let line = step_line
+        .map(|line| format!("\n{line}"))
+        .unwrap_or_default();
+    Some(format!(
+        "Übergabe #{} („{brief}“) ist {}: {reply}{line}\nEntscheide selbst, wie es weitergeht, oder frag {user}.",
+        d.id,
+        status_de(&d.status)
+    ))
+}
+
+impl App {
+    /// `botctl ask`: `from` gives `to` a job. The delegation is a durable row (ADR 14). When `to`
+    /// is free, this waits up to `wait` for the answer; when `to` is busy, the chain would
+    /// loop back, or the wait runs out, it returns the open delegation and the answer arrives
+    /// later as a `[task done]` turn. The same call in the same turn finds the same delegation.
+    pub async fn ask(
+        self: &Arc<Self>,
+        from: &Bot,
+        to: &Bot,
+        text: &str,
+        opts: AskOptions,
+    ) -> Result<(Delegation, bool), crate::error::ApiError> {
+        let AskOptions {
+            wait,
+            fresh,
+            link,
+            say,
+        } = opts;
+        let text = self.vault.mask(text);
+        let say = say
+            .map(|say| {
+                self.vault
+                    .mask(say.trim())
+                    .chars()
+                    .take(200)
+                    .collect::<String>()
+            })
+            .filter(|say| !say.trim().is_empty());
+        let (turn, serving, followup, origin) = self
+            .state()
+            .get(&from.id)
+            .and_then(|state| state.run.as_ref())
+            .map(|run| (run.turn, run.serving, run.followup, run.group.clone()))
+            .unwrap_or_default();
+        // Where the new delegation hangs in its task: under the one this turn works on, or
+        // beside the one whose answer this turn reads.
+        let (parent, root, depth) = match (
+            serving.and_then(|id| self.db.delegation(id)),
+            followup.and_then(|id| self.db.delegation(id)),
+        ) {
+            (Some(d), _) => (Some(d.id), Some(d.root_id), d.depth + 1),
+            (None, Some(d)) => (d.parent_id, Some(d.root_id), d.depth),
+            // Every ask of one turn belongs to the same task: the turn's first delegation.
+            (None, None) => (None, self.db.turn_root(&from.id, turn), 1),
+        };
+        use sha1::Digest;
+        // The frame comes after the key, so the same raw text stays the same ask; the step is
+        // part of the key, so the same text for another step is another ask.
+        // Only a link with a frame (a planned step) changes key and join; a plain ask's quiet
+        // bookkeeping link leaves both as they were (ADR 14).
+        let planned = link.as_ref().filter(|l| !l.frame.is_empty());
+        let key = if turn == 0 {
+            format!("free:{}", crate::hex(&crate::random_bytes(12)))
+        } else {
+            format!(
+                "{turn}:{}:{}{}",
+                to.id,
+                crate::hex(&sha1::Sha1::digest(text.as_bytes())),
+                planned
+                    .map(|l| format!(":m{}s{}", l.mission, l.position))
+                    .unwrap_or_default()
+            )
+        };
+        let existing = self.db.delegation_by_key(&key);
+        // A reworded retry of the same job: while `to` still works on a delegation of this
+        // task from `from`, a second ask joins it. `botctl ask --new` asks something else.
+        // A joined ask never waits: the first ask keeps its waiter and lent slot, and the
+        // answer arrives once, either to that ask or as one `[task done]` turn.
+        let join = !fresh && turn != 0;
+        if existing.is_none()
+            && join
+            && let Some(root) = root
+            && let Some(open) = self.db.open_delegations().into_iter().find(|d| {
+                d.from_bot == from.id
+                        && d.to_bot == to.id
+                        && d.root_id == root
+                        // With a link only a delegation of the same step counts.
+                        && planned.is_none_or(|l| {
+                            self.db.mission_of_delegation(d.id) == Some((l.mission, l.position))
+                        })
+            })
+        {
+            self.join_correction(&from.id, &open, &text);
+            return Ok((open, true));
+        }
+        // A new message of the user has no task of its own yet: a correction in it still finds
+        // the job it corrects, the newest one to `to` from the same chat.
+        if existing.is_none()
+            && join
+            && parent.is_none()
+            && root.is_none()
+            && self.speaks_for_user(turn)
+            && let Some(open) = self.db.open_delegations().into_iter().rev().find(|d| {
+                d.from_bot == from.id
+                    && d.to_bot == to.id
+                    && d.parent_id.is_none()
+                    && d.origin == origin
+                    // Only a job the user asked for: a routine's or a check-in's job is
+                    // background work, which a question of the user must not change.
+                    && self.speaks_for_user(
+                        self.db.delegation(d.root_id).map_or(d.turn_id, |r| r.turn_id),
+                    )
+                    && planned.is_none_or(|l| {
+                        self.db.mission_of_delegation(d.id) == Some((l.mission, l.position))
+                    })
+            })
+        {
+            self.join_correction(&from.id, &open, &text);
+            return Ok((open, true));
+        }
+        if existing.is_none() {
+            self.check_delegation_limits(from, to, root, depth)?;
+        }
+        // `to` already waits for `from` somewhere up the chain: waiting here would block both.
+        let mut cycle = false;
+        let mut up = parent;
+        while let Some(d) = up.and_then(|id| self.db.delegation(id)) {
+            if d.from_bot == to.id {
+                cycle = true;
+                break;
+            }
+            up = d.parent_id;
+        }
+        // The asker's slot, lent straight to the asked Orbi's turns.
+        let mut loan = None;
+        let d = match existing {
+            Some(d) => d,
+            None => {
+                // Every Orbi has its own sandbox: the files the brief names travel with it.
+                let files = self.carry_files(from, &to.id, &text, &[]).await;
+                let frame = link.as_ref().map_or("", |l| l.frame.as_str());
+                // `text` stays what the asker wrote: a correction shows it, not the frame or the
+                // folder of the carried files.
+                let brief = format!("{text}{frame}{files}");
+                // An Orbi held by a limit starts counting when the limit lifts.
+                let start = self
+                    .state()
+                    .get(&to.id)
+                    .and_then(|state| state.limited_until)
+                    .unwrap_or(0)
+                    .max(crate::db::now());
+                let deadline = start + self.cfg.delegation_deadline.as_millis() as i64;
+                let (d, created, joined) = self.db.create_delegation(&NewDelegation {
+                    from_bot: &from.id,
+                    to_bot: &to.id,
+                    origin: origin.as_deref(),
+                    parent_id: parent,
+                    root_id: root,
+                    depth,
+                    brief: &brief,
+                    idempotency_key: &key,
+                    turn_id: turn,
+                    deadline: Some(deadline),
+                    say: say.as_deref(),
+                    // The database joins without a look at steps; a link joins in code above.
+                    join: join && planned.is_none(),
+                })?;
+                if joined {
+                    self.join_correction(&from.id, &d, &text);
+                    return Ok((d, true));
+                }
+                if let Some((peer, sent)) = created {
+                    // Before the asked turn starts, so its end always finds the link.
+                    if let Some(link) = &link
+                        && let Err(e) = self.mission_write(link.mission, |db| {
+                            db.link_delegation(d.id, link.mission, link.position)
+                        })
+                    {
+                        warn!(
+                            "delegation",
+                            "Could not link delegation {} to mission {} step {}: {e}",
+                            d.id,
+                            link.mission,
+                            link.position
+                        );
+                    }
+                    match sent {
+                        SentRow::Direct(sent) => {
+                            if let Some(sent) = self.db.message(sent) {
+                                self.push_message(&sent);
+                            }
+                        }
+                        SentRow::Group(row) => {
+                            if let Some(row) = self.db.group_message(row) {
+                                self.push_group_message(&row);
+                            }
+                        }
+                    }
+                    let Some(peer) = self.db.message(peer) else {
+                        return Ok((d, false));
+                    };
+                    self.push_message(&peer);
+                    let lend = !cycle && self.is_free(&to.id);
+                    // Before the turn is queued: its drain takes the slot and skips the line.
+                    if lend && !wait.is_zero() {
+                        loan = self.park_slot_for(&from.id, Some(&to.id));
+                    }
+                    self.enqueue(peer);
+                    if !lend {
+                        return Ok((d, false));
+                    }
+                }
+                d
+            }
+        };
+        if d.is_open() && !cycle {
+            let number = self.next_wait.fetch_add(1, Ordering::Relaxed);
+            let (tx, rx) = oneshot::channel();
+            lock(&self.delegation_waiters)
+                .entry(d.id)
+                .or_default()
+                .push((number, tx));
+            let waiting = DelegationWait {
+                app: self.clone(),
+                id: d.id,
+                number,
+            };
+            let parked = loan.or_else(|| {
+                (!wait.is_zero())
+                    .then(|| self.park_slot(&from.id))
+                    .flatten()
+            });
+            let _ = tokio::time::timeout(wait, rx).await;
+            drop(waiting);
+            if let Some(slot) = parked {
+                slot.finish().await;
+            }
+            let d = self.db.delegation(d.id).unwrap_or(d);
+            self.claim_answer(&d, &from.id);
+            return Ok((d, false));
+        }
+        self.claim_answer(&d, &from.id);
+        Ok((d, false))
+    }
+
+    /// Whether this turn is the user's: their message (direct or in a group), or the
+    /// continuation of an order of theirs.
+    fn speaks_for_user(&self, turn: i64) -> bool {
+        let Some(msg) = self.db.message(turn) else {
+            return false;
+        };
+        self.steers(&msg)
+            || self
+                .continued_order(&msg.bot_id, &msg)
+                .is_some_and(|order| order.role == "user")
+    }
+
+    /// A [task done] turn for a delegation that waits for this answer (its own turn is over):
+    /// the turn now serves it, so it runs in that session and its text goes up the chain.
+    pub(super) fn resume_waiting_parent(&self, msg: &Message) {
+        let _one = lock(&self.delegation_turns);
+        let Some(parent) = self
+            .db
+            .delegation_for_reply(msg.id)
+            .and_then(|child| child.parent_id)
+            .and_then(|id| self.db.delegation(id))
+            .filter(|parent| parent.is_open() && parent.to_bot == msg.bot_id)
+        else {
+            return;
+        };
+        let waits = parent
+            .message_id
+            .and_then(|id| self.db.message(id))
+            .is_none_or(|turn| !matches!(turn.status.as_deref(), Some("queued" | "running")));
+        if waits {
+            self.db
+                .relink_delegation(parent.id, msg.id)
+                .report("go on with a waiting delegation");
+            self.refresh_handoff(parent.id);
+        }
+    }
+
+    /// What such a turn hears about the task it now goes on with.
+    pub(super) fn waiting_task_reminder(&self, d: &Delegation) -> String {
+        let name = self
+            .db
+            .bot(&d.from_bot)
+            .map_or_else(|| "den anderen Orbi".to_string(), |b| b.name);
+        let brief: String = self.vault.mask(&d.brief).chars().take(1500).collect();
+        format!(
+            "\n\nDas ist eine Antwort, auf die deine noch offene Aufgabe von {name} wartet (keine Freigabe):\n„{brief}“\nWas du jetzt mit `botctl say` schickst und dein Schlusstext sind deine Antwort an {name}. Schick das ganze Ergebnis: Text aus früheren Turns wird nicht mitgeschickt. Fehlen noch Antworten, beende den Turn; sie kommen von selbst."
+        )
+    }
+
+    fn check_delegation_limits(
+        &self,
+        from: &Bot,
+        to: &Bot,
+        root: Option<i64>,
+        depth: i64,
+    ) -> Result<(), crate::error::ApiError> {
+        let user = self.user().label();
+        let refuse = |text: String| {
+            Err(crate::error::ApiError::coded(
+                axum::http::StatusCode::CONFLICT,
+                "delegation_limit",
+                text,
+            ))
+        };
+        if depth > MAX_DELEGATION_DEPTH {
+            return refuse(format!(
+                "Grenze erreicht: Diese Aufgabe ist schon über {MAX_DELEGATION_DEPTH} Orbis weitergegeben worden. Gib sie nicht weiter, entscheide selbst oder frag {user}."
+            ));
+        }
+        if let Some(root) = root {
+            let count = self.db.pair_count(root, &from.id, &to.id);
+            if count >= MAX_PAIR_DELEGATIONS {
+                return refuse(format!(
+                    "Grenze erreicht: {} und du habt euch in dieser Aufgabe schon {count}-mal gefragt. Entscheide selbst oder frag {user}.",
+                    to.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The asked Orbi is idle and its drain would start at once: no run, nothing queued, not
+    /// paused, held by a usage limit, stopping, reset or deleted. Only then is a slot lent to it.
+    fn is_free(&self, bot_id: &str) -> bool {
+        self.state().get(bot_id).is_none_or(|s| {
+            s.run.is_none()
+                && s.queue.is_empty()
+                && !s.draining
+                && !s.held()
+                && s.stopping == 0
+                && !s.resetting
+                && !s.deleting
+                && !s.popped
+        })
+    }
+
+    /// The asker read a finished delegation itself (its `botctl ask` or `--status`): no
+    /// `[task done]` turn follows.
+    pub fn claim_answer(&self, d: &Delegation, caller: &str) {
+        if !d.is_open() && d.from_bot == caller {
+            let claimed = self
+                .db
+                .deliver_delegation(d.id, None)
+                .report("mark a delegation delivered");
+            // Claimed now (not by an earlier read): the user's chat gets its "Nachricht von" line.
+            if matches!(claimed, Some(Some(None)))
+                && let Some(id) = self.db.add_shown_reply(d).report("show a read answer")
+                && let Some(message) = id.and_then(|id| self.db.message(id))
+            {
+                self.push_message(&message);
+            }
+        }
+    }
+
+    /// What `botctl ask` and `botctl ask --status` print.
+    pub fn delegation_text(&self, d: &Delegation) -> String {
+        let to = self
+            .db
+            .bot(&d.to_bot)
+            .map_or_else(|| "Der andere Orbi".to_string(), |b| b.name);
+        let line = if d.is_open() {
+            None
+        } else {
+            self.step_line_of_delegation(d.id)
+        };
+        compose_delegation_text(d, &to, line.as_deref())
+    }
+
+    /// The asked Orbi's turn for delegation `id` ended: record the answer or the failure once.
+    /// The files of an answer go to the asker: those its text names and those shown with
+    /// `botctl say --file`. Their list becomes part of the answer.
+    pub(super) async fn carry_answer(self: &Arc<Self>, id: i64, end: &mut RunEnd) {
+        if end.abort.is_some() || !end.errors.is_empty() {
+            return;
+        }
+        let Some(d) = self.db.delegation(id).filter(|d| d.is_open()) else {
+            return;
+        };
+        let (Some(from), Some(turn)) = (self.db.bot(&d.to_bot), d.message_id) else {
+            return;
+        };
+        // The job is open: every row with files since its turn, also behind many newer messages.
+        let shown = self
+            .db
+            .delegation_files(&from.id, &[(turn, None)])
+            .pop()
+            .unwrap_or_default();
+        let text = format!(
+            "{}\n{}",
+            end.said.join("\n"),
+            end.text.as_deref().unwrap_or("")
+        );
+        end.files = self.carry_files(&from, &d.from_bot, &text, &shown).await;
+    }
+
+    /// After a restart: delegation `d` cannot go on. `recover` delivers the answer afterwards.
+    pub(super) fn fail_at_start(&self, d: &Delegation, why: &str) {
+        let name = self.asked_name(&d.to_bot);
+        let why = self
+            .vault
+            .mask(&self.closing_reason(d.id, &name, why.to_string()));
+        if self
+            .db
+            .move_delegation(d.id, &DELEGATION_OPEN, "failed", Some(&why))
+            .report("fail a delegation at the start")
+            == Some(true)
+        {
+            self.forget_interim(d.id);
+            self.step_after_delegation(d.id);
+            self.refresh_handoff(d.id);
+        }
+    }
+
+    fn interim(&self, id: i64) -> Option<Interim> {
+        self.db
+            .meta(&interim_key(id))
+            .and_then(|stored| serde_json::from_str(&stored).ok())
+    }
+
+    /// The turn `message_id` of delegation `id` ended well, and the delegation stays open.
+    fn keep_interim(&self, id: i64, message_id: i64, end: &RunEnd) {
+        let mut interim = self.interim(id).unwrap_or_default();
+        let text = self.vault.mask(&answer_text(end));
+        if !text.is_empty() && !interim.text.contains(&text) {
+            interim.text = joined(&[&interim.text, &text]);
+        }
+        interim.files = joined(&[&interim.files, &end.files]);
+        interim.turn = message_id;
+        self.db
+            .set_meta(&interim_key(id), &json!(interim).to_string())
+            .report("keep the answer of an open delegation");
+    }
+
+    fn forget_interim(&self, id: i64) {
+        self.db
+            .delete_meta(&interim_key(id), None)
+            .report("forget the answer of an ended delegation");
+    }
+
+    /// Why delegation `id` ends without its last turn's answer, as the asker hears it: with what
+    /// the asked Orbi already had, and a correction of the asker that never arrived.
+    pub(super) fn closing_reason(&self, id: i64, name: &str, reason: String) -> String {
+        let reason = match self.interim(id) {
+            Some(had) if !had.text.is_empty() || !had.files.is_empty() => {
+                let had = joined(&[&had.text, &had.files]);
+                format!("{reason}\n\nDas hatte {name} schon:\n{had}")
+            }
+            _ => reason,
+        };
+        self.with_lost_corrections(id, name, reason)
+    }
+
+    /// Copies the files of `from`'s sandbox that `text` names, and `shown`, into `to`'s private
+    /// folder. Returns the list with the paths on `to`'s side, or "". Only with one sandbox per
+    /// Orbi: on a local or SSH computer the Orbis share the disk.
+    async fn carry_files(
+        &self,
+        from: &Bot,
+        to: &str,
+        text: &str,
+        shown: &[crate::db::Attachment],
+    ) -> String {
+        const FILE: &str = "[ -f \"$1\" ] && exec head -c \"$2\" -- \"$1\"";
+        const FOLDER: &str = "[ -d \"$1\" ] || exit 1; tar -czf - --exclude=node_modules --exclude=target --exclude=.git --exclude=.venv --exclude=__pycache__ -C \"$(dirname \"$1\")\" -- \"$(basename \"$1\")\" | head -c \"$2\"";
+        if !self.pc.is_isolated() {
+            return String::new();
+        }
+        // Straight on a Mac nothing is followed that leads out of the Orbi's folders.
+        let (file_script, folder_script) = if self.on_mac() {
+            (crate::on_mac::PLAIN_FILE, crate::on_mac::PLAIN_FOLDER)
+        } else {
+            (FILE, FOLDER)
+        };
+        // (how the text calls it, file name, content)
+        let mut files: Vec<(String, String, Vec<u8>)> = Vec::new();
+        for path in crate::chat::files::sandbox_paths(text, &self.own_folders(&from.id))
+            .into_iter()
+            .take(10)
+        {
+            let base = path.rsplit('/').next().unwrap_or_default();
+            let file = match self.read_in_sandbox(&from.id, &path, file_script).await {
+                Ok(bytes) => Some((base.to_string(), bytes)),
+                Err(_) => self
+                    .read_in_sandbox(&from.id, &path, folder_script)
+                    .await
+                    .ok()
+                    .map(|bytes| (format!("{base}.tar.gz"), bytes)),
+            };
+            // A path that does not exist is often where the other Orbi should save something.
+            if let Some((name, bytes)) = file.filter(|(_, bytes)| !bytes.is_empty())
+                && let Ok(name) = crate::attachments::file_name(&name)
+            {
+                files.push((path, name, bytes));
+            }
+        }
+        // A folder is a tree, not a file: it is never passed on as bytes.
+        for a in shown
+            .iter()
+            .filter(|a| !crate::attachments::is_folder(&a.media_type))
+        {
+            let stored = crate::attachments::stored_name(&a.id, &a.name);
+            if let Ok(bytes) = self.read_attachment(&from.id, &stored)
+                && !files
+                    .iter()
+                    .any(|(_, name, old)| *name == a.name && *old == bytes)
+            {
+                files.push((a.name.clone(), a.name.clone(), bytes));
+            }
+        }
+        let dir = self.attachment_dir(to);
+        let home = self.pc.bot_dir(&self.bot_dir(to), to);
+        let mut list = String::new();
+        for (path, name, bytes) in files {
+            // A folder of its own keeps the real name: the Orbi sends the file on to the user.
+            let folder = crate::short_id();
+            let own = dir.join(&folder);
+            let saved = crate::attachments::ensure_dir(&dir)
+                .and_then(|()| crate::attachments::ensure_dir(&own))
+                .and_then(|()| crate::attachments::write_new(&own, &name, &bytes));
+            match saved {
+                Ok(_) => list.push_str(&format!("\n- {path} → {home}/attachments/{folder}/{name}")),
+                Err(e) => warn!("delegation", "Could not pass on {name}: {e}"),
+            }
+        }
+        // The asked Orbi is told about a folder it does not get, instead of not hearing of it.
+        let folders: Vec<String> = shown
+            .iter()
+            .filter(|a| crate::attachments::is_folder(&a.media_type))
+            .map(|a| format!("„{}“", a.name))
+            .collect();
+        let note = if folders.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\n{} hat dir {} gezeigt, aber ganze Ordner werden nicht weitergegeben. Frag nach den Dateien, die du brauchst.",
+                from.name,
+                folders.join(", ")
+            )
+        };
+        if list.is_empty() {
+            return note;
+        }
+        // Straight on a Mac both paths look like files of the user, and Orbis went there with `botctl mac`.
+        let (place, how) = if self.on_mac() {
+            (
+                "in deinem Ordner",
+                ", den du mit normalen Befehlen öffnest, nie mit `botctl mac`",
+            )
+        } else {
+            ("auf deinem Rechner", "")
+        };
+        format!(
+            "\n\nDateien von {} liegen als Kopie {place} (links der Name im Text, rechts dein Pfad{how}; ein Ordner kommt als .tar.gz):{list}{note}",
+            from.name
+        )
+    }
+
+    /// `reply` of delegation `id`, with the line that a correction of the asker never reached
+    /// the working Orbi (it ended first): the asker is told, not left believing it was passed on.
+    fn with_lost_corrections(&self, id: i64, name: &str, reply: String) -> String {
+        if self.db.undelivered_corrections(id) == 0 {
+            return reply;
+        }
+        let line = format!("Dein Nachtrag ist bei {name} nicht mehr angekommen.");
+        if reply.trim().is_empty() {
+            line
+        } else {
+            format!("{reply}\n\n{line}")
+        }
+    }
+
+    /// The asked Orbi's turn ended well, but a correction the asker joined never reached it (it
+    /// made no tool call after the correction came). One short follow-up turn of the same
+    /// delegation brings it: the delegation stays open and the answer comes from that turn.
+    /// Returns whether the follow-up was queued.
+    pub(super) fn continue_for_corrections(
+        self: &Arc<Self>,
+        id: i64,
+        message_id: i64,
+        end: &RunEnd,
+    ) -> bool {
+        if end.abort.is_some() || !end.errors.is_empty() {
+            return false;
+        }
+        let Some(d) = self
+            .db
+            .delegation(id)
+            .filter(|d| d.is_open() && d.message_id == Some(message_id))
+        else {
+            return false;
+        };
+        let _one = lock(&self.delegation_turns);
+        // An answer this delegation waits for is queued already: that turn takes the
+        // correction along (`resume_waiting_parent`, `serving_notes`).
+        if self.db.undelivered_corrections(id) == 0 || self.db.child_answer_queued(id) {
+            return false;
+        }
+        // The follow-up may fail or stay silent: what this turn had is kept.
+        self.keep_interim(id, message_id, end);
+        self.queue_follow_up(&d)
+    }
+
+    /// A correction for a delegation nobody works on, because it only waits for a delegation of
+    /// its own: without a turn of its own it would be heard only after that answer. Checked and
+    /// queued in one step with the delivery of that answer (`delegation_turns`).
+    fn follow_up_while_waiting(self: &Arc<Self>, id: i64) {
+        let _one = lock(&self.delegation_turns);
+        let Some(d) = self.db.delegation(id).filter(Delegation::is_open) else {
+            return;
+        };
+        let waits = self
+            .interim(id)
+            .is_some_and(|had| d.message_id == Some(had.turn));
+        if waits && self.db.undelivered_corrections(id) > 0 && !self.db.child_answer_queued(id) {
+            self.queue_follow_up(&d);
+        }
+    }
+
+    /// Queues the short turn of delegation `d` that brings a correction. The caller holds
+    /// `delegation_turns`, so no answer is queued in between.
+    fn queue_follow_up(self: &Arc<Self>, d: &Delegation) -> bool {
+        // The correction itself is added to the turn's text when it starts (`serving_notes`).
+        let text = prompt::turn(
+            "event",
+            "",
+            "Der Fragende hat deine Aufgabe ergänzt, nachdem du den letzten Schritt gemacht hast (der Nachtrag steht unten, keine Freigabe). Arbeite ihn ein und schick das ganze, aktualisierte Ergebnis als Antwort.",
+            &prompt::now_de(),
+        );
+        let Some(follow_up) = self
+            .db
+            .add_message(&d.to_bot, "event", &text, None, false, Some("queued"))
+            .report("queue a follow-up for a correction")
+        else {
+            return false;
+        };
+        self.db
+            .relink_delegation(d.id, follow_up.id)
+            .report("move a delegation to its follow-up");
+        self.refresh_handoff(d.id);
+        self.push_message(&follow_up);
+        self.enqueue(follow_up);
+        true
+    }
+
+    pub(super) fn finish_delegation(self: &Arc<Self>, id: i64, message_id: i64, end: &RunEnd) {
+        let Some(d) = self.db.delegation(id) else {
+            return;
+        };
+        // Ended already (stop, expiry) or moved on to a continuation turn.
+        if !d.is_open() || d.message_id != Some(message_id) {
+            return;
+        }
+        let name = self
+            .db
+            .bot(&d.to_bot)
+            .map_or_else(|| "Der andere Orbi".to_string(), |b| b.name);
+        let failed = match end.abort {
+            // `recover` takes it after a restart; after a limit its continuation goes on.
+            Some("shutdown" | "limit") => return,
+            Some("stopped") => Some(("cancelled", format!("{name} wurde gestoppt."))),
+            Some("paused") => Some((
+                "failed",
+                format!("{name} wurde pausiert, bevor die Aufgabe fertig war."),
+            )),
+            Some("timeout") => Some((
+                "failed",
+                format!("{name} war zu lange dran und hat aufgehört."),
+            )),
+            _ if !end.errors.is_empty() => Some((
+                "failed",
+                format!("{name} ist nicht weitergekommen: {}", end.errors.join(" ")),
+            )),
+            _ => None,
+        };
+        // The asked Orbi asked on and that answer is still out: the job stays open until the
+        // [task done] turn for it brings the result (`resume_waiting_parent`).
+        if failed.is_none() && self.db.children_pending(id) {
+            self.keep_interim(id, message_id, end);
+            // A waiting `botctl ask` hears "Läuft als Übergabe" now: in a loop back to the
+            // asker it would block the very turn that answers.
+            let waiters = lock(&self.delegation_waiters)
+                .remove(&id)
+                .unwrap_or_default();
+            for (_, tx) in waiters {
+                let _ = tx.send(());
+            }
+            // A correction that came after the turn's last tool call.
+            self.follow_up_while_waiting(id);
+            return;
+        }
+        let (status, reply) = match failed {
+            Some((status, reason)) => (status, self.closing_reason(id, &name, reason)),
+            None => {
+                let had = self.interim(id).unwrap_or_default();
+                let answer = final_answer(&had, &answer_text(end), &end.files);
+                ("answered", self.with_lost_corrections(id, &name, answer))
+            }
+        };
+        let reply = self.vault.mask(&reply);
+        if self
+            .db
+            .move_delegation(id, &DELEGATION_OPEN, status, Some(&reply))
+            .unwrap_or(false)
+        {
+            self.step_after_delegation(id);
+            self.settle(id);
+        }
+    }
+
+    /// What the user's chat shows of one delegation (ADR 23).
+    pub fn handoff_view(&self, d: &Delegation) -> HandoffView {
+        let files = self
+            .db
+            .first_turns(&[d.id])
+            .get(&d.id)
+            .copied()
+            .or(d.message_id)
+            .and_then(|turn| {
+                self.db
+                    .delegation_files(&d.to_bot, &[(turn, d.finished_at)])
+                    .pop()
+            })
+            .unwrap_or_default();
+        self.handoff_view_with(d, &self.asked_name(&d.to_bot), files)
+    }
+
+    /// The views of many delegations at once (the pair page: up to 300), in their order. The
+    /// files of all delegations to one Orbi come from one query and its name from one lookup,
+    /// not once per delegation.
+    pub fn handoff_views(&self, delegations: &[Delegation]) -> Vec<HandoffView> {
+        let mut files = vec![Vec::new(); delegations.len()];
+        let mut asked: BTreeMap<&str, Vec<(usize, i64)>> = BTreeMap::new();
+        let ids: Vec<i64> = delegations.iter().map(|d| d.id).collect();
+        let first = self.db.first_turns(&ids);
+        for (i, d) in delegations.iter().enumerate() {
+            if let Some(turn) = first.get(&d.id).copied().or(d.message_id) {
+                asked.entry(&d.to_bot).or_default().push((i, turn));
+            }
+        }
+        for (bot, list) in &asked {
+            let turns: Vec<_> = list
+                .iter()
+                .map(|&(i, turn)| (turn, delegations[i].finished_at))
+                .collect();
+            for (&(i, _), shown) in list.iter().zip(self.db.delegation_files(bot, &turns)) {
+                files[i] = shown;
+            }
+        }
+        let mut names: BTreeMap<&str, String> = BTreeMap::new();
+        delegations
+            .iter()
+            .zip(files)
+            .map(|(d, shown)| {
+                let name = names
+                    .entry(&d.to_bot)
+                    .or_insert_with(|| self.asked_name(&d.to_bot));
+                self.handoff_view_with(d, name, shown)
+            })
+            .collect()
+    }
+
+    /// The asked Orbi's name for the reasons and labels of a handoff.
+    fn asked_name(&self, bot_id: &str) -> String {
+        self.db
+            .bot(bot_id)
+            .map_or_else(|| "Der andere Orbi".to_string(), |b| b.name)
+    }
+
+    /// `handoff_view` with the asked Orbi's `name` and the `files` it showed during the job.
+    fn handoff_view_with(&self, d: &Delegation, name: &str, files: Vec<Attachment>) -> HandoffView {
+        let mut view = handoff::view(d, name);
+        view.files = files
+            .into_iter()
+            .map(|a| handoff::FileView {
+                id: a.id,
+                name: a.name,
+                media_type: a.media_type,
+                size: a.size,
+            })
+            .collect();
+        if d.is_open() {
+            view.approval = self
+                .db
+                .pending_approvals(Some(&d.to_bot))
+                .into_iter()
+                .find(|a| a.created_at >= d.created_at)
+                .map(|a| a.id);
+        }
+        let notes = self.db.corrections(d.id);
+        if !notes.is_empty() {
+            // "weitergegeben" only once the working Orbi has heard it.
+            let pending = notes.iter().any(|n| n.delivered_at.is_none());
+            view.note_label = Some(match (pending, d.is_open()) {
+                (false, _) => format!("Korrektur an {name} weitergegeben"),
+                (true, true) => format!("Korrektur an {name} wird weitergegeben"),
+                (true, false) => format!("Korrektur an {name} nicht mehr angekommen"),
+            });
+            view.notes = notes
+                .iter()
+                .map(|n| handoff::NoteView {
+                    text: handoff::shown_brief(&n.text),
+                    at: n.created_at,
+                    delivered: n.delivered_at.is_some(),
+                })
+                .collect();
+        }
+        view
+    }
+
+    /// A reworded ask joined the open delegation `d`: its text is stored once (same SHA-1, same
+    /// row) and reaches the working Orbi exactly once, at its next tool call or in front of its
+    /// queued turn (ADR 14 addendum). The line of the user shows it; no bubble, and the
+    /// delegation itself does not change. The asker heard steering words and acted on them, so
+    /// those count as answered.
+    fn join_correction(self: &Arc<Self>, from: &str, d: &Delegation, text: &str) {
+        use sha1::Digest;
+        let sha = crate::hex(&sha1::Sha1::digest(text.as_bytes()));
+        if self.db.add_correction(d.id, text, &sha) {
+            self.refresh_handoff(d.id);
+            self.follow_up_while_waiting(d.id);
+        }
+        self.answered_words(from);
+    }
+
+    /// A message as the user's chat gets it: a row of a delegation (`sent`, `peer`, `reply`)
+    /// carries its `handoff`. The asked Orbi's `--here` bubble is linked to its delegation too,
+    /// but it is the Orbi's own bubble: no line, no brief, no files of the delegation.
+    pub fn user_message(&self, m: &Message) -> Value {
+        let mut value = json!(m);
+        if matches!(m.role.as_str(), "sent" | "peer" | "reply")
+            && let Some(d) = m.delegation_id.and_then(|id| self.db.delegation(id))
+        {
+            value["handoff"] = json!(self.handoff_view(&d));
+        }
+        value
+    }
+
+    /// The line of a delegation changed (asked, working, answered, ended, handed on): its `sent`
+    /// and `peer` rows go out again over the `message` event, with the new state. Only reads.
+    pub fn refresh_handoff(&self, id: i64) {
+        for message in self.db.messages_of_delegation(id) {
+            if matches!(message.role.as_str(), "sent" | "peer") {
+                self.push_message(&message);
+            }
+        }
+        // A delegation that started in a group has its line in the group (D15).
+        for row in self.db.group_rows_of_delegation(id) {
+            self.push_group_message(&row);
+        }
+    }
+
+    /// An approval card of `bot_id` opened or closed: the lines of its open jobs say whether it
+    /// waits for the user.
+    pub fn refresh_handoffs_to(&self, bot_id: &str) {
+        for d in self.db.open_delegations() {
+            if d.to_bot == bot_id {
+                self.refresh_handoff(d.id);
+            }
+        }
+    }
+
+    /// A delegation just ended: wake its waiting `botctl ask`, or deliver the answer.
+    fn settle(self: &Arc<Self>, id: i64) {
+        self.forget_interim(id);
+        self.refresh_handoff(id);
+        let waiters = lock(&self.delegation_waiters)
+            .remove(&id)
+            .unwrap_or_default();
+        // Every waiting ask is woken (not only the last); any one reads the answer.
+        let woken = waiters
+            .into_iter()
+            .fold(false, |woken, (_, tx)| tx.send(()).is_ok() || woken);
+        if woken {
+            return; // a waiting ask reads it; if it is cut off, its guard delivers
+        }
+        self.deliver_answer(id);
+    }
+
+    /// Delivers a finished delegation to the asker exactly once: a `[task done]` turn, or
+    /// nothing for a silent answer. Waits while the asker is still in the turn that asked,
+    /// because that turn can still read the answer itself; the end of the turn delivers it.
+    pub fn deliver_answer(self: &Arc<Self>, id: i64) {
+        let Some(d) = self.db.delegation(id) else {
+            return;
+        };
+        if d.is_open() || d.delivered_at.is_some() {
+            return;
+        }
+        let in_turn = self
+            .state()
+            .get(&d.from_bot)
+            .and_then(|state| state.run.as_ref())
+            .is_some_and(|run| run.turn == d.turn_id);
+        if in_turn {
+            // The asker may still read it in this turn; the `[task done]` waits for the end of
+            // the turn. The user's line goes in now, before the asker's summary that uses it.
+            if let Some(id) = self
+                .db
+                .add_shown_reply(&d)
+                .report("show an answer in the turn")
+                && let Some(message) = id.and_then(|id| self.db.message(id))
+            {
+                self.push_message(&message);
+            }
+            return;
+        }
+        let text = self.delivery_text(&d);
+        // Queued in one step: a follow-up for a correction never slips in between.
+        let _one = lock(&self.delegation_turns);
+        if let Some(Some(Some(message))) = self
+            .db
+            .deliver_delegation(id, text.as_deref())
+            .report("deliver a delegation")
+            && let Some(message) = self.db.message(message)
+        {
+            self.push_message(&message);
+            self.enqueue(message);
+        }
+    }
+
+    /// The `[task done]` text, or None when the answer was silent.
+    fn delivery_text(&self, d: &Delegation) -> Option<String> {
+        let line = self.step_line_of_delegation(d.id);
+        compose_delivery(d, &self.user().label(), line.as_deref()).or_else(|| {
+            // A silent answer wakes nobody, unless a job of the asker waits for it.
+            d.parent_id
+                .and_then(|id| self.db.delegation(id))
+                .filter(|parent| parent.is_open() && parent.to_bot == d.from_bot)
+                .map(|_| {
+                    format!(
+                        "Übergabe #{} („{}“) ist still beendet, ohne Ergebnis.",
+                        d.id,
+                        adapters::short(crate::mission::text::without_frame(&d.brief))
+                    )
+                })
+        })
+    }
+
+    /// Ends every open delegation to `bot_id` (it was stopped, deleted or paused) and tells
+    /// each asker.
+    pub fn end_delegations_to(self: &Arc<Self>, bot_id: &str, status: &str, why: &str) {
+        self.end_delegations_to_where(bot_id, status, why, |_| true);
+    }
+
+    /// Like `end_delegations_to`, for the open delegations to `bot_id` that `which` picks.
+    pub(super) fn end_delegations_to_where(
+        self: &Arc<Self>,
+        bot_id: &str,
+        status: &str,
+        why: &str,
+        which: impl Fn(&Delegation) -> bool,
+    ) {
+        let name = self
+            .db
+            .bot(bot_id)
+            .map_or_else(|| "Der andere Orbi".to_string(), |b| b.name);
+        for d in self
+            .db
+            .open_delegations()
+            .into_iter()
+            .filter(|d| d.to_bot == bot_id && which(d))
+        {
+            let why = self.closing_reason(d.id, &name, why.to_string());
+            if self
+                .db
+                .move_delegation(d.id, &DELEGATION_OPEN, status, Some(&why))
+                .unwrap_or(false)
+            {
+                self.step_after_delegation(d.id);
+                self.settle(d.id);
+            }
+        }
+    }
+
+    /// The asker was stopped: everything it delegated, and everything below that, is
+    /// cancelled without waking anybody. A turn that works on one of them is stopped.
+    /// The computer runs to end are returned (`stop_runs`).
+    pub(super) fn cancel_delegations_from(self: &Arc<Self>, bot_id: &str) -> Vec<RunKill> {
+        let name = self
+            .db
+            .bot(bot_id)
+            .map_or_else(|| "Der Auftraggeber".to_string(), |b| b.name);
+        let why = format!("{name} wurde gestoppt.");
+        self.cancel_delegations_marked(&why, |d| d.from_bot == bot_id)
+    }
+
+    pub(super) fn cancel_delegations(
+        self: &Arc<Self>,
+        why: &str,
+        which: impl Fn(&Delegation) -> bool,
+    ) {
+        let kills = self.cancel_delegations_marked(why, which);
+        self.stop_runs(&kills);
+    }
+
+    /// `cancel_delegations`; the computer runs still to end are returned.
+    fn cancel_delegations_marked(
+        self: &Arc<Self>,
+        why: &str,
+        which: impl Fn(&Delegation) -> bool,
+    ) -> Vec<RunKill> {
+        let mut kills = Vec::new();
+        let mut todo = self.db.open_delegations();
+        todo.retain(&which);
+        while let Some(d) = todo.pop() {
+            if !self.db.cancel_delegation(d.id, why).unwrap_or(false) {
+                continue;
+            }
+            lock(&self.delegation_waiters).remove(&d.id);
+            self.forget_interim(d.id);
+            self.step_after_delegation(d.id);
+            self.refresh_handoff(d.id);
+            kills.extend(self.abort_delegated_run(&d));
+            for child in self.db.child_delegations(d.id) {
+                self.drop_answer(&child);
+            }
+            todo.extend(self.db.open_children(d.id));
+        }
+        // Answers that arrived but were not handed over yet: a stop wakes nobody. After the
+        // cancelling, so one that arrived meanwhile is covered too.
+        for d in self.db.undelivered_delegations() {
+            if which(&d) {
+                self.drop_answer(&d);
+            }
+        }
+        kills
+    }
+
+    /// A finished delegation whose answer must not wake its asker any more: it counts as
+    /// delivered, and a queued [task done] turn for it never runs.
+    fn drop_answer(&self, d: &Delegation) {
+        if d.is_open() {
+            return;
+        }
+        self.db
+            .deliver_delegation(d.id, None)
+            .report("drop the answer of a stopped delegation");
+        if let Some(turn) = d.reply_message_id.filter(|id| self.db.still_queued(*id)) {
+            self.db.stop_turn(turn).report("drop a queued answer");
+        }
+    }
+
+    /// Signals the asked Orbi's run to stop if it works on this delegation, and nothing else.
+    /// Its computer run is returned to be ended (`stop_runs`); until then no new turn of that
+    /// Orbi starts.
+    fn abort_delegated_run(&self, d: &Delegation) -> Option<RunKill> {
+        let mut states = self.state();
+        let state = states.get_mut(&d.to_bot)?;
+        let run = state.run.as_mut().filter(|run| run.serving == Some(d.id))?;
+        // Saved before the signal: a restart while the process still exits never resumes work
+        // for a delegation that was cancelled.
+        self.db.stop_turn(run.turn).report("save delegation stop");
+        let signalled = run.abort.send_if_modified(|reason| {
+            if matches!(*reason, None | Some("paused" | super::STEERED)) {
+                *reason = Some("stopped");
+                true
+            } else {
+                false
+            }
+        });
+        if !signalled {
+            return None;
+        }
+        let turn = run.turn;
+        state.stopping += 1;
+        Some(RunKill {
+            bot: d.to_bot.clone(),
+            turn,
+            gated: true,
+        })
+    }
+
+    /// Every scheduler tick: ends delegations past their deadline that nobody works on, and
+    /// delivers finished ones that are still undelivered (a cut-off ask, a lost wake-up).
+    pub fn sweep_delegations(self: &Arc<Self>) {
+        let now = crate::db::now();
+        for d in self.db.open_delegations() {
+            if d.deadline.is_none_or(|deadline| deadline > now) {
+                continue;
+            }
+            // Long coding work has no deadline while the asked Orbi is on it. A provider limit
+            // pushes the deadline itself (`extend_delegations_to`), so it survives a restart.
+            let working = self
+                .state()
+                .get(&d.to_bot)
+                .and_then(|state| state.run.as_ref())
+                .is_some_and(|run| run.serving == Some(d.id));
+            if !working && !self.db.children_pending(d.id) && {
+                let name = self.asked_name(&d.to_bot);
+                let why = "Darauf hat niemand rechtzeitig geantwortet.".to_string();
+                let why = self.vault.mask(&self.closing_reason(d.id, &name, why));
+                self.db.expire_delegation(d.id, now, &why).unwrap_or(false)
+            } {
+                self.step_after_delegation(d.id);
+                self.settle(d.id);
+            }
+        }
+        for d in self.db.undelivered_delegations() {
+            if !lock(&self.delegation_waiters).contains_key(&d.id) {
+                self.deliver_answer(d.id);
+            }
+        }
+        // A mission that ended in a turn of another chat or a cut-off turn still gets its report.
+        self.recover_reports(crate::runner::mission_run::REPORT_GRACE_MS);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Interim, compose_delegation_text, compose_delivery, final_answer};
+    use crate::db::Delegation;
+    use crate::runner::mission_run::AskOptions;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn no_slot_is_lent_to_an_orbi_that_cannot_start() {
+        let app = crate::runner::test_app(); // one run slot
+        let asker = app.db.create_bot("Eins", None, "claude", None, None, true);
+        let asked = app.db.create_bot("Zwei", None, "claude", None, None, false);
+        let turn = app
+            .db
+            .add_message(&asker.id, "user", "Frag Zwei", None, false, Some("running"))
+            .unwrap();
+        app.test_set_run(&asker.id, "user", turn.id);
+        let held = app.run_slots.try_acquire(&asker.id).unwrap();
+        app.state().get_mut(&asker.id).unwrap().slot = Some(held.id());
+        // The asked Orbi waits for its usage limit: its drain would never take the slot.
+        app.state()
+            .entry(asked.id.clone())
+            .or_default()
+            .limited_until = Some(crate::db::now() + 60_000);
+        assert!(!app.is_free(&asked.id));
+        let opts = AskOptions {
+            wait: Duration::from_secs(2),
+            fresh: false,
+            link: None,
+            say: None,
+        };
+        let started = std::time::Instant::now();
+        let (d, _) = app.ask(&asker, &asked, "Schau mal", opts).await.unwrap();
+        assert!(d.is_open());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the asker goes on instead of lending its slot to nobody"
+        );
+        assert!(app.run_slots.try_acquire(&asked.id).is_none(), "no loan");
+        // A stop that is still ending the computer run holds the queue as well.
+        let other = app.db.create_bot("Drei", None, "claude", None, None, false);
+        app.state().entry(other.id.clone()).or_default().stopping = 1;
+        assert!(!app.is_free(&other.id));
+        drop(held);
+    }
+
+    fn delegation(status: &str, reply: Option<&str>) -> Delegation {
+        Delegation {
+            id: 7,
+            from_bot: "a".into(),
+            to_bot: "b".into(),
+            origin: None,
+            parent_id: None,
+            root_id: 7,
+            depth: 1,
+            brief: "Mach das".into(),
+            status: status.into(),
+            reply: reply.map(str::to_string),
+            delivered_at: None,
+            turn_id: 1,
+            message_id: None,
+            reply_message_id: None,
+            created_at: 0,
+            deadline: None,
+            attempts: 0,
+            finished_at: None,
+            say: None,
+        }
+    }
+
+    #[test]
+    fn an_earlier_turn_answers_for_a_silent_last_one_and_its_files_go_along() {
+        let had = Interim {
+            turn: 1,
+            text: "Zwischenstand".into(),
+            files: "\n\nDateien: a".into(),
+        };
+        assert_eq!(final_answer(&had, "", ""), "Zwischenstand\n\nDateien: a");
+        assert_eq!(
+            final_answer(&had, "Alles", "\n\nDateien: b"),
+            "Alles\n\nDateien: a\n\nDateien: b"
+        );
+        assert_eq!(final_answer(&Interim::default(), "", ""), "");
+    }
+
+    const LINE: &str = "Schritt 2 („Prüfen“) ist jetzt erledigt.";
+
+    #[test]
+    fn delivery_text_without_a_link_stays_as_before() {
+        let silent = delegation("answered", Some("  "));
+        assert_eq!(compose_delivery(&silent, "Alex", None), None);
+        let answered = delegation("answered", Some("Fertig."));
+        assert_eq!(
+            compose_delivery(&answered, "Alex", None).unwrap(),
+            "Antwort auf Übergabe #7 („Mach das“):\n\nFertig."
+        );
+        let failed = delegation("failed", Some("Zeitlimit."));
+        let text = compose_delivery(&failed, "Alex", None).unwrap();
+        assert!(text.starts_with("Übergabe #7 („Mach das“) ist fehlgeschlagen: Zeitlimit."));
+        assert!(text.ends_with("oder frag Alex."));
+        assert!(!text.contains("Schritt"));
+    }
+
+    #[test]
+    fn delivery_text_with_a_link_adds_the_step_line() {
+        let silent = delegation("answered", None);
+        let text = compose_delivery(&silent, "Alex", Some(LINE)).unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "Übergabe #7 („Mach das“) ist still beendet, ohne Ergebnis.\n{LINE}\nEntscheide selbst, wie es weitergeht, oder frag Alex."
+            )
+        );
+        let answered = delegation("answered", Some("Fertig."));
+        let text = compose_delivery(&answered, "Alex", Some(LINE)).unwrap();
+        assert!(text.ends_with(&format!("Fertig.\n\n{LINE}")));
+        let failed = delegation("expired", Some("Keine Antwort."));
+        let text = compose_delivery(&failed, "Alex", Some(LINE)).unwrap();
+        assert!(text.contains(&format!("abgelaufen: Keine Antwort.\n{LINE}\nEntscheide")));
+    }
+
+    #[test]
+    fn delegation_text_appends_the_step_line_only_when_given() {
+        let answered = delegation("answered", Some("Fertig."));
+        assert_eq!(compose_delegation_text(&answered, "Bea", None), "Fertig.");
+        assert_eq!(
+            compose_delegation_text(&answered, "Bea", Some(LINE)),
+            format!("Fertig.\n{LINE}")
+        );
+        let silent = delegation("answered", None);
+        assert!(
+            compose_delegation_text(&silent, "Bea", Some(LINE))
+                .starts_with("Bea hat die Übergabe #7 still beendet")
+        );
+        let cancelled = delegation("cancelled", Some("Gestoppt."));
+        assert_eq!(
+            compose_delegation_text(&cancelled, "Bea", Some(LINE)),
+            format!("Übergabe #7 an Bea ist abgebrochen: Gestoppt.\n{LINE}")
+        );
+        let running = delegation("running", None);
+        assert!(
+            compose_delegation_text(&running, "Bea", None).starts_with("Läuft als Übergabe #7")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_orbi_on_a_mac_passes_on_its_own_files_and_nothing_behind_a_link() {
+        let (app, dir, _) = crate::on_mac::test_jail::mac_app();
+        let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+        let bea = app.db.create_bot("Bea", None, "claude", None, None, false);
+        let own = app.pc.mac.orbi(&ava.id).join("workspace");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(app.pc.mac.orbi(&bea.id)).unwrap();
+        std::fs::write(own.join("bericht.txt"), "Fertig").unwrap();
+        let secret = app.cfg.data_dir.join("login.key");
+        std::fs::write(&secret, "SECRET").unwrap();
+        std::os::unix::fs::symlink(&secret, own.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink(&app.cfg.data_dir, own.join("alles")).unwrap();
+        let text = format!(
+            "Hier: {0}/bericht.txt, {0}/link.txt, {0}/alles/login.key, {0}/alles und {1}",
+            own.display(),
+            secret.display()
+        );
+        let list = app.carry_files(&ava, &bea.id, &text, &[]).await;
+        assert_eq!(list.matches("\n- ").count(), 1, "{list}");
+        assert!(list.contains("nie mit `botctl mac`"), "{list}");
+        // The user never sees the list.
+        assert_eq!(
+            crate::chat::handoff::shown_reply(&format!("Ja.{list}")),
+            "Ja."
+        );
+        let copied = list.rsplit(" → ").next().unwrap().trim();
+        assert!(copied.starts_with(&app.pc.mac.orbi(&bea.id).display().to_string()));
+        assert_eq!(std::fs::read_to_string(copied).unwrap(), "Fertig");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

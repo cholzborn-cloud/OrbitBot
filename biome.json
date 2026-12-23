@@ -1,0 +1,28 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    "includes": [
+      "crates/server/assets/**",
+      "apps/macos/ui/**",
+      "tests/web/**",
+      "*.config.js",
+      "!**/novnc.min.js",
+      "!**/orbicore.js",
+      "!**/*.svg"
+    ]
+  },
+  "formatter": { "enabled": false },
+  "assist": { "enabled": false },
+  "linter": {
+    "enabled": true,
+    "domains": { "qwik": "none" },
+    "rules": {
+      "preset": "recommended",
+      "style": { "noDescendingSpecificity": "off" },
+      "complexity": { "noImportantStyles": "off" },
+      "correctness": { "noUndeclaredVariables": "error" },
+      "suspicious": { "useIterableCallbackReturn": "off" }
+    }
+  }
+}

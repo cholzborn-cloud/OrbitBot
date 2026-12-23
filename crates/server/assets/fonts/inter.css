@@ -1,0 +1,8 @@
+/* Inter 4 variable font (SIL Open Font License 1.1, see /assets/fonts/INTER-OFL-1.1.txt). */
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/assets/fonts/InterVariable.woff2') format('woff2');
+}

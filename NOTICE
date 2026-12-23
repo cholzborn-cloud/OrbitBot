@@ -1,0 +1,90 @@
+OrbitBot
+Copyright 2026 The OrbitBot Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The server structure is adapted from superbot (https://github.com/davidondrej/superbot),
+licensed under the MIT License:
+
+    MIT License
+
+    Copyright (c) 2026 David Ondrej
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+The web UI bundles the Inter typeface (crates/server/assets/fonts/InterVariable.woff2),
+Copyright (c) 2016 The Inter Project Authors, licensed under the SIL Open Font License 1.1
+(crates/server/assets/fonts/INTER-OFL-1.1.txt).
+
+The Orbis are drawn by the engine of Avatar Lab (@bible-strong/avatar-core,
+https://github.com/smontlouis/bible-strong-avatar-lab), Copyright (c) 2026 Stéphane Montlouis-Calixte
+and contributors, licensed under the MIT License. It is bundled in crates/server/assets/orbicore.js and
+apps/macos/ui/orbicore.js. Ten of the figures (the round one, Strobi, Freddy, Citrus, Nova, Sunee, Kirby,
+Cloudee, Cubee, Onee) started from characters of its Studio. Its README says that exported characters and
+pictures carry no license obligation.
+
+The macOS app bundles Cua Driver 0.59.5 (https://github.com/trycua/cua), Copyright (c) 2025
+Cua AI, Inc., licensed under the MIT License (apps/macos/licenses/cua-driver-LICENSE.md). The licences
+of the parts in it are in apps/macos/licenses/cua-driver-THIRD-PARTY.txt; six of them (uniffi and
+uniffi_*) are under the Mozilla Public License 2.0. It is downloaded and hash-checked by
+apps/macos/fetch-cua-driver.sh and not stored in this repository.
+
+The web UI bundles noVNC 1.6.0 (https://github.com/novnc/noVNC), Copyright (C) 2022 The noVNC
+authors, licensed under the Mozilla Public License 2.0 (crates/server/assets/novnc.min.js, with
+crates/server/assets/NOVNC-LICENSE.txt and NOVNC-MPL-2.0.txt). It contains pako, Copyright (C)
+2014-2016 Vitaly Puzrin (MIT), and DES code by Dave Zimmerman and Jef Poskanzer; their licence texts
+are in THIRD-PARTY-NOTICES. The file is minified; its source is
+https://github.com/novnc/noVNC/tree/v1.6.0.
+
+The web and macOS interfaces use Gravity UI Icons (https://github.com/gravity-ui/icons),
+licensed under MIT. The license is included in crates/server/assets/GRAVITY-UI-LICENSE.txt
+and apps/macos/ui/GRAVITY-UI-LICENSE.txt.
+
+The brand marks in the chat cards (crates/server/assets/core/brand-marks.js) are copied from
+Simple Icons 16.40.0 (https://github.com/simple-icons/simple-icons, commit
+e3b386971d784df2da5144b592cdda58c4fb1c75), released under CC0 1.0. The marks remain trademarks
+of their owners; OrbitBot shows them only to name the brand of a flight, shop, parcel or card.
+
+The names and logos of the programs and services OrbitBot works with (Claude Code, Codex, Cursor,
+Antigravity, Gmail, Google Calendar, Google Drive, Notion, Slack, GitHub, Composio and the makers of the
+models, crates/server/assets/core/icons.js) are trademarks of their owners. They are not covered by
+OrbitBot's licence. OrbitBot shows them only to name that program or service and is not affiliated with,
+endorsed or sponsored by their owners.
+
+The look of the web and macOS interfaces is rebuilt after HeroUI Pro (https://heroui.com), used
+with the permission of its owners. No HeroUI source code is included (see docs/adr/0019-heroui-pro-rebuild.md).
+
+The programs contain Rust packages from crates.io under their own licences. Cargo.lock and
+apps/macos/Cargo.lock name every package and version. All are permissive (MIT, Apache-2.0, BSD, ISC,
+Zlib, Unicode-3.0, CDLA-Permissive-2.0 and similar), except four in the macOS app under the Mozilla
+Public License 2.0: cssparser, dtoa-short, option-ext and selectors (and cssparser-macros, used only to
+build it). They are used unchanged; their source is on https://crates.io. The licence texts of the
+linked packages are in THIRD-PARTY-NOTICES, written by share/release/third-party-notices.py. That file,
+this one and LICENSE are also in OrbitBot.app/Contents/Resources/licenses and in the server packages,
+with the notices of the Rust standard library (rust-standard-library.html).
+
+A server downloads further programs itself when it is set up or used; they are not part of OrbitBot and
+keep their own terms: the Debian packages and the browser in the containers, Claude Code, Codex, Cursor
+and Antigravity, and for speech the models Parakeet TDT 0.6B v3 by NVIDIA (CC BY 4.0,
+https://creativecommons.org/licenses/by/4.0/) and Whisper base by OpenAI (Apache-2.0).
+
+Maps show data of OpenStreetMap contributors (ODbL) through OpenFreeMap. Weather comes from Open-Meteo
+(https://open-meteo.com, CC BY 4.0) and, through Bright Sky, from Deutscher Wetterdienst.
+
+The photos in design/readme/photos, which the README pictures show, are CC0 (design/readme/photos/SOURCES.md).

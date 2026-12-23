@@ -1,0 +1,54 @@
+/* The pair page (pair.js): every message two Orbis wrote to each other, like a chat. It takes the place of the chat inside .main; the
+   sidebar and the details panel stay. Colours, spacing and motion come from the tokens; the bubbles are the chat's own (.chat-bubble). */
+body.pair-open .main > :not(.pair-view) { display: none; }
+.pair-view { --pair-col: 760px; position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.pair-view[hidden] { display: none; }
+
+/* Top centre: a pill with both Orbis, like the identity pill of a chat. */
+.pair-top { position: absolute; z-index: 5; top: 0; left: 0; right: 0; height: 57px; display: flex; justify-content: center; padding: 8px 12px 0; pointer-events: none; }
+.pair-pill { display: inline-flex; align-items: center; gap: 10px; max-width: min(100%, 520px); height: 41px; padding: 0 16px 0 8px; border: 1px solid var(--linie-fein); border-radius: var(--radius-voll); background: var(--flaeche-flaeche); color: var(--text-primaer); font: var(--t-chat); letter-spacing: var(--ls); pointer-events: auto; animation: orbit-fade-in var(--orbit-dur-slow) var(--orbit-ease-out) both; }
+.pair-who { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.pair-who b { min-width: 0; overflow: hidden; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.pair-who .orbi, .pair-who .orbi svg { width: 24px; height: 24px; flex: none; }
+.pair-swap { flex: none; color: var(--text-tertiaer); }
+
+.pair-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 72px 16px 96px; scrollbar-gutter: stable both-edges; }
+.pair-column { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: var(--pair-col); margin: 0 auto; }
+.pair-time { align-self: center; margin-top: 4px; color: var(--text-tertiaer); font: var(--t-klein); letter-spacing: var(--ls); text-align: center; }
+.pair-empty { margin: 48px 0 0; color: var(--text-tertiaer); font: var(--t-klein); letter-spacing: var(--ls); text-align: center; }
+
+/* A run = consecutive bubbles of one sender: the name once above, the small orb at the bottom left, bubbles 4 px apart. All sides are Orbis, so all left. */
+.pair-run { --mention: var(--text-sekundaer); --link-accent: var(--accent-app); display: flex; align-items: flex-end; gap: 8px; min-width: 0; animation: orbit-up var(--orbit-dur-slow) var(--orbit-ease-out) both; }
+.pair-avatar { flex: none; width: 28px; height: 28px; }
+.pair-avatar .orbi, .pair-avatar .orbi svg { width: 28px; height: 28px; }
+.pair-col { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; max-width: min(640px, calc(100% - 36px)); }
+/* The sender's colour, as in its chat: its name and the links in its bubbles (a white Orbi's links take the app blue, like its chat). */
+.pair-run[data-color="pink"] { --mention: var(--orbi-pink-akzent); --link-accent: var(--orbi-pink-akzent); }
+.pair-run[data-color="blau"] { --mention: var(--orbi-blau-akzent); --link-accent: var(--orbi-blau-akzent); }
+.pair-run[data-color="gruen"] { --mention: var(--orbi-gruen-akzent); --link-accent: var(--orbi-gruen-akzent); }
+.pair-run[data-color="orange"] { --mention: var(--orbi-orange-akzent); --link-accent: var(--orbi-orange-akzent); }
+.pair-run[data-color="violett"] { --mention: var(--orbi-violett-akzent); --link-accent: var(--orbi-violett-akzent); }
+.pair-run[data-color="himmel"] { --mention: var(--orbi-himmel-akzent); --link-accent: var(--orbi-himmel-akzent); }
+.pair-run[data-color="gelborange"] { --mention: var(--orbi-gelborange-akzent); --link-accent: var(--orbi-gelborange-akzent); }
+.pair-run[data-color="tuerkis"] { --mention: var(--orbi-tuerkis-akzent); --link-accent: var(--orbi-tuerkis-akzent); }
+.pair-run[data-color="weiss"] { --mention: var(--orbi-weiss-akzent); --link-accent: var(--accent-app); }
+.pair-run[data-color="braun"] { --mention: var(--orbi-braun-akzent); --link-accent: var(--orbi-braun-akzent); }
+.pair-run[data-color="rot"] { --mention: var(--orbi-rot-akzent); --link-accent: var(--orbi-rot-akzent); }
+.pair-run[data-color="limette"] { --mention: var(--orbi-limette-akzent); --link-accent: var(--orbi-limette-akzent); }
+.pair-run[data-color="indigo"] { --mention: var(--orbi-indigo-akzent); --link-accent: var(--orbi-indigo-akzent); }
+.pair-run[data-color="fuchsia"] { --mention: var(--orbi-fuchsia-akzent); --link-accent: var(--orbi-fuchsia-akzent); }
+.pair-run[data-color="grau"] { --mention: var(--orbi-grau-akzent); --link-accent: var(--orbi-grau-akzent); }
+.pair-name { padding-inline: 4px; color: color-mix(in srgb, var(--mention) 78%, var(--text-primaer)); font: var(--t-klein); font-weight: 500; letter-spacing: var(--ls); }
+.pair-entry { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; max-width: 100%; }
+.pair-files { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.pair-pending { padding-inline: 4px; color: var(--text-tertiaer); font: var(--t-mini); letter-spacing: var(--ls); }
+
+/* A job without an answer yet (or at all): one quiet centred line, the way the chat says it. */
+.pair-status { align-self: center; max-width: 80%; color: var(--text-tertiaer); font: var(--t-klein); letter-spacing: var(--ls); text-align: center; overflow-wrap: anywhere; }
+.pair-approval { color: var(--text-sekundaer); text-decoration: underline; text-underline-offset: 2px; }
+.pair-approval:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 2px; border-radius: var(--radius-klein, 6px); }
+
+/* Bottom centre: the way back. */
+.pair-foot { position: absolute; z-index: 5; left: 0; right: 0; bottom: 0; display: flex; justify-content: center; padding: 0 12px 24px; pointer-events: none; }
+.pair-foot > .btn { pointer-events: auto; background: var(--flaeche-erhoeht); }
+.pair-foot > .btn:hover { background: color-mix(in oklab, var(--flaeche-erhoeht) 92%, var(--text-primaer)); }

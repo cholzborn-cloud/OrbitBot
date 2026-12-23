@@ -1,0 +1,82 @@
+/* HeroUI Pro Chat Source (ADR 19), measured on the live HeroUI docs: 24 px pill chip (1 px border,
+   default fill, 12 px text at 86 % foreground), 16 px logo or first-letter fallback, a 320 px hover
+   preview in the shared popover (core/heroui.css), and the ChatSources disclosure with stacked
+   favicons, a turning chevron and a "+N more" chip. Inline-only chip: it can sit inside a paragraph. */
+.chat-source, .chat-source__trigger { display: inline-flex; align-items: center; max-width: 100%; height: calc(var(--spacing) * 6); vertical-align: middle; }
+.chat-source[hidden] { display: none; }
+.chat-source__trigger-link {
+  gap: var(--spacing); padding-inline: var(--spacing) calc(var(--spacing) * 2); border: 1px solid var(--border); border-radius: 9999px;
+  background-color: var(--default); color: color-mix(in oklab, var(--foreground) 86%, transparent);
+  font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: var(--font-weight-normal); white-space: nowrap; text-decoration: none;
+  outline: none; -webkit-tap-highlight-color: transparent;
+  transition: color .15s var(--ease-smooth), background-color .15s var(--ease-smooth), border-color .15s var(--ease-smooth), box-shadow .15s var(--ease-out);
+}
+a.chat-source__trigger-link { cursor: var(--cursor-interactive); }
+@media (hover: hover) { a.chat-source__trigger-link:hover, a.chat-source__trigger-link[data-hovered="true"] { background-color: var(--default-hover); } }
+.chat-source__trigger-link:focus-visible, .chat-source__trigger-link[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.chat-source__icon, .chat-source__document-icon { flex-shrink: 0; width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); object-fit: contain; }
+span.chat-source__icon { display: inline-grid; place-items: center; color: inherit; }
+span.chat-source__icon > svg, span.chat-source__icon > img { width: 100%; height: 100%; }
+.chat-source__document-icon { color: var(--muted); }
+.chat-source__icon-fallback {
+  display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4);
+  border-radius: 9999px; background-color: var(--default); color: var(--muted);
+  font-size: 10px; line-height: 1; font-weight: var(--font-weight-medium); text-transform: uppercase;
+}
+.chat-source__trigger-link .chat-source__icon-fallback { background-color: var(--surface); }
+/* In a chat bubble the link chip is the same soft chip as the file chip: globe, text, no border (core/markdown.css). */
+.markdown .chat-source__trigger-link { height: 1.75em; padding-inline: calc(var(--spacing) * 1.75) calc(var(--spacing) * 2); gap: 6px; border: 0; border-radius: 8px; font-size: .9em; line-height: 1; }
+.markdown .chat-source { height: 1.75em; }
+.chat-source__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; font-weight: var(--font-weight-normal); }
+
+/* Hover preview (HeroUI Hover Card content, in the shared .popover). */
+.popover.chat-source__preview { width: calc(var(--spacing) * 80); min-width: 0; padding: calc(var(--spacing) * 3); border-radius: calc(var(--radius) * 2); }
+.chat-source__preview-link { display: flex; flex-direction: column; gap: calc(var(--spacing) * 1.5); color: var(--overlay-foreground); text-decoration: none; outline: none; }
+.chat-source__preview-header { display: flex; align-items: center; gap: calc(var(--spacing) * 1.5); min-width: 0; }
+.chat-source__preview-domain { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--foreground); font-size: var(--text-sm); line-height: var(--text-sm--line-height); }
+.chat-source__preview-title, .chat-source__preview-description { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: var(--text-sm); line-height: var(--text-sm--line-height); }
+.chat-source__preview-title { font-weight: var(--font-weight-medium); }
+.chat-source__preview-description { color: var(--muted); }
+
+/* ChatSources: grouped disclosure. */
+.chat-sources { display: flex; flex-direction: column; width: 100%; }
+.chat-sources__heading { margin: 0; font: inherit; }
+.chat-sources__trigger {
+  display: inline-flex; align-items: center; gap: calc(var(--spacing) * 2); min-height: calc(var(--spacing) * 6); padding: 0; border-radius: var(--radius);
+  background: none; color: var(--muted); font-size: var(--text-sm); line-height: var(--text-sm--line-height); text-align: start;
+  cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent; transition: color .15s var(--ease-smooth), box-shadow .15s var(--ease-out);
+}
+@media (hover: hover) { .chat-sources__trigger:hover, .chat-sources__trigger[data-hovered="true"] { color: var(--foreground); } }
+.chat-sources__trigger:focus-visible, .chat-sources__trigger[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.chat-sources__trigger-label { display: inline-flex; align-items: center; gap: calc(var(--spacing) * 2); min-width: 0; }
+.chat-sources__favicons { display: inline-flex; align-items: center; }
+.chat-sources__favicon {
+  display: inline-grid; place-items: center; width: 18px; height: 18px; overflow: hidden; border-radius: 9999px;
+  background-color: var(--surface); box-shadow: 0 0 0 1px var(--background);
+}
+.chat-sources__favicon + .chat-sources__favicon { margin-inline-start: -4px; }
+.chat-sources__favicon > :is(img, span, svg) { width: 100%; height: 100%; border-radius: 9999px; object-fit: cover; }
+.chat-sources__favicon > .chat-source__icon-fallback { font-size: 9px; }
+.chat-sources__indicator { flex-shrink: 0; width: 16px; height: 16px; transition: transform .25s var(--ease-out-quart); }
+.chat-sources[data-expanded="true"] .chat-sources__indicator { transform: rotate(180deg); }
+.chat-sources__content { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .25s var(--ease-out-quart), opacity .2s var(--ease-smooth); }
+.chat-sources[data-expanded="true"] > .chat-sources__content { grid-template-rows: 1fr; opacity: 1; }
+.chat-sources__content-body { min-height: 0; overflow: hidden; }
+.chat-sources[data-expanded="true"] .chat-sources__content-body { padding-top: calc(var(--spacing) * 2); overflow: visible; }
+.chat-sources__list { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--spacing) * 2); }
+.chat-sources__toggle {
+  display: inline-flex; align-items: center; height: calc(var(--spacing) * 6); padding-inline: calc(var(--spacing) * 2.5);
+  border: 1px solid var(--border); border-radius: 9999px; background: transparent; color: var(--muted);
+  font-size: var(--text-xs); line-height: var(--text-xs--line-height); white-space: nowrap; cursor: var(--cursor-interactive);
+  outline: none; -webkit-tap-highlight-color: transparent; transition: color .15s var(--ease-smooth), background-color .15s var(--ease-smooth), box-shadow .15s var(--ease-out);
+}
+@media (hover: hover) { .chat-sources__toggle:hover, .chat-sources__toggle[data-hovered="true"] { background-color: var(--default); color: var(--foreground); } }
+.chat-sources__toggle:focus-visible, .chat-sources__toggle[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.chat-sources__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Reduced motion: the panel and chevron change without sliding or turning. */
+html[data-motion="reduce"] :is(.chat-sources__content, .chat-sources__indicator, .chat-source__trigger-link, .chat-sources__toggle),
+[data-reduce-motion="true"] :is(.chat-sources__content, .chat-sources__indicator, .chat-source__trigger-link, .chat-sources__toggle) { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="allow"]) :is(.chat-sources__content, .chat-sources__indicator, .chat-source__trigger-link, .chat-sources__toggle) { transition: none; }
+}

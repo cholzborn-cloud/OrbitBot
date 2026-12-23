@@ -1,0 +1,289 @@
+//! Orbis that wait for the Mac (step 6 night, package B3): when `need_mac` fails in a turn that
+//! serves the user, the server remembers the Orbi and wakes it once when the Mac is back. Waiters
+//! survive a restart until they expire or the user stops the task. A child module of `runner`, so it shares its
+//! private state. The same file holds the lease that lets one Orbi at a time drive the Mac UI.
+
+use super::{App, MacWait, lock, user_origin};
+use crate::db::Report;
+use serde_json::json;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// A wait older than this is dropped: the user has moved on.
+const MAX_WAIT_MS: i64 = 6 * 60 * 60 * 1000;
+/// How long after its last call an Orbi keeps the Mac UI to itself.
+const LEASE: Duration = Duration::from_secs(60);
+/// How often one order wakes an Orbi for the Mac, at most.
+const MAX_WAKES: usize = 2;
+const WAKE: &str = "Der Mac ist wieder verbunden. Mach dort weiter, wo er gefehlt hat; Erledigtes nicht wiederholen.";
+
+impl App {
+    /// Remembers that `bot_id` waits for the Mac, when its turn serves the user (their message, a
+    /// continuation of their order). Returns whether the server will wake it.
+    pub(crate) fn wait_for_mac(&self, bot_id: &str) -> bool {
+        let (continues, turn) = {
+            let state = self.state();
+            let Some(run) = state.get(bot_id).and_then(|s| s.run.as_ref()) else {
+                return false;
+            };
+            let serves_user = user_origin(Some(&run.origin)) || run.continues.is_some();
+            if !serves_user || run.group.is_some() || run.serving.is_some() {
+                return false;
+            }
+            (run.continues, run.turn)
+        };
+        let turn = (turn > 0).then(|| self.db.message(turn)).flatten();
+        let unseen = turn.as_ref().is_some_and(super::ends_unseen);
+        // A card answer ("Erledigt", an option) is no order to quote.
+        let order = continues.or_else(|| turn.filter(|m| !m.card_answer).map(|m| m.id));
+        // A new miss starts the wait anew: an older one may be stale after newer user words.
+        let wait = MacWait {
+            order,
+            since: crate::db::now(),
+            unseen,
+        };
+        self.store_mac_wait(bot_id, wait);
+        // No reconcile here: the mission holds only at the end of the turn, so that `finish`
+        // in this very turn still finds it running.
+        true
+    }
+
+    /// The list and the saved copy change under one lock, so a restart finds the same waits.
+    fn store_mac_wait(&self, bot_id: &str, wait: MacWait) {
+        let mut waiters = lock(&self.mac_waiters);
+        self.db
+            .set_meta(&format!("mac_wait:{bot_id}"), &json!(wait).to_string())
+            .report("save Mac wait");
+        waiters.insert(bot_id.to_owned(), wait);
+    }
+
+    /// The Orbi no longer waits (stopped, paused, deleted, mission closed, Mac back): no wake-up.
+    pub(crate) fn forget_mac_wait(&self, bot_id: &str) -> bool {
+        self.forget_mac_wait_if(bot_id, None)
+    }
+
+    /// `forget_mac_wait`, with `since`: only the wait that was looked at. A newer wait of the same
+    /// Orbi, stored meanwhile by its next turn, stays. Look and removal happen under one lock.
+    fn forget_mac_wait_if(&self, bot_id: &str, since: Option<i64>) -> bool {
+        let mut waiters = lock(&self.mac_waiters);
+        if since.is_some_and(|since| waiters.get(bot_id).is_some_and(|w| w.since != since)) {
+            return false;
+        }
+        let removed = waiters.remove(bot_id).is_some();
+        if removed {
+            self.db
+                .set_meta(&format!("mac_wait:{bot_id}"), "null")
+                .report("clear Mac wait");
+        }
+        removed
+    }
+
+    /// Whether `bot_id` waits for the Mac.
+    pub(crate) fn waits_for_mac(&self, bot_id: &str) -> bool {
+        // Newer user words or an expired wait end the hold, even before the Mac is back.
+        let Some(since) = lock(&self.mac_waiters).get(bot_id).map(|wait| wait.since) else {
+            return false;
+        };
+        !self.stale_mac_wait(bot_id, since)
+    }
+
+    fn user_wrote_since(&self, bot_id: &str, since: i64) -> bool {
+        self.db
+            .last_message(bot_id, "user")
+            .is_some_and(|m| m.created_at > since)
+    }
+
+    /// Wakes every waiter once the Mac is connected again.
+    pub(crate) async fn resume_mac_waiters(self: &Arc<Self>) {
+        if lock(&self.mac_waiters).is_empty() {
+            return;
+        }
+        // Old waits and waits the user moved past go even without the Mac.
+        self.drop_stale_mac_waiters();
+        if lock(&self.mac_waiters).is_empty()
+            || !crate::mac::connected(&self.cfg.mac_socket_dir).await
+        {
+            return;
+        }
+        self.wake_mac_waiters(crate::db::now());
+    }
+
+    /// Forgets the waiters that expired or that the user wrote to since; the missions are released.
+    pub(super) fn drop_stale_mac_waiters(&self) {
+        let waiting: Vec<(String, i64)> = lock(&self.mac_waiters)
+            .iter()
+            .map(|(id, wait)| (id.clone(), wait.since))
+            .collect();
+        for (bot_id, since) in waiting {
+            if !self.stale_mac_wait(&bot_id, since) {
+                continue;
+            }
+            self.forget_mac_wait_if(&bot_id, Some(since));
+            // A newer wait keeps the mission held.
+            if !self.waits_for_mac(&bot_id) {
+                self.reconcile_mission_hold(&bot_id);
+            }
+        }
+    }
+
+    /// Whether a wait that began at `since` is over: too old, or the user wrote since.
+    fn stale_mac_wait(&self, bot_id: &str, since: i64) -> bool {
+        crate::db::now() - since > MAX_WAIT_MS || self.user_wrote_since(bot_id, since)
+    }
+
+    /// How many wake-ups of the Mac this order already got.
+    fn mac_wakes(&self, bot_id: &str, order: Option<i64>) -> usize {
+        // Without an order (a card answer) nothing ties one wait to the last: the wake-up event
+        // continues nothing, so its turn never waits again and there is no loop to cap. Counting
+        // would add up every such wake-up the Orbi ever had and leave later waits asleep.
+        let Some(order) = order else {
+            return 0;
+        };
+        self.db
+            .messages_page(bot_id, None, 200, Some(WAKE))
+            .iter()
+            .filter(|m| {
+                m.role == "event"
+                    && m.card.as_ref().and_then(|card| card["continues"].as_i64()) == Some(order)
+            })
+            .count()
+    }
+
+    /// Each waiter leaves the list; it gets one event unless the user wrote since or the wait is
+    /// too old. The event waives no approval (ADR 16): it is no message of the user.
+    pub(super) fn wake_mac_waiters(self: &Arc<Self>, now: i64) {
+        let waiters = {
+            let mut waiting = lock(&self.mac_waiters);
+            for id in waiting.keys() {
+                self.db
+                    .set_meta(&format!("mac_wait:{id}"), "null")
+                    .report("clear Mac wait");
+            }
+            std::mem::take(&mut *waiting)
+        };
+        for (bot_id, wait) in waiters {
+            let user_wrote = self.user_wrote_since(&bot_id, wait.since);
+            if !user_wrote
+                && now - wait.since <= MAX_WAIT_MS
+                && self.mac_wakes(&bot_id, wait.order) < MAX_WAKES
+            {
+                let text = crate::prompt::turn("event", "", WAKE, &crate::prompt::now_de());
+                let mut card = wait.order.map(|id| json!({ "continues": id }));
+                if wait.unseen {
+                    card.get_or_insert_with(|| json!({}))["mayBeSilent"] = json!(true);
+                }
+                if let Some(event) = self
+                    .db
+                    .add_message(
+                        &bot_id,
+                        "event",
+                        &text,
+                        card.as_ref(),
+                        false,
+                        Some("queued"),
+                    )
+                    .report("queue the wake-up after the Mac is back")
+                {
+                    self.push_message(&event);
+                    self.enqueue_at(event, false);
+                }
+            }
+            self.reconcile_mission_hold(&bot_id);
+        }
+    }
+
+    /// One Orbi at a time drives the Mac UI. `Err(holder)` when another Orbi called less than a
+    /// minute ago; otherwise `me` holds the lease from now on.
+    pub(crate) fn take_mac_ui(&self, me: &str) -> Result<(), String> {
+        let mut lease = lock(&self.mac_ui_lease);
+        if let Some((holder, at)) = lease.as_ref()
+            && holder != me
+            && at.elapsed() < LEASE
+        {
+            return Err(holder.clone());
+        }
+        *lease = Some((me.to_string(), Instant::now()));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_orbi_drives_the_mac_ui_for_a_minute_after_its_last_call() {
+        let app = super::super::test_app();
+        assert!(app.take_mac_ui("ava").is_ok());
+        assert!(app.take_mac_ui("ava").is_ok(), "the holder renews");
+        assert_eq!(app.take_mac_ui("ben"), Err("ava".to_string()));
+        // The holder's last call is over a minute old: the lease is free.
+        *lock(&app.mac_ui_lease) = Some(("ava".into(), Instant::now() - LEASE * 2));
+        assert!(app.take_mac_ui("ben").is_ok());
+        assert_eq!(app.take_mac_ui("ava"), Err("ben".to_string()));
+    }
+
+    #[test]
+    fn earlier_card_answers_never_use_up_the_wake_ups_of_a_new_one() {
+        // A card answer ("Erledigt") is no order: its wait has `order: None`. Each such wait is
+        // its own, so wake-ups of earlier ones must not count against it.
+        let app = super::super::test_app();
+        let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+        for round in 1..=4 {
+            let answer = app
+                .db
+                .add_message(&ava.id, "user", "Erledigt", None, false, Some("queued"))
+                .unwrap();
+            app.db.mark_card_answer(answer.id).unwrap();
+            let mut run = super::super::tests::idle_run();
+            run.turn = answer.id;
+            {
+                let mut all = app.state();
+                let state = all.entry(ava.id.clone()).or_default();
+                // As in a real turn: the queue is draining, so the wake-up only queues.
+                state.draining = true;
+                state.run = Some(run);
+            }
+            assert!(app.wait_for_mac(&ava.id), "round {round}");
+            assert_eq!(lock(&app.mac_waiters)[&ava.id].order, None);
+            app.wake_mac_waiters(crate::db::now());
+            let wakes = app
+                .db
+                .messages_page(&ava.id, None, 100, Some(WAKE))
+                .iter()
+                .filter(|m| m.role == "event")
+                .count();
+            assert_eq!(wakes, round, "round {round}: the server promised a wake-up");
+        }
+    }
+
+    #[test]
+    fn dropping_a_stale_wait_never_drops_a_newer_one_of_the_same_orbi() {
+        let app = super::super::test_app();
+        let now = crate::db::now();
+        let stale = MacWait {
+            order: None,
+            since: now - MAX_WAIT_MS - 1,
+            unseen: false,
+        };
+        let fresh = MacWait {
+            order: Some(7),
+            since: now,
+            unseen: false,
+        };
+        // The sweep saw the stale wait; the Orbi's next turn waits again before the removal.
+        lock(&app.mac_waiters).insert("ava".into(), stale);
+        assert!(app.stale_mac_wait("ava", stale.since));
+        app.store_mac_wait("ava", fresh);
+        assert!(!app.forget_mac_wait_if("ava", Some(stale.since)));
+        assert!(app.waits_for_mac("ava"), "the newer wait stays");
+        assert!(app.db.meta("mac_wait:ava").is_some_and(|m| m != "null"));
+        // A sweep that sees the newer wait keeps it, and the stale one of another Orbi goes.
+        lock(&app.mac_waiters).insert("ben".into(), stale);
+        app.drop_stale_mac_waiters();
+        assert!(app.waits_for_mac("ava"));
+        assert!(!lock(&app.mac_waiters).contains_key("ben"));
+        assert!(app.forget_mac_wait_if("ava", Some(fresh.since)));
+        assert_eq!(app.db.meta("mac_wait:ava").as_deref(), Some("null"));
+    }
+}

@@ -1,0 +1,55 @@
+/* HeroUI Pressable Feedback (ADR 19): the extra press layers that core/pressable-feedback.js drives.
+   The root (.pressable-feedback) and the highlight layer live in core/heroui.css. Values measured on
+   the live HeroUI docs: M3 ripple (hover .08 / pressed .12), hold-to-confirm and click-to-progress
+   clip-path reveals (2000 ms, release 200 / 300 ms), sweep right | left | down | up. */
+
+/* ------------------------------------------------------------------ ripple */
+.pressable-feedback__ripple {
+  position: absolute; inset: 0; display: block; width: 100%; height: 100%; margin: auto; overflow: hidden;
+  border-radius: inherit; pointer-events: none;
+}
+.pressable-feedback__ripple[aria-disabled="true"] { display: none; }
+.pressable-feedback__ripple-surface { display: block; border-radius: inherit; pointer-events: none; }
+.pressable-feedback__ripple-surface::before, .pressable-feedback__ripple-surface::after { content: ""; position: absolute; opacity: 0; }
+.pressable-feedback__ripple-surface::before {
+  inset: 0; width: 100%; height: 100%; background-color: var(--pressable-feedback-ripple-color, currentColor);
+  transition: opacity var(--pressable-feedback-ripple-duration, .15s), background-color var(--pressable-feedback-ripple-duration, .15s);
+}
+.pressable-feedback__ripple-surface::after {
+  inset: 0; transform-origin: center;
+  background: radial-gradient(closest-side, var(--pressable-feedback-ripple-color, currentColor) max(100% - 70px, 65%), transparent 100%);
+  transition: opacity .375s;
+}
+.pressable-feedback__ripple-surface.--hover::before { opacity: var(--pressable-feedback-ripple-hover-opacity, .08); }
+.pressable-feedback__ripple-surface.--press::after { opacity: var(--pressable-feedback-ripple-pressed-opacity, .12); transition-duration: 75ms; }
+@media (forced-colors: active) { .pressable-feedback__ripple { display: none; } }
+
+/* ------------------------------------------------------------------ hold confirm and progress feedback (same clip-path reveal) */
+.pressable-feedback__hold-confirm, .pressable-feedback__progress-feedback {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: inherit;
+  border-radius: inherit; pointer-events: none;
+}
+.pressable-feedback__hold-confirm {
+  --pressable-feedback-hold-confirm-duration: 2s; --pressable-feedback-hold-confirm-release-duration: .2s;
+  transition: clip-path var(--pressable-feedback-hold-confirm-release-duration) ease-out;
+}
+.pressable-feedback__progress-feedback {
+  --pressable-feedback-progress-feedback-duration: 2s; --pressable-feedback-progress-feedback-release-duration: .3s;
+  transition: clip-path var(--pressable-feedback-progress-feedback-release-duration) ease-out;
+}
+:is(.pressable-feedback__hold-confirm, .pressable-feedback__progress-feedback)[data-sweep="right"] { clip-path: inset(0 100% 0 0); }
+:is(.pressable-feedback__hold-confirm, .pressable-feedback__progress-feedback)[data-sweep="left"] { clip-path: inset(0 0 0 100%); }
+:is(.pressable-feedback__hold-confirm, .pressable-feedback__progress-feedback)[data-sweep="down"] { clip-path: inset(0 0 100% 0); }
+:is(.pressable-feedback__hold-confirm, .pressable-feedback__progress-feedback)[data-sweep="up"] { clip-path: inset(100% 0 0 0); }
+.pressable-feedback__hold-confirm[data-holding="true"] { clip-path: inset(0); transition: clip-path var(--pressable-feedback-hold-confirm-duration) linear; }
+.pressable-feedback__progress-feedback[data-progressing="true"] { clip-path: inset(0); transition: clip-path var(--pressable-feedback-progress-feedback-duration) linear; }
+:is(.pressable-feedback__hold-confirm, .pressable-feedback__progress-feedback)[data-complete="true"] { clip-path: inset(0); transition: none; }
+.pressable-feedback__hold-confirm > svg, .pressable-feedback__progress-feedback > svg { flex-shrink: 0; }
+
+/* A disabled pressable shows no feedback layer at all. */
+:is(:disabled, [aria-disabled="true"], [data-disabled="true"]) > :is(.pressable-feedback__ripple, .pressable-feedback__hold-confirm, .pressable-feedback__progress-feedback) { display: none; }
+
+/* Reduced motion: the reveal jumps instead of sweeping (HeroUI: transition none). */
+[data-reduce-motion="true"] :is(.pressable-feedback__hold-confirm, .pressable-feedback__progress-feedback),
+[data-reduce-motion="true"] .pressable-feedback__ripple-surface::before,
+[data-reduce-motion="true"] .pressable-feedback__ripple-surface::after { transition: none !important; }

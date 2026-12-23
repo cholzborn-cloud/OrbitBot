@@ -1,0 +1,93 @@
+/* Settings → Programme and Plugins (providers.js, ADR 15).
+   Built from the settings rows and cards; only the parts they lack are here. */
+.pv-header { display: flex; flex-direction: column; gap: 4px; }
+.pv-header > h1 { font: var(--t-seitentitel); letter-spacing: var(--ls); color: var(--text-primaer); }
+.pv-header > p, .pv-intro { margin: 0; font: var(--t-text); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.pv-tabs { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 16px; }
+.pv-body:has(.pl-back) > section { display: none; } /* a plugin's detail page is alone */
+.pv-header:has(+ .pv-body .pl-back) { display: none; } /* and so is its head: the back link names where it came from */
+.pv-own[hidden] { display: none; }
+.pv-body { display: flex; flex-direction: column; gap: 28px; }
+.pv-programs { display: flex; flex-direction: column; gap: 12px; }
+.pv-programs, .pv-body { container-type: inline-size; }
+.pv-program .st-row, .pv-service .st-row { min-height: 38px; padding-block: 10px; }
+.pv-program .st-logo > svg { width: 24px; height: 24px; }
+.pv-service .st-text > b { font: var(--t-text-betont); }
+.pv-body .status, .pv-programs .status { white-space: normal; overflow-wrap: anywhere; }
+.pv-toggle { min-width: 124px; justify-content: space-between; }
+.pv-program .st-end > .loading-bar { width: 124px; }
+.pv-toggle > svg { width: 14px; height: 14px; color: var(--text-sekundaer); }
+.pv-toggle[aria-expanded="true"] > svg { transform: rotate(180deg); }
+.pv-panel:not([hidden]) { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 4px 18px 18px 60px; font: var(--t-text); color: var(--text-primaer); overflow-wrap: anywhere; }
+/* The facts of a working program: label | value, aligned in one quiet block */
+.pv-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 28px; align-self: stretch; margin: 0; padding: 14px 16px; border-radius: var(--radius-karte); background: var(--default-soft); }
+.pv-facts > div { display: contents; }
+.pv-facts dt { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.pv-facts dd { margin: 0; min-width: 0; font: var(--t-klein-betont); letter-spacing: var(--ls); color: var(--text-primaer); overflow-wrap: anywhere; }
+.pv-facts code { font: var(--t-klein); font-family: var(--font-mono); color: var(--text-sekundaer); }
+.pv-panel .btn > svg { width: 14px; height: 14px; margin-left: 6px; }
+.pv-panel > p { margin: 0; font: var(--t-klein); color: var(--text-sekundaer); }
+.pv-login-steps { margin: 0; padding-left: 1.25em; display: grid; gap: 5px; }
+.pv-login-steps li::marker { color: var(--text-sekundaer); }
+.pv-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.pv-actions .st-link { font: var(--t-klein); min-height: 32px; }
+.pv-actions .st-link:hover { color: var(--text-sekundaer); }
+/* Two equal ways to sign in, side by side */
+.pv-ways { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-self: stretch; }
+.pv-way { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border: 0; border-radius: var(--radius-karte); background: var(--default-soft); color: var(--text-primaer); text-align: left; cursor: default; transition: background var(--orbit-dur) var(--orbit-ease); }
+.pv-way:hover { background: var(--zustand-ausgewaehlt); }
+.pv-way > b { font: var(--t-klein-betont); letter-spacing: var(--ls); }
+.pv-way > small { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.pv-program .pv-key { width: 100%; padding: 0; }
+.pv-key-label { font: var(--t-klein-betont); letter-spacing: var(--ls); color: var(--text-primaer); }
+.pv-error, .st-key > small.pv-error { margin: 0; font: var(--t-klein); letter-spacing: var(--ls); color: var(--danger-soft-foreground); }
+.pv-panel .btn, .pv-service .btn { max-width: 100%; height: auto; white-space: normal; }
+
+/* Composio in steps */
+.pv-composio { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; }
+.pv-composio-header { display: flex; align-items: flex-start; gap: 12px; }
+.pv-composio-header .st-text > b { font: var(--t-text-betont); }
+.pv-steps { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; list-style: none; counter-reset: pv-step; }
+.pv-steps > li { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-left: 34px; counter-increment: pv-step; font: var(--t-text); letter-spacing: var(--ls); color: var(--text-primaer); }
+.pv-steps > li::before { content: counter(pv-step); position: absolute; left: 0; top: -1px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--zustand-ausgewaehlt); font: var(--t-klein); color: var(--text-primaer); }
+.pv-steps .btn > svg { width: 14px; height: 14px; margin-left: 6px; }
+.pv-step-text { display: flex; flex-direction: column; gap: 4px; }
+.pv-step-text > b { font: var(--t-text-betont); }
+.pv-step-text > small { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.pv-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 2px; }
+.pv-crumbs > span { padding: 2px 8px; border-radius: 6px; background: var(--zustand-ausgewaehlt); font: var(--t-klein); }
+.pv-crumbs > i { font: var(--t-klein); font-style: normal; color: var(--text-sekundaer); }
+.pv-key-row { display: flex; align-items: center; gap: 8px; align-self: stretch; }
+.pv-key-row > .field { flex: 1; min-width: 0; }
+.pv-service .pv-composio { padding-top: 6px; }
+.pv-service .pv-composio-header .pl-logo { display: none; }
+.pv-service .pv-actions { padding: 0 16px 14px 60px; }
+.pv-service .pv-composio + .pv-actions { padding-top: 12px; }
+@container (max-width: 440px) {
+  .pv-panel:not([hidden]), .pv-service .pv-actions { padding-left: 16px; }
+  .pv-facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .pv-ways { grid-template-columns: minmax(0, 1fr); }
+  .pv-facts dd + dt, .pv-facts > div + div dt { margin-top: 8px; }
+  .pv-key > div, .pv-key-row { flex-wrap: wrap; }
+  .pv-key .field.small, .pv-key-row > .field { flex-basis: 100%; }
+  .pv-toggle { min-width: 0; }
+  .pv-program .st-row, .pv-service .st-row { gap: 8px; padding-inline: 12px; }
+  .pv-program .st-text, .pv-service .st-text { flex-basis: 110px; }
+  .pv-service .st-row, .pv-program .st-row { flex-wrap: wrap; }
+  .pv-service .pv-toggle, .pv-program .st-end { margin-left: auto; }
+}
+
+/* Eigene Server */
+.pv-server-form .pv-kind .segment { display: flex; width: 100%; }
+.pv-server-form .pv-kind .segment__item { flex: 1; }
+.pv-optional { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 16px 0 0; padding: 14px 0 0; border: 0; border-top: 1px solid var(--linie-fein); }
+.pv-optional > legend { padding: 0 8px 0 0; font: var(--t-klein-betont); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.pv-header-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; }
+.pv-server-form .pv-mono { font-family: var(--font-mono); }
+.pv-server-form .pv-mono::placeholder { font-family: var(--font-mono); }
+@media (max-width: 520px) { .pv-header-row { grid-template-columns: minmax(0, 1fr); } }
+.st-text > .pv-ok { color: var(--success-soft-foreground); }
+.st-text > .pv-error { color: var(--danger-soft-foreground); }
+.pv-server-note { margin: 0; padding: 10px 16px 12px; border-top: 1px solid var(--linie-fein); font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.pv-apps { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.pv-apps > small { margin-left: 4px; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }

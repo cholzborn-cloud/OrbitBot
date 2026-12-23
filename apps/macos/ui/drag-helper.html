@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OrbitBot</title>
+<script>
+document.documentElement.dataset.theme = (() => { const selected = window.DRAG_HELPER?.theme; return selected === 'light' || (selected === 'system' && matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark'; })();
+</script>
+<link rel="stylesheet" href="shared.css">
+<style>
+/* Permission helper (main.rs show_drag_helper): a rounded HeroUI overlay card in a transparent
+   window beside System Settings. The app icon is dragged natively (tauri-plugin-drag) into the privacy list. */
+:root{--card:var(--overlay);--text:var(--overlay-foreground);--secondary:var(--muted);--hairline:var(--border);--surface:var(--default);--hover:var(--default-hover);--ok:var(--success);--on-ok:var(--success-foreground);--card-shadow:var(--overlay-shadow),0 10px 28px rgba(0,0,0,.32);--ease:var(--ease-out-fluid);--spring:var(--ease-out-spring);--orbit-dur-slow:220ms;--orbit-dur-gleiten:340ms}
+:root[data-theme="light"]{--card-shadow:var(--overlay-shadow),0 4px 12px rgba(0,0,0,.08)}
+html,body{height:100%;margin:0;background:transparent}
+body{letter-spacing:.01em;padding:14px;color:var(--text)}
+.card{position:relative;height:100%;border-radius:min(24px,calc(var(--radius) * 3));background:var(--card);border:1px solid var(--hairline);box-shadow:var(--card-shadow);overflow:hidden;animation:on 380ms var(--spring) both}
+.card button:focus-visible{box-shadow:0 0 0 2px var(--card),0 0 0 4px var(--focus)}
+@keyframes on{from{opacity:0;transform:scale(.92) translateY(6px)}to{opacity:1;transform:none}}
+.card.away{animation:away 200ms cubic-bezier(.4,0,1,1) both}
+@keyframes away{to{opacity:0;transform:scale(.95)}}
+.rail{position:absolute;inset:0 0 auto;height:44px}
+.close{position:absolute;top:12px;right:12px;width:28px;height:28px;z-index:1;box-shadow:var(--surface-shadow)}
+.close svg{width:14px;height:14px}
+.brand{position:absolute;top:16px;left:16px;font-size:12px;line-height:16px;font-weight:600;color:var(--secondary)}
+.page{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:42px 22px 20px;text-align:center}
+.page.in{animation:in 360ms var(--ease) both}
+@keyframes in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.page.out{animation:out 180ms cubic-bezier(.4,0,1,1) both}
+@keyframes out{to{opacity:0;transform:translateY(-8px)}}
+h1{margin:0;font-size:15px;line-height:20px;font-weight:600}
+p{margin:0;font-size:13px;line-height:18px;color:var(--secondary)}
+.symbol{position:relative;width:84px;height:84px;margin:2px 0 4px;cursor:grab;transition:transform 220ms var(--spring)}
+.symbol img{width:100%;height:100%;display:block;pointer-events:none;filter:drop-shadow(0 6px 14px rgba(0,0,0,.35));animation:wiggle 2.8s var(--ease) infinite}
+.symbol:hover{transform:scale(1.05)}.symbol:active{cursor:grabbing;transform:scale(.94)}
+@keyframes wiggle{0%,55%,100%{transform:none}68%{transform:translateX(-7px) rotate(-4deg)}82%{transform:none}}
+/* Two-step HeroUI segment track with the sliding thumb (FLIP-driven in script below). */
+.track{position:relative;isolation:isolate;display:inline-grid;grid-auto-flow:column;align-items:center;align-self:center;height:34px;padding:3px;border-radius:999px;background:var(--surface);border:1px solid var(--hairline)}
+.track>span{position:relative;display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 13px;border-radius:999px;font:var(--font-weight-normal) var(--text-sm)/var(--text-sm--line-height) var(--font);letter-spacing:.01em;white-space:nowrap;color:var(--secondary);transition:color var(--orbit-dur-slow) var(--ease)}
+.track>span b{display:grid;place-items:center;width:16px;height:16px;border-radius:50%;background:var(--hover);color:var(--text);font-size:10px;line-height:16px;font-weight:600;transition:background-color var(--orbit-dur-slow) var(--ease),color var(--orbit-dur-slow) var(--ease)}
+.track>span.now{color:var(--segment-foreground);font-weight:500}.track>span.now b{background:var(--segment-foreground);color:var(--segment)}
+.track>span.done b{background:var(--ok);color:var(--on-ok)}
+.track>i.slider{position:absolute;z-index:-1;left:0;top:0;width:0;height:0;transform-origin:0 0;border-radius:999px;background:var(--segment);box-shadow:var(--surface-shadow);pointer-events:none;opacity:0}
+.check{width:60px;height:60px;border-radius:50%;display:grid;place-items:center;background:var(--ok);color:var(--on-ok);animation:pop 520ms var(--spring) both}
+@keyframes pop{from{transform:scale(.3);opacity:0}to{transform:none;opacity:1}}
+.back-btn{height:38px;margin-top:6px}
+@media(prefers-reduced-motion:reduce){
+  .card,.card.away,.page.in,.page.out,.symbol img,.check{animation:none}
+  .close,.symbol,.track>span,.track>span b,.track>i.slider{transition-property:none}
+}
+</style>
+</head>
+<body>
+<div class="card" id="card">
+  <div class="rail" data-tauri-drag-region></div>
+  <span class="brand">OrbitBot</span>
+  <button class="button button--tertiary button--icon-only close" id="close" type="button" aria-label="Schließen" data-en-label="Close"><svg aria-hidden="true" width="16" height="16" fill="none" viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M3.47 3.47a.75.75 0 0 1 1.06 0L8 6.94l3.47-3.47a.75.75 0 1 1 1.06 1.06L9.06 8l3.47 3.47a.75.75 0 1 1-1.06 1.06L8 9.06l-3.47 3.47a.75.75 0 0 1-1.06-1.06L6.94 8 3.47 4.53a.75.75 0 0 1 0-1.06" clip-rule="evenodd"/></svg><span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+  <section class="page" id="drag">
+    <div class="symbol" id="symbol" title="In die Liste ziehen" data-en-title="Drag into the list"><img src="icon.png" alt="OrbitBot"></div>
+    <h1 id="title" data-en="Drag into the list">In die Liste ziehen</h1>
+    <p id="text" data-en="Drag the icon into the list that just opened.">Zieh das Symbol in die Liste, die sich gerade geöffnet hat.</p>
+    <div class="track" id="stepTrack"><i class="slider" id="slider" aria-hidden="true"></i><span class="now" id="s1" data-en="Drag"><b>1</b>Ziehen</span><span id="s2" data-en="Turn on"><b>2</b>Einschalten</span></div>
+  </section>
+  <section class="page" id="done" hidden>
+    <div class="check"><svg aria-hidden="true" width="28" height="28" fill="none" viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M13.488 3.43a.75.75 0 0 1 .081 1.058l-6 7a.75.75 0 0 1-1.1.042l-3.5-3.5A.75.75 0 0 1 4.03 6.97l2.928 2.927 5.473-6.385a.75.75 0 0 1 1.057-.081" clip-rule="evenodd"/></svg></div>
+    <h1 data-en="Allowed">Erlaubt</h1>
+    <p id="doneText" data-en="OrbitBot is allowed to do this now.">OrbitBot darf das jetzt.</p>
+    <button class="button button--primary button--full-width back-btn" id="back" type="button" data-en="Back to OrbitBot">Zurück zu OrbitBot<span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+  </section>
+</div>
+<script src="i18n.js"></script>
+<script>
+document.addEventListener('contextmenu', event => event.preventDefault(), true);
+const { t } = window.i18n;
+const { invoke, Channel } = window.__TAURI__.core;
+const { kind, app, override } = window.DRAG_HELPER || {};
+// macOS 27.3+: OrbitBot already sits in "System & App Protection Override"; there is no switch,
+// the choice is behind the ⓘ. Dragging stays possible for when it is missing.
+const overwrite = kind === 'input' && override;
+const $ = id => document.getElementById(id);
+const lowMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+if (kind === 'screen' || kind === 'fullDisk') $('doneText').textContent = t('Wenn macOS fragt, starte OrbitBot neu.', 'If macOS asks, restart OrbitBot.');
+if (overwrite) {
+  $('title').textContent = t('In der Liste erlauben', 'Allow in the list');
+  $('text').textContent = t('Klick auf ⓘ neben OrbitBot und wähle „Control Your Entire Mac and All Apps“. Fehlt OrbitBot, zieh das Symbol hinein.', 'Click ⓘ next to OrbitBot and choose “Control Your Entire Mac and All Apps”. If OrbitBot is missing, drag the icon in.');
+  $('s1').innerHTML = t('<b>1</b>ⓘ öffnen', '<b>1</b>Open ⓘ');
+  $('s2').innerHTML = t('<b>2</b>Erlauben', '<b>2</b>Allow');
+}
+
+// The slider sits under the current step and glides to the next one (the same look and motion as
+// core/slider.js in the server UI): sized once to the step, the glide is transform only. The first placement is instant.
+const slider = () => {
+  const now = document.querySelector('#stepTrack > .now'), slider = $('slider');
+  if (!now?.offsetWidth) return;
+  const key = `${now.offsetWidth}|${now.offsetHeight}|${now.offsetLeft}|${now.offsetTop}`;
+  if (slider.dataset.last !== key) {
+    let from = null;
+    if (slider.dataset.ready && !lowMotion) {
+      const m = new DOMMatrixReadOnly(getComputedStyle(slider).transform); // where it is right now, also mid-glide
+      from = `translate(${m.e}px, ${m.f}px) scale(${m.a}, ${m.d})`;
+    }
+    slider.getAnimations().forEach(animation => animation.cancel());
+    const to = `translate(${now.offsetLeft}px, ${now.offsetTop}px)`;
+    slider.style.width = `${now.offsetWidth}px`;
+    slider.style.height = `${now.offsetHeight}px`;
+    slider.style.transform = to;
+    slider.dataset.last = key;
+    // FLIP: already at its final size and place, played back from where it was (transform only).
+    if (from) slider.animate([{ transform: from }, { transform: to }], { duration: 340, easing: 'cubic-bezier(.32,.72,0,1)' });
+  }
+  slider.style.opacity = '1';
+  slider.dataset.ready = '1';
+};
+new ResizeObserver(slider).observe($('stepTrack'));
+document.fonts?.ready.then(slider);
+slider();
+
+const closeSetup = back => {
+  const isClosed = () => invoke('drag_helper_done', { back }).catch(() => window.close());
+  if (lowMotion) return isClosed();
+  $('card').classList.add('away');
+  setTimeout(isClosed, 190);
+};
+$('close').addEventListener('click', () => closeSetup(false));
+$('back').addEventListener('click', () => closeSetup(true));
+addEventListener('keydown', event => { if (event.key === 'Escape') closeSetup(false); });
+
+// Step 2: once dropped (or if macOS listed OrbitBot itself), only the switch is left.
+const enable = () => {
+  $('s1').className = 'done'; $('s2').className = 'now';
+  slider();
+  $('title').textContent = overwrite ? t('Jetzt erlauben', 'Allow it now') : t('Jetzt einschalten', 'Turn it on now');
+  $('text').textContent = overwrite
+    ? t('Klick auf ⓘ neben OrbitBot und wähle „Control Your Entire Mac and All Apps“. Das erkennt OrbitBot von selbst.', 'Click ⓘ next to OrbitBot and choose “Control Your Entire Mac and All Apps”. OrbitBot notices this by itself.')
+    : t('Schalte den Schalter neben OrbitBot ein. Das erkennt OrbitBot von selbst.', 'Turn on the switch next to OrbitBot. OrbitBot notices this by itself.');
+};
+
+// The drag image: the app icon as PNG data (the plugin wants a path or data URL).
+let image = null;
+fetch('icon.png').then(r => r.blob()).then(blob => new Promise(done => {
+  const reader = new FileReader();
+  reader.onload = () => done(reader.result);
+  reader.readAsDataURL(blob);
+})).then(url => { image = url; });
+$('symbol').addEventListener('mousedown', event => {
+  if (event.button !== 0 || !image || !app) return;
+  const onEvent = new Channel();
+  onEvent.onmessage = ({ result }) => { if (result === 'Dropped') enable(); };
+  invoke('plugin:drag|start_drag', { item: [app], image: image, onEvent }).catch(() => {});
+});
+
+// macOS reports the switch live (Accessibility) or after a restart (Screen Recording, maybe Full Disk Access):
+// check every second and whenever this window gets focus again.
+let completed = false;
+const check = async () => {
+  if (completed) return;
+  try {
+    const status = await invoke('permission_status');
+    if (status[kind]) {
+      completed = true;
+      $('drag').classList.add('out');
+      setTimeout(() => { $('drag').hidden = true; $('done').hidden = false; $('done').classList.add('in'); $('back').focus(); }, lowMotion ? 0 : 170);
+    }
+  } catch {}
+};
+setInterval(check, 1000);
+addEventListener('focus', check);
+check();
+</script>
+</body>
+</html>

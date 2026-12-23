@@ -1,0 +1,40 @@
+/* HeroUI Emoji Reaction Button (ADR 19), rebuilt from the values measured on the HeroUI docs.
+   A pill toggle: emoji + tabular count. Selected = accent border (30 %) and tint (10 %, hover 15 %),
+   count in accent. Press scales to .95. Every state can be forced with React Aria attributes:
+   [data-hovered] [data-pressed] [data-focus-visible] [data-selected] [data-readonly] [data-disabled]. */
+.emoji-reaction-button {
+  display: inline-flex; align-items: center; gap: calc(var(--spacing) * 1.5); width: fit-content; flex-shrink: 0;
+  padding: var(--spacing) calc(var(--spacing) * 1.5); margin: 0;
+  border: 1px solid transparent; border-radius: 9999px; background-color: var(--default); color: var(--foreground);
+  font: var(--font-weight-normal) var(--text-sm)/var(--text-sm--line-height) var(--font);
+  cursor: var(--cursor-interactive); outline: none; user-select: none; -webkit-tap-highlight-color: transparent;
+  transform: translateZ(0);
+  transition: transform .2s var(--ease-smooth), background-color .1s var(--ease-out), border-color .1s var(--ease-out), box-shadow .1s var(--ease-out);
+}
+.emoji-reaction-button--sm { font-size: var(--text-xs); line-height: var(--text-xs--line-height); }
+.emoji-reaction-button--lg {
+  padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 2.5);
+  font-size: var(--text-base); line-height: var(--text-base--line-height);
+}
+.emoji-reaction-button__emoji, .emoji-reaction-button__count { display: block; line-height: 1; }
+.emoji-reaction-button__count { color: var(--muted); font-weight: var(--font-weight-medium); font-variant-numeric: tabular-nums; }
+
+.emoji-reaction-button[data-selected="true"] {
+  border-color: color-mix(in oklab, var(--accent) 30%, transparent);
+  background-color: color-mix(in oklab, var(--accent) 10%, transparent);
+}
+[data-selected="true"] > .emoji-reaction-button__count { color: var(--accent); }
+@media (hover: hover) {
+  .emoji-reaction-button[data-selected="true"]:hover { background-color: color-mix(in oklab, var(--accent) 15%, transparent); }
+}
+.emoji-reaction-button[data-selected="true"][data-hovered="true"] { background-color: color-mix(in oklab, var(--accent) 15%, transparent); }
+.emoji-reaction-button:focus-visible, .emoji-reaction-button[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.emoji-reaction-button:active, .emoji-reaction-button[data-pressed="true"] { transform: scale(.95); }
+.emoji-reaction-button[data-readonly="true"] { cursor: default; pointer-events: none; }
+.emoji-reaction-button[data-readonly="true"]:active, .emoji-reaction-button[data-readonly="true"][data-pressed="true"] { transform: none; }
+.emoji-reaction-button:disabled, .emoji-reaction-button[aria-disabled="true"], .emoji-reaction-button[data-disabled="true"] {
+  opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none;
+}
+
+html[data-motion="reduce"] .emoji-reaction-button, [data-reduce-motion="true"] .emoji-reaction-button, .emoji-reaction-button[data-reduce-motion="true"] { transition-property: none; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .emoji-reaction-button { transition-property: none; } }

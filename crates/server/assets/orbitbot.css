@@ -1,0 +1,673 @@
+/* =============================================================================================
+   OrbitBot UI base (ADR 8: Figma "Orbit · App 1:1"). Guide for everyone building screens.
+
+   FILES  core/tokens.css  Figma variables (light + dark), type styles, reset. Loaded first.
+          orbitbot.css     this file: window shell + shared building blocks.
+          core/motion.css  durations, easings, reduced motion.   core/icons.js  Gravity UI icons.
+          core/ui.js       $, esc, menus (placePop/closePops), modal() (THE dialog), confirmDialog(), field(),
+                           switchControl(), pillTabs(), filterChips(), searchField(), statusDot(), avatar(), layoutGlide().
+          core/slider.js the ONE moving slider under every tab bar, segmented control and chip row.
+
+   COLOURS  Always use the Figma variable, never a hex value: var(--flaeche-hintergrund),
+     --flaeche-erhoeht (cards, menus, dialogs, sidebar card), --flaeche-flaeche, --flaeche-seitenleiste,
+     --flaeche-feld, --flaeche-glas, --flaeche-orbi-blase, --flaeche-eigene-blase, --flaeche-popover,
+     --text-primaer|sekundaer|tertiaer, --text-auf-akzent-hell|dunkel|schwarz, --linie-fein|stark|
+     bedienelement, --zustand-hover|aktiv|gedrueckt|ausgewaehlt|ausgewaehlt-hover|spur|schieber,
+     --aktion-primaer|auf-primaer, --status-gefahr|gefahr-weich|braucht-dich|braucht-dich-text|fertig|
+     erfolg, --fokus-ring, --regler-aus, --overlay-abdunkeln, --orbi-<farbe>-figur|akzent|blase|
+     auf-blase|auf-akzent (farbe: pink blau gruen orange violett himmel gelborange tuerkis weiss braun
+     rot limette indigo fuchsia grau), --anbieter-claude-code|codex|cursor|antigravity.
+     Shadows: --schatten-karte, --schatten-menue, --schatten-dialog.
+     Radii: --radius-sm 6, --radius-md 8, --radius-klein 10, --radius-feld/menue/zeile/kachel 12, --radius-karte 16,
+     --radius-blase 18, --radius-karte-gross 20, --radius-dialog 24, --radius-voll. Opacity: --deckkraft-deaktiviert (disabled), --deckkraft-gedaempft (dimmed).
+     The profile avatar pastels are --avatar-blau|gruen|rosa|violett|sand (+ --avatar-tinte): one palette, used by CSS only through [data-color]. Light/dark switch: html[data-theme].
+
+   TYPE  Inter only. Classes .t-display .t-page-title .t-metric .t-title .t-chat .t-chat-strong
+     .t-text .t-text-strong .t-small .t-small-strong .t-mini .t-mini-strong .t-code; colour helpers
+     .secondary .tertiary. Or in CSS: font: var(--t-klein); letter-spacing: var(--ls).
+
+   ICONS  svg(name, size) from core/icons.js; Figma uses 16 (buttons, lists), 14 (menus). Stroke 1.75.
+
+   WINDOW SHELL (Figma 01_01, 01_04, 05_05)
+     .app            full window, background --flaeche-hintergrund. Columns: var(--sw) | main | panel.
+     .side           floating sidebar card, 8 px inset, below the window pill (--pille-platz), same corner as the pill, border, --schatten-karte.
+                     Fill a card yourself with: <div class="karte-flaeche">.
+     .window-bar  the pill above the sidebar card, identical open, collapsed and in settings (traffic lights + sidebar toggle + search + new). Built by
+                     sidebar.js, fixed above screens (z 45), below .modal (50). In the Mac app the
+                     native traffic lights sit in its left slot; in a browser the slot shows three
+                     neutral grey dots. During first-run setup it shows only the traffic-light slot.
+     .main           content area right of the sidebar column.
+     Full-window screens (settings) must stay below z-index 45 so the pill stays on top.
+
+   BUILDING BLOCKS (Figma "00 Bausteine")
+     Buttons   <button class="btn">           36 px, corner 10, grey fill with a hairline (secondary)
+               .btn.primary                    accent fill: ONE per card, dialog or page
+               .btn.quiet                      no fill (Abbrechen, a row action)
+               .btn.danger                     red text on --danger-soft: the LAST step of a deletion, never a row action
+               .btn.danger.quiet, .danger.small red text without a fill: a delete action beside others
+               .btn.large                      40 px
+               .btn.small                      32 px row action
+               .btn.busy                       a ring in the place of the words, same width (setBusy() in core/ui.js)
+               .btn > svg                      icon 16 px, gap 8
+               .round, .ghost                  28 / 32 px icon button: no disc at rest, one under the pointer
+               .round.glass                    30 px disc that floats over content (chat header, preview)
+               .close, .on-card, .small         36 / 28 / 22 px, THE X (closeButton() in core/ui.js)
+     Corners   pills: buttons and segments; 6 badges, 9 icon tiles, 12 fields and rows, 16 list cards, 20 dialogs and chat cards
+     Tab bars  <div class="tabs" role="tablist"><button role="tab" class="on" aria-selected="true">Alle</button>…</div>
+               ONE moving slider for every tab bar / segmented control / chip row (.tabs, .oo-tab, .oo-filter, .filter, .cm-tabs,
+               any [role=tablist]): core/slider.js adds it, the buttons only change their text colour. Arrow keys, Home, End move between tabs.
+     Chips     <div class="filter"><button class="on">Alle</button><button>Nachrichten</button></div> (same slider)
+               .suggestion  small glass chip (28 px, 13 px text)
+     Inputs    <label class="fld"><span>Name</span><input class="feld"><small>Hinweis</small></label>
+               .field = 40 px glass field; .field.large = setup field (white, 15 px); .field.small = 36 px;
+               textarea.field = multi-line; .fld.error = error state (red fill + red hint).
+               Old .fld markup (<small> label + input) keeps working.
+     Search    <label class="suchfeld">{svg search 16}<input placeholder="Suchen"></label>
+     Dropdown  <orbit-dropdown id="x" label="Name"><option value="a" selected>Mira</option>…</orbit-dropdown> (dropdown()/dropdownHtml() in ui.js).
+               The ONE choice list: no native <select>. A button (.dd-trigger, 40 px like .field; .st-choice 36 / .small 28) opens the .pop menu.
+               Works like a select: .value, .disabled, setOptions(), bubbling change event. Keyboard and type-ahead included.
+     Switch    <button class="toggle" role="switch" aria-checked="true"> (switchControl() in ui.js)
+     List card <div class="karte"><div class="zeile">…</div><div class="zeile">…</div></div>
+               rows 64 px, padding 12/16, gap 12, no lines between them.
+     Headings  .section  section label (13 px secondary, "Apps und Server")
+               .group-title  nav group label (12 px tertiary, "Dienste und Nutzung")
+               .page-title  page title (22 px semibold)
+     Status    <span class="status-dot ok|fertig|braucht|gefahr|aus"></span> (8 px)
+               <span class="status">{dot}Verbunden</span>
+     Menu      <div class="pop open"><button>{svg 14}Text</button><hr>…</div>; placePop() in ui.js. ONE look for every menu;
+               a menu only sets its width (.pop.compact = 224 px). Submenus: placePop(pop, row, { side: 'right', parent }).
+     Dialog    modal({ title, text, body, foot, className }) in ui.js builds the ONE dialog: .modal > .dialog (400 px; className
+               'medium' 520, 'wide' 760, 'free' content width) with .dialog-header (h2 + .close), p, fields, .dialog-error /
+               .dialog-hint, .dialog-footer (buttons). Escape, Tab trap, focus restore and the exit fade are built in.
+     Toast     errors only: toast(text, true) in core/app.js adds <div class="toast"> (solid, alert icon); toast(text) is a no-op.
+     Avatar    <span class="avatar-circle">?</span> 28 px; .avatar-circle.large 44 px; data-color / data-font pick the look.
+     Waiting   loadingRing(size) (a ring that turns: 12, 14, 16, 20, 22, 24) for a short wait, loadingBar() for progress. Nothing shimmers.
+
+   WORDING  One word per concept, everywhere (UI text, tooltips, search, errors). Pick the left word, never the right one.
+     Denkstufe (not Gründlichkeit)            Gedächtnis (not Erinnerungen)           Zuerst fragen / Immer erlauben (not Immer fragen)
+     Programm + Modell (harness + model)      Avatar (not Profilbild)                 Computer (not Rechner)
+     Anmeldung, anmelden (not Login)          Beim Anmelden öffnen (not Beim Login)   Erneut öffnen (not Nochmal öffnen)
+     anlegen = make a new Orbi, entry or rule; hinzufügen = add something that exists (a skill, a plugin, a member).
+     Product name: OrbitBot. Orbi (one agent), Orbis (several), Gruppe (chat of several Orbis).
+     Errors and hints: one calm sentence with a full stop, "Versuch es noch einmal." as the retry sentence, "Wird geladen …" while loading.
+   ============================================================================================= */
+
+/* ---------------------------------------------------------------- window shell */
+.app {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  grid-template-columns: var(--sw) minmax(0, 1fr) var(--rcol, 0px);
+  overflow: hidden;
+  background: var(--flaeche-hintergrund);
+}
+body.mini { --sw: var(--raster-schiene); }
+body.panel { --rcol: var(--rw); }
+
+.side {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin: var(--pille-platz) var(--fenster-rand) var(--fenster-rand);  /* the window pill sits above the card, not in it */
+  overflow: hidden;
+  background: var(--flaeche-seitenleiste);
+  border-radius: var(--radius-seitenleiste);
+  box-shadow: var(--schatten-karte-leise);
+  z-index: 2; /* above the chat while it slides under it (layoutGlide in core/ui.js) */
+}
+body.mini .side { border-radius: var(--radius-seitenleiste-schiene); }
+
+/* Fensterleiste: a separate pill at the top left (inset --fenster-rand) with its own full outline all around.
+   It looks the same with the sidebar open, collapsed and in settings. Children are placed absolutely (--x/--y).
+   Traffic-light slot: 80 x 40 = 14 padding + 3 lights (12 px, pitch 20) = 52 + 14 padding; lights
+   centred at y 20. Native lights: tauri.conf.json trafficLightPosition = 14 px frames (12 px light
+   centred in it) at pill + 14 - 1. */
+.window-bar {
+  position: fixed;
+  left: var(--fensterleiste-x);
+  top: var(--fensterleiste-y);
+  z-index: var(--z-fensterleiste);
+  width: var(--fensterleiste-breite);
+  height: var(--groesse-kopf-pille);
+  background: var(--flaeche-erhoeht);
+  border-radius: var(--radius-seitenleiste);  /* a normal pill (half its height): its own outline (::after) runs all around */
+  color: var(--text-sekundaer);
+  -webkit-user-select: none;
+  user-select: none;
+  box-shadow: var(--schatten-karte-leise);  /* a card of its own above the sidebar card */
+}
+.window-bar .fl-light, .window-bar .fl-actions { display: contents; }
+.window-bar i, .window-bar .fl-divider, .window-bar button {
+  position: absolute; left: var(--x); top: var(--y); flex: none;
+  transition: background-color var(--orbit-dur) var(--orbit-ease), color var(--orbit-dur) var(--orbit-ease), transform var(--orbit-dur) var(--orbit-ease);
+}
+.window-bar i { --y: 13px; width: 14px; height: 14px; border-radius: 50%; background: var(--linie-stark); }
+.window-bar i:nth-child(1) { --x: var(--ampel-rand); }
+.window-bar i:nth-child(2) { --x: calc(var(--ampel-rand) + var(--ampel-abstand)); }
+.window-bar i:nth-child(3) { --x: calc(var(--ampel-rand) + 2 * var(--ampel-abstand)); }
+/* Mac app (sidebar.js sets .mac-app; the app's page-load script sets data-native): the native
+   traffic lights sit in this slot, so the dots are hidden. */
+html.mac-app .window-bar i, html[data-native="mac"] .window-bar i { visibility: hidden; }
+.window-bar .fl-divider { width: 1px; height: 18px; background: var(--linie-stark); }
+.window-bar .fl-divider.a { --x: 88px; --y: 11px; }
+.window-bar .fl-divider.b { --x: 129px; --y: 11px; }
+.window-bar #toggleSide { --x: 95px; --y: 6px; }
+.window-bar #openSearch { --x: 136px; --y: 6px; }
+.window-bar #sbNew { --x: 166px; --y: 6px; }
+.window-bar { overflow: clip; }
+.window-bar button {
+  display: grid; place-items: center; width: 28px; height: 28px;
+  border-radius: 50%; color: var(--text-sekundaer); cursor: default;
+}
+.window-bar button::after { content: ""; position: absolute; inset: -2px; } /* a 32 px hit area around the 28 px button */
+.window-bar button:hover { background: var(--zustand-hover); color: var(--text-primaer); }
+.window-bar button:active { transform: scale(.94); }
+.window-bar button:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: -2px; }
+/* First-run setup (Figma 06): "Fensterleiste · Nur Ampel", the 80 x 40 slot alone, above the setup layer. */
+body:has(.ob:not([hidden])) .window-bar { z-index: 901; width: 88px; height: var(--groesse-kopf-pille); border-radius: var(--radius-voll); transition: none; }
+body:has(.ob:not([hidden])) .window-bar > :not(.fl-light), body:has(.ob:not([hidden])) .window-bar .fl-actions { display: none; }
+
+/* Transparent so the sidebar card's shadow stays visible over the content edge (Figma). */
+.main { position: relative; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: transparent; isolation: isolate; }
+
+.resize-handle {
+  position: absolute; top: 0; bottom: 0; z-index: 24; width: 9px; padding: 0;
+  cursor: col-resize; touch-action: none;
+  /* An <hr> (implicit role separator): drop the browser's rule look. */
+  height: auto; margin: 0; border: 0; overflow: visible; color: inherit; background: transparent;
+}
+.resize-handle:focus-visible { outline: none; }
+.resize-handle:focus-visible::after { content: ""; position: absolute; inset: 0 3px; border-radius: 2px; background: var(--fokus-ring); }
+.sidebar-resize { left: calc(var(--sw) - 8px - 5px); }
+.panel-resize { right: calc(var(--rw) - 4px); display: none; }
+body.panel .panel-resize { display: block; }
+/* While an edge is dragged the columns follow the pointer 1:1 (no glide). */
+body.rail-dragging, body.rail-dragging * { cursor: col-resize !important; }
+.mobile-scrim { display: none; }
+
+/* Figma strokes sit inside the frame and do not move its content; a CSS border would. So the
+   1 px outline of these surfaces is drawn by ::after on top of the content. */
+.side::after, .window-bar::after, .card::after {
+  content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  border: 1px solid var(--linie-fein); border-radius: inherit;
+}
+
+/* ---------------------------------------------------------------- buttons */
+/* Every button is the HeroUI button (core/heroui.css, ADR 18): .btn = tertiary (sm size, 36 high),
+   .primary = accent, .quiet = ghost, .danger = danger-soft, .large = md (40), .small = compact (32).
+   A rounded rectangle with a hairline, the shape of the product, hotel and place cards. .busy puts a ring in the
+   place of the words and keeps the width. */
+.btn {
+  --button-bg: var(--default); --button-bg-hover: var(--default-hover); --button-bg-pressed: var(--default-hover); --button-fg: var(--default-foreground);
+  position: relative; isolation: isolate; display: inline-flex; align-items: center; justify-content: center; gap: calc(var(--spacing) * 2);
+  height: calc(var(--spacing) * 9); min-height: calc(var(--spacing) * 9); padding: 0 calc(var(--spacing) * 3.5); flex: none;
+  border-radius: var(--radius-bedien);
+  background: var(--button-bg);
+  color: var(--button-fg);
+  font: var(--font-weight-medium) var(--text-sm)/var(--text-sm--line-height) var(--font); letter-spacing: 0; white-space: nowrap;
+}
+@media (hover: hover) { .btn:hover, .btn[data-hovered="true"] { background: var(--button-bg-hover); } }
+.btn:active, .btn[data-pressed="true"] { background: var(--button-bg-pressed); }
+.btn:focus-visible, .btn[data-focus-visible="true"] { outline: 0; box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.btn > svg { width: 16px; height: 16px; }
+.btn.primary { --button-bg: var(--accent); --button-bg-hover: var(--accent-hover); --button-bg-pressed: var(--accent-hover); --button-fg: var(--accent-foreground); }
+.btn.quiet { --button-bg: transparent; --button-bg-hover: var(--default); --button-bg-pressed: var(--default); }
+.btn.danger { --button-bg: var(--danger-soft); --button-bg-hover: var(--danger-soft-hover); --button-bg-pressed: var(--danger-soft-hover); --button-fg: var(--danger-soft-foreground); }
+:is(.btn.danger.quiet, .btn.danger.small, .dialog-footer > .btn.danger:first-child) { --button-bg: transparent; } /* one action among others: red words, no red field */
+.btn.large { height: calc(var(--spacing) * 10); min-height: calc(var(--spacing) * 10); padding: 0 calc(var(--spacing) * 4.5); }
+.btn.small { height: calc(var(--spacing) * 8); min-height: calc(var(--spacing) * 8); padding: 0 calc(var(--spacing) * 3); }
+.btn:is(:disabled, [aria-disabled="true"]):not(.busy) { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); transform: none; filter: none; }
+.btn.busy { color: transparent; pointer-events: none; opacity: 1; }
+.btn.busy > svg { opacity: 0; }
+.btn.busy::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--button-fg) 28%, transparent); border-top-color: var(--button-fg);
+  animation: orbit-fade-in var(--orbit-dur) var(--orbit-ease-out) both, btn-busy .7s linear infinite;
+}
+@keyframes btn-busy { to { rotate: 1turn; } }
+
+/* THE close button (closeButton() in core/ui.js): every X in the app that closes, dismisses or removes. A quiet disc with a thin
+   cross: 36 px on a dialog or a panel, 28 on a card (.on-card), and without its disc for one line of text (.small). */
+.close {
+  position: relative; display: grid; place-items: center; flex: none; width: 36px; height: 36px; padding: 0; border: 0;
+  border-radius: 50%; background: var(--default); color: var(--text-sekundaer); cursor: var(--cursor-interactive);
+}
+.close > svg { width: 16px; height: 16px; }
+.close::before { content: ""; position: absolute; inset: 0; }
+@media (hover: hover) { .close:hover { background: var(--surface-tertiary-hover); color: var(--foreground); } }
+.close:active { background: var(--surface-tertiary-hover); color: var(--foreground); }
+.close.on-card { width: 28px; height: 28px; }
+.close.small { width: 22px; height: 22px; background: transparent; }
+@media (hover: hover) { .close.small:hover { background: var(--default); } }
+@media (pointer: coarse) { .close.on-card::before { inset: -6px; } .close.small::before { inset: -9px; } }
+:is(.close.on-card, .close.small) > svg { width: 14px; height: 14px; }
+
+/* Icon-only buttons: no plate at rest, a rounded one under the pointer. */
+.round, .ghost, .circle-btn {
+  display: grid; place-items: center; flex: none;
+  width: 28px; height: 28px; border-radius: var(--radius-voll);
+  color: var(--muted);
+}
+@media (hover: hover) { .round:hover, .ghost:hover, .round[data-hovered="true"], .ghost[data-hovered="true"] { background: var(--default); color: var(--foreground); } }
+.round:active, .ghost:active { background: var(--default-hover); color: var(--foreground); }
+/* Press motion of every button: colour at --orbit-dur, the press scale springs back at --orbit-dur-slow. */
+.btn, .round, .ghost, .circle-btn, .back, .close {
+  transform-origin: 50% center;
+  transition: transform calc(250ms * var(--orbit-tempo)) var(--ease-smooth), background-color calc(100ms * var(--orbit-tempo)) var(--ease-out), color calc(100ms * var(--orbit-tempo)) var(--ease-out), box-shadow calc(100ms * var(--orbit-tempo)) var(--ease-out);
+  -webkit-tap-highlight-color: transparent;
+}
+.btn:active { transform: scale(.97); }
+.btn.small:active { transform: scale(.98); }
+.btn.large:active { transform: scale(.96); }
+:is(.round, .ghost, .circle-btn, .close):active { transform: scale(.94); }
+.btn:disabled:active, .btn[aria-disabled="true"]:active { transform: none; }
+/* A primary that cannot be pressed yet loses its colour: a dimmed blue still looks like a button. */
+.btn.primary:is(:disabled, [aria-disabled="true"]):not(.busy) { background: var(--default); color: var(--text-sekundaer); box-shadow: none; opacity: 1; }
+.round > svg { width: 16px; height: 16px; }
+
+.ghost { width: 32px; height: 32px; }
+.ghost > svg { width: 16px; height: 16px; }
+@media (hover: hover) { .ghost.danger:hover { background: var(--danger-soft); color: var(--danger-soft-foreground); } } /* deleting shows its colour when it is meant */
+.circle-btn { width: 36px; height: 36px; border-radius: var(--radius-bedien); background: var(--default); color: var(--default-foreground); }
+.circle-btn:hover { background: var(--default-hover); color: var(--foreground); }
+.round.glass { width: 30px; height: 30px; border-radius: 50%; background: var(--flaeche-glas); } /* floats over content (chat header, preview) */
+.round.glass:hover { background: var(--zustand-ausgewaehlt-hover); }
+
+/* HeroUI kbd (light size for inline hints). */
+kbd { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: calc(var(--radius) * .75); background: var(--default); color: var(--muted); font: var(--font-weight-medium) var(--text-xs)/var(--text-xs--line-height) var(--font); white-space: nowrap; }
+
+/* ---------------------------------------------------------------- segmented controls, tab bars, chips
+   ONE moving slider for all of them (core/slider.js adds <span class="tab-slider"> and glides its place and size).
+   Two families share it: tracks (.tabs, .oo-tab, .oo-filter: a grey pill with the white slider) and chip rows
+   (.filter, .cm-tabs: no track, the slider is the soft selected fill). Buttons only change their text colour. */
+:is(.tabs, .oo-tab, .oo-filter) {
+  --slider-color: var(--zustand-schieber);
+  display: inline-grid; grid-auto-flow: column; grid-auto-columns: var(--tab-column, auto); align-items: center;
+  height: var(--tab-height, 32px); padding: 3px; border-radius: var(--tab-radius, var(--radius-bedien)); background: var(--flaeche-glas);
+}
+.tabs { --tab-column: 1fr; }
+.oo-tab:not(.large) { --tab-height: 40px; --tab-radius: var(--radius-feld); --tab-column: 1fr; display: grid; } /* in dialogs: as high as a field, full width */
+.oo-tab.large, .oo-filter { --tab-height: 32px; align-self: center; width: fit-content; }
+:is(.tabs, .oo-tab, .oo-filter) > button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0;
+  height: calc(var(--tab-height, 32px) - 6px); padding: 0 16.5px; border-radius: calc(var(--tab-radius, var(--radius-bedien)) - 3px);
+  color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls); white-space: nowrap;
+}
+.oo-tab.large > button { padding: 0 14px; }
+.oo-filter > button { padding: 0 12px; }
+:is(.tabs, .oo-tab, .oo-filter) > button.on, :is(.tabs, .oo-tab, .oo-filter) > button[aria-selected="true"], .oo-filter > button[aria-pressed="true"] {
+  background: var(--slider-color); color: var(--text-primaer);
+}
+
+.filter { --slider-color: var(--zustand-ausgewaehlt); display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.filter > button {
+  display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border-radius: var(--radius-voll);
+  color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls); white-space: nowrap;
+}
+.filter > button.on, .filter > button[aria-pressed="true"] { background: var(--slider-color); color: var(--text-primaer); }
+
+/* The "Aa" font pickers (setup and settings) are small segmented controls too. */
+.ob-fonts, .st-avatar-choice:has(> .st-font) { --slider-color: var(--zustand-ausgewaehlt); }
+.ob-fonts > .tab-slider, .st-avatar-choice > .tab-slider { border-radius: var(--radius-sm); }
+
+/* The slider (one rule for every group above and the model picker's tabs): sized to the chosen button, glides place and size (no scale). */
+.has-slider { position: relative; isolation: isolate; }
+.has-slider > button { position: relative; transition: color var(--orbit-dur-slow) var(--orbit-ease-out); }
+.tab-slider {
+  position: absolute; z-index: -1; left: 0; top: 0; width: 0; height: 0;
+  border-radius: calc(var(--tab-radius, var(--radius-bedien)) - 3px); background: var(--slider-color, var(--zustand-schieber)); pointer-events: none;
+}
+.filter > .tab-slider { border-radius: var(--radius-voll); }
+.has-slider > button:hover { color: var(--text-primaer); }
+/* With the slider present the buttons carry no fill of their own. */
+.has-slider.has-slider > button.on, .has-slider.has-slider > button[aria-selected="true"], .has-slider.has-slider > button[aria-pressed="true"], .has-slider.has-slider > button[aria-checked="true"] { background: none; }
+.suggestion {
+  display: inline-flex; align-items: center; height: 28px; padding: 5px 10px; border-radius: var(--radius-voll);
+  background: var(--flaeche-glas); color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); white-space: nowrap;
+}
+.suggestion:hover { color: var(--text-primaer); background: var(--zustand-ausgewaehlt-hover); }
+
+/* ---------------------------------------------------------------- inputs */
+.fld { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+.fld > span { font: var(--t-text-betont); letter-spacing: var(--ls); color: var(--text-primaer); }
+.fld > small, .fld > .hint { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.fld.error > small:not(.fld-limit), .fld.error > .hint { color: var(--status-gefahr-text); }
+/* The "Höchstens N Zeichen" note (core/ui.js) takes the place of an empty reserved error line, so the field keeps its height. */
+.fld:has(> small.fld-limit) > small:empty { display: none; }
+.field, .fld > input, .fld > textarea {
+  width: 100%; height: 40px; padding: 0 12px;
+  border: 0; border-radius: var(--radius-feld); outline: 0;
+  background: var(--flaeche-glas); color: var(--text-primaer);
+  box-shadow: inset 0 0 0 1px var(--field-border);
+  font: var(--t-text); letter-spacing: var(--ls);
+  transition: box-shadow var(--orbit-dur) var(--orbit-ease), background-color var(--orbit-dur) var(--orbit-ease);
+}
+textarea.field, .fld > textarea { height: auto; min-height: 80px; padding: 12px; line-height: 20px; resize: vertical; }
+.field::placeholder, .fld > input::placeholder, .fld > textarea::placeholder { color: var(--text-tertiaer); }
+.field:focus, .fld > input:focus, .fld > textarea:focus { box-shadow: inset 0 0 0 1px var(--fokus-eingabe); }
+/* Every former dropdown is HeroUI Cell Select (core/cell-select.js through the existing ui.js helpers). */
+orbit-cell-select { position: relative; min-width: 0; }
+/* In a form with its label above, a choice reads like the fields around it: from the left, same height, same line. */
+:is(.fld, .chat-secure-field) > orbit-cell-select .cell-select__trigger { height: 40px; box-shadow: none; }
+:is(.fld, .chat-secure-field) > orbit-cell-select .cell-select__value { color: var(--text-primaer); text-align: start; }
+.popover.cell-select__popover { z-index: 60; max-height: min(320px, calc(100dvh - 16px)); overflow-y: auto; overscroll-behavior: contain; }
+.field.large, .fld.large > input { background: var(--flaeche-glas); font: var(--t-chat); }
+.field.small { height: 36px; padding: 0 12px; border-radius: var(--radius-feld); background: var(--flaeche-glas); }
+.fld.error > input, .fld.error > textarea, .field.error { background: var(--status-gefahr-weich); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--status-gefahr) 55%, transparent); }
+
+.search-field {
+  display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px;
+  border: var(--field-border-width) solid var(--field-border); border-radius: var(--field-radius); background: var(--field-background); color: var(--muted);
+  box-shadow: var(--field-shadow); transition: border-color var(--orbit-dur) var(--orbit-ease), background-color var(--orbit-dur) var(--orbit-ease), box-shadow var(--orbit-dur) var(--orbit-ease);
+}
+.search-field > svg { width: 16px; height: 16px; flex: none; }
+.search-field input { flex: 1; min-width: 0; height: 100%; color: var(--field-foreground); font: var(--t-text); letter-spacing: var(--ls); outline: 0; }
+.search-field input::placeholder { color: var(--field-placeholder); }
+.search-field input::-webkit-search-cancel-button { display: none; }
+.search-field:focus-within { border-color: var(--field-border-focus); }
+[data-keyboard-input] .search-field:not(.model-selector__search):focus-within { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus), var(--field-shadow); }
+.search-field > .search-field__clear { margin-right: -4px; }
+.search-field[data-empty="true"] > .search-field__clear { opacity: 0; pointer-events: none; }
+
+.picker {
+  display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 4px 8px;
+  border-radius: var(--radius-klein); color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls);
+}
+.picker:hover, .picker[aria-expanded="true"] { background: var(--zustand-ausgewaehlt); color: var(--text-primaer); }
+.picker > svg { width: 16px; height: 16px; }
+
+/* Switch (Figma "Schalter"): 32 x 18, knob 14. */
+.toggle {
+  position: relative; width: 32px; height: 18px; flex: none; padding: 0;
+  border-radius: var(--radius-voll); background: var(--regler-aus);
+  transition: background-color var(--orbit-dur-slow) var(--orbit-ease-out);
+}
+/* The knob stretches while pressed (scaleX, so nothing reflows) and slides with transform only. */
+.toggle::after {
+  content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; transform-origin: left center;
+  background: var(--flaeche-erhoeht); box-shadow: var(--schatten-knauf);
+  transition: transform var(--orbit-dur-leiste) var(--orbit-ease-out), background-color var(--orbit-dur-slow) var(--orbit-ease-out);
+}
+.toggle.on, .toggle[aria-checked="true"] { background: var(--aktion-primaer); }
+.toggle.on::after, .toggle[aria-checked="true"]::after { transform: translateX(14px); transform-origin: right center; background: var(--aktion-auf-primaer); box-shadow: none; }
+.toggle:not(:disabled):active::after { transform: scaleX(1.29); }
+.toggle:not(:disabled):active.on::after, .toggle:not(:disabled):active[aria-checked="true"]::after { transform: translateX(14px) scaleX(1.29); }
+.toggle:disabled { opacity: var(--deckkraft-deaktiviert); }
+/* A switch that was rebuilt (innerHTML) cannot transition, so core/slider.js sets data-glide and the knob and track play the move from the old state. */
+.toggle[data-glide="on"]::after { animation: knob-on var(--orbit-dur-leiste) var(--orbit-ease-out) var(--glide-elapsed, 0ms); }
+.toggle[data-glide="off"]::after { animation: knob-off var(--orbit-dur-leiste) var(--orbit-ease-out) var(--glide-elapsed, 0ms); }
+.toggle[data-glide="on"] { animation: track-on var(--orbit-dur-slow) var(--orbit-ease-out) var(--glide-elapsed, 0ms); }
+.toggle[data-glide="off"] { animation: track-off var(--orbit-dur-slow) var(--orbit-ease-out) var(--glide-elapsed, 0ms); }
+@keyframes knob-on { from { transform: none; background: var(--flaeche-erhoeht); box-shadow: var(--schatten-knauf); } }
+@keyframes knob-off { from { transform: translateX(14px); background: var(--aktion-auf-primaer); box-shadow: none; } }
+@keyframes track-on { from { background-color: var(--regler-aus); } }
+@keyframes track-off { from { background-color: var(--aktion-primaer); } }
+
+/* Expandable row: ONE chevron button at the row's end (programs, routines); it turns when the row is open. */
+.expander { display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: var(--radius-voll); background: transparent; color: var(--text-sekundaer); transition: transform var(--orbit-dur-slow) var(--orbit-ease-out), background-color var(--orbit-dur) var(--orbit-ease), color var(--orbit-dur) var(--orbit-ease); }
+.expander > svg { width: 16px; height: 16px; }
+.expander:hover { background: var(--zustand-ausgewaehlt-hover); color: var(--text-primaer); }
+.expander[aria-expanded="true"] { transform: rotate(90deg); }
+
+/* ---------------------------------------------------------------- list card, headings, status */
+.card { position: relative; display: flex; flex-direction: column; overflow: hidden; background: var(--flaeche-erhoeht); border-radius: var(--radius-karte); }
+.row { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 12px 16px; text-align: left; color: var(--text-primaer); }
+button.row, a.row { width: 100%; transition: background-color var(--orbit-dur) var(--orbit-ease); }
+button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
+.card :focus-visible { outline-offset: -2px; } /* the card clips its edge: draw the ring inside (full-width rows) */
+.card :is(.toggle, .btn, .round, .tabs > button, .filter > button):focus-visible { outline-offset: 2px; } /* small controls have room inside the row: the same ring as everywhere else */
+
+.page-title { font: var(--t-seitentitel); letter-spacing: var(--ls); color: var(--text-primaer); }
+.section { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.group-title { padding: 18px 10px 4px; font: var(--t-mini); letter-spacing: var(--ls); color: var(--text-tertiaer); }
+
+.status-dot { display: inline-block; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--status-erfolg); }
+.status-dot.ok { background: var(--status-erfolg); }
+.status-dot.done { background: var(--status-fertig); }
+.status-dot.needs { background: var(--status-braucht-dich); }
+.status-dot.danger { background: var(--status-gefahr); }
+.status-dot.off { background: var(--text-tertiaer); }
+.brand-logo { flex: none; }
+.brand-logo .brand-ink { fill: var(--text-primaer); } /* Figma logo components: Cursor, Notion, GitHub follow the theme */
+.status { display: inline-flex; align-items: center; gap: 6px; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); white-space: nowrap; }
+
+.avatar-circle {
+  display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 50%;
+  background: color-mix(in oklab, var(--default) 92%, var(--foreground)); color: var(--text-primaer); font: var(--t-mini); letter-spacing: var(--ls);
+}
+.avatar-circle.large { width: 44px; height: 44px; font: var(--t-titel); }
+/* Chosen avatar look: ONE palette (--avatar-* in tokens.css) for the avatar, the setup monogram and both colour pickers. */
+:is(.avatar-circle, .ob-monogramm, .ob-color, .st-color):is([data-color="blau"], [data-value="blau"]) { --avatar-color: var(--avatar-blau); }
+.st-profile-header:has(.avatar-circle[data-color="gruen"]) { --avatar-color: var(--avatar-gruen); }
+.st-profile-header:has(.avatar-circle[data-color="rosa"]) { --avatar-color: var(--avatar-rosa); }
+.st-profile-header:has(.avatar-circle[data-color="violett"]) { --avatar-color: var(--avatar-violett); }
+.st-profile-header:has(.avatar-circle[data-color="sand"]) { --avatar-color: var(--avatar-sand); }
+:is(.avatar-circle, .ob-monogramm, .ob-color, .st-color):is([data-color="gruen"], [data-value="gruen"]) { --avatar-color: var(--avatar-gruen); }
+:is(.avatar-circle, .ob-monogramm, .ob-color, .st-color):is([data-color="rosa"], [data-value="rosa"]) { --avatar-color: var(--avatar-rosa); }
+:is(.avatar-circle, .ob-monogramm, .ob-color, .st-color):is([data-color="violett"], [data-value="violett"]) { --avatar-color: var(--avatar-violett); }
+:is(.avatar-circle, .ob-monogramm, .ob-color, .st-color):is([data-color="sand"], [data-value="sand"]) { --avatar-color: var(--avatar-sand); }
+.avatar-circle[data-color], .ob-monogramm { background: var(--avatar-color, var(--avatar-blau)) !important; color: var(--avatar-tinte) !important; }
+.ob-color[data-color] { background: var(--avatar-color); }
+.st-color i { background: var(--avatar-color); }
+.avatar-circle[data-font="serifen"] { font-family: var(--font-serif) !important; }
+.avatar-circle[data-font="mono"] { font-family: var(--font-mono) !important; }
+
+/* ---------------------------------------------------------------- menu / popover
+   ONE menu look (Neu-Menü, Profilmenü, Orbi menus, chat menus): the model picker's measures: 16 px corner, 6 px padding, menu shadow, rows 36 high,
+   grey icons, selected-grey hover. A menu only sets its own width (and what is inside it), never colours, radius or shadow. */
+/* Since ADR 18 every .pop is a HeroUI popover with a menu inside (core/heroui.css values). */
+.pop {
+  position: fixed; z-index: 40; display: none; min-width: 208px; padding: 6px;
+  background: var(--overlay); border-radius: calc(var(--radius) * 2);
+  box-shadow: var(--overlay-shadow); color: var(--overlay-foreground);
+}
+.pop.compact { width: max-content; min-width: 152px; max-width: min(260px, calc(100dvw - 16px)); } /* Profile, Orbi and chat menus */
+.pop.open { display: block; transform-origin: var(--pop-origin, top); animation: heroui-overlay-enter-90 calc(150ms * var(--orbit-tempo)) var(--ease-smooth) both; } /* the one pop entrance (motion.css); the exit is fadeOut() */
+.pop button {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 8px;
+  border-radius: calc(var(--radius) * 2 - 6px); text-align: left; color: var(--foreground);
+  font: var(--font-weight-normal) var(--text-sm)/var(--text-sm--line-height) var(--font); letter-spacing: 0; white-space: nowrap;
+  transition: transform calc(250ms * var(--orbit-tempo)) var(--ease-out-quart), background-color calc(150ms * var(--orbit-tempo)) var(--ease-smooth), color var(--orbit-dur) var(--orbit-ease-out), opacity var(--orbit-dur) var(--orbit-ease-out);
+}
+.pop button > svg { width: 16px; height: 16px; flex: none; color: var(--muted); }
+.pop button:hover, .pop button:focus-visible, .pop button[aria-expanded="true"] { background: var(--default); outline: 0; }
+.pop button:active { transform: scale(.98); }
+.pop button.danger, .pop button.danger > svg { color: var(--status-gefahr); }
+.pop button > span { color: var(--text-sekundaer); }
+.pop button:disabled { opacity: var(--deckkraft-deaktiviert); }
+.pop small { margin-left: auto; padding-left: 10px; color: var(--text-sekundaer); font: var(--t-mini); }
+.pop hr { display: block; width: auto; height: 1px; margin: 6px 0; border: 0; border-radius: calc(var(--radius) * .5); background: var(--separator); }
+
+/* ---------------------------------------------------------------- disclosure
+   ONE look for every fold (this <details>, the pay card's pickers, flight details, the handoff line): the label, then a
+   14 px down chevron in tertiary text that turns 180 degrees in --orbit-dur with --orbit-ease-out (maintainer, 2026-12-11: einheitlich).
+   core/ui.js animates the content in and out (the browser would open and close it instantly). */
+.oo-advanced > summary, .chat-details > summary {
+  display: flex; align-items: center; gap: 6px; width: max-content; height: 28px; color: var(--text-sekundaer);
+  font: var(--t-text); letter-spacing: var(--ls); cursor: default; list-style: none;
+  transition: color var(--orbit-dur) var(--orbit-ease-out);
+}
+.oo-advanced > summary::-webkit-details-marker, .chat-details > summary::-webkit-details-marker { display: none; }
+.oo-advanced > summary > svg, .chat-details > summary > svg {
+  flex: none; color: var(--text-tertiaer);
+  transition: transform var(--orbit-dur) var(--orbit-ease-out);
+}
+.oo-advanced[open] > summary > svg, .chat-details[open] > summary > svg { transform: rotate(180deg); }
+.oo-advanced > summary:hover, .chat-details > summary:hover { color: var(--text-primaer); }
+.oo-advanced[open] > summary, .chat-details[open] > summary { margin-bottom: 8px; }
+
+/* ---------------------------------------------------------------- dialog
+   ONE dialog look, built by modal() in core/ui.js (confirmDialog() is a modal with two buttons). Figma 03_13a:
+   dimmed layer, 400 px card, 20 px corner, title row with the close button, calm text, buttons right.
+   Sizes: .dialog (400), .dialog.medium (520), .dialog.wide (760), .dialog.free (as wide as its content).
+   Inside: .dialog-header, p (text), .fld fields, .dialog-error / .dialog-hint (one line), .dialog-footer (buttons). */
+.modal {
+  position: fixed; inset: 0; z-index: 50; display: none; place-items: center; padding: 18px;
+  background: var(--overlay-abdunkeln);
+}
+.modal.open { display: grid; animation: orbit-fade-in var(--orbit-dur-slow) var(--orbit-ease-out) both; }
+.dialog {
+  position: relative; display: flex; flex-direction: column; gap: 18px;
+  width: min(400px, 94vw); max-height: 96dvh; padding: 24px; overflow-y: auto;
+  background: var(--flaeche-erhoeht); border-radius: var(--radius-dialog);
+  box-shadow: var(--schatten-dialog); color: var(--text-primaer);
+}
+/* The dialog scrolls, so its 1 px outline is a real outline (it stays put); an ::after would scroll with the content. The card also takes focus
+   when it has nothing better (core/ui.js startFocus): same outline then. */
+.dialog, .dialog:focus, .dialog:focus-visible { outline: 1px solid var(--dialog-line); outline-offset: 0; } /* outside the card: the sticky header and foot cannot cover it */
+.modal.open > .dialog { animation: orbit-scale var(--orbit-dur-slow) var(--orbit-ease-spring) both; transform-origin: center; }
+.dialog.medium { width: min(520px, 94vw); }
+.dialog.wide { width: min(760px, 94vw); }
+.dialog.free { width: auto; max-width: none; max-height: none; overflow: visible; }
+.dialog.free .dialog-header { margin: 0; padding: 0; position: static; } .dialog.free .dialog-footer { margin: 0; padding: 0; position: static; }
+/* A tall dialog scrolls its middle only: the header and the buttons stay (sticky, over the card's padding). */
+.dialog > :is(.dialog-header, .dialog-footer) { flex: none; } /* in a tall dialog the middle gives way, never the title row */
+.dialog .dialog-header { display: flex; align-items: center; gap: 8px; min-height: 28px; position: sticky; top: -24px; z-index: 2; margin: -24px -24px 0; padding: 20px 24px 4px; border-radius: var(--radius-dialog) var(--radius-dialog) 0 0; background: var(--flaeche-erhoeht); }
+.dialog-header > .close { margin: -4px -4px -4px 0; } /* the disc is taller than the title line: it must not push it */
+.dialog h2 { flex: 1; min-width: 0; font: var(--t-titel); letter-spacing: var(--ls); }
+.dialog > p { font: var(--t-chat); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+/* A name in the text ("Die Gruppe … wird entfernt") can be one long word up to the field limit: it breaks inside the card instead of running past it. */
+.dialog > :is(p, small) { overflow-wrap: anywhere; }
+/* the one error line of a dialog (and its hint) */
+.dialog > p.dialog-error { font: var(--t-klein); color: var(--status-gefahr-text); }
+.dialog > p.dialog-hint { font: var(--t-klein); color: var(--text-sekundaer); }
+.dialog > p:empty { display: none; }
+.dialog .dialog-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; position: sticky; bottom: -24px; z-index: 2; margin: 0 -24px -24px; padding: 8px 24px 20px; border-radius: 0 0 var(--radius-dialog) var(--radius-dialog); background: var(--flaeche-erhoeht); }
+.dialog .dialog-footer > .btn.danger:first-child { margin-right: auto; } /* a delete button sits at the far left */
+.dialog > small { color: var(--text-sekundaer); font: var(--t-klein); }
+.dialog .dialog-fields { display: flex; flex-direction: column; gap: 18px; } /* a group of fields inside a dialog */
+
+/* ---------------------------------------------------------------- error pill (toast(text, true) in core/app.js; only errors show one) */
+.toast {
+  position: fixed; left: 50%; bottom: 96px; z-index: 1100; width: max-content; max-width: min(90vw, 480px); /* above every dialog and the setup */
+  display: flex; align-items: flex-start; gap: 10px; padding: 12px 16px 12px 14px; border-radius: var(--radius-feld);
+  background: var(--toast); color: var(--text-primaer); /* solid: it lies over text */
+  font: var(--t-text); letter-spacing: var(--ls); text-align: left; overflow-wrap: anywhere; box-shadow: inset 0 0 0 1px var(--linie-fein), 0 8px 24px rgb(0 0 0 / .28);
+  opacity: 0; transform: translate(-50%, 8px); pointer-events: none;
+  transition: opacity var(--orbit-dur-slow) var(--orbit-ease-out), transform var(--orbit-dur-slow) var(--orbit-ease-out);
+}
+.toast > svg { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--status-gefahr); }
+.toast.on { opacity: 1; transform: translate(-50%, 0); }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .toast { transform: translate(-50%, 0); transition: opacity 1ms; } }
+html[data-motion="reduce"] .toast { transform: translate(-50%, 0); transition: opacity 1ms; }
+
+/* The group avatar: up to three member Orbis, stacked in a square of --stack (core: groupFigure in orbis.js). */
+.stack { position: relative; display: block; flex: none; width: var(--stack, 34px); height: var(--stack, 34px); }
+.stack > .orbi { position: absolute; }
+/* The member boxes together fill the stack's box exactly, so the stack is centred wherever it is placed. */
+.stack > .orbi:nth-child(1) { left: 0; top: 0; }
+.stack > .orbi:nth-child(2) { right: 0; top: 6%; }
+.stack > .orbi:nth-child(3) { left: 18%; bottom: 0; }
+.stack[data-n="1"] > .orbi { left: 14%; top: 14%; }
+.stack[data-n="2"] > .orbi:nth-child(1) { top: 0; }
+.stack[data-n="2"] > .orbi:nth-child(2) { top: auto; bottom: 0; }
+
+/* ---------------------------------------------------------------- window leftovers: header pill, error screen, details panel */
+.main:before{content:"";position:absolute;left:0;right:10px;top:0;height:58px;background:linear-gradient(var(--window-solid),var(--window-soft) 24px,var(--window-fade));z-index:3;pointer-events:none}
+.top{position:absolute;z-index:5;top:0;left:0;right:0;height:57px;display:flex;align-items:center;justify-content:flex-end;padding:0 12px;pointer-events:none}
+.top>*{pointer-events:auto}
+.identity{position:absolute;left:50%;top:8px;transform:translateX(-50%);height:41px;max-width:46%;display:flex;align-items:center;gap:7px;padding:0 15px 0 8px;background:var(--flaeche-flaeche);border:1px solid var(--linie-fein);border-radius: var(--radius-voll);text-align:left;transition:background-color var(--orbit-dur) var(--orbit-ease)}
+.identity:hover{background:var(--zustand-hover)}
+.identity-copy{min-width:0}
+.identity-copy b{display:block;font-size: var(--fs-text);line-height:19px;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top-actions{display:flex;align-items:center;gap:8px}
+.connection{display:none;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius: var(--radius-voll);background:var(--status-gefahr-weich);color:var(--status-gefahr);font-size: var(--fs-mini)}
+.connection i{width:6px;height:6px;border-radius:50%;background:var(--status-gefahr)}
+.connection.offline{display:flex}
+.hello{margin:14vh auto 0;max-width:520px;display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center}
+.hello .orbi{margin-bottom:8px}
+.hello h2{font-size: var(--fs-hello);line-height:1.25;font-weight:600;letter-spacing:-.02em}
+.hello p{max-width:400px;color:var(--text-sekundaer);font-size: var(--fs-text)}
+.chips{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:12px}
+.chips button,.chips a{padding:8px 14px;border-radius: var(--radius-voll);background:var(--flaeche-flaeche);border:1px solid var(--linie-fein);color:var(--text-primaer);font-size: var(--fs-klein);cursor:pointer}
+.chips button:hover,.chips a:hover{background:var(--zustand-hover)}
+.right{width:var(--rw);border-left:.5px solid var(--linie-fein);background:var(--flaeche-seitenleiste);position:relative;overflow:auto;padding:0 16px 30px}
+.edit{position:relative;display:inline-block;cursor:pointer}
+#screen{position:relative;width:100%;min-height:150px;margin:3px 0 10px;display:grid;place-items:center;overflow:hidden;border-radius: var(--radius-zeile);background:#0a0a0a}
+#screen canvas{display:block;max-width:100%;margin:auto}
+.search-empty{padding:30px;text-align:center;color:var(--text-sekundaer);font-size: var(--fs-klein)}
+.clipboard-fallback{position:fixed;left:-9999px;top:0;opacity:0;pointer-events:none}
+
+/* ---------------------------------------------------------------- smaller windows */
+@media (max-width: 1200px) { :root { --sw: 260px; } }
+@media (max-width: 760px) {
+  /* One column, one row: the chat fills the window. The sidebar and the details panel float above it (below),
+     so neither gets a grid row of its own that would push the composer up to the middle of the window. */
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .toast { bottom: 85px; }
+  .side { position: fixed; z-index: 35; left: 0; top: 0; bottom: 0; width: 290px; margin: 0; padding-top: 60px; border-radius: var(--radius-karte); transform: translateX(-110%); transition: transform var(--orbit-dur-leiste) var(--orbit-ease-out); }
+  body:not(.nav-open) .side { visibility: hidden; }
+  body.nav-open .side { transform: none; }
+  body.mini .side { width: 290px; margin: 0; border-radius: var(--radius-karte); }
+  .sidebar-resize { display: none; }
+  .mobile-scrim { position: fixed; inset: 0; z-index: 34; background: var(--overlay-abdunkeln); }
+  body.nav-open .mobile-scrim { display: block; }
+  .top { height: 60px; }
+  .identity { top: 9px; max-width: 60%; }
+  .hello { margin-top: 10vh; }
+  .right { position: fixed; z-index: 30; right: 0; top: 0; bottom: 0; width: min(var(--rw), 94vw); border-radius: 0; box-shadow: inset 1px 0 0 var(--linie-fein), var(--schatten-menue); }
+  .hello h2 { font-size: var(--fs-hello-schmal); }
+  .modal { padding: 8px; }
+}
+@media (max-width: 420px) { .identity { max-width: 64%; } }
+
+/* Sign-in dialog (login.js), from the 400 px dialog blocks. */
+.lg-dialog .lg-text { margin: 0; font: var(--t-text); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.lg-code { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: var(--radius-zeile); background: var(--flaeche-flaeche); }
+.lg-code > span { font: var(--t-code-gross); letter-spacing: .08em; user-select: all; -webkit-user-select: all; }
+.lg-input { display: flex; gap: 8px; }
+.lg-input .field { flex: 1; min-width: 0; }
+
+.lg-dialog [hidden] { display: none !important; }
+.lg-progress { display: flex; align-items: center; gap: 10px; min-height: 20px; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.lg-row { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lg-waiting { display: flex; align-items: center; gap: 14px; }
+.lg-waiting .lg-text { flex: 1; }
+.lg-column { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.lg-wait { margin: 0; display: flex; align-items: center; gap: 6px; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-tertiaer); animation: orbit-fade-in var(--orbit-dur-slow) var(--orbit-ease-out) both; }
+/* Copy button: both labels share one cell, so the width never jumps. */
+.lg-copy { display: inline-grid; overflow: hidden; }
+.lg-copy > span { grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px; transition: opacity var(--orbit-dur) var(--orbit-ease), transform var(--orbit-dur-slow) var(--orbit-ease-spring); }
+.lg-copy .lg-k2 { opacity: 0; transform: translateY(8px) scale(.9); }
+.lg-copy.copied .lg-k1 { opacity: 0; transform: translateY(-8px); }
+.lg-copy.copied .lg-k2 { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .lg-copy > span { transition: opacity 1ms; transform: none !important; } }
+html[data-motion="reduce"] .lg-copy > span { transition: opacity 1ms; transform: none !important; }
+/* Any dialog opened during the first-run setup (.ob, z 900) shows above it. */
+.ob ~ .modal { z-index: 1000; }
+.chat-loading .loading-ring { margin-right: 8px; }
+/* Clean ring for short waits on buttons and tiles (plugins): a soft tail that turns. */
+.loading-ring { display: inline-block; flex: none; width: 14px; height: 14px; border-radius: 50%; background: conic-gradient(from 90deg, transparent 10%, currentColor); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); animation: loading-ring 800ms linear infinite; }
+.loading-ring-12 { width: 12px; height: 12px; }
+.loading-ring-14 { width: 14px; height: 14px; }
+.loading-ring-16 { width: 16px; height: 16px; }
+.loading-ring-20 { width: 20px; height: 20px; }
+.loading-ring-22 { width: 22px; height: 22px; }
+.loading-ring-24 { width: 24px; height: 24px; }
+.btn .loading-ring { margin: 0 2px; }
+@keyframes loading-ring { to { transform: rotate(1turn); } }
+/* Reduced motion: the global rule (motion.css) stops every animation, so the ring needs !important to keep turning slowly. */
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .loading-ring { animation-duration: 2.4s !important; animation-iteration-count: infinite !important; } }
+html[data-motion="reduce"] .loading-ring { animation-duration: 2.4s !important; animation-iteration-count: infinite !important; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .btn.busy::after { animation: btn-busy 2.4s linear infinite !important; } }
+html[data-motion="reduce"] .btn.busy::after { animation: btn-busy 2.4s linear infinite !important; }
+/* Progress bar for installs (core/ui.js loadingBar): known share fills smoothly, unknown runs. */
+.loading-bar { height: 4px; border-radius: var(--radius-voll); background: var(--linie-fein); overflow: hidden; }
+.loading-bar i { display: block; height: 100%; width: 100%; border-radius: inherit; background: var(--text-primaer); transform-origin: left center; transform: scaleX(.04); transition: transform var(--orbit-dur-leiste) var(--orbit-ease-out); } /* fills by scaleX (compositor), not by width */
+.loading-bar.indeterminate i { width: 35%; transform: none; animation: loading-bar 1.4s ease-in-out infinite; }
+@keyframes loading-bar { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+.lg-progress { flex-direction: column; align-items: stretch; gap: 8px; }
+.lg-progress .loading-bar { width: 100%; }
+/* Reduced motion: unknown progress is a full, dimmed track (like the setup's .o-run), never a still "35 %". */
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .loading-bar.indeterminate i { animation: none !important; width: 100%; opacity: .35; } }
+html[data-motion="reduce"] .loading-bar.indeterminate i { animation: none !important; width: 100%; opacity: .35; }
+/* "You can go on" while something installs in the background: clear, calm, with a tick. */
+.lg-next { margin: 0; display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: var(--radius-zeile); background: color-mix(in srgb, var(--status-erfolg) 12%, transparent); color: var(--text-primaer); font: var(--t-klein); letter-spacing: var(--ls); text-align: left; }
+.lg-next svg { flex: none; margin-top: 2px; color: var(--status-erfolg); }
+.lg-next[hidden] { display: none; }
+/* Long names (up to the field limits) never push the close button or the layout away: a title wraps to two lines
+   (so a question like "Koordinator an … übertragen?" stays whole) and only then ends in "…"; the full text is its tooltip. */
+.dialog h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.dialog .dialog-header > .x { flex: none; }

@@ -1,0 +1,76 @@
+/* Number Stepper (HeroUI Pro, ADR 19), core/number-stepper.js. Values measured on the live HeroUI docs
+   (desktop sizes from 48rem, touch sizes below), drawn with the theme variables of tokens.css. A pill
+   group holds two round surface buttons and the rolling value; the real input is visually hidden.
+   States use React Aria data attributes so the gallery can force them. */
+.number-stepper { display: inline-flex; flex-shrink: 0; }
+.number-stepper:has(> .label, > .description) { flex-direction: column; align-items: flex-start; gap: calc(var(--spacing) * 1.5); }
+.number-stepper > .label { color: var(--foreground); font: var(--font-weight-medium) var(--text-sm)/var(--text-sm--line-height) var(--font); user-select: none; }
+.number-stepper > .description { color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); overflow-wrap: break-word; }
+
+.number-stepper__group {
+  display: inline-flex; align-items: center; gap: 0; width: fit-content; padding: calc(var(--spacing) * .5);
+  border: 0; border-radius: 9999px; background-color: var(--default); box-shadow: none;
+}
+.number-stepper__group--lg { gap: calc(var(--spacing) * .5); }
+/* The hidden input takes keyboard focus; the group shows it (HeroUI shows nothing there). */
+[data-keyboard-input] .number-stepper__group:has(> .number-stepper__input:focus-visible) { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.number-stepper__input { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+.number-stepper__decrement-button, .number-stepper__increment-button {
+  position: relative; display: flex; flex-shrink: 0; align-items: center; justify-content: center;
+  width: calc(var(--spacing) * 9); height: calc(var(--spacing) * 9); margin: 0; padding: 0; border: 0; border-radius: 9999px;
+  background-color: var(--surface); box-shadow: var(--surface-shadow); color: var(--foreground);
+  cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent; user-select: none; transform: translateZ(0);
+  transition: background-color .1s var(--ease-out), box-shadow .1s var(--ease-out), transform .25s var(--ease-smooth);
+}
+:is(.number-stepper__decrement-button, .number-stepper__increment-button) svg { width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); flex-shrink: 0; color: var(--muted); transition: color .15s; }
+@media (hover: hover) { :is(.number-stepper__decrement-button, .number-stepper__increment-button):hover svg { color: var(--foreground); } }
+:is(.number-stepper__decrement-button, .number-stepper__increment-button)[data-hovered="true"] svg { color: var(--foreground); }
+:is(.number-stepper__decrement-button, .number-stepper__increment-button):is(:active, [data-pressed="true"]) { transform: scale(.97); }
+:is(.number-stepper__decrement-button--sm, .number-stepper__increment-button--sm, .number-stepper__decrement-button--md, .number-stepper__increment-button--md):is(:active, [data-pressed="true"]) { transform: scale(.98); }
+/* The ring sits over the button's surface shadow, as in HeroUI. */
+:is(.number-stepper__decrement-button, .number-stepper__increment-button):is(:focus-visible, [data-focus-visible="true"]) { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus), var(--surface-shadow); }
+:is(.number-stepper__decrement-button, .number-stepper__increment-button):is(:disabled, [aria-disabled="true"], [data-disabled="true"]) { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none; }
+/* Custom buttons (decrementButton / incrementButton: a HeroUI .button) stay round like the docs; on
+   desktop the docs' small icon button is 32 px (core/heroui.css has the 36 px touch size). */
+.number-stepper__group > .button { border-radius: calc(var(--radius) * 3); }
+@media (min-width: 48rem) { .number-stepper__group > .button--icon-only.button--sm { width: calc(var(--spacing) * 8); height: calc(var(--spacing) * 8); } }
+
+.number-stepper__value {
+  display: flex; align-items: center; justify-content: center; height: calc(var(--spacing) * 9); min-width: calc(var(--spacing) * 7);
+  color: var(--foreground); font: var(--font-weight-semibold) var(--text-sm)/var(--text-sm--line-height) var(--font); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+/* Number Flow look: every character is a small window, digits roll through it vertically. */
+.number-stepper__value:not([data-custom]) { line-height: 1; }
+.number-stepper__value:not([data-custom]) > span {
+  position: relative; display: inline-block; padding-block: .25em; margin-block: -.25em; overflow: hidden;
+  mask-image: linear-gradient(to bottom, transparent, #000 .25em, #000 calc(100% - .25em), transparent);
+}
+.number-stepper__value > span > span { display: block; }
+.number-stepper__value > span > .is-leaving { position: absolute; inset: .25em 0 auto; }
+
+.number-stepper__decrement-button--sm, .number-stepper__increment-button--sm { width: calc(var(--spacing) * 8); height: calc(var(--spacing) * 8); }
+:is(.number-stepper__decrement-button--sm, .number-stepper__increment-button--sm) svg { width: calc(var(--spacing) * 3.5); height: calc(var(--spacing) * 3.5); }
+.number-stepper__value--sm { height: calc(var(--spacing) * 8); min-width: calc(var(--spacing) * 6); font-size: var(--text-xs); line-height: var(--text-xs--line-height); }
+.number-stepper__decrement-button--md, .number-stepper__increment-button--md { width: calc(var(--spacing) * 9); height: calc(var(--spacing) * 9); }
+.number-stepper__value--md { height: calc(var(--spacing) * 9); min-width: calc(var(--spacing) * 7); }
+.number-stepper__decrement-button--lg, .number-stepper__increment-button--lg { width: calc(var(--spacing) * 10); height: calc(var(--spacing) * 10); }
+:is(.number-stepper__decrement-button--lg, .number-stepper__increment-button--lg) svg { width: calc(var(--spacing) * 5); height: calc(var(--spacing) * 5); }
+:is(.number-stepper__decrement-button--lg, .number-stepper__increment-button--lg):is(:active, [data-pressed="true"]) { transform: scale(.96); }
+.number-stepper__value--lg { height: calc(var(--spacing) * 10); min-width: calc(var(--spacing) * 8); font-size: var(--text-base); line-height: var(--text-base--line-height); }
+
+@media (min-width: 48rem) {
+  .number-stepper__decrement-button--sm, .number-stepper__increment-button--sm { width: calc(var(--spacing) * 7); height: calc(var(--spacing) * 7); }
+  .number-stepper__value--sm { height: calc(var(--spacing) * 7); min-width: calc(var(--spacing) * 5); }
+  .number-stepper__decrement-button--md, .number-stepper__increment-button--md { width: calc(var(--spacing) * 8); height: calc(var(--spacing) * 8); }
+  .number-stepper__value--md { height: calc(var(--spacing) * 8); min-width: calc(var(--spacing) * 6); }
+  .number-stepper__decrement-button--lg, .number-stepper__increment-button--lg { width: calc(var(--spacing) * 9); height: calc(var(--spacing) * 9); }
+  :is(.number-stepper__decrement-button--lg, .number-stepper__increment-button--lg) svg { width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); }
+  .number-stepper__value--lg { height: calc(var(--spacing) * 9); min-width: calc(var(--spacing) * 7); }
+}
+
+[data-reduce-motion="true"] :is(.number-stepper__decrement-button, .number-stepper__increment-button, .number-stepper__decrement-button svg, .number-stepper__increment-button svg) { transition-property: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="allow"]) :is(.number-stepper__decrement-button, .number-stepper__increment-button, .number-stepper__decrement-button svg, .number-stepper__increment-button svg) { transition-property: none; }
+}
+html[data-motion="reduce"] :is(.number-stepper__decrement-button, .number-stepper__increment-button, .number-stepper__decrement-button svg, .number-stepper__increment-button svg) { transition-property: none; }

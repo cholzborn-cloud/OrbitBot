@@ -1,0 +1,36 @@
+// Declaring the app commands makes Tauri check every call against the capabilities,
+// including calls from the bundled setup window (see src/access.rs).
+const COMMANDS: &[&str] = &[
+    "app_status",
+    "permission_status",
+    "request_permission",
+    "open_permission_settings",
+    "set_open_at_login",
+    "set_background_work",
+    "get_app_icon",
+    "set_app_icon",
+    "get_app_theme",
+    "set_app_theme",
+    "set_app_language",
+    "notify",
+    "change_server",
+    "file_open_with_apps",
+    "file_open_with",
+    "file_thumbnail",
+    "map_apps",
+    "connection_status",
+    "connect",
+    "cancel_connect",
+    "forget_server_key",
+    "setup_server",
+    "update_server",
+    "drag_helper_done",
+];
+
+fn main() {
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),
+    )
+    .expect("Tauri build configuration failed");
+}

@@ -1,0 +1,36 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "local",
+  "description": "Bundled setup window: connection settings plus the native commands.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-show",
+    "allow-connection-status",
+    "allow-connect",
+    "allow-cancel-connect",
+    "allow-forget-server-key",
+    "allow-setup-server",
+    "allow-update-server",
+    "allow-drag-helper-done",
+    "allow-app-status",
+    "allow-permission-status",
+    "allow-request-permission",
+    "allow-open-permission-settings",
+    "allow-set-open-at-login",
+    "allow-set-background-work",
+    "allow-get-app-icon",
+    "allow-set-app-icon",
+    "allow-get-app-theme",
+    "allow-set-app-theme",
+    "allow-set-app-language",
+    "allow-notify",
+    "allow-change-server",
+    "allow-file-open-with-apps",
+    "allow-file-open-with",
+    "allow-file-thumbnail",
+    "allow-map-apps"
+  ]
+}

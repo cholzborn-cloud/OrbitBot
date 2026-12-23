@@ -1,0 +1,7 @@
+; One answer that belongs to no Orbi. `OWN` and `TMP` are its empty folder, `HOME` holds the login of the
+; program (it renews it there) or is the empty folder too. Only HTTPS, no ports of its own.
+(allow file-read* file-read-metadata file-test-existence file-write* (subpath (param "HOME")))
+(allow file-read-metadata file-test-existence (path-ancestors (param "HOME")))
+(deny network-outbound (remote tcp4 "*:*"))
+(allow network-outbound (remote tcp4 "*:443"))
+(deny network-outbound (remote ip "localhost:*"))

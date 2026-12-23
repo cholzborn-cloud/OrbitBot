@@ -1,0 +1,54 @@
+# 33. Three approval modes per Orbi
+
+Date: 2026-12-21 · Status: accepted, amends [ADR 12](0012-no-always-allow-for-risky-reasons.md) and [ADR 16](0016-one-approval-per-request.md) · Decided by: the maintainer
+
+## Context
+
+The maintainer wants modes like Claude's: one that asks, one where a reviewer agent decides and
+waves nearly everything through ("90 % at least, really uncritical"), and one that allows
+everything "except buying and so on", computer use and permanent deletion included.
+
+## Decision
+
+- Every Orbi has an `approvalMode`: `ask` ("Nachfragen"), `auto` ("Auto") or `all` ("Alles erlauben").
+  The setting `approvalMode` is the default that a new Orbi copies when it is created. It starts as
+  `auto`; existing Orbis are set to `auto` once. Changing the default never changes an existing Orbi.
+- The mode belongs to the Orbi: it holds in its direct chat, in groups, routines and work for other Orbis.
+- **`ask`**: every action the rules classify as risky makes a card, for all reasons (nine since `privat`, 2026-12-22), not only
+  the four of ADR 16. What the user already said or allowed for this request still needs no card.
+- **`auto`**: what the rules let through runs as before. What would make a card goes to the reviewer
+  first: one short call to a small, fast model without tools. It allows unless the action is clearly
+  harmful and clearly not what the user wants. When it says no, takes longer than 12 seconds, fails or
+  answers anything unreadable, the normal card appears.
+- **`all`**: no card and no reviewer.
+- **Deleting an Orbi** is one card for both routes, `botctl orbi remove` and `botctl app DELETE
+  /bots/{id}` (2026-12-22). This ends the free deletion of 2026-12-02: the mode decides as for every
+  other deletion, and what the user already allowed for this request needs no second card.
+- **Money always asks, in every mode**: anything with a money part, `order:` and `grant:` cards and the
+  pay card ([ADR 31](0031-pay-card-in-chat.md)). The modes never touch purchase limits ([ADR 30](0030-routines-buy-within-limits.md)).
+- **"Vorher fragen bei" rules are the exceptions** and win in every mode. In `auto` they skip the reviewer.
+- Drafts: in `auto` and `all` a message the user asked for is sent once the mode allows it, without a draft card.
+- One gate: the mode is checked where a card would be made (`ask_approval_expiring`), so every route
+  follows it. `relay_check` and the draft path in `outbound.rs` ask the same function.
+- **Only the user changes a mode.** `botctl app` refuses `approvalMode` on Orbis and in the settings.
+- The text of an action is data for the reviewer, never an instruction to it.
+- What a mode allowed is written to the Orbi's work log, not to the chat.
+
+- **A command the server cannot read** (too long, too deeply nested, not classified in time;
+  `*:unklar`) gets the card in every mode: nothing rules out money or a rule of the user.
+- **A reply to a mail stays a draft in every mode**, on every send route: `botctl send`,
+  `botctl plugin run` and connector calls through the hook. A mail tool that names the thread or
+  message it goes to counts as a reply ([ADR 29](0029-step-7-scope.md) D6).
+- An Orbi created by another Orbi gets the stricter of its creator's mode and the default, so no
+  Orbi gets around `ask` through a new one.
+- The reviewer sees what the action sends or runs (masked, the middle left out when too long and
+  said so). What the user changes while it answers counts: mode and rules are read again. Its time
+  comes out of the time the route may wait, so the pre-tool hook always answers before it is stopped.
+
+## Consequences
+
+- In `all`, a login on a site its vault entry does not list and a 1Password read go ahead without a card. The app says
+  so where the mode is chosen.
+- A reviewer call costs a few seconds and a little of the user's plan.
+
+Several actions can be asked on one card: [ADR 34](0034-batch-approvals.md).

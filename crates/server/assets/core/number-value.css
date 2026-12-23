@@ -1,0 +1,5 @@
+/* Number Value (HeroUI Pro, ADR 19): a formatted number with an optional prefix and suffix, built by
+   core/number-value.js. HeroUI only sets tabular figures, so columns of numbers line up; size, weight
+   and colour come from the place that shows the number (the prefix and suffix inherit them).
+   Inline on purpose (as measured): a flex box would drop the space in a suffix like " tasks". */
+.number-value { white-space: nowrap; font-variant-numeric: tabular-nums; }

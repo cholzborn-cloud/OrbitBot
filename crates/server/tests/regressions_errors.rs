@@ -1,0 +1,101 @@
+//! Step 6, phase 0, P9: a failed run says one plain line in the chat; the raw harness text
+//! goes into the work log.
+
+mod common;
+
+use common::{Server, wait_for};
+use std::time::Duration;
+
+#[test]
+fn p9_raw_error_goes_to_work_log() {
+    let server = Server::start_ready(30);
+    let id = server.primary()["id"].as_str().unwrap().to_string();
+    server.send_text(&id, "job:fail:overloaded_error");
+    let line = server.wait_message(&id, "überlastet", Duration::from_secs(15));
+    assert_eq!(line["error"], true, "{line}");
+    assert_eq!(line["card"]["kind"], "error", "{line}");
+    assert_eq!(line["card"]["fix"], "retry", "{line}");
+    server.wait_idle(&id);
+    for m in server.messages(&id).iter().filter(|m| m["role"] == "bot") {
+        assert!(
+            !m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("overloaded_error"),
+            "raw text in the chat: {m}"
+        );
+    }
+    let log = wait_for(
+        "the raw error in the work log",
+        Duration::from_secs(10),
+        || {
+            let log = server.get(&format!("/api/bots/{id}/log"));
+            let text = log.body.to_string();
+            text.contains("overloaded_error").then_some(text)
+        },
+    );
+    assert!(log.contains("Fehler: overloaded_error"), "{log}");
+}
+
+/// The chat holds the plain line and no bot message with the raw text.
+fn assert_no_raw_in_chat(server: &Server, id: &str, raw: &str) {
+    for m in server.messages(id).iter().filter(|m| m["role"] == "bot") {
+        assert!(
+            !m["text"].as_str().unwrap_or("").contains(raw),
+            "raw text in the chat: {m}"
+        );
+    }
+}
+
+#[test]
+fn p9_error_sent_as_text_and_as_result_is_still_an_error() {
+    // Claude Code says some errors twice: as answer text and as a failed result.
+    let server = Server::start_ready(30);
+    let id = server.primary()["id"].as_str().unwrap().to_string();
+    server.send_text(&id, "job:failtext:overloaded_error");
+    let line = server.wait_message(&id, "überlastet", Duration::from_secs(15));
+    assert_eq!(line["card"]["fix"], "retry", "{line}");
+    server.wait_idle(&id);
+    assert_no_raw_in_chat(&server, &id, "overloaded_error");
+    let log = server.get(&format!("/api/bots/{id}/log")).body.to_string();
+    assert!(log.contains("Fehler: overloaded_error"), "{log}");
+}
+
+#[test]
+fn p9_login_error_sent_as_text_and_as_result_leads_to_the_login() {
+    let server = Server::start_ready(30);
+    let id = server.primary()["id"].as_str().unwrap().to_string();
+    server.send_text(&id, "job:failtext:authentication_error");
+    let line = server.wait_message(&id, "abgemeldet", Duration::from_secs(15));
+    assert_eq!(line["card"]["fix"], "login", "{line}");
+    server.wait_idle(&id);
+    assert_no_raw_in_chat(&server, &id, "authentication_error");
+    let log = server.get(&format!("/api/bots/{id}/log")).body.to_string();
+    assert!(log.contains("Fehler: authentication_error"), "{log}");
+}
+
+#[test]
+fn p9_context_too_long_forgets_the_session() {
+    // The line promises "ich fange frisch an": the next order must not resume the old session.
+    let server = Server::start_ready(30);
+    let id = server.primary()["id"].as_str().unwrap().to_string();
+    server.send_text(&id, "job:reply:first");
+    server.wait_message(&id, "first", Duration::from_secs(15));
+    server.wait_idle(&id);
+    server.send_text(&id, "job:fail:context_length_exceeded");
+    server.wait_message(&id, "zu lang geworden", Duration::from_secs(15));
+    server.wait_idle(&id);
+    server.send_text(&id, "job:reply:second");
+    server.wait_message(&id, "second", Duration::from_secs(15));
+    server.wait_idle(&id);
+    let sessions: Vec<String> = server
+        .control(&format!("{id}.sessions"))
+        .lines()
+        .map(str::to_string)
+        .collect();
+    // The runs up to the failed one share a session; the last run starts a new one.
+    let (last, before) = (sessions.last().unwrap(), &sessions[sessions.len() - 2]);
+    assert!(sessions.len() >= 3, "{sessions:?}");
+    assert_eq!(&sessions[0], before, "{sessions:?}");
+    assert_ne!(last, before, "the next turn starts fresh: {sessions:?}");
+}

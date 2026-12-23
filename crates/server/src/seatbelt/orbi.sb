@@ -1,0 +1,13 @@
+; A run or a command of an Orbi. `seatbelt.rs` adds its eight ports.
+(allow network-outbound (literal (param "API_SOCKET")))
+(allow file-read-metadata file-test-existence
+  (path-ancestors (param "API_SOCKET")) (literal (param "API_SOCKET")))
+; The server puts the token of a run there.
+(deny file-write* (subpath (param "RUN")))
+; The server reads and writes this file by its path. As in the container it can be changed, but neither
+; deleted nor replaced: a link or a pipe in its place would lead the server out or stop it.
+(deny file-write-unlink (literal (param "MEMORY")))
+(deny file-write-create
+  (require-all
+    (literal (param "MEMORY"))
+    (require-any (vnode-type SYMLINK) (vnode-type FIFO) (vnode-type SOCKET) (vnode-type DIRECTORY))))

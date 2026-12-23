@@ -1,0 +1,48 @@
+name: Bug
+description: Something does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Remove passwords, keys, server addresses, names and private chats from texts and screenshots.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it again
+      placeholder: |
+        1. Open …
+        2. Send …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OrbitBot version
+      description: "In the Mac app: OrbitBot → About OrbitBot. On a server: `curl http://localhost:7420/healthz`."
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where do your Orbis run?
+      options: [Server set up by the Mac app, Server set up by hand, On the Mac (private VM), Development build]
+    validations:
+      required: true
+  - type: dropdown
+    id: program
+    attributes:
+      label: Which AI program?
+      options: [Claude Code, Codex, Cursor, Antigravity, Does not matter]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines, if you have them
+      description: "On a server: `journalctl -u orbitbotd -n 50`. Read them before you paste them."
+      render: text

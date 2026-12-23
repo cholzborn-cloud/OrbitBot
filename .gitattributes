@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.icns binary
+*.woff2 binary
+
+# Third-party agent skills: keep upstream bytes (pinned in skills-lock.json)
+.agents/skills/** -text diff -whitespace
+.agents/skills/app-audit/** text eol=lf whitespace

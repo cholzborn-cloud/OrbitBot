@@ -1,0 +1,6 @@
+#!/bin/sh
+# The desktop's web browser: the bundled Chrome with its own profile for the person
+# (the Orbi's agent-browser keeps its separate profile).
+exec orbitbot-chrome --no-sandbox --test-type --no-first-run --no-default-browser-check \
+    --start-maximized --disable-infobars \
+    --user-data-dir="$HOME/.config/desktop-browser" "$@"

@@ -1,0 +1,30 @@
+{
+  "name": "orbitbot-dev-tools",
+  "private": true,
+  "description": "Development-only checks for the browser UI. The app itself needs no Node.",
+  "type": "module",
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
+  },
+  "scripts": {
+    "lint": "biome lint",
+    "lint:fix": "biome lint --write",
+    "test:unit": "vitest run",
+    "test:e2e": "playwright test",
+    "test:fixtures": "node --test tests/web/node/*.test.mjs",
+    "test:web": "npm run test:fixtures && npm run test:unit && npm run test:e2e",
+    "check:rust": "cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked",
+    "check:web": "npm run lint && npm run test:web",
+    "check:shell": "shellcheck -s bash share/deploy/*.sh share/dev/*.sh share/release/*.sh apps/macos/*.sh .github/scripts/*.sh && shellcheck -s sh share/deploy/sandbox/orbitbot-browser share/deploy/sandbox/orbitbot-desktop tests/web/fixtures/bin/* && for f in share/deploy/*.sh share/dev/*.sh share/release/*.sh apps/macos/*.sh .github/scripts/*.sh; do bash -n \"$f\" || exit 1; done && sh -n share/deploy/sandbox/orbitbot-browser && sh -n share/deploy/sandbox/orbitbot-desktop",
+    "check:docs": ".github/scripts/check-md-links.sh",
+    "check:docker": "STEP7_DOCKER=1 cargo test --locked -p orbitbot-server --test pay_container -- --ignored",
+    "check:mac": "cargo fmt --manifest-path apps/macos/Cargo.toml --check && cargo clippy --manifest-path apps/macos/Cargo.toml --all-targets --locked -- -D warnings && cargo test --manifest-path apps/macos/Cargo.toml --locked",
+    "check": "git diff --check && npm run check:rust && npm run check:web && npm run check:shell && npm run check:docs && cargo build --release --locked"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@playwright/test": "1.65.1",
+    "@vitest/browser-playwright": "5.1.2",
+    "vitest": "5.1.2"
+  }
+}

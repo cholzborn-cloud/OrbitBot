@@ -1,0 +1,110 @@
+/* HeroUI Drop Zone (ADR 19): a dashed drop area (icon, label, description, browse trigger) plus an
+   optional file list with format icon, status meta, progress, retry and remove. Values measured on
+   the live HeroUI docs. States: [data-drop-target], [data-focus-visible], [data-disabled] on the area,
+   [data-status="uploading|complete|failed"] on a file item. Built by core/drop-zone.js. */
+.drop-zone {
+  --drop-zone-border-style: dashed;
+  --drop-zone-red: oklch(63.7% .237 25.331); --drop-zone-green: oklch(72.3% .219 149.579); --drop-zone-blue: oklch(62.3% .214 259.815);
+  --drop-zone-orange: oklch(70.5% .213 47.604); --drop-zone-purple: oklch(62.7% .265 303.9); --drop-zone-gray: oklch(55.1% .027 264.364);
+  display: flex; flex-direction: column; gap: calc(var(--spacing) * 3);
+}
+
+/* ------------------------------------------------------------------ area */
+.drop-zone__area {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(var(--spacing) * 2);
+  padding: calc(var(--spacing) * 8) calc(var(--spacing) * 6); border: 1px var(--drop-zone-border-style) var(--border-secondary);
+  border-radius: calc(var(--radius) * 2); text-align: center; outline: none; forced-color-adjust: none;
+  transition: background-color .15s, border-color .15s;
+}
+.drop-zone__area[data-drop-target="true"] { background-color: var(--accent-soft); border-color: var(--accent); }
+.drop-zone__area[role="button"] { cursor: var(--cursor-interactive); }
+.drop-zone__area[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.drop-zone__area[data-disabled="true"] { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none; }
+.drop-zone__icon { display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.drop-zone__icon svg { width: calc(var(--spacing) * 8); height: calc(var(--spacing) * 8); }
+.drop-zone__label { color: var(--foreground); font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: var(--font-weight-medium); }
+.drop-zone__description { color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); }
+.drop-zone__area > .button { margin-top: calc(var(--spacing) * 2); }
+
+/* The browse trigger: an outline button (HeroUI: border, transparent, hover default 60 %). */
+.drop-zone__trigger {
+  --button-bg: transparent; --button-bg-hover: color-mix(in srgb, var(--default) 60%, transparent); --button-bg-pressed: var(--default); --button-fg: var(--default-foreground);
+  position: relative; isolation: isolate; display: inline-flex; align-items: center; justify-content: center; gap: calc(var(--spacing) * 2);
+  height: calc(var(--spacing) * 9); margin-top: var(--spacing); padding-inline: calc(var(--spacing) * 4);
+  border: 1px solid var(--border); border-radius: calc(var(--radius) * 3); background-color: var(--button-bg); color: var(--button-fg);
+  font: var(--font-weight-medium) var(--text-sm)/var(--text-sm--line-height) var(--font); white-space: nowrap;
+  cursor: var(--cursor-interactive); outline: none; user-select: none; -webkit-tap-highlight-color: transparent;
+  transition: transform .25s var(--ease-smooth), background-color .1s var(--ease-out), box-shadow .1s var(--ease-out);
+}
+.drop-zone__trigger svg { width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); margin-inline: calc(var(--spacing) * -.5); flex-shrink: 0; pointer-events: none; }
+@media (hover: hover) { .drop-zone__trigger:hover, .drop-zone__trigger[data-hovered="true"] { background-color: var(--button-bg-hover); } }
+.drop-zone__trigger:active, .drop-zone__trigger[data-pressed="true"] { background-color: var(--button-bg-pressed); transform: scale(.97); }
+.drop-zone__trigger:focus-visible, .drop-zone__trigger[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.drop-zone__trigger:disabled, .drop-zone__trigger[aria-disabled="true"] { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none; }
+/* A text trigger ("Browse from your device"): no box, just the label. */
+.drop-zone__trigger[data-variant="link"] { height: auto; padding: 0; border: 0; margin-top: calc(var(--spacing) * 2); --button-bg-hover: transparent; --button-bg-pressed: transparent; color: var(--foreground); font-size: var(--text-base); line-height: var(--text-base--line-height); }
+.drop-zone__input { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+/* ------------------------------------------------------------------ file list */
+@keyframes drop-zone-item-in { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
+@keyframes drop-zone-item-out { to { opacity: 0; transform: scale(.98); } }
+.drop-zone__file-list { display: flex; flex-direction: column; gap: calc(var(--spacing) * 2); }
+.drop-zone__file-list:empty { display: none; }
+.drop-zone__file-item {
+  position: relative; display: flex; align-items: flex-start; gap: calc(var(--spacing) * 3); padding: calc(var(--spacing) * 3);
+  border: 1px solid var(--border); border-radius: calc(var(--radius) * 2); transition: border-color .15s;
+}
+.drop-zone__file-item[data-status="failed"] { border-color: color-mix(in oklab, var(--danger) 30%, transparent); }
+.drop-zone__file-item[data-entering="true"] { animation: drop-zone-item-in .2s var(--ease-out) both; }
+.drop-zone__file-item[data-exiting="true"] { animation: drop-zone-item-out .15s var(--ease-out) forwards; pointer-events: none; }
+.drop-zone__file-format-icon { position: relative; flex-shrink: 0; width: 32px; height: 40px; }
+.drop-zone__file-format-icon > svg { display: block; width: 32px; height: 40px; color: var(--muted); }
+.drop-zone__file-format-icon-badge {
+  position: absolute; left: 0; bottom: var(--spacing); display: flex; align-items: center; max-width: 32px; height: calc(var(--spacing) * 3.5);
+  padding: calc(var(--spacing) * .5) 3px; overflow: hidden; border-radius: 4px; background-color: var(--drop-zone-gray);
+  color: #fff; font-size: 8px; line-height: 1; font-weight: 700; text-transform: uppercase; white-space: nowrap;
+}
+.drop-zone__file-format-icon-badge[data-color="red"] { background-color: var(--drop-zone-red); }
+.drop-zone__file-format-icon-badge[data-color="green"] { background-color: var(--drop-zone-green); }
+.drop-zone__file-format-icon-badge[data-color="blue"] { background-color: var(--drop-zone-blue); }
+.drop-zone__file-format-icon-badge[data-color="orange"] { background-color: var(--drop-zone-orange); }
+.drop-zone__file-format-icon-badge[data-color="purple"] { background-color: var(--drop-zone-purple); }
+.drop-zone__file-info { display: flex; flex: 1 1 0%; flex-direction: column; gap: calc(var(--spacing) * .5); min-width: 0; }
+.drop-zone__file-name { overflow: hidden; color: var(--foreground); font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: var(--font-weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+.drop-zone__file-meta { display: flex; align-items: center; gap: var(--spacing); color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-variant-numeric: tabular-nums; }
+.drop-zone__file-meta > svg { width: 12px; height: 12px; flex-shrink: 0; }
+.drop-zone__file-meta > .separator--vertical { align-self: center; height: 12px; margin-inline: 2px; background-color: var(--muted); opacity: .6; }
+.drop-zone__file-meta[data-status="complete"] > svg { color: var(--success); }
+.drop-zone__file-meta[data-status="failed"] { color: var(--danger); }
+.drop-zone__file-meta[data-status="failed"] > svg { color: var(--danger); }
+.drop-zone__file-progress { display: grid; width: 100%; margin-top: var(--spacing); padding-top: var(--spacing); } /* HeroUI: an empty label row + 4 px gap above the track */
+.drop-zone__file-progress .progress-bar__track { position: relative; height: 4px; overflow: hidden; border-radius: 9999px; background-color: var(--default); }
+.drop-zone__file-progress .progress-bar__fill {
+  --progress-bar-fill: var(--accent);
+  position: absolute; inset: 0 auto 0 0; width: var(--progress, 0%); border-radius: inherit; background-color: var(--progress-bar-fill);
+  transition: width .3s var(--ease-out);
+}
+.drop-zone__file-item[data-status="complete"] .drop-zone__file-progress .progress-bar__fill { --progress-bar-fill: var(--success); }
+.drop-zone__file-item[data-status="failed"] .drop-zone__file-progress .progress-bar__fill { --progress-bar-fill: var(--danger); }
+.drop-zone__file-info > .button { margin: calc(var(--spacing) * 2) 0 0 calc(var(--spacing) * -1); }
+
+/* Documented link-style retry (text, underline on hover). The demos use a soft danger .button instead. */
+.drop-zone__file-retry-trigger:not(.button) {
+  margin-top: calc(var(--spacing) * .5); padding: 0; background: transparent; color: var(--danger); align-self: flex-start;
+  font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: var(--font-weight-medium);
+  cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent;
+}
+@media (hover: hover) { .drop-zone__file-retry-trigger:not(.button):is(:hover, [data-hovered="true"]) { text-decoration: underline; } }
+.drop-zone__file-retry-trigger:not(.button):is(:focus-visible, [data-focus-visible="true"]) { border-radius: 4px; box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.drop-zone__file-remove-trigger {
+  display: flex; flex-shrink: 0; align-items: center; justify-content: center; padding: var(--spacing); border-radius: calc(var(--radius) * .75);
+  color: var(--muted); cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent; transition: color .15s;
+}
+.drop-zone__file-remove-trigger svg { width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); }
+@media (hover: hover) { .drop-zone__file-remove-trigger:hover, .drop-zone__file-remove-trigger[data-hovered="true"] { color: var(--foreground); } }
+.drop-zone__file-remove-trigger:active, .drop-zone__file-remove-trigger[data-pressed="true"] { color: var(--foreground); }
+.drop-zone__file-remove-trigger:focus-visible, .drop-zone__file-remove-trigger[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.drop-zone__file-remove-trigger:disabled, .drop-zone__file-remove-trigger[aria-disabled="true"] { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none; }
+
+/* Reduced motion: no glide, no item animation (motion.css already zeroes durations app-wide). */
+[data-reduce-motion="true"] :is(.drop-zone__area, .drop-zone__trigger, .drop-zone__file-item, .drop-zone__file-remove-trigger, .progress-bar__fill) { transition: none !important; animation: none !important; }

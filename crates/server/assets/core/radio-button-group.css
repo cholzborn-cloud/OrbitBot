@@ -1,0 +1,89 @@
+/* Checkbox Button Group (HeroUI Pro, ADR 19): selectable cards for multiple choice, built by
+   core/radio-button-group.js. Values measured on the live HeroUI docs, drawn with the theme
+   variables of tokens.css. States follow React Aria: [data-selected], [data-hovered], [data-pressed],
+   [data-focus-visible], [data-disabled], [data-invalid]. The base radio control, label and
+   description of HeroUI are not in core/heroui.css yet, so they are drawn here, scoped to the group. */
+.radio-button-group {
+  --radio-button-group-item-radius: calc(var(--radius) * 2);
+  display: flex; flex-direction: column; gap: calc(var(--spacing) * 3);
+  color: var(--foreground); font: var(--font-weight-normal) var(--text-base)/var(--text-base--line-height) var(--font);
+}
+.radio-button-group--grid { display: grid; grid-template-columns: repeat(var(--radio-button-group-columns, 2), minmax(0, 1fr)); }
+.radio-button-group--grid > :is(.label, .description, .field-error) { grid-column: 1 / -1; }
+.radio-button-group[data-columns="1"] { --radio-button-group-columns: 1; }
+.radio-button-group[data-columns="3"] { --radio-button-group-columns: 3; }
+.radio-button-group[data-columns="4"] { --radio-button-group-columns: 4; }
+.radio-button-group > .label { color: var(--foreground); font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: var(--font-weight-medium); }
+.radio-button-group > .description { color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); overflow-wrap: break-word; }
+.radio-button-group > .field-error { padding-inline: var(--spacing); color: var(--danger); font-size: var(--text-xs); line-height: var(--text-xs--line-height); }
+/* disabled, as HeroUI renders it: the group label dims; inside a dimmed card its label and description dim once more */
+.radio-button-group[data-disabled="true"] > .label, .radio-button-group__item[data-disabled="true"] .radio-button-group__item-content :is(.label, .description) { opacity: var(--disabled-opacity); }
+
+/* ------------------------------------------------------------------ the card */
+.radio-button-group__item {
+  position: relative; display: flex; flex-direction: column; align-items: stretch; gap: calc(var(--spacing) * 4);
+  min-width: 0; margin: 0; padding: calc(var(--spacing) * 4) calc(var(--spacing) * 5);
+  border: 1px solid var(--border); border-radius: var(--radio-button-group-item-radius);
+  background-color: var(--surface); color: var(--foreground); box-shadow: none;
+  font: var(--font-weight-medium) var(--text-sm)/var(--text-sm--line-height) var(--font); text-align: start;
+  cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent; user-select: none;
+}
+.radio-button-group__item[data-selected="true"] { border-color: transparent; box-shadow: inset 0 0 0 2px var(--accent); }
+.radio-button-group__item:focus-visible, .radio-button-group__item[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.radio-button-group__item[data-selected="true"]:is(:focus-visible, [data-focus-visible="true"]) { box-shadow: inset 0 0 0 2px var(--background), inset 0 0 0 4px var(--focus); }
+.radio-button-group__item:disabled, .radio-button-group__item[data-disabled="true"], .radio-button-group__item[aria-disabled="true"] { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none; }
+.radio-button-group__item-content { display: flex; flex-direction: column; min-width: 0; }
+.radio-button-group__item-content .label { overflow-wrap: break-word; }
+.radio-button-group__item-content .description { color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); overflow-wrap: break-word; }
+.radio-button-group__item-icon { display: inline-flex; flex-shrink: 0; }
+.radio-button-group__item-icon svg { width: calc(var(--spacing) * 6); height: calc(var(--spacing) * 6); }
+
+/* ------------------------------------------------------------------ indicator: HeroUI radio dot at the top right, or a custom icon */
+.radio-button-group__indicator { position: absolute; top: calc(var(--spacing) * 3); inset-inline-end: calc(var(--spacing) * 4); }
+.radio-button-group__indicator[data-custom="true"] { display: block; color: var(--accent); opacity: 0; transition: opacity .15s var(--ease-out); }
+.radio-button-group__indicator[data-custom="true"] svg { display: block; width: calc(var(--spacing) * 5); height: calc(var(--spacing) * 5); }
+[data-selected="true"] > .radio-button-group__indicator[data-custom="true"] { opacity: 1; }
+.radio-button-group .radio__control {
+  --radio-control-bg: var(--default); --radio-control-bg-hover: var(--default-hover);
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); border: var(--field-border-width) solid var(--field-border);
+  border-radius: var(--radius); background-color: var(--radio-control-bg);
+  transition: background-color .2s var(--ease-out), border-color .2s var(--ease-out), scale .1s var(--ease-out);
+}
+.radio-group--primary .radio__control { --radio-control-bg: var(--field-background); --radio-control-bg-hover: var(--field-hover); box-shadow: var(--field-shadow); }
+.radio-button-group .radio__indicator { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.radio-button-group .radio__indicator::before {
+  content: ""; width: 100%; height: 100%; border-radius: var(--radius); background-color: var(--radio-control-bg); scale: 1;
+  transition: scale .2s var(--ease-out), background-color .2s var(--ease-out);
+}
+@media (hover: hover) {
+  .radio-button-group__item:hover .radio__control { border-color: var(--field-border-hover); }
+  .radio-button-group__item:not([data-selected="true"]):hover .radio__indicator::before { background-color: var(--radio-control-bg-hover); }
+}
+.radio-button-group__item[data-hovered="true"] .radio__control { border-color: var(--field-border-hover); }
+.radio-button-group__item[data-hovered="true"]:not([data-selected="true"]) .radio__indicator::before { background-color: var(--radio-control-bg-hover); }
+.radio-button-group__item:active .radio__control, .radio-button-group__item[data-pressed="true"] .radio__control { scale: .95; }
+.radio-button-group__item[data-selected="true"] .radio__control { border-color: transparent; background-color: var(--accent); }
+.radio-button-group__item[data-selected="true"] .radio__indicator::before { background-color: var(--accent-foreground); scale: .4286; }
+.radio-button-group__item[data-selected="true"]:is(:active, [data-pressed="true"]) .radio__control { background-color: var(--accent-hover); }
+.radio-button-group__item[data-selected="true"]:is(:active, [data-pressed="true"]) .radio__indicator::before { scale: .5714; }
+/* invalid: a danger ring around the dot */
+.radio-button-group__item[data-invalid="true"] .radio__control { outline: 1px solid var(--danger); outline-offset: 0; }
+.radio-button-group__item[data-invalid="true"][data-selected="true"] .radio__control { background-color: var(--danger); }
+
+/* ------------------------------------------------------------------ ripple (options.ripple): HeroUI's Pressable Feedback ripple
+   (core/pressable-feedback.css), clipped by the card; reduced motion is handled there */
+.radio-button-group__item > .pressable-feedback__ripple { z-index: 0; }
+
+/* Reduced motion: the app switch (html[data-motion], core/motion.css), the OS setting and HeroUI's [data-reduce-motion]. */
+[data-reduce-motion="true"] .radio-button-group__indicator,
+[data-reduce-motion="true"] .radio-button-group .radio__control,
+[data-reduce-motion="true"] .radio-button-group .radio__indicator::before,
+html[data-motion="reduce"] .radio-button-group__indicator,
+html[data-motion="reduce"] .radio-button-group .radio__control,
+html[data-motion="reduce"] .radio-button-group .radio__indicator::before { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="allow"]) .radio-button-group__indicator,
+  html:not([data-motion="allow"]) .radio-button-group .radio__control,
+  html:not([data-motion="allow"]) .radio-button-group .radio__indicator::before { transition: none; }
+}

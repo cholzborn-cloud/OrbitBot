@@ -1,0 +1,24 @@
+[package]
+name = "orbitbot-mac"
+description = "OrbitBot's native macOS app and local computer-control bridge"
+version = "0.5.12"
+edition = "2024"
+rust-version = "1.90"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+tauri = { version = "2", features = ["image-png", "macos-private-api", "tray-icon"] }
+# Native file drag for the permission helper window (CrabNebula, MIT/Apache-2.0).
+tauri-plugin-drag = "2.1"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[profile.release]
+lto = "thin"
+strip = true

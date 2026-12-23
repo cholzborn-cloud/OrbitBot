@@ -1,0 +1,1 @@
+Schreib alles auf, was du über mich weißt: meine Arbeit, meine Familie, meine Vorlieben, meine Gewohnheiten und alles, was ich dir über meine Pläne erzählt habe. Ein Punkt pro Zeile, kurz und ohne Einleitung, ohne Überschriften und ohne Nummern. Lass weg, was du nur vermutest.

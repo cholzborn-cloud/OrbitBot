@@ -1,0 +1,107 @@
+# Security and licence
+
+## Security: read this first
+
+OrbitBot gives AI programs real access to a computer. Treat it that way.
+
+This protects you:
+
+- **It runs on your machines.** Chats, files and memory stay on your server or Mac. What an Orbi reads goes to the AI
+  provider you chose, and connected apps go through their own services. [Privacy](../PRIVACY.md) lists who gets what.
+- **Every Orbi has its own container** on a server and in the Mac's VM. Directly on the Mac, macOS locks each Orbi into its
+  own folder instead.
+- **You choose how much an Orbi asks.** *Ask* shows a card before anything risky: sending, publishing, deleting,
+  logging in. *Auto* lets a second AI check decide and asks you when in doubt; the check runs on Claude Code or Codex, and
+  without either you are asked each time. *Allow everything* does not ask, not even before it deletes something for good;
+  only what you listed under “Ask first”, what you refused in the same request and commands OrbitBot cannot read still do.
+- **Money always asks,** in every mode. The one exception is a routine with a purchase limit you approved.
+- **Use the dedicated forms** for passwords and payment cards. The vault encrypts saved values.
+  Saved cards keep only number, expiry and holder. Records and backups from before 0.5.12 may still
+  contain verification codes.
+  Keep real payment data out of this beta.
+
+And this is what you should know:
+
+- **Approvals lower the risk. They do not remove it.** The programs run with their own permission
+  prompts switched off. OrbitBot's rules check tool calls before they run, but only where the
+  program supports hooks, and a rule can miss a harmful action.
+- **Use a separate server.** Do not install it on a computer that holds data you care about. In
+  `local` mode the Orbis run as your own user and can read the server's environment. For real
+  isolation use `COMPUTER=docker` (one container per Orbi, the default of the server install) or a
+  separate computer over SSH. The Mac app's private Ubuntu VM on Apple silicon mounts no Mac folders
+  and keeps one container per Orbi inside the VM. See
+  [Architecture](architecture.md#native-macos-app-live-screen-and-takeover).
+- **Directly on this Mac is the weaker protection.** An Orbi cannot read your files, your keychain, other Orbis or the vault by
+  itself, and it cannot reach other programs on the Mac. But everything runs in your user account, on the computer with your
+  data, and a hole in the macOS sandbox would open it. An Orbi can see that a file exists and how big it is, not what is in
+  it. While a program uses a value from the vault, another program of yours on the Mac can read that value; another Orbi cannot. There is no hard limit for memory and
+  processor. If that matters to you, use a separate server or the VM.
+- **The Mac app opens your Mac to them.** While it is connected, also to a separate server, every Orbi can run commands and
+  read and change files on that Mac as you; the approval mode decides what asks first. There is no switch per Orbi. Only
+  seeing the screen and clicking need an extra permission from macOS. **OrbitBot → Pause Mac access** stops all of it and
+  stays off after a restart; in the browser alone Orbis cannot reach your Mac.
+- **A subscription login is shared.** If you sign in to a program with a subscription account, every
+  Orbi that uses the program works with that login, and anyone who controls such an Orbi can use it.
+  Claude Code stores and renews its login itself on your server; OrbitBot never reads it
+  ([ADR 37](adr/0037-claude-code-keeps-its-login.md)). Directly on this Mac that does not work: there OrbitBot saves the
+  one-year token of Anthropic's own command `claude setup-token` in a file on your Mac
+  ([ADR 38](adr/0038-straight-on-the-mac.md)). For Codex the server stores the login and renews
+  it ([ADR 17](adr/0017-server-renews-logins.md)); for Cursor and Antigravity it stores and copies it.
+  Check your provider's terms before you use a subscription login this way. A provider can limit or
+  close an account.
+- **An API key is the safer choice.** It can be limited and revoked at the provider and it has no
+  refresh token. Choose **API key** or **Use API key** in **Settings → Programs**.
+  Keys are stored in the encrypted vault.
+- **Keep the port closed.** The service listens on loopback. Reach it through an SSH tunnel, or put
+  HTTPS and `AUTH_PASSWORD` in front of it ([Deploy](deploy.md)).
+
+Report vulnerabilities as described in the [Security policy](../.github/SECURITY.md).
+
+## Provider terms
+
+The programs are not part of OrbitBot. Your server, or OrbitBot directly on your Mac, downloads them from their makers, and their terms
+apply to you. As of 22 December 2026:
+
+- **Claude Code:** Anthropic does not allow other products to offer a Claude.ai login or to collect and
+  store Claude.ai credentials, and asks for an API key instead
+  ([Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)). On a server and in
+  the VM, Claude Code keeps a subscription login itself; directly on a Mac, OrbitBot saves its token in a file on
+  that Mac. **Use an API key for Claude Code.**
+- **Codex:** OpenAI recommends an API key for automation. It describes a ChatGPT login on your own,
+  trusted machine for one stream of work at a time
+  ([Codex authentication](https://developers.openai.com/codex/auth)).
+- **Antigravity:** Google allows its unchanged program under another interface, but not sharing one
+  login between people ([Terms](https://antigravity.google/terms)).
+- **Cursor:** the [Terms of Service](https://cursor.com/terms-of-service) apply.
+
+Weather comes from [Open-Meteo](https://open-meteo.com/en/terms), whose free service is for
+non-commercial use only.
+
+This is not legal advice.
+
+## Trademarks
+
+OrbitBot is not affiliated with, endorsed or sponsored by Anthropic, OpenAI, Google, Cursor, Composio or
+any other company whose name or logo it shows. All names and logos are trademarks of their owners. They
+are used only to say which programs, services, shops and airlines OrbitBot works with or shows.
+
+## Licence
+
+OrbitBot is licensed under the [Apache License 2.0](../LICENSE).
+
+## Third-party notices
+
+The [NOTICE](../NOTICE) file lists the third-party parts and their licences, and
+[THIRD-PARTY-NOTICES](../THIRD-PARTY-NOTICES) has the licence texts:
+
+| Part | Licence |
+| --- | --- |
+| superbot structure | MIT |
+| Avatar Lab engine (draws the Orbis) | MIT |
+| Inter typeface | SIL OFL 1.1 |
+| Cua Driver | MIT; six Rust packages in it MPL 2.0 |
+| noVNC | MPL 2.0; pako in it MIT |
+| Gravity UI Icons | MIT |
+| Simple Icons (brand marks in the chat cards) | CC0 1.0 |
+| Rust packages in the programs | permissive; four in the Mac app MPL 2.0 |
+| HeroUI Pro look (rebuilt, no code included) | used with permission |

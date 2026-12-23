@@ -1,0 +1,77 @@
+/* File preview window (core/file-preview.js): one dialog for pictures, PDF, video, audio, text, Markdown, CSV, JSON and HTML source.
+   Values come from tokens.css; the window itself is the shared .dialog. */
+.fp-dialog.chat-media-dialog { width: min(820px, 94vw); padding: 23px 25px; display: flex; flex-direction: column; gap: 18px; }
+.fp-dialog.chat-text-dialog { width: min(920px, 94vw); }
+.fp-dialog:focus { outline: none; }
+.chat-preview { display: flex; min-height: 100px; align-items: center; justify-content: center; }
+.chat-preview img, .chat-preview video { max-width: 100%; max-height: 70dvh; border-radius: var(--radius-menue); object-fit: contain; }
+.chat-preview audio { width: 100%; }
+.chat-preview:is(.fp-text, .fp-json, .fp-html, .fp-markdown, .fp-csv, .fp-tsv) { display: block; width: 100%; min-height: 0; }
+.chat-preview .code-block { max-width: 100%; }
+.chat-preview .code-block__code { max-height: 62dvh; overflow: auto; }
+.chat-preview.fp-pdf { display: block; width: 100%; }
+.fp-frame { display: block; width: 100%; height: 66dvh; border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-menue); background: var(--background); }
+.fp-note { margin: 8px 0 0; }
+.fp-markdown { max-height: 66dvh; overflow: auto; padding: 4px 2px; }
+.fp-table-wrap { max-height: 62dvh; overflow: auto; border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-menue); }
+.fp-table { width: 100%; border-collapse: collapse; font: var(--t-text); font-size: var(--fs-klein); }
+.fp-table th, .fp-table td { padding: 6px 12px; text-align: start; vertical-align: top; border-bottom: var(--border-width, 1px) solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; }
+.fp-table thead th { position: sticky; top: 0; background: var(--flaeche-erhoeht); font-weight: 600; z-index: 1; }
+.fp-table tbody tr:last-child td { border-bottom: 0; }
+.fp-table tbody tr:nth-child(even) td { background: var(--default); }
+.fp-card { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 28px 20px; max-width: 420px; text-align: center; color: var(--text-sekundaer); }
+.fp-card b { color: var(--foreground); overflow-wrap: anywhere; }
+.fp-card { overflow-wrap: anywhere; }
+.fp-card .fp-thumb { width: 80px; height: 86px; border-radius: var(--radius-menue); }
+.fp-thumb {
+  --file-color: var(--muted); position: relative; isolation: isolate; container-type: size;
+  display: grid; place-items: center; width: 100%; height: 100%; overflow: hidden; pointer-events: none;
+  color: var(--file-color); background: color-mix(in srgb, var(--file-color) 8%, var(--flaeche-erhoeht));
+}
+.fp-thumb[data-type="pdf"] { --file-color: var(--orbi-rot-figur); }
+.fp-thumb:is([data-type="document"], [data-type="folder"]) { --file-color: var(--orbi-blau-figur); }
+.fp-thumb[data-type="sheet"] { --file-color: var(--orbi-gruen-figur); }
+.fp-thumb[data-type="slides"] { --file-color: var(--orbi-orange-figur); }
+.fp-thumb[data-type="archive"] { --file-color: var(--orbi-gelborange-figur); }
+.fp-thumb:is([data-type="code"], [data-type="video"]) { --file-color: var(--orbi-violett-figur); }
+.fp-thumb[data-type="audio"] { --file-color: var(--orbi-pink-figur); }
+.fp-thumb:is([data-type="link"], [data-type="image"]) { --file-color: var(--orbi-tuerkis-figur); }
+.fp-card-icon, .fp-site { display: grid; justify-items: center; gap: 5px; max-width: 92%; min-width: 0; }
+.fp-card-icon svg { width: min(42cqh, 40px); height: min(42cqh, 40px); }
+.fp-card-icon i, .fp-site b { font: 650 var(--fs-mini)/1.3 var(--font); letter-spacing: .03em; color: color-mix(in srgb, var(--file-color) 58%, var(--text-primaer)); overflow: hidden; max-width: 100%; white-space: nowrap; text-overflow: ellipsis; }
+.fp-site b { letter-spacing: normal; }
+.fp-thumb > :is(img, canvas) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.fp-thumb:is([data-type="image"], [data-type="video"]) > :is(img, canvas) { object-fit: cover; }
+.fp-corner { position: absolute; bottom: 7%; left: 7%; display: grid; place-items: center; padding: 3px 5px; border-radius: 5px; background: var(--orbi-rot-blase); color: var(--orbi-rot-auf-blase); font: 650 10px/1.2 var(--font); }
+.fp-thumb[data-type="video"] .fp-corner { padding: 4px; border-radius: 50%; background: rgb(0 0 0 / .65); }
+.fp-wave { width: 82%; }
+.fp-wave svg { display: block; width: 100%; height: auto; }
+.fp-paper {
+  position: absolute; inset: 8% 7% 0; padding: 7%; overflow: hidden; text-align: left; border-radius: 5px 5px 0 0;
+  background: var(--flaeche-erhoeht); color: var(--text-primaer); box-shadow: 0 2px 8px var(--linie-fein);
+  font: 500 clamp(4px, 5.3cqw, 10px)/1.4 var(--font); overflow-wrap: anywhere;
+}
+.fp-paper :is(.markdown, .markdown *, .code-block) { margin: 0; padding: 0; font-size: inherit; line-height: inherit; }
+.fp-paper .markdown :is(h1, h2, h3) { font-size: 1.35em; margin-bottom: .5em; }
+.fp-paper .markdown :is(ul, ol) { padding-inline-start: 1.3em; }
+.fp-paper pre.code-block { display: block; padding: 0; border-radius: 0; background: none; font-family: var(--font-mono); white-space: pre-wrap; }
+.fp-paper table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.fp-paper table td, .fp-paper table th { padding: .25em .4em; border: 1px solid var(--linie-fein); white-space: nowrap; overflow: hidden; }
+.fp-paper table tr:first-child { background: color-mix(in srgb, var(--file-color) 20%, transparent); font-weight: 650; }
+@container (max-width: 75px) {
+  .fp-card-icon, .fp-site { gap: 2px; }
+  .fp-card-icon i { font-size: 8px; }
+  .fp-corner { padding: 2px 4px; font-size: 8px; }
+  .fp-site b { display: none; }
+  .fp-paper { inset: 0; border-radius: 0; }
+}
+.fp-dialog .dialog-footer { justify-content: flex-start; flex-wrap: wrap; }
+.fp-pager, .fp-actions { display: inline-flex; align-items: center; gap: 8px; }
+.fp-actions { margin-inline-start: auto; }
+.fp-actions .btn svg { margin-inline-start: 4px; vertical-align: -2px; }
+.fp-actions [data-slow="true"] { opacity: .6; } /* only a slow fetch dims "Öffnen mit"; no busy cursor */
+.fp-app-icon { width: 16px; height: 16px; flex: none; object-fit: contain; }
+@media (max-width: 620px) {
+  .fp-dialog .dialog-header { flex-wrap: wrap; }
+  .fp-actions { order: 1; flex: 1 0 100%; flex-wrap: wrap; }
+}

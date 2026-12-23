@@ -1,0 +1,36 @@
+/* HeroUI Pro Inline Select (ADR 19), measured from heroui.pro: a ghost trigger (14 px muted text, 2 px / 4 px
+   padding, 6 px radius) that turns foreground on hover, a truncated value and 12 px chevrons. The list box
+   popover (min 192 px) reuses .popover / .list-box from core/heroui.css. States follow React Aria:
+   data-hovered, data-focus-visible, data-open, data-disabled. */
+
+.inline-select { --inline-select-value-max-width: 12rem; --inline-select-indicator-size: .75rem; display: inline-flex; flex-direction: column; gap: var(--spacing); flex-shrink: 0; vertical-align: middle; }
+.inline-select__trigger {
+  position: relative; display: inline-flex; align-items: center; gap: calc(var(--spacing) * 2); min-height: 0; margin: 0;
+  padding: calc(var(--spacing) * .5) var(--spacing); border: 0; border-radius: calc(var(--radius) * .75);
+  background-color: transparent; color: var(--muted); box-shadow: none;
+  font-family: inherit; font-size: var(--text-sm); line-height: var(--text-sm--line-height); text-align: start;
+  cursor: var(--cursor-interactive); outline: none; user-select: none; -webkit-tap-highlight-color: transparent;
+  transition: color .1s var(--ease-in-out), background-color .1s var(--ease-in-out), border-color .1s var(--ease-in-out), outline-color .1s var(--ease-in-out);
+}
+@media (hover: hover) { .inline-select__trigger:hover { color: var(--foreground); } }
+.inline-select__trigger[data-hovered="true"] { color: var(--foreground); }
+.inline-select__trigger:focus-visible, .inline-select__trigger[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.inline-select__trigger:disabled, .inline-select__trigger[aria-disabled="true"], .inline-select__trigger[data-disabled="true"] { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none; }
+.inline-select[data-invalid="true"] .inline-select__trigger { color: var(--danger); }
+
+.inline-select__value { display: block; max-width: var(--inline-select-value-max-width); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inline-select__value[data-placeholder="true"] { color: inherit; }
+.inline-select__value [data-slot="list-box-item-indicator"] { display: none; }
+.inline-select__indicator { flex-shrink: 0; width: var(--inline-select-indicator-size); height: var(--inline-select-indicator-size); margin-block: 0; color: var(--muted); transition: color .15s cubic-bezier(.4, 0, .2, 1), rotate .15s cubic-bezier(.4, 0, .2, 1); }
+.inline-select__indicator[data-open="true"] { rotate: 0deg; }
+
+.popover.inline-select__popover {
+  min-width: calc(var(--spacing) * 48);
+  scroll-padding-block: var(--spacing); outline: none;
+}
+/* The shared check hides by dash offset; its round cap still leaves a dot, so unselected rows hide it. */
+.inline-select__popover .list-box-item:not([data-selected="true"]) .list-box-item__indicator svg { visibility: hidden; }
+
+:is([data-reduce-motion="true"], [data-reduce-motion="true"] *):is(.inline-select__trigger, .inline-select__indicator, .inline-select__popover) { transition-property: none; animation: none; }
+@media (prefers-reduced-motion: reduce) { .inline-select__trigger, .inline-select__indicator, .inline-select__popover { transition-property: none; animation: none; } }
+html[data-motion="reduce"] :is(.inline-select__trigger, .inline-select__indicator, .inline-select__popover) { transition-property: none; animation: none; }

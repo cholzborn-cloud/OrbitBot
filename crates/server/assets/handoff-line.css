@@ -1,0 +1,27 @@
+/* The handoff line (handoff-line.js): the quiet centred line of .chat-system (chat.css); the line is a button that opens the pair page or a panel.
+   Colours and spacing come from tokens.css; the motion is the chevron and the panel growing, and tempo 0 (reduced motion) makes it instant. */
+.hl-line { flex-direction: column; align-items: center; }
+.hl-button { min-height: 24px; padding: 2px 4px; border-radius: var(--radius-klein); text-align: center; cursor: pointer; }
+.hl-button:hover { color: var(--text-primaer); }
+.hl-button:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 2px; }
+.hl-text { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; column-gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+.hl-who { display: inline-flex; align-items: center; gap: 5px; color: var(--text-sekundaer); }
+.hl-who > .orbi, .hl-who > .orbi svg { width: 16px; height: 16px; flex: none; }
+/* A handoff that failed, ran out or was stopped stays as quiet as the others: no red, the words say it ("Keine Antwort von Bea"). */
+
+/* Avatar stack of a fan-out: up to three overlapping Orbis. */
+.hl-stack { display: inline-flex; flex: none; }
+.hl-stack > * + * { margin-left: -6px; }
+.hl-dot { display: inline-grid; place-items: center; flex: none; width: 16px; height: 16px; border-radius: 50%; background: var(--zustand-hover); color: var(--text-sekundaer); font: var(--t-klein-betont); }
+
+/* The panel opens by growing its grid row (short content; no layout work from JS). */
+.hl-panel { display: grid; grid-template-rows: 0fr; visibility: hidden; width: min(var(--bubble), 100%); transition: grid-template-rows var(--orbit-dur-slow) var(--orbit-ease-out), visibility 0s linear var(--orbit-dur-slow); }
+.hl-button[aria-expanded="true"] + .hl-panel { grid-template-rows: 1fr; visibility: visible; transition-delay: 0s; }
+.hl-inner { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: hidden; padding: 0 10px; color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); text-align: left; overflow-wrap: anywhere; }
+.hl-button[aria-expanded="true"] + .hl-panel > .hl-inner { padding-top: 8px; padding-bottom: 4px; }
+.hl-row { display: flex; align-items: flex-start; gap: 8px; }
+.hl-row > :first-child { flex: none; margin-top: 1px; }
+.hl-row-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.hl-name { color: var(--text-primaer); font: var(--t-klein-betont); }
+.hl-part { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.hl-part .markdown { font: var(--t-klein); }

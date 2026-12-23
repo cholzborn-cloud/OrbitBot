@@ -1,0 +1,985 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OrbitBot</title>
+<script>
+// First paint in the last known theme (the main script below keeps it up to date).
+try { const selected = localStorage.getItem('orbitbot.theme'); document.documentElement.dataset.theme = selected === 'light' || (selected === 'system' && matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark'; } catch {}
+</script>
+<link rel="stylesheet" href="shared.css">
+<style>
+/* Native setup window aligned to the server HeroUI token family (ADR 18, shared.css)
+   while preserving Figma "Orbit · App 1:1" frames 06.02 and 06.06–06.08 (ADR 8/15). */
+:root{--bg:var(--background);--surface:var(--surface-secondary);--raised:var(--surface);--text:var(--foreground);--secondary:var(--muted);--hairline:var(--border);--picked:var(--default);--hover:var(--default-hover);--ring:var(--focus);--disabled:var(--disabled-opacity);--ease:var(--ease-out-fluid)}
+body{background:var(--bg);color:var(--text);letter-spacing:.01em}
+.drag{position:fixed;inset:0 0 auto;height:56px;z-index:2}
+/* Window pill behind the native traffic lights: the same 88x40 at 8,8 as the server UI's
+   .window-bar, so the 14 pt lights (trafficLightPosition 23/30) sit exactly centred. */
+.rail{position:fixed;left:8px;top:8px;width:88px;height:40px;border-radius:999px;background:var(--raised);border:1px solid var(--hairline);box-shadow:var(--surface-shadow);z-index:3;pointer-events:none}
+.back{position:fixed;left:104px;top:10px;z-index:4;box-shadow:var(--surface-shadow);transition:transform 300ms var(--ease),opacity 300ms var(--ease),background-color .1s var(--ease-out)}
+.back[hidden]{display:inline-flex!important;opacity:0;transform:scale(.8);pointer-events:none}
+/* One row for the whole setup: Server (this window), then Name, Mac, Orbi, Programme and Plugins
+   in the server UI, which draws the same row at the same place (.ob-dots). */
+.dots{position:fixed;left:50%;top:24px;transform:translateX(-50%);display:flex;align-items:center;gap:6px;z-index:3}.dots[hidden]{display:none}
+.dots i{display:block;width:8px;height:8px;border-radius:999px;background:var(--picked)}
+.dots i.done{background:var(--text)}.dots i.now{width:24px;background:var(--text)}
+/* Orbi-Schar: 15 Figma Orbis. Willkommen (06.02) has its own layout; every later page uses
+   fixed places left and right of the content, the same as the server UI's setup (PAGES in
+   onboarding.js), so nothing moves when the window changes to the server. */
+.orbis{position:fixed;left:50%;top:50%;width:1440px;height:900px;margin:-450px 0 0 -720px;pointer-events:none;z-index:0;transform-origin:50% 50%}
+.orbi{position:absolute;left:0;top:0;width:100px;height:100px;transform-origin:0 0;opacity:0;
+  transform:translate(var(--x),var(--y)) scale(var(--s));
+  transition:transform 900ms var(--ease) var(--verz,0ms),opacity 600ms var(--ease) var(--verz,0ms)}
+.orbis.present .orbi{opacity:var(--o,.72)}
+.orbis.without-drag .orbi{transition:opacity 600ms var(--ease) var(--verz,0ms)}
+.orbi>span{display:block;width:100%;height:100%;animation:float var(--duration,7s) ease-in-out infinite alternate;animation-delay:var(--phase,0s)}
+.orbi img{display:block;width:100%;height:100%}
+@keyframes float{from{transform:translateY(0)}to{transform:translateY(-4px)}}
+.layer{position:fixed;inset:56px 0 0;z-index:1;display:grid;justify-items:center;align-items:safe center;padding:8px 20px 32px;overflow:auto;overflow-wrap:anywhere}
+.layer[hidden]{display:none}
+.content,.welcome-text{position:relative;z-index:1}
+.content{width:400px;max-width:100%;display:flex;flex-direction:column;gap:16px}
+.header{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center}
+h1{margin:0;font-size:37px;line-height:43.7px;font-weight:600;letter-spacing:-.5px;text-align:center}
+h2{margin:0;font-size:22px;line-height:28px;font-weight:600}
+.sub{margin:0;padding:0 10px;font-size:15px;line-height:22px;color:var(--secondary)}
+.welcome-text{display:flex;flex-direction:column;align-items:center}
+.welcome-text .sub{margin-top:10px;padding:0}
+.button.go{width:min(400px,100%);margin-top:25px}
+.small{align-self:center;height:30px;padding-inline:12px;font-size:13px;line-height:18px}
+input[type=number]{appearance:textfield;-moz-appearance:textfield}input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.row{display:flex;gap:12px}.row .field{flex:1}.row .field.port{flex:0 0 112px}
+.footer{margin:0;font-size:13px;line-height:18px;color:var(--secondary);text-align:center}
+.field small .link{white-space:nowrap}
+.footer a,.link{color:var(--text);text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--hairline)}
+.message{margin:0;font-size:13px;line-height:18px;color:var(--danger);text-align:center;-webkit-user-select:text;user-select:text}.message:empty{display:none}
+/* HeroUI selection cards (radio-button-group pattern) */
+.pick{display:flex;flex-direction:column;gap:12px}
+.pick button{position:relative;overflow:hidden;isolation:isolate;display:flex;align-items:center;gap:12px;width:100%;padding:14px 16px;border-radius:calc(var(--radius) * 2);background:var(--raised);border:1px solid var(--hairline);box-shadow:var(--surface-shadow);text-align:left;transition:transform 250ms var(--ease-smooth),background-color .15s var(--ease-out),border-color .15s var(--ease-out),box-shadow .15s var(--ease-out)}
+@media(hover:hover){.pick button:hover{background:var(--surface-hover);border-color:var(--field-border-hover)}}
+.pick button:active{transform:scale(.99)}
+.pick .sym{position:relative;z-index:1;width:36px;height:36px;flex:none;border-radius:calc(var(--radius) * 1.25);display:grid;place-items:center;background:var(--picked);color:var(--text)}
+.pick .sym svg{width:16px;height:16px}
+.pick .pick-copy{position:relative;z-index:1;display:flex;flex-direction:column;flex:1}
+.pick b{font-size:14px;line-height:20px;font-weight:500;color:var(--text)}.pick small{font-size:13px;line-height:18px;color:var(--secondary)}
+.bar{height:4px;border-radius:999px;background:var(--picked);overflow:hidden}
+.bar i{display:block;height:100%;width:0;border-radius:inherit;background:var(--accent);transition:width 600ms var(--ease)}
+.bar.running i{width:40%;animation:running 1.4s ease-in-out infinite}
+@keyframes running{0%{transform:translateX(-100%)}100%{transform:translateX(250%)}}
+.steps{margin:4px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px}
+.steps li[hidden]{display:none}.steps li{position:relative;display:flex;align-items:center;gap:10px;font-size:13px;line-height:18px;color:var(--secondary);transition:color 300ms var(--ease)}
+.steps li::before{content:"";width:16px;height:16px;flex:none;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--hairline)}
+.steps li.now{color:var(--text)}.steps li.now::before{box-shadow:inset 0 0 0 1.5px var(--hairline);border-top:1.5px solid var(--accent);animation:rotate .9s linear infinite}
+.steps li.done::before{background:var(--success);box-shadow:none;animation:check 360ms cubic-bezier(.34,1.56,.64,1)}
+.steps li.done::after{content:"";position:absolute;left:2px;top:50%;width:12px;height:12px;transform:translateY(-50%);background-color:var(--success-foreground);-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='black' fill-rule='evenodd' d='M13.488 3.43a.75.75 0 0 1 .081 1.058l-6 7a.75.75 0 0 1-1.1.042l-3.5-3.5A.75.75 0 0 1 4.03 6.97l2.928 2.927 5.473-6.385a.75.75 0 0 1 1.057-.081' clip-rule='evenodd'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='black' fill-rule='evenodd' d='M13.488 3.43a.75.75 0 0 1 .081 1.058l-6 7a.75.75 0 0 1-1.1.042l-3.5-3.5A.75.75 0 0 1 4.03 6.97l2.928 2.927 5.473-6.385a.75.75 0 0 1 1.057-.081' clip-rule='evenodd'/%3E%3C/svg%3E") center/contain no-repeat}
+@keyframes rotate{to{transform:rotate(360deg)}}
+details.more{align-self:stretch;display:flex;flex-direction:column;gap:12px}details.more>summary{list-style:none}details.more>summary::-webkit-details-marker{display:none}details.more[open]>summary::before{transform:rotate(90deg)}.note{margin:0;font-size:13px;line-height:18px;color:var(--secondary)}
+.advanced{align-self:flex-start;display:flex;align-items:center;gap:6px;height:28px;border-radius:6px;padding-inline:2px;font-size:14px;line-height:20px;color:var(--secondary);cursor:var(--cursor-interactive);transition:color 150ms}.advanced:hover{color:var(--text)}.advanced::before{content:"";width:12px;height:12px;background:currentColor;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M5.47 13.03a.75.75 0 0 1 0-1.06L9.44 8 5.47 4.03a.75.75 0 0 1 1.06-1.06l4.5 4.5a.75.75 0 0 1 0 1.06l-4.5 4.5a.75.75 0 0 1-1.06 0'/%3E%3C/svg%3E") center/contain no-repeat;transition:transform 220ms var(--ease)}.advanced[aria-expanded="true"]::before{transform:rotate(45deg)}
+/* Page change, as in the server UI's setup: the old page fades out (140 ms), then the new one
+   fades in with a short slide. */
+.out{animation:out 140ms cubic-bezier(.4,0,1,1) both;pointer-events:none}
+@keyframes out{to{opacity:0;transform:translateX(var(--out,-8px))}}
+.back-direction.out{--out:8px}
+.in{animation:in 280ms var(--ease) both}
+#welcome.in{animation:none}
+@keyframes in{from{opacity:0;transform:translateX(var(--away,16px))}to{opacity:1;transform:none}}
+.back-direction{--away:-16px}
+#welcome.in .level{animation-name:on;animation-duration:800ms;animation-delay:calc(var(--i,0) * 80ms + 250ms)}
+@keyframes on{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
+.dots i{transition:width 420ms var(--ease),background-color 420ms var(--ease)}
+.shake{animation:shake 360ms cubic-bezier(.36,.07,.19,.97)}
+@keyframes shake{20%,60%{transform:translateX(-5px)}40%,80%{transform:translateX(5px)}}
+@keyframes check{from{transform:scale(.4)}to{transform:none}}
+/* Anleitung: a full-window sheet over the setup page; the list scrolls, the bar at the bottom stays. */
+.guide{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;background:var(--bg);animation:sheet-on 420ms var(--ease) both}
+.guide.close{animation:sheet-closed 240ms cubic-bezier(.4,0,1,1) both;pointer-events:none}
+@keyframes sheet-on{from{opacity:0;transform:translateY(28px)}to{opacity:1;transform:none}}
+@keyframes sheet-closed{to{opacity:0;transform:translateY(20px)}}
+.guide-text{flex:1;overflow:auto;padding:72px 24px 24px;-webkit-user-select:text;user-select:text}
+.guide-column{width:520px;max-width:100%;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+.guide .header{gap:10px}
+.data{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.data div{padding:14px 16px;border-radius:calc(var(--radius) * 1.75);background:var(--raised);border:1px solid var(--hairline);box-shadow:var(--surface-shadow);display:flex;flex-direction:column;gap:4px}
+.data b,.provider b{font-size:14px;line-height:20px;font-weight:600}
+.data span{font-size:13px;line-height:18px;color:var(--secondary)}
+.provider-list{display:flex;flex-direction:column;border-radius:calc(var(--radius) * 2);background:var(--raised);border:1px solid var(--hairline);box-shadow:var(--surface-shadow);overflow:hidden}
+.provider{padding:14px 16px;display:flex;flex-direction:column;gap:8px}
+.provider+.provider{border-top:1px solid var(--separator)}
+.provider-header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.provider-header .link{display:inline-flex;align-items:center;gap:4px;font-size:13px;line-height:18px}
+.provider-header .link::after{content:"";width:12px;height:12px;background:currentColor;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M12.728 2.521a.75.75 0 0 1 .75.75v5.657a.751.751 0 0 1-1.5 0V5.083l-8.176 8.176a.75.75 0 0 1-1.061-1.06l8.176-8.177H7.07a.75.75 0 0 1 .001-1.5z'/%3E%3C/svg%3E") center/contain no-repeat}
+.provider dl{margin:0;display:grid;grid-template-columns:96px 1fr;gap:4px 12px;font-size:13px;line-height:18px}
+.provider dt{color:var(--secondary)}.provider dd{margin:0}
+.provider .example{font-size:11px;line-height:14px;padding:2px 7px;border-radius:999px;background:var(--picked);color:var(--secondary);margin-left:8px;vertical-align:1px}
+.guide-footer{flex:none;padding:16px 24px 24px;background:linear-gradient(transparent,var(--bg) 18px);margin-top:-18px;position:relative}
+.guide-footer .button{width:520px;max-width:100%;margin:0 auto;display:flex}
+.footer-link{align-self:center;font-size:13px;line-height:18px;color:var(--secondary);text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--hairline);border-radius:6px}.footer-link:hover{color:var(--text)}
+.bar-row{display:flex;align-items:center;gap:12px}.bar-row .bar{flex:1}#installPercent{min-width:40px;text-align:right;font-size:13px;line-height:18px;color:var(--secondary);font-variant-numeric:tabular-nums}
+/* Choice: the two server ways first ("Empfohlen" on the new server), the Mac below a line as the quieter third way. */
+.badge{display:inline-flex;align-items:center;height:20px;margin-left:8px;padding:0 8px;border-radius:999px;font-size:11px;line-height:14px;font-weight:600;vertical-align:1px;background:color-mix(in oklab,var(--accent) 20%,transparent);color:color-mix(in oklab,var(--accent) 65%,var(--text))}
+.pick button.recommended{border-color:color-mix(in oklab,var(--accent) 55%,var(--hairline))}
+.or{display:flex;align-items:center;gap:12px;margin:4px 0 -4px;font-size:12px;line-height:16px;color:var(--secondary)}.or::before,.or::after{content:"";flex:1;height:1px;background:var(--hairline)}
+.pick-mac{display:flex;align-items:center;gap:12px;width:100%;padding:12px 16px;border-radius:calc(var(--radius) * 2);border:1px dashed var(--hairline);background:transparent;text-align:left;transition:background-color .15s var(--ease-out),border-color .15s var(--ease-out),transform 250ms var(--ease-smooth)}
+@media(hover:hover){.pick-mac:hover{background:var(--raised);border-style:solid}}
+.pick-mac:active{transform:scale(.99)}
+.pick-mac .sym{width:36px;height:36px;flex:none;display:grid;place-items:center;border-radius:calc(var(--radius) * 1.25);color:var(--secondary)}
+.pick-mac .pick-copy{display:flex;flex-direction:column;flex:1}.pick-mac b{font-size:14px;line-height:20px;font-weight:500}.pick-mac small{font-size:13px;line-height:18px;color:var(--secondary)}
+.pick-mac .chev{color:var(--secondary)}
+.sym svg,.pick-mac svg{width:16px;height:16px}
+/* "Auf diesem Mac": what it means before anything is downloaded. */
+.big-sym{width:56px;height:56px;border-radius:16px;display:grid;place-items:center;background:var(--raised);border:1px solid var(--hairline);box-shadow:var(--surface-shadow);margin-bottom:6px}.big-sym svg{width:24px;height:24px}
+.facts{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;border-radius:calc(var(--radius) * 2);background:var(--raised);border:1px solid var(--hairline);box-shadow:var(--surface-shadow);overflow:hidden}
+.facts li{display:flex;gap:12px;padding:12px 16px;align-items:flex-start}.facts li+li{border-top:1px solid var(--separator)}
+.facts li>span{width:28px;height:28px;flex:none;display:grid;place-items:center;border-radius:8px;background:var(--picked);color:var(--text)}.facts li>span svg{width:14px;height:14px}
+.facts div{display:flex;flex-direction:column}.facts b{font-size:14px;line-height:20px;font-weight:500}.facts small{font-size:13px;line-height:18px;color:var(--secondary)}
+/* Offline page: the same centred page as every other step. */
+#offline .content{align-items:stretch}#offline .header{margin-bottom:8px}
+/* Loading screen at app start: the old Orbit loader (one Orbi flowing from form to form, colour to
+   colour) plus a progress bar. Nothing else on screen. */
+body.loading .orbis,body.loading .dots,body.loading .back{opacity:0;pointer-events:none}
+body.loading .orbis{transition:opacity 300ms var(--ease)}
+#connecting{place-items:center;padding:0}
+.load{position:relative;display:flex;flex-direction:column;align-items:center}
+.load-stage{position:relative;width:300px;height:300px}
+.load-glow{position:absolute;inset:0;border-radius:50%;opacity:0;pointer-events:none}
+.load-orbi{position:absolute;left:55px;top:55px;width:190px;height:190px;overflow:visible}
+.load-bar{width:220px;height:4px;margin-top:8px;border-radius:999px;background:var(--picked);overflow:hidden}
+.load-bar i{display:block;height:100%;width:100%;border-radius:inherit;background:var(--text);transform-origin:0 50%;transform:scaleX(0)}
+.load-text{margin:14px 0 0;min-height:18px;font-size:13px;line-height:18px;color:var(--secondary);text-align:center;opacity:0;transition:opacity 300ms var(--ease)}.load-text.shown{opacity:1}
+#cancelConnect{margin-top:14px;transition:opacity 300ms var(--ease)}#cancelConnect[inert]{opacity:0;pointer-events:none}
+/* Guide: one provider at a time, chosen from a row of chips; the path to each field as steps. */
+.chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.chips button{height:32px;padding:0 14px;border-radius:999px;background:var(--raised);border:1px solid var(--hairline);font-size:13px;line-height:18px;color:var(--text);transition:background-color .15s var(--ease-out),color .15s var(--ease-out),border-color .15s var(--ease-out)}
+@media(hover:hover){.chips button:hover{background:var(--surface-hover)}}
+.chips button[aria-selected="true"]{background:var(--text);color:var(--bg);border-color:var(--text)}
+.pcard{border-radius:calc(var(--radius) * 2.5);background:var(--raised);border:1px solid var(--hairline);box-shadow:var(--surface-shadow);overflow:hidden;animation:in 280ms var(--ease) both}
+.pcard-head{display:flex;align-items:center;gap:12px;padding:16px}
+.mono{width:40px;height:40px;flex:none;border-radius:12px;display:grid;place-items:center;font-size:17px;font-weight:600;background:var(--picked)}
+.pcard-head>div{display:flex;flex-direction:column;flex:1;min-width:0}.pcard-head b{font-size:15px;line-height:20px;font-weight:600}.pcard-head small{font-size:12px;line-height:16px;color:var(--secondary)}
+.pcard-head .button{flex:none;gap:6px;text-decoration:none}.ext::after{content:"";width:12px;height:12px;background:currentColor;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M12.728 2.521a.75.75 0 0 1 .75.75v5.657a.751.751 0 0 1-1.5 0V5.083l-8.176 8.176a.75.75 0 0 1-1.061-1.06l8.176-8.177H7.07a.75.75 0 0 1 .001-1.5z'/%3E%3C/svg%3E") center/contain no-repeat}
+.psteps{margin:0;padding:0;list-style:none;border-top:1px solid var(--separator)}
+.psteps li{display:flex;gap:12px;padding:14px 16px}.psteps li+li{border-top:1px solid var(--separator)}
+.num{width:24px;height:24px;flex:none;border-radius:999px;display:grid;place-items:center;font-size:12px;font-weight:600;background:var(--text);color:var(--bg)}
+.psteps li>div{display:flex;flex-direction:column;gap:6px;min-width:0}.psteps b{font-size:14px;line-height:20px;font-weight:600}.psteps small{font-size:13px;line-height:18px;color:var(--secondary)}
+.crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:4px}.crumbs span{padding:2px 8px;border-radius:6px;background:var(--picked);font-size:12px;line-height:18px}.crumbs i{font-style:normal;color:var(--secondary);font-size:12px}
+@media(prefers-reduced-motion:reduce){
+  .pcard{animation:none}
+  .out,.in,#welcome.in .level,.bar.running i,.steps li.now::before,.steps li.done::before,.shake,.orbi>span{animation:none}
+  .orbi,.dots i,.back,.pick button,.steps li,.bar i,.advanced,.advanced::before{transition-property:none}
+  .guide,.guide.close{animation:none}
+  .pick-mac,.chips button,.load-text,body.loading .orbis{transition:none}
+  .pick-mac:active,.pick button:active{transform:none}
+}
+</style>
+</head>
+<body>
+<div class="drag" data-tauri-drag-region></div>
+<div class="rail" aria-hidden="true"></div>
+<button class="button button--tertiary button--icon-only back" id="back" type="button" aria-label="Zurück" hidden data-en-label="Back"><svg aria-hidden="true" width="16" height="16" fill="none" viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M14.75 8a.75.75 0 0 1-.75.75H3.81l2.72 2.72a.75.75 0 1 1-1.06 1.06l-4-4a.75.75 0 0 1 0-1.06l4-4a.75.75 0 0 1 1.06 1.06L3.81 7.25H14a.75.75 0 0 1 .75.75" clip-rule="evenodd"/></svg><span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+<div class="dots" id="dots" role="progressbar" aria-label="Fortschritt" data-en-label="Progress" aria-valuemin="1" aria-valuemax="6" aria-valuenow="1" hidden><i class="now"></i><i></i><i></i><i></i><i></i><i></i></div>
+<div class="orbis" id="orbis" aria-hidden="true"></div>
+
+<section class="layer" id="welcome" hidden>
+  <div class="welcome-text">
+    <h1 data-en="Welcome to OrbitBot">Willkommen bei OrbitBot</h1>
+    <p class="sub" data-en="Set up your first Orbi.">Richte deinen ersten Orbi ein.</p>
+    <button class="button button--primary button--lg go" id="start" type="button" data-en="Let’s go">Los geht’s<span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+  </div>
+</section>
+
+<section class="layer" id="choose" hidden>
+  <div class="content">
+    <div class="header"><h2 data-en="Where should your Orbis work?">Wo sollen deine Orbis arbeiten?</h2></div>
+    <div class="pick">
+      <button type="button" id="chooseNew" class="recommended"><span class="sym"><svg aria-hidden="true" width="16" height="16" fill="none" viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M4 3.5h8A1.5 1.5 0 0 1 13.5 5v2.25h-11V5A1.5 1.5 0 0 1 4 3.5M2.5 8.75V11A1.5 1.5 0 0 0 4 12.5h8a1.5 1.5 0 0 0 1.5-1.5V8.75zM1 5a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H4a3 3 0 0 1-3-3zm2.75.5a.75.75 0 0 1 .75-.75H7a.75.75 0 0 1 0 1.5H4.5a.75.75 0 0 1-.75-.75m.75 4.25a.75.75 0 0 0 0 1.5H7a.75.75 0 0 0 0-1.5z" clip-rule="evenodd"/></svg></span><span class="pick-copy"><b><span data-en="New server">Neuer Server</span><span class="badge" data-en="Recommended">Empfohlen</span></b><small data-en="Your Orbis work around the clock. OrbitBot sets up an empty server by itself.">Deine Orbis arbeiten rund um die Uhr. OrbitBot richtet einen leeren Server selbst ein.</small></span><span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+      <button type="button" id="chooseExisting"><span class="sym"><svg aria-hidden="true" width="16" height="16" fill="none" viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M3.47 6.53a.75.75 0 0 1 1.06 1.061l-.727.727a2.743 2.743 0 0 0 3.879 3.879l.727-.727a.75.75 0 0 1 1.06 1.06l-.726.727a4.243 4.243 0 0 1-6-6zm8 1.879a.75.75 0 0 0 1.06 1.06l.727-.726a4.243 4.243 0 0 0-6-6l-.727.727a.75.75 0 0 0 1.061 1.06l.727-.727a2.743 2.743 0 0 1 3.879 3.879zm-.94-1.879a.75.75 0 1 0-1.06-1.06l-4 4a.75.75 0 1 0 1.06 1.06z" clip-rule="evenodd"/></svg></span><span class="pick-copy"><b data-en="My server">Mein Server</b><small data-en="OrbitBot is already running on your server.">Auf deinem Server läuft OrbitBot schon.</small></span><span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+    </div>
+    <div class="or" data-en="or without a server">oder ohne Server</div>
+    <button type="button" class="pick-mac" id="chooseLocal"><span class="sym"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.75" y="3" width="10.5" height="7.5" rx="1.25"/><path d="M1 13h14"/></svg></span><span class="pick-copy"><b data-en="On this Mac">Auf diesem Mac</b><small data-en="Free and without a server. Your Orbis only work while your Mac is on.">Kostenlos und ohne Server. Deine Orbis arbeiten nur, solange dein Mac an ist.</small></span><svg class="chev" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg></button>
+  </div>
+</section>
+
+<section class="layer" id="local" hidden>
+  <div class="content">
+    <div class="header"><h2 data-en="On this Mac">Auf diesem Mac</h2><p class="sub" data-en="Without a server. Your Orbis only work while your Mac is awake.">Ganz ohne Server. Deine Orbis arbeiten nur, solange dein Mac wach ist.</p></div>
+    <div class="pick">
+      <button type="button" id="chooseNative" class="recommended"><span class="sym"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.75" y="3" width="10.5" height="7.5" rx="1.25"/><path d="M1 13h14"/></svg></span><span class="pick-copy"><b><span data-en="Directly on this Mac">Direkt auf diesem Mac</span><span class="badge" data-en="New">Neu</span></b><small data-en="About 3 GB. A few things do not work.">Rund 3 GB. Ein paar Dinge gehen nicht.</small></span><span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+      <button type="button" id="chooseVm"><span class="sym"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.75" width="12" height="8.5" rx="1.5"/><path d="M8 11.25v2M5.5 13.25h5"/></svg></span><span class="pick-copy"><b data-en="With a computer of their own for your Orbis (30 GB)">Mit eigenem Computer für deine Orbis (30 GB)</b><small data-en="A sealed-off computer inside your Mac, with a live screen.">Ein abgeschotteter Computer in deinem Mac, mit Live-Bildschirm.</small></span><span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+    </div>
+  </div>
+</section>
+
+<section class="layer" id="native" hidden>
+  <div class="content">
+    <div class="header"><div class="big-sym" aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="2.75" y="3" width="10.5" height="7.5" rx="1.25"/><path d="M1 13h14"/></svg></div><h2 data-en="Directly on this Mac">Direkt auf diesem Mac</h2><p class="sub" data-en="Your Orbis work right on your Mac. Each one stays in its own area.">Deine Orbis arbeiten direkt auf deinem Mac. Jeder bleibt in seinem eigenen Bereich.</p></div>
+    <ul class="facts">
+      <li><span aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="11" height="8" rx="1.5"/><path d="M5 8h.01M8 8h3"/></svg></span><div><b data-en="About 3 GB instead of 30 GB">Rund 3 GB statt 30 GB</b><small data-en="You need a Mac with Apple silicon.">Du brauchst einen Mac mit Apple-Chip.</small></div></li>
+      <li><span aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 9.5A5.5 5.5 0 1 1 6.5 3a4.5 4.5 0 0 0 6.5 6.5z"/></svg></span><div><b data-en="Only while your Mac is awake">Nur solange dein Mac wach ist</b><small data-en="If it sleeps or you quit OrbitBot, your Orbis pause.">Schläft er oder beendest du OrbitBot, machen deine Orbis Pause.</small></div></li>
+      <li><span aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8s2.2-3.75 6-3.75S14 8 14 8s-2.2 3.75-6 3.75S2 8 2 8z"/><circle cx="8" cy="8" r="1.6"/><path d="M3 13 13 3"/></svg></span><div><b data-en="No live screen, no teaching">Kein Zusehen, kein Vormachen</b><small data-en="Orbis have no screen of their own here.">Orbis haben hier keinen eigenen Bildschirm.</small></div></li>
+      <li><span aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.75" width="12" height="8.5" rx="1.5"/><path d="M2 6.75h12"/></svg></span><div><b data-en="You pay yourself">Du bezahlst selbst</b><small data-en="OrbitBot does not enter your card details here.">OrbitBot gibt deine Kartendaten hier nicht ein.</small></div></li>
+    </ul>
+    <button class="footer-link" id="differencesOpen" type="button" data-en="What is different?">Was ist anders?</button>
+    <button class="button button--primary button--lg button--full-width" id="nativeStart" type="button" data-en="Set up on this Mac">Auf diesem Mac einrichten<span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+  </div>
+</section>
+
+<section class="guide" id="differences" role="dialog" aria-modal="true" aria-labelledby="differencesTitle" hidden>
+  <div class="guide-text">
+    <div class="guide-column">
+      <div class="header"><h2 id="differencesTitle" data-en="What is different?">Was ist anders?</h2><p class="sub" data-en="Compared with a server or a computer of their own for your Orbis.">Im Vergleich zu einem Server oder einem eigenen Computer für deine Orbis.</p></div>
+      <ul class="facts">
+      <li><span aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.75"/><path d="M2.25 8h11.5M8 2.25c1.6 1.6 2.4 3.5 2.4 5.75S9.600 12.150 8 13.750C6.400 12.150 5.600 10.250 5.600 8S6.400 3.850 8 2.250z"/></svg></span><div><b data-en="Some websites need you">Manche Websites brauchen dich</b><small data-en="For example at “I am not a robot”.">Zum Beispiel bei „Ich bin kein Roboter“.</small></div></li>
+      <li><span aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.500 13.500 5.500 8 8.500 2.500 5.500zM2.500 8.500 8 11.500l5.500-3M2.500 11 8 14l5.500-3"/></svg></span><div><b data-en="Claude Code and Codex for now">Erst einmal Claude Code und Codex</b><small data-en="Cursor and Antigravity come later.">Cursor und Antigravity kommen später.</small></div></li>
+      <li><span aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="4" height="7" rx="2"/><path d="M3.750 7.500a4.250 4.250 0 0 0 8.500 0M8 11.750V14"/></svg></span><div><b data-en="No dictation, no 1Password">Kein Diktieren, kein 1Password</b><small data-en="Plugins that start a program of their own do not work either.">Plugins, die ein eigenes Programm starten, gehen auch nicht.</small></div></li>
+      <li><span aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.500 4.500 5.500 8l-3 3.500M8 11.500h5"/></svg></span><div><b data-en="Fewer tools">Weniger Werkzeuge</b><small data-en="Programs like Python are not on every Mac.">Programme wie Python sind nicht auf jedem Mac dabei.</small></div></li>
+      <li><span aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2 13 4v3.750c0 3-2.100 5.250-5 6.250-2.900-1-5-3.250-5-6.250V4z"/></svg></span><div><b data-en="Somewhat less protected">Etwas schwächer geschützt</b><small data-en="Each Orbi is locked in, but everything runs in your user account.">Jeder Orbi ist eingesperrt, aber alles läuft in deinem Benutzerkonto.</small></div></li>
+      <li><span aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="8" height="8" rx="1.500"/><path d="M6.500 1.750V4M9.500 1.750V4M6.500 12v2.250M9.500 12v2.250M1.750 6.500H4M1.750 9.500H4M12 6.500h2.250M12 9.500h2.250"/></svg></span><div><b data-en="Your Mac shares the work">Dein Mac arbeitet mit</b><small data-en="An open Orbi browser needs about 1 GB of memory.">Ein offener Orbi-Browser braucht etwa 1 GB Arbeitsspeicher.</small></div></li>
+      </ul>
+    </div>
+  </div>
+  <div class="guide-footer"><button class="button button--primary button--lg" id="differencesClose" type="button" data-en="Back to setup">Zurück zur Einrichtung<span class="pressable-feedback__highlight" aria-hidden="true"></span></button></div>
+</section>
+
+<section class="layer" id="vm" hidden>
+  <div class="content">
+    <div class="header"><div class="big-sym" aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.75" width="12" height="8.5" rx="1.5"/><path d="M8 11.25v2M5.5 13.25h5"/></svg></div><h2 data-en="With a computer of their own">Mit eigenem Computer</h2><p class="sub" data-en="OrbitBot sets up its own sealed-off area on your Mac. Your Orbis live there, without a server.">OrbitBot richtet auf deinem Mac einen eigenen, abgeschotteten Bereich ein. Dort wohnen deine Orbis, ganz ohne Server.</p></div>
+    <ul class="facts">
+      <li><span aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg></span><div><b data-en="Downloads once">Einmal laden</b><small data-en="A few GB. Depending on your internet this takes 15 minutes or more.">Einige GB. Je nach Internet dauert das 15 Minuten oder länger.</small></div></li>
+      <li><span aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="11" height="8" rx="1.5"/><path d="M5 8h.01M8 8h3"/></svg></span><div><b data-en="30 GB free storage">30 GB freier Speicher</b><small data-en="OrbitBot needs this much space on your Mac. Apple chip and 8 GB of memory or more.">So viel Platz braucht OrbitBot auf deinem Mac. Dazu ein Apple-Chip und mindestens 8 GB Arbeitsspeicher.</small></div></li>
+      <li><span aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 9.5A5.5 5.5 0 1 1 6.5 3a4.5 4.5 0 0 0 6.5 6.5z"/></svg></span><div><b data-en="Only while your Mac is on">Nur solange dein Mac an ist</b><small data-en="When your Mac sleeps, your Orbis and routines pause. A server keeps them working.">Schläft dein Mac, pausieren deine Orbis und Routinen. Mit einem Server laufen sie weiter.</small></div></li>
+    </ul>
+    <button class="button button--primary button--lg button--full-width" id="localStart" type="button" data-en="Set up on this Mac">Auf diesem Mac einrichten<span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+  </div>
+</section>
+
+<section class="layer" id="provision" hidden>
+  <form class="content" id="provisionForm" novalidate>
+    <div class="header"><h2 data-en="Set up the server">Server einrichten</h2><p class="sub" data-en="Enter your server’s address and password. OrbitBot then sets everything up by itself.">Gib die Adresse und das Passwort deines Servers ein. OrbitBot richtet dann alles selbst ein.</p></div>
+    <label class="field" id="hostField"><b data-en="IP address">IP-Adresse</b><input id="host" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="203.0.113.10"><small id="hostHint" data-en="Your server’s address, for example 203.0.113.10.">Die Adresse deines Servers, zum Beispiel 203.0.113.10.</small></label>
+    <label class="field" id="passwordField"><b data-en="Root password">Root-Passwort</b><input id="password" type="password" autocomplete="off"><small id="passwordHint" data-en="The password from your provider. It is not saved.">Das Passwort von deinem Anbieter. Wird nicht gespeichert.</small></label>
+    <button class="footer-link" id="guideOpen" type="button" data-en="Where do I find these details?">Wo finde ich die Daten?</button>
+    <details class="more" id="more">
+      <summary class="advanced" data-en="Advanced">Erweitert</summary>
+      <div class="row">
+        <label class="field"><b data-en="Username">Benutzername</b><input id="user" value="root" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+        <label class="field port"><b data-en="Port">Anschluss</b><input id="sshPort" type="number" min="1" max="65535" value="22"></label>
+      </div>
+      <p class="note" data-en="Only change this if you know why.">Nur ändern, wenn du weißt, wofür.</p>
+    </details>
+    <button class="footer-link" id="sshAlias" type="button" data-en="Use SSH configuration">SSH-Konfiguration verwenden</button>
+    <p class="message" id="provisionError" role="alert"></p>
+    <button class="button button--tertiary button--sm small" id="forgetKey" type="button" title="Erlaubt der App, dem neu aufgesetzten Server wieder zu vertrauen" data-en-title="Lets the app trust the server that was set up again" hidden data-en="Server was set up again: connect anyway">Server wurde neu aufgesetzt: trotzdem verbinden<span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+    <button class="button button--primary button--lg button--full-width" id="provisionButton" type="submit" data-en="Set up">Einrichten<span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+  </form>
+</section>
+
+<section class="guide" id="guide" role="dialog" aria-modal="true" aria-labelledby="guideTitle" hidden>
+  <div class="guide-text">
+    <div class="guide-column">
+      <div class="header"><h2 id="guideTitle" data-en="Where do I find these details?">Wo finde ich die Daten?</h2><p class="sub" data-en="Both are in your provider’s customer area. Choose your provider:">Beides steht im Kundenbereich deines Anbieters. Wähle deinen Anbieter:</p></div>
+      <div class="chips" id="providerChips" role="tablist" aria-label="Anbieter" data-en-label="Provider"></div>
+      <div id="providerCard" role="tabpanel"></div>
+      <p class="footer" data-en="The server needs Ubuntu 24.04 or newer. Recommended: 4 GB of memory or more.">Der Server braucht Ubuntu 24.04 oder neuer. Empfohlen: 4 GB Arbeitsspeicher oder mehr.</p>
+    </div>
+  </div>
+  <div class="guide-footer"><button class="button button--primary button--lg" id="guideClose" type="button" data-en="Back to setup">Zurück zur Einrichtung<span class="pressable-feedback__highlight" aria-hidden="true"></span></button></div>
+</section>
+<section class="layer" id="installing" hidden>
+  <div class="content">
+    <div class="header"><h2 data-en="Setting up OrbitBot">OrbitBot wird eingerichtet</h2><p class="sub" id="installText" role="status" data-en="Connecting …">Verbinden …</p></div>
+    <div class="bar-row"><div class="bar" id="installBar"><i></i></div><span id="installPercent">0 %</span></div>
+    <ol class="steps" id="installSteps">
+      <li data-s="connect" data-en="Connect to the server">Mit dem Server verbinden</li>
+      <li data-s="upload" data-en="Upload OrbitBot">OrbitBot hochladen</li>
+      <li data-s="1" data-en="Install OrbitBot">OrbitBot installieren</li>
+      <li data-s="3" data-en="Start OrbitBot">OrbitBot starten</li>
+    </ol>
+  </div>
+</section>
+
+<section class="layer" id="setup" hidden>
+  <form class="content" id="form" novalidate>
+    <div class="header"><h2 id="setupTitle" data-en="Connect to my server">Mit meinem Server verbinden</h2><p class="sub" data-en="Enter the address, then click “Connect”.">Tippe die Adresse ein und dann auf „Verbinden“.</p></div>
+    <label class="field" id="targetField"><b data-en="Server address">Server-Adresse</b><input id="target" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="name@123.45.67.89"><small id="targetHint" data-en="Your server’s address, for example name@123.45.67.89.">Die Adresse deines Servers, zum Beispiel name@123.45.67.89.</small></label>
+    <details class="more" id="portMore">
+      <summary class="advanced" data-en="Advanced">Erweitert</summary>
+      <label class="field"><b data-en="Port">Anschluss</b><input id="port" type="number" min="1" max="65535" value="7420"><small data-en="Only change this if you know why.">Nur ändern, wenn du weißt, wofür.</small></label>
+    </details>
+    <p class="message" id="bridgeNote" role="status"></p>
+    <button class="button button--primary button--lg button--full-width" id="connect" type="submit" data-en="Connect">Verbinden<span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+  </form>
+</section>
+
+<section class="layer" id="connecting" hidden>
+  <div class="load" role="status" aria-label="OrbitBot lädt" data-en-label="OrbitBot is loading">
+    <div class="load-stage" aria-hidden="true"><div class="load-glow" id="loadGlow"></div><svg aria-hidden="true" class="load-orbi" id="loadOrbi" viewBox="10 10 80 80"></svg></div>
+    <div class="load-bar" id="loadBar" role="progressbar" aria-label="Fortschritt" data-en-label="Progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="loadFill"></i></div>
+    <p class="load-text" id="connectingTarget"></p>
+    <button class="button button--tertiary button--sm small" id="cancelConnect" inert type="button" data-en="Cancel">Abbrechen<span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+  </div>
+</section>
+
+<section class="layer" id="offline" hidden><div class="content">
+  <div class="header"><h2 id="offlineTitle" data-en="Connection interrupted">Verbindung unterbrochen</h2><p class="sub" id="offlineReason" role="status"></p></div>
+  <button class="button button--primary button--lg button--full-width" hidden type="button" id="updateServer" data-en="Update server">Server aktualisieren<span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+  <button class="button button--primary button--lg button--full-width" type="button" id="retry" data-en="Try again">Erneut versuchen<span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+  <button class="button button--tertiary button--sm small" type="button" id="other" data-en="Choose another way">Anderen Weg wählen<span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
+</div></section>
+<script src="orbicore.js"></script>
+<script src="i18n.js"></script>
+<script>
+document.addEventListener('contextmenu', event => event.preventDefault(), true);
+// Theme = the choice in OrbitBot's settings (dark, light or system); the server UI hands it to the app
+// (`set_app_theme`). The last choice is kept in localStorage, the head script paints it before the page shows.
+const THEMES = ['dark', 'light', 'system'];
+const systemLight = matchMedia('(prefers-color-scheme: light)');
+const atTheme = [];
+let themeChoice = 'dark';
+try { const remembered = localStorage.getItem('orbitbot.theme'); if (THEMES.includes(remembered)) themeChoice = remembered; } catch {}
+const isDark = () => themeChoice === 'dark' || (themeChoice === 'system' && !systemLight.matches);
+function themeApply() {
+  document.documentElement.dataset.theme = isDark() ? 'dark' : 'light';
+  atTheme.forEach(callback => callback());
+}
+function setTheme(selected) {
+  if (!THEMES.includes(selected) || selected === themeChoice) return;
+  themeChoice = selected;
+  try { localStorage.setItem('orbitbot.theme', selected); } catch {}
+  themeApply();
+}
+systemLight.addEventListener('change', themeApply);
+
+const { t, native } = window.i18n;
+const tauri = window.__TAURI__;
+const invoke = tauri.core.invoke;
+const $ = id => document.getElementById(id);
+const sections = ['welcome', 'choose', 'local', 'native', 'vm', 'provision', 'installing', 'setup', 'connecting', 'offline'];
+const history = [];
+let current = null;
+let painted;
+const firstPaint = new Promise(resolve => { painted = resolve; });
+// Two frames, or half a second: macOS draws no frame for a window nobody can see (behind a full-screen app, a locked
+// screen, opened at login). The app must show itself and connect all the same.
+function afterPaint(run) {
+  let done = false;
+  const once = () => { if (!done) { done = true; run(); } };
+  requestAnimationFrame(() => requestAnimationFrame(once));
+  setTimeout(once, 500);
+}
+let attempt = 0;
+let installing = false;
+const TARGET_HINT = t('Die Adresse deines Servers, zum Beispiel name@123.45.67.89.', 'Your server’s address, for example name@123.45.67.89.');
+const validPort = number => Number.isInteger(number) && number >= 1 && number <= 65535;
+
+const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// [name, Willkommen x/y/size (Figma 06.02), later pages x/y/size]: top-left corners. The later
+// places are the server UI's PAGES (centres in onboarding.js) minus half the size.
+const ORBIS = [["strobi",[916,270,65],[363.5,153.5,33]],["freddy",[392,518,104],[1059,159,42]],["citrus",[753,203,42],[215.5,235.5,29]],["nova",[995,393,115],[1207,267,46]],["rundi",[365,319,65],[313.5,333.5,33]],["sunee",[892,604,73],[1091,381,38]],["kirby",[564,235,42],[165.5,425.5,29]],["cloudee",[580,630,61],[1239,489,42]],["cubee",[1109,274,48],[373.5,503.5,33]],["onee",[709,646,89],[1037,577,46]],["rauti",[309,224,42],[235.5,595.5,29]],["trixi",[490,319,54],[1201,681,38]],["tropi",[1099,560,48],[323.5,693.5,33]],["mopsi",[307,628,81],[1079,769,42]],["dosi",[1036,187,61],[184.5,774.5,31]]];
+let layout = null;
+function buildOrbis() {
+  const root = $('orbis');
+  root.innerHTML = ORBIS.map(([name], index) => `<div class="orbi" data-name="${name}"><span><img alt="" src="orbis/orbi-${name}-${isDark() ? 'dark' : 'light'}.svg"></span></div>`).join('');
+  root.querySelectorAll('.orbi').forEach((orbi, index) => {
+    orbi.style.setProperty('--duration', `${6 + (index * 7) % 5}s`);
+    orbi.style.setProperty('--phase', `${-(index * 1.3) % 6}s`);
+  });
+}
+// The 1440x900 stage scales down with the window, like the server UI's setup surface.
+let stageScale = 1;
+function adjustOrbiCoords(x, y, size, welcome, s) {
+  if (s >= 1) return [x, y];
+  // Expand the welcome ring uniformly within viewport bounds so Orbis keep Figma spacing without stacking.
+  const expand = welcome ? Math.max(1, Math.min((1 / s) ** 0.85, (innerWidth * 0.44) / (s * 430), (innerHeight * 0.42) / (s * 270))) : 1;
+  const cx = 720 + (x + size / 2 - 720) * expand;
+  const cy = 450 + (y + size / 2 - 450) * expand;
+  const rx = cx - size / 2;
+  const ry = cy - size / 2;
+  // Text and forms stay CSS-pixel sized while .orbis scales down, so keep a viewport clearance around centre.
+  const halfW = (welcome ? 220 : 210) / s;
+  const halfH = (welcome ? (cy < 450 ? 72 : 96) : 240) / s;
+  const pad = size / 2 + 12 / s;
+  const limX = halfW + pad;
+  const limY = halfH + pad;
+  const dx = cx - 720;
+  const dy = cy - 450;
+  if (Math.abs(dx) >= limX || Math.abs(dy) >= limY) return [Math.round(rx * 10) / 10, Math.round(ry * 10) / 10];
+  const tx = dx === 0 ? Infinity : limX / Math.abs(dx);
+  const ty = dy === 0 ? Infinity : limY / Math.abs(dy);
+  const factor = Math.min(tx, ty);
+  const nx = Number.isFinite(factor) ? 720 + dx * factor - size / 2 : rx;
+  const ny = Number.isFinite(factor) ? 450 + dy * factor - size / 2 : ry;
+  return [Math.round(nx * 10) / 10, Math.round(ny * 10) / 10];
+}
+function applyOrbiPositions(first) {
+  const root = $('orbis');
+  const welcome = layout === true;
+  root.querySelectorAll('.orbi').forEach((orbi, index) => {
+    const [, w, v] = ORBIS[index];
+    const [rawX, rawY, size] = welcome ? w : v;
+    const [x, y] = adjustOrbiCoords(rawX, rawY, size, welcome, stageScale);
+    orbi.style.setProperty('--x', `${x}px`);
+    orbi.style.setProperty('--y', `${y}px`);
+    orbi.style.setProperty('--s', size / 100);
+    orbi.style.setProperty('--o', welcome ? .95 : .72);
+    if (first !== null) orbi.style.setProperty('--verz', first ? `${index * 25}ms` : `${index * 12}ms`);
+  });
+}
+function scale() {
+  stageScale = Math.min(1, innerWidth / 1440, innerHeight / 900) || 1;
+  $('orbis').style.transform = `scale(${stageScale})`;
+  if (layout !== null) applyOrbiPositions(null);
+}
+addEventListener('resize', scale);
+function placeOrbis(name) {
+  const root = $('orbis');
+  const welcome = name === 'welcome';
+  if (layout === welcome) return; // all later pages share one layout: nothing moves
+  const first = layout === null;
+  // The first layout is placed at once and only fades in; afterwards one calm glide.
+  if (first) root.classList.add('without-drag');
+  layout = welcome;
+  applyOrbiPositions(first);
+  void root.offsetWidth;
+  requestAnimationFrame(() => { root.classList.add('present'); root.classList.remove('without-drag'); });
+}
+atTheme.push(() => $('orbis').querySelectorAll('img').forEach((img, index) => { img.src = `orbis/orbi-${ORBIS[index][0]}-${isDark() ? 'dark' : 'light'}.svg`; }));
+buildOrbis();
+scale();
+let switchTo = 0;
+
+function show(id, back = false) {
+  if (!back && current && current !== id && !['connecting', 'installing'].includes(current)) history.push(current);
+  // A failed or cancelled attempt returns to the form it started from, which the forward step to
+  // connecting/installing put on the history: drop it, or "Zurück" would first show the same page again.
+  while (history.at(-1) === id) history.pop();
+  const previous = current && current !== id ? $(current) : null;
+  current = id;
+  const ticket = ++switchTo;
+  const enter = () => {
+    if (ticket !== switchTo) return;
+    sections.forEach(name => { if (name !== id) $(name).hidden = true; $(name).classList.remove('out'); });
+    const section = $(id);
+    section.hidden = false;
+    if (!previous) afterPaint(async () => {
+      await tauri.window.getCurrentWindow().show();
+      painted();
+    });
+    // Only the welcome page enters line by line; every other page fades in as a whole.
+    if (id === 'welcome') section.querySelectorAll(':scope > .welcome-text > *').forEach((block, index) => { block.classList.add('level'); block.style.setProperty('--i', index); });
+    section.classList.remove('in', 'back-direction');
+    void section.offsetWidth;
+    section.classList.add('in');
+    section.classList.toggle('back-direction', back);
+    const target = section.querySelector('[aria-invalid="true"]') || section.querySelector('input, button:not([hidden]):not(:disabled)') || section.querySelector('h2');
+    if (target?.tagName === 'H2') target.tabIndex = -1;
+    target?.focus();
+  };
+  placeOrbis(id);
+  document.body.classList.toggle('loading', id === 'connecting');
+  $('dots').hidden = id === 'welcome';
+  // `inert` too: the hidden button stays rendered for its fade, but gets no focus and no VoiceOver stop.
+  $('back').inert = $('back').hidden = ['welcome', 'connecting'].includes(id) || installing || !history.length;
+  if (previous && !reduced()) {
+    previous.classList.toggle('back-direction', back);
+    previous.classList.add('out');
+    setTimeout(enter, 140);
+  } else enter();
+}
+
+// Same row as the server UI's setup (.ob-dots): this window is step 1 (Server). Once it is done,
+// the next dot is the active one, as the server UI draws it right after the switch.
+function dots(active) {
+  $('dots').setAttribute('aria-valuenow', String(active + 1));
+  [...$('dots').children].forEach((dot, n) => { dot.className = n === active ? 'now' : n < active ? 'done' : ''; });
+}
+
+function shake(element) {
+  element.classList.remove('shake');
+  void element.offsetWidth;
+  element.classList.add('shake');
+}
+
+function cancelConnect() {
+  attempt++;
+  loadingStop();
+  $('connect').disabled = false;
+  // The backend drops a tunnel that is still starting and does not save the server.
+  invoke('cancel_connect').catch(() => {});
+}
+
+function goBack() {
+  if (installing) return;
+  if (current === 'connecting' || current === 'offline') cancelConnect();
+  const previous = history.pop();
+  if (previous) show(previous, true);
+}
+
+function fieldError(field, hint, message, fallback) {
+  $(field).classList.toggle('error', !!message);
+  const input = $(field).querySelector('input');
+  input.setAttribute('aria-invalid', String(!!message));
+  input.setAttribute('aria-describedby', hint);
+  // Only an error is announced; the plain hint that replaces it again is no alert.
+  if (message) $(hint).setAttribute('role', 'alert'); else $(hint).removeAttribute('role');
+  $(hint).textContent = message || fallback;
+  if (message) { input.focus(); shake($(field)); }
+}
+
+// ---------------------------------------------------------------- existing server
+
+function setupError(message, portProblem = false) {
+  if (portProblem) {
+    fieldError('targetField', 'targetHint', '', TARGET_HINT);
+    $('portMore').open = true;
+    $('port').setAttribute('aria-invalid', 'true');
+    $('port').setAttribute('aria-describedby', 'bridgeNote');
+    $('bridgeNote').textContent = message;
+  } else fieldError('targetField', 'targetHint', message, TARGET_HINT);
+  show('setup', true);
+  $('connect').disabled = false;
+}
+
+const NEEDS_UPDATE = 'Server aktualisieren';
+function startError(message) {
+  loadingStop();
+  const update = message === NEEDS_UPDATE;
+  $('updateServer').hidden = !update;
+  $('retry').hidden = update;
+  $('offlineTitle').textContent = update ? t('Update für deinen Server', 'Update for your server') : t('Keine Verbindung', 'No connection');
+  $('offlineReason').textContent = update ? t('Dein Server verwendet eine ältere Version. Das Update dauert ein paar Minuten, deine Orbis bleiben erhalten.', 'Your server is running an older version. The update takes a few minutes. Your Orbis are kept.') : native(message);
+  if (onThisMac()) {
+    $('offlineTitle').textContent = update ? t('OrbitBot aktualisieren', 'Update OrbitBot') : t('OrbitBot konnte auf diesem Mac nicht starten', 'OrbitBot could not start on this Mac');
+    $('offlineReason').textContent = update ? t('Die lokale Version ist veraltet. Das Update dauert einige Minuten.', 'The local version is out of date. Updating takes a few minutes.') : window.i18n.localError(message, setupKind);
+  }
+  $('updateServer').firstChild.textContent = onThisMac() ? t('OrbitBot aktualisieren', 'Update OrbitBot') : t('Server aktualisieren', 'Update server');
+  $('connect').disabled = false;
+  show('offline', true);
+}
+function renderPhase(state) {
+  const text = {
+    starting_vm: t('OrbitBot startet auf deinem Mac.', 'Starting OrbitBot on your Mac.'),
+    connecting: t('Die Verbindung wird aufgebaut.', 'Connecting …'),
+    ending: t('OrbitBot beendet noch die letzte Arbeit und startet dann neu.', 'OrbitBot is still finishing its last work and starts again right after.'),
+    waking: t('Warte auf OrbitBot …', 'Waiting for OrbitBot …'),
+    slow: t('Das dauert länger. Du kannst warten oder abbrechen.', 'This is taking longer. You can wait or cancel.'),
+    ready: t('Verbunden.', 'Connected.'),
+    offline: t('Die Verbindung wurde unterbrochen.', 'The connection was interrupted.'),
+    update_needed: t('Für OrbitBot gibt es ein Update.', 'An OrbitBot update is available.')
+  };
+  if (text[state]) $('connectingTarget').textContent = text[state];
+  // Like the old Orbit loader the screen stays quiet; it only speaks when something takes long.
+  $('connectingTarget').classList.toggle('shown', state === 'starting_vm' || state === 'ending' || state === 'slow' || state === 'update_needed' || !!loadRun?.hint);
+  if (loadRun && LOAD_STEP[state]) loadRun.target = Math.max(loadRun.target, LOAD_STEP[state]);
+}
+
+// ---------------------------------------------------------------- loading screen
+// Port of the old Orbit app's loader (orbit-app/src/features/onboarding/Laden.tsx): one Orbi flows
+// without a pause from form to form and colour to colour; once connected it widens and fades into
+// light. New here: the progress bar, which creeps towards the next connection phase.
+const LOAD_CHAIN = [['strobi', '#e74897', '#de3a8e'], ['citrus', '#e9993a', '#cf811e'], ['nova', '#55b5a4', '#43a191'], ['trixi', '#895df3', '#8152eb'], ['mopsi', '#3e82f4', '#3378ec'], ['freddy', '#e87031', '#df6521']];
+const LOAD_STEP = { starting_vm: .3, ending: .4, connecting: .5, update_needed: .55, waking: .75, slow: .85, ready: .95 };
+const SEGMENT = 1.1, END = .6, MORPH_SCALE = 68 / 240;
+const smooth = u => (u < .5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2);
+const easeOut = u => 1 - (1 - Math.min(1, Math.max(0, u))) ** 4;
+let loadRun = null;
+function orbiSvg(a, b, e, dark) {
+  const O = window.OrbiCore;
+  const gA = O.shape(a[0]), gB = O.shape(b[0]);
+  const color = O.mixHex(dark ? a[1] : a[2], dark ? b[1] : b[2], e);
+  const eye = !dark && O.luminance(color) < .75 ? '#fff' : '#0f121a';
+  const parts = (paths, opacity) => paths.map(path => `<path d="${path}" opacity="${opacity.toFixed(3)}"/>`).join('');
+  const d = O.pointsToPath(O.mix(gA.pts, gB.pts, e));
+  return `<defs><clipPath id="loadClip"><path d="${d}"/></clipPath></defs><g transform="translate(50 50) scale(${MORPH_SCALE})" fill="${color}">${parts(gA.extras.back, 1 - e)}${parts(gB.extras.back, e)}<path d="${d}"/><g clip-path="url(#loadClip)" fill="${eye}">${parts(gA.extras.eyes, 1 - e)}${parts(gB.extras.eyes, e)}</g>${parts(gA.extras.front, 1 - e)}${parts(gB.extras.front, e)}</g>`;
+}
+function loadingStart() {
+  if (loadRun) return;
+  const run = { t0: performance.now(), progress: 0, target: .15, end: null, onEnd: null };
+  loadRun = run;
+  $('cancelConnect').inert = true;
+  $('connectingTarget').classList.remove('shown');
+  const frame = now => {
+    if (loadRun !== run) return;
+    const sec = (now - run.t0) / 1000, dark = isDark(), still = reduced();
+    // The bar never stops: it eases towards the current phase, and to the end once connected.
+    const dt = Math.min(.25, (now - (run.last ?? now)) / 1000);
+    run.last = now;
+    if (still) run.progress = run.ready ? 1 : run.target;
+    else run.progress += ((run.ready ? 1 : run.target * .98) - run.progress) * (1 - Math.exp(-dt * (run.ready ? 14 : 1.2)));
+    $('loadFill').style.transform = `scaleX(${run.progress.toFixed(4)})`;
+    $('loadBar').setAttribute('aria-valuenow', String(Math.round(run.progress * 100)));
+    if (sec > 10 && !run.locked && $('cancelConnect').inert) $('cancelConnect').inert = false;
+    if (sec > 20 && !run.hint) { run.hint = true; $('connectingTarget').classList.add('shown'); $('connectingTarget').textContent = t('OrbitBot lädt noch. Das dauert gerade etwas länger.', 'OrbitBot is still loading. This is taking a little longer.'); }
+    if (run.end === null && run.ready && run.progress > .97) run.end = sec;
+    const u = run.end === null ? 0 : Math.min(1, (sec - run.end) / END), out = easeOut(u);
+    const lap = sec / SEGMENT, i = Math.floor(lap) % LOAD_CHAIN.length, rest = lap - Math.floor(lap);
+    const e = still ? 0 : smooth(Math.min(1, Math.max(0, (rest - .25) / .75)));
+    const a = still ? LOAD_CHAIN[0] : LOAD_CHAIN[i], b = still ? LOAD_CHAIN[0] : LOAD_CHAIN[(i + 1) % LOAD_CHAIN.length];
+    const orbi = $('loadOrbi');
+    orbi.innerHTML = orbiSvg(a, b, e, dark);
+    orbi.style.opacity = String(1 - out);
+    orbi.style.transform = still ? '' : `scale(${((1 + .03 * Math.sin(sec * 2.4)) * (1 + .18 * out)).toFixed(4)})`;
+    const glow = $('loadGlow'), hex = dark ? a[1] : a[2];
+    glow.style.opacity = still || run.end === null ? '0' : String(.55 * out * (1 - out * .6));
+    glow.style.transform = `scale(${.4 + out * 1.6})`;
+    glow.style.background = `radial-gradient(closest-side, ${dark ? 'rgba(255,255,255,0.9)' : hex} 0%, ${hex}55 35%, transparent 100%)`;
+    if (run.end !== null && (u >= 1 || still)) { loadRun = null; run.onEnd(true); return; }
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+/** Resolve false if the user leaves before this run's final frame. */
+function loadingFinish() {
+  if (!loadRun) return Promise.resolve(false);
+  loadRun.ready = true;
+  loadRun.finished ??= new Promise(resolve => { loadRun.onEnd = resolve; });
+  // Without frames (see afterPaint) the closing animation never ends by itself.
+  const run = loadRun;
+  setTimeout(() => { if (loadRun === run) { loadRun = null; run.onEnd(true); } }, 3000);
+  return loadRun.finished;
+}
+function loadingStop() {
+  loadRun?.onEnd?.(false);
+  loadRun = null;
+  $('cancelConnect').inert = true;
+}
+let connectKnown = false;
+/** The server of the last attempt; the fields only show it when a person could have typed it there. */
+let address = null;
+async function connect(known = false, resumeLocalUpdate = false) {
+  retryStart = () => connect(true);
+  connectKnown = known;
+  if (!known || !address) address = { target: $('target').value.trim(), remotePort: Number($('port').value) };
+  const { target, remotePort } = address;
+  if (!target) return setupError(t('Gib die Adresse deines Servers ein, zum Beispiel name@123.45.67.89.', 'Enter your server’s address, for example name@123.45.67.89.'));
+  if (!validPort(remotePort)) return setupError(t('Der Anschluss muss eine Zahl zwischen 1 und 65535 sein.', 'The port must be a number between 1 and 65535.'), true);
+  const ticket = ++attempt;
+  fieldError('targetField', 'targetHint', '', TARGET_HINT);
+  if ($('port').getAttribute('aria-invalid') === 'true') {
+    $('port').removeAttribute('aria-invalid');
+    $('port').removeAttribute('aria-describedby');
+    $('bridgeNote').textContent = '';
+  }
+  $('connect').disabled = true;
+  loadingStop();
+  show('connecting');
+  loadingStart();
+  renderPhase('connecting');
+  await firstPaint;
+  if (ticket !== attempt) return;
+  try {
+    const url = resumeLocalUpdate ? await invoke('update_server') : await invoke('connect', { target, remotePort });
+    if (ticket !== attempt) return;
+    renderPhase('ready');
+    if (await loadingFinish() && ticket === attempt) { dots(1); window.location.replace(url); }
+  } catch (error) {
+    if (ticket !== attempt) return;
+    loadingStop();
+    if (String(error) === NEEDS_UPDATE) startError(NEEDS_UPDATE);
+    else (known ? startError : setupError)(onThisMac() ? String(error) : plain(String(error)));
+  }
+}
+
+function plain(message) {
+  if (/timed out|antwortet nicht|No route/i.test(message)) return t('Der Server antwortet nicht. Prüfe die Adresse und deine Internetverbindung.', 'The server does not answer. Check the address and your internet connection.');
+  if (/Permission denied/i.test(message)) return t('Der Server lässt die App nicht herein. Prüfe Adresse und Zugangsdaten.', 'The server does not let the app in. Check the address and your login details.');
+  if (/Could not resolve/i.test(message)) return t('Diese Adresse gibt es nicht. Prüfe, ob du dich vertippt hast.', 'This address does not exist. Check for typos.');
+  return native(message);
+}
+
+// ---------------------------------------------------------------- new server
+
+const ORDER = ['connect', 'upload', '1', '3'];
+function bar(share) {
+  const percent = Math.round(Math.min(1, share) * 100);
+  $('installBar').firstElementChild.style.width = `${percent}%`;
+  $('installPercent').textContent = t(`${percent} %`, `${percent}%`);
+}
+function markStep(key, text) {
+  const index = ORDER.indexOf(key);
+  if (index < 0) return;
+  $('installSteps').querySelectorAll('li').forEach((li, i) => {
+    li.classList.toggle('done', i < index);
+    li.classList.toggle('now', i === index);
+  });
+  if (text) $('installText').textContent = native(text);
+  bar((index + .1) / ORDER.length);
+}
+
+let setupKind = 'new';
+/** Both ways without a server: straight on this Mac ('native') and in its virtual machine ('local'). */
+const onThisMac = () => setupKind === 'local' || setupKind === 'native';
+function chooseServer(kind) {
+  setupKind = kind;
+  $('sshAlias').hidden = kind !== 'own';
+  $('password').value = '';
+  $('provisionError').textContent = '';
+  $('provisionForm').querySelector('.sub').textContent = kind === 'own' ? t('Verbinde einen laufenden OrbitBot-Server mit Passwort oder SSH-Schlüssel.', 'Connect a running OrbitBot server using a password or SSH key.') : t('Gib die Adresse deines leeren Servers ein.', 'Enter the address of your new server.');
+  $('provisionButton').firstChild.textContent = kind === 'own' ? t('Verbinden','Connect') : t('Einrichten','Set up');
+  $('provisionForm').querySelector('h2').textContent = kind === 'own' ? t('Mein Server', 'My server') : t('Neuer Server', 'New server');
+  show('provision');
+}
+let retryStart = () => connect(true);
+function startOnMac(kind) {
+  retryStart = () => startOnMac(kind);
+  setupKind = kind;
+  provision();
+}
+// The install list names what really happens: on this Mac nothing is uploaded to a server.
+const INSTALL_LABELS = {
+  server: [t('Server wird eingerichtet', 'Setting up the server'), t('Mit dem Server verbinden', 'Connect to the server'), t('OrbitBot hochladen', 'Upload OrbitBot'), t('OrbitBot installieren', 'Install OrbitBot'), t('OrbitBot starten', 'Start OrbitBot')],
+  local: [t('OrbitBot auf diesem Mac einrichten', 'Set up OrbitBot on this Mac'), t('Mac vorbereiten', 'Prepare your Mac'), t('OrbitBot kopieren', 'Copy OrbitBot'), t('OrbitBot installieren', 'Install OrbitBot'), t('OrbitBot starten', 'Start OrbitBot')],
+};
+function installLabels(local) {
+  const [title, ...steps] = INSTALL_LABELS[local ? 'local' : 'server'];
+  $('installing').querySelector('h2').textContent = title;
+  $('installSteps').querySelectorAll('li').forEach((li, index) => {
+    li.textContent = steps[index];
+    li.hidden = setupKind === 'native' && ORDER[index] === 'upload'; // straight on this Mac nothing is copied
+  });
+}
+async function provision() {
+  if (installing) return;
+  const local = onThisMac();
+  const host = local ? '' : $('host').value.trim(), password = local ? '' : $('password').value;
+  const user = local ? 'root' : $('user').value.trim() || 'root';
+  const sshText = $('sshPort').value.trim(), sshPort = sshText === '' ? 22 : Number(sshText);
+  $('provisionError').textContent = '';
+  $('forgetKey').hidden = true;
+  if (!local && !host) fieldError('hostField', 'hostHint', t('Gib die Adresse deines Servers ein, zum Beispiel 203.0.113.10.', 'Enter your server’s address, for example 203.0.113.10.'), '');
+  if (!local && !host) return;
+  if (!local && !validPort(sshPort)) {
+    $('more').open = true;
+    $('sshPort').setAttribute('aria-invalid', 'true');
+    $('sshPort').setAttribute('aria-describedby', 'provisionError');
+    $('sshPort').focus();
+    $('provisionError').textContent = t('Der Anschluss muss eine Zahl zwischen 1 und 65535 sein.', 'The port must be a number between 1 and 65535.');
+    return shake($('provisionError'));
+  }
+  installing = true;
+  $('password').value = '';
+  $('provisionButton').disabled = true;
+  installLabels(local);
+  // On this Mac there is no server to reach yet: the first events of the setup follow.
+  markStep('connect', local ? t('Dein Mac wird vorbereitet.', 'Preparing your Mac.') : t('Verbindung zum Server wird aufgebaut.', 'Connecting to the server.'));
+  show('installing');
+  try {
+    const url = await invoke('setup_server', { request: { host, sshPort: local ? 22 : sshPort, user, password, kind: setupKind } });
+    $('password').value = '';
+    dots(1);
+    window.location.replace(url);
+  } catch (error) {
+    installing = false;
+    if (String(error) === NEEDS_UPDATE) { startError(NEEDS_UPDATE); return; }
+    if (local) { startError(String(error)); return; }
+    show('provision', true);
+    const message = String(error);
+    const shown = native(message); // the checks below match the original text
+    if (/Passwort/.test(message)) fieldError('passwordField', 'passwordHint', shown, '');
+    else {
+      $('provisionError').textContent = shown;
+      shake($('provisionError'));
+      // The stored key of this address no longer matches: only the person may say "set up again".
+      $('forgetKey').hidden = !/Der Server hat sich verändert/.test(message);
+    }
+  } finally {
+    $('provisionButton').disabled = false;
+  }
+}
+
+// The local server updates by itself during a normal connect: the loader shows its steps.
+const UPDATE_STEP = { upload: .6, 'connect-app': .95 };
+function updateProgress(run, payload) {
+  run.hint = true;
+  const share = payload.phase === 'install' ? .6 + .3 * Math.min(1, payload.step / (payload.total || 3)) : UPDATE_STEP[payload.phase];
+  if (share) run.target = Math.max(run.target, share);
+  // Once the installer runs it finishes (no half-installed server); then cancelling works again.
+  if (payload.final) run.locked = true;
+  if (payload.phase === 'connect-app') run.locked = false;
+  if (run.locked) $('cancelConnect').inert = true;
+  const text = native(payload.text);
+  $('connectingTarget').textContent = run.locked ? `${text}. ${t('Das Update läuft jetzt bis zum Ende, danach kannst du wieder abbrechen.', 'The update now runs to the end. After that you can cancel again.')}` : text;
+  $('connectingTarget').classList.add('shown');
+}
+function setupProgress({ payload }) {
+  if (current === 'connecting' && loadRun) return updateProgress(loadRun, payload);
+  if (!installing) return;
+  if (payload.phase === 'install') {
+    // Installer steps 1–3 (the quick part); step 2 belongs to step 1 in the list.
+    const key = ['3', '1'].find(k => Number(k) <= payload.step) || '1';
+    markStep(key, onThisMac() ? INSTALL_LABELS.local[ORDER.indexOf(key) + 1] : payload.text);
+  } else if (onThisMac() && payload.phase === 'connect') {
+    markStep('connect', /Ubuntu/.test(payload.text) ? t('Der geschützte Bereich startet. Beim ersten Mal lädt er einige GB.', 'The sealed-off area is starting. The first time it downloads a few GB.') : t('Dein Mac wird vorbereitet.', 'Preparing your Mac.'));
+  } else if (payload.phase === 'connect-app') {
+    $('installSteps').querySelectorAll('li').forEach(li => { li.classList.add('done'); li.classList.remove('now'); });
+    bar(1);
+    $('installText').textContent = onThisMac() ? t('OrbitBot startet auf deinem Mac.', 'Starting OrbitBot on your Mac.') : native(payload.text);
+  } else markStep(payload.phase, onThisMac() ? t('OrbitBot wird kopiert.', 'Copying OrbitBot.') : payload.text);
+}
+
+// ---------------------------------------------------------------- wiring
+
+$('updateServer').addEventListener('click', async () => {
+  if (installing) return;
+  installing = true;
+  const local = onThisMac();
+  installLabels(local);
+  $('installing').querySelector('h2').textContent = local ? t('OrbitBot wird aktualisiert', 'Updating OrbitBot') : t('Server wird aktualisiert', 'Updating the server');
+  show('installing');
+  markStep('connect', local ? t('Dein Mac wird vorbereitet.', 'Preparing your Mac.') : t('Verbindung zum Server wird aufgebaut.', 'Connecting to the server.'));
+  try { window.location.replace(await invoke('update_server')); }
+  catch (error) { installing = false; startError(String(error)); }
+});
+$('retry').addEventListener('click', () => retryStart());
+$('other').addEventListener('click', () => show('choose'));
+$('form').addEventListener('submit', event => { event.preventDefault(); connect(); });
+$('provisionForm').addEventListener('submit', event => { event.preventDefault(); provision(); });
+const hints = { host: $('hostHint').textContent, password: $('passwordHint').textContent };
+for (const id of ['password', 'host', 'target']) $(id).addEventListener('input', () => {
+  if ($(id).getAttribute('aria-invalid') === 'true') fieldError(`${id}Field`, `${id}Hint`, '', hints[id] || TARGET_HINT);
+});
+for (const id of ['sshPort', 'port']) $(id).addEventListener('input', () => {
+  if ($(id).getAttribute('aria-invalid') === 'true') $(id === 'port' ? 'bridgeNote' : 'provisionError').textContent = '';
+  $(id).removeAttribute('aria-invalid');
+});
+$('start').addEventListener('click', () => show('choose'));
+$('sshAlias').addEventListener('click', () => show('setup'));
+// An app without the server for this Mac (`nativeAvailable`) only has the way with a computer of their own.
+let nativeAvailable = true;
+$('chooseLocal').addEventListener('click', () => show(nativeAvailable ? 'local' : 'vm'));
+$('chooseNative').addEventListener('click', () => show('native'));
+$('chooseVm').addEventListener('click', () => show('vm'));
+$('nativeStart').addEventListener('click', () => startOnMac('native'));
+$('localStart').addEventListener('click', () => startOnMac('local'));
+$('chooseNew').addEventListener('click', () => chooseServer('new'));
+$('chooseExisting').addEventListener('click', () => chooseServer('own'));
+// The two sheets: they open over their setup page; Esc or the pinned button closes them.
+const SHEETS = {
+  guide: { page: 'provision', opener: 'guideOpen', first: () => $('providerChips').children[providerIndex] },
+  differences: { page: 'native', opener: 'differencesOpen', first: () => $('differencesClose') },
+};
+function guide(id, open) {
+  const sheet = $(id), { page, opener, first } = SHEETS[id];
+  if (open) {
+    $(page).inert = $('back').inert = true;
+    sheet.hidden = false;
+    sheet.querySelector('.guide-text').scrollTop = 0;
+    first().focus({ preventScroll: true });
+    return;
+  }
+  if (sheet.hidden || sheet.classList.contains('close')) return;
+  const done = () => {
+    sheet.hidden = true; sheet.classList.remove('close');
+    $(page).inert = false; $('back').inert = $('back').hidden;
+    $(opener).focus({ preventScroll: true });
+  };
+  if (reduced()) return done();
+  sheet.classList.add('close');
+  setTimeout(done, 230);
+}
+for (const id of Object.keys(SHEETS)) {
+  $(`${id}Open`).addEventListener('click', () => guide(id, true));
+  $(`${id}Close`).addEventListener('click', () => guide(id, false));
+}
+addEventListener('keydown', event => {
+  const open = Object.keys(SHEETS).find(id => !$(id).hidden);
+  if (!open) return;
+  if (event.key === 'Escape') { event.preventDefault(); guide(open, false); }
+  if (event.key !== 'Tab') return;
+  event.preventDefault();
+  const items = [...$(open).querySelectorAll('button:not(:disabled), a[href]')].filter(item => item.tabIndex >= 0);
+  const index = items.indexOf(document.activeElement);
+  // Focus outside the list (after a click on plain text) enters at the first or the last item.
+  const next = index < 0 ? (event.shiftKey ? items.length - 1 : 0) : (index + (event.shiftKey ? -1 : 1) + items.length) % items.length;
+  items[next].focus();
+});
+$('forgetKey').addEventListener('click', async () => {
+  const sshText = $('sshPort').value.trim();
+  try {
+    await invoke('forget_server_key', { host: $('host').value.trim(), sshPort: sshText === '' ? 22 : Number(sshText) });
+    $('provisionError').textContent = '';
+    $('forgetKey').hidden = true;
+  } catch (error) { $('provisionError').textContent = native(String(error)); }
+});
+// ---------------------------------------------------------------- provider guide
+// One provider at a time: [name, customer area, [IP path, note], [password path, note]]. A path is
+// the menu route in the provider's site; the note says what to look for there.
+const PROVIDERS = [
+  ['Hostinger', 'https://hpanel.hostinger.com/vps', [['VPS', t('Übersicht', 'Overview')], t('Steht unter „IP-Adresse“.', 'Listed under “IP address”.')], [['VPS', t('Einstellungen', 'Settings'), t('Root-Passwort', 'Root password')], t('Dort kannst du auch ein neues setzen.', 'You can also set a new one there.')]],
+  ['Hetzner Cloud', 'https://console.hetzner.cloud', [[t('Projekt', 'Project'), 'Server'], t('Die IPv4 steht in der Liste.', 'The IPv4 is in the list.')], [['Server', t('Rettung', 'Rescue'), t('Root-Passwort zurücksetzen', 'Reset root password')], t('Beim Erstellen kommt es per E-Mail.', 'It arrives by email when you create the server.')]],
+  ['IONOS', 'https://my.ionos.de', [['Server & Cloud', t('Server auswählen', 'Select server')], t('Die IPv4 steht in der Übersicht.', 'The IPv4 is in the overview.')], [['Server & Cloud', t('Server auswählen', 'Select server'), t('Zugangsdaten', 'Access data')], t('Das ist das Initial-Passwort.', 'This is the initial password.')]],
+  ['netcup', 'https://www.servercontrolpanel.de', [['Server Control Panel', 'Server', t('Netzwerk', 'Network')], t('Dort steht die IPv4.', 'The IPv4 is there.')], [[], t('Steht in der E-Mail zur Einrichtung. Ein neues setzt du beim Neuinstallieren des Images.', 'It is in the setup email. Set a new one when you reinstall the image.')]],
+  ['Contabo', 'https://my.contabo.com', [[t('Kundenbereich', 'Customer area'), t('Deine Server', 'Your servers')], t('Die IP steht in der Liste.', 'The IP is in the list.')], [[t('Verwalten', 'Manage'), t('Passwort zurücksetzen', 'Reset password')], t('Du hast es bei der Bestellung festgelegt.', 'You chose it when you ordered.')]],
+  ['DigitalOcean', 'https://cloud.digitalocean.com/droplets', [['Droplets'], t('Die ipv4 steht neben dem Namen.', 'The ipv4 is next to the name.')], [['Droplet', 'Access', 'Reset Root Password'], t('Das neue kommt per E-Mail.', 'The new one arrives by email.')]],
+  ['Vultr', 'https://my.vultr.com', [['Products', 'Server', 'Overview'], t('Steht unter „IP Address“.', 'Listed under “IP Address”.')], [['Products', 'Server', 'Overview'], t('Steht unter „Password“, das Auge zeigt es an.', 'Listed under “Password”; the eye shows it.')]],
+  ['Akamai (Linode)', 'https://cloud.linode.com/linodes', [['Linodes'], t('Die IPv4 steht in der Liste.', 'The IPv4 is in the list.')], [['Linode', 'Settings', 'Reset Root Password'], t('Der Server muss dafür aus sein.', 'The server must be off for this.')]],
+  [t('Anderer', 'Other'), '', [[], t('Suche im Kundenbereich nach „IPv4“ oder „IP-Adresse“.', 'Look in the customer area for “IPv4” or “IP address”.')], [[], t('Suche nach „Root-Passwort“ oder „Zugangsdaten“. Oft kommt es auch per E-Mail.', 'Look for “Root password” or “Access data”. It often arrives by email too.')]],
+];
+const esc = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+let providerIndex = 0;
+function renderProvider() {
+  const [name, url, ip, password] = PROVIDERS[providerIndex];
+  $('providerCard').setAttribute('aria-labelledby', `provider-${providerIndex}`);
+  $('providerChips').querySelectorAll('button').forEach((chip, index) => { chip.setAttribute('aria-selected', String(index === providerIndex)); chip.tabIndex = index === providerIndex ? 0 : -1; });
+  const step = (n, title, [path, note]) => `<li><span class="num">${n}</span><div><b>${title}</b>${path.length ? `<div class="crumbs">${path.map(part => `<span>${esc(part)}</span>`).join('<i aria-hidden="true">›</i>')}</div>` : ''}<small>${esc(note)}</small></div></li>`;
+  $('providerCard').innerHTML = `<div class="pcard"><div class="pcard-head"><span class="mono" aria-hidden="true">${url ? esc(name[0]) : '?'}</span><div><b>${esc(name)}</b>${url ? `<small>${esc(new URL(url).host)}</small>` : `<small>${t('Jeder andere Anbieter', 'Any other provider')}</small>`}</div>${url ? `<a class="button button--tertiary button--sm ext" href="${esc(url)}" target="_blank" rel="noopener">${t('Kundenbereich öffnen', 'Open customer area')}</a>` : ''}</div><ol class="psteps">${step(1, t('IP-Adresse', 'IP address'), ip)}${step(2, t('Root-Passwort', 'Root password'), password)}</ol></div>`;
+}
+$('providerChips').innerHTML = PROVIDERS.map(([name], index) => `<button type="button" role="tab" id="provider-${index}" aria-controls="providerCard">${esc(name)}</button>`).join('');
+$('providerChips').addEventListener('click', event => {
+  const chip = event.target.closest('button');
+  if (!chip) return;
+  providerIndex = [...$('providerChips').children].indexOf(chip);
+  renderProvider();
+});
+$('providerChips').addEventListener('keydown', event => {
+  const move = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+  if (!move) return;
+  event.preventDefault();
+  providerIndex = (providerIndex + move + PROVIDERS.length) % PROVIDERS.length;
+  renderProvider();
+  $('providerChips').children[providerIndex].focus();
+});
+renderProvider();
+$('back').addEventListener('click', goBack);
+$('cancelConnect').addEventListener('click', () => {
+  cancelConnect();
+  if (connectKnown) startError(t('Du hast das Verbinden abgebrochen.', 'You cancelled connecting.'));
+  else setupError('');
+});
+
+(async () => {
+  await tauri.event.listen('connection-state', ({payload}) => renderPhase(payload.state));
+  await tauri.event.listen('server-setup', setupProgress);
+  const status = await invoke('connection_status');
+  nativeAvailable = status.nativeAvailable !== false;
+  const changing = location.hash === '#change-server';
+  const pending = changing ? null : status.pendingUpdate;
+  const saved = pending || status.settings;
+  invoke('get_app_theme').then(setTheme).catch(() => {});
+  if (saved) address = { target: saved.target, remotePort: saved.remotePort || 7420 };
+  // OrbitBot straight on this Mac has no SSH address: its placeholder and port would lead nowhere.
+  const typed = saved?.kind === 'native' ? null : saved;
+  $('target').value = saved ? typed?.target || '' : status.suggestedTarget || '';
+  $('port').value = typed?.remotePort || 7420;
+  if (changing) $('setupTitle').textContent = t('Anderen Server verbinden', 'Connect another server');
+  if (status.bridgeError) {
+    // Shown on both setup pages, not only on "Server einrichten" (the server UI gets it from app_status).
+    $('provisionError').textContent = native(status.bridgeError);
+    $('bridgeNote').textContent = native(status.bridgeError);
+  }
+  if (saved && !changing) {
+    setupKind = saved.kind || 'own';
+    history.push('choose');
+    // A fresh connect would discard the exact target saved by the tunnel watcher.
+    if (pending && !onThisMac()) startError(NEEDS_UPDATE);
+    else connect(true, !!pending);
+  }
+  // "Zurück" from the first setup step or "Server wechseln": start at the choice.
+  else if (changing) show('choose');
+  else show('welcome');
+})().catch(error => startError(String(error)));
+</script>
+</body>
+</html>

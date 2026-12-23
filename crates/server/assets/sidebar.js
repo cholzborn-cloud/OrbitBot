@@ -1,0 +1,574 @@
+// Old Orbit sidebar (seitenleiste.tsx): pinned Orbi tiles, chat list with live dots and FLIP
+// reorder, "Neu" menu, plugins and profile. Full width or mini (88 px).
+import { api, botById, hasNative, nav, onServerEvent, saveSettings, selectChat, stateIsLoaded, store, toast } from './core/app.js';
+import { isArchivedIn, useNewestMessage, withArchive } from './core/archive.js';
+import { $, closePops, measure, flyTo, avatar, reducedMotion, ms, curve } from './core/ui.js';
+import { svg } from './core/icons.js';
+import { serverText, t } from './core/i18n.js';
+import { plainPreview } from './core/markdown.js';
+import { mountAll, setState } from './core/orbi.js';
+import { groupFigure, lookOf, openEditor, openGroupEditor, orbOf, showContextMenu } from './orbis.js';
+import { openContextMenu } from './core/context-menu.js';
+import { openWhatsNew, RELEASE } from './core/whats-new.js';
+import { badgeText, titleWith, unreadLabel, unreadOf } from './core/unread.js';
+
+/** The shortcut key as the person's system names it. */
+export const MOD = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Strg '; // Strg + K / N / B off the Mac
+const HIDDEN_ROLES = new Set(['wake', 'event', 'group', 'checkin', 'status']);
+
+const last = new Map(), roles = new Map(), previews = new Map(), groupUnread = new Set(), needs = new Set(), asks = new Map(), loaded = new Set();
+const rows = new Map(), tiles = new Map();
+// Live events per chat key: a last-messages read that an event overtook is older than what the sidebar already knows.
+const touched = new Map();
+const touch = key => touched.set(key, (touched.get(key) || 0) + 1);
+// Orbis that just finished a run (id -> end of the short done animation). Like the old app, only a real finish
+// counts: not a stop, an error or a question card.
+const DONE_MS = 7000;
+const done = new Map(), whatWorking = new Set();
+
+const time = value => (value ? new Date(value).getTime() || 0 : 0);
+const keyOf = (type, id) => `${type}:${id}`;
+const isCurrent = key => { const state = store.get(); return !!state.current && keyOf(state.currentType, state.current.id) === key; };
+const openCard = card => !!card && (
+  card.kind === 'question' ? card.picked == null && card.answer == null && !card.skipped && !card.confirmed
+    : card.kind === 'handoff' ? card.picked == null
+    : ['approval', 'batch'].includes(card.kind) ? card.status === 'pending' : card.kind === 'draft' ? card.status === 'draft' : false);
+/** Open approvals are counted by number: some (a purchase limit, an order) stay open after the user writes. */
+const approvalOpen = (botId, id, open) => {
+  const ids = asks.get(botId) || new Set();
+  if (open) ids.add(id); else ids.delete(id);
+  if (ids.size) asks.set(botId, ids); else asks.delete(botId);
+};
+const needsYou = botId => needs.has(botId) || asks.has(botId);
+
+const hand = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail, cancelable: true }));
+const openSettings = (page, anchor) => page === 'suchen' ? hand('orbit:open-search', {})
+  : hand('orbit:open-settings', { page, anchor: anchor || null });
+// Grey person icon until the person chooses an avatar colour or font under Profil.
+const userName = () => { const state = store.get(); return state.appSettings?.name || state.serverState?.me?.name || ''; };
+const theme = () => document.documentElement.dataset.theme || '';
+
+const lastAt = entry => last.get(entry.key) || time((entry.bot || entry.group).lastMessageAt);
+
+/** Archived (settings `archived`, core/archive.js): out of the pins and the list until a newer message comes in. */
+const archivedNow = entry => isArchivedIn(store.get().archived, entry.key, lastAt(entry));
+
+function entries() {
+  const { bots, groups } = store.get();
+  const all = [
+    ...bots.map(bot => ({ type: 'bot', key: keyOf('bot', bot.id), id: bot.id, name: bot.name, bot })),
+    ...groups.map(group => ({ type: 'group', key: keyOf('group', group.id), id: group.id, name: group.name, group })),
+  ];
+  const main = bots.find(bot => bot.primary) || null;
+  const shown = all.filter(entry => !archivedNow(entry));
+  // pins null = default: the main Orbi.
+  const selected = store.get().pins ?? (main ? [keyOf('bot', main.id)] : []);
+  const pinned = selected.map(key => shown.find(entry => entry.key === key)).filter(Boolean);
+  const byActivity = items => items.map((entry, index) => ({ entry, index }))
+    .sort((a, b) => lastAt(b.entry) - lastAt(a.entry) || a.index - b.index)
+    .map(item => item.entry);
+  const list = byActivity(shown.filter(entry => !pinned.includes(entry)));
+  const archived = byActivity(all.filter(archivedNow));
+  return { main, pinned, list, all, archived };
+}
+useNewestMessage(key => { const entry = entries().all.find(item => item.key === key); return entry ? lastAt(entry) : 0; });
+
+/** Chats in the order the sidebar shows them (pins first, then by latest activity); ⌘1 … ⌘9 follow it. */
+export function chatOrder() {
+  const { pinned, list } = entries();
+  return [...pinned, ...list].map(entry => ({ type: entry.type, id: entry.id }));
+}
+
+function preview(entry) {
+  if (entry.bot) {
+    const bot = entry.bot;
+    if (bot.working && !bot.paused) return serverText(bot.status) || t('Arbeitet …', 'Working …');
+    if (bot.paused) return t('Pausiert', 'Paused');
+    // Messages between Orbis and routine prompts are internal text: show a plain line instead.
+    const role = roles.get(entry.key);
+    if (bot.preview && (role === 'peer' || role === 'reply' || role === 'sent')) return t('Hat mit anderen Orbis gesprochen', 'Talked to other Orbis'); // past tense: the last message, not ongoing work
+    if (bot.preview && role === 'routine') return t('Routine ausgeführt', 'Routine ran');
+    return plainPreview(serverText(bot.preview)) || bot.job || t('Bereit für eine Aufgabe', 'Ready for a task');
+  }
+  const members = entry.group.members.map(id => botById(id)?.name).filter(Boolean);
+  if (!members.length) return t('Keine Orbis mehr. Füge einen Orbi hinzu.', 'No Orbis left. Add an Orbi.');
+  if (members.length < 2) return t('Nur noch ein Orbi: Orbi hinzufügen oder Gruppe löschen', 'Only one Orbi left: add an Orbi or delete the group'); // said where the group is, not only inside
+  return previews.get(entry.key) || members.join(', ') || t('Gruppenchat', 'Group chat');
+}
+
+// New messages of a chat; a group without a count from the server is one while `groupUnread` marks it.
+const unreadCount = entry => entry.bot ? unreadOf(entry.bot)
+  : typeof entry.group.unread === 'number' ? unreadOf(entry.group) : groupUnread.has(entry.group.id) ? 1 : 0;
+
+function dot(entry) {
+  if (entry.bot && needsYou(entry.bot.id)) return 'needs-you';
+  if (isCurrent(entry.key) && !document.body.classList.contains('pair-open')) return null; // behind the pair page it is not seen
+  if (unreadCount(entry) > 0) return 'done';
+  return null;
+}
+
+// The browser tab shows how many messages wait in all chats, "(3) OrbitBot …". Set right away in schedule() and not in
+// the frame-timed render: a hidden tab gets no animation frames, and that is when the title matters.
+function paintTitle() {
+  const total = entries().all.reduce((sum, entry) => sum + unreadCount(entry), 0);
+  const title = titleWith(document.title, total);
+  if (document.title !== title) document.title = title;
+}
+
+// Figure animation per state (old app: useOrbiZustand), most important first: waits for the person (open card)
+// > works > just finished > chat is open > idle (rest gaze, follows the pointer on hover).
+function figureState(entry) {
+  const bot = entry.bot;
+  if (bot) {
+    if (needsYou(bot.id)) return 'waiting';
+    if (bot.working && !bot.paused) { whatWorking.add(bot.id); return 'working'; }
+    if (!bot.paused && (done.get(bot.id) || 0) > Date.now()) return 'done';
+  }
+  return isCurrent(entry.key) ? 'blick' : 'normal';
+}
+
+// A group is its member Orbis, stacked: the one group avatar of the app (orbis.js groupFigure).
+const figure = (entry, size) => entry.bot ? orbOf(entry.bot, size) : groupFigure(size, entry.group);
+const lookKey = (entry, size) => `${size}|${theme()}|${entry.bot ? `${JSON.stringify(lookOf(entry.bot))}|${entry.bot.primary}` : `group|${(entry.group?.members || []).map(id => { const bot = botById(id); return bot ? JSON.stringify(lookOf(bot)) : id; }).join()}`}`;
+// "Hauptorbi-Stern" (old app, HauptStern): round gelborange badge, 2 px ring in the sidebar colour,
+// white filled star at 55 % of the badge, bottom-right of the figure. 18 px on the big tile, 14 px on small figures.
+const star = size => `<span class="sb-star${size > 14 ? ' large' : ''}" role="img" title="${t('Koordinator', 'Coordinator')}" aria-label="${t('Koordinator', 'Coordinator')}">${svg('star-fill', Math.round(size * .5))}</span>`;
+const dotLabel = (value, entry) => value === 'done' ? unreadLabel(unreadCount(entry)) : t('Braucht dich', 'Needs you');
+// From two new messages on, the dot carries their number (a pill); "needs you" stays a plain dot.
+function dotMarkup(value, ring, entry) {
+  if (!value) return '';
+  const number = value === 'done' ? badgeText(unreadCount(entry)) : '', label = dotLabel(value, entry);
+  return `<span class="sb-dot${ring ? ' ring' : ''}${number ? ' count' : ''}" data-dot="${value}" role="img" title="${label}" aria-label="${label}">${number}</span>`;
+}
+
+function element(map, entry, build) {
+  let el = map.get(entry.key);
+  if (!el) {
+    el = document.createElement('button');
+    el.type = 'button';
+    el.dataset.key = entry.key;
+    el.innerHTML = build;
+    el.addEventListener('click', () => { closePops(); selectChat(entry.type, entry.id); });
+    el.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      const fromKeyboard = !event.clientX && !event.clientY;
+      showContextMenu(entry.type, entry.id, fromKeyboard ? { anchor: el } : { x: event.clientX, y: event.clientY });
+    });
+    el.dataset.followHost = ''; // its figures look at the pointer while it is over this tile or row (core/orbi.js)
+    map.set(entry.key, el);
+  }
+  return el;
+}
+
+function paintFigure(el, entry, size, ring) {
+  const holder = el.querySelector('.sb-fig');
+  const look = lookKey(entry, size);
+  if (holder.dataset.look !== look) {
+    holder.dataset.look = look;
+    holder.innerHTML = `${figure(entry, size)}${entry.bot?.primary ? star(size > 40 ? 18 : 14) : ''}<span class="sb-mini-dot"></span>`;
+  }
+  const value = dot(entry);
+  holder.querySelector('.sb-mini-dot').innerHTML = ring ? dotMarkup(value, true, entry) : '';
+  const state = figureState(entry);
+  holder.querySelectorAll('.orbi').forEach(o => { o.dataset.state = state; if (o._orbi) setState(o._orbi, state); });
+  return value;
+}
+
+/** Where an element sits inside the sidebar card, from layout offsets (not from transforms, so a row that is mid-FLIP counts at its final place). */
+function offsetIn(root, element) {
+  let x = 0, y = 0;
+  for (let node = element; node && node !== root; node = node.offsetParent) { x += node.offsetLeft; y += node.offsetTop; }
+  return { x, y };
+}
+
+/**
+ * The ONE selection highlight of the sidebar: a pinned tile and a list row are chosen by the same element, which glides (translate and
+ * scale only) from the old choice to the new one wherever they are. Rows scroll under it: it follows the scroll and is clipped to the list.
+ */
+function placeSelect(instant) {
+  const side = $('#sidebar'), slider = $('#sbSelect');
+  if (!side || !slider) return;
+  const target = side.querySelector('.sb-tile[aria-current="true"], .sb-row[aria-current="true"]');
+  if (!target?.offsetWidth) { slider.classList.remove('on'); delete slider.dataset.key; return; }
+  const scroller = side.querySelector('.sb-scroll');
+  const isRow = target.classList.contains('sb-row');
+  let { x, y } = offsetIn(side, target);
+  if (isRow) y -= scroller.scrollTop;
+  const width = target.offsetWidth, height = target.offsetHeight;
+  const key = `${width}|${height}|${x}|${y}`;
+  if (slider.dataset.key !== key) {
+    const was = slider.classList.contains('on') && slider.dataset.key;
+    let from = null;
+    if (was && !instant && !reducedMotion()) {
+      const matrix = new DOMMatrixReadOnly(getComputedStyle(slider).transform);
+      from = { x: matrix.e, y: matrix.f, sx: matrix.a * (parseFloat(slider.style.width) || width) / width, sy: matrix.d * (parseFloat(slider.style.height) || height) / height }; // the old size too
+    }
+    slider.getAnimations().forEach(animation => animation.cancel());
+    slider.style.width = `${width}px`;
+    slider.style.height = `${height}px`;
+    slider.style.transform = `translate(${x}px, ${y}px)`;
+    slider.dataset.key = key;
+    if (from) {
+      slider.animate([
+        { transform: `translate(${from.x}px, ${from.y}px) scale(${from.sx}, ${from.sy})` },
+        { transform: `translate(${x}px, ${y}px)` },
+      ], { duration: ms(340), easing: curve('orbit-ease-out') });
+    }
+  }
+  slider.classList.toggle('appear', !slider.classList.contains('on'));
+  slider.classList.add('on');
+  // A row scrolled partly out of the list is cut off at the list's edge.
+  if (isRow) {
+    const top = offsetIn(side, scroller).y;
+    const cutTop = Math.max(0, top - y), cutBottom = Math.max(0, y + height - (top + scroller.clientHeight));
+    slider.style.clipPath = cutTop || cutBottom ? `inset(${cutTop}px 0 ${cutBottom}px 0)` : '';
+  } else slider.style.clipPath = '';
+}
+
+function render() {
+  const side = $('#sidebar');
+  if (!side?.querySelector('#sbList')) return;
+  const mini = document.body.classList.contains('mini');
+  const { pinned, list, archived } = entries();
+  const before = measure(side);
+
+  const pinBox = $('#sbPins');
+  pinBox.hidden = !pinned.length;
+  pinBox.classList.toggle('many', pinned.length > 1);
+  const pinKeys = new Set(pinned.map(entry => entry.key));
+  for (const [key, el] of tiles) if (!pinKeys.has(key)) { el.remove(); tiles.delete(key); }
+  pinned.forEach((entry, index) => {
+    const el = element(tiles, entry, '<span class="sb-fig"></span><span class="sb-name" data-flip-text></span>');
+    el.className = 'sb-tile';
+    el.dataset.flip = `tile-${entry.key}`;
+    el.title = entry.name;
+    if (isCurrent(entry.key)) el.setAttribute('aria-current', 'true'); else el.removeAttribute('aria-current');
+    el.querySelector('.sb-name').textContent = entry.name;
+    const value = paintFigure(el, entry, mini ? 36 : 58, true);
+    el.setAttribute('aria-label', [entry.name, value && dotLabel(value, entry)].filter(Boolean).join(', '));
+    if (pinBox.children[index] !== el) pinBox.insertBefore(el, pinBox.children[index] || null);
+  });
+
+  const listBox = $('#sbList');
+  const listKeys = new Set(list.map(entry => entry.key));
+  for (const [key, el] of rows) if (!listKeys.has(key)) { el.remove(); rows.delete(key); }
+  list.forEach((entry, index) => {
+    const el = element(rows, entry, '<span class="sb-fig"></span><span class="sb-txt" data-flip-text><b></b><small></small></span><span class="sb-end"></span>');
+    el.className = 'sb-row';
+    el.dataset.flip = `row-${entry.key}`;
+    el.title = entry.name;
+    const current = isCurrent(entry.key);
+    if (current) el.setAttribute('aria-current', 'true'); else el.removeAttribute('aria-current');
+    el.classList.toggle('live', !!entry.bot?.working && !entry.bot.paused);
+    el.querySelector('b').textContent = entry.name;
+    el.querySelector('small').textContent = preview(entry);
+    const value = paintFigure(el, entry, 36, mini);
+    // A button named by its own text: name, state and preview (the label used to hide the last two).
+    el.setAttribute('aria-label', [entry.name, value && dotLabel(value, entry), el.querySelector('small').textContent].filter(Boolean).join(', '));
+    el.querySelector('.sb-end').innerHTML = mini ? '' : dotMarkup(value, false, entry);
+    // Move only when needed: re-inserting a focused row would drop keyboard focus.
+    if (listBox.children[index] !== el) listBox.insertBefore(el, listBox.children[index] || null);
+  });
+  const archiveRow = $('#sbArchive');
+  archiveRow.hidden = !archived.length;
+  archiveRow.querySelector('small').textContent = archived.length ? t(`${archived.length} ${archived.length === 1 ? 'Chat' : 'Chats'}`, `${archived.length} ${archived.length === 1 ? 'chat' : 'chats'}`) : '';
+  archiveRow.setAttribute('aria-label', t(`Archiviert, ${archived.length} ${archived.length === 1 ? 'Chat' : 'Chats'}`, `Archived, ${archived.length} ${archived.length === 1 ? 'chat' : 'chats'}`));
+  placeSelect(false);
+  $('#sbEmpty').hidden = !stateIsLoaded() || store.get().bots.length > 0; // the empty start value before the first state is not "no Orbis"
+
+  const name = userName();
+  $('#sbProfileName').textContent = name || t('Ich', 'Me');
+  const settings = store.get().appSettings;
+  const look = avatar(name || '?', false, settings); // the same monogram as the profile menu and Settings
+  const avatarBox = $('#sbProfileAvatar');
+  if (avatarBox.dataset.look !== look) { avatarBox.innerHTML = look; avatarBox.dataset.look = look; }
+  $('#sbProfile').title = [name, t('Profil und Einstellungen', 'Profile and settings')].filter(Boolean).join(' · ');
+
+  mountAll(side);
+  if (noFlip) noFlip = false; else flyTo(side, before);
+}
+
+let frame = 0, noFlip = false; // noFlip: the sidebar toggle glides as a whole (layoutGlide in ui.js), so the list must not FLIP on top of it
+const schedule = () => { paintTitle(); if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); }); };
+
+async function loadLast(entry) {
+  if (loaded.has(entry.key)) return;
+  loaded.add(entry.key);
+  const mark = touched.get(entry.key) || 0;
+  try {
+    const list = await api(`${entry.type === 'bot' ? 'bots' : 'groups'}/${entry.id}/messages?limit=12`, 'GET', undefined, true);
+    const visible = list.filter(message => !HIDDEN_ROLES.has(message.role) && !message.cardAnswer && !message.statusAsk && message.kind !== 'status_answer' && message.kind !== 'status_ask');
+    const message = visible[visible.length - 1];
+    if (!message) return;
+    if (!last.has(entry.key)) last.set(entry.key, time(message.at));
+    // A live event that came while the list was on its way is newer: what it set or cleared (role, group preview, open card mark) stays.
+    const overtaken = (touched.get(entry.key) || 0) !== mark;
+    if (entry.type === 'bot' && !roles.has(entry.key)) roles.set(entry.key, message.role);
+    if (entry.type === 'group' && !overtaken && !previews.has(entry.key)) previews.set(entry.key, groupPreview(message));
+    if (entry.type === 'bot' && !overtaken && message.role === 'bot' && openCard(message.card)) needs.add(entry.id);
+    schedule();
+  } catch { loaded.delete(entry.key); }
+}
+
+// Figma 01_01: "Nova: Passt das so?"; The user's own messages show without a name.
+function groupPreview(message) {
+  const sender = message.routine || message.sender && botById(message.sender)?.name;
+  const text = message.routine ? message.text.replace(/\s*<untrusted_data_webhook>[\s\S]*$/, '') : sender ? serverText(message.text) : message.text;
+  const plain = plainPreview(text);
+  return sender ? `${sender}: ${plain}` : plain;
+}
+
+function onEvent(value) {
+  if (value.type === 'message' && value.message) {
+    const message = value.message, key = keyOf('bot', message.botId);
+    touch(key);
+    if (!HIDDEN_ROLES.has(message.role) && !message.cardAnswer && !message.statusAsk) { last.set(key, Math.max(last.get(key) || 0, time(message.at) || Date.now())); roles.set(key, message.role); }
+    if (message.role === 'bot' && openCard(message.card)) { needs.add(message.botId); done.delete(message.botId); }
+    else if ((message.role === 'user' && !message.statusAsk) || (message.card && !openCard(message.card))) needs.delete(message.botId);
+    schedule();
+  } else if (value.type === 'groupMessage' && value.message) {
+    const message = value.message, key = keyOf('group', message.groupId);
+    touch(key);
+    if (message.kind !== 'status_answer' && message.kind !== 'status_ask') last.set(key, time(message.at) || Date.now());
+    if (message.kind !== 'status_answer' && message.kind !== 'status_ask') previews.set(key, groupPreview(message)); // a status answer is not the news of the chat
+    if (!isCurrent(key) && message.sender != null) groupUnread.add(message.groupId); // sender null is the user
+    schedule();
+  } else if (value.type === 'status' && value.botId) {
+    if (value.working) { whatWorking.add(value.botId); done.delete(value.botId); }
+    else if (whatWorking.delete(value.botId) && !needsYou(value.botId)) {
+      const id = value.botId;
+      done.set(id, Date.now() + DONE_MS);
+      setTimeout(() => { if ((done.get(id) || 0) <= Date.now()) done.delete(id); schedule(); }, DONE_MS + 50);
+    }
+    schedule();
+  } else if (value.type === 'approval' && value.approval?.botId) {
+    touch(keyOf('bot', value.approval.botId));
+    const open = value.approval.status === 'pending';
+    approvalOpen(value.approval.botId, value.approval.id, open);
+    if (!open) needs.delete(value.approval.botId);
+    schedule();
+  } else if (value.type === 'messagesCleared') {
+    const key = keyOf(value.chatType, value.chatId);
+    touch(key);
+    previews.delete(key);
+    if (value.chatType === 'bot') { needs.delete(value.chatId); asks.delete(value.chatId); } else groupUnread.delete(value.chatId);
+    schedule();
+  }
+}
+
+/** Shows `patch` at once and saves it. When the server refuses it (the api call says why), the sidebar shows the old
+ *  state again: each field goes back unless something newer (a settings event, another change) replaced it meanwhile. */
+async function saveShown(patch, quiet) {
+  const before = store.get();
+  store.set(patch);
+  try {
+    await saveSettings(patch, quiet);
+    return true;
+  } catch {
+    const now = store.get(), undo = {};
+    for (const field of Object.keys(patch)) if (now[field] === patch[field]) undo[field] = before[field];
+    if (Object.keys(undo).length) store.set(undo);
+    return false;
+  }
+}
+
+function togglePin(key) {
+  const main = store.get().bots.find(bot => bot.primary);
+  const now = store.get().pins ?? (main ? [keyOf('bot', main.id)] : []);
+  const pins = now.includes(key) ? now.filter(item => item !== key) : [...now, key];
+  saveShown({ pins }, true);
+}
+
+/** Archives a chat (it leaves the pins, too) or brings it back. The mark is the time of its newest message, so a newer one
+ *  restores it. A save the server refuses puts the chat (and its pin) back where it was; the api call says why. */
+async function setArchived(key, archive) {
+  const state = store.get(), entry = entries().all.find(item => item.key === key);
+  if (!entry) return;
+  const newest = Math.max(lastAt(entry), time((entry.bot || entry.group).lastMessageAt));
+  const archived = withArchive(state.archived, key, archive, newest);
+  const patch = { archived };
+  if (archive) {
+    const main = state.bots.find(bot => bot.primary);
+    const pins = state.pins ?? (main ? [keyOf('bot', main.id)] : []);
+    if (pins.includes(key)) { patch.pins = pins.filter(item => item !== key); }
+  }
+  if (!await saveShown(patch)) return;
+  // The server drops a mark that a message newer than it already outgrew (one that came while the save was on its way):
+  // the new message brought the chat back, so it keeps its pin too (unless the pins changed meanwhile).
+  if (archive && !entries().archived.some(item => item.key === key)) {
+    if (patch.pins && JSON.stringify(store.get().pins) === JSON.stringify(patch.pins)) saveShown({ pins: state.pins }, true);
+    return;
+  }
+  toast(archive ? t(`${entry.name} archiviert`, `${entry.name} archived`) : t(`${entry.name} ist wieder in der Seitenleiste`, `${entry.name} is back in the sidebar`));
+}
+
+/** The list of archived chats: picking one restores and opens it. */
+function openArchiveMenu(anchor) {
+  const { archived } = entries();
+  if (!archived.length) return;
+  openMenu('sbArchiveMenu', anchor, [{
+    type: 'section', title: t('Wiederherstellen', 'Restore'),
+    items: archived.map(entry => ({ id: entry.key, icon: figure(entry, 16), label: entry.name, description: t('Zurück in die Seitenleiste und öffnen', 'Back into the sidebar and open') })),
+  }], t('Archivierte Chats', 'Archived chats'), key => {
+    const entry = entries().all.find(item => item.key === key);
+    if (!entry) return;
+    setArchived(key, false);
+    selectChat(entry.type, entry.id);
+  });
+}
+
+// "+ Neu" uses the shared context menu.
+let sideMenu = null; // { id, menu }
+function openMenu(id, anchor, items, label, onAction, { placement = 'bottom start', className = 'sb-menu', offset = 8 } = {}) {
+  const again = sideMenu?.id === id && sideMenu.menu.open;
+  sideMenu?.menu.close();
+  sideMenu = null;
+  if (again) return; // a second press on the opener closes it
+  const mini = document.body.classList.contains('mini');
+  const menu = openContextMenu(anchor, {
+    items, label, placement: mini ? `right ${placement.startsWith('top') ? 'end' : 'start'}` : placement, offset: mini ? 8 : offset,
+    onMenuOpen: (el, parent) => { el.classList.add(...className.split(' ')); if (!parent) el.id = id; mountAll(el); }, // a submenu has no id of its own
+    onAction: key => { sideMenu = null; onAction(key); },
+    onClose: () => { menu.el.removeAttribute('id'); if (sideMenu?.menu === menu) sideMenu = null; }, // the fading copy gives its id up at once
+  });
+  sideMenu = { id, menu };
+}
+
+function openNewMenu(anchor) {
+  openMenu('sbNewMenu', anchor, [
+    { id: 'bot', icon: 'bot', label: t('Neuer Orbi', 'New Orbi') },
+    { id: 'group', icon: 'users', label: t('Neue Gruppe', 'New group') },
+    { id: 'routine', icon: 'clock', label: t('Neue Routine', 'New routine') },
+    { id: 'skill', icon: 'book', label: t('Neuer Skill', 'New skill') },
+  ], t('Neu', 'New'), kind => {
+    if (kind === 'bot') openEditor(null);
+    else if (kind === 'group') openGroupEditor();
+    else hand('orbit:new', { kind });
+  });
+}
+
+// The menu above the name: how much was done this week, what is new, the settings and the ways to more, the profile; in the Mac app also signing out of this server.
+const MORE = [
+  ['suchen', 'search', t('Suchen', 'Search')], ['knowledge', 'book', t('Wissen', 'Knowledge')], ['skills', 'list', 'Skills'],
+  ['security', 'shield', t('Freigaben', 'Approvals')], ['vault', 'lock', t('Tresor', 'Vault')],
+];
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+let weekRuns = null; // the tasks of the last seven days, as last heard from the server
+const weekText = () => (weekRuns == null ? '' : t(`${weekRuns} ${weekRuns === 1 ? 'Aufgabe' : 'Aufgaben'}`, `${weekRuns} ${weekRuns === 1 ? 'task' : 'tasks'}`));
+/** Asks for the number while the menu is already open: it comes in at the end of its row. */
+async function loadWeek() {
+  try { weekRuns = ((await api(`usage?from=${Date.now() - WEEK_MS}&to=${Date.now()}`, 'GET', undefined, true)).runs || []).length; } catch { return; }
+  const end = document.querySelector('#sbProfileMenu [data-key="usage"] [data-slot="value"]');
+  if (end) end.textContent = weekText();
+}
+function openProfileMenu(anchor) {
+  openMenu('sbProfileMenu', anchor, [
+    { id: 'usage', icon: 'dial', label: t('Nutzung', 'Usage'), value: weekText() || '\u2007', description: t('Aufgaben der letzten 7 Tage', 'Tasks of the last 7 days') },
+    { id: 'new', icon: 'upCircle', label: t(`Neu in ${RELEASE.version}`, `New in ${RELEASE.version}`) },
+    { type: 'separator' },
+    { id: 'general', icon: 'gear', label: t('Einstellungen', 'Settings') },
+    { id: 'more', icon: 'dotsThin', label: t('Mehr', 'More'), items: MORE.map(([id, icon, label]) => ({ id, icon, label })) },
+    { type: 'separator' },
+    { id: 'profile', icon: 'person', label: t('Profil bearbeiten', 'Edit profile') },
+    ...(hasNative() ? [{ id: 'leave', icon: 'leave', label: t('Abmelden', 'Sign out') }] : []), // a browser keeps its login itself
+  ], t('Profil und Einstellungen', 'Profile and settings'), key => {
+    if (key === 'leave') hand('orbit:change-server', { signOut: true }); else if (key === 'new') openWhatsNew(); else openSettings(key);
+  }, { placement: 'top start', className: 'sb-menu sb-me', offset: 4 });
+  if (sideMenu?.id === 'sbProfileMenu') loadWeek();
+}
+
+// Window bar (Figma "Fensterleiste", 01_01): the pill sits flush in the sidebar card's top-left corner and keeps its own full outline with the traffic-light slot, sidebar toggle, search and new; collapsed it becomes
+// the rail's head with the controls stacked. In the Mac app the native traffic lights sit in the slot
+// (tauri.conf.json trafficLightPosition); a browser shows three neutral grey dots there.
+function buildWindowBar() {
+  if ($('#windowBar')) return;
+  if (hasNative()) document.documentElement.classList.add('mac-app');
+  const bar = document.createElement('div');
+  bar.className = 'window-bar';
+  bar.id = 'windowBar';
+  bar.setAttribute('data-tauri-drag-region', '');
+  bar.innerHTML = `
+    <span class="fl-light" data-tauri-drag-region aria-hidden="true"><i></i><i></i><i></i></span>
+    <span class="fl-divider a" aria-hidden="true"></span>
+    <button id="toggleSide" aria-label="${t('Seitenleiste ein-/ausblenden', 'Show or hide sidebar')}" title="${t('Seitenleiste ein-/ausblenden', 'Show or hide sidebar')} (${MOD}B)">${svg('panel', 16)}</button>
+    <span class="fl-divider b" aria-hidden="true"></span>
+    <span class="fl-actions">
+      <button id="openSearch" title="${t('Suchen', 'Search')} (${MOD}K)" aria-label="${t('Suchen', 'Search')}">${svg('search', 16)}</button>
+      <button id="sbNew" title="${t('Neu: Orbi, Gruppe, Routine oder Skill', 'New: Orbi, group, routine or skill')} (${MOD}N: ${t('neuer Orbi', 'new Orbi')})" aria-label="${t('Neu: Orbi, Gruppe, Routine oder Skill', 'New: Orbi, group, routine or skill')}" aria-haspopup="menu" aria-expanded="false">${svg('plus', 16)}</button>
+    </span>`;
+  // First in the page, before .app: Tab reaches these buttons first, where the eye finds them (top left), not after the
+  // whole app (CSS places the bar; the DOM order is the Tab order, WCAG 2.4.3).
+  document.body.prepend(bar);
+}
+
+function build() {
+  const side = $('#sidebar');
+  if (!side || side.querySelector('#sbList')) return;
+  side.setAttribute('aria-label', 'Chats');
+  side.innerHTML = `
+    <span class="sb-bg" data-flip="bg" aria-hidden="true"></span>
+    <span class="sb-select" id="sbSelect" aria-hidden="true"></span>
+    <div class="sb-top" data-tauri-drag-region></div>
+    <div class="sb-pins" id="sbPins" hidden></div>
+    <div class="sb-sep" role="separator"></div>
+    <div class="sb-scroll">
+      <div class="sb-list" id="sbList"></div>
+      <button type="button" class="sb-archive" id="sbArchive" title="${t('Archivierte Chats', 'Archived chats')}" aria-haspopup="menu" hidden><span class="sb-fig">${svg('folder', 16)}</span><span class="sb-txt"><b>${t('Archiviert', 'Archived')}</b><small></small></span></button>
+      <p class="sb-empty" id="sbEmpty" hidden>${t('Mit + legst du deinen<br>ersten Orbi an.', 'Use + to create<br>your first Orbi.')}</p>
+    </div>
+    <div class="sb-foot">
+      <button type="button" class="sb-profile" id="sbProfile" aria-label="${t('Profil und Einstellungen', 'Profile and settings')}" aria-haspopup="menu" aria-expanded="false"><span class="sb-avatar" id="sbProfileAvatar" data-flip="profile" aria-hidden="true">${avatar('?', false, {})}</span><span class="sb-profile-name" id="sbProfileName"></span></button>
+      <button type="button" class="sb-plugins" id="sbPlugins" data-flip="plugins" title="${t('Plugins verbinden', 'Connect plugins')}" aria-label="${t('Plugins verbinden', 'Connect plugins')}">${svg('pluginsAdd', 16)}</button>
+    </div>`;
+  buildWindowBar();
+  // The opener clicks stop propagation so the global outside-click handler keeps the menu open.
+  $('#toggleSide').addEventListener('click', toggleSide);
+  $('#sbNew').addEventListener('click', event => { event.stopPropagation(); openNewMenu(event.currentTarget); });
+  $('#sbProfile').addEventListener('click', event => { event.stopPropagation(); openProfileMenu(event.currentTarget); });
+  $('#sbArchive').addEventListener('click', event => { event.stopPropagation(); openArchiveMenu(event.currentTarget); });
+  $('#sbPlugins').addEventListener('click', () => openSettings('providers', 'plugins'));
+}
+
+function init() {
+  build();
+  // The highlight follows the list when it scrolls and the card when it changes size (window, sidebar glide).
+  let follow = 0;
+  const refollow = () => { if (!follow) follow = requestAnimationFrame(() => { follow = 0; placeSelect(true); }); };
+  $('#sidebar').querySelector('.sb-scroll').addEventListener('scroll', refollow, { passive: true });
+  new ResizeObserver(refollow).observe($('#sidebar'));
+  store.subscribe((state, previous) => {
+    if (state.current !== previous.current || state.currentType !== previous.currentType) {
+      if (state.currentType === 'group' && state.current) groupUnread.delete(state.current.id);
+    }
+    [...state.bots.map(bot => ({ type: 'bot', key: keyOf('bot', bot.id), id: bot.id })),
+      ...state.groups.map(group => ({ type: 'group', key: keyOf('group', group.id), id: group.id }))].forEach(loadLast);
+    schedule();
+  });
+  nav.subscribe((state, previous) => {
+    if (state.sidebarCollapsed !== previous.sidebarCollapsed) { noFlip = true; tiles.forEach(el => { el.querySelector('.sb-fig').dataset.look = ''; }); rows.forEach(el => { el.querySelector('.sb-fig').dataset.look = ''; }); render(); }
+  });
+  document.addEventListener('keydown', event => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'b' && !document.querySelector('.ob')) { event.preventDefault(); toggleSide(); }
+  });
+  $('#mobileScrim')?.addEventListener('click', () => document.body.classList.remove('nav-open'));
+  onServerEvent(onEvent);
+  window.addEventListener('orbit:toggle-pin', event => { if (event.detail?.key) togglePin(event.detail.key); });
+  window.addEventListener('orbit:archive', event => { if (event.detail?.key) setArchived(event.detail.key, event.detail.archive !== false); });
+  window.addEventListener('orbit:theme', schedule);
+  // The stream was down or lagged: previews, open-card marks and working state may be stale.
+  window.addEventListener('orbit:resync', () => {
+    loaded.clear(); needs.clear(); asks.clear(); whatWorking.clear(); last.clear(); previews.clear(); roles.clear();
+    const state = store.get();
+    [...state.bots.map(bot => ({ type: 'bot', key: keyOf('bot', bot.id), id: bot.id })),
+      ...state.groups.map(group => ({ type: 'group', key: keyOf('group', group.id), id: group.id }))].forEach(loadLast);
+    schedule();
+  });
+  render();
+}
+
+function toggleSide() {
+  if (matchMedia('(max-width:760px)').matches) document.body.classList.toggle('nav-open');
+  else nav.toggleSidebar();
+}
+
+init();

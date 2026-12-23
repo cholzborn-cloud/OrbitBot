@@ -1,0 +1,331 @@
+export const O = window.OrbiCore;
+
+const ES = 68 / 240, PS = 34 / 42, FOOT = 84;
+// The forms are not drawn about their own middle (Freddy's ears, Citrus' leaf, Sunee's rays ...). Per form:
+// [x, y] centre of the resting shape in the engine's 240-unit space and the scale that keeps the widest side
+// inside 95 % of the box. draw() moves that centre to the middle of the box, so every form sits centred.
+// Measured with getBBox on the resting geometry; tests/web/unit/orbi-centre.test.js re-measures it on pixels.
+const CENTRE = {
+  strobi: [0, 0, 1], freddy: [11.6, -11.3, 1], citrus: [1.2, 12.1, 1], nova: [0, 2.8, .99], rundi: [0, 0, 1],
+  sunee: [16.4, 11.9, .85], kirby: [11.7, 0, .91], cloudee: [7.5, -.2, 1], cubee: [-4.3, -7.1, 1], onee: [1.1, 4.9, 1],
+  rauti: [4.7, 7.5, 1], trixi: [1.4, 16.4, 1], tropi: [-.2, 14.3, 1], mopsi: [11.8, -10.4, 1], dosi: [1.4, -9, .88],
+};
+const figures = new Set();
+let uid = 0;
+const r2 = value => Math.round(value * 100) / 100;
+// Figma "Orbi" components: white eyes in light mode, #0f121a in dark mode, on every palette colour.
+// A very light custom colour keeps dark eyes so they stay visible.
+const eyeOf = body => document.documentElement.dataset.theme === 'light' && O.luminance(body) < .75 ? '#fff' : '#0f121a';
+// Figma draws every Orbi at rest looking up and to the left: eyes in the upper left of the face,
+// slanted by the curve of the body. Fitted to the Figma eye boxes (Strobi 06.01/06.14, 13 more forms).
+const REST_PITCH = 22, REST_YAW = -22, EYE_W = 1, EYE_H = 1.02, EYE_GAP = .96;
+const colorOf = figure => figure.color || O.BASE_COLORS[figure.shape][document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'];
+const reduced = () => document.documentElement.dataset.motion === 'reduce'
+  || (document.documentElement.dataset.motion !== 'allow' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+
+// ---- Working / waiting / done animations -------------------------------------------------------
+// The bundled engine (orbicore.js) only knows normal, lebendig, blick and schlaeft. The three status
+// animations are a port of the old Orbit app (orbi/behavior.ts stepRich + orbi/arbeit.ts): the same fixed
+// working loop for every Orbi (same time = same movement), a slow sway while waiting for the person,
+// and the ^^ eyes with a short lean back when a run is done.
+const RICH = new Set(['working', 'waiting', 'done']);
+const REASON = { lx: 0, ly: 0, yaw: 0, tilt: 0, es: 1, sy: 1, y: 0, blink: 0, flipX: 0 };
+const READ = { d: 1.5, lx: -.55, lx2: .6, ly: .55, es: 1.22, sy: .93, tilt: -3 };
+const SEQUENCE = [
+  { d: 1.0, ly: -.05, es: 1.1 }, { d: .8, lx: -.5, ly: -.4, tilt: 5 }, { d: .7, lx: .6, ly: -.15, yaw: 11, tilt: -4 },
+  { d: 1.1, lx: -.6, ly: .05, yaw: -26, tilt: 5, es: 1.05 }, { d: .6, lx: -.9, ly: .3, yaw: -15 }, { d: .8, ly: -.6, es: 1.15 },
+  { d: .7, lx: .9, ly: .1, yaw: 15 }, { d: .45, ly: .05, sy: .88, es: 1.05 }, { d: .9, ly: -.2, es: 1.1, flip: 360, hop: 7, sy: 1.03 },
+  { d: .35, ly: .05, sy: .9 }, { d: .8, ly: -.05, es: 1.1 }, { d: .5, ly: -.5, y: -3.5, sy: 1.04, blink: .9 },
+  { d: .8, lx: .8, ly: .05, yaw: 9, blink: .55 }, { d: .9, lx: -.9, yaw: -9, blink: .55 }, { d: .6, lx: .3, ly: -.5 },
+  READ, READ, READ, { d: .9, lx: -.7, ly: -.7, tilt: 8 }, { d: 1.0, lx: .6, ly: .2, yaw: 30, tilt: -6 },
+  { d: .7, lx: -.3, ly: -.3, yaw: 8 }, { d: .9, ly: -.05, es: 1.1 },
+];
+const BLINK = [2.9, 12.0, 15.8, 18.5], BLINK_DURATION = .17;
+const WORK_DURATION = SEQUENCE.reduce((sum, step) => sum + step.d, 0);
+
+function workTarget(now) {
+  const t = ((now % WORK_DURATION) + WORK_DURATION) % WORK_DURATION;
+  let from = 0;
+  for (const step of SEQUENCE) {
+    if (t < from + step.d) {
+      const goal = { ...REASON, ...step }, u = (t - from) / step.d;
+      if (step.flip) { goal.flipX = step.flip * u; goal.y = -(step.hop ?? 0) * 4 * u * (1 - u); }
+      if (step.lx2 !== undefined) goal.lx = (step.lx ?? 0) + (step.lx2 - (step.lx ?? 0)) * u;
+      const blink = BLINK.find(b => t >= b && t < b + BLINK_DURATION);
+      if (blink !== undefined) goal.blink = Math.max(goal.blink, Math.sin(((t - blink) / BLINK_DURATION) * Math.PI));
+      return goal;
+    }
+    from += step.d;
+  }
+  return REASON;
+}
+
+/** Damped spring in small steps (OrbiBehavior.spring). */
+function spring(s, target, dt, response, damping) {
+  const omega = (2 * Math.PI) / response;
+  for (let rest = dt; rest > 1e-9;) {
+    const h = Math.min(rest, 1 / 240);
+    s.vel += (omega * omega * (target - s.v) - 2 * damping * omega * s.vel) * h;
+    s.v += s.vel * h;
+    rest -= h;
+  }
+}
+
+class Behavior extends O.Behavior {
+  constructor(state) {
+    super(state);
+    this.st = { v: 0, vel: 0 };
+    this.yaw = 0;
+  }
+
+  still() {
+    return { es: 1, flipX: 0, flipY: 0, happy: 0, ...super.still() };
+  }
+
+  step(now, mouse) {
+    const dt = this.started ? Math.min(.05, Math.max(.001, now - this.last)) : .016;
+    if (!RICH.has(this.state)) {
+      const p = super.step(now, mouse);
+      // Leaving a status animation: its extras fade out instead of snapping.
+      const settle = 1 - Math.exp(-8 * dt);
+      p.es = (p.es ?? 1) + (1 - (p.es ?? 1)) * settle;
+      p.happy = (p.happy ?? 0) * (1 - settle);
+      p.x *= 1 - settle;
+      p.flipX = 0;
+      p.flipY = (p.flipY ?? 0) * (1 - settle);
+      return p;
+    }
+    this.last = now;
+    const p = this.pose;
+    if (!this.started) {
+      this.started = true;
+      this.t0 = now;
+      this.sx = { v: p.lx, vel: 0 };
+      this.sy = { v: p.ly, vel: 0 };
+      this.st = { v: p.tilt, vel: 0 };
+    }
+    const t = now - this.t0;
+    let lx = 0, ly = 0, tilt = 0, es = 1, x = 0, y = 0, sx = 1, sy = 1, k = 10;
+    let springy = true, resp = .15, damp = .75, yawTarget = 0, happyTarget = 0, blinkTarget = 0, flipTarget = 0;
+    if (this.state === 'working') {
+      const z = workTarget(now);
+      ({ lx, ly, tilt, es, y, sy } = z);
+      yawTarget = z.yaw; flipTarget = z.flipX; blinkTarget = z.blink; sx = 1 + (1 - z.sy) * .6;
+      resp = .24; damp = .8;
+    } else if (this.state === 'waiting') {
+      // Waiting for the person: slow sway side to side, looking after it.
+      const phase = (t * 2 * Math.PI) / 6.7;
+      x = Math.sin(phase) * 5; tilt = Math.sin(phase) * 2.5; lx = Math.cos(phase) * .9; k = 5; springy = false;
+    } else {
+      // Done (Krobot, about 6.5 s): eyes turn into ^^ and stay, mid-way the head leans back and looks up, then the eyes open again.
+      resp = .4; damp = .8;
+      happyTarget = t > .2 && t < 6.4 ? 1 : 0;
+      if (t < .2) { sy = .9; sx = 1.06; }
+      const back = t > 2.8 && t < 4.6;
+      ly = back ? -.55 : -.1; tilt = back ? -10 : 0;
+      es = t >= 6.5 ? 1.1 : 1;
+    }
+    const ease = (v, target, rate) => v + (target - v) * (1 - Math.exp(-rate * dt));
+    if (springy) {
+      spring(this.sx, lx, dt, resp, damp); spring(this.sy, ly, dt, resp, damp); spring(this.st, tilt, dt, resp, damp);
+      p.lx = this.sx.v; p.ly = this.sy.v; p.tilt = this.st.v;
+    } else {
+      p.lx = ease(p.lx, lx, k); p.ly = ease(p.ly, ly, k); p.tilt = ease(p.tilt, tilt, k);
+      this.sx = { v: p.lx, vel: 0 }; this.sy = { v: p.ly, vel: 0 }; this.st = { v: p.tilt, vel: 0 };
+    }
+    p.es = ease(p.es ?? 1, es, k); p.x = ease(p.x, x, k);
+    p.sx = ease(p.sx, sx, 30); p.sy = ease(p.sy, sy, 30);
+    p.y = ease(p.y, y, this.state === 'working' ? 25 : k);
+    this.yaw = ease(this.yaw, yawTarget, 8);
+    p.flipX = flipTarget; p.flipY = this.yaw; p.pitch = 0; p.sleep = 0;
+    p.happy = ease(p.happy ?? 0, happyTarget, 14);
+    p.blink = ease(p.blink, blinkTarget, this.state === 'working' ? 40 : 60);
+    this.settled = false;
+    this.untilNext = .03;
+    return p;
+  }
+}
+
+// Pointer position for hover-driven following. A figure inside a `data-follow-host` element looks at the
+// pointer while the pointer is over that host. This is decided here from the pointer position every frame
+// and not from pointerenter/pointerleave: a figure is redrawn (its SVG replaced) on every frame, and an
+// element removed under the pointer can swallow the "leave" so the figure kept following the cursor
+// everywhere (WebKit/Mac app). Pointer position and "left the window" are the only state.
+const pointer = { x: -1e9, y: -1e9 };
+const pointerOut = () => { pointer.x = pointer.y = -1e9; };
+window.addEventListener('pointermove', event => {
+  if (event.pointerType === 'touch') pointerOut(); else { pointer.x = event.clientX; pointer.y = event.clientY; }
+}, { passive: true });
+window.addEventListener('pointerup', event => { if (event.pointerType === 'touch') pointerOut(); }, { passive: true });
+window.addEventListener('blur', pointerOut);
+document.documentElement.addEventListener('mouseleave', pointerOut);
+const overHost = host => {
+  if (pointer.x < -1e8 || !host.isConnected) return false;
+  const rect = host.getBoundingClientRect();
+  return pointer.x >= rect.left && pointer.x <= rect.right && pointer.y >= rect.top && pointer.y <= rect.bottom;
+};
+
+export const orb = (shape, size, extra = '') => `<span class="orbi" data-orbi="${shape}" data-size="${size}" ${extra}></span>`;
+
+export function mountAll(root = document) {
+  // A group stack's size comes as data-stack: an inline style attribute would break the page's CSP.
+  root.querySelectorAll('.stack[data-stack]').forEach(stack => stack.style.setProperty('--stack', `${stack.dataset.stack}px`));
+  root.querySelectorAll('.orbi[data-orbi]').forEach(mount);
+}
+
+export function mount(element) {
+  if (element._orbi) return element._orbi;
+  const figure = {
+    el: element,
+    shape: O.shapeOf(element.dataset.orbi),
+    color: element.dataset.color || null,
+    size: +element.dataset.size || 44,
+    state: element.dataset.state || 'normal',
+    follow: 'follow' in element.dataset,
+    host: element.closest('[data-follow-host]'),
+    id: `oc${uid++}`,
+    morph: null,
+    clock: 0,
+    pose: null,
+    calm: RICH.has(element.dataset.state) ? 0 : 1,
+  };
+  figure.b = new Behavior(figure.state);
+  element._orbi = figure;
+  figures.add(figure);
+  figure.pose = figure.b.still();
+  draw(figure, figure.pose);
+  return figure;
+}
+
+export function setState(figure, state) {
+  if (figure.state === state) return;
+  const smooth = RICH.has(state) || RICH.has(figure.state);
+  figure.state = state;
+  figure.b.setState(state);
+  // Into or out of a status animation the frame loop carries on from the current pose; otherwise redraw at once.
+  if (!smooth || reduced() || !figure.el.isConnected) { figure.pose = figure.b.still(); draw(figure, figure.pose); }
+}
+
+// Eye geometry for one pose. `f` scales the head turn and gaze (1 = full), `es` the eye size.
+function eyeGeometry(shape, fast, pose, calm, f, es) {
+  const expression = O.neutralExpression(shape);
+  // The Figma rest gaze (up and to the left) fades out while the Orbi follows the pointer,
+  // otherwise both add up and it looks far over the pointer or behind itself.
+  expression[0] += REST_PITCH * calm + (-pose.ly * 22 + Math.abs(pose.lx) * 16) * f - pose.pitch + (pose.flipX || 0);
+  expression[1] += REST_YAW * calm + (pose.lx * 22 + (pose.flipY || 0)) * f;
+  expression[3] *= EYE_W * es;
+  expression[4] *= EYE_W * es;
+  expression[5] *= EYE_H * es;
+  expression[6] *= EYE_H * es;
+  expression[7] *= EYE_GAP;
+  return O.renderGeometry(shape, expression, 1 - .94 * pose.blink, pose.lx * 12 * f, pose.ly * 12 * f, fast);
+}
+
+// Large eyes and a strong head turn must not make the two eyes run into each other (old app: augenFrei, esGrenze).
+const REST = { lx: 0, ly: 0, pitch: 0, blink: 0 };
+const eyeSpan = geometry => geometry.leftVisible && geometry.rightVisible && geometry.leftBox && geometry.rightBox
+  ? [geometry.rightBox.x0 - geometry.leftBox.x1, Math.max(geometry.leftBox.x1 - geometry.leftBox.x0, geometry.rightBox.x1 - geometry.rightBox.x0)] : null;
+const restGaps = new Map(), esLimits = new Map();
+function eyesFree(shape, geometry) {
+  const span = eyeSpan(geometry);
+  if (!span) return true;
+  if (!restGaps.has(shape)) restGaps.set(shape, eyeSpan(eyeGeometry(shape, true, REST, 1, 1, 1))?.[0] ?? 0);
+  return span[0] >= Math.min(.85 * restGaps.get(shape), .3 * span[1]) - .05;
+}
+function esLimit(shape) {
+  if (!esLimits.has(shape)) {
+    let low = 1, high = 1.5;
+    if (eyesFree(shape, eyeGeometry(shape, true, REST, 1, 1, 1))) for (let i = 0; i < 10; i++) {
+      const mid = (low + high) / 2;
+      if (eyesFree(shape, eyeGeometry(shape, true, REST, 1, 1, mid))) low = mid; else high = mid;
+    }
+    esLimits.set(shape, low);
+  }
+  return esLimits.get(shape);
+}
+
+/** Closed smiling eye (an arch) in the box of the open eye, for the done animation. */
+function happyEye(box, max) {
+  const s = Math.min((box.x1 - box.x0) * 1.3, max), cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
+  return `<path stroke-width="${r2(s * .4)}" d="M${r2(cx - s / 2)} ${r2(cy + s * .2)}Q${r2(cx)} ${r2(cy - s * .7)} ${r2(cx + s / 2)} ${r2(cy + s * .2)}"/>`;
+}
+
+function draw(figure, pose) {
+  figure.pose = pose;
+  const body = colorOf(figure), calm = figure.calm ?? 1, fast = figure.size <= 100;
+  const es = Math.min(pose.es ?? 1, RICH.has(figure.state) ? esLimit(figure.shape) : 1);
+  let geometry = eyeGeometry(figure.shape, fast, pose, calm, 1, es);
+  if (RICH.has(figure.state) && !pose.flipX && pose.blink < .5) {
+    for (const f of [.8, .6, .4, .2, 0]) {
+      if (eyesFree(figure.shape, geometry)) break;
+      geometry = eyeGeometry(figure.shape, fast, pose, calm, f, es);
+    }
+  }
+  const centre = CENTRE[figure.shape] || [0, 0, 1];
+  const transform = `translate(${r2(50 + pose.x * PS)} ${r2(FOOT + pose.y * PS)}) rotate(${r2(pose.tilt)}) scale(${r2(pose.sx)} ${r2(pose.sy)}) translate(-50 -${FOOT}) rotate(${r2(-pose.lx * 26)} 50 50)`;
+  const inner = figure.morph
+    ? morphHtml(figure)
+    : `<g fill="${body}">${geometry.back.map(path => `<path d="${path}"/>`).join('')}<path d="${geometry.head}"/><g clip-path="url(#${figure.id})" fill="${eyeOf(body)}">${eyesHtml(geometry, pose.happy ?? 0, eyeOf(body))}</g>${geometry.front.map(path => `<path d="${path}"/>`).join('')}</g>`;
+  const sleeping = figure.state !== 'schlaeft' ? '' : [[68, 24, 13, 0], [76, 12, 17, .45]].map(([x, y, size, offset]) => {
+    const progress = ((figure.clock / O.SLEEP_PERIOD + offset) % 1 + 1) % 1;
+    return `<text x="${x}" y="${r2(y + 6 - 10 * progress)}" font-size="${size}" font-weight="600" fill="#aab4c4" fill-opacity="${r2(.75 * Math.sin(Math.PI * progress))}">z</text>`;
+  }).join('');
+  const html = `<svg width="${figure.size}" height="${figure.size}" viewBox="10 10 80 80"><defs><clipPath id="${figure.id}"><path d="${figure.morph?.d || geometry.head}"/></clipPath></defs><g transform="${transform}"><g transform="translate(50 50) scale(${r2(ES * centre[2])}) translate(${-centre[0]} ${-centre[1]})">${inner}</g></g>${sleeping}</svg>`;
+  // A figure that follows the pointer is drawn on every frame. While nothing moves the picture is the same, and
+  // replacing it anyway kept a whole processor core busy for as long as the app was open.
+  if (html === figure.html) return;
+  figure.html = html;
+  figure.el.innerHTML = html;
+}
+
+function eyesHtml(geometry, happy, ink) {
+  const open = `${geometry.leftVisible ? `<path d="${geometry.left}"/>` : ''}${geometry.rightVisible ? `<path d="${geometry.right}"/>` : ''}`;
+  if (happy <= .02) return open;
+  // ^^ eyes never wider than 62 % of the distance between the eye centres, or they overlap.
+  const boxes = [geometry.leftVisible && geometry.leftBox, geometry.rightVisible && geometry.rightBox];
+  const max = geometry.leftBox && geometry.rightBox ? .62 * Math.abs((geometry.rightBox.x0 + geometry.rightBox.x1) / 2 - (geometry.leftBox.x0 + geometry.leftBox.x1) / 2) : Infinity;
+  return `<g opacity="${r2(1 - happy)}">${open}</g><g fill="none" stroke="${ink}" stroke-linecap="round" opacity="${r2(happy)}">${boxes.map(box => box ? happyEye(box, max) : '').join('')}</g>`;
+}
+
+/** A shape morph; with `von`/`nach` (gestalt extras) it keeps the eyes and body parts, blended
+ *  like the old app's FormSvg. */
+function morphHtml(figure) {
+  const { d, c, from, to, e = 0 } = figure.morph;
+  if (!from || !to) return `<path d="${d}" fill="${c}"/>`;
+  const parts = (paths, opacity) => paths.map(path => `<path d="${path}" opacity="${r2(opacity)}"/>`).join('');
+  return `<g fill="${c}">${parts(from.back, 1 - e)}${parts(to.back, e)}<path d="${d}"/><g clip-path="url(#${figure.id})" fill="${eyeOf(c)}">${parts(from.eyes, 1 - e)}${parts(to.eyes, e)}</g>${parts(from.front, 1 - e)}${parts(to.front, e)}</g>`;
+}
+
+O.trackPointer();
+O.subscribe(now => {
+  // Two passes: first every rect is read and every pose computed, then all figures draw. Drawing
+  // replaces the SVG, so a read after a draw would force a layout once per figure and frame.
+  const draws = [];
+  for (const figure of figures) {
+    if (!figure.el.isConnected) {
+      figures.delete(figure);
+      continue;
+    }
+    if (reduced()) {
+      const still = figure.b.still();
+      if (figure.pose?.blink !== still.blink || figure.pose?.lx !== still.lx) draws.push([figure, still]);
+      continue;
+    }
+    if (figure.host) figure.follow = overHost(figure.host);
+    const calm = figure.calm ?? 1;
+    const rested = figure.pose && Math.abs(figure.pose.lx) + Math.abs(figure.pose.ly) + Math.abs(figure.pose.tilt) + Math.abs(figure.pose.x || 0) + Math.abs(figure.pose.happy || 0) + Math.abs((figure.pose.es || 1) - 1) < .005;
+    // An idle figure is skipped only once the gaze is back in its rest look (after the pointer left or a status animation ended).
+    if (figure.state === 'normal' && !figure.follow && !figure.morph && calm > .995 && rested) continue;
+    const mouse = figure.follow ? O.mouseLook(figure.el.getBoundingClientRect()) : null;
+    // Status animations own the whole pose; the Figma rest gaze is only for the idle look.
+    figure.calm = calm + (((mouse || RICH.has(figure.state)) ? 0 : 1) - calm) * 0.12;
+    figure.clock = now;
+    draws.push([figure, { ...figure.b.step(now, mouse) }]);
+  }
+  for (const [figure, pose] of draws) draw(figure, pose);
+}, { maxFps: 60 });
+
+window.addEventListener('orbit:theme', () => {
+  figures.forEach(figure => draw(figure, figure.pose || figure.b.still()));
+});

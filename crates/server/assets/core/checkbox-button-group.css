@@ -1,0 +1,91 @@
+/* Checkbox Button Group (HeroUI Pro, ADR 19): selectable cards for multiple choice, built by
+   core/checkbox-button-group.js. Values measured on the live HeroUI docs, drawn with the theme
+   variables of tokens.css. States follow React Aria: [data-selected], [data-hovered], [data-pressed],
+   [data-focus-visible], [data-disabled], [data-invalid]. The base checkbox control, label and
+   description of HeroUI are not in core/heroui.css yet, so they are drawn here, scoped to the group. */
+.checkbox-button-group {
+  --checkbox-button-group-item-radius: calc(var(--radius) * 2);
+  display: flex; flex-direction: column; gap: calc(var(--spacing) * 3);
+  color: var(--foreground); font: var(--font-weight-normal) var(--text-base)/var(--text-base--line-height) var(--font);
+}
+.checkbox-button-group--grid { display: grid; grid-template-columns: repeat(var(--checkbox-button-group-columns, 2), minmax(0, 1fr)); }
+.checkbox-button-group--grid > :is(.label, .description, .field-error) { grid-column: 1 / -1; }
+.checkbox-button-group[data-columns="1"] { --checkbox-button-group-columns: 1; }
+.checkbox-button-group[data-columns="3"] { --checkbox-button-group-columns: 3; }
+.checkbox-button-group[data-columns="4"] { --checkbox-button-group-columns: 4; }
+.checkbox-button-group > .label { color: var(--foreground); font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: var(--font-weight-medium); }
+.checkbox-button-group > .description { color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); overflow-wrap: break-word; }
+.checkbox-button-group > .field-error { padding-inline: var(--spacing); color: var(--danger); font-size: var(--text-xs); line-height: var(--text-xs--line-height); }
+/* disabled, as HeroUI renders it: the group label dims; inside a dimmed card its label and description dim once more */
+.checkbox-button-group[data-disabled="true"] > .label, .checkbox-button-group__item[data-disabled="true"] .checkbox-button-group__item-content :is(.label, .description) { opacity: var(--disabled-opacity); }
+
+/* ------------------------------------------------------------------ the card */
+.checkbox-button-group__item {
+  position: relative; display: flex; flex-direction: column; align-items: stretch; gap: calc(var(--spacing) * 4);
+  min-width: 0; margin: 0; padding: calc(var(--spacing) * 4) calc(var(--spacing) * 5);
+  border: 1px solid var(--border); border-radius: var(--checkbox-button-group-item-radius);
+  background-color: var(--surface); color: var(--foreground); box-shadow: none;
+  font: var(--font-weight-medium) var(--text-sm)/var(--text-sm--line-height) var(--font); text-align: start;
+  cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent; user-select: none;
+}
+.checkbox-button-group__item[data-selected="true"] { border-color: transparent; box-shadow: inset 0 0 0 2px var(--accent); }
+.checkbox-button-group__item:focus-visible, .checkbox-button-group__item[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.checkbox-button-group__item[data-selected="true"]:is(:focus-visible, [data-focus-visible="true"]) { box-shadow: inset 0 0 0 2px var(--background), inset 0 0 0 4px var(--focus); }
+.checkbox-button-group__item:disabled, .checkbox-button-group__item[data-disabled="true"], .checkbox-button-group__item[aria-disabled="true"] { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none; }
+.checkbox-button-group__item-content { display: flex; flex-direction: column; min-width: 0; }
+.checkbox-button-group__item-content .label { overflow-wrap: break-word; }
+.checkbox-button-group__item-content .description { color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); overflow-wrap: break-word; }
+.checkbox-button-group__item-icon { display: inline-flex; flex-shrink: 0; }
+.checkbox-button-group__item-icon svg { width: calc(var(--spacing) * 6); height: calc(var(--spacing) * 6); }
+
+/* ------------------------------------------------------------------ indicator: HeroUI checkbox at the top right, or a custom icon */
+.checkbox-button-group__indicator { position: absolute; top: calc(var(--spacing) * 3); inset-inline-end: calc(var(--spacing) * 4); }
+.checkbox-button-group__indicator[data-custom="true"] { display: block; color: var(--accent); opacity: 0; transition: opacity .15s var(--ease-out); }
+.checkbox-button-group__indicator[data-custom="true"] svg { display: block; width: calc(var(--spacing) * 5); height: calc(var(--spacing) * 5); }
+[data-selected="true"] > .checkbox-button-group__indicator[data-custom="true"] { opacity: 1; }
+.checkbox-button-group .checkbox__control {
+  --checkbox-control-bg: var(--default);
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; overflow: hidden;
+  width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); border: var(--field-border-width) solid var(--field-border);
+  border-radius: calc(var(--radius) * .75); background-color: var(--checkbox-control-bg); color: var(--foreground);
+  transition: background-color .2s var(--ease-out), border-color .2s var(--ease-out), transform .1s var(--ease-out);
+}
+.checkbox-group--primary .checkbox__control { --checkbox-control-bg: var(--field-background); box-shadow: var(--field-shadow); }
+.checkbox-button-group .checkbox__control::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; background-color: var(--accent); opacity: 0; scale: .7; pointer-events: none;
+  transition: scale .1s linear, opacity .2s linear, background-color .2s var(--ease-out);
+}
+@media (hover: hover) { .checkbox-button-group__item:hover .checkbox__control { border-color: var(--field-border-hover); } .checkbox-button-group__item:hover .checkbox__control::before { background-color: var(--accent-hover); } }
+.checkbox-button-group__item[data-hovered="true"] .checkbox__control { border-color: var(--field-border-hover); }
+.checkbox-button-group__item[data-hovered="true"] .checkbox__control::before { background-color: var(--accent-hover); }
+.checkbox-button-group__item[data-selected="true"] .checkbox__control { border-color: transparent; color: var(--accent-foreground); }
+.checkbox-button-group__item[data-selected="true"] .checkbox__control::before { opacity: 1; scale: 1; }
+.checkbox-button-group .checkbox__indicator { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; width: calc(var(--spacing) * 3); height: calc(var(--spacing) * 3); }
+.checkbox-button-group .checkbox__indicator svg {
+  width: calc(var(--spacing) * 2.5); height: calc(var(--spacing) * 2.5);
+  opacity: 0; transition: opacity .15s var(--ease-out);
+}
+.checkbox-button-group__item[data-selected="true"] .checkbox__indicator svg { opacity: 1; }
+/* invalid: a danger ring on empty boxes, a danger fill on ticked ones */
+.checkbox-button-group__item[data-invalid="true"]:not([data-selected="true"]) .checkbox__control { outline: 1px solid var(--danger); outline-offset: 0; }
+.checkbox-button-group__item[data-invalid="true"][data-selected="true"] .checkbox__control::before { background-color: var(--danger); }
+
+/* ------------------------------------------------------------------ ripple (options.ripple): HeroUI's Pressable Feedback ripple
+   (core/pressable-feedback.css), clipped by the card; reduced motion is handled there */
+.checkbox-button-group__item > .pressable-feedback__ripple { z-index: 0; }
+
+/* Reduced motion: the app switch (html[data-motion], core/motion.css), the OS setting and HeroUI's [data-reduce-motion]. */
+[data-reduce-motion="true"] .checkbox-button-group__indicator,
+[data-reduce-motion="true"] .checkbox-button-group .checkbox__control,
+[data-reduce-motion="true"] .checkbox-button-group .checkbox__control::before,
+[data-reduce-motion="true"] .checkbox-button-group .checkbox__indicator svg,
+html[data-motion="reduce"] .checkbox-button-group__indicator,
+html[data-motion="reduce"] .checkbox-button-group .checkbox__control,
+html[data-motion="reduce"] .checkbox-button-group .checkbox__control::before,
+html[data-motion="reduce"] .checkbox-button-group .checkbox__indicator svg { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="allow"]) .checkbox-button-group__indicator,
+  html:not([data-motion="allow"]) .checkbox-button-group .checkbox__control,
+  html:not([data-motion="allow"]) .checkbox-button-group .checkbox__control::before,
+  html:not([data-motion="allow"]) .checkbox-button-group .checkbox__indicator svg { transition: none; }
+}

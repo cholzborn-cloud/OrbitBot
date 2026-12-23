@@ -1,0 +1,163 @@
+/* HeroUI base primitives (ADR 19), rebuilt from values measured on the live HeroUI docs and drawn
+   with the theme variables of tokens.css. Every rebuilt component (core/<name>.css) uses these:
+   button, pressable feedback highlight, popover, menu / list box, kbd, chip, separator.
+   Class names, slots and data attributes follow HeroUI, so the gallery can force any state:
+   [data-hovered="true"], [data-pressed="true"], [data-focus-visible="true"], [data-selected="true"],
+   [data-disabled="true"], [data-entering="true"], [data-exiting="true"]. */
+
+/* ------------------------------------------------------------------ button */
+.button {
+  --button-bg: transparent; --button-bg-hover: var(--button-bg); --button-bg-pressed: var(--button-bg-hover); --button-fg: currentColor;
+  position: relative; isolation: isolate; display: inline-flex; align-items: center; justify-content: center; gap: calc(var(--spacing) * 2);
+  width: fit-content; height: calc(var(--spacing) * 10); padding-inline: calc(var(--spacing) * 4); border-radius: var(--radius-bedien);
+  background-color: var(--button-bg); color: var(--button-fg); font: var(--font-weight-medium) var(--text-sm)/var(--text-sm--line-height) var(--font);
+  white-space: nowrap; cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent; user-select: none;
+  transform-origin: 50% center;
+  transition: transform .25s var(--ease-smooth), background-color .1s var(--ease-out), box-shadow .1s var(--ease-out);
+}
+.button svg { width: 20px; height: 20px; margin-inline: -2px; flex-shrink: 0; pointer-events: none; }
+.button--sm { height: calc(var(--spacing) * 9); padding-inline: calc(var(--spacing) * 3); }
+.button--sm svg { width: 16px; height: 16px; }
+.button--lg { height: calc(var(--spacing) * 11); font-size: var(--text-base); line-height: var(--text-base--line-height); }
+.button--icon-only { width: calc(var(--spacing) * 10); padding: 0; }
+.button--icon-only.button--sm { width: calc(var(--spacing) * 9); }
+.button--icon-only.button--lg { width: calc(var(--spacing) * 11); }
+.button--full-width { width: 100%; }
+.button--primary { --button-bg: var(--accent); --button-bg-hover: var(--accent-hover); --button-fg: var(--accent-foreground); }
+.button--secondary { --button-bg: var(--default); --button-bg-hover: var(--default-hover); --button-fg: var(--accent-soft-foreground); }
+.button--tertiary { --button-bg: var(--default); --button-bg-hover: var(--default-hover); --button-fg: var(--default-foreground); }
+.button--ghost, .button--outline { --button-bg: transparent; --button-bg-hover: var(--default); --button-fg: var(--default-foreground); }
+.button--outline { border: 1px solid var(--border); }
+.button--danger { --button-bg: var(--danger); --button-bg-hover: var(--danger-hover); --button-fg: var(--danger-foreground); }
+.button--danger-soft { --button-bg: var(--danger-soft); --button-bg-hover: var(--danger-soft-hover); --button-fg: var(--danger-soft-foreground); }
+/* Desktop (HeroUI from 40rem / 48rem): one step more compact, 16 px icons. */
+@media (min-width: 40rem) { .button svg { width: 16px; height: 16px; margin-block: var(--spacing); } }
+@media (min-width: 48rem) {
+  .button { height: calc(var(--spacing) * 9); }
+  .button--sm { height: calc(var(--spacing) * 8); }
+  .button--lg { height: calc(var(--spacing) * 10); }
+  .button--icon-only { width: calc(var(--spacing) * 9); }
+  .button--icon-only.button--sm { width: calc(var(--spacing) * 8); }
+  .button--icon-only.button--lg { width: calc(var(--spacing) * 10); }
+}
+@media (hover: hover) { .button:hover, .button[data-hovered="true"] { background-color: var(--button-bg-hover); } }
+.button:active, .button[data-pressed="true"] { background-color: var(--button-bg-pressed); transform: scale(.97); }
+.button--sm:active, .button--sm[data-pressed="true"] { transform: scale(.98); }
+.button--lg:active, .button--lg[data-pressed="true"] { transform: scale(.96); }
+.button:focus-visible, .button[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.button:disabled, .button[aria-disabled="true"], .button[data-disabled="true"] { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none; }
+.button[data-pending="true"] { pointer-events: none; }
+
+/* ------------------------------------------------------------------ pressable feedback (highlight layer)
+   Any pressable can carry the overlay: <span class="pressable-feedback__highlight" aria-hidden="true">.
+   core/pressable-feedback.js adds ripple, hold-confirm and progress feedback. */
+.pressable-feedback { position: relative; overflow: hidden; isolation: isolate; cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent; }
+.pressable-feedback:focus-visible, .pressable-feedback[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.pressable-feedback:disabled, .pressable-feedback[aria-disabled="true"], .pressable-feedback[data-disabled="true"] { opacity: var(--disabled-opacity); pointer-events: none; }
+.pressable-feedback__highlight {
+  position: absolute; inset: 0; z-index: 0; border-radius: inherit; pointer-events: none;
+  background-color: var(--pressable-feedback-highlight-color, currentColor); opacity: 0;
+  transition: opacity .15s var(--ease-smooth);
+}
+@media (hover: hover) {
+  :is(.pressable-feedback, .button, [data-pressable]):hover > .pressable-feedback__highlight,
+  [data-hovered="true"] > .pressable-feedback__highlight { opacity: var(--pressable-feedback-highlight-opacity, .08); }
+}
+:is(.pressable-feedback, .button, [data-pressable]):active > .pressable-feedback__highlight,
+[data-pressed="true"] > .pressable-feedback__highlight { opacity: var(--pressable-feedback-highlight-pressed-opacity, .12); }
+
+/* ------------------------------------------------------------------ popover (shared overlay of every menu, select, picker)
+   One look for everything that folds out, taken from the model picker (core/model-selector.css, the maintainer's
+   reference): 16 px corners, 6 px around the rows, 36 px rows whose 10 px corners run parallel to them, one 8 px text edge. */
+@keyframes heroui-overlay-enter-90 { from { opacity: 0; transform: scale(.9); } }
+@keyframes heroui-overlay-enter-90-ny { from { opacity: 0; transform: translateY(-4px) scale(.9); } }
+@keyframes heroui-overlay-enter-90-y { from { opacity: 0; transform: translateY(4px) scale(.9); } }
+@keyframes heroui-overlay-exit { to { opacity: 0; transform: scale(.95); } }
+.popover {
+  position: fixed; z-index: 60; min-width: 160px; max-height: min(420px, calc(100vh - 16px)); overflow: auto; overscroll-behavior: contain;
+  --menu-radius: calc(var(--radius) * 2); --menu-padding: calc(var(--spacing) * 1.5); --menu-row-radius: calc(var(--menu-radius) - var(--menu-padding));
+  padding: 0; border-radius: var(--menu-radius); background-color: var(--overlay); color: var(--overlay-foreground);
+  box-shadow: var(--overlay-shadow); font-size: var(--text-sm); line-height: var(--text-sm--line-height);
+  transform-origin: var(--trigger-anchor-point, top); scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.popover[data-entering="true"] { animation: heroui-overlay-enter-90 .15s var(--ease-smooth); }
+.popover[data-entering="true"][data-placement="bottom"] { animation-name: heroui-overlay-enter-90-ny; }
+.popover[data-entering="true"][data-placement="top"] { animation-name: heroui-overlay-enter-90-y; }
+.popover[data-exiting="true"] { animation: heroui-overlay-exit .1s var(--ease-smooth) forwards; pointer-events: none; }
+iframe[data-under-popover="true"] { visibility: hidden; } /* core/popover.js: the Mac's PDF view under a popover would take the mouse */
+.popover__dialog { padding: calc(var(--spacing) * 4); outline: none; }
+.popover__heading { font-weight: var(--font-weight-medium); }
+.popover__trigger { cursor: var(--cursor-interactive); transition: color .15s var(--ease-smooth), background-color .15s var(--ease-smooth), box-shadow .15s var(--ease-out); }
+
+/* ------------------------------------------------------------------ menu and list box (same row anatomy) */
+.menu, .list-box { position: relative; display: flex; flex-direction: column; gap: var(--spacing); width: 100%; padding: var(--spacing); overflow: clip; outline: none; }
+.list-box { gap: var(--spacing); }
+.popover :is(.menu, .list-box) { gap: 0; }
+.popover > .menu, .popover > .list-box { padding: var(--menu-padding); }
+.menu-section, .list-box-section { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
+.menu-section__header, .list-box-section__header { padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 2) var(--spacing); color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: var(--font-weight-medium); }
+.menu-item, .list-box-item {
+  position: relative; display: flex; align-items: center; justify-content: flex-start; gap: calc(var(--spacing) * 2.5); width: 100%;
+  min-height: calc(var(--spacing) * 9); padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 2); border-radius: var(--menu-row-radius, calc(var(--radius) * 1.25));
+  color: var(--foreground); font-size: var(--text-sm); line-height: var(--text-sm--line-height); text-align: start;
+  cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent;
+  transition: transform .25s var(--ease-out-quart), box-shadow .15s var(--ease-out), background-color .15s var(--ease-smooth);
+}
+.menu-item > svg, .list-box-item > svg { flex-shrink: 0; width: 16px; height: 16px; color: var(--muted); }
+.menu-item [data-slot="label"], .list-box-item [data-slot="label"] { min-width: 0; max-width: 100%; overflow-wrap: break-word; pointer-events: none; user-select: none; }
+.menu-item [data-slot="description"], .list-box-item [data-slot="description"] { display: block; color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); pointer-events: none; user-select: none; }
+.menu-item__content, .list-box-item__content { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.menu-item__end, .list-box-item__end { margin-inline-start: auto; display: inline-flex; align-items: center; gap: var(--spacing); color: var(--muted); }
+@media (hover: hover) { .menu-item:hover, .list-box-item:hover { background-color: var(--default); } }
+/* Keyboard focus paints the row; a row focused by the mouse (opening the list) does not. */
+.menu-item[data-hovered="true"], .list-box-item[data-hovered="true"], .menu-item[data-focus-visible="true"], .list-box-item[data-focus-visible="true"] { background-color: var(--default); }
+.menu-item:focus-visible, .list-box-item:focus-visible { outline: none; }
+.menu-item:active, .menu-item[data-pressed="true"], .list-box-item:active, .list-box-item[data-pressed="true"] { transform: scale(.98); }
+.menu-item[data-disabled="true"], .list-box-item[data-disabled="true"], .menu-item:disabled, .list-box-item:disabled { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none; }
+.menu-item--danger, .list-box-item--danger { color: var(--danger); }
+.menu-item--danger > svg, .list-box-item--danger > svg { color: var(--danger); }
+/* Selection indicator: a check at the end of list box rows, at the start of menu rows (selectionMode). */
+.menu-item__indicator, .list-box-item__indicator { display: grid; place-items: center; width: 16px; height: 16px; flex-shrink: 0; color: var(--default-foreground); }
+.menu-item__indicator { color: var(--muted); }
+.list-box-item:has(.list-box-item__indicator) { padding-inline-end: calc(var(--spacing) * 7); }
+.list-box-item__indicator { position: absolute; inset-inline-end: calc(var(--spacing) * 2); top: 50%; translate: 0 -50%; }
+.menu-item__indicator svg, .list-box-item__indicator svg { width: 10px; height: 10px; stroke-width: 2.5; stroke-dasharray: 22; stroke-dashoffset: 22; opacity: 0; transition: stroke-dashoffset .25s linear, opacity .1s linear; }
+.menu-item[data-selected="true"] .menu-item__indicator svg, .menu-item[aria-checked="true"] .menu-item__indicator svg,
+.list-box-item[data-selected="true"] .list-box-item__indicator svg, .list-box-item[aria-selected="true"] .list-box-item__indicator svg { stroke-dashoffset: 0; opacity: 1; }
+.menu-item__indicator--submenu { margin-inline-start: auto; color: var(--muted); }
+.menu-item__indicator--submenu svg { width: 12px; height: 12px; stroke-dasharray: none; stroke-dashoffset: 0; }
+.popover :is(.menu, .list-box) > :is(.separator, [data-slot="separator"]) { width: auto; margin: calc(var(--spacing) * 1.5) 0; }
+/* The chosen row reads a little stronger, as in the model picker. */
+.popover :is(.menu-item[aria-checked="true"], .list-box-item[data-selected="true"]) [data-slot="label"] { font-weight: var(--font-weight-medium); }
+/* A finger needs more room than a pointer. */
+@media (pointer: coarse) { .popover :is(.menu-item, .list-box-item):not(.model-selector__item) { min-height: calc(var(--spacing) * 11); } }
+
+/* ------------------------------------------------------------------ small pieces */
+.separator { flex-shrink: 0; width: 100%; height: 1px; border: 0; border-radius: calc(var(--radius) * .5); background-color: var(--separator); }
+.separator--vertical { width: 1px; height: auto; align-self: stretch; }
+.separator--secondary { background-color: var(--separator-secondary); }
+.kbd {
+  display: inline-flex; align-items: center; justify-content: center; height: calc(var(--spacing) * 6); padding-inline: calc(var(--spacing) * 2);
+  border-radius: var(--radius); background-color: var(--default); color: var(--muted); font: var(--font-weight-medium) var(--text-sm)/var(--text-sm--line-height) var(--font);
+  font-variant-numeric: tabular-nums; word-spacing: -.25rem;
+}
+.kbd--light { background-color: transparent; }
+.chip {
+  --chip-bg: var(--default); --chip-fg: var(--default-foreground);
+  display: inline-flex; align-items: center; gap: calc(var(--spacing) * .5); width: fit-content; padding: calc(var(--spacing) * .5) calc(var(--spacing) * 2);
+  border-radius: calc(var(--radius) * 2); background-color: var(--chip-bg); color: var(--chip-fg);
+  font: var(--font-weight-medium) var(--text-xs)/var(--text-xs--line-height) var(--font);
+}
+.chip--soft { --chip-bg: var(--default-soft); }
+.chip--accent { --chip-fg: var(--accent-soft-foreground); }
+.chip--accent.chip--soft { --chip-bg: var(--accent-soft); }
+.chip--danger { --chip-fg: var(--danger-soft-foreground); }
+.chip--danger.chip--soft { --chip-bg: var(--danger-soft); }
+.chip--success { --chip-fg: var(--success-soft-foreground); }
+.chip--success.chip--soft { --chip-bg: var(--success-soft); }
+.chip--warning { --chip-fg: var(--warning-soft-foreground); }
+.chip--warning.chip--soft { --chip-bg: var(--warning-soft); }
+.chip__label { padding-inline: calc(var(--spacing) * .5); }
+
+/* Reduced motion: motion.css zeroes durations app-wide; HeroUI also honours [data-reduce-motion="true"] on any ancestor. */
+[data-reduce-motion="true"] :is(.button, .menu-item, .list-box-item, .popover, .pressable-feedback__highlight) { transition-property: none; animation: none; }

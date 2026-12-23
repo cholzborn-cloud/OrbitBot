@@ -1,0 +1,313 @@
+{
+  "running": {
+    "id": 11,
+    "chatKey": "bot:ava",
+    "chatName": "Ava",
+    "minimal": false,
+    "card": {
+      "id": 11,
+      "title": "Quartalszahlen prüfen",
+      "status": "running",
+      "statusLabel": "Läuft",
+      "owner": "Ava",
+      "elapsedSecs": 720,
+      "doneWhen": "Alle Zahlen stimmen",
+      "steps": [
+        {
+          "position": 1,
+          "title": "Zahlen einsammeln",
+          "owner": "Ava",
+          "status": "done",
+          "proof": "Datei: zahlen.xlsx",
+          "sinceSecs": null,
+          "note": null
+        },
+        {
+          "position": 2,
+          "title": "Zahlen mit Bea abgleichen",
+          "owner": "Bea",
+          "status": "running",
+          "proof": null,
+          "sinceSecs": 180,
+          "note": null
+        },
+        {
+          "position": 3,
+          "title": "Bericht schreiben",
+          "owner": "Ava",
+          "status": "todo",
+          "proof": null,
+          "sinceSecs": null,
+          "note": null
+        }
+      ],
+      "waitsForUser": [],
+      "open": []
+    },
+    "lanes": [
+      {
+        "id": 21,
+        "from": "Ava",
+        "to": "Bea",
+        "step": 2,
+        "state": "working",
+        "stateLabel": "arbeitet",
+        "elapsedSecs": 180,
+        "task": "Zahlen mit Bea abgleichen",
+        "result": null
+      }
+    ],
+    "report": null,
+    "reportAt": null,
+    "createdAt": 1767000000000,
+    "updatedAt": 1767000300000,
+    "finishedAt": null,
+    "lastEventId": 12,
+    "serverNow": 1767000720000
+  },
+  "waitingUser": {
+    "id": 12,
+    "chatKey": "bot:ava",
+    "chatName": "Ava",
+    "minimal": false,
+    "card": {
+      "id": 12,
+      "title": "Urlaub planen",
+      "status": "waiting_user",
+      "statusLabel": "Wartet auf dich",
+      "owner": "Ava",
+      "elapsedSecs": 1500,
+      "doneWhen": "Die Buchung ist bestätigt",
+      "steps": [
+        {
+          "position": 1,
+          "title": "Flüge suchen",
+          "owner": "Ava",
+          "status": "done",
+          "proof": "Notiz",
+          "sinceSecs": null,
+          "note": null
+        },
+        {
+          "position": 2,
+          "title": "Flug auswählen",
+          "owner": "du",
+          "status": "todo",
+          "proof": null,
+          "sinceSecs": null,
+          "note": null
+        }
+      ],
+      "waitsForUser": [
+        "Flug auswählen"
+      ],
+      "open": [
+        "Schritt 2 „Flug auswählen“ wartet auf dich."
+      ]
+    },
+    "lanes": [],
+    "report": null,
+    "reportAt": null,
+    "createdAt": 1767000000000,
+    "updatedAt": 1767000300000,
+    "finishedAt": null,
+    "lastEventId": 12,
+    "serverNow": 1767000720000
+  },
+  "minimal": {
+    "id": 13,
+    "chatKey": "bot:ava",
+    "chatName": "Ava",
+    "minimal": true,
+    "card": {
+      "id": 13,
+      "title": "Frag Bea nach dem Wetter",
+      "status": "running",
+      "statusLabel": "Läuft",
+      "owner": "Ava",
+      "elapsedSecs": 90,
+      "doneWhen": "",
+      "steps": [],
+      "waitsForUser": [],
+      "open": []
+    },
+    "lanes": [
+      {
+        "id": 22,
+        "from": "Ava",
+        "to": "Bea",
+        "step": null,
+        "state": "working",
+        "stateLabel": "arbeitet",
+        "elapsedSecs": 90,
+        "task": "Frag Bea nach dem Wetter",
+        "result": null
+      }
+    ],
+    "report": null,
+    "reportAt": null,
+    "createdAt": 1767000120000,
+    "updatedAt": 1767000300000,
+    "finishedAt": null,
+    "lastEventId": 12,
+    "serverNow": 1767000720000
+  },
+  "done": {
+    "id": 14,
+    "chatKey": "group:team",
+    "chatName": "Team",
+    "minimal": false,
+    "card": {
+      "id": 14,
+      "title": "Angebot erstellen",
+      "status": "done",
+      "statusLabel": "Fertig",
+      "owner": "Ava",
+      "elapsedSecs": 3600,
+      "doneWhen": "Das Angebot liegt als PDF vor",
+      "steps": [
+        {
+          "position": 1,
+          "title": "Entwurf schreiben",
+          "owner": "Ava",
+          "status": "done",
+          "proof": "Datei: angebot.pdf",
+          "sinceSecs": null,
+          "note": null
+        },
+        {
+          "position": 2,
+          "title": "Preise prüfen",
+          "owner": "Bea",
+          "status": "done",
+          "proof": "Übergabe: Bea",
+          "sinceSecs": null,
+          "note": null
+        }
+      ],
+      "waitsForUser": [],
+      "open": []
+    },
+    "lanes": [
+      {
+        "id": 23,
+        "from": "Ava",
+        "to": "Bea",
+        "step": 2,
+        "state": "done",
+        "stateLabel": "fertig",
+        "elapsedSecs": 600,
+        "task": "Preise prüfen",
+        "result": "Die Preise stimmen. Zwei Positionen sind rabattiert."
+      }
+    ],
+    "report": {
+      "id": 14,
+      "title": "Angebot erstellen",
+      "status": "done",
+      "result": "Das Angebot ist fertig und liegt als PDF bereit.",
+      "files": [
+        "angebot.pdf"
+      ],
+      "proofs": [
+        "Schritt 1: angebot.pdf",
+        "Schritt 2: Übergabe an Bea"
+      ],
+      "open": [],
+      "notChecked": [
+        "Schritt 2 wurde nur von Bea bestätigt."
+      ]
+    },
+    "reportAt": 1767003600000,
+    "createdAt": 1767000000000,
+    "updatedAt": 1767003600000,
+    "finishedAt": 1767003599000,
+    "lastEventId": 31,
+    "serverNow": 1767000720000
+  },
+  "failed": {
+    "id": 15,
+    "chatKey": "bot:ava",
+    "chatName": "Ava",
+    "minimal": false,
+    "card": {
+      "id": 15,
+      "title": "Rechnung abholen",
+      "status": "failed",
+      "statusLabel": "Gescheitert",
+      "owner": "Ava",
+      "elapsedSecs": 900,
+      "doneWhen": "Die Rechnung liegt im Ordner",
+      "steps": [
+        {
+          "position": 1,
+          "title": "Im Portal anmelden",
+          "owner": "Ava",
+          "status": "failed",
+          "proof": null,
+          "sinceSecs": null,
+          "note": "Anmeldung abgelehnt"
+        }
+      ],
+      "waitsForUser": [],
+      "open": [
+        "Schritt 1 „Im Portal anmelden“ ist fehlgeschlagen."
+      ]
+    },
+    "lanes": [],
+    "report": {
+      "id": 15,
+      "title": "Rechnung abholen",
+      "status": "failed",
+      "result": "Die Anmeldung im Portal wurde abgelehnt.",
+      "files": [],
+      "proofs": [],
+      "open": [
+        "Anmeldung abgelehnt"
+      ],
+      "notChecked": []
+    },
+    "reportAt": 1767000900000,
+    "createdAt": 1767000000000,
+    "updatedAt": 1767000900000,
+    "finishedAt": 1767000899000,
+    "lastEventId": 19,
+    "serverNow": 1767000720000
+  },
+  "cancelled": {
+    "id": 16,
+    "chatKey": "bot:ava",
+    "chatName": "Ava",
+    "minimal": false,
+    "card": {
+      "id": 16,
+      "title": "Alten Ordner aufräumen",
+      "status": "cancelled",
+      "statusLabel": "Gestoppt",
+      "owner": "Ava",
+      "elapsedSecs": 300,
+      "doneWhen": "Der Ordner ist leer",
+      "steps": [
+        {
+          "position": 1,
+          "title": "Dateien sortieren",
+          "owner": "Ava",
+          "status": "skipped",
+          "proof": null,
+          "sinceSecs": null,
+          "note": "Du hast gestoppt"
+        }
+      ],
+      "waitsForUser": [],
+      "open": []
+    },
+    "lanes": [],
+    "report": null,
+    "reportAt": null,
+    "createdAt": 1767000000000,
+    "updatedAt": 1767000300000,
+    "finishedAt": 1767000300000,
+    "lastEventId": 8,
+    "serverNow": 1767000720000
+  }
+}

@@ -1,0 +1,3 @@
+; The API key of Claude Code (`apiKeyHelper`): this one file, only to read, not the login beside it
+(allow file-read* file-read-metadata file-test-existence (literal (param "CLAUDE_KEY")))
+(allow file-read-metadata file-test-existence (path-ancestors (param "CLAUDE_KEY")))

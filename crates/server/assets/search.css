@@ -1,0 +1,33 @@
+/* Global search is HeroUI Command; these are only OrbitBot's rich result rows. */
+.search-command .command__container { padding-top: clamp(32px, 9dvh, 100px); }
+.search-command .command__dialog { max-width: 760px; min-height: min(410px, calc(var(--visual-viewport-height, 100dvh) - 100px)); max-height: calc(var(--visual-viewport-height, 100dvh) - 100px); border-radius: var(--radius-dialog); }
+.search-command .command__input-group { flex: none; }
+.search-command .command__input-group-input { min-height: 64px; font-size: var(--text-base); }
+.search-command .command__list { scroll-padding-block: 40px 12px; }
+.search-command .command__group-heading { padding-top: 10px; }
+.search-command .command__item { padding: 8px 12px; border-radius: var(--radius-karte); }
+.search-hit { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; color: var(--foreground); text-align: left; }
+.search-symbol { display: grid; place-items: center; flex: none; width: 48px; height: 48px; color: var(--muted); }
+.search-symbol.search-orbi { width: 56px; height: 56px; }
+.search-symbol.icon { border-radius: 50%; background: var(--default); }
+.search-hit-copy { display: flex; flex-direction: column; justify-content: center; min-width: 0; flex: 1; }
+.search-hit-copy b, .search-hit-copy small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-hit-copy b { font: var(--t-suche-treffer); letter-spacing: 0; }
+.search-hit-copy small { color: var(--muted); font: var(--t-klein); letter-spacing: var(--ls); }
+.search-hit-copy mark { border-radius: 3px; background: var(--zustand-aktiv); color: inherit; font-weight: 600; }
+.command__item[data-focused="true"] .search-hit-copy mark { background: var(--zustand-gedrueckt); }
+.search-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--status-fertig); }
+.search-key { flex: none; min-width: 32px; text-align: center; }
+.command__item[data-focused="true"] .search-key { background: var(--zustand-gedrueckt); }
+.search-enter { display: none; flex: none; padding: 0 4px; color: var(--muted); font: var(--t-klein); }
+.command__item[data-focused="true"] .search-enter { display: block; }
+.search-command .command__empty { min-height: 120px; }
+.search-command .command__footer { flex: none; flex-wrap: wrap; min-height: 46px; padding-block: 8px; }
+.search-command .command__footer > span { display: inline-flex; align-items: center; gap: 4px; }
+
+@media (max-width: 640px) {
+  .search-command .command__container { padding: 5vh 10px 10px; }
+  .search-command .command__dialog { min-height: min(400px, calc(var(--visual-viewport-height, 100dvh) - 64px)); max-height: min(88dvh, calc(var(--visual-viewport-height, 100dvh) - 42px)); border-radius: var(--radius-karte-gross); }
+  .search-command .command__item { padding-inline: 8px; }
+  .search-hit { gap: 10px; }
+}

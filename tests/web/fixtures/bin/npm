@@ -1,0 +1,4 @@
+#!/bin/sh
+# The web tests never install anything: "Installieren" only pretends.
+echo "(Test) npm $*"
+sleep 1

@@ -1,0 +1,59 @@
+# Build output and local agent work
+/target/
+/.cloudroom/
+
+# Build caches (apps/desktop: leftovers of the retired desktop preview on old checkouts)
+/node_modules/
+/apps/desktop/
+/apps/macos/target/
+/apps/macos/gen/
+# Copied by apps/macos/build-dmg.sh
+/apps/macos/licenses/LICENSE
+/apps/macos/licenses/NOTICE
+/apps/macos/licenses/THIRD-PARTY-NOTICES
+/apps/macos/licenses/rust-standard-library.html
+/apps/macos/licenses/rust-packages.txt
+
+# Local runtime data and secrets
+.orbitbot/
+daemon.token
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+.env.*
+!.env.example
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# OrbitBot runtime data (default DATA_DIR and WORKSPACE_DIR)
+/data/
+/workspace/
+
+# Local server backups (contain secrets), never commit
+/backups/
+
+# Web test output
+/test-results/
+/playwright-report/
+/blob-report/
+/tests/web/unit/__screenshots__/
+/.vitest/
+
+# Step 7 proof screenshots (local only)
+/tests/web/gallery/shots/
+
+# Comments typed into the card gallery (tests/web/gallery/alle.html)
+/tests/web/gallery/alle-kommentare.json
+
+# The server copy the e2e checks of a worktree run (CONTRIBUTING, step 8)
+# Copy of the server binary for local end-to-end runs
+# The e2e server copy (CONTRIBUTING.md, E2E_SERVER_COMMAND) is a local build, never part of the repo.
+/.e2e-orbitbotd

@@ -1,0 +1,421 @@
+// HeroUI Pro Markdown (ADR 19), rebuilt as a plain ES module: AI answers with headings, lists,
+// tables, quotes, inline code and fenced code blocks (core/code-block.js), split into memoized
+// blocks so a streaming answer only re-renders the blocks that changed. Streaming also repairs
+// unclosed markdown and shows a caret (HeroUI's Streamdown option).
+// Anatomy (HeroUI): .markdown > .markdown__block (one per block), .markdown__inline-code,
+// .markdown__code-language. The parser is the one chat.js used (same rules: file path chips,
+// "datei:" links, task lists, table alignment, https-only links), so nothing the chat shows is lost.
+// $…$ and $$…$$ formulas (core/math.js) and ```mermaid flowcharts (core/diagram.js).
+import { esc, copyText } from './ui.js';
+import { svg, brandLogo } from './icons.js';
+import { t } from './i18n.js';
+import { codeBlockHtml, handleCodeBlockClick } from './code-block.js';
+import { MARKS } from './brand-marks.js';
+import { byDomain, hostOf, logoSrc, siteLabel } from './brand-logos.js';
+import { texToMathml, sentenceMathAt, blockMathAt, withoutMath } from './math.js';
+import { mermaidSvg } from './diagram.js';
+
+const safeUrl = value => { try { const url = new URL(value); return url.protocol === 'https:' ? esc(url.href) : '#'; } catch { return '#'; } };
+
+// Links in a chat answer are words in the text colour with a faint underline and the site's icon, not a card (maintainer
+// 2026-12-17; before: the accent colour): a bare URL shows only the site's name
+// ("Amazon" for https://www.amazon.de/dp/…), a Markdown link its own words. The full address is in the tooltip.
+const SECOND_LEVEL = new Set(['co', 'com', 'net', 'org', 'gov', 'edu', 'ac', 'or', 'ne', 'go']);
+// Hosts where every subdomain is someone else's site: the name is the subdomain ("Anna" for anna.github.io, not "Github").
+const SHARED_HOSTS = ['github.io', 'gitlab.io', 'pages.dev', 'vercel.app', 'netlify.app', 'web.app', 'firebaseapp.com', 'herokuapp.com',
+  'blogspot.com', 'wordpress.com', 'substack.com', 'notion.site', 'wixsite.com', 'carrd.co', 'framer.website', 'webflow.io', 'glitch.me'];
+/** "Amazon" for "https://www.amazon.de/dp/B0", "Bbc" for "https://news.bbc.co.uk/x", "München" for "https://www.münchen.de", "Anna" for
+ *  "https://anna.github.io/x"; '' for anything that is not https. The host comes from the written address, so a name with umlauts stays
+ *  readable (the URL parser would turn it into "xn--…"). */
+export function siteName(href) {
+  let url;
+  try { url = new URL(href); } catch { return ''; }
+  if (url.protocol !== 'https:') return '';
+  // The browser's host is the truth: "evil.com\@amazon.de" and "x@amazon.com@3627733000" open evil.com and an IP address.
+  const parsed = url.hostname.replace(/\.$/, '');
+  if (!parsed || /^[\d.]+$|^\[/.test(parsed)) return parsed;
+  // The written host keeps umlauts ("münchen.de", the browser's is punycode). It is used only when it names the very same
+  // host and every letter is Latin; otherwise the browser's host is shown whole, so a Cyrillic "а" in "аmazon" shows as xn--….
+  const written = String(href).slice(8).split(/[/?#\\]/)[0];
+  let host = parsed;
+  if (!written.includes('@')) {
+    const candidate = written.replace(/:\d*$/, '').replace(/\.$/, '').toLocaleLowerCase();
+    try {
+      if (new URL(`https://${candidate}`).hostname.replace(/\.$/, '') === parsed && /^[\p{Script=Latin}\d.-]+$/u.test(candidate)) host = candidate;
+    } catch { /* the browser's host stays */ }
+  }
+  if (host.split('.').some(label => label.startsWith('xn--'))) return parsed;
+  host = host.replace(/^www\./, '');
+  const labels = host.split('.');
+  if (labels.length < 2) return host;
+  const shared = SHARED_HOSTS.find(suffix => host.endsWith(`.${suffix}`));
+  let index = shared ? labels.length - shared.split('.').length - 1 : labels.length - 2;
+  if (!shared && index > 0 && labels[labels.length - 1].length === 2 && SECOND_LEVEL.has(labels[index])) index--;
+  const name = labels[Math.max(0, index)];
+  return name.charAt(0).toLocaleUpperCase() + name.slice(1);
+}
+// A link text that is an address: an optional scheme, a host with a top-level domain of letters, an optional path. "Node.js" is a name.
+const ADDRESS_LABEL = /^(?:https?:\/\/)?(?:[\p{L}\d-]+\.)+(?!js$)\p{L}{2,}(?::\d+)?(?:[/?#]\S*)?$/iu;
+// The site's icon in front of a chat link: a vendored mark in the text colour (GitHub, Simple Icons), else the site's own
+// favicon if the server already keeps it for a card (GET /api/logos/{domain}?cached=1), else a globe. A link never makes the server call
+// the site: the words may come from a page that slipped Orbi a link to a subdomain of its own, and the call would tell it the message was
+// read (crates/server/src/logos.rs). A favicon the server does not have removes itself (core/brand-logos.js), and the globe underneath
+// shows. Not .brand-site: that is the card tile.
+const THEMED_MARKS = new Set(['github', 'notion', 'slack', 'cursor']);
+export function linkIconHtml(href) {
+  const host = hostOf(href), label = siteLabel(host);
+  const box = (inner, extra = '') => `<span class="markdown__link-icon${extra}" data-slot="markdown-link-icon" aria-hidden="true">${inner}</span>`;
+  if (THEMED_MARKS.has(label)) return box(brandLogo(label, 14));
+  const mark = host && byDomain(host);
+  if (mark && MARKS[mark]?.d) return box(`<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="${esc(MARKS[mark].d)}"/></svg>`);
+  if (!host) return box(svg('globe', 14));
+  const src = logoSrc(host, true);
+  return box(src ? `${svg('globe', 14)}<img src="${src}" alt="" data-logo loading="lazy" decoding="async">` : svg('globe', 14));
+}
+// The address of a Markdown link: no spaces, and a bracket pair inside it belongs to it ("…-(458)/"), so it does not end there.
+const LINK_URL = String.raw`(?:[^()\s]|\([^()\s]*\))+`;
+const IMAGE_LINK = new RegExp(String.raw`^!\[([^\]]*)\]\((https:\/\/${LINK_URL})\)`, 'i');
+const TEXT_LINK = new RegExp(String.raw`^\[([^\]]+)\]\((https:\/\/|mailto:)(${LINK_URL})\)`, 'i');
+const ANY_LINK = /!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g;
+const linkHtml = (href, label) => `<a class="markdown__link" data-slot="markdown-link" href="${safeUrl(href)}" title="${esc(href)}" target="_blank" rel="noopener noreferrer">${linkIconHtml(href)}<span data-slot="markdown-link-text">${label}</span></a>`;
+
+// File paths in `inline code` become a soft chip: file icon and the bold file name (the folder is only in the tooltip); a press copies the path.
+const ABS_PATH = /^(?:~\/|\/)[^\n]+$/;
+const ROOTS = 'Users|home|opt|etc|var|tmp|Volumes|Library|Applications|root|srv|mnt|workspace|workspaces|orbitbot';
+// Absolute / home paths in plain text, any depth, with or without an extension; a space or a closing mark ends a path.
+const SEGMENT = '/\\.?[\\w@+%-]+(?:\\.[\\w@+%-]+)*';
+const BARE_PATH = new RegExp(`^(?:~|/(?:${ROOTS}))(?:${SEGMENT})+/?(?::\\d+(?::\\d+)?)?(?=$|[\\s,;!?)\\]"']|\\.(?:\\s|$))`);
+// File names with a common extension in plain text (chat.js, README.md, src/lib.rs:12). Product names (Node.js) are not files.
+const EXTENSIONS = 'js|mjs|cjs|jsx|ts|tsx|css|scss|html|json|jsonc|md|mdx|toml|yaml|yml|rs|py|rb|go|sh|zsh|swift|kt|java|cpp|txt|log|csv|sql|plist|lock|png|jpe?g|gif|webp|svg|pdf|xml';
+const FILE_NAME = new RegExp(`(?:(?:\\.{1,2}/)?[\\w@+-][\\w@.+-]*/)*[\\w@+-][\\w@+-]*(?:\\.[\\w@+-]+)*\\.(?:${EXTENSIONS})(?::\\d+(?::\\d+)?)?(?!\\.?[\\w@/-])`, 'y');
+const PRODUCT = /^(?:node|vue|next|nuxt|three|d3|react|express|alpine|ember|backbone|chart|p5|socket|angular|dojo|ext|moment|knockout)\.js$/i;
+// Inline code that is a shell command, not a path: a known command word, a flag, a pipe or redirect, a "$ " prompt.
+const COMMAND = /^\$\s|^(?:cd|ls|cat|rm|cp|mv|mkdir|touch|open|git|npm|npx|cargo|brew|sudo|curl|ssh|scp|node|python3?|bash|sh|make|tar|grep|find|echo|chmod|kill|pkill|killall|docker|tauri|rustup|systemctl|launchctl|swift|xcodebuild|botctl)\s|\s--?[A-Za-z]|\s(?:\|\||&&|[|;>])\s|\$\(/;
+export const looksLikeCommand = code => COMMAND.test(code);
+const FILE_PATH = /^(?:(?:~|\.{1,2})?\/)?(?:[\w@.+-]+\/)+[\w@.+-]*(?::\d+(?::\d+)?)?$|^[\w@+-][\w@.+-]*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?::\d+)?)?$/;
+/** The path chip markup (data-path is what a press copies; the folder shows only in the tooltip). */
+export function pathChipHtml(raw, label) {
+  const line = raw.match(/:\d+(?::\d+)?$/)?.[0] || '', path = line ? raw.slice(0, -line.length) : raw;
+  const cut = path.replace(/\/$/, '').lastIndexOf('/') + 1, name = path.slice(cut).replace(/\/$/, '') || path;
+  const text = label ? `<b>${esc(label)}</b>` : `<b>${esc(name)}</b>${line ? `<em>${esc(line)}</em>` : ''}`;
+  return `<code class="markdown__inline-code" data-slot="markdown-path" data-path="${esc(path)}" role="button" tabindex="0" title="${esc(path)}" aria-label="${esc(t('Pfad kopieren', 'Copy path'))}: ${esc(label || name)}">${svg('file', 14)}<span data-slot="markdown-path-text">${text}</span></code>`;
+}
+
+/** Inline markdown → HTML. options.paths (default true): path chips; options.sourceChips: chat links, a word in the accent colour (bare URLs show the site's name). */
+export function inlineMarkdown(text, options = {}) {
+  const paths = options.paths !== false;
+  let out = '', plain = '';
+  const flush = () => { if (plain) out += esc(plain); plain = ''; };
+  const word = char => !!char && /[\p{L}\p{N}]/u.test(char);
+  for (let i = 0; i < text.length;) {
+    const char = text[i];
+    // A formula first, so "_" and "*" inside it are not emphasis; "$$…$$" in a sentence is a block formula of its own.
+    if (options.math !== false && (char === '$' || (char === '\\' && text[i + 1] === '('))) {
+      const math = sentenceMathAt(text, i);
+      if (math) { flush(); out += texToMathml(math.tex, math.display); i += math.length; continue; }
+    }
+    if (char === '\\' && i + 1 < text.length && /[\\`*_{}[\]()#+\-.!~>|$]/.test(text[i + 1])) { plain += text[i + 1]; i += 2; continue; }
+    if (char === '`') {
+      const end = text.indexOf('`', i + 1);
+      if (end > i + 1) { flush(); const code = text.slice(i + 1, end); out += paths && !COMMAND.test(code) && (FILE_PATH.test(code) || ABS_PATH.test(code)) && code.length < 200 ? pathChipHtml(code) : `<code class="markdown__inline-code">${esc(code)}</code>`; i = end + 1; continue; }
+    }
+    if (paths && word(char) && !/[\w@/.~:#$%&=+-]/.test(text[i - 1] || ' ')) {
+      FILE_NAME.lastIndex = i;
+      const file = FILE_NAME.exec(text);
+      if (file && !PRODUCT.test(file[0]) && !/^[\d.]+$/.test(file[0])) { flush(); out += pathChipHtml(file[0]); i += file[0].length; continue; }
+    }
+    const pair = text.slice(i, i + 2);
+    if (['**', '__', '~~'].includes(pair)) {
+      const end = text.indexOf(pair, i + 2);
+      if (end > i + 2 && !/\s/.test(text[i + 2]) && !/\s/.test(text[end - 1]) && !(pair === '__' && word(text[i - 1]))) {
+        flush(); const tag = pair === '~~' ? 's' : 'strong'; out += `<${tag}>${inlineMarkdown(text.slice(i + 2, end), options)}</${tag}>`; i = end + 2; continue;
+      }
+    }
+    if ((char === '*' || char === '_') && text[i + 1] !== char && text[i + 1] && !/\s/.test(text[i + 1]) && !(char === '_' && word(text[i - 1]))) {
+      let end = -1;
+      for (let j = i + 1; j < text.length; j++) {
+        if (text[j] === '\\') { j++; continue; }
+        if (text[j] === char && text[j - 1] && !/\s/.test(text[j - 1]) && !(char === '_' && word(text[j + 1]))) { end = j; break; }
+      }
+      if (end > i + 1) { flush(); out += `<em>${inlineMarkdown(text.slice(i + 1, end), options)}</em>`; i = end + 1; continue; }
+    }
+    if (char === '!' && text[i + 1] === '[') {
+      const match = IMAGE_LINK.exec(text.slice(i));
+      if (match) { flush(); out += `<a href="${safeUrl(match[2])}" target="_blank" rel="noopener noreferrer">${esc(match[1] || t('Bild öffnen', 'Open image'))}</a>`; i += match[0].length; continue; }
+    }
+    if (paths && (char === '/' || char === '~') && !word(text[i - 1]) && text[i - 1] !== '/') {
+      const rest = text.slice(i), bare = BARE_PATH.exec(rest);
+      if (bare) { flush(); out += pathChipHtml(bare[0]); i += bare[0].length; continue; }
+    }
+    if (char === '[') {
+      const file = /^\[([^\]]*)\]\(datei:([^)\n]+)\)/.exec(text.slice(i));
+      if (file) { flush(); out += pathChipHtml(file[2], file[1].trim()); i += file[0].length; continue; }
+      const match = TEXT_LINK.exec(text.slice(i));
+      if (match && options.sourceChips && match[2].toLowerCase() === 'https://') {
+        flush();
+        const href = match[2] + match[3];
+        // A label that is itself an address ("learn.chatgpt.com") shows only the site's name, like a bare link: the name the
+        // user asked for, and always the site the link really opens ("[amazon.de](https://evil.com)" reads "Evil").
+        const label = ADDRESS_LABEL.test(match[1].replace(/[*_~`]/g, '').trim()) ? esc(siteName(href) || match[1]) : inlineMarkdown(match[1], { ...options, paths: false, links: false });
+        out += linkHtml(href, label); i += match[0].length; continue;
+      }
+      // links: false: a URL in the link text stays text (a second <a> would split the link and point elsewhere).
+      if (match) { flush(); out += `<a href="${esc(match[2] + match[3])}" target="_blank" rel="noopener noreferrer">${inlineMarkdown(match[1], { ...options, paths: false, links: false })}</a>`; i += match[0].length; continue; }
+    }
+    if (char === 'h' && options.links !== false && text.slice(i, i + 8) === 'https://' && !word(text[i - 1])) {
+      const match = /^https:\/\/[^\s<>]+/.exec(text.slice(i));
+      if (match) {
+        const href = match[0].replace(/[.,;:!?)\]]+$/, '');
+        flush(); out += options.sourceChips ? linkHtml(href, esc(siteName(href) || href)) : `<a href="${safeUrl(href)}" target="_blank" rel="noopener noreferrer">${esc(href)}</a>`; i += href.length; continue;
+      }
+    }
+    plain += char; i++;
+  }
+  flush();
+  return out.replace(/\n/g, '<br>');
+}
+
+const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+const cells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map(cell => cell.trim().replace(/\\\|/g, '|'));
+const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+
+/** Nested <ul>/<ol> from flat items { depth, ordered, start, html, task }. */
+function listHtml(items, inline) {
+  let index = 0;
+  const level = depth => {
+    const first = items[index], ordered = first.ordered;
+    let html = '', tasks = false;
+    while (index < items.length && items[index].depth >= depth) {
+      const item = items[index];
+      if (item.depth > depth) { html = html.replace(/<\/li>$/, ''); html += `${level(item.depth)}</li>`; continue; }
+      if (item.ordered !== ordered) break;
+      const box = item.task ? `<input type="checkbox" disabled${item.task === 'done' ? ' checked' : ''} aria-label="${item.task === 'done' ? t('Erledigt', 'Done') : t('Offen', 'Open')}"> ` : '';
+      html += `<li${item.task ? ' class="task-list-item"' : ''}>${box}${inline(item.text)}</li>`;
+      tasks ||= !!item.task;
+      index++;
+    }
+    const open = ordered ? `<ol${first.start !== 1 ? ` start="${first.start}"` : ''}>` : `<ul${tasks ? ' class="contains-task-list"' : ''}>`;
+    return `${open}${html}${ordered ? '</ol>' : '</ul>'}`;
+  };
+  let out = '';
+  while (index < items.length) out += level(items[index].depth);
+  return out;
+}
+
+/**
+ * Markdown → blocks [{ src, html }]: src is the block's source text (the memo key), html its markup.
+ * Options: paths, sourceChips (see inlineMarkdown), copy (code block copy buttons, default true), math ($…$ formulas, default true),
+ * diagrams (```mermaid flowcharts, default true).
+ */
+export function parseBlocks(text, options = {}) {
+  const inline = value => inlineMarkdown(value, options);
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  const blocks = [];
+  let paragraph = [];
+  const add = (start, end, html) => blocks.push({ src: lines.slice(start, end).join('\n'), html });
+  let paragraphStart = 0;
+  const flush = () => { if (paragraph.length) add(paragraphStart, paragraphStart + paragraph.length, `<p>${inline(paragraph.join('\n'))}</p>`); paragraph = []; };
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i], start = i, fence = /^\s*(```|~~~)\s*([\w+#.-]*)\s*$/.exec(line);
+    if (fence) {
+      flush(); const code = []; i++;
+      while (i < lines.length && !new RegExp(`^\\s*${fence[1]}\\s*$`).test(lines[i])) code.push(lines[i++]);
+      const closed = i < lines.length;
+      if (closed) i++;
+      // A finished ```mermaid flowchart is drawn; while it streams, and for other Mermaid kinds, it stays code.
+      const diagram = closed && options.diagrams !== false && fence[2].toLowerCase() === 'mermaid' ? mermaidSvg(code.join('\n')) : '';
+      if (diagram) { add(start, i, `<div class="markdown__diagram" data-slot="markdown-diagram" tabindex="0">${diagram}</div>`); continue; }
+      add(start, i, codeBlockHtml({ code: code.join('\n'), language: fence[2], header: false, copy: options.copy !== false })); continue;
+    }
+    if (!line.trim()) { flush(); i++; continue; }
+    // A block formula: "$$ … $$" (one or more lines) or "\[ … \]"; an unclosed one stays text until it is closed.
+    const math = options.math !== false && /^\s*(?:\$\$|\\\[)/.test(line) ? blockMathAt(lines, i) : null;
+    if (math) { flush(); i = math.end; add(start, i, `<div class="markdown__math-block" data-slot="markdown-math-block">${texToMathml(math.tex, true)}</div>`); continue; }
+    // Shell prompt lines ("$ npm test") stay code: a block of consecutive "$ " lines, prompt removed so Copy gives the command.
+    if (/^\$ \S/.test(line) && !paragraph.length) {
+      const commands = [];
+      while (i < lines.length && /^\$ \S/.test(lines[i])) commands.push(lines[i++].slice(2));
+      add(start, i, codeBlockHtml({ code: commands.join('\n'), language: 'sh', header: false, copy: options.copy !== false, numbers: false })); continue;
+    }
+    const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+    if (heading) { flush(); const level = heading[1].length; add(start, i + 1, `<h${level}>${inline(heading[2])}</h${level}>`); i++; continue; }
+    if (line.includes('|') && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1]) && cells(line).length > 1) {
+      flush(); const head = cells(line), align = cells(lines[i + 1]).map(cell => /^:-*:$/.test(cell) ? 'center' : /-:$/.test(cell) ? 'right' : ''), rows = []; i += 2;
+      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) rows.push(cells(lines[i++]));
+      const cell = (tag, value, index) => `<${tag}${align[index] ? ` data-align="${align[index]}"` : ''}>${inline(value || '')}</${tag}>`;
+      add(start, i, `<div data-slot="markdown-table" tabindex="0"><table><thead><tr>${head.map((value, index) => cell('th', value, index)).join('')}</tr></thead><tbody>${rows.map(row => `<tr>${head.map((_, index) => cell('td', row[index], index)).join('')}</tr>`).join('')}</tbody></table></div>`); continue;
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { flush(); add(start, i + 1, '<hr>'); i++; continue; }
+    if (/^\s*>/.test(line)) {
+      flush(); const quote = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) quote.push(lines[i++].replace(/^\s*>\s?/, ''));
+      add(start, i, `<blockquote><p>${inline(quote.join('\n'))}</p></blockquote>`); continue;
+    }
+    const item = ITEM.exec(line);
+    if (item) {
+      flush(); const ordered = /\d/.test(item[2]), items = [];
+      while (i < lines.length) {
+        const next = ITEM.exec(lines[i]);
+        const depth = next ? Math.min(2, Math.floor(next[1].replace(/\t/g, '  ').length / 2)) : 0;
+        if (next && (/\d/.test(next[2]) === ordered || depth > 0)) {
+          const task = /^\[([ xX])\]\s+(.*)$/.exec(next[3]);
+          items.push({ depth, ordered: /\d/.test(next[2]), start: /\d/.test(next[2]) ? parseInt(next[2], 10) : 1, text: task ? task[2] : next[3], task: task ? (task[1] === ' ' ? 'open' : 'done') : '' });
+          i++;
+        } else if (!next && lines[i].trim() && /^\s{2,}\S/.test(lines[i]) && items.length) {
+          items[items.length - 1].text += `\n${lines[i].trim()}`; i++;
+        } else break;
+      }
+      // Hard rule (maintainer, 2026-11-29): a lone "12. bis 23. Juli" is a sentence with a date, not a one-item list.
+      if (ordered && items.length === 1 && !items[0].task) { i = start; if (!paragraph.length) paragraphStart = i; paragraph.push(lines[i++]); continue; }
+      add(start, i, listHtml(items, inline)); continue;
+    }
+    if (!paragraph.length) paragraphStart = i;
+    paragraph.push(line); i++;
+  }
+  flush();
+  return blocks;
+}
+
+/**
+ * Closes what a half-streamed answer left open, so it renders like the finished text:
+ * an unclosed code fence, inline code, bold, italic or strike in the last paragraph, and a
+ * dangling "[text](" link. Used while streaming.
+ */
+export function repairMarkdown(text) {
+  let value = String(text || '');
+  const fences = value.match(/^\s*(```|~~~)/gm) || [];
+  if (fences.length % 2) return value; // an open fence renders to the end by itself
+  const lastBreak = value.lastIndexOf('\n\n');
+  const head = value.slice(0, lastBreak + 1);
+  let tail = value.slice(lastBreak + 1).replace(/\[([^\]]*)\]\([^)\s]*$/, '$1').replace(/\[([^\]]*)$/, '$1');
+  const outside = withoutMath(tail.replace(/`[^`]*`/g, ''));
+  if ((tail.match(/`/g) || []).length % 2) tail += '`';
+  for (const mark of ['**', '__', '~~']) if ((outside.split(mark).length - 1) % 2) tail = `${tail.replace(/\s+$/, '')}${mark}`;
+  const single = outside.replace(/\*\*|__/g, '');
+  if ((single.match(/(^|[^\w*])\*(?=\S)/g) || []).length > (single.match(/\S\*(?!\w)/g) || []).length) tail = `${tail.replace(/\s+$/, '')}*`;
+  value = head + tail;
+  return value;
+}
+
+/**
+ * A note's front matter (`---` … `---` at the very top) as a YAML code block. As plain Markdown its closing `---` would turn
+ * the last key into a heading. Text without front matter comes back unchanged.
+ */
+export function frontMatterAsCode(text) {
+  const front = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+  return front ? `\`\`\`yaml\n${front[1]}\n\`\`\`\n\n${text.slice(front[0].length)}` : text;
+}
+
+const blockHtml = block => `<div class="markdown__block" data-slot="markdown-block">${block.html}</div>`;
+
+/** The whole answer as an HTML string (template-string screens). Options as parseBlocks plus className. */
+export function markdownHtml(text, options = {}) {
+  return `<div class="markdown${options.className ? ` ${esc(options.className)}` : ''}" data-slot="markdown" data-markdown>${parseBlocks(text, options).map(blockHtml).join('')}</div>`;
+}
+
+// ------------------------------------------------------------------ behaviour
+
+const PATH_RESET_MS = 1400;
+async function copyPath(path) {
+  const ok = await copyText(path.dataset.path);
+  clearTimeout(path._timer);
+  path.querySelector('[data-slot="markdown-path-ok"]')?.remove();
+  path.insertAdjacentHTML('beforeend', `<span data-slot="markdown-path-ok">${ok ? svg('check', 14).replace('<svg ', '<svg class="markdown__path-check" ') : ''}<b>${ok ? t('Kopiert', 'Copied') : t('Nicht kopiert', 'Not copied')}</b></span>`);
+  path.dataset.copied = String(ok);
+  path._timer = setTimeout(() => { delete path.dataset.copied; path.querySelector('[data-slot="markdown-path-ok"]')?.remove(); }, PATH_RESET_MS);
+  return ok;
+}
+
+/**
+ * For a delegated click (or Enter / Space keydown) handler: copies a code block or a file path.
+ * Returns true when the event was one of them. onCopy(kind 'code' | 'path', text, ok).
+ */
+export function handleMarkdownEvent(event, onCopy) {
+  if (event.type === 'click' && handleCodeBlockClick(event, (code, ok) => onCopy?.('code', code, ok))) return true;
+  const path = event.target.closest?.('[data-slot="markdown-path"]');
+  if (!path) return false;
+  if (event.type === 'keydown') { if (event.key !== 'Enter' && event.key !== ' ') return false; event.preventDefault(); }
+  copyPath(path).then(ok => onCopy?.('path', path.dataset.path, ok));
+  return true;
+}
+
+/** One click + keydown listener on `root` for every answer inside (also ones added later). Returns a cleanup. */
+export function bindMarkdown(root, { onCopy } = {}) {
+  const handler = event => handleMarkdownEvent(event, onCopy);
+  root.addEventListener('click', handler);
+  root.addEventListener('keydown', handler);
+  return () => { root.removeEventListener('click', handler); root.removeEventListener('keydown', handler); };
+}
+
+const reduced = () => { const mode = document.documentElement.dataset.motion; return mode === 'reduce' || (mode !== 'allow' && matchMedia('(prefers-reduced-motion: reduce)').matches); };
+
+/**
+ * A live answer. Options: text, streaming (repair + caret), caret ('block' | false), animated
+ * (new blocks fade in while streaming, default true), onCopy, plus the parseBlocks options.
+ * Returns { el, setText(text), append(chunk), setStreaming(on), text(), destroy }.
+ * Only blocks whose source changed are re-rendered; the others keep their DOM nodes.
+ */
+export function createMarkdown(options = {}) {
+  let text = String(options.text || ''), streaming = !!options.streaming, keys = [];
+  const caret = options.caret ?? 'block', animated = options.animated !== false;
+  const el = document.createElement('div');
+  el.className = `markdown${options.className ? ` ${options.className}` : ''}`;
+  el.dataset.slot = 'markdown';
+  el.setAttribute('data-markdown', '');
+  const placeCaret = () => {
+    el.querySelector(':scope [data-slot="markdown-caret"]')?.remove();
+    if (!streaming || !caret) return;
+    let host = el.lastElementChild?.lastElementChild || el.lastElementChild || el;
+    // Into lists and quotes only through their block children (a nested list, its item, a paragraph): a list item that ends with
+    // bold text, a link or a formula keeps the caret after it, not inside it.
+    while (['UL', 'OL', 'BLOCKQUOTE', 'LI'].includes(host.tagName) && ['UL', 'OL', 'LI', 'P', 'BLOCKQUOTE'].includes(host.lastElementChild?.tagName)) host = host.lastElementChild;
+    if (host.matches('.code-block, [data-slot="markdown-table"], hr, .markdown__diagram, .markdown__math-block')) host = host.closest('.markdown__block') || el;
+    // Never inside SVG or MathML: there the caret would be a foreign element and not show.
+    const foreign = host.closest('svg, math');
+    if (foreign) host = foreign.parentElement || el;
+    host.insertAdjacentHTML('beforeend', '<span data-slot="markdown-caret" aria-hidden="true"></span>');
+  };
+  const render = () => {
+    const blocks = parseBlocks(streaming ? repairMarkdown(text) : text, options);
+    const nodes = [...el.children].filter(node => node.classList.contains('markdown__block'));
+    blocks.forEach((block, index) => {
+      if (keys[index] === block.src && nodes[index]) return;
+      const holder = document.createElement('div');
+      holder.innerHTML = blockHtml(block);
+      const node = holder.firstElementChild;
+      if (nodes[index]) nodes[index].replaceWith(node);
+      else {
+        el.append(node);
+        if (streaming && animated && !reduced()) { node.dataset.entering = 'true'; node.addEventListener('animationend', () => delete node.dataset.entering, { once: true }); }
+      }
+    });
+    nodes.slice(blocks.length).forEach(node => node.remove());
+    keys = blocks.map(block => block.src);
+    if (streaming) el.dataset.streaming = 'true'; else delete el.dataset.streaming;
+    el.setAttribute('aria-busy', String(streaming));
+    placeCaret();
+  };
+  render();
+  const unbind = bindMarkdown(el, { onCopy: options.onCopy });
+  return {
+    el,
+    text: () => text,
+    setText(next) { text = String(next || ''); render(); },
+    append(chunk) { text += String(chunk || ''); render(); },
+    setStreaming(on) { if (streaming === !!on) return; streaming = !!on; render(); },
+    destroy() { unbind(); el.remove(); },
+  };
+}
+
+/** Markdown as one plain line, for a list preview: no heading marks, emphasis, code ticks, list markers, quotes or link syntax. */
+export function plainPreview(text) {
+  return String(text ?? '')
+    .replace(/```[^\n]*\n?/g, ' ')
+    .replace(ANY_LINK, '$1')
+    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/gm, '')
+    .replace(/(\*\*|__|~~)(.+?)\1/g, '$2')
+    .replace(/(^|[\s(])[*_]([^*_\n]+)[*_](?=[\s).,:;!?]|$)/g, '$1$2')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}

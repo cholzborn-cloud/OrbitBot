@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d).on(\"end\",()=>{try{process.stdout.write(JSON.parse(s).tool_input?.file_path||\"\")}catch{}})'); case \"$f\" in *.rs) rustfmt --edition 2024 \"$f\" 2>/dev/null ;; esac; exit 0"
+          }
+        ]
+      }
+    ]
+  }
+}

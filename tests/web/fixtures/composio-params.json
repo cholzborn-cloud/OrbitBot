@@ -1,0 +1,41 @@
+{
+  "note": "Parameter names of the fake Composio tools. They are unverified guesses until a live check with a test mailbox; W1-MAIL may correct them here and in crates/server. A property is a type name, or an object schema (for a file argument: {\"type\": \"object\", \"file_uploadable\": true}).",
+  "tools": {
+    "GMAIL_FETCH_EMAILS": {
+      "toolkit": "gmail",
+      "properties": { "query": "string", "max_results": "integer", "label_ids": "array", "include_spam_trash": "boolean" }
+    },
+    "OUTLOOK_LIST_MESSAGES": {
+      "toolkit": "outlook",
+      "properties": { "folder": "string", "top": "integer", "orderby": "array", "filter": "string" }
+    },
+    "GMAIL_REPLY_TO_THREAD": {
+      "toolkit": "gmail",
+      "required": ["thread_id", "message_body"],
+      "properties": { "thread_id": "string", "message_body": "string", "recipient_email": "string", "is_html": "boolean", "attachment": { "type": "object", "file_uploadable": true } }
+    },
+    "OUTLOOK_REPLY_EMAIL": {
+      "toolkit": "outlook",
+      "required": ["message_id", "comment"],
+      "properties": { "message_id": "string", "comment": "string" }
+    },
+    "GMAIL_SEND_EMAIL": {
+      "toolkit": "gmail",
+      "required": ["recipient_email", "subject", "body"],
+      "properties": { "recipient_email": "string", "subject": "string", "body": "string", "is_html": "boolean" }
+    },
+    "OUTLOOK_SEND_EMAIL": {
+      "toolkit": "outlook",
+      "required": ["to_email", "subject", "body"],
+      "properties": { "to_email": "string", "subject": "string", "body": "string", "is_html": "boolean" }
+    },
+    "OUTLOOK_LIST_EVENTS": {
+      "toolkit": "outlook",
+      "properties": { "top": "integer", "filter": "string" }
+    },
+    "GOOGLECALENDAR_EVENTS_LIST": {
+      "toolkit": "googlecalendar",
+      "properties": { "calendarId": "string", "timeMin": "string", "timeMax": "string", "maxResults": "integer" }
+    }
+  }
+}

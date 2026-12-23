@@ -1,0 +1,108 @@
+/* HeroUI Pro Code Block (ADR 19), measured on the live HeroUI docs: surface-secondary card, radius 16,
+   header row with a muted uppercase label and a 24 px ghost copy button, 13 px mono code with
+   leading-relaxed. Token colours are GitHub light / dark, the Shiki themes HeroUI uses.
+   Needs core/heroui.css (.button). */
+.code-block {
+  --code-k: #cf222e; --code-s: #0a3069; --code-c: #6e7781; --code-n: #0550ae; --code-f: #8250df; --code-v: #953800; --code-t: #116329; --code-a: #8250df;
+  display: flex; flex-direction: column; width: 100%; margin-block: calc(var(--spacing) * 2); overflow: clip;
+  border-radius: calc(var(--radius) * 2); background-color: var(--surface-secondary); color: var(--surface-secondary-foreground, var(--foreground));
+}
+:root:not([data-theme="light"]) .code-block {
+  --code-k: #ff7b72; --code-s: #a5d6ff; --code-c: #8b949e; --code-n: #79c0ff; --code-f: #d2a8ff; --code-v: #ffa657; --code-t: #7ee787; --code-a: #d2a8ff;
+}
+.code-block__header {
+  display: flex; align-items: center; justify-content: space-between; gap: calc(var(--spacing) * 2);
+  padding-inline: calc(var(--spacing) * 3); padding-top: calc(var(--spacing) * 2);
+}
+.code-block__header > [data-slot="code-block-language"] {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); text-transform: uppercase;
+}
+.code-block__copy-button.button--icon-only.button--sm { width: 24px; height: 24px; margin-inline-start: auto; border-radius: 9999px; color: var(--muted); }
+.code-block__copy-button { flex-shrink: 0; }
+@media (hover: hover) { .code-block__copy-button:hover, .code-block__copy-button[data-hovered="true"] { color: var(--foreground); } }
+.code-block__copy-button-icon-motion { position: relative; display: grid; place-items: center; width: calc(var(--spacing) * 3.5); height: calc(var(--spacing) * 3.5); }
+.code-block__copy-button-icon-motion > svg {
+  grid-area: 1 / 1; width: calc(var(--spacing) * 3.5); height: calc(var(--spacing) * 3.5); margin: 0;
+  transition: opacity .2s var(--ease-out), transform .2s var(--ease-out), filter .2s var(--ease-out);
+}
+.code-block__copy-button-icon-motion > svg:not([data-slot="copy-icon"]),
+.code-block__copy-button[data-copied] [data-slot="copy-icon"] { opacity: 0; transform: scale(.5); filter: blur(2px); }
+.code-block__copy-button[data-copied="true"] [data-slot="check-icon"],
+.code-block__copy-button[data-copied="false"] [data-slot="fail-icon"] { opacity: 1; transform: none; filter: none; }
+.code-block__copy-button[data-copied="true"] { color: var(--foreground); }
+.code-block__code {
+  width: 100%; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent;
+  font-size: 13px; line-height: 1.625;
+}
+.code-block__code pre { margin: 0; padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3); background: none; outline: none; white-space: pre; }
+.code-block__code pre:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); border-radius: calc(var(--radius) * 2); }
+.code-block__code code { padding: 0; background: none; color: inherit; font-family: var(--font-mono); font-size: inherit; }
+.code-block__code .line { padding-inline: 0; }
+.code-block .tok-k { color: var(--code-k); }
+.code-block .tok-s { color: var(--code-s); }
+.code-block .tok-c { color: var(--code-c); }
+.code-block .tok-n { color: var(--code-n); }
+.code-block .tok-f { color: var(--code-f); }
+.code-block .tok-v { color: var(--code-v); }
+.code-block .tok-t { color: var(--code-t); }
+.code-block .tok-a { color: var(--code-a); }
+
+/* Reduced motion: the icons swap without the cross-fade. */
+html[data-motion="reduce"] .code-block__copy-button-icon-motion > svg,
+[data-reduce-motion="true"] .code-block__copy-button-icon-motion > svg { transition: none; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .code-block__copy-button-icon-motion > svg { transition: none; } }
+
+/* Line numbers (more than 5 lines) and diffs (OrbitBot, step 6 phase 5). CSS counters keep the numbers out of
+   the copied text. The app's CSP blocks inline style attributes, so the digit count is an attribute. */
+.code-block__tools { display: flex; align-items: center; gap: calc(var(--spacing) * 1); }
+.code-block__wrap-button.button--sm { height: 24px; min-height: 24px; padding-inline: calc(var(--spacing) * 2); font-size: var(--text-xs); color: var(--muted); }
+.code-block__wrap-button[aria-pressed="true"] { color: var(--foreground); background-color: var(--default); }
+.code-block__code pre[data-numbers], .code-block__code pre[data-diff] { --digits: 2; }
+.code-block__code pre[data-digits="1"] { --digits: 1; }
+.code-block__code pre[data-digits="3"] { --digits: 3; }
+.code-block__code pre[data-digits="4"] { --digits: 4; }
+.code-block__code pre[data-numbers] code { counter-reset: line; }
+.code-block__code pre[data-numbers] .line, .code-block__code pre[data-diff] .line { display: inline-block; min-width: 100%; box-sizing: border-box; vertical-align: top; }
+.code-block__code pre[data-numbers] .line {
+  --gutter: calc(var(--digits) * 1ch + 2ch); padding-inline-start: var(--gutter); text-indent: calc(var(--gutter) * -1);
+}
+.code-block__code pre[data-numbers] .line::before {
+  counter-increment: line; content: counter(line); display: inline-block; width: calc(var(--digits) * 1ch); margin-inline-end: 2ch;
+  text-align: right; text-indent: 0; color: var(--muted); opacity: .7; user-select: none; -webkit-user-select: none;
+}
+.code-block__code pre[data-diff] code { display: inline-block; min-width: 100%; }
+/* +/- lines: a tint of the success / danger token behind the line and a bar at its start. */
+.code-block .line--add { background-color: var(--success-soft); box-shadow: inset 2px 0 0 var(--success); }
+.code-block .line--del { background-color: color-mix(in oklab, var(--danger) 12%, transparent); box-shadow: inset 2px 0 0 var(--danger); }
+.code-block .line--hunk { color: var(--code-f); background-color: var(--default); }
+.code-block .line--meta { color: var(--muted); font-weight: var(--font-weight-medium); }
+/* Wrap toggle: long lines wrap instead of scrolling sideways. */
+.code-block[data-wrap="true"] .code-block__code pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* No header (Markdown answers): the copy button floats in the top right corner and shows while the
+   pointer is over the block or the keyboard is in it; on a touch screen (no hover) it always shows, so a copy stays possible. */
+.code-block:has(> .code-block__tools--floating) { position: relative; }
+.code-block__tools--floating { position: absolute; top: calc(var(--spacing) * 1); right: calc(var(--spacing) * 1); }
+@media (hover: hover) {
+  .code-block__tools--floating > .button { opacity: 0; transition: opacity .15s var(--ease-out), color .15s var(--ease-out), background-color .15s var(--ease-out), box-shadow .15s var(--ease-out), transform .25s var(--ease-smooth); }
+  .code-block:is(:hover, :focus-within) > .code-block__tools--floating > .button,
+  .code-block__tools--floating > .code-block__copy-button[data-copied] { opacity: 1; }
+}
+html[data-motion="reduce"] .code-block__tools--floating > .button,
+[data-reduce-motion="true"] .code-block__tools--floating > .button { transition: none; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .code-block__tools--floating > .button { transition: none; } }
+/* Both floating buttons (copy, and wrap for long lines) sit on the block's own surface (--code-surface, set where the block gets
+   its colour), so they stay readable over a long first line instead of drawing over the code. Their fill (wrap on, and the
+   button's own hover and press fill from heroui.css) lies on top of that surface as an inset shadow, so it fades in and out like
+   every other button's fill (a gradient layer would snap); the focus ring stays in front of it. */
+.code-block__tools--floating > .button {
+  --code-button-fill: transparent; --code-button-ring: 0 0 #0000, 0 0 #0000;
+  background-color: var(--code-surface, var(--surface-secondary));
+  box-shadow: var(--code-button-ring), inset 0 0 0 100vmax var(--code-button-fill);
+}
+.code-block__tools--floating > .button:is(:focus-visible, [data-focus-visible="true"]) { --code-button-ring: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.code-block__tools--floating > .code-block__wrap-button[aria-pressed="true"] { --code-button-fill: var(--default); }
+@media (hover: hover) {
+  .code-block__tools--floating > .button:is(:hover, [data-hovered="true"]) { --code-button-fill: var(--button-bg-hover); }
+}
+.code-block__tools--floating > .button:is(:active, [data-pressed="true"]) { --code-button-fill: var(--button-bg-pressed); }

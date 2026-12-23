@@ -1,0 +1,194 @@
+/* THE question card (core/approval-card.js): classes, data attributes and CSS variables of the
+   HeroUI Pro Approval Card, drawn with the OrbitBot tokens (tokens.css) instead of Tailwind. */
+.approval-card {
+  --approval-card-color-duration: var(--orbit-dur);
+  --approval-card-color-ease: var(--orbit-ease);
+  --approval-card-swap-duration: calc(200ms * var(--orbit-tempo));
+  --approval-card-swap-ease: var(--orbit-ease-out);
+  --approval-card-swap-offset: 4px;
+  --approval-card-swap-blur: 2px;
+  --approval-card-step-duration: var(--approval-card-swap-duration);
+  --approval-card-step-ease: cubic-bezier(.77, 0, .175, 1);
+  --approval-card-reduced-duration: 120ms;
+  --approval-card-options-max-height: 346px;
+  --approval-card-fade-size: 24px;
+  --approval-card-control-size: 22px; /* the A/B/C letter badge before an option */
+  --approval-card-dot-answered: color-mix(in oklab, var(--text-tertiaer) 45%, transparent);
+  --approval-card-dot-size: 6px;
+  --approval-card-pill-width: 20px;
+  --approval-card-edge-size: 4px;
+  --approval-card-step-hit-size: 24px;
+  --approval-card-step-gap: 6px;
+  --approval-card-accent: var(--karte-primaer);
+  --approval-card-on-accent: var(--karte-auf-primaer);
+
+  position: relative; display: flex; flex-direction: column; gap: var(--karte-gap); width: 100%; max-width: var(--karte-breite);
+  padding: var(--karte-innen); border-radius: var(--radius-karte-gross); /* one inner spacing for every chat card (tokens.css) */ background: var(--flaeche-erhoeht);
+  color: var(--text-primaer); font: var(--t-text); letter-spacing: var(--ls);
+}
+.approval-card:after { content: ""; position: absolute; inset: 0; border: 1px solid var(--linie-fein); border-radius: inherit; pointer-events: none; }
+.approval-card[data-variant="secondary"] { background: var(--flaeche-glas); }
+.approval-card[data-variant="tertiary"] { background: var(--zustand-hover); }
+.approval-card[data-variant="transparent"] { background: transparent; }
+.approval-card[data-variant="transparent"]:after { border-color: transparent; }
+/* An answered card stays in its short form: the question, quiet, and what was chosen; the state sits in the corner. */
+.approval-card[data-sent] { gap: 4px; }
+.approval-card[data-sent] .approval-card__title { color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls); }
+.approval-card[data-sent] .approval-card__header { padding-right: 112px; }
+.approval-card[data-sent] .approval-card__footer { position: absolute; top: 15px; right: 18px; min-height: 22px; padding: 0; }
+.approval-card[data-sent] .approval-card__option:not([data-selected]) { display: none; opacity: var(--deckkraft-gedaempft); }
+.approval-card[data-sent] .approval-card__option-list { max-height: none; mask-image: none; } /* the hidden rows still count as a long list */
+.approval-card[data-sent] .approval-card__option { background: none; box-shadow: none; }
+.approval-card[data-sent] .approval-card__option-content { min-height: 0; padding: 4px 0; }
+.approval-card[data-sent] .approval-card__option-label { font: var(--t-chat-betont); letter-spacing: var(--ls); }
+.approval-card[data-sent] .approval-card__option-tag { display: none; }
+.approval-card[data-sent] .approval-card__custom-input { height: auto; padding: 4px 0; border-radius: 0; background: none; box-shadow: none; color: var(--text-primaer); font: var(--t-chat-betont); letter-spacing: var(--ls); }
+
+/* Header: the current question; the dismiss X sits in the top-end corner. */
+.approval-card__header { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.approval-card__title { flex: 1; min-width: 0; padding-top: 1px; color: var(--text-primaer); font: var(--t-chat-betont); letter-spacing: var(--ls); overflow-wrap: anywhere; }
+.approval-card__dismiss { margin: -3px -2px 0 0; } /* the look is .close.on-card */
+
+/* Content: options (radio or checkbox) and the typed answer. */
+.approval-card__content { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+/* Question cards (data-approval-card) are tighter: less air around the question, the options and the buttons. */
+.approval-card[data-approval-card] { gap: 8px; }
+.approval-card[data-approval-card] .approval-card__content { gap: 5px; }
+.approval-card__options { min-width: 0; }
+.approval-card__option-list {
+  /* No overscroll-behavior: contain. The card sits in the chat feed, and Chromium ends the scroll chain at a contained
+     box even when it has nothing to scroll, so the wheel over a question card stopped the whole chat. */
+  display: flex; flex-direction: column; gap: 6px; max-height: var(--approval-card-options-max-height); overflow-y: auto;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--approval-card-fade-size)), transparent);
+}
+.approval-card__option-list:not(:has(> :nth-child(7))) { mask-image: none; } /* the fade only where the list can scroll */
+/* An open question: the answers are plain rows on the card, no box and no lines; their letters stand under the first letter of the
+   question, and only the row under the pointer and the chosen one have a plate, which reaches a little out to both sides. */
+.approval-card:not([data-sent]) .approval-card__content:has(> .approval-card__options) { margin: 0 -10px; }
+.approval-card:not([data-sent]) .approval-card__option-list { gap: 2px; }
+.approval-card__option { position: relative; flex: none; border-radius: var(--radius-zeile); overflow: hidden; transition: background-color var(--approval-card-color-duration) var(--approval-card-color-ease); }
+.approval-card__option:has(.approval-card__option-content:hover:not(:disabled)) { background: var(--zustand-hover); }
+/* The chosen row lies in grey, as a chosen product does. The grey only fades, so letting go and picking again never jumps. */
+.approval-card__option:after { content: ""; position: absolute; inset: 0; background: var(--zustand-ausgewaehlt); opacity: 0; pointer-events: none; transition: opacity var(--approval-card-color-duration) var(--approval-card-color-ease); }
+.approval-card:not([data-sent]) .approval-card__option[data-selected]:after { opacity: 1; }
+.approval-card__option-content {
+  position: relative; z-index: 1; display: grid; grid-template-columns: var(--approval-card-control-size) minmax(0, 1fr); column-gap: 12px; align-items: start; width: 100%;
+  min-height: 42px; padding: 10px; border-radius: inherit; text-align: left; color: var(--text-primaer);
+}
+.approval-card__option-content:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: -2px; background: var(--zustand-hover); }
+.approval-card__option-content:disabled { cursor: default; opacity: 1; color: inherit; }
+.approval-card__option-control {
+  position: relative; display: grid; place-items: center; grid-row: 1 / span 2; width: var(--approval-card-control-size); height: var(--approval-card-control-size);
+  margin-top: calc((22px - var(--approval-card-control-size)) / 2); /* centred on the first label line */
+  border-radius: var(--radius-sm); box-shadow: inset 0 0 0 1px var(--linie-bedienelement); color: var(--text-sekundaer);
+}
+/* Picking only moves opacity and scale (no colour or shadow blend): the Orbi-coloured fill grows in from the middle,
+   then the white dot (radio) or the tick (checkbox) pops on top. Letting go is a little faster and has no delay. */
+.approval-card__option-control:after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--approval-card-accent);
+  opacity: 0; scale: .5; transition: opacity 100ms var(--orbit-ease-out), scale 140ms var(--orbit-ease-out);
+}
+.approval-card__option-control > svg, .approval-card__option-control:before { position: relative; z-index: 1; opacity: 0; scale: .3; transition: opacity calc(90ms * var(--orbit-tempo)) var(--orbit-ease-out), scale calc(120ms * var(--orbit-tempo)) var(--orbit-ease-out); }
+.approval-card__option-control svg { position: absolute; width: 12px; height: 12px; stroke-width: 3; }
+.approval-card__option-key { position: relative; z-index: 1; font: var(--t-mini-betont); letter-spacing: 0; transition: color var(--approval-card-color-duration) var(--approval-card-color-ease); }
+.approval-card__options[data-mode="single"] .approval-card__option-control svg { display: none; }
+/* One answer of several: a round, filled letter plaque (A, B, C); several answers keep the square box. */
+.approval-card__options[data-mode="single"] .approval-card__option-control { border-radius: 50%; box-shadow: none; background: var(--zustand-aktiv); }
+.approval-card__option[data-selected] :is(.approval-card__option-key, .approval-card__option-control) { color: var(--approval-card-on-accent); }
+.approval-card__options[data-mode="multiple"] .approval-card__option[data-selected] .approval-card__option-key { display: none; } /* a ticked row shows the tick instead of its letter */
+.approval-card__option[data-selected] .approval-card__option-control:after { opacity: 1; scale: 1; transition: opacity calc(120ms * var(--orbit-tempo)) var(--orbit-ease-out), scale calc(220ms * var(--orbit-tempo)) cubic-bezier(.34, 1.4, .64, 1); }
+.approval-card__option[data-selected] .approval-card__option-control > svg, .approval-card__option[data-selected] .approval-card__option-control:before { opacity: 1; scale: 1; transition: opacity calc(120ms * var(--orbit-tempo)) var(--orbit-ease-out) calc(60ms * var(--orbit-tempo)), scale calc(200ms * var(--orbit-tempo)) cubic-bezier(.34, 1.4, .64, 1) calc(60ms * var(--orbit-tempo)); }
+.approval-card__option-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
+.approval-card__option-label { font: var(--t-chat); letter-spacing: var(--ls); overflow-wrap: anywhere; }
+.approval-card__option-tag { flex: none; padding: 1px 7px; border-radius: var(--radius-voll); background: var(--zustand-aktiv); color: var(--text-sekundaer); font: var(--t-mini-betont); letter-spacing: var(--ls); white-space: nowrap; }
+.approval-card__option-description { grid-column: 2; color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); overflow-wrap: anywhere; }
+.approval-card__custom-input {
+  width: 100%; height: 42px; margin: 0; padding: 0 14px; border-radius: var(--radius-feld); background: var(--field-background); box-shadow: inset 0 0 0 1px var(--field-border);
+  color: var(--text-primaer); font: var(--t-text); letter-spacing: var(--ls);
+  transition: box-shadow var(--orbit-dur) var(--orbit-ease);
+}
+.approval-card:not([data-sent]) .approval-card__options + .approval-card__custom-input { width: auto; margin: 4px 10px 0; }
+.approval-card__custom-input::placeholder { color: var(--text-tertiaer); }
+.approval-card__custom-input:focus { outline: 0; box-shadow: inset 0 0 0 1px var(--fokus-eingabe); }
+.approval-card__custom-input:disabled { opacity: 1; color: var(--text-sekundaer); }
+
+/* Footer: step dots, "2/3", "N skipped", Skip and Continue. */
+.approval-card__footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 32px; padding: 4px 0 0; }
+.approval-card[data-approval-card] .approval-card__footer { padding-top: 3px; }
+/* A yes/no question (no options, no typed answer): question and buttons in one row when they fit. */
+.approval-card[data-approval-card]:not(:has(.approval-card__content)):not([data-summary]) { flex-flow: row wrap; align-items: center; gap: 8px 12px; padding: 14px 16px 14px 18px; }
+.approval-card[data-approval-card]:not(:has(.approval-card__content)):not([data-summary]) > .approval-card__header { flex: 1 1 200px; align-self: center; }
+.approval-card[data-approval-card]:not(:has(.approval-card__content)):not([data-summary]) > .approval-card__footer { flex: 0 1 auto; margin-left: auto; padding: 0; }
+/* In that row "Nein" already closes the question, so the X would only sit between the question and the buttons. */
+.approval-card[data-approval-card]:not(:has(.approval-card__content)):not([data-summary]):has(.approval-card__skip) .approval-card__dismiss { display: none; }
+.approval-card__steps { display: flex; align-items: center; gap: var(--approval-card-step-gap); }
+.approval-card__step {
+  position: relative; flex: none; width: var(--approval-card-dot-size); height: var(--approval-card-step-hit-size);
+  transition: width var(--approval-card-step-duration) var(--approval-card-step-ease);
+}
+.approval-card__step:before {
+  content: ""; position: absolute; left: 0; right: 0; top: 50%; height: var(--approval-card-dot-size); translate: 0 -50%;
+  border-radius: var(--radius-voll); background: var(--zustand-spur);
+  transition: background-color var(--approval-card-color-duration) var(--approval-card-color-ease);
+}
+.approval-card__step[data-answered]:before, .approval-card__step:hover:before { background: var(--approval-card-dot-answered); }
+.approval-card__step[data-current] { width: var(--approval-card-pill-width); }
+.approval-card__step[data-current]:before { background: var(--text-primaer); }
+.approval-card__step[data-edge] { width: var(--approval-card-edge-size); }
+.approval-card__step[data-edge]:before { height: var(--approval-card-edge-size); }
+.approval-card__step[data-hidden] { display: none; }
+.approval-card__step:focus-visible { outline: 0; }
+.approval-card__step:focus-visible:before { outline: 2px solid var(--fokus-ring); outline-offset: 2px; }
+.approval-card__steps[data-single], .approval-card__step-count[data-single] { display: none; }
+.approval-card__step-count { flex: none; color: var(--text-tertiaer); font: var(--t-klein); letter-spacing: var(--ls); font-variant-numeric: tabular-nums; }
+.approval-card__step-count-current { color: var(--text-sekundaer); }
+.approval-card__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.approval-card__skipped-count { flex: none; color: var(--text-tertiaer); font: var(--t-klein); letter-spacing: var(--ls); }
+.approval-card__skipped-count:not([data-last-step]), .approval-card__skipped-count[data-empty] { display: none; }
+.approval-card__actions { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
+/* The buttons stand at the end of the card, each as wide as its word needs; the way out ("Immer erlauben") keeps to the left of them. */
+.approval-card__actions > .btn { flex: none; min-width: 88px; min-height: 36px; justify-content: center; }
+.approval-card__actions > .btn.quiet { min-width: 0; }
+.approval-card[data-approval-card]:not(:has(.approval-card__content)) .approval-card__actions > .btn { flex: none; min-width: 52px; }
+.approval-card .btn { background: var(--zustand-aktiv); }
+.approval-card .btn:hover { background: var(--zustand-ausgewaehlt-hover); }
+.approval-card .btn.quiet { background: transparent; color: var(--text-sekundaer); }
+.approval-card .btn.quiet:hover { background: var(--zustand-ausgewaehlt); color: var(--text-primaer); }
+.approval-card .btn.primary { background: var(--approval-card-accent); color: var(--approval-card-on-accent); }
+.approval-card .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--approval-card-accent) 92%, black); }
+.approval-card .btn.danger { background: var(--status-gefahr-weich); }
+/* Continue keeps the width of its wider label, so Skip stays put when it turns into Send. */
+.approval-card__continue-label { display: inline-grid; }
+.approval-card__continue-label:after { content: attr(data-other); grid-area: 1 / 1; height: 0; overflow: hidden; visibility: hidden; }
+.approval-card__footer > .chat-result, .approval-card__footer > .chat-sequence { margin-left: auto; padding-right: 4px; }
+
+/* A new question rises in with a short blur. Reduced motion: a quick fade only (motion.css sets the rest to 0). */
+@keyframes approval-card-swap {
+  from { opacity: 0; transform: translateY(var(--approval-card-swap-offset)); filter: blur(var(--approval-card-swap-blur)); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+@keyframes approval-card-fade { from { opacity: 0; } to { opacity: 1; } }
+/* The card is re-rendered on a question change, so the new pill grows from a dot instead of a width transition. */
+@keyframes approval-card-pill { from { width: var(--approval-card-dot-size); } }
+.approval-card .approval-card__step[data-swapped] { animation: approval-card-pill var(--approval-card-step-duration) var(--approval-card-step-ease) both; }
+.approval-card :not(.approval-card__step)[data-swapped] { animation: approval-card-swap var(--approval-card-swap-duration) var(--approval-card-swap-ease) both; }
+@media (prefers-reduced-motion: reduce) {
+  .approval-card :not(.approval-card__step)[data-swapped] { animation: approval-card-fade var(--approval-card-reduced-duration) linear both; }
+  .approval-card .approval-card__step[data-swapped] { animation: none; }
+  .approval-card__step { transition: none; }
+  .approval-card__option-control:after, .approval-card__option-control:before, .approval-card__option-control > svg { scale: 1 !important; transition: opacity var(--approval-card-reduced-duration) linear !important; }
+}
+/* A phone is just wide enough for "Immer erlauben", "Ablehnen" and "Erlauben" on one line when they stand close. */
+@media (max-width: 480px) {
+  .approval-card__actions { flex-wrap: wrap-reverse; gap: 6px; }
+  .approval-card__actions > .btn { min-width: 0; }
+  .approval-card__actions > .btn.quiet { padding-inline: 8px; }
+}
+@media (hover: none) { .approval-card__option:has(.approval-card__option-content:hover) { background: none; } }
+
+/* A sent card of several questions: every question with its answer, a skipped one quiet. */
+.approval-card__summary { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.approval-card__summary-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.approval-card__summary-question { color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); overflow-wrap: anywhere; }
+.approval-card__summary-answer { font: var(--t-chat); letter-spacing: var(--ls); overflow-wrap: anywhere; }
+.approval-card__summary-answer[data-skipped] { color: var(--text-tertiaer); }

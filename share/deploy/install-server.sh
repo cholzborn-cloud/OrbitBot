@@ -1,0 +1,670 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    echo 'Usage: sudo share/deploy/install-server.sh <service-user> [--start] [--harden] [--caddy <domain>]' >&2
+    exit 2
+}
+
+# Works from a git checkout (builds the checked-out commit) or from the prebuilt server
+# bundle the Mac app uploads (bin/orbitbotd and bin/botctl next to share/).
+#
+# Two parts, so the Mac app's setup can go on after a few seconds:
+#   1. Foreground: service account, binaries, prompts, settings and the systemd unit.
+#      With --start the service starts at once and the long part runs in the background.
+#   2. Background (`--background`, the unit `orbitbot-setup`): system packages,
+#      Docker, the Orbis' sandbox image (programs and Linux desktop) and the speech model.
+#      Progress goes to DATA_DIR/setup.json, which `GET /api/setup` reports. When the unit ends, however
+#      it does, systemd calls `--stopped`, so a setup that was killed never stays "running".
+#
+# --harden is for a server OrbitBot sets up from scratch (the app's "new server" and "this Mac"
+# paths): firewall with only SSH open, automatic security updates, SSH password login off.
+# Routine updates and servers the user already ran before never pass it, so an update changes
+# nothing about how the server is reached.
+service_user=${1:-}
+[[ $service_user =~ ^[a-z_][a-z0-9_-]*$ && $service_user != root ]] || usage
+shift
+domain=
+start=0
+background=0
+stopped=0
+harden=0
+# The long part runs in a terminal and not in the unit.
+by_hand=${ORBITBOT_SETUP_BY_HAND:-0}
+while (( $# )); do
+    case $1 in
+        --start) start=1; shift ;;
+        --background) background=1; shift ;;
+        --stopped) stopped=1; shift ;;
+        --harden) harden=1; shift ;;
+        --caddy)
+            [[ ${2:-} =~ ^([A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*$ ]] || usage
+            domain=$2; shift 2 ;;
+        *) usage ;;
+    esac
+done
+if (( EUID != 0 )); then
+    echo 'Run this installer as root on Ubuntu 24.04 or newer.' >&2
+    exit 1
+fi
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+runtime=/opt/orbitbot
+env_file=/etc/orbitbot/orbitbot.env
+status_file=$runtime/data/setup.json
+# There until the background part is through.
+pending=/etc/orbitbot/setup-pending
+units=/etc/systemd/system
+prebuilt=0
+[[ -x $repo/bin/orbitbotd && -x $repo/bin/botctl ]] && prebuilt=1
+export DEBIAN_FRONTEND=noninteractive
+# The sandbox image, its build and speech input take 9.5 GB; Orbis' files come on top.
+need_mb=10000
+
+free_mb() { df -Pm /var/lib | awk 'NR == 2 { print $4 }'; }
+# A server that was just created still runs its own updates, and they lock apt: wait for them.
+apt_install() {
+    apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=5 -o Acquire::http::Timeout=30 \
+        -o Acquire::https::Timeout=30 install -y "$@"
+}
+# The timeout does not cover the lock of the package lists. apt only warns about a list that did not load, and
+# the installation then fails for want of packages: here that is an error. After a minute it is a warning
+# again: a source of the user that is gone for good must not stop the setup.
+apt_update() {
+    local try=0 mode=any
+    until apt-get -o APT::Update::Error-Mode=$mode -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+        -o Acquire::https::Timeout=30 update; do
+        (( ++try < 30 )) || return 1
+        (( try < 6 )) || mode=persistent-failure
+        sleep 10
+    done
+}
+
+# The server reaches a place the packages come from. An unusual setup (a proxy, a mirror list) that
+# cannot be checked here counts as online: apt then says itself what is wrong.
+online() {
+    local site host port checked=0
+    if [[ -n ${http_proxy:-} ]] || apt-config dump 2>/dev/null | grep -qiE '^Acquire::https?::Proxy .*"[^"]+"'; then
+        return 0
+    fi
+    # shellcheck disable=SC2016 # $(SITE) is a field of apt, not a command
+    while IFS= read -r site; do
+        [[ $site =~ ^(https?)://([A-Za-z0-9.-]+)(:([0-9]+))? ]] || continue
+        host=${BASH_REMATCH[2]} port=${BASH_REMATCH[4]}
+        [[ -n $port ]] || { [[ ${BASH_REMATCH[1]} == https ]] && port=443 || port=80; }
+        checked=1
+        # shellcheck disable=SC2016 # $1 and $2 are for the inner shell
+        timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$host" "$port" 2>/dev/null && return 0
+    done < <(apt-get indextargets --format '$(SITE)' 2>/dev/null | sort -u)
+    (( ! checked ))
+}
+
+# ---------------------------------------------------------------- background part
+
+# Writes the background progress for the app: state running|ready|done|failed.
+report() {
+    local state=$1 step=$2 text=$3 share=${4:-0} error=${5:-} unit=true
+    # Whom the server asks when it hears nothing more: systemd for the unit `orbitbot-setup` (which does this
+    # work, or will in a moment), the lock for a run by hand.
+    (( ! by_hand )) || unit=false
+    error=$(printf '%s' "$error" | tr -d '\042\134' | tr -c '[:print:]' ' ' | cut -c1-300)
+    # The data folder belongs to the service account, which could plant a link there. Write
+    # as that account, so a link can never make root overwrite another file.
+    # shellcheck disable=SC2016 # $1 is for the inner shell, not this one
+    printf '{"state":"%s","step":%s,"total":4,"text":"%s","share":%s,"error":"%s","updatedAt":%s,"unit":%s}\n' \
+        "$state" "$step" "$text" "$share" "$error" "$(date +%s)" "$unit" |
+        runuser -u "$service_user" -- sh -c \
+            'cat > "$1.tmp" && chmod 0644 "$1.tmp" && mv -f "$1.tmp" "$1"' _ "$status_file"
+}
+
+# One setup at a time. The lock ends with its process, however that ends. Fails when another one has it. The
+# service account may look whether it is held. Waits a moment, because that look takes the lock, too.
+setup_lock=/run/orbitbot-setup.lock
+take_lock() {
+    # Started over by setup_failed: still held by this process.
+    [[ -z ${ORBITBOT_SETUP_LOGS:-} ]] || return 0
+    exec 9>>"$setup_lock"
+    chown "root:$(id -gn "$service_user")" "$setup_lock"
+    chmod 0640 "$setup_lock"
+    flock --exclusive --wait 5 9
+}
+
+# One value of that file.
+reported() {
+    { runuser -u "$service_user" -- cat "$status_file" 2>/dev/null || true; } |
+        sed -nE "s/.*\"$1\":\"?([^\",}]*).*/\\1/p" | head -n 1
+}
+
+# The share of a build at Docker's "[k/n]" of a line, else nothing. Docker pads k ("[ 2/10]") and may
+# name the stage ("[stage-0  2/10]").
+build_share() {
+    local pattern='\[([A-Za-z0-9_.-]+ +| +)?([0-9]+)/([0-9]+)\]'
+    [[ $1 =~ $pattern ]] || return 0
+    awk -v d="${BASH_REMATCH[2]}" -v t="${BASH_REMATCH[3]}" 'BEGIN { if (t > 0) printf "%.2f", (d - 0.5) / t }'
+}
+
+# The kilobytes of a size apt prints: "512 B", "1,234 kB", "52.3 MB", "1.2 GB".
+kilobytes() {
+    local number=${1//,/} whole tenth=0
+    whole=${number%%.*}
+    [[ $number != *.* ]] || tenth=${number#*.} tenth=${tenth:0:1}
+    case $2 in
+        kB) echo "$whole" ;;
+        MB) echo $((whole * 1000 + tenth * 100)) ;;
+        GB) echo $((whole * 1000000 + tenth * 100000)) ;;
+        *) echo 0 ;;
+    esac
+}
+
+# Reads the output of a build and reports the share at every step, and inside a step at every package
+# apt has loaded: one step loads hundreds of MB. A step without packages says itself how far it is
+# ("::share 0.5"). Without a new share it still reports every 15 seconds, so the app knows that the build
+# goes on. A second try starts where the bar is.
+follow_build() {
+    local state=$1 step=$2 text=$3 beat=${4:-15} line part='' code share=${5:-0} next base=0 steps=1 need=0 got=0 last=$SECONDS
+    local package='^#[0-9]+ [0-9.]+ Get:[0-9]+ .*\[([0-9.,]+) (B|kB|MB|GB)\]$'
+    local mark='^#[0-9]+ [0-9.]+ ::share ([0-9.]+)$'
+    local total='^#[0-9]+ [0-9.]+ Need to get ([0-9.,]+) (B|kB|MB|GB)[ /]'
+    while :; do
+        code=0
+        IFS= read -r -t "$beat" line || code=$?
+        # Above 128 the time was up; the rest of the line comes later.
+        if (( code > 128 )); then
+            part+=$line
+            report "$state" "$step" "$text" "$share" || true
+            last=$SECONDS
+            continue
+        fi
+        (( code == 0 )) || break
+        line=$part$line part=''
+        printf '%s\n' "$line"
+        next=$(build_share "$line")
+        if [[ -n $next ]]; then
+            [[ $line =~ /([0-9]+)\] ]] && steps=${BASH_REMATCH[1]}
+            base=$next need=0 got=0
+        elif [[ $line =~ $total ]]; then
+            need=$(kilobytes "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}") got=0
+        elif [[ $line =~ $mark ]]; then
+            next=$(awk -v b="$base" -v r="${BASH_REMATCH[1]}" -v s="$steps" 'BEGIN { printf "%.2f", b + 0.9 * r / s }')
+        elif (( need > 0 )) && [[ $line =~ $package ]]; then
+            got=$((got + $(kilobytes "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}")))
+            next=$(awk -v b="$base" -v g="$got" -v n="$need" -v s="$steps" \
+                'BEGIN { r = g / n; if (r > 1) r = 1; printf "%.2f", b + 0.9 * r / s }')
+        fi
+        # Never back: a step may load two lists of packages.
+        if [[ -n $next ]] && awk -v a="$next" -v b="$share" 'BEGIN { exit !(a > b) }'; then
+            share=$next
+        elif (( SECONDS - last < beat )); then
+            continue
+        fi
+        report "$state" "$step" "$text" "$share" || true
+        last=$SECONDS
+    done
+}
+
+# Step 4 is speech input: the Orbis can work already, so the app must not wait for it.
+state_of() { (( $1 < 4 )) && echo running || echo ready; }
+
+# Builds one image and reports its progress. A build that fails starts again by itself; the finished layers
+# are still there.
+build_image() {
+    local tag=$1 context=$2 step=$3 text=$4 state
+    state=$(state_of "$step")
+    log_from=$(log_size)
+    # In this terminal and without the lock: a build that outlives a closed terminal for a moment is no setup.
+    until timeout --foreground 4h docker build --progress plain --tag "$tag" "$context" 2>&1 9>&- |
+        follow_build "$state" "$step" "$text" 15 "$(reported share)"; do
+        another_try || return 1
+        log_from=$(log_size)
+    done
+}
+
+# Says so while the server has no internet, and goes on by itself once it is there: apt alone would
+# try for minutes without a word.
+wait_for_internet() {
+    until online; do
+        report "$(state_of "$1")" "$1" 'Der Server hat gerade kein Internet. Sobald es da ist, geht es weiter' "$(reported share)"
+        sleep 5
+    done
+}
+
+# The log also has the tries before: only what came after `log_from` tells about this one.
+log_size() { wc -c < "$log" 2>/dev/null || echo 0; }
+this_try() { tail -c "+$((log_from + 1))" "$log" | tail -n 60; }
+
+# No second try helps then. What did not fit is gone again by now, so the log counts, too.
+disk_full() { (( $(free_mb) < 500 )) || grep -aqiE 'no space left on device|enough free space' <(this_try); }
+
+# After a failure: waits until a second try makes sense. Without internet as long as it takes, else twice for
+# a moment, because a line that dropped is often back before the step has failed. False when there is
+# nothing left to try.
+tries=${ORBITBOT_SETUP_TRIES:-0}
+another_try() {
+    sleep 1 # The log is written by another process.
+    ! disk_full || return 1
+    if ! online; then
+        wait_for_internet "$step"
+        return 0
+    fi
+    (( tries < 2 )) || return 1
+    tries=$((tries + 1))
+    report "$(state_of "$step")" "$step" 'Das hat nicht geklappt. OrbitBot versucht es gleich noch einmal' "$(reported share)"
+    sleep $((tries * 30))
+}
+
+# What a build that was cut off left behind. Only OrbitBot's own: its build folders, containers this
+# server asked something (their names carry its mark, sandbox.rs `query_name`) that never ran or
+# ended, and unnamed images with its label. Never another image or container.
+tidy_leftovers() {
+    local mark
+    mark=$(printf %s "$runtime/data" | md5sum | cut -c1-8)
+    find /tmp -maxdepth 1 -type d -user root -name 'orbitbot-sandbox.??????' -exec rm -rf -- {} + || true
+    timeout 60 docker ps -aq --filter "name=^orbitbot-query-$mark-" \
+        --filter status=created --filter status=exited --filter status=dead |
+        timeout 60 xargs -r docker rm -f || true
+    timeout 300 docker image prune -f --filter label=orbitbot.image || true
+}
+
+# Tries again or tells the app why the setup stopped, in words the user can do something with; the log has the
+# rest. On a full disk not even that can be written, so the unfinished build goes first.
+# shellcheck disable=SC2329 # the ERR trap calls it
+setup_failed() {
+    local error='Die Einrichtung ist mehrmals an derselben Stelle gescheitert. Versuche es später noch einmal. Einzelheiten stehen auf dem Server in /var/log/orbitbot-setup.log.'
+    # How apt, npm, curl, pip and Docker say that a download broke off.
+    local dropped='failed to fetch|unable to fetch|temporary failure|could not resolve|connection (reset|refused|timed out|failed)|timed? ?out|econnre|etimedout|eai_again|network is unreachable|unexpected eof|tls handshake|no such host'
+    if another_try; then
+        exec env ORBITBOT_SETUP_LOGS=1 ORBITBOT_SETUP_TRIES="$tries" ORBITBOT_SETUP_BY_HAND="$by_hand" \
+            /bin/bash "$repo/share/deploy/install-server.sh" "$service_user" --background
+    fi
+    if disk_full; then
+        (( $(free_mb) >= 500 )) || docker builder prune -af >/dev/null 2>&1 || true
+        error='Der Speicher des Servers ist voll.'
+    elif grep -aqiE "$dropped" <(this_try); then
+        error='Ein Download ist mehrmals abgebrochen. Prüfe die Internetverbindung des Servers und versuche es noch einmal.'
+    fi
+    report failed "$step" "$text" 0 "$error"
+}
+
+# The Orbis can work; only speech input is missing.
+speech_failed() {
+    rm -f "$pending"
+    report 'done' 4 'Spracheingabe einrichten' 1 'Die Spracheingabe konnte nicht installiert werden. Du kannst sie in den Einstellungen erneut installieren.'
+}
+
+# The setup was cut off and does not go on by itself.
+give_up() {
+    local step text
+    if [[ $(reported state) == ready ]]; then
+        speech_failed
+        return
+    fi
+    step=$(reported step) text=$(reported text)
+    report failed "${step:-0}" "$text" 0 'Die Einrichtung wurde auf dem Server abgebrochen. Versuche es noch einmal.'
+}
+
+# systemd calls this whenever the unit has ended: killed or out of memory, the script itself can say nothing.
+setup_stopped() {
+    [[ -e $pending && $(reported state) =~ ^(running|ready)$ ]] || return 0
+    case ${SERVICE_RESULT:-} in
+        signal | core-dump | oom-kill | timeout | watchdog) return 0 ;; # Restart= starts it again.
+    esac
+    # Goes on at the next boot.
+    [[ $(systemctl is-system-running 2>/dev/null || true) != stopping ]] || return 0
+    # A run by hand is at work: the news is its own.
+    take_lock || return 0
+    give_up
+}
+
+run_background() {
+    local log=/var/log/orbitbot-setup.log log_from step=0 text=''
+    log_from=$(log_size)
+    # Started over by setup_failed, the output already goes there.
+    [[ -n ${ORBITBOT_SETUP_LOGS:-} ]] || exec > >(exec 9>&-; tee -a "$log") 2>&1
+    set -o errtrace
+    trap setup_failed ERR
+
+    step=1; text='Systempakete installieren'
+    report running "$step" "$text"
+    wait_for_internet "$step"
+    report running "$step" "$text"
+    # Killed in the middle of a package, dpkg refuses everything until this is done.
+    dpkg --force-confdef --force-confold --configure -a || true
+    apt_update
+    apt_install ca-certificates curl openssh-client
+
+    step=2; text='Docker einrichten'
+    report running "$step" "$text"
+    if ! command -v docker >/dev/null; then
+        apt_install docker.io
+        # BuildKit for the images; the package name differs between releases.
+        apt_install docker-buildx || apt_install docker-buildx-plugin || true
+    fi
+    systemctl enable --now docker.service
+
+    tries=0
+    step=3; text='Programme und Linux-Desktop für die Orbis laden'
+    report running "$step" "$text"
+    tidy_leftovers
+    local context
+    context=$(mktemp -d /tmp/orbitbot-sandbox.XXXXXX)
+    cp -r "$repo/share/deploy/sandbox/." "$context/"
+    install -m 0755 /usr/local/bin/botctl "$context/botctl"
+    build_image orbitbot-sandbox:latest "$context" "$step" "$text"
+    rm -rf -- "$context"
+    # The Orbis can work now; speech input follows.
+    report ready "$step" "$text" 1
+
+    tries=0
+    step=4; text='Spracheingabe einrichten'
+    report ready "$step" "$text"
+    if [[ -f $repo/share/deploy/speech/Dockerfile ]] &&
+        ! build_image orbitbot-speech "$repo/share/deploy/speech" "$step" "$text"; then
+        trap - ERR
+        speech_failed
+        return 0
+    fi
+    trap - ERR
+    rm -f "$pending"
+    report 'done' "$step" 'Fertig' 1
+}
+
+if (( stopped )); then
+    setup_stopped
+    exit 0
+fi
+if (( background )); then
+    if ! take_lock; then
+        echo 'Another setup of OrbitBot is running.' >&2
+        exit 0
+    fi
+    # systemd starts a setup that was killed again. Killed every time, it stops here; the button in the app
+    # (a start by hand) counts from the beginning.
+    restarts=$(systemctl show --property NRestarts --value orbitbot-setup.service 2>/dev/null || true)
+    if (( ! by_hand && ${restarts:-0} > 2 )); then
+        give_up
+        exit 1
+    fi
+    run_background
+    exit 0
+fi
+
+# ---------------------------------------------------------------- foreground part
+
+# The last PORT line, read like systemd's EnvironmentFile: spaces and one pair of quotes go.
+env_port() {
+    { sed -n 's/^[[:space:]]*PORT[[:space:]]*=//p' "$env_file" 2>/dev/null || true; } | tail -n 1 |
+        sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
+
+# Ends the installation. The Mac app shows the first text (German; `apps/macos/ui/i18n.js` has the
+# English one), the second is for a terminal.
+fail() {
+    echo "::orbitbot-error $1"
+    echo "$2" >&2
+    exit 1
+}
+
+# Two things no second try can fix are checked before anything changes on the server.
+own_port=$(env_port)
+own_port=${own_port:-7420}
+port_owner=$(ss -ltnpH "sport = :$own_port" | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -n 1)
+if [[ -n $port_owner && $port_owner != orbitbotd ]]; then
+    fail "Port $own_port wird auf dem Server schon von einem anderen Programm benutzt ($port_owner). Beende es zuerst." \
+        "Port $own_port is already used by \"$port_owner\" on this server. Stop that program first."
+fi
+if [[ ! -e $env_file ]] && (( $(free_mb) < need_mb )); then
+    free_gb=$(( $(free_mb) / 1000 ))
+    fail "Auf dem Server sind nur $free_gb GB frei. OrbitBot braucht $((need_mb / 1000)) GB." \
+        "The server has $free_gb GB of free disk space. OrbitBot needs $((need_mb / 1000)) GB."
+fi
+
+# Progress lines for the Mac app's setup: "::orbitbot-step <n>/<total> <text>".
+step() { echo "::orbitbot-step $1/3 $2"; }
+
+if (( ! prebuilt )); then
+    apt_update
+    apt_install build-essential ca-certificates curl git libsqlite3-dev libssl-dev musl-tools openssh-client pkg-config rustup
+fi
+
+step 1 'OrbitBot installieren'
+# The unit's SupplementaryGroups=docker needs the group before Docker is installed.
+getent group docker >/dev/null || groupadd --system docker
+if ! id "$service_user" >/dev/null 2>&1; then
+    useradd --create-home --shell /bin/bash "$service_user"
+    # Remember that this installer made the account, so the uninstaller never deletes an
+    # account (and its home folder) that existed before.
+    install -d -m 0755 /etc/orbitbot
+    printf '%s\n' "$service_user" > /etc/orbitbot/created-user
+fi
+IFS=: read -r _ _ uid _ _ service_home _ < <(getent passwd "$service_user")
+if [[ $uid == 0 || ! $service_home =~ ^/[a-zA-Z0-9_/-]+$ ]]; then
+    echo 'Use a non-root account with a standard home directory path.' >&2
+    exit 1
+fi
+# Note when the installer is the one that gives the account Docker access, so the
+# uninstaller takes back only that and not a membership that was there before.
+if ! id -nG "$service_user" | tr ' ' '\n' | grep -qx docker; then
+    install -d -m 0755 /etc/orbitbot
+    : > /etc/orbitbot/added-docker-group
+fi
+usermod -a -G docker "$service_user"
+
+staging=$(mktemp -d /tmp/orbitbot-install.XXXXXX)
+trap 'rm -rf -- "$staging" "${build_dir:-}"' EXIT
+if (( prebuilt )); then
+    orbitbotd=$repo/bin/orbitbotd
+    botctl=$repo/bin/botctl
+    prompts_source=$repo/share/prompts
+else
+    # Build the checked-out commit without giving the service account access to the private clone.
+    git_repo=(git -c "safe.directory=$repo" -C "$repo")
+    revision=$("${git_repo[@]}" rev-parse HEAD)
+    build_dir=$(mktemp -d /tmp/orbitbot-build.XXXXXX)
+    musl_target=$(uname -m)-unknown-linux-musl
+    chown "$service_user" "$build_dir"
+    "${git_repo[@]}" archive "$revision" > "$staging/source.tar"
+    runuser -u "$service_user" -- tar -xf - -C "$build_dir" < "$staging/source.tar"
+    tar -xf "$staging/source.tar" -C "$staging" share/prompts
+    (
+        cd "$build_dir"
+        runuser -u "$service_user" -- env HOME="$service_home" /usr/bin/rustup toolchain install stable --profile minimal
+        runuser -u "$service_user" -- env HOME="$service_home" /usr/bin/rustup target add --toolchain stable "$musl_target"
+        runuser -u "$service_user" -- env HOME="$service_home" /usr/bin/cargo +stable build --release --locked --bin orbitbotd
+        # Static botctl: the sandbox image's older glibc must not matter.
+        runuser -u "$service_user" -- env HOME="$service_home" /usr/bin/cargo +stable build --release --locked --target "$musl_target" --bin botctl
+    )
+    orbitbotd=$build_dir/target/release/orbitbotd
+    botctl=$build_dir/target/$musl_target/release/botctl
+    prompts_source=$staging/share/prompts
+fi
+# Replace running binaries by renaming, so an update never hits "text file busy".
+for binary in "$orbitbotd" "$botctl"; do
+    install -m 0755 "$binary" "/usr/local/bin/.$(basename "$binary").new"
+    mv -f "/usr/local/bin/.$(basename "$binary").new" "/usr/local/bin/$(basename "$binary")"
+done
+install -d -m 0755 "$runtime"
+install -d -m 0700 -o "$service_user" "$runtime/data" "$runtime/workspace"
+rm -rf -- "$runtime/prompts"
+cp -r "$prompts_source" "$runtime/prompts"
+chmod -R u=rwX,go=rX "$runtime/prompts"
+
+step 2 'Dienst einrichten'
+install -d -m 0755 /etc/orbitbot
+if [[ ! -e $env_file ]]; then
+    install -m 0600 "$repo/.env.example" "$env_file"
+    sed -i 's/^COMPUTER=local$/COMPUTER=docker/' "$env_file"
+    sed -i 's|^PROMPTS_DIR=./share/prompts$|PROMPTS_DIR=./prompts|' "$env_file"
+fi
+chown root:root "$env_file"
+chmod 0600 "$env_file"
+
+sed -e "s|@SERVICE_USER@|$service_user|g" -e "s|@SERVICE_HOME@|$service_home|g" \
+    "$repo/share/deploy/orbitbotd.service" > "$staging/orbitbotd.service"
+install -m 0644 "$staging/orbitbotd.service" /etc/systemd/system/orbitbotd.service
+systemctl daemon-reload
+systemctl enable orbitbotd.service
+
+# The Mac app forwards its bridge socket to /run/orbitbot/mac/<mac-id>.sock (ADR 9). Only
+# the service account may enter the folder (0700). The app connects as root, so sshd must
+# create the socket as 0666 (StreamLocalBindMask 0111, else 0600 root: unusable for the
+# service); the private folder is what keeps other accounts out. A reconnect replaces a
+# stale socket (StreamLocalBindUnlink). A sleeping or offline Mac sends no goodbye: without
+# ClientAlive sshd (default 0) keeps the dead session and its socket, so it drops the root
+# tunnel after 3 unanswered probes of 30 s.
+cat > "$staging/orbitbot-tmpfiles.conf" <<EOF
+d /run/orbitbot 0700 $service_user $service_user -
+d /run/orbitbot/mac 0700 $service_user $service_user -
+EOF
+install -m 0644 "$staging/orbitbot-tmpfiles.conf" /etc/tmpfiles.d/orbitbot.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/orbitbot.conf
+if [[ -d /etc/ssh/sshd_config.d ]]; then
+    # Only the root login (the Mac app's tunnel) gets world-connectable sockets, not every account.
+    printf 'StreamLocalBindUnlink yes\nMatch User root\n    StreamLocalBindMask 0111\n    ClientAliveInterval 30\n    ClientAliveCountMax 3\n' > "$staging/orbitbot-sshd.conf"
+    install -m 0644 "$staging/orbitbot-sshd.conf" /etc/ssh/sshd_config.d/orbitbot.conf
+    if ! sshd -t; then
+        rm -f /etc/ssh/sshd_config.d/orbitbot.conf
+        fail 'Der SSH-Dienst des Servers nimmt die Einstellungen von OrbitBot nicht an.' \
+            'sshd rejected the OrbitBot settings; they were removed again.'
+    fi
+    # Reload keeps open SSH sessions, including the one running this installer.
+    systemctl reload ssh || systemctl reload sshd
+else
+    echo 'No /etc/ssh/sshd_config.d: add StreamLocalBindUnlink yes, StreamLocalBindMask 0111, ClientAliveInterval 30 and ClientAliveCountMax 3 to sshd_config.' >&2
+fi
+
+harden_server() {
+    # A fresh cloud image may have no package lists yet; both packages are usually preinstalled.
+    apt_install ufw unattended-upgrades || { apt_update && apt_install ufw unattended-upgrades; }
+    # Automatic security updates; needrestart (below) keeps them from restarting orbitbotd.
+    printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' \
+        > "$staging/20auto-upgrades"
+    install -m 0644 "$staging/20auto-upgrades" /etc/apt/apt.conf.d/20auto-upgrades
+    # orbitbotd listens on loopback and is reached through the SSH tunnel: only SSH stays open.
+    # SSH is allowed before the firewall goes on, so the session running this cannot drop.
+    ufw allow OpenSSH
+    # OpenSSH means port 22; a server on another SSH port must keep that one too.
+    for port in $(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }'); do
+        ufw allow "$port/tcp"
+    done
+    ufw --force enable
+    # Password login off only once a key can log in, or nobody could reach the server again.
+    if [[ -s /root/.ssh/authorized_keys ]]; then
+        printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > "$staging/orbitbot-harden.conf"
+        # 00- sorts before cloud-init's 50-cloud-init.conf, and sshd keeps the first value it reads.
+        install -m 0644 "$staging/orbitbot-harden.conf" /etc/ssh/sshd_config.d/00-orbitbot-harden.conf
+        if ! sshd -t; then
+            rm -f /etc/ssh/sshd_config.d/00-orbitbot-harden.conf
+            echo 'sshd rejected the hardening; password login stays on.' >&2
+        else
+            systemctl reload ssh || systemctl reload sshd
+        fi
+    else
+        echo 'No SSH key for root yet: password login stays on.' >&2
+    fi
+}
+if (( harden )); then
+    harden_server
+fi
+
+# Ubuntu's nightly updates restart services through needrestart. A restart aborts running Orbis,
+# so OrbitBot is left out; it restarts with the next OrbitBot update.
+if [[ -d /etc/needrestart/conf.d ]]; then
+    # shellcheck disable=SC2016 # $nrconf is Perl, not a shell variable
+    printf '%s\n' '$nrconf{override_rc}{qr(^orbitbot(d|-setup)\.service$)} = 0;' > "$staging/orbitbot-needrestart.conf"
+    install -m 0644 "$staging/orbitbot-needrestart.conf" /etc/needrestart/conf.d/orbitbot.conf
+fi
+
+if [[ -n $domain ]]; then
+    apt_install caddy
+    sed "s|<domain>|$domain|g" "$repo/share/deploy/Caddyfile.example" > "$staging/Caddyfile"
+    caddy validate --config "$staging/Caddyfile" --adapter caddyfile
+    install -m 0644 "$staging/Caddyfile" /etc/caddy/orbitbot.Caddyfile
+    echo 'Caddy config staged at /etc/caddy/orbitbot.Caddyfile. Set AUTH_PASSWORD before activating it.'
+fi
+
+# The background part as a unit that goes on until it is through: it is still pending after a failure, and
+# "Try again" in the app starts it. An installation by hand needs it, too, before its long part can fail.
+plan_setup() {
+    # Stopped for the new one: that is no end the app should hear of.
+    rm -f "$pending"
+    systemctl stop orbitbot-setup.path orbitbot-setup.service 2>/dev/null || true
+    # A unit on disk, not a transient one: when the server or the Mac with the VM restarts
+    # in the middle, the setup goes on at the next boot instead of standing still for good.
+    cat > "$units/orbitbot-setup.service" <<EOF
+[Unit]
+Description=OrbitBot background setup
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=$pending
+
+[Service]
+Type=exec
+ExecStart=/bin/bash "$repo/share/deploy/install-server.sh" $service_user --background
+ExecStopPost=/bin/bash "$repo/share/deploy/install-server.sh" $service_user --stopped
+# Killed (out of memory), not failed: a failure is the script's own to report.
+Restart=on-abnormal
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    # A setup that failed starts again when the app asks: the server has no root rights, it only
+    # writes this file (`POST /api/setup/retry`); the file also tells it that a unit waits for that.
+    # A finished setup is not repeated (the condition).
+    cat > "$units/orbitbot-setup.path" <<EOF
+[Unit]
+Description=OrbitBot setup, asked for again in the app
+
+[Path]
+PathChanged=$runtime/data/setup-retry
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    runuser -u "$service_user" -- touch "$runtime/data/setup-retry"
+    : > "$pending"
+    systemctl daemon-reload
+    systemctl enable --quiet orbitbot-setup.service orbitbot-setup.path
+}
+
+if (( ! start )); then
+    # Manual installation: the long part runs here, then the operator starts the service.
+    by_hand=1
+    plan_setup
+    if ! take_lock; then
+        echo 'Another setup of OrbitBot is running. Wait for it, then run this again.' >&2
+        exit 1
+    fi
+    systemctl start orbitbot-setup.path
+    run_background
+    echo "Set options in $env_file, then start or restart orbitbotd.service."
+    exit 0
+fi
+
+step 3 'OrbitBot starten'
+report running 0 'Einrichtung startet'
+systemctl restart orbitbotd.service
+# Not earlier: harden_server uses the same name for the SSH ports.
+port=$(env_port)
+healthy() {
+    # Bash's own TCP client: a fresh server may not have curl yet.
+    exec 3<>"/dev/tcp/127.0.0.1/${port:-7420}" || return 1
+    printf 'GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3
+    # A server that accepts the connection but never answers must not hang the installer.
+    timeout 5 grep -q '"ok":true' <&3
+    local found=$?
+    exec 3>&-
+    return $found
+}
+for _ in $(seq 1 60); do
+    if healthy 2>/dev/null; then
+        plan_setup
+        systemctl start orbitbot-setup.service orbitbot-setup.path
+        echo '::orbitbot-done'
+        exit 0
+    fi
+    sleep 1
+done
+journalctl -u orbitbotd.service -n 30 --no-pager >&2 || true
+reason=$(journalctl -u orbitbotd.service -n 30 --no-pager -o cat | grep '^ERROR ' | tail -n 1 | cut -c1-300) || true
+fail "OrbitBot antwortet nach dem Start nicht${reason:+ ($reason)}." "OrbitBot did not answer after the start. $reason"

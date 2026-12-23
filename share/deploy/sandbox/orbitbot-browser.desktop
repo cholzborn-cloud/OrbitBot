@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Browser
+Comment=Im Internet surfen
+Exec=orbitbot-browser %U
+Icon=web-browser
+Terminal=false
+Categories=Network;WebBrowser;

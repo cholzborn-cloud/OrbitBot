@@ -1,0 +1,310 @@
+//! The approval modes (ADR 33) through the real routes: the pre-tool hook, `botctl plugin run`,
+//! the app bridge and the creation of Orbis. The reviewer is the fake Claude Code.
+
+mod common;
+
+use common::{Server, wait_for};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+fn id(bot: &Value) -> String {
+    bot["id"].as_str().unwrap().to_string()
+}
+
+fn server() -> (Server, String) {
+    let server = Server::start_ready(30);
+    server.write_control("claude.signedin", "");
+    let primary = id(&server.primary());
+    (server, primary)
+}
+
+fn set_mode(server: &Server, bot: &str, mode: &str) {
+    let r = server.patch(&format!("/api/bots/{bot}"), json!({ "approvalMode": mode }));
+    assert_eq!(r.status, 200, "{r:?}");
+}
+
+/// Runs `lines` as a shell script of the Orbi's turn and returns one "exit|output" per call.
+fn script(server: &Server, bot: &str, name: &str, calls: &[String]) {
+    let mut text = String::from(
+        "r() { out=$(\"$@\" 2>&1); printf '%s|%s\\n' \"$?\" \"$(printf '%s' \"$out\" | tr '\\n' ' ')\"; }\n",
+    );
+    for call in calls {
+        text.push_str(&format!("r {call}\n"));
+    }
+    server.write_control(&format!("{name}.sh"), &text);
+    server.send_text(bot, &format!("job:relayscript:{name}:silent"));
+}
+
+fn lines(server: &Server, bot: &str, name: &str, count: usize) -> Vec<String> {
+    wait_for("the calls", Duration::from_secs(40), || {
+        let out = server.control(&format!("{bot}.{name}"));
+        (out.lines().count() >= count).then(|| out.lines().map(String::from).collect())
+    })
+}
+
+fn hook(tool: &str, input: Value) -> String {
+    let call = json!({ "tool_name": tool, "tool_input": input }).to_string();
+    format!("sh -c 'printf %s \"$0\" | botctl check-tool' '{call}'")
+}
+
+fn delete(folder: &str) -> String {
+    // `\n` stays inside the JSON string: the shell command has two lines.
+    hook(
+        "Bash",
+        json!({ "command": format!("# warum: Der alte Bau wird ersetzt.\nrm -rf {folder}") }),
+    )
+}
+
+fn pending_card(server: &Server, bot: &str) -> i64 {
+    wait_for("a card", Duration::from_secs(40), || {
+        server
+            .get("/api/approvals")
+            .body
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["botId"] == bot && x["status"] == "pending")
+            .and_then(|x| x["id"].as_i64())
+    })
+}
+
+fn deny(server: &Server, card: i64) {
+    let r = server.post(
+        &format!("/api/approvals/{card}"),
+        json!({"decision": "deny"}),
+    );
+    assert_eq!(r.status, 200, "{r:?}");
+}
+
+#[test]
+fn the_hook_asks_the_reviewer_and_stops_one_that_hangs() {
+    let (server, a) = server();
+    script(&server, &a, "allow", &[delete("old/a")]);
+    let out = lines(&server, &a, "allow", 1);
+    assert!(out[0].starts_with("0|"), "{out:?}");
+    let prompt = server.control("review.prompt");
+    assert!(
+        prompt.contains("rm -rf old/a"),
+        "out={out:?} prompt={prompt}"
+    );
+    server.wait_idle(&a);
+
+    server.write_control("review.answer", "ask");
+    script(&server, &a, "ask", &[delete("old/b")]);
+    deny(&server, pending_card(&server, &a));
+    let out = lines(&server, &a, "ask", 1);
+    assert!(out[0].starts_with("2|"), "{out:?}");
+    server.wait_idle(&a);
+
+    server.write_control("review.hang", "");
+    script(&server, &a, "hang", &[delete("old/c")]);
+    let card = pending_card(&server, &a);
+    let pid = server.wait_control("review.pid");
+    wait_for(
+        "the hanging reviewer to be gone",
+        Duration::from_secs(5),
+        || {
+            let alive = std::process::Command::new("kill")
+                .args(["-0", pid.trim()])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            (!alive.success()).then_some(())
+        },
+    );
+    deny(&server, card);
+    lines(&server, &a, "hang", 1);
+}
+
+#[test]
+fn a_deletion_without_a_reason_passes_when_the_mode_allows_it() {
+    let (server, a) = server();
+    let call = hook("Bash", json!({ "command": "rm -rf old/stuff" }));
+    script(&server, &a, "why", std::slice::from_ref(&call));
+    let out = lines(&server, &a, "why", 1);
+    assert!(out[0].starts_with("0|"), "{out:?}");
+    server.wait_idle(&a);
+    // The reviewer says no: now the reason is wanted for the card.
+    server.write_control("review.answer", "ask");
+    script(
+        &server,
+        &a,
+        "why2",
+        &[hook("Bash", json!({ "command": "rm -rf other" }))],
+    );
+    let out = lines(&server, &a, "why2", 1);
+    assert!(
+        out[0].starts_with("2|") && out[0].contains("warum"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_mail_goes_out_by_mode_but_a_reply_to_a_mail_stays_a_draft() {
+    let (server, a) = server();
+    set_mode(&server, &a, "all");
+    let body = "wir sehen uns am Montag";
+    let reply =
+        json!({"thread_id": "t1", "recipient_email": "x@example.com", "message_body": body});
+    let outlook = json!({"message_id": "m1", "comment": body});
+    let mail = json!({"recipient_email": "x@example.com", "subject": "Hallo", "body": body});
+    let run = |tool: &str, args: &Value| format!("botctl plugin run {tool} --json '{args}'");
+    script(
+        &server,
+        &a,
+        "plugins",
+        &[
+            run("GMAIL_REPLY_TO_THREAD", &reply),
+            run("OUTLOOK_REPLY_EMAIL", &outlook),
+            run("GMAIL_SEND_EMAIL", &mail),
+            hook("mcp__composio__GMAIL_REPLY_TO_THREAD", reply.clone()),
+            hook("mcp__composio__OUTLOOK_REPLY_EMAIL", outlook.clone()),
+            hook("mcp__composio__GMAIL_SEND_EMAIL", mail.clone()),
+        ],
+    );
+    let out = lines(&server, &a, "plugins", 6);
+    for line in &out[0..2] {
+        assert!(line.contains("Entwurf"), "{out:?}");
+    }
+    // Allowed by the mode: it runs, and fails only because no account is connected here.
+    assert!(!out[2].contains("Entwurf"), "{out:?}");
+    for line in &out[3..5] {
+        assert!(
+            line.starts_with("2|") && line.contains("Entwurf"),
+            "{out:?}"
+        );
+    }
+    assert!(out[5].starts_with("0|"), "{out:?}");
+}
+
+#[test]
+fn the_app_bridge_follows_the_mode() {
+    let (server, a) = server();
+    let b = id(&server.create_bot("Bea"));
+    server.wait_idle(&b);
+    let clear = format!("botctl app DELETE /bots/{b}/messages");
+    script(&server, &a, "clear", std::slice::from_ref(&clear));
+    let out = lines(&server, &a, "clear", 1);
+    assert!(out[0].starts_with("0|"), "{out:?}");
+    server.wait_idle(&a);
+    server.write_control("review.answer", "ask");
+    script(
+        &server,
+        &a,
+        "clear2",
+        &[format!("botctl app DELETE /bots/{b}/messages?again=1")],
+    );
+    deny(&server, pending_card(&server, &a));
+    let out = lines(&server, &a, "clear2", 1);
+    assert!(!out[0].starts_with("0|"), "{out:?}");
+}
+
+#[test]
+fn botctl_approve_follows_the_mode() {
+    let (server, a) = server();
+    let call = |what: &str| format!("botctl approve --reason loeschen '{what}'");
+    script(&server, &a, "approve", &[call("Alten Bau entfernen")]);
+    let out = lines(&server, &a, "approve", 1);
+    assert!(
+        out[0].starts_with("0|") && out[0].contains("Erlaubt"),
+        "{out:?}"
+    );
+    assert!(server.control("review.prompt").contains("Alten Bau"));
+    server.wait_idle(&a);
+    set_mode(&server, &a, "all");
+    script(&server, &a, "approve2", &[call("Alte Kopie entfernen")]);
+    let out = lines(&server, &a, "approve2", 1);
+    assert!(
+        out[0].starts_with("0|") && out[0].contains("Erlaubt"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_new_orbi_of_an_orbi_is_never_freer_than_its_creator() {
+    let (server, a) = server();
+    set_mode(&server, &a, "ask");
+    script(
+        &server,
+        &a,
+        "make",
+        &[
+            "botctl orbi add Kind1 Helfen".into(),
+            "botctl app POST /bots '{\"name\":\"Kind2\"}'".into(),
+        ],
+    );
+    lines(&server, &a, "make", 2);
+    for name in ["Kind1", "Kind2"] {
+        let bot = server
+            .bots()
+            .into_iter()
+            .find(|b| b["name"] == name)
+            .unwrap();
+        assert_eq!(bot["approvalMode"], "ask", "{name}");
+    }
+}
+
+#[test]
+fn a_resumed_session_learns_a_changed_mode() {
+    let (server, a) = server();
+    server.send_text(&a, "job:reply:eins");
+    server.wait_message(&a, "eins", Duration::from_secs(20));
+    server.wait_idle(&a);
+    set_mode(&server, &a, "ask");
+    server.send_text(&a, "job:reply:zwei");
+    server.wait_message(&a, "zwei", Duration::from_secs(20));
+    let prompts = server.prompts(&a);
+    let last = prompts
+        .rsplit("\n---\n")
+        .find(|p| p.contains("zwei"))
+        .unwrap();
+    assert!(last.contains("Freigabe-Modus jetzt: Nachfragen"), "{last}");
+}
+
+#[test]
+fn the_reviewers_model_is_chosen_once_for_several_reviews() {
+    let (server, a) = server();
+    script(&server, &a, "one", &[delete("old/1")]);
+    lines(&server, &a, "one", 1);
+    server.wait_idle(&a);
+    let before = server.control("auth.calls").lines().count();
+    script(&server, &a, "two", &[delete("old/2")]);
+    lines(&server, &a, "two", 1);
+    server.wait_idle(&a);
+    assert_eq!(server.control("auth.calls").lines().count(), before);
+}
+
+/// `botctl orbi remove` is the same deletion as `botctl app DELETE /bots/{id}`: the same card,
+/// decided by the mode (ADR 33).
+#[test]
+fn removing_an_orbi_asks_like_the_app_bridge() {
+    let (server, a) = server();
+    let b = id(&server.create_bot("Bea"));
+    server.wait_idle(&b);
+    let remove = |server: &Server| {
+        let version = server.bot(&b)["version"].as_i64().unwrap();
+        format!("botctl orbi remove {b} --version {version}")
+    };
+    let exists = |server: &Server| server.bots().iter().any(|bot| bot["id"] == b.as_str());
+
+    set_mode(&server, &a, "ask");
+    script(&server, &a, "ask", &[remove(&server)]);
+    deny(&server, pending_card(&server, &a));
+    let out = lines(&server, &a, "ask", 1);
+    assert!(!out[0].starts_with("0|") && exists(&server), "{out:?}");
+    server.wait_idle(&a);
+
+    // "Auto": the reviewer says no, so the card comes.
+    set_mode(&server, &a, "auto");
+    server.write_control("review.answer", "ask");
+    script(&server, &a, "auto", &[remove(&server)]);
+    deny(&server, pending_card(&server, &a));
+    let out = lines(&server, &a, "auto", 1);
+    assert!(!out[0].starts_with("0|") && exists(&server), "{out:?}");
+    server.wait_idle(&a);
+
+    server.write_control("review.answer", "allow");
+    script(&server, &a, "allow", &[remove(&server)]);
+    let out = lines(&server, &a, "allow", 1);
+    assert!(out[0].starts_with("0|") && !exists(&server), "{out:?}");
+}

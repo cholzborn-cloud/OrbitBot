@@ -1,0 +1,9 @@
+#!/bin/sh
+# Fake Cursor CLI for the web tests: always signed out; a login stops at the link (never finishes).
+if [ "${1-}" = "login" ]; then
+  echo "Open this link to sign in: https://cursor.com/loginDeepControl?challenge=TEST-ONLY"
+  sleep 900
+  exit 1
+fi
+echo "Not logged in"
+exit 1

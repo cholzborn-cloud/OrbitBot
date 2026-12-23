@@ -1,0 +1,8 @@
+/* German texts of the questions macOS asks; the English ones are in Info.plist. */
+NSMicrophoneUsageDescription = "OrbitBot nutzt das Mikrofon nur, wenn du eine Nachricht diktierst.";
+NSAppleEventsUsageDescription = "Deine Orbis steuern Apps wie Notizen, Mail oder den Finder nur, um deine Aufträge auf diesem Mac zu erledigen.";
+NSCalendarsUsageDescription = "Deine Orbis lesen und ändern deinen Kalender nur für deine Aufträge.";
+NSCalendarsFullAccessUsageDescription = "Deine Orbis lesen und ändern deinen Kalender nur für deine Aufträge.";
+NSRemindersUsageDescription = "Deine Orbis lesen und ändern deine Erinnerungen nur für deine Aufträge.";
+NSRemindersFullAccessUsageDescription = "Deine Orbis lesen und ändern deine Erinnerungen nur für deine Aufträge.";
+NSContactsUsageDescription = "Deine Orbis lesen deine Kontakte nur für deine Aufträge.";

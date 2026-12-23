@@ -1,0 +1,233 @@
+/* Shared HeroUI tokens & base primitives for the native macOS windows (ADR 18).
+   Values match crates/server/assets/core/tokens.css, heroui.css, pressable-feedback.css
+   and segment.css from f896aa0. Bundle font: Inter (OFL 1.1). Icons: Gravity UI Icons (MIT, see GRAVITY-UI-LICENSE.txt). */
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  src: url(InterVariable.woff2) format("woff2");
+}
+
+:root {
+  color-scheme: dark;
+  --white: lab(100% 0 0);
+  --black: lab(0% 0 0);
+  --snow: lab(98.9676% 0 0);
+  --eclipse: lab(8.34178% .607349 -2.12998);
+  --background: lab(5.1% .2 -.7);
+  --foreground: var(--snow);
+  --surface: lab(11.2% .3 -1.1);
+  --surface-secondary: lab(15.6% .4 -1.4);
+  --surface-tertiary: lab(17.6% .4 -1.4);
+  --overlay: lab(12.6% .35 -1.25);
+  --muted: lab(67.5% .9 -3.2);
+  --default: lab(19.4% .5 -1.7);
+  --default-foreground: var(--snow);
+  --accent: #1265ce;
+  --accent-foreground: var(--snow);
+  --success: lab(71.4376% -59.4106 38.0321);
+  --success-foreground: var(--eclipse);
+  --danger: lab(50.9109% 62.2712 37.59);
+  --danger-foreground: var(--snow);
+  --field-background: lab(15.6% .4 -1.4);
+  --field-foreground: var(--foreground);
+  --segment: lab(33% .8 -2.8);
+  --segment-foreground: var(--foreground);
+  --border: lab(20.5% .5 -1.7);
+  --separator: lab(16.4% .4 -1.4);
+  --surface-shadow: 0 0 0 0 transparent inset;
+  --overlay-shadow: 0 0 1px 0 #ffffff4d inset;
+  --field-shadow: 0 0 0 0 transparent inset;
+  --font: Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  font-family: var(--font);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --background: lab(96.5432% 0 0);
+  --foreground: var(--eclipse);
+  --surface: var(--white);
+  --surface-secondary: lab(94.4672% .129223 -.473213);
+  --surface-tertiary: lab(92.7156% .129253 -.473213);
+  --overlay: var(--white);
+  --muted: lab(40% 1.41454 -4.98644);
+  --default: lab(93.0314% .0993609 -.364041);
+  --default-foreground: var(--eclipse);
+  --success: #16723a; /* the dark-mode green is 2:1 on white; this one reads at 6:1 (done steps, the drag helper's check) */
+  --success-foreground: var(--snow);
+  --danger: lab(57.4234% 73.5589 48.0136);
+  --field-background: var(--white);
+  --field-foreground: lab(8.34178% .607349 -2.12998);
+  --segment: var(--white);
+  --segment-foreground: var(--eclipse);
+  --border: lab(88.3653% .399351 -1.45447);
+  --separator: lab(90.6853% .399232 -1.45452);
+  --surface-shadow: 0 2px 4px 0 #0000000a, 0 1px 2px 0 #0000000f, 0 0 1px 0 #0000000f;
+  --overlay-shadow: 0 2px 8px 0 #0000000f, 0 -6px 12px 0 #00000008, 0 14px 28px 0 #00000014;
+  --field-shadow: 0 2px 4px 0 #0000000a, 0 1px 2px 0 #0000000f, 0 0 1px 0 #0000000f;
+}
+
+:root {
+  --surface-foreground: var(--foreground);
+  --overlay-foreground: var(--foreground);
+  --surface-hover: color-mix(in oklab, var(--surface) 92%, var(--surface-foreground) 8%);
+  --default-hover: color-mix(in oklab, var(--default) 96%, var(--default-foreground) 4%);
+  --default-soft: color-mix(in oklab, var(--default) 50%, transparent);
+  --accent-hover: color-mix(in oklab, var(--accent) 90%, var(--accent-foreground) 10%);
+  --danger-soft: color-mix(in oklab, var(--danger) 15%, transparent);
+  --field-placeholder: var(--muted);
+  --field-hover: color-mix(in oklab, var(--field-background) 90%, var(--field-foreground) 2%);
+  --field-focus: var(--field-background);
+  --field-border-hover: color-mix(in oklab, var(--border) 88%, var(--field-foreground) 10%);
+  --field-border-focus: color-mix(in oklab, var(--border) 74%, var(--field-foreground) 22%);
+  --focus: var(--accent);
+  --spacing: 4px;
+  --radius: 8px;
+  --field-radius: calc(var(--radius) * 1.5);
+  --disabled-opacity: .5;
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --ease-smooth: ease;
+  --ease-out: cubic-bezier(0, 0, .2, 1);
+  --ease-out-fluid: cubic-bezier(.32, .72, 0, 1);
+  --ease-out-spring: cubic-bezier(.34, 1.3, .64, 1);
+  --cursor-interactive: pointer;
+  --cursor-disabled: not-allowed;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  user-select: none;
+}
+button, input { font: inherit; color: inherit; letter-spacing: inherit; }
+button { border: 0; background: none; padding: 0; cursor: var(--cursor-interactive); }
+button:focus-visible, a:focus-visible {
+  outline: 0;
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus);
+}
+
+/* ------------------------------------------------------------------ HeroUI Button + Pressable Highlight */
+.button {
+  --button-bg: transparent;
+  --button-bg-hover: var(--button-bg);
+  --button-bg-pressed: var(--button-bg-hover);
+  --button-fg: currentColor;
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--spacing) * 2);
+  width: fit-content;
+  height: calc(var(--spacing) * 10);
+  padding-inline: calc(var(--spacing) * 4);
+  border-radius: calc(var(--radius) * 3);
+  background-color: var(--button-bg);
+  color: var(--button-fg);
+  font: var(--font-weight-medium) var(--text-sm)/var(--text-sm--line-height) var(--font);
+  white-space: nowrap;
+  cursor: var(--cursor-interactive);
+  outline: 0;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  transform-origin: 50% center;
+  transition: transform .25s var(--ease-smooth), background-color .1s var(--ease-out), color .1s var(--ease-out), box-shadow .1s var(--ease-out), opacity .15s var(--ease-smooth);
+}
+.button--primary { --button-bg: var(--white); --button-bg-hover: color-mix(in oklab, var(--white) 90%, var(--eclipse) 10%); --button-fg: var(--eclipse); }
+:root[data-theme="light"] .button--primary { --button-bg: var(--foreground); --button-fg: var(--background); --button-bg-hover: color-mix(in oklab, var(--foreground) 88%, var(--background)); }
+.button--tertiary { --button-bg: var(--default); --button-bg-hover: var(--default-hover); --button-fg: var(--default-foreground); }
+.button--ghost { --button-bg: transparent; --button-bg-hover: var(--default); --button-fg: var(--default-foreground); }
+.button--sm { height: calc(var(--spacing) * 8); padding-inline: calc(var(--spacing) * 3); font-size: var(--text-sm); line-height: var(--text-sm--line-height); }
+.button--lg { height: calc(var(--spacing) * 10); padding-inline: calc(var(--spacing) * 5); font-size: var(--text-sm); line-height: var(--text-sm--line-height); }
+.button--full-width { width: 100%; }
+.button--icon-only { width: calc(var(--spacing) * 9); height: calc(var(--spacing) * 9); padding: 0; border-radius: 50%; }
+.button svg { width: 16px; height: 16px; flex-shrink: 0; pointer-events: none; }
+
+@media (hover: hover) {
+  .button:hover { background-color: var(--button-bg-hover); }
+}
+.button:active { background-color: var(--button-bg-pressed); transform: scale(.97); }
+.button--sm:active { transform: scale(.98); }
+.button--lg:active { transform: scale(.96); }
+.button:disabled { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); transform: none; pointer-events: none; }
+
+.pressable-feedback {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  cursor: var(--cursor-interactive);
+  outline: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+.pressable-feedback__highlight {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background-color: var(--pressable-feedback-highlight-color, currentColor);
+  opacity: 0;
+  transition: opacity .15s var(--ease-smooth);
+}
+@media (hover: hover) {
+  :is(.pressable-feedback, .button):hover > .pressable-feedback__highlight { opacity: .08; }
+}
+:is(.pressable-feedback, .button):active > .pressable-feedback__highlight { opacity: .12; }
+
+/* ------------------------------------------------------------------ HeroUI Fields */
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field > b { font: var(--font-weight-medium) var(--text-sm)/var(--text-sm--line-height) var(--font); color: var(--foreground); }
+.field input {
+  height: calc(var(--spacing) * 10);
+  padding: 0 calc(var(--spacing) * 3.5);
+  border: 1px solid var(--border);
+  border-radius: var(--field-radius);
+  background-color: var(--field-background);
+  color: var(--field-foreground);
+  box-shadow: var(--field-shadow);
+  font: var(--font-weight-normal) var(--text-sm)/var(--text-sm--line-height) var(--font);
+  outline: 0;
+  -webkit-user-select: text;
+  user-select: text;
+  transition: border-color .15s var(--ease-smooth), background-color .15s var(--ease-smooth), box-shadow .15s var(--ease-out);
+}
+.field input::placeholder { color: var(--field-placeholder); }
+@media (hover: hover) {
+  .field input:hover { background-color: var(--field-hover); border-color: var(--field-border-hover); }
+}
+.field input:focus {
+  border-color: var(--field-border-focus);
+  background-color: var(--field-focus);
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus), var(--field-shadow);
+}
+.field small { font: var(--font-weight-normal) 13px/18px var(--font); color: var(--muted); }
+.field small:empty { display: none; }
+.field.error input {
+  border-color: var(--danger);
+  background-color: color-mix(in oklab, var(--danger-soft) 65%, var(--field-background));
+}
+.field.error small, body .message { color: color-mix(in oklab, var(--danger) 68%, var(--foreground)); }
+body :is(button, a, summary):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+[hidden] { display: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .button, .pressable-feedback__highlight, .field input {
+    transition-property: none;
+  }
+}

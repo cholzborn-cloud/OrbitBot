@@ -1,0 +1,43 @@
+# Roadmap
+
+What is built is in the [changelog](CHANGELOG.md), why it is built that way in the [decisions](adr). This page lists what
+is still open. There are no dates.
+
+## Where it stands
+
+- **In daily use:** chats, groups, handoffs, memory, routines, the Mac app and result cards.
+- **New:** OrbitBot [directly on the Mac](install.md#directly-on-this-mac), without a server or a VM.
+- **Experimental:** shopping and paying, booking requests, mail triggers, showing an Orbi a task once so it can repeat it,
+  and control of your Mac. Watch these closely.
+- **Not tested:** ARM servers beyond the Mac's own VM, Intel Macs, and many users on one installation. OrbitBot is built
+  for one person.
+- **Languages:** English and German.
+
+## Checks still open
+
+These parts work against test fixtures. A check with real accounts is missing or not complete:
+
+- [ ] Directly on the Mac: a fresh Mac without developer tools or Chrome, sleep, a second user, an update of the app, and every
+  macOS version before 27.
+- [ ] Codex, Cursor and Antigravity through every feature. Claude Code is the best tested program.
+- [ ] Mail triggers with a real mailbox over a longer time ([ADR 29](adr/0029-step-7-scope.md)).
+- [ ] A purchase in a real shop, with the shop's own checkout in the Orbi's browser ([ADR 31](adr/0031-pay-card-in-chat.md)).
+- [ ] A routine that pays within its approved limit, end to end ([ADR 30](adr/0030-routines-buy-within-limits.md)).
+- [ ] Parcel tracking with a real DHL key, 1Password on the server, flight status.
+- [ ] Attachments on a computer reached over SSH.
+- [ ] A server with an ARM processor, apart from the private VM on the Mac.
+- [ ] Long work that runs into a provider's usage limit, and work that waits for the Mac.
+
+## Planned
+
+- [ ] A trash for deleted routines.
+- [ ] A notarized Mac app.
+- [ ] Directly on the Mac: Cursor and Antigravity.
+
+## Ideas, not decided
+
+- Slack and other channels.
+- More interface languages.
+- The app on Linux and Windows ([ADR 4](adr/0004-platform-models-languages.md)).
+
+An idea or a bug? Open an issue.

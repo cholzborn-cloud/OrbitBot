@@ -1,0 +1,50 @@
+#!/bin/sh
+# Starts the Orbi's screen: Xvfb on :99, the XFCE desktop (Openbox if XFCE is missing) and
+# x11vnc on localhost. Runs as the container's main process. Each part starts again when it
+# ends: without x11vnc the user sees nothing, and only a new container would bring it back.
+export DISPLAY=:99
+
+keep() {
+    log=$1
+    shift
+    while :; do
+        "$@" >"$log" 2>&1
+        sleep 1
+    done
+}
+
+xvfb() {
+    # A screen that crashed leaves its lock behind, and the next one would refuse to start.
+    rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
+    Xvfb :99 -screen 0 1280x800x24 -s 0 -nolisten tcp
+}
+
+# The desktop and x11vnc wait for the screen, also for one that comes back.
+screen_ready() {
+    for _ in $(seq 1 50); do
+        [ -e /tmp/.X11-unix/X99 ] && return 0
+        sleep 0.1
+    done
+}
+
+desktop() {
+    screen_ready
+    if command -v startxfce4 >/dev/null; then
+        dbus-launch --exit-with-session startxfce4
+    else
+        openbox
+    fi
+}
+
+vnc() {
+    screen_ready
+    # US keys that also hold umlauts and the euro: with plain "us" a typed "Ä" arrives as "ä".
+    setxkbmap -layout eu
+    x11vnc -display :99 -localhost -forever -shared -nopw
+}
+
+mkdir -p "$HOME/.config" "$HOME/.cache" 2>/dev/null
+keep /tmp/xvfb.log xvfb &
+keep /tmp/desktop.log desktop &
+keep /tmp/x11vnc.log vnc &
+exec sleep infinity

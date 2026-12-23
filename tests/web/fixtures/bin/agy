@@ -1,0 +1,14 @@
+#!/bin/sh
+# Fake Antigravity CLI for the web tests: always signed out; the first start asks how to sign in,
+# shows the link and waits for the code (never finishes).
+if [ "$#" -eq 0 ]; then
+  echo "Select login method:"
+  echo "> Google OAuth"
+  read -r _choice
+  echo "Open this URL in your browser: https://accounts.google.com/o/oauth2/auth?client=TEST-ONLY"
+  echo "Enter the authorization code:"
+  sleep 900
+  exit 1
+fi
+echo "Not signed in" >&2
+exit 1

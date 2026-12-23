@@ -1,0 +1,46 @@
+@keyframes orbit-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* THE pop entrance: menus (.pop.open), new chips. A little scale from the menu's origin plus a fade; the exit is ausblenden() in ui.js. */
+@keyframes orbit-pop {
+  from { opacity: 0; transform: scale(.96); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Something new slides in from 6 px below (messages, live line, chips, toasts). */
+@keyframes orbit-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* A dialog inside a fading overlay only scales (the overlay already carries the fade; two fades would multiply). */
+@keyframes orbit-scale { from { transform: scale(.96); } to { transform: none; } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .orbit-entry { animation: orbit-fade-in var(--orbit-dur-slow) var(--orbit-ease-out) both; }
+}
+
+html[data-motion="reduce"] { --orbit-tempo: 0; }
+html[data-motion="reduce"] *,
+html[data-motion="reduce"] *::before,
+html[data-motion="reduce"] *::after {
+  transition-duration: 0ms !important;
+  transition-delay: 0ms !important;
+  animation-duration: 0ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="allow"]) { --orbit-tempo: 0; }
+  :root:not([data-motion="allow"]) *,
+  :root:not([data-motion="allow"]) *::before,
+  :root:not([data-motion="allow"]) *::after {
+    transition-duration: 0ms !important;
+    transition-delay: 0ms !important;
+    animation-duration: 0ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

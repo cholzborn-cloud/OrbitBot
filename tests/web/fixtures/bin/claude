@@ -1,0 +1,29 @@
+#!/bin/sh
+# Fake Claude Code for the web tests: signed in only when the test HOME holds the credential
+# file, a login stops at the link (never finishes), every run fails with the sign-in error.
+case "$*" in
+  "auth status --json")
+    if [ -f "$HOME/.claude/.credentials.json" ]; then echo '{"loggedIn":true}'; else echo '{"loggedIn":false}'; fi
+    exit 0 ;;
+  "auth login" | "setup-token")
+    echo "Opening browser to sign in..."
+    echo "If the browser didn't open, visit: https://claude.ai/oauth/authorize?code=TEST-ONLY"
+    echo "Paste code here if prompted >"
+    sleep 900
+    exit 1 ;;
+esac
+# Opt-in for the Brain checks: a test leaves $HOME/brain-run.sh, a run executes it with the Orbi's
+# token in the environment and writes its output to $HOME/brain-run.out, then ends normally.
+if [ -f "$HOME/brain-run.sh" ] && [ -n "$ORBITBOT_TOKEN" ]; then
+  sh "$HOME/brain-run.sh" > "$HOME/brain-run.out" 2>&1
+  rm -f "$HOME/brain-run.sh"
+  # Optional: a test leaves the Orbi's final answer (one plain word such as STILL) in $HOME/brain-run.answer.
+  answer=brain-done
+  if [ -f "$HOME/brain-run.answer" ]; then answer=$(tr -dc 'A-Za-z0-9 .,-' < "$HOME/brain-run.answer"); rm -f "$HOME/brain-run.answer"; fi
+  echo '{"type":"system","subtype":"init","session_id":"s1"}'
+  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"'"$answer"'"}]}}'
+  echo '{"type":"result","is_error":false,"result":"'"$answer"'","usage":{"input_tokens":1,"output_tokens":1}}'
+  exit 0
+fi
+echo '{"type":"result","is_error":true,"result":"Invalid API key · Please run /login"}'
+exit 1

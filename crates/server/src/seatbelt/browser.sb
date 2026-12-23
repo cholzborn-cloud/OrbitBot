@@ -1,0 +1,13 @@
+; Google Chrome without a window, started by the server for one Orbi. `OWN` is its profile folder.
+; Files go in and out through the workspace; the rest of the Orbi's folder and all logins stay closed.
+(allow file-read* file-read-metadata file-test-existence file-map-executable (subpath (param "CHROME")))
+(allow file-read* file-read-metadata file-test-existence file-write* (subpath (param "WORKSPACE")))
+(allow file-read-metadata file-test-existence
+  (path-ancestors (param "CHROME")) (path-ancestors (param "WORKSPACE")))
+; Its helper processes find each other here.
+(allow mach-register mach-lookup
+  (global-name-regex #"^com\.google\.Chrome\.") (global-name-regex #"^org\.chromium\."))
+; Chrome ends at once without these two.
+(allow mach-lookup (global-name "com.apple.coreservices.launchservicesd"))
+(allow system-mac-syscall (mac-policy-name "Quarantine"))
+(allow mach-lookup (global-name "com.apple.fonts"))

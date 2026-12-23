@@ -1,0 +1,40 @@
+/* HeroUI Text Shimmer (ADR 19), rebuilt from the values measured on the HeroUI docs.
+   The readable text sits at 45 % of currentColor; an inert copy on top masks a gradient that sweeps
+   with `translate` only (GPU-composited, no repaint per frame). --spread sets the falloff width.
+   Reduced motion (html[data-motion="reduce"], prefers-reduced-motion, [data-reduce-motion="true"]):
+   the copy is removed and the text is solid. */
+@keyframes text-shimmer { from { translate: -100%; } to { translate: 100%; } }
+
+.text-shimmer { --spread: 4ch; position: relative; display: inline-block; width: fit-content; min-width: 0; max-width: 100%; }
+.text-shimmer__text, .text-shimmer__highlight {
+  display: inherit; align-items: inherit; gap: inherit;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.text-shimmer__text { color: color-mix(in oklab, currentColor 45%, transparent); }
+@supports (color: oklch(from red l c h / calc(alpha * .5))) {
+  .text-shimmer__text { color: oklch(from currentColor l c h / calc(.45 * alpha)); }
+}
+.text-shimmer__highlight {
+  position: absolute; inset: 0; overflow: clip; contain: strict; pointer-events: none; user-select: none;
+  -webkit-text-fill-color: transparent;
+  -webkit-mask-image: linear-gradient(#fff, #fff); mask-image: linear-gradient(#fff, #fff);
+  -webkit-mask-clip: text; mask-clip: text;
+}
+.text-shimmer__highlight::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; will-change: transform;
+  background: linear-gradient(90deg, transparent calc(50% - var(--spread)), currentColor 50%, transparent calc(50% + var(--spread)));
+  animation: text-shimmer 2.5s ease infinite;
+}
+/* Without text masking the gradient would paint a bar over the words: show the plain text instead. */
+@supports not ((-webkit-mask-clip: text) or (mask-clip: text)) {
+  .text-shimmer__highlight { display: none; }
+}
+
+html[data-motion="reduce"] .text-shimmer__highlight,
+[data-reduce-motion="true"] .text-shimmer__highlight, .text-shimmer[data-reduce-motion="true"] .text-shimmer__highlight { display: none; }
+html[data-motion="reduce"] .text-shimmer__text,
+[data-reduce-motion="true"] .text-shimmer__text, .text-shimmer[data-reduce-motion="true"] .text-shimmer__text { color: currentColor; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="allow"]) .text-shimmer__highlight { display: none; }
+  :root:not([data-motion="allow"]) .text-shimmer__text { color: currentColor; }
+}

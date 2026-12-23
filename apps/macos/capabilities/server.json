@@ -1,0 +1,34 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "server",
+  "description": "Server UI behind the loopback SSH tunnel (ADR 7). The port is checked again in src/access.rs.",
+  "windows": [
+    "main"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*"
+    ]
+  },
+  "permissions": [
+    "allow-app-status",
+    "allow-permission-status",
+    "allow-request-permission",
+    "allow-open-permission-settings",
+    "allow-set-open-at-login",
+    "allow-set-background-work",
+    "allow-get-app-icon",
+    "allow-set-app-icon",
+    "allow-get-app-theme",
+    "allow-set-app-theme",
+    "allow-set-app-language",
+    "allow-notify",
+    "allow-change-server",
+    "allow-file-open-with-apps",
+    "allow-file-open-with",
+    "allow-file-thumbnail",
+    "allow-map-apps",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize"
+  ]
+}

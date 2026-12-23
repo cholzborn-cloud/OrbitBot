@@ -1,0 +1,251 @@
+/* First-run setup, Figma "Orbit · App 1:1" area 06 (Erststart). Composed from the shared building
+   blocks of orbitbot.css (.btn, .fld, .field) and the Figma variables of core/tokens.css. The stage
+   (orbis), the o-* motion and the step logic live in onboarding.js. Numbers are from the 06_* JSON. */
+
+.ob { position: fixed; inset: 0; z-index: 900; overflow: hidden; background: var(--flaeche-hintergrund); color: var(--text-primaer); font: var(--t-text); letter-spacing: var(--ls); }
+.ob[hidden], .ob [hidden] { display: none !important; }
+.ob { --status-gefahr: var(--danger-soft-foreground); --status-erfolg: var(--success-soft-foreground); }
+.ob :is(button, a):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ob .ob-row:focus-visible { outline-offset: -3px; }
+.ob h1:focus, .ob:focus { outline: none; }
+.ob-cancel { position: absolute; z-index: 20; right: 16px; top: 10px; }
+.ob-surface { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.ob-surface-in { position: absolute; left: 50%; top: 50%; width: 1440px; height: 900px; margin: -450px 0 0 -720px; }
+.ob-orb { position: absolute; left: 0; top: 0; display: flex; align-items: center; justify-content: center; opacity: 0; will-change: transform, opacity; }
+.ob-orb .orbi { position: relative; }
+
+/* Opening (Figma 06.01 Ladebildschirm): a point of light grows into an Orbi, 190 px in the middle. */
+.ob-opening { position: absolute; left: 570px; top: 300px; width: 300px; height: 300px; pointer-events: none; z-index: 3; }
+.ob-opening-figure { position: absolute; left: 55px; top: 55px; width: 190px; height: 190px; display: grid; place-items: center; }
+
+/* Only the decorative stage scales. Controls and text stay at reading size. */
+.ob-welcome { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+.ob-welcome-text { display: grid; justify-items: center; gap: 10px; }
+.ob-title { margin: 0; text-align: center; font: var(--t-setup-titel); letter-spacing: -.5px; }
+.ob-word { display: inline-block; margin-right: .28em; opacity: 0; transform: translateY(10px); transition: opacity var(--orbit-dur-intro) var(--orbit-ease-out), transform var(--orbit-dur-intro) var(--orbit-ease-out); }
+.ob-word:last-child { margin-right: 0; }
+.ob-sub { margin: 0; text-align: center; font: var(--t-chat); color: var(--text-sekundaer); }
+.ob-go { width: min(400px, 90vw); margin-top: 12px; }
+.ob-on { opacity: 0; transform: translateY(24px); transition: opacity var(--orbit-dur-leiste) var(--orbit-ease-out), transform var(--orbit-dur-intro) var(--orbit-ease-out); pointer-events: none; }
+.ob-visible .ob-word, .ob-visible .ob-on { opacity: 1; transform: none; }
+.ob-visible .ob-go { pointer-events: auto; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Navigation: the top band is 56 high (8 + pill slot 40 + 8). The 80 x 40 traffic-light slot sits at 8,8
+   (centre y 28); Zurück 36 is 8 px right of it, 36 high and centred on y 28; the 8 px progress dots too. */
+.ob-back { position: absolute; z-index: 20; left: 104px; top: 10px; width: 36px; height: 36px; background: var(--flaeche-flaeche); color: var(--text-primaer); } /* a bigger .round */
+.ob-back:hover { background: var(--zustand-ausgewaehlt); }
+.ob-dots { position: absolute; z-index: 20; left: 50%; top: 24px; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; }
+.ob-dots span { width: 8px; height: 8px; border-radius: var(--radius-voll); background: var(--zustand-ausgewaehlt); transition: width var(--orbit-dur-leiste) var(--orbit-ease-out), background-color var(--orbit-dur-leiste) var(--orbit-ease); }
+.ob-dots span.finished { background: var(--text-primaer); }
+.ob-dots span.active { width: 24px; background: var(--text-primaer); }
+
+/* Steps: content column 400 wide, centred on y 457 like the frames (top gap 46, bottom 32). */
+.ob-layer { position: absolute; inset: 56px 0 0; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; align-items: safe center; overflow: auto; padding: 8px 20px 32px; }
+.ob-column { position: relative; width: 400px; max-width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 28px; }
+.ob-column.tight { gap: 16px; }
+.ob-providers-step, .ob-plugins-step, .ob[data-step="mac"] .ob-column { width: 500px; gap: 18px; }
+.ob-column :is(.ob-error, .ob-header, small), .ob-done-text { overflow-wrap: anywhere; }
+.ob-column :is(.ob-error, .ob-hint, .ob-choice-label) { font: var(--t-text); }
+.ob-header { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
+.ob-header h1 { margin: 0; font: var(--t-seitentitel); letter-spacing: var(--ls); color: var(--text-primaer); }
+.ob-header p { margin: 0; max-width: 386px; font: var(--t-chat); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.ob-large { width: 100%; }
+.ob .btn.primary { --button-bg: var(--white); --button-bg-hover: color-mix(in oklab, var(--white) 90%, var(--eclipse) 10%); --button-bg-pressed: var(--button-bg-hover); --button-fg: var(--eclipse); }
+:root[data-theme="light"] .ob .btn.primary { --button-bg: var(--foreground); --button-fg: var(--background); --button-bg-hover: color-mix(in oklab, var(--foreground) 88%, var(--background)); }
+.ob-buttons { display: flex; flex-direction: column; gap: 10px; }
+.ob-error, .ob-hint { margin: 0; text-align: center; font: var(--t-klein); letter-spacing: var(--ls); }
+.ob-error { color: var(--status-gefahr-text); }
+.ob-hint { color: var(--text-sekundaer); }
+.ob-error:empty, .ob-hint:empty { display: none; }
+.ob-hint a, .ob-retry { color: var(--text-primaer); text-decoration: underline; text-underline-offset: 2px; }
+.ob-retry { margin-left: 6px; }
+.ob .fld { margin: 0; }
+.ob .fld > small:empty { display: none; }
+.ob code { font: var(--t-code); padding: 1px 6px; border-radius: var(--radius-sm); background: var(--zustand-ausgewaehlt); }
+
+/* Name (06.09): the picture with its colours and fonts right under it, then the fields; fixed colours from the frame */
+.ob-monogramm { align-self: center; width: 72px; height: 72px; border-radius: 50%; display: grid; place-items: center; font: var(--t-seitentitel); letter-spacing: 0; transition: background-color var(--orbit-dur-slow) var(--orbit-ease), transform var(--orbit-dur-slow) var(--orbit-ease-spring); }
+.ob-monogramm[data-font="serifen"], .ob-fonts [data-font="serifen"] { font-family: var(--font-serif); }
+.ob-monogramm[data-font="mono"], .ob-fonts [data-font="mono"] { font-family: var(--font-mono); }
+/* Figma 06.09 "Avatar-Optionen": colour dots stay special; the text choice is HeroUI Segment. */
+.ob-avatar-choice { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 16px; min-height: 32px; margin-bottom: 4px; }
+.ob-colors, .ob-fonts { display: flex; align-items: center; gap: 8px; }
+.ob-color { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; cursor: var(--cursor-interactive); transition: transform var(--orbit-dur) var(--orbit-ease), box-shadow var(--orbit-dur) var(--orbit-ease); }
+.ob-color:hover { transform: scale(1.08); }
+.ob-color[aria-checked="true"] { box-shadow: inset 0 0 0 2px var(--text-primaer), inset 0 0 0 4px var(--flaeche-hintergrund); }
+.ob-color:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ob-fonts .segment__item { width: auto; height: 28px; padding-inline: 10px; font: var(--t-klein); }
+
+/* Selection tiles (06.10 / 06.11): 108 high, radius 16, 14 padding, tick 20 */
+.ob-surface-grid { position: relative; display: grid; }
+.ob-tiles { grid-area: 1 / 1; display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.ob-tiles.three { grid-template-columns: repeat(3, 1fr); }
+.ob-tile { width: 100%; height: 108px; padding: 14px; border-radius: var(--radius-karte); background: var(--surface); display: flex; flex-direction: column; justify-content: flex-end; text-align: left; transition: background-color var(--orbit-dur) var(--orbit-ease), box-shadow var(--orbit-dur) var(--orbit-ease); }
+.ob-tile:hover { background: var(--surface-hover); }
+.ob-tile[data-selected="true"]:disabled { opacity: 1; cursor: default; }
+.ob-tile > .checkbox-button-group__item-content { height: 100%; justify-content: flex-end; }
+.ob-logo { position: absolute; left: 14px; top: 14px; width: 28px; height: 28px; display: grid; place-items: center; color: var(--text-primaer); }
+.ob-logo img, .ob-logo svg { width: 28px; height: 28px; object-fit: contain; }
+.ob-tile.new[data-selected="true"] .checkbox__control { animation: o-check-in var(--orbit-dur-slow) var(--orbit-ease-spring); }
+.ob-tile [data-slot="label"] { display: block; font: var(--t-text-betont); letter-spacing: var(--ls); color: var(--text-primaer); }
+.ob-tile [data-slot="description"] { display: block; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.ob-plugin-waiting { position: absolute; top: 12px; inset-inline-end: 16px; display: grid; place-items: center; width: 16px; height: 16px; color: var(--foreground); }
+.ob-plugin-waiting:empty { display: none; }
+/* The card a tile grows into (login help of a program) */
+.ob-card { grid-area: 1 / 1; position: relative; z-index: 10; display: flex; }
+
+/* Permission rows (06.12): card radius 20, rows 52 high, 1 px separators */
+.ob-list { overflow: hidden; border-radius: var(--radius-karte-gross); background: var(--flaeche-erhoeht); box-shadow: inset 0 0 0 1px var(--linie-fein); }
+.ob-row { width: 100%; min-height: 52px; padding: 10px 16px; display: flex; align-items: center; gap: 12px; text-align: left; transition: background-color var(--orbit-dur) var(--orbit-ease); }
+button.ob-row:hover { background: var(--zustand-hover); }
+.ob-symbol { width: 32px; height: 32px; flex: none; border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--linie-fein); display: grid; place-items: center; color: var(--text-primaer); }
+.ob-row-text { flex: 1; min-width: 0; }
+.ob-row-text b { display: block; font: var(--t-text-betont); letter-spacing: var(--ls); }
+.ob-row-text small { display: block; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.ob-permission { height: 32px; padding: 0 12px; border-radius: var(--radius-bedien); display: inline-flex; align-items: center; gap: 6px; background: var(--default); color: var(--default-foreground); font: var(--t-text-betont); letter-spacing: var(--ls); white-space: nowrap; }
+.ob-permission.allowed { padding: 0 4px; background: none; color: var(--status-erfolg); }
+
+/* Dein erster Orbi (06.14): preview 140, 26 px colour dots, 44 px shapes */
+.ob-color-choice { width: 442px; max-width: none; margin: 0 -21px; display: flex; flex-direction: column; align-items: center; gap: 24px; }
+.ob-preview { width: 140px; height: 140px; display: grid; place-items: center; }
+.ob-colors, .ob-shapes { display: flex; justify-content: center; gap: 6px; }
+.ob-shapes { flex-wrap: wrap; width: 400px; max-width: 100%; margin: 0 auto; }
+.ob-dot { width: 26px; height: 26px; border-radius: 50%; box-shadow: inset 0 0 0 2px transparent; display: grid; place-items: center; transition: box-shadow var(--orbit-dur) var(--orbit-ease), transform var(--orbit-dur) var(--orbit-ease-spring); }
+.ob-dot:hover { transform: scale(1.08); }
+.ob-dot[aria-checked="true"] { box-shadow: inset 0 0 0 2px var(--text-primaer); }
+.ob-dot i { display: block; width: 20px; height: 20px; border-radius: 50%; transition: transform var(--orbit-dur) var(--orbit-ease); }
+.ob-dot[aria-checked="true"] i { transform: scale(.78); }
+.ob-form { width: 44px; height: 44px; border-radius: var(--radius-zeile); display: grid; place-items: center; transition: background-color var(--orbit-dur) var(--orbit-ease); }
+.ob-form:hover { background: var(--zustand-hover); }
+.ob-form[aria-checked="true"] { background: var(--zustand-ausgewaehlt); }
+.ob-form .orbi { opacity: var(--deckkraft-gedaempft); }
+.ob-form[aria-checked="true"] .orbi { opacity: 1; }
+
+/* Fertig (06.15): Orbi 126 centred at 720,349; text block 336 wide at y 467 */
+.ob-done { display: grid; justify-items: center; gap: 24px; }
+.ob-done-figure { position: relative; width: 126px; height: 126px; display: grid; place-items: center; transform: scale(.8); transition: transform var(--orbit-dur-intro) var(--orbit-ease-out); }
+.ob-done-text { width: min(400px, 90vw); display: flex; flex-direction: column; gap: 16px; opacity: 0; transition: opacity var(--orbit-dur-leiste) var(--orbit-ease-out); }
+.ob-done-text .ob-header { gap: 7px; }
+.ob-done-text .ob-header h1 { font: var(--t-setup-fertig); letter-spacing: 0; }
+.ob-done-text .ob-header p { font: var(--t-chat); letter-spacing: 0; }
+.ob-done-text .ob-error { margin-top: -10px; }
+.ob-done.present .ob-done-figure { transform: none; }
+.ob-done.present .ob-done-text { opacity: 1; }
+
+/* Motion (keyframes, durations and easings from the old erststart.css) */
+/* Step change: the old step fades out (140 ms), then the new one fades in with a short slide. */
+@keyframes o-step-in { from { opacity: 0; transform: translateX(var(--o-step-away, 16px)); } to { opacity: 1; transform: none; } }
+[data-direction="back"] { --o-step-away: -16px; }
+@keyframes o-overview-in { from { opacity: 0; transform: translateY(10px) scale(.994); } to { opacity: 1; transform: none; } }
+@keyframes o-veil { from { opacity: 0; } to { opacity: 1; } }
+@keyframes o-card-in { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes o-check-in { 0% { transform: scale(.4); } 100% { transform: scale(1); } }
+@keyframes o-run { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
+@keyframes o-step-soft { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes o-orbi-switch { from { opacity: 0; transform: scale(.9); } to { opacity: 1; transform: none; } }
+@keyframes o-overview-shifting { from { opacity: 0; transform: translateY(56px); } to { opacity: 1; transform: none; } }
+@keyframes o-first-in { 0% { opacity: 0; transform: scale(.94); } 100% { opacity: 1; transform: none; } }
+@keyframes o-wave {
+  0% { transform: translateY(0) rotate(0); }
+  25% { transform: translateY(-10px) rotate(0); }
+  45% { transform: translateY(-4px) rotate(-8deg); }
+  65% { transform: translateY(-4px) rotate(8deg); }
+  85% { transform: translateY(0) rotate(-3deg); }
+  100% { transform: translateY(0) rotate(0); }
+}
+@keyframes o-sparks { 0% { opacity: 0; transform: scale(.7); } 30% { opacity: 1; } 100% { opacity: 0; transform: translate(var(--sparks-x), var(--sparks-y)) scale(.4); } }
+
+.o-step { animation: o-step-in 280ms var(--orbit-ease-out) 120ms both; }
+.o-step-soft { animation: o-step-soft 280ms var(--orbit-ease-out) 120ms both; }
+.o-orbi-switch { animation: o-orbi-switch var(--orbit-dur-slow) var(--orbit-ease-out) both; }
+.o-overview-shifting { animation: o-overview-shifting var(--orbit-dur-intro) var(--orbit-ease-out) both; }
+
+.o-veil { animation: o-veil var(--orbit-dur-slow) var(--orbit-ease-out) both; }
+.o-first { animation: o-first-in var(--orbit-dur-leiste) var(--orbit-ease-out) calc(450ms * var(--orbit-tempo)) both; }
+.o-wave { animation: o-wave var(--orbit-dur-intro) var(--orbit-ease-out) calc(110ms * var(--orbit-tempo)) 1 both; transform-origin: 50% 90%; }
+.o-done-sparks { position: absolute; inset: 0; color: var(--text-primaer); }
+.o-done-sparks i { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: o-sparks var(--orbit-dur-intro) var(--orbit-ease-out) calc(160ms * var(--orbit-tempo)) both; }
+.o-done-sparks i:nth-child(1) { left: 12%; top: 24%; --sparks-x: -27px; --sparks-y: -19px; }
+.o-done-sparks i:nth-child(2) { left: 67%; top: 12%; --sparks-x: 12px; --sparks-y: -30px; }
+.o-done-sparks i:nth-child(3) { left: 90%; top: 33%; --sparks-x: 25px; --sparks-y: -12px; }
+
+/* Reduced motion: the system setting and Orbit's own "Bewegung reduzieren". */
+@media (prefers-reduced-motion: reduce) {
+
+  :root:not([data-motion="allow"]) :is(.o-step,.o-step-soft,.o-orbi-switch,.o-veil,.o-overview-shifting,.o-wave,.ob-tile .checkbox__control,.ob-permission,.ob-tile small) { animation: none; }
+  :root:not([data-motion="allow"]) .o-first { animation: o-veil 200ms linear both; }
+  :root:not([data-motion="allow"]) :is(.ob-word, .ob-on) { transform: none; transition: opacity var(--orbit-dur-slow) linear; }
+}
+html[data-motion="reduce"] :is(.o-step,.o-step-soft,.o-orbi-switch,.o-veil,.o-overview-shifting,.o-wave,.ob-tile .checkbox__control,.ob-permission,.ob-tile small) { animation: none; }
+html[data-motion="reduce"] .o-first { animation: o-veil 200ms linear both; }
+html[data-motion="reduce"] :is(.ob-word, .ob-on) { transform: none; }
+
+@media (max-width: 760px) {
+  .ob-tiles.three { grid-template-columns: repeat(2, 1fr); }
+  .ob-back { top: 16px; }
+}
+/* Narrow: the colour row (442 wide) breaks into two rows and the welcome keeps a margin, nothing is cut at the edge. */
+@media (max-width: 480px) {
+  .ob-color-choice { width: 100%; margin: 0; }
+  .ob-colors { flex-wrap: wrap; }
+  .ob-welcome-text { padding: 0 16px; }
+}
+
+/* Plugins step: Composio key view from the same blocks (field, link, hint lines), then the tiles */
+.ob-key { display: flex; flex-direction: column; gap: 28px; }
+.ob-link { align-self: flex-start; font: var(--t-text-betont); letter-spacing: var(--ls); color: var(--text-primaer); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--linie-bedienelement); }
+.ob-link:hover { text-decoration-color: currentColor; }
+.ob-steps { margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 4px; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+
+/* Step change: the old step leaves the way the new one came from (crossfade, no hard cut). */
+@keyframes o-step-off { to { opacity: 0; transform: translateX(calc(var(--o-step-away, 16px) * -.5)); } }
+.o-step-off { animation: o-step-off var(--orbit-dur) var(--orbit-ease) both; pointer-events: none; }
+/* Plugin tiles while loading: their own shape, still (ADR 8: no glow or shimmer in the setup). */
+
+.ob-plugin-waiting .loading-ring { width: 16px; height: 16px; }
+.ob-tile[data-selected="true"]:disabled .checkbox-button-group__item-content :is(.label, .description) { opacity: 1; }
+/* Companion Orbi above a step's title. */
+.ob-companion { display: grid; place-items: center; height: 72px; margin-bottom: -12px; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .o-step-off { animation: none; } }
+html[data-motion="reduce"] .o-step-off { animation: none; }
+/* Permission rows: one height for every state, so nothing shifts while macOS waits. */
+.ob-permission { min-width: 84px; justify-content: center; }
+.ob-permission.done { background: var(--white); color: var(--eclipse); }
+:root[data-theme="light"] .ob-permission.done { box-shadow: var(--field-shadow), inset 0 0 0 1px var(--border); }
+.ob-permission .loading-ring { width: 16px; height: 16px; }
+.ob-wait { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
+.ob-wait > .loading-bar { width: min(280px, 100%); margin-bottom: 4px; } /* centred, so without a width it is 0 wide */
+.ob-wait-hint { margin: 0; max-width: 36ch; min-height: 2lh; text-align: center; text-wrap: balance; font-size: var(--fs-klein); color: var(--text-tertiaer); }
+.ob-wait-hint:empty { min-height: 0; }
+.ob-wait-row { margin: 0; text-align: center; font-size: var(--fs-klein); color: var(--text-sekundaer); }
+.ob-buttons[hidden] { display: none; }
+.ob-column.o-step-soft { animation-delay: 0ms; }
+/* Until the setup knows whether it is needed, a plain curtain hides the app, so a fresh server
+   never flashes the empty app before the setup appears. The boot result lifts it (onboarding.js
+   once it knows, orbitbot.js on an error); the timer is only a safety net for a slow server. */
+html:not(.ob-clear) body::after { content: ""; position: fixed; inset: 0; z-index: 899; background: var(--flaeche-hintergrund); pointer-events: none; animation: ob-curtain 1ms 15s forwards; }
+@keyframes ob-curtain { to { visibility: hidden; } }
+
+/* Programme and Plugins steps: the building blocks of Einstellungen → Programme and Plugins (providers.js). */
+.ob-providers, .ob-composio { width: min(560px, 100%); text-align: left; }
+.ob-choice-label { margin: 4px 0 -4px; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); text-align: center; }
+.ob-look { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.ob-look > span { font: var(--t-klein-mittel); letter-spacing: var(--ls); color: var(--text-primaer); }
+
+@media (max-height: 740px) {
+  .ob-layer { padding-bottom: 16px; }
+  .ob-column { gap: 14px; }
+  .ob-column.tight { gap: 10px; }
+  .ob-color-choice { gap: 12px; }
+  .ob-monogramm { width: 52px; height: 52px; }
+  .ob-plugins-step:has(.ob-composio), .ob-providers-step { max-height: calc(100dvh - 80px); }
+  .ob-composio, .ob-providers { overflow: auto; min-height: 0; padding: 4px; scroll-padding: 8px; }
+  .ob-composio .pv-apps { display: none; }
+  .ob-composio .pv-steps > li { gap: 5px; }
+  .ob-composio .pv-steps > li:first-child { flex-direction: row; align-items: center; justify-content: space-between; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="allow"]) .ob * { transition: none !important; animation: none !important; }
+}
+html[data-motion="reduce"] .ob * { transition: none !important; animation: none !important; }

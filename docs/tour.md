@@ -1,0 +1,71 @@
+# Tour
+
+## Friday launch
+
+Three links to check, one deadline. In this OrbitBot Web session, Romy coordinates the launch and
+Kai checks a local copy of the site. Both use scripted test programs. OrbitBot handles the group,
+the handoff, the messages and the file. Nothing goes online.
+
+### 1. Ask in the group
+
+Open **Website launch**. Type `@Romy` to address one member. Leave out the mention to invite everyone.
+
+> @Romy Make a launch checklist for Friday. Ask Kai to check the links.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/launch/brief-dark.png">
+  <img src="assets/readme/launch/brief.png" alt="The Website launch group with Romy, Kai and Lio and the request ready to send." width="100%">
+</picture>
+
+### 2. Follow the handoff
+
+Romy gives Kai the link check. Open the line between their names to see the request and the answer.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/launch/review-dark.png">
+  <img src="assets/readme/launch/review.png" alt="Romy asks which of three links needs fixing. Kai reports that Pricing should point to /plans." width="100%">
+</picture>
+
+### 3. Bring the result back to the group
+
+Select **Website launch** in the sidebar. Romy has attached the checklist and called out the broken link.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/launch/team-dark.png">
+  <img src="assets/readme/launch/team.png" alt="The group conversation shows the handoff to Kai and the returned Markdown file." width="100%">
+</picture>
+
+### 4. Keep the checklist
+
+Open **Launch checklist.md**. Two links work. Pricing still points to a missing page.
+Choose **Download** to keep the file. [Read the downloaded copy](assets/readme/launch/checklist.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/launch/checklist-dark.png">
+  <img src="assets/readme/launch/checklist.png" alt="Preview of the launch checklist. Change the Pricing link, retest all three links and ask before publishing." width="100%">
+</picture>
+
+The pictures above come from one session. The examples below show the interface with made-up data.
+
+## More ways to use Orbis
+
+- **Work as a team.** Chat with one Orbi or with a group of up to six. They ask each other for help and hand over work.
+- **Get things done.** They research, write code and files, and use a browser on their own Linux computer.
+- **Use your apps.** Gmail, calendars and many more connect through [Composio](https://composio.dev), with an API key of
+  your own there, or through your own MCP servers.
+- **Work without you.** Routines run on a schedule, from a webhook or when a mail arrives.
+- **Remember.** Every Orbi keeps notes about you and its work. You can read and edit them.
+- **Use your Mac.** While the Mac app is open, they can run commands and use files there. Seeing the screen and clicking
+  need a permission from macOS. You can pause all of it in the menu, and a log notes every access: when and what kind, not
+  the content.
+
+## Approvals
+
+Several steps that wait at the same time come on one card. You tick the ones to allow.
+
+<img src="assets/readme/approval.png" alt="Three steps on one card and a purchase that wait for the user" width="49%"> <img src="assets/readme/modes.png" alt="The menu with the three approval modes: Ask, Auto and Allow everything" width="49%">
+
+## Answers as cards
+
+<img src="assets/readme/flights.png" alt="A card with flights to Lisbon" width="49%"> <img src="assets/readme/places.png" alt="A map card with places for dinner" width="49%">
+<img src="assets/readme/shopping.png" alt="Gift ideas as product tiles" width="49%"> <img src="assets/readme/calendar.png" alt="A card with tomorrow's calendar" width="49%">

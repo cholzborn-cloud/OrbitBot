@@ -1,0 +1,52 @@
+/* HeroUI Pro Cell Select (ADR 19), measured from heroui.pro: a 36 px settings cell with the label left
+   (medium), the value right (muted) and 12 px chevrons; variants default (field) and secondary (default
+   fill). The list box popover reuses .popover / .list-box from core/heroui.css. States follow React Aria:
+   data-hovered, data-focus-visible, data-open, data-disabled, data-invalid. */
+
+.cell-select { --cell-select-indicator-size: .75rem; display: flex; flex-direction: column; gap: var(--spacing); min-width: 0; }
+.cell-select__trigger {
+  position: relative; isolation: isolate; display: flex; align-items: center; gap: calc(var(--spacing) * 3);
+  width: 100%; height: calc(var(--spacing) * 9); margin: 0; padding: 0 calc(var(--spacing) * 3);
+  border: var(--field-border-width) solid var(--field-border); border-radius: var(--field-radius);
+  background-color: var(--field-background); color: var(--field-foreground); box-shadow: var(--field-shadow);
+  font-family: inherit; font-size: var(--text-sm); line-height: var(--text-sm--line-height); text-align: start;
+  cursor: var(--cursor-interactive); outline: none; user-select: none; -webkit-tap-highlight-color: transparent;
+  transition: background-color .15s var(--ease-smooth), border-color .15s var(--ease-smooth), box-shadow .15s var(--ease-out);
+}
+@media (hover: hover) { .cell-select__trigger:hover { background-color: var(--field-hover); border-color: var(--field-border-hover); } }
+.cell-select__trigger[data-hovered="true"] { background-color: var(--field-hover); border-color: var(--field-border-hover); }
+.cell-select__trigger:focus-visible, .cell-select__trigger[data-focus-visible="true"] {
+  border-color: var(--field-border-focus); background-color: var(--field-focus);
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus), var(--field-shadow);
+}
+.cell-select__trigger:disabled, .cell-select__trigger[aria-disabled="true"], .cell-select__trigger[data-disabled="true"] { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none; }
+.cell-select[data-invalid="true"] .cell-select__trigger { outline: 1px solid var(--danger); background-color: var(--field-focus); }
+
+.cell-select__trigger--secondary { background-color: var(--default); box-shadow: none; }
+@media (hover: hover) { .cell-select__trigger--secondary:hover { background-color: var(--default-hover); } }
+.cell-select__trigger--secondary[data-hovered="true"] { background-color: var(--default-hover); }
+.cell-select__trigger--secondary:focus-visible, .cell-select__trigger--secondary[data-focus-visible="true"] { background-color: var(--default); box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+
+.cell-select__label {
+  flex: 1 1 0%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start;
+  color: var(--foreground); font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: var(--font-weight-medium);
+}
+.cell-select__value {
+  flex: 1 0 0%; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: end;
+  color: var(--muted); font-size: var(--text-sm); line-height: var(--text-sm--line-height); overflow-wrap: break-word;
+}
+.cell-select__value[data-placeholder="true"] { color: var(--field-placeholder); }
+.cell-select__value [data-slot="list-box-item-indicator"] { display: none; }
+.cell-select__indicator { flex-shrink: 0; width: var(--cell-select-indicator-size); height: var(--cell-select-indicator-size); margin-block: 0; color: var(--muted); transition: color .15s cubic-bezier(.4, 0, .2, 1), rotate .15s cubic-bezier(.4, 0, .2, 1); }
+.cell-select__indicator[data-open="true"] { rotate: 0deg; }
+
+.popover.cell-select__popover {
+  min-width: var(--trigger-width, 0);
+  scroll-padding-block: var(--spacing); outline: none;
+}
+/* The shared check hides by dash offset; its round cap still leaves a dot, so unselected rows hide it. */
+.cell-select__popover .list-box-item:not([data-selected="true"]) .list-box-item__indicator svg { visibility: hidden; }
+
+:is([data-reduce-motion="true"], [data-reduce-motion="true"] *):is(.cell-select__trigger, .cell-select__indicator, .cell-select__popover) { transition-property: none; animation: none; }
+@media (prefers-reduced-motion: reduce) { .cell-select__trigger, .cell-select__indicator, .cell-select__popover { transition-property: none; animation: none; } }
+html[data-motion="reduce"] :is(.cell-select__trigger, .cell-select__indicator, .cell-select__popover) { transition-property: none; animation: none; }

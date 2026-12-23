@@ -1,0 +1,60 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "OrbitBot",
+  "version": "0.5.12",
+  "identifier": "dev.orbitbot.Orbit",
+  "build": {
+    "frontendDist": "./ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "macOSPrivateApi": true,
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "OrbitBot",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1080,
+        "minHeight": 700,
+        "maximized": true,
+        "url": "index.html",
+        "hiddenTitle": true,
+        "titleBarStyle": "Overlay",
+        "trafficLightPosition": {
+          "x": 23,
+          "y": 30
+        },
+        "visible": false,
+        "backgroundColor": "#060608"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app"
+    ],
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.icns"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "hardenedRuntime": true,
+      "entitlements": "Entitlements.plist",
+      "files": { "Resources/de.lproj/InfoPlist.strings": "de.lproj/InfoPlist.strings" }
+    },
+    "resources": [
+      "resources/orbitbot-server-linux-x86_64.tar.gz",
+      "resources/orbitbot-server-linux-aarch64.tar.gz",
+      "resources/cua-driver",
+      "licenses/cua-driver-LICENSE.md",
+      "licenses/cua-driver-THIRD-PARTY.txt"
+    ]
+  }
+}

@@ -1,0 +1,161 @@
+/* HeroUI Pro Markdown (ADR 19), measured on the live HeroUI docs: 14 px text at leading-relaxed (1.625),
+   semibold h1 20 / h2 18 / h3 14, muted list markers, 2 px quote rule (upright), bordered tables, inline code on
+   the default fill. Code fences use core/code-block.css. One deviation (ADR 15): HeroUI's per-block
+   wrappers zero every paragraph and list margin, so two paragraphs touch; here consecutive text blocks keep 12 px,
+   and a heading after any block keeps 16 px above it (more than its 8 px below), so it belongs to the part it opens. */
+.markdown { width: 100%; min-width: 0; color: var(--foreground); font-size: var(--text-sm); line-height: 1.625; overflow-wrap: break-word; }
+.markdown__block { width: 100%; }
+.markdown__block[data-entering="true"] { animation: markdown-fade-in .15s ease both; }
+@keyframes markdown-fade-in { from { opacity: 0; } }
+
+.markdown :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) { margin: 0; }
+.markdown :is(h1, h2, h3, h4, h5, h6) { margin-bottom: calc(var(--spacing) * 2); color: var(--foreground); font-weight: var(--font-weight-semibold); }
+.markdown h1 { font-size: var(--text-xl, 20px); line-height: var(--text-xl--line-height, 28px); }
+.markdown h2 { font-size: var(--text-lg); line-height: var(--text-lg--line-height); }
+.markdown h3 { font-size: var(--text-sm); line-height: var(--text-sm--line-height); }
+.markdown a { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
+/* A chat link (maintainer, 2026-12-17; before: the Orbi's accent colour): the site's name or the link's words in the
+   text colour around it, the site's icon in front and a faint underline, which tells a link from text without colour (WCAG 1.4.1).
+   In the user's coloured bubble that is the bubble's own text colour. */
+.markdown a.markdown__link {
+  color: inherit; font-weight: inherit; overflow-wrap: anywhere;
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+}
+.markdown a.markdown__link:hover { text-decoration-color: currentColor; }
+.markdown a.markdown__link:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; border-radius: 2px; }
+/* HeroUI's block wrappers zero paragraph and list margins; text blocks that follow each other keep 12 px (ADR 15). */
+.markdown__block:has(> :is(p, ul, ol, [data-slot="markdown-table"])) + .markdown__block:has(> :is(p, ul, ol, [data-slot="markdown-table"])) { margin-top: calc(var(--spacing) * 3); }
+.markdown__block + .markdown__block:has(> :is(h1, h2, h3, h4, h5, h6)) { margin-top: calc(var(--spacing) * 4); }
+.markdown :is(ul, ol) { padding-inline-start: calc(var(--spacing) * 2); list-style-position: inside; }
+.markdown ul { list-style-type: disc; }
+.markdown ol { list-style-type: decimal; }
+.markdown :is(ul, ol) :is(ul, ol) { margin-top: var(--spacing); margin-bottom: 0; padding-inline-start: calc(var(--spacing) * 5); }
+.markdown li { line-height: 1.625; }
+.markdown :is(ul, ol) > li + li { margin-top: var(--spacing); }
+.markdown ul li::marker { color: color-mix(in oklab, var(--muted) 40%, transparent); }
+/* A nested list has hollow circles, numbers are grey like the bullets. */
+.markdown :is(ul, ol) ul { list-style-type: circle; }
+.markdown ol > li::marker { color: var(--muted); }
+.markdown .task-list-item { list-style: none; }
+.markdown .task-list-item > input {
+  appearance: none; width: 14px; height: 14px; margin: 0 calc(var(--spacing) * 1.5) 0 0; vertical-align: -2px;
+  border-radius: calc(var(--radius) * .5); box-shadow: inset 0 0 0 1.5px var(--muted-tertiary); background: transparent;
+}
+.markdown .task-list-item > input:checked {
+  /* The tick is cut out of the filled box, so it shows the bubble behind it: dark on the light accents of the dark theme, light on
+     the darker accents of the light theme. A white tick was hard to read on light Orbi colours (gelborange, himmel, limette). */
+  --task-tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath fill='%23ffffff' fill-rule='evenodd' d='M13.488 3.43a.75.75 0 0 1 .081 1.058l-6 7a.75.75 0 0 1-1.1.042l-3.5-3.5A.75.75 0 0 1 4.03 6.97l2.928 2.927 5.473-6.385a.75.75 0 0 1 1.057-.081' clip-rule='evenodd'/%3E%3C/svg%3E");
+  box-shadow: none; background: var(--link-accent, var(--accent));
+  -webkit-mask: linear-gradient(#000 0 0), var(--task-tick) center / 10px no-repeat; -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0), var(--task-tick) center / 10px no-repeat; mask-composite: exclude;
+}
+/* A done task keeps its text colour; only the box, filled in the Orbi's colour, says it is done. */
+.markdown .task-list-item:has(> input:checked) { color: inherit; }
+.markdown blockquote { margin-block: calc(var(--spacing) * 3); padding-inline-start: calc(var(--spacing) * 4); border-inline-start: 2px solid var(--border); color: var(--muted); }
+.markdown blockquote > p { margin: 0; }
+.markdown hr { height: 0; margin-block: calc(var(--spacing) * 4); border: 0; border-top: 1px solid var(--border); }
+.markdown [data-slot="markdown-table"] { max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
+.markdown table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); line-height: var(--text-sm--line-height); }
+.markdown :is(th, td) { padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3); border: 1px solid var(--border); text-align: start; vertical-align: top; }
+/* Column alignment as an attribute: the app's CSP blocks inline style attributes. */
+.markdown [data-align="center"] { text-align: center; }
+.markdown [data-align="right"] { text-align: right; }
+.markdown th { background-color: var(--surface-secondary); font-weight: var(--font-weight-medium); }
+/* The answer starts and ends flush. */
+.markdown > .markdown__block:last-child > :is(.code-block, blockquote, hr) { margin-bottom: 0; }
+.markdown > .markdown__block:first-child > :is(.code-block, blockquote, hr) { margin-top: 0; }
+/* Chat Source chips inside an answer keep their own look (core/chat-source.css). */
+.markdown a.chat-source__trigger-link { color: color-mix(in oklab, var(--foreground) 86%, transparent); text-decoration: none; }
+
+/* Inline code and the language label of fenced code. */
+.markdown__inline-code {
+  padding: calc(var(--spacing) * .5) calc(var(--spacing) * 1.5); border-radius: calc(var(--radius) * .5);
+  background-color: var(--default); color: var(--foreground); font-family: var(--font-mono); font-size: .875em;
+}
+.markdown__code-language { color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); text-transform: uppercase; }
+
+/* Code in an answer (maintainer, 2026-12-16): no header, a surface a step darker than the bubble with a fine rim,
+   12 px mono at 17 px, a soft palette (keyword sage, function peach, string lilac) and the copy button on hover (core/code-block.css). */
+.markdown .code-block {
+  --code-k: #2f7268; --code-s: #8a4a8a; --code-c: #7a7a80; --code-n: #2d6688; --code-f: #9a5a22; --code-v: #9a5a22; --code-t: #2f7268; --code-a: #9a5a22;
+  border: 1px solid var(--linie-fein, var(--separator)); border-radius: var(--radius-blase-innen, 8px);
+  --code-surface: color-mix(in oklab, var(--background) 72%, var(--surface));
+  background-color: var(--code-surface); color: color-mix(in oklab, var(--foreground) 78%, transparent);
+}
+:root:not([data-theme="light"]) .markdown .code-block {
+  --code-k: #96bab4; --code-s: #c49ec4; --code-c: #7c7c82; --code-n: #a9bcd8; --code-f: #d2b096; --code-v: #d2b096; --code-t: #96bab4; --code-a: #d2b096;
+}
+.markdown .code-block__code { font-size: 12px; line-height: 17px; }
+.markdown .code-block__code pre { padding: calc(var(--spacing) * 2) calc(var(--spacing) * 2.5); }
+.markdown .code-block__code pre:focus-visible { border-radius: var(--radius-blase-innen, 8px); }
+.markdown .code-block__copy-button.button--icon-only.button--sm { border-radius: calc(var(--radius-blase-innen, 8px) - 2px); }
+
+/* The site's icon in front of a chat link (core/markdown.js linkIconHtml): a mark in the link's colour or the site's favicon, a globe without. */
+.markdown a.markdown__link > [data-slot="markdown-link-icon"] {
+  display: inline-grid; place-items: center; width: 14px; height: 14px; margin-inline-end: 4px; vertical-align: -2px; color: currentColor;
+}
+[data-slot="markdown-link-icon"] > :is(svg, img) { grid-area: 1 / 1; width: 14px; height: 14px; }
+[data-slot="markdown-link-icon"] > img { border-radius: 3px; object-fit: contain; }
+[data-slot="markdown-link-icon"]:has(> img) > svg { visibility: hidden; }
+
+/* File path chip (OrbitBot): a soft inline chip in the app's sans font, file icon and bold file name; a press copies the path.
+   The link chip (core/chat-source.css) looks the same. */
+.markdown__inline-code[data-slot="markdown-path"] {
+  position: relative; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: 1.75em; padding: 0 calc(var(--spacing) * 2) 0 calc(var(--spacing) * 1.75);
+  border-radius: 8px; background-color: var(--default); font-family: inherit; font-size: .9em; line-height: 1; vertical-align: middle; cursor: var(--cursor-interactive); outline: none;
+  -webkit-tap-highlight-color: transparent; transition: background-color .15s var(--ease-smooth), box-shadow .15s var(--ease-out);
+}
+@media (hover: hover) { .markdown__inline-code[data-slot="markdown-path"]:hover { background-color: var(--default-hover); } }
+.markdown__inline-code[data-slot="markdown-path"]:focus-visible { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.markdown__inline-code[data-slot="markdown-path"][data-copied] { background-color: var(--default-hover); }
+[data-slot="markdown-path"] > svg { flex: none; color: var(--muted); }
+[data-slot="markdown-path-text"] { display: flex; min-width: 0; overflow: hidden; white-space: pre; }
+[data-slot="markdown-path-text"] > :is(b, em) { flex: none; }
+[data-slot="markdown-path-text"] > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: var(--font-weight-semibold); }
+[data-slot="markdown-path-text"] > em { color: var(--muted); font-style: normal; }
+[data-slot="markdown-path"] > :is(svg:first-child, [data-slot="markdown-path-text"]) { transition: opacity .15s var(--ease-smooth); }
+[data-slot="markdown-path"][data-copied] > :is(svg:first-child, [data-slot="markdown-path-text"]) { opacity: 0; }
+[data-slot="markdown-path-ok"] { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 5px; animation: markdown-fade-in .2s var(--ease-out) both; }
+[data-slot="markdown-path-ok"] > b { font-weight: var(--font-weight-semibold); }
+.markdown__path-check { flex: none; color: var(--foreground); }
+.markdown__path-check path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: markdown-check-draw .3s var(--ease-out) 40ms forwards; }
+@keyframes markdown-check-draw { to { stroke-dashoffset: 0; } }
+
+/* Streaming caret (HeroUI's Streamdown caret="block"). */
+[data-slot="markdown-caret"]::after { content: "\258B"; margin-inline-start: .15em; color: var(--foreground); font-style: normal; }
+
+/* Reduced motion: blocks appear and the tick shows without drawing. */
+html[data-motion="reduce"] :is(.markdown__block, [data-slot="markdown-path-ok"]), [data-reduce-motion="true"] :is(.markdown__block, [data-slot="markdown-path-ok"]) { animation: none; }
+html[data-motion="reduce"] .markdown__path-check path, [data-reduce-motion="true"] .markdown__path-check path { animation: none; stroke-dashoffset: 0; }
+html[data-motion="reduce"] [data-slot="markdown-path"] > *, [data-reduce-motion="true"] [data-slot="markdown-path"] > * { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="allow"]) :is(.markdown__block, [data-slot="markdown-path-ok"]) { animation: none; }
+  :root:not([data-motion="allow"]) .markdown__path-check path { animation: none; stroke-dashoffset: 0; }
+}
+
+/* Wide tables scroll sideways instead of squashing their columns (step 6 phase 5). */
+.markdown [data-slot="markdown-table"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: calc(var(--radius) * .5); }
+.markdown table { width: max-content; min-width: 100%; }
+.markdown :is(th, td) { min-width: 8ch; max-width: 42ch; }
+
+/* Formulas (core/math.js): MathML in the system's math font, a little larger than the text as in TeX.
+   A block formula stands on its own line, left-aligned like the text (the browser would centre it) and scrolls when wide. */
+.markdown__math { font-size: 1.12em; }
+.markdown__math-block { display: flex; max-width: 100%; overflow-x: auto; overflow-y: hidden; padding-block: calc(var(--spacing) * .5); scrollbar-width: thin; }
+.markdown__math-block > .markdown__math { flex: none; margin: 0; }
+.markdown__block:has(> .markdown__math-block) + .markdown__block, .markdown__block + .markdown__block:has(> .markdown__math-block) { margin-top: calc(var(--spacing) * 2); }
+
+/* Flowcharts (core/diagram.js): boxes a step darker than the bubble with a fine border, thin grey curved arrows.
+   The drawing keeps its size and scrolls sideways when it is wider than the bubble, like a table. */
+.markdown__diagram { max-width: 100%; overflow-x: auto; padding-block: calc(var(--spacing) * 2); scrollbar-width: thin; outline: none; }
+.markdown__diagram:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: calc(var(--radius) * .5); }
+.markdown__diagram-svg { display: block; max-width: none; overflow: visible; font-family: inherit; }
+.markdown__diagram-node { fill: var(--background); stroke: color-mix(in oklab, var(--foreground) 16%, var(--background)); stroke-width: 1; }
+.markdown__diagram-text { fill: var(--foreground); font-size: 14px; }
+.markdown__diagram-edge { fill: none; stroke: color-mix(in oklab, var(--muted) 85%, transparent); stroke-width: 1; }
+.markdown__diagram-edge--thick { stroke-width: 2; }
+.markdown__diagram-head { fill: color-mix(in oklab, var(--muted) 85%, transparent); }
+.markdown__diagram-label-bg { fill: var(--flaeche-orbi-blase, var(--surface)); }
+.markdown__diagram-label { fill: var(--muted); font-size: 12px; }
+.markdown__block:has(> .markdown__diagram) + .markdown__block, .markdown__block + .markdown__block:has(> .markdown__diagram) { margin-top: calc(var(--spacing) * 1); }

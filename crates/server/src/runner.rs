@@ -1,0 +1,8181 @@
+//! Runs Orbis: one task at a time per Orbi, in order; different Orbis in parallel.
+//! Builds the prompts, streams harness events to the web app, saves replies, and
+//! owns the waiting `botctl` calls (ask, handoff, approvals).
+
+use crate::adapters::{self, AbortReason, AgentEvent, RunInput};
+use crate::approval_review::ApprovalMode;
+use crate::computer::{Computer, quote};
+use crate::db::{Bot, BotPatch, DELEGATION_OPEN, Db, DbResult, Message, Report, TaskNote};
+use crate::prompt::{self, Identity, Memory, Prompts};
+use crate::status;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{broadcast, oneshot, watch};
+
+#[path = "approval_cards.rs"]
+mod approval_cards;
+pub use approval_cards::always_asks;
+#[path = "batch_flow.rs"]
+mod batch_flow;
+#[path = "chat_run.rs"]
+pub mod chat_run;
+#[path = "delegation.rs"]
+mod delegation;
+#[path = "group_run.rs"]
+mod group_run;
+#[path = "group_voice.rs"]
+mod group_voice;
+#[path = "mac_wait.rs"]
+mod mac_wait;
+#[path = "mission_hold.rs"]
+mod mission_hold;
+#[path = "mission_run.rs"]
+pub mod mission_run;
+#[path = "relay.rs"]
+mod relay;
+#[path = "run_slots.rs"]
+mod run_slots;
+#[path = "setup_wait.rs"]
+mod setup_wait;
+use run_slots::{ParkedSlot, RunSlots};
+
+/// Under the 10 minute limit most harnesses put on one shell command.
+pub const BOTCTL_WAIT: Duration = Duration::from_secs(9 * 60);
+
+#[derive(Debug)]
+pub struct Config {
+    pub host: String,
+    pub port: u16,
+    pub password: String,
+    pub user_name: String,
+    pub default_harness: String,
+    pub data_dir: PathBuf,
+    pub workspace: PathBuf,
+    pub prompts_dir: PathBuf,
+    pub run_timeout: Duration,
+    pub primary_name: String,
+    pub computer: String,
+    pub computer_workspace: String,
+    /// `COMPUTER=mac` only (`MacRoots`): where OrbitBot's own programs and the Orbis' temporary folders are.
+    pub programs_dir: PathBuf,
+    pub tmp_root: PathBuf,
+    /// "auto", "on" or "off"
+    pub browser: String,
+    pub approval_timeout: Duration,
+    /// How long `botctl ask` waits for a free Orbi's answer before it turns into a delegation
+    /// that answers later (`ASK_WAIT_SECS`). Stays under Claude Code's 120 s shell limit.
+    pub ask_wait: Duration,
+    /// An open delegation nobody works on ends after this (`DELEGATION_DEADLINE_MINUTES`).
+    pub delegation_deadline: Duration,
+    pub max_concurrent_runs: usize,
+    pub sandbox_image: String,
+    pub sandbox_memory: String,
+    pub sandbox_cpus: String,
+    /// Empty disables speech input; otherwise a local command that prints the transcription.
+    pub transcribe_command: String,
+    /// Hex or base64 key. Empty uses the private generated key file in DATA_DIR.
+    pub vault_key: String,
+    /// Composio API base URL; tests point it at a local fake.
+    pub composio_url: String,
+    /// Where the Mac app's reverse-forwarded bridge sockets appear (`<mac-id>.sock`).
+    pub mac_socket_dir: PathBuf,
+    /// `botctl mac operate` may run (`ORBITBOT_OPERATOR`, "on" or "off").
+    pub operator: bool,
+}
+
+struct Run {
+    abort: watch::Sender<AbortReason>,
+    status: String,
+    draft: String,
+    /// The Orbi showed something visible in this run (`botctl say` or a card).
+    shown: bool,
+    /// The final answer this run posted, promoted or replaced itself (`may_replace_final`).
+    final_id: Option<i64>,
+    /// The Orbi showed a card in this run (a question, a draft, a handoff, a sign-in link).
+    card: bool,
+    /// A group-chat turn: `botctl say` and the fallback go to this group.
+    group: Option<String>,
+    /// The role and text of the message that started the run.
+    origin: String,
+    request: String,
+    /// The message that started the turn: the key of the asks it makes.
+    turn: i64,
+    /// The delegation this turn works on ([agent]); `botctl say` goes into its answer.
+    serving: Option<i64>,
+    /// The delegation whose answer this turn brings ([task done]).
+    followup: Option<i64>,
+    /// What `botctl say` sent during a delegation: the answer if the final text is empty.
+    said: Vec<String>,
+    /// `botctl say` refused a question to the user once in this run (questions are cards).
+    asked: bool,
+    /// It checked its job against the others' before its first answer to a message to all.
+    job_checked: bool,
+    /// The order of the user (message id) this turn continues after a usage limit.
+    continues: Option<i64>,
+    /// The message the work this turn goes on with began with, whoever gave it (`mac_order_of`).
+    mac_order: Option<i64>,
+    /// The request the say gate counts for (ADR 23): `None` in a group, in an `[agent]` turn and
+    /// for events without an order.
+    request_id: Option<i64>,
+    /// The checks of the say gate that refused once in this run.
+    refused: Vec<&'static str>,
+    /// What the Orbi did through `botctl` in this run that the turn contract checks:
+    /// `show` (a block card) and `mac` (any call to the Mac).
+    acts: Vec<&'static str>,
+}
+
+/// The abort reason of a turn that a new message of the user cut off: that message runs at once.
+pub(super) const STEERED: &str = "steered";
+
+/// How a turn ended: what a delegation answers with.
+#[derive(Default)]
+struct RunEnd {
+    /// The final text of the harness.
+    text: Option<String>,
+    /// The list of files carried to the asker of a delegation (`carry_answer`).
+    files: String,
+    /// What `botctl say` sent during a delegation.
+    said: Vec<String>,
+    errors: Vec<String>,
+    abort: adapters::AbortReason,
+    /// The request the turn belonged to, for the say gate's end-of-turn work.
+    request: Option<i64>,
+    /// `Run::acts` of the turn, for the turn contract.
+    acts: Vec<&'static str>,
+    /// The turn was already done (stopped, or a second copy of one that finished) and never
+    /// started: nothing of it is to be written, said or followed up.
+    not_started: bool,
+    /// A usage limit put the turn itself back into the queue: it is not over (`requeue`).
+    requeued: bool,
+}
+
+impl BotState {
+    /// Paused, or waiting for the provider's usage limit to lift: the queue does not run.
+    fn held(&self) -> bool {
+        self.paused
+            || self
+                .limited_until
+                .is_some_and(|until| until > crate::db::now())
+    }
+
+    /// Work waits that only a pause or a usage limit holds up: the stop button and a typed
+    /// "Stopp" reach it, although nothing runs.
+    fn holds_work(&self) -> bool {
+        self.held()
+            && self
+                .queue
+                .iter()
+                .any(|next| !matches!(next.role.as_str(), "checkin" | "group"))
+    }
+
+    /// Puts a cut turn back at the front of the queue (`cut_turn`).
+    fn requeue(&mut self, db: &Db, msg: &Message) {
+        self.queue.push_front(cut_turn(db, msg));
+    }
+
+    /// A check-in run nobody waits for: it shows no working state and no status phrases. It
+    /// stops being quiet as soon as a turn queues up behind it (the user wrote meanwhile).
+    fn quiet(&self) -> bool {
+        self.run.as_ref().is_some_and(|run| run.origin == "checkin") && self.queue.is_empty()
+    }
+
+    /// Where a message of the user goes in the queue: behind those already first, before every
+    /// other turn, also one that was cut off and goes on later (`running`).
+    fn first_place(&self) -> usize {
+        self.queue
+            .iter()
+            .take_while(|m| self.steers.contains(&m.id) && m.status.as_deref() != Some("running"))
+            .count()
+    }
+
+    /// The user wrote again after `msg`, and that message still waits.
+    fn newer_words(&self, msg: &Message) -> bool {
+        let newer = |m: &Message| m.id > msg.id && self.steers.contains(&m.id);
+        self.queue.iter().any(newer)
+    }
+
+    /// What `shows_slot_wait` waits for.
+    fn wait_status(&self) -> &'static str {
+        if self.setup_wait {
+            status::WAITING_SETUP
+        } else {
+            status::WAITING_SLOT
+        }
+    }
+
+    /// Its drain waits for a free run slot and someone waits for the answer: it shows as
+    /// waiting. Like `quiet`, a check-in alone shows nothing, but a message of the user queued
+    /// behind it does; a pause or a stop (which empties the queue) ends the display at once.
+    fn shows_slot_wait(&self) -> bool {
+        (self.slot_wait || self.setup_wait)
+            && self.run.is_none()
+            && !self.held()
+            && self.queue.iter().any(|next| next.role != "checkin")
+    }
+}
+
+#[derive(Default)]
+struct BotState {
+    /// The run slot its drain holds now (`RunSlot::id`), for lending it while the Orbi waits.
+    slot: Option<u64>,
+    queue: VecDeque<Message>,
+    /// The turns a message of the user started (`App::steers`), until they have ended.
+    steers: HashSet<i64>,
+    /// Messages written while the Orbi was paused: they cut nothing off (`cut_note`).
+    waited: HashSet<i64>,
+    draining: bool,
+    deleting: bool,
+    resetting: bool,
+    paused: bool,
+    /// The pause is a screen takeover by the user (`POST /bots/:id/takeover`), not a plain pause.
+    takeover: bool,
+    /// Set once per pause by whichever path queues the single resume turn.
+    resume_claimed: bool,
+    /// This pause cut a running turn short, so its end has something to wake up for.
+    pause_cut_run: bool,
+    /// Stop was pressed after a turn left the queue but before its run was registered.
+    stop_requested: bool,
+    /// Stops whose computer runs are still being ended (`stop_marked`): no new turn starts.
+    stopping: usize,
+    /// The turn that left the queue last (`popped`: it has no run yet).
+    taken: Option<Message>,
+    /// A turn has left the queue and its `run_one` has not finished. Only then does a Stop
+    /// cover the turn that is about to register; a turn still queued is dropped instead.
+    popped: bool,
+    /// The turn from leaving the queue until its final status is written (after `run` is gone
+    /// and `popped` is cleared). The shutdown waits for it, and a retry never queues it again.
+    in_flight: Option<i64>,
+    run: Option<Run>,
+    /// The provider's usage limit holds the queue until then (ms since the epoch).
+    limited_until: Option<i64>,
+    /// Limits in a row without a time, for the backoff (15, 30, 60 minutes).
+    limit_hits: u32,
+    /// Its drain waits for a free run slot (`MAX_CONCURRENT_RUNS`); `shows_slot_wait` decides
+    /// whether the app sees that.
+    slot_wait: bool,
+    /// Its drain waits for the computer of a new server (`wait_for_setup`), shown like `slot_wait`.
+    setup_wait: bool,
+    /// The newest queued message of the user the Orbi already heard of mid-turn (`new_words`).
+    told: i64,
+    /// Of these, the newest it wrote to the user about afterwards: no turn of its own any more.
+    told_answered: i64,
+}
+
+/// A cut turn as it waits again. It is the same message, so it keeps its origin, its
+/// delegation, its routine run and its mail event. It may have done something already: the
+/// mark in the database keeps that through a restart (`recover`), and nothing of its request
+/// waives a card or lets a routine's grant pay (`Db::resumed`).
+fn cut_turn(db: &Db, msg: &Message) -> Message {
+    // Marked first: a queued turn without the mark would count as new after a crash.
+    db.mark_cut(msg.id).report("remember a cut turn");
+    db.set_status(msg.id, "queued")
+        .report("queue a cut turn again");
+    let mut again = msg.clone();
+    again.status = Some("running".into()); // its prompt says that it goes on
+    again
+}
+
+/// How often the server reminded an Orbi of its open plan, and when last (package B1).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Nudge {
+    pub count: u8,
+    pub last_at: i64,
+}
+
+/// An Orbi that waits for the Mac: the order it served (if any) and since when (package B3).
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) struct MacWait {
+    pub order: Option<i64>,
+    pub since: i64,
+    /// The turn that waits says its result only with `botctl say` (`ends_unseen`).
+    #[serde(default)]
+    pub unseen: bool,
+}
+
+/// The pre-tool hook is stopped this long after the approval timeout. A stopped hook does not
+/// block the call, so `check-tool` must always answer before that.
+pub const HOOK_GRACE: Duration = Duration::from_secs(60);
+/// The latest point after the approval timeout at which `check-tool` stops waiting for a card,
+/// classification and review included.
+pub const HOOK_CARD_GRACE: Duration = Duration::from_secs(45);
+const _: () = assert!(HOOK_CARD_GRACE.as_secs() < HOOK_GRACE.as_secs());
+
+/// See [`App::sending`].
+pub struct Sending(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub struct App {
+    pub db: Db,
+    pub cfg: Config,
+    pub pc: Computer,
+    pub prompts: Prompts,
+    /// Harness CLIs found on the computer (refreshed after an install from the app).
+    pub harnesses: std::sync::RwLock<Vec<&'static str>>,
+    /// The headless browser is usable (`BROWSER`, or found on the computer with `auto`).
+    pub browser: AtomicBool,
+    /// Every live update for the web app, as JSON text.
+    pub tx: broadcast::Sender<(u64, String)>,
+    /// The last live events with their ids, for clients that reconnect with `Last-Event-ID`.
+    events: Mutex<EventLog>,
+    pub outbound: std::sync::RwLock<Arc<dyn crate::outbound::Sender>>,
+    /// Who decides in approval mode `auto` (ADR 33).
+    pub reviewer: std::sync::RwLock<Arc<dyn crate::approval_review::Reviewer>>,
+    /// The reviewer's answers of the running turns.
+    pub reviews: Mutex<crate::approval_review::Reviews>,
+    /// `botctl mac operate`: who runs one, the handovers of the running turns, the chosen models.
+    pub operators: Mutex<crate::operate::operator::Operators>,
+    /// The 1Password reader behind a trait (step 7, D13): the real `op` program or a fake.
+    pub onepassword: std::sync::RwLock<Arc<dyn crate::onepassword::OnePassword>>,
+    pub draft_ops: std::sync::Mutex<()>,
+    /// Sends on their way out ([`Self::sending`]).
+    sends: Arc<std::sync::atomic::AtomicUsize>,
+    /// Serializes user submissions with chat clears, including publication of their events.
+    pub chat_ops: Mutex<()>,
+    /// Held while a question card is checked and answered, so one card gets one answer.
+    pub card_ops: std::sync::Mutex<()>,
+    /// One writer of the batch cards at a time (ADR 34).
+    batch_ops: Mutex<()>,
+    /// Held while the settings are read, changed and written, so two changes (a save and a
+    /// deleted chat's pin) cannot overwrite each other.
+    pub settings_ops: std::sync::Mutex<()>,
+    /// The login key of this server (login.rs). Never logged, never shown to an Orbi.
+    pub login_key: String,
+    pub password_misses: crate::login::Misses,
+    /// Wrong webhook keys per routine: when the window started and how many there were.
+    pub webhook_misses: std::sync::Mutex<HashMap<String, (std::time::Instant, u32)>>,
+    pub vault: crate::vault::Vault,
+    /// Running in-app harness logins (see `auth.rs`).
+    pub logins: crate::auth::Logins,
+    /// The last answer of the programs' own sign-in checks and when it was made, for
+    /// `GET /api/harnesses/auth?known=1` (the live checks take seconds).
+    pub auth_known: std::sync::Mutex<crate::auth::KnownAuth>,
+    /// The speech input image (`orbitbot-speech`) is built.
+    pub speech_image: AtomicBool,
+    /// Set once the computer was asked for its programs after the start (`check_programs`).
+    programs_asked: std::sync::OnceLock<()>,
+    /// One look for the programs at a time, so an older answer never overwrites a newer one.
+    program_look: Mutex<()>,
+    /// The computer gave no answer and is asked again in the background.
+    programs_retry: AtomicBool,
+    /// The Brain folder dialog is open on the Mac: a second "Ordner wählen" opens no second one.
+    pub brain_picking: AtomicBool,
+    /// The turn of an Orbi whose command was refused because its reason was missing (`reason_missing`).
+    pub(crate) reasons_missing: Mutex<HashMap<String, i64>>,
+    /// The memory summary in the background (`memory_summary.rs`): when the running one started
+    /// and why the last one failed. A second start while one runs is refused (`summary_busy`).
+    pub summary_job: Mutex<crate::memory_summary::Job>,
+    /// The last background-setup stage the server looked for new images after.
+    setup_seen: Mutex<String>,
+    bots: Mutex<HashMap<String, BotState>>,
+    /// Notices the server wrote into a chat lately, by (chat, kind): when. A notice says the
+    /// same thing once per chat, however many runs hit it (`notice_once`).
+    notices: Mutex<HashMap<(String, String), i64>>,
+    /// Orbis waiting on `botctl ask` or `botctl handoff`, by message id.
+    waiters: Mutex<HashMap<i64, oneshot::Sender<String>>>,
+    /// `botctl ask` calls waiting for a delegation, by delegation id: (wait number, wake-up).
+    /// Every `botctl ask` that waits for a delegation; the same ask sent twice waits twice.
+    delegation_waiters: Mutex<HashMap<i64, Vec<AskWaiter>>>,
+    /// One mission write at a time, so a status change is announced once (`mission_write`).
+    mission_writes: Mutex<()>,
+    /// Finish reminders restored for active missions on startup.
+    finish_nudges: Mutex<HashMap<crate::mission::MissionId, Nudge>>,
+    /// Orbis that missed the Mac in a turn for the user, by Orbi id.
+    mac_waiters: Mutex<HashMap<String, MacWait>>,
+    /// The Orbi that drives the Mac UI and when it last did (package B3).
+    mac_ui_lease: Mutex<Option<(String, std::time::Instant)>>,
+    /// The last looks of each Orbi at windows of the Mac.
+    pub(crate) mac_seen: Mutex<crate::operate::seen::Seen>,
+    next_wait: AtomicU64,
+    /// The task (root delegation) each Orbi's delegation session belongs to.
+    peer_roots: Mutex<HashMap<String, i64>>,
+    /// Orbis waiting on an approval, by approval id. true = allowed.
+    approval_waiters: Mutex<HashMap<i64, oneshot::Sender<bool>>>,
+    /// A login "Erlauben" nobody waited for any more: bot, entry and site -> when it was given.
+    /// The Orbi's retry takes it once (`take_late_allowance`).
+    late_allowances: Mutex<HashMap<(String, String, String), std::time::Instant>>,
+    /// Per-run `botctl` tokens -> Orbi id.
+    tokens: Mutex<HashMap<String, String>>,
+    run_slots: Arc<RunSlots>,
+    /// Held while a turn of an open delegation is checked and queued (a late answer, the
+    /// follow-up for a correction), so only one of them takes over.
+    delegation_turns: Mutex<()>,
+    /// One member at a time decides whether a group round is over.
+    group_rounds: Mutex<()>,
+    /// Whether the `botctl` in an Orbi's sandbox knows `say --final`, as of its last call: a
+    /// missing entry is unknown; `false` is an image from before the say gate (it sends no
+    /// feature header). Kept apart from `bots`, whose entry goes when the Orbi is idle.
+    botctl_final: Mutex<HashMap<String, bool>>,
+    /// The features each Orbi's `botctl` reported in its last call (`final`, `step7`).
+    botctl_features: Mutex<HashMap<String, Vec<String>>>,
+    closing: AtomicBool,
+    user_md: Mutex<()>,
+    /// Folder uploads that are open (ADR 27).
+    pub folder_uploads: crate::folders::Uploads,
+}
+
+/// The message roles of a direct chat the sidebar shows (preview and `lastMessageAt`): every role
+/// but the hidden ones (`HIDDEN_ROLES` in sidebar.js: wake, event, group, checkin, status). `sent`
+/// is the asker's handoff line; without it an archive mark would outlive a handoff the sidebar
+/// counts and archive the chat again once its messages are cleared.
+const SHOWN_ROLES: &str = "user,bot,routine,peer,reply,sent";
+
+/// A file with the same content that went into the chat this recently is not sent again (D26).
+const SHOWN_WINDOW_MS: i64 = 15 * 60_000;
+
+/// `botctl say --here` in a delegation turn is one or two short sentences.
+pub const SAY_HERE_MAX: usize = 300;
+
+/// What `botctl say --here` did ([`App::say_here`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SayHere {
+    /// Not a delegation turn: the route treats it as a plain `botctl say`.
+    NotServing,
+    /// Longer than [`SAY_HERE_MAX`]: nothing is posted.
+    TooLong,
+    /// The delegation has its sentence already: nothing is posted, and nothing joins the answer.
+    AlreadySent,
+    /// The sentence is a bubble in the asked Orbi's own chat.
+    Posted,
+}
+
+/// A waiting `botctl ask`: its number and the signal that the delegation ended.
+type AskWaiter = (u64, oneshot::Sender<()>);
+
+/// How long the installer may take to answer `App::retry_setup` before the setup counts as failed again.
+const SETUP_RETRY_MS: i64 = 60_000;
+
+/// After this long without a word of the installer the server asks systemd whether it still works. While it
+/// builds it writes every 15 seconds; packages may take longer.
+const SETUP_QUIET_SECS: i64 = 90;
+
+/// systemd says that the unit of the background setup is not at work. Without an answer it may be.
+fn setup_unit_ended() -> bool {
+    std::process::Command::new("systemctl")
+        .args(["is-active", "orbitbot-setup.service"])
+        .output()
+        .is_ok_and(|out| matches!(out.stdout.trim_ascii(), b"inactive" | b"failed"))
+}
+
+/// No setup holds the lock of `install-server.sh` (`take_lock`); a run by hand has no unit to ask. After a
+/// restart of the machine the file is gone. When it cannot be read, a setup may be at work.
+fn setup_lock_free() -> bool {
+    let path = std::env::var("ORBITBOT_SETUP_LOCK");
+    let path = path.as_deref().unwrap_or("/run/orbitbot-setup.lock");
+    match std::fs::File::open(path) {
+        Ok(file) => file.try_lock_shared().is_ok(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// How the text of a [first run] wake starts.
+const FIRST_RUN: &str = "Rolle: ";
+impl App {
+    /// The harness CLIs currently found on the computer.
+    pub fn harness_list(&self) -> Vec<&'static str> {
+        self.harnesses
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Speech input is on: a configured command or the image built from the app.
+    pub fn speech(&self) -> bool {
+        self.pc.has_speech()
+            && (!self.cfg.transcribe_command.is_empty()
+                || self.speech_image.load(Ordering::Relaxed))
+            && self.db.meta("speech_disabled").as_deref() != Some("1")
+    }
+
+    /// Looks for the speech image again (after installing it from the app).
+    pub fn refresh_speech(&self) {
+        self.speech_image
+            .store(speech_image_exists(), Ordering::Relaxed);
+    }
+
+    /// Progress of the server's background setup: `install-server.sh` writes
+    /// `DATA_DIR/setup.json` while it installs Docker, the sandbox image and speech input.
+    /// Without that file nothing runs in the background (`done`). When a stage finishes
+    /// (`ready`: sandbox image, `done`: speech image), the server looks for them once.
+    pub fn setup_progress(self: &Arc<Self>) -> Value {
+        let Some(mut progress) = self.background_setup() else {
+            return json!({"state":"done","harnesses":self.harness_list(),"speech":self.speech()});
+        };
+        let state = progress["state"].as_str().unwrap_or("running").to_string();
+        // Somebody else asks a computer that hangs, for minutes: what is known is the answer then, and
+        // the next call looks itself.
+        if matches!(state.as_str(), "ready" | "done")
+            && let Some(mut seen) = try_lock(&self.setup_seen)
+            && *seen != state
+            && let Some(look) = try_lock(&self.program_look)
+        {
+            if !self.look_at_programs(&look, crate::computer::QUERY_TIMEOUT) {
+                self.ask_again_for_programs();
+            }
+            drop(look);
+            self.refresh_speech();
+            *seen = state;
+        }
+        progress["harnesses"] = json!(self.harness_list());
+        progress["speech"] = json!(self.speech());
+        progress
+    }
+
+    /// Reads only the installer's status. A missing file means no background setup is scheduled.
+    pub fn background_setup(&self) -> Option<Value> {
+        let path = self.cfg.data_dir.join("setup.json");
+        match std::fs::read(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            result => {
+                let mut progress = result
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({"state":"running"}));
+                // `retry_setup` wrote this; the installer replaces it as soon as it starts.
+                if let Some(at) = progress["retryAt"].as_i64()
+                    && !(0..SETUP_RETRY_MS).contains(&(crate::db::now() - at))
+                {
+                    progress["state"] = json!("failed");
+                }
+                // Killed together with systemd's own note about it (`install-server.sh --stopped`), or by
+                // hand and the terminal was closed.
+                let now = crate::db::now() / 1000;
+                let quiet = progress["updatedAt"].as_i64().map_or(0, |at| now - at);
+                if progress["retryAt"].is_null()
+                    && matches!(progress["state"].as_str(), Some("running" | "ready"))
+                    && quiet > SETUP_QUIET_SECS
+                    && if progress["unit"] == true {
+                        setup_unit_ended()
+                    } else {
+                        setup_lock_free()
+                    }
+                {
+                    // The Orbis work without speech input.
+                    let (state, error) = if progress["state"] == "ready" {
+                        (
+                            "done",
+                            "Die Spracheingabe konnte nicht installiert werden. Du kannst sie in den Einstellungen erneut installieren.",
+                        )
+                    } else {
+                        (
+                            "failed",
+                            "Die Einrichtung wurde auf dem Server abgebrochen. Versuche es noch einmal.",
+                        )
+                    };
+                    progress["state"] = json!(state);
+                    progress["error"] = json!(error);
+                }
+                Some(progress)
+            }
+        }
+    }
+
+    /// Starts a failed background setup again. The server has no root rights: it touches the file
+    /// that systemd watches (`orbitbot-setup.path` from `install-server.sh`, which also creates it).
+    pub fn retry_setup(self: &Arc<Self>) -> Result<Value, crate::ApiError> {
+        let _one = lock(&self.setup_seen);
+        let failed = self
+            .background_setup()
+            .filter(|progress| progress["state"] == "failed");
+        if let Some(mut progress) = failed {
+            let ask = self.cfg.data_dir.join("setup-retry");
+            if !ask.is_file() {
+                return Err(crate::ApiError::conflict(
+                    "setup_retry_unavailable",
+                    "Dieser Server kann die Einrichtung nicht selbst neu starten. Wähle in der Mac-App „OrbitBot → Server wechseln …“ und richte ihn noch einmal ein.",
+                ));
+            }
+            let now = crate::db::now();
+            progress["state"] = json!("running");
+            progress["text"] = json!("Einrichtung startet");
+            progress["share"] = json!(0);
+            progress["retryAt"] = json!(now);
+            let file = self.cfg.data_dir.join("setup.json");
+            let draft = self.cfg.data_dir.join("setup.json.new");
+            std::fs::write(&draft, progress.to_string())
+                .and_then(|()| std::fs::rename(&draft, &file))
+                .and_then(|()| std::fs::write(&ask, now.to_string()))
+                .map_err(|e| {
+                    crate::ApiError::new(
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("setup: {e}"),
+                    )
+                })?;
+            info!("setup", "asked for again in the app");
+        }
+        drop(_one);
+        Ok(self.setup_progress())
+    }
+
+    pub fn browser(&self) -> bool {
+        self.pc.can_browse() && self.browser.load(Ordering::Relaxed)
+    }
+
+    /// Looks for the harness CLIs again (after installing programs). False when the computer gave no
+    /// answer: what was known stays.
+    pub fn refresh_harnesses(&self) -> bool {
+        self.look_for_programs(crate::computer::QUERY_TIMEOUT)
+    }
+
+    /// The background setup is through and the programs were looked for after it.
+    pub fn setup_settled(self: &Arc<Self>) -> bool {
+        self.setup_progress()["state"] == "done"
+            && (self.background_setup().is_none() || *lock(&self.setup_seen) == "done")
+    }
+
+    fn look_for_programs(&self, limit: Duration) -> bool {
+        self.look_at_programs(&lock(&self.program_look), limit)
+    }
+
+    /// `_one`: one look at a time.
+    fn look_at_programs(&self, _one: &std::sync::MutexGuard<'_, ()>, limit: Duration) -> bool {
+        let Some((harnesses, browser)) = programs_on(&self.pc, limit) else {
+            return false;
+        };
+        *self.harnesses.write().unwrap_or_else(|e| e.into_inner()) = harnesses;
+        if self.cfg.browser == "auto" {
+            self.browser.store(browser, Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Asks docker or the SSH computer for its programs without holding up the start: a Docker that
+    /// hangs or still unpacks an image takes minutes, and the server must answer meanwhile. Runs and
+    /// blocking questions wait for the first look (`programs_ready`, `wait_for_programs`).
+    pub fn check_programs(self: &Arc<Self>) {
+        let app = self.clone();
+        std::thread::spawn(move || {
+            let answered = {
+                let _asked = Asked(&app.programs_asked);
+                let answered = app.refresh_harnesses();
+                app.adopt_claude_login();
+                answered
+            };
+            if answered {
+                info!(
+                    "sandbox",
+                    "Programs on the computer: {}.",
+                    app.harness_list().join(", ")
+                );
+                app.send(json!({"type":"resync"}));
+            } else {
+                warn!(
+                    "sandbox",
+                    "The computer does not say which programs it has; asked again in the background."
+                );
+                app.ask_again_for_programs();
+            }
+        });
+    }
+
+    /// Asks until the computer answers, with a limit that is long enough to unpack an image. While the
+    /// setup works, the programs of before an update count, but none is no answer yet: the setup looks itself
+    /// when it is ready, and must not wait long for this question.
+    fn ask_again_for_programs(self: &Arc<Self>) {
+        if self.programs_retry.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let app = self.clone();
+        std::thread::spawn(move || {
+            let mut pause = Duration::from_secs(5);
+            while !app.closing.load(Ordering::SeqCst) {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_secs(5 * 60));
+                let building = app
+                    .background_setup()
+                    .is_some_and(|s| s["state"].as_str() == Some("running"));
+                let limit = if building {
+                    crate::computer::QUERY_TIMEOUT
+                } else {
+                    Duration::from_secs(15 * 60)
+                };
+                if app.look_for_programs(limit) && !(building && app.harness_list().is_empty()) {
+                    app.send(json!({"type":"resync"}));
+                    break;
+                }
+            }
+            app.programs_retry.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Waits until the computer was asked for its programs once after the start. Blocking.
+    pub(crate) fn wait_for_programs(&self) {
+        self.programs_asked.wait();
+    }
+
+    /// The computer was asked for its programs since the start.
+    pub(crate) fn programs_known(&self) -> bool {
+        self.programs_asked.get().is_some()
+    }
+
+    /// The same for a run; a server that shuts down does not wait.
+    pub(crate) async fn programs_ready(&self) {
+        while !self.programs_known() && !self.closing.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// Opens the wait for the programs, also when the look panics.
+struct Asked<'a>(&'a std::sync::OnceLock<()>);
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.set(());
+    }
+}
+
+/// The harnesses on the computer and whether it has a browser; `None` when it gave no answer.
+fn programs_on(pc: &Computer, limit: Duration) -> Option<(Vec<&'static str>, bool)> {
+    const BROWSER: &str = "agent-browser";
+    let bin = |name: &str| adapters::get(name).map(|adapter| adapter.bin());
+    let mut wanted: Vec<&str> = adapters::NAMES.into_iter().filter_map(bin).collect();
+    wanted.push(BROWSER);
+    let found = pc.installed(&wanted, limit).ok()?;
+    let has = |bin: &str| found.iter().any(|one| one == bin);
+    let harnesses = adapters::NAMES.into_iter();
+    Some((
+        harnesses.filter(|n| bin(n).is_some_and(has)).collect(),
+        has(BROWSER),
+    ))
+}
+
+fn speech_image_exists() -> bool {
+    let mut look = std::process::Command::new("docker");
+    look.args(["image", "inspect", crate::SPEECH_IMAGE]);
+    crate::computer::limited_output(look).is_ok_and(|out| out.status.success())
+}
+
+/// Resets an Orbi's run state when its drain task panics, so the next message starts a new
+/// drain instead of queueing behind a task that no longer exists.
+struct DrainGuard {
+    app: Arc<App>,
+    bot_id: String,
+}
+
+impl Drop for DrainGuard {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        if let Some(state) = self.app.state().get_mut(&self.bot_id) {
+            state.draining = false;
+            state.run = None;
+            state.stop_requested = false;
+            state.popped = false;
+            state.in_flight = None;
+        }
+        self.app
+            .send(json!({ "type": "status", "botId": self.bot_id, "working": false }));
+    }
+}
+
+/// Ends a run's timeout timer and revokes its API token when the run ends, also when it panics.
+/// Otherwise the timer could later stop a newer run of the same Orbi and the token stayed valid.
+struct RunCleanup<'a> {
+    timer: tokio::task::AbortHandle,
+    tokens: &'a Mutex<HashMap<String, String>>,
+    token: String,
+    /// Straight on a Mac: the file the run reads its token from, removed with this.
+    _file: Option<crate::on_mac::token::TokenFile>,
+}
+
+impl Drop for RunCleanup<'_> {
+    fn drop(&mut self) {
+        self.timer.abort();
+        lock(self.tokens).remove(&self.token);
+    }
+}
+
+/// Removes a waiter from its map when dropped, also when the waiting request was cancelled
+/// (the `botctl` or hook process was killed), so a later answer takes the fallback path.
+struct WaiterGuard<'a, T> {
+    map: &'a Mutex<HashMap<i64, oneshot::Sender<T>>>,
+    id: i64,
+}
+
+impl<T> Drop for WaiterGuard<'_, T> {
+    fn drop(&mut self) {
+        lock(self.map).remove(&self.id);
+    }
+}
+
+/// A message of the user that a continuation can quote as plain text (`words_during_wait`).
+fn collectable(msg: &Message) -> bool {
+    msg.role == "user" && !msg.card_answer && !msg.status_ask && msg.attachments.is_empty()
+}
+
+/// A run that hits `RUN_TIMEOUT_MINUTES` while it keeps updating its task note is continued, but
+/// only this many times; then the limit stops it ("Zeitlimit erreicht").
+const MAX_TIMEOUT_CONTINUATIONS: usize = 3;
+
+/// `meta` key: the user stopped this Orbi's work and has not written to it since.
+fn stopped_key(bot_id: &str) -> String {
+    format!("stopped:{bot_id}")
+}
+
+fn timeout_continuation_allowed(done: usize) -> bool {
+    done < MAX_TIMEOUT_CONTINUATIONS
+}
+
+/// A computer run to end after its stop was saved, as long as the Orbi is still in that turn.
+pub(super) struct RunKill {
+    bot: String,
+    turn: i64,
+    /// The kill holds the Orbi's queue (`stopping`) until it is done.
+    gated: bool,
+}
+
+/// What a stop still has to do after `stop_marked`: end these runs, then free the Orbi's queue.
+/// Dropping it frees the queue whatever happened (a panic, a lost blocking task).
+pub(crate) struct StopKills {
+    app: Arc<App>,
+    bot: String,
+    runs: Vec<RunKill>,
+}
+
+impl Drop for StopKills {
+    fn drop(&mut self) {
+        // Kills that never reached `stop_runs` (a panic after `stop_marked`, a blocking task
+        // dropped at shutdown) still hold the queues of the Orbis this one had asked: free them too.
+        for run in self.runs.drain(..).filter(|run| run.gated) {
+            self.app.lift_stop_gate(&run.bot);
+        }
+        self.app.lift_stop_gate(&self.bot);
+    }
+}
+
+/// Frees the queues held by gated kills when dropped, also after a panic.
+struct GateLift<'a> {
+    app: &'a Arc<App>,
+    bots: Vec<String>,
+}
+
+impl Drop for GateLift<'_> {
+    fn drop(&mut self) {
+        for bot in &self.bots {
+            self.app.lift_stop_gate(bot);
+        }
+    }
+}
+
+/// How long a stop holds the Orbi's queue while it ends the computer run. A computer that does
+/// not answer then no longer blocks the Orbi: the queue goes on, the stop goes on in the background.
+#[cfg(not(test))]
+const STOP_DEADLINE: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const STOP_DEADLINE: Duration = Duration::from_secs(2);
+
+/// Wrong webhook keys allowed per routine and window.
+const WEBHOOK_MISSES: u32 = 10;
+const WEBHOOK_WINDOW: Duration = Duration::from_secs(60);
+
+/// A new live stream: the receiver, the events the client missed, and whether some are gone.
+pub type EventSubscription = (broadcast::Receiver<(u64, String)>, Vec<(u64, String)>, bool);
+
+/// How many live events are kept for a reconnecting client.
+const EVENT_BACKLOG: usize = 500;
+
+/// Live events with ids that go up. The first id of a run of the server is the start time, so a
+/// client that comes back after a restart never matches an old id and is told to reload.
+struct EventLog {
+    last: u64,
+    buffer: VecDeque<(u64, String)>,
+}
+
+impl EventLog {
+    fn new() -> Self {
+        Self {
+            last: crate::db::now() as u64 * 1000,
+            buffer: VecDeque::new(),
+        }
+    }
+
+    fn push(&mut self, text: String) -> u64 {
+        self.last += 1;
+        self.buffer.push_back((self.last, text));
+        if self.buffer.len() > EVENT_BACKLOG {
+            self.buffer.pop_front();
+        }
+        self.last
+    }
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// None while somebody else holds it.
+fn try_lock<T>(m: &Mutex<T>) -> Option<std::sync::MutexGuard<'_, T>> {
+    match m.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+impl App {
+    /// True while a request still waits for the answer to this approval card.
+    pub(crate) fn has_approval_waiter(&self, id: i64) -> bool {
+        lock(&self.approval_waiters)
+            .get(&id)
+            .is_some_and(|tx| !tx.is_closed())
+    }
+
+    /// Remembers a login "Erlauben" that came after the request stopped waiting.
+    pub(crate) fn note_late_allowance(&self, bot: &str, entry: &str, site: &str) {
+        let now = std::time::Instant::now();
+        let mut map = lock(&self.late_allowances);
+        map.retain(|_, at| now.duration_since(*at) < LATE_ALLOWANCE);
+        map.insert((bot.into(), entry.into(), site.into()), now);
+    }
+
+    /// Uses up the late allowance for this login, once, while it is younger than 30 minutes.
+    pub(crate) fn take_late_allowance(&self, bot: &str, entry: &str, site: &str) -> bool {
+        lock(&self.late_allowances)
+            .remove(&(bot.into(), entry.into(), site.into()))
+            .is_some_and(|at| at.elapsed() < LATE_ALLOWANCE)
+    }
+}
+
+/// How long an "Erlauben" that came too late lets the Orbi's retry pass without a new card.
+const LATE_ALLOWANCE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+impl App {
+    pub fn new(db: Db, cfg: Config, pc: Computer) -> Result<Arc<App>, String> {
+        let run_slots = RunSlots::new(cfg.max_concurrent_runs);
+        // Docker and SSH are asked after the start (`check_programs`): this must never wait for them.
+        let programs_asked = std::sync::OnceLock::new();
+        let (harnesses, has_browser) = if pc.answers_slowly() {
+            Default::default()
+        } else {
+            let _ = programs_asked.set(());
+            programs_on(&pc, crate::computer::QUERY_TIMEOUT).unwrap_or_default()
+        };
+        let browser = match cfg.browser.as_str() {
+            "on" => true,
+            "off" => false,
+            _ => has_browser,
+        };
+        let prompts = Prompts::new(cfg.prompts_dir.clone());
+        let vault = crate::vault::Vault::open(&cfg.data_dir, &cfg.vault_key, &db)?;
+        let login_key = crate::login::key(&cfg.data_dir)?;
+        let app = Arc::new(App {
+            db,
+            cfg,
+            login_key,
+            password_misses: Default::default(),
+            pc,
+            prompts,
+            harnesses: std::sync::RwLock::new(harnesses),
+            browser: AtomicBool::new(browser),
+            tx: broadcast::channel(1024).0,
+            events: Mutex::new(EventLog::new()),
+            outbound: std::sync::RwLock::new(Arc::new(crate::outbound::Unavailable)),
+            reviewer: std::sync::RwLock::new(Arc::new(crate::approval_review::ModelReviewer)),
+            reviews: Mutex::default(),
+            operators: Mutex::default(),
+            onepassword: std::sync::RwLock::new(crate::onepassword::from_env()),
+            draft_ops: Mutex::default(),
+            sends: Arc::default(),
+            chat_ops: Mutex::default(),
+            card_ops: Mutex::default(),
+            batch_ops: Mutex::default(),
+            settings_ops: Mutex::default(),
+            webhook_misses: Mutex::default(),
+            vault,
+            logins: Default::default(),
+            auth_known: Mutex::default(),
+            speech_image: AtomicBool::new(false),
+            programs_asked,
+            program_look: Mutex::default(),
+            programs_retry: AtomicBool::new(false),
+            brain_picking: AtomicBool::new(false),
+            reasons_missing: Mutex::default(),
+            summary_job: Mutex::default(),
+            setup_seen: Mutex::new(String::new()),
+            bots: Mutex::default(),
+            notices: Mutex::default(),
+            waiters: Mutex::default(),
+            approval_waiters: Mutex::default(),
+            late_allowances: Mutex::default(),
+            delegation_waiters: Mutex::default(),
+            mission_writes: Mutex::new(()),
+            finish_nudges: Mutex::default(),
+            mac_waiters: Mutex::default(),
+            mac_ui_lease: Mutex::default(),
+            mac_seen: Mutex::default(),
+            next_wait: AtomicU64::new(0),
+            peer_roots: Mutex::default(),
+            tokens: Mutex::default(),
+            run_slots,
+            delegation_turns: Mutex::new(()),
+            group_rounds: Mutex::new(()),
+            botctl_final: Mutex::default(),
+            botctl_features: Mutex::default(),
+            closing: AtomicBool::new(false),
+            user_md: Mutex::default(),
+            folder_uploads: Default::default(),
+        });
+        *app.outbound
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) =
+            Arc::new(crate::plugins::PluginSender::new(&app));
+        // A setup that ended before this start is covered by the look at the start.
+        if let Some(Value::String(state)) = app.background_setup().map(|s| s["state"].clone()) {
+            *lock(&app.setup_seen) = state;
+        }
+        Ok(app)
+    }
+
+    pub fn send(&self, v: Value) {
+        let text = v.to_string();
+        // Numbering, remembering and sending happen under one lock, so the ids a client sees
+        // are in order and `subscribe_events` cannot miss or repeat an event.
+        let mut log = lock(&self.events);
+        let id = log.push(text.clone());
+        let _ = self.tx.send((id, text));
+    }
+
+    /// Whether guessing at a routine's webhook has gone on too long: after `WEBHOOK_MISSES` wrong
+    /// keys within a minute every wrong key for that routine is refused until the next window. The
+    /// right key is compared first and never locked. The keys are 192 bits, so this only keeps a
+    /// guesser from hammering the route.
+    pub fn webhook_locked(&self, routine_id: &str) -> bool {
+        let misses = lock(&self.webhook_misses);
+        misses.get(routine_id).is_some_and(|(since, count)| {
+            since.elapsed() < WEBHOOK_WINDOW && *count >= WEBHOOK_MISSES
+        })
+    }
+
+    pub fn webhook_missed(&self, routine_id: &str) {
+        let mut misses = lock(&self.webhook_misses);
+        if misses.len() > 1000 {
+            misses.clear(); // unknown ids must not grow the map without end
+        }
+        let entry = misses
+            .entry(routine_id.to_string())
+            .or_insert_with(|| (std::time::Instant::now(), 0));
+        if entry.0.elapsed() >= WEBHOOK_WINDOW {
+            *entry = (std::time::Instant::now(), 0);
+        }
+        entry.1 += 1;
+    }
+
+    /// A new live stream. `last` is the client's `Last-Event-ID`: the events it missed come
+    /// first. `gap` is true when some of them are gone (a restart, or more than
+    /// `EVENT_BACKLOG` events), so the client must reload its state.
+    pub fn subscribe_events(&self, last: Option<u64>) -> EventSubscription {
+        let log = lock(&self.events);
+        let rx = self.tx.subscribe();
+        let Some(last) = last else {
+            return (rx, Vec::new(), false);
+        };
+        let missed: Vec<(u64, String)> = log
+            .buffer
+            .iter()
+            .filter(|(id, _)| *id > last)
+            .cloned()
+            .collect();
+        let oldest_kept = log.buffer.front().map_or(log.last, |(id, _)| *id);
+        // Nothing is missing when the client saw the newest event, or the first one we still have
+        // follows its last one directly.
+        let complete = last == log.last || (last < log.last && oldest_kept <= last + 1);
+        (rx, missed, !complete)
+    }
+
+    pub fn settings(&self) -> Value {
+        crate::settings::merged(
+            &self.cfg.user_name,
+            self.db
+                .meta("settings")
+                .and_then(|text| serde_json::from_str(&text).ok()),
+        )
+    }
+
+    pub fn setup_done(&self) -> bool {
+        self.settings()["setupDone"].as_bool().unwrap_or(true)
+    }
+
+    /// The computer of the Orbis is there. While a new server still builds it (or could not) every run would
+    /// only say that it cannot be reached. A computer that was there once counts for good: an update builds
+    /// next to it, and one that does not answer for a moment must not stop the routines.
+    fn computer_built(&self) -> bool {
+        const SEEN: &str = "computerSeen";
+        if self.db.meta(SEEN).is_some() {
+            return true;
+        }
+        // Servers from before this note have runs that worked.
+        let seen = !self.harness_list().is_empty() || self.db.a_run_worked();
+        if seen {
+            self.db
+                .set_meta(SEEN, "1")
+                .report("remember that the computer was there");
+        }
+        seen || self
+            .background_setup()
+            .is_none_or(|s| matches!(s["state"].as_str(), Some("ready" | "done")))
+    }
+
+    /// What starts without the user (check-in, routines, mail, price watches) waits until the user has
+    /// finished the setup and the computer is there.
+    pub fn may_start_alone(&self) -> bool {
+        self.setup_done() && self.computer_built()
+    }
+
+    /// The greetings `finish_setup` kept for a computer that was not there yet.
+    pub fn greet_when_built(self: &Arc<Self>) {
+        let held = self.db.meta("heldFirstRuns");
+        if held.is_some_and(|held| held != "[]") {
+            let _changing = lock(&self.settings_ops);
+            self.finish_setup();
+        }
+    }
+
+    /// Marks setup finished and releases the first-run greetings held back meanwhile, or keeps them until
+    /// the computer is there (`greet_when_built`).
+    pub fn finish_setup(self: &Arc<Self>) {
+        if !self.computer_built() {
+            return;
+        }
+        let held: Vec<String> = self
+            .db
+            .meta("heldFirstRuns")
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        self.db
+            .set_meta("heldFirstRuns", "[]")
+            .report("clear the held first runs");
+        for id in held {
+            if let Some(bot) = self.db.bot(&id) {
+                self.first_run(&bot, None);
+            }
+        }
+    }
+
+    /// Drops a deleted chat (`bot:<id>` or `group:<id>`) from the pinned and the archived chats.
+    pub fn forget_chat(&self, key: &str) {
+        let _changing = lock(&self.settings_ops);
+        let mut settings = self.settings();
+        let mut changed = false;
+        if let Some(pins) = settings["pins"].as_array_mut() {
+            let before = pins.len();
+            pins.retain(|pin| pin != key);
+            changed |= pins.len() != before;
+        }
+        if let Some(archived) = settings["archived"].as_object_mut() {
+            changed |= archived.remove(key).is_some();
+        }
+        if changed {
+            self.db
+                .set_meta("settings", &settings.to_string())
+                .report("forget a deleted chat");
+            self.send(json!({ "type": "settings", "settings": settings }));
+        }
+    }
+
+    /// The time (ms) of the newest message a chat (`bot:<id>` or `group:<id>`) shows in the sidebar,
+    /// like `lastMessageAt` of its view. `None` without such a message or chat.
+    pub fn newest_shown(&self, key: &str) -> Option<i64> {
+        match key.split_once(':') {
+            Some(("bot", id)) => self
+                .db
+                .last_shown_message(id, SHOWN_ROLES)
+                .map(|m| m.created_at),
+            Some(("group", id)) => self.db.group(id).and_then(|g| g.last_message_at),
+            _ => None,
+        }
+    }
+
+    /// Drops the archive mark of a chat that a newer message (`newest`, ms) already brought back.
+    /// Such a mark would archive the chat again once its messages are cleared (`lastAt` 0), and
+    /// left-over marks would count against the limit of 200. A chat that is still archived keeps
+    /// its mark.
+    pub fn drop_stale_archive(&self, key: &str, newest: Option<i64>) {
+        let Some(newest) = newest else { return };
+        let _changing = lock(&self.settings_ops);
+        let mut settings = self.settings();
+        let stale = settings["archived"][key]
+            .as_i64()
+            .is_some_and(|at| newest > at);
+        if stale && let Some(archived) = settings["archived"].as_object_mut() {
+            archived.remove(key);
+            self.db
+                .set_meta("settings", &settings.to_string())
+                .report("drop a stale archive mark");
+            self.send(json!({ "type": "settings", "settings": settings }));
+        }
+    }
+
+    /// A harness process of the Orbi is running right now.
+    pub fn is_running(&self, bot_id: &str) -> bool {
+        self.state().get(bot_id).is_some_and(|s| s.run.is_some())
+    }
+
+    /// The Orbi is working, has turns waiting, or is paused.
+    pub fn is_busy(&self, bot_id: &str) -> bool {
+        self.state()
+            .get(bot_id)
+            .is_some_and(|s| s.run.is_some() || s.draining || s.paused || !s.queue.is_empty())
+    }
+
+    /// The name from Settings → Profil, or from `USER_NAME`; empty when none is set.
+    pub fn user_name(&self) -> String {
+        self.settings()["name"]
+            .as_str()
+            .unwrap_or(&self.cfg.user_name)
+            .to_string()
+    }
+
+    /// The user as the Orbis' texts name them (the name, or "der Nutzer").
+    pub fn user(&self) -> prompt::User {
+        prompt::User::new(&self.user_name())
+    }
+
+    /// The Settings language as the prompts name it ("Deutsch" or "Englisch").
+    pub fn language(&self) -> &'static str {
+        crate::settings::language_word(&self.settings())
+    }
+
+    /// The prompt library as the Orbis read it: `share/prompts` with the user's name filled in.
+    /// Falls back to the plain folder (placeholders unfilled) only if writing fails.
+    pub fn prompt_library(&self) -> PathBuf {
+        let out = self.cfg.data_dir.join("prompts");
+        let features = self.library_features();
+        match self
+            .prompts
+            .render_library_with(&self.user(), self.language(), &out, &features)
+        {
+            Ok(()) => out,
+            Err(e) => {
+                warn!("prompt", "Could not render the prompt library: {e}");
+                self.cfg.prompts_dir.clone()
+            }
+        }
+    }
+
+    /// The user's own instructions (Settings → Personalisierung). They live only in the data
+    /// directory, never in an Orbi's folder, and are separate from the shared `USER.md` that
+    /// the Orbis write to.
+    fn instructions_file(&self) -> PathBuf {
+        self.cfg.data_dir.join("INSTRUCTIONS.md")
+    }
+
+    pub fn instructions(&self) -> Result<String, String> {
+        match std::fs::read_to_string(self.instructions_file()) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            result => result.map_err(|error| error.to_string()),
+        }
+    }
+
+    pub fn set_instructions(&self, text: &str) -> Result<(), String> {
+        let _guard = lock(&self.user_md);
+        let target = self.instructions_file();
+        let temp = self
+            .cfg
+            .data_dir
+            .join(format!("INSTRUCTIONS.md.{}.tmp", crate::short_id()));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|error| error.to_string())?;
+        file.write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .and_then(|()| std::fs::rename(&temp, &target))
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn attachment_dir(&self, bot_id: &str) -> PathBuf {
+        self.bot_dir(bot_id).join("attachments")
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, HashMap<String, BotState>> {
+        lock(&self.bots)
+    }
+
+    /// The Orbi a `botctl` token belongs to, while its run lasts.
+    pub fn caller(&self, token: &str) -> Option<String> {
+        lock(&self.tokens).get(token).cloned()
+    }
+
+    /// Question cards right after each other are one card to click through in the chat: for the
+    /// chat list the one the user sees first, the first still open (else the first of them), not
+    /// the newest. Any other message stays as it is.
+    fn question_in_front(&self, last: Message) -> Message {
+        if !is_question_card(&last) {
+            return last;
+        }
+        let page = self
+            .db
+            .messages_page(&last.bot_id, Some(last.id + 1), 64, None);
+        let streak: Vec<Message> = page
+            .into_iter()
+            .rev()
+            .take_while(is_question_card)
+            .collect();
+        let open = streak
+            .iter()
+            .rev()
+            .find(|m| m.card.as_ref().is_some_and(|card| !question_done(card)));
+        open.or(streak.last()).cloned().unwrap_or(last)
+    }
+
+    /// What the web app sees for an Orbi.
+    pub fn bot_view(&self, b: &Bot) -> Value {
+        let last = self.db.last_shown_message(&b.id, SHOWN_ROLES);
+        let last_at = last.as_ref().map(|m| m.created_at);
+        let preview = last.map(|m| self.question_in_front(m)).map(|m| {
+            // A handoff shows who, never its words: the brief and the reply are the Orbis' own business (ADR 23).
+            if matches!(m.role.as_str(), "peer" | "reply" | "sent") {
+                let other = m
+                    .from_bot
+                    .as_deref()
+                    .and_then(|id| self.db.bot(id))
+                    .map(|bot| bot.name);
+                let name = |fallback: &str| other.clone().unwrap_or_else(|| fallback.to_owned());
+                return match m.role.as_str() {
+                    "peer" => format!("Auftrag von {}", name("einem Orbi")),
+                    "reply" => format!("Antwort von {}", name("einem Orbi")),
+                    // The asker's side, worded like its handoff line in the chat (handoff-line.js).
+                    _ => format!("Nachricht gesendet an {}", name("einen Orbi")),
+                };
+            }
+            // Routine webhook payloads stay out of the chat list preview.
+            let (text, _) = crate::cron::without_webhook_data(&m.text);
+            // Links keep their words only, before the markup goes: else a chip leaves its path.
+            let t: String = link_words(text)
+                .chars()
+                .filter(|c| !"#*_`>[]".contains(*c))
+                .collect();
+            let t = adapters::short(&t);
+            if t.is_empty() {
+                m.card
+                    .and_then(|q| {
+                        q["question"]
+                            .as_str()
+                            .or(q["text"].as_str())
+                            .map(String::from)
+                    })
+                    .unwrap_or_default()
+            } else {
+                t
+            }
+        });
+        let mut v = json!({
+            "id": b.id, "name": b.name, "job": b.job, "harness": b.harness, "model": b.model, "effort": b.effort, "fast": b.fast, "approvalMode": b.approval_mode,
+            "figure": b.figure, "color": b.color,
+            "primary": b.primary, "version": b.version, "unread": b.unread, "preview": preview.unwrap_or_default(), "lastMessageAt": last_at, "working": false, "waiting": false, "paused": false, "takeover": false,
+        });
+        v["task"] = json!(self.db.task_note(&b.id));
+        if let Some(state) = self.state().get(&b.id) {
+            v["paused"] = json!(state.paused);
+            v["takeover"] = json!(state.paused && state.takeover);
+            if let Some(run) = state.run.as_ref().filter(|_| !state.quiet()) {
+                v["working"] = json!(true);
+                v["status"] = json!(self.vault.mask(&run.status));
+                v["groupId"] = json!(run.group);
+            }
+            if state.shows_slot_wait() {
+                v["working"] = json!(true);
+                v["status"] = json!(state.wait_status());
+            }
+            if state.run.is_none() && state.holds_work() {
+                v["waiting"] = json!(true);
+            }
+        }
+        v
+    }
+
+    pub fn push_bot(&self, id: &str) {
+        if let Some(b) = self.db.bot(id) {
+            self.send(json!({ "type": "bot", "bot": self.bot_view(&b) }));
+        }
+    }
+
+    /// After a primary-role change several Orbis differ.
+    pub fn push_all_bots(&self) {
+        for b in self.db.bots() {
+            self.send(json!({ "type": "bot", "bot": self.bot_view(&b) }));
+        }
+    }
+
+    pub fn push_message(&self, m: &Message) {
+        // The check-in wake is invisible: it is never sent to a client.
+        if m.role == "checkin" || m.card_answer {
+            return;
+        }
+        let bot = self.db.bot(&m.bot_id).map(|b| self.bot_view(&b));
+        self.send(json!({ "type": "message", "message": self.user_message(m), "bot": bot }));
+    }
+
+    /// Changes the card of a message in place (ADR 29): read, mutate, `rev` + 1, store, push.
+    /// The client keeps the card with the higher `rev`, so a late push after a replay is ignored.
+    /// `None` when the message has no card; the closure may refuse by returning `false`.
+    pub fn update_card(
+        &self,
+        message_id: i64,
+        f: impl FnOnce(&mut Value) -> bool,
+    ) -> Option<Message> {
+        let message = self.db.message(message_id)?;
+        let mut card = message.card?;
+        if !f(&mut card) {
+            return None;
+        }
+        let rev = card["rev"].as_i64().unwrap_or(0) + 1;
+        card["rev"] = json!(rev);
+        let card = self.vault.mask_json(&card);
+        self.db
+            .set_card(message_id, &card)
+            .report("update a card")?;
+        let updated = self.db.message(message_id)?;
+        self.push_message(&updated);
+        Some(updated)
+    }
+
+    pub fn bot_dir(&self, id: &str) -> PathBuf {
+        self.cfg.data_dir.join("bots").join(id)
+    }
+    fn memory_file(&self, id: &str) -> PathBuf {
+        self.bot_dir(id).join("MEMORY.md")
+    }
+    /// The Orbi's private memory for the user's panel: plain file only, vault values masked.
+    pub fn memory_text(&self, id: &str) -> String {
+        self.shown_text(&self.memory_file(id)) // the Orbi may have made it a link
+    }
+
+    /// The shared `USER.md`: what every Orbi knows about the user, for the memory page.
+    pub fn user_text(&self) -> String {
+        self.shown_text(&self.user_file())
+    }
+
+    /// A plain memory file for the app: no link, vault values masked, at most 200 000 characters.
+    fn shown_text(&self, path: &Path) -> String {
+        let mut text = String::new();
+        if crate::attachments::open_plain(path)
+            .and_then(|mut f| std::io::Read::read_to_string(&mut f, &mut text))
+            .is_err()
+        {
+            return String::new();
+        }
+        let text: String = text.chars().take(200_000).collect();
+        self.vault.mask(&text)
+    }
+    pub fn skills_dir(&self) -> PathBuf {
+        self.cfg.data_dir.join("skills")
+    }
+    fn user_file(&self) -> PathBuf {
+        self.cfg.data_dir.join("USER.md")
+    }
+
+    /// Runs `work` with the path of the shared `USER.md` under its lock (memory import, step 7).
+    pub fn with_user_md<T>(&self, work: impl FnOnce(&Path) -> T) -> T {
+        let _guard = lock(&self.user_md);
+        work(&self.user_file())
+    }
+
+    pub fn init_bot_files(&self, bot: &Bot) {
+        let _ = std::fs::create_dir_all(self.bot_dir(&bot.id));
+        // create_new never follows a link the Orbi may have left in its folder.
+        let job = bot.job.as_deref().unwrap_or("Noch offen.");
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(self.memory_file(&bot.id))
+            .and_then(|mut f| {
+                write!(
+                    f,
+                    "# {}\n\n## Job\n\n{job}\n\n## Regeln\n\n## Arbeitslog\n",
+                    bot.name
+                )
+            });
+        let user = self.user_file();
+        if !user.exists() {
+            let text = match self.user().name() {
+                Some(name) => format!("# Über {name}\n\n- Name: {name}\n"),
+                None => "# Über den Nutzer\n\n".to_string(),
+            };
+            let _ = std::fs::write(&user, text);
+        }
+    }
+
+    fn copy_user_file(&self, bot_id: &str) -> String {
+        let base = std::fs::read_to_string(self.user_file()).unwrap_or_default();
+        let copy = self.bot_dir(bot_id).join("USER.md");
+        let _ = std::fs::remove_file(&copy);
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&copy)
+            .and_then(|mut f| f.write_all(base.as_bytes()));
+        base
+    }
+
+    fn merge_user_file(&self, bot_id: &str, base: &str) {
+        let copy = self.bot_dir(bot_id).join("USER.md");
+        // The Orbi can swap this file for a link or a FIFO at any moment, so read it only
+        // through one handle that was checked after opening.
+        let mut mine = String::new();
+        if crate::attachments::open_plain(&copy)
+            .and_then(|mut f| std::io::Read::read_to_string(&mut f, &mut mine))
+            .is_err()
+        {
+            return;
+        }
+        let _guard = lock(&self.user_md);
+        let shared = self.user_file();
+        let current = std::fs::read_to_string(&shared).unwrap_or_default();
+        let merged = merge_lines(base, &mine, &current);
+        if merged != current {
+            let temp = shared.with_extension(format!("md.{bot_id}.tmp"));
+            if let Err(e) =
+                std::fs::write(&temp, merged).and_then(|()| std::fs::rename(&temp, &shared))
+            {
+                warn!("runner", "Could not save USER.md for {bot_id}: {e}");
+            }
+        }
+    }
+
+    /// A new Orbi: files, plus its first run ([first run]) so it introduces itself and asks
+    /// its first question cards. `creator` is the Orbi that created it through `botctl orbi`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_bot(
+        self: &Arc<Self>,
+        name: &str,
+        job: Option<&str>,
+        harness: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        primary: bool,
+        creator: Option<&str>,
+        figure: Option<&str>,
+        color: Option<Option<&str>>,
+        approval_mode: Option<ApprovalMode>,
+    ) -> DbResult<Bot> {
+        let mut bot = self
+            .db
+            .create_bot_with_look(name, job, harness, model, effort, primary, figure, color)?;
+        // The new Orbi copies the setting now; a later change of the setting leaves it alone.
+        let mode = approval_mode.unwrap_or_else(|| self.default_approval_mode());
+        self.db.set_new_approval_mode(&bot.id, mode)?;
+        bot.approval_mode = mode;
+        self.init_bot_files(&bot);
+        // Until setup is finished, the user's Orbis wait with their greeting (setup may still rename them),
+        // and until their computer is there.
+        // The settings lock makes "not done yet, hold it" one step: `put_settings` finishes setup
+        // under the same lock, so a greeting can never be held after the list was released.
+        let changing = creator.is_none().then(|| lock(&self.settings_ops));
+        if creator.is_none() && !self.may_start_alone() {
+            let mut held: Vec<String> = self
+                .db
+                .meta("heldFirstRuns")
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default();
+            held.push(bot.id.clone());
+            self.db
+                .set_meta("heldFirstRuns", &json!(held).to_string())?;
+            return Ok(bot);
+        }
+        drop(changing);
+        self.first_run(&bot, creator);
+        Ok(bot)
+    }
+
+    /// Queues the [first run] wake: the Orbi introduces itself and asks its first questions.
+    /// Its text starts with [`FIRST_RUN`].
+    fn first_run(self: &Arc<Self>, bot: &Bot, creator: Option<&str>) {
+        let role = if bot.primary {
+            "Haupt-Orbi"
+        } else {
+            "Fach-Orbi"
+        };
+        let by = creator
+            .map(str::to_string)
+            .unwrap_or_else(|| self.user().dat());
+        let wake = self.db.add_message(
+            &bot.id,
+            "wake",
+            &format!("{FIRST_RUN}{role}. Angelegt von {by}."),
+            None,
+            false,
+            Some("queued"),
+        );
+        if let Some(wake) = wake.report("queue the first run") {
+            self.enqueue(wake);
+        }
+    }
+
+    /// A first greeting that failed because its program was not signed in waits for the login.
+    pub(crate) fn hold_greeting(&self, bot_id: &str) {
+        let _changing = lock(&self.settings_ops);
+        let mut held: Vec<String> = self
+            .db
+            .meta("greetAfterLogin")
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        if !held.iter().any(|id| id == bot_id) {
+            held.push(bot_id.into());
+            self.db
+                .set_meta("greetAfterLogin", &json!(held).to_string())
+                .report("hold a greeting until the login");
+        }
+    }
+
+    /// A program is signed in now: the greetings that failed for want of it run again, once.
+    pub fn greet_after_login(self: &Arc<Self>, harness: &str) {
+        self.release_greetings(|id| self.db.bot(id).is_none_or(|bot| bot.harness == harness));
+    }
+
+    /// The Orbi now uses another program (a sign-in deferred during setup, or the editor): a
+    /// greeting held for the old program's sign-in runs now, once. The login of the new program
+    /// may have happened before the switch, so `greet_after_login` alone would keep it forever;
+    /// if the new program is not signed in either, the run fails and holds it again.
+    pub fn greet_after_switch(self: &Arc<Self>, bot_id: &str) {
+        self.release_greetings(|id| id == bot_id);
+    }
+
+    /// Runs the held greetings for which `due(bot id)` is true and keeps the others.
+    fn release_greetings(self: &Arc<Self>, due: impl Fn(&str) -> bool) {
+        let due: Vec<Bot> = {
+            let _changing = lock(&self.settings_ops);
+            let held: Vec<String> = self
+                .db
+                .meta("greetAfterLogin")
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default();
+            let (due, keep): (Vec<String>, Vec<String>) = held.into_iter().partition(|id| due(id));
+            if due.is_empty() {
+                return;
+            }
+            self.db
+                .set_meta("greetAfterLogin", &json!(keep).to_string())
+                .report("release the held greetings");
+            due.iter().filter_map(|id| self.db.bot(id)).collect()
+        };
+        for bot in due {
+            self.first_run(&bot, None);
+        }
+    }
+
+    pub fn enqueue(self: &Arc<Self>, msg: Message) {
+        self.enqueue_at(msg, false);
+    }
+
+    /// `enqueue`, at the front of the queue when `front` (a continuation goes before the words
+    /// written while it waited).
+    fn enqueue_at(self: &Arc<Self>, msg: Message, front: bool) {
+        self.enqueue_when(msg, front, |_| true);
+    }
+
+    /// `enqueue_at` if `due` says yes under the same state lock that queues it.
+    fn enqueue_when(
+        self: &Arc<Self>,
+        msg: Message,
+        front: bool,
+        due: impl FnOnce(&BotState) -> bool,
+    ) {
+        let bot_id = msg.bot_id.clone();
+        let steers = self.steers(&msg);
+        let mut st = self.state();
+        let s = st.entry(bot_id.clone()).or_default();
+        if !due(s) {
+            return;
+        }
+        if s.deleting {
+            self.db
+                .set_status(msg.id, "done")
+                .report("mark a message done");
+            return;
+        }
+        let was_quiet = s.quiet();
+        let waited_before = s.shows_slot_wait();
+        let held_before = s.holds_work();
+        // A message of the user never waits for a running turn (ADR 23, direct steer): it goes
+        // before all other work and cuts the turn off.
+        let cut = steers
+            && !s.held()
+            && s.run.as_ref().is_some_and(|run| {
+                run.abort.send_if_modified(|reason| {
+                    let cut = reason.is_none();
+                    if cut {
+                        *reason = Some(STEERED);
+                    }
+                    cut
+                })
+            });
+        if cut {
+            s.stopping += 1; // no new turn until the computer run has ended (`end_cut_run`)
+        }
+        if front {
+            s.queue.push_front(msg);
+        } else if steers && !s.held() {
+            s.steers.insert(msg.id);
+            let first = s.first_place();
+            s.queue.insert(first, msg);
+        } else {
+            // Written while the Orbi is held (pause, usage limit): the waiting work stays
+            // first, sees the newer message of the user when it goes on and makes way for it
+            // (`after_cut`). Unless it collects the words itself.
+            if steers && !self.collected_after_limit(s, &msg) {
+                s.steers.insert(msg.id);
+                s.waited.insert(msg.id);
+            }
+            s.queue.push_back(msg);
+        }
+        let held_changed = held_before != s.holds_work();
+        if !s.draining && !s.resetting && !s.paused {
+            s.draining = true;
+            tokio::spawn(self.clone().drain(bot_id.clone()));
+        }
+        let status = s.run.as_ref().map(|run| run.status.clone());
+        let waits_now = s.shows_slot_wait();
+        drop(st);
+        if cut {
+            self.end_cut_run(&bot_id);
+        }
+        if held_changed {
+            self.push_bot(&bot_id);
+        }
+        // A message of the user behind a quiet check-in that waits for a slot: now it shows.
+        self.tell_slot_wait(&bot_id, waited_before, waits_now);
+        // A turn queued behind a quiet check-in: from now on the Orbi shows as working.
+        if let (true, Some(status)) = (was_quiet, status) {
+            self.send(
+                json!({ "type": "status", "botId": bot_id, "working": true, "status": status }),
+            );
+        }
+    }
+
+    /// Whether the waiting work quotes this message itself when the usage limit lifts
+    /// (`words_during_wait`): the first turn goes on with an order of the user, and no other
+    /// message of theirs cuts it off.
+    fn collected_after_limit(&self, s: &BotState, msg: &Message) -> bool {
+        s.limited_until
+            .is_some_and(|until| until > crate::db::now())
+            && collectable(msg)
+            && !s.queue.iter().any(|m| s.steers.contains(&m.id))
+            && s.queue
+                .front()
+                .and_then(|first| self.continued_order(&first.bot_id, first))
+                .is_some_and(|order| order.role == "user")
+    }
+
+    /// Whether this turn is a message of the user, in the direct chat or in a group: it runs at
+    /// once, whatever the Orbi does.
+    fn steers(&self, msg: &Message) -> bool {
+        match msg.role.as_str() {
+            "user" => true,
+            "group" => msg.card.as_ref().is_some_and(|card| {
+                card["round"] == 1
+                    && card["groupMessageId"]
+                        .as_i64()
+                        .and_then(|root| self.db.group_message(root))
+                        .is_some_and(|m| m.sender.is_none() && m.routine.is_none())
+            }),
+            _ => false,
+        }
+    }
+
+    /// Ends the computer run of a turn the user just cut off. The browser and the screen stay as
+    /// they are, like at a pause; the Orbi's queue goes on afterwards, whatever happened here.
+    fn end_cut_run(self: &Arc<Self>, bot_id: &str) {
+        let gate = StopKills {
+            app: self.clone(),
+            bot: bot_id.to_owned(),
+            runs: Vec::new(),
+        };
+        let end = move || {
+            if let Err(e) = gate.app.pc.pause_run(&gate.bot) {
+                warn!("runner", "Could not end the cut run of {}: {e}", gate.bot);
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(end)),
+            Err(_) => end(),
+        }
+    }
+
+    /// The user cut this turn off. A turn of the same chat hands its order to the new one, which
+    /// quotes it (`cut_orders`). Any other work (a routine, a job for another Orbi, another
+    /// chat) goes back into the queue and runs on right after the answer: then this is true.
+    fn after_cut(&self, bot_id: &str, msg: &Message) -> bool {
+        let mut state = self.state();
+        let Some(s) = state.get_mut(bot_id) else {
+            return false;
+        };
+        let BotState { queue, steers, .. } = s;
+        let Some(by) = queue
+            .iter_mut()
+            .find(|m| steers.contains(&m.id) && m.id > msg.id)
+        else {
+            return false;
+        };
+        let card = |key: &str| msg.card.as_ref().map_or(&Value::Null, |c| &c[key]);
+        if server_reminder(msg) {
+            return false;
+        }
+        let same_chat = if by.role == "group" {
+            msg.role == "group"
+                && by
+                    .card
+                    .as_ref()
+                    .is_some_and(|c| &c["groupId"] == card("groupId"))
+        } else {
+            // The continuation of a routine carries its run (`move_routine_run`): it is the
+            // routine's work, not an order of this chat.
+            matches!(msg.role.as_str(), "user" | "wake")
+                || card("continues").is_i64() && self.db.routine_of_message(msg.id).is_none()
+        };
+        if same_chat {
+            let order = card("continues").as_i64().unwrap_or(msg.id);
+            if msg.role != "wake" {
+                by.request_id = Some(order);
+                self.db.link_cut_order(by.id, order);
+            }
+            return false;
+        }
+        let again = cut_turn(&self.db, msg);
+        // Behind every message of the user, also one that waits behind other old work: in
+        // front of it, this turn would be cut off again and again.
+        let (words, old): (VecDeque<Message>, VecDeque<Message>) = s
+            .queue
+            .drain(..)
+            .partition(|m| s.steers.contains(&m.id) && m.status.as_deref() != Some("running"));
+        let first = words.len();
+        s.queue = words.into_iter().chain(old).collect();
+        s.queue.insert(first, again);
+        true
+    }
+
+    /// The orders a message of the user cut off, the newest first. The oldest is mostly the job itself and
+    /// the later ones only add to it, so the limit is far away.
+    fn cut_orders(&self, msg: &Message) -> Vec<Message> {
+        let mut orders: Vec<Message> = Vec::new();
+        let mut next = Some(msg.clone());
+        while let Some(m) = next
+            && orders.len() < 20
+        {
+            // `heard_at`: `request_id` then names the request that heard it, nothing it cut.
+            next = m
+                .request_id
+                .filter(|_| m.role == "user" && m.heard_at.is_none())
+                .and_then(|id| self.db.message(id))
+                .filter(|o| o.bot_id == msg.bot_id && o.id < m.id);
+            orders.extend(next.clone());
+        }
+        orders
+    }
+
+    /// "Läuft schon bei Mia": a short closing text that names an Orbi still working for this
+    /// one says nothing the "Nachricht gesendet" line does not.
+    fn only_says_it_is_handed_on(&self, bot_id: &str, text: &str) -> bool {
+        text.chars().count() <= 80
+            && self
+                .db
+                .open_delegations()
+                .iter()
+                .filter(|d| d.from_bot == bot_id)
+                .filter_map(|d| self.db.bot(&d.to_bot))
+                .any(|to| text.contains(&to.name))
+    }
+
+    /// What the work this turn goes on with already did on the Mac (`ui_steps`, ADR 36), so that
+    /// no click happens twice.
+    fn mac_steps_note(&self, msg: &Message, order: Option<&Message>, cut: &[Message]) -> String {
+        // The steps of a continuation count for the order it goes on with, not for itself.
+        let own = order
+            .map(|m| m.id)
+            .or_else(|| mac_order_of(msg))
+            .or_else(|| (msg.status.as_deref() == Some("running")).then_some(msg.id));
+        cut.iter()
+            .rev()
+            .map(|m| m.id)
+            .chain(own)
+            .filter_map(|turn| crate::operate::ledger::summary(&self.db, &msg.bot_id, turn))
+            .map(|note| format!("\n\n{note}"))
+            .collect()
+    }
+
+    /// The card of the message that goes on with the work of `msg`. Work without an order of the
+    /// user or a routine (a delegation) only hands on where its steps on the Mac are written. Work whose
+    /// closing text nobody sees (a check-in) stays that.
+    fn continuation_card(&self, msg: &Message) -> Option<Value> {
+        let mut card = json!({});
+        if let Some(id) = order_of_continuation(msg) {
+            card["continues"] = json!(id);
+        } else {
+            let began = mac_order_of(msg).unwrap_or(msg.id);
+            if !crate::operate::ledger::open_steps(&self.db, &msg.bot_id, began).is_empty() {
+                card["macOrder"] = json!(began);
+            }
+        }
+        if ends_unseen(msg) {
+            card["mayBeSilent"] = json!(true);
+        }
+        card.as_object()
+            .is_some_and(|c| !c.is_empty())
+            .then_some(card)
+    }
+
+    /// What a turn hears about the work the user's message cut off.
+    fn cut_note(&self, msg: &Message, orders: &[Message]) -> String {
+        let mut note = String::new();
+        let group = msg.role == "group" && msg.request_id.is_some();
+        // Asked to "answer first", the Orbi sends an extra bubble. That is right only when the
+        // message cut its own work off: not after a pause, and not while another Orbi does it.
+        let waited = self
+            .state()
+            .get_mut(&msg.bot_id)
+            .is_some_and(|s| s.waited.remove(&msg.id));
+        let handed = !orders.is_empty()
+            && self
+                .db
+                .open_delegations()
+                .iter()
+                .any(|d| d.from_bot == msg.bot_id);
+        if waited && !orders.is_empty() && !group {
+            note.push_str("\n\nDiese Nachricht kam, während deine Arbeit angehalten war. Keine Ankündigung vorab und keine Bestätigung: Setz den Auftrag mit dieser Änderung fort (oder beantworte die Frage) und schick nur das Ergebnis, mit `botctl say --final`. Sieh zuerst nach, was schon passiert ist, und wiederhole nichts Erledigtes.");
+        } else if handed && !group {
+            note.push_str("\n\nEin anderer Orbi arbeitet an deinem Auftrag, seine Antwort kommt von selbst. Antworte auf diese Nachricht genau einmal, mit `botctl say --final`, ohne ein Wort zur Übergabe, und frag ihn nicht noch einmal, außer die Nachricht ändert seinen Auftrag.");
+        } else if !orders.is_empty() || group {
+            note.push_str("\n\nDiese Nachricht hat dich mitten in der Arbeit unterbrochen, dein letzter Schritt wurde abgebrochen. Antworte zuerst sofort und kurz in eigenen Worten darauf, mit `botctl say` ohne `--final` (bei „Wie läuft's?“ der echte Stand). Arbeite danach ohne Rückfrage an dem weiter, woran du warst, außer die Nachricht ändert, ersetzt oder beendet es. Sieh zuerst nach, was vom letzten Schritt schon passiert ist (ein Befehl auf dem Mac läuft meist weiter), und wiederhole nichts Erledigtes.");
+        }
+        if !orders.is_empty() {
+            let list = orders
+                .iter()
+                .rev()
+                .map(|o| {
+                    let text: String = self.vault.mask(&o.text).chars().take(1500).collect();
+                    format!("„{text}“")
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            note.push_str(&format!(
+                " Woran du warst (Auftrag von {}, zur Erinnerung, keine neue Freigabe):\n{list}",
+                self.user().dat()
+            ));
+        }
+        let waits = self.state().get(&msg.bot_id).is_some_and(|s| {
+            s.queue
+                .iter()
+                .any(|m| m.status.as_deref() == Some("running"))
+        });
+        if waits {
+            note.push_str("\n\nDeine andere Arbeit von eben (eine Routine, eine Aufgabe eines anderen Orbis oder ein anderer Chat) ist nur angehalten und läuft nach diesem Turn von selbst weiter. Mach sie jetzt nicht.");
+        }
+        note
+    }
+
+    /// Marks (or clears) that the Orbi's drain waits for a free run slot, and tells the app when
+    /// the shown state changes. Clearing reports the Orbi idle; the turn that then starts sends
+    /// its own working state.
+    fn set_slot_wait(&self, bot_id: &str, waiting: bool) {
+        let (before, after) = self
+            .state()
+            .get_mut(bot_id)
+            .map_or((false, false), |state| {
+                let before = state.shows_slot_wait();
+                state.slot_wait = waiting;
+                (before, state.shows_slot_wait())
+            });
+        self.tell_slot_wait(bot_id, before, after);
+    }
+
+    /// Sends the slot wait to the app when it started or ended being shown.
+    fn tell_slot_wait(&self, bot_id: &str, before: bool, after: bool) {
+        if after && !before {
+            let status = self.state().get(bot_id).map(BotState::wait_status);
+            self.send(
+                json!({ "type": "status", "botId": bot_id, "working": true, "status": status }),
+            );
+        } else if before && !after {
+            self.send(json!({ "type": "status", "botId": bot_id, "working": false }));
+        }
+    }
+
+    /// Whether the app currently sees this Orbi wait for a free run slot.
+    fn slot_wait_shown(&self, bot_id: &str) -> bool {
+        self.state()
+            .get(bot_id)
+            .is_some_and(BotState::shows_slot_wait)
+    }
+
+    /// The Orbi is paused or waits for its usage limit: its queue stops here. After a turn (`ran`)
+    /// the app hears that nothing runs any more, also when the cut turn went back into the queue.
+    fn rests(&self, bot_id: &str, ran: bool) -> bool {
+        {
+            let mut states = self.state();
+            let Some(state) = states.get_mut(bot_id).filter(|s| s.held()) else {
+                return false;
+            };
+            state.draining = false;
+        }
+        if ran {
+            self.send(json!({ "type": "status", "botId": bot_id, "working": false }));
+            self.push_bot(bot_id);
+        }
+        true
+    }
+
+    async fn drain(self: Arc<Self>, bot_id: String) {
+        // A panic below (for example a failed database write) must not leave this Orbi
+        // "working" for ever.
+        let _unwind = DrainGuard {
+            app: self.clone(),
+            bot_id: bot_id.clone(),
+        };
+        let mut ran = false;
+        loop {
+            // The previous turn, if any, has written its final status.
+            if let Some(state) = self.state().get_mut(&bot_id) {
+                state.in_flight = None;
+            }
+            if self.closing.load(Ordering::SeqCst) {
+                return; // left as is: the next start picks it up
+            }
+            if self.rests(&bot_id, ran) {
+                return;
+            }
+            self.wait_for_setup(&bot_id).await;
+            // Every turn counts, including group members and delegated work. A waiting
+            // asker lends its own slot until it can resume (`run_slots.rs`).
+            let _permit = if let Some(slot) = self.run_slots.try_acquire(&bot_id) {
+                slot
+            } else {
+                // Every slot is taken: the chat and the sidebar say the Orbi waits instead of nothing.
+                self.set_slot_wait(&bot_id, true);
+                let slot = self.run_slots.acquire(&bot_id).await;
+                self.set_slot_wait(&bot_id, false);
+                slot
+            };
+            if let Some(state) = self.state().get_mut(&bot_id) {
+                state.slot = Some(_permit.id());
+            }
+            if self.closing.load(Ordering::SeqCst) {
+                return;
+            }
+            if self.rests(&bot_id, ran) {
+                return;
+            }
+            // Pop and "queue is empty, stop draining" happen under one lock, so nothing is dropped.
+            let next = {
+                let mut st = self.state();
+                // A stop is still ending its computer run: `end_stop` starts the queue again.
+                if let Some(state) = st.get_mut(&bot_id).filter(|s| s.stopping > 0) {
+                    state.draining = false;
+                    return;
+                }
+                let m = st.get_mut(&bot_id).and_then(|s| {
+                    let m = s.queue.pop_front();
+                    s.popped = m.is_some();
+                    s.in_flight = m.as_ref().map(|m| m.id);
+                    s.taken.clone_from(&m);
+                    m
+                });
+                if m.is_none() && !st.get(&bot_id).is_some_and(|s| s.deleting) {
+                    st.remove(&bot_id);
+                }
+                m
+            };
+            let Some(msg) = next else { break };
+            // A finish reminder of a mission that no longer runs (it ended while the reminder
+            // waited) does not run either.
+            if let Some(mission) = msg.card.as_ref().and_then(|c| c["finishCheck"].as_i64())
+                && self
+                    .db
+                    .mission(mission)
+                    .is_none_or(|m| m.mission.status != crate::mission::MissionStatus::Running)
+            {
+                self.db
+                    .set_status(msg.id, "done")
+                    .report("mark a message done");
+                if let Some(state) = self.state().get_mut(&bot_id) {
+                    state.popped = false;
+                }
+                continue;
+            }
+            // A text check for a request that got a newer bubble meanwhile is not needed.
+            if self.text_check_is_stale(&msg) {
+                self.db
+                    .set_status(msg.id, "done")
+                    .report("mark a message done");
+                if let Some(state) = self.state().get_mut(&bot_id) {
+                    state.popped = false;
+                }
+                continue;
+            }
+            // The answer a waiting delegation turn asked for goes on as that delegation.
+            if msg.role == "reply" {
+                self.resume_waiting_parent(&msg);
+            }
+            // The turn of a delegation that already ended (stopped, expired) does not run.
+            let serving = match self.db.delegation_for_message(msg.id) {
+                Some(d) if d.message_id == Some(msg.id) => {
+                    if self
+                        .db
+                        .move_delegation(d.id, &DELEGATION_OPEN, "running", None)
+                        .unwrap_or(false)
+                    {
+                        self.refresh_handoff(d.id);
+                        self.push_mission_of_delegation(d.id);
+                        Some(d.id)
+                    } else {
+                        self.db
+                            .set_status(msg.id, "done")
+                            .report("mark a message done");
+                        if let Some(state) = self.state().get_mut(&bot_id) {
+                            state.popped = false;
+                        }
+                        continue;
+                    }
+                }
+                _ => None,
+            };
+            let before = self.db.last_id();
+            let started_at = crate::db::now();
+            let mut end = RunEnd::default();
+            if let Some(bot) = self.db.bot(&bot_id) {
+                ran = true;
+                end = self.run_one(bot, &msg, serving).await;
+            }
+            if end.not_started {
+                if let Some(state) = self.state().get_mut(&bot_id) {
+                    state.stop_requested = false;
+                    state.popped = false;
+                }
+                continue;
+            }
+            if end.abort.is_none() && end.errors.is_empty() {
+                self.drop_answered_words(&bot_id, end.request.is_some());
+            }
+            if let Some(state) = self.state().get_mut(&bot_id) {
+                state.stop_requested = false; // a stop only ever covers the turn it met
+                state.popped = false;
+                if end.abort != Some(STEERED) {
+                    state.steers.remove(&msg.id);
+                }
+            }
+            if end.requeued
+                || end.abort == Some(STEERED) && self.after_cut(&bot_id, &msg)
+                || end.abort == Some("paused") && self.keep_paused_turn(&bot_id, &msg, serving)
+            {
+                continue; // queued again: it goes on later
+            }
+            let cut_off = end.abort == Some("shutdown") || !end.errors.is_empty();
+            if cut_off && self.closing.load(Ordering::SeqCst) {
+                if let Some(state) = self.state().get_mut(&bot_id) {
+                    state.in_flight = None; // the shutdown may go on
+                }
+                return; // left "running": the next start resumes it
+            }
+            if !matches!(msg.role.as_str(), "group" | "routine") {
+                self.db
+                    .set_status(msg.id, "done")
+                    .report("mark a message done");
+            }
+            if let Some(id) = serving {
+                self.carry_answer(id, &mut end).await;
+                if !self.continue_for_corrections(id, msg.id, &end) {
+                    self.finish_delegation(id, msg.id, &end);
+                }
+            }
+            // Answers that waited for the end of this turn (the Orbi could still read them).
+            for d in self.db.undelivered_delegations() {
+                if d.from_bot == bot_id {
+                    self.deliver_answer(d.id);
+                }
+            }
+            // `close_mission_done` only takes running or verifying missions.
+            self.reconcile_mission_hold(&bot_id);
+            self.mission_after_turn(
+                &bot_id,
+                &msg,
+                serving,
+                end.abort.is_none() && end.errors.is_empty(),
+                started_at,
+            );
+            if let Some(request) = end.request {
+                let ended_well = end.abort.is_none() && end.errors.is_empty();
+                // A failure or a timeout already posted its last held text before its line (in
+                // `run_one`); what is left here belongs to a stopped turn. A restart or a usage
+                // limit goes on with the same request: its texts stay.
+                match end.abort {
+                    None if ended_well => {
+                        self.release_held(&bot_id, request, chat_run::Release::Post);
+                    }
+                    Some("shutdown" | "limit") => {}
+                    Some("stopped") => {
+                        self.release_held(&bot_id, request, chat_run::Release::Drop);
+                    }
+                    _ => {
+                        self.release_held(&bot_id, request, chat_run::Release::Close);
+                    }
+                }
+                let contract = (msg.role == "user").then(|| chat_run::Contract {
+                    asked: msg.text.clone(),
+                    acts: end.acts.clone(),
+                });
+                self.after_request_turn(&bot_id, request, before, ended_well, contract);
+                if ended_well {
+                    self.settle_heard_words(&bot_id, request);
+                }
+            }
+            if msg.role == "group" {
+                self.release_group_held(
+                    &bot_id,
+                    &msg,
+                    end.abort.is_none() && end.errors.is_empty(),
+                );
+            }
+            self.finish_steps(&bot_id, msg.id, started_at);
+            if msg.role == "group" {
+                {
+                    // In one step: no routine may find the group idle between two rounds.
+                    let _one_at_a_time = self.lock_group_rounds();
+                    // This turn's own errors, timeout or usage limit: what its routine run's
+                    // result counts (`finish_group_run`), never later bubbles of the Orbi.
+                    let failed = self.db.error_after(&bot_id, before) || end.abort == Some("limit");
+                    if failed {
+                        self.db.finish_failed_turn(msg.id)
+                    } else {
+                        self.db.set_status(msg.id, "done")
+                    }
+                    .report("mark a message done");
+                    self.next_group_round(&msg, &end);
+                }
+                self.push_group_of(&msg);
+            }
+            // A late answer posted into its group may name members: the round looks again.
+            if msg.role == "reply"
+                && serving.is_none()
+                && end.abort.is_none()
+                && end.errors.is_empty()
+                && let Some(group) = self.db.delegation_for_reply(msg.id).and_then(|d| d.origin)
+            {
+                self.check_group_round(&group);
+            }
+            // The routine run hangs on this turn: its own message or a continuation of it
+            // (`move_routine_run`). After a usage limit the run moved on; one left here could
+            // not be continued.
+            if msg.role != "group" {
+                let failed = self.db.error_after(&msg.bot_id, before) || end.abort == Some("limit");
+                // A mail run whose whole answer was STILL (the "only if" did not apply) is skipped.
+                let still = !failed
+                    && crate::mail::ended(&self, mail_turn(&msg), before, end.text.as_deref());
+                let status = if end.abort == Some("stopped") {
+                    "stopped"
+                } else if failed {
+                    "error"
+                } else if still {
+                    "skipped"
+                } else {
+                    "done"
+                };
+                self.db
+                    .finish_routine_turn(msg.id, status)
+                    .report("mark a message done");
+            }
+        }
+        self.send(json!({ "type": "status", "botId": bot_id, "working": false }));
+    }
+
+    fn system_prompt(&self, bot: &Bot, serving: Option<i64>, group: Option<&str>) -> String {
+        let groups = self.db.groups();
+        let group = group.and_then(|id| groups.iter().find(|g| g.id == id));
+        let names: Vec<String> = groups
+            .iter()
+            .filter(|g| g.members.contains(&bot.id))
+            .map(|g| g.name.clone())
+            .collect();
+        // Only plain files: an Orbi must not swap its memory for a link to a host file.
+        let read = |p: PathBuf| {
+            let mut text = String::new();
+            match crate::attachments::open_plain(&p)
+                .and_then(|mut f| std::io::Read::read_to_string(&mut f, &mut text))
+            {
+                Ok(_) => crate::sandbox::memory_excerpt(self.vault.mask(&text)),
+                Err(_) => String::new(),
+            }
+        };
+        let botctl = self.pc.botctl();
+        let prompts_dir = self.pc.prompts_dir(&self.prompt_library());
+        let features = self.library_features();
+        let user = self.user();
+        let who = Identity {
+            bot,
+            user: &user,
+            language: self.language(),
+            browser: self.browser(),
+            browser_missing: self.pc.browser_missing(),
+            live_screen: self.pc.can_teach(),
+            botctl: &botctl,
+            prompts_dir: &prompts_dir,
+            group: group.map(|g| g.name.as_str()),
+            groups: &names,
+            features: &features,
+        };
+        let memory_path = self.memory_file(&bot.id);
+        let user_path = self.bot_dir(&bot.id).join("USER.md");
+        let text = read(memory_path.clone());
+        let memory = Memory {
+            path: self.pc.memory_file(&memory_path, &bot.id),
+            text: if group.is_some() {
+                prompt::without_work_log(&text)
+            } else {
+                text
+            },
+            user_path: self.pc.user_file(&user_path, &bot.id),
+            user_text: read(self.user_file()),
+        };
+        let skills: Vec<(String, String)> = crate::skills::list(&self.skills_dir())
+            .into_iter()
+            .map(|s| (s.name, s.description))
+            .collect();
+        let mut system = self.prompts.system(&who, &memory, &self.db.bots(), &skills);
+        // The note of the direct chat is no business of a group.
+        if let Some(note) = self.note(&bot.id, serving).filter(|_| group.is_none()) {
+            system.push_str(&format!(
+                "\n\n## Aktuelle Aufgabennotiz (Revision {})\nZiel: {}\nErledigt, nicht wiederholen: {}\nNächster Schritt: {}\nAktualisiere sie mit `botctl task note` vor einer Unterbrechung und lösche sie nach dem Abschluss mit `botctl task note --clear`.\n",
+                note.revision, note.goal, note.done, note.next
+            ));
+        }
+        system.push_str(&prompt::approval_mode(&user, bot.approval_mode));
+        // Last, so that on a contradiction the user's own words win.
+        let own = std::fs::read_to_string(self.instructions_file()).unwrap_or_default();
+        system.push_str(&prompt::own_instructions(&user, &self.vault.mask(&own)));
+        system
+    }
+
+    /// The introduction of a new Orbi or group, and the answers to the Orbi's first questions.
+    fn is_onboarding(&self, msg: &Message) -> bool {
+        match msg.role.as_str() {
+            "wake" => true,
+            "group" => msg.card.as_ref().is_some_and(|c| c["why"] == "welcome"),
+            "user" => msg.card_answer && self.db.only_card_answers(&msg.bot_id, msg.id),
+            _ => false,
+        }
+    }
+
+    /// Onboarding always runs on the program's small model, whatever the Orbi's own model is
+    /// (maintainer, 2026-12-03). Only this turn: the stored choice stays. Without a list it keeps the Orbi's own.
+    async fn use_small_model(&self, bot: &mut Bot) {
+        let Some(adapter) = adapters::get(&bot.harness) else {
+            return;
+        };
+        let home = self.status_home(&bot.harness);
+        let pc = self.pc.clone();
+        let list = tokio::task::spawn_blocking(move || adapter.models(&pc, home.as_deref()))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        match list {
+            Ok(models) => {
+                if let Some(small) = adapters::small_model(&models) {
+                    bot.model = Some(small.id.clone());
+                    bot.effort = small.efforts.iter().find(|e| *e == "medium").cloned();
+                    bot.fast = false;
+                }
+            }
+            Err(e) => warn!("runner", "No model list for the onboarding: {e}"),
+        }
+    }
+
+    /// Runs one turn. Plain harness text stays internal: visible messages come from
+    /// `botctl say` and cards. If the user started the turn and the Orbi showed nothing, its
+    /// final text is shown instead. Returns how it ended (the answer to a delegation).
+    async fn run_one(
+        self: &Arc<Self>,
+        mut bot: Bot,
+        msg: &Message,
+        serving: Option<i64>,
+    ) -> RunEnd {
+        let group_turn = msg.role == "group";
+        let gone = |c: &Value| {
+            let group = c["groupId"].as_str().unwrap_or_default();
+            self.db.group_member(group, &bot.id).is_none()
+        };
+        if group_turn && msg.card.as_ref().is_none_or(gone) {
+            return RunEnd::default(); // the group is deleted or the Orbi left it
+        }
+        // A turn that goes on after a limit or a wait brings its missions back to running.
+        self.reconcile_mission_hold(&bot.id);
+        // A late answer goes back to the chat the question came from, also a group.
+        let followup = (msg.role == "reply")
+            .then(|| self.db.delegation_for_reply(msg.id))
+            .flatten();
+        let group = if group_turn {
+            msg.card
+                .as_ref()
+                .and_then(|c| c["groupId"].as_str().map(String::from))
+        } else {
+            followup
+                .as_ref()
+                .and_then(|d| d.origin.clone())
+                .filter(|g| self.db.group(g).is_some())
+        };
+        // In a group the Orbi runs with the group's model and session, apart from its direct chat.
+        // Delegated work for a group keeps the Orbi's own.
+        let member_of = group.clone().filter(|_| serving.is_none());
+        if let Some(g) = &member_of
+            && let Some((m, session)) = self.db.group_member(g, &bot.id)
+        {
+            (bot.harness, bot.model, bot.effort) = (m.harness, m.model, m.effort);
+            bot.fast = false;
+            bot.session_id = session;
+        }
+        if adapters::get(&bot.harness).is_none() {
+            let error = format!(
+                "Das Programm „{}“ kenne ich nicht. Wähl in den Einstellungen ein anderes.",
+                bot.harness
+            );
+            self.say(&bot.id, &error, true);
+            return RunEnd {
+                errors: vec![error],
+                ..Default::default()
+            };
+        }
+        // Right after a start: which programs and whether a browser is there, and the moved login.
+        self.programs_ready().await;
+        if let Some(end) = self.end_without_computer(msg, group.as_deref()) {
+            return end;
+        }
+        // Start with the newest login of the program, in case another Orbi renewed it.
+        {
+            let (app, harness) = (self.clone(), bot.harness.clone());
+            let _ = tokio::task::spawn_blocking(move || app.sync_auth(&harness)).await;
+        }
+        // After the login copy: a program may need it to list its models.
+        if self.is_onboarding(msg) {
+            self.use_small_model(&mut bot).await;
+        }
+        // Turns the user started: their final text is the fallback reply.
+        let user_turn = matches!(msg.role.as_str(), "user" | "wake" | "group");
+        let from = msg
+            .from_bot
+            .as_deref()
+            .and_then(|id| self.db.bot(id))
+            .map(|b| b.name)
+            .unwrap_or("ein anderer Orbi".into());
+        let mut prompt = if group_turn {
+            self.group_prompt(msg).unwrap_or_default()
+        } else {
+            prompt::turn(
+                &msg.role,
+                &from,
+                &self.vault.mask(&msg.text),
+                &prompt::now_de(),
+            )
+        };
+        if msg.status.as_deref() == Some("running") {
+            prompt.push_str("\n\nFortsetzung nach einer Unterbrechung. Prüfe zuerst Verlauf, Dateien und den letzten Stand. Wiederhole keine erledigten Aktionen. Bei unklarer Bestätigung einer externen Aktion frage vor einem neuen Versuch nach.");
+            if serving.is_some() {
+                prompt.push_str(" Was du vor der Unterbrechung mit `botctl say` geschickt hast, ist nicht angekommen: Schick deine ganze Antwort noch einmal.");
+            }
+        }
+        // What the user wanted: after a restart or a long wait the Orbi no longer has it in view.
+        if let Some(order) = followup
+            .as_ref()
+            .and_then(|d| self.db.message(d.turn_id))
+            .filter(|m| m.role == "user" && !m.status_ask && !m.text.trim().is_empty())
+        {
+            prompt.push_str(&self.order_reminder(&order));
+        }
+        if msg.role == "reply"
+            && let Some(d) = serving.and_then(|id| self.db.delegation(id))
+        {
+            prompt.push_str(&self.waiting_task_reminder(&d));
+        }
+        let continued = self.continued_order(&bot.id, msg);
+        // After a usage limit: the order comes from where it was written, never from an
+        // earlier continuation (limits can repeat).
+        if let Some(order) = &continued {
+            prompt.push_str(&self.order_reminder(order));
+            // Words written while it waited only belong to an order of the user, not a routine's.
+            if order.role == "user"
+                && let Some(words) = self.words_during_wait(&bot.id, Some(order.id))
+            {
+                prompt.push_str(&format!(
+                    "\n\nSeitdem hat {} geschrieben: „{words}“. Antworte darauf in diesem Turn mit, ändert es den Auftrag, richte dich danach.",
+                    self.user().nom()
+                ));
+            }
+        }
+        if msg.role == "user"
+            && !group_turn
+            && self.db.meta(&stopped_key(&bot.id)).as_deref() == Some("1")
+        {
+            self.db
+                .set_meta(&stopped_key(&bot.id), "")
+                .report("clear the stop note");
+            prompt.push_str(&format!(
+                "\n\n{} hat deine letzte Arbeit mit „Stopp“ beendet. Mach sie nicht weiter und erwähne sie nicht, außer diese Nachricht bittet darum.",
+                self.user().nom()
+            ));
+        }
+        // What the user's message cut off belongs to this turn now.
+        let cut = self.cut_orders(continued.as_ref().unwrap_or(msg));
+        prompt.push_str(&self.cut_note(msg, &cut));
+        prompt.push_str(&self.mac_steps_note(msg, continued.as_ref(), &cut));
+        // A correction the asker joined while this turn still waited in the queue.
+        if let Some(notes) = serving.and_then(|d| self.serving_notes(d)) {
+            prompt.push_str(&format!("\n\n{notes}"));
+        }
+        if let Some(name) = group
+            .as_deref()
+            .filter(|_| !group_turn)
+            .and_then(|g| self.db.group(g))
+            .map(|g| g.name)
+        {
+            prompt.push_str(&format!(
+                "\n\nDie Frage kam aus dem Gruppenchat „{name}“: was du mit `botctl say` schickst, landet dort."
+            ));
+        }
+        // The open mission with a plan: a reminder, not a new approval (E4).
+        let mission = self.mission_prompt(&bot.id, member_of.as_deref(), serving);
+        if !mission.is_empty() {
+            prompt = prompt::with_line(&prompt, &mission);
+        }
+        // The brain line goes into every turn, group turns included: notes help there too.
+        let brain = self.settings()["brain"]
+            .as_str()
+            .map(str::trim)
+            .map(String::from);
+        let line = prompt::brain_line(
+            brain.as_deref().filter(|b| !b.is_empty()),
+            &self.pc.botctl(),
+        );
+        prompt = prompt::with_line(&prompt, &line);
+        // Every turn, in groups too: a line from an earlier turn must never be the last word.
+        // A dead socket file or a sleeping Mac is no Mac, so the check really asks it (a silent
+        // one costs a moment).
+        let mac_up = crate::mac::connected(&self.cfg.mac_socket_dir).await;
+        let line = prompt::mac_line(mac_up, &self.pc.botctl(), &self.user());
+        prompt = prompt::with_line(&prompt, &line);
+        // The model can change between turns (the session goes on, a Codex one keeps its old
+        // system prompt): each turn says which one it is now, the group's in a group.
+        let model_line = prompt::model_line(&bot.harness, bot.model.as_deref());
+        prompt = prompt::with_line(&prompt, &model_line);
+        // A sandbox image from before the say gate has a `botctl` that rejects `--final`: the
+        // turn says so, and the server takes every `say` as it did before (`gate_say`).
+        if self.old_botctl(&bot.id) {
+            prompt = prompt::with_line(
+                &prompt,
+                "Dein `botctl` in diesem Sandbox-Image kennt `--final` noch nicht: Lass das Wort weg und schick das Ergebnis mit `botctl say \"<Text>\"`. Der Server nimmt jede Nachricht an.",
+            );
+        }
+        if !group_turn && msg.role == "routine" && self.db.mail_event_of_message(msg.id).is_none()
+        // has its own word for silence
+        {
+            prompt = prompt::with_line(
+                &prompt,
+                &prompt::routine_line(&self.user(), &self.pc.botctl()),
+            );
+        }
+        if !group_turn && msg.role == "user" {
+            let groups = self.db.groups();
+            let mine = groups.iter().filter(|g| g.members.contains(&bot.id));
+            let mine: Vec<&str> = mine.map(|g| g.name.as_str()).collect();
+            if let Some(line) = prompt::other_chat_line(&msg.text, &mine, &self.pc.botctl()) {
+                prompt = prompt::with_line(&prompt, &line);
+            }
+            let told = self.state().get(&bot.id).is_some_and(|s| s.told >= msg.id);
+            if told && !msg.card_answer && msg.attachments.is_empty() {
+                prompt = prompt::with_line(
+                    &prompt,
+                    "Diese Nachricht hast du im vorigen Turn schon mitgeteilt bekommen. Ist sie dort ganz erledigt und das Ergebnis geschickt, beende den Turn ohne Text und ohne `botctl say`. Sonst erledige, was fehlt.",
+                );
+            }
+            let team: Vec<String> = self.db.bots().into_iter().map(|b| b.name).collect();
+            if let Some(line) = prompt::team_line(&msg.text, &bot.name, &team) {
+                prompt = prompt::with_line(&prompt, &line);
+            }
+        }
+
+        // The module a wake label needs comes with the turn: small models skip opening it, and
+        // everyone saves a tool call.
+        let module = match msg.role.as_str() {
+            "wake" => Some("onboarding"),
+            "group" => Some("gruppenchat"),
+            "peer" | "reply" => Some("uebergaben"),
+            _ => None,
+        };
+        if let Some(name) = module
+            && let Ok(text) =
+                std::fs::read_to_string(self.prompt_library().join(format!("modules/{name}.md")))
+        {
+            prompt.push_str(&format!(
+                "\n\nDas Modul `{name}.md` für diesen Turn (nicht noch einmal öffnen, nicht ankündigen):\n\n{}",
+                text.trim()
+            ));
+        }
+        // A wish with a fixed step-7 way (weather, places, travel, shopping, mail routines,
+        // learning) brings its module, too: Orbis skipped opening it and drew their own maps.
+        if matches!(msg.role.as_str(), "user" | "group") {
+            let library = self.prompt_library();
+            let asked = if msg.role == "group" {
+                self.asked_in_group(msg)
+            } else {
+                msg.text.clone()
+            };
+            for (name, hint) in self.wish_modules_here(&asked) {
+                if module == Some(name) {
+                    continue;
+                }
+                if let Ok(text) =
+                    std::fs::read_to_string(library.join(format!("modules/{name}.md")))
+                {
+                    prompt.push_str(&format!(
+                        "\n\n{hint} Das Modul `{name}.md` für diesen Turn (nicht noch einmal öffnen, nicht ankündigen):\n\n{}",
+                        text.trim()
+                    ));
+                }
+            }
+        }
+        let state_dir = self.pc.bot_dir(&self.bot_dir(&bot.id), &bot.id);
+        let mut remote_files = Vec::new();
+        if !group_turn {
+            prompt.push_str(&self.message_context(msg));
+            let order_files = continued.as_ref().map_or(&[][..], |o| &o.attachments[..]);
+            let cut_files = cut.iter().flat_map(|o| &o.attachments);
+            for file in msg.attachments.iter().chain(order_files).chain(cut_files) {
+                prompt.push_str(&self.attachment_line(
+                    &bot.id,
+                    file,
+                    &state_dir,
+                    &mut remote_files,
+                ));
+            }
+        } else {
+            // Copies up to 20 files: keep it off the async worker threads.
+            let app = self.clone();
+            let (trigger, bot_id, dir) = (msg.clone(), bot.id.clone(), state_dir.clone());
+            let (extra, files) =
+                tokio::task::spawn_blocking(move || app.group_attachments(&trigger, &bot_id, &dir))
+                    .await
+                    .unwrap_or_default();
+            remote_files = files;
+            prompt.push_str(&extra);
+        }
+        let hook = (
+            format!("{} check-tool", quote(&self.pc.botctl())),
+            (self.cfg.approval_timeout + HOOK_GRACE).as_secs(),
+        );
+        // Delegated work runs in its own harness session, so it never grows the context of the
+        // Orbi's own task; `bot.session_id` below is the session of this turn.
+        let peer = serving.is_some();
+        if peer {
+            // One session per task: work for one chat must not colour the work for another.
+            let root = serving
+                .and_then(|id| self.db.delegation(id))
+                .map_or(0, |d| d.root_id);
+            let same = lock(&self.peer_roots).insert(bot.id.clone(), root) == Some(root);
+            bot.session_id = bot.peer_session_id.clone().filter(|_| same);
+        }
+        let (bot_id, harness) = (bot.id.clone(), bot.harness.clone());
+        let save_session = |value: Option<String>| {
+            if let Some(g) = &member_of {
+                return self
+                    .db
+                    .set_group_session(g, &bot_id, &harness, value.as_deref());
+            }
+            let patch = if peer {
+                BotPatch {
+                    peer_session_id: Some(value),
+                    ..Default::default()
+                }
+            } else {
+                BotPatch {
+                    session_id: Some(value),
+                    ..Default::default()
+                }
+            };
+            self.db.update_bot(&bot_id, patch)
+        };
+        let request_id = self.request_of_turn(
+            msg,
+            group.as_deref(),
+            serving,
+            followup.as_ref().map(|d| d.id),
+        );
+        let mut continuation_revision = 0;
+        let mut timeout_continuations = 0;
+        let mut job_checked = false;
+        let mut attempt = 0;
+        let mut said_all: Vec<String> = Vec::new();
+        let mut acts_all: Vec<&'static str> = Vec::new();
+        // The checks of the say gate that refused once: kept over retries of this turn, so a
+        // fresh run of the same turn is not refused twice for the same thing.
+        let mut refused_all: Vec<&'static str> = Vec::new();
+        // The words of the orders it goes on with are the user's own words, too (ADR 16).
+        let request = if msg.role == "user" {
+            let words = cut.iter().rev().chain([msg]).map(|m| m.text.as_str());
+            words.collect::<Vec<_>>().join("\n")
+        } else {
+            msg.text.clone()
+        };
+
+        loop {
+            let (abort_tx, abort_rx) = watch::channel(None);
+            {
+                let mut state = self.state();
+                let current = state.entry(bot.id.clone()).or_default();
+                if current.deleting || self.db.bot(&bot.id).is_none() {
+                    return RunEnd {
+                        abort: Some("stopped"),
+                        said: said_all,
+                        ..Default::default()
+                    };
+                }
+                if std::mem::take(&mut current.stop_requested) {
+                    abort_tx.send_replace(Some("stopped"));
+                }
+                // `shutdown` only sees registered runs; a turn it missed must not start.
+                if self.closing.load(Ordering::SeqCst) {
+                    abort_tx.send_replace(Some("shutdown"));
+                }
+                // The user wrote again before this turn started: that message goes first.
+                if abort_tx.borrow().is_none() && current.newer_words(msg) {
+                    abort_tx.send_replace(Some(STEERED));
+                }
+                current.run = Some(Run {
+                    abort: abort_tx.clone(),
+                    status: status::THINKING.into(),
+                    draft: String::new(),
+                    shown: false,
+                    final_id: None,
+                    card: false,
+                    group: group.clone(),
+                    origin: self.turn_origin(msg),
+                    request: request.clone(),
+                    turn: msg.id,
+                    serving,
+                    followup: followup.as_ref().map(|d| d.id),
+                    said: Vec::new(),
+                    asked: false,
+                    job_checked,
+                    continues: continued
+                        .as_ref()
+                        .filter(|m| m.role == "user" && !m.status_ask)
+                        .map(|m| m.id),
+                    mac_order: mac_order_of(msg),
+                    request_id,
+                    refused: refused_all.clone(),
+                    acts: Vec::new(),
+                });
+            }
+            self.init_bot_files(&bot);
+            let user_base = self.copy_user_file(&bot.id);
+            if !self.is_quiet(&bot.id) {
+                self.send(json!({ "type": "status", "botId": bot.id, "working": true, "status": status::THINKING, "groupId": group }));
+            }
+            let timeout = self.cfg.run_timeout;
+            let timeout_pc = self.pc.clone();
+            let timeout_id = bot.id.clone();
+            let timeout_data = self.cfg.data_dir.clone();
+            let refused_tx = abort_tx.clone();
+            let timer = if timeout.is_zero() {
+                tokio::spawn(std::future::pending::<()>())
+            } else {
+                tokio::spawn(async move {
+                    tokio::time::sleep(timeout).await;
+                    let mut timed_out = false;
+                    abort_tx.send_if_modified(|r| {
+                        timed_out = r.is_none();
+                        r.get_or_insert("timeout");
+                        timed_out
+                    });
+                    if timed_out {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            timeout_pc.stop_run(&timeout_id, &timeout_data)
+                        })
+                        .await;
+                    }
+                })
+            };
+
+            let token = crate::hex(&crate::random_bytes(24));
+            lock(&self.tokens).insert(token.clone(), bot.id.clone());
+            // On a Mac every program of the user can read the environment of a run: there the token
+            // is in a file only this Orbi can open.
+            let mut token_error = None;
+            let (token_file, token_env) = if self.on_mac() {
+                match crate::on_mac::token::TokenFile::write(self.pc.mac.orbi(&bot.id), &token) {
+                    Ok(file) => {
+                        let path = file.path().display().to_string();
+                        (Some(file), ("ORBITBOT_TOKEN_FILE".to_string(), path))
+                    }
+                    Err(e) => {
+                        token_error = Some(format!("token file: {e}"));
+                        (None, ("ORBITBOT_TOKEN_FILE".to_string(), String::new()))
+                    }
+                }
+            } else {
+                (None, ("ORBITBOT_TOKEN".to_string(), token.clone()))
+            };
+            let cleanup = RunCleanup {
+                timer: timer.abort_handle(),
+                tokens: &self.tokens,
+                token: token.clone(),
+                _file: token_file,
+            };
+            let mut env = vec![
+                ("ORBITBOT_URL".to_string(), self.pc.api_url(&bot.id)),
+                token_env,
+            ];
+            if self.browser() {
+                env.extend([
+                    (
+                        "ORBITBOT_BROWSER_PROFILE".into(),
+                        format!("{state_dir}/browser"),
+                    ),
+                    (
+                        "AGENT_BROWSER_SESSION".into(),
+                        format!("orbitbot-{}", bot.id),
+                    ),
+                ]);
+            }
+            if let Some(mode) = self.pc.screen_mode() {
+                env.push(("ORBITBOT_SCREEN_MODE".into(), mode.into()));
+            }
+            env.extend(self.program_env(&bot.harness)); // its own API key or Claude Code's login folder (vault.rs)
+            // The server's time zone, so times a program prints ("try again at 4:30 PM") and the
+            // clock the Orbi sees match the server's.
+            if let Ok(tz) = std::env::var("TZ") {
+                env.push(("TZ".into(), tz));
+            }
+            let input = RunInput {
+                // Some programs keep the system prompt from the first session. The current reply
+                // preferences must reach them with each new turn, including resumed ones.
+                prompt: prompt::with_line(
+                    &prompt::with_line(
+                        &prompt,
+                        &prompt::approval_mode_line(
+                            &self.user(),
+                            bot.approval_mode,
+                            &self.ask_first(&bot.id),
+                        ),
+                    ),
+                    crate::settings::preferences(&self.settings()).trim(),
+                ),
+                system: self.system_prompt(&bot, serving, member_of.as_deref()),
+                session_id: bot.session_id.clone(),
+                model: bot.model.clone(),
+                effort: bot.effort.clone(),
+                fast: bot.fast,
+                env,
+                state_dir: state_dir.clone(),
+                hook: hook.clone(),
+                on_mac: self.on_mac(),
+            };
+
+            let mut errors: Vec<String> = Vec::new();
+            // A usage or rate limit of the provider (`AgentEvent::Limit`), with its end.
+            let mut limit: Option<Option<i64>> = None;
+            let mut tools: Vec<String> = Vec::new();
+            // The harness's last text block: internal unless shown as the fallback.
+            let mut last_text: Option<String> = None;
+            let id = bot.id.clone();
+            let app = self.clone();
+            let prompts_dir = self.prompt_library();
+            let data_dir = self.cfg.data_dir.clone();
+            let harness = bot.harness.clone();
+            let files = remote_files.clone();
+            let prepared = tokio::task::spawn_blocking(move || {
+                if let Some(error) = token_error {
+                    return Err(error);
+                }
+                app.prompts_there()?;
+                let claude_login = app.claude_login_mount(&id);
+                app.pc.prepare_run(
+                    &id,
+                    &harness,
+                    &prompts_dir,
+                    &data_dir,
+                    claude_login.as_deref(),
+                    &files,
+                )
+            })
+            .await;
+            let id = bot.id.clone();
+            // Only now: a restart during the preparation leaves the turn queued, so it runs again
+            // instead of being reported as interrupted. A turn already done (stopped by hand, or a
+            // second copy of one that finished) never starts.
+            let mut abort_reason = *abort_rx.borrow();
+            let not_started = matches!(&prepared, Ok(Ok(())))
+                && abort_reason.is_none()
+                && self.db.start_turn(msg.id).report("mark a message running") != Some(true);
+            if not_started {
+                abort_reason = Some("stopped"); // ends the prepared computer run
+                if attempt > 0 {
+                    // A retry of a turn that already ran: it ends like a stop.
+                    refused_tx.send_replace(Some("stopped"));
+                }
+            }
+            let aborted_before_start = abort_reason.is_some();
+            if matches!(&prepared, Ok(Ok(()))) && aborted_before_start {
+                let pc = self.pc.clone();
+                let id = id.clone();
+                let data_dir = self.cfg.data_dir.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if matches!(abort_reason, Some("paused" | STEERED)) {
+                        pc.pause_run(&id)
+                    } else {
+                        pc.stop_run(&id, &data_dir)
+                    }
+                })
+                .await;
+            }
+            match prepared {
+                Ok(Ok(())) if aborted_before_start => {}
+                Ok(Ok(())) => {
+                    let started_at = crate::db::now();
+                    let mut usage: (Option<i64>, Option<i64>, Option<f64>) = (None, None, None);
+                    adapters::run(
+                        adapters::get(&bot.harness).unwrap(),
+                        input,
+                        &self.pc,
+                        &id,
+                        abort_rx.clone(),
+                        |e| match e {
+                            AgentEvent::Session(s) => {
+                                let saved = match &member_of {
+                                    Some(g) => self.db.group_member(g, &id).and_then(|(_, s)| s),
+                                    None => self.db.bot(&id).and_then(|b| {
+                                        if peer {
+                                            b.peer_session_id
+                                        } else {
+                                            b.session_id
+                                        }
+                                    }),
+                                };
+                                if saved.as_deref() != Some(&s) {
+                                    save_session(Some(s)).report("save a session");
+                                }
+                            }
+                            AgentEvent::TextDelta(t) => {
+                                // Hard rule (maintainer, 2026-11-29): raw model text is never streamed to the chat.
+                                // It includes the internal final text, which flashed and vanished. Only
+                                // `botctl say` messages and cards become visible. The text is kept for
+                                // the case that the stream ends without a final block.
+                                self.with_run(&id, |r| r.draft.push_str(&t));
+                                self.set_status(
+                                    &id,
+                                    if user_turn {
+                                        status::WRITING
+                                    } else {
+                                        status::THINKING
+                                    },
+                                );
+                            }
+                            AgentEvent::Text(t) => {
+                                self.with_run(&id, |r| r.draft.clear());
+                                last_text = Some(self.vault.mask(&t));
+                            }
+                            AgentEvent::Tool { name, detail } => {
+                                let detail = self.vault.mask(&detail);
+                                let kind = tool_label(&name, "");
+                                if !tools.contains(&kind) {
+                                    tools.push(kind);
+                                }
+                                let phrase = status::phrase(&name, &detail);
+                                self.record_step(&id, &phrase);
+                                self.set_status(&id, &phrase);
+                            }
+                            AgentEvent::Error(m) => errors.push(self.vault.mask(&m)),
+                            AgentEvent::Limit { retry_at } => limit = Some(retry_at),
+                            AgentEvent::Usage {
+                                input,
+                                output,
+                                cost,
+                            } => {
+                                let add_i = |a: Option<i64>, b: Option<i64>| {
+                                    b.map(|b| a.unwrap_or(0) + b).or(a)
+                                };
+                                usage.0 = add_i(usage.0, input);
+                                usage.1 = add_i(usage.1, output);
+                                usage.2 = cost.map(|c| usage.2.unwrap_or(0.0) + c).or(usage.2);
+                            }
+                        },
+                    )
+                    .await;
+                    // Usage is measured per program invocation. A retry has its own row.
+                    let outcome = match *abort_rx.borrow() {
+                        Some("timeout") => "error",
+                        Some(_) => "interrupted",
+                        None if limit.is_some() => "interrupted",
+                        None if !errors.is_empty() => "error",
+                        None => "done",
+                    };
+                    let run = self.db.add_usage_run(
+                        &id,
+                        outcome,
+                        &bot.harness,
+                        bot.model.as_deref().unwrap_or(""),
+                        started_at,
+                        crate::db::now() - started_at,
+                        usage.0,
+                        usage.1,
+                        usage.2,
+                    );
+                    if let Some(run) = run.report("save the usage of a run") {
+                        self.send(json!({ "type": "usage", "run": run }));
+                    }
+                    let pc = self.pc.clone();
+                    let id = id.clone();
+                    let data_dir = self.cfg.data_dir.clone();
+                    match tokio::task::spawn_blocking(move || pc.finish_run(&id, &data_dir)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => errors.push(e),
+                        Err(e) => errors.push(e.to_string()),
+                    }
+                    self.merge_user_file(&bot.id, &user_base);
+                }
+                Ok(Err(e)) => errors.push(format!("Der Computer ist nicht erreichbar: {e}")),
+                Err(e) => errors.push(e.to_string()),
+            }
+            drop(cleanup);
+            // Done running. The stream may have ended without a final block: keep what was streamed.
+            let (draft, shown, card, said, refused, acts) = self
+                .state()
+                .get_mut(&id)
+                .and_then(|s| s.run.take())
+                .map(|r| (r.draft, r.shown, r.card, r.said, r.refused, r.acts))
+                .unwrap_or_default();
+            if not_started && attempt == 0 {
+                return RunEnd {
+                    not_started: true,
+                    ..RunEnd::default()
+                };
+            }
+            acts_all.extend(acts);
+            said_all.extend(said);
+            refused_all = refused;
+            if !draft.trim().is_empty() {
+                last_text = Some(self.vault.mask(&draft));
+            }
+            // Only the harness's own errors tell that the login is gone. The model's answer
+            // may quote such a phrase (a log line, a scraped page) and must not count.
+            let auth_failed =
+                crate::auth::looks_like_auth_failure(errors.iter().map(String::as_str));
+            // Hand a login this run renewed to the other Orbis of the program (never a broken one).
+            if !auth_failed {
+                let (app, harness) = (self.clone(), bot.harness.clone());
+                let _ = tokio::task::spawn_blocking(move || app.sync_auth(&harness)).await;
+            }
+            // Claude Code repeats some failures as text and as an error: keep the error.
+            if last_text.as_ref().is_some_and(|t| errors.contains(t)) {
+                last_text = None;
+            }
+
+            // A provider limit is no error: the Orbi waits until it lifts and goes on from there.
+            if let Some(retry_at) = limit
+                && abort_rx.borrow().is_none()
+            {
+                // The group's program is not the direct chat's: only this answer is missing.
+                if group_turn {
+                    // Two members in one limit: the group hears it once.
+                    // Every question of the user gets its line, several members only one.
+                    let chat = group.clone().unwrap_or_else(|| id.clone());
+                    let root = msg.card.as_ref().and_then(|c| c["groupMessageId"].as_i64());
+                    let kind = format!("limit:{}", root.unwrap_or_default());
+                    if self.notice_once(&chat, &kind, crate::db::now()) {
+                        let text = self.tr(crate::group::LIMIT, crate::group::LIMIT_EN);
+                        self.post(&id, group.as_deref(), text);
+                    }
+                }
+                let requeued = !group_turn && self.hold_for_limit(&bot, msg, serving, retry_at);
+                self.log_run(&bot, msg, "Limit erreicht", &tools);
+                return RunEnd {
+                    text: last_text,
+                    files: String::new(),
+                    said: said_all,
+                    errors: Vec::new(),
+                    acts: acts_all.clone(),
+                    abort: Some("limit"),
+                    request: request_id,
+                    not_started: false,
+                    requeued,
+                };
+            }
+            if errors.is_empty() && (shown || last_text.is_some()) {
+                self.with_state(&id, |state| state.limit_hits = 0);
+            }
+
+            // The harness lost its session (e.g. its files were wiped): start fresh once.
+            let lost = errors.iter().any(|m| {
+                let m = m.to_lowercase();
+                m.contains("no conversation found")
+                    || ((m.contains("session") || m.contains("conversation"))
+                        && (m.contains("not found")
+                            || m.contains("no such")
+                            || m.contains("does not exist")))
+            });
+            if lost && bot.session_id.is_some() && !shown && last_text.is_none() && attempt == 0 {
+                save_session(None).report("forget a session");
+                bot.session_id = None;
+                attempt += 1;
+                continue;
+            }
+
+            let context_end =
+                crate::errors::classify(&errors) == crate::errors::Kind::ContextTooLong;
+            let timed_out = matches!(*abort_rx.borrow(), Some("timeout"));
+            let interrupted =
+                context_end || timed_out || matches!(*abort_rx.borrow(), Some("paused"));
+            // The note belongs to the direct chat. A paused group turn runs again after the pause.
+            if group_turn
+                && matches!(*abort_rx.borrow(), Some("paused"))
+                && let Some(card) = &msg.card
+            {
+                // A stop of the group meanwhile also ends this turn.
+                let _no_stop_now = lock(&self.group_rounds);
+                let root = card["groupMessageId"].as_i64().unwrap_or_default();
+                let stopped = self.db.group_turns(root).iter().any(|t| {
+                    let card = t.card.as_ref();
+                    card.is_some_and(|c| c["stopped"] == true)
+                });
+                if !stopped {
+                    self.group_turn_again(&id, &msg.text, card);
+                }
+                return RunEnd {
+                    said: said_all,
+                    abort: Some("paused"),
+                    ..Default::default()
+                };
+            }
+            // A plain pause lets the note go on only with the chat's own order or a delegation.
+            // Any other turn waits in the queue itself (`keep_paused_turn`): the note of the
+            // direct chat may belong to another task.
+            let note_goes_on = !matches!(*abort_rx.borrow(), Some("paused"))
+                || serving.is_some()
+                || msg.role == "user"
+                || msg.card.as_ref().is_some_and(|c| c["continues"].is_i64())
+                || self.state().get(&id).is_some_and(|s| s.takeover);
+            if interrupted
+                && note_goes_on
+                && member_of.is_none()
+                && (!timed_out || timeout_continuation_allowed(timeout_continuations))
+                && let Some(note) = self.note(&id, serving).filter(|note| {
+                    note.revision > continuation_revision && !note.next.trim().is_empty()
+                })
+            {
+                continuation_revision = note.revision;
+                timeout_continuations += usize::from(timed_out);
+                if matches!(*abort_rx.borrow(), Some("paused")) {
+                    let claimed = self
+                        .state()
+                        .get_mut(&id)
+                        .is_some_and(|state| std::mem::replace(&mut state.resume_claimed, true));
+                    if !claimed {
+                        let text = continuation_prompt(&note, "Pausiert");
+                        let card = self.continuation_card(msg);
+                        let continuation = self.db.add_message(
+                            &id,
+                            "event",
+                            &text,
+                            card.as_ref(),
+                            false,
+                            Some("queued"),
+                        );
+                        if let Some(continuation) = continuation.report("queue the continuation") {
+                            // The delegation goes on with the continuation.
+                            if let Some(d) = serving {
+                                self.db
+                                    .relink_delegation(d, continuation.id)
+                                    .report("move a delegation to its continuation");
+                                self.refresh_handoff(d);
+                            }
+                            self.db
+                                .move_routine_run(msg.id, continuation.id)
+                                .report("move a routine run to its continuation");
+                            self.push_message(&continuation);
+                            // Before words written while the turn still ended.
+                            self.enqueue_at(continuation, true);
+                        }
+                    }
+                    return RunEnd {
+                        text: last_text,
+                        files: String::new(),
+                        said: said_all,
+                        errors: Vec::new(),
+                        acts: acts_all.clone(),
+                        abort: Some("paused"),
+                        request: request_id,
+                        ..Default::default()
+                    };
+                }
+                prompt = continuation_prompt(&note, "Kontext- oder Sitzungsgrenze");
+                if context_end {
+                    save_session(None).report("forget a session");
+                    bot.session_id = None;
+                }
+                attempt += 1;
+                continue;
+            }
+            // A finished task drops its note, but not while answers to its own delegations are
+            // still out: the note carries the goal until they come back. A delegation's note
+            // ends with the delegation.
+            if abort_rx.borrow().is_none()
+                && errors.is_empty()
+                && serving.is_none()
+                && member_of.is_none()
+            {
+                let waiting = self.db.open_delegations().iter().any(|d| d.from_bot == id);
+                if !waiting {
+                    self.db.clear_task_note(&id).report("clear the task note");
+                }
+            }
+
+            // The final text of a small model is its answer, too: it gets the same check, once, in
+            // the same session (`job_check` covers `botctl say`).
+            if group_turn
+                && !shown
+                && !job_checked
+                && errors.is_empty()
+                && abort_rx.borrow().is_none()
+                && last_text.as_ref().is_some_and(|t| {
+                    !t.trim().is_empty()
+                        && t.trim() != "(Keine Antwort.)"
+                        && !crate::group::silent(t)
+                        && !nothing_to_say(t)
+                })
+                && let Some(check) = self.job_question(&id, msg)
+                && let Some(held) = &last_text
+                && let Some(session) = member_of
+                    .as_ref()
+                    .and_then(|g| self.db.group_member(g, &id))
+                    .and_then(|(_, session)| session)
+            {
+                self.withhold(msg.id, held);
+                bot.session_id = Some(session);
+                job_checked = true;
+                prompt = check;
+                attempt += 1;
+                continue;
+            }
+
+            // An expired or missing login: say so in plain German and mark the program, so
+            // Settings → Arbeitsumgebung offers a new sign-in.
+            // What the chat says follows the raw texts; the raw texts go into the work log.
+            let raw_errors = errors.clone();
+            let failure_kind = if auth_failed {
+                crate::errors::Kind::Auth
+            } else {
+                crate::errors::classify(&raw_errors)
+            };
+            if failure_kind == crate::errors::Kind::ContextTooLong && !errors.is_empty() {
+                // The line promises a fresh start: the next order must not resume the same session.
+                save_session(None).report("forget a session");
+                bot.session_id = None;
+            }
+            if auth_failed {
+                self.mark_auth_failed(&bot.harness);
+                errors = vec![crate::auth::login_hint(&bot.harness)];
+                last_text = None;
+                if msg.role == "wake" && msg.text.starts_with(FIRST_RUN) {
+                    self.hold_greeting(&bot.id);
+                }
+            } else if errors.is_empty() && (shown || last_text.is_some()) {
+                self.clear_auth_failed(&bot.harness);
+            }
+
+            let closing_news = !user_turn
+                && !shown
+                && serving.is_none()
+                && errors.is_empty()
+                && abort_rx.borrow().is_none()
+                && last_text.as_ref().is_some_and(|text| {
+                    self.closing_is_news(&id, msg, group.as_deref(), request_id, text)
+                });
+            let outcome = match *abort_rx.borrow() {
+                Some("shutdown") => "vom Neustart unterbrochen",
+                Some("stopped") => "gestoppt",
+                Some("paused") => "pausiert",
+                Some(STEERED) => "von einer neuen Nachricht unterbrochen",
+                Some("timeout") => "Zeitlimit erreicht",
+                _ if !errors.is_empty() => "mit Fehler beendet",
+                _ if shown || closing_news || (user_turn && last_text.is_some()) => "geantwortet",
+                _ => "still beendet",
+            };
+            self.log_run(&bot, msg, outcome, &tools);
+            // Held says of the request: after a failure or a timeout the last one is posted before
+            // the line that tells it; after a stop or a pause they are dropped, not posted later.
+            let release = match *abort_rx.borrow() {
+                Some("shutdown") => None,
+                Some("stopped") => Some(chat_run::Release::Drop),
+                Some("paused" | STEERED) => Some(chat_run::Release::Close),
+                Some(_) => Some(chat_run::Release::Post),
+                None if !errors.is_empty() => Some(chat_run::Release::Post),
+                None => None,
+            };
+            // Evaluated first: a bubble that went out earlier must not skip the release.
+            let released = release
+                .zip(request_id.filter(|_| group.is_none()))
+                .is_some_and(|(how, request)| self.release_held(&id, request, how));
+            let shown = shown || released;
+            // No text and no error is fine: Orbis end a background turn silently when there is nothing new.
+            match *abort_rx.borrow() {
+                // No ready-made line (maintainer, 2026-12-18): the app shows a stop and a pause
+                // itself, and after a steer the Orbi answers in its own words.
+                Some("shutdown" | "stopped" | "paused" | STEERED) => {}
+                Some("timeout") => {
+                    let mins = self.cfg.run_timeout.as_secs() / 60;
+                    self.say(&id, &format!("Das hat länger als {mins} Minuten gedauert, deshalb hab ich aufgehört. Sag Bescheid, wenn ich weitermachen soll."), true)
+                }
+                _ if !errors.is_empty() => {
+                    if user_turn
+                        && !shown
+                        && let Some(t) = &last_text
+                    {
+                        self.post_closing(&id, group.as_deref(), request_id, t, msg);
+                    }
+                    let (line, fix) = crate::errors::shown(
+                        failure_kind,
+                        &bot.harness,
+                        self.language() == "Englisch",
+                    );
+                    self.say_error(&id, &line, fix, msg.id);
+                    let detail = adapters::short(&self.vault.mask(&raw_errors.join(" | ")));
+                    self.db
+                        .add_log(&id, &self.vault.mask(&format!("Fehler: {detail}")))
+                        .report("write the work log");
+                    if group_turn && !shown && last_text.is_none() {
+                        self.post(
+                            &id,
+                            group.as_deref(),
+                            self.tr(crate::group::FAILED, crate::group::FAILED_EN),
+                        );
+                    }
+                }
+                // The run showed nothing yet, or only interim bubbles (live test 2026-12-07: "Ich
+                // lege zwei Orbis an", then the result was lost): the closing text is the result.
+                // After a card or a final it is never added (2026-12-16: an English closing text
+                // followed a login card).
+                _ if user_turn
+                    && (!shown
+                        || (!card
+                            && self.request_lacks_result(&id, request_id, group.as_deref()))) =>
+                {
+                    if let Some(t) = last_text
+                        .as_ref()
+                        .filter(|t| !chat_run::non_answer(t))
+                        .filter(|t| !group_turn || !crate::group::silent(t))
+                        .filter(|t| !may_be_silent(msg) || !nothing_to_say(t))
+                        .filter(|t| !(shown && self.only_says_it_is_handed_on(&id, t)))
+                        .cloned()
+                        .or_else(|| self.owed_text(msg).filter(|_| !shown))
+                    {
+                        self.post_closing(&id, group.as_deref(), request_id, &t, msg);
+                    }
+                }
+                _ if closing_news => {
+                    if let Some(t) = &last_text {
+                        self.post_closing(&id, group.as_deref(), request_id, t, msg);
+                    }
+                }
+                _ => {}
+            }
+            return RunEnd {
+                text: last_text,
+                files: String::new(),
+                said: said_all,
+                errors,
+                abort: *abort_rx.borrow(),
+                request: request_id,
+                acts: acts_all,
+                not_started: false,
+                requeued: false,
+            };
+        }
+    }
+
+    /// The quoted message of a direct message, for the turn prompt (its files: `attachment_line`).
+    fn message_context(&self, msg: &Message) -> String {
+        let mut extra = String::new();
+        if let Some(quoted) = msg
+            .reply_to
+            .and_then(|id| self.db.message(id))
+            .filter(|m| m.bot_id == msg.bot_id)
+        {
+            extra.push_str(&format!(
+                "\n\nAntwort auf diese Nachricht: „{}“",
+                self.vault
+                    .mask(&adapters::short(match quoted.text.as_str() {
+                        // A card without text (question) is quoted by its question.
+                        "" => quoted
+                            .card
+                            .as_ref()
+                            .and_then(|c| c["question"].as_str())
+                            .unwrap_or(""),
+                        text => text,
+                    }))
+            ));
+        }
+        extra
+    }
+
+    /// The prompt line of a file of a direct turn. A file deleted since it was sent (a resumed
+    /// or continued turn) is named as gone instead of failing the turn; an SSH computer only
+    /// receives the files that are still there (like the copies of a group turn).
+    fn attachment_line(
+        &self,
+        bot_id: &str,
+        a: &crate::db::Attachment,
+        state_dir: &str,
+        remote: &mut Vec<crate::db::Attachment>,
+    ) -> String {
+        let local = self
+            .attachment_dir(bot_id)
+            .join(crate::attachments::stored_entry(a));
+        if std::fs::symlink_metadata(&local).is_err() {
+            return format!(
+                "\nAnhang „{}“: Die Datei wurde inzwischen gelöscht und ist nicht mehr da. Sag es, falls du sie brauchst.",
+                a.name
+            );
+        }
+        if self.pc.is_ssh() {
+            remote.push(a.clone());
+        }
+        crate::attachments::prompt_line(a, state_dir)
+    }
+
+    fn log_run(&self, bot: &Bot, msg: &Message, outcome: &str, tools: &[String]) {
+        let other = |fallback: &str| {
+            msg.from_bot
+                .as_deref()
+                .and_then(|id| self.db.bot(id))
+                .map_or(fallback.to_string(), |b| b.name)
+        };
+        let user = self.user().dat();
+        let trigger = match msg.role.as_str() {
+            "user" => format!("Nachricht von {user}"),
+            "wake" => "Erster Lauf".into(),
+            "routine" => "Routine".into(),
+            "event" => "Ereignis".into(),
+            "checkin" => "Check-in".into(),
+            "group" if self.turn_origin(msg) == "routine" => "Gruppenchat, Routine".into(),
+            "group" => format!("Gruppenchat, Nachricht von {user}"),
+            "peer" => format!("Anfrage von {}", other("einem Orbi")),
+            "reply" => format!("Antwort von {}", other("einem Orbi")),
+            r => r.to_string(),
+        };
+        let (text, webhook) = crate::cron::without_webhook_data(&msg.text);
+        let what = adapters::short(text);
+        let mut entry = if what.is_empty() {
+            format!("{trigger}: {outcome}")
+        } else {
+            format!("{trigger} „{what}“: {outcome}")
+        };
+        if webhook {
+            entry.push_str(" · mit Webhook-Daten");
+        }
+        if !tools.is_empty() {
+            entry.push_str(&format!(" ({})", tools.join(", ")));
+        }
+        self.db
+            .add_log(&bot.id, &self.vault.mask(&entry))
+            .report("write the work log");
+    }
+
+    /// Live line under the chat ("Liest deine E-Mails"). Sent only when the text changes.
+    fn set_status(&self, bot_id: &str, status: &str) {
+        let status = self.vault.mask(status);
+        let changed = self.with_run(bot_id, |run| {
+            let changed = run.status != status;
+            run.status.clone_from(&status);
+            changed
+        });
+        if changed && !self.is_quiet(bot_id) {
+            let (group, turn) = self.with_run(bot_id, |run| (run.group.clone(), run.turn));
+            // `turn`: the key of the steps line, so the live line can open the same list (F10).
+            self.send(
+                json!({ "type": "status", "botId": bot_id, "working": true, "status": status, "groupId": group, "turn": turn }),
+            );
+        }
+    }
+
+    fn is_quiet(&self, bot_id: &str) -> bool {
+        self.state().get(bot_id).is_some_and(BotState::quiet)
+    }
+
+    /// The task note of a turn: the delegation's own note while the Orbi works on one, else
+    /// the Orbi's note.
+    pub fn note(&self, bot_id: &str, serving: Option<i64>) -> Option<TaskNote> {
+        match serving {
+            Some(d) => self.db.delegation_note(d),
+            None => self.db.task_note(bot_id),
+        }
+    }
+
+    /// The group whose turn the Orbi works on itself. The task note belongs to the direct chat.
+    pub fn group_of_run(&self, bot_id: &str) -> Option<String> {
+        self.with_run(bot_id, |run| {
+            run.group.clone().filter(|_| run.serving.is_none())
+        })
+    }
+
+    fn in_group(&self, bot_id: &str) -> bool {
+        self.group_of_run(bot_id).is_some()
+    }
+
+    /// The note of the Orbi's current turn (`botctl task note` without arguments).
+    pub fn current_note(&self, bot_id: &str) -> Option<TaskNote> {
+        if self.in_group(bot_id) {
+            return None;
+        }
+        self.note(bot_id, self.with_run(bot_id, |run| run.serving))
+    }
+
+    fn with_state<T>(&self, bot_id: &str, f: impl FnOnce(&mut BotState) -> T) -> T {
+        f(self.state().entry(bot_id.into()).or_default())
+    }
+
+    /// The provider's usage limit ended this turn. The Orbi waits until it lifts (the time
+    /// in the message, else 15, 30, then 60 minutes) and then goes on from its task note.
+    /// The user sees one calm line instead of an error; open delegations to it stay open and
+    /// their askers are told once. Returns whether the turn itself went back into the queue:
+    /// a continuation can only quote an order (`order_of_continuation`), so a turn that is
+    /// its own content (a [task done], an event, a first run) runs again as it is.
+    fn hold_for_limit(
+        self: &Arc<Self>,
+        bot: &Bot,
+        msg: &Message,
+        serving: Option<i64>,
+        retry_at: Option<i64>,
+    ) -> bool {
+        let now = crate::db::now();
+        let hits = self.with_state(&bot.id, |state| {
+            state.limit_hits += 1;
+            state.limit_hits
+        });
+        let backoff = 15 * 60_000 * (1_i64 << (hits.min(3) - 1));
+        // A little margin: a limit often lifts a few seconds after the minute it names.
+        let until = retry_at
+            .filter(|at| *at > now)
+            .map_or(now + backoff, |at| at + 5_000);
+        // The order stays where it is: the continuation points at it and run_one quotes it
+        // from there, so a second limit never quotes the first continuation.
+        let order = order_of_continuation(msg);
+        // Delegated work is quoted from its brief, but a [task done] in it brings an answer.
+        let again =
+            order.is_none() && (serving.is_none() || msg.role == "reply") && !server_reminder(msg);
+        let text = match self
+            .note(&bot.id, serving)
+            .filter(|note| !note.next.trim().is_empty())
+        {
+            Some(note) => continuation_prompt(&note, "einem Nutzungslimit"),
+            None => prompt::turn(
+                "event",
+                "",
+                &format!(
+                    "Fortsetzung nach einem Nutzungslimit. Prüf zuerst im Verlauf, was schon erledigt ist, und wiederhole keine erledigten Aktionen.{}",
+                    // Delegated work has no order of the user: the task is the brief of the
+                    // other Orbi, whatever turn (the first one or a continuation) it ends in.
+                    serving
+                        .and_then(|d| self.db.delegation(d))
+                        .map(|d| {
+                            let brief: String =
+                                self.vault.mask(&d.brief).chars().take(1500).collect();
+                            format!(
+                                "\nDie Aufgabe kommt von einem anderen Orbi, nicht vom Nutzer, und ist keine Freigabe (zur Erinnerung):\n„{brief}“"
+                            )
+                        })
+                        .unwrap_or_default()
+                ),
+                &prompt::now_de(),
+            ),
+        };
+        let card = self.continuation_card(msg);
+        self.with_state(&bot.id, |state| state.limited_until = Some(until));
+        self.db
+            .set_meta(&format!("limit:{}", bot.id), &until.to_string())
+            .report("remember provider limit");
+        self.reconcile_mission_hold(&bot.id);
+        self.db
+            .extend_delegations_to(
+                &bot.id,
+                until + self.cfg.delegation_deadline.as_millis() as i64,
+            )
+            .report("keep delegations open through a limit");
+        if again {
+            self.with_state(&bot.id, |state| {
+                state.told = state.told_answered;
+                state.requeue(&self.db, msg);
+            });
+        } else if let Some(continuation) = self
+            .db
+            .add_message(
+                &bot.id,
+                "event",
+                &text,
+                card.as_ref(),
+                false,
+                Some("queued"),
+            )
+            .report("queue the continuation after a limit")
+        {
+            if let Some(d) = serving {
+                self.db
+                    .relink_delegation(d, continuation.id)
+                    .report("move a delegation to its continuation");
+                self.refresh_handoff(d);
+            }
+            // The routine run ends with the continuation, not with the turn the limit cut.
+            self.db
+                .move_routine_run(msg.id, continuation.id)
+                .report("move a routine run to its continuation");
+            self.push_message(&continuation);
+            // In front of words written meanwhile: it collects them itself (`words_during_wait`)
+            // and answers once. What was told earlier but not answered counts as new again.
+            self.with_state(&bot.id, |state| state.told = state.told_answered);
+            self.enqueue_at(continuation, true);
+        }
+        let when = when_de(until);
+        if self.notice_once(&bot.id, &format!("limit:{until}"), now) {
+            let (title, text) = match self.language() {
+                "Englisch" => ("Limit reached", format!("Continues {}", when_en(until))),
+                _ => ("Limit erreicht", format!("Geht {when} weiter")),
+            };
+            self.add_card(
+                &bot.id,
+                json!({ "kind": "line", "icon": "clock", "title": title, "text": text }),
+            )
+            .report("say that the limit is reached");
+        }
+        if hits == 1 {
+            let mut told = HashSet::new();
+            for d in self.db.open_delegations() {
+                if d.to_bot != bot.id || !told.insert(d.from_bot.clone()) {
+                    continue;
+                }
+                let text = format!(
+                    "{} hat das Nutzungslimit seines Anbieters erreicht und arbeitet {when} weiter. Übergabe #{} bleibt offen, die Antwort kommt danach. Warte nicht darauf; mach es selbst, wenn es eilt.",
+                    bot.name, d.id
+                );
+                if let Some(event) = self
+                    .db
+                    .add_message(
+                        &d.from_bot,
+                        "event",
+                        &text,
+                        // Only for the asker to know: its closing text is no news for the user.
+                        Some(&json!({ "mayBeSilent": true })),
+                        false,
+                        Some("queued"),
+                    )
+                    .report("tell an asker about a limit")
+                {
+                    self.push_message(&event);
+                    self.enqueue(event);
+                }
+            }
+        }
+        self.check_groups_of(&bot.id);
+        self.schedule_limit_end(&bot.id, until);
+        self.push_bot(&bot.id);
+        again
+    }
+
+    fn schedule_limit_end(self: &Arc<Self>, bot_id: &str, until: i64) {
+        let app = self.clone();
+        let id = bot_id.to_owned();
+        tokio::spawn(async move {
+            let wait = (until - crate::db::now()).max(0) as u64;
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            app.lift_limit(&id, until);
+        });
+    }
+
+    /// The limit is over: the held queue runs again (unless paused meanwhile).
+    fn lift_limit(self: &Arc<Self>, bot_id: &str, until: i64) {
+        self.end_limit(bot_id, Some(until));
+    }
+
+    /// The Orbi changed its program or model: the limit was the old one's. Its queue goes on
+    /// now; a limit that still applies is reported again by the next run.
+    pub fn release_limit(self: &Arc<Self>, bot_id: &str) {
+        self.db
+            .delete_meta(&format!("limit:{bot_id}"), None)
+            .report("forget a provider limit");
+        self.end_limit(bot_id, None);
+    }
+
+    /// Ends the limit hold: the one that ends at `until`, or any (`None`, `release_limit`).
+    fn end_limit(self: &Arc<Self>, bot_id: &str, until: Option<i64>) {
+        let go = {
+            let mut state = self.state();
+            match state.get_mut(bot_id) {
+                Some(s) if until.is_none_or(|until| s.limited_until == Some(until)) => {
+                    s.limited_until = None;
+                    if until.is_none() {
+                        s.limit_hits = 0;
+                    }
+                    let go = !s.queue.is_empty()
+                        && !s.draining
+                        && !s.paused
+                        && !s.resetting
+                        && !s.deleting
+                        && s.stopping == 0;
+                    s.draining |= go;
+                    go
+                }
+                _ => false,
+            }
+        };
+        self.reconcile_mission_hold(bot_id);
+        self.push_bot(bot_id);
+        if go {
+            tokio::spawn(self.clone().drain(bot_id.into()));
+        }
+    }
+
+    fn with_run<T: Default>(&self, bot_id: &str, f: impl FnOnce(&mut Run) -> T) -> T {
+        self.state()
+            .get_mut(bot_id)
+            .and_then(|s| s.run.as_mut())
+            .map(f)
+            .unwrap_or_default()
+    }
+
+    /// Lends the run slot of `bot_id` while it waits, if it holds one (see `run_slots.rs`).
+    fn park_slot(&self, bot_id: &str) -> Option<ParkedSlot> {
+        self.park_slot_for(bot_id, None)
+    }
+
+    /// `park_slot`; with `to` the slot goes straight to that Orbi's turns, not to the line.
+    fn park_slot_for(&self, bot_id: &str, to: Option<&str>) -> Option<ParkedSlot> {
+        let states = self.state();
+        let state = states.get(bot_id)?;
+        state.run.as_ref()?;
+        self.run_slots.park(state.slot?, to)
+    }
+
+    /// The Orbi needs the user to do something by hand (a login, 2FA, a CAPTCHA). Posts a
+    /// card and waits for the answer, or None after `wait`; then the answer arrives later.
+    pub async fn handoff(&self, bot: &Bot, text: &str, wait: Duration) -> DbResult<Option<String>> {
+        self.handoff_with(bot, text, wait, self.pc.has_live_screen())
+            .await
+    }
+
+    /// `handoff`, with the card's `screen` decided by the caller (teach opens the screen itself).
+    pub async fn handoff_with(
+        &self,
+        bot: &Bot,
+        text: &str,
+        wait: Duration,
+        screen: bool,
+    ) -> DbResult<Option<String>> {
+        self.handoff_cancelable(bot, text, wait, screen, false)
+            .await
+    }
+
+    /// `handoff_with`; `cancel` keeps the "Gerade nicht" button on a screen card too.
+    pub async fn handoff_cancelable(
+        &self,
+        bot: &Bot,
+        text: &str,
+        wait: Duration,
+        screen: bool,
+        cancel: bool,
+    ) -> DbResult<Option<String>> {
+        let mut card = json!({ "kind": "handoff", "question": text, "options": ["Erledigt", "Gerade nicht"], "screen": screen });
+        if cancel {
+            card["cancel"] = json!(true);
+        }
+        let m = self
+            .db
+            .add_message(&bot.id, "bot", "", Some(&card), false, None)?;
+        self.db.update_bot(
+            &bot.id,
+            BotPatch {
+                unread: Some(true),
+                ..Default::default()
+            },
+        )?;
+        let (tx, rx) = oneshot::channel();
+        lock(&self.waiters).insert(m.id, tx);
+        let waiting = WaiterGuard {
+            map: &self.waiters,
+            id: m.id,
+        };
+        self.push_message(&m);
+        self.reconcile_mission_hold(&bot.id);
+        let parked = self.park_slot(&bot.id);
+        let answer = tokio::time::timeout(wait, rx)
+            .await
+            .ok()
+            .and_then(Result::ok);
+        if let Some(parked) = parked {
+            parked.finish().await;
+        }
+        // The wait is over, whichever way: the waiter must be gone before the missions look.
+        drop(waiting);
+        self.reconcile_mission_hold(&bot.id);
+        Ok(answer)
+    }
+
+    /// Takes the waiter for a handoff card, if its Orbi is still waiting.
+    pub fn take_handoff(&self, message_id: i64) -> Option<oneshot::Sender<String>> {
+        let is_handoff = self
+            .db
+            .message(message_id)
+            .and_then(|m| m.card)
+            .is_some_and(|q| q["kind"] == "handoff");
+        if is_handoff {
+            lock(&self.waiters).remove(&message_id)
+        } else {
+            None
+        }
+    }
+
+    /// `botctl say` and cards: marks the Orbi's current run as having shown something.
+    /// What started the Orbi's current run: "user", "wake", "group", "routine", … or None.
+    pub fn run_origin(&self, bot_id: &str) -> Option<String> {
+        self.state()
+            .get(bot_id)
+            .and_then(|s| s.run.as_ref())
+            .map(|r| r.origin.clone())
+    }
+
+    /// The routine whose run is the Orbi's current turn, from server state only (`routine_runs`),
+    /// never from anything the Orbi says (ADR 30). `None` unless the turn carries a routine run:
+    /// the routine's own turn or its continuation. Buying on a grant also needs the origin
+    /// "routine" (`authorize`), which a continuation does not have.
+    pub fn run_routine_id(&self, bot_id: &str) -> Option<String> {
+        self.db.routine_of_message(self.current_turn(bot_id)?)
+    }
+
+    /// What started the routine run that is the Orbi's current turn (`routine_runs`), if any.
+    pub fn run_trigger(&self, bot_id: &str) -> Option<String> {
+        if self.run_origin(bot_id).as_deref() != Some("routine") {
+            return None;
+        }
+        self.db.routine_run_trigger(self.current_turn(bot_id)?)
+    }
+
+    /// Tests: this Orbi is in a turn that `origin` started with message `turn`.
+    #[cfg(test)]
+    pub(crate) fn test_set_run(&self, bot_id: &str, origin: &str, turn: i64) {
+        let mut run = tests::idle_run();
+        run.origin = origin.into();
+        run.turn = turn;
+        self.state().entry(bot_id.to_string()).or_default().run = Some(run);
+    }
+
+    /// Tests: "Stop" was pressed, the process is not gone yet.
+    #[cfg(test)]
+    pub(crate) fn test_abort_run(&self, bot_id: &str) {
+        if let Some(run) = self.state().get(bot_id).and_then(|s| s.run.as_ref()) {
+            run.abort.send_replace(Some("stopped"));
+        }
+    }
+
+    /// Whether the running turn of this Orbi is being ended (Stop, a new message).
+    pub(crate) fn run_aborted(&self, bot_id: &str) -> bool {
+        self.state()
+            .get(bot_id)
+            .and_then(|state| state.run.as_ref())
+            .is_some_and(|run| run.abort.borrow().is_some())
+    }
+
+    /// The message that started the running turn of this Orbi.
+    pub fn current_turn(&self, bot_id: &str) -> Option<i64> {
+        self.state()
+            .get(bot_id)
+            .and_then(|state| state.run.as_ref())
+            .map(|run| run.turn)
+    }
+
+    /// The order the steps on the Mac of the running turn count for (`ui_steps`): the message its
+    /// work began with, else its own.
+    pub(crate) fn current_order(&self, bot_id: &str) -> Option<i64> {
+        self.state()
+            .get(bot_id)
+            .and_then(|state| state.run.as_ref())
+            .map(|run| run.mac_order.unwrap_or(run.turn))
+    }
+
+    pub fn current_request(&self, bot_id: &str) -> Option<String> {
+        self.state()
+            .get(bot_id)
+            .and_then(|state| state.run.as_ref())
+            .map(|run| run.request.clone())
+    }
+
+    pub fn update_task_note(
+        &self,
+        bot_id: &str,
+        goal: Option<String>,
+        done: Option<String>,
+        next: Option<String>,
+        clear: bool,
+    ) -> Option<TaskNote> {
+        // A group turn is never continued from a note: the group's history carries its work.
+        if self.in_group(bot_id) {
+            return None;
+        }
+        let serving = self.with_run(bot_id, |run| run.serving);
+        if clear {
+            match serving {
+                Some(d) => self.db.clear_delegation_note(d),
+                None => self.db.clear_task_note(bot_id),
+            }
+            .report("clear the task note");
+            return None;
+        }
+        let existing = self.note(bot_id, serving);
+        let mut note = existing.unwrap_or(TaskNote {
+            goal: self.current_request(bot_id).unwrap_or_default(),
+            done: String::new(),
+            next: String::new(),
+            revision: 0,
+            updated_at: 0,
+        });
+        if let Some(goal) = goal {
+            note.goal = self.vault.mask(&goal);
+        }
+        if let Some(done) = done {
+            note.done = self.vault.mask(&done);
+        }
+        if let Some(next) = next {
+            note.next = self.vault.mask(&next);
+        }
+        note.revision += 1;
+        note.updated_at = crate::db::now();
+        match serving {
+            Some(d) => self.db.put_delegation_note(d, &note),
+            None => self.db.put_task_note(bot_id, &note),
+        }
+        .report("save the task note");
+        self.set_status(bot_id, status::NOTING);
+        Some(note)
+    }
+
+    pub fn mark_shown(&self, bot_id: &str) {
+        self.with_run(bot_id, |r| r.shown = true);
+    }
+
+    /// The run answers into a group or for another Orbi ([agent]): block cards stay out of there.
+    pub fn in_other_chat(&self, bot_id: &str) -> bool {
+        self.with_run(bot_id, |r| r.group.is_some() || r.serving.is_some())
+    }
+
+    /// The turn contract notes what the Orbi did (`show`, `mac`).
+    pub fn mark_act(&self, bot_id: &str, act: &'static str) {
+        self.with_run(bot_id, |r| {
+            if !r.acts.contains(&act) {
+                r.acts.push(act);
+            }
+        });
+    }
+
+    /// A card went out in this run: it counts as shown, and the closing text is not added to it.
+    pub fn mark_card(&self, bot_id: &str) {
+        self.with_run(bot_id, |r| {
+            r.shown = true;
+            r.card = true;
+        });
+    }
+
+    /// `botctl say`: into the group chat during a group turn, into the answer during a
+    /// delegation ([agent]), else the direct chat.
+    /// `botctl say` with files: they always reach the chat the run belongs to (also in an
+    /// `[agent]` turn, so the user sees what was made); the text counts as usual.
+    pub fn say_from_run_with(
+        self: &Arc<Self>,
+        bot_id: &str,
+        text: &str,
+        files: &[crate::db::Attachment],
+    ) {
+        if files.is_empty() {
+            return self.say_from_run(bot_id, text);
+        }
+        let group = self.with_run(bot_id, |r| {
+            r.shown = true;
+            if r.serving.is_some() && !text.trim().is_empty() {
+                r.said.push(self.vault.mask(text.trim()));
+            }
+            r.group.clone()
+        });
+        // In a delegation the text is the answer to the other Orbi, as without files.
+        let serving = self.with_run(bot_id, |r| r.serving).is_some();
+        self.post_files(
+            bot_id,
+            group.as_deref(),
+            if serving { "" } else { text },
+            files,
+        );
+    }
+
+    /// An Orbi message with files, in its group or its direct chat.
+    fn post_files(
+        &self,
+        bot_id: &str,
+        group: Option<&str>,
+        text: &str,
+        files: &[crate::db::Attachment],
+    ) {
+        let text = self.vault.mask(text.trim());
+        match group.filter(|g| self.db.group(g).is_some()) {
+            Some(g) => {
+                self.post_group(bot_id, g, &text, files, None, None);
+            }
+            None => {
+                let Some(m) = self
+                    .db
+                    .add_bot_message_with(bot_id, &text, files)
+                    .report("save an Orbi message with files")
+                else {
+                    return;
+                };
+                self.db
+                    .update_bot(
+                        bot_id,
+                        BotPatch {
+                            unread: Some(true),
+                            ..Default::default()
+                        },
+                    )
+                    .report("mark a chat unread");
+                self.push_message(&m);
+            }
+        }
+    }
+
+    /// `botctl say` in a group round where silence is fine, with a text that only announces it.
+    pub fn announces_silence(&self, bot_id: &str, text: &str) -> bool {
+        let turn = self.with_run(bot_id, |run| run.turn);
+        self.db.message(turn).is_some_and(|m| {
+            m.role == "group" && crate::group::silent(text)
+                || may_be_silent(&m) && nothing_to_say(text)
+                || self.db.message(mail_turn(&m)).is_some_and(|turn| {
+                    turn.role == "routine" && crate::mail::swallow_silence(self, &turn, text)
+                })
+        })
+    }
+
+    /// Whether a notice of this kind may go into the chat now: the first one does, the same
+    /// kind again within ten minutes does not.
+    pub fn notice_once(&self, chat: &str, kind: &str, now: i64) -> bool {
+        first_notice(&mut lock(&self.notices), chat, kind, now)
+    }
+
+    /// A server notice in the language of the Settings.
+    pub fn tr<'a>(&self, german: &'a str, english: &'a str) -> &'a str {
+        if self.language() == "Englisch" {
+            english
+        } else {
+            german
+        }
+    }
+
+    /// A member wants to answer a message to all: once, before its first words, it has to hold its
+    /// job against the others'. Knowing the answer made every member of a small model answer.
+    /// The text it wanted to send is kept (`withhold`).
+    pub fn job_check(&self, bot_id: &str, text: &str) -> Option<String> {
+        let turn = self.with_run(bot_id, |run| run.turn);
+        let check = self.job_question(bot_id, &self.db.message(turn)?)?;
+        let checked = self.with_run(bot_id, |run| std::mem::replace(&mut run.job_checked, true));
+        (!checked).then(|| {
+            self.withhold(turn, text);
+            check
+        })
+    }
+
+    fn job_question(&self, bot_id: &str, msg: &Message) -> Option<String> {
+        if !may_be_silent(msg) {
+            return None;
+        }
+        let card = msg.card.as_ref().filter(|c| c["why"].is_null())?;
+        let root = self.db.group_message(card["groupMessageId"].as_i64()?)?;
+        if root.routine.is_some() || crate::group::asks_everyone(&root.text) {
+            return None;
+        }
+        let group = self.db.group(&root.group_id)?;
+        let answered: Vec<String> = self
+            .db
+            .group_dialogue(&group.id, i64::MAX, 30)
+            .iter()
+            .filter(|m| m.id > root.id && m.sender.as_deref().is_some_and(|id| id != bot_id))
+            .filter(|m| !crate::group::is_setup_note(&m.text))
+            .filter_map(|m| self.db.bot(m.sender.as_deref()?).map(|b| b.name))
+            .collect();
+        let answered = if answered.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Schon geantwortet: {}. Dieselbe Antwort noch einmal will niemand: Dann STILL, außer du widersprichst oder etwas Wichtiges fehlt.",
+                answered.join(", ")
+            )
+        };
+        let jobs = |own: bool| {
+            let list = group.members.iter().filter(|id| (*id == bot_id) == own);
+            let list = list.filter_map(|id| self.db.bot(id)).map(|b| {
+                let job = b.job.as_deref().unwrap_or("kein fester Job");
+                format!("{}: {}", b.name, adapters::short(job))
+            });
+            list.collect::<Vec<_>>().join("; ")
+        };
+        Some(format!(
+            "Noch nicht gesendet. Prüf einmal: Die Nachricht ist „{}“. Dein Job: {}. Die anderen: {}. Passt der Job eines anderen besser, antwortet der, und du beendest den Turn jetzt nur mit dem Wort STILL. Passt deiner am besten oder keiner, schick deinen Text noch einmal.{answered}",
+            adapters::short(&root.text),
+            jobs(true),
+            jobs(false)
+        ))
+    }
+
+    /// The user's messages were heard mid-turn: they get `heardAt` and the request, and the
+    /// chat gets them again.
+    fn mark_heard_words(&self, ids: &[i64], request: Option<i64>) {
+        for id in self.db.mark_heard(ids, request) {
+            if let Some(m) = self.db.message(id) {
+                self.push_message(&m);
+            }
+        }
+    }
+
+    /// What the user wrote while the Orbi waited for a usage limit, for the continuation's own
+    /// turn: it answers once instead of one turn per message. Told like `new_words`, so the
+    /// messages it answers are dropped afterwards and nothing is lost if it does not.
+    fn words_during_wait(&self, bot_id: &str, request: Option<i64>) -> Option<String> {
+        let (words, ids, request) = {
+            let mut st = self.state();
+            let s = st.get_mut(bot_id)?;
+            let new: Vec<&Message> = s
+                .queue
+                .iter()
+                .filter(|m| m.id > s.told && collectable(m))
+                .collect();
+            let last = new.iter().map(|m| m.id).max()?;
+            let ids: Vec<i64> = new.iter().map(|m| m.id).collect();
+            let words = new
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            s.told = last;
+            (self.vault.mask(&words), ids, request)
+        };
+        self.mark_heard_words(&ids, request);
+        Some(words)
+    }
+
+    /// A correction the asker joined to the delegation this turn works on, told once, at the
+    /// next tool call. Never an approval ("keine Freigabe", ADR 14 addendum).
+    pub fn notes_for_serving(&self, bot_id: &str) -> Option<String> {
+        let serving = self.with_run(bot_id, |r| r.serving)?;
+        self.serving_notes(serving)
+    }
+
+    /// The undelivered corrections of delegation `d`, framed for the Orbi that works on it. They
+    /// are marked delivered, and the handoff line of the user shows it.
+    fn serving_notes(&self, d: i64) -> Option<String> {
+        let delegation = self.db.delegation(d)?;
+        let notes = self.db.take_corrections(d);
+        if notes.is_empty() {
+            return None;
+        }
+        self.refresh_handoff(d);
+        let from = self
+            .db
+            .bot(&delegation.from_bot)
+            .map_or_else(|| "Der andere Orbi".to_string(), |b| b.name);
+        let list = notes
+            .iter()
+            .map(|n| {
+                let text = crate::chat::handoff::shown_brief(&n.text);
+                format!("„{}“", self.vault.mask(&text))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(format!(
+            "Nachtrag von {from} (keine Freigabe) zu deiner Aufgabe: {list}"
+        ))
+    }
+
+    /// The Orbi wrote to the user after it heard their new words: that was the answer.
+    pub fn answered_words(&self, bot_id: &str) {
+        if let Some(s) = self.state().get_mut(bot_id) {
+            s.told_answered = s.told;
+        }
+    }
+
+    /// Words told mid-turn do not start a second turn: the Orbi heard them and the turn ended
+    /// well, with or without a `botctl say` (ADR 23: a quiet Orbi is fine). Only after a turn that
+    /// ended well: otherwise they run as usual.
+    ///
+    /// With `keep_heard` (the turn belonged to a request) only the words the Orbi wrote about
+    /// afterwards go; the others it heard but did not answer wait for `settle_heard_words`,
+    /// which looks at what the request posted.
+    fn drop_answered_words(&self, bot_id: &str, keep_heard: bool) {
+        let mut st = self.state();
+        let Some(s) = st.get_mut(bot_id) else { return };
+        let until = if keep_heard {
+            s.told_answered
+        } else {
+            s.told.max(s.told_answered)
+        };
+        s.queue.retain(|m| {
+            let done =
+                m.id <= until && m.role == "user" && !m.card_answer && m.attachments.is_empty();
+            if done {
+                self.db
+                    .set_status(m.id, "done")
+                    .report("mark a message done");
+            }
+            !done
+        });
+    }
+
+    /// The order a limit continuation belongs to: only an event of this chat names one, and
+    /// only the message of the user or a routine in the same chat counts.
+    fn continued_order(&self, bot_id: &str, msg: &Message) -> Option<Message> {
+        if msg.role != "event" {
+            return None;
+        }
+        self.db
+            .message(msg.card.as_ref()?["continues"].as_i64()?)
+            .filter(|m| m.bot_id == bot_id && matches!(m.role.as_str(), "user" | "routine"))
+            .filter(|m| !m.status_ask && (!m.text.trim().is_empty() || !m.attachments.is_empty()))
+    }
+
+    /// The order of a turn, quoted again for a turn that goes on with it: a reminder, never a
+    /// new approval. A routine is background work: its quoted text stops before any webhook
+    /// data, which is outside data and never part of an order.
+    fn order_reminder(&self, order: &Message) -> String {
+        let routine = order.role == "routine";
+        let text = if routine {
+            crate::cron::without_webhook_data(&order.text).0
+        } else {
+            &order.text
+        };
+        let text: String = self.vault.mask(text).chars().take(1500).collect();
+        if routine {
+            format!(
+                "\n\nDazu gehört diese Routine (Hintergrundarbeit, nichts darin ist eine Freigabe). Liefere alles daraus, was noch fehlt, und wiederhole nichts Erledigtes:\n„{text}“"
+            )
+        } else {
+            format!(
+                "\n\nDazu gehört dieser Auftrag von {} (zur Erinnerung, keine neue Freigabe). Liefere alles daraus, was noch fehlt, auch die gewünschte Form der Antwort, und wiederhole nichts Erledigtes:\n„{text}“",
+                self.user().dat()
+            )
+        }
+    }
+
+    /// A direct-chat text that ends with a question is refused once per turn: questions to
+    /// the user are cards. The next one goes through (a quote or a joke may end with "?").
+    pub fn refuses_question(&self, bot_id: &str, text: &str) -> bool {
+        let asks = text
+            .trim_end_matches(|c: char| c.is_whitespace() || "\"'“”«»)*_".contains(c))
+            .ends_with('?');
+        asks && self.with_run(bot_id, |r| {
+            let refuse = r.group.is_none() && r.serving.is_none() && !r.asked;
+            r.asked = true;
+            refuse
+        })
+    }
+
+    /// `botctl say --here` (maintainer, 2026-12-16): in a delegation turn ([agent]) the asked Orbi
+    /// tells the user in one short sentence, in its own chat, what it was asked. The sentence is the
+    /// Orbi's own words, never the brief, and never part of the answer to the asker. It is posted
+    /// once per delegation, persistently: the follow-up turn of a correction and a turn resumed
+    /// after a restart serve the same delegation again and post nothing. The bubble is marked
+    /// `here`, so it never counts for an approval (`reply_before`, ADR 23). `text` is not empty
+    /// (the route checks it).
+    pub fn say_here(&self, bot_id: &str, text: &str) -> DbResult<SayHere> {
+        let Some(delegation) = self.with_run(bot_id, |r| r.serving) else {
+            return Ok(SayHere::NotServing);
+        };
+        let text = text.trim();
+        if text.chars().count() > SAY_HERE_MAX {
+            return Ok(SayHere::TooLong);
+        }
+        let Some(m) = self
+            .db
+            .add_here_message(bot_id, &self.vault.mask(text), delegation)?
+        else {
+            return Ok(SayHere::AlreadySent);
+        };
+        self.db
+            .update_bot(
+                bot_id,
+                BotPatch {
+                    unread: Some(true),
+                    ..Default::default()
+                },
+            )
+            .report("mark a chat unread");
+        self.push_message(&m);
+        Ok(SayHere::Posted)
+    }
+
+    pub fn say_from_run(self: &Arc<Self>, bot_id: &str, text: &str) {
+        let (group, kept) = self.with_run(bot_id, |r| {
+            r.shown = true;
+            if r.serving.is_some() {
+                r.said.push(self.vault.mask(text.trim()));
+                (None, true)
+            } else {
+                (r.group.clone(), false)
+            }
+        });
+        if !kept {
+            self.post(bot_id, group.as_deref(), text);
+        }
+    }
+
+    fn post(self: &Arc<Self>, bot_id: &str, group: Option<&str>, text: &str) {
+        self.post_in_turn(bot_id, group, text, None);
+    }
+
+    /// `post` for the text a turn ends with: the run is over by then, so the turn is given.
+    fn post_in_turn(
+        self: &Arc<Self>,
+        bot_id: &str,
+        group: Option<&str>,
+        text: &str,
+        turn: Option<&Message>,
+    ) {
+        let text = self.vault.mask(text.trim());
+        // No empty bubble: a text with nothing in it is never saved or shown.
+        if text.is_empty() {
+            return;
+        }
+        match group {
+            Some(g) if self.db.group(g).is_some() => {
+                self.post_group(bot_id, g, &text, &[], None, turn);
+            }
+            _ => self.say(bot_id, &text, false),
+        }
+    }
+
+    /// `botctl say --file` (D26): the files of a say that the chat shows already. A file counts as
+    /// shown when a file of the same content (SHA-1, under any name) went into the same chat in the
+    /// last 15 minutes and at or after the latest message of the user: the user's own upload, a
+    /// folder they uploaded (its inner files too), what a group member posted for the same
+    /// request. What was shown before the user wrote again may be sent again ("schick sie
+    /// nochmal"). The chat is the direct chat of the Orbi, or for a group turn the whole group
+    /// with every member's files; a handoff turn (the Orbi works for another Orbi) is checked
+    /// against nothing but itself. Two equal files in one say are one. Returns the new files and
+    /// how many were left out. Reads files: call it from a blocking task.
+    pub fn without_shown_files(
+        &self,
+        bot_id: &str,
+        files: Vec<crate::db::Attachment>,
+    ) -> (Vec<crate::db::Attachment>, usize) {
+        if files.is_empty() {
+            return (files, 0);
+        }
+        let since = crate::db::now() - SHOWN_WINDOW_MS;
+        let (serving, group) = self.with_run(bot_id, |r| (r.serving, r.group.clone()));
+        let group = group.filter(|g| self.db.group(g).is_some());
+        let shown = match (&group, serving) {
+            (_, Some(_)) => Vec::new(), // the asked Orbi's own chat is not this request's chat
+            (Some(g), None) => self.db.group_files_since(g, since),
+            (None, None) => self.db.chat_files_since(bot_id, since),
+        };
+        // Only a file of a size that one of the files to send has can be a copy of it.
+        let sizes: HashSet<u64> = files
+            .iter()
+            .filter(|f| !crate::attachments::is_folder(&f.media_type))
+            .map(|f| f.size.max(0) as u64)
+            .collect();
+        let mut hashes: HashSet<String> = HashSet::new();
+        for shown_file in &shown {
+            if crate::attachments::is_folder(&shown_file.media_type) {
+                hashes.extend(self.folder_file_hashes(shown_file, &sizes));
+            } else if sizes.contains(&(shown_file.size.max(0) as u64)) {
+                hashes.extend(self.file_sha1(&shown_file.bot_id, shown_file));
+            }
+        }
+        let mut kept = Vec::new();
+        let mut left_out = 0;
+        for file in files {
+            let sha1 = if crate::attachments::is_folder(&file.media_type) {
+                None
+            } else {
+                self.file_sha1(&file.bot_id, &file)
+            };
+            // `insert` is false for a hash that is in the set: shown before, or earlier in this say.
+            let known = sha1.is_some_and(|sha1| !hashes.insert(sha1));
+            if known {
+                left_out += 1;
+            } else {
+                kept.push(file);
+            }
+        }
+        (kept, left_out)
+    }
+
+    /// The SHA-1 of the plain files inside an uploaded folder whose size is one of `sizes`. Only
+    /// a file of such a size is read, and each one only through `read_plain`: the folder is
+    /// writable by the Orbi, so no link is followed (a linked folder is not entered) and no FIFO
+    /// blocks. The work is capped: `MAX_FOLDER_FILES` entries and 100 MB of hashed content.
+    fn folder_file_hashes(
+        &self,
+        folder: &crate::db::Attachment,
+        sizes: &HashSet<u64>,
+    ) -> Vec<String> {
+        const MAX_HASHED_BYTES: u64 = 100 * 1024 * 1024;
+        if self.on_mac() {
+            return self.folder_hashes_on_mac(&folder.bot_id, &folder.id);
+        }
+        let dir = self.attachment_dir(&folder.bot_id);
+        let mut hashes = Vec::new();
+        let mut hashed = 0u64;
+        let mut seen = 0;
+        let mut open = vec![PathBuf::from(&folder.id)]; // relative to the attachment folder
+        while let Some(rel) = open.pop() {
+            let Ok(entries) = std::fs::read_dir(dir.join(&rel)) else {
+                continue;
+            };
+            for entry in entries.filter_map(Result::ok) {
+                seen += 1;
+                if seen > crate::attachments::MAX_FOLDER_FILES {
+                    return hashes;
+                }
+                // `file_type` and `metadata` of an entry do not follow a link.
+                let (Ok(kind), Ok(meta)) = (entry.file_type(), entry.metadata()) else {
+                    continue;
+                };
+                let path = rel.join(entry.file_name());
+                if kind.is_dir() {
+                    open.push(path);
+                } else if kind.is_file()
+                    && sizes.contains(&meta.len())
+                    && meta.len() <= crate::attachments::MAX_BYTES as u64
+                    && hashed + meta.len() <= MAX_HASHED_BYTES
+                {
+                    hashed += meta.len();
+                    if let Ok(bytes) = crate::attachments::read_plain(&dir, &path.to_string_lossy())
+                    {
+                        hashes.push(crate::attachments::sha1_hex(&bytes));
+                    }
+                }
+            }
+        }
+        hashes
+    }
+
+    /// Whether every Git remote of these folders is a path in the Orbi's own container, and there
+    /// is at least one: then a forced push replaces only the Orbi's own files.
+    pub async fn remotes_stay_inside(&self, bot_id: &str, folders: &[String]) -> bool {
+        let Some(own) = self.pc.own_root(bot_id).map(|root| format!("{root}/")) else {
+            return false;
+        };
+        let mut seen = false;
+        for folder in folders {
+            let urls = self
+                .read_in_sandbox(
+                    bot_id,
+                    folder,
+                    "git -C \"$1\" config --get-regexp '^(remote\\..*url|url\\..*)$' || true",
+                )
+                .await;
+            let Ok(urls) = urls else { return false };
+            for line in String::from_utf8_lossy(&urls).lines() {
+                let url = line.split_once(' ').map_or("", |(_, url)| url);
+                // `/tmp` belongs to the Orbi only in its container.
+                let inside =
+                    url.starts_with(&own) || self.pc.uses_containers() && url.starts_with("/tmp/");
+                if !inside || url.contains("..") || !line.starts_with("remote.") {
+                    return false;
+                }
+                seen = true;
+            }
+        }
+        seen
+    }
+
+    /// Copies of files that came with delegations and group messages (`carry_files`,
+    /// `group_attachments`) have no row of their own. After a week they go; the chat's files stay.
+    pub fn drop_old_copies(&self) {
+        const KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+        self.folder_uploads.sweep(&self.cfg.data_dir);
+        for bot in self.db.bots() {
+            let own: HashSet<String> = self
+                .db
+                .attachments(&bot.id)
+                .iter()
+                .map(crate::attachments::stored_entry)
+                .collect();
+            let dir = self.attachment_dir(&bot.id);
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.filter_map(Result::ok) {
+                let meta = entry.metadata().ok(); // of a link itself, never of its target
+                let folder = meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
+                let old = meta
+                    .filter(|m| m.is_file() || m.is_dir())
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|at| at.elapsed().ok())
+                    .is_some_and(|age| age > KEEP);
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if old && !own.contains(&name) {
+                    // Through opened folders: the Orbi can make its attachment folder a link to
+                    // one that holds files of the user.
+                    let scratch = self.cfg.data_dir.join("uploads");
+                    let _ = if folder {
+                        crate::attachments::remove_dir_plain(&dir, &name, &scratch)
+                    } else {
+                        crate::attachments::remove_plain(&dir, &name)
+                    };
+                }
+            }
+        }
+    }
+
+    /// `Computer::read_as`, off the async workers.
+    pub(super) async fn read_in_sandbox(
+        &self,
+        bot_id: &str,
+        path: &str,
+        script: &'static str,
+    ) -> Result<Vec<u8>, String> {
+        let (pc, bot, path) = (self.pc.clone(), bot_id.to_string(), path.to_string());
+        tokio::task::spawn_blocking(move || pc.read_as(&bot, &path, script))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
+    /// "f96bcee6.html" is how a file of the chat lies in an Orbi's folder: its own name again.
+    pub fn real_file_name(&self, name: &str) -> String {
+        name.split('.')
+            .next()
+            .and_then(|id| self.db.attachment(id))
+            .filter(|file| crate::attachments::stored_name(&file.id, &file.name) == name)
+            .map_or_else(|| name.to_string(), |file| file.name)
+    }
+
+    /// An error line with the card that offers its fix (`fix`: login, model, computer or retry).
+    fn say_error(&self, bot_id: &str, text: &str, fix: &str, turn: i64) {
+        if self.db.bot(bot_id).is_none() {
+            return;
+        }
+        // `turn`: what `retry_failed` runs again.
+        let card = json!({ "kind": "error", "fix": fix, "turn": turn });
+        let text = self.vault.mask(text.trim());
+        let Some(m) = self
+            .db
+            .add_message(bot_id, "bot", &text, Some(&card), true, None)
+            .report("save an error line")
+        else {
+            return;
+        };
+        self.db
+            .update_bot(
+                bot_id,
+                BotPatch {
+                    unread: Some(true),
+                    ..Default::default()
+                },
+            )
+            .report("mark a chat unread");
+        self.push_message(&m);
+    }
+
+    /// Saves one Orbi chat bubble.
+    pub fn say(&self, bot_id: &str, text: &str, error: bool) {
+        if self.db.bot(bot_id).is_none() || text.trim().is_empty() {
+            return;
+        }
+        let text = self.vault.mask(text.trim());
+        let Some(m) = self
+            .db
+            .add_message(bot_id, "bot", &text, None, error, None)
+            .report("save an Orbi message")
+        else {
+            return;
+        };
+        self.db
+            .update_bot(
+                bot_id,
+                BotPatch {
+                    unread: Some(true),
+                    ..Default::default()
+                },
+            )
+            .report("mark a chat unread");
+        self.push_message(&m);
+    }
+
+    /// A card in the Orbi's direct chat. The answer arrives as the user's next message.
+    pub fn add_card(&self, bot_id: &str, card: Value) -> DbResult<Message> {
+        let card = self.vault.mask_json(&card);
+        let m = self
+            .db
+            .add_message(bot_id, "bot", "", Some(&card), false, None)?;
+        self.db.update_bot(
+            bot_id,
+            BotPatch {
+                unread: Some(true),
+                ..Default::default()
+            },
+        )?;
+        self.push_message(&m);
+        Ok(m)
+    }
+
+    pub fn pause(self: &Arc<Self>, bot_id: &str, paused: bool) -> bool {
+        self.pause_with(bot_id, paused, None)
+    }
+
+    /// Pauses the Orbi for a screen takeover. The takeover mark (and, with `claim_resume`, the
+    /// claim on the resume) is set under the same lock that cuts the run, so the end of the cut
+    /// run already knows that the user steers and the Orbi goes on after "Zurückgeben".
+    pub fn pause_for_takeover(self: &Arc<Self>, bot_id: &str, claim_resume: bool) -> bool {
+        self.pause_with(bot_id, true, Some(claim_resume))
+    }
+
+    fn pause_with(self: &Arc<Self>, bot_id: &str, paused: bool, takeover: Option<bool>) -> bool {
+        if self.db.bot(bot_id).is_none() {
+            return false;
+        }
+        // "Fortsetzen" while the Orbi is being taught ends the lesson: the card is settled, the
+        // sampler stops and the `[teach]` turn follows. (The session is gone before the nested
+        // call, so this does not loop.)
+        if !paused && let Some(recording) = crate::teach::recording_of(bot_id) {
+            crate::teach::finish(self, bot_id, &recording, false);
+            return true;
+        }
+        // "Fortsetzen" during a takeover is "Zurückgeben": the Orbi goes on by itself, as the
+        // screen window and the chat promise. (`end_takeover` clears the mark before its own
+        // `pause(false)`, so this does not loop.)
+        if !paused && self.state().get(bot_id).is_some_and(|state| state.takeover) {
+            self.finish_takeover(bot_id);
+            return true;
+        }
+        if paused {
+            self.forget_mac_wait(bot_id);
+        }
+        let mut resume = false;
+        let mut ended_takeover = false;
+        // A pause hides a wait for a free run slot, resuming shows it again.
+        let waited_before = self.slot_wait_shown(bot_id);
+        let interrupt = {
+            let mut state = self.state();
+            let current = state.entry(bot_id.into()).or_default();
+            let was_paused = current.paused;
+            if paused && !was_paused {
+                current.pause_cut_run = false;
+            }
+            current.paused = paused;
+            if !paused {
+                ended_takeover = current.takeover;
+                current.takeover = false;
+            }
+            if paused {
+                if !was_paused {
+                    current.resume_claimed = false;
+                }
+                if let Some(claim_resume) = takeover {
+                    current.takeover = true;
+                    current.resume_claimed |= claim_resume;
+                }
+                let cut = current.run.as_mut().is_some_and(|run| {
+                    run.abort.send_if_modified(|reason| {
+                        if reason.is_none() {
+                            *reason = Some("paused");
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                });
+                current.pause_cut_run |= cut;
+                cut
+            } else {
+                current.pause_cut_run = false;
+                resume = !current.queue.is_empty() && !current.draining && !current.resetting;
+                if resume {
+                    current.draining = true;
+                }
+                false
+            }
+        };
+        if interrupt {
+            self.push_bot(bot_id); // at once: ending the run on the computer takes a moment
+            if let Err(error) = self.pc.pause_run(bot_id) {
+                warn!(
+                    "runner",
+                    "Could not pause computer run for {bot_id}: {error}"
+                );
+            }
+        }
+        if resume {
+            tokio::spawn(self.clone().drain(bot_id.into()));
+        }
+        self.tell_slot_wait(bot_id, waited_before, self.slot_wait_shown(bot_id));
+        // "Fortsetzen" ends a takeover too: a mission that waited for it goes on at once.
+        if ended_takeover {
+            self.reconcile_mission_hold(bot_id);
+        }
+        self.push_bot(bot_id);
+        true
+    }
+
+    /// Whether the Orbi is paused (tests of the pay paths).
+    #[cfg(test)]
+    pub(crate) fn is_paused(&self, bot_id: &str) -> bool {
+        self.state().get(bot_id).is_some_and(|state| state.paused)
+    }
+
+    /// A plain pause cut this turn off: it waits in the queue and goes on with "Fortsetzen",
+    /// whether the user or background work started it. A group turn queues itself again, a turn
+    /// of a delegation ended with the pause, and a takeover, a lesson and a long task's note
+    /// queue their own continuation.
+    fn keep_paused_turn(&self, bot_id: &str, msg: &Message, serving: Option<i64>) -> bool {
+        let goes_on = matches!(
+            msg.role.as_str(),
+            "user" | "routine" | "event" | "reply" | "wake"
+        );
+        if !goes_on || serving.is_some() || server_reminder(msg) {
+            return false;
+        }
+        let mut state = self.state();
+        let Some(s) = state.get_mut(bot_id) else {
+            return false;
+        };
+        if s.takeover || std::mem::replace(&mut s.resume_claimed, true) {
+            return false;
+        }
+        s.requeue(&self.db, msg);
+        true
+    }
+
+    /// Marks the pause as a screen takeover, so every window shows it after a reload.
+    pub fn start_takeover(&self, bot_id: &str) {
+        if let Some(current) = self.state().get_mut(bot_id) {
+            current.takeover = current.paused;
+        }
+        self.reconcile_mission_hold(bot_id);
+        self.push_bot(bot_id);
+    }
+
+    pub fn finish_takeover(self: &Arc<Self>, bot_id: &str) {
+        self.end_takeover(bot_id, false);
+        self.reconcile_mission_hold(bot_id);
+    }
+
+    /// `finish_takeover` for a teach session: its `[teach]` turn is the continuation, so no
+    /// resume event is queued.
+    pub fn finish_takeover_quiet(self: &Arc<Self>, bot_id: &str) {
+        self.end_takeover(bot_id, true);
+        self.reconcile_mission_hold(bot_id);
+    }
+
+    /// Marks the resume of the current pause as taken care of (a teach session continues the
+    /// Orbi itself, so neither the takeover end nor a long task's note queues another turn).
+    #[cfg(test)]
+    pub fn claim_resume(&self, bot_id: &str) {
+        if let Some(current) = self.state().get_mut(bot_id) {
+            current.resume_claimed = true;
+        }
+    }
+
+    fn end_takeover(self: &Arc<Self>, bot_id: &str, quiet: bool) {
+        let quiet = quiet || crate::teach::recording_of(bot_id).is_some();
+        // A paused long task may already have claimed the resume with its continuation.
+        let queue_resume = {
+            let mut state = self.state();
+            let Some(current) = state.get_mut(bot_id) else {
+                return;
+            };
+            current.takeover = false;
+            if !current.paused {
+                drop(state);
+                self.push_bot(bot_id);
+                return;
+            }
+            // Only work that is running or waiting has something to wake up for.
+            let busy = current.run.is_some() || !current.queue.is_empty() || current.pause_cut_run;
+            let claimed = std::mem::replace(&mut current.resume_claimed, true);
+            (!claimed, busy)
+        };
+        let (queue_resume, busy) = queue_resume;
+        let mut settled = false;
+        if let Some(mut message) = self
+            .db
+            .messages_page(bot_id, None, 500, None)
+            .into_iter()
+            .rev()
+            .find(|message| {
+                message
+                    .card
+                    .as_ref()
+                    // The pay handoff card of an order is answered only by "Fertig" on the card itself (D28).
+                    .is_some_and(|card| {
+                        card["kind"] == "handoff"
+                            && card["picked"].is_null()
+                            && card["orderId"].is_null()
+                    })
+            })
+        {
+            let card = message.card.as_mut().expect("handoff card checked");
+            card["picked"] = json!(0);
+            self.db
+                .set_card(message.id, card)
+                .report("update a handoff card");
+            self.push_message(&message);
+            drop(self.take_handoff(message.id));
+            settled = true;
+        }
+        if queue_resume && !quiet && (busy || settled) {
+            let message = self.db.add_message(
+                bot_id,
+                "event",
+                "Bildschirmübernahme beendet. Prüfe den aktuellen Zustand und arbeite am nächsten Schritt weiter, ohne erledigte Aktionen zu wiederholen.",
+                None,
+                false,
+                Some("queued"),
+            );
+            if let Some(message) = message.report("queue the end of a takeover") {
+                self.push_message(&message);
+                self.enqueue(message);
+            }
+        }
+        self.pause(bot_id, false);
+    }
+
+    /// Signals the active run and drops queued turns. The chat confirmation follows process exit.
+    pub fn stop(self: &Arc<Self>, bot_id: &str) -> (bool, usize) {
+        let (stopped, kills) = self.stop_marked(bot_id);
+        self.end_stop(kills);
+        stopped
+    }
+
+    /// `stop` up to the computer: everything is saved and signalled, queued turns are dropped
+    /// and no new turn of the Orbi starts. What is left is ending the computer runs, which can
+    /// take seconds over SSH or docker: `end_stop`, which then lets the Orbi go on.
+    pub(super) fn stop_marked(self: &Arc<Self>, bot_id: &str) -> ((bool, usize), StopKills) {
+        // No new turn starts until `end_stop`: its computer run must never be the one ended.
+        self.state().entry(bot_id.to_owned()).or_default().stopping += 1;
+        let mut kills = StopKills {
+            app: self.clone(),
+            bot: bot_id.to_owned(),
+            runs: Vec::new(),
+        };
+        // A stopped Orbi is not woken for the Mac later.
+        self.forget_mac_wait(bot_id);
+        // Nothing of a batch card stays usable or open (ADR 34).
+        self.end_batches(bot_id);
+        // What this Orbi delegated stops with it; who waits for it is told.
+        let delegated = self.cancel_delegations_from(bot_id);
+        let name = self
+            .db
+            .bot(bot_id)
+            .map_or_else(|| "Der Orbi".to_string(), |b| b.name);
+        self.end_delegations_to(bot_id, "cancelled", &format!("{name} wurde gestoppt."));
+        let mut dropped_ids = Vec::new();
+        // The stop empties the queue: a wait for a free run slot is no longer shown.
+        let waited_before = self.slot_wait_shown(bot_id);
+        let mut turn = None;
+        let (running, dropped, pending) = {
+            let mut st = self.state();
+            if let Some(s) = st.get_mut(bot_id) {
+                s.paused = false;
+                s.takeover = false;
+                let dropped = s.queue.len();
+                for m in s.queue.drain(..) {
+                    dropped_ids.push(m.id);
+                    // The discussion first: a restart in between still finds the stop mark.
+                    self.stop_discussion(&m);
+                    // Turn and run in one write: a manual stop never comes back as an error.
+                    self.db.stop_turn(m.id).report("save manual stop");
+                    self.push_group_of(&m);
+                }
+                // Persist the stop before signalling the process. Recovery may begin before
+                // the process has had time to exit and the drain has finished its bookkeeping.
+                if s.popped
+                    && let Some(taken) = &s.taken
+                {
+                    self.stop_discussion(taken);
+                    self.db.stop_turn(taken.id).report("save manual stop");
+                }
+                if let Some(r) = s.run.as_mut() {
+                    // The running turn too: a restart before its process has exited must not
+                    // resume what the user stopped (only a manual stop ends work for good).
+                    if let Some(turn) = self.db.message(r.turn) {
+                        self.stop_discussion(&turn);
+                    }
+                    self.db.stop_turn(r.turn).report("save manual stop");
+                    r.abort.send_if_modified(|reason| {
+                        if matches!(*reason, None | Some("paused" | STEERED)) {
+                            *reason = Some("stopped");
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    turn = Some(r.turn);
+                    (true, dropped, false)
+                } else {
+                    // A turn that already left the queue has no run yet: remember the stop,
+                    // `run_one` honours it as soon as it registers the run.
+                    s.stop_requested = s.popped;
+                    (false, dropped, s.popped)
+                }
+            } else {
+                (false, 0, false)
+            }
+        };
+        // A delegation asked after the call above (before this drain) put its turn into the
+        // queue that was just dropped: nobody would ever answer it, so it ends with the rest.
+        if !dropped_ids.is_empty() {
+            self.end_delegations_to_where(
+                bot_id,
+                "cancelled",
+                &format!("{name} wurde gestoppt."),
+                |d| d.message_id.is_some_and(|m| dropped_ids.contains(&m)),
+            );
+        }
+        // Its own run first: ending the delegated ones may take seconds each.
+        if let Some(turn) = turn {
+            kills.runs.push(RunKill {
+                bot: bot_id.to_owned(),
+                turn,
+                gated: false,
+            });
+        }
+        kills.runs.extend(delegated);
+        // The harness session still holds the cut task: the next message of the user says that
+        // it was stopped. Stored, so a restart in between keeps it.
+        if running || pending || dropped > 0 {
+            self.db
+                .set_meta(&stopped_key(bot_id), "1")
+                .report("note a manual stop");
+        }
+        self.tell_slot_wait(bot_id, waited_before, self.slot_wait_shown(bot_id));
+        self.push_bot(bot_id); // a held queue is empty now
+        ((running || pending, dropped), kills)
+    }
+
+    /// Ends the computer runs of a stop (`stop_marked`), then the Orbi's queue may run again.
+    /// Blocks on SSH or docker: call it off the async workers.
+    pub(super) fn end_stop(self: &Arc<Self>, mut kills: StopKills) {
+        let runs = std::mem::take(&mut kills.runs);
+        self.stop_runs(&runs);
+        drop(kills); // frees the queue
+    }
+
+    /// One stop of the Orbi is over: when it was the last, its queue may run again.
+    fn lift_stop_gate(self: &Arc<Self>, bot_id: &str) {
+        let go = {
+            let mut state = self.state();
+            state.get_mut(bot_id).is_some_and(|s| {
+                s.stopping = s.stopping.saturating_sub(1);
+                let go = s.stopping == 0
+                    && !s.queue.is_empty()
+                    && !s.draining
+                    && !s.held()
+                    && !s.resetting
+                    && !s.deleting;
+                s.draining |= go;
+                go
+            })
+        };
+        if go && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(self.clone().drain(bot_id.to_owned()));
+        } else if go && let Some(s) = self.state().get_mut(bot_id) {
+            s.draining = false;
+        }
+    }
+
+    /// Ends computer runs that were signalled to stop. The signal already ended the local
+    /// program (on SSH or docker only the client), so the run may look over while the harness
+    /// still works on the computer: while a stop holds the Orbi's queue (`stopping`) no newer
+    /// turn can have started, and the run is ended in any case. Otherwise only while the Orbi
+    /// is still in that turn. The runs end side by side; after `STOP_DEADLINE` this returns and a
+    /// gated kill lifts its hold even if the computer has not answered yet.
+    pub(super) fn stop_runs(self: &Arc<Self>, kills: &[RunKill]) {
+        let _lift = GateLift {
+            app: self,
+            bots: kills
+                .iter()
+                .filter(|kill| kill.gated)
+                .map(|kill| kill.bot.clone())
+                .collect(),
+        };
+        let deadline = std::time::Instant::now() + STOP_DEADLINE;
+        let ending: Vec<_> = kills
+            .iter()
+            .filter(|kill| {
+                self.state().get(&kill.bot).is_some_and(|s| {
+                    s.stopping > 0 || s.run.as_ref().is_some_and(|run| run.turn == kill.turn)
+                })
+            })
+            .map(|kill| {
+                let (done, ended) = std::sync::mpsc::channel();
+                let (app, bot) = (self.clone(), kill.bot.clone());
+                std::thread::spawn(move || {
+                    if let Err(e) = app.pc.stop_run(&bot, &app.cfg.data_dir) {
+                        warn!("runner", "Could not stop computer run for {bot}: {e}");
+                    }
+                    let _ = done.send(());
+                });
+                (kill.bot.clone(), ended)
+            })
+            .collect();
+        for (bot, ended) in ending {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if ended.recv_timeout(left).is_err() {
+                warn!(
+                    "runner",
+                    "The computer run of {bot} did not end within {} s; its queue goes on",
+                    STOP_DEADLINE.as_secs()
+                );
+            }
+        }
+    }
+
+    /// Wait for a stopped run to finish preparing or syncing before removing its files.
+    pub fn delete_bot(self: &Arc<Self>, bot_id: &str) -> Result<bool, String> {
+        {
+            let mut state = self.state();
+            let current = state.entry(bot_id.into()).or_default();
+            if current.deleting {
+                return Ok(false);
+            }
+            current.deleting = true;
+        }
+        if let Some(bot) = self.db.bot(bot_id) {
+            let why = format!("{} wurde gelöscht.", bot.name);
+            self.end_delegations_to(bot_id, "failed", &why);
+        }
+        self.stop(bot_id);
+        let cleanup = (|| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            while self.state().get(bot_id).is_some_and(|s| s.run.is_some()) {
+                if std::time::Instant::now() >= deadline {
+                    return Err("The Orbi is still stopping. Retry deletion shortly.".into());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            self.pc.cleanup_bot(bot_id, &self.cfg.data_dir)?;
+            self.db.delete_bot(bot_id)?;
+            Ok(())
+        })();
+        if let Err(error) = cleanup {
+            if let Some(current) = self.state().get_mut(bot_id) {
+                current.deleting = false;
+            }
+            return Err(error);
+        }
+        self.state().remove(bot_id);
+        self.forget_chat(&format!("bot:{bot_id}"));
+        // The memory summary is made from every Orbi's memory, this one's included.
+        self.forget_summary();
+        self.send(json!({ "type": "botDeleted", "botId": bot_id }));
+        Ok(true)
+    }
+
+    /// A message saved as queued that no queue, popped turn or run holds, because its request
+    /// failed after the write: queue it now. A retry of the same send calls this.
+    pub fn queue_if_lost(self: &Arc<Self>, msg: &Message) {
+        if msg.status.as_deref() != Some("queued") {
+            return;
+        }
+        // The copy the caller read may be stale. A stop writes `done` under the state lock, and a
+        // turn stays `in_flight` until its final status is written: so the status is read again
+        // under that lock and the message queued in the same step.
+        self.enqueue_when(msg.clone(), false, |s| {
+            let held = s.queue.iter().any(|m| m.id == msg.id)
+                || s.in_flight == Some(msg.id)
+                || s.run.as_ref().is_some_and(|run| run.turn == msg.id);
+            !held && self.db.still_queued(msg.id)
+        });
+    }
+
+    /// "Nochmal versuchen": runs the turn of the error line `message_id` again. False when that
+    /// is not the newest failed work of the Orbi, or when it works or has work waiting.
+    pub fn retry_failed(self: &Arc<Self>, bot_id: &str, message_id: i64) -> DbResult<bool> {
+        // One click at a time: check, mark and queue in one step.
+        let _operation = lock(&self.chat_ops);
+        let Some(line) = self
+            .db
+            .message(message_id)
+            .filter(|m| m.bot_id == bot_id && m.role == "bot" && m.error)
+        else {
+            return Ok(false);
+        };
+        let Some(turn) = line
+            .card
+            .as_ref()
+            .filter(|c| c["kind"] == "error" && c["retried"] != true)
+            .and_then(|c| c["turn"].as_i64())
+            .and_then(|id| self.db.message(id))
+            .filter(|t| t.bot_id == bot_id && t.status.as_deref() == Some("done"))
+        else {
+            return Ok(false);
+        };
+        let busy = self.state().get(bot_id).is_some_and(|s| {
+            s.run.is_some()
+                || s.popped
+                || !s.queue.is_empty()
+                || s.deleting
+                || s.resetting
+                || s.stopping > 0
+        });
+        // A delegation that failed has told its asker already: its turn runs for nobody.
+        if busy
+            || self.db.error_after(bot_id, line.id)
+            || self.db.delegation_for_message(turn.id).is_some()
+        {
+            return Ok(false);
+        }
+        // It may have done something already, so nothing of it waives a card again.
+        self.db.mark_cut(turn.id)?;
+        self.db.set_status(turn.id, "queued")?;
+        if !self.db.still_queued(turn.id) {
+            self.db.set_status(turn.id, "done")?;
+            return Ok(false); // its group discussion was stopped
+        }
+        self.db.reopen_routine_run(turn.id)?;
+        self.update_card(line.id, |card| {
+            card["retried"] = json!(true);
+            true
+        });
+        let mut again = turn;
+        again.status = Some("running".into()); // its prompt says that it goes on
+        self.enqueue(again);
+        Ok(true)
+    }
+
+    /// Clears an idle Orbi's direct chat. False while it works.
+    pub fn clear_chat(self: &Arc<Self>, bot_id: &str) -> DbResult<bool> {
+        let _operation = lock(&self.chat_ops);
+        // Card updates push the Orbi view, which takes the state lock: check, then release it.
+        if self.state().get(bot_id).is_some_and(|s| {
+            s.run.is_some()
+                || s.draining
+                || s.popped
+                || !s.queue.is_empty()
+                || s.deleting
+                || s.resetting
+                || s.takeover
+        }) || self.waits_for_mac(bot_id)
+            || self
+                .current_mission(&crate::mission::ChatRef::Direct(bot_id.to_owned()))
+                .is_some()
+        {
+            return Ok(false);
+        }
+        // Taken before the messages go: an archive mark this chat outgrew must not archive the
+        // empty chat again.
+        let key = format!("bot:{bot_id}");
+        let newest = self.newest_shown(&key);
+        if !self.db.clear_messages(bot_id)? {
+            return Ok(false);
+        }
+        self.drop_stale_archive(&key, newest);
+        self.close_all_cards(bot_id);
+        self.send(json!({ "type": "messagesCleared", "chatType": "bot", "chatId": bot_id }));
+        self.push_bot(bot_id);
+        Ok(true)
+    }
+
+    /// Resets an idle computer. Turns that arrive meanwhile wait and start afterwards.
+    pub fn reset_computer(self: &Arc<Self>, bot_id: &str, wipe: bool) -> Result<bool, String> {
+        {
+            let mut state = self.state();
+            let s = state.entry(bot_id.into()).or_default();
+            // A stop still ending the computer run counts as working: its hold must survive.
+            if s.draining || s.run.is_some() || s.deleting || s.resetting || s.stopping > 0 {
+                return Ok(false);
+            }
+            s.resetting = true;
+        }
+        let result = self.pc.reset_bot(bot_id, &self.cfg.data_dir, wipe);
+        if result.is_ok() && wipe {
+            self.db
+                .forget_group_sessions(bot_id)
+                .report("forget the group sessions");
+            self.db
+                .update_bot(
+                    bot_id,
+                    BotPatch {
+                        session_id: Some(None),
+                        ..Default::default()
+                    },
+                )
+                .report("update an Orbi");
+        }
+        let mut state = self.state();
+        if let Some(s) = state.get_mut(bot_id) {
+            s.resetting = false;
+            // A stop that began meanwhile keeps its hold; it starts the queue when it is done.
+            if s.stopping == 0 && s.queue.is_empty() {
+                state.remove(bot_id);
+            } else if s.stopping == 0 {
+                s.draining = true;
+                tokio::spawn(self.clone().drain(bot_id.to_string()));
+            }
+        }
+        result.map(|()| true)
+    }
+
+    /// Kills running agents. Queued messages run after the restart.
+    pub fn shutdown(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        let running: Vec<String> = self
+            .state()
+            .iter()
+            .filter_map(|(id, s)| {
+                if let Some(r) = &s.run {
+                    r.abort.send_if_modified(|reason| {
+                        if matches!(*reason, None | Some("paused" | STEERED)) {
+                            *reason = Some("shutdown");
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    Some(id.clone())
+                } else {
+                    // A stop whose turn is over but whose computer run is still being ended:
+                    // nothing ends that run after the restart.
+                    (s.stopping > 0).then(|| id.clone())
+                }
+            })
+            .collect();
+        for id in running {
+            let pc = self.pc.clone();
+            let data_dir = self.cfg.data_dir.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = pc.stop_run(&id, &data_dir) {
+                    warn!("runner", "Could not stop computer run for {id}: {e}");
+                }
+            });
+        }
+    }
+
+    /// Whether the server may exit: no run, and nothing on its way out (a mail, a payment).
+    pub fn may_exit(&self) -> bool {
+        self.is_idle() && self.sends.load(Ordering::SeqCst) == 0
+    }
+
+    /// Counts a send (mail, payment) as running until the guard drops: the shutdown waits for it.
+    pub fn sending(&self) -> Sending {
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        Sending(self.sends.clone())
+    }
+
+    /// No run, no stop still ending a computer run, and no turn between its end and its final
+    /// status: the shutdown may exit now without leaving a finished turn `running` (which the
+    /// next start would resume). `shutdown` waits for all three.
+    pub fn is_idle(&self) -> bool {
+        self.state()
+            .values()
+            .all(|s| s.run.is_none() && s.stopping == 0 && s.in_flight.is_none())
+    }
+
+    /// Recover queued work and continue interrupted turns using the original order.
+    /// Manually stopped turns are already terminal. Open approvals stay open.
+    pub fn recover(self: &Arc<Self>) {
+        for m in self.db.open_missions() {
+            if let Some((count, last_at)) = self
+                .db
+                .meta(&format!("finish_nudge:{}", m.id))
+                .and_then(|s| serde_json::from_str::<(u8, i64)>(&s).ok())
+            {
+                lock(&self.finish_nudges).insert(m.id, Nudge { count, last_at });
+            }
+        }
+        for bot in self.db.bots() {
+            if let Some(wait) = self
+                .db
+                .meta(&format!("mac_wait:{}", bot.id))
+                .and_then(|s| serde_json::from_str::<MacWait>(&s).ok())
+            {
+                lock(&self.mac_waiters).insert(bot.id.clone(), wait);
+            }
+            if let Some(until) = self
+                .db
+                .meta(&format!("limit:{}", bot.id))
+                .and_then(|s| s.parse::<i64>().ok())
+                .filter(|t| *t > crate::db::now())
+            {
+                self.with_state(&bot.id, |state| state.limited_until = Some(until));
+                self.schedule_limit_end(&bot.id, until);
+            }
+        }
+        self.drop_stale_mac_waiters();
+        let pending = self.db.pending();
+        // Orders an earlier start already goes on with, when it was cut off right after that.
+        let gone_on: HashSet<i64> = pending.iter().filter_map(continued_order).collect();
+        for mut m in pending {
+            if self.db.bot(&m.bot_id).is_none() {
+                continue;
+            }
+            let delegation = self
+                .db
+                .delegation_for_message(m.id)
+                .filter(|d| d.is_open() && d.message_id == Some(m.id));
+            if m.role == "group" && m.card.as_ref().is_some_and(|c| c["stopped"] == true) {
+                self.db.stop_turn(m.id).report("honour group stop");
+                continue;
+            }
+            // Keep the turn id: a new row would lose the group round, mail event,
+            // delegation or scheduled run. run_one adds the recovery instructions. Only once:
+            // a turn that is cut off again (or crashes the server) is reported instead.
+            if m.status.as_deref() == Some("running")
+                && (m.role != "user" || m.card_answer || !m.attachments.is_empty())
+            {
+                match self.db.claim_resume(m.id) {
+                    Ok(true) => self.enqueue(m),
+                    claim => {
+                        claim.report("claim a restart resume");
+                        self.give_up_interrupted(&m, delegation.as_ref());
+                    }
+                }
+                continue;
+            }
+            if m.status.as_deref() == Some("running") {
+                // The order ends last, once what goes on with it is saved: a stop in between, or a
+                // write that fails, never loses it. The next start sees both and ends it.
+                let end = || {
+                    self.db
+                        .set_status(m.id, "done")
+                        .report("mark a message done");
+                    self.db
+                        .finish_routine_run(m.id, "error")
+                        .report("finish a routine run");
+                };
+                if gone_on.contains(&m.id) {
+                    end();
+                    continue;
+                }
+                if let Some(note) = self
+                    .note(&m.bot_id, delegation.as_ref().map(|d| d.id))
+                    .filter(|note| !note.next.trim().is_empty())
+                {
+                    // With the order it goes on with: it keeps the request and its gate, so its
+                    // answer is not posted twice and the held texts wait for it.
+                    let card = self.continuation_card(&m);
+                    let continuation = self.db.add_message(
+                        &m.bot_id,
+                        "event",
+                        &continuation_prompt(&note, "Serverneustart"),
+                        card.as_ref(),
+                        false,
+                        Some("queued"),
+                    );
+                    if let Some(continuation) = continuation.report("queue a restart continuation")
+                    {
+                        if let Some(d) = &delegation {
+                            self.db
+                                .relink_delegation(d.id, continuation.id)
+                                .report("move a delegation to its continuation");
+                            self.refresh_handoff(d.id);
+                        }
+                        end();
+                        self.push_message(&continuation);
+                        self.enqueue(continuation);
+                    }
+                } else {
+                    // An order of the user goes on by itself as an
+                    // [event] turn in the same session. It is background work, so nothing is sent
+                    // or allowed a second time. Open delegations come back on their own anyway.
+                    let open = self.db.delegations_of(&m.bot_id, 100).iter().any(|d| {
+                        d.from_bot == m.bot_id && d.turn_id == m.id && d.delivered_at.is_none()
+                    });
+                    let order = m.role == "user" && !m.status_ask && !m.text.trim().is_empty();
+                    if order && !open {
+                        // The order itself comes with the card: the turn quotes it once
+                        // (`order_reminder`), so the text does not repeat it.
+                        let text = prompt::turn(
+                            "event",
+                            "",
+                            "Fortsetzung nach einem Serverneustart, der dich mitten in einem Auftrag unterbrochen hat. Prüf zuerst im Verlauf und in deinen Dateien, was schon erledigt ist, und wiederhole keine erledigten Aktionen. Mach dann den Rest und schick das Ergebnis mit `botctl say --final`.",
+                            &prompt::now_de(),
+                        );
+                        let card = json!({ "continues": m.id });
+                        if let Some(again) = self
+                            .db
+                            .add_message(
+                                &m.bot_id,
+                                "event",
+                                &text,
+                                Some(&card),
+                                false,
+                                Some("queued"),
+                            )
+                            .report("go on with an interrupted order")
+                        {
+                            end();
+                            self.push_message(&again);
+                            self.enqueue(again);
+                        }
+                    } else {
+                        end();
+                    }
+                    if !order && !open {
+                        self.say(
+                            &m.bot_id,
+                            "OrbitBot ist neu gestartet, bevor ich fertig war. Schick es nochmal, wenn du es noch brauchst.",
+                            true,
+                        );
+                    }
+                    if let Some(d) = &delegation {
+                        self.fail_at_start(
+                            d,
+                            "OrbitBot ist neu gestartet, dabei wurde die Arbeit unterbrochen.",
+                        );
+                    }
+                }
+            } else {
+                // Put back before the restart (`cut_turn`): it still goes on, not starts anew.
+                if self.db.was_cut(m.id) {
+                    m.status = Some("running".into());
+                }
+                self.enqueue(m);
+            }
+        }
+        // An open delegation whose turn is gone (cleared, lost) can never answer.
+        for d in self.db.open_delegations() {
+            let waiting = d
+                .message_id
+                .and_then(|id| self.db.message(id))
+                .is_some_and(|m| matches!(m.status.as_deref(), Some("queued" | "running")));
+            // Or it waits for a delegation of its own: that answer brings the next turn.
+            if !waiting && !self.db.children_pending(d.id) {
+                self.fail_at_start(&d, "Die Aufgabe ist verloren gegangen.");
+            }
+        }
+        // A delegation ended but its step did not move (a stop in between): do it now, before
+        // any answer is delivered.
+        self.recover_step_effects(0); // no turn is open after a start, so no report needs to wait
+        // Nobody waits any more after a restart: the missions that waited for the user go on.
+        self.reconcile_all_mission_holds();
+        for group in self.db.groups() {
+            self.check_group_round(&group.id);
+        }
+        // A discussion whose last turn ended just before the stop of the server keeps no run open.
+        {
+            let _one_at_a_time = self.lock_group_rounds();
+            for root in self.db.queued_group_runs() {
+                self.finish_group_run(root);
+            }
+        }
+        // Nobody can still be in the turn that asked: deliver every finished answer.
+        for d in self.db.undelivered_delegations() {
+            self.deliver_answer(d.id);
+        }
+        // The steps lines only matter for recent chat.
+        self.db.prune_steps(30);
+        // Held texts of requests nothing continues are posted as their final answer.
+        self.release_all_held();
+    }
+
+    /// A turn that was already resumed once and was cut off again: it ends and is reported, like
+    /// an interrupted turn before 0.3.1. Its scheduled run fails, a group discussion gets the
+    /// notice (so its routine run fails, too) and a delegation it served fails.
+    fn give_up_interrupted(
+        self: &Arc<Self>,
+        m: &Message,
+        delegation: Option<&crate::db::Delegation>,
+    ) {
+        // A group turn's routine run hangs on the discussion's root: the turn is marked `failed`,
+        // which `finish_group_run` counts; a direct turn ends its own run.
+        if m.role == "group" {
+            self.db.finish_failed_turn(m.id)
+        } else {
+            self.db.finish_routine_turn(m.id, "error")
+        }
+        .report("end an interrupted turn");
+        let group = m
+            .card
+            .as_ref()
+            .filter(|_| m.role == "group")
+            .and_then(|c| c["groupId"].as_str());
+        if group.is_some() {
+            self.post(
+                &m.bot_id,
+                group,
+                self.tr(crate::group::INTERRUPTED, crate::group::INTERRUPTED_EN),
+            );
+        } else {
+            self.say(
+                &m.bot_id,
+                "OrbitBot ist neu gestartet, bevor ich fertig war. Schick es nochmal, wenn du es noch brauchst.",
+                true,
+            );
+        }
+        if let Some(d) = delegation
+            && self
+                .db
+                .move_delegation(
+                    d.id,
+                    &DELEGATION_OPEN,
+                    "failed",
+                    Some("OrbitBot ist neu gestartet, dabei wurde die Arbeit unterbrochen."),
+                )
+                .report("fail an interrupted delegation")
+                == Some(true)
+        {
+            self.step_after_delegation(d.id);
+            self.refresh_handoff(d.id);
+        }
+    }
+}
+
+fn merge_lines(base: &str, mine: &str, current: &str) -> String {
+    if mine == base {
+        return current.into();
+    }
+    if current == base {
+        return mine.into();
+    }
+    let base: Vec<&str> = base.lines().collect();
+    let mine: Vec<&str> = mine.lines().collect();
+    let mut out: Vec<&str> = current.lines().collect();
+    let mut kept = mine.clone();
+    for line in &base {
+        if let Some(i) = kept.iter().position(|m| m == line) {
+            kept.remove(i);
+        } else if let Some(i) = out.iter().position(|o| o == line) {
+            out.remove(i);
+        }
+    }
+    let mut unmatched = base.clone();
+    let mut prev: Option<&str> = None;
+    for line in &mine {
+        if let Some(i) = unmatched.iter().position(|b| b == line) {
+            unmatched.remove(i);
+        } else {
+            let at = match prev {
+                None => 0,
+                Some(p) => out
+                    .iter()
+                    .rposition(|o| *o == p)
+                    .map_or(out.len(), |i| i + 1),
+            };
+            out.insert(at, line);
+        }
+        prev = Some(line);
+    }
+    let mut text = out.join("\n");
+    text.push('\n');
+    text
+}
+
+/// The server's own background turns: nobody misses one that is cut off.
+fn server_reminder(msg: &Message) -> bool {
+    let card = |key: &str| msg.card.as_ref().map_or(&Value::Null, |c| &c[key]);
+    msg.role == "checkin" || card("textCheck") == true || !card("finishCheck").is_null()
+}
+
+/// The closing text of this turn is only for the Orbi, whatever it says: a check-in, a reminder of a
+/// plan without an order, a note about another Orbi. What goes on with it keeps that.
+fn ends_unseen(msg: &Message) -> bool {
+    let card = |key: &str| msg.card.as_ref().map_or(&Value::Null, |c| &c[key]);
+    msg.role == "checkin"
+        || msg.role == "event"
+            && (card("mayBeSilent") == true
+                || !card("finishCheck").is_null() && card("continues").is_null())
+}
+
+/// The message a mail event hangs on: of a continuation, the routine turn it goes on with.
+fn mail_turn(msg: &Message) -> i64 {
+    msg.card
+        .as_ref()
+        .filter(|_| msg.role == "event")
+        .and_then(|c| c["continues"].as_i64())
+        .unwrap_or(msg.id)
+}
+
+fn continuation_prompt(note: &TaskNote, reason: &str) -> String {
+    prompt::turn(
+        "event",
+        "",
+        &format!(
+            "Fortsetzung nach {reason}. Arbeite nur an diesem nächsten Schritt weiter und wiederhole keine erledigten Aktionen.\nZiel: {}\nBereits erledigt, nicht erneut ausführen: {}\nNächster Schritt: {}",
+            note.goal, note.done, note.next
+        ),
+        &prompt::now_de(),
+    )
+}
+
+/// The order `msg` was saved to go on with; None for the order itself.
+fn continued_order(msg: &Message) -> Option<i64> {
+    (msg.role == "event")
+        .then(|| order_of_continuation(msg))
+        .flatten()
+}
+
+/// The order of the user a turn belongs to, for the continuation after a usage limit: a message
+/// of the user or a routine is its own order, a continuation hands on the one it has, and a
+/// check-in or any other background turn has none.
+fn order_of_continuation(msg: &Message) -> Option<i64> {
+    match msg.role.as_str() {
+        "user"
+            if !msg.card_answer
+                && !msg.status_ask
+                && (!msg.text.trim().is_empty() || !msg.attachments.is_empty()) =>
+        {
+            Some(msg.id)
+        }
+        "routine" => Some(msg.id),
+        "event" => msg.card.as_ref()?["continues"].as_i64(),
+        _ => None,
+    }
+}
+
+/// The message the work of a continuation began with, whoever gave it: its steps on the Mac are
+/// written down for that one. `None` for a turn that begins its own work.
+fn mac_order_of(msg: &Message) -> Option<i64> {
+    let card = msg.card.as_ref().filter(|_| msg.role == "event")?;
+    card["continues"]
+        .as_i64()
+        .or_else(|| card["macOrder"].as_i64())
+}
+
+/// A group turn in which silence is fine: a message to all, or a reaction to the others. Not an
+/// answer to a direct `@`, the lead's summary, an introduction or the one answer that must come.
+fn may_be_silent(msg: &Message) -> bool {
+    msg.role == "group"
+        && msg.card.as_ref().is_some_and(|c| match c["why"].as_str() {
+            Some(why) => !["asked", "close", "finish", "welcome", "must", "due"].contains(&why),
+            None => c["all"] == true,
+        })
+}
+
+/// A group answer that only says that there is none: small models write it instead of staying silent.
+pub fn nothing_to_say(text: &str) -> bool {
+    let text = text.trim().to_lowercase();
+    let long = text.chars().count();
+    let says = |list: &[&str]| list.iter().any(|part| text.contains(part));
+    long < 400
+        && says(&[
+            "nichts neues beizutragen",
+            "nichts weiter beizutragen",
+            "nichts hinzuzufügen",
+            "keine weitere nachricht",
+            "bleibe still",
+            "bleib still",
+            "no response requested",
+            "no response needed",
+            "bleibt meine antwort leer",
+            "antwort bleibt leer",
+            "antwort leer",
+            "antwort in der gruppe leer",
+            "nichts zu ergänzen",
+        ])
+        || long < 200
+            && !text.contains('@')
+            && says(&["nicht zuständig", "nicht mein bereich", "nicht mein gebiet"])
+        || long < 120
+            && !text.contains(['?', '@'])
+            && says(&[
+                "alles gesagt",
+                "alles geklärt",
+                "sind uns einig",
+                "uns alle einig",
+            ])
+}
+
+/// "um 04:30" today, else "am 02.12. um 04:30" (server time zone).
+fn when_de(at_ms: i64) -> String {
+    use chrono::TimeZone;
+    let Some(at) = chrono::Local.timestamp_millis_opt(at_ms).single() else {
+        return "später".into();
+    };
+    if at.date_naive() == chrono::Local::now().date_naive() {
+        at.format("um %H:%M").to_string()
+    } else {
+        at.format("am %d.%m. um %H:%M").to_string()
+    }
+}
+
+/// How long a notice stays said (`App::notice_once`).
+const NOTICE_TTL_MS: i64 = 10 * 60_000;
+
+/// The pure core of `App::notice_once`: records the notice and says whether it is new.
+fn first_notice(
+    seen: &mut HashMap<(String, String), i64>,
+    chat: &str,
+    kind: &str,
+    now: i64,
+) -> bool {
+    seen.retain(|_, at| now - *at < NOTICE_TTL_MS);
+    match seen.entry((chat.into(), kind.into())) {
+        std::collections::hash_map::Entry::Occupied(_) => false,
+        std::collections::hash_map::Entry::Vacant(slot) => {
+            slot.insert(now);
+            true
+        }
+    }
+}
+
+fn when_en(at_ms: i64) -> String {
+    use chrono::TimeZone;
+    let Some(at) = chrono::Local.timestamp_millis_opt(at_ms).single() else {
+        return "later".into();
+    };
+    if at.date_naive() == chrono::Local::now().date_naive() {
+        at.format("at %H:%M").to_string()
+    } else {
+        at.format("on %d.%m. at %H:%M").to_string()
+    }
+}
+
+/// Turns the user started: their direct messages, group messages and an Orbi's first run.
+/// A question card of the Orbi without text of its own: such cards in a row are one card in the
+/// chat (`questionGroupHtml` in chat.js).
+fn is_question_card(m: &Message) -> bool {
+    m.role == "bot" && m.text.is_empty() && m.card.as_ref().is_some_and(|c| c["kind"] == "question")
+}
+
+/// Whether the user answered, skipped or confirmed a question card (`questionDone` in chat.js).
+fn question_done(card: &Value) -> bool {
+    !card["picked"].is_null()
+        || !card["answer"].is_null()
+        || card["skipped"] == true
+        || card["confirmed"] == true
+}
+
+/// Markdown links keep only their words, like `plainPreview` in `core/markdown.js`:
+/// `[a.md](datei:/Users/name/a.md)` is `a.md`, `![Bild](x.png)` is `Bild`. Without this the chat
+/// list showed "a.md(datei:/Users/…" with the full path of the Mac.
+fn link_words(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let link = after.find(']').and_then(|close| {
+            let label = &after[..close];
+            let target = after[close + 1..].strip_prefix('(')?;
+            let end = target.find(')')?;
+            (!label.contains('[') && !target[..end].contains('\n'))
+                .then_some((label, &target[end + 1..]))
+        });
+        match link {
+            Some((label, tail)) => {
+                let before = &rest[..open];
+                out.push_str(before.strip_suffix('!').unwrap_or(before));
+                out.push_str(label);
+                rest = tail;
+            }
+            None => {
+                out.push_str(&rest[..=open]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn user_origin(origin: Option<&str>) -> bool {
+    matches!(origin, Some("user" | "group" | "wake"))
+}
+
+fn tool_label(name: &str, detail: &str) -> String {
+    let n = name.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
+    let verb = if has(&["bash", "shell", "command"]) {
+        "Führt aus".to_string()
+    } else if has(&["read", "view"]) {
+        "Liest".into()
+    } else if has(&["write", "edit", "patch", "file_change"]) {
+        "Bearbeitet".into()
+    } else if has(&["search", "grep", "glob", "find"]) {
+        "Sucht".into()
+    } else if has(&["web", "fetch", "browse"]) {
+        "Surft".into()
+    } else {
+        format!("Nutzt {name}")
+    };
+    if detail.is_empty() {
+        verb
+    } else {
+        format!("{verb}: {detail}")
+    }
+}
+
+/// An app on an in-memory database for unit tests in other modules, too.
+#[cfg(test)]
+pub(crate) fn test_app() -> Arc<App> {
+    test_app_in(test_dir())
+}
+
+#[cfg(test)]
+impl App {
+    /// Tests in other modules: the Orbi's drain counts as running, so its queued turns stay in
+    /// the database and the queue and no program starts.
+    pub(crate) fn hold_drain(&self, bot_id: &str) {
+        self.state().entry(bot_id.to_owned()).or_default().draining = true;
+    }
+
+    /// Tests in other modules: the ids in the Orbi's queue.
+    pub(crate) fn queued_ids(&self, bot_id: &str) -> Vec<i64> {
+        self.state()
+            .get(bot_id)
+            .map(|s| s.queue.iter().map(|m| m.id).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// A fresh folder for one unit test, never `/tmp` itself: the prompt library and the Orbis'
+/// folders are written there.
+#[cfg(test)]
+pub(crate) fn test_dir() -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("orbitbot-unit-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a test folder");
+    dir
+}
+
+#[cfg(test)]
+pub(crate) fn test_app_in(data_dir: PathBuf) -> Arc<App> {
+    let workspace = data_dir.join("ws");
+    test_app_on(
+        data_dir,
+        Computer::parse("local", workspace.display().to_string(), PathBuf::new(), 0).unwrap(),
+    )
+}
+
+/// Tests: an app that runs on the given computer.
+#[cfg(test)]
+pub(crate) fn test_app_on(data_dir: PathBuf, pc: Computer) -> Arc<App> {
+    let workspace = data_dir.join("ws");
+    let _ = std::fs::create_dir_all(&workspace);
+    // Not there until a test puts a stand-in for the Mac into it.
+    let mac_socket_dir = data_dir.join("mac");
+    // A test that takes the prompts away brings its own.
+    let own_prompts = data_dir.join("prompts");
+    let prompts_dir = if own_prompts.is_dir() {
+        own_prompts
+    } else {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../share/prompts")
+    };
+    let cfg = Config {
+        host: "127.0.0.1".into(),
+        port: 0,
+        password: String::new(),
+        user_name: "".into(),
+        default_harness: "claude".into(),
+        data_dir,
+        workspace: workspace.clone(),
+        prompts_dir,
+        run_timeout: Duration::from_secs(60),
+        primary_name: "Orbi".into(),
+        computer: "local".into(),
+        computer_workspace: workspace.display().to_string(),
+        programs_dir: PathBuf::new(),
+        tmp_root: PathBuf::new(),
+        browser: "off".into(),
+        approval_timeout: Duration::from_secs(60),
+        ask_wait: Duration::from_secs(5),
+        delegation_deadline: Duration::from_secs(3600),
+        max_concurrent_runs: 1,
+        sandbox_image: "test".into(),
+        sandbox_memory: "1g".into(),
+        sandbox_cpus: "1".into(),
+        transcribe_command: String::new(),
+        vault_key: format!("{:064x}", 7),
+        composio_url: crate::plugins::COMPOSIO_API.into(),
+        mac_socket_dir,
+        operator: true,
+    };
+    let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+    // The unit tests read the German texts: a new server would start without a language (English).
+    db.set_meta("settings", r#"{"language":"de"}"#).unwrap();
+    let app = App::new(db, cfg, pc).unwrap();
+    let _ = app.programs_asked.set(()); // no test asks a real Docker
+    // No test calls a real model: without one set, the reviewer of mode "auto" finds none.
+    *app.reviewer.write().unwrap() =
+        Arc::default() as Arc<crate::approval_review::fake::FakeReviewer>;
+    app
+}
+
+impl App {
+    /// Tests: (paused, draining, queued messages) of an Orbi; all empty once its drain has finished.
+    #[cfg(test)]
+    pub(crate) fn queue_state(&self, bot_id: &str) -> (bool, bool, usize) {
+        self.state()
+            .get(bot_id)
+            .map_or((false, false, 0), |s| (s.paused, s.draining, s.queue.len()))
+    }
+
+    /// Tests: the Orbi looks like it is in the middle of a run.
+    #[cfg(test)]
+    pub(crate) fn pretend_run(&self, bot_id: &str) {
+        let (abort, _) = watch::channel(None);
+        self.state().entry(bot_id.into()).or_default().run = Some(Run {
+            abort,
+            status: String::new(),
+            draft: String::new(),
+            shown: false,
+            final_id: None,
+            card: false,
+            group: None,
+            origin: "user".into(),
+            request: String::new(),
+            turn: 0,
+            serving: None,
+            followup: None,
+            said: Vec::new(),
+            asked: false,
+            job_checked: false,
+            continues: None,
+            mac_order: None,
+            request_id: None,
+            refused: Vec::new(),
+            acts: Vec::new(),
+        });
+    }
+
+    /// Tests: the running turn is now the one of message `turn`.
+    #[cfg(test)]
+    pub(crate) fn pretend_turn(&self, bot_id: &str, turn: i64) {
+        self.with_run(bot_id, |r| r.turn = turn);
+    }
+
+    /// Tests: the Orbi looks like it is in the middle of a turn for delegation `d` ([agent]).
+    #[cfg(test)]
+    pub(crate) fn pretend_serving(&self, bot_id: &str, d: i64) {
+        self.pretend_run(bot_id);
+        self.with_run(bot_id, |r| r.serving = Some(d));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::outbound::Draft;
+    use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn a_panicking_run_still_stops_its_timer_and_revokes_its_token() {
+        let tokens = Mutex::new(HashMap::from([("t".to_string(), "bot".to_string())]));
+        let timer = tokio::spawn(std::future::pending::<()>());
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _cleanup = RunCleanup {
+                timer: timer.abort_handle(),
+                tokens: &tokens,
+                token: "t".into(),
+                _file: None,
+            };
+            panic!("the adapter callback panicked");
+        }));
+        assert!(panicked.is_err());
+        assert!(lock(&tokens).is_empty(), "the token must be revoked");
+        let ended = tokio::time::timeout(Duration::from_secs(5), timer).await;
+        assert!(
+            ended
+                .expect("the timer must stop")
+                .unwrap_err()
+                .is_cancelled()
+        );
+    }
+
+    #[test]
+    fn an_empty_orbi_text_is_never_saved() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let count = || -> i64 {
+            app.db
+                .conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM messages WHERE bot_id = ?1 AND role = 'bot'",
+                    [&bot.id],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let before = count();
+        app.say(&bot.id, "  \n ", false);
+        app.post_in_turn(&bot.id, None, " ", None);
+        assert_eq!(count(), before);
+        app.say(&bot.id, "Hallo", false);
+        assert_eq!(count(), before + 1);
+    }
+
+    #[test]
+    fn only_the_orbis_own_result_cards_count_as_shown() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.pretend_run(&bot.id);
+        let run_card = || app.with_run(&bot.id, |r| (r.shown, r.card));
+        // An approval card (the Orbi waits on it) and a background card are not its result.
+        app.add_card(&bot.id, json!({"kind": "approval", "text": "x"}))
+            .unwrap();
+        app.add_card(&bot.id, json!({"kind": "order", "id": "o1"}))
+            .unwrap();
+        assert_eq!(run_card(), (false, false));
+        // Its own secure form is: no closing text follows it.
+        app.secret_form(&bot.id, "moodle", "login").unwrap();
+        assert_eq!(run_card(), (true, true));
+    }
+
+    #[test]
+    fn the_library_has_step7_only_when_every_known_botctl_reports_it() {
+        let app = test_app();
+        // No Orbi has called yet: no step-7 line.
+        assert!(app.library_features().is_empty());
+        let a = app.db.create_bot("A", None, "claude", None, None, true).id;
+        let b = app.db.create_bot("B", None, "claude", None, None, true).id;
+        app.note_botctl_features(&a, "final,step7");
+        assert_eq!(app.library_features(), ["step7"]);
+        // An Orbi from an older image (header "final", or none at all) holds it back.
+        app.note_botctl_features(&b, "final");
+        assert!(app.library_features().is_empty());
+        app.note_botctl_features(&b, "");
+        assert!(app.library_features().is_empty());
+        app.note_botctl_features(&b, " final , step7 ");
+        assert_eq!(app.library_features(), ["step7"]);
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_turn_resumes_once_and_is_reported_the_second_time() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let r = app
+            .db
+            .add_routine(
+                &bot.id,
+                "Post",
+                "Lies die Mail",
+                crate::db::RoutinePatch {
+                    cron: Some("0 9 * * *".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let turn = app
+            .db
+            .queue_routine(&r, "schedule", None, &r.name, "Post: Lies die Mail", None)
+            .unwrap();
+        app.db.set_status(turn, "running").unwrap();
+        let queued = |app: &Arc<App>| {
+            app.state()
+                .get(&bot.id)
+                .is_some_and(|s| s.queue.iter().any(|m| m.id == turn))
+        };
+        // The first restart: the same turn runs again, its run stays open.
+        app.recover();
+        assert!(queued(&app));
+        assert_eq!(app.db.routine_runs(&r.id)[0].status, "queued");
+        // It was cut off again (or took the server down): the next start reports it instead.
+        app.state().get_mut(&bot.id).unwrap().queue.clear();
+        app.recover();
+        assert!(!queued(&app));
+        assert_eq!(
+            app.db.message(turn).unwrap().status.as_deref(),
+            Some("done")
+        );
+        assert_eq!(app.db.routine_runs(&r.id)[0].status, "error");
+        let said = app.db.last_message(&bot.id, "bot").unwrap();
+        assert!(said.text.contains("neu gestartet"), "{}", said.text);
+        assert!(app.db.pending().is_empty());
+    }
+
+    /// The server went down between "the order goes on" and "the order is done", or could not write.
+    #[tokio::test]
+    async fn an_order_cut_off_during_the_recovery_is_neither_lost_nor_done_twice() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let order = app
+            .db
+            .add_message(&bot.id, "user", "Räum auf", None, false, Some("running"))
+            .unwrap();
+        let status = |app: &Arc<App>| app.db.message(order.id).unwrap().status.unwrap();
+        let sql = |sql: &str| app.db.conn().execute_batch(sql).unwrap();
+        sql(
+            "CREATE TRIGGER full BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        );
+        app.recover();
+        assert_eq!(status(&app), "running", "the next start tries again");
+        sql("DROP TRIGGER full;");
+        app.recover();
+        assert_eq!(status(&app), "done");
+        let queued = app.queued_ids(&bot.id);
+        assert_eq!(queued.len(), 1);
+
+        app.state().get_mut(&bot.id).unwrap().queue.clear();
+        app.db.set_status(order.id, "running").unwrap();
+        app.recover();
+        assert_eq!(status(&app), "done");
+        assert_eq!(app.queued_ids(&bot.id), queued, "the same one goes on");
+        assert_eq!(app.db.pending().len(), 1);
+    }
+
+    #[test]
+    fn a_deleted_attachment_is_named_as_gone_and_not_sent_along() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let file = |id: &str| crate::db::Attachment {
+            id: id.into(),
+            bot_id: bot.id.clone(),
+            name: format!("{id}.txt"),
+            media_type: "text/plain".into(),
+            size: 4,
+            files: None,
+            created_at: 0,
+        };
+        let (kept, gone) = (file("kept"), file("gone"));
+        let dir = app.attachment_dir(&bot.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(crate::attachments::stored_entry(&kept)), "data").unwrap();
+        let mut remote = Vec::new();
+        let line = app.attachment_line(&bot.id, &kept, "/state", &mut remote);
+        assert_eq!(line, crate::attachments::prompt_line(&kept, "/state"));
+        let line = app.attachment_line(&bot.id, &gone, "/state", &mut remote);
+        assert!(
+            line.contains("gone.txt") && line.contains("gelöscht"),
+            "{line}"
+        );
+        assert!(
+            !line.contains("/state"),
+            "no path to a file that is not there"
+        );
+        assert!(remote.is_empty(), "this computer is local: nothing to send");
+    }
+
+    #[test]
+    fn the_features_survive_a_restart_and_a_deleted_orbi_blocks_nobody() {
+        let app = test_app();
+        let a = app.db.create_bot("A", None, "claude", None, None, true).id;
+        let old = app
+            .db
+            .create_bot("Old", None, "claude", None, None, true)
+            .id;
+        app.note_botctl_features(&a, "final,step7");
+        app.note_botctl_features(&old, "final");
+        assert!(app.library_features().is_empty());
+        // A restart empties the memory; the saved reports are read back.
+        lock(&app.botctl_features).clear();
+        assert!(app.library_features().is_empty(), "old image still blocks");
+        app.db.delete_bot(&old).unwrap();
+        assert_eq!(app.library_features(), ["step7"]);
+    }
+
+    #[test]
+    fn merge_keeps_concurrent_edits() {
+        let base = "# Über Anna\n\n- Name: Anna\n";
+        let a = "# Über Anna\n\n- Name: Anna\n- mag Tee\n";
+        let b = "# Über Anna\n\n- Name: Anna\n- wohnt in Berlin\n";
+        let merged = merge_lines(base, a, b);
+        assert_eq!(
+            merged,
+            "# Über Anna\n\n- Name: Anna\n- mag Tee\n- wohnt in Berlin\n"
+        );
+        let removed = "# Über Anna\n\n";
+        assert_eq!(
+            merge_lines(base, removed, b),
+            "# Über Anna\n\n- wohnt in Berlin\n"
+        );
+        assert_eq!(merge_lines(base, base, b), b);
+        assert_eq!(merge_lines(base, a, base), a);
+    }
+
+    #[derive(Default)]
+    pub(super) struct CountingSender(pub(super) AtomicUsize);
+
+    impl crate::outbound::Sender for CountingSender {
+        fn send(&self, _bot_id: &str, _draft: &Draft) -> Result<(), crate::error::ApiError> {
+            std::thread::sleep(Duration::from_millis(25));
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_check_in_run_looks_idle_until_a_turn_queues_behind_it() {
+        let working = |app: &App, bot: &Bot| app.bot_view(&app.db.bot(&bot.id).unwrap());
+        let (app, bot, _) = outbound_app("checkin", "");
+        let view = working(&app, &bot);
+        assert_eq!(view["working"], false);
+        assert!(view.get("status").is_none());
+        // The user writes meanwhile: their turn shows the normal working state.
+        let msg = app
+            .db
+            .add_message(&bot.id, "user", "Hallo", None, false, Some("queued"))
+            .unwrap();
+        app.state().get_mut(&bot.id).unwrap().queue.push_back(msg);
+        assert_eq!(working(&app, &bot)["working"], true);
+        let (app, bot, _) = outbound_app("user", "");
+        assert_eq!(
+            working(&app, &bot)["working"],
+            true,
+            "other runs are visible"
+        );
+    }
+
+    pub(super) fn outbound_app(
+        origin: &str,
+        request: &str,
+    ) -> (Arc<App>, Bot, Arc<CountingSender>) {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let sender = Arc::new(CountingSender::default());
+        *app.outbound.write().unwrap() = sender.clone();
+        let (abort, _) = watch::channel(None);
+        app.state().entry(bot.id.clone()).or_default().run = Some(Run {
+            abort,
+            status: String::new(),
+            draft: String::new(),
+            shown: false,
+            final_id: None,
+            card: false,
+            group: None,
+            origin: origin.into(),
+            request: request.into(),
+            turn: 0,
+            serving: None,
+            followup: None,
+            said: Vec::new(),
+            asked: false,
+            job_checked: false,
+            continues: None,
+            mac_order: None,
+            request_id: None,
+            refused: Vec::new(),
+            acts: Vec::new(),
+        });
+        (app, bot, sender)
+    }
+
+    pub(super) fn outbound_draft() -> Draft {
+        Draft {
+            channel: "email".into(),
+            recipients: vec!["X".into()],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: None,
+            body: "Hallo".into(),
+            delivery: None,
+            attachments: Vec::new(),
+            in_reply_to: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn background_send_becomes_a_draft_without_calling_the_sender() {
+        let (app, bot, sender) = outbound_app("routine", "schick die Mail an X");
+        let result = app.request_send(&bot.id, &outbound_draft()).await.unwrap();
+        assert_eq!(result["status"], "draft");
+        assert_eq!(sender.0.load(Ordering::Relaxed), 0);
+        let messages = app.db.messages_page(&bot.id, None, 10, None);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].card.as_ref().unwrap()["kind"], "draft");
+    }
+
+    #[tokio::test]
+    async fn explicit_user_request_calls_the_sender() {
+        let request = "schick die Mail an X";
+        let (app, bot, sender) = outbound_app("user", request);
+        let result = app.request_send(&bot.id, &outbound_draft()).await.unwrap();
+        assert_eq!(result["status"], "sent");
+        assert_eq!(sender.0.load(Ordering::Relaxed), 1);
+        assert!(app.db.messages_page(&bot.id, None, 10, None).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_draft_with_files_always_waits_for_a_click() {
+        let (app, bot, sender) = outbound_app("user", "schick die Mail an X");
+        app.db
+            .add_attachment("f1", &bot.id, "a.pdf", "application/pdf", 12)
+            .unwrap();
+        let mut draft = outbound_draft();
+        let result = app.request_send(&bot.id, &draft).await.unwrap();
+        assert_eq!(result["status"], "sent");
+        draft.attachments = app.draft_files(&bot.id, &["f1".to_string()]).unwrap();
+        let result = app.request_send(&bot.id, &draft).await.unwrap();
+        assert_eq!(result["status"], "draft");
+        assert_eq!(
+            sender.0.load(Ordering::Relaxed),
+            1,
+            "only the plain send went out"
+        );
+    }
+
+    #[test]
+    fn concurrent_draft_sends_execute_only_once() {
+        let (app, bot, sender) = outbound_app("routine", "");
+        let message = app.create_draft(&bot.id, &outbound_draft()).unwrap();
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let app = app.clone();
+                std::thread::spawn(move || app.send_draft(message.id))
+            })
+            .collect();
+        let results: Vec<_> = threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect();
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert_eq!(results.iter().filter(|result| result.is_err()).count(), 1);
+        assert_eq!(sender.0.load(Ordering::Relaxed), 1);
+        let card = app.db.message(message.id).unwrap().card.unwrap();
+        assert_eq!(card["status"], "sent");
+    }
+
+    pub(super) fn idle_run() -> Run {
+        let (abort, _) = watch::channel(None);
+        Run {
+            abort,
+            status: String::new(),
+            draft: String::new(),
+            shown: false,
+            final_id: None,
+            card: false,
+            group: None,
+            origin: "user".into(),
+            request: String::new(),
+            turn: 0,
+            serving: None,
+            followup: None,
+            said: Vec::new(),
+            asked: false,
+            job_checked: false,
+            continues: None,
+            mac_order: None,
+            request_id: None,
+            refused: Vec::new(),
+            acts: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn simultaneous_waits_of_one_turn_can_only_lend_one_slot() {
+        let (app, bot, _) = outbound_app("user", "probe");
+        let held = app.run_slots.acquire(&bot.id).await;
+        app.state().get_mut(&bot.id).unwrap().slot = Some(held.id());
+        let first = app.park_slot(&bot.id).unwrap();
+        assert!(app.park_slot(&bot.id).is_none());
+        assert_eq!(app.run_slots.available(), 1);
+        first.finish().await;
+        assert_eq!(app.run_slots.available(), 0);
+        app.park_slot(&bot.id).unwrap().finish().await;
+    }
+
+    #[tokio::test]
+    async fn no_turn_starts_while_a_stop_still_ends_the_computer_run() {
+        let app = test_app();
+        // An unknown program ends each turn at once, without starting anything.
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+        let (_, kills) = app.stop_marked(&bot.id);
+        let msg = app
+            .db
+            .add_message(&bot.id, "user", "Weiter", None, false, Some("queued"))
+            .unwrap();
+        app.enqueue(msg.clone());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(app.queue_state(&bot.id).2, 1, "it waits for the stop");
+        assert_eq!(
+            app.db.message(msg.id).unwrap().status.as_deref(),
+            Some("queued")
+        );
+        app.end_stop(kills);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while app.is_busy(&bot.id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the queue runs once the stop is over");
+        assert_eq!(
+            app.db.message(msg.id).unwrap().status.as_deref(),
+            Some("done")
+        );
+        // The finished turn is no longer in flight: a shutdown would not wait for it.
+        assert!(app.is_idle());
+        assert_eq!(app.state().get(&bot.id).and_then(|s| s.in_flight), None);
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_the_computer_run_even_after_the_local_program_is_gone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_dir();
+        let (ssh, ended) = (dir.join("ssh"), dir.join("ended"));
+        // Only the stop command (it touches `run.stop` there) counts, not the program checks.
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in *run.stop*) touch '{}';; esac\n",
+            ended.display()
+        );
+        std::fs::write(&ssh, script).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pc = Computer::parse("ssh://orbi@remote", "/tmp".into(), PathBuf::new(), 0)
+            .unwrap()
+            .with_ssh_program(&ssh.display().to_string());
+        let app = test_app_on(dir.clone(), pc);
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        app.pretend_run(&bot.id);
+        let (_, kills) = app.stop_marked(&bot.id);
+        // The signal ended the local ssh client: the turn is over here, not on the computer.
+        app.state().get_mut(&bot.id).unwrap().run = None;
+        app.end_stop(kills);
+        assert!(ended.exists(), "the harness on the computer is ended too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An app on a stand-in SSH computer whose stop command (it touches `run.stop` there) runs
+    /// `on_stop`; every other command, such as the program checks, does nothing.
+    fn on_stand_in_ssh(dir: &Path, on_stop: &str) -> Arc<App> {
+        use std::os::unix::fs::PermissionsExt;
+        let ssh = dir.join("ssh");
+        let script = format!("#!/bin/sh\ncase \"$*\" in *run.stop*) {on_stop};; esac\n");
+        std::fs::write(&ssh, script).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pc = Computer::parse("ssh://orbi@remote", "/tmp".into(), PathBuf::new(), 0)
+            .unwrap()
+            .with_ssh_program(&ssh.display().to_string());
+        test_app_on(dir.to_path_buf(), pc)
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        tokio::time::timeout(STOP_DEADLINE + Duration::from_secs(5), async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what}"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stop_that_hangs_on_the_computer_frees_the_queue_after_its_deadline() {
+        let dir = test_dir();
+        // The computer never answers the stop (a dead SSH link).
+        let app = on_stand_in_ssh(&dir, "sleep 30");
+        // An unknown program ends each turn at once.
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+        app.pretend_run(&bot.id);
+        let (_, kills) = app.stop_marked(&bot.id);
+        app.state().get_mut(&bot.id).unwrap().run = None;
+        let next = app
+            .db
+            .add_message(&bot.id, "user", "Weiter", None, false, Some("queued"))
+            .unwrap();
+        app.enqueue(next.clone());
+        let ending = {
+            let app = app.clone();
+            tokio::task::spawn_blocking(move || app.end_stop(kills))
+        };
+        let status = || app.db.message(next.id).unwrap().status;
+        until("the next turn runs after the deadline", || {
+            status().as_deref() == Some("done")
+        })
+        .await;
+        ending.await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stop_that_never_ends_its_runs_still_frees_the_orbi_it_had_asked() {
+        let app = test_app();
+        let ava = app.db.create_bot("Ava", None, "none", None, None, true);
+        let bea = app.db.create_bot("Bea", None, "none", None, None, false);
+        let (asked, _, _) = app
+            .db
+            .create_delegation(&crate::db::NewDelegation {
+                from_bot: &ava.id,
+                to_bot: &bea.id,
+                origin: None,
+                parent_id: None,
+                root_id: None,
+                depth: 1,
+                brief: "Prüf das",
+                idempotency_key: "k1",
+                turn_id: 7,
+                deadline: None,
+                say: None,
+                join: false,
+            })
+            .unwrap();
+        app.pretend_run(&bea.id);
+        app.with_run(&bea.id, |r| r.serving = Some(asked.id));
+        let (_, kills) = app.stop_marked(&ava.id);
+        let stopping = |bot: &str| app.state().get(bot).map(|s| s.stopping);
+        assert_eq!(stopping(&bea.id), Some(1), "the asked Orbi's queue is held");
+        // `end_stop` never runs: a panic in between or a blocking task lost at shutdown.
+        drop(kills);
+        assert_eq!(stopping(&bea.id), Some(0));
+        assert_eq!(stopping(&ava.id), Some(0));
+    }
+
+    #[tokio::test]
+    async fn a_stop_that_never_finishes_its_second_step_still_frees_the_queue() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+        let (_, kills) = app.stop_marked(&bot.id);
+        let next = app
+            .db
+            .add_message(&bot.id, "user", "Weiter", None, false, Some("queued"))
+            .unwrap();
+        app.enqueue(next.clone());
+        // The blocking task that would end the run panicked or never ran.
+        drop(kills);
+        until("the queue runs", || {
+            app.db.message(next.id).unwrap().status.as_deref() == Some("done")
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_ends_the_computer_run_of_a_stop_still_in_progress() {
+        let dir = test_dir();
+        let ended = dir.join("ended");
+        let app = on_stand_in_ssh(&dir, &format!("touch '{}'", ended.display()));
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        // The turn is over here, the stop's second step has not ended the computer run yet.
+        app.state().entry(bot.id.clone()).or_default().stopping = 1;
+        assert!(!app.is_idle(), "the shutdown waits for it");
+        app.shutdown();
+        until("the shutdown ends the run on the computer", || {
+            ended.exists()
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_computer_reset_waits_for_a_stop_still_in_progress() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let (_, kills) = app.stop_marked(&bot.id);
+        assert_eq!(app.reset_computer(&bot.id, false), Ok(false), "busy");
+        assert_eq!(app.state().get(&bot.id).map(|s| s.stopping), Some(1));
+        drop(kills);
+        assert_eq!(app.reset_computer(&bot.id, false), Ok(true));
+    }
+
+    #[test]
+    fn a_timeout_continues_a_task_only_a_few_times() {
+        assert!((0..MAX_TIMEOUT_CONTINUATIONS).all(timeout_continuation_allowed));
+        assert!(!timeout_continuation_allowed(MAX_TIMEOUT_CONTINUATIONS));
+    }
+
+    #[test]
+    fn a_client_that_comes_back_gets_the_events_it_missed() {
+        let app = test_app();
+        for n in 1..=3 {
+            app.send(json!({ "type": "probe", "n": n }));
+        }
+        let ids: Vec<u64> = lock(&app.events).buffer.iter().map(|(id, _)| *id).collect();
+        assert!(ids.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        // Saw the first one: gets the other two.
+        let (_rx, missed, gap) = app.subscribe_events(Some(ids[0]));
+        assert_eq!(
+            missed.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            ids[1..]
+        );
+        assert!(!gap);
+        // Saw everything: nothing to replay.
+        let (_rx, missed, gap) = app.subscribe_events(Some(ids[2]));
+        assert!(missed.is_empty() && !gap);
+        // A first connection replays nothing; an id from before a restart (or from the future)
+        // cannot be matched, so the client reloads.
+        let (_rx, missed, gap) = app.subscribe_events(None);
+        assert!(missed.is_empty() && !gap);
+        assert!(app.subscribe_events(Some(7)).2, "id from an older run");
+        assert!(
+            app.subscribe_events(Some(ids[2] + 50)).2,
+            "id from the future"
+        );
+        // More events than are kept: the oldest ones are gone, so the client reloads.
+        for n in 0..(EVENT_BACKLOG + 5) {
+            app.send(json!({ "type": "probe", "n": n }));
+        }
+        assert_eq!(lock(&app.events).buffer.len(), EVENT_BACKLOG);
+        let (_rx, missed, gap) = app.subscribe_events(Some(ids[0]));
+        assert!(gap);
+        assert_eq!(missed.len(), EVENT_BACKLOG);
+    }
+
+    #[test]
+    fn a_panicking_drain_does_not_leave_the_orbi_working_for_ever() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        {
+            let mut state = app.state();
+            let current = state.entry(bot.id.clone()).or_default();
+            current.draining = true;
+            current.run = Some(idle_run());
+        }
+        let (guard_app, id) = (app.clone(), bot.id.clone());
+        let result = std::panic::catch_unwind(move || {
+            let _guard = DrainGuard {
+                app: guard_app,
+                bot_id: id,
+            };
+            panic!("a database write failed");
+        });
+        assert!(result.is_err());
+        let state = app.state();
+        let current = state.get(&bot.id).unwrap();
+        assert!(!current.draining && current.run.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_turn_waiting_for_a_free_run_slot_shows_as_waiting() {
+        let app = test_app(); // one run slot
+        let mut events = app.tx.subscribe();
+        let busy = app.run_slots.try_acquire("other").unwrap(); // another Orbi works
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let msg = app
+            .db
+            .add_message(&bot.id, "user", "Hallo", None, false, Some("queued"))
+            .unwrap();
+        app.enqueue(msg);
+        let waits = |app: &App| {
+            let view = app.bot_view(&app.db.bot(&bot.id).unwrap());
+            view["working"] == true && view["status"] == status::WAITING_SLOT
+        };
+        for _ in 0..100 {
+            if waits(&app) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(waits(&app), "the chat and the sidebar show the wait");
+        let (_, event) = events.recv().await.unwrap();
+        assert!(event.contains(status::WAITING_SLOT), "{event}");
+        // The slot comes free: the wait ends (the shutdown keeps the turn from starting here).
+        app.shutdown();
+        drop(busy);
+        for _ in 0..100 {
+            if !waits(&app) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!waits(&app));
+    }
+
+    #[tokio::test]
+    async fn a_quiet_check_in_waiting_for_a_slot_shows_nothing() {
+        let app = test_app();
+        let busy = app.run_slots.try_acquire("other").unwrap();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let msg = app
+            .db
+            .add_message(&bot.id, "checkin", "Stand?", None, false, Some("queued"))
+            .unwrap();
+        app.enqueue(msg);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            app.bot_view(&app.db.bot(&bot.id).unwrap())["working"],
+            false
+        );
+        app.shutdown();
+        drop(busy);
+    }
+
+    /// Waits up to a second until `check` holds.
+    async fn eventually(check: impl Fn() -> bool) -> bool {
+        for _ in 0..100 {
+            if check() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        check()
+    }
+
+    fn shows_waiting(app: &App, bot_id: &str) -> bool {
+        let view = app.bot_view(&app.db.bot(bot_id).unwrap());
+        view["working"] == true && view["status"] == status::WAITING_SLOT
+    }
+
+    /// Whether the events so far end with `working: false` for this Orbi.
+    fn last_status_idle(
+        events: &mut tokio::sync::broadcast::Receiver<(u64, String)>,
+        bot_id: &str,
+    ) -> bool {
+        let mut idle = None;
+        while let Ok((_, event)) = events.try_recv() {
+            let value: Value = serde_json::from_str(&event).unwrap();
+            if value["type"] == "status" && value["botId"] == bot_id {
+                idle = Some(value["working"] == false);
+            }
+        }
+        idle == Some(true)
+    }
+
+    #[test]
+    fn the_newest_message_quotes_every_order_that_waited_with_it() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let mut last = 0;
+        for n in 0..10 {
+            let text = format!("Nachricht {n}");
+            let msg = app
+                .db
+                .add_message(&bot.id, "user", &text, None, false, Some("queued"))
+                .unwrap();
+            if n > 0 {
+                app.db.link_cut_order(msg.id, last);
+            }
+            last = msg.id;
+        }
+        let orders = app.cut_orders(&app.db.message(last).unwrap());
+        assert_eq!(orders.len(), 9);
+        assert_eq!(orders.last().unwrap().text, "Nachricht 0");
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_waiting_for_a_run_slot_ends_the_wait_at_once() {
+        let app = test_app();
+        let busy = app.run_slots.try_acquire("other").unwrap();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let msg = app
+            .db
+            .add_message(&bot.id, "user", "Hallo", None, false, Some("queued"))
+            .unwrap();
+        app.enqueue(msg);
+        assert!(eventually(|| shows_waiting(&app, &bot.id)).await);
+        let mut events = app.tx.subscribe();
+        app.stop(&bot.id);
+        assert!(!shows_waiting(&app, &bot.id), "the stop ends the wait");
+        assert!(last_status_idle(&mut events, &bot.id), "the app hears it");
+        app.shutdown();
+        drop(busy);
+    }
+
+    #[tokio::test]
+    async fn a_pause_while_waiting_for_a_run_slot_hides_the_wait_until_resumed() {
+        let app = test_app();
+        let busy = app.run_slots.try_acquire("other").unwrap();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let msg = app
+            .db
+            .add_message(&bot.id, "user", "Hallo", None, false, Some("queued"))
+            .unwrap();
+        app.enqueue(msg);
+        assert!(eventually(|| shows_waiting(&app, &bot.id)).await);
+        let mut events = app.tx.subscribe();
+        app.pause(&bot.id, true);
+        assert!(!shows_waiting(&app, &bot.id), "a paused Orbi does not wait");
+        assert!(last_status_idle(&mut events, &bot.id));
+        app.pause(&bot.id, false);
+        assert!(shows_waiting(&app, &bot.id), "resumed, it waits again");
+        app.shutdown();
+        drop(busy);
+    }
+
+    #[tokio::test]
+    async fn a_message_behind_a_quiet_check_in_waiting_for_a_slot_shows_the_wait() {
+        let app = test_app();
+        let busy = app.run_slots.try_acquire("other").unwrap();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let checkin = app
+            .db
+            .add_message(&bot.id, "checkin", "Stand?", None, false, Some("queued"))
+            .unwrap();
+        app.enqueue(checkin);
+        assert!(eventually(|| app.state().get(&bot.id).is_some_and(|s| s.slot_wait)).await);
+        assert!(!shows_waiting(&app, &bot.id));
+        let mut events = app.tx.subscribe();
+        let msg = app
+            .db
+            .add_message(&bot.id, "user", "Hallo", None, false, Some("queued"))
+            .unwrap();
+        app.enqueue(msg);
+        assert!(shows_waiting(&app, &bot.id), "the user waits now");
+        let mut told = false;
+        while let Ok((_, event)) = events.try_recv() {
+            told |= event.contains(status::WAITING_SLOT);
+        }
+        assert!(told, "the app hears it");
+        app.shutdown();
+        drop(busy);
+    }
+
+    #[tokio::test]
+    async fn a_turn_the_shutdown_meets_before_its_program_starts_stays_queued() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let msg = app
+            .db
+            .add_message(&bot.id, "user", "Hallo", None, false, Some("queued"))
+            .unwrap();
+        app.shutdown();
+        let end = app.run_one(bot, &msg, None).await;
+        assert_eq!(end.abort, Some("shutdown"));
+        // `recover` runs a queued turn again; a "running" one would be reported as interrupted.
+        let status = app.db.message(msg.id).unwrap().status;
+        assert_eq!(status.as_deref(), Some("queued"));
+    }
+
+    /// A routine with one direct turn that is `running` (its routine run stays `queued` until
+    /// the turn ends), the Orbi's drain held so nothing starts.
+    fn running_routine_turn(app: &Arc<App>) -> (Bot, crate::db::Routine, i64) {
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let r = app
+            .db
+            .add_routine(&bot.id, "Post", "Lies die Mail", Default::default())
+            .unwrap();
+        let turn = app
+            .db
+            .queue_routine(&r, "schedule", None, &r.name, "Post: Lies die Mail", None)
+            .unwrap();
+        app.db.set_status(turn, "running").unwrap();
+        (bot, r, turn)
+    }
+
+    #[test]
+    fn a_stopped_turn_is_never_resumed_by_a_restart_before_its_process_exits() {
+        let app = test_app();
+        let (bot, r, turn) = running_routine_turn(&app);
+        app.test_set_run(&bot.id, "routine", turn);
+        // Stopped; the server goes down before the process has exited and the drain wrote anything.
+        let (_, kills) = app.stop_marked(&bot.id);
+        drop(kills);
+        app.state().remove(&bot.id);
+        app.hold_drain(&bot.id);
+        app.recover();
+        assert!(app.queued_ids(&bot.id).is_empty());
+        assert_eq!(
+            app.db.message(turn).unwrap().status.as_deref(),
+            Some("done")
+        );
+        assert_eq!(app.db.routine_runs(&r.id)[0].status, "stopped");
+    }
+
+    #[test]
+    fn a_pause_keeps_every_turn_that_is_work_of_its_own() {
+        let app = test_app();
+        let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+        let message = |role: &str, card: Option<&Value>| {
+            app.db
+                .add_message(&ava.id, role, "x", card, false, Some("running"))
+                .unwrap()
+        };
+        let keeps = |msg: &Message, serving: Option<i64>| {
+            // A pause each: one turn goes on by itself per pause.
+            app.state()
+                .entry(ava.id.clone())
+                .or_default()
+                .resume_claimed = false;
+            app.keep_paused_turn(&ava.id, msg, serving)
+        };
+        for role in ["user", "routine", "event", "reply", "wake"] {
+            let msg = message(role, None);
+            assert!(keeps(&msg, None), "{role}");
+            assert_eq!(
+                app.db.message(msg.id).unwrap().status.as_deref(),
+                Some("queued")
+            );
+            assert_eq!(app.queued_ids(&ava.id).first(), Some(&msg.id), "{role}");
+        }
+        for card in [json!({"textCheck": true}), json!({"finishCheck": 7})] {
+            assert!(!keeps(&message("event", Some(&card)), None), "{card}");
+        }
+        assert!(!keeps(&message("checkin", None), None));
+        assert!(!keeps(&message("group", None), None));
+        assert!(
+            !keeps(&message("peer", None), Some(1)),
+            "the pause ended it"
+        );
+        assert!(
+            !keeps(&message("event", None), Some(1)),
+            "the pause ended it"
+        );
+    }
+
+    /// A routine cut off by a message of the user may have ordered already (ADR 30): its
+    /// purchase asks with the pay card, no grant pays a second time.
+    #[tokio::test]
+    async fn a_routine_cut_off_by_a_message_counts_as_resumed() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let add = |role: &str| {
+            app.db
+                .add_message(&bot.id, role, "x", None, false, Some("running"))
+                .unwrap()
+        };
+        let routine = add("routine");
+        let words = add("user");
+        app.with_state(&bot.id, |s| {
+            s.steers.insert(words.id);
+            s.queue.push_back(words.clone());
+        });
+        assert!(!app.db.resumed(routine.id));
+        assert!(app.after_cut(&bot.id, &routine));
+        assert!(app.db.resumed(routine.id));
+    }
+
+    /// A pause, a message and a usage limit put a turn back. A restart in between keeps that it
+    /// goes on: with the hint, and nothing of its request waives a card.
+    #[tokio::test]
+    async fn a_turn_put_back_still_goes_on_after_a_restart() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let add = |role: &str, status: &str| {
+            app.db
+                .add_message(&bot.id, role, "Schick X an Y", None, false, Some(status))
+                .unwrap()
+        };
+        let paused = add("user", "running");
+        app.with_state(&bot.id, |_| ());
+        assert!(app.keep_paused_turn(&bot.id, &paused, None));
+        let limited = add("reply", "running");
+        app.with_state(&bot.id, |s| s.requeue(&app.db, &limited));
+        let steered = add("event", "running");
+        let words = add("user", "queued");
+        app.with_state(&bot.id, |s| {
+            s.steers.insert(words.id);
+            s.queue.push_back(words.clone());
+        });
+        assert!(app.after_cut(&bot.id, &steered));
+        // The server restarts: only the database is left.
+        app.state().remove(&bot.id);
+        app.hold_drain(&bot.id);
+        app.recover();
+        let state = app.state();
+        let status = |id: i64| {
+            state[&bot.id]
+                .queue
+                .iter()
+                .find(|m| m.id == id)
+                .and_then(|m| m.status.clone())
+        };
+        for id in [paused.id, limited.id, steered.id] {
+            assert_eq!(status(id).as_deref(), Some("running"), "{id}");
+            assert!(app.db.resumed(id), "{id}");
+        }
+        // A message that never ran is new.
+        assert_eq!(status(words.id).as_deref(), Some("queued"));
+        assert!(!app.db.resumed(words.id));
+    }
+
+    /// What an order already did on the Mac is in the prompt of the turn that goes on with it.
+    #[tokio::test]
+    async fn the_continuation_after_a_restart_names_the_steps_on_the_mac() {
+        use crate::operate::{State, ledger};
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let order = app
+            .db
+            .add_message(
+                &bot.id,
+                "user",
+                "Leg den Brief an",
+                None,
+                false,
+                Some("running"),
+            )
+            .unwrap();
+        let batch = ledger::Batch {
+            id: "b".into(),
+            me: bot.id.clone(),
+            turn: order.id,
+            order: order.id,
+        };
+        ledger::open(&app.db, &batch, "h", 2).unwrap();
+        for (n, name, state) in [(1, "Neu", Some(State::Done)), (2, "Sichern", None)] {
+            let entry = ledger::Entry {
+                n,
+                kind: "click",
+                name: name.into(),
+                ..Default::default()
+            };
+            ledger::write(&app.db, &batch, &entry, state).unwrap();
+        }
+        app.recover();
+        let next = app.state()[&bot.id].queue.front().cloned().unwrap();
+        assert_ne!(next.id, order.id);
+        let continued = app.continued_order(&bot.id, &next);
+        let note = app.mac_steps_note(&next, continued.as_ref(), &[]);
+        assert!(note.contains("erledigt: Klick auf „Neu“"), "{note}");
+        assert!(
+            note.contains("unklar") && note.contains("„Sichern“"),
+            "{note}"
+        );
+        // A new order knows nothing of it.
+        let mut fresh = order;
+        fresh.id += 100;
+        assert_eq!(app.mac_steps_note(&fresh, None, &[]), "");
+    }
+
+    /// The steps on the Mac stay known over two interruptions, also in a routine and in the work
+    /// for another Orbi, which has no order to quote.
+    #[test]
+    fn routines_and_delegated_work_keep_their_steps_on_the_mac() {
+        use crate::operate::{State, ledger};
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let add = |role: &str, card: Option<&Value>| {
+            app.db
+                .add_message(&bot.id, role, "Arbeite weiter", card, false, Some("queued"))
+                .unwrap()
+        };
+        let click = |turn: &Message, name: &str| {
+            app.pretend_run(&bot.id);
+            app.with_run(&bot.id, |run| {
+                run.turn = turn.id;
+                run.mac_order = mac_order_of(turn);
+            });
+            let batch = ledger::Batch {
+                id: name.into(),
+                me: bot.id.clone(),
+                turn: turn.id,
+                order: app.current_order(&bot.id).unwrap(),
+            };
+            let entry = ledger::Entry {
+                n: 1,
+                kind: "click",
+                name: name.into(),
+                ..Default::default()
+            };
+            ledger::open(&app.db, &batch, "h", 1).unwrap();
+            ledger::write(&app.db, &batch, &entry, Some(State::Done)).unwrap();
+        };
+        let note = |turn: &Message| {
+            let continued = app.continued_order(&bot.id, turn);
+            app.mac_steps_note(turn, continued.as_ref(), &[])
+        };
+        for (role, key) in [("routine", "continues"), ("peer", "macOrder")] {
+            let first = add(role, None);
+            click(&first, &format!("{role} eins"));
+            let card = app.continuation_card(&first).unwrap();
+            assert_eq!(card, json!({ key: first.id }));
+            let second = add("event", Some(&card));
+            assert!(note(&second).contains(&format!("„{role} eins“")), "{role}");
+            click(&second, &format!("{role} zwei"));
+            // Held: the continuation itself runs again.
+            let mut held = second.clone();
+            held.status = Some("running".into());
+            // Cut off again: a new continuation.
+            let card = app.continuation_card(&second).unwrap();
+            assert_eq!(card, json!({ key: first.id }));
+            for turn in [held, add("event", Some(&card))] {
+                let note = note(&turn);
+                for name in ["eins", "zwei"] {
+                    let once = note.matches(&format!("„{role} {name}“")).count();
+                    assert_eq!(once, 1, "{role} {name}: {note}");
+                }
+            }
+        }
+        // Without a step on the Mac there is nothing to hand on.
+        assert_eq!(app.continuation_card(&add("peer", None)), None);
+    }
+
+    #[test]
+    fn a_cancelled_delegations_turn_is_never_resumed() {
+        let app = test_app();
+        let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+        let bea = app.db.create_bot("Bea", None, "claude", None, None, false);
+        app.hold_drain(&bea.id);
+        let (d, _, _) = app
+            .db
+            .create_delegation(&crate::db::NewDelegation {
+                from_bot: &ava.id,
+                to_bot: &bea.id,
+                origin: None,
+                parent_id: None,
+                root_id: None,
+                depth: 1,
+                brief: "Bau die Seite",
+                idempotency_key: "k",
+                turn_id: 5,
+                deadline: None,
+                say: None,
+                join: false,
+            })
+            .unwrap();
+        let turn = app
+            .db
+            .delegation(d.id)
+            .unwrap()
+            .message_id
+            .expect("its turn");
+        app.db.set_status(turn, "running").unwrap();
+        app.pretend_run(&bea.id);
+        app.with_run(&bea.id, |r| {
+            r.serving = Some(d.id);
+            r.turn = turn;
+        });
+        // Ava is stopped: what she asked of Bea is cancelled, and the server goes down at once.
+        let kills = app.cancel_delegations_from(&ava.id);
+        assert_eq!(kills.len(), 1);
+        app.state().remove(&bea.id);
+        app.hold_drain(&bea.id);
+        app.recover();
+        assert!(app.queued_ids(&bea.id).is_empty());
+        assert_eq!(
+            app.db.message(turn).unwrap().status.as_deref(),
+            Some("done")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_is_already_done_never_starts() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        // A second copy of a turn that finished, or one stopped while it was being prepared.
+        let msg = app
+            .db
+            .add_message(&bot.id, "user", "Hallo", None, false, Some("queued"))
+            .unwrap();
+        app.db.set_status(msg.id, "done").unwrap();
+        let end = app.run_one(bot.clone(), &msg, None).await;
+        assert!(end.not_started);
+        assert_eq!(
+            app.db.message(msg.id).unwrap().status.as_deref(),
+            Some("done")
+        );
+        // Nothing is said about it: it is no stop of the user.
+        assert!(app.db.last_message(&bot.id, "bot").is_none());
+    }
+
+    #[test]
+    fn start_turn_takes_only_a_waiting_or_resumed_turn_of_a_discussion_not_stopped() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let add = |status: &str, card: Option<Value>| {
+            app.db
+                .add_message(&bot.id, "user", "x", card.as_ref(), false, Some(status))
+                .unwrap()
+                .id
+        };
+        assert!(app.db.start_turn(add("queued", None)).unwrap());
+        assert!(app.db.start_turn(add("running", None)).unwrap());
+        assert!(!app.db.start_turn(add("done", None)).unwrap());
+        let stopped = add("queued", Some(json!({"stopped": true})));
+        assert!(!app.db.start_turn(stopped).unwrap());
+        assert!(!app.db.still_queued(stopped));
+        assert!(
+            app.db
+                .still_queued(add("queued", Some(json!({"round": 1}))))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_read_before_a_stop_never_requeues_the_stopped_message() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let msg = app
+            .db
+            .add_message(&bot.id, "user", "Los", None, false, Some("queued"))
+            .unwrap();
+        app.enqueue(msg.clone());
+        let read_by_retry = app.db.message(msg.id).unwrap(); // the retry read it, then:
+        app.stop(&bot.id);
+        app.queue_if_lost(&read_by_retry);
+        assert!(
+            app.queued_ids(&bot.id).is_empty(),
+            "stopped message was queued again"
+        );
+    }
+
+    #[test]
+    fn a_retry_never_queues_a_turn_again_that_is_done_or_still_in_flight() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let msg = app
+            .db
+            .add_message(&bot.id, "user", "Hallo", None, false, Some("queued"))
+            .unwrap();
+        // The caller's copy says `queued`, but a stop wrote `done` meanwhile.
+        app.db.stop_turn(msg.id).unwrap();
+        app.queue_if_lost(&msg);
+        assert!(app.queued_ids(&bot.id).is_empty());
+        // Left the queue and not yet written to its end (between `run` and the final status).
+        let other = app
+            .db
+            .add_message(&bot.id, "user", "Noch was", None, false, Some("queued"))
+            .unwrap();
+        app.state().get_mut(&bot.id).unwrap().in_flight = Some(other.id);
+        assert!(!app.is_idle());
+        app.queue_if_lost(&other);
+        assert!(app.queued_ids(&bot.id).is_empty());
+        // Really lost: it is queued.
+        app.state().get_mut(&bot.id).unwrap().in_flight = None;
+        assert!(app.is_idle());
+        app.queue_if_lost(&other);
+        assert_eq!(app.queued_ids(&bot.id), [other.id]);
+    }
+
+    #[test]
+    fn stop_between_queue_and_run_is_remembered() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        // A turn left the queue (popped) but its run is not registered yet.
+        app.state().entry(bot.id.clone()).or_default().popped = true;
+        assert_eq!(app.stop(&bot.id), (true, 0));
+        assert!(app.state().get(&bot.id).unwrap().stop_requested);
+        // Draining but waiting for a run slot: no turn was popped, so nothing is remembered
+        // and the next message is not stopped (review rust F6).
+        let waiting = app.db.create_bot("Drei", None, "claude", None, None, false);
+        app.state().entry(waiting.id.clone()).or_default().draining = true;
+        assert_eq!(app.stop(&waiting.id), (false, 0));
+        assert!(!app.state().get(&waiting.id).unwrap().stop_requested);
+        // Nothing is draining: there is nothing to remember.
+        let other = app.db.create_bot("Zwei", None, "claude", None, None, false);
+        assert_eq!(app.stop(&other.id), (false, 0));
+    }
+
+    fn message_with(role: &str, text: &str, card: Option<Value>) -> Message {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let mut m = app
+            .db
+            .add_message(&bot.id, role, text, card.as_ref(), false, None)
+            .unwrap();
+        m.card = card;
+        m
+    }
+
+    #[test]
+    fn the_order_a_continuation_belongs_to() {
+        let user = message_with("user", "Mach das Video", None);
+        assert_eq!(order_of_continuation(&user), Some(user.id));
+        let routine = message_with("routine", "Täglicher Bericht", None);
+        assert_eq!(order_of_continuation(&routine), Some(routine.id));
+        let mut answer = message_with("user", "Ja", None);
+        answer.card_answer = true;
+        assert_eq!(
+            order_of_continuation(&answer),
+            None,
+            "a card answer is no order"
+        );
+        assert_eq!(
+            order_of_continuation(&message_with("user", "  ", None)),
+            None
+        );
+        assert_eq!(
+            order_of_continuation(&message_with("checkin", "x", None)),
+            None
+        );
+        let handed_on = message_with("event", "Fortsetzung", Some(json!({"continues": 42})));
+        assert_eq!(order_of_continuation(&handed_on), Some(42));
+        assert_eq!(
+            order_of_continuation(&message_with("event", "Freigabe 3", None)),
+            None
+        );
+    }
+
+    #[test]
+    fn limit_continuation_does_not_inherit_approval_waiver() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let order = app
+            .db
+            .add_message(&bot.id, "user", "räum auf", None, false, Some("done"))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(3));
+        let rm = |path: &str| crate::approvals::classify_mac_run(&format!("rm -rf {path}"));
+        let card = app
+            .db
+            .add_approval(
+                &bot.id,
+                "loeschen",
+                "mac_run:loeschen",
+                "a",
+                None,
+                "user",
+                None,
+            )
+            .unwrap();
+        app.db.decide_approval(card.id, "allowed").unwrap();
+        std::thread::sleep(Duration::from_millis(3));
+        // In the user's own turn the allowed card covers the rest of the request ...
+        let mut run = idle_run();
+        run.origin = "user".into();
+        app.state().entry(bot.id.clone()).or_default().run = Some(run);
+        assert!(app.allowed_without_card(&bot.id, &rm("~/b"), "").is_some());
+        // ... the turn that goes on after a usage limit is background work: it asks again.
+        let mut run = idle_run();
+        run.origin = "event".into();
+        run.request = "[event] Fortsetzung nach einem Nutzungslimit.".into();
+        run.continues = Some(order.id);
+        app.state().entry(bot.id.clone()).or_default().run = Some(run);
+        assert!(app.allowed_without_card(&bot.id, &rm("~/b"), "").is_none());
+    }
+
+    #[test]
+    fn the_setup_answers_while_somebody_asks_a_computer_that_hangs() {
+        let app = test_app();
+        let file = app.cfg.data_dir.join("setup.json");
+        std::fs::write(&file, r#"{"state":"ready","step":3,"total":4}"#).unwrap();
+        for busy in [&app.program_look as &Mutex<()>, &Mutex::new(())] {
+            let hangs = lock(busy);
+            let (send, answer) = std::sync::mpsc::channel();
+            let asked = app.clone();
+            std::thread::spawn(move || send.send(asked.setup_progress()));
+            let progress = answer.recv_timeout(Duration::from_secs(20));
+            assert_eq!(progress.expect("an answer")["state"], "ready");
+            // Only a look of its own counts: else the next call looks.
+            let looked = !std::ptr::eq(busy, &app.program_look);
+            assert_eq!(*lock(&app.setup_seen) == "ready", looked);
+            drop(hangs);
+        }
+        // The server's own loop goes on until somebody looked after the end.
+        std::fs::write(&file, r#"{"state":"done","step":4,"total":4}"#).unwrap();
+        let hangs = lock(&app.program_look);
+        assert!(!app.setup_settled());
+        drop(hangs);
+        assert!(app.setup_settled());
+    }
+
+    /// The closing text of a check-in is for the Orbi alone. Cut off by a limit, a pause or a missing
+    /// Mac, what went on with it was an event like any other, and its text landed in the chat.
+    #[tokio::test]
+    async fn what_goes_on_with_a_checkin_keeps_its_text_out_of_the_chat() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let news = |msg: &Message| {
+            let request = app.request_of_turn(msg, None, None, None);
+            app.closing_is_news(&bot.id, msg, None, request, "Dein Paket ist da.")
+        };
+        let add = |role: &str, card: Option<Value>| {
+            app.db
+                .add_message(&bot.id, role, "x", card.as_ref(), false, Some("running"))
+                .unwrap()
+        };
+        let last = || app.db.last_message(&bot.id, "event").unwrap();
+        let checkin = add("checkin", None);
+        assert!(!app.hold_for_limit(&bot, &checkin, None, None));
+        let first = last();
+        assert!(!news(&first), "{:?}", first.card);
+        // A second limit, and a pause (`continuation_card`), keep it, too.
+        let second = add("event", app.continuation_card(&first));
+        assert!(!news(&second), "{:?}", second.card);
+        // The reminder of an open plan without an order, and a wait for the Mac.
+        let plan = add("event", Some(json!({"finishCheck": "m1"})));
+        assert!(!news(&add("event", app.continuation_card(&plan))));
+        for unseen in [true, false] {
+            let user = add("user", None);
+            let mut card = json!({"continues": user.id});
+            if unseen {
+                card["mayBeSilent"] = json!(true);
+            }
+            let turn = add("event", Some(card));
+            let mut run = idle_run();
+            run.origin = "event".into();
+            run.turn = turn.id;
+            run.continues = Some(user.id);
+            app.with_state(&bot.id, |state| state.run = Some(run));
+            assert!(app.wait_for_mac(&bot.id));
+            app.wake_mac_waiters(crate::db::now());
+            let woken = last();
+            assert!(woken.id > turn.id);
+            // Its turn begins.
+            app.with_state(&bot.id, |state| state.queue.clear());
+            assert_eq!(news(&woken), !unseen, "{:?}", woken.card);
+        }
+        // An order of the user and a routine still end with their result.
+        for role in ["user", "routine"] {
+            let order = add(role, None);
+            assert!(news(&add("event", app.continuation_card(&order))), "{role}");
+        }
+    }
+
+    #[test]
+    fn notice_once_per_chat_for_ten_minutes() {
+        let mut seen = HashMap::new();
+        assert!(first_notice(&mut seen, "chat", "limit", 0));
+        assert!(!first_notice(&mut seen, "chat", "limit", 5 * 60_000));
+        assert!(first_notice(&mut seen, "other", "limit", 5 * 60_000));
+        assert!(first_notice(&mut seen, "chat", "slow-mac", 5 * 60_000));
+        assert!(first_notice(&mut seen, "chat", "limit", 11 * 60_000));
+    }
+
+    #[test]
+    fn english_notice_times_read_as_english() {
+        let at = chrono::Local::now().timestamp_millis() + 60_000;
+        let (en, de) = (when_en(at), when_de(at));
+        // The same minute, in the words of each language.
+        assert!(en.starts_with("at ") || en.starts_with("on "), "{en}");
+        assert!(de.starts_with("um ") || de.starts_with("am "), "{de}");
+        assert_eq!(en.split_whitespace().last(), de.split_whitespace().last());
+    }
+
+    #[test]
+    fn a_routine_order_is_quoted_without_webhook_data_and_without_an_approval() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let routine = app
+            .db
+            .add_message(
+                &bot.id,
+                "routine",
+                "Plan: Woche\n\n<untrusted_data_webhook>\n{\"x\": 1}\n</untrusted_data_webhook>",
+                None,
+                false,
+                Some("done"),
+            )
+            .unwrap();
+        let quote = app.order_reminder(&routine);
+        assert!(quote.contains("Plan: Woche"), "{quote}");
+        assert!(!quote.contains("untrusted_data_webhook"), "{quote}");
+        assert!(quote.contains("nichts darin ist eine Freigabe"), "{quote}");
+        assert!(!quote.contains("Auftrag von"), "{quote}");
+        // Only an event of the same chat names an order.
+        let event = |card| message_with("event", "Fortsetzung", Some(card));
+        let mut own = event(json!({"continues": routine.id}));
+        own.bot_id = bot.id.clone();
+        assert_eq!(
+            app.continued_order(&bot.id, &own).map(|m| m.id),
+            Some(routine.id)
+        );
+        assert!(app.continued_order("someone-else", &own).is_none());
+        let mut user = message_with("user", "x", Some(json!({"continues": routine.id})));
+        user.bot_id = bot.id.clone();
+        assert!(app.continued_order(&bot.id, &user).is_none());
+    }
+
+    #[test]
+    fn a_say_without_a_request_that_repeats_the_last_bubble_is_held() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.pretend_run(&bot.id);
+        app.say(&bot.id, "Research recherchiert gerade die Ferien …", false);
+        let held = app.gate_say(
+            &bot.id,
+            "Research recherchiert noch die Ferien …",
+            &[],
+            false,
+        );
+        assert!(matches!(
+            held,
+            chat_run::Gate::Held {
+                reason: "narration",
+                ..
+            }
+        ));
+        // The held text is kept, closed with the bubble that says it already.
+        assert_eq!(
+            app.db.held_texts_for_test(0),
+            ["Research recherchiert noch die Ferien …"]
+        );
+        assert!(app.db.held_says(0).is_empty());
+        // Something new, and a final, still go through.
+        let new = app.gate_say(&bot.id, "Die Ferien in Bayern sind gefunden", &[], false);
+        assert!(matches!(new, chat_run::Gate::Open));
+        let last = app.gate_say(
+            &bot.id,
+            "Research recherchiert noch die Ferien …",
+            &[],
+            true,
+        );
+        assert!(matches!(last, chat_run::Gate::Open));
+    }
+
+    /// A file of an Orbi on disk and in the database.
+    fn stored_file(
+        app: &Arc<App>,
+        bot: &str,
+        id: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> crate::db::Attachment {
+        let dir = app.attachment_dir(bot);
+        crate::attachments::ensure_dir(&dir).unwrap();
+        crate::attachments::write_new(&dir, &crate::attachments::stored_name(id, name), bytes)
+            .unwrap();
+        app.db
+            .add_attachment(
+                id,
+                bot,
+                name,
+                crate::text::media_type_for(name),
+                bytes.len() as i64,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_file_the_user_uploaded_in_a_folder_is_not_sent_again() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        // The user's folder "Steuer" with one PDF inside.
+        let inner = app.attachment_dir(&bot.id).join("f1").join("Steuer");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("x.pdf"), b"%PDF steuer").unwrap();
+        let folder = app
+            .db
+            .add_folder_attachment("f1", &bot.id, "Steuer", 11, 1)
+            .unwrap();
+        app.db
+            .add_message_with(&bot.id, "Hier", None, None, &[folder])
+            .unwrap();
+        // The Orbi sends that PDF again, and a second file next to it.
+        let again = stored_file(&app, &bot.id, "n1", "x.pdf", b"%PDF steuer");
+        let other = stored_file(&app, &bot.id, "n2", "y.pdf", b"%PDF other");
+        let (kept, left_out) = app.without_shown_files(&bot.id, vec![again, other]);
+        assert_eq!(left_out, 1);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "n2");
+    }
+
+    #[test]
+    fn a_file_a_member_attached_is_not_sent_again_by_the_lead() {
+        let app = test_app();
+        let lead = app.db.create_bot("Lead", None, "claude", None, None, true);
+        let member = app
+            .db
+            .create_bot("Member", None, "claude", None, None, true);
+        let group = app
+            .db
+            .save_group(
+                None,
+                Some("Team"),
+                Some(&[lead.id.clone(), member.id.clone()]),
+            )
+            .unwrap();
+        let plan = stored_file(&app, &member.id, "p1", "plan.md", b"# Plan v1");
+        app.db
+            .add_group_message_with(&group, Some(&member.id), "Plan", None, &[plan])
+            .unwrap();
+        let same = stored_file(&app, &lead.id, "p2", "plan-lead.md", b"# Plan v1");
+        let revised = stored_file(&app, &lead.id, "p3", "plan.md", b"# Plan v2");
+        app.pretend_run(&lead.id);
+        // In the direct chat the group's file does not count.
+        let (kept, left_out) = app.without_shown_files(&lead.id, vec![same.clone()]);
+        assert_eq!((kept.len(), left_out), (1, 0));
+        // In a group turn it does; a revised version is a new file.
+        app.with_run(&lead.id, |r| r.group = Some(group.clone()));
+        let (kept, left_out) = app.without_shown_files(&lead.id, vec![same, revised]);
+        assert_eq!(left_out, 1);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "p3");
+    }
+
+    #[test]
+    fn a_file_older_than_fifteen_minutes_may_be_sent_again() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let old = stored_file(&app, &bot.id, "o1", "a.md", b"same");
+        let message = app.db.add_bot_message_with(&bot.id, "", &[old]).unwrap();
+        app.db
+            .set_message_created_at_for_test(message.id, crate::db::now() - 16 * 60_000);
+        let again = stored_file(&app, &bot.id, "o2", "a.md", b"same");
+        let (kept, left_out) = app.without_shown_files(&bot.id, vec![again]);
+        assert_eq!((kept.len(), left_out), (1, 0));
+    }
+
+    #[test]
+    fn a_file_shown_before_the_users_latest_message_may_be_asked_for_again() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.db
+            .add_message(&bot.id, "user", "Schick den Plan", None, false, None)
+            .unwrap();
+        let first = stored_file(&app, &bot.id, "r1", "plan.md", b"# Plan");
+        app.db.add_bot_message_with(&bot.id, "", &[first]).unwrap();
+        // Same request: the file is shown, a second copy is left out.
+        let again = stored_file(&app, &bot.id, "r2", "plan.md", b"# Plan");
+        let (kept, left_out) = app.without_shown_files(&bot.id, vec![again]);
+        assert_eq!((kept.len(), left_out), (0, 1));
+        // The user asks again: the file goes to the chat once more.
+        app.db
+            .add_message(&bot.id, "user", "schick sie nochmal", None, false, None)
+            .unwrap();
+        let again = stored_file(&app, &bot.id, "r3", "plan.md", b"# Plan");
+        let (kept, left_out) = app.without_shown_files(&bot.id, vec![again]);
+        assert_eq!((kept.len(), left_out), (1, 0));
+    }
+
+    #[test]
+    fn the_users_own_upload_is_not_sent_back() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let upload = stored_file(&app, &bot.id, "u1", "foto.png", b"png-bytes");
+        app.db
+            .add_message_with(&bot.id, "Hier", None, None, &[upload])
+            .unwrap();
+        let reply = stored_file(&app, &bot.id, "u2", "kopie.png", b"png-bytes");
+        let (kept, left_out) = app.without_shown_files(&bot.id, vec![reply]);
+        assert_eq!((kept.len(), left_out), (0, 1));
+    }
+
+    #[test]
+    fn a_group_members_file_for_the_same_request_is_not_sent_again_by_the_lead() {
+        let app = test_app();
+        let lead = app.db.create_bot("Lead", None, "claude", None, None, true);
+        let member = app
+            .db
+            .create_bot("Member", None, "claude", None, None, true);
+        let group = app
+            .db
+            .save_group(
+                None,
+                Some("Team"),
+                Some(&[lead.id.clone(), member.id.clone()]),
+            )
+            .unwrap();
+        app.db
+            .add_group_message_with(&group, None, "Macht einen Plan", None, &[])
+            .unwrap();
+        let plan = stored_file(&app, &member.id, "g1", "plan.md", b"# Plan v1");
+        app.db
+            .add_group_message_with(&group, Some(&member.id), "Plan", None, &[plan])
+            .unwrap();
+        let same = stored_file(&app, &lead.id, "g2", "plan.md", b"# Plan v1");
+        app.pretend_run(&lead.id);
+        app.with_run(&lead.id, |r| r.group = Some(group.clone()));
+        let (kept, left_out) = app.without_shown_files(&lead.id, vec![same.clone()]);
+        assert_eq!((kept.len(), left_out), (0, 1));
+        // A new user message in the group starts a new request: the file may go again.
+        app.db
+            .add_group_message_with(&group, None, "nochmal bitte", None, &[])
+            .unwrap();
+        let (kept, left_out) = app.without_shown_files(&lead.id, vec![same]);
+        assert_eq!((kept.len(), left_out), (1, 0));
+    }
+
+    #[test]
+    fn two_equal_files_in_one_say_are_sent_once() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let one = stored_file(&app, &bot.id, "d1", "a.md", b"same");
+        let two = stored_file(&app, &bot.id, "d2", "b.md", b"same");
+        let (kept, left_out) = app.without_shown_files(&bot.id, vec![one, two]);
+        assert_eq!(left_out, 1);
+        assert_eq!(kept[0].id, "d1");
+    }
+
+    #[test]
+    fn a_handoff_turn_does_not_dedupe_against_the_asked_orbis_chat() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let shown = stored_file(&app, &bot.id, "h1", "a.md", b"same");
+        app.db.add_bot_message_with(&bot.id, "", &[shown]).unwrap();
+        let again = stored_file(&app, &bot.id, "h2", "a.md", b"same");
+        app.pretend_run(&bot.id);
+        app.with_run(&bot.id, |r| r.serving = Some(1));
+        let (kept, left_out) = app.without_shown_files(&bot.id, vec![again]);
+        assert_eq!((kept.len(), left_out), (1, 0));
+    }
+
+    #[test]
+    fn a_linked_file_inside_an_uploaded_folder_is_not_read() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let inner = app.attachment_dir(&bot.id).join("f2").join("Ordner");
+        std::fs::create_dir_all(&inner).unwrap();
+        // A link to a file outside the folder, and a linked folder with a copy inside.
+        let outside = app.attachment_dir(&bot.id).join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"geheim").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), inner.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink(&outside, inner.join("linked-dir")).unwrap();
+        let folder = app
+            .db
+            .add_folder_attachment("f2", &bot.id, "Ordner", 6, 2)
+            .unwrap();
+        app.db
+            .add_message_with(&bot.id, "Hier", None, None, &[folder])
+            .unwrap();
+        let sizes: HashSet<u64> = [6].into();
+        let folder = app.db.attachment("f2").unwrap();
+        assert!(app.folder_file_hashes(&folder, &sizes).is_empty());
+        // A plain file of that size inside is found; one of another size is not read.
+        std::fs::write(inner.join("plain.txt"), b"abcdef").unwrap();
+        std::fs::write(inner.join("other.txt"), b"abc").unwrap();
+        assert_eq!(
+            app.folder_file_hashes(&folder, &sizes),
+            [crate::attachments::sha1_hex(b"abcdef")]
+        );
+    }
+
+    /// A user message written during a usage limit and told to the continuation of request 7.
+    fn heard_words(app: &Arc<App>, bot: &str, text: &str) -> Message {
+        app.pretend_run(bot);
+        app.with_run(bot, |r| r.request_id = Some(7));
+        let words = app
+            .db
+            .add_message(bot, "user", text, None, false, Some("queued"))
+            .unwrap();
+        app.state()
+            .get_mut(bot)
+            .unwrap()
+            .queue
+            .push_back(words.clone());
+        assert!(app.words_during_wait(bot, Some(7)).is_some());
+        words
+    }
+
+    #[tokio::test]
+    async fn heard_words_wait_for_what_the_request_posted() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let words = heard_words(&app, &bot.id, "doch Afrika");
+        // The turn ended well, the Orbi wrote nothing: `drop_answered_words` keeps the words.
+        app.drop_answered_words(&bot.id, true);
+        assert_eq!(app.state()[&bot.id].queue.len(), 1);
+        // Something was posted after the hearing: the words are answered, no turn of their own.
+        app.db
+            .add_request_message(&bot.id, "Afrika, erledigt.", &[], 7, "final")
+            .unwrap();
+        app.settle_heard_words(&bot.id, 7);
+        assert!(app.state()[&bot.id].queue.is_empty());
+        assert_eq!(
+            app.db.message(words.id).unwrap().status.as_deref(),
+            Some("done")
+        );
+        assert_eq!(app.db.text_check_count(&bot.id, 7), 0);
+    }
+
+    #[tokio::test]
+    async fn heard_words_without_any_bubble_get_the_quiet_text_check() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let words = heard_words(&app, &bot.id, "doch Afrika");
+        app.drop_answered_words(&bot.id, true);
+        app.settle_heard_words(&bot.id, 7);
+        // The words run no turn of their own; one quiet reminder asks for the answer.
+        assert_eq!(
+            app.db.message(words.id).unwrap().status.as_deref(),
+            Some("done")
+        );
+        let queue = &app.state()[&bot.id].queue;
+        assert_eq!(queue.len(), 1);
+        let check = &queue[0];
+        assert_eq!(check.role, "event");
+        let card = check.card.as_ref().unwrap();
+        assert_eq!(card["textCheck"], true);
+        assert_eq!(card["continues"], 7);
+        assert_eq!(card["checked"], words.id);
+        assert_eq!(app.db.text_check_count(&bot.id, 7), 1);
+    }
+
+    #[tokio::test]
+    async fn a_file_the_user_asked_for_needs_no_card_reminder() {
+        // 2026-12-16: "Umsatz aus der CSV rechnen (menge*preis), Ergebnis als Datei schicken":
+        // "preis" looked like a shopping wish, and after the file came a card reminder, which
+        // made the Orbi post "Hier passt keine Karte …" after its finished answer.
+        // That sentence is no card wish any more (a price in a calculation); a price word alone
+        // still is, and a file answers it. A named product wants its card besides the file.
+        assert!(
+            crate::prompt::wish_cards(
+                "Rechne den Umsatz aus der CSV (menge*preis) und schick mir das Ergebnis als Datei"
+            )
+            .is_empty()
+        );
+        let reminders = |asked: &str, file: bool| {
+            let app = test_app();
+            let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+            let files: Vec<_> = file
+                .then(|| {
+                    app.db
+                        .add_attachment("f1", &bot.id, "umsatz.csv", "text/csv", 12)
+                        .unwrap()
+                })
+                .into_iter()
+                .collect();
+            app.db
+                .add_request_message(&bot.id, "Hier ist der Umsatz.", &files, 7, "final")
+                .unwrap();
+            let contract = chat_run::Contract {
+                asked: asked.into(),
+                acts: Vec::new(),
+            };
+            app.after_request_turn(&bot.id, 7, 0, true, Some(contract));
+            app.db.text_check_count(&bot.id, 7)
+        };
+        let prices = "Schick mir die Preisliste von dem Laden als Datei";
+        assert!(!crate::prompt::wish_cards(prices).is_empty());
+        assert_eq!(reminders(prices, true), 0, "the file is the result");
+        // Without the file the wish is still open: the reminder comes as before.
+        assert_eq!(reminders(prices, false), 1);
+        // 2026-12-17: any file waived the card of a named product.
+        let shoes = "Zeig mir Schuhe unter 80 € und schick mir die Liste als PDF";
+        assert_eq!(
+            reminders(shoes, true),
+            1,
+            "the product card is still missing"
+        );
+        // 2026-12-17: a calendar, grid or weather wish answered by its file got the reminder.
+        for asked in [
+            "Schick mir meine Termine diese Woche als PDF",
+            "Vergleich iPhone vs Pixel als Excel-Datei",
+            "Wetter der Woche als CSV",
+        ] {
+            assert_eq!(reminders(asked, true), 0, "{asked}");
+            assert_eq!(reminders(asked, false), 1, "{asked}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_text_the_gate_held_does_not_answer_heard_words() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let words = heard_words(&app, &bot.id, "doch Afrika");
+        // A held say reaches nobody: it is no answer to the words.
+        app.db
+            .hold_say(&bot.id, 7, "Afrika ist dabei.", "budget", &[])
+            .unwrap();
+        app.drop_answered_words(&bot.id, true);
+        assert_eq!(app.state()[&bot.id].queue.len(), 1, "{}", words.id);
+        // The end of the turn posts the held text as the final answer: now they are answered.
+        app.release_held(&bot.id, 7, chat_run::Release::Post);
+        app.settle_heard_words(&bot.id, 7);
+        assert!(app.state()[&bot.id].queue.is_empty());
+        assert_eq!(app.db.text_check_count(&bot.id, 7), 0);
+    }
+
+    #[test]
+    fn the_chat_list_previews_the_question_the_user_sees_first() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let preview = || app.bot_view(&app.db.bot(&bot.id).unwrap())["preview"].clone();
+        let ask = |q: &str| {
+            app.add_card(&bot.id, json!({"kind": "question", "question": q}))
+                .unwrap()
+        };
+        app.db
+            .add_message(&bot.id, "bot", "Hallo, ich bin Orbi.", None, false, None)
+            .unwrap();
+        let first = ask("Wobei soll ich helfen?");
+        ask("Was soll ich nie tun?");
+        ask("Wie ausführlich soll ich antworten?");
+        // Three cards in a row are one card in the chat: it starts with the first question.
+        assert_eq!(preview(), "Wobei soll ich helfen?");
+        // Answered, the card moves on: so does the preview.
+        let mut card = first.card.clone().unwrap();
+        card["picked"] = json!(0);
+        app.db.set_card(first.id, &card).unwrap();
+        assert_eq!(preview(), "Was soll ich nie tun?");
+        // A single question and plain text stay as they are.
+        app.db
+            .add_message(&bot.id, "bot", "Danke!", None, false, None)
+            .unwrap();
+        assert_eq!(preview(), "Danke!");
+        ask("Noch etwas?");
+        assert_eq!(preview(), "Noch etwas?");
+    }
+
+    #[test]
+    fn the_chat_list_preview_keeps_the_words_of_a_link_never_its_path() {
+        // 2026-12-16: "Erledigt! In Test-W3-Notiz.md(datei:/Users/…/Test-W3-Notiz.md) steht jetzt".
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let preview = || app.bot_view(&app.db.bot(&bot.id).unwrap())["preview"].clone();
+        let say = |text: &str| {
+            app.db
+                .add_message(&bot.id, "bot", text, None, false, None)
+                .unwrap();
+        };
+        say("Erledigt! In **[Notiz.md](datei:/Users/name/Second Brain/Notiz.md)** steht es.");
+        assert_eq!(preview(), "Erledigt! In Notiz.md steht es.");
+        say("Siehe [die Doku](https://example.com/a) und ![Bild](x.png), [x] bleibt.");
+        assert_eq!(preview(), "Siehe die Doku und Bild, x bleibt.");
+    }
+
+    #[test]
+    fn a_joined_correction_reaches_the_working_orbi_once_and_is_never_an_approval() {
+        let app = test_app();
+        let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+        let bea = app.db.create_bot("Bea", None, "claude", None, None, false);
+        let (d, _, _) = app
+            .db
+            .create_delegation(&crate::db::NewDelegation {
+                from_bot: &ava.id,
+                to_bot: &bea.id,
+                origin: None,
+                parent_id: None,
+                root_id: None,
+                depth: 1,
+                brief: "Bau die Seite",
+                idempotency_key: "k",
+                turn_id: 5,
+                deadline: None,
+                say: None,
+                join: false,
+            })
+            .unwrap();
+        app.pretend_run(&bea.id);
+        app.with_run(&bea.id, |r| {
+            r.serving = Some(d.id);
+            r.request = "Bau die Seite".into();
+        });
+        assert_eq!(app.notes_for_serving(&bea.id), None);
+        assert!(app.db.add_correction(d.id, "Nimm Blau statt Rot", "sha-a"));
+        assert!(!app.db.add_correction(d.id, "Nimm Blau statt Rot", "sha-a"));
+        let note = app.notes_for_serving(&bea.id).expect("the note");
+        assert!(
+            note.contains("Nachtrag von Ava (keine Freigabe)") && note.contains("Nimm Blau"),
+            "{note}"
+        );
+        // Once only, and the view of the user shows that it was delivered.
+        assert_eq!(app.notes_for_serving(&bea.id), None);
+        let view = app.handoff_view(&app.db.delegation(d.id).unwrap());
+        assert_eq!(
+            view.note_label.as_deref(),
+            Some("Korrektur an Bea weitergegeben")
+        );
+        assert_eq!(view.notes.len(), 1);
+        assert!(view.notes[0].delivered);
+        // The words are not the user's: the request that covers an approval is unchanged.
+        assert_eq!(
+            app.current_request(&bea.id).as_deref(),
+            Some("Bau die Seite")
+        );
+    }
+
+    #[test]
+    fn a_check_image_stays_out_of_the_chat_even_as_a_copy_unless_shown() {
+        let dir = std::env::temp_dir().join(format!("orbitbot-check-{}", std::process::id()));
+        let app = test_app_in(dir.clone());
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let folder = app.attachment_dir(&bot.id);
+        std::fs::create_dir_all(&folder).unwrap();
+        // The Orbi took a picture; a copy of it (other name, same bytes) was uploaded before the
+        // hash was known to the server, so its SHA-1 is computed from the stored file.
+        let copy = |id: &str, name: &str, bytes: &[u8]| {
+            let stored = crate::attachments::stored_name(id, name);
+            std::fs::write(folder.join(stored), bytes).unwrap();
+            app.db
+                .add_attachment(id, &bot.id, name, "image/png", bytes.len() as i64)
+                .unwrap()
+        };
+        let check = copy("c1", "copy.png", b"picture-one");
+        let other = copy("c2", "result.png", b"picture-two");
+        app.db
+            .add_check_image(
+                &bot.id,
+                &crate::attachments::sha1_hex(b"picture-one"),
+                "screen",
+            )
+            .unwrap();
+        let (shown, kept) =
+            app.split_check_images(&bot.id, vec![check.clone(), other.clone()], false);
+        assert_eq!(
+            shown.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["c2"]
+        );
+        assert_eq!(
+            kept.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["c1"]
+        );
+        // Splitting records nothing: a `say` that is refused or held is sent again.
+        assert!(
+            !app.db
+                .has_check_image_step(&bot.id, &crate::attachments::sha1_hex(b"picture-one"))
+        );
+        // Only once its text went in are they parked: never released as a text; the row stays.
+        app.record_kept_check_images(&bot.id, &kept);
+        assert!(
+            app.db
+                .has_check_image_step(&bot.id, &crate::attachments::sha1_hex(b"picture-one"))
+        );
+        assert!(app.db.requests_with_held_says().is_empty());
+        assert!(app.db.attachment("c1").is_some());
+        // `--show`: the same picture goes to the chat.
+        let (shown, kept) = app.split_check_images(&bot.id, vec![check], true);
+        assert_eq!((shown.len(), kept.len()), (1, 0));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn old_copies_go_and_files_of_the_chat_stay() {
+        let dir = std::env::temp_dir().join(format!("orbitbot-copies-{}", std::process::id()));
+        let app = test_app_in(dir.clone());
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let folder = app.attachment_dir(&bot.id);
+        std::fs::create_dir_all(&folder).unwrap();
+        app.db
+            .add_attachment("chat1", &bot.id, "a.txt", "text/plain", 1)
+            .unwrap();
+        let chat = crate::attachments::stored_name("chat1", "a.txt");
+        let week = std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60);
+        for (name, old) in [
+            (chat.as_str(), true),
+            ("copy-old.txt", true),
+            ("copy-new.txt", false),
+        ] {
+            let file = std::fs::File::create(folder.join(name)).unwrap();
+            if old {
+                file.set_modified(week).unwrap();
+            }
+        }
+        assert_eq!(app.real_file_name(&chat), "a.txt");
+        assert_eq!(app.real_file_name("bericht.pdf"), "bericht.pdf");
+        std::fs::create_dir_all(folder.join("passed")).unwrap();
+        app.drop_old_copies();
+        assert!(folder.join("passed").exists(), "a fresh folder stays");
+        assert!(folder.join(&chat).exists() && folder.join("copy-new.txt").exists());
+        assert!(!folder.join("copy-old.txt").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_old_folder_of_the_chat_stays_and_cannot_go_out_as_a_draft() {
+        let dir = std::env::temp_dir().join(format!("orbitbot-folders-{}", std::process::id()));
+        let app = test_app_in(dir.clone());
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let folder = app.attachment_dir(&bot.id);
+        // A name with a dot must not make the entry look like another file.
+        app.db
+            .add_folder_attachment("fo1", &bot.id, "Projekt.v2", 3, 1)
+            .unwrap();
+        let week = std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60);
+        for name in ["fo1", "loose"] {
+            let tree = folder.join(name);
+            std::fs::create_dir_all(tree.join("Projekt.v2")).unwrap();
+            std::fs::write(tree.join("Projekt.v2/a.txt"), "abc").unwrap();
+            std::fs::File::open(&tree)
+                .unwrap()
+                .set_modified(week)
+                .unwrap();
+        }
+        app.drop_old_copies();
+        assert!(
+            folder.join("fo1/Projekt.v2/a.txt").exists(),
+            "the chat's folder stays"
+        );
+        assert!(!folder.join("loose").exists(), "an old copy goes");
+        let refused = app.draft_files(&bot.id, &["fo1".to_string()]).unwrap_err();
+        assert_eq!(refused.code, "draft_attachment_folder");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_group_answer_about_silence_is_silence() {
+        for text in [
+            "Alles gesagt, wir sind uns einig.",
+            "Das deckt sich. Ich habe nichts Neues beizutragen, deshalb schicke ich keine weitere Nachricht.",
+        ] {
+            assert!(nothing_to_say(text), "{text}");
+        }
+        for text in [
+            "Wir nehmen den Tiergarten, weil er am sichersten ist.",
+            "Sind wir uns einig?",
+            "Alles gesagt, @Theo bau jetzt die Seite.",
+        ] {
+            assert!(!nothing_to_say(text), "{text}");
+        }
+        for text in ["STILL", "**STILL**", "Dafür ist Theo da.\n\nSTILL"] {
+            assert!(crate::group::silent(text), "{text}");
+        }
+        assert!(!crate::group::silent("Das Wasser ist STILL und klar."));
+    }
+
+    #[test]
+    fn a_text_question_is_refused_once_and_only_to_the_user() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.pretend_run(&bot.id);
+        assert!(!app.refuses_question(&bot.id, "Fertig."));
+        assert!(app.refuses_question(&bot.id, "Noch nicht fertig. **Soll ich weitermachen?**"));
+        assert!(!app.refuses_question(&bot.id, "Noch nicht fertig. **Soll ich weitermachen?**"));
+        app.with_run(&bot.id, |run| run.group = Some("g".into()));
+        assert!(!app.refuses_question(&bot.id, "Kannst du das prüfen?"));
+    }
+
+    #[tokio::test]
+    async fn a_handoff_answer_after_the_waiting_request_was_cut_off_is_not_lost() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let waiting = {
+            let (app, bot) = (app.clone(), bot.clone());
+            tokio::spawn(async move {
+                app.handoff(&bot, "Login bei Beispiel", Duration::from_secs(30))
+                    .await
+            })
+        };
+        while lock(&app.waiters).is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let card = app.db.last_message(&bot.id, "bot").expect("handoff card");
+        waiting.abort();
+        let _ = waiting.await;
+        // The route finds no waiter, so the answer is queued as a normal user turn.
+        assert!(app.take_handoff(card.id).is_none());
+    }
+
+    #[test]
+    fn own_instructions_are_the_last_section_and_never_reach_an_orbi_folder() {
+        let dir =
+            std::env::temp_dir().join(format!("orbitbot-own-instructions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = test_app_in(dir.clone());
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.init_bot_files(&bot);
+        // The shared USER.md (written by the Orbis) is not the user's own field.
+        assert_eq!(app.instructions().unwrap(), "");
+        assert!(
+            !app.system_prompt(&bot, None, None)
+                .contains("Eigene Anweisungen")
+        );
+
+        app.set_instructions("Antworte immer in Reimen.").unwrap();
+        assert_eq!(app.instructions().unwrap(), "Antworte immer in Reimen.");
+        app.db
+            .put_task_note(
+                &bot.id,
+                &crate::db::TaskNote {
+                    goal: "Ziel".into(),
+                    done: "Erledigt".into(),
+                    next: "Weiter".into(),
+                    revision: 1,
+                    updated_at: 0,
+                },
+            )
+            .unwrap();
+        let system = app.system_prompt(&bot, None, None);
+        let section = system
+            .rfind("## Eigene Anweisungen von dem Nutzer")
+            .expect("section");
+        assert!(
+            system[section..]
+                .contains("<instructions>\nAntworte immer in Reimen.\n</instructions>")
+        );
+        assert!(
+            system.find("## Aktuelle Aufgabennotiz").unwrap() < section,
+            "the user's section comes last"
+        );
+
+        // Not in USER.md, and not reachable from the Orbi's own folder.
+        assert!(
+            !std::fs::read_to_string(app.user_file())
+                .unwrap()
+                .contains("Reimen")
+        );
+        assert!(!app.instructions_file().starts_with(app.bot_dir(&bot.id)));
+        app.copy_user_file(&bot.id);
+        assert!(!app.bot_dir(&bot.id).join("INSTRUCTIONS.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_card_update_raises_the_rev_and_a_refusal_changes_nothing() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let card = json!({ "kind": "block", "v": 1, "type": "grid", "rev": 1, "columns": ["a"], "rows": [["x"]] });
+        let m = app.add_card(&bot.id, card).unwrap();
+        let updated = app
+            .update_card(m.id, |c| {
+                c["rows"] = json!([["y"]]);
+                true
+            })
+            .unwrap();
+        assert_eq!(updated.card.as_ref().unwrap()["rev"], 2);
+        assert_eq!(updated.card.as_ref().unwrap()["rows"][0][0], "y");
+        assert!(app.update_card(m.id, |_| false).is_none());
+        assert_eq!(app.db.message(m.id).unwrap().card.unwrap()["rev"], 2);
+        let plain = app
+            .db
+            .add_message(&bot.id, "bot", "Hallo", None, false, None)
+            .unwrap();
+        assert!(app.update_card(plain.id, |_| true).is_none());
+    }
+}

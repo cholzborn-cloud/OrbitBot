@@ -1,0 +1,272 @@
+/* Orbis (Figma 03 and 04.06-04.08): menus, editors, dialogs, the right panel and the computer dialog.
+   Built from the base blocks (.pop, .dialog.small, .btn, .field, .toggle) in orbitbot.css. */
+
+/* ------------------------------------------------------------------ menus (03_01-03_04, 03_13d) */
+
+.oo-header { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 14px 4px; }
+.oo-menu { max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain; }
+.oo-explain { margin: 0; padding: 10px 14px 2px; color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); }
+.oo-header > span:last-child { display: flex; flex-direction: column; min-width: 0; }
+.oo-header b, .oo-header small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: var(--ls); }
+.oo-header b { font: var(--font-weight-medium) var(--text-sm)/var(--text-sm--line-height) var(--font); color: var(--foreground); }
+.oo-header small { margin: 0; padding: 0; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--muted); }
+
+/* ------------------------------------------------------------------ dialogs (03_10, 03_13a-c, 03_13h-i, 04.07, 04.16) */
+.oo-question .dialog-footer .btn.primary { min-width: 0; }
+.oo-from-to { display: flex; align-items: center; justify-content: center; gap: 10px; height: 48px; color: var(--text-sekundaer); }
+.oo-from-to > svg { width: 16px; height: 16px; }
+.oo-slot { flex: 1; }
+
+/* HeroUI Segments; only their place in the editor or panel is set here. */
+.oo-tabs { flex: none; }
+.oo-tabs:not(.large) { display: flex; width: 100%; }
+.oo-tabs.large, .oo-file-filter { align-self: center; width: fit-content; }
+
+/* The new pane slides in a little from the side its tab lies on. */
+@keyframes oo-from-right { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
+@keyframes oo-from-links { from { opacity: 0; transform: translateX(-12px); } to { opacity: 1; transform: none; } }
+.right[data-direction="forward"] .pane:not([hidden]) { animation: oo-from-right var(--orbit-dur-gleiten) var(--orbit-ease-out) both; }
+.right[data-direction="back"] .pane:not([hidden]) { animation: oo-from-links var(--orbit-dur-gleiten) var(--orbit-ease-out) both; }
+:root[data-motion="reduce"] .right .pane:not([hidden]) { animation: none; }
+
+/* ------------------------------------------------------------------ Orbi editor (03_08, 03_09, 03_13f, 03_13g) */
+.oo-form { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+:is(#orbiEditorAvatar, .oo-orbi-avatar) { display: grid; place-items: center; width: 112px; height: 112px; }
+.oo-shapes { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.oo-shapes > div { display: flex; gap: 4px; }
+.oo-shapes button { display: grid; place-items: center; width: 44px; height: 44px; border-radius: var(--radius-klein); transition: background-color var(--orbit-dur) var(--orbit-ease), transform var(--orbit-dur) var(--orbit-ease-spring); }
+.oo-shapes button > .orbi { opacity: var(--deckkraft-gedaempft); transition: opacity var(--orbit-dur) var(--orbit-ease); }
+.oo-shapes button:hover { background: var(--zustand-aktiv); }
+.oo-shapes button:hover > .orbi, .oo-shapes button.on > .orbi { opacity: 1; }
+.oo-shapes button.on { background: var(--zustand-ausgewaehlt); box-shadow: inset 0 0 0 1px var(--fokus-eingabe); }
+.oo-shapes button:active { transform: scale(.94); }
+.oo-colors { display: flex; align-items: center; justify-content: center; gap: 5px; height: 22px; }
+.oo-colors button { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; box-shadow: inset 0 0 0 2px transparent; transition: box-shadow var(--orbit-dur) var(--orbit-ease), transform var(--orbit-dur) var(--orbit-ease-spring); }
+.oo-colors button > i { width: 18px; height: 18px; border-radius: 50%; transition: transform var(--orbit-dur) var(--orbit-ease); }
+.oo-colors button:hover { transform: scale(1.08); }
+.oo-colors button.on { box-shadow: inset 0 0 0 2px var(--text-primaer); }
+.oo-colors button.on > i { transform: scale(.78); }
+.oo-color-rot { background: var(--orbi-rot-figur); } .oo-color-orange { background: var(--orbi-orange-figur); }
+.oo-color-gelborange { background: var(--orbi-gelborange-figur); } .oo-color-limette { background: var(--orbi-limette-figur); }
+.oo-color-gruen { background: var(--orbi-gruen-figur); } .oo-color-tuerkis { background: var(--orbi-tuerkis-figur); }
+.oo-color-himmel { background: var(--orbi-himmel-figur); } .oo-color-blau { background: var(--orbi-blau-figur); }
+.oo-color-indigo { background: var(--orbi-indigo-figur); } .oo-color-violett { background: var(--orbi-violett-figur); }
+.oo-color-fuchsia { background: var(--orbi-fuchsia-figur); } .oo-color-pink { background: var(--orbi-pink-figur); }
+.oo-color-braun { background: var(--orbi-braun-figur); } .oo-color-grau { background: var(--orbi-grau-figur); }
+
+.oo-customize { display: flex; flex-direction: column; gap: 18px; }
+.oo-customize[hidden], .oo-form[hidden] { display: none; }
+/* Look on the left, name and job on the right. Narrow windows stack them. */
+.oo-columns { display: grid; grid-template-columns: 276px minmax(0, 1fr); gap: 28px; align-items: start; }
+.oo-columns .oo-shapes { display: grid; grid-template-columns: repeat(5, 44px); }
+.oo-columns .oo-shapes > div { display: contents; } /* 15 figures: three full rows */
+.oo-columns > .oo-form { padding: 12px 0 18px; border-radius: var(--radius-karte); background: var(--flaeche-feld); }
+.oo-editor :is(.oo-shapes, .oo-colors) button:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 1px; }
+.oo-customize { min-width: 0; }
+.oo-columns .oo-colors { flex-wrap: wrap; height: auto; max-width: 190px; } /* 14 colours: two full rows */
+#orbiNameField { margin-bottom: -14px; } /* the reserved error line fills the normal gap */
+@media (max-width: 640px) { .oo-columns { grid-template-columns: minmax(0, 1fr); } }
+/* no reserved gap: the error line only takes room when it has text */
+.dialog.oo-editor > p.dialog-error { margin: -8px 0 0; }
+.dialog.oo-editor > p.dialog-error:empty { display: none; }
+.oo-name-error { display: block; min-height: 1.3em; } /* reserved: the dialog does not jump when the error appears */
+.dialog.oo-editor > p.dialog-hint[hidden] { display: none; }
+.oo-coordinator { overflow: hidden; border-radius: var(--radius-xl); background: var(--flaeche-flaeche); }
+.oo-coordinator-warning:not([hidden]) { display: flex; align-items: flex-start; gap: 7px; padding: 0 14px 12px; color: var(--status-braucht-dich-text); font: var(--t-klein); overflow-wrap: anywhere; }
+.oo-coordinator-warning svg { flex: none; margin-top: 2px; }
+.dialog .dialog-hint.is-error { color: var(--danger-soft-foreground); }
+.oo-two { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 12px; }
+.oo-switch { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 12px 14px; border-radius: var(--radius-xl); background: var(--flaeche-flaeche); }
+.oo-two .oo-switch { padding: 9px 14px; }
+.oo-switch > span { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.oo-switch b { font: var(--t-text-betont); letter-spacing: var(--ls); color: var(--text-primaer); }
+.oo-switch small { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+
+/* ------------------------------------------------------------------ group editor (03_11, 03_12, 03_13e) */
+/* Who is in the group so far, beside the heading, overlapping like the group's own picture in the sidebar */
+.oo-preview { display: flex; align-items: center; height: 20px; flex: 1; }
+.oo-preview:empty { display: none; }
+.oo-preview > span + span { margin-left: -5px; }
+.oo-member-heading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.oo-member-heading > b { font: var(--t-klein-mittel); }
+.oo-member-heading .dialog-hint { margin: 0; font: var(--t-klein); color: var(--text-sekundaer); }
+.checkbox-button-group.oo-members { gap: 2px; margin-top: -6px; padding: 0; max-height: 42dvh; background: transparent; overflow: auto; }
+.oo-members .oo-member {
+  flex: none; flex-direction: row; align-items: center; gap: 10px; min-height: 44px;
+  padding: 6px 36px 6px 10px; border: 0; border-radius: var(--radius-feld);
+  background: transparent; color: var(--text-primaer); text-align: left;
+}
+.oo-members .oo-member[data-selected="true"] { background: var(--zustand-ausgewaehlt); box-shadow: none; }
+.oo-members .oo-member:hover:not(:disabled) { background: var(--zustand-aktiv); }
+.oo-members .oo-member:is(:focus-visible, [data-focus-visible="true"]) { box-shadow: inset 0 0 0 2px var(--fokus-ring); }
+.oo-member > .checkbox-button-group__item-icon { width: 28px; height: 28px; }
+.oo-member .checkbox-button-group__item-icon svg { width: 28px; height: 28px; }
+.oo-member .checkbox-button-group__item-content { flex: 1; min-width: 0; gap: 1px; }
+.oo-member .checkbox-button-group__item-content :is(.description, .label) { display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.oo-member .description { font: var(--t-klein); color: var(--text-sekundaer); }
+.oo-member .checkbox-button-group__indicator { top: 50%; inset-inline-end: 12px; translate: 0 -50%; }
+.oo-group-editor .dialog-error:empty { display: none; }
+.oo-group-editor .fld > small:empty { display: none; } /* the name error line only takes room when it has text */
+
+/* ------------------------------------------------------------------ right panel (reference "rechtes-panel"): padding 12 16 14 */
+.right {
+  display: flex; flex-direction: column; gap: 12px; padding: 12px 16px 14px; overflow-y: auto;
+  border-left: 0; background: var(--flaeche-seitenleiste); scrollbar-width: thin;
+}
+/* Slide: the grid column (.app) animates 0 <-> --rw; the content keeps its final width, so nothing reflows or wraps. */
+.right { overflow-x: hidden; min-width: 0; visibility: hidden; transition: visibility 0s linear var(--orbit-dur-leiste); }
+body.panel .right { visibility: visible; transition-delay: 0s; }
+/* Narrow window (core/app.js sets body.panel-over when the chat would get too small): the panel floats over the chat instead of taking a column. */
+body.panel-over { --rcol: 0px; }
+body.panel-over .right { position: absolute; top: 0; right: 0; bottom: 0; z-index: 30; width: min(var(--rw), 94vw); box-shadow: inset 1px 0 0 var(--linie-fein), var(--schatten-menue); }
+body.panel-over .panel-resize { display: none; }
+/* The content fades in while the card opens (and out first when it closes); it is not moved, so nothing reflows. */
+.right > * { opacity: 0; transition: opacity var(--orbit-dur) var(--orbit-ease); }
+body.panel .right > * { opacity: 1; transition: opacity var(--orbit-dur-slow) var(--orbit-ease-out) calc(var(--orbit-dur) * .4); }
+.right > * { width: calc(min(var(--rw), 94vw) - 32px); flex-shrink: 0; }
+.right > #tabs { width: fit-content; }
+.oo-panel-header { display: flex; justify-content: flex-end; align-items: center; height: 36px; flex: none; }
+.oo-orbi-header { display: flex; flex-direction: column; align-items: center; gap: 12px; flex: none; margin: 0 0 4px; text-align: center; }
+.oo-orbi-follow { display: grid; width: 100%; justify-items: center; }
+.oo-orbi-header .edit { position: relative; display: grid; place-items: center; width: 104px; height: 104px; border-radius: var(--radius-karte); cursor: default; }
+.oo-orbi-header .edit:focus-visible { outline: 2px solid var(--fokus-ring); }
+/* Hover greys the drawn figure itself (a filter follows every form and movement), never a field around it. */
+.oo-edit-indicator { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; opacity: 0; pointer-events: none; transition: opacity var(--orbit-dur) var(--orbit-ease); }
+.oo-edit-indicator svg { width: 22px; height: 22px; filter: drop-shadow(0 0 1px rgb(0 0 0 / .7)) drop-shadow(0 0 2px rgb(0 0 0 / .5)); } /* stays readable in the gap between two group members */
+.oo-orbi-header .edit:is(:hover, :focus-visible) .oo-edit-indicator { opacity: 1; }
+#orbisPanelAvatar { display: grid; place-items: center; transition: filter var(--orbit-dur) var(--orbit-ease); }
+.oo-orbi-header .edit:is(:hover, :focus-visible) #orbisPanelAvatar { filter: grayscale(1) brightness(.55); }
+.oo-orbi-header h3 { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--t-seitentitel); letter-spacing: var(--ls); color: var(--text-primaer); }
+.oo-content { display: flex; flex-direction: column; flex: 1 0 auto; min-height: 0; margin-top: 8px; }
+.right .pane { display: flex; flex-direction: column; gap: 24px; }
+.right .pane[hidden] { display: none; }
+.right .pane:not([hidden]) { animation: orbit-fade-in var(--orbit-dur-slow) var(--orbit-ease-out) both; }
+.right .oo-overview { flex: 1 0 auto; }
+
+.oo-section { display: flex; flex-direction: column; gap: 8px; }
+.oo-section[hidden] { display: none; }
+.oo-section-header, .rt-section-header { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 4px; font: var(--t-klein-mittel); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+
+.oo-empty { padding: 0 8px; font: var(--t-text); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+
+/* List card: erhoeht, 1 px line, radius 16, 1 px inset, 1 px separators. */
+.right .oo-list { position: relative; display: flex; flex-direction: column; gap: 1px; padding: 1px; border-radius: var(--radius-karte); background: var(--linie-fein); }
+.right .oo-list > * { background: var(--flaeche-erhoeht); }
+.right .oo-list > :first-child { border-top-left-radius: 15px; border-top-right-radius: 15px; }
+.right .oo-list > :last-child { border-bottom-left-radius: 15px; border-bottom-right-radius: 15px; }
+
+.oo-row-text { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.oo-row-text b, .oo-row-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: var(--ls); }
+.oo-row-text b { font: var(--t-text); color: var(--text-primaer); }
+.oo-row-text small { font: var(--t-klein); color: var(--text-sekundaer); }
+
+.oo-dot { display: block; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--status-erfolg); }
+.oo-dot.off { background: var(--text-tertiaer); }
+.oo-dot.needs { background: var(--status-braucht-dich); }
+
+/* What belongs to the Orbi, one line each: its computer, your Mac, its memory. Same tiles and lines as in the settings. */
+.oo-lines { position: relative; overflow: hidden; border-radius: var(--radius-karte); background: var(--flaeche-erhoeht); }
+.oo-lines::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--linie-fein); border-radius: inherit; pointer-events: none; }
+.oo-line { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 12px; color: var(--text-primaer); text-align: left; }
+button.oo-line { transition: background-color var(--orbit-dur) var(--orbit-ease); }
+@media (hover: hover) { button.oo-line:hover { background: var(--zustand-aktiv); } }
+button.oo-line:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: -2px; border-radius: var(--radius-karte); }
+.oo-tile { display: grid; place-items: center; width: var(--karte-kachel); height: var(--karte-kachel); flex: none; border-radius: var(--radius-kachel-klein); box-shadow: inset 0 0 0 1px var(--linie-bedienelement-weich); color: var(--text-sekundaer); }
+.oo-line .oo-row-text { gap: 2px; }
+.oo-line .oo-row-text small { display: flex; align-items: center; gap: 6px; white-space: normal; }
+.oo-line .oo-row-text small.oo-mac-help { display: block; }
+.oo-mac-help:empty { display: none; }
+.oo-line-end { flex: none; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.oo-line > svg { flex: none; margin-left: -6px; color: var(--text-tertiaer); }
+
+/* Files: two columns at 300px, three when the panel is pulled wider. */
+.oo-file-filter.segment { width: 100%; }
+.oo-file-filter .segment__item { flex: 1 0 auto; width: auto; padding-inline: 6px; }
+.oo-file-tools { display: flex; align-items: center; gap: 2px; }
+.oo-file-tools > button, .oo-file-delete { display: inline-flex; gap: 5px; justify-content: center; align-items: center; height: 30px; min-width: 30px; border-radius: var(--radius-klein); color: var(--text-sekundaer); font: var(--t-klein); }
+#orbFileSort { padding-inline: 8px; font-weight: 550; color: var(--text-primaer); }
+#orbFileDirection[data-desc="true"] svg { transform: rotate(180deg); }
+#orbFileView { margin-left: auto; }
+.oo-file-tools > button:is(:hover, [aria-expanded="true"]) { background: var(--zustand-aktiv); color: var(--text-primaer); }
+.oo-files { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(126px, 100%), 1fr)); gap: 12px 10px; }
+.oo-files > .oo-empty { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px; padding: 30px 12px; }
+.oo-file { position: relative; min-width: 0; }
+.oo-file-body { display: flex; flex-direction: column; align-items: stretch; width: 100%; gap: 7px; color: var(--text-primaer); text-align: left; border-radius: var(--radius-klein); }
+.oo-file-image { position: relative; width: 100%; aspect-ratio: 1.35; overflow: hidden; border-radius: var(--radius-karte); flex: none; }
+.oo-file-image::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--linie-fein); pointer-events: none; }
+button.oo-file-body:hover .oo-file-image::after { box-shadow: inset 0 0 0 2px var(--fokus-eingabe); }
+.oo-file-text { display: flex; flex-direction: column; gap: 2px; padding-inline: 4px; min-width: 0; }
+.oo-file-text b { display: flex; font: var(--t-text-betont); }
+.oo-file-text b span, .oo-file-text small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: var(--ls); }
+.oo-file-text small { font: var(--t-klein); color: var(--text-sekundaer); }
+.oo-file-delete { position: absolute; top: 6px; right: 6px; background: var(--flaeche-erhoeht); box-shadow: 0 1px 5px var(--linie-fein); }
+.oo-file-delete:is(:hover, :focus-visible) { color: var(--danger); }
+:is(.oo-file, .oo-file-tools) button:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 1px; }
+@media (hover: hover) {
+  .oo-file:not(:hover, :focus-within) .oo-file-delete { opacity: 0; pointer-events: none; }
+}
+.oo-files[data-view="list"] { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.oo-files[data-view="list"] .oo-file-body { flex-direction: row; align-items: center; gap: 10px; padding: 7px 44px 7px 6px; }
+.oo-files[data-view="list"] .oo-file:hover .oo-file-body { background: var(--zustand-aktiv); }
+.oo-files[data-view="list"] .oo-file-image { width: 46px; height: 48px; border-radius: var(--radius-klein); }
+.oo-files[data-view="list"] .oo-file-text { flex: 1; padding: 0; }
+.oo-files[data-view="list"] .oo-file-delete { top: calc(50% - 15px); box-shadow: none; background: transparent; }
+
+.right.page-opened { overflow: hidden; }
+/* Erinnerungen page: lies over the whole panel and slides in from the right; the Übersicht behind it
+   moves a little to the left and dims, like a pushed page in a Mac sidebar. */
+.oo-page {
+  position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; padding: 0 16px 30px;
+  background: var(--flaeche-seitenleiste); transform: translateX(100%); visibility: hidden;
+  transition: transform var(--orbit-dur-gleiten) var(--orbit-ease-out), visibility 0s linear var(--orbit-dur-gleiten);
+}
+.right.page-opened .oo-page { transform: none; visibility: visible; transition: transform var(--orbit-dur-gleiten) var(--orbit-ease-out), visibility 0s; }
+.right > .oo-page { width: auto; }
+.right.page-anim > :not(.oo-page) { transition: transform var(--orbit-dur-gleiten) var(--orbit-ease-out), opacity var(--orbit-dur-gleiten) var(--orbit-ease-out); }
+.right.page-opened > :not(.oo-page) { transform: translateX(-24%); opacity: 0; }
+.oo-page-header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; height: 52px; flex: none; margin: 0 -16px; padding: 0 16px; background: var(--flaeche-seitenleiste); }
+.oo-page-header > .round { margin-left: -6px; }
+.oo-page-header h4 { font: var(--t-chat-betont); letter-spacing: var(--ls); color: var(--text-primaer); }
+:root[data-motion="reduce"] .oo-page, :root[data-motion="reduce"] .right.page-anim > :not(.oo-page) { transition: none; }
+.oo-entry { display: flex; flex-direction: column; gap: 1px; padding: 10px 16px; }
+.oo-entry b { font: var(--t-text); letter-spacing: var(--ls); color: var(--text-primaer); overflow-wrap: anywhere; }
+.oo-entry small { font: var(--t-mini); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.oo-footnote { padding: 0 8px; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-tertiaer); }
+
+/* ------------------------------------------------------------------ computer dialog (04.06, 04.08) */
+
+.oo-computer-content { display: flex; flex-direction: column; gap: 14px; }
+:is(#orbisComputerType, .oo-computer-kind) { height: 38px; }
+:is(#orbisComputerType, .oo-computer-kind) > button { height: 32px; }
+:is(#orbisComputerType, .oo-computer-kind) > button.on { box-shadow: 0 1px 3px rgba(0, 0, 0, .35); }
+:is(#screen, .oo-screen).oo-screen { position: relative; min-height: 0; margin: 0; display: grid; place-items: center; /* As large as fits in the window, in the computer's own shape. */ width: min(calc(96vw - 56px), calc((92vh - 170px) * var(--pc-ratio, 1.6))); aspect-ratio: var(--pc-ratio, 1.6); height: auto; overflow: hidden; border-radius: var(--radius-zeile); background: var(--flaeche-hintergrund); }
+/* The edge of the screen lies over the picture, so a white page and a dark desktop both end cleanly. */
+:is(#screen, .oo-screen).oo-screen::after { content: ""; position: absolute; inset: 0; z-index: 2; border: 1px solid var(--linie-fein); border-radius: inherit; pointer-events: none; }
+:is(#screen, .oo-screen).oo-screen[data-state="live"] { background: #0a0a0a; }
+.oo-vnc { position: absolute; inset: 0; }
+.oo-vnc canvas { display: block; max-width: 100%; margin: auto; }
+.oo-connect { position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.oo-none { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; padding: 0 24px; }
+.oo-none small { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+
+.oo-computer-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px 16px; width: 0; min-width: 100%; } /* as wide as the screen above it, never wider */
+.oo-computer-words { display: flex; flex-direction: column; gap: 2px; flex: 1 1 220px; min-width: 0; }
+.oo-status { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.oo-status > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oo-computer-buttons { display: flex; align-items: center; gap: 8px; flex: none; }
+
+:root[data-motion="reduce"] .right .pane, :root[data-motion="reduce"] .oo-editor * { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="allow"]) .right .pane, :root:not([data-motion="allow"]) .oo-editor * { animation: none !important; transition: none !important; }
+}
+
+/* The panel of a group: no tabs (an Orbi's overview and library are not a group's), just its members and an edit button. */
+.right.group-panel #tabs { display: none; }
+.oo-group { display: flex; flex-direction: column; gap: 14px; }
+.oo-group[hidden] { display: none; }
+.oo-group-row { min-height: 48px; padding: 8px 16px; }
+.oo-group > .btn { align-self: flex-start; }
+
+.oo-takeover-help { margin: 0 0 0 16px; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-tertiaer); } /* under the words of the status, past its dot */
+.oo-computer-words .oo-status { font: var(--t-text-betont); color: var(--text-primaer); }
+.oo-takeover-help:empty { display: none; }

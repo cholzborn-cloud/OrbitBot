@@ -1,0 +1,53 @@
+/* Segment (HeroUI Pro, ADR 19), core/segment.js. Values measured on the live HeroUI docs, drawn with
+   the theme variables of tokens.css. One indicator sits behind the chosen item and glides to the next
+   (translate, width, height). States follow React Aria data attributes so the gallery can force them. */
+.segment {
+  position: relative; display: inline-flex; align-items: center; padding: var(--spacing);
+  border-radius: var(--segment-radius, var(--radius-bedien)); background-color: var(--default);
+}
+.segment--sm { --segment-radius: var(--radius-bedien); padding: calc(var(--spacing) * .5); }
+.segment--ghost { padding: 0; background-color: transparent; }
+
+.segment__item {
+  position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; gap: calc(var(--spacing) * 1.5);
+  width: 100%; height: calc(var(--spacing) * 8); margin: 0; padding: 0 calc(var(--spacing) * 4); border: 0; border-radius: calc(var(--segment-radius, var(--radius-bedien)) - 4px);
+  background: transparent; color: var(--muted); font: var(--font-weight-medium) var(--text-sm)/var(--text-sm--line-height) var(--font);
+  text-align: center; white-space: nowrap; cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent; user-select: none;
+  transition: color .15s var(--ease-smooth), background-color .15s var(--ease-smooth), box-shadow .15s var(--ease-out), opacity .15s var(--ease-smooth);
+}
+.segment__item--sm { height: calc(var(--spacing) * 7); padding-inline: calc(var(--spacing) * 2.5); font-size: var(--text-xs); line-height: var(--text-xs--line-height); }
+.segment__item--md { height: calc(var(--spacing) * 8); padding-inline: calc(var(--spacing) * 4); }
+.segment__item--lg { height: calc(var(--spacing) * 10); padding-inline: calc(var(--spacing) * 5); }
+.segment__item svg { width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); flex-shrink: 0; }
+.segment__item[data-selected="true"] { color: var(--segment-foreground); }
+.segment__item--ghost[data-selected="true"] { color: var(--accent-foreground); }
+@media (hover: hover) {
+  .segment__item:not([data-selected="true"]):not([data-disabled="true"]):hover { opacity: .7; }
+}
+.segment__item[data-hovered="true"]:not([data-selected="true"]):not([data-disabled="true"]) { opacity: .7; }
+.segment__item:focus-visible, .segment__item[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.segment__item:disabled, .segment__item[data-disabled="true"], .segment__item[aria-disabled="true"] { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none; }
+
+.segment__indicator {
+  position: absolute; top: 0; left: 0; z-index: -1; display: block; width: 100%; height: 100%;
+  border-radius: calc(var(--segment-radius, var(--radius-bedien)) - 4px); background-color: var(--segment); box-shadow: var(--surface-shadow);
+  transition: translate .25s var(--ease-out-fluid), width .25s var(--ease-out-fluid), height .25s var(--ease-out-fluid);
+}
+.segment__indicator--ghost { background-color: var(--accent); box-shadow: none; }
+
+/* Optional divider at the start of an item; hidden on the first item and next to the chosen one. */
+.segment__separator {
+  position: absolute; top: 25%; inset-inline-start: 0; width: 1px; height: 50%; border-radius: 4px; pointer-events: none;
+  background-color: color-mix(in oklab, var(--muted) 25%, transparent); transition: opacity .15s var(--ease-smooth);
+}
+.segment__item:first-of-type > .segment__separator { display: none; }
+.segment__item[data-selected="true"] .segment__separator, .segment__item[data-selected="true"] + .segment__item .segment__separator { opacity: 0; }
+
+/* A tablist segment is also matched by core/slider.js, which injects its own glider: the segment has one already. */
+.segment > .tab-slider { display: none; }
+
+[data-reduce-motion="true"] :is(.segment__item, .segment__indicator, .segment__separator) { transition-property: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="allow"]) :is(.segment__item, .segment__indicator, .segment__separator) { transition-property: none; }
+}
+html[data-motion="reduce"] :is(.segment__item, .segment__indicator, .segment__separator) { transition-property: none; }

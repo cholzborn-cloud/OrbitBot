@@ -1,0 +1,62 @@
+/* HeroUI Chat Attachment (ADR 19): compact file previews in messages and in the composer.
+   [data-variant="media"]: a 64 px square thumbnail (image / video), name on hover;
+   [data-variant="file"]: a 64 px high card with a format icon, name and size. Values measured on the
+   live HeroUI docs. OrbitBot adds two upload states the composer needs: [data-pending="true"]
+   (spinner instead of the icon) and [data-invalid="true"] (danger border, error as the size line).
+   Built by core/chat-attachment.js. */
+.chat-attachment {
+  position: relative; flex-shrink: 0; border: 1px solid var(--linie-fein); border-radius: var(--radius-blase-antwort); /* the hairline of every chat card; a file chip is one step smaller than a card */
+  background-color: var(--flaeche-erhoeht); color: var(--foreground); outline: none; text-decoration: none;
+}
+.chat-attachment[data-variant="media"] { width: calc(var(--spacing) * 16); height: calc(var(--spacing) * 16); overflow: hidden; }
+.chat-attachment[data-variant="file"] {
+  display: flex; align-items: center; gap: calc(var(--spacing) * 2.5); height: calc(var(--spacing) * 16); max-width: calc(var(--spacing) * 64);
+  padding-inline: calc(var(--spacing) * 3);
+}
+:is(a, button).chat-attachment { cursor: var(--cursor-interactive); font: inherit; text-align: start; -webkit-tap-highlight-color: transparent; }
+:is(a, button).chat-attachment:focus-visible, .chat-attachment[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.chat-attachment[data-invalid="true"] { border-color: color-mix(in oklab, var(--danger) 30%, transparent); }
+
+.chat-attachment__preview { display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.chat-attachment[data-variant="media"] .chat-attachment__preview { width: 100%; height: 100%; background-color: var(--default); }
+.chat-attachment[data-variant="file"] .chat-attachment__preview { flex-shrink: 0; width: auto; height: auto; color: var(--muted); }
+.chat-attachment__preview-image, .chat-attachment__preview-video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.chat-attachment__icon { display: inline-flex; align-items: center; justify-content: center; }
+.chat-attachment__icon svg { width: calc(var(--spacing) * 5); height: calc(var(--spacing) * 5); }
+.chat-attachment[data-invalid="true"] .chat-attachment__preview { color: var(--danger); }
+
+.chat-attachment[data-variant="file"] > .chat-attachment__info { display: flex; flex: 1 1 0%; flex-direction: column; justify-content: center; gap: calc(var(--spacing) * .5); min-width: 0; }
+.chat-attachment[data-variant="media"] > .chat-attachment__info {
+  position: absolute; inset-inline: 0; bottom: 0; padding: calc(var(--spacing) * 5) calc(var(--spacing) * 1.5) var(--spacing);
+  background-image: linear-gradient(to top, color-mix(in oklab, var(--black) 75%, transparent), transparent);
+  opacity: 0; pointer-events: none; transition: opacity .15s cubic-bezier(.4, 0, .2, 1);
+}
+.chat-attachment[data-variant="media"]:is(:hover, :focus-within, [data-hovered="true"]) > .chat-attachment__info { opacity: 1; }
+.chat-attachment__name { display: block; min-width: 0; overflow: hidden; font-size: var(--text-sm); line-height: var(--text-sm--line-height); text-overflow: ellipsis; white-space: nowrap; }
+.chat-attachment[data-variant="file"] .chat-attachment__name { color: var(--foreground); font-weight: var(--font-weight-medium); }
+.chat-attachment[data-variant="media"] .chat-attachment__name { color: var(--white); font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: var(--font-weight-medium); }
+.chat-attachment__size { display: block; overflow: hidden; color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.chat-attachment[data-variant="media"] .chat-attachment__size { display: none; }
+.chat-attachment[data-invalid="true"] .chat-attachment__size { color: var(--danger); }
+
+/* Remove: THE small X (.close.small); on a picture it needs its disc to be seen. */
+.chat-attachment[data-variant="media"] .chat-attachment__remove {
+  position: absolute; top: calc(var(--spacing) * 1); inset-inline-end: calc(var(--spacing) * 1); background: var(--surface); color: var(--foreground); box-shadow: var(--overlay-shadow);
+  transition: opacity .15s cubic-bezier(.4, 0, .2, 1);
+}
+@media (hover: hover) {
+  .chat-attachment[data-variant="media"] .chat-attachment__remove { opacity: 0; }
+  .chat-attachment[data-variant="media"]:is(:hover, :focus-within, [data-hovered="true"]) .chat-attachment__remove { opacity: 1; }
+}
+
+/* Upload in progress (OrbitBot): a spinner in place of the preview. */
+.chat-attachment__spinner { display: inline-flex; width: calc(var(--spacing) * 5); height: calc(var(--spacing) * 5); color: var(--muted); }
+.chat-attachment[data-variant="media"] .chat-attachment__spinner { position: absolute; inset: 0; margin: auto; color: var(--white); filter: drop-shadow(0 0 2px rgb(0 0 0 / .5)); }
+
+.chat-attachment-group { display: flex; flex-wrap: wrap; align-items: flex-start; gap: calc(var(--spacing) * 2); }
+.chat-attachment-group:empty { display: none; }
+@keyframes chat-attachment-in { from { opacity: 0; transform: scale(.96); } }
+.chat-attachment[data-entering="true"] { animation: chat-attachment-in .2s var(--ease-out) both; transform-origin: left center; }
+.chat-attachment-input__file-input { display: none; }
+
+[data-reduce-motion="true"] :is(.chat-attachment, .chat-attachment__info, .chat-attachment__remove) { transition: none !important; animation: none !important; }

@@ -1,0 +1,334 @@
+/* Settings (Figma 05 "Einstellungen"): a full-window screen with its own navigation card.
+   Sizes come from the Figma frame JSON; colours are Figma variables. z 44 keeps the
+   Fensterleiste pill (45) on top, dialogs (.modal, 50) cover both. */
+.st-window {
+  position: fixed; inset: 0; z-index: 44; display: grid;
+  grid-template-columns: var(--sbw, 336px) minmax(0, 1fr);
+  background: var(--flaeche-hintergrund); color: var(--text-primaer);
+  visibility: hidden; opacity: 0; pointer-events: none;
+  transition: opacity var(--orbit-dur) var(--orbit-ease-out), visibility 0s var(--orbit-dur);
+}
+.st-window:focus { outline: none; }
+.st-resize { left: calc(var(--sbw, 336px) - 8px - 5px); }
+.st-window.open { visibility: visible; opacity: 1; pointer-events: auto; transition-delay: 0s; }
+html[data-motion="reduce"] .st-window, .st-window[data-restoring-language] { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="allow"]) .st-window { transition: none; }
+}
+
+/* Navigation card: same place, width and corners as the sidebar card; rows fit inside it. */
+.st-card {
+  position: relative; min-height: 0; margin: var(--pille-platz) var(--fenster-rand) var(--fenster-rand); overflow: hidden;
+  background: var(--flaeche-seitenleiste); border-radius: var(--radius-seitenleiste); box-shadow: var(--schatten-karte-leise);  /* same as the chat sidebar card */
+}
+.st-card::after { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none; border: 1px solid var(--linie-fein); border-radius: inherit; }
+.st-nav {
+  display: flex; flex-direction: column; gap: 4px; width: 100%; height: 100%;
+  padding: 12px 12px 14px; overflow-y: auto; scrollbar-width: none;
+}
+.st-nav-gap { flex: none; height: 0; }
+.st-nav-gap.small { height: 4px; }
+.st-nav button { flex: none; display: flex; align-items: center; width: 100%; text-align: left; color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls); transition: background-color var(--orbit-dur) var(--orbit-ease), color var(--orbit-dur) var(--orbit-ease); }
+.st-nav button > svg { width: 16px; height: 16px; flex: none; color: var(--text-sekundaer); }
+.st-nav button:hover { background: var(--zustand-hover); color: var(--text-primaer); }
+.st-nav button:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: -2px; }
+.st-nav button:focus:not(:focus-visible) { outline: none; }
+.st-back, .st-nav-group button { height: 36px; padding: 0 10px; border-radius: var(--radius-klein); }
+.st-back { gap: 8px; }
+.st-nav-group { flex: none; }
+.st-nav-group .group-title { display: flex; align-items: center; height: 30px; padding: 0 10px; color: var(--text-sekundaer); }
+.st-content [data-memory-bot]:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: -2px; }
+.st-nav-group button { gap: 10px; margin-bottom: 2px; }
+@media (max-height: 760px) {
+  .st-nav { gap: 2px; padding-block: 6px; }
+  .st-nav .st-profile { height: 52px; }
+  .st-nav-group .group-title { height: 25px; }
+  .st-nav-group button { height: 32px; }
+}
+.st-nav button[aria-current="page"] { background: var(--zustand-ausgewaehlt); color: var(--text-primaer); font: var(--t-text-betont); }
+.st-profile { height: 68px; gap: 12px; padding: 12px; border-radius: var(--radius-karte); }
+.st-profile .avatar-circle.large:not([data-color]) { background: var(--zustand-ausgewaehlt); }
+.st-profile .avatar-circle.large { font: var(--t-titel); letter-spacing: var(--ls); }
+.st-profile-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.st-profile-text b { font: var(--t-chat-betont); letter-spacing: var(--ls); color: var(--text-primaer); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-profile-text small { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.st-nav .st-profile[aria-current="page"] { font: var(--t-text); }
+
+/* Content: 640 wide, centred in the area right of the card; 56 above the title, 22 between blocks. */
+.st-scroll { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; scroll-padding-top: 40px; }
+.st-content { display: flex; flex-direction: column; gap: 28px; width: min(var(--raster-einstellungen-inhalt), calc(100% - 48px)); margin: 0 auto; padding: 56px 0 64px; }
+.st-content { container-type: inline-size; }
+.st-content > .st-link { align-self: flex-start; }
+.st-title { display: flex; align-items: center; gap: 24px; }
+.st-title > div { flex: 1; min-width: 0; }
+.st-title h1 { font: var(--t-seitentitel); letter-spacing: var(--ls); color: var(--text-primaer); }
+.st-title p { max-width: 56ch; margin: 4px 0 0; font: var(--t-text); letter-spacing: var(--ls); color: var(--text-sekundaer); text-wrap: pretty; }
+.st-title > .btn { flex: none; }
+.st-groups { display: flex; flex-direction: column; gap: 28px; }
+.st-section { display: flex; flex-direction: column; gap: 8px; scroll-margin-top: 24px; }
+.st-section > h2 { font: var(--t-klein-mittel); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.st-load { padding: 22px 16px; color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); }
+.st-load { display: flex; align-items: center; gap: 8px; }
+.st-hint-text { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+
+/* Rows inside a .card. content-box keeps Figma's separate 1 px separators: 44 one line, 64 two lines. */
+.st-row { box-sizing: content-box; display: flex; align-items: center; gap: 12px; min-height: 32px; padding: 12px 16px; text-align: left; color: var(--text-primaer); }
+.st-row > svg:last-child, button.st-row > .st-end > svg { color: var(--text-tertiaer); } /* the arrow of a row that opens something */
+
+.st-row.h58 { min-height: 34px; }
+.st-row > svg { width: 16px; height: 16px; flex: none; color: var(--text-sekundaer); }
+/* What a row is about stands on a tile, as on the cards in the chat. */
+.st-row > svg:first-child:not(:only-child) { box-sizing: border-box; width: var(--karte-kachel); height: var(--karte-kachel); padding: 8px; border-radius: var(--radius-kachel-klein); box-shadow: inset 0 0 0 1px var(--linie-bedienelement-weich); }
+.st-row:has(> svg:first-child):not(.small) { min-height: 36px; }
+.st-share { display: block; height: 4px; margin-top: 6px; border-radius: 2px; background: var(--default); overflow: hidden; }
+.st-share > i { display: block; width: var(--w); height: 100%; border-radius: inherit; background: var(--c, var(--accent-app)); transform-origin: 0 50%; animation: st-share calc(var(--orbit-dur-gleiten) * 1.8) var(--orbit-ease-out) calc(0ms - var(--age, 0ms)) backwards; }
+@keyframes st-share { from { transform: scaleX(0); } }
+/* A row that is a button is as wide as its card, padding included, or its arrow falls out on the right. */
+button.st-row { box-sizing: border-box; width: 100%; min-height: 56px; }
+button.st-row:has(> svg:first-child):not(.small) { min-height: 60px; }
+button.st-row, a.st-row { transition: background-color var(--orbit-dur) var(--orbit-ease); }
+button.st-row:hover, a.st-row:hover { background: var(--zustand-aktiv); }
+button.st-row:disabled { opacity: var(--deckkraft-deaktiviert); }
+.st-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.st-text > b { font: var(--t-text); letter-spacing: var(--ls); color: var(--text-primaer); overflow-wrap: anywhere; }
+.st-text > small { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); overflow-wrap: anywhere; }
+.st-end { display: flex; align-items: center; gap: 8px; flex: none; max-width: 70%; }
+.st-value { font: var(--t-chat); letter-spacing: var(--ls); color: var(--text-sekundaer); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-value.small { font: var(--t-text); }
+
+/* Controls */
+/* --w is the pills' width when there is room; in a narrow window they shrink together instead of running out of the card. */
+.segment.st-pills { min-width: 0; max-width: 100%; }
+.segment.st-pills > .segment__item { width: var(--w, auto); min-width: 0; padding-inline: 0; }
+/* MAINT-10: every single-line field and select at the right end of a row has one width, one height (36) and
+   right-aligned text. Whole-form fields (rule form, key fields, textareas, search) are not row fields. */
+.st-window { --st-field-width: 232px; }
+.st-end > .field { width: var(--st-field-width); }
+.st-end > .field { height: 36px; text-align: right; text-overflow: ellipsis; }
+.st-end > .field::placeholder { text-align: right; }
+.st-allowed { display: inline-flex; align-items: center; gap: 6px; color: var(--status-erfolg); font: var(--t-text-betont); letter-spacing: var(--ls); }
+.st-allowed > svg { width: 16px; height: 16px; }
+
+/* Notice (Sicherheit) and error band (plugin detail) */
+.st-hint { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-radius: var(--radius-karte); background: var(--zustand-ausgewaehlt); color: var(--text-primaer); font: var(--t-text); letter-spacing: var(--ls); }
+.st-hint > svg { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--text-sekundaer); }
+.st-error { display: flex; align-items: center; gap: 12px; min-height: 20px; padding: 12px 16px; border-radius: var(--radius-karte); background: var(--status-gefahr-weich); color: var(--status-gefahr-text); font: var(--t-text); letter-spacing: var(--ls); }
+.st-error > span { flex: 1; min-width: 0; color: var(--text-primaer); overflow-wrap: anywhere; }
+.st-error > svg { width: 16px; height: 16px; flex: none; }
+
+/* Personalisierung: shared instructions */
+.st-instructions { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; }
+.st-instructions textarea {
+  display: block; width: 100%; height: clamp(128px, 19dvh, 240px); padding: 12px 14px; border: 0; outline: 0; resize: none;
+  border-radius: var(--radius-feld); background: var(--flaeche-feld); box-shadow: inset 0 0 0 1px var(--field-border); color: var(--text-primaer); font: var(--t-chat); letter-spacing: var(--ls);
+}
+.st-instructions textarea::placeholder { color: var(--text-tertiaer); }
+.st-instructions textarea:focus { box-shadow: inset 0 0 0 1px var(--fokus-eingabe); }
+.st-footer { display: flex; align-items: center; gap: 8px; }
+.st-footer > small { flex: 1; min-width: 0; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+
+/* Profil */
+.st-profile-header { display: flex; align-items: center; gap: 18px; padding: 20px; background: color-mix(in oklab, var(--avatar-color, var(--avatar-blau)) 11%, var(--surface)); border-bottom: 1px solid var(--linie-fein); }
+.st-profile-header .avatar-circle { width: 92px; height: 92px; flex: none; background: var(--default); font: var(--t-anzeige); letter-spacing: -.015em; }
+.st-profile-intro { display: grid; min-width: 0; flex: 1; gap: 4px; }
+.st-profile-intro b { display: block; font: var(--t-seitentitel); letter-spacing: var(--ls); }
+.st-profile-intro small { font: var(--t-text); color: var(--text-sekundaer); overflow-wrap: anywhere; }
+.st-profile-look { display: grid; justify-items: center; gap: 14px; }
+@container (max-width: 530px) {
+  .st-title { flex-wrap: wrap; gap: 12px; }
+  .st-title > div { flex-basis: 100%; }
+  .st-profile-header, .st-usage-header, .st-row, .st-footer { flex-wrap: wrap; }
+  .st-profile-look { width: 100%; }
+  .st-row .st-text { min-width: min(100%, 110px); }
+  .st-row .st-end { max-width: 100%; margin-left: auto; }
+  .st-usage-header > span { order: 1; flex-basis: 100%; }
+}
+
+/* Nutzung */
+.st-usage { display: flex; flex-direction: column; gap: 16px; padding: 16px 18px; }
+.st-usage-header { display: flex; align-items: center; gap: 8px; }
+.st-usage-header > span { flex: 1; text-align: right; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); white-space: nowrap; }
+.st-numbers { display: grid; grid-template-columns: repeat(2, max-content); gap: 12px 48px; } /* Nutzung: the costs, then the number of tasks */
+.st-numbers > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.st-numbers small { font: var(--t-mini); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.st-numbers b { font: var(--t-kennzahl); color: var(--text-primaer); white-space: nowrap; }
+.st-chart { position: relative; height: 152px; }
+.st-axis { position: absolute; left: 0; width: 34px; font: var(--t-mini); letter-spacing: var(--ls); color: var(--text-tertiaer); white-space: nowrap; }
+.st-line { position: absolute; left: 40px; right: 0; height: 1px; background: var(--linie-fein); }
+.st-pillars { position: absolute; left: 40px; right: 0; top: 0; height: 130px; display: grid; grid-template-columns: repeat(var(--n), 1fr); align-items: end; }
+.st-pillar { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 1px; height: 100%; }
+.st-pillar > i { display: block; width: var(--b, 30px); border-radius: 3px; background: var(--c); }
+.st-pillar > i.thin { border-radius: 2px; }
+.st-pillar:hover > i { filter: brightness(1.08); }
+.st-days { position: absolute; left: 40px; right: 0; top: 138px; display: grid; grid-template-columns: repeat(var(--n), 1fr); font: var(--t-mini); letter-spacing: var(--ls); color: var(--text-tertiaer); text-align: center; white-space: nowrap; }
+.st-days > span { min-width: 0; }
+.st-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.st-legend > span { display: inline-flex; align-items: center; gap: 6px; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.st-legend i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+.st-logo { display: grid; place-items: center; width: var(--karte-kachel); height: var(--karte-kachel); flex: none; border-radius: var(--radius-kachel-klein); box-shadow: inset 0 0 0 1px var(--linie-bedienelement-weich); color: var(--c, var(--text-primaer)); font: var(--t-titel); }
+.st-logo > svg { width: 22px; height: 22px; }
+.st-row > .orbi { flex: none; margin-inline: 3px; } /* as wide as a tile */
+
+/* Arbeitsumgebung: one card per program */
+.st-program .st-row { min-height: 48px; }
+.st-program .st-end { gap: 12px; }
+.st-program .st-text > b { font: var(--t-text-betont); }
+.st-check { display: grid; place-items: center; width: 20px; height: 20px; flex: none; border-radius: 50%; background: var(--text-primaer); color: var(--flaeche-hintergrund); }
+.st-check > svg { width: 16px; height: 16px; }
+
+/* Sicherheit */
+
+/* Freigaben: the default for new Orbis. The chosen row lies in a grey box, as the chosen product of a card does. */
+.st-modes { padding: 6px; gap: 2px; isolation: isolate; }
+.st-mode { position: relative; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px 8px 10px; border-radius: calc(var(--radius-karte) - 6px); text-align: left; color: var(--text-primaer); }
+.st-mode::before { content: ''; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: var(--default); opacity: 0; }
+.st-mode[aria-checked="true"]::before { opacity: 1; }
+@media (hover: hover) { .st-mode[aria-checked="false"]:hover::before { opacity: .5; } }
+.st-mode > svg { flex: none; width: 18px; height: 18px; margin-inline: 9px; color: var(--text-sekundaer); transition: color var(--orbit-dur) var(--orbit-ease); }
+.st-mode[aria-checked="true"] > svg { color: var(--text-primaer); }
+.st-mode[aria-checked="true"] .st-text > b { font: var(--t-text-betont); }
+.st-mode__check { display: grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--linie-bedienelement); color: transparent; }
+.st-mode[aria-checked="true"] .st-mode__check { background: var(--karte-primaer); box-shadow: none; color: var(--karte-auf-primaer); }
+/* Exceptions: rows, then the field for an app as the last row of the same card, then what one click adds. */
+.st-rule-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px; border-top: 1px solid var(--linie-fein); }
+.st-row.st-rule { flex-wrap: nowrap; }
+.st-rule .st-text { min-width: 0; }
+.st-rule .btn > svg { display: none; }
+@container (max-width: 530px) { /* narrow: the bin alone, its name stays for screen readers */
+  .st-rule .btn { width: 36px; padding: 0; }
+  .st-rule .btn > svg { display: block; }
+  .st-rule .btn > span { display: none; }
+}
+.st-mores { display: flex; flex-wrap: wrap; gap: 6px; }
+.st-more { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 32px; padding: 6px 12px 6px 10px; border-radius: 16px; background: var(--default); color: var(--text-primaer); font: var(--t-klein); letter-spacing: var(--ls); overflow-wrap: anywhere; text-align: left; transition: background-color var(--orbit-dur) var(--orbit-ease), transform var(--orbit-dur) var(--orbit-ease-out); }
+.st-more > svg { flex: none; color: var(--text-sekundaer); }
+@media (hover: hover) { .st-more:hover { background: var(--default-hover, var(--zustand-aktiv)); } }
+.st-more:active { transform: scale(.97); }
+@media (pointer: coarse) { .st-more { min-height: 40px; border-radius: 20px; } }
+.st-rule-form .field.small { flex: 1 1 180px; min-width: 0; }
+.st-rule-form .btn { flex: none; margin-inline-start: auto; height: 36px; min-height: 36px; }
+
+/* Dialogs (Figma 05.12, 05.16): 440 wide. */
+
+
+@media (min-width: 900px) and (max-width: 1050px) {
+  .st-window { grid-template-columns: 246px minmax(0, 1fr); }
+  .st-resize { display: none; }
+}
+@media (max-width: 899px) {
+  .st-window { grid-template-columns: 76px minmax(0, 1fr); }
+  .st-nav { width: 60px; padding-left: 8px; padding-right: 8px; }
+  .st-nav button { width: 44px; justify-content: center; }
+  .st-nav .group-title, .st-profile > svg { display: none; }
+  /* The labels stay for screen readers; only their look goes. */
+  .st-nav button > span:not(#settingsAvatar), .st-profile-text { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  /* The nav width is fixed here, so the drag edge has nothing to resize. */
+  .st-resize { display: none; }
+  .st-profile { padding: 0; height: 52px; }
+  .st-row { flex-wrap: wrap; }
+  .st-end { max-width: 100%; margin-left: auto; }
+  /* An arrow or a single figure at the end stays beside the words. */
+  button.st-row, .st-row:has(> .st-end > .st-value:only-child) { flex-wrap: nowrap; }
+  :is(button.st-row, .st-row:has(> .st-end > .st-value:only-child)) > .st-text { min-width: 0; }
+}
+
+/* Darstellung → App-Symbol: two tiles (dark and light icon), the chosen one has a ring in the selection colour. */
+.st-icon-choice { display: flex; align-items: flex-start; gap: 16px; padding: 4px 4px 0; }
+.st-icon { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 0; border-radius: var(--radius-karte); color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); cursor: default; transition: color var(--orbit-dur) var(--orbit-ease); }
+.st-icon-image { display: block; width: 64px; height: 64px; border-radius: 22.5%; transition: transform var(--orbit-dur-slow) var(--orbit-ease-out), box-shadow var(--orbit-dur) var(--orbit-ease); }
+.st-icon-image > img { display: block; width: 100%; height: 100%; }
+.st-icon:hover, .st-icon[aria-pressed="true"] { color: var(--text-primaer); }
+.st-icon:hover > .st-icon-image { transform: scale(1.04); }
+.st-icon[aria-pressed="true"] > .st-icon-image { box-shadow: 0 0 0 2px var(--flaeche-erhoeht), 0 0 0 4px var(--fokus-ring); }
+
+/* Profil → Avatar (Figma 05.01): five 24 px swatches and the three font names, each in its own font, on the right.
+   The header is tinted with the avatar colour, so nothing here may depend on a fixed background colour: the ring of the chosen
+   swatch sits just outside its 28 px button (the 2 px between swatch and ring is the header itself), the font track is a see-through layer of the
+   text colour. Nothing moves on hover: render() replaces the swatches after every choice, and a hover scale would replay then. */
+.st-avatar-choice { display: flex; align-items: center; gap: 12px; }
+.st-color { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text-primaer); cursor: var(--cursor-interactive); transition: box-shadow var(--orbit-dur) var(--orbit-ease); }
+.st-color i { display: block; width: 24px; height: 24px; border-radius: 50%; box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 14%, transparent); } /* pastels keep an edge on the light header */
+@media (hover: hover) { .st-color:not([aria-pressed="true"]):hover { box-shadow: 0 0 0 2px color-mix(in oklab, var(--text-primaer) 35%, transparent); } }
+.st-color[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--text-primaer); }
+.st-profile-header .segment.st-fonts { background-color: color-mix(in oklab, var(--background) 50%, transparent); } /* dark: a sunken track, the lighter pill stands on it */
+:root[data-theme="light"] .st-profile-header .segment.st-fonts { background-color: color-mix(in oklab, var(--foreground) 10%, transparent); }
+.st-fonts .segment__item { width: auto; padding-inline: 10px; font: var(--t-klein); color: var(--text-sekundaer); }
+.st-fonts .segment__item[data-selected="true"] { color: var(--text-primaer); }
+@media (hover: hover) { .st-fonts .segment__item:not([data-selected="true"]):not([data-disabled="true"]):hover { opacity: 1; color: var(--text-primaer); } }
+.st-fonts .segment__item[data-hovered="true"]:not([data-selected="true"]):not([data-disabled="true"]) { opacity: 1; color: var(--text-primaer); }
+.st-fonts [data-font="serifen"] { font-family: var(--font-serif); }
+.st-fonts [data-font="mono"] { font-family: var(--font-mono); }
+.st-profile-header .avatar-circle { transition: background-color var(--orbit-dur-slow) var(--orbit-ease), color var(--orbit-dur-slow) var(--orbit-ease); }
+/* Programme: a program that must sign in again stands out; the sign-in button sits on the right. */
+.st-program.warns .row small { color: var(--status-braucht-dich); }
+.st-link { padding: 0; border: 0; background: none; color: var(--text-primaer); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: default; transition: color var(--orbit-dur) var(--orbit-ease); }
+
+/* Programme: the two ways in (sign in or own key) under the program's header row. */
+.st-key { display: flex; flex-direction: column; gap: 8px; padding: 0 16px 14px; }
+.st-key > div { display: flex; align-items: center; gap: 8px; }
+.st-key .field.small { flex: 1; min-width: 0; }
+.st-key > small { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.st-key > small a { color: var(--text-primaer); text-underline-offset: 2px; }
+.pv-note a { color: var(--text-primaer); text-decoration: underline; text-underline-offset: 2px; }
+
+/* Brand logos in a rounded tile (settings, sign-in dialog). The Composio mark cuts its glyph out of the ink. */
+.lg-logo { display: grid; place-items: center; width: 40px; height: 40px; flex: none; border-radius: var(--radius-zeile); background: var(--flaeche-flaeche); }
+.lg-logo > svg { width: 24px; height: 24px; }
+.lg-logos { display: flex; gap: 8px; }
+.dialog-header > .lg-logo { margin-right: 4px; }
+.st-profile-header b, .st-profile-text b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Skills page: rows open the editor; the add button sits under the list. */
+button.st-row[data-skill] { width: 100%; cursor: default; }
+button.st-row[data-skill]:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: -2px; }
+/* Skill dialog: content field 200 high in the code font. */
+.skill-dialog textarea.skill-code { height: 200px; min-height: 120px; padding: 12px; font: var(--t-code-feld); resize: none; }
+.skill-code::placeholder { font-family: var(--font); }
+.skill-slot { flex: 1; }
+
+/* Wissen: an Orbi's memory and the summary of all Orbis, in a window over the settings. */
+.st-memory { width: min(560px, 94vw); }
+.st-memory-body { max-height: min(60vh, 560px); overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.st-memory-body h3 { margin: 8px 0 0; font: var(--t-mini); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+/* The summary of all Orbis: a large reading sheet, its middle scrolls; the date and model above it. */
+.dialog.st-summary { max-height: min(88dvh, 900px); } /* the width is .dialog.wide */
+.st-summary-meta { margin: -10px 0 0; font: var(--t-mini); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.st-summary-body { font: var(--t-text); letter-spacing: var(--ls); }
+.st-summary-body .markdown h2 { margin-top: 18px; }
+.st-summary-body .markdown > .markdown__block:first-child h2 { margin-top: 0; }
+/* The Brain folder, read only: the search stays on top, the list or the note scrolls below it. */
+.dialog.st-brain { max-height: min(88dvh, 900px); overflow: hidden; } /* the width is .dialog.wide */
+.st-brain-search[hidden] { display: none; }
+.st-brain-body { flex: 1; min-height: 120px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.st-brain-body > .card { flex: none; }
+.st-brain-body button.st-row { width: 100%; box-sizing: border-box; }
+.st-brain-body .st-row > svg:last-child { margin-left: auto; }
+.st-brain-back { align-self: flex-start; }
+.st-brain-title { margin: 0; font: var(--t-text-betont); letter-spacing: var(--ls); color: var(--text-primaer); overflow-wrap: anywhere; }
+.st-summary-notice .st-load { display: flex; align-items: center; gap: 10px; margin: 0; padding: 0; }
+.st-summary-notice .st-hint-text { margin: 0; }
+
+/* Tresor (vault): the intro with the one "Neuer Eintrag" button, rows that show what an entry is (an address,
+   a card's scheme and last digits; never a secret), the kind choice and the paired fields of the form. */
+.vt-row > .vt-brand { box-sizing: border-box; width: var(--karte-kachel); height: var(--karte-kachel); flex: none; border-radius: var(--radius-kachel-klein); }
+.vt-row .st-end { gap: 2px; margin-right: -6px; }
+.vt-row .st-text > small.vt-expired { color: var(--danger-soft-foreground); }
+button.vt-kind { border: 0; background: transparent; font: inherit; cursor: var(--cursor-interactive); } /* the card (flex column) stretches it */
+.vt-kind > .st-text > b { font: var(--t-text-betont); }
+.vt-kinds { display: flex; width: 100%; box-sizing: border-box; }
+.vt-kinds > .segment__item { flex: 1 1 0; min-width: 0; padding-inline: 6px; }
+.vt-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+.vt-pair-zip { grid-template-columns: 2fr 3fr; }
+@media (max-width: 560px) {
+    .vt-pair, .vt-pair-zip { grid-template-columns: 1fr; }
+  .vt-kinds > .segment__item { padding-inline: 2px; }
+  .vt-kinds > .segment__item > svg { display: none; } /* five words fit where five icons and words do not */
+}
+
+/* What is new in this version (core/whats-new.js): one point per line, its name and a sentence. */
+.wn-list { display: flex; flex-direction: column; gap: 14px; margin: 0; padding: 0; list-style: none; }
+.wn-list > li { display: flex; align-items: flex-start; gap: 10px; }
+.wn-list svg { flex: none; margin-top: 3px; color: var(--muted); }
+.wn-list span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wn-list b { font: var(--t-text-betont); color: var(--text-primaer); }
+.wn-list small { font: var(--t-klein, var(--t-text)); color: var(--muted); }

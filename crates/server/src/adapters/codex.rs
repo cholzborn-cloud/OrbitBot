@@ -1,0 +1,355 @@
+//! Codex CLI: `codex exec --json`. Resumes with `codex exec resume <thread id>`.
+//! Limitation: Codex fixes its instructions when a session starts, so CORE.md and memory
+//! changes reach a resumed session only through the files, not the system prompt.
+//! Approvals: Codex has Claude-compatible hooks (feature `hooks`); the PreToolUse hook is
+//! passed as a session config flag.
+
+use super::{Adapter, AgentEvent, ModelOption, RunInput, short, str_of};
+use crate::computer::Computer;
+use serde_json::Value;
+
+#[derive(Default)]
+pub struct Codex {
+    /// The last failure sent: Codex repeats a final `error` as `turn.failed`.
+    failed: Option<String>,
+}
+
+impl Adapter for Codex {
+    fn bin(&self) -> &'static str {
+        "codex"
+    }
+
+    fn args(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Vec<String> {
+        let mut a: Vec<String> = vec!["exec".into()];
+        if input.session_id.is_some() {
+            a.push("resume".into());
+        }
+        a.extend(
+            [
+                "--json",
+                "--skip-git-repo-check",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "-c",
+            ]
+            .map(String::from),
+        );
+        a.push(format!(
+            "developer_instructions={}",
+            Value::String(input.system.clone())
+        ));
+        // shortcut: hook flags checked against `codex --help` 0.171 only, not in a live run;
+        // if Codex ignores them, the prompt rule + `botctl approve` still apply.
+        let (hook, timeout) = &input.hook;
+        a.extend([
+            "-c".into(),
+            format!(
+                "hooks.PreToolUse=[{{hooks=[{{type=\"command\",command={},timeout={timeout}}}]}}]",
+                Value::String(hook.clone())
+            ),
+            "--dangerously-bypass-hook-trust".into(),
+        ]);
+        if let Some(m) = &input.model {
+            a.extend(["-m".into(), m.clone()]);
+        }
+        if let Some(e) = &input.effort {
+            a.extend([
+                "-c".into(),
+                format!("model_reasoning_effort={}", Value::String(e.clone())),
+            ]);
+        }
+        if input.on_mac {
+            // A login shell of macOS puts the system's folders first in `PATH`. There git and python3
+            // are stand-ins that ask Xcode, which cannot work in the sandbox and takes many seconds.
+            a.extend(["-c".into(), "allow_login_shell=false".into()]);
+        }
+        if input.fast {
+            // Codex's `/fast` sets this service tier.
+            a.extend(["-c".into(), "service_tier=\"fast\"".into()]);
+        }
+        a.push("--".into());
+        if let Some(id) = &input.session_id {
+            a.push(id.clone());
+        }
+        a.push(input.prompt.clone());
+        a
+    }
+
+    fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>) {
+        let item = &e["item"];
+        let kind = str_of(item, "type");
+        match str_of(e, "type") {
+            "thread.started" => out.push(AgentEvent::Session(str_of(e, "thread_id").into())),
+            "item.completed"
+                if kind == "agent_message" && !str_of(item, "text").trim().is_empty() =>
+            {
+                out.push(AgentEvent::Text(str_of(item, "text").into()))
+            }
+            "item.started" if kind == "command_execution" => out.push(AgentEvent::Tool {
+                name: "shell".into(),
+                detail: unwrap(str_of(item, "command")),
+            }),
+            // Only the wrapper of Codex's code mode: what it runs comes as an item of its own.
+            "item.started"
+                if kind == "tool_call" && matches!(str_of(item, "tool"), "exec" | "wait") => {}
+            "item.started" if !kind.is_empty() && kind != "reasoning" => {
+                let detail = match (item["server"].as_str(), item["tool"].as_str()) {
+                    (Some(s), Some(t)) => format!("{s}.{t}"),
+                    _ => str_of(item, "query").into(),
+                };
+                out.push(AgentEvent::Tool {
+                    name: kind.into(),
+                    detail,
+                })
+            }
+            "turn.completed" => out.push(AgentEvent::Usage {
+                input: e["usage"]["input_tokens"].as_i64(),
+                output: e["usage"]["output_tokens"].as_i64(),
+                cost: None,
+            }),
+            "turn.failed" | "error" => {
+                let msg = e["error"]["message"]
+                    .as_str()
+                    .or(e["message"].as_str())
+                    .unwrap_or("Codex failed");
+                // A stream error Codex retries itself ("Reconnecting... 2/5 (…429…)") is no
+                // failure of the run; when the retries run out a real `error` follows.
+                if str_of(e, "type") == "error" && msg.starts_with("Reconnecting...") {
+                    return;
+                }
+                if self.failed.as_deref() != Some(msg) {
+                    self.failed = Some(msg.into());
+                    out.push(super::failure(msg))
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// From `codex debug models`: the models this login can use, and their efforts.
+    fn fast(&self) -> bool {
+        true
+    }
+
+    /// A read-only sandbox, the shell, apps, plugins, browser and web search off, no user config
+    /// or rules, nothing saved. Flags checked against `codex exec` 0.177 in a live run.
+    fn oneshot_args(&self, model: &str, effort: Option<&str>, prompt: &str) -> Option<Vec<String>> {
+        let mut a: Vec<String> = [
+            "exec",
+            "--json",
+            "--skip-git-repo-check",
+            "--ephemeral",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--sandbox",
+            "read-only",
+        ]
+        .map(String::from)
+        .into();
+        for off in [
+            "features.shell_tool=false",
+            "features.unified_exec=false",
+            "features.apps=false",
+            "features.plugins=false",
+            "features.browser_use=false",
+            "web_search=\"disabled\"",
+            "approval_policy=\"never\"",
+        ] {
+            a.extend(["-c".into(), off.into()]);
+        }
+        if let Some(effort) = effort {
+            a.extend([
+                "-c".into(),
+                format!("model_reasoning_effort={}", Value::String(effort.into())),
+            ]);
+        }
+        a.extend(["-m".into(), model.into(), "--".into(), prompt.into()]);
+        Some(a)
+    }
+
+    /// macOS starts no sandbox inside a sandbox. OrbitBot's own is stricter than Codex's, and the tools
+    /// stay off.
+    fn oneshot_on_mac(&mut self, args: &mut Vec<String>, _env: &[(String, String)]) {
+        if let Some(at) = args.iter().position(|a| a == "--sandbox") {
+            args.splice(
+                at..at + 2,
+                ["--dangerously-bypass-approvals-and-sandbox".to_string()],
+            );
+        }
+    }
+
+    fn models(
+        &self,
+        pc: &Computer,
+        home: Option<&std::path::Path>,
+    ) -> Result<Vec<ModelOption>, String> {
+        let v: Value = serde_json::from_str(&pc.output("codex", &["debug", "models"], home)?)
+            .map_err(|e| format!("Couldn't read the Codex model list: {e}"))?;
+        Ok(v["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| str_of(m, "visibility") == "list")
+            .map(|m| ModelOption {
+                id: str_of(m, "slug").into(),
+                label: m["display_name"]
+                    .as_str()
+                    .unwrap_or(str_of(m, "slug"))
+                    .into(),
+                efforts: m["supported_reasoning_levels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|l| l["effort"].as_str().map(String::from))
+                    .collect(),
+                aliases: vec![],
+            })
+            .collect())
+    }
+}
+
+/// "/bin/bash -lc 'echo hi'" -> "echo hi"
+fn unwrap(cmd: &str) -> String {
+    let inner = cmd
+        .split_once(" -lc '")
+        .or_else(|| cmd.split_once(" -c '"))
+        .and_then(|(_, rest)| rest.strip_suffix('\''))
+        .unwrap_or(cmd);
+    short(inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{feed, input};
+    use super::*;
+
+    #[test]
+    fn resume_puts_thread_id_before_prompt() {
+        let mut i = input();
+        i.session_id = Some("t9".into());
+        let a = Codex::default().args(&i, &mut vec![]);
+        assert_eq!(a[..2], ["exec".to_string(), "resume".into()]);
+        assert_eq!(
+            a[a.len() - 3..],
+            ["--".to_string(), "t9".into(), "@hi".into()]
+        );
+        assert!(a.iter().any(|x| x.starts_with("hooks.PreToolUse=")
+            && x.contains(r#"command="/bin/botctl check-tool""#)));
+    }
+
+    #[test]
+    fn a_oneshot_on_a_mac_starts_no_sandbox_of_its_own() {
+        let mut a = Codex::default()
+            .oneshot_args("gpt-x", None, "--sandbox")
+            .unwrap();
+        assert!(a.windows(2).any(|w| w == ["--sandbox", "read-only"]));
+        Codex::default().oneshot_on_mac(&mut a, &[]);
+        assert!(!a.contains(&"read-only".to_string()));
+        assert_eq!(
+            a.iter()
+                .filter(|x| *x == "--dangerously-bypass-approvals-and-sandbox")
+                .count(),
+            1
+        );
+        // The tools stay off, and a prompt that looks like the option stays a prompt.
+        assert!(a.contains(&"features.shell_tool=false".to_string()));
+        assert_eq!(a[a.len() - 2..], ["--", "--sandbox"]);
+    }
+
+    #[test]
+    fn on_a_mac_no_login_shell_changes_the_path() {
+        let off = "allow_login_shell=false".to_string();
+        let mut i = input();
+        assert!(!Codex::default().args(&i, &mut vec![]).contains(&off));
+        i.on_mac = true;
+        assert!(Codex::default().args(&i, &mut vec![]).contains(&off));
+    }
+
+    #[test]
+    fn fast_mode_sets_the_service_tier() {
+        let mut i = input();
+        assert!(
+            !Codex::default()
+                .args(&i, &mut vec![])
+                .contains(&"service_tier=\"fast\"".to_string())
+        );
+        i.fast = true;
+        let a = Codex::default().args(&i, &mut vec![]);
+        assert!(a.windows(2).any(|w| w == ["-c", "service_tier=\"fast\""]));
+    }
+
+    #[test]
+    fn parses_json_lines() {
+        let events = feed(
+            &mut Codex::default(),
+            r#"
+{"type":"thread.started","thread_id":"t1"}
+{"type":"item.started","item":{"type":"reasoning"}}
+{"type":"item.started","item":{"type":"tool_call","tool":"exec"}}
+{"type":"item.started","item":{"type":"command_execution","command":"/bin/bash -lc 'ls -la'"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"Fertig."}}
+{"type":"turn.completed","usage":{"input_tokens":7,"cached_input_tokens":0,"output_tokens":2}}
+{"type":"turn.failed","error":{"message":"quota"}}
+"#,
+        );
+        assert_eq!(
+            events,
+            [
+                AgentEvent::Session("t1".into()),
+                AgentEvent::Tool {
+                    name: "shell".into(),
+                    detail: "ls -la".into()
+                },
+                AgentEvent::Text("Fertig.".into()),
+                AgentEvent::Usage {
+                    input: Some(7),
+                    output: Some(2),
+                    cost: None
+                },
+                AgentEvent::Limit { retry_at: None },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reconnect_codex_retries_is_no_failure_and_a_failure_counts_once() {
+        // `codex exec --json` reports every retried stream error as an `error` line (0.180:
+        // `StreamError` -> `ErrorNotification { will_retry: true }` -> `ThreadEvent::Error`).
+        let events = feed(
+            &mut Codex::default(),
+            r#"
+{"type":"thread.started","thread_id":"t1"}
+{"type":"turn.started"}
+{"type":"error","message":"Reconnecting... 1/5 (stream disconnected before completion: 429 Too Many Requests)"}
+{"type":"error","message":"Reconnecting... waiting for network (error sending request)"}
+{"type":"item.completed","item":{"type":"agent_message","text":"Fertig."}}
+{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":2}}
+"#,
+        );
+        assert_eq!(
+            events,
+            [
+                AgentEvent::Session("t1".into()),
+                AgentEvent::Text("Fertig.".into()),
+                AgentEvent::Usage {
+                    input: Some(7),
+                    output: Some(2),
+                    cost: None
+                },
+            ]
+        );
+        // A final error comes as `error` and again as `turn.failed`: one failure.
+        let events = feed(
+            &mut Codex::default(),
+            r#"
+{"type":"error","message":"stream disconnected before completion: boom"}
+{"type":"turn.failed","error":{"message":"stream disconnected before completion: boom"}}
+"#,
+        );
+        assert_eq!(
+            events,
+            [AgentEvent::Error(
+                "stream disconnected before completion: boom".into()
+            )]
+        );
+    }
+}

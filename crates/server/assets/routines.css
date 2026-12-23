@@ -1,0 +1,102 @@
+/* Routines: the list in the right panel (Übersicht tab) and the run-history dialog.
+   Built from the shared blocks (orbitbot.css guide); only the Figma-specific sizes live here. */
+:root { --rt-warn: #e8a94f; }
+:root[data-theme="light"] { --rt-warn: #a15c07; }
+
+/* ---------------------------------------------------------------- list: one card, a fine line between the routines */
+#rtView:empty { display: none; }
+.rt-list { position: relative; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--radius-karte); background: var(--flaeche-erhoeht); }
+.rt-list::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--linie-fein); border-radius: inherit; pointer-events: none; }
+.rt-row { position: relative; }
+/* "Neue Routine": a small round plus in the section header. */
+.rt-new { margin-right: -4px; } /* the rest is .round */
+.rt-row-header { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 10px 16px; }
+.rt-row-text { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; color: var(--text-primaer); text-align: left; }
+.rt-row-text b { text-decoration: underline transparent; text-underline-offset: 3px; transition: text-decoration-color var(--orbit-dur) var(--orbit-ease); overflow: hidden; font: var(--t-text); letter-spacing: var(--ls); text-overflow: ellipsis; white-space: nowrap; }
+.rt-row-text small { display: -webkit-box; overflow: hidden; color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.rt-row.opened .rt-row-text small, .rt-row.opened .rt-row-text b { display: block; white-space: normal; overflow-wrap: anywhere; }
+/* In the open card a mail address moves to its own line as a whole; only a longer one breaks, after its @ (core/ui.js escAddress).
+   The closed row keeps its two clamped lines: there the address flows like any word. */
+.rt-row.opened .rt-row-text .address, .rt-readonly .address { display: inline-block; max-width: 100%; }
+.rt-row-text:hover b { text-decoration-color: var(--linie-stark); }
+.rt-pause { flex: none; max-width: 30%; overflow-wrap: anywhere; color: var(--text-tertiaer); font: var(--t-mini); letter-spacing: var(--ls); }
+.rt-details { display: flex; flex-direction: column; gap: 8px; padding: 0 16px 14px; }
+.rt-details p { display: -webkit-box; margin: 0; overflow: hidden; color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls); overflow-wrap: anywhere; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
+.rt-details small { color: var(--text-tertiaer); font: var(--t-klein); letter-spacing: var(--ls); }
+.rt-polled:empty { display: none; } /* what the last "Jetzt prüfen" found */
+.rt-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rt-actions > .ghost { margin: 0 -6px 0 auto; } /* its bin ends where the switch above it ends */
+.rt-hook { display: flex; flex-direction: column; gap: 6px; }
+.rt-hook-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.rt-hook-row > span { flex: none; width: 72px; color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); }
+.rt-hook-row code { flex: 1; min-width: 0; color: var(--text-sekundaer); font: var(--t-code); overflow-wrap: anywhere; }
+.rt-hook-row .btn.small { flex: none; }
+.rt-empty { padding: 0 8px; color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls); }
+
+/* The overview reads as one agenda. Orbi, task and next run stay together, even in a narrow window. */
+.rt-overview .rt-list { overflow: visible; border-radius: 0; background: none; }
+.rt-overview .rt-list::after { display: none; }
+.rt-overview .rt-row-header { padding: 14px 2px; }
+.rt-overview .rt-row-text { gap: 3px; overflow-wrap: anywhere; }
+.rt-overview .rt-row-text b { font: var(--t-chat-betont); white-space: normal; }
+.rt-overview .rt-row-text small { display: block; }
+.rt-overview .rt-next { display: flex; align-items: flex-start; gap: 6px; color: var(--text-tertiaer); font: var(--t-klein); font-variant-numeric: tabular-nums; }
+.rt-next svg { flex: none; margin-top: 2px; }
+.rt-overview .rt-pause { color: var(--text-sekundaer); font: var(--t-klein); }
+.rt-overview .rt-details { gap: 10px; padding: 0 2px 18px 50px; }
+.rt-overview .rt-details p { display: block; white-space: pre-wrap; }
+.rt-overview .rt-empty { max-width: 44ch; padding: 28px 0; margin: 0 auto; text-align: center; }
+.rt-warning { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; color: var(--rt-warn); font: var(--t-klein); overflow-wrap: anywhere; }
+.rt-grant { overflow-wrap: anywhere; }
+
+/* The planner owns its own message, isolated from the regular chat draft. */
+.rt-question { display: flex; align-items: center; gap: 12px; overflow-wrap: anywhere; }
+.rt-question b { font: var(--t-klein-betont); color: var(--text-sekundaer); }
+.rt-question p { margin: 0; font: var(--t-chat); }
+.rt-compose { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: var(--field-border-width) solid var(--field-border); border-radius: var(--radius-feld); background: var(--field-background); transition: border-color var(--orbit-dur) var(--orbit-ease); }
+.rt-compose:focus-within { border-color: var(--fokus-eingabe); }
+.rt-compose textarea { width: 100%; min-height: 66px; max-height: 38dvh; resize: vertical; background: transparent; color: var(--text-primaer); font: var(--t-chat); border: 0; padding: 0; outline: none; }
+.rt-compose textarea::placeholder { color: var(--text-sekundaer); }
+.rt-compose button { align-self: flex-end; }
+.rt-summary .dialog-fields { gap: 14px; }
+.rt-destination { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.rt-summary .rt-readonly { padding: 8px 0; overflow-wrap: anywhere; }
+.rt-summary .rt-sentence { color: var(--text-primaer); font: var(--t-text-betont); }
+@media (max-width: 520px) {
+  .rt-overview .rt-row-header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 2px 10px; }
+  .rt-overview .rt-row-header > * { grid-row: 1; }
+  .rt-overview .rt-row-header > .rt-pause { grid-row: 2; grid-column: 2; max-width: none; } /* the word stands under the routine, the switch beside it */
+  .rt-overview .rt-details { padding-left: 2px; }
+  .rt-destination, .rt-form .rt-grid { grid-template-columns: minmax(0, 1fr); }
+  .rt-form .dialog-footer, .rt-overview .dialog-footer { flex-wrap: wrap; }
+}
+
+/* ---------------------------------------------------------------- run history list */
+.rt-history-list { overflow-y: auto; margin: 0 -10px; border-radius: var(--radius-zeile); }
+.rt-history-list.rt-up { max-height: 320px; }
+.rt-run-row { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
+.rt-run-text { flex: 1; min-width: 0; font: var(--t-text); letter-spacing: var(--ls); }
+.rt-run-row small { flex: none; max-width: 50%; color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); }
+
+/* ---------------------------------------------------------------- the form (new and change) */
+.rt-form [hidden] { display: none !important; }
+.rt-form .rt-when { gap: 10px; }
+.rt-form .rt-when .segment { align-self: stretch; }
+.rt-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.rt-days { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px; }
+.rt-days > button { min-width: 40px; width: auto; height: 36px; min-height: 36px; padding: 0 10px; border-radius: var(--radius-bedien); background: var(--default); color: var(--muted); font: var(--t-text); letter-spacing: var(--ls); }
+.rt-days > button[data-selected="true"] { border-color: var(--accent); background: var(--accent); color: var(--accent-foreground); font-weight: 600; }
+.rt-keep { display: flex; }
+.rt-sentence { margin: 0; overflow-wrap: anywhere; color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls); }
+.rt-sentence:empty, .rt-error:empty { display: none; }
+.rt-error { color: var(--status-gefahr-text); font: var(--t-klein); letter-spacing: var(--ls); }
+.rt-readonly { margin: 0; color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls); }
+.rt-readonly small { color: var(--text-tertiaer); font: var(--t-klein); }
+.dialog-footer > .rt-chat { min-height: 36px; margin-right: auto; padding: 0; border: 0; background: none; color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls); text-decoration: underline; text-decoration-color: var(--text-tertiaer); text-underline-offset: 3px; cursor: pointer; } /* a quiet text link back to the chat, on the edge of the fields */
+@media (hover: hover) { .dialog-footer > .rt-chat:hover { color: var(--text-primaer); text-decoration-color: currentColor; } }
+
+/* A routine just created: its row glows once. Reduced motion: a still ring for the same time. */
+.rt-row.fresh { animation: rt-fresh 1.6s var(--orbit-ease) both; }
+@keyframes rt-fresh { 0%, 40% { box-shadow: inset 0 0 0 2px var(--fokus-ring); } 100% { box-shadow: none; } }
+:root[data-motion="reduce"] .rt-row.fresh { animation: none; box-shadow: inset 0 0 0 2px var(--fokus-ring); }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .rt-row.fresh { animation: none; box-shadow: inset 0 0 0 2px var(--fokus-ring); } }

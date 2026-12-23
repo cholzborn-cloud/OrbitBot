@@ -1,0 +1,7 @@
+# Test fixtures use obvious fake secrets; real keys never live in the repo.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Fake secrets in tests"
+regexes = ['''dummy-Passw0rd-xyz''', '''sk-geheim-12345''', '''ak_valid_test_key_123''', '''sk-proj-0123456789abcdef-KNOWNKEY''', '''sk-or-v1-0123456789abcdef-PIKEY''', '''streng-geheim-4711-abc''', '''^(0123456789abcdef)+$''', '''h0/ESucuQOn8Mi4cfoE7uQ==''']

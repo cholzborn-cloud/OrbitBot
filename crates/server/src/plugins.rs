@@ -1,0 +1,2741 @@
+use std::io::{BufRead, BufReader, Write};
+use std::process::Stdio;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use crate::approvals::{Risk, RiskReason};
+use serde_json::{Value, json};
+
+use crate::db::{ApprovalRule, McpServer, Message, Report};
+use crate::error::ApiError;
+use crate::outbound::Draft;
+use crate::runner::App;
+use axum::http::StatusCode;
+
+pub const COMPOSIO_API: &str = "https://backend.composio.dev/api/v3.1";
+/// The dashboard opens the last project; its API keys live at /<org>/<project>/api-keys.
+pub const COMPOSIO_KEY_URL: &str = "https://dashboard.composio.dev";
+pub const COMPOSIO_HELP_URL: &str =
+    "https://docs.composio.dev/reference/authenticating-to-composio";
+/// Plugin store suggestions and the setup's one-click tiles, in this order.
+pub const SUGGESTED: [&str; 7] = [
+    "gmail",
+    "googlecalendar",
+    "notion",
+    "slack",
+    "github",
+    "googledrive",
+    "todoist",
+];
+/// Store categories as in Figma 07 (decided by the user on 2026-11-26).
+pub const CATEGORIES: [&str; 7] = [
+    "Nachrichten",
+    "Planung",
+    "Dateien",
+    "Wissen",
+    "Entwicklung",
+    "Design",
+    "Musik",
+];
+
+pub struct PluginSender(Weak<App>);
+
+impl PluginSender {
+    pub fn new(app: &Arc<App>) -> Self {
+        Self(Arc::downgrade(app))
+    }
+}
+
+impl crate::outbound::Sender for PluginSender {
+    fn send(&self, bot_id: &str, draft: &Draft) -> Result<(), ApiError> {
+        let app = self.0.upgrade().ok_or("OrbitBot is stopping")?;
+        app.execute_delivery(bot_id, draft).map(|_| ())
+    }
+
+    fn pin(&self, draft: &Draft) -> Result<(Draft, Option<String>), ApiError> {
+        let app = self.0.upgrade().ok_or("OrbitBot is stopping")?;
+        app.pin_delivery(draft)
+    }
+}
+
+impl App {
+    pub fn installation_user_id(&self) -> String {
+        self.db.meta("composio_user_id").unwrap_or_else(|| {
+            let id = format!("orbitbot_{}", crate::short_id());
+            self.db
+                .set_meta("composio_user_id", &id)
+                .report("remember the installation id");
+            id
+        })
+    }
+
+    fn composio_key(&self) -> Result<String, ApiError> {
+        self.vault
+            .value_by_name(&self.db, "composio", "value")
+            .map_err(|_| {
+                ApiError::bad(
+                    "composio_key_missing",
+                    "Add an API-key vault entry named `composio` with field `value` first",
+                )
+            })
+    }
+
+    fn composio(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, ApiError> {
+        let key = self.composio_key()?;
+        self.composio_with(&key, method, path, body)
+    }
+
+    fn composio_with(
+        &self,
+        key: &str,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, ApiError> {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(45))
+            .build()
+            .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        let url = format!("{}{path}", self.cfg.composio_url);
+        let request = match method {
+            "GET" => client.get(url),
+            "POST" => client.post(url),
+            "PATCH" => client.patch(url),
+            "DELETE" => client.delete(url),
+            _ => {
+                return Err(ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Unsupported Composio method",
+                ));
+            }
+        };
+        let request = request.header("x-api-key", key);
+        let request = match body {
+            Some(body) => request.json(body),
+            None => request,
+        };
+        let response = request.send().map_err(|error| {
+            let message = self
+                .vault
+                .mask(&format!("Composio request failed: {error}"));
+            if error.is_timeout() {
+                ApiError::timeout("upstream_timeout", message)
+            } else {
+                ApiError::upstream("composio_unreachable", message)
+            }
+        })?;
+        let status = response.status();
+        let text = response
+            .text()
+            .map_err(|error| ApiError::upstream("composio_unreachable", error.to_string()))?;
+        let value: Value = serde_json::from_str(&text)
+            .unwrap_or_else(|_| json!({"message":self.vault.mask(&text)}));
+        if status.is_success() {
+            Ok(self.vault.mask_json(&value))
+        } else {
+            Err(composio_failure(
+                status,
+                self.vault.mask(&format!("Composio HTTP {status}: {value}")),
+            ))
+        }
+    }
+
+    // Setup: the Composio project key
+
+    /// Setup state for the key step. `check` asks Composio whether the stored key still works.
+    pub fn composio_setup(&self, check: bool) -> Value {
+        let configured = self.db.vault_entry_by_name("composio").is_some();
+        let mut value = json!({
+            "configured":configured,
+            "keyUrl":COMPOSIO_KEY_URL,
+            "helpUrl":COMPOSIO_HELP_URL,
+            "steps":[
+                "Bei Composio anmelden oder kostenlos registrieren.",
+                "Im Projekt links „API Keys“ öffnen und einen neuen Schlüssel erstellen.",
+                "Beim Erstellen überall „Read & Write“ erlauben, sonst kann OrbitBot nichts verbinden.",
+                "Den Schlüssel kopieren und hier einfügen."
+            ]
+        });
+        if check && configured {
+            match self.composio("GET", "/auth_configs?limit=1", None) {
+                Ok(_) => value["valid"] = json!(true),
+                Err(error) if composio_needs_setup(&error) => value["valid"] = json!(false),
+                Err(error) => value["error"] = json!(error.error),
+            }
+        }
+        value
+    }
+
+    /// Checks the key with Composio first and only then stores it as vault entry `composio`.
+    pub fn set_composio_key(&self, key: &str) -> Result<Value, ApiError> {
+        // Accept a pasted env line such as `COMPOSIO_API_KEY="ak_…"`.
+        let key = key.trim();
+        let key = match key.split_once('=') {
+            Some((name, value))
+                if !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_') =>
+            {
+                value.trim().trim_matches(['"', '\''])
+            }
+            _ => key,
+        };
+        if key.len() < 10 || key.len() > 4096 || key.chars().any(char::is_whitespace) {
+            return Err(ApiError::bad(
+                "composio_key_invalid",
+                "This does not look like a Composio API key",
+            ));
+        }
+        match self.composio_with(key, "GET", "/auth_configs?limit=1", None) {
+            Ok(_) => {}
+            Err(error) if error.code == "composio_key_rejected" => {
+                return Err(ApiError::bad(
+                    "composio_key_rejected",
+                    "Composio rejected this API key. Copy the project key again.",
+                ));
+            }
+            Err(mut error) => {
+                error.error = error.error.replace(key, "[secret]");
+                return Err(error);
+            }
+        }
+        let existing = self
+            .db
+            .vault_entry_by_name("composio")
+            .map(|entry| entry.id);
+        self.vault.save(
+            &self.db,
+            existing.as_deref(),
+            "composio",
+            "api_key",
+            &json!({"value":key}),
+        )?;
+        let mut value = self.composio_setup(false);
+        value["valid"] = json!(true);
+        Ok(value)
+    }
+
+    pub fn delete_composio_key(&self) -> Result<Value, ApiError> {
+        if let Some(entry) = self.db.vault_entry_by_name("composio") {
+            self.vault.delete(&self.db, &entry.id)?;
+        }
+        Ok(self.composio_setup(false))
+    }
+
+    /// The argument names of a Composio tool, from its schema (`GET /tools/{slug}`).
+    pub fn composio_tool_properties(&self, slug: &str) -> Result<Vec<String>, ApiError> {
+        safe_slug(slug)?;
+        let detail = self.composio("GET", &format!("/tools/{slug}"), None)?;
+        let schema = detail
+            .get("input_parameters")
+            .or_else(|| detail.get("inputParameters"))
+            .unwrap_or(&Value::Null);
+        Ok(schema["properties"]
+            .as_object()
+            .map(|properties| properties.keys().cloned().collect())
+            .unwrap_or_default())
+    }
+
+    pub fn connected_accounts(&self) -> Result<Vec<Value>, ApiError> {
+        let user_id = self.installation_user_id();
+        let value = self.composio(
+            "GET",
+            &format!("/connected_accounts?user_ids={user_id}&limit=1000"),
+            None,
+        )?;
+        Ok(own_accounts(&value, &user_id))
+    }
+
+    /// The plugin store: Composio toolkits with connection status, then custom MCP servers.
+    pub fn list_plugins(&self, filter: &PluginFilter) -> Result<Value, ApiError> {
+        let mut plugins = Vec::new();
+        let mut composio_configured = true;
+        let mut next_cursor = Value::Null;
+        let accounts = match self.connected_accounts() {
+            Ok(accounts) => accounts,
+            Err(error) if composio_needs_setup(&error) => {
+                composio_configured = false;
+                Vec::new()
+            }
+            Err(error) => return Err(error),
+        };
+        let query = filter.q.as_deref().unwrap_or("").trim().to_lowercase();
+        if composio_configured && filter.connected {
+            let mut slugs: Vec<String> = accounts
+                .iter()
+                .filter(|account| account_status(account) == "ACTIVE")
+                .filter_map(account_toolkit)
+                .collect();
+            slugs.sort();
+            slugs.dedup();
+            for toolkit in self.toolkits(&slugs) {
+                plugins.push(toolkit_entry(&toolkit, &accounts));
+            }
+            plugins.retain(|plugin| query.is_empty() || matches_query(plugin, &query));
+        } else if composio_configured {
+            let mut path = format!(
+                "/toolkits?sort_by=usage&limit={}",
+                filter.limit.unwrap_or(100).clamp(1, 1000)
+            );
+            if !query.is_empty() {
+                path.push_str(&format!("&search={}", crate::text::percent_encode(&query)));
+            }
+            if let Some(cursor) = filter.cursor.as_deref().filter(|c| !c.is_empty()) {
+                path.push_str(&format!("&cursor={}", crate::text::percent_encode(cursor)));
+            }
+            let value = self.composio("GET", &path, None)?;
+            next_cursor = value["next_cursor"].clone();
+            for toolkit in items(&value) {
+                plugins.push(toolkit_entry(&toolkit, &accounts));
+            }
+        }
+        if filter.cursor.as_deref().is_none_or(str::is_empty) {
+            for server in self.db.mcp_servers() {
+                let entry = json!({
+                    "slug":server.name, "name":server.name, "description":"Custom MCP server",
+                    "kind":server.kind, "category":"Entwicklung", "custom":true, "id":server.id,
+                    "connectionStatus":self.mcp_status(&server)
+                });
+                if query.is_empty() || matches_query(&entry, &query) {
+                    plugins.push(entry);
+                }
+            }
+        }
+        hide_composio(&mut plugins);
+        if let Some(category) = filter.category.as_deref().filter(|c| !c.is_empty()) {
+            plugins.retain(|plugin| plugin["category"] == category);
+        }
+        Ok(json!({
+            "plugins":plugins, "composioConfigured":composio_configured,
+            "categories":CATEGORIES, "nextCursor":next_cursor
+        }))
+    }
+
+    /// Suggested plugins in a fixed order, with their connection status.
+    pub fn plugin_suggestions(&self) -> Result<Value, ApiError> {
+        let accounts = self.connected_accounts()?;
+        let slugs = SUGGESTED.map(String::from);
+        let plugins: Vec<Value> = self
+            .toolkits(&slugs)
+            .iter()
+            .map(|toolkit| toolkit_entry(toolkit, &accounts))
+            .collect();
+        Ok(json!({"plugins":plugins}))
+    }
+
+    /// Toolkit details for several slugs, fetched in parallel. Unknown slugs are skipped.
+    fn toolkits(&self, slugs: &[String]) -> Vec<Value> {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = slugs
+                .iter()
+                .filter(|slug| safe_slug(slug).is_ok())
+                .map(|slug| {
+                    scope.spawn(move || self.composio("GET", &format!("/toolkits/{slug}"), None))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|handle| handle.join().ok().and_then(Result::ok))
+                .collect()
+        })
+    }
+
+    /// One plugin for the store's detail page: entry and accounts.
+    pub fn plugin_detail(&self, plugin: &str) -> Result<Value, ApiError> {
+        if let Some(server) = self.db.mcp_server(plugin) {
+            return Ok(json!({
+                "slug":server.name, "name":server.name, "description":"Custom MCP server",
+                "kind":server.kind, "category":"Entwicklung", "custom":true, "id":server.id,
+                "url":server.url, "command":server.command, "args":server.args,
+                "connectionStatus":self.mcp_status(&server), "accounts":[]
+            }));
+        }
+        safe_slug(plugin)?;
+        let toolkit = self.composio("GET", &format!("/toolkits/{plugin}"), None)?;
+        let all = self.connected_accounts()?;
+        let mut entry = toolkit_entry(&toolkit, &all);
+        entry["accounts"] = json!(
+            all.iter()
+                .filter(|account| account_toolkit(account).as_deref() == Some(&slug_of(plugin)))
+                .map(public_account)
+                .collect::<Vec<_>>()
+        );
+        Ok(entry)
+    }
+
+    /// The plugin's tools with what an Orbi may do without asking ("allowed") or only after a card ("ask").
+    pub fn plugin_actions(&self, plugin: &str) -> Result<Value, ApiError> {
+        let custom = self.db.mcp_server(plugin).is_some();
+        let tools = if custom {
+            let result = self.plugin_tools(plugin)?;
+            result["tools"].as_array().cloned().unwrap_or_default()
+        } else {
+            safe_slug(plugin)?;
+            // Large toolkits (Outlook has 200+ tools) span several pages.
+            let mut tools = Vec::new();
+            let mut cursor = String::new();
+            for _ in 0..10 {
+                let value = self.composio(
+                    "GET",
+                    &format!("/tools?toolkit_slug={plugin}&limit=200{cursor}"),
+                    None,
+                )?;
+                tools.extend(items(&value));
+                match value["next_cursor"]
+                    .as_str()
+                    .filter(|next| !next.is_empty())
+                {
+                    Some(next) => cursor = format!("&cursor={}", crate::text::percent_encode(next)),
+                    None => break,
+                }
+            }
+            tools
+        };
+        let rules = self.db.approval_rules();
+        let actions: Vec<Value> = tools
+            .iter()
+            .filter_map(|tool| {
+                let id = text(tool, &["slug", "name"])?;
+                let wrapped = if custom {
+                    format!("mcp__{plugin}__{id}")
+                } else {
+                    format!("mcp__composio__{id}")
+                };
+                let risk = match crate::approvals::classify_tool(&wrapped, &json!({})) {
+                    // Reasons that ask nobody by default run freely (2026-12-16).
+                    risk @ Risk::Ask { .. } if !crate::approvals::asks_by_default(&risk) => {
+                        Risk::Free
+                    }
+                    risk => risk,
+                };
+                let risk = tighten_risk(risk, &rules, "", &wrapped, &json!({}));
+                let read_only = tool["annotations"]["readOnlyHint"] == true
+                    || tool["tags"]
+                        .as_array()
+                        .is_some_and(|tags| tags.iter().any(|tag| tag == "readOnlyHint"));
+                Some(json!({
+                    "id":id,
+                    "label":text(tool, &["name", "title"]).unwrap_or_else(|| id.clone()),
+                    "description":text(tool, &["description"]).unwrap_or_default(),
+                    "readOnly":read_only,
+                    "access":if risk == Risk::Free { "allowed" } else { "ask" }
+                }))
+            })
+            .collect();
+        Ok(json!({"actions":actions}))
+    }
+
+    pub fn plugin_tools(&self, plugin: &str) -> Result<Value, ApiError> {
+        if let Some(server) = self.db.mcp_server(plugin) {
+            return self.mcp_call(&server, "tools/list", json!({}));
+        }
+        safe_slug(plugin)?;
+        let value = self.composio("GET", &format!("/tools?toolkit_slug={plugin}"), None)?;
+        Ok(json!(items(&value)))
+    }
+
+    /// One-click connect. Returns `connected` right away when an active account exists (unless
+    /// `additional`) or the service needs no sign-in; otherwise a hosted sign-in `url` and the
+    /// pending `accountId` to poll with `plugin_status`. With a bot it also shows a connect card.
+    pub fn connect_plugin(
+        &self,
+        bot_id: Option<&str>,
+        plugin: &str,
+        additional: bool,
+    ) -> Result<Value, ApiError> {
+        safe_slug(plugin)?;
+        let toolkit = self.composio("GET", &format!("/toolkits/{plugin}"), None)?;
+        let name = text(&toolkit, &["name"]).unwrap_or_else(|| plugin.to_string());
+        if toolkit["no_auth"] == true {
+            return Ok(json!({
+                "status":"connected", "noAuth":true,
+                "message":format!("{name} needs no sign-in and is ready to use")
+            }));
+        }
+        if !additional {
+            let active = self.connected_accounts()?.into_iter().find(|account| {
+                account_toolkit(account).as_deref() == Some(&slug_of(plugin))
+                    && account_status(account) == "ACTIVE"
+            });
+            if let Some(account) = active {
+                return Ok(json!({
+                    "status":"connected", "accountId":text(&account, &["id"]),
+                    "message":format!("{name} is already connected")
+                }));
+            }
+        }
+        let (url, account_id, link) = self.sign_in_link(plugin, &toolkit, &name)?;
+        let mut result = json!({
+            "status":"pending", "url":url, "accountId":account_id,
+            "expiresAt":link["expires_at"], "message":"Finish signing in in the browser"
+        });
+        if let Some(bot_id) = bot_id {
+            self.mark_card(bot_id);
+            let message = self.add_card(
+                bot_id,
+                json!({"kind":"connect", "plugin":plugin, "url":url, "status":"pending",
+                       "accountId":account_id}),
+            )?;
+            if let Some(account_id) = &account_id {
+                self.db.set_meta(
+                    &format!("composio_card_{account_id}"),
+                    &open_card(message.id),
+                )?;
+            }
+            result["messageId"] = json!(message.id);
+            result["message"] = json!("Connect card shown");
+        }
+        Ok(result)
+    }
+
+    /// A new hosted sign-in: its URL, the pending account and Composio's answer.
+    fn sign_in_link(
+        &self,
+        plugin: &str,
+        toolkit: &Value,
+        name: &str,
+    ) -> Result<(String, Option<String>, Value), ApiError> {
+        let config_id = self.auth_config(plugin, toolkit, name)?;
+        let link = self.composio(
+            "POST",
+            "/connected_accounts/link",
+            Some(&json!({"auth_config_id":config_id, "user_id":self.installation_user_id()})),
+        )?;
+        let url = text(&link, &["redirect_url", "redirectUrl"])
+            .filter(|url| url.starts_with("https://"))
+            .ok_or_else(|| {
+                ApiError::upstream("no_sign_in_link", "Composio returned no sign-in link")
+            })?;
+        let account_id = text(&link, &["connected_account_id", "connectedAccountId"]);
+        Ok((url, account_id, link))
+    }
+
+    /// Finishes the connect cards whose sign-in ended, also when no window is there to ask
+    /// (a reload, a closed app, a sign-in that took long).
+    pub fn watch_connect_cards(self: &Arc<Self>) {
+        let mut open = Vec::new();
+        for (key, value) in self.db.meta_with_prefix("composio_card_") {
+            if read_open_card(&value)
+                .and_then(|(id, _)| self.db.message(id))
+                .is_some()
+            {
+                open.push(key["composio_card_".len()..].to_string());
+            } else {
+                self.db.set_meta(&key, "").report("forget a connect card");
+            }
+        }
+        if open.is_empty() {
+            return;
+        }
+        let Ok(accounts) = self.connected_accounts() else {
+            return; // the next round asks again
+        };
+        for account in accounts {
+            let Some(id) = text(&account, &["id"]).filter(|id| open.contains(id)) else {
+                continue;
+            };
+            let status = card_status(&account_status(&account));
+            if status != "pending" {
+                self.finish_connect_card(&id, status);
+            }
+        }
+    }
+
+    /// A new sign-in link on a failed connect card: the old one cannot be used again.
+    pub fn renew_connect_card(
+        self: &Arc<Self>,
+        bot_id: &str,
+        message_id: i64,
+    ) -> Result<Message, ApiError> {
+        let failed = || {
+            self.db
+                .message(message_id)
+                .filter(|message| message.bot_id == bot_id)
+                .filter(|message| {
+                    message.card.as_ref().is_some_and(|card| {
+                        card["kind"] == "connect"
+                            && card["status"] == "failed"
+                            && card["manual"] != true
+                    })
+                })
+        };
+        let refused = || {
+            ApiError::conflict(
+                "connect_card_not_failed",
+                "This card has no failed sign-in to repeat",
+            )
+        };
+        let plugin = failed()
+            .and_then(|message| text(message.card.as_ref()?, &["plugin"]))
+            .ok_or_else(refused)?;
+        safe_slug(&plugin)?;
+        let toolkit = self.composio("GET", &format!("/toolkits/{plugin}"), None)?;
+        let name = text(&toolkit, &["name"]).unwrap_or_else(|| plugin.clone());
+        let (url, account_id, _) = self.sign_in_link(&plugin, &toolkit, &name)?;
+        let _once = self
+            .card_ops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut message = failed().ok_or_else(refused)?; // another window was faster
+        if let Some(card) = message.card.as_mut() {
+            card["status"] = json!("pending");
+            card["url"] = json!(url);
+            card["accountId"] = json!(account_id);
+            self.db
+                .set_card(message.id, card)
+                .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
+        if let Some(account_id) = &account_id {
+            self.db
+                .set_meta(
+                    &format!("composio_card_{account_id}"),
+                    &open_card(message.id),
+                )
+                .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
+        self.push_message(&message);
+        Ok(message)
+    }
+
+    /// Reuses an enabled auth config of this toolkit (Composio-managed first, then the
+    /// installation's own app), else creates a Composio-managed one.
+    fn auth_config(&self, plugin: &str, toolkit: &Value, name: &str) -> Result<String, ApiError> {
+        let configs = self.composio(
+            "GET",
+            &format!("/auth_configs?toolkit_slug={plugin}&limit=200"),
+            None,
+        )?;
+        let usable: Vec<Value> = items(&configs)
+            .into_iter()
+            .filter(|config| {
+                text(&config["toolkit"], &["slug"])
+                    .is_none_or(|slug| slug_of(&slug) == slug_of(plugin))
+                    && text(config, &["status"]).is_none_or(|status| status == "ENABLED")
+            })
+            .collect();
+        let chosen = usable
+            .iter()
+            .find(|config| config["is_composio_managed"] == true)
+            .or_else(|| usable.first());
+        if let Some(id) = chosen.and_then(|config| text(config, &["id", "nanoid"])) {
+            return Ok(id);
+        }
+        let managed = toolkit["composio_managed_auth_schemes"]
+            .as_array()
+            .is_some_and(|schemes| !schemes.is_empty());
+        if !managed {
+            return Err(ApiError::bad(
+                "plugin_needs_own_app",
+                format!(
+                    "{name} needs its own app at the provider. Create an auth config for it in the Composio dashboard, then connect again."
+                ),
+            ));
+        }
+        let config = self.composio(
+            "POST",
+            "/auth_configs",
+            Some(&json!({
+                "toolkit":{"slug":plugin},
+                "auth_config":{"type":"use_composio_managed_auth", "credentials":{}}
+            })),
+        )?;
+        text(&config["auth_config"], &["id", "nanoid"])
+            .or_else(|| text(&config, &["id", "nanoid"]))
+            .ok_or_else(|| {
+                ApiError::upstream(
+                    "composio_unreachable",
+                    "Composio returned no auth config id",
+                )
+            })
+    }
+
+    /// Polled by the app after the browser sign-in: `connected`, `pending`, `failed` or `none`.
+    pub fn plugin_status(
+        self: &Arc<Self>,
+        plugin: &str,
+        account_id: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        if let Some(server) = self.db.mcp_server(plugin) {
+            return Ok(json!({"connectionStatus":self.mcp_status(&server)}));
+        }
+        safe_slug(plugin)?;
+        let accounts = self.connected_accounts()?;
+        let own: Vec<&Value> = accounts
+            .iter()
+            .filter(|account| account_toolkit(account).as_deref() == Some(&slug_of(plugin)))
+            .collect();
+        let Some(account_id) = account_id else {
+            let statuses: Vec<String> = own.iter().map(|account| account_status(account)).collect();
+            let status = if statuses.iter().any(|s| s == "ACTIVE") {
+                "connected"
+            } else if statuses
+                .iter()
+                .any(|s| s == "INITIATED" || s == "INITIALIZING")
+            {
+                "pending"
+            } else {
+                "none"
+            };
+            let active = statuses.iter().filter(|s| *s == "ACTIVE").count();
+            return Ok(json!({"connectionStatus":status, "accounts":active}));
+        };
+        safe_slug(account_id)?;
+        let account = own
+            .into_iter()
+            .find(|account| text(account, &["id"]).as_deref() == Some(account_id))
+            .ok_or_else(|| "Connected account not found for this installation".to_string())?;
+        let raw = account_status(account);
+        let status = card_status(&raw);
+        if status != "pending" {
+            self.finish_connect_card(account_id, status);
+        }
+        Ok(json!({
+            "connectionStatus":status, "accountStatus":raw,
+            "statusReason":account["status_reason"], "account":public_account(account)
+        }))
+    }
+
+    /// Marks the chat's connect card as connected or failed once the sign-in finished.
+    fn finish_connect_card(self: &Arc<Self>, account_id: &str, status: &str) {
+        // Two windows polling at once: only the first one finds the card still open.
+        let _once = self
+            .card_ops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = format!("composio_card_{account_id}");
+        let Some((id, linked_at)) = self.db.meta(&key).and_then(|value| read_open_card(&value))
+        else {
+            return;
+        };
+        self.db.set_meta(&key, "").report("update a connect card");
+        if let Some(mut message) = self.db.message(id) {
+            if let Some(card) = message.card.as_mut() {
+                card["status"] = json!(status);
+                self.db
+                    .set_card(message.id, card)
+                    .report("update a connect card");
+            }
+            self.push_message(&message);
+            // Connected: the Orbi that asked carries on by itself, without a chat bubble. A key
+            // left over from days ago only closes its card: that task is long done or dropped.
+            if status == "connected"
+                && crate::db::now() - linked_at.unwrap_or(message.created_at) < CARD_WAKE_MS
+                && self.db.bot(&message.bot_id).is_some()
+                && let Some(plugin) = message
+                    .card
+                    .as_ref()
+                    .and_then(|card| text(card, &["plugin"]))
+            {
+                let label = plugin_label(&plugin);
+                let text = format!(
+                    "{label} ist jetzt verbunden. Prüfe die neue Verbindung zuerst mit genau einem harmlosen Lese-Aufruf von {label} (`botctl plugin run`). Sag {} danach in einem kurzen Satz, ob sie funktioniert („{label} ist verbunden und funktioniert.“) oder was nicht stimmt. Mach dann mit der ursprünglichen Aufgabe weiter.",
+                    self.user().dat()
+                );
+                let wake = self
+                    .db
+                    .add_message(&message.bot_id, "event", &text, None, false, Some("queued"))
+                    .and_then(|wake| self.db.mark_card_answer(wake.id));
+                if let Some(wake) = wake.report("queue the connect continuation") {
+                    self.enqueue(wake);
+                }
+            }
+        }
+    }
+
+    /// Disconnects the given accounts of one plugin, or all of them.
+    pub fn disconnect_plugin_accounts(
+        &self,
+        plugin: &str,
+        ids: Option<&[String]>,
+    ) -> Result<Value, ApiError> {
+        safe_slug(plugin)?;
+        let accounts = self.connected_accounts()?;
+        let targets: Vec<String> = accounts
+            .iter()
+            .filter(|account| account_toolkit(account).as_deref() == Some(&slug_of(plugin)))
+            .filter_map(|account| text(account, &["id"]))
+            .filter(|id| ids.is_none_or(|ids| ids.contains(id)))
+            .collect();
+        if let Some(ids) = ids
+            && ids.iter().any(|id| !targets.contains(id))
+        {
+            return Err(ApiError::bad(
+                "account_not_found",
+                "Connected account not found for this plugin",
+            ));
+        }
+        let mut removed = Vec::new();
+        let mut failed = Vec::new();
+        for id in targets {
+            match self.composio("DELETE", &format!("/connected_accounts/{id}"), None) {
+                Ok(_) => removed.push(id),
+                Err(_) => failed.push(id),
+            }
+        }
+        Ok(json!({"ok":failed.is_empty(), "removed":removed, "failedIds":failed}))
+    }
+
+    pub fn disconnect_plugin(&self, account_id: &str) -> Result<Value, ApiError> {
+        safe_slug(account_id)?;
+        let account = self
+            .connected_accounts()?
+            .into_iter()
+            .find(|account| {
+                text(account, &["id", "connected_account_id"]).as_deref() == Some(account_id)
+            })
+            .ok_or_else(|| "Connected account not found for this installation".to_string())?;
+        let id = text(&account, &["id", "connected_account_id"]).expect("matched id");
+        self.composio("DELETE", &format!("/connected_accounts/{id}"), None)?;
+        Ok(json!({"ok":true}))
+    }
+
+    pub fn plugin_risk(&self, bot_id: &str, tool: &str, arguments: &Value) -> Risk {
+        let wrapped = if tool.starts_with("mcp__") {
+            tool.to_string()
+        } else {
+            format!("mcp__composio__{tool}")
+        };
+        let risk = crate::approvals::classify_tool(&wrapped, arguments);
+        let card = format!("{wrapped} {}", self.vault.mask(&arguments.to_string()));
+        tighten_risk(risk, &self.db.approval_rules(), bot_id, &card, arguments)
+    }
+
+    pub fn plugin_draft(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        account: Option<&str>,
+        risk: &Risk,
+    ) -> Draft {
+        let wrapped = if tool.starts_with("mcp__") {
+            tool.to_string()
+        } else {
+            format!("mcp__composio__{tool}")
+        };
+        let mut draft = Draft::from_tool(&wrapped, arguments, risk);
+        let (plugin, bare_tool) = split_tool(tool);
+        if let Some(delivery) = draft.delivery.as_mut() {
+            delivery["plugin"] = json!(plugin);
+            delivery["tool"] = json!(bare_tool);
+            delivery["connectedAccountId"] = json!(account);
+            delivery["arguments"] = arguments.clone();
+        }
+        draft
+    }
+
+    pub fn execute_plugin(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        account: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        let (plugin, bare_tool) = split_tool(tool);
+        // Also for an own MCP server that points at Composio.
+        // The plugin "Composio Search" only reads; its tools share the prefix.
+        let tool_name = bare_tool.to_lowercase();
+        refuse_wrapper(
+            tool_name.starts_with("composio_") && !tool_name.starts_with("composio_search_"),
+        )?;
+        let result = if plugin == "composio" {
+            self.execute_composio(bare_tool, arguments, account)?
+        } else {
+            let server = self
+                .db
+                .mcp_server(plugin)
+                .ok_or_else(|| format!("MCP server {plugin} not found"))?;
+            let result = self.mcp_call(
+                &server,
+                "tools/call",
+                json!({"name":bare_tool, "arguments":arguments}),
+            )?;
+            if result["isError"] == true {
+                let message = result["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find_map(|item| text(item, &["text"]))
+                    .unwrap_or_else(|| "MCP tool failed".into());
+                return Err(ApiError::upstream(
+                    "mcp_tool_failed",
+                    self.vault.mask(&message),
+                ));
+            }
+            result
+        };
+        Ok(self.vault.mask_json(&result))
+    }
+
+    /// The toolkit of a Composio tool and the connected account a call runs with: the named
+    /// one, else the first active account of that toolkit.
+    fn composio_account(
+        &self,
+        tool: &str,
+        account: Option<&str>,
+    ) -> Result<(String, Option<Value>), ApiError> {
+        safe_slug(tool)?;
+        let detail = self.composio("GET", &format!("/tools/{tool}"), None)?;
+        let toolkit = text(&detail["toolkit"], &["slug"])
+            .or_else(|| text(&detail, &["toolkit_slug", "toolkitSlug"]))
+            .unwrap_or_default();
+        refuse_wrapper(toolkit.eq_ignore_ascii_case("composio"))?;
+        let accounts = self
+            .connected_accounts()?
+            .into_iter()
+            .filter(|value| text(value, &["status"]).is_none_or(|status| status == "ACTIVE"))
+            .collect::<Vec<_>>();
+        let chosen = match account {
+            Some(id) => Some(
+                accounts
+                    .into_iter()
+                    .find(|value| {
+                        text(value, &["id", "connected_account_id"]).as_deref() == Some(id)
+                    })
+                    .ok_or_else(|| {
+                        "This connected account does not belong to the installation".to_string()
+                    })?,
+            ),
+            None if toolkit.is_empty() => None,
+            None => accounts.into_iter().find(|value| {
+                text(value, &["toolkit_slug", "toolkitSlug"])
+                    .or_else(|| text(&value["toolkit"], &["slug"]))
+                    .is_none_or(|slug| slug == toolkit)
+            }),
+        };
+        Ok((toolkit, chosen))
+    }
+
+    /// The account a plugin call would use now, as its id and its name (ADR 34: a batch item is
+    /// bound to it). `None` for a tool that needs none. A tool that needs one and has none is an
+    /// error: nothing could say where it goes.
+    pub fn pin_account(
+        &self,
+        tool: &str,
+        account: Option<&str>,
+    ) -> Result<Option<(String, String)>, ApiError> {
+        let (plugin, bare_tool) = split_tool(tool);
+        if plugin != "composio" {
+            return Ok(None);
+        }
+        let (toolkit, chosen) = self.composio_account(bare_tool, account)?;
+        let id = chosen
+            .as_ref()
+            .and_then(|account| text(account, &["id", "connected_account_id"]));
+        match (id, chosen) {
+            (Some(id), Some(chosen)) => {
+                let name = text(&chosen, &["alias", "word_id"]).unwrap_or_else(|| id.clone());
+                Ok(Some((id, format!("{toolkit} · {name}"))))
+            }
+            _ if toolkit.is_empty() => Ok(None),
+            _ => Err(ApiError::upstream(
+                "account_not_found",
+                "No connected account for this tool",
+            )),
+        }
+    }
+
+    fn execute_composio(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        account: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        safe_slug(tool)?;
+        let (_, chosen) = self.composio_account(tool, account)?;
+        let account_id = chosen
+            .as_ref()
+            .and_then(|account| text(account, &["id", "connected_account_id"]));
+        if account.is_some() && account_id.is_none() {
+            return Err(ApiError::upstream(
+                "account_not_found",
+                "Connected account is unavailable",
+            ));
+        }
+        let body = Self::composio_execution_body(
+            &self.installation_user_id(),
+            account_id.as_deref(),
+            arguments,
+        );
+        self.composio("POST", &format!("/tools/execute/{tool}"), Some(&body))
+    }
+
+    fn composio_execution_body(
+        user_id: &str,
+        account_id: Option<&str>,
+        arguments: &Value,
+    ) -> Value {
+        let mut body = json!({"user_id":user_id, "arguments":arguments});
+        if let Some(account_id) = account_id {
+            body["connected_account_id"] = json!(account_id);
+        }
+        body
+    }
+
+    /// The tool a delivery really calls: an own MCP server's, else Composio's, however its
+    /// plugin and tool are spelled. What is pinned and what is sent both ask here.
+    fn delivery_call(&self, delivery: &Value) -> Result<String, ApiError> {
+        let plugin = text(delivery, &["plugin"]).unwrap_or_else(|| "composio".into());
+        let tool = text(delivery, &["tool"])
+            .ok_or_else(|| ApiError::upstream("no_sender", "Draft has no tool"))?;
+        let (namespace, bare_tool) = split_tool(&tool);
+        Ok(
+            if plugin == "composio" || self.db.mcp_server(&plugin).is_none() {
+                if tool.starts_with("mcp__") {
+                    bare_tool.to_string()
+                } else {
+                    tool
+                }
+            } else {
+                let bare_tool = if namespace == plugin {
+                    bare_tool
+                } else {
+                    &tool
+                };
+                format!("mcp__{plugin}__{bare_tool}")
+            },
+        )
+    }
+
+    /// The draft with the way it will go out written into it: the send tool and the account.
+    fn pin_delivery(&self, draft: &Draft) -> Result<(Draft, Option<String>), ApiError> {
+        let mut pinned = draft.clone();
+        let mut delivery = match &draft.delivery {
+            Some(delivery) => delivery.clone(),
+            None => self.mail_delivery(draft)?,
+        };
+        let named = text(&delivery, &["connectedAccountId", "connected_account_id"]);
+        let account = self.pin_account(&self.delivery_call(&delivery)?, named.as_deref())?;
+        if account.is_none() && named.is_some() {
+            return Err(ApiError::upstream(
+                "account_not_found",
+                "The chosen account cannot be named",
+            ));
+        }
+        if let Some((id, _)) = &account {
+            delivery["connectedAccountId"] = json!(id);
+        }
+        pinned.delivery = Some(delivery);
+        Ok((pinned, account.map(|(_, name)| name)))
+    }
+
+    fn execute_delivery(&self, bot_id: &str, draft: &Draft) -> Result<Value, ApiError> {
+        // An email draft without a named plugin action goes out through the connected mail
+        // account, built only from the fields the card shows.
+        let fallback;
+        let delivery = match draft.delivery.as_ref() {
+            Some(delivery) => delivery,
+            None => {
+                fallback = self.mail_delivery(draft)?;
+                &fallback
+            }
+        };
+        if !crate::outbound::delivery_sends_message(delivery) {
+            return Err(ApiError::upstream(
+                "no_sender",
+                "This draft's delivery is not a message or post tool",
+            ));
+        }
+        let tool = self.delivery_call(delivery)?;
+        let account = text(delivery, &["connectedAccountId", "connected_account_id"]);
+        if draft.attachments.is_empty() {
+            return self.execute_plugin(&tool, &delivery["arguments"], account.as_deref());
+        }
+        // The files are put into the tool's own file argument now, never from the Orbi's input.
+        if tool.starts_with("mcp__") {
+            return Err(unsupported_attachments());
+        }
+        let mut arguments = delivery["arguments"].clone();
+        self.attach_files(bot_id, &tool, draft, &mut arguments)?;
+        self.execute_plugin(&tool, &arguments, account.as_deref())
+    }
+
+    /// The send action of the connected mail account (Outlook first, then Gmail) for an email
+    /// draft that named none. Every argument comes from a field of the card.
+    fn mail_delivery(&self, draft: &Draft) -> Result<Value, ApiError> {
+        let none =
+            || ApiError::upstream("no_sender", "No connected mail account can send this draft");
+        if !draft.channel.to_lowercase().contains("mail") {
+            return Err(none());
+        }
+        // Without a Composio key no account can send: that is "no sender", not a setup error.
+        let accounts = match self.connected_accounts() {
+            Ok(accounts) => accounts,
+            Err(error) if composio_needs_setup(&error) => return Err(none()),
+            Err(error) => return Err(error),
+        };
+        let active: Vec<String> = accounts
+            .iter()
+            .filter(|account| account_status(account) == "ACTIVE")
+            .filter_map(account_toolkit)
+            .collect();
+        let toolkit = ["outlook", "gmail"]
+            .into_iter()
+            .find(|slug| active.iter().any(|active| active == slug))
+            .ok_or_else(none)?;
+        Ok(mail_delivery_for(toolkit, draft))
+    }
+
+    /// Uploads the draft's files to Composio and sets the tool's file argument to them.
+    fn attach_files(
+        &self,
+        bot_id: &str,
+        tool: &str,
+        draft: &Draft,
+        arguments: &mut Value,
+    ) -> Result<(), ApiError> {
+        safe_slug(tool)?;
+        let detail = self.composio("GET", &format!("/tools/{tool}"), None)?;
+        let schema = detail
+            .get("input_parameters")
+            .or_else(|| detail.get("inputParameters"))
+            .unwrap_or(&Value::Null);
+        let (name, slot) = file_argument(schema).ok_or_else(unsupported_attachments)?;
+        if !slot.array && draft.attachments.len() > 1 {
+            return Err(ApiError::bad(
+                "draft_attachments_unsupported",
+                "Diese Aktion kann nur eine Datei senden",
+            ));
+        }
+        let toolkit = text(&detail["toolkit"], &["slug"])
+            .or_else(|| text(&detail, &["toolkit_slug", "toolkitSlug"]))
+            .unwrap_or_else(|| tool.split('_').next().unwrap_or_default().to_string())
+            .to_lowercase();
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        let mut files = Vec::new();
+        for file in &draft.attachments {
+            let stored = crate::attachments::stored_name(&file.id, &file.name);
+            let bytes = self.read_attachment(bot_id, &stored).map_err(|_| {
+                ApiError::not_found(
+                    "draft_attachment_missing",
+                    format!("The file {} is no longer stored", file.name),
+                )
+            })?;
+            let request = json!({
+                "toolkit_slug": toolkit,
+                "tool_slug": tool,
+                "filename": file.name,
+                "mimetype": file.media_type,
+                "md5": crate::md5::md5_hex(&bytes)
+            });
+            let upload = self.composio("POST", "/files/upload/request", Some(&request))?;
+            let key = text(&upload, &["key"]);
+            let url = text(&upload, &["new_presigned_url", "newPresignedUrl"]);
+            let (Some(key), Some(url)) = (key, url) else {
+                return Err(ApiError::upstream(
+                    "draft_attachment_upload_failed",
+                    "Composio gave no upload address for the file",
+                ));
+            };
+            let mut put = client
+                .put(url)
+                .header("Content-Type", file.media_type.as_str());
+            if upload["metadata"]["storage_backend"] == "azure_blob_storage" {
+                put = put.header("x-ms-blob-type", "BlockBlob");
+            }
+            // The address is signed: an error text must not carry it.
+            let sent = put.body(bytes).send().map_err(|error| {
+                ApiError::upstream(
+                    "draft_attachment_upload_failed",
+                    format!("Uploading {} failed: {}", file.name, error.without_url()),
+                )
+            })?;
+            if !sent.status().is_success() {
+                return Err(ApiError::upstream(
+                    "draft_attachment_upload_failed",
+                    format!("Uploading {} failed: HTTP {}", file.name, sent.status()),
+                ));
+            }
+            files.push(json!({"name": file.name, "mimetype": file.media_type, "s3key": key}));
+        }
+        if !arguments.is_object() {
+            *arguments = json!({});
+        }
+        arguments[name] = if slot.array {
+            json!(files)
+        } else {
+            files.remove(0)
+        };
+        Ok(())
+    }
+
+    pub fn add_mcp_server(&self, value: &Value) -> Result<McpServer, ApiError> {
+        let name = value["name"].as_str().map(str::trim).unwrap_or("");
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        {
+            return Err(ApiError::bad(
+                "mcp_name_invalid",
+                "MCP name needs letters, digits, dashes or underscores",
+            ));
+        }
+        if self.db.mcp_server(name).is_some() {
+            return Err(ApiError::conflict(
+                "name_taken",
+                "An MCP server with this name already exists",
+            ));
+        }
+        let kind = value["kind"].as_str().unwrap_or("https");
+        if kind == "command" {
+            self.refuse_command_server()?;
+        }
+        let url = value["url"].as_str().unwrap_or("").trim();
+        let command = value["command"].as_str().unwrap_or("").trim();
+        match kind {
+            "https" if !url.starts_with("https://") => {
+                return Err(ApiError::bad(
+                    "https_required",
+                    "Remote MCP servers require an HTTPS URL",
+                ));
+            }
+            "command" if command.is_empty() => {
+                return Err(ApiError::bad("command_required", "A command is required"));
+            }
+            "https" | "command" => {}
+            _ => return Err("MCP kind must be https or command".into()),
+        }
+        let args = value["args"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect();
+        let headers = if value["headers"].is_null() {
+            json!([])
+        } else {
+            value["headers"].clone()
+        };
+        if !headers.is_array() {
+            return Err("headers must be an array of secret references".into());
+        }
+        for header in headers.as_array().expect("checked array") {
+            let name = text(header, &["name"]).unwrap_or_default();
+            let secret = text(header, &["secret"]).unwrap_or_default();
+            if name.is_empty()
+                || secret.is_empty()
+                || self.db.vault_entry_by_name(&secret).is_none()
+            {
+                return Err(ApiError::bad(
+                    "header_invalid",
+                    "Every header needs a valid name and vault secret",
+                ));
+            }
+        }
+        let server = McpServer {
+            id: crate::short_id(),
+            name: name.into(),
+            kind: kind.into(),
+            url: if kind == "https" {
+                url.into()
+            } else {
+                String::new()
+            },
+            command: if kind == "command" {
+                command.into()
+            } else {
+                String::new()
+            },
+            args,
+            headers,
+            created_at: crate::db::now(),
+        };
+        self.db.put_mcp_server(&server)?;
+        Ok(server)
+    }
+
+    pub fn delete_mcp_server(&self, id: &str) -> Result<Value, ApiError> {
+        if !self.db.delete_mcp_server(id)? {
+            return Err(ApiError::not_found("not_found", "MCP server not found"));
+        }
+        Ok(json!({"ok":true}))
+    }
+
+    fn mcp_call(&self, server: &McpServer, method: &str, params: Value) -> Result<Value, ApiError> {
+        match server.kind.as_str() {
+            "https" => self.mcp_https(server, method, params),
+            "command" => self.mcp_command(server, method, params),
+            _ => Err("Invalid MCP server kind".into()),
+        }
+    }
+
+    fn mcp_https(
+        &self,
+        server: &McpServer,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, ApiError> {
+        let (_, session) = self.mcp_http_request(
+            server,
+            "initialize",
+            json!({
+                "protocolVersion":"2025-03-26",
+                "capabilities":{},
+                "clientInfo":{"name":"orbitbotd", "version":"0.1.0"}
+            }),
+            Some(1),
+            None,
+        )?;
+        // A server that hands out a session id at `initialize` wants it on every later request.
+        let session = session.as_deref();
+        self.mcp_http_request(
+            server,
+            "notifications/initialized",
+            json!({}),
+            None,
+            session,
+        )?;
+        self.mcp_http_request(server, method, params, Some(2), session)
+            .map(|(value, _)| value)
+    }
+
+    /// One JSON-RPC request: the answer and the `Mcp-Session-Id` the server sent along.
+    fn mcp_http_request(
+        &self,
+        server: &McpServer,
+        method: &str,
+        params: Value,
+        id: Option<u64>,
+        session: Option<&str>,
+    ) -> Result<(Value, Option<String>), ApiError> {
+        let mut request = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(45))
+            // Vault values go only to the URL named here, never where a redirect points.
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| error.to_string())?
+            .post(&server.url)
+            .header("accept", "application/json, text/event-stream")
+            .header("content-type", "application/json");
+        for header in server.headers.as_array().into_iter().flatten() {
+            let name = text(header, &["name"]).unwrap_or_default();
+            let secret = text(header, &["secret"]).unwrap_or_default();
+            let field = text(header, &["field"]).unwrap_or_else(|| "value".into());
+            let value = self.vault.value_by_name(&self.db, &secret, &field)?;
+            request = request.header(&name, value);
+        }
+        if let Some(session) = session {
+            request = request.header("mcp-session-id", session);
+        }
+        let response = request
+            .json(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
+            .send()
+            .map_err(|error| {
+                let message = self.vault.mask(&error.to_string());
+                if error.is_timeout() {
+                    ApiError::timeout("upstream_timeout", message)
+                } else {
+                    ApiError::upstream("mcp_failed", message)
+                }
+            })?;
+        let status = response.status();
+        let session = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|value| value.to_str().ok())
+            .map(String::from);
+        let text = response
+            .text()
+            .map_err(|error| ApiError::upstream("mcp_failed", error.to_string()))?;
+        if !status.is_success() {
+            return Err(ApiError::upstream(
+                "mcp_failed",
+                self.vault.mask(&format!("MCP HTTP {status}: {text}")),
+            ));
+        }
+        if id.is_none() || text.trim().is_empty() {
+            return Ok((json!({}), session));
+        }
+        parse_mcp_response(&text, id)
+            .map(|value| (value, session))
+            .map_err(|error| self.masked(error))
+    }
+
+    /// The error with every vault value masked: an MCP server may echo what it was sent.
+    fn masked(&self, mut error: ApiError) -> ApiError {
+        error.error = self.vault.mask(&error.error);
+        error
+    }
+
+    /// A command server is a program with the rights of this server. In Docker and on a server of its
+    /// own it runs away from the user's files; straight on a Mac it would run next to them, without
+    /// any sandbox. Refused where it is added and where it is started, because a database from an
+    /// earlier kind of server may hold one.
+    fn refuse_command_server(&self) -> Result<(), ApiError> {
+        if self.on_mac() {
+            return Err(self.missing(crate::on_mac::Missing::CommandServers));
+        }
+        Ok(())
+    }
+
+    /// `connected`, or `none` for a stored server that cannot be used here. It stays in the list, so
+    /// the user can remove it.
+    fn mcp_status(&self, server: &McpServer) -> &'static str {
+        if server.kind == "command" && self.on_mac() {
+            "none"
+        } else {
+            "connected"
+        }
+    }
+
+    fn mcp_command(
+        &self,
+        server: &McpServer,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, ApiError> {
+        self.refuse_command_server()?;
+        let mut child = mcp_process(server)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| ApiError::upstream("mcp_failed", format!("MCP command: {error}")))?;
+        let mut input = child.stdin.take().expect("piped stdin");
+        let requests = [
+            json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{
+                "protocolVersion":"2025-03-26", "capabilities":{},
+                "clientInfo":{"name":"orbitbotd", "version":"0.1.0"}
+            }}),
+            json!({"jsonrpc":"2.0", "method":"notifications/initialized", "params":{}}),
+            json!({"jsonrpc":"2.0", "id":2, "method":method, "params":params}),
+        ];
+        // A server that never reads its input would block this write for good if it ran here,
+        // before the timeout starts. The thread ends when the process is killed below.
+        std::thread::spawn(move || {
+            for value in requests {
+                if writeln!(input, "{value}").is_err() {
+                    break;
+                }
+            }
+        });
+        let output = child.stdout.take().expect("piped stdout");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = BufReader::new(output)
+                .lines()
+                .map_while(Result::ok)
+                .find_map(|line| mcp_reply(&line, Some(2)));
+            let _ = tx.send(result);
+        });
+        let result = rx
+            .recv_timeout(MCP_COMMAND_TIMEOUT)
+            .map_err(|_| ApiError::timeout("upstream_timeout", "MCP command timed out"))
+            .and_then(|result| {
+                result.unwrap_or_else(|| {
+                    Err(ApiError::upstream(
+                        "mcp_failed",
+                        "MCP command returned no result",
+                    ))
+                })
+            });
+        let _ = child.kill();
+        let _ = child.wait();
+        result
+            .map(|value| self.vault.mask_json(&value))
+            .map_err(|error| self.masked(error))
+    }
+}
+
+/// The request already filters by `user_ids`. Composio is phasing out `user_id` in responses,
+/// so an account without it stays; one that names a different user is dropped.
+fn own_accounts(value: &Value, user_id: &str) -> Vec<Value> {
+    items(value)
+        .into_iter()
+        .filter(|account| {
+            text(account, &["user_id", "userId"]).is_none_or(|owner| owner == user_id)
+        })
+        .collect()
+}
+
+#[derive(Default, serde::Deserialize)]
+pub struct PluginFilter {
+    pub q: Option<String>,
+    pub category: Option<String>,
+    #[serde(default, deserialize_with = "flag")]
+    pub connected: bool,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+fn flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let value = <Option<String> as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(matches!(value.as_deref(), Some("1" | "true" | "yes")))
+}
+
+/// Lower-case toolkit slug, the key for accounts and Orbi access.
+/// The plugin's slug with a capital first letter, for texts the Orbi reads.
+fn plugin_label(slug: &str) -> String {
+    let mut chars = slug.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+fn slug_of(plugin: &str) -> String {
+    plugin.trim().to_lowercase()
+}
+
+fn account_toolkit(account: &Value) -> Option<String> {
+    text(&account["toolkit"], &["slug"])
+        .or_else(|| text(account, &["toolkit_slug", "toolkitSlug"]))
+        .map(|slug| slug_of(&slug))
+}
+
+/// What a Composio account status means for its connect card.
+fn card_status(raw: &str) -> &'static str {
+    match raw {
+        "ACTIVE" => "connected",
+        "INITIATED" | "INITIALIZING" => "pending",
+        _ => "failed",
+    }
+}
+
+fn account_status(account: &Value) -> String {
+    text(account, &["status"]).unwrap_or_else(|| "ACTIVE".into())
+}
+
+/// What the app may show about an account: no tokens or connection state.
+fn public_account(account: &Value) -> Value {
+    json!({
+        "id":text(account, &["id"]),
+        "status":account_status(account),
+        "alias":account["alias"],
+        "wordId":account["word_id"],
+        "statusReason":account["status_reason"],
+        "createdAt":account["created_at"]
+    })
+}
+
+/// A store entry: Composio toolkit plus this installation's connection status.
+fn toolkit_entry(toolkit: &Value, accounts: &[Value]) -> Value {
+    let slug = text(toolkit, &["slug"]).unwrap_or_default();
+    let name = text(toolkit, &["name", "label"]).unwrap_or_else(|| slug.clone());
+    let description = text(&toolkit["meta"], &["description"])
+        .or_else(|| text(toolkit, &["description"]))
+        .unwrap_or_default();
+    let own: Vec<String> = accounts
+        .iter()
+        .filter(|account| account_toolkit(account).as_deref() == Some(&slug_of(&slug)))
+        .map(account_status)
+        .collect();
+    let active = own.iter().filter(|status| *status == "ACTIVE").count();
+    let status = if active > 0 {
+        "connected"
+    } else if own.iter().any(|s| s == "INITIATED" || s == "INITIALIZING") {
+        "pending"
+    } else {
+        "none"
+    };
+    let managed = toolkit["composio_managed_auth_schemes"]
+        .as_array()
+        .is_some_and(|schemes| !schemes.is_empty());
+    json!({
+        "slug":slug, "name":name, "description":description, "kind":"composio",
+        "category":category(&format!("{slug} {name}"), &description),
+        "logoUrl":text(&toolkit["meta"], &["logo"]).or_else(|| text(toolkit, &["logo"])),
+        "connectionStatus":status, "accounts":active,
+        "noAuth":toolkit["no_auth"] == true,
+        "managedAuth":managed || toolkit["no_auth"] == true,
+        "authGuideUrl":toolkit["auth_guide_url"],
+        "toolsCount":toolkit["meta"]["tools_count"]
+    })
+}
+
+fn matches_query(plugin: &Value, query: &str) -> bool {
+    ["slug", "name", "description"].iter().any(|key| {
+        plugin[*key]
+            .as_str()
+            .is_some_and(|v| v.to_lowercase().contains(query))
+    })
+}
+
+fn tighten_risk(
+    risk: Risk,
+    rules: &[ApprovalRule],
+    bot_id: &str,
+    card: &str,
+    arguments: &Value,
+) -> Risk {
+    if risk != Risk::Free {
+        return risk;
+    }
+    let Some(rule) = rules.iter().find(|rule| {
+        rule.mode == "ask"
+            && rule.bot_id.as_deref().is_none_or(|bot| bot == bot_id)
+            && rule.contains.as_deref().is_none_or(|contains| {
+                contains.is_empty() || card.to_lowercase().contains(&contains.to_lowercase())
+            })
+    }) else {
+        return Risk::Free;
+    };
+    let reason = RiskReason::parse(&rule.reason).unwrap_or(RiskReason::Permanent);
+    Risk::Ask {
+        reason,
+        kind: "plugin".into(),
+        text: card.into(),
+        detail: Some(arguments.to_string()),
+    }
+}
+
+fn parse_mcp_response(text: &str, id: Option<u64>) -> Result<Value, ApiError> {
+    text.lines()
+        .find_map(|line| mcp_reply(line, id))
+        .unwrap_or_else(|| {
+            Err(ApiError::upstream(
+                "mcp_failed",
+                "Invalid MCP JSON-RPC response",
+            ))
+        })
+}
+
+/// The answer in one line of an MCP reply (plain JSON or an SSE `data:` line): `None` when the
+/// line is no JSON-RPC answer to `id`, else its result or its error.
+fn mcp_reply(line: &str, id: Option<u64>) -> Option<Result<Value, ApiError>> {
+    if line.starts_with(':') {
+        return None;
+    }
+    let candidate = line.strip_prefix("data:").unwrap_or(line).trim();
+    if !candidate.starts_with('{') {
+        return None;
+    }
+    let value = serde_json::from_str::<Value>(candidate).ok()?;
+    if id.is_some() && value["id"] != json!(id) {
+        return None;
+    }
+    if !value["error"].is_null() {
+        return Some(Err(ApiError::upstream(
+            "mcp_failed",
+            value["error"]["message"].as_str().unwrap_or("MCP error"),
+        )));
+    }
+    Some(Ok(value["result"].clone()))
+}
+
+/// The Composio send action of a mail toolkit, its arguments filled from the card.
+fn mail_delivery_for(toolkit: &str, draft: &Draft) -> Value {
+    let subject = draft.subject.clone().unwrap_or_default();
+    let (tool, mut arguments) = if toolkit == "gmail" {
+        (
+            "GMAIL_SEND_EMAIL",
+            json!({
+                "recipient_email": draft.recipients.first().cloned().unwrap_or_default(),
+                "extra_recipients": draft.recipients.iter().skip(1).collect::<Vec<_>>(),
+                "subject": subject,
+                "body": draft.body,
+            }),
+        )
+    } else {
+        (
+            "OUTLOOK_SEND_EMAIL",
+            json!({"to": draft.recipients.join(", "), "subject": subject, "body": draft.body}),
+        )
+    };
+    let (cc, bcc) = if toolkit == "gmail" {
+        ("cc", "bcc")
+    } else {
+        ("cc_emails", "bcc_emails")
+    };
+    if !draft.cc.is_empty() {
+        arguments[cc] = json!(draft.cc);
+    }
+    if !draft.bcc.is_empty() {
+        arguments[bcc] = json!(draft.bcc);
+    }
+    json!({"plugin": "composio", "tool": tool, "arguments": arguments})
+}
+
+fn unsupported_attachments() -> ApiError {
+    ApiError::bad(
+        "draft_attachments_unsupported",
+        "Diese Aktion kann keine Anhänge senden",
+    )
+}
+
+/// What a tool's file argument takes.
+struct FileSlot {
+    array: bool,
+}
+
+/// The argument of a Composio tool schema that takes uploaded files: the property that is
+/// `file_uploadable`, directly, in an `anyOf`/`oneOf` or as the items of a list.
+fn file_argument(schema: &Value) -> Option<(String, FileSlot)> {
+    fn kinds(schema: &Value, array: bool, found: &mut (bool, bool)) {
+        if schema["file_uploadable"] == true {
+            if array {
+                found.1 = true;
+            } else {
+                found.0 = true;
+            }
+        }
+        if schema["type"] == "array" || schema["items"].is_object() {
+            kinds(&schema["items"], true, found);
+        }
+        for key in ["anyOf", "oneOf", "allOf"] {
+            for variant in schema[key].as_array().into_iter().flatten() {
+                kinds(variant, array, found);
+            }
+        }
+    }
+    schema["properties"]
+        .as_object()?
+        .iter()
+        .find_map(|(name, property)| {
+            let mut found = (false, false);
+            kinds(property, false, &mut found);
+            (found.0 || found.1).then(|| (name.clone(), FileSlot { array: found.1 }))
+        })
+}
+
+/// What a failed Composio call is for the caller: our key is wrong (502, the user fixes it in the
+/// vault), the toolkit is unknown (404), Composio is slow or down (502, 504), or the request was
+/// refused for another reason (400).
+fn composio_failure(status: reqwest::StatusCode, message: String) -> ApiError {
+    match status.as_u16() {
+        401 | 403 => ApiError::upstream("composio_key_rejected", message),
+        404 => ApiError::not_found("composio_not_found", message),
+        429 => ApiError::upstream("upstream_rate_limited", message),
+        408 | 504 => ApiError::timeout("upstream_timeout", message),
+        500..=599 => ApiError::upstream("composio_unreachable", message),
+        _ => ApiError::bad("composio_refused", message),
+    }
+}
+
+fn composio_needs_setup(error: &ApiError) -> bool {
+    matches!(error.code, "composio_key_missing" | "composio_key_rejected")
+}
+
+fn items(value: &Value) -> Vec<Value> {
+    if let Some(items) = value.as_array() {
+        return items.clone();
+    }
+    [
+        "items",
+        "data",
+        "results",
+        "toolkits",
+        "tools",
+        "connected_accounts",
+    ]
+    .iter()
+    .find_map(|key| value[*key].as_array().cloned())
+    .unwrap_or_default()
+}
+
+fn text(value: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| value[*key].as_str().map(String::from))
+        .filter(|value| !value.is_empty())
+}
+
+fn safe_slug(slug: &str) -> Result<(), ApiError> {
+    if !slug.is_empty()
+        && slug
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+    {
+        Ok(())
+    } else {
+        Err("Invalid plugin or account id".into())
+    }
+}
+
+fn split_tool(tool: &str) -> (&str, &str) {
+    tool.strip_prefix("mcp__")
+        .and_then(|tool| tool.split_once("__"))
+        .unwrap_or(("composio", tool))
+}
+
+/// Composio is the plugin backend, not a plugin the user can connect.
+fn hide_composio(plugins: &mut Vec<Value>) {
+    plugins.retain(|plugin| {
+        !plugin["slug"]
+            .as_str()
+            .is_some_and(|slug| slug.eq_ignore_ascii_case("composio"))
+    });
+}
+
+/// A third-party command server never gets the login password or the vault key.
+/// How long a command-based MCP server may take to answer (also when it never reads its input).
+#[cfg(not(test))]
+const MCP_COMMAND_TIMEOUT: Duration = Duration::from_secs(45);
+#[cfg(test)]
+const MCP_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn mcp_process(server: &McpServer) -> std::process::Command {
+    let mut command = std::process::Command::new(&server.command);
+    command
+        .args(&server.args)
+        .env_remove("AUTH_PASSWORD")
+        .env_remove("ORBITBOT_VAULT_KEY");
+    command
+}
+
+/// Composio's own tools run other tools by name (`COMPOSIO_MULTI_EXECUTE_TOOL`), which would
+/// hide the real one from the approval rules.
+fn refuse_wrapper(is_wrapper: bool) -> Result<(), ApiError> {
+    if is_wrapper {
+        return Err(ApiError::bad(
+            "composio_wrapper_refused",
+            "Composio's own tools are refused; run the plugin's tool directly",
+        ));
+    }
+    Ok(())
+}
+
+/// Words that place a plugin in a store category, checked in this order.
+const CATEGORY_WORDS: [(&str, &[&str]); 7] = [
+    (
+        "Design",
+        &["figma", "canva", "miro", "adobe", "sketch", "design"],
+    ),
+    (
+        "Musik",
+        &["spotify", "music", "soundcloud", "deezer", "tidal"],
+    ),
+    (
+        "Nachrichten",
+        &[
+            "mail", "outlook", "slack", "teams", "discord", "telegram", "whatsapp", "message",
+            "chat", "sms",
+        ],
+    ),
+    (
+        "Dateien",
+        &[
+            "drive",
+            "dropbox",
+            "onedrive",
+            "box",
+            "sharepoint",
+            "file",
+            "storage",
+        ],
+    ),
+    (
+        "Wissen",
+        &[
+            "notion",
+            "confluence",
+            "wiki",
+            "obsidian",
+            "evernote",
+            "note",
+            "knowledge",
+            "docs",
+        ],
+    ),
+    (
+        "Entwicklung",
+        &[
+            "github",
+            "gitlab",
+            "bitbucket",
+            "linear",
+            "jira",
+            "sentry",
+            "vercel",
+            "supabase",
+            "code",
+            "developer",
+            "database",
+        ],
+    ),
+    (
+        "Planung",
+        &[
+            "calendar", "todoist", "asana", "trello", "clickup", "monday", "task", "todo",
+            "project", "schedule", "booking",
+        ],
+    ),
+];
+
+/// The store category: first by slug and name, then by description. `None` shows only under "Alle".
+fn category(name: &str, description: &str) -> Option<&'static str> {
+    let find = |text: &str| {
+        let text = text.to_lowercase();
+        CATEGORY_WORDS
+            .iter()
+            .find(|(_, words)| words.iter().any(|word| text.contains(word)))
+            .map(|(category, _)| *category)
+    };
+    find(name).or_else(|| find(description))
+}
+
+/// A sign-in finished later than this after its link was made no longer wakes the Orbi.
+const CARD_WAKE_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// The `composio_card_<account>` value: the card's message and when its sign-in link was made.
+fn open_card(message_id: i64) -> String {
+    format!("{message_id} {}", crate::db::now())
+}
+
+/// Older versions saved the message id alone; then the card's own age counts.
+fn read_open_card(value: &str) -> Option<(i64, Option<i64>)> {
+    let (id, linked_at) = value.split_once(' ').unwrap_or((value, ""));
+    Some((id.parse().ok()?, linked_at.parse().ok()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_finished_connect_card_wakes_the_orbi_once_without_a_bubble() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+        let card =
+            json!({"kind":"connect", "plugin":"gmail", "status":"pending", "accountId":"ca_1"});
+        let message = app
+            .db
+            .add_message(&bot.id, "bot", "", Some(&card), false, None)
+            .unwrap();
+        app.db
+            .set_meta("composio_card_ca_1", &message.id.to_string())
+            .unwrap();
+        // Two windows report the finished sign-in; a failed one never wakes anybody.
+        app.finish_connect_card("ca_1", "connected");
+        app.finish_connect_card("ca_1", "connected");
+        let wakes = |app: &Arc<App>| {
+            app.db
+                .messages_page(&bot.id, None, 50, None)
+                .into_iter()
+                .filter(|m| m.role == "event")
+                .collect::<Vec<_>>()
+        };
+        let events = wakes(&app);
+        assert_eq!(events.len(), 1, "once per card");
+        assert!(events[0].card_answer, "hidden like a card answer");
+        assert!(events[0].text.starts_with("Gmail ist jetzt verbunden"));
+        assert!(
+            events[0].text.contains("harmlosen Lese-Aufruf"),
+            "check first"
+        );
+        assert!(
+            events[0].text.contains("in einem kurzen Satz"),
+            "then say it"
+        );
+        assert!(!events[0].text.contains("{"), "no unfilled placeholder");
+        assert_eq!(
+            app.db.message(message.id).unwrap().card.unwrap()["status"],
+            "connected"
+        );
+
+        let failed = app
+            .db
+            .add_message(&bot.id, "bot", "", Some(&card), false, None)
+            .unwrap();
+        app.db
+            .set_meta("composio_card_ca_2", &failed.id.to_string())
+            .unwrap();
+        app.finish_connect_card("ca_2", "failed");
+        assert_eq!(
+            wakes(&app).len(),
+            1,
+            "an expired or failed sign-in does not wake"
+        );
+    }
+
+    /// A stand-in for the few Composio routes a connect card uses; every account it links has the status in `status`.
+    fn fake_connect(status: Arc<std::sync::Mutex<&'static str>>) -> String {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut links = 0;
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let (mut line, mut length) = (String::new(), 0);
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                std::io::Read::read_exact(&mut reader, &mut vec![0; length]).unwrap();
+                let body = if first.starts_with("POST /connected_accounts/link") {
+                    links += 1;
+                    json!({"redirect_url":format!("https://connect.test/{links}"), "connected_account_id":format!("ca_{links}")})
+                } else if first.starts_with("GET /connected_accounts") {
+                    let status = *status.lock().unwrap();
+                    let items: Vec<Value> = (1..=links)
+                        .map(|n| json!({"id":format!("ca_{n}"), "toolkit":{"slug":"gmail"}, "status":status}))
+                        .collect();
+                    json!({"items":items})
+                } else if first.starts_with("GET /auth_configs") {
+                    json!({"items":[{"id":"ac_1", "toolkit":{"slug":"gmail"}, "status":"ENABLED"}]})
+                } else {
+                    json!({"slug":"gmail", "name":"Gmail"})
+                }
+                .to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        url
+    }
+
+    /// An app with a Composio key, talking to `fake_connect`.
+    fn connect_app(status: Arc<std::sync::Mutex<&'static str>>) -> Arc<App> {
+        let mut app = Arc::into_inner(crate::runner::test_app()).expect("the only owner");
+        app.cfg.composio_url = fake_connect(status);
+        app.vault
+            .save(
+                &app.db,
+                None,
+                "composio",
+                "api_key",
+                &json!({"value":"ak_test_12345"}),
+            )
+            .unwrap();
+        Arc::new(app)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connect_card_finishes_without_any_window_and_a_failed_one_gets_a_new_link() {
+        // Composio is a blocking client, so the calls run where the server runs them: off the runtime.
+        let steps = move || {
+            let status = Arc::new(std::sync::Mutex::new("INITIATED"));
+            let app = connect_app(status.clone());
+            let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+            let card = |id: i64| app.db.message(id).unwrap().card.unwrap();
+            let wakes = || {
+                app.db
+                    .messages_page(&bot.id, None, 50, None)
+                    .into_iter()
+                    .filter(|m| m.role == "event")
+                    .count()
+            };
+            let shown = app.connect_plugin(Some(&bot.id), "gmail", false).unwrap();
+            let id = shown["messageId"].as_i64().unwrap();
+            app.watch_connect_cards();
+            assert_eq!(card(id)["status"], "pending", "not signed in yet");
+            assert!(
+                app.renew_connect_card(&bot.id, id).is_err(),
+                "an open card keeps its link"
+            );
+
+            *status.lock().unwrap() = "EXPIRED";
+            app.watch_connect_cards();
+            assert_eq!(card(id)["status"], "failed");
+            assert_eq!(wakes(), 0);
+
+            *status.lock().unwrap() = "INITIATED";
+            assert!(app.renew_connect_card("someone-else", id).is_err());
+            let renewed = app.renew_connect_card(&bot.id, id).unwrap();
+            assert_eq!(renewed.id, id);
+            assert_eq!(card(id)["status"], "pending");
+            assert_eq!(card(id)["accountId"], "ca_2");
+            assert_eq!(card(id)["url"], "https://connect.test/2");
+
+            *status.lock().unwrap() = "ACTIVE";
+            app.watch_connect_cards();
+            app.watch_connect_cards();
+            assert_eq!(card(id)["status"], "connected");
+            assert_eq!(wakes(), 1, "the Orbi carries on once");
+        };
+        tokio::task::spawn_blocking(steps).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_leftover_connect_card_from_before_is_closed_without_waking_the_orbi() {
+        let steps = move || {
+            let status = Arc::new(std::sync::Mutex::new("INITIATED"));
+            let app = connect_app(status.clone());
+            let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+            let wakes = || {
+                app.db
+                    .messages_page(&bot.id, None, 50, None)
+                    .into_iter()
+                    .filter(|m| m.role == "event")
+                    .count()
+            };
+            let connect = || {
+                app.connect_plugin(Some(&bot.id), "gmail", true).unwrap()["messageId"]
+                    .as_i64()
+                    .unwrap()
+            };
+            let age = |id: i64| {
+                app.db
+                    .conn()
+                    .execute(
+                        "UPDATE messages SET created_at = created_at - 21 * 86400000 WHERE id = ?1",
+                        [id],
+                    )
+                    .unwrap();
+            };
+            let card = |id: i64| app.db.message(id).unwrap().card.unwrap();
+
+            // Before the update only a window cleared the key, which held the card's id alone.
+            let leftover = connect();
+            age(leftover);
+            app.db
+                .set_meta("composio_card_ca_1", &leftover.to_string())
+                .unwrap();
+            *status.lock().unwrap() = "ACTIVE";
+            app.watch_connect_cards();
+            assert_eq!(card(leftover)["status"], "connected");
+            assert_eq!(wakes(), 0, "an old task is not started again");
+            assert_eq!(app.db.meta("composio_card_ca_1").as_deref(), Some(""));
+
+            // An old card with a link from today is a sign-in of today.
+            *status.lock().unwrap() = "EXPIRED";
+            let old = connect();
+            app.watch_connect_cards();
+            age(old);
+            *status.lock().unwrap() = "INITIATED";
+            app.renew_connect_card(&bot.id, old).unwrap();
+            *status.lock().unwrap() = "ACTIVE";
+            app.watch_connect_cards();
+            assert_eq!(card(old)["status"], "connected");
+            assert_eq!(wakes(), 1);
+        };
+        tokio::task::spawn_blocking(steps).await.unwrap();
+    }
+
+    #[test]
+    fn composio_wrapper_tools_are_refused() {
+        use std::io::{BufRead, Write};
+        // A stand-in that says every tool belongs to the toolkit "composio", counting requests.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (sender, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                let _ = sender.send(first);
+                let body = r#"{"toolkit":{"slug":"Composio"},"items":[]}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let mut app = Arc::into_inner(crate::runner::test_app()).expect("the only owner");
+        app.cfg.composio_url = url;
+        app.vault
+            .save(
+                &app.db,
+                None,
+                "composio",
+                "api_key",
+                &json!({"value":"ak_test_12345"}),
+            )
+            .unwrap();
+        for tool in [
+            "COMPOSIO_MULTI_EXECUTE_TOOL",
+            "composio_remote_bash_tool",
+            "mcp__eigen__COMPOSIO_MULTI_EXECUTE_TOOL",
+        ] {
+            let error = app.execute_plugin(tool, &json!({}), None).unwrap_err();
+            assert_eq!(error.code, "composio_wrapper_refused", "{tool}");
+        }
+        assert!(requests.try_recv().is_err(), "refused before any request");
+        let error = app
+            .execute_plugin("RUN_ANY_TOOL", &json!({}), None)
+            .unwrap_err();
+        assert_eq!(error.code, "composio_wrapper_refused");
+        assert!(requests.iter().next().unwrap().starts_with("GET /tools/"));
+        assert!(requests.try_recv().is_err(), "nothing was executed");
+    }
+
+    /// A fake Composio: serves the tool schema, the upload request, the signed address and the
+    /// execution. Records every request as (request line, headers, body).
+    fn fake_composio(
+        schema: Value,
+    ) -> (String, std::sync::mpsc::Receiver<(String, String, String)>) {
+        use std::io::{BufRead, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let base = url.clone();
+        let (sender, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let (mut headers, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    headers.push_str(&line.to_lowercase());
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let first = first.trim().to_string();
+                let _ = sender.send((
+                    first.clone(),
+                    headers,
+                    String::from_utf8_lossy(&body).into_owned(),
+                ));
+                let reply = if first.starts_with("GET /tools/") {
+                    schema.to_string()
+                } else if first.starts_with("POST /files/upload/request") {
+                    json!({"key": "s3/key1", "new_presigned_url": format!("{base}/put/key1"),
+                        "metadata": {"storage_backend": "azure_blob_storage"}})
+                    .to_string()
+                } else if first.starts_with("GET /connected_accounts") {
+                    json!({"items": []}).to_string()
+                } else {
+                    json!({"successful": true}).to_string()
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+        (url, requests)
+    }
+
+    fn attached_app(url: String) -> (App, String, crate::outbound::Draft, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("orbitbot-files-{}", crate::short_id()));
+        let mut app = Arc::into_inner(crate::runner::test_app_in(dir.clone())).expect("sole owner");
+        app.cfg.composio_url = url;
+        app.vault
+            .save(
+                &app.db,
+                None,
+                "composio",
+                "api_key",
+                &json!({"value":"ak_test_12345"}),
+            )
+            .unwrap();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let bytes = b"abc";
+        let files = app.attachment_dir(&bot.id);
+        crate::attachments::ensure_dir(&files).unwrap();
+        crate::attachments::write_new(
+            &files,
+            &crate::attachments::stored_name("f1", "a.txt"),
+            bytes,
+        )
+        .unwrap();
+        app.db
+            .add_attachment("f1", &bot.id, "a.txt", "text/plain", 3)
+            .unwrap();
+        let input = json!({"to": "a@example.invalid", "subject": "S", "body": "B"});
+        let tool = "mcp__composio__OUTLOOK_SEND_EMAIL";
+        let mut draft =
+            Draft::from_tool(tool, &input, &crate::approvals::classify_tool(tool, &input));
+        draft.attachments = app.draft_files(&bot.id, &["f1".to_string()]).unwrap();
+        (app, bot.id, draft, dir)
+    }
+
+    #[test]
+    fn sending_a_draft_uploads_its_files_and_fills_the_tools_file_argument() {
+        let file = json!({"type": "object", "file_uploadable": true});
+        let (url, requests) = fake_composio(json!({
+            "toolkit": {"slug": "outlook"},
+            "input_parameters": {"properties": {
+                "to": {"type": "string"},
+                "attachment": {"anyOf": [file.clone(), {"type": "array", "items": file}]}
+            }}
+        }));
+        let (app, bot, draft, dir) = attached_app(url);
+        app.execute_delivery(&bot, &draft).unwrap();
+        let log: Vec<_> = requests.try_iter().collect();
+        let find = |start: &str| log.iter().find(|r| r.0.starts_with(start)).unwrap();
+        let upload: Value = serde_json::from_str(&find("POST /files/upload/request").2).unwrap();
+        assert_eq!(upload["md5"], "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(upload["toolkit_slug"], "outlook");
+        assert_eq!(upload["tool_slug"], "OUTLOOK_SEND_EMAIL");
+        assert_eq!(upload["filename"], "a.txt");
+        assert_eq!(upload["mimetype"], "text/plain");
+        let put = find("PUT /put/key1");
+        assert_eq!(put.2, "abc");
+        assert!(put.1.contains("content-type: text/plain"), "{}", put.1);
+        assert!(put.1.contains("x-ms-blob-type: blockblob"), "{}", put.1);
+        assert!(
+            !put.1.contains("x-api-key"),
+            "the signed address needs no key"
+        );
+        let sent: Value =
+            serde_json::from_str(&find("POST /tools/execute/OUTLOOK_SEND_EMAIL").2).unwrap();
+        assert_eq!(
+            sent["arguments"]["attachment"],
+            json!([{"name": "a.txt", "mimetype": "text/plain", "s3key": "s3/key1"}])
+        );
+        assert_eq!(sent["arguments"]["to"], "a@example.invalid");
+        // The card never listed the file argument as an extra argument.
+        assert_eq!(draft.card("draft")["extraArguments"], json!([]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_single_file_argument_takes_one_file_and_refuses_more() {
+        let (url, requests) = fake_composio(json!({
+            "toolkit": {"slug": "outlook"},
+            "input_parameters": {"properties": {
+                "file": {"type": "object", "file_uploadable": true}
+            }}
+        }));
+        let (app, bot, mut draft, dir) = attached_app(url);
+        app.execute_delivery(&bot, &draft).unwrap();
+        let sent = requests
+            .try_iter()
+            .find(|r| r.0.starts_with("POST /tools/execute/"))
+            .unwrap();
+        let sent: Value = serde_json::from_str(&sent.2).unwrap();
+        assert_eq!(sent["arguments"]["file"]["s3key"], "s3/key1");
+        draft.attachments.push(draft.attachments[0].clone());
+        let error = app.execute_delivery(&bot, &draft).unwrap_err();
+        assert_eq!(error.code, "draft_attachments_unsupported");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tool_without_a_file_argument_never_sends_the_message() {
+        let (url, requests) = fake_composio(json!({
+            "toolkit": {"slug": "outlook"},
+            "input_parameters": {"properties": {"to": {"type": "string"}, "body": {"type": "string"}}}
+        }));
+        let (app, bot, draft, dir) = attached_app(url);
+        let error = app.execute_delivery(&bot, &draft).unwrap_err();
+        assert_eq!(error.code, "draft_attachments_unsupported");
+        assert_eq!(error.error, "Diese Aktion kann keine Anhänge senden");
+        let log: Vec<_> = requests.try_iter().map(|r| r.0).collect();
+        assert!(
+            log.iter()
+                .all(|line| !line.contains("/tools/execute/") && !line.contains("/put/")),
+            "{log:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn file_arguments_are_found_in_the_tool_schema() {
+        let file = json!({"type": "object", "file_uploadable": true});
+        let found = |schema: Value| file_argument(&schema).map(|(name, slot)| (name, slot.array));
+        assert_eq!(
+            found(
+                json!({"properties": {"a": {"type": "string"}, "b": {"type": "array", "items": file.clone()}}})
+            ),
+            Some(("b".into(), true))
+        );
+        assert_eq!(
+            found(json!({"properties": {"a": {"oneOf": [file.clone()]}}})),
+            Some(("a".into(), false))
+        );
+        assert_eq!(
+            found(json!({"properties": {"a": {"type": "string"}}})),
+            None
+        );
+        assert_eq!(found(json!({})), None);
+    }
+
+    #[test]
+    fn a_plugin_draft_maps_the_arguments_the_tool_uses() {
+        let app = crate::runner::test_app();
+        let arguments = json!({"recipient_email":"a@example.invalid", "bcc_emails":["b@example.invalid"], "user_id":"me", "body":"B"});
+        let risk = app.plugin_risk("bot", "GMAIL_SEND_EMAIL", &arguments);
+        let draft = app.plugin_draft("GMAIL_SEND_EMAIL", &arguments, None, &risk);
+        assert_eq!(draft.recipients, ["a@example.invalid"]);
+        assert_eq!(draft.bcc, ["b@example.invalid"]);
+        let delivery = draft.delivery.as_ref().unwrap();
+        assert_eq!(delivery["arguments"], arguments);
+        assert_eq!(delivery["argumentMap"]["recipients"], "recipient_email");
+        assert_eq!(
+            draft.card("draft")["extraArguments"],
+            json!([{"name":"user_id", "value":"me"}])
+        );
+    }
+
+    #[test]
+    fn the_composio_toolkit_is_never_listed_as_a_plugin() {
+        // Regression (MAINT-6).
+        let mut plugins = vec![
+            json!({"slug":"gmail"}),
+            json!({"slug":"composio"}),
+            json!({"slug":"Composio"}),
+            json!({"slug":"composio_search"}),
+        ];
+        hide_composio(&mut plugins);
+        let slugs: Vec<_> = plugins
+            .iter()
+            .map(|p| p["slug"].as_str().unwrap())
+            .collect();
+        assert_eq!(slugs, ["gmail", "composio_search"]);
+    }
+
+    #[test]
+    fn mcp_command_servers_do_not_inherit_daemon_secrets() {
+        // Regression (rust-security L3).
+        let server = McpServer {
+            id: "x".into(),
+            name: "x".into(),
+            kind: "command".into(),
+            url: String::new(),
+            command: "sh".into(),
+            args: vec![],
+            headers: json!({}),
+            created_at: 0,
+        };
+        let removed: Vec<_> = mcp_process(&server)
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        assert!(removed.contains(&"AUTH_PASSWORD".to_string()));
+        assert!(removed.contains(&"ORBITBOT_VAULT_KEY".to_string()));
+    }
+
+    #[test]
+    fn foreign_user_accounts_are_ignored() {
+        let own = "orbitbot_own";
+        let accounts = json!({"items":[
+            {"id":"ca_own", "user_id":own},
+            {"id":"ca_foreign", "user_id":"someone_else"},
+            {"id":"ca_missing"}
+        ]});
+        let filtered = own_accounts(&accounts, own);
+        let ids: Vec<_> = filtered.iter().map(|a| a["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["ca_own", "ca_missing"]);
+    }
+
+    #[test]
+    fn store_entry_reports_connection_status() {
+        let toolkit = json!({"slug":"gmail", "name":"Gmail",
+            "meta":{"description":"Mail", "logo":"https://logo/gmail.svg", "tools_count":40},
+            "composio_managed_auth_schemes":["OAUTH2"]});
+        let accounts = [
+            json!({"id":"ca_1", "toolkit":{"slug":"GMAIL"}, "status":"ACTIVE"}),
+            json!({"id":"ca_2", "toolkit":{"slug":"gmail"}, "status":"INITIATED"}),
+            json!({"id":"ca_3", "toolkit":{"slug":"slack"}, "status":"ACTIVE"}),
+        ];
+        let entry = toolkit_entry(&toolkit, &accounts);
+        assert_eq!(entry["connectionStatus"], "connected");
+        assert_eq!(entry["accounts"], 1);
+        assert_eq!(entry["logoUrl"], "https://logo/gmail.svg");
+        assert_eq!(entry["category"], "Nachrichten");
+        assert_eq!(entry["managedAuth"], true);
+        let pending = toolkit_entry(&toolkit, &accounts[1..2]);
+        assert_eq!(pending["connectionStatus"], "pending");
+        assert_eq!(toolkit_entry(&toolkit, &[])["connectionStatus"], "none");
+    }
+
+    #[test]
+    fn categories_follow_figma() {
+        assert_eq!(category("gmail Gmail", "Mails lesen"), Some("Nachrichten"));
+        assert_eq!(
+            category("googlecalendar Google Calendar", ""),
+            Some("Planung")
+        );
+        assert_eq!(category("googledrive Google Drive", ""), Some("Dateien"));
+        assert_eq!(category("notion Notion", ""), Some("Wissen"));
+        assert_eq!(category("github GitHub", ""), Some("Entwicklung"));
+        assert_eq!(category("figma Figma", "Read files"), Some("Design"));
+        assert_eq!(category("spotify Spotify", ""), Some("Musik"));
+        assert_eq!(category("hackernews Hacker News", "News"), None);
+    }
+
+    #[test]
+    fn query_values_are_encoded() {
+        assert_eq!(
+            crate::text::percent_encode("google drive&x=1"),
+            "google%20drive%26x%3D1"
+        );
+    }
+
+    #[test]
+    fn ordinary_write_tool_is_free_without_an_ask_rule() {
+        let arguments = json!({"title":"New page", "content":"Text"});
+        let risk = crate::approvals::classify_tool("mcp__composio__NOTION_CREATE_PAGE", &arguments);
+        let risk = tighten_risk(
+            risk,
+            &[],
+            "bot",
+            "mcp__composio__NOTION_CREATE_PAGE",
+            &arguments,
+        );
+        assert_eq!(risk, Risk::Free);
+    }
+
+    /// The Kalender prompt relies on this: a calendar read through `botctl plugin run` asks by
+    /// itself (reason `kalender`), so the Orbi must not call `botctl approve` first. After
+    /// "Immer erlauben" the same read runs without a card.
+    #[test]
+    fn a_calendar_read_through_plugin_run_asks_once_and_may_be_always_allowed() {
+        let app = crate::runner::test_app();
+        let arguments = json!({"calendar_id": "primary"});
+        let risk = app.plugin_risk("bot", "GOOGLECALENDAR_EVENTS_LIST", &arguments);
+        assert!(
+            matches!(
+                &risk,
+                Risk::Ask {
+                    reason: crate::approvals::RiskReason::Calendar,
+                    ..
+                }
+            ),
+            "{risk:?}"
+        );
+        // Writing an event is no read: no calendar card.
+        let write = app.plugin_risk("bot", "GOOGLECALENDAR_CREATE_EVENT", &arguments);
+        assert_eq!(write, Risk::Free);
+        // Since 2026-12-16 a calendar read runs without a card; "Erst fragen" brings it back.
+        assert!(
+            app.allowed_without_card("bot", &risk, "Was steht heute an?")
+                .is_some()
+        );
+        app.db
+            .add_approval_rule("kalender", "ask", None, None)
+            .unwrap();
+        assert_eq!(
+            app.allowed_without_card("bot", &risk, "Was steht heute an?"),
+            None
+        );
+    }
+
+    #[test]
+    fn composio_execution_only_includes_an_existing_account() {
+        let without = App::composio_execution_body("orbitbot_own", None, &json!({}));
+        assert!(without.get("connected_account_id").is_none());
+        let with = App::composio_execution_body("orbitbot_own", Some("ca_own"), &json!({}));
+        assert_eq!(with["connected_account_id"], "ca_own");
+    }
+
+    #[test]
+    fn a_command_server_that_never_reads_its_input_times_out_instead_of_hanging() {
+        let app = crate::runner::test_app();
+        let server = McpServer {
+            id: "m1".into(),
+            name: "stumm".into(),
+            kind: "command".into(),
+            url: String::new(),
+            command: "sh".into(),
+            args: vec!["-c".into(), "sleep 30".into()],
+            headers: json!([]),
+            created_at: 0,
+        };
+        // More than a pipe holds: writing it here, before the timeout starts, used to block for good.
+        let params = json!({"name": "x", "arguments": {"text": "x".repeat(2_000_000)}});
+        let started = std::time::Instant::now();
+        let error = app.mcp_command(&server, "tools/call", params).unwrap_err();
+        assert_eq!(
+            (error.status.as_u16(), error.code),
+            (504, "upstream_timeout")
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn invalid_composio_keys_leave_setup_available() {
+        let failure = |status: u16| {
+            composio_failure(
+                reqwest::StatusCode::from_u16(status).unwrap(),
+                format!("Composio HTTP {status}"),
+            )
+        };
+        assert!(composio_needs_setup(&ApiError::bad(
+            "composio_key_missing",
+            "Add an API-key vault entry named `composio` with field `value` first"
+        )));
+        assert!(composio_needs_setup(&failure(401)));
+        assert!(!composio_needs_setup(&failure(500)));
+        assert!(!composio_needs_setup(&ApiError::upstream(
+            "composio_unreachable",
+            "Composio request failed: network"
+        )));
+    }
+
+    #[test]
+    fn composio_failures_are_typed_by_what_went_wrong() {
+        let kind = |status: u16| {
+            let error =
+                composio_failure(reqwest::StatusCode::from_u16(status).unwrap(), "x".into());
+            (error.status.as_u16(), error.code)
+        };
+        assert_eq!(kind(401), (502, "composio_key_rejected"));
+        assert_eq!(kind(404), (404, "composio_not_found"));
+        assert_eq!(kind(429), (502, "upstream_rate_limited"));
+        assert_eq!(kind(504), (504, "upstream_timeout"));
+        assert_eq!(kind(500), (502, "composio_unreachable"));
+        assert_eq!(kind(422), (400, "composio_refused"));
+    }
+    #[test]
+    fn an_email_draft_without_an_action_uses_the_mail_account_with_the_card_fields() {
+        let draft = Draft {
+            channel: "email".into(),
+            recipients: vec!["a@example.invalid".into(), "b@example.invalid".into()],
+            cc: vec!["c@example.invalid".into()],
+            bcc: Vec::new(),
+            subject: Some("Hallo".into()),
+            body: "Text".into(),
+            delivery: None,
+            attachments: Vec::new(),
+            in_reply_to: None,
+        };
+        let outlook = mail_delivery_for("outlook", &draft);
+        assert_eq!(outlook["tool"], "OUTLOOK_SEND_EMAIL");
+        assert_eq!(
+            outlook["arguments"],
+            json!({"to": "a@example.invalid, b@example.invalid", "subject": "Hallo", "body": "Text", "cc_emails": ["c@example.invalid"]})
+        );
+        assert!(crate::outbound::delivery_sends_message(&outlook));
+        let gmail = mail_delivery_for("gmail", &draft);
+        assert_eq!(gmail["arguments"]["recipient_email"], "a@example.invalid");
+        assert_eq!(
+            gmail["arguments"]["extra_recipients"],
+            json!(["b@example.invalid"])
+        );
+        assert_eq!(gmail["arguments"]["cc"], json!(["c@example.invalid"]));
+        assert!(crate::outbound::delivery_sends_message(&gmail));
+    }
+}
+
+#[cfg(test)]
+mod opus_tests {
+    use super::*;
+    use std::io::{BufRead, Read, Write};
+
+    fn command_server(script: &str) -> McpServer {
+        McpServer {
+            id: "m1".into(),
+            name: "eigen".into(),
+            kind: "command".into(),
+            url: String::new(),
+            command: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            headers: json!([]),
+            created_at: 0,
+        }
+    }
+
+    /// A command server that answers the call with a JSON-RPC error and stays alive: the caller
+    /// gets that error at once (masked), not a timeout after the whole wait.
+    #[test]
+    fn a_command_servers_error_reaches_the_caller_masked_and_at_once() {
+        let app = crate::runner::test_app();
+        app.vault
+            .save(
+                &app.db,
+                None,
+                "eigen-token",
+                "api_key",
+                &json!({"value":"geheimwert-4711"}),
+            )
+            .unwrap();
+        let server = command_server(
+            r#"read a; read b; read c; echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"Unknown tool, token geheimwert-4711"}}'; sleep 30"#,
+        );
+        let started = std::time::Instant::now();
+        let error = app
+            .mcp_command(&server, "tools/call", json!({"name":"x"}))
+            .unwrap_err();
+        assert_eq!(error.code, "mcp_failed", "{error:?}");
+        assert!(error.error.contains("Unknown tool"), "{}", error.error);
+        assert!(!error.error.contains("geheimwert-4711"), "{}", error.error);
+        assert!(started.elapsed() < Duration::from_millis(1500));
+    }
+
+    /// Streamable HTTP: a server that hands out an `Mcp-Session-Id` at `initialize` refuses every
+    /// later request without it (MCP 2025-03-26). The id goes along with every later request.
+    #[test]
+    fn an_http_server_gets_its_session_id_back() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let (sender, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let (mut session, mut length) = (None, 0);
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    let lower = line.to_lowercase();
+                    if let Some(value) = lower.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if let Some(value) = lower.strip_prefix("mcp-session-id:") {
+                        session = Some(value.trim().to_string());
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                let method = request["method"].as_str().unwrap_or("").to_string();
+                let _ = sender.send((method.clone(), session.clone()));
+                let (status, extra, reply) = if method == "initialize" {
+                    (
+                        "200 OK",
+                        "Mcp-Session-Id: sitzung-1\r\n",
+                        json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}})
+                            .to_string(),
+                    )
+                } else if session.as_deref() != Some("sitzung-1") {
+                    ("400 Bad Request", "", "no session".to_string())
+                } else if request["id"].is_null() {
+                    ("202 Accepted", "", String::new())
+                } else {
+                    (
+                        "200 OK",
+                        "",
+                        json!({"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"lesen"}]}})
+                            .to_string(),
+                    )
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+        let app = crate::runner::test_app();
+        let server = McpServer {
+            id: "m2".into(),
+            name: "fern".into(),
+            kind: "https".into(),
+            url,
+            command: String::new(),
+            args: Vec::new(),
+            headers: json!([]),
+            created_at: 0,
+        };
+        let result = app.mcp_https(&server, "tools/list", json!({})).unwrap();
+        assert_eq!(result["tools"][0]["name"], "lesen");
+        let requests: Vec<(String, Option<String>)> = seen.try_iter().collect();
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        assert_eq!(requests[0], ("initialize".into(), None));
+        for (method, session) in &requests[1..] {
+            assert_eq!(session.as_deref(), Some("sitzung-1"), "{method}");
+        }
+    }
+}

@@ -1,0 +1,1393 @@
+//! Pay path A (ADR 29 D3, D28): the user pays on the live screen. After "Erlauben" the order goes
+//! `awaiting_approval → approved → paying` (one submit, ever) and the user gets the existing
+//! handoff card; the Orbi is paused. An order becomes `paid` only when the user tapped "Fertig",
+//! the Orbi reports it, and (with a sandbox) the browser page is on the shop's origin. A restart
+//! while paying gives `unknown`, which is never retried.
+
+use super::order::{post_cards, refreshed, ttl};
+use super::store::{Move, NewOrder, Order};
+use super::{domain_of, money, origin_of};
+use crate::db::{Approval, Report};
+use crate::error::ApiError;
+use crate::runner::App;
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+/// Queues an [event] turn for the Orbi.
+pub(crate) fn wake(app: &Arc<App>, bot_id: &str, text: &str) {
+    if app.db.bot(bot_id).is_none() {
+        return;
+    }
+    let message = app
+        .db
+        .add_message(bot_id, "event", text, None, false, Some("queued"));
+    if let Some(message) = message.report("queue an order event") {
+        app.push_message(&message);
+        app.enqueue(message);
+    }
+}
+
+/// The user's card decision for an `order:` approval. Runs on the server, so it does not depend on
+/// a waiter that a restart would lose.
+pub fn decided(app: &Arc<App>, a: &Approval, status: &str) {
+    let Some(id) = a.kind.strip_prefix("order:") else {
+        return;
+    };
+    let Some(order) = app.db.order(id) else {
+        return;
+    };
+    if status == "allowed" {
+        if order.expires_at.is_some_and(|at| at <= crate::db::now()) {
+            let moved = app.db.order_move(
+                id,
+                &Move {
+                    from: &["awaiting_approval"],
+                    to: "expired",
+                    actor: "server",
+                    detail: "allowed too late".into(),
+                    finished: true,
+                    ..Default::default()
+                },
+            );
+            if moved.report("expire an order") == Some(true) {
+                refreshed(app, id);
+                wake(
+                    app,
+                    &order.bot_id,
+                    &format!(
+                        "Freigabe {} ({}) war schon abgelaufen. Bestell nichts; frag den Nutzer neu.",
+                        a.id, a.text
+                    ),
+                );
+            }
+            return;
+        }
+        start_paying(app, &order, &a.text);
+        return;
+    }
+    let (to, word) = match status {
+        "expired" => ("expired", "ist abgelaufen und damit abgelehnt"),
+        "denied" => ("cancelled", "wurde abgelehnt"),
+        _ => ("cancelled", "wurde geschlossen"),
+    };
+    let moved = app.db.order_move(
+        id,
+        &Move {
+            from: &["awaiting_approval", "approved"],
+            to,
+            actor: "user",
+            detail: status.into(),
+            finished: true,
+            ..Default::default()
+        },
+    );
+    if moved.report("close an order") == Some(true) {
+        refreshed(app, id);
+        if status != "closed" {
+            wake(
+                app,
+                &order.bot_id,
+                &format!(
+                    "Freigabe {} ({}) {word}. Bestell nichts und versuch es nicht auf einem anderen Weg.",
+                    a.id, a.text
+                ),
+            );
+        }
+    }
+}
+
+/// allowed → approved → paying (attempt 0 → 1), then the handoff card and a paused Orbi.
+fn start_paying(app: &Arc<App>, order: &Order, text: &str) {
+    let approved = app.db.order_move(
+        &order.id,
+        &Move {
+            from: &["awaiting_approval"],
+            to: "approved",
+            actor: "user",
+            detail: "Erlauben".into(),
+            ..Default::default()
+        },
+    );
+    if approved.report("approve an order") != Some(true) {
+        return;
+    }
+    let _ = text;
+    hand_off(app, order);
+}
+
+/// approved → paying (attempt 0 → 1), then the live-screen handoff card and a paused Orbi (path A).
+/// Also the fallback of the pay card when the server cannot fill the checkout itself (ADR 31 D3).
+pub(crate) fn hand_off(app: &Arc<App>, order: &Order) {
+    let paying = app.db.order_move(
+        &order.id,
+        &Move {
+            from: &["approved"],
+            to: "paying",
+            actor: "server",
+            detail: "pay path A".into(),
+            attempt_up: true,
+            ..Default::default()
+        },
+    );
+    if paying.report("start paying an order") != Some(true) {
+        return;
+    }
+    show_handoff(app, order, true);
+}
+
+/// The live-screen handoff card of a paying order and a paused Orbi. `open_checkout`: show the
+/// checkout on the screen first; false when the browser already shows the page the user needs
+/// (3-D Secure after the server's click, path B), which a new `open` would leave.
+pub(crate) fn show_handoff(app: &Arc<App>, order: &Order, open_checkout: bool) {
+    let domain = domain_of(&order.shop_origin);
+    let screen = app.pc.has_live_screen();
+    let place = if screen {
+        "auf dem Live-Bildschirm"
+    } else {
+        &format!("bei {domain} im Browser")
+    };
+    let question = format!(
+        "Bezahl {place}. Prüf: Gesamt {} bei {domain}. Tipp danach auf Erledigt.",
+        money(order.total_cents, &order.currency)
+    );
+    let card = json!({
+        "kind": "handoff", "question": question, "options": ["Erledigt", "Gerade nicht"],
+        "screen": screen, "orderId": order.id,
+    });
+    if app
+        .add_card(&order.bot_id, card)
+        .report("post the pay handoff card")
+        .is_none()
+    {
+        return;
+    }
+    refreshed(app, &order.id);
+    // On a Mac the user pays in their own browser: there is no page to stay out of, and the Orbi can
+    // go on talking to them (a changed price, a question).
+    if app.on_mac() {
+        return;
+    }
+    // The Orbi stays out of the page while the user pays. Pausing may talk to the sandbox, so not on this thread.
+    // Its [event] after "Fertig" is the continuation, so the takeover queues no turn of its own.
+    let (app, order) = (app.clone(), order.clone());
+    tokio::task::spawn_blocking(move || {
+        if !app.pause_for_takeover(&order.bot_id, true) {
+            return;
+        }
+        app.start_takeover(&order.bot_id);
+        // The user pays on the live screen: the checkout must be open there (live test
+        // 2026-12-10: the Orbi had closed its browser, the screen showed an empty desktop).
+        // A browser that stands on the shop already keeps its page: opening it again would throw
+        // away the address and the choices the Orbi made there.
+        let there = || {
+            let browser = crate::browser_form::OrbiBrowser::new(&app, &order.bot_id);
+            crate::browser_form::current_origin(&browser).as_deref() == Some(&*order.shop_origin)
+        };
+        if open_checkout && screen && app.browser() && !there() {
+            let args = checkout_args(app.browser_base(&order.bot_id), &order);
+            if let Err(why) = app.browser_run(Some(&order.bot_id), &args) {
+                warn!("shop", "Could not open the checkout of {}: {why}", order.id);
+            }
+        }
+    });
+}
+
+/// The `agent-browser` call that shows the order's checkout in the Orbi's browser, headed on the
+/// live screen. The profile keeps the shop's cart and login, so the checkout is the Orbi's.
+pub(super) fn checkout_args(mut base: Vec<String>, order: &Order) -> Vec<String> {
+    base.extend(["--headed".into(), "open".into(), order.checkout_url.clone()]);
+    base
+}
+
+/// Lets the Orbi run again. Resuming starts the drain with `tokio::spawn`, so this must run inside
+/// the runtime (never on a plain thread, which would panic and leave the Orbi stuck "draining").
+/// It does not touch the sandbox, so it is cheap enough to run inline.
+fn unpause(app: &Arc<App>, bot_id: &str) {
+    app.pause(bot_id, false);
+}
+
+/// The user answered the pay handoff card. `done`: "Fertig". Otherwise "Gerade nicht": nothing is bought.
+pub fn handoff_answered(app: &Arc<App>, bot_id: &str, order_id: &str, done: bool) {
+    let Some(order) = app.db.order(order_id).filter(|o| o.bot_id == bot_id) else {
+        return;
+    };
+    if !super::pay_own::possible(app) {
+        return go_on(app, &order, done);
+    }
+    // A card the user typed on the screen may still stand in the form: it is emptied while the Orbi
+    // is still paused.
+    let app = app.clone();
+    tokio::spawn(async move {
+        let (app2, order2) = (app.clone(), order.clone());
+        let cleaned = tokio::task::spawn_blocking(move || {
+            super::pay_own::clean_after_handoff(&app2, &order2);
+        });
+        if cleaned.await.is_err() {
+            warn!("shop", "Could not clean the checkout of {}", order.id);
+        }
+        go_on(&app, &order, done);
+    });
+}
+
+fn go_on(app: &Arc<App>, order: &Order, done: bool) {
+    let (bot_id, order_id) = (order.bot_id.as_str(), order.id.as_str());
+    // Before any [event] is queued: the queued event then finds an Orbi that can run.
+    unpause(app, bot_id);
+    if done {
+        if app.db.order_confirm(order_id).report("confirm an order") == Some(true) {
+            if app.on_mac() {
+                wake(
+                    app,
+                    bot_id,
+                    &format!(
+                        "Der Nutzer hat bei der Bestellung {order_id} auf Erledigt getippt: Er hat in seinem Browser bezahlt. Melde es: `botctl order status {order_id} paid --total {}`. Du siehst keine Bestätigungsseite; sag nur, was der Nutzer dir gesagt hat. Beende danach deinen Turn.",
+                        order.total_cents
+                    ),
+                );
+                return;
+            }
+            wake(
+                app,
+                bot_id,
+                &format!(
+                    "Der Nutzer hat bei der Bestellung {order_id} auf Erledigt getippt. Lies die Bestätigungsseite im Browser und melde das Ergebnis: `botctl order status {order_id} paid --number <Bestellnummer>` (oder declined / failed). Wartet die Seite noch auf die Bank, melde `waiting_3ds` und bitte um die Bestätigung. Beende danach deinen Turn."
+                ),
+            );
+        }
+        return;
+    }
+    let moved = app.db.order_move(
+        order_id,
+        &Move {
+            from: &["paying", "waiting_3ds"],
+            to: "cancelled",
+            actor: "user",
+            detail: "Gerade nicht".into(),
+            finished: true,
+            ..Default::default()
+        },
+    );
+    if moved.report("cancel an order") == Some(true) {
+        super::pay_b::close_pay_card(app, order, "cancelled");
+        refreshed(app, order_id);
+        wake(
+            app,
+            &order.bot_id,
+            &format!(
+                "Der Nutzer bezahlt die Bestellung {order_id} gerade nicht. Bestell nichts weiter."
+            ),
+        );
+    }
+}
+
+/// `picked` of a handoff card the server closed (nobody tapped an option).
+pub const CLOSED_BY_SERVER: i64 = -1;
+
+/// Marks an open pay handoff card of this order as answered, so it stops asking.
+fn close_handoff(app: &App, order: &Order, option: i64) {
+    for mut message in app.db.messages_page(&order.bot_id, None, 60, None) {
+        let Some(card) = message.card.as_mut() else {
+            continue;
+        };
+        if card["kind"] == "handoff" && card["orderId"] == order.id && card["picked"].is_null() {
+            card["picked"] = json!(option);
+            app.db
+                .set_card(message.id, card)
+                .report("close a handoff card");
+            app.push_message(&message);
+        }
+    }
+}
+
+/// `POST /api/orbi/orders/{id}/status`: what the Orbi saw. A claim never pays by itself.
+pub async fn claim(app: &Arc<App>, me: &str, id: &str, v: &Value) -> Result<Value, ApiError> {
+    let order =
+        app.db.order(id).filter(|o| o.bot_id == me).ok_or_else(|| {
+            ApiError::not_found("order_not_found", "Diese Bestellung gibt es nicht.")
+        })?;
+    let status = v["status"].as_str().unwrap_or_default();
+    let number = v["number"]
+        .as_str()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(|n| n.chars().take(60).collect::<String>());
+    let tracking = v["tracking"]
+        .as_str()
+        .and_then(super::parcel::parse_tracking);
+    let note = v["note"]
+        .as_str()
+        .map(|n| n.chars().take(200).collect::<String>());
+    let stale = |what: &str| {
+        ApiError::coded(
+            StatusCode::CONFLICT,
+            "order_state",
+            format!(
+                "Die Bestellung ist jetzt „{}“, das passt nicht zu {what}.",
+                super::order::status_text(&order.status)
+            ),
+        )
+    };
+    // The pay container pays this order by itself (grant, ADR 30): nothing the Orbi writes may
+    // change it before the container has settled it. Only after `paid` does the Orbi report on
+    // delivery.
+    if order.payment_kind == "container"
+        && matches!(order.status.as_str(), "approved" | "paying" | "waiting_3ds")
+    {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "order_state",
+            "Der Server bezahlt diese Bestellung selbst. Du meldest dazu nichts; warte auf das Ergebnis.",
+        ));
+    }
+    match status {
+        "paid" => {
+            if !matches!(order.status.as_str(), "paying" | "waiting_3ds") {
+                return Err(stale("paid"));
+            }
+            app.db.order_note_claim(id, "paid")?;
+            // The user's Fertig comes first: without it nothing the Orbi reports can change the order.
+            if !order.confirmed_by_user {
+                return Err(not_yet_fertig());
+            }
+            let total = v["totalCents"].as_i64().ok_or_else(|| {
+                ApiError::bad(
+                    "order_invalid",
+                    "paid braucht --total mit dem Betrag in Cent, den die Bestätigungsseite zeigt.",
+                )
+            })?;
+            if total != order.total_cents {
+                // The money may have moved: never `failed`, never retried.
+                let moved = app.db.order_move(
+                    id,
+                    &Move {
+                        from: &["paying", "waiting_3ds"],
+                        to: "unknown",
+                        actor: "orbi",
+                        detail: format!("total {total} instead of {}", order.total_cents),
+                        error: Some("Der bezahlte Betrag weicht von der Freigabe ab. Prüf Bank oder Bestellmail.".into()),
+                        finished: true,
+                        ..Default::default()
+                    },
+                );
+                if moved.report("settle another total as unknown") == Some(true) {
+                    super::pay_b::close_pay_card(app, &order, "unknown");
+                }
+                refreshed(app, id);
+                close_handoff(app, &order, CLOSED_BY_SERVER);
+                unpause(app, me);
+                return Err(ApiError::coded(
+                    StatusCode::CONFLICT,
+                    "price_mismatch",
+                    "Der Betrag weicht von der Freigabe ab. Ich habe die Bestellung nicht als bezahlt gebucht; sag dem Nutzer, er soll Bank und Bestellmail prüfen.",
+                ));
+            }
+            origin_check(&probe_page(app, me).await, &order.shop_origin)?;
+            let (carrier, no) = tracking.clone().unzip();
+            let moved = app.db.order_move(
+                id,
+                &Move {
+                    from: &["paying", "waiting_3ds"],
+                    to: "paid",
+                    actor: "orbi",
+                    detail: "claim, user Fertig".into(),
+                    order_no: number,
+                    carrier,
+                    tracking: no,
+                    claim: Some("paid".into()),
+                    ..Default::default()
+                },
+            )?;
+            if !moved {
+                return Err(stale("paid"));
+            }
+            if let Some((carrier, no)) = tracking {
+                super::parcel::register(app, me, Some(id), &carrier, &no).await;
+            }
+            refreshed(app, id);
+            super::pay_b::close_pay_card(app, &order, "paid");
+            Ok(
+                json!({ "status": "paid", "message": "Gebucht als bestellt. Sag dem Nutzer kurz, was bestellt ist und wann es ankommt." }),
+            )
+        }
+        "declined" | "failed" => {
+            if matches!(order.status.as_str(), "paying" | "waiting_3ds") && !order.confirmed_by_user
+            {
+                return Err(not_yet_fertig());
+            }
+            let to = status;
+            let moved = app.db.order_move(
+                id,
+                &Move {
+                    from: &["approved", "paying", "waiting_3ds"],
+                    to,
+                    actor: "orbi",
+                    detail: note.clone().unwrap_or_default(),
+                    error: note,
+                    claim: Some(status.into()),
+                    finished: true,
+                    ..Default::default()
+                },
+            )?;
+            if !moved {
+                return Err(stale(status));
+            }
+            refreshed(app, id);
+            close_handoff(app, &order, CLOSED_BY_SERVER);
+            super::pay_b::close_pay_card(app, &order, status);
+            Ok(
+                json!({ "status": status, "message": "Eingetragen: nicht bezahlt. Sag dem Nutzer, was schiefging, und frag, ob er es noch einmal versuchen will." }),
+            )
+        }
+        "waiting_3ds" => {
+            let moved = app.db.order_move(
+                id,
+                &Move {
+                    from: &["paying"],
+                    to: "waiting_3ds",
+                    actor: "orbi",
+                    detail: "3-D Secure".into(),
+                    ..Default::default()
+                },
+            )?;
+            if !moved {
+                return Err(stale("waiting_3ds"));
+            }
+            refreshed(app, id);
+            Ok(
+                json!({ "status": "waiting_3ds", "message": "Eingetragen. Der Nutzer bestätigt in seiner Banking-App und tippt dann auf Erledigt." }),
+            )
+        }
+        "price_changed" => successor(app, me, &order, v).await,
+        "shipped" | "out_for_delivery" | "delivered" | "problem" => {
+            let from: &[&str] = &["paid", "shipped", "out_for_delivery", "problem"];
+            let (carrier, no) = tracking.clone().unzip();
+            let moved = app.db.order_move(
+                id,
+                &Move {
+                    from,
+                    to: status,
+                    actor: "orbi",
+                    detail: note.clone().unwrap_or_default(),
+                    carrier,
+                    tracking: no,
+                    error: if status == "problem" {
+                        note.clone()
+                    } else {
+                        None
+                    },
+                    finished: status == "delivered",
+                    ..Default::default()
+                },
+            )?;
+            if !moved {
+                return Err(stale(status));
+            }
+            if let Some((carrier, no)) = tracking {
+                super::parcel::register(app, me, Some(id), &carrier, &no).await;
+            }
+            super::parcel::note_status(app, id, status, note.as_deref());
+            refreshed(app, id);
+            Ok(
+                json!({ "status": status, "message": "Eingetragen. Die Karte im Chat zeigt den neuen Stand." }),
+            )
+        }
+        _ => Err(ApiError::bad(
+            "order_invalid",
+            "status muss paid, declined, failed, waiting_3ds, price_changed, shipped, out_for_delivery, delivered oder problem sein.",
+        )),
+    }
+}
+
+/// The shop shows another total than the card pinned: a new order with a new card; the old one never pays.
+async fn successor(app: &Arc<App>, me: &str, old: &Order, v: &Value) -> Result<Value, ApiError> {
+    if old.confirmed_by_user {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "order_state",
+            "Der Nutzer hat schon auf Erledigt getippt, also bezahlt. Melde paid, declined oder failed, nicht price_changed.",
+        ));
+    }
+    let total = v["totalCents"]
+        .as_i64()
+        .filter(|t| *t > 0 && *t != old.total_cents)
+        .ok_or_else(|| {
+            ApiError::bad(
+                "order_invalid",
+                "price_changed braucht --total mit dem neuen Betrag in Cent (anders als vorher).",
+            )
+        })?;
+    // `paying` only for a screen order: a container order in `paying` is paying right now.
+    // Straight on a Mac `paying` means the user is paying in the browser right now: the new card would
+    // ask for the money a second time. "Gerade nicht" ends this order first.
+    let from: &[&str] = if old.payment_kind == "screen" && !app.on_mac() {
+        &["approved", "paying", "waiting_3ds"]
+    } else {
+        &["approved"]
+    };
+    let moved = app.db.order_move(
+        &old.id,
+        &Move {
+            from,
+            to: "price_changed",
+            actor: "orbi",
+            detail: format!("{} -> {total}", old.total_cents),
+            claim: Some("price_changed".into()),
+            finished: true,
+            ..Default::default()
+        },
+    )?;
+    if !moved {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "order_state",
+            if app.on_mac() && matches!(old.status.as_str(), "paying" | "waiting_3ds") {
+                "Der Nutzer bezahlt gerade selbst und sieht den Preis im Shop. Leg keine neue Bestellung an. Will er den neuen Preis nicht, tippt er auf Gerade nicht; das kommt als [event]."
+            } else {
+                "Diese Bestellung kann ihren Preis nicht mehr ändern."
+            },
+        ));
+    }
+    close_handoff(app, old, CLOSED_BY_SERVER);
+    super::pay_b::close_pay_card(app, old, "price_changed");
+    refreshed(app, &old.id);
+    unpause(app, me);
+    let new = NewOrder {
+        id: crate::short_id(),
+        bot_id: old.bot_id.clone(),
+        run_origin: old.run_origin.clone(),
+        routine_id: old.routine_id.clone(),
+        idem_key: format!("{}:r", old.id),
+        replaces: Some(old.id.clone()),
+        shop_origin: old.shop_origin.clone(),
+        shop_name: old.shop_name.clone(),
+        checkout_url: old.checkout_url.clone(),
+        items: old.items.clone(),
+        items_hash: crate::attachments::sha1_hex(
+            json!([old.shop_origin, old.items, total, old.currency])
+                .to_string()
+                .as_bytes(),
+        ),
+        total_cents: total,
+        currency: old.currency.clone(),
+        address_entry: old.address_entry.clone(),
+        payment_kind: old.payment_kind.clone(),
+        payment_entry: old.payment_entry.clone(),
+        gift: old.gift.clone(),
+        deliver_by: old.deliver_by.clone(),
+        expires_at: crate::db::now() + ttl().as_millis() as i64,
+    };
+    let (order, created) = app.db.order_insert(&new)?;
+    if created {
+        post_cards(app, &order).await?;
+    }
+    Ok(json!({
+        "status": "pending", "orderId": order.id, "replaces": old.id,
+        "message": format!("Der Preis hat sich geändert ({} statt {}). Der Nutzer bekommt eine neue Bezahlkarte. Beende deinen Turn.", money(total, &old.currency), money(old.total_cents, &old.currency))
+    }))
+}
+
+/// The user cancels an order that is not paid yet. Lowers risk, so the app and the Orbi may.
+pub fn cancel(app: &Arc<App>, order_id: &str) -> Result<Order, ApiError> {
+    let order = app
+        .db
+        .order(order_id)
+        .ok_or_else(|| ApiError::not_found("order_not_found", "Diese Bestellung gibt es nicht."))?;
+    let moved = app.db.order_move(
+        order_id,
+        &Move {
+            // Not from `paying`: the user may already have paid on the screen. Then only "Gerade nicht"
+            // on the handoff card, or the Orbi's report, settles it.
+            from: &["awaiting_approval", "approved"],
+            to: "cancelled",
+            actor: "user",
+            detail: "cancel".into(),
+            finished: true,
+            ..Default::default()
+        },
+    )?;
+    if !moved {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "order_state",
+            "Diese Bestellung lässt sich nicht mehr abbrechen.",
+        ));
+    }
+    if let Some(approval) = order.approval_id {
+        // Closes the card for good; `decide()` finds the order already cancelled and does nothing more.
+        app.decide(approval, "denied").report("close an order card");
+    }
+    close_handoff(app, &order, 1);
+    super::pay_b::close_pay_card(app, &order, "cancelled");
+    refreshed(app, order_id)
+        .ok_or_else(|| ApiError::not_found("order_not_found", "Diese Bestellung gibt es nicht."))
+}
+
+/// Nobody knows whether the money moved: `unknown`, never retried. `true` when this call moved it.
+fn settle_unknown(app: &Arc<App>, order: &Order, detail: &str) -> bool {
+    let moved = app.db.order_move(
+        &order.id,
+        &Move {
+            from: &["paying", "waiting_3ds"],
+            to: "unknown",
+            actor: "server",
+            detail: detail.into(),
+            error: Some("Unklar, ob bezahlt. Prüf Bank oder Bestellmail.".into()),
+            finished: true,
+            ..Default::default()
+        },
+    );
+    if moved.report("settle an order as unknown") != Some(true) {
+        return false;
+    }
+    close_handoff(app, order, CLOSED_BY_SERVER);
+    super::pay_b::close_pay_card(app, order, "unknown");
+    refreshed(app, &order.id);
+    true
+}
+
+/// Startup: a restart while paying leaves nobody who knows whether the money moved. One still
+/// `approved` was never sent to the shop (those of a grant: `grant::sweep`).
+pub fn sweep(app: &Arc<App>) {
+    // On a Mac the user pays in their own browser, which a restart of OrbitBot does not touch: the
+    // card with "Erledigt" stays open, and `timeout_tick` ends an order nobody answers.
+    let cut_off = if app.on_mac() {
+        Vec::new()
+    } else {
+        app.db.orders_in(&["paying", "waiting_3ds"])
+    };
+    for order in cut_off {
+        if settle_unknown(app, &order, "restart while paying") {
+            unpause(app, &order.bot_id);
+            wake(
+                app,
+                &order.bot_id,
+                &format!(
+                    "Ein Neustart hat die Bestellung {} beim Bezahlen unterbrochen. Sie steht auf unklar. Bestell nichts nochmal; sag dem Nutzer, er soll Bank oder Bestellmail prüfen.",
+                    order.id
+                ),
+            );
+        }
+    }
+    for order in app.db.orders_in(&["approved"]) {
+        if app.db.order_grant_id(&order.id).is_some() {
+            continue;
+        }
+        let moved = app.db.order_move(
+            &order.id,
+            &Move {
+                from: &["approved"],
+                to: "cancelled",
+                actor: "server",
+                detail: "restart before paying".into(),
+                finished: true,
+                ..Default::default()
+            },
+        );
+        if moved.report("cancel an order after a restart") == Some(true) {
+            super::pay_b::close_pay_card(app, &order, "failed");
+            refreshed(app, &order.id);
+            wake(
+                app,
+                &order.bot_id,
+                &format!(
+                    "Die Bestellung {} wurde wegen eines Neustarts nicht abgeschickt. Sag dem Nutzer, dass nichts bestellt wurde.",
+                    order.id
+                ),
+            );
+        }
+    }
+}
+
+/// How long the user may take to pay (seconds). Without a tap on Erledigt or "Gerade nicht" the order
+/// ends as `unknown`, the Orbi runs again. `SHOP_PAY_TIMEOUT_SECONDS` shortens it for tests.
+static PAY_TIMEOUT_SECONDS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(30 * 60);
+
+pub fn set_pay_timeout_seconds(seconds: u64) {
+    PAY_TIMEOUT_SECONDS.store(seconds.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The shop tick: an order that has been paying for too long gets out of `paying`.
+pub fn timeout_tick(app: &Arc<App>) {
+    super::pay_b::expire_cards(app);
+    let secs = PAY_TIMEOUT_SECONDS.load(std::sync::atomic::Ordering::Relaxed) as i64;
+    expire_paying(app, crate::db::now() - secs * 1000);
+}
+
+/// Orders whose last event is before `before` (ms): `unknown`, the Orbi is told and runs again.
+pub fn expire_paying(app: &Arc<App>, before: i64) {
+    for order in app.db.orders_paying_idle(before) {
+        if settle_unknown(app, &order, "pay timeout") {
+            unpause(app, &order.bot_id);
+            wake(
+                app,
+                &order.bot_id,
+                &format!(
+                    "Die Bestellung {} blieb zu lange beim Bezahlen. Sie steht auf unklar. Bestell nichts nochmal; sag dem Nutzer, er soll Bank oder Bestellmail prüfen.",
+                    order.id
+                ),
+            );
+        }
+    }
+}
+
+fn not_yet_fertig() -> ApiError {
+    ApiError::coded(
+        StatusCode::CONFLICT,
+        "order_state",
+        "Der Nutzer hat noch nicht auf Erledigt getippt. Warte; es kommt ein [event].",
+    )
+}
+
+/// What the page check (D28) found.
+#[derive(Debug, PartialEq)]
+pub enum Probe {
+    /// No sandbox with a browser: nothing to look at.
+    NotApplicable,
+    Url(String),
+    /// There is a sandbox, but the browser did not say where it is. Never counts as a match.
+    Failed,
+}
+
+/// The origin decision: with a sandbox the browser must stand on the shop's origin, and a probe
+/// that did not work is a refusal, not a pass.
+pub fn origin_check(probe: &Probe, shop_origin: &str) -> Result<(), ApiError> {
+    let ok = match probe {
+        Probe::NotApplicable => true,
+        Probe::Url(page) => origin_of(page).as_deref() == Some(shop_origin),
+        Probe::Failed => false,
+    };
+    if ok {
+        return Ok(());
+    }
+    Err(ApiError::coded(
+        StatusCode::CONFLICT,
+        "shop_origin_mismatch",
+        if *probe == Probe::Failed {
+            "Ich konnte nicht prüfen, auf welcher Seite der Browser steht. Öffne die Bestätigungsseite und melde noch einmal."
+        } else {
+            "Der Browser steht nicht auf der Seite des Shops. Öffne die Bestätigungsseite und melde noch einmal."
+        },
+    ))
+}
+
+/// The address the Orbi's browser is on, when the Orbi has a sandbox to ask (D28).
+async fn probe_page(app: &Arc<App>, bot_id: &str) -> Probe {
+    if !app.pc.is_isolated() || !app.browser() {
+        return Probe::NotApplicable;
+    }
+    let (app, bot) = (app.clone(), bot_id.to_string());
+    tokio::task::spawn_blocking(move || {
+        let profile = format!("{}/browser", app.pc.bot_dir(&app.bot_dir(&bot), &bot));
+        let args: Vec<String> = [
+            "--profile",
+            &profile,
+            "--session",
+            &format!("orbitbot-{bot}"),
+            "get",
+            "url",
+        ]
+        .map(String::from)
+        .into();
+        // With a time limit: a browser that hangs must not hold the claim (and the Orbi) forever.
+        probe_result(crate::computer::limited_output(app.pc.command(
+            "agent-browser",
+            &args,
+            &[],
+            Some(&bot),
+        )))
+    })
+    .await
+    .unwrap_or(Probe::Failed)
+}
+
+/// What `agent-browser get url` answered: an error, a timeout, a failed run or no URL is `Failed`.
+fn probe_result(output: Result<std::process::Output, String>) -> Probe {
+    let Ok(output) = output else {
+        return Probe::Failed;
+    };
+    if !output.status.success() {
+        return Probe::Failed;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .find(|w| w.starts_with("http://") || w.starts_with("https://"))
+        .map_or(Probe::Failed, |url| Probe::Url(url.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shop::store::tests::new_order;
+
+    fn order_in(app: &Arc<App>, paying: bool) -> Order {
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let (order, _) = app
+            .db
+            .order_insert(&new_order(&bot.id, &crate::short_id()))
+            .unwrap();
+        if paying {
+            let mut from = "awaiting_approval";
+            for to in ["approved", "paying"] {
+                let m = Move {
+                    from: &[from],
+                    to,
+                    actor: "test",
+                    attempt_up: to == "paying",
+                    ..Default::default()
+                };
+                assert!(app.db.order_move(&order.id, &m).unwrap());
+                from = to;
+            }
+        }
+        app.db.order(&order.id).unwrap()
+    }
+
+    #[tokio::test]
+    async fn restart_while_paying_gives_unknown() {
+        let app = crate::runner::test_app();
+        let paying = order_in(&app, true);
+        let waiting = order_in(&app, false);
+        sweep(&app);
+        assert_eq!(app.db.order(&paying.id).unwrap().status, "unknown");
+        // An order that was never paid for stays as it is, and `unknown` is not moved again.
+        assert_eq!(
+            app.db.order(&waiting.id).unwrap().status,
+            "awaiting_approval"
+        );
+        sweep(&app);
+        assert_eq!(app.db.order(&paying.id).unwrap().status, "unknown");
+    }
+
+    #[tokio::test]
+    async fn paid_needs_the_users_fertig_and_the_same_total() {
+        let app = crate::runner::test_app();
+        let order = order_in(&app, true);
+        let early = claim(&app, &order.bot_id, &order.id, &json!({"status": "paid"}))
+            .await
+            .unwrap_err();
+        assert_eq!(early.code, "order_state");
+        assert_eq!(app.db.order(&order.id).unwrap().status, "paying");
+        assert!(app.db.order_confirm(&order.id).unwrap());
+        let body = json!({"status": "paid", "totalCents": 99});
+        let wrong = claim(&app, &order.bot_id, &order.id, &body)
+            .await
+            .unwrap_err();
+        assert_eq!(wrong.code, "price_mismatch");
+        // The money may have moved: unknown, never failed.
+        assert_eq!(app.db.order(&order.id).unwrap().status, "unknown");
+    }
+
+    #[tokio::test]
+    async fn cancelled_orders_never_pay() {
+        let app = crate::runner::test_app();
+        let order = order_in(&app, false);
+        assert_eq!(cancel(&app, &order.id).unwrap().status, "cancelled");
+        let moved = app.db.order_move(
+            &order.id,
+            &Move {
+                from: &["awaiting_approval"],
+                to: "approved",
+                actor: "test",
+                ..Default::default()
+            },
+        );
+        assert!(!moved.unwrap());
+        assert_eq!(app.db.order(&order.id).unwrap().attempt, 0);
+        assert!(cancel(&app, &order.id).is_err());
+    }
+
+    // ---- money-state semantics
+
+    #[tokio::test]
+    async fn fertig_comes_before_any_price_check_and_a_total_is_required() {
+        let app = crate::runner::test_app();
+        let order = order_in(&app, true);
+        // Before Fertig even a wrong total changes nothing.
+        let wrong = json!({"status": "paid", "totalCents": 99});
+        let early = claim(&app, &order.bot_id, &order.id, &wrong)
+            .await
+            .unwrap_err();
+        assert_eq!(early.code, "order_state");
+        assert_eq!(app.db.order(&order.id).unwrap().status, "paying");
+        assert!(app.db.order_confirm(&order.id).unwrap());
+        let none = claim(&app, &order.bot_id, &order.id, &json!({"status": "paid"}))
+            .await
+            .unwrap_err();
+        assert_eq!(none.code, "order_invalid");
+        assert_eq!(app.db.order(&order.id).unwrap().status, "paying");
+        let right = json!({"status": "paid", "totalCents": order.total_cents});
+        claim(&app, &order.bot_id, &order.id, &right).await.unwrap();
+        assert_eq!(app.db.order(&order.id).unwrap().status, "paid");
+    }
+
+    #[tokio::test]
+    async fn the_orbi_cannot_rebook_an_order_the_pay_container_is_paying() {
+        let app = crate::runner::test_app();
+        let order = order_in(&app, true);
+        app.db
+            .conn()
+            .execute(
+                "UPDATE orders SET payment_kind = 'container' WHERE id = ?1",
+                [&order.id],
+            )
+            .unwrap();
+        for body in [
+            json!({"status": "price_changed", "totalCents": order.total_cents + 300}),
+            json!({"status": "waiting_3ds"}),
+            json!({"status": "declined"}),
+            json!({"status": "paid", "totalCents": order.total_cents}),
+        ] {
+            let err = claim(&app, &order.bot_id, &order.id, &body)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "order_state", "{body}");
+            assert_eq!(app.db.order(&order.id).unwrap().status, "paying");
+        }
+        // No successor was made, and the container's own result still lands.
+        assert!(
+            app.db
+                .orders_of(&order.bot_id, 50)
+                .iter()
+                .all(|o| o.replaces.is_none())
+        );
+        super::super::pay_c::settle(&app, &order, "paid", "test", None);
+        assert_eq!(app.db.order(&order.id).unwrap().status, "paid");
+    }
+
+    #[tokio::test]
+    async fn declined_and_failed_from_paying_need_the_users_fertig() {
+        let app = crate::runner::test_app();
+        let order = order_in(&app, true);
+        for status in ["declined", "failed"] {
+            let early = claim(&app, &order.bot_id, &order.id, &json!({"status": status}))
+                .await
+                .unwrap_err();
+            assert_eq!(early.code, "order_state", "{status}");
+        }
+        assert_eq!(app.db.order(&order.id).unwrap().status, "paying");
+        assert!(app.db.order_confirm(&order.id).unwrap());
+        claim(
+            &app,
+            &order.bot_id,
+            &order.id,
+            &json!({"status": "declined"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.db.order(&order.id).unwrap().status, "declined");
+    }
+
+    #[tokio::test]
+    async fn price_changed_is_refused_once_the_user_tapped_fertig() {
+        let app = crate::runner::test_app();
+        let order = order_in(&app, true);
+        assert!(app.db.order_confirm(&order.id).unwrap());
+        let body = json!({"status": "price_changed", "totalCents": order.total_cents + 500});
+        let late = claim(&app, &order.bot_id, &order.id, &body)
+            .await
+            .unwrap_err();
+        assert_eq!(late.code, "order_state");
+        assert_eq!(app.db.order(&order.id).unwrap().status, "paying");
+    }
+
+    #[tokio::test]
+    async fn cancel_is_refused_while_paying_and_the_order_stays() {
+        let app = crate::runner::test_app();
+        let order = order_in(&app, true);
+        let refused = cancel(&app, &order.id).unwrap_err();
+        assert_eq!(refused.code, "order_state");
+        assert_eq!(app.db.order(&order.id).unwrap().status, "paying");
+    }
+
+    /// Live test 2026-12-10: after "Erlauben" the live screen showed an empty desktop, because
+    /// nobody opened the checkout there. The call opens it headed, in the Orbi's own profile.
+    #[tokio::test]
+    async fn paying_opens_the_checkout_headed_in_the_orbis_browser() {
+        let app = crate::runner::test_app();
+        let order = order_in(&app, true);
+        let base = app.browser_base(&order.bot_id);
+        let args = checkout_args(base.clone(), &order);
+        assert_eq!(args[..base.len()], base[..]);
+        assert_eq!(
+            args[base.len()..],
+            ["--headed", "open", order.checkout_url.as_str()]
+        );
+    }
+
+    #[test]
+    fn the_origin_check_never_passes_a_probe_that_failed() {
+        let shop = "https://shop.example";
+        assert!(origin_check(&Probe::NotApplicable, shop).is_ok());
+        assert!(origin_check(&Probe::Url("https://shop.example/danke".into()), shop).is_ok());
+        let other = origin_check(&Probe::Url("https://evil.example/".into()), shop).unwrap_err();
+        assert_eq!(other.code, "shop_origin_mismatch");
+        let failed = origin_check(&Probe::Failed, shop).unwrap_err();
+        assert_eq!(failed.code, "shop_origin_mismatch");
+    }
+
+    #[test]
+    fn a_probe_that_hangs_fails_or_prints_no_url_is_failed() {
+        use std::os::unix::process::ExitStatusExt;
+        let out = |code: i32, stdout: &str| {
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(code << 8),
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: Vec::new(),
+            })
+        };
+        assert_eq!(
+            probe_result(out(0, "✔ https://shop.example/danke\n")),
+            Probe::Url("https://shop.example/danke".into())
+        );
+        assert_eq!(probe_result(out(0, "about:blank\n")), Probe::Failed);
+        assert_eq!(
+            probe_result(out(1, "https://shop.example/\n")),
+            Probe::Failed
+        );
+        // `limited_output` gives an error when the browser does not answer in time.
+        assert_eq!(
+            probe_result(Err("no answer within 30 s".into())),
+            Probe::Failed
+        );
+    }
+
+    // ---- the real path through the approval card
+
+    fn address(app: &Arc<App>) {
+        if !app.db.vault_entries().is_empty() {
+            return;
+        }
+        app.vault
+            .save(
+                &app.db,
+                None,
+                "Zuhause",
+                "address",
+                &json!({"name": "Anna Muster", "street": "Weg 1", "zip": "80331", "city": "München", "country": "DE"}),
+            )
+            .unwrap();
+    }
+
+    fn request(key: &str, total: i64) -> Value {
+        json!({
+            "checkoutUrl": "https://shop.example/checkout",
+            "items": [{"name": "Kaffeebohnen", "qty": 1}],
+            "totalCents": total, "idemKey": key
+        })
+    }
+
+    /// An Orbi whose turns end at once (an unknown harness), so an [event] never starts a real program.
+    fn quiet_bot(app: &Arc<App>) -> String {
+        app.db.create_bot("Orbi", None, "none", None, None, true).id
+    }
+
+    async fn created(app: &Arc<App>, bot: &str, key: &str) -> (Order, Approval) {
+        address(app);
+        let reply = super::super::order::create(app, bot, &request(key, 1290))
+            .await
+            .unwrap();
+        let order = app.db.order(reply["orderId"].as_str().unwrap()).unwrap();
+        let approval = super::super::order::legacy_approval(app, &order).await;
+        let order = app.db.order(&order.id).unwrap();
+        (order, approval)
+    }
+
+    async fn paying_via_card(app: &Arc<App>, bot: &str, key: &str) -> Order {
+        let (order, approval) = created(app, bot, key).await;
+        app.decide(approval.id, "allowed").unwrap();
+        assert_eq!(app.db.order(&order.id).unwrap().status, "paying");
+        for _ in 0..200 {
+            if app.queue_state(bot).0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            app.queue_state(bot).0,
+            "the Orbi is paused while the user pays"
+        );
+        order
+    }
+
+    #[tokio::test]
+    async fn quote_never_waives_order() {
+        let app = crate::runner::test_app();
+        let bot = quiet_bot(&app);
+        // The user wrote "kauf das" in this very request: the card still waits for Erlauben.
+        app.db
+            .add_message(
+                &bot,
+                "user",
+                "Ja, kauf die Kaffeebohnen",
+                None,
+                false,
+                Some("done"),
+            )
+            .unwrap();
+        let (order, approval) = created(&app, &bot, "quote").await;
+        assert_eq!(approval.status, "pending");
+        assert_eq!(order.status, "awaiting_approval");
+    }
+
+    #[tokio::test]
+    async fn user_message_does_not_close_order_card() {
+        let app = crate::runner::test_app();
+        let bot = quiet_bot(&app);
+        let (order, approval) = created(&app, &bot, "close").await;
+        app.close_open_cards(&bot);
+        assert_eq!(app.db.approval(approval.id).unwrap().status, "pending");
+        assert_eq!(app.db.order(&order.id).unwrap().status, "awaiting_approval");
+    }
+
+    #[tokio::test]
+    async fn order_expires_15min() {
+        let app = crate::runner::test_app();
+        let bot = quiet_bot(&app);
+        // The card expires: the order is `expired` and never pays.
+        let (order, approval) = created(&app, &bot, "expire").await;
+        assert!(order.expires_at.unwrap() > crate::db::now() + 800_000);
+        app.decide(approval.id, "expired").unwrap();
+        assert_eq!(app.db.order(&order.id).unwrap().status, "expired");
+        // "Erlauben" after the time ran out gives `expired`, not `paying`.
+        let (late, approval) = created(&app, &bot, "late").await;
+        app.db
+            .conn()
+            .execute(
+                "UPDATE orders SET expires_at = ? WHERE id = ?",
+                rusqlite::params![crate::db::now() - 1, late.id],
+            )
+            .unwrap();
+        app.decide(approval.id, "allowed").unwrap();
+        let late = app.db.order(&late.id).unwrap();
+        assert_eq!(late.status, "expired");
+        assert_eq!(late.attempt, 0);
+    }
+
+    #[tokio::test]
+    async fn the_cards_decision_maps_to_the_orders_state() {
+        let app = crate::runner::test_app();
+        let bot = quiet_bot(&app);
+        for (decision, state) in [("denied", "cancelled"), ("closed", "cancelled")] {
+            let (order, approval) = created(&app, &bot, decision).await;
+            app.decide(approval.id, decision).unwrap();
+            assert_eq!(app.db.order(&order.id).unwrap().status, state, "{decision}");
+        }
+    }
+
+    #[tokio::test]
+    async fn price_change_makes_successor() {
+        let app = crate::runner::test_app();
+        let bot = quiet_bot(&app);
+        let old = paying_via_card(&app, &bot, "price").await;
+        let body = json!({"status": "price_changed", "totalCents": old.total_cents + 300});
+        let reply = claim(&app, &bot, &old.id, &body).await.unwrap();
+        assert_eq!(app.db.order(&old.id).unwrap().status, "price_changed");
+        let new = app.db.order(reply["orderId"].as_str().unwrap()).unwrap();
+        assert_eq!(new.replaces.as_deref(), Some(old.id.as_str()));
+        assert_eq!(new.status, "awaiting_approval");
+        assert_eq!(new.total_cents, old.total_cents + 300);
+        assert!(
+            app.db
+                .approval_by_kind(&format!("order:{}", new.id))
+                .is_none()
+        );
+        assert!(app.db.messages_page(&bot, None, 40, None).iter().any(|m| {
+            m.card.as_ref().is_some_and(|c| {
+                c["kind"] == "payCard" && c["orderId"] == new.id && c["status"] == "pending"
+            })
+        }));
+        // The old order never pays, and its price cannot change twice.
+        let again = claim(&app, &bot, &old.id, &body).await.unwrap_err();
+        assert_eq!(again.code, "order_state");
+    }
+
+    #[tokio::test]
+    async fn fertig_confirms_once_and_queues_one_event() {
+        let app = crate::runner::test_app();
+        let bot = quiet_bot(&app);
+        let order = paying_via_card(&app, &bot, "fertig").await;
+        handoff_answered(&app, &bot, &order.id, true);
+        assert!(app.db.order(&order.id).unwrap().confirmed_by_user);
+        let events = app
+            .db
+            .messages_page(&bot, None, 50, None)
+            .into_iter()
+            .filter(|m| m.role == "event" && m.text.contains("auf Erledigt getippt"))
+            .count();
+        assert_eq!(events, 1);
+        assert!(!app.queue_state(&bot).0, "the Orbi runs again");
+    }
+
+    #[tokio::test]
+    async fn the_pay_screen_card_names_the_button_it_has() {
+        let app = crate::runner::test_app();
+        let bot = quiet_bot(&app);
+        paying_via_card(&app, &bot, "button").await;
+        let question = app
+            .db
+            .messages_page(&bot, None, 50, None)
+            .into_iter()
+            .find_map(|m| m.card.filter(|c| c["kind"] == "handoff"))
+            .unwrap()["question"]
+            .to_string();
+        // The handoff card's button is "Erledigt"; there is none called "Fertig".
+        assert!(question.contains("Erledigt"), "{question}");
+        assert!(!question.contains("Fertig"), "{question}");
+    }
+
+    #[tokio::test]
+    async fn gerade_nicht_cancels_and_tells_the_orbi() {
+        let app = crate::runner::test_app();
+        let bot = quiet_bot(&app);
+        let order = paying_via_card(&app, &bot, "nicht").await;
+        handoff_answered(&app, &bot, &order.id, false);
+        assert_eq!(app.db.order(&order.id).unwrap().status, "cancelled");
+        assert!(!app.queue_state(&bot).0);
+    }
+
+    #[tokio::test]
+    async fn fertig_with_a_message_queued_while_paused_drains_without_a_panic() {
+        let app = crate::runner::test_app();
+        let bot = quiet_bot(&app);
+        let order = paying_via_card(&app, &bot, "drain").await;
+        // The user writes while paying: the paused Orbi queues it.
+        let ask = app.db.add_status_ask(&bot, "Stand?").unwrap();
+        app.enqueue(ask.clone());
+        assert_eq!(app.queue_state(&bot), (true, false, 1));
+        handoff_answered(&app, &bot, &order.id, true);
+        // Resuming starts the drain (this needs the runtime: it used to run on a plain thread and panic).
+        for _ in 0..300 {
+            if app.queue_state(&bot) == (false, false, 0) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            app.queue_state(&bot),
+            (false, false, 0),
+            "the queue drained"
+        );
+        assert_eq!(
+            app.db.message(ask.id).unwrap().status.as_deref(),
+            Some("done")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_order_that_pays_too_long_becomes_unknown_and_the_orbi_runs_again() {
+        let app = crate::runner::test_app();
+        let bot = quiet_bot(&app);
+        let order = paying_via_card(&app, &bot, "slow").await;
+        expire_paying(&app, 0);
+        assert_eq!(
+            app.db.order(&order.id).unwrap().status,
+            "paying",
+            "not yet idle"
+        );
+        expire_paying(&app, crate::db::now() + 1000);
+        assert_eq!(app.db.order(&order.id).unwrap().status, "unknown");
+        assert!(!app.queue_state(&bot).0);
+        let card = app
+            .db
+            .messages_page(&bot, None, 60, None)
+            .into_iter()
+            .find_map(|m| m.card.filter(|c| c["kind"] == "handoff"))
+            .unwrap();
+        assert_eq!(card["picked"], CLOSED_BY_SERVER);
+    }
+
+    #[tokio::test]
+    async fn the_same_idem_key_with_other_items_is_refused() {
+        let app = crate::runner::test_app();
+        let bot = quiet_bot(&app);
+        let (order, _) = created(&app, &bot, "same").await;
+        let again = super::super::order::create(&app, &bot, &request("same", 1290))
+            .await
+            .unwrap();
+        assert_eq!(again["orderId"], order.id.as_str());
+        let other = super::super::order::create(&app, &bot, &request("same", 9999))
+            .await
+            .unwrap_err();
+        assert_eq!(other.code, "order_state");
+    }
+
+    // ---- the pay card ends with its order
+
+    fn pay_card(app: &App, order: &Order) -> i64 {
+        app.hold_drain(&order.bot_id);
+        let card = json!({"kind": "payCard", "orderId": order.id, "status": "paying"});
+        app.add_card(&order.bot_id, card).unwrap().id
+    }
+
+    fn shows(app: &App, message: i64) -> String {
+        let card = app.db.message(message).unwrap().card.unwrap();
+        card["status"].as_str().unwrap().to_string()
+    }
+
+    fn events(app: &App, bot_id: &str) -> usize {
+        let page = app.db.messages_page(bot_id, None, 50, None);
+        page.iter().filter(|m| m.role == "event").count()
+    }
+
+    #[tokio::test]
+    async fn a_restart_closes_the_pay_card_and_wakes_the_orbi_once() {
+        let app = crate::runner::test_app();
+        let paying = order_in(&app, true);
+        let approved = order_in(&app, false);
+        let waiting = order_in(&app, false);
+        let m = Move {
+            from: &["awaiting_approval"],
+            to: "approved",
+            actor: "test",
+            ..Default::default()
+        };
+        assert!(app.db.order_move(&approved.id, &m).unwrap());
+        let cards = [&paying, &approved, &waiting].map(|o| pay_card(&app, o));
+        sweep(&app);
+        sweep(&app);
+        assert_eq!(app.db.order(&paying.id).unwrap().status, "unknown");
+        assert_eq!(app.db.order(&approved.id).unwrap().status, "cancelled");
+        assert_eq!(
+            app.db.order(&waiting.id).unwrap().status,
+            "awaiting_approval"
+        );
+        assert_eq!(
+            cards.map(|c| shows(&app, c)),
+            ["unknown", "failed", "paying"]
+        );
+        for (order, told) in [(&paying, 1), (&approved, 1), (&waiting, 0)] {
+            assert_eq!(events(&app, &order.bot_id), told);
+        }
+    }
+
+    #[tokio::test]
+    async fn every_end_of_an_order_closes_its_pay_card() {
+        let app = crate::runner::test_app();
+        let timed_out = order_in(&app, true);
+        let card = pay_card(&app, &timed_out);
+        expire_paying(&app, crate::db::now() + 1000);
+        assert_eq!(shows(&app, card), "unknown");
+
+        let not_now = order_in(&app, true);
+        let card = pay_card(&app, &not_now);
+        handoff_answered(&app, &not_now.bot_id, &not_now.id, false);
+        assert_eq!(shows(&app, card), "cancelled");
+
+        let other_total = order_in(&app, true);
+        let card = pay_card(&app, &other_total);
+        assert!(app.db.order_confirm(&other_total.id).unwrap());
+        let body = json!({"status": "paid", "totalCents": 99});
+        let wrong = claim(&app, &other_total.bot_id, &other_total.id, &body).await;
+        assert_eq!(wrong.unwrap_err().code, "price_mismatch");
+        assert_eq!(shows(&app, card), "unknown");
+
+        let dearer = order_in(&app, true);
+        let card = pay_card(&app, &dearer);
+        let body = json!({"status": "price_changed", "totalCents": dearer.total_cents + 1});
+        let _ = claim(&app, &dearer.bot_id, &dearer.id, &body).await;
+        assert_eq!(app.db.order(&dearer.id).unwrap().status, "price_changed");
+        assert_eq!(shows(&app, card), "price_changed");
+    }
+}

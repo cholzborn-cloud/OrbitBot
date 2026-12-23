@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/cholzborn-cloud/OrbitBot/security/advisories/new
+    about: Report vulnerabilities privately, never in a public issue.
+  - name: Question, or stuck in the setup
+    url: https://github.com/cholzborn-cloud/OrbitBot/discussions
+    about: Ask here, you do not need a finished bug report.

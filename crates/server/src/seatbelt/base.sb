@@ -1,0 +1,79 @@
+; What every program the server starts on a Mac may do (ADR 38). `seatbelt.rs` puts a profile together
+; from this file, one of `orbi`, `login`, `oneshot` or `browser`, and `denials` at the end.
+;
+; - Version 3 denies more than version 1, which leaves hard links, copies on write and questions about
+;   other processes open.
+; - A rule for one operation (`file-read-metadata`) beats a rule for its group (`file-read*`), whatever
+;   the order. So groups that cover hidden folders name `file-read-metadata` and `file-test-existence` too.
+; - Paths come in as parameters: they are compared as text and never read as rules.
+(version 3)
+(deny default)
+(import "system.sb")
+
+; Processes
+(allow process-fork)
+(allow process-exec*)
+(allow signal (target same-sandbox))
+(allow process-info* (target same-sandbox))
+(allow process-codesigning* (target self))
+; Its own priority: zsh lowers it for everything after `&` and complains in each output otherwise.
+(allow system-sched (target self))
+(allow syscall*)
+(allow mach-bootstrap)
+(allow system-fcntl)
+(allow sysctl-read)
+(allow dynamic-code-generation)
+; dyld asks here whether a program may load libraries next to itself (`@executable_path`).
+(allow system-mac-syscall (require-all (mac-policy-name "AMFI") (mac-syscall-number 90)))
+; Lets the server find and end exactly the processes of this sandbox. No service has this name.
+(allow mach-lookup (global-name (param "MARK")) (global-name (param "MARK_ALL")))
+; multiprocessing in Python
+(allow ipc-posix-sem* (ipc-posix-name-regex #"^/mp-"))
+(allow ipc-posix-shm* (ipc-posix-name-regex #"^/psm_"))
+
+; Terminals: only those opened in this sandbox, never one of the user.
+(allow pseudo-tty)
+(allow file-read* file-write-data file-ioctl (literal "/dev/ptmx") (literal "/dev/tty"))
+(allow file-read* file-write-data file-ioctl
+  (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
+(allow file-ioctl (literal "/dev/null"))
+
+; The system, only to read. Where the user keeps files, not even names and sizes.
+(allow file-read-metadata file-test-existence)
+(deny file-read-metadata file-test-existence
+  (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders")
+  (subpath (param "DATA")) (subpath (param "TMP_ROOT")))
+(allow file-read* file-map-executable
+  (subpath "/bin") (subpath "/sbin")
+  (subpath "/usr/bin") (subpath "/usr/sbin") (subpath "/usr/lib") (subpath "/usr/libexec")
+  (subpath "/System/Library")
+  (subpath "/Library/Developer/CommandLineTools") (subpath "/Applications/Xcode.app"))
+(allow file-read*
+  (literal "/dev") (subpath "/usr/share") (subpath "/private/etc") (subpath "/Library/Fonts")
+  (subpath "/private/var/select") (literal "/private/var/db/xcode_select_link")
+  ; Whether the user accepted the licence of Xcode; without it git and python3 of Xcode refuse.
+  (literal "/Library/Preferences/com.apple.dt.Xcode.plist"))
+
+; OrbitBot's programs and prompts, only to read
+(allow file-read* file-read-metadata file-test-existence file-map-executable
+  (subpath (param "PROGRAMS")) (subpath (param "BIN")))
+(allow file-read* file-read-metadata file-test-existence (subpath (param "PROMPTS")))
+
+; The own area. The folders above it can be passed (getcwd), but not listed.
+(allow file-read-metadata file-test-existence
+  (path-ancestors (param "PROGRAMS")) (path-ancestors (param "BIN")) (path-ancestors (param "PROMPTS"))
+  (path-ancestors (param "OWN")) (path-ancestors (param "TMP")))
+(allow file-read* file-read-metadata file-test-existence file-write* file-map-executable file-link file-clone
+  (subpath (param "OWN")) (subpath (param "TMP")))
+
+; The internet, but not this Mac. Only IPv4: `localhost` does not cover this Mac's own address written as
+; IPv6 (`::ffff:192.168.0.2`). UDP only for names and QUIC, or a broadcast would reach this Mac again.
+(allow socket-option-get socket-option-set socket-ioctl)
+(allow network-outbound (remote tcp4 "*:*") (remote udp4 "*:443") (remote udp4 "*:53"))
+; `localhost` is every address of this Mac, also the one in its network (measured, and a test says so when
+; a later macOS sees it differently). A rule can not name an address itself.
+(deny network-outbound (remote ip "localhost:*"))
+(allow network-outbound (literal "/private/var/run/mDNSResponder") (subpath (param "TMP")))
+(allow network-bind (subpath (param "TMP")))
+; Checks certificates for curl, Python and others that use the system's TLS.
+(allow mach-lookup (global-name "com.apple.TrustEvaluationAgent"))

@@ -1,0 +1,26 @@
+[Unit]
+Description=OrbitBot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# orbitbotd waits up to 80 seconds for running harnesses to exit.
+TimeoutStopSec=90
+Type=simple
+User=@SERVICE_USER@
+SupplementaryGroups=docker
+WorkingDirectory=/opt/orbitbot
+Environment=PATH=@SERVICE_HOME@/.local/bin:@SERVICE_HOME@/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/orbitbot/orbitbot.env
+ExecStart=/usr/local/bin/orbitbotd
+Restart=always
+RestartSec=3
+UMask=0077
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

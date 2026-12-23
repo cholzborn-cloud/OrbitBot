@@ -1,0 +1,116 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { CSV_MAX_COLUMNS, CSV_MAX_ROWS, csvRows, fileSizeLabel, fillPreview, prettyJson, previewKind } from '../../../crates/server/assets/core/file-preview.js';
+
+afterEach(() => { document.body.innerHTML = ''; });
+
+describe('previewKind', () => {
+  const kind = (name, mediaType = 'application/octet-stream') => previewKind({ name, mediaType });
+  it('the media type counts first, then the extension', () => {
+    expect(kind('a.bin', 'image/gif')).toBe('image');
+    expect(kind('a.heic')).toBe('image');
+    expect(kind('logo.svg', 'image/svg+xml')).toBe('image');
+    expect(kind('a.pdf', 'application/pdf')).toBe('pdf');
+    expect(kind('a.pdf')).toBe('none'); // the server would send this one as a download, not into the frame
+    expect(previewKind({ name: 'a.pdf' })).toBe('pdf');
+    expect(kind('a.mov', 'video/quicktime')).toBe('video');
+    expect(kind('a.m4a')).toBe('audio');
+    expect(kind('notes.md', 'text/plain')).toBe('markdown');
+    expect(kind('t.csv', 'text/csv')).toBe('csv');
+    expect(kind('t.tsv')).toBe('tsv');
+    expect(kind('d.json', 'application/json')).toBe('json');
+    expect(kind('p.html', 'text/html')).toBe('html');
+    expect(kind('main.rs')).toBe('text');
+    expect(kind('x.txt', 'text/plain')).toBe('text');
+  });
+  it('office and iWork files are their own kind, unknown files have none', () => {
+    for (const name of ['a.docx', 'a.xlsx', 'a.pptx', 'a.pages', 'a.numbers', 'a.key', 'a.rtf']) expect(kind(name)).toBe('office');
+    expect(kind('a.zip', 'application/zip')).toBe('none');
+    expect(kind('noext')).toBe('none');
+  });
+});
+
+describe('csvRows', () => {
+  it('reads quoted fields, doubled quotes and line breaks inside quotes', () => {
+    const { rows, cut } = csvRows('a,b\r\n"x, y","say ""hi"""\n"two\nlines",z\n');
+    expect(rows).toEqual([['a', 'b'], ['x, y', 'say "hi"'], ['two\nlines', 'z']]);
+    expect(cut).toBe(false);
+  });
+  it('supports other separators and skips blank lines', () => {
+    expect(csvRows('a\tb\n\n1\t2', '\t').rows).toEqual([['a', 'b'], ['1', '2']]);
+  });
+  it('caps rows and columns and says so', () => {
+    const many = Array.from({ length: CSV_MAX_ROWS + 5 }, (_, i) => `r${i}`).join('\n');
+    const rows = csvRows(many);
+    expect(rows.rows).toHaveLength(CSV_MAX_ROWS);
+    expect(rows.cut).toBe(true);
+    const wide = csvRows(Array.from({ length: CSV_MAX_COLUMNS + 10 }, (_, i) => i).join(','));
+    expect(wide.rows[0]).toHaveLength(CSV_MAX_COLUMNS);
+    expect(wide.cut).toBe(true);
+  });
+});
+
+describe('prettyJson', () => {
+  it('indents valid JSON and leaves broken or cut-off text as it is', () => {
+    expect(prettyJson('{"a":[1,2]}')).toBe('{\n  "a": [\n    1,\n    2\n  ]\n}');
+    expect(prettyJson('{"a":[1,')).toBe('{"a":[1,');
+  });
+});
+
+describe('fileSizeLabel', () => {
+  afterEach(() => { document.documentElement.lang = 'de'; });
+  it('writes bytes, KB and MB', () => {
+    expect(fileSizeLabel(10)).toBe('10 B');
+    expect(fileSizeLabel(2048)).toBe('2 KB');
+  });
+  it('writes the decimal mark of the UI language, like the chat bubble of the same file', () => {
+    document.documentElement.lang = 'de';
+    expect(fileSizeLabel(18559795)).toBe('17,7 MB');
+    document.documentElement.lang = 'en';
+    expect(fileSizeLabel(18559795)).toBe('17.7 MB');
+  });
+});
+
+describe('fillPreview is safe', () => {
+  it('Markdown never brings a script or an event handler into the page', async () => {
+    const text = '# Titel\n\n<script>window.__pwn = 1</script>\n\n<img src=x onerror="window.__pwn = 2">\n\n[x](javascript:window.__pwn=3)';
+    const original = globalThis.fetch;
+    globalThis.fetch = async () => new Response(text);
+    try {
+      const box = document.body.appendChild(document.createElement('div'));
+      await fillPreview(box, { id: 'a', name: 'n.md', mediaType: 'text/markdown', size: text.length });
+      expect(box.querySelector('script')).toBeNull();
+      expect(box.querySelector('[onerror]')).toBeNull();
+      expect(box.innerHTML).not.toMatch(/href="javascript:/i);
+      expect(box.querySelector('h1')?.textContent).toBe('Titel');
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(window.__pwn).toBeUndefined();
+    } finally { globalThis.fetch = original; }
+  });
+  it('HTML is shown as source text, never as a frame or element', async () => {
+    const html = '<p>hi</p><script>window.__pwn = 4</script>';
+    const original = globalThis.fetch;
+    globalThis.fetch = async () => new Response(html);
+    try {
+      const box = document.body.appendChild(document.createElement('div'));
+      await fillPreview(box, { id: 'b', name: 'p.html', mediaType: 'text/html', size: html.length });
+      expect(box.querySelector('iframe, script, p')).toBeNull();
+      expect(box.querySelector('code').textContent).toContain('<script>');
+    } finally { globalThis.fetch = original; }
+  });
+  it('an office file is a card with no frame in the browser', async () => {
+    const box = document.body.appendChild(document.createElement('div'));
+    await fillPreview(box, { id: 'c', name: 'a.docx', mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: 5 });
+    expect(box.querySelector('.fp-card')).not.toBeNull();
+    expect(box.querySelector('iframe, img')).toBeNull();
+  });
+  it('the Mac thumbnail is asked only for a known office extension, and a message ending in a dot gets no second one', async () => {
+    const box = document.body.appendChild(document.createElement('div'));
+    let asked = 0;
+    await fillPreview(box, { id: 'd', name: 'odd', mediaType: 'application/rtf', size: 5 }, { thumbnail: async () => { asked++; return 'data:image/png;base64,AA=='; } });
+    expect(asked).toBe(0);
+    expect(box.querySelector('.fp-card')).not.toBeNull();
+    await fillPreview(box, { id: 'e', name: 'a.docx', mediaType: 'x/y', size: 5 }, { thumbnail: async () => { throw 'Die App kann die Datei nicht laden.'; } });
+    expect(box.querySelector('.fp-card').textContent).toContain('laden.');
+    expect(box.querySelector('.fp-card').textContent).not.toContain('..');
+  });
+});

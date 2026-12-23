@@ -1,0 +1,87 @@
+/* HeroUI Pro Command (ADR 19), rebuilt from values measured on the live HeroUI docs: a command
+   palette over a backdrop, with a search field, grouped commands, shortcuts, header and footer.
+   States are React Aria data attributes (data-entering, data-exiting, data-hovered, data-focused,
+   data-pressed, data-disabled, data-empty), so the gallery can force each one. */
+
+@keyframes command-fade-in { from { opacity: 0; } }
+@keyframes command-fade-out { to { opacity: 0; } }
+@keyframes command-container-in { from { opacity: 0; transform: translateY(calc(var(--spacing) * -2)) scale(.95); } }
+@keyframes command-container-out { to { opacity: 0; transform: scale(.95); } }
+
+/* Height follows the visual viewport (set by command.js), so an on-screen keyboard never covers the dialog. */
+.command__backdrop { position: fixed; inset: 0; z-index: 70; display: flex; align-items: flex-start; justify-content: center; width: 100%; height: var(--visual-viewport-height, 100dvh); }
+.command__backdrop[data-entering="true"] { animation: command-fade-in .15s var(--ease-out); will-change: opacity; }
+.command__backdrop[data-exiting="true"] { animation: command-fade-out .1s var(--ease-out) forwards; will-change: opacity; }
+.command__backdrop--transparent { background-color: transparent; }
+.command__backdrop--opaque, .command__backdrop--blur { background-color: color-mix(in oklab, var(--black) 50%, transparent); }
+:root:not([data-theme="light"]) :is(.command__backdrop--opaque, .command__backdrop--blur) { background-color: color-mix(in oklab, var(--black) 60%, transparent); }
+.command__backdrop--blur { backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+
+.command__container { display: flex; align-items: flex-start; justify-content: center; width: 100%; height: var(--visual-viewport-height, 100dvh); padding-top: 15vh; padding-inline: calc(var(--spacing) * 4); pointer-events: none; }
+.command__container[data-entering="true"] { animation: command-container-in .2s cubic-bezier(.25, .46, .45, .94); will-change: opacity, transform; }
+.command__container[data-exiting="true"] { animation: command-container-out .1s cubic-bezier(.25, .46, .45, .94) forwards; will-change: opacity, transform; }
+
+.command__dialog {
+  position: relative; display: flex; flex-direction: column; overflow: hidden; pointer-events: auto; outline: none;
+  border-radius: calc(var(--radius) * 2); background-color: var(--overlay); color: var(--overlay-foreground); box-shadow: var(--overlay-shadow);
+  font-family: var(--font); interpolate-size: allow-keywords; transition: height .2s cubic-bezier(.16, 1, .3, 1);
+}
+.command__dialog--sm { width: 100%; max-width: 24rem; max-height: min(80vh, 300px); }
+.command__dialog--md { width: 100%; max-width: 32rem; max-height: min(80vh, 356px); }
+.command__dialog--lg { width: 100%; max-width: 36rem; max-height: min(80vh, 440px); }
+
+.command__header { display: flex; align-items: center; gap: calc(var(--spacing) * 2); width: 100%; padding: calc(var(--spacing) * 3) calc(var(--spacing) * 4) 0; font-size: var(--text-sm); line-height: var(--text-sm--line-height); }
+
+.command__input-group { display: flex; align-items: center; gap: calc(var(--spacing) * 2); width: 100%; border-bottom: 1px solid color-mix(in oklab, var(--border) 70%, transparent); }
+.command__input-group [data-slot="command-input-group-input"] {
+  flex: 1; min-width: 0; padding: calc(var(--spacing) * 3) calc(var(--spacing) * 4); border: 0; outline: none; background: transparent;
+  color: var(--foreground); font: inherit; font-size: var(--text-sm); line-height: var(--text-sm--line-height); -webkit-appearance: none; appearance: none;
+}
+.command__input-group [data-slot="command-input-group-input"]::placeholder { color: var(--muted); }
+.command__input-group [data-slot="command-input-group-input"]::-webkit-search-cancel-button,
+.command__input-group [data-slot="command-input-group-input"]::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
+.command__input-group:has([data-slot="command-input-group-prefix"]) [data-slot="command-input-group-input"] { padding-inline-start: 0; }
+.command__input-group:has([data-slot="command-input-group-suffix"]) [data-slot="command-input-group-input"] { padding-inline-end: 0; }
+.command__input-group-prefix, .command__input-group-suffix { display: flex; flex-shrink: 0; align-items: center; color: var(--muted); }
+.command__input-group-prefix { padding-inline-start: calc(var(--spacing) * 4); }
+.command__input-group-suffix { padding-inline-end: calc(var(--spacing) * 4); }
+.command__input-group-prefix svg, .command__input-group-suffix svg { width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); }
+.command__input-group-clear-button { margin-inline-end: calc(var(--spacing) * 2); } /* the look is .close.small */
+.command__input-group[data-empty="true"] [data-slot="command-input-group-clear-button"] { opacity: 0; pointer-events: none; }
+.command__input-group:has(.command__input-group-suffix) .command__input-group-clear-button { margin-inline-end: 0; }
+
+.command__list { flex: 1; min-height: 0; padding: calc(var(--spacing) * 1.5); overflow-y: auto; overscroll-behavior: contain; outline: none; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
+.command__group + .command__group { margin-top: var(--spacing); }
+.command__group-heading { padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 3); color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: var(--font-weight-medium); user-select: none; }
+.command__item {
+  position: relative; display: flex; align-items: center; gap: calc(var(--spacing) * 2.5); padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3);
+  border-radius: var(--radius); color: var(--foreground); font-size: var(--text-sm); line-height: var(--text-sm--line-height);
+  cursor: var(--cursor-interactive); outline: none; user-select: none; -webkit-tap-highlight-color: transparent;
+}
+@media (hover: hover) { .command__item:hover { background-color: var(--default); } }
+.command__item[data-hovered="true"], .command__item[data-focused="true"] { background-color: var(--default); }
+.command__item:active, .command__item[data-pressed="true"] { background-color: var(--default-hover); }
+.command__item[data-focus-visible="true"] { background-color: var(--default); }
+.command__item[data-disabled="true"] { opacity: .5; cursor: default; }
+/* An Orbi keeps its own drawn size; :where() leaves the specificity as it was. */
+.command__item svg:not(:where(.orbi > svg)) { flex-shrink: 0; width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); color: var(--muted); }
+.command__item kbd { margin-inline-start: auto; color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); }
+.command__item [data-slot="label"] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.command__item [data-slot="description"] { min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); text-overflow: ellipsis; white-space: nowrap; }
+.command__item-content { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.command__separator { height: 1px; margin: var(--spacing) calc(var(--spacing) * 3); background-color: var(--separator); }
+.command__empty { display: flex; align-items: center; justify-content: center; height: 100%; padding-block: calc(var(--spacing) * 6); color: var(--muted); font-size: var(--text-sm); line-height: var(--text-sm--line-height); text-align: center; }
+
+.command__footer {
+  display: flex; align-items: center; gap: calc(var(--spacing) * 2); width: 100%; padding: var(--spacing) calc(var(--spacing) * 3);
+  border-top: 1px solid color-mix(in oklab, var(--border) 50%, transparent); background-color: color-mix(in oklab, var(--default) 50%, transparent);
+  color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height);
+}
+.command__footer .kbd { height: calc(var(--spacing) * 5); padding-inline: calc(var(--spacing) * 1.5); font-size: var(--text-xs); line-height: var(--text-xs--line-height); }
+
+/* Reduced motion: no fade, zoom, slide or height animation. */
+:is([data-reduce-motion="true"], [data-reduce-motion="true"] *):is(.command__backdrop, .command__container) { animation: none; }
+:is([data-reduce-motion="true"], [data-reduce-motion="true"] *).command__dialog { transition-property: none; }
+@media (prefers-reduced-motion: reduce) { .command__backdrop, .command__container { animation: none; } .command__dialog { transition-property: none; } }
+html[data-motion="reduce"] :is(.command__backdrop, .command__container) { animation: none; }
+html[data-motion="reduce"] .command__dialog { transition-property: none; }

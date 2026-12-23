@@ -1,0 +1,256 @@
+// In-app sign-in for the programs (Claude Code, Codex, Cursor): the server runs the login,
+// this dialog shows the link, the device code or a field for the code from the browser.
+// Built from the shared 400 px dialog (Figma 03_13a).
+import { api, hasNative, onThisMac } from './core/app.js';
+import { harnessName } from './core/models.js';
+import { esc, copyText, germanError, loadingRing, loadingBar, setBar, modal } from './core/ui.js';
+import { brandLogo, svg } from './core/icons.js';
+import { t } from './core/i18n.js';
+
+// The Mac app hands every outside link to the default browser (main.rs on_navigation), even
+// without a click, so the sign-in page can open by itself there.
+
+
+/** The program's logo in a rounded tile (20–24 px mark). */
+export const logoTile = (id, size = 24) => `<span class="lg-logo" aria-hidden="true">${brandLogo(id, size) || esc(harnessName(id).charAt(0))}</span>`;
+
+// Poll only after the previous read has settled. A closed dialog ignores even an in-flight reply.
+function watchJob(id, interval, render, fail) {
+  let stopped = false, timer, errors = 0;
+  const poll = async () => {
+    try {
+      const state = await api(`logins/${encodeURIComponent(id)}`, 'GET', undefined, true, 10_000);
+      if (stopped) return;
+      if (!['running', 'done', 'failed'].includes(state?.status)) throw new Error('Invalid job status');
+      render(state);
+      if (stopped || state.status !== 'running') return;
+      errors = 0;
+    } catch (error) {
+      if (stopped) return;
+      if ((error?.status >= 400 && error.status < 500 && error.status !== 429) || ++errors >= 3) {
+        fail(t('Der Status konnte nicht abgerufen werden. Öffne das Fenster erneut, um es noch einmal zu versuchen.', 'Could not read the status. Reopen the window to try again.'));
+        return;
+      }
+    }
+    timer = setTimeout(poll, interval);
+  };
+  poll();
+  return () => { stopped = true; clearTimeout(timer); };
+}
+
+const byId = list => Object.fromEntries(list.map(entry => [entry.id, entry]));
+
+/** Sign-in state of all programs; never throws. */
+export async function loadAuth() {
+  try { return byId((await api('harnesses/auth', 'GET', undefined, true)).harnesses); }
+  catch { return {}; }
+}
+
+/** The server's last checked sign-in state at once (the live check of the programs takes seconds), or null before its first
+ *  check; never throws. Show it while `loadAuth()` runs, never instead of it. */
+export async function loadKnownAuth() {
+  try {
+    const known = await api('harnesses/auth?known=1', 'GET', undefined, true);
+    return known.cached ? byId(known.harnesses) : null;
+  } catch { return null; }
+}
+
+/**
+ * Installs or updates all programs on the server (Docker: rebuilds the Orbi image with the latest
+ * versions). Shows the progress in a dialog; resolves true when it worked.
+ */
+export function openInstall() {
+  return new Promise(resolve => {
+    let stop, closed = false, result = false;
+    const { layer } = modal({
+      title: t('Programme installieren', 'Install programs'), className: 'lg-dialog',
+      body: `<div class="lg-logos">${(onThisMac() ? ['claude', 'codex'] : ['claude', 'codex', 'cursor', 'antigravity']).map(id => logoTile(id)).join('')}</div>
+      <p class="lg-text">${t('Die fehlenden Programme werden installiert.', 'The missing programs are being installed.')} ${t('Das dauert einige Minuten.', 'This takes a few minutes.')}</p>
+      <div class="lg-progress">${loadingBar()}<span class="lg-row">${t('Wird vorbereitet …', 'Getting ready …')}</span></div>
+      <p class="lg-next">${svg('check', 14)}<span>${onThisMac() ? t('Du kannst dieses Fenster schließen und weitermachen. Die Installation läuft weiter, solange OrbitBot offen ist.', 'You can close this window and carry on. The installation keeps running while OrbitBot is open.') : t('Du kannst dieses Fenster schließen und weitermachen. Die Installation läuft auf dem Server weiter.', 'You can close this window and carry on. The installation keeps running on the server.')}</span></p>
+      <p class="dialog-error" role="alert" hidden></p>`,
+      foot: `<button type="button" class="btn primary" data-close>${t('Im Hintergrund weiter', 'Continue in the background')}</button>`,
+      onClose: () => { closed = true; stop?.(); resolve(result); },
+    });
+    const $ = selector => layer.querySelector(selector);
+    const end = (ok, message) => {
+      if (closed) return;
+      result = ok;
+      $('.lg-progress').hidden = true;
+      $('.lg-next').hidden = true;
+      $('.lg-text').textContent = ok ? t('Alle Programme sind installiert. Melde dich jetzt bei den Programmen an, die du nutzen willst.', 'All programs are installed. Now sign in to the programs you want to use.') : '';
+      if (!ok) { $('.dialog-error').hidden = false; $('.dialog-error').textContent = message; }
+      const done = $('.dialog-footer [data-close]');
+      done.textContent = t('Fertig', 'Done');
+      done.focus();
+    };
+    const render = state => {
+      if (state.status === 'done') return end(true);
+      if (state.status === 'failed') {
+        const general = t('Die Installation hat nicht geklappt. Versuch es noch einmal.', 'The installation did not work. Please try again.');
+        // Straight on the Mac the server says it in the user's language already (programs.rs `Failure::shown`); elsewhere it is raw output.
+        return end(false, onThisMac() ? state.error || general : germanError(state.error || '', general));
+      }
+      $('.lg-row').textContent = typeof state.progress === 'number' ? t(`${Math.round(state.progress * 100)} % geladen`, `${Math.round(state.progress * 100)}% downloaded`) : t('Wird geladen …', 'Downloading …');
+      setBar($('.loading-bar'), state.progress);
+    };
+    api('harnesses/install', 'POST', {}, true)
+      .then(() => { if (!closed) stop = watchJob('install', 2000, render, message => end(false, message)); })
+      .catch(error => end(false, germanError(error, t('Die Installation hat nicht geklappt.', 'The installation did not work.'))));
+  });
+}
+
+/** How long the sign-in may take to show its link or code before the dialog says it takes too long. */
+const PREPARE_LIMIT = 20000;
+
+/** Opens the sign-in dialog. Resolves true once the program is signed in. */
+export function openLogin(harness) {
+  const name = harnessName(harness);
+  return new Promise(resolve => {
+    let session = null, stop, opened = false, tried = false, sent = false, rejected = false, done = false, terminal = false;
+    let startedAt = 0, slow = false; // when the server started the sign-in; slow: the 'takes too long' line is shown
+    const { layer, close } = modal({
+      title: t(`${name} anmelden`, `Sign in to ${name}`), logo: logoTile(harness), className: 'lg-dialog',
+      body: `<div class="lg-waiting">${loadingRing(22)}<div class="lg-column"><p class="lg-text">${t('Anmeldung wird vorbereitet …', 'Getting the sign-in ready …')}</p><p class="lg-wait" hidden aria-hidden="true">${t('Wartet auf dich im Browser …', 'Waiting for you in the browser …')}</p></div></div>
+      <div class="lg-code" hidden><span></span><button type="button" class="btn small lg-copy" data-copy aria-label="${t('Kopieren', 'Copy')}"><span class="lg-k1" aria-hidden="true">${t('Kopieren', 'Copy')}</span><span class="lg-k2" aria-hidden="true">${svg('check', 14)}${t('Kopiert', 'Copied')}</span></button></div>
+      <span class="sr-only" data-copy-status role="status"></span><p class="dialog-error" data-copy-error role="alert" hidden></p>
+      <form class="lg-input" hidden><input class="field" autocomplete="off" spellcheck="false" placeholder="${t('Code aus dem Browser einfügen', 'Paste the code from the browser')}" aria-label="${t('Code aus dem Browser', 'Code from the browser')}"><button class="btn primary" type="submit">${t('Weiter', 'Next')}</button></form>
+      <p class="dialog-error" role="alert" hidden></p>`,
+      foot: `<button type="button" class="btn quiet" data-close>${t('Abbrechen', 'Cancel')}</button><button type="button" class="btn primary" data-link disabled>${t('Im Browser öffnen', 'Open in browser')}</button>`,
+      onClose: ok => {
+        done = true;
+        stop?.();
+        clearTimeout(codeTimer);
+        clearTimeout(copyTimer);
+        if (!ok && session) api(`logins/${session}`, 'DELETE', undefined, true).catch(() => {});
+        resolve(ok);
+      },
+    });
+    const $ = selector => layer.querySelector(selector);
+    let openedAt = 0, codeTimer = 0, copyTimer = 0;
+    const openUrl = url => {
+      if (Date.now() - openedAt < 1500) return; // a double click opens one window
+      openedAt = Date.now();
+      opened = true;
+      if (hasNative()) location.assign(url);
+      else { const win = window.open(url, '_blank'); if (win) win.opener = null; opened = !!win; } // 'noopener' would always return null
+    };
+    const finish = ok => { if (!done) close(ok); };
+    const errorLine = $('.dialog-error:not([data-copy-error])');
+    const fail = message => { errorLine.hidden = false; errorLine.textContent = message; };
+    const finishPolling = () => {
+      terminal = true;
+      clearTimeout(codeTimer);
+      $('.lg-input').hidden = $('.lg-wait').hidden = $('.lg-code').hidden = true;
+      $('.lg-waiting .loading-ring').hidden = true;
+      $('[data-link]').disabled = true;
+      errorLine.hidden = true;
+    };
+    const render = state => {
+      const link = $('[data-link]');
+      link.disabled = !state.url;
+      link.textContent = opened ? t('Erneut öffnen', 'Open again') : t('Im Browser öffnen', 'Open in browser');
+      link.onclick = () => { if (state.url) { openUrl(state.url); render(state); } };
+      // The Mac app opens the sign-in page by itself; a browser waits for the click (pop-up blockers, no second tab).
+      if (hasNative() && state.url && !tried && state.status === 'running') { tried = true; openUrl(state.url); return render(state); }
+      // The ring turns only while something happens by itself, not while the field waits for the user.
+      $('.lg-waiting .loading-ring').hidden = state.status !== 'running' || (state.needsCode && !sent && !!state.url);
+      // Once the browser window is open, show that Orbit is waiting; not while a sent code is being checked.
+      $('.lg-wait').hidden = !(opened && state.status === 'running' && !sent);
+      // A sign-in that never gets ready (no link, no code) must not look like it is still loading for ever.
+      const ready = !!(state.url || state.code || state.needsCode);
+      if (ready && slow) { slow = false; errorLine.hidden = true; }
+      else if (!ready && state.status === 'running' && !slow && startedAt && Date.now() - startedAt > PREPARE_LIMIT) {
+        slow = true;
+        fail(t('Das dauert zu lange. Brich ab und versuch es neu oder nutze einen eigenen Schlüssel.', 'This is taking too long. Cancel and try again, or use your own key.'));
+      }
+      if (state.status === 'done' || state.status === 'failed') $('[data-copy-error]').hidden = true;
+      if (state.status === 'done') {
+        finishPolling();
+        $('.lg-text').textContent = t(`${name} ist angemeldet. Alle Orbis mit ${name} nutzen jetzt diese Anmeldung.`, `${name} is signed in. All Orbis using ${name} now use this sign-in.`);
+        setTimeout(() => finish(true), 1200);
+        return;
+      }
+      if (state.status === 'failed') {
+        finishPolling();
+        $('.lg-text').textContent = t('Die Anmeldung hat nicht geklappt.', 'The sign-in did not work.');
+        $('.lg-input').hidden = true;
+        fail(germanError(state.error || '', t('Versuch es noch einmal oder nutze einen eigenen Schlüssel.', 'Try again or use your own key.')));
+        return;
+      }
+      if (state.code) {
+        $('.lg-code').hidden = false;
+        $('.lg-code > span').textContent = state.code;
+        $('.lg-text').textContent = opened
+          ? t('Gib im Browserfenster diesen Code ein. OrbitBot wartet hier, bis du fertig bist.', 'Enter this code in the browser window. OrbitBot waits here until you are done.')
+          : t('Klicke auf „Im Browser öffnen“ und gib dort diesen Code ein. Danach geht es hier von allein weiter.', 'Click “Open in browser” and enter this code there. After that, it carries on here by itself.');
+      } else if (sent) {
+        $('.lg-text').textContent = t('Code wird geprüft …', 'Checking the code …');
+      } else if (state.needsCode) {
+        $('.lg-input').hidden = false;
+        // After a code that was not confirmed, this line stays until the next code is sent.
+        $('.lg-text').textContent = rejected ? t('Der Code wurde nicht bestätigt.', 'The code was not confirmed.') : opened
+          ? t('Melde dich im Browser an. Kopiere dann den Code, den der Browser zeigt, und füge ihn hier ein.', 'Sign in in the browser. Then copy the code the browser shows and paste it here.')
+          : t('Klicke auf „Im Browser öffnen“ und melde dich an. Der Browser zeigt dir danach einen Code für dieses Feld.', 'Click “Open in browser” and sign in. The browser then shows you a code for this field.');
+      } else if (state.url) {
+        $('.lg-text').textContent = opened
+          ? t('Melde dich im Browserfenster an. OrbitBot wartet hier, bis du fertig bist.', 'Sign in in the browser window. OrbitBot waits here until you are done.')
+          : t('Klicke auf „Im Browser öffnen“ und melde dich an. Danach geht es hier von allein weiter.', 'Click “Open in browser” and sign in. After that, it carries on here by itself.');
+      }
+    };
+    const stopWithError = message => {
+      if (done) return;
+      finishPolling();
+      $('.lg-text').textContent = '';
+      fail(message);
+    };
+    $('[data-copy]').onclick = async () => {
+      const button = $('[data-copy]');
+      const copied = await copyText($('.lg-code > span').textContent);
+      if (done || $('.lg-code').hidden) return;
+      clearTimeout(copyTimer);
+      button.classList.toggle('copied', copied);
+      button.setAttribute('aria-label', copied ? t('Kopiert', 'Copied') : t('Kopieren', 'Copy'));
+      $('[data-copy-status]').textContent = copied ? t('Code kopiert.', 'Code copied.') : '';
+      $('[data-copy-error]').hidden = copied;
+      $('[data-copy-error]').textContent = copied ? '' : t('Kopieren fehlgeschlagen. Markiere den Code und kopiere ihn selbst.', 'Copy failed. Select the code and copy it manually.');
+      copyTimer = setTimeout(() => {
+        button.classList.remove('copied');
+        button.setAttribute('aria-label', t('Kopieren', 'Copy'));
+        $('[data-copy-status]').textContent = '';
+      }, 2000);
+    };
+    $('.lg-input').addEventListener('submit', async event => {
+      event.preventDefault();
+      const input = $('.lg-input input');
+      if (!input.value.trim()) { fail(t('Füge zuerst den Code aus dem Browser ein.', 'First paste the code from the browser.')); input.focus(); return; }
+      errorLine.hidden = true;
+      try {
+        await api(`logins/${session}/input`, 'POST', { text: input.value.trim() }, true);
+        if (done || terminal) return;
+        input.value = '';
+        sent = true; rejected = false; // the program still asks for the code until it checked it: keep the field hidden
+        $('.lg-input').hidden = true;
+        $('.lg-text').textContent = t('Code wird geprüft …', 'Checking the code …');
+        // A wrong code can leave the program waiting silently: offer the field again after a while.
+        clearTimeout(codeTimer);
+        codeTimer = setTimeout(() => {
+          if (done || !sent) return;
+          sent = false; rejected = true;
+          $('.lg-input').hidden = false;
+          $('.lg-waiting .loading-ring').hidden = true; // nothing is being checked any more
+          $('.lg-text').textContent = t('Der Code wurde nicht bestätigt.', 'The code was not confirmed.');
+          fail(t('Das dauert länger als gedacht. Prüfe den Code und füge ihn noch einmal ein, oder brich ab und versuche es neu.', 'This is taking longer than expected. Check the code and paste it again, or cancel and start over.'));
+        }, 15000);
+      } catch (error) { if (!done && !terminal) fail(germanError(error)); }
+    });
+    api(`harnesses/${encodeURIComponent(harness)}/login`, 'POST', {}, true)
+      .then(result => {
+        session = result.id;
+        startedAt = Date.now();
+        if (done) { api(`logins/${session}`, 'DELETE', undefined, true).catch(() => {}); return; } // cancelled before the answer
+        stop = watchJob(session, 1500, render, stopWithError);
+      })
+      .catch(error => stopWithError(germanError(error, t('Die Anmeldung hat nicht geklappt.', 'The sign-in did not work.'))));
+  });
+}

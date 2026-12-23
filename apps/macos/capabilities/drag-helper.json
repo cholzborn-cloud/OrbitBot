@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "drag-helper",
+  "description": "Permission helper window: drag the app into System Settings, then back to the app.",
+  "windows": [
+    "drag-helper"
+  ],
+  "permissions": [
+    "core:default",
+    "drag:default",
+    "allow-permission-status",
+    "allow-drag-helper-done"
+  ]
+}

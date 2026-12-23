@@ -1,0 +1,131 @@
+/* HeroUI Emoji Picker (ADR 19), rebuilt from the values measured on the HeroUI docs.
+   Trigger (press scale .97) → popover 280×350 (sm 240×280, lg 320×420), radius 16, overlay colour and shadow,
+   fade + zoom 95 in 150 ms / out 100 ms. Inside: secondary search field (36 high, radius 12) with the skin
+   tone button, a 36 px emoji grid (2 px row gap, columns spread evenly), and a category footer pinned to
+   the bottom. States are forced with [data-hovered] [data-focused] [data-pressed] [data-selected]
+   [data-focus-visible] [data-entering] [data-exiting]. The search field is scoped here because there is no
+   shared .search-field primitive yet. */
+@keyframes emoji-picker-enter { from { opacity: 0; transform: scale(.95); } }
+@keyframes emoji-picker-exit { to { opacity: 0; transform: scale(.95); } }
+
+/* ---------------------------------------------------------------- trigger */
+.emoji-picker__trigger {
+  display: inline-block; width: fit-content; padding: 0; margin: 0; border: 0; background: none; color: inherit;
+  font-size: 20px; line-height: 28px; cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent;
+  transform: translateZ(0);
+  transition: transform .25s var(--ease-out-quart), background-color .15s var(--ease-smooth), box-shadow .15s var(--ease-out);
+}
+.emoji-picker__trigger:active, .emoji-picker__trigger[data-pressed="true"] { transform: scale(.97); }
+.emoji-picker__trigger:focus-visible, .emoji-picker__trigger[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.emoji-picker__trigger:disabled, .emoji-picker__trigger[aria-disabled="true"] { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none; }
+.emoji-picker__value { line-height: 1; }
+
+/* ---------------------------------------------------------------- popover (floating via core/popover.js, or inline) */
+.emoji-picker__popover, .popover.emoji-picker__popover {
+  position: relative; display: flex; flex-direction: column; box-sizing: border-box; min-width: 0; max-height: none; overflow: hidden; padding: 0;
+  border-radius: calc(var(--radius) * 2); background-color: var(--overlay); color: var(--overlay-foreground, var(--foreground));
+  box-shadow: var(--overlay-shadow); font-size: var(--text-base); line-height: var(--text-base--line-height); outline: none;
+}
+.popover.emoji-picker__popover { position: fixed; }
+/* Opened as an overlay (openEmojiPicker): placed by core/popover.js like every other popover. */
+.popover.emoji-picker__popover:not(.emoji-picker__popover--inline) { position: fixed; z-index: 60; }
+.emoji-picker__popover--sm { width: 240px; height: 280px; }
+.emoji-picker__popover--md { width: 280px; height: 350px; }
+.emoji-picker__popover--lg { width: 320px; height: 420px; }
+.emoji-picker__popover[data-entering="true"], .popover.emoji-picker__popover[data-entering="true"][data-placement] {
+  animation: emoji-picker-enter .15s var(--ease-out); will-change: opacity, transform;
+}
+.emoji-picker__popover[data-exiting="true"], .popover.emoji-picker__popover[data-exiting="true"] {
+  animation: emoji-picker-exit .1s var(--ease-out) forwards; will-change: opacity, transform; pointer-events: none;
+}
+
+/* ---------------------------------------------------------------- content and search field */
+.emoji-picker__content { display: flex; flex: 1 1 0%; flex-direction: column; gap: calc(var(--spacing) * 1.5); min-height: 0; padding: calc(var(--spacing) * 2); overflow: hidden; }
+.emoji-picker__content > .search-field { display: flex; flex-direction: column; gap: var(--spacing); flex-shrink: 0; }
+.emoji-picker__content .search-field__group {
+  display: flex; align-items: center; height: calc(var(--spacing) * 9); border-radius: calc(var(--radius) * 1.5);
+  background-color: var(--default); color: var(--foreground); font-size: var(--text-sm); line-height: var(--text-sm--line-height);
+  transition: background-color .15s var(--ease-smooth), box-shadow .15s var(--ease-out);
+}
+.emoji-picker__content .search-field__search-icon { flex-shrink: 0; width: 16px; height: 16px; margin-inline-start: calc(var(--spacing) * 3); color: var(--muted); pointer-events: none; }
+.emoji-picker__content .search-field__input {
+  flex: 1; min-width: 0; height: 100%; padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3) calc(var(--spacing) * 2) calc(var(--spacing) * 2);
+  border: 0; background: transparent; color: inherit; font: inherit; outline: none; box-shadow: none;
+}
+.emoji-picker__content .search-field__input::placeholder { color: var(--field-placeholder, var(--muted)); }
+/* Clear: THE small X (.close.small). It only takes room once there is text
+   (the measured empty input is 208 px wide: icon, input and skin tone button, nothing else). */
+.emoji-picker__content .search-field__clear-button { margin-inline-end: calc(var(--spacing) * 2); }
+.emoji-picker__content .search-field__clear-button[hidden] { display: none; }
+
+/* ---------------------------------------------------------------- skin tone */
+.emoji-picker__skin-tone-picker {
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: calc(var(--spacing) * 6); height: calc(var(--spacing) * 6);
+  margin-inline-end: var(--spacing); padding: 0; border: 0; border-radius: calc(var(--radius) * .75); background: none; color: inherit;
+  font-size: var(--text-base); line-height: 1; cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent;
+}
+@media (hover: hover) { .emoji-picker__skin-tone-picker:hover { background-color: var(--default); } }
+.emoji-picker__skin-tone-picker[data-hovered="true"] { background-color: var(--default); }
+.emoji-picker__skin-tone-picker:focus-visible, .emoji-picker__skin-tone-picker[data-focus-visible="true"],
+.emoji-picker__skin-tone-option:focus-visible, .emoji-picker__skin-tone-option[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.emoji-picker__skin-tone-picker:disabled, .emoji-picker__skin-tone-picker[aria-disabled="true"],
+.emoji-picker__skin-tone-option:disabled, .emoji-picker__skin-tone-option[aria-disabled="true"] { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none; }
+.popover.emoji-picker__skin-tone-popover { min-width: 0; border-radius: calc(var(--radius) * 3); }
+.emoji-picker__skin-tone-options { display: flex; align-items: center; gap: calc(var(--spacing) * .5); padding: var(--spacing); }
+.emoji-picker__skin-tone-option {
+  display: flex; align-items: center; justify-content: center; padding: var(--spacing); border: 0; border-radius: calc(var(--radius) * 2);
+  background: none; color: inherit; font-size: 20px; line-height: 1; cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent;
+}
+@media (hover: hover) { .emoji-picker__skin-tone-option:hover { background-color: var(--default); } }
+.emoji-picker__skin-tone-option[data-hovered="true"], .emoji-picker__skin-tone-option[data-focused="true"] { background-color: var(--default); }
+.emoji-picker__skin-tone-option[data-selected="true"] { background-color: var(--default-hover); }
+
+/* ---------------------------------------------------------------- grid and items */
+.emoji-picker__grid {
+  position: relative; flex: 1 1 0%; min-height: 0; overflow: auto; padding: var(--spacing) 0 0; scroll-padding: 4px; outline: none;
+  /* GridLayout: 36 px cells, 2 px apart at least; JS spreads the leftover width (--emoji-picker-space-x). */
+  display: grid; grid-template-columns: repeat(var(--emoji-picker-columns, auto-fill), var(--emoji-picker-item-width, 36px));
+  grid-auto-rows: var(--emoji-picker-item-height, 36px); justify-content: center; align-content: start;
+  column-gap: var(--emoji-picker-space-x, 6px); row-gap: var(--emoji-picker-space-y, 2px);
+  scrollbar-color: var(--scrollbar-thumb) transparent; overscroll-behavior: contain;
+}
+.emoji-picker__grid:has(~ [data-slot="emoji-picker-footer"]) { padding-bottom: calc(var(--spacing) * 10); }
+.emoji-picker__item {
+  display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; border-radius: var(--radius);
+  font-size: 24px; line-height: calc(var(--spacing) * 9); cursor: var(--cursor-interactive); outline: none; user-select: none; -webkit-tap-highlight-color: transparent;
+}
+.emoji-picker__item--sm { font-size: 20px; }
+.emoji-picker__item--lg { font-size: 28px; }
+@media (hover: hover) { .emoji-picker__item:hover { background-color: var(--default); } }
+.emoji-picker__item[data-hovered="true"], .emoji-picker__item[data-focused="true"] { background-color: var(--default); }
+.emoji-picker__item[data-pressed="true"], .emoji-picker__item[data-selected="true"] { background-color: var(--default-hover); }
+.emoji-picker__item[data-focus-visible="true"] { box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--focus); }
+.emoji-picker__item[aria-disabled="true"], .emoji-picker__item[data-disabled="true"] { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); pointer-events: none; }
+.emoji-picker__empty {
+  grid-column: 1 / -1; display: flex; flex: 1 1 0%; align-items: center; justify-content: center; height: 100%;
+  padding-block: calc(var(--spacing) * 6); color: var(--muted); font-size: var(--text-sm); line-height: var(--text-sm--line-height); text-align: center;
+}
+
+/* ---------------------------------------------------------------- footer (category bar) */
+.emoji-picker__footer {
+  position: absolute; inset-inline: 0; bottom: 0; display: flex; align-items: center; gap: 0; width: 100%; box-sizing: border-box;
+  padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 2); border-top: 1px solid color-mix(in oklab, var(--border) 50%, transparent);
+  background-color: var(--surface); color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height);
+  overflow-x: auto; scrollbar-width: none;
+}
+.emoji-picker__footer::-webkit-scrollbar { display: none; }
+.emoji-picker__footer > button {
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 28px; height: 28px; padding: 0; border: 0;
+  border-radius: var(--radius); background: none; color: var(--muted); font-size: 16px; line-height: 1; cursor: var(--cursor-interactive);
+  transition: background-color .15s var(--ease-smooth);
+}
+.emoji-picker__footer > button svg { width: 16px; height: 16px; }
+@media (hover: hover) { .emoji-picker__footer > button:hover { background-color: var(--default); } }
+.emoji-picker__footer > button[data-hovered="true"] { background-color: var(--default); }
+
+/* ---------------------------------------------------------------- reduced motion */
+html[data-motion="reduce"] :is(.emoji-picker__trigger, .emoji-picker__popover, .emoji-picker__footer > button),
+[data-reduce-motion="true"] :is(.emoji-picker__trigger, .emoji-picker__popover), :is(.emoji-picker__trigger, .emoji-picker__popover)[data-reduce-motion="true"] { transition-property: none; animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="allow"]) :is(.emoji-picker__trigger, .emoji-picker__popover, .emoji-picker__footer > button) { transition-property: none; animation: none; }
+}
