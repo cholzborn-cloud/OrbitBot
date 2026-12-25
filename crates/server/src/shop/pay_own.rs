@@ -56,6 +56,7 @@ struct CardLook {
     submit: bool,
     unclear: bool,
     total: Option<String>,
+    currency: Option<String>,
     captcha: bool,
     three_ds: bool,
     bank_asks: bool,
@@ -78,6 +79,8 @@ pub struct Scan {
     pub unclear: bool,
     /// The text of the total (`12,90`), when exactly one total was on the page.
     pub total: Option<String>,
+    /// The sign or code right beside that total (`€`, `CHF`), when there is one.
+    pub currency: Option<String>,
     /// Card fields in a frame of somebody the server does not know.
     pub foreign_frame: bool,
     pub captcha: bool,
@@ -134,7 +137,9 @@ impl Scan {
                 all.unclear |= all.submit.is_some();
                 all.submit = all.submit.or(Some((path.clone(), origin)));
             }
-            all.total = all.total.or(look.total);
+            if all.total.is_none() {
+                (all.total, all.currency) = (look.total, look.currency);
+            }
             all.number_filled |= look.filled;
             if path.is_empty() {
                 all.url = look.url;
@@ -233,8 +238,28 @@ pub enum Before {
     Screen(&'static str),
 }
 
+/// Whether the sign beside the total surely means another currency than the order's. `$` is the
+/// sign of many dollars, and a sign nobody knows says nothing.
+fn other_currency(sign: &str, currency: &str) -> bool {
+    let currency = currency.to_uppercase();
+    match sign.to_uppercase().as_str() {
+        "€" | "EUR" => currency != "EUR",
+        "£" | "GBP" => currency != "GBP",
+        "CHF" => currency != "CHF",
+        "USD" => currency != "USD",
+        "$" => matches!(currency.as_str(), "EUR" | "GBP" | "CHF"),
+        _ => false,
+    }
+}
+
 /// Checks the page before the fill. Pure, so every refusal has a test.
-pub fn before(shop_origin: &str, total_cents: i64, scan: &Scan, card_has_cvc: bool) -> Before {
+pub fn before(
+    shop_origin: &str,
+    total_cents: i64,
+    currency: &str,
+    scan: &Scan,
+    card_has_cvc: bool,
+) -> Before {
     if origin_of(&scan.url).as_deref() != Some(shop_origin) {
         return Before::Screen("Der Browser steht nicht auf der Kasse des Shops.");
     }
@@ -250,6 +275,14 @@ pub fn before(shop_origin: &str, total_cents: i64, scan: &Scan, card_has_cvc: bo
         } else {
             "Die Kartenfelder der Kasse habe ich nicht sicher erkannt."
         });
+    }
+    // The user approved an amount in one currency: the same number in another one is another price.
+    if scan
+        .currency
+        .as_deref()
+        .is_some_and(|sign| other_currency(sign, currency))
+    {
+        return Before::Screen("Die Kasse rechnet in einer anderen Währung als die Bestellung.");
     }
     match scan.total.as_deref().and_then(parse_price) {
         Some(cents) if cents == total_cents => {}
@@ -310,9 +343,11 @@ fn newly_declined(before: &str, now: &str) -> bool {
 }
 
 /// Reads the page after the click, compared with the card form before it. A decline counts
-/// only when it is new and the page changed: a word the form showed already (a footer, an FAQ)
-/// or a page that has not moved yet must never settle the order as declined while the shop may
-/// still charge the card. The same holds for words about 3-D Secure.
+/// only when it is new, the page changed and the card form is still there: a word the form showed
+/// already (a footer, an FAQ), a page that has not moved yet or a thank-you page that explains what
+/// happens "sollte die Zahlung abgelehnt werden" must never settle the order as declined while the
+/// shop may still charge the card. Without the form the Orbi reads the page and reports. The same
+/// holds for words about 3-D Secure.
 pub fn after(form: &Scan, scan: &Scan) -> After {
     let moved = without_fragment(&scan.url) != without_fragment(&form.url);
     if scan.three_ds
@@ -323,7 +358,7 @@ pub fn after(form: &Scan, scan: &Scan) -> After {
         return After::NeedsPerson;
     }
     let changed = moved || scan.text != form.text;
-    if changed && newly_declined(&form.text, &scan.text) {
+    if changed && scan.number() && newly_declined(&form.text, &scan.text) {
         return After::Declined;
     }
     if moved || !scan.number() {
@@ -401,7 +436,13 @@ fn find_form(
             browser.choose_card();
             continue;
         }
-        let decision = before(&order.shop_origin, order.total_cents, &scan, card_has_cvc);
+        let decision = before(
+            &order.shop_origin,
+            order.total_cents,
+            &order.currency,
+            &scan,
+            card_has_cvc,
+        );
         dearer = match decision {
             Before::PriceChanged(_) => dearer + 1,
             _ => 0,
@@ -423,6 +464,8 @@ pub fn run(app: &Arc<App>, order: &Order, card: CardValues, browser: &mut dyn Ow
     if !app.pause(&bot, true) {
         return super::pay_b::on_screen(app, order, "Der Orbi ließ sich nicht anhalten.");
     }
+    // After a stop its computer stands still, and with it the browser.
+    app.wake_after_stop(&bot);
     // Unpause before the screen: the live screen pauses again for the takeover, and nothing may
     // unpause after that (it would end the takeover).
     let to_screen = |why: &str| {
@@ -458,10 +501,15 @@ pub fn run(app: &Arc<App>, order: &Order, card: CardValues, browser: &mut dyn Ow
     let ready = match filled {
         Ok(true) => {
             // The address may have changed the shipping costs: the total is read once more.
-            match browser
-                .scan()
-                .map(|scan| before(&order.shop_origin, order.total_cents, &scan, true))
-            {
+            match browser.scan().map(|scan| {
+                before(
+                    &order.shop_origin,
+                    order.total_cents,
+                    &order.currency,
+                    &scan,
+                    true,
+                )
+            }) {
                 Ok(Before::Fill) => match browser.ready(&form) {
                     Ok(Some(how)) => Ok(how),
                     _ => Err(Before::Screen(
@@ -625,6 +673,18 @@ fn clean(browser: &mut dyn OwnBrowser, form: &Scan) {
         return;
     }
     browser.close();
+}
+
+/// Empties the card fields of a payment that still runs, without leaving its page: the user may be
+/// about to go on there. `false`: a value may still stand in the form.
+pub fn clear_for_the_orbi(browser: &mut dyn OwnBrowser) -> bool {
+    match browser.scan() {
+        Ok(scan) if scan.number_filled => {
+            browser.clear(&scan).is_ok() && browser.scan().is_ok_and(|scan| !scan.number_filled)
+        }
+        Ok(_) => true,
+        Err(_) => false,
+    }
 }
 
 /// Empties card fields the user filled on the live screen, before the Orbi reads the page again
@@ -890,12 +950,18 @@ mod tests {
     fn a_page_of_another_origin_gets_no_card() {
         let mut scan = checkout();
         scan.url = "https://evil.example/checkout".into();
-        assert!(matches!(before(SHOP, 1290, &scan, true), Before::Screen(_)));
+        assert!(matches!(
+            before(SHOP, 1290, "EUR", &scan, true),
+            Before::Screen(_)
+        ));
         scan.url = "about:blank".into();
-        assert!(matches!(before(SHOP, 1290, &scan, true), Before::Screen(_)));
+        assert!(matches!(
+            before(SHOP, 1290, "EUR", &scan, true),
+            Before::Screen(_)
+        ));
         scan.url = "http://shop.example/checkout".into();
         assert!(
-            matches!(before(SHOP, 1290, &scan, true), Before::Screen(_)),
+            matches!(before(SHOP, 1290, "EUR", &scan, true), Before::Screen(_)),
             "http is another origin"
         );
     }
@@ -904,10 +970,16 @@ mod tests {
     fn another_total_is_a_new_pay_card_and_an_unreadable_one_the_screen() {
         let mut scan = checkout();
         scan.total = Some("14,90 €".into());
-        assert_eq!(before(SHOP, 1290, &scan, true), Before::PriceChanged(1490));
+        assert_eq!(
+            before(SHOP, 1290, "EUR", &scan, true),
+            Before::PriceChanged(1490)
+        );
         scan.total = None;
-        assert!(matches!(before(SHOP, 1290, &scan, true), Before::Screen(_)));
-        assert_eq!(before(SHOP, 1290, &checkout(), true), Before::Fill);
+        assert!(matches!(
+            before(SHOP, 1290, "EUR", &scan, true),
+            Before::Screen(_)
+        ));
+        assert_eq!(before(SHOP, 1290, "EUR", &checkout(), true), Before::Fill);
     }
 
     #[test]
@@ -915,7 +987,7 @@ mod tests {
         let screen = |change: fn(&mut Scan)| {
             let mut scan = checkout();
             change(&mut scan);
-            matches!(before(SHOP, 1290, &scan, true), Before::Screen(_))
+            matches!(before(SHOP, 1290, "EUR", &scan, true), Before::Screen(_))
         };
         assert!(screen(|s| s.fields.retain(|f| f.key != "number")));
         assert!(screen(|s| s.submit = None));
@@ -931,7 +1003,7 @@ mod tests {
         assert!(screen(|s| s.three_ds = true));
         // A card without a CVC (saved before 2026-12-11): a shop that asks for one goes to the screen.
         assert!(matches!(
-            before(SHOP, 1290, &checkout(), false),
+            before(SHOP, 1290, "EUR", &checkout(), false),
             Before::Screen(_)
         ));
         // Month and year in two fields are fine, and so is a number in four.
@@ -939,7 +1011,7 @@ mod tests {
         split.fields = ["number0", "number1", "number2", "number3", "month", "year"]
             .map(field)
             .into();
-        assert_eq!(before(SHOP, 1290, &split, false), Before::Fill);
+        assert_eq!(before(SHOP, 1290, "EUR", &split, false), Before::Fill);
     }
 
     #[test]
@@ -969,10 +1041,53 @@ mod tests {
             After::Left,
             "the old word on a new page is no decline"
         );
+        // A thank-you page that explains what happens after a decline is none: the shop may have
+        // taken the money, and a new pay card would charge it twice.
+        for text in [
+            "Danke für deine Bestellung. Sollte deine Zahlung abgelehnt werden, melden wir uns.",
+            "Danke! Wird die Zahlung abgelehnt, bekommst du eine Mail.",
+            "Thank you. Should your card be declined, we will write to you.",
+        ] {
+            let mut thanks = left.clone();
+            thanks.fields.clear();
+            thanks.text = text.into();
+            assert_eq!(after(&form, &thanks), After::Left, "{text}");
+        }
         // The same question stays, and beside it the shop now says no.
         let mut no = footer.clone();
         no.text = format!("{} Deine Karte wurde abgelehnt.", footer.text);
         assert_eq!(after(&footer, &no), After::Declined);
+    }
+
+    #[test]
+    fn the_same_number_in_another_currency_gets_no_card() {
+        let with = |sign: &str, currency: &str| {
+            let mut scan = checkout();
+            scan.currency = Some(sign.into());
+            before(SHOP, 1290, currency, &scan, true)
+        };
+        for (sign, currency) in [
+            ("CHF", "EUR"),
+            ("$", "EUR"),
+            ("£", "EUR"),
+            ("€", "CHF"),
+            ("EUR", "USD"),
+        ] {
+            assert!(
+                matches!(with(sign, currency), Before::Screen(why) if why.contains("Währung")),
+                "{sign} for {currency}"
+            );
+        }
+        // Many countries write their own dollar as "$", and an unknown sign says nothing.
+        for (sign, currency) in [
+            ("€", "EUR"),
+            ("eur", "EUR"),
+            ("$", "CAD"),
+            ("$", "USD"),
+            ("kr", "SEK"),
+        ] {
+            assert_eq!(with(sign, currency), Before::Fill, "{sign} for {currency}");
+        }
     }
 
     #[test]
@@ -1079,7 +1194,7 @@ mod tests {
             ]
         };
         let scan = Scan::merge(SHOP, seen("https://js.stripe.com"));
-        assert_eq!(before(SHOP, 1290, &scan, true), Before::Fill);
+        assert_eq!(before(SHOP, 1290, "EUR", &scan, true), Before::Fill);
         let number = scan.fields.iter().find(|f| f.key == "number").unwrap();
         assert_eq!(
             (number.path.as_slice(), number.origin.as_str()),
@@ -1087,7 +1202,10 @@ mod tests {
         );
         let scan = Scan::merge(SHOP, seen("https://boese.example"));
         assert!(scan.foreign_frame && scan.fields.len() == 1);
-        assert!(matches!(before(SHOP, 1290, &scan, true), Before::Screen(_)));
+        assert!(matches!(
+            before(SHOP, 1290, "EUR", &scan, true),
+            Before::Screen(_)
+        ));
     }
 
     /// A fake browser: a script of scans and a log of what was done.
@@ -1100,6 +1218,8 @@ mod tests {
         /// Whether the fields take their values, and whether the button is on.
         takes: bool,
         on: bool,
+        /// The fields keep their values when they are emptied.
+        sticks: bool,
     }
 
     impl OwnBrowser for Fake {
@@ -1143,7 +1263,7 @@ mod tests {
             let paused = self.app.is_paused(&self.bot);
             self.log.push(format!("clear paused={paused}"));
             for scan in &mut self.scans {
-                scan.number_filled = false;
+                scan.number_filled = self.sticks;
             }
             Ok(())
         }
@@ -1208,6 +1328,7 @@ mod tests {
             log: vec![],
             takes: true,
             on: true,
+            sticks: false,
         }
     }
 
@@ -1316,6 +1437,23 @@ mod tests {
             };
             assert_eq!(status, wanted, "{case}");
         }
+    }
+
+    /// "Zurückgeben" in the middle of a payment: the fields are emptied, but the page stays, since
+    /// the user may go on paying there. A value that stays keeps the Orbi out.
+    #[tokio::test]
+    async fn the_screen_goes_back_only_without_a_card_in_the_form() {
+        let app = crate::runner::test_app();
+        let mut typed = checkout();
+        typed.number_filled = true;
+        let mut browser = fake(&app, "orbi", vec![typed.clone(), typed.clone()]);
+        assert!(clear_for_the_orbi(&mut browser));
+        assert_eq!(browser.log, ["clear paused=false"], "no reload, no close");
+        let mut empty = fake(&app, "orbi", vec![checkout()]);
+        assert!(clear_for_the_orbi(&mut empty) && empty.log.is_empty());
+        let mut stuck = fake(&app, "orbi", vec![typed.clone(), typed]);
+        stuck.sticks = true;
+        assert!(!clear_for_the_orbi(&mut stuck));
     }
 
     #[tokio::test(flavor = "multi_thread")]

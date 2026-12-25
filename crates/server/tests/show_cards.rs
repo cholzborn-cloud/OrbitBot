@@ -211,3 +211,161 @@ fn replace_also_fixes_a_card_in_the_second_message_of_a_full_one() {
         (types(&["weather"]), "Das Wetter, korrigiert.".into())
     );
 }
+
+/// `botctl cart qty` and `cart remove` change the cart over the route the card's own buttons use.
+#[test]
+fn an_orbi_takes_an_item_out_of_the_cart_and_changes_how_many() {
+    let server = Server::start_ready(30);
+    let a = server.primary()["id"].as_str().unwrap().to_string();
+    server.write_control(
+        "cards.sh",
+        "botctl cart add --url https://shop.example/p/1 --name Kaffee --price 1290\n\
+         botctl cart add --url https://shop.example/p/2 --name Kanne --price 699\n\
+         id() { botctl cart list | grep -o '\"id\": *\"[0-9]*\"' | head -1 | tr -dc 0-9; }\n\
+         botctl cart remove \"$(id)\" && botctl cart qty \"$(id)\" 3\n\
+         echo done\n",
+    );
+    server.send_text(&a, "job:relayscript:cards:silent");
+    wait_for("the script", Duration::from_secs(40), || {
+        server
+            .control(&format!("{a}.cards"))
+            .contains("done")
+            .then_some(())
+    });
+    server.wait_idle(&a);
+    let cart = server.get(&format!("/api/bots/{a}/cart")).body;
+    let items = cart["items"].as_array().unwrap();
+    assert_eq!(
+        items.len(),
+        1,
+        "{cart} {}",
+        server.control(&format!("{a}.cards"))
+    );
+    assert_eq!(
+        (&items[0]["name"], &items[0]["qty"]),
+        (&"Kanne".into(), &3.into()),
+        "{}",
+        server.control(&format!("{a}.cards"))
+    );
+}
+
+/// `botctl watch add` on a shop that says no creates nothing and tells the Orbi why.
+#[test]
+fn a_watch_on_a_shop_that_says_no_is_not_promised() {
+    use std::io::{Read, Write};
+    let shop = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://127.0.0.1:{}", shop.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for stream in shop.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let server = Server::start_ready_with(30, &[("SHOP_TEST_ORIGIN", &origin)]);
+    let a = server.primary()["id"].as_str().unwrap().to_string();
+    server.write_control(
+        "cards.sh",
+        &format!("botctl watch add --url {origin}/p --below 1000\necho \"done $?\"\n"),
+    );
+    server.send_text(&a, "job:relayscript:cards:silent");
+    wait_for("the script", Duration::from_secs(40), || {
+        server
+            .control(&format!("{a}.cards"))
+            .contains("done")
+            .then_some(())
+    });
+    server.wait_idle(&a);
+    let said = server.control(&format!("{a}.cards"));
+    assert!(
+        said.contains("nicht zu (403)") && said.contains("done 1"),
+        "{said}"
+    );
+    let watches = server.get(&format!("/api/bots/{a}/watches")).body;
+    assert_eq!(watches.as_array().map(Vec::len), Some(0), "{watches}");
+}
+
+/// `botctl parcel add` must not read like an answer of the carrier: nobody has asked.
+#[test]
+fn a_new_parcel_says_that_nobody_has_looked() {
+    let server = Server::start_ready(30);
+    let a = server.primary()["id"].as_str().unwrap().to_string();
+    server.write_control(
+        "cards.sh",
+        "botctl parcel add DHL 00340434161094042557\necho done\n",
+    );
+    server.send_text(&a, "job:relayscript:cards:silent");
+    wait_for("the script", Duration::from_secs(40), || {
+        server
+            .control(&format!("{a}.cards"))
+            .contains("done")
+            .then_some(())
+    });
+    server.wait_idle(&a);
+    let said = server.control(&format!("{a}.cards"));
+    assert!(
+        said.contains("noch hat niemand bei DHL nachgesehen")
+            && said.contains("prüft dieses Paket nicht selbst")
+            && !said.contains("registered"),
+        "{said}"
+    );
+}
+
+/// `botctl weather` on a mountain must not show the temperature of a valley station as its own.
+#[test]
+fn a_mountain_gets_no_temperature_from_the_valley() {
+    use std::io::{Read, Write};
+    let fake = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", fake.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for stream in fake.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0; 4096];
+            let n = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..n]).into_owned();
+            let reading = |temp: f64, source: u8| {
+                format!(
+                    r#""timestamp":"2026-12-24T19:00:00+01:00","temperature":{temp},"icon":"clear-night","source_id":{source}"#
+                )
+            };
+            let sources = r#""sources":[{"id":1,"height":2960},{"id":2,"height":719}]"#;
+            let body = if request.contains("/brightsky/current_weather") {
+                format!(r#"{{"weather":{{{}}},{sources}}}"#, reading(4.0, 2))
+            } else if request.contains("/brightsky/weather") {
+                format!(r#"{{"weather":[{{{}}}],{sources}}}"#, reading(-6.0, 1))
+            } else if request.contains("/openmeteo/") {
+                r#"{"current":{"time":"2026-12-24T19:00","temperature_2m":-7.0,"weather_code":0,"is_day":0},
+                    "hourly":{"time":["2026-12-24T19:00"],"temperature_2m":[-7.0],"weather_code":[0],"is_day":[0]},
+                    "daily":{"time":["2026-12-24"],"weather_code":[0],"temperature_2m_max":[-6.0],
+                    "temperature_2m_min":[-10.0],"precipitation_probability_max":[0]}}"#
+                    .to_string()
+            } else {
+                r#"{"features":[{"geometry":{"coordinates":[10.98,47.42]},"properties":{"name":"Zugspitze","countrycode":"DE","osm_key":"natural","osm_value":"peak"}}]}"#
+                    .to_string()
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let server = Server::start_ready_with(30, &[("TRAVEL_UPSTREAM", &base)]);
+    let a = server.primary()["id"].as_str().unwrap().to_string();
+    server.write_control("cards.sh", "botctl weather Zugspitze --days 1\necho done\n");
+    server.send_text(&a, "job:relayscript:cards:silent");
+    wait_for("the script", Duration::from_secs(40), || {
+        server
+            .control(&format!("{a}.cards"))
+            .contains("done")
+            .then_some(())
+    });
+    server.wait_idle(&a);
+    let said = server.control(&format!("{a}.cards"));
+    assert!(
+        said.contains("\"temp\": -7.0") && said.contains("Open-Meteo.com"),
+        "{said}"
+    );
+}

@@ -58,6 +58,7 @@ const ERROR_CODES = {
   attachment_is_folder: t('Ein Ordner lässt sich nicht herunterladen.', 'A folder cannot be downloaded.'),
   draft_attachment_folder: t('Ein Ordner kann nicht mit einer Nachricht nach außen gehen. Sende einzelne Dateien.', 'A folder cannot go out with a message. Send single files.'),
   relayed_private: t('Ein anderer Orbi hat darum gebeten. Das geht erst, wenn du es im Chat erlaubst.', 'Another Orbi asked for this. It only works once you allow it in the chat.'),
+  nudge_only_reads: t('Beim Nachhaken schaut dein Orbi nur nach und fragt. Schreib ihm, wenn er etwas tun soll.', 'When your Orbi checks in, it only looks and asks. Write to it if it should do something.'),
   // Input and state
   bad_request: t('Da stimmt noch etwas nicht. Schau kurz drüber und versuch es nochmal.', 'Something is not quite right yet. Take a quick look and try again.'),
   unprocessable: t('Da stimmt noch etwas nicht. Schau kurz drüber und versuch es nochmal.', 'Something is not quite right yet. Take a quick look and try again.'),
@@ -68,8 +69,11 @@ const ERROR_CODES = {
   unsupported_media_type: t('Dieser Dateityp wird nicht unterstützt.', 'This file type is not supported.'),
   name_required: t('Bitte gib einen Namen ein.', 'Please enter a name.'),
   name_taken: t('Dieser Name ist schon vergeben.', 'This name is already taken.'),
+  vault_url_invalid: t('Die Website-Adresse stimmt nicht.', 'The website address is not valid.'),
+  vault_totp_invalid: t('Der Authenticator-Schlüssel stimmt nicht.', 'The authenticator key is not valid.'),
   retry_not_possible: t('Ein neuer Versuch geht gerade nicht.', 'A retry is not possible right now.'),
   text_required: t('Bitte schreib einen Text.', 'Please write some text.'),
+  text_too_long: t('Der Text ist zu lang für eine Nachricht. Schick ihn als Datei.', 'The text is too long for one message. Send it as a file.'),
   figure_invalid: t('Diese Form gibt es nicht.', 'This shape does not exist.'),
   emoji_invalid: t('Bitte wähle genau ein Emoji.', 'Please choose exactly one emoji.'),
   approval_mode_invalid: t('Diesen Freigabe-Modus gibt es nicht.', 'This approval mode does not exist.'),
@@ -83,16 +87,17 @@ const ERROR_CODES = {
   mail_event_unknown: t('Diese Mail kenne ich nicht mehr. Antworte direkt im Postfach.', 'I no longer know this mail. Answer in the mailbox.'),
   mail_reply_unavailable: t('Auf diese Mail kann ich nicht im selben Verlauf antworten.', 'I cannot answer this mail in its thread.'),
   routine_incomplete: t('Eine Routine braucht einen Namen, eine Aufgabe und einen Zeitplan.', 'A routine needs a name, a task and a schedule.'),
+  routine_check_invalid: t('Dieses Prüf-Skript geht so nicht. Es darf nur nachsehen und passt nicht zu einer Routine, die sich immer meldet.', 'This check script does not work like that. It may only look, and it does not fit a routine that always reports.'),
+  routine_model_invalid: t('Dieses Modell passt nicht zu der Routine. Wähle ein anderes.', 'This model does not fit the routine. Choose another one.'),
+  routine_next_invalid: t('So kann die Routine nicht weitergeben. Jeder Orbi in der Liste braucht einen Auftrag, und keiner kommt zweimal hintereinander.', 'The routine cannot hand on like that. Every Orbi in the list needs a job, and none comes twice in a row.'),
   ask_self: t('Ein Orbi kann sich nicht selbst fragen.', 'An Orbi cannot ask itself.'),
   job_check: t('Erst prüfen, wer zuständig ist.', 'First check who is in charge.'),
   question_needs_a_card: t('Eine Frage geht nur als Karte.', 'A question has to be a card.'),
   no_running_turn: t('Dafür läuft gerade nichts.', 'Nothing is running for that right now.'),
-  answer_needs_headings: t('Eine lange Antwort braucht Überschriften.', 'A long answer needs headings.'),
-  correction_needs_list: t('Eine Korrektur muss nennen, was sich geändert hat.', 'A correction has to say what changed.'),
   answer_looks_unfinished: t('Die Antwort wirkt unfertig.', 'The answer looks unfinished.'),
   answer_waits_for_handoff: t('Ein gefragter Orbi arbeitet noch.', 'An asked Orbi is still working.'),
   wrong_harness: t('Das Programm dieses Orbis passt nicht dazu.', 'This Orbi’s program does not fit.'),
-  mac_busy: t('Den Mac bedient gerade ein anderes Orbi. Versuch es in einer Minute noch einmal.', 'Another Orbi is using the Mac right now. Try again in a minute.'),
+  mac_busy: t('Den Mac bedient gerade ein anderer Orbi. Versuch es in einer Minute noch einmal.', 'Another Orbi is using the Mac right now. Try again in a minute.'),
   bad_app: t('Das ging am Mac so nicht.', 'That did not work on the Mac.'),
   bad_step: t('Das ging am Mac so nicht.', 'That did not work on the Mac.'),
   bad_steps: t('Das ging am Mac so nicht.', 'That did not work on the Mac.'),
@@ -102,7 +107,10 @@ const ERROR_CODES = {
   operate_secret: t('Das ging am Mac so nicht.', 'That did not work on the Mac.'),
   steps_invalid: t('Das ging am Mac so nicht.', 'That did not work on the Mac.'),
   use_mac_steps: t('Das ging am Mac so nicht.', 'That did not work on the Mac.'),
-  operate_busy: t('Dieses Orbi bedient gerade schon ein Fenster auf dem Mac.', 'This Orbi is already using a window on the Mac.'),
+  use_mac_run: t('Das ging am Mac so nicht.', 'That did not work on the Mac.'),
+  name_mac_window: t('Das ging am Mac so nicht.', 'That did not work on the Mac.'),
+  mac_changed: t('Das Fenster auf dem Mac hat sich inzwischen geändert.', 'The window on the Mac has changed in the meantime.'),
+  operate_busy: t('Dieser Orbi bedient gerade schon ein Fenster auf dem Mac.', 'This Orbi is already using a window on the Mac.'),
   window: t('Das Fenster auf dem Mac ist gerade nicht erreichbar.', 'The window on the Mac cannot be reached right now.'),
   private: t('Diese App ist privat, hier geht nur ein einzelner Schritt mit deiner Freigabe.', 'This app is private: only a single step with your approval works here.'),
   // Busy, answered, gone
@@ -113,6 +121,8 @@ const ERROR_CODES = {
   summary_no_model: t('Für die Zusammenfassung brauchst du Claude (Sonnet) oder Codex (Sol). Melde dich unter „Programme“ an.', 'The summary needs Claude (Sonnet) or Codex (Sol). Sign in under “Programs”.'),
   summary_failed: t('Die Zusammenfassung hat nicht geklappt. Versuch es gleich noch einmal.', 'The summary did not work. Please try again in a moment.'),
   summary_timeout: t('Die Zusammenfassung hat zu lange gedauert. Versuch es noch einmal.', 'The summary took too long. Please try again.'),
+  memory_busy: t('Der Orbi arbeitet gerade. Versuch es gleich noch einmal.', 'The Orbi is working right now. Try again in a moment.'),
+  memory_entry_gone: t('Diesen Eintrag gibt es nicht mehr.', 'This entry is gone.'),
   summary_busy: t('Die Zusammenfassung wird gerade schon erstellt.', 'The summary is already being created.'),
   summary_interrupted: t('Die Zusammenfassung wurde unterbrochen. Starte sie neu.', 'The summary was interrupted. Start it again.'),
   brain_offline: t('Brain gerade nicht erreichbar. Öffne OrbitBot auf dem Mac.', 'Brain is not reachable right now. Open OrbitBot on the Mac.'),
@@ -122,6 +132,7 @@ const ERROR_CODES = {
   brain_too_large: t('Diese Notiz ist zu groß zum Lesen am Stück. Lies einen Abschnitt mit einer Überschrift.', 'This note is too large to read at once. Read one section by heading.'),
   brain_not_found: t('Diese Notiz gibt es im Brain nicht.', 'This note does not exist in the brain.'),
   brain_heading_not_found: t('Diese Überschrift gibt es in der Notiz nicht.', 'This heading does not exist in the note.'),
+  brain_hidden_values: t('In dieser Notiz steht ein Wert aus dem Tresor, den der Orbi nicht sieht. Ändere die Stelle selbst.', 'This note holds a value from the vault that the Orbi cannot see. Change that part yourself.'),
   brain_exists: t('Diese Notiz gibt es schon.', 'This note already exists.'),
   own_app: t('Ein Orbi darf OrbitBot selbst nicht bedienen. Freigaben, Chats und Einstellungen gehören dir.', 'An Orbi may not operate OrbitBot itself. Approvals, chats and settings are yours.'),
   brain_use_botctl: t('Notizen im Brain-Ordner ändert ein Orbi nur über das Brain, mit Sicherung.', 'An Orbi changes notes in the brain folder only through the brain, with a backup.'),
@@ -139,17 +150,17 @@ const ERROR_CODES = {
   app_forbidden: t('Das darf ein Orbi in der App nicht.', 'An Orbi may not do this in the app.'),
   app_body_too_long: t('Die Anfrage an die App ist zu lang.', 'The request to the app is too long.'),
   delegation_limit: t('Diese Aufgabe wurde schon zu oft weitergegeben.', 'This task has already been passed on too many times.'),
-  mission_not_here: t('Diesen Auftrag gibt es in diesem Chat nicht.', 'This job does not exist in this chat.'),
-  no_mission: t('Gerade läuft kein Auftrag.', 'No job is running right now.'),
-  mission_not_found: t('Diesen Auftrag gibt es nicht.', 'This job does not exist.'),
+  mission_not_here: t('Diesen Auftrag gibt es in diesem Chat nicht.', 'This task does not exist in this chat.'),
+  no_mission: t('Gerade läuft kein Auftrag.', 'No task is running right now.'),
+  mission_not_found: t('Diesen Auftrag gibt es nicht.', 'This task does not exist.'),
   chat_invalid: t('Dieser Chat ist nicht gültig.', 'This chat is not valid.'),
-  no_plan: t('Dieser Auftrag hat noch keinen Plan.', 'This job has no plan yet.'),
+  no_plan: t('Dieser Auftrag hat noch keinen Plan.', 'This task has no plan yet.'),
   no_run: t('Gerade läuft kein Zug, in dem ein Plan entstehen kann.', 'No turn is running in which a plan could be made.'),
   plan_exists: t('Es gibt schon einen Plan. Ändere ihn oder starte einen neuen.', 'A plan already exists. Change it or start a new one.'),
   stale_plan: t('Der Plan hat sich inzwischen geändert. Lies ihn neu und versuch es noch einmal.', 'The plan has changed in the meantime. Read it again and try once more.'),
-  mission_open: t('Der Auftrag ist noch nicht fertig.', 'The job is not finished yet.'),
-  mission_state: t('Das geht in diesem Zustand des Auftrags nicht.', 'This is not possible in the job’s current state.'),
-  mission_invalid: t('Diese Angaben zum Auftrag passen nicht.', 'These job details do not fit.'),
+  mission_open: t('Der Auftrag ist noch nicht fertig.', 'The task is not finished yet.'),
+  mission_state: t('Das geht in diesem Zustand des Auftrags nicht.', 'This is not possible in the task’s current state.'),
+  mission_invalid: t('Diese Angaben zum Auftrag passen nicht.', 'These task details do not fit.'),
   step_not_found: t('Diesen Schritt gibt es nicht.', 'This step does not exist.'),
   step_state: t('Das geht in diesem Zustand des Schritts nicht.', 'This is not possible in the step’s current state.'),
   step_invalid: t('Diese Angaben zum Schritt passen nicht.', 'These step details do not fit.'),
@@ -186,12 +197,14 @@ const ERROR_CODES = {
   use_order: t('Käufe laufen über eine Bestellung mit Freigabekarte. Es wurde nichts gekauft.', 'Purchases go through an order with an approval card. Nothing was bought.'),
   watch_invalid: t('Die Beobachtung braucht eine Preisgrenze oder „wieder da“.', 'A watch needs a price limit or availability.'),
   watch_limit: t('Es gibt schon 20 Beobachtungen. Lösch zuerst eine.', 'There are already 20 watches. Delete one first.'),
+  watch_over: t('Diese Beobachtung ist beendet. Lösch sie und lass deinen Orbi eine neue anlegen.', 'This watch is over. Delete it and have your Orbi make a new one.'),
   watch_not_found: t('Diese Beobachtung gibt es nicht.', 'This watch does not exist.'),
   grant_invalid: t('Das Limit zum Kaufen stimmt nicht: Prüf Beträge, Shop und Laufzeit.', 'The buying limit is not valid: check the amounts, the shop and the duration.'),
   grant_no_recipe: t('Für diesen Shop gibt es noch keine geprüfte Bezahl-Anleitung. Dort bezahlst du jeden Kauf selbst.', 'This shop has no reviewed pay recipe yet. You pay every purchase there yourself.'),
   grant_not_found: t('Für diese Routine gibt es keine Kauf-Erlaubnis.', 'This routine has no permission to buy.'),
   routine_not_found: t('Diese Routine gibt es nicht.', 'This routine does not exist.'),
   watch_url_refused: t('Diese Adresse wird nicht beobachtet: nur https und nur öffentliche Seiten.', 'This address is not watched: https and public pages only.'),
+  watch_page_unreadable: t('Diese Seite lässt sich nicht beobachten.', 'This page cannot be watched.'),
   place_not_found: t('Diesen Ort habe ich nicht gefunden.', 'That place was not found.'),
   place_unavailable: t('Die Ortssuche antwortet gerade nicht.', 'The place search is not answering right now.'),
   place_busy: t('Zu viele Ortssuchen auf einmal. Versuch es gleich noch einmal.', 'Too many place searches at once. Try again in a moment.'),
@@ -204,12 +217,18 @@ const ERROR_CODES = {
   composio_wrapper_refused: t('OrbitBot führt Composios eigene Werkzeuge nicht aus.', 'OrbitBot does not run Composio’s own tools.'),
   draft_field_fixed: t('Dieses Feld lässt sich hier nicht ändern. Verwirf den Entwurf und bitte den Orbi um einen neuen.', 'This field cannot be changed here. Discard the draft and ask the Orbi for a new one.'),
   draft_attachment_unknown: t('Diese Datei gehört nicht zu diesem Chat.', 'This file does not belong to this chat.'),
-  draft_attachments_unsupported: t('Diese Aktion kann keine Anhänge senden. Entferne die Dateien und sende noch einmal.', 'This action cannot send attachments. Remove the files and send again.'),
+  draft_attachments_unsupported: (_name, text) => /nur eine Datei/i.test(text)
+    ? t('Diese Aktion kann nur eine Datei senden. Entferne die übrigen und sende noch einmal.', 'This action can send only one file. Remove the others and send again.')
+    : t('Diese Aktion kann keine Anhänge senden. Entferne die Dateien und sende noch einmal.', 'This action cannot send attachments. Remove the files and send again.'),
   draft_attachment_missing: t('Eine angehängte Datei gibt es nicht mehr. Entferne sie und sende noch einmal.', 'An attached file no longer exists. Remove it and send again.'),
+  draft_attachment_changed: t('Eine angehängte Datei wurde nach dem Anhängen geändert. Es wurde nichts gesendet. Entferne sie, häng sie neu an und sende noch einmal.', 'An attached file was changed after it was attached. Nothing was sent. Remove it, attach it again and send again.'),
   draft_attachment_upload_failed: t('Eine Datei ließ sich nicht hochladen. Versuch es noch einmal.', 'A file could not be uploaded. Try again.'),
   draft_not_found: t('Diesen Entwurf gibt es nicht mehr.', 'This draft no longer exists.'),
   unknown_orbi: t('Diesen Orbi gibt es nicht mehr.', 'This Orbi no longer exists.'),
-  no_sender: t('Dieser Entwurf lässt sich über kein Plugin senden.', 'This draft cannot be sent through any plugin.'),
+  send_refused: t('Der Dienst hat die Nachricht abgelehnt, sie ging nicht raus. Prüf die Empfänger und das verbundene Konto.', 'The service refused the message, it was not sent. Check the recipients and the connected account.'),
+  no_sender: (_name, text) => /mail account/i.test(text)
+    ? t('Es ist noch kein Mail-Konto verbunden. Verbinde Gmail oder Outlook unter Einstellungen → Plugins und drück dann auf Senden.', 'No mail account is connected yet. Connect Gmail or Outlook under Settings → Plugins, then press Send.')
+    : t('Dafür ist kein Plugin verbunden, das senden kann. Kopiere den Text oder verbinde ein passendes Plugin.', 'No plugin that can send this is connected. Copy the text or connect a matching plugin.'),
   not_found: t('Das gibt es nicht mehr.', 'This no longer exists.'),
   account_not_found: t('Dieses Konto wurde nicht gefunden.', 'This account was not found.'),
   // Rules and permissions
@@ -232,7 +251,7 @@ const ERROR_CODES = {
   composio_not_found: (name, text) => /account/i.test(text) ? t('Dieses Konto wurde nicht gefunden.', 'This account was not found.') : t(`${name} gibt es bei Composio nicht.`, `${name} does not exist at Composio.`),
   composio_unreachable: t('Composio ist gerade nicht erreichbar. Versuch es gleich noch einmal.', 'Composio is not reachable right now. Please try again in a moment.'),
   no_sign_in_link: t('Composio hat keinen Anmeldelink geliefert. Versuch es noch einmal.', 'Composio did not return a sign-in link. Please try again.'),
-  mcp_name_invalid: t('Der Name darf nur Buchstaben, Ziffern, Bindestriche und Unterstriche enthalten.', 'The name may only contain letters, digits, hyphens and underscores.'),
+  mcp_name_invalid: t('Der Name darf nur Buchstaben, Ziffern, Bindestriche und einzelne Unterstriche enthalten, keinen Unterstrich am Ende, und nicht „composio“ heißen.', 'The name may only contain letters, digits, hyphens and single underscores, no underscore at the end, and cannot be “composio”.'),
   header_invalid: t('Jede Zusatzangabe braucht einen Namen und einen gespeicherten Schlüssel.', 'Every extra header needs a name and a saved key.'),
   mcp_tool_failed: t('Dort kommt keine passende Antwort. Prüf den Befehl oder die Adresse.', 'There is no usable answer there. Check the command or the address.'),
   mcp_failed: t('Dort kommt keine passende Antwort. Prüf den Befehl oder die Adresse.', 'There is no usable answer there. Check the command or the address.'),
@@ -247,6 +266,10 @@ const ERROR_CODES = {
   // Upstream and server
   upstream_failed: t('Der Dienst ist gerade nicht erreichbar. Versuch es gleich noch einmal.', 'The service is not reachable right now. Please try again in a moment.'),
   unavailable: t('Der Dienst ist gerade nicht erreichbar. Versuch es gleich noch einmal.', 'The service is not reachable right now. Please try again in a moment.'),
+  send_unclear: t('Unklar, ob gesendet. Schau erst in deinen Gesendet-Ordner, bevor du es noch einmal sendest.', 'Unclear whether it was sent. Check your Sent folder before you send it again.'),
+  not_saved: t('Der Server konnte die Nachricht nicht speichern. Versuch es noch einmal.', 'The server could not save the message. Please try again.'),
+  turn_over: t('Diese Arbeit wurde gerade beendet.', 'This work was just ended.'),
+  orbi_deleted: t('Dieser Orbi wird gerade gelöscht.', 'This Orbi is being deleted.'),
   upstream_timeout: t('Das hat zu lange gedauert. Versuch es noch einmal.', 'That took too long. Please try again.'),
   timeout: t('Das hat zu lange gedauert. Versuch es noch einmal.', 'That took too long. Please try again.'),
   upstream_rate_limited: t('Das Limit ist gerade voll. Versuch es später nochmal.', 'The limit is full for now. Please try again later.'),
@@ -277,6 +300,7 @@ export function germanError(error, fallback = t('Das hat nicht geklappt. Versuch
   const server = serverText(text); // a fixed German line of the server, in English
   if (server !== text) return server;
   const rules = [
+    [/^Unklar, ob gesendet\./, ERROR_CODES.send_unclear], // a draft card without a code
     [/cannot use this model|model .{0,60}(not recognized|not found|does not exist)/i, t('Dieses Modell gibt es in diesem Programm gerade nicht. Wähle unten im Chat ein anderes Modell.', 'This program does not offer this model right now. Choose another model at the bottom of the chat.')],
     [/failed to fetch|networkerror|load failed|network|offline|unreachable|ECONNREFUSED/i, t('Gerade klappt die Verbindung nicht. Prüf kurz dein Netz und versuch es gleich nochmal.', 'The connection is not working right now. Check your network and try again in a moment.')],
     [/group is working/i, t('Das geht gerade nicht, weil die Gruppe noch arbeitet. Halte sie an oder warte kurz.', 'This is not possible right now because the group is still working. Stop it or wait a moment.')],
@@ -526,6 +550,20 @@ export function button({ text = '', kind = '', size = '', icon = '', type = 'but
   return element;
 }
 
+// A double click goes one step only. A card that redraws itself, one that moves up or a dialog that opens puts another
+// button under the pointer: the second click must not press what was not there for the first one.
+const ONE_STEP = '.btn, .button--primary, .button--danger, .approval-card__dismiss';
+let firstPressed = null;
+window.addEventListener('click', event => {
+  const control = event.target.closest?.(ONE_STEP);
+  if (event.detail <= 1) { firstPressed = control; return; }
+  if (control && control !== firstPressed) { event.preventDefault(); event.stopImmediatePropagation(); }
+}, true);
+// The same for a held Enter: the next question gets the focus on its button, the repeated key must not press it.
+window.addEventListener('keydown', event => {
+  if (event.repeat && event.key === 'Enter' && event.target.closest?.(`${ONE_STEP}, .approval-card__option-content`)) event.preventDefault();
+}, true);
+
 function choiceGroup(role, { items = [], value, onChange, label = '', className = '', size = 'sm' } = {}) {
   const control = createSegment({
     items: items.map(item => typeof item === 'string' ? { id: item, label: item } : { ...item, id: item.id ?? item.value }),
@@ -754,6 +792,11 @@ export function modal({ title = '', text = '', body = '', foot = '', logo = '', 
     if (event.key === 'Escape' && closable) { event.preventDefault(); event.stopPropagation(); close(false); }
     else if (event.key === 'Tab') trapFocus(event, card);
   });
+  // WebKit counts a field under the sticky title row or buttons as in view and leaves it there (scroll-padding is ignored
+  // for that check): bring what takes the focus clear of them.
+  if (!card.classList.contains('free')) card.addEventListener('focusin', ({ target }) => {
+    if (target !== card && !target.closest('.dialog-header, .dialog-footer')) target.scrollIntoView({ block: 'nearest' });
+  });
   // Focus can leave the dialog (a click on its plain background): Escape still closes the topmost one.
   function escapeOutside(event) {
     if (event.key !== 'Escape' || !closable || layer.contains(event.target) || document.querySelector('.pop.open')) return;
@@ -931,6 +974,10 @@ export const DURATION = 280;
 
 /** Motion scale from tokens.css (--orbit-tempo: 1 normal, 0 reduced, larger = slow motion). ms(220) = 220 ms at normal speed. */
 export const ms = base => { const t = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--orbit-tempo')); return base * (Number.isNaN(t) ? 1 : t); };
+
+/** This key belongs to an input method (Japanese, Chinese …): Enter picks a suggestion there and must not send. WebKit ends the
+ *  composition before the key event, so only the key code 229 tells there. */
+export const composing = event => event.isComposing || event.keyCode === 229;
 
 /** A CSS motion token as a string (an easing curve, e.g. 'orbit-ease'), so script and stylesheet share one set. */
 export const curve = name => getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim() || 'ease'; // 'ease' when the token is not loaded (an empty easing is an error)

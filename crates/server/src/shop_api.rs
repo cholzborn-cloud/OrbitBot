@@ -38,6 +38,7 @@ pub fn user_routes() -> Router<AppState> {
         .route("/bots/{id}/orders", get(orders_of))
         .route("/orders/{id}", get(order_get))
         .route("/orders/{id}/cancel", post(order_cancel))
+        .route("/orders/{id}/confirm-paid", post(order_confirm_paid))
         .route("/orders/{id}/pay", post(order_pay))
         .route("/orders/{id}/address", post(order_address))
         .route("/bots/{id}/parcels", get(parcels_of))
@@ -61,7 +62,10 @@ fn item_id(text: &str) -> Result<i64, ApiError> {
 // ---------------------------------------------------------------- Orbi routes
 
 async fn orbi_cart(State(app): State<AppState>, Extension(Caller(me)): Extension<Caller>) -> Res {
-    Ok(Json(cart::view(&app, &me)))
+    let mut view = cart::view(&app, &me);
+    // `botctl cart remove|qty` call the user routes of this chat's cart.
+    view["botId"] = json!(me);
+    Ok(Json(view))
 }
 
 async fn orbi_cart_add(
@@ -70,7 +74,10 @@ async fn orbi_cart_add(
     Json(mut v): Json<Value>,
 ) -> Res {
     crate::card_images::resolve_entry(&app, &me, &mut v).await;
-    cart::add(&app, &me, &v).map(Json)
+    let reply = cart::add(&app, &me, &v)?;
+    // The cart card it draws is a card: no "you showed no card" turn after it.
+    app.mark_act(&me, "show");
+    Ok(Json(reply))
 }
 
 async fn orbi_cart_show(
@@ -157,7 +164,12 @@ async fn orbi_parcel_add(
                 "Das Paket konnte nicht gespeichert werden.",
             )
         })?;
-    Ok(Json(json!({ "ok": true, "parcel": parcel.view() })))
+    let mut reply = json!({ "ok": true, "parcel": parcel.view() });
+    // "registered" is our own start value, not an answer of the carrier: say that nobody looked.
+    if parcel.status == "registered" && parcel.last_event.is_none() {
+        reply["message"] = json!(parcel::not_looked_up(&app, &parcel));
+    }
+    Ok(Json(reply))
 }
 
 async fn orbi_watches(
@@ -178,7 +190,7 @@ async fn orbi_watch_create(
     Extension(Caller(me)): Extension<Caller>,
     Json(v): Json<Value>,
 ) -> Res {
-    watch::create(&app, &me, &v).map(Json)
+    watch::add(&app, &me, &v).await.map(Json)
 }
 
 // ---------------------------------------------------------------- user routes
@@ -255,6 +267,11 @@ async fn order_cancel(State(app): State<AppState>, Path(id): Path<String>) -> Re
         .await
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     Ok(Json(order.view()))
+}
+
+/// The user says an unclear order was paid. For an Orbi the bridge class is `Never`.
+async fn order_confirm_paid(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+    Ok(Json(pay_a::confirm_paid(&app, &id)?.view()))
 }
 
 /// The user picked another delivery address in the pay card: the order is cancelled and checked out again.

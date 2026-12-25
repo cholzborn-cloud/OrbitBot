@@ -15,7 +15,8 @@ const weekday = iso => (new Date(at(iso)).getUTCDay() + 6) % 7; // Monday is 0
 const earlier = (a, b) => [a, b].sort()[0], later = (a, b) => [a, b].sort()[1];
 const monday = iso => plus(iso, -weekday(iso));
 const localToday = () => { const now = new Date(); return isoOf(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())); };
-const format = options => { const f = new Intl.DateTimeFormat(lang === 'en' ? 'en-GB' : 'de-DE', { ...options, timeZone: 'UTC' }); return { one: iso => f.format(at(iso)), range: (a, b) => f.formatRange(at(a), at(b)).replace(/\s*–\s*/, ' – ').replace(/^(\d+\.?) – (?=\d)/, '$1–') }; };
+/** One date format in the language the card is drawn in (speak in i18n.js), so it is chosen with each date and not once for the page. */
+const format = options => { const made = {}, f = () => (made[lang] ||= new Intl.DateTimeFormat(lang === 'en' ? 'en-GB' : 'de-DE', { ...options, timeZone: 'UTC' })); return { one: iso => f().format(at(iso)), range: (a, b) => f().formatRange(at(a), at(b)).replace(/\s*–\s*/, ' – ').replace(/^(\d+\.?) – (?=\d)/, '$1–') }; };
 const SHORT = format({ weekday: 'short' }), LONG = format({ weekday: 'long', day: 'numeric', month: 'long' }), DATE = format({ day: 'numeric', month: 'short' });
 const SPAN = format({ day: 'numeric', month: 'long' }), SPAN_YEAR = format({ day: 'numeric', month: 'long', year: 'numeric' });
 const MONTH = format({ month: 'long' }), MONTH_YEAR = format({ month: 'long', year: 'numeric' });

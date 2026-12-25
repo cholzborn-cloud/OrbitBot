@@ -16,6 +16,8 @@
   <string>Your Orbis read and change your reminders only for your tasks.</string>
   <key>NSContactsUsageDescription</key>
   <string>Your Orbis read your contacts only for your tasks.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>OrbitBot saves the files you download there. Your Orbis use the folder only for your tasks.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>

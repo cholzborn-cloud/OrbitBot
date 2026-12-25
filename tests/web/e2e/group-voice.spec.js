@@ -47,6 +47,10 @@ for (const theme of ['light', 'dark']) {
       await expect(line.locator('.hl-button')).toContainText('Gva');
       await expect(line.locator('.hl-button')).toContainText('Nachricht gesendet');
       await expect(line.locator('.hl-button')).toContainText('Gvb');
+      // Both names sit on one height: the asking Orbi used to hang above the line.
+      const mids = await line.locator('.hl-who').evaluateAll(list => list.map(one => { const box = one.getBoundingClientRect(); return box.top + box.height / 2; }));
+      expect(mids).toHaveLength(2);
+      expect(Math.abs(mids[0] - mids[1])).toBeLessThan(.6);
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/s3d-closed-${theme}.png` });
       // Open it by mouse, then close and open it again by keyboard; the member rows show the texts, as Markdown.
       await button.click();

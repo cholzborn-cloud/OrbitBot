@@ -1,10 +1,18 @@
 //! Personal data stores on the user's Mac: contacts, messages, mail, calendar, reminders, notes,
-//! photos, browser history and passwords. A Mac command or file fetch that reads one asks first
-//! (`privat`), unless the user's request is about exactly that data.
+//! photos, browser history, passwords and login details (`logins.rs`). A Mac command or file fetch
+//! that reads one asks first (`privat`), unless the user's request is about exactly that data.
 
+mod logins;
+mod refusal;
+mod request;
+
+pub(crate) use logins::carried::opens_file;
+pub use logins::carried::{Carried, carried_files};
+pub use logins::folders::sent_folders;
+pub use logins::packed::{Packed, Source, is_archive, sent_archives};
 use serde_json::Value;
 
-use super::{ActionPart, Risk, RiskReason, ask, bash, names_word, normalize_said};
+use super::{ActionPart, Risk, RiskReason, ask, bash, names_word, normalize_said, said};
 
 struct Store {
     /// The target kept in the card's parts.
@@ -231,17 +239,243 @@ fn tells(text: &str, app: &str) -> bool {
     })
 }
 
-/// The card for the stores `command` reads, `Free` when it reads none. A calendar read is also
-/// a `kalender` action, so the user's rules for the calendar hold for it.
-pub(super) fn private_read(tool: &str, command: &str) -> Risk {
-    card(
+/// The card for the stores `command` reads when it starts in `cwd`, `Free` when it reads none. A
+/// calendar read is also a `kalender` action, so the user's rules for the calendar hold for it.
+pub(super) fn private_read(tool: &str, command: &str, cwd: Option<&str>) -> Risk {
+    let mut stores = stores_read(command);
+    stores.extend(logins::read(command, cwd));
+    let mut away = !stores.is_empty() && logins::sends_away(command);
+    // `gh release upload v1 .env` reads nothing for anybody to see, and still hands it over.
+    for store in logins::leaving::found(command, cwd) {
+        away = true;
+        if !stores.iter().any(|known| known.key == store.key) {
+            stores.push(store);
+        }
+    }
+    let places = logins::places(command, cwd);
+    read_card(tool, &stores, &places, command, away)
+}
+
+/// Like `private_read` for a script the command writes and starts: it is also read as code.
+pub(super) fn code_read(tool: &str, code: &str) -> Risk {
+    let mut stores = logins::read_by_code(code);
+    let mut away = !stores.is_empty() && logins::sends_away(code);
+    if let Some(store) = logins::all_sent_by_code(code) {
+        away = true;
+        if !stores.iter().any(|known| known.key == store.key) {
+            stores.push(store);
+        }
+    }
+    // Where code reads cannot be told.
+    read_card(tool, &stores, &["?".into()], code, away)
+}
+
+/// The card for a command that reads `stores`. One that also carries them `away` to another
+/// computer is a message in the user's name: a request to read them does not cover it, and
+/// neither does an earlier card for reading.
+fn read_card(tool: &str, stores: &[&Store], places: &[String], command: &str, away: bool) -> Risk {
+    let reads = card(tool, stores, places, &format!(": {}", command.trim()));
+    if !away {
+        return reads;
+    }
+    super::merge([sending(tool, stores, command, " von deinem Mac"), reads])
+}
+
+/// The card for a command on the Mac that packs a login file with a script it writes first: the
+/// rest of the Mac's rules read the command without the text of its here-documents.
+pub(super) fn packed_on_mac(command: &str) -> Risk {
+    match command.contains("<<") && logins::packed::takes_login(command) {
+        true => login_card(
+            "mac_run",
+            "Zugangsdaten",
+            " von deinem Mac",
+            &logins::leaving::files(command),
+            &logins::leaving::addresses(command),
+        ),
+        false => Risk::Free,
+    }
+}
+
+/// The card for login details that a command on the Orbi's own computer carries to another one.
+/// Reading them there asks nobody; that they go out is a message only the card allows.
+pub(super) fn logins_leave(command: &str) -> Risk {
+    let _session = bash::Session::start();
+    let stores = logins::leaving::found(command, Some("/orbitbot/workspace"));
+    if bash::over() {
+        return bash::unclear(command);
+    }
+    if stores.is_empty() {
+        return Risk::Free;
+    }
+    let sends = sending("bash", &stores, command, "");
+    let uses = ask(
+        RiskReason::Credentials,
+        "bash:geheimnis",
+        "Liest Zugangsdaten",
+        None,
+        vec![ActionPart::new(RiskReason::Credentials, vec![])],
+    );
+    super::merge([sends, uses])
+}
+
+/// `risk` of something that goes to the addresses `to`, with the card of its own when `handed` (its
+/// text, the names and the content of its files) holds login details.
+pub fn with_logins(risk: Risk, handed: &Value, to: &[String]) -> Risk {
+    let Risk::Ask { kind, .. } = &risk else {
+        return risk;
+    };
+    let logins = logins_in_call(kind, handed, to);
+    super::merge([logins, risk])
+}
+
+/// `risk` of a sending `command` whose `files` hold login details under other names.
+pub fn with_login_files(risk: Risk, command: &str, files: &[String]) -> Risk {
+    // A whole folder that goes out names no file: by itself such a command may ask nothing.
+    let tool = match &risk {
+        Risk::Ask { kind, .. } => kind.split(':').next().unwrap_or_default().to_string(),
+        Risk::Free => "Bash".to_string(),
+    };
+    let to = logins::leaving::addresses(command);
+    let logins = login_card(&tool, "Zugangsdaten", "", files, &to);
+    bash::show_command(super::merge([logins, risk]), command)
+}
+
+/// `risk` when `command` sends an archive nobody could look into: a normal card that says so. The
+/// user's words name where it goes, not what is in it.
+pub fn with_unread_archive(risk: Risk, command: &str, names: &[String]) -> Risk {
+    let tool = match &risk {
+        Risk::Ask { kind, .. } => kind.split(':').next().unwrap_or_default().to_string(),
+        Risk::Free => "Bash".to_string(),
+    };
+    let some = |all: Vec<String>, none: &str| match all.is_empty() {
+        true => none.to_string(),
+        false => all.into_iter().take(2).collect::<Vec<_>>().join(", "),
+    };
+    let named = names.iter().filter(|name| !name.is_empty()).cloned();
+    let name = some(named.map(|name| format!(" ({name})")).take(1).collect(), "");
+    let archive = format!("ein Archiv{name}");
+    let to = some(logins::leaving::addresses(command), "einen anderen Rechner");
+    let card = ask(
+        RiskReason::Message,
+        format!("{tool}:{}", RiskReason::Message.as_str()),
+        format!("Schickt {archive} an {to}, Inhalt nicht geprüft"),
+        None,
+        // One target nobody can name: only the card allows it.
+        vec![ActionPart::new(RiskReason::Message, vec![vec![]])],
+    );
+    bash::show_command(super::merge([card, risk]), command)
+}
+
+/// Whether a file with this name and `text` holds login details: it is never shown on a card.
+pub fn holds_logins(name: &str, text: &str) -> bool {
+    !logins::at(name).is_empty() || logins::leaving::holds_login(text)
+}
+
+/// Login details in what a tool hands to somebody: a file with them, or their text.
+pub(super) fn logins_in_call(tool: &str, input: &Value, to: &[String]) -> Risk {
+    let mut files = Vec::new();
+    let mut held = false;
+    walk_text(input, &mut |text| {
+        let path = !text.contains(char::is_whitespace) && text.len() < 1000;
+        if path && !logins::at(text).is_empty() {
+            files.extend(logins::leaving::files(text));
+        }
+        held |= logins::leaving::holds_login(text);
+    });
+    if files.is_empty() && !held {
+        return Risk::Free;
+    }
+    let to: Vec<String> = to.iter().map(|to| super::cover_words(to)).collect();
+    login_card(tool, "Zugangsdaten", "", &files, &to)
+}
+
+fn walk_text(value: &Value, visit: &mut impl FnMut(&str)) {
+    match value {
+        Value::String(text) => visit(text),
+        Value::Array(items) => items.iter().for_each(|item| walk_text(item, visit)),
+        Value::Object(map) => map.values().for_each(|item| walk_text(item, visit)),
+        _ => {}
+    }
+}
+
+fn sending(tool: &str, stores: &[&Store], command: &str, from: &str) -> Risk {
+    let logins = stores.iter().all(|store| logins::is_login(store));
+    let what = if logins {
+        "Zugangsdaten"
+    } else {
+        "private Daten"
+    };
+    let mut names = if logins {
+        logins::leaving::files(command)
+    } else {
+        vec![]
+    };
+    if names.is_empty() {
+        names = logins::keys::sent_elsewhere(command)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+    }
+    if names.is_empty() {
+        names = stores.iter().map(|store| store.label.to_string()).collect();
+    }
+    login_card(
         tool,
-        &stores_read(command),
-        &format!(": {}", command.trim()),
+        what,
+        from,
+        &names,
+        &logins::leaving::addresses(command),
     )
 }
 
-fn card(tool: &str, stores: &[&Store], how: &str) -> Risk {
+/// "Schickt Zugangsdaten (shop/.env) an fremd.example": which file goes where, never a value.
+fn login_card(tool: &str, what: &str, from: &str, names: &[String], to: &[String]) -> Risk {
+    let some = |all: &[String]| {
+        let mut text = all.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+        if all.len() > 2 {
+            text.push_str(&format!(" +{}", all.len() - 2));
+        }
+        text
+    };
+    let names = if names.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", some(names))
+    };
+    let to = if to.is_empty() {
+        "einen anderen Rechner".to_string()
+    } else {
+        some(to)
+    };
+    ask(
+        RiskReason::Message,
+        format!("{tool}:{}", RiskReason::Message.as_str()),
+        format!("Schickt {what}{from}{names} an {to}"),
+        None,
+        // One target nobody can name: only the card allows it.
+        vec![
+            ActionPart::new(RiskReason::Message, vec![vec![]]),
+            ActionPart::new(RiskReason::Credentials, vec![]),
+        ],
+    )
+}
+
+/// Whether `risk` is about login details that leave the computer (`login_card`): neither the user's
+/// words nor an earlier card nor the reviewer of the Auto mode stands in for the card.
+pub fn sends_logins(risk: &Risk) -> bool {
+    let parts = super::parts_of(risk);
+    let has = |test: &dyn Fn(&ActionPart) -> bool| parts.iter().any(test);
+    has(&|part| {
+        part.reason == RiskReason::Message && part.targets.iter().any(|names| names.is_empty())
+    }) && (has(&|part| part.reason == RiskReason::Credentials)
+        || has(&|part| {
+            part.reason == RiskReason::Private
+                && part.targets.iter().flatten().any(|key| logins::is_key(key))
+        }))
+}
+
+/// `places`: where login details are read from (`logins::places`), for a request naming a folder.
+fn card(tool: &str, stores: &[&Store], places: &[String], how: &str) -> Risk {
     if stores.is_empty() {
         return Risk::Free;
     }
@@ -250,20 +484,35 @@ fn card(tool: &str, stores: &[&Store], how: &str) -> Risk {
         RiskReason::Private,
         stores
             .iter()
-            .map(|store| vec![store.key.to_string()])
+            .map(|store| {
+                let key = store.key;
+                let wheres = places.iter().filter(|_| logins::is_login(store));
+                let wheres = wheres.map(|place| match format!("{key}@{place}") {
+                    // What looks like a secret is left out of a card's parts: not the doubt.
+                    target if crate::looks_like_secret(&target) => format!("{key}@?"),
+                    target => target,
+                });
+                [key.to_string()].into_iter().chain(wheres).collect()
+            })
             .collect(),
     )];
     if stores.iter().any(|store| store.key == "calendar") {
         parts.push(ActionPart::new(RiskReason::Calendar, vec![]));
     }
+    let labels = labels.join(", ");
+    let text = if stores.iter().all(|store| logins::is_login(store)) {
+        format!("Liest Zugangsdaten auf deinem Mac ({labels}){how}")
+    } else {
+        format!(
+            "Liest private Daten ({}){}{how}",
+            labels,
+            if how.starts_with(':') { "" } else { " " }
+        )
+    };
     ask(
         RiskReason::Private,
         format!("{tool}:{}", RiskReason::Private.as_str()),
-        format!(
-            "Liest private Daten ({}){}{how}",
-            labels.join(", "),
-            if how.starts_with(':') { "" } else { " " }
-        ),
+        text,
         None,
         parts,
     )
@@ -380,13 +629,22 @@ pub fn classify_mac_ui_private(tool: &str, args: &Value, resolved: &[String]) ->
                 .any(|app| named.iter().any(|n| n == app) || in_script(app))
         })
         .collect();
-    card("mac_ui_private", &stores, "über die Bildschirmsteuerung")
+    card(
+        "mac_ui_private",
+        &stores,
+        &[],
+        "über die Bildschirmsteuerung",
+    )
 }
 
 /// A Mac file fetched with `botctl mac pull`: asks when it belongs to a personal data store.
 pub fn classify_mac_pull(path: &str) -> Risk {
     // Quoted as one word, so a path with spaces is read as one.
-    private_read("mac_pull", &format!("'{}'", path.replace('\'', "")))
+    let quoted = format!("'{}'", path.replace('\'', ""));
+    let mut stores = stores_read(&quoted);
+    stores.extend(logins::at(path));
+    let places = logins::places(&format!("cat {quoted}"), None);
+    card("mac_pull", &stores, &places, &format!(": {quoted}"))
 }
 
 /// "schau nicht in meine Kontakte": a "no" before the word in the same clause asks for nothing.
@@ -401,14 +659,24 @@ fn negated(said: &str, at: usize) -> bool {
 
 /// Whether `request` (the user's own words) asks for the data of the store `key`.
 pub(super) fn said_store(request: &str, key: &str) -> bool {
-    let said = normalize_said(request);
-    STORES
-        .iter()
-        .find(|store| store.key == key)
-        .is_some_and(|store| {
-            store.said.iter().any(|word| {
-                // "steht morgen an" holds "morgen an"; a negated clause asks for nothing.
-                names_word(&said, word) && said.find(word).is_some_and(|at| !negated(&said, at))
-            })
+    // "env_files@f:~/app/.env": where, for a request that names a folder.
+    if let Some((_, place)) = key.split_once('@') {
+        return logins::is_asked_place(request, place);
+    }
+    let store = STORES.iter().find(|store| store.key == key);
+    let things = store.map_or_else(|| logins::words(key), |store| store.said);
+    if refusal::forbids(request, key, things) {
+        return false;
+    }
+    // What a mail or somebody else says in the message asks for nothing.
+    if logins::is_key(key) {
+        return request::asks(request, key);
+    }
+    let said = normalize_said(&said::own_lines(request));
+    store.is_some_and(|store| {
+        store.said.iter().any(|word| {
+            // "steht morgen an" holds "morgen an"; a negated clause asks for nothing.
+            names_word(&said, word) && said.find(word).is_some_and(|at| !negated(&said, at))
         })
+    })
 }

@@ -1,0 +1,275 @@
+//! When a routine writes (ADR 39): always, only when there is news, or as its Orbi sees fit.
+//! Silence takes the way of the mail routines: the word STILL (`group::silent`), a hidden start
+//! line and an entry in the history. An error is never silent.
+
+use crate::db::{Message, Report, Routine};
+use crate::prompt::User;
+use crate::runner::App;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+/// Asks a run that has to report for the result it did not send, once.
+pub const MUST: &str = "routineMust";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reports {
+    /// A reminder, a briefing: every run ends with a message.
+    Always,
+    /// "Sag Bescheid, wenn …": without news nothing goes into the chat.
+    News,
+    /// The Orbi decides, silence is fine.
+    Open,
+}
+
+impl Reports {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::News => "news",
+            Self::Open => "open",
+        }
+    }
+}
+
+/// How the routine reports: only what is stored, never what its words might mean. `None`: a routine
+/// from before this choice existed (or one that a mail or a watched page starts) reports as in 0.5.11
+/// and hears no line about silence, until somebody chooses.
+pub fn reports(r: &Routine) -> Option<Reports> {
+    // Its script says when there is something: a run without news does not even start.
+    if r.check.is_some() {
+        return Some(Reports::News);
+    }
+    match r.report.as_deref()? {
+        "always" => Some(Reports::Always),
+        "news" => Some(Reports::News),
+        "open" => Some(Reports::Open),
+        _ => None,
+    }
+}
+
+/// The word for silence next to a text that says what went wrong: that text without the word.
+/// Small models end a background turn with STILL whatever they wrote before it.
+pub fn failure_beside_silence(text: &str) -> Option<String> {
+    if !crate::group::silent(text) {
+        return None;
+    }
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| !crate::group::silent(line))
+        .collect();
+    let rest = kept.join("\n").trim().to_string();
+    crate::runner::chat_run::tells_failure(&rest).then_some(rest)
+}
+
+/// The line about reporting for the prompt of a run in the Orbi's own chat.
+pub fn line(how: Reports, user: &User, botctl: &str) -> String {
+    let result = format!(
+        "Ein Ergebnis schickst du {} genau einmal, mit `{botctl} say --final \"<Text>\"`, und schreibst danach keinen Schlusstext.",
+        user.dat()
+    );
+    match how {
+        Reports::Always => format!(
+            "{result} Diese Routine meldet sich immer: Schick auf jeden Fall etwas. Gibt es nichts Neues, sagst du genau das in einem kurzen Satz."
+        ),
+        Reports::News => format!(
+            "{result} Diese Routine meldet sich nur, wenn es etwas Neues gibt oder etwas nicht geklappt hat. Gibt es nichts Neues, ist deine ganze Antwort das eine Wort STILL, ohne `botctl say` und ohne einen Satz darüber. Hat etwas nicht geklappt, sagst du das, dann ohne STILL."
+        ),
+        Reports::Open => format!(
+            "{result} Soll die Routine etwas liefern (eine Erinnerung, einen Überblick, einen Wert), schickst du es bei jedem Lauf, auch wenn es dasselbe ist wie zuletzt. Nur wenn es nach dem Auftrag wirklich nichts zu melden gibt, ist deine ganze Antwort das eine Wort STILL, ohne `botctl say` und ohne einen Satz darüber. Hat etwas nicht geklappt, sagst du das, dann ohne STILL."
+        ),
+    }
+}
+
+/// The same for a discussion in a group.
+pub fn group_line(how: Reports) -> &'static str {
+    match how {
+        Reports::Always => {
+            "\n\nDiese Routine meldet sich immer: Am Ende muss ein Ergebnis im Chat stehen, auch wenn es nichts Neues gibt."
+        }
+        Reports::News => {
+            "\n\nDiese Routine meldet sich nur, wenn es etwas Neues gibt oder etwas nicht geklappt hat. Gibt es nichts Neues, ist deine ganze Antwort das eine Wort STILL."
+        }
+        Reports::Open => "",
+    }
+}
+
+/// How a turn that carries a routine run ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ending {
+    Done,
+    /// Nothing reached the chat, and that is right.
+    Quiet,
+    /// It had to report: a second turn asks for the result and carries the run on.
+    AskedAgain,
+    /// It had to report and did not, twice.
+    NoResult,
+    /// Nothing reached the chat of a routine without a stored choice: as before, nothing follows.
+    Unseen,
+}
+
+impl Ending {
+    /// What the run is recorded with. A run that is asked again stays open: it moved on with that turn.
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Done | Self::AskedAgain | Self::Unseen => "done",
+            Self::Quiet => "quiet",
+            Self::NoResult => "error",
+        }
+    }
+}
+
+/// A turn in the Orbi's own chat ended well. `turn_start` is the newest message id when it began,
+/// `started_at` its time: only what came since then counts, and what belongs to the same request
+/// (a run that went on after a usage limit).
+pub fn ended(app: &Arc<App>, msg: &Message, turn_start: i64, started_at: i64) -> Ending {
+    let root = app.root_of(msg);
+    let Some(routine) = app.routine_behind(&root) else {
+        return Ending::Done;
+    };
+    // The answer of another Orbi comes back to a run that is over: it only has to arrive.
+    let carries = app.db.routine_of_message(msg.id).is_some();
+    let how = reports(&routine);
+    let asked = msg.card.as_ref().is_some_and(|c| c[MUST] == true);
+    let must = how == Some(Reports::Always) && (asked || msg.role == "reply");
+    // A mail run that did not say STILL is no silent one (`mail::ended`).
+    if !carries && !must || app.db.mail_event_of_message(root.id).is_some() {
+        return Ending::Done;
+    }
+    let after = turn_start.max(root.id);
+    if app.db.shown_after(&msg.bot_id, after, root.id, started_at)
+        || app.request_goes_on(&msg.bot_id, root.id)
+        || app.request_goes_on(&msg.bot_id, msg.id)
+    {
+        return Ending::Done;
+    }
+    if how.is_none() {
+        return Ending::Unseen;
+    }
+    if how != Some(Reports::Always) {
+        hide_start(app, &root, app.db.routine_run_trigger(msg.id).as_deref());
+        return Ending::Quiet;
+    }
+    if !asked && ask_again(app, msg, &root) {
+        return Ending::AskedAgain;
+    }
+    app.say_no_result(&msg.bot_id, &routine.name, root.id);
+    // The button of that line runs the first turn again, with this run.
+    app.db
+        .fail_run(msg.id, root.id)
+        .report("end a routine run without a result");
+    app.db
+        .note_run(root.id, &app.no_result(&routine.name))
+        .report("note why a routine run failed");
+    Ending::NoResult
+}
+
+/// Queues the turn that asks for the missing result; the open run goes on with it.
+fn ask_again(app: &Arc<App>, msg: &Message, root: &Message) -> bool {
+    let body = "Der Lauf dieser Routine ist fertig, im Chat ist aber nichts angekommen. Diese Routine meldet sich immer: Schick das Ergebnis jetzt mit `botctl say --final \"<Text>\"`. Gab es nichts Neues, sagst du genau das in einem kurzen Satz. Schweigen gilt hier nicht. Mach nichts noch einmal, was schon erledigt ist.";
+    let mut card = json!({ "continues": root.id });
+    card[MUST] = json!(true);
+    let Some(again) = app
+        .db
+        .add_message(
+            &msg.bot_id,
+            "event",
+            body,
+            Some(&card),
+            false,
+            Some("queued"),
+        )
+        .report("ask a routine for its result")
+    else {
+        return false;
+    };
+    app.db
+        .move_routine_run(msg.id, again.id)
+        .report("carry a routine run on");
+    app.push_message(&again);
+    app.enqueue(again);
+    true
+}
+
+/// The line "Routine gestartet" of a run that found nothing goes from the chat. A run by hand keeps
+/// it: whoever pressed the button sees that nothing was new.
+fn hide_start(app: &App, start: &Message, trigger: Option<&str>) {
+    if start.role != "routine" {
+        return;
+    }
+    let shown = if trigger == Some("manual") {
+        let mut card = start.card.clone().unwrap_or_else(|| json!({}));
+        card["quiet"] = json!(true);
+        app.db
+            .set_card(start.id, &card)
+            .report("mark a routine line as without news");
+        app.db.message(start.id)
+    } else {
+        app.db
+            .mark_card_answer(start.id)
+            .report("hide the line of a silent routine")
+    };
+    if let Some(line) = shown {
+        // `push_message` skips hidden rows, but an open chat has the line and must drop it.
+        let bot = app.db.bot(&line.bot_id).map(|b| app.bot_view(&b));
+        app.send(json!({ "type": "message", "message": app.user_message(&line), "bot": bot }));
+    }
+}
+
+/// `report` of a request. `Some(None)` is a routine from before this choice, sent back as it was read.
+pub fn from_request(v: &Value) -> Result<Option<Option<String>>, &'static str> {
+    match v.get("report") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(how)) if ["always", "news", "open"].contains(&how.as_str()) => {
+            Ok(Some(Some(how.clone())))
+        }
+        Some(_) => Err("report must be \"always\", \"news\", \"open\" or null"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_stored_choice_says_how_a_routine_reports() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Ava", None, "claude", None, None, true);
+        let text = "Erinner mich nur, wenn es regnet. Kein Bericht nötig.";
+        for (stored, how) in [
+            (None, None),
+            (Some("always"), Some(Reports::Always)),
+            (Some("news"), Some(Reports::News)),
+            (Some("open"), Some(Reports::Open)),
+        ] {
+            let patch = crate::db::RoutinePatch {
+                report: Some(stored.map(Into::into)),
+                ..Default::default()
+            };
+            let r = app.db.add_routine(&bot.id, "Briefing", text, patch);
+            assert_eq!(reports(&r.unwrap()), how, "{stored:?}");
+        }
+    }
+
+    #[test]
+    fn what_went_wrong_is_kept_without_the_word_for_silence() {
+        for (text, kept) in [
+            (
+                "Die Seite war nicht erreichbar.\n\nSTILL",
+                Some("Die Seite war nicht erreichbar."),
+            ),
+            ("STILL\nThe login expired.", Some("The login expired.")),
+            (
+                "Ich konnte nichts Neues finden, die Seite lud nicht: Fehler 503.\nSTILL",
+                Some("Ich konnte nichts Neues finden, die Seite lud nicht: Fehler 503."),
+            ),
+            ("STILL", None),
+            ("Der Preis liegt noch über 400 €.\nSTILL", None),
+            ("Ich konnte nichts Neues finden.\nSTILL", None),
+            ("Keine Fehler, alles läuft.\nSTILL", None),
+            ("Die Seite war nicht erreichbar.", None), // no word for silence: it is sent anyway
+        ] {
+            assert_eq!(failure_beside_silence(text).as_deref(), kept, "{text}");
+        }
+    }
+}

@@ -13,7 +13,7 @@ Browser ── HTTP + SSE ── orbitbotd ── SQLite (DATA_DIR/orbitbot.sqli
                             │           └── harness CLI ── botctl ── /api/orbi/*
                             ├── one Docker sandbox per Orbi on the server (VPS or private VM),
                             │   or one macOS sandbox per run straight on the Mac
-                            ├── cron: routines, primary check-in, order and grant expiry
+                            ├── cron: routines, check-ins with an occasion, order and grant expiry
                             ├── routine webhooks and optional local speech input
                             └── approvals.rs ── crates/approvals (Orbit's rules)
 ```
@@ -69,9 +69,18 @@ Browser ── HTTP + SSE ── orbitbotd ── SQLite (DATA_DIR/orbitbot.sqli
   with no name set it is "der Nutzer" ([ADR 11](adr/0011-no-default-name.md)). Turn prompts start
   with the wake label (`[first run]`, `[routine]`, `[check-in]`, `[agent]`, `[group]`,
   `[task done]`, `[event]`) and current time because Codex fixes instructions per
-  session.
+  session. The server's own lines follow under the time, always before text from outside. Your own instructions come
+  with the turn, too, when they changed in a running Codex session.
 - `cron.rs`: five-field cron with an optional `CRON_TZ`, one-time schedules, next-run previews,
-  catch-up, primary check-ins and routine run records.
+  catch-up and routine run records.
+- `routine/`: what a routine can do beyond its schedule ([ADR 39](adr/0039-routines-that-look-first.md)): when it reports
+  (`report.rs`), a model of its own (`model.rs`), the script that looks first (`check.rs`) and handing the result on to
+  up to three Orbis (`chain.rs`).
+- `memory_care.rs`: the nightly tidying of the memory files ([ADR 41](adr/0041-memory-upkeep.md)).
+- `nudge.rs`: "Proaktiv" ([ADR 40](adr/0040-nudges-instead-of-check-ins.md)). Looks for an occasion in the server's own
+  database, without a model, and wakes the primary Orbi with `[check-in]` only when there is a new one. The
+  table `nudges` remembers which occasion had its run. `may` and `Db::in_nudge` hold such a turn, and what it hands
+  on, to looking, asking and reminding.
 - `login.rs`: who may use the user routes: the login key and its proof for the Mac app, `AUTH_PASSWORD`, the limit for
   wrong passwords and the page a window without a login sees ([ADR 35](adr/0035-orbitbot-is-the-users.md)).
 - `operate.rs` with `operate/`: fast computer use on the Mac ([ADR 36](adr/0036-fast-computer-use.md)). `batch.rs` runs
@@ -203,7 +212,9 @@ asker exactly once (`delivered_at`, claimed in the same transaction as the `[tas
   asker; errors arrive as failures with their reason.
 - **Limits:** chains at most 4 deep, a pair of Orbis at most 6 asks per root task
   (`409 delegation_limit`).
-- **Long tasks:** the asker's task note stays while its delegations are open. Work on a
+- **Long tasks:** the asker's task note stays while its delegations are open. `note_order:<id>` in
+  `meta` names the order it belongs to: a turn of another order that is cut off goes on from its own
+  words, not from this note (`note_of_turn`). Work on a
   delegation has its own note (`delegation_notes`) and its own harness session per Orbi
   (`peer_session_id`), so it neither overwrites nor grows the Orbi's own task.
 
@@ -305,10 +316,15 @@ to introduce itself and ask 2–3 tailored question cards.
 
 Every Orbi can create, edit and delete other Orbis
 through `botctl orbi`. Updates and deletion use the profile `version` for optimistic
-concurrency. Orbis cannot change or delete themselves,
-transfer the primary role or delete the primary. Only the current primary receives the
-`[check-in]` wake ("Proaktiv"): one on/off switch, fixed slots every two hours from 08:00
-to 20:00 server time, skipped while the primary Orbi works, is paused or has queued turns.
+concurrency. `botctl orbi` never changes or deletes the calling Orbi; its own name, color, role,
+model and pace go through `botctl app PATCH /bots/<own id>`, without a card (in a relayed turn a new
+name, job or program asks). No Orbi deletes itself or the primary, or decides who the primary is. Only the current primary receives the
+`[check-in]` wake ("Proaktiv"): one on/off switch and no schedule. It comes only when the server finds an
+occasion, between 08:00 and 21:00 server time, at most four times a day and two hours apart, and never while the
+primary Orbi works, is paused or the user is in a conversation. Such a turn only looks, asks and notes one-time
+reminders, in every approval mode (a positive list: `nudge::may`, `approvals::tool_only_looks`). The same holds for a
+job it gives another Orbi, for the answer and for the reminder's run, also after a restart. A turn of the user is free
+of it.
 
 Creating a group or replacing its membership requires 2–6 distinct Orbis. Deleting
 Orbis can leave a group empty. A new message then returns `409 group_empty`.
@@ -318,7 +334,8 @@ part; one that needs the result of another stays silent first and gets a `due` t
 message wakes everyone. Members can remain silent or talk to each other in chronological
 order. Each speaker gets a visible bubble. A single addressed member becomes the voice,
 otherwise the first speaker does. The voice can sum up once, with the lead as fallback.
-A text that the job question (`409 job_check`) held back stays with its turn
+A finished answer is shown; only one that repeats what another member just answered gets `409 job_check`,
+once (`App::answered_already`). That text stays with its turn
 (`App::withhold`): the member's next turn is told that nobody saw it, and the server posts it when
 nobody else answers or another member asks for it.
 The limits are two reactions per member (`MAX_REACTIONS`), 24 successive rounds
@@ -364,12 +381,21 @@ Orbi directory. Local and Docker harnesses edit that copy directly; SSH uploads 
 and downloads it afterwards. After the run, a serialized line-wise three-way merge
 combines its changes with edits other Orbis made meanwhile. The shared canonical
 file is never mounted into a sandbox, so concurrent whole-file writes do not simply
-overwrite one another. Independent line additions and removals are preserved.
+overwrite one another. Independent line additions and removals are preserved. While a turn
+runs, `DATA_DIR/USER.md.<bot id>.base` holds the text it began with: after a crash the next turn
+merges what the Orbi had noted by then. Codex fixes its instructions per session, so a turn of a
+running session names the file once when `USER.md` changed since. An Orbi's name and job come from
+the database only, never from `MEMORY.md`.
 
 The user's own text from Settings → Personalisierung ("Gemeinsame Anweisungen") lives in
 `DATA_DIR/INSTRUCTIONS.md` (server only, never inside an Orbi folder, empty by default, at most
 8000 characters). It is the last section of every Orbi's system prompt. `USER.md` stays the
 Orbis' shared memory.
+
+In a quiet night `memory_care.rs` tidies these files ([ADR 41](adr/0041-memory-upkeep.md)): the server
+removes exact doubles itself and, in the work log, finished steps it has checked and a small model
+agrees on. It keeps the removed entries for 30 days and writes only an unchanged file while its Orbi
+rests.
 
 Each finished run appends a dated entry with trigger, outcome and tool kinds to the
 SQLite work log. The user can read it through the API and the Orbi through `botctl
@@ -404,7 +430,7 @@ The daemon is also the MCP client for remote HTTPS servers and command servers. 
 headers are stored as vault references, never values. Command servers run on the daemon
 host and communicate over newline-delimited JSON-RPC; remote servers use HTTP JSON-RPC.
 `botctl plugin list/search/tools/run/connect` is the harness-neutral surface. Ordinary
-write tools need no approval, but ask-first rules can tighten any tool. Money and permanent
+write tools need no approval, but ask-first rules can tighten any tool, also a calendar read. Money and permanent
 deletion retain their categories. Slack/Teams posts and other outbound messages follow D1:
 only an explicit current request sends, otherwise the stored plugin action becomes an
 editable draft executed only by the user's click.
@@ -495,6 +521,11 @@ sender used by plugins.
 
 See [ADR 6](adr/0006-docker-sandbox-per-orbi.md). The long-lived container has its
 own root filesystem, writable home, workspace, harness sessions and browser profile.
+`computer_rest.rs` decides what it keeps while the Orbi rests: the browser is closed two hours after the last
+activity, unless the Orbi is paused, an order can still be paid, a handoff is unanswered or someone looks at the live screen.
+A container on an older image is replaced before a turn, but stays while its last turn is less than six hours old
+(for 48 hours at most). It also stays while the user has the live screen open and for six hours after, while a handoff
+is unanswered or an order can still be paid (a week at most), and for the turn after a handoff.
 It has a read-only root, bounded tmpfs (temporary files go to `TMPDIR=/orbitbot/tmp` on the
 disk, tidied daily after two days), no capabilities or published ports, and
 PID/CPU/memory limits. Only its own `DATA_DIR/bots/<id>`, fixed `MEMORY.md` and
@@ -575,6 +606,9 @@ and Gravity UI Icons 2.24.0 vendored in `core/icons.js`.
   (seven settings pages plus the Tresor), `search.js` (⌘K), `routines.js` (routine editor,
   run history), `skills.js` (skill editor; the list is the Skills page in the settings) and
   `onboarding.js` (first-run setup). `orbitbot.js` only starts the app.
+- `chat.js` works out the HTML of every row of the chat; `core/feed-rows.js` keeps the elements of the rows whose HTML
+  did not change and builds only the others. Code that changes a row by hand calls `redrawRow()` for it. An open chat
+  that follows its end keeps at most 300 messages (`SHOWN_MAX`), the older ones load again.
 - One building block per job, all in `core/ui.js` and `core/slider.js` (the guide is at the top of
   `orbitbot.css`): `modal()` for every dialog (focus trap and restore, Escape, backdrop;
   `confirmDialog` is built on it); `placePop()` and `closePops()` for every menu, context menu
@@ -602,7 +636,9 @@ and Gravity UI Icons 2.24.0 vendored in `core/icons.js`.
 installation or provisions a fresh Ubuntu server with a matching Linux bundle. On Apple
 silicon, **On this Mac** runs the server [straight on the Mac](#straight-on-the-mac) or in a private Ubuntu 24.04 arm64 VM. For the VM `lima.rs`
 uses a private Lima home, verified downloads and no host directory mounts. Each Orbi
-still has a Docker sandbox inside the VM. The development setting `COMPUTER=local`
+still has a Docker sandbox inside the VM. Like the server straight on the Mac, the VM works only while
+OrbitBot is open: the app shuts it down (`limactl stop`, not forced) when it quits or connects another
+way, and starts it again when a lost connection comes back. The development setting `COMPUTER=local`
 runs programs directly as the server account.
 
 `connection.rs` opens an SSH tunnel and checks `/healthz` before loading the shared web UI
@@ -611,7 +647,7 @@ the app updates an older local VM server automatically and offers an update for 
 server. The menu offers **Pause Mac access** and **Mac log**. The pause survives
 an app restart. It also ends what is running (the command's process group, a file being sent,
 a Cua Driver call, typed text); a program that a finished command left in the background runs
-on. `Info.plist` names why the app asks for Apple events, calendar, reminders and contacts:
+on. Quitting stops a running command too, with `SIGTERM` and half a second before `SIGKILL`. `Info.plist` names why the app asks for Apple events, calendar, reminders and contacts:
 `mac run` children act in the app's name, and macOS refuses them without asking otherwise. See [Install](install.md#with-the-macos-app) for setup and removal.
 
 The server-hosted UI may call a fixed allowlist of app commands (ADR 7), guarded in two
@@ -706,8 +742,9 @@ not Rust dependencies or a cloud transcription service. See [Deploy](deploy.md).
   over ssh's standard input into a private (mode 0600) temporary file that the command
   sources and deletes before it starts. Orbis on that computer still share its one account,
   so the same-user limit above applies there as well.
-- Docker passes the environment as arguments of `docker exec`, which every user of the host
-  can see with `ps`. Keep the host free of other users.
+- Environment values of a run go to `docker exec` by name only, so `ps` does not show them; only names
+  such as `PATH` or a proxy, which are refused for secrets, are arguments. Whoever can use Docker on the
+  host can still read all of them. Keep the host free of other users.
 - The service account can control Docker and is therefore trusted on the host.
   Harness containers never receive the Docker socket.
 - Docker isolates filesystem and process access; it does not remove provider account
@@ -717,7 +754,7 @@ not Rust dependencies or a cloud transcription service. See [Deploy](deploy.md).
   code with colours, Markdown, CSV and TSV as a table, JSON, HTML as source text only. Nothing from a file runs: Markdown is
   escaped, SVG is only an `<img>`, no inline handlers or styles (the page's CSP). The server's attachment answer carries
   `Content-Security-Policy: sandbox; default-src 'none'`, except a PDF (`default-src 'none'` only): Safari and Chrome show no
-  PDF in a sandboxed document (checked in both, 2026-12-08). The window still offers "open in a new tab".
+  PDF in a sandboxed document (checked in both, 2026-12-08). In a browser the window still offers "open in a new tab"; the Mac app does not.
 - Direct and group attachments reach local, Docker and SSH computers. For SSH, each
   turn transfers a snapshot of the referenced files from that member's own folder.
   Slack as a native channel remains deliberately

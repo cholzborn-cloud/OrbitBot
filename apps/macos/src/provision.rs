@@ -25,6 +25,7 @@ use crate::connection::{CANCELLED, Kind, Settings, app_dir};
 /// Environment variable that turns the app binary into an askpass helper for one SSH call.
 pub const ASKPASS_ENV: &str = "ORBITBOT_ASKPASS_SECRET";
 const SERVICE_USER: &str = "orbitbot";
+const NOT_ROOT: &str = "Melde dich mit dem Benutzer root an.";
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,7 +49,12 @@ fn key_path() -> Result<PathBuf, String> {
 
 /// SSH options for the tunnel and setup: the app's key and known hosts when `app_key`.
 pub fn ssh_options(ssh_port: Option<u16>, app_key: bool) -> Result<Vec<String>, String> {
-    let mut options = Vec::new();
+    // Its own connection, never one a shared master from ~/.ssh/config holds: that one would let the
+    // app in although its key is missing on the server, and the Mac bridge answers only the tunnel's
+    // own process (see `bridge.rs`).
+    let mut options: Vec<String> = ["-o", "ControlMaster=no", "-o", "ControlPath=none"]
+        .map(String::from)
+        .into();
     if let Some(port) = ssh_port {
         options.extend(["-p".into(), port.to_string()]);
     }
@@ -158,6 +164,24 @@ fn kept_keys() -> Vec<PathBuf> {
         .collect()
 }
 
+/// A remote command for `sh`. SSH hands every command to the login shell of the account, and fish or
+/// csh stop at what `sh` understands. They all read a quoted text the same way, as long as it is one line.
+fn in_sh(script: &str) -> String {
+    debug_assert!(!script.contains('\n'));
+    format!("sh -c '{}'", script.replace('\'', r"'\''"))
+}
+
+/// The remote command that adds the key. A last line without its line break gets it first: the key
+/// would stick to it, and then neither of the two lets anybody in.
+fn add_key_command(public: &str) -> String {
+    in_sh(&format!(
+        "umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; \
+         grep -qxF '{public}' ~/.ssh/authorized_keys || {{ \
+         [ -z \"$(tail -c 1 ~/.ssh/authorized_keys)\" ] || echo >> ~/.ssh/authorized_keys; \
+         echo '{public}' >> ~/.ssh/authorized_keys; }}"
+    ))
+}
+
 /// Signs in once and adds the app's key. Tries the app key, then the Mac's own SSH keys, then
 /// the kept keys of an earlier OrbitBot, then the password.
 fn authorize(target: &str, request: &Request) -> Result<(), String> {
@@ -167,9 +191,7 @@ fn authorize(target: &str, request: &Request) -> Result<(), String> {
     if run(check).is_ok() {
         return Ok(());
     }
-    let install = format!(
-        "umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; grep -qxF '{public}' ~/.ssh/authorized_keys || echo '{public}' >> ~/.ssh/authorized_keys"
-    );
+    let install = add_key_command(&public);
     let mut existing = ssh(target, request.ssh_port, false)?;
     existing.args(["-o", "BatchMode=yes", &install]);
     let error = match run(existing) {
@@ -292,7 +314,7 @@ fn check_server(target: &str, port: u16) -> Result<String, String> {
     command.args([
         "-o",
         "BatchMode=yes",
-        "uname -m; . /etc/os-release; echo \"$ID $VERSION_ID\"; id -u",
+        &in_sh("uname -m; . /etc/os-release; echo \"$ID $VERSION_ID\"; id -u"),
     ]);
     let output = run(command).map_err(|error| friendly(&error))?;
     let lines: Vec<&str> = output.lines().map(str::trim).collect();
@@ -323,7 +345,7 @@ fn server_supported<'a>(lines: &[&'a str]) -> Result<&'a str, String> {
         );
     }
     if *uid != "0" {
-        return Err("Melde dich mit dem Benutzer root an.".into());
+        return Err(NOT_ROOT.into());
     }
     Ok(*arch)
 }
@@ -357,34 +379,24 @@ pub fn checksum(file: &Path) -> Result<String, String> {
         .ok_or("SHA-256 konnte nicht berechnet werden.".into())
 }
 
-// The caller changes to /opt. Verify the complete download before replacing an installation.
+// The caller changes to /opt. Verify the complete download before replacing an installation. On a full
+// disk the unfinished copy goes again: the running server needs the space. English, for `upload_error`.
 fn unpack_command(sha: &str) -> String {
     format!(
-        "set -eu
-\
-        umask 077
-\
-        exec 9>orbitbot-upload.lock
-\
-        flock -x 9
-\
-        cat > orbitbot-dist.tgz.part
-\
-        echo '{sha}  orbitbot-dist.tgz.part' | sha256sum -c -
-\
-        rm -rf orbitbot-dist.staging
-\
-        mkdir orbitbot-dist.staging
-\
-        tar -xzf orbitbot-dist.tgz.part -C orbitbot-dist.staging --strip-components=1
-\
-        echo '{sha}' > orbitbot-dist.staging/.bundle-sha256
-\
-        rm -rf orbitbot-dist
-\
-        mv orbitbot-dist.staging orbitbot-dist
-\
-        rm orbitbot-dist.tgz.part"
+        "set -eu; \
+         export LC_ALL=C; \
+         umask 077; \
+         exec 9>orbitbot-upload.lock; \
+         flock -x 9; \
+         trap 'rm -rf orbitbot-dist.tgz.part orbitbot-dist.staging' EXIT; \
+         cat > orbitbot-dist.tgz.part; \
+         echo '{sha}  orbitbot-dist.tgz.part' | sha256sum -c -; \
+         rm -rf orbitbot-dist.staging; \
+         mkdir orbitbot-dist.staging; \
+         tar -xzf orbitbot-dist.tgz.part -C orbitbot-dist.staging --strip-components=1; \
+         echo '{sha}' > orbitbot-dist.staging/.bundle-sha256; \
+         rm -rf orbitbot-dist; \
+         mv orbitbot-dist.staging orbitbot-dist"
     )
 }
 
@@ -448,16 +460,21 @@ fn upload(
     command.args([
         "-o",
         "BatchMode=yes",
-        &format!("set -e; cd /opt; {}", unpack_command(&sha)),
+        &in_sh(&format!("cd /opt || exit 1; {}", unpack_command(&sha))),
     ]);
     let output = output_unless(command.stdin(file), cancelled)?;
     if output.status.success() {
         Ok(())
     } else {
-        Err(format!(
-            "Das Hochladen hat nicht geklappt ({}).",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
+        Err(upload_error(&String::from_utf8_lossy(&output.stderr)))
+    }
+}
+
+fn upload_error(said: &str) -> String {
+    if said.contains("No space left on device") {
+        "Auf dem Server ist kein Speicherplatz mehr frei. Lösche dort, was du nicht brauchst, und versuche es noch einmal.".into()
+    } else {
+        format!("Das Hochladen hat nicht geklappt ({}).", said.trim())
     }
 }
 
@@ -480,15 +497,31 @@ fn failure(said: Option<String>, tail: &[String], stderr: &str) -> String {
     }
 }
 
+/// The remote command that installs the server. `zone` is this Mac's time zone, for the routines of a
+/// new server; a name that is none stays out of the shell there.
+fn install_command(harden: bool, zone: Option<&str>) -> String {
+    let harden = if harden { " --harden" } else { "" };
+    let zone = zone
+        .filter(|zone| {
+            zone.split('/').all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"_+-".contains(&c))
+            })
+        })
+        .map_or(String::new(), |zone| format!(" --tz {zone}"));
+    in_sh(&format!(
+        "bash /opt/orbitbot-dist/share/deploy/install-server.sh {SERVICE_USER} --start{harden}{zone} 2>&1"
+    ))
+}
+
 fn install(target: &str, port: u16, harden: bool, report: &dyn Fn(Value)) -> Result<(), String> {
-    let flag = if harden { " --harden" } else { "" };
     let mut command = ssh(target, port, true)?;
     command.args([
         "-o",
         "BatchMode=yes",
-        &format!(
-            "bash /opt/orbitbot-dist/share/deploy/install-server.sh {SERVICE_USER} --start{flag} 2>&1"
-        ),
+        &install_command(harden, crate::host::time_zone().as_deref()),
     ]);
     let mut child = command
         .stdin(Stdio::null())
@@ -586,6 +619,17 @@ pub fn update(
         report,
         cancelled,
     )
+    .map_err(update_error)
+}
+
+/// A server the user set up by hand is often reached with an admin account, and root may be locked
+/// there: an update then also has the way on the server itself (docs/install.md, "Update").
+fn update_error(error: String) -> String {
+    if error == NOT_ROOT {
+        "Die App kann diesen Server nur als root aktualisieren. Verbinde dich als root oder aktualisiere ihn direkt auf dem Server.".into()
+    } else {
+        error
+    }
 }
 
 /// Runs the whole setup and returns the connection settings for the new server.
@@ -631,6 +675,7 @@ pub fn run_setup(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
 
     fn request(host: &str, user: &str) -> Request {
         Request {
@@ -654,7 +699,154 @@ mod tests {
         );
         let script = unpack_command(&sha);
         assert!(script.find("sha256sum -c -").unwrap() < script.find("tar -xzf").unwrap());
-        assert!(script.find("tar -xzf").unwrap() < script.find("rm -rf orbitbot-dist\n").unwrap());
+        assert!(script.find("tar -xzf").unwrap() < script.find("rm -rf orbitbot-dist;").unwrap());
+    }
+
+    /// Shells of this Mac that a server account can have as well; fish only where it is installed.
+    fn login_shells() -> Vec<&'static str> {
+        let fish = ["/opt/homebrew/bin/fish", "/usr/local/bin/fish"];
+        let fish = fish.into_iter().find(|shell| Path::new(shell).exists());
+        ["/bin/sh", "/bin/bash", "/bin/zsh", "/bin/csh"]
+            .into_iter()
+            .chain(fish)
+            .collect()
+    }
+
+    #[test]
+    fn every_login_shell_unpacks_the_upload_and_a_full_disk_is_named() {
+        let dir = std::env::temp_dir().join(format!("orbit-unpack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (opt, tools) = (dir.join("opt"), dir.join("tools"));
+        std::fs::create_dir_all(dir.join("bundle/share")).unwrap();
+        std::fs::create_dir_all(&opt).unwrap();
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::write(dir.join("bundle/share/new"), "new").unwrap();
+        // The two programs of Ubuntu that macOS does not have or has under another name.
+        for (name, body) in [
+            ("flock", "exit 0"),
+            ("sha256sum", "exec /usr/bin/shasum -a 256 -c -"),
+        ] {
+            let tool = tools.join(name);
+            std::fs::write(&tool, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let bundle = dir.join("bundle.tgz");
+        let packed = Command::new("/usr/bin/tar")
+            .arg("-czf")
+            .arg(&bundle)
+            .arg("-C")
+            .arg(&dir)
+            .arg("bundle")
+            .status()
+            .unwrap();
+        assert!(packed.success());
+        let command = in_sh(&unpack_command(&checksum(&bundle).unwrap()));
+        let unpack = |shell: &str| {
+            Command::new(shell)
+                .args(["-c", &command])
+                .current_dir(&opt)
+                .env("HOME", &dir)
+                .env("PATH", format!("{}:/usr/bin:/bin", tools.display()))
+                .stdin(std::fs::File::open(&bundle).unwrap())
+                .output()
+                .unwrap()
+        };
+        let names = || {
+            let mut names: Vec<_> = std::fs::read_dir(&opt)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        for shell in login_shells() {
+            let _ = std::fs::remove_dir_all(opt.join("orbitbot-dist"));
+            std::fs::create_dir(opt.join("orbitbot-dist")).unwrap();
+            std::fs::write(opt.join("orbitbot-dist/old"), "").unwrap();
+            let output = unpack(shell);
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{shell}: {said}");
+            assert!(opt.join("orbitbot-dist/share/new").exists(), "{shell}");
+            assert!(!opt.join("orbitbot-dist/old").exists(), "{shell}");
+            assert_eq!(names(), ["orbitbot-dist", "orbitbot-upload.lock"]);
+        }
+        // The disk is full: the installation stays, the unfinished copy goes.
+        let cat = tools.join("cat");
+        std::fs::write(
+            &cat,
+            "#!/bin/sh\necho half\necho 'cat: write error: No space left on device' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&cat, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = unpack("/bin/sh");
+        assert!(!output.status.success());
+        assert!(opt.join("orbitbot-dist/share/new").exists());
+        assert_eq!(names(), ["orbitbot-dist", "orbitbot-upload.lock"]);
+        let error = upload_error(&String::from_utf8_lossy(&output.stderr));
+        assert!(error.starts_with("Auf dem Server ist kein Speicherplatz mehr frei."));
+        let english = include_str!("../ui/i18n.js").replace('\\', "");
+        assert!(english.contains(&format!("[/^{error}$/")), "{error}");
+        assert_eq!(
+            upload_error("lost connection\n"),
+            "Das Hochladen hat nicht geklappt (lost connection)."
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_apps_key_gets_a_line_of_its_own() {
+        let home = std::env::temp_dir().join(format!("orbit-keys-{}", std::process::id()));
+        let file = home.join(".ssh/authorized_keys");
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        let app = "ssh-ed25519 AAAA orbitbot-mac";
+        for (before, after) in [
+            ("", format!("{app}\n")),
+            ("ssh-rsa BBBB\n", format!("ssh-rsa BBBB\n{app}\n")),
+            ("ssh-rsa BBBB", format!("ssh-rsa BBBB\n{app}\n")),
+            (app, app.into()),
+        ] {
+            // The second time in a shell there is nothing to add.
+            for (index, shell) in login_shells().into_iter().flat_map(|s| [s, s]).enumerate() {
+                if index % 2 == 0 {
+                    std::fs::write(&file, before).unwrap();
+                }
+                let status = Command::new(shell)
+                    .args(["-c", &add_key_command(app)])
+                    .env("HOME", &home)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "{shell}");
+                let now = std::fs::read_to_string(&file).unwrap();
+                assert_eq!(now, after, "{shell}, {before:?}");
+            }
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn no_call_uses_a_shared_connection() {
+        for app_key in [false, true] {
+            let options = ssh_options(None, app_key).unwrap();
+            for option in ["ControlMaster=no", "ControlPath=none"] {
+                assert!(options.iter().any(|o| o == option), "{option}, {app_key}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_server_gets_the_time_zone_of_this_mac() {
+        let command = install_command(true, Some("America/Argentina/Buenos_Aires"));
+        assert!(command.ends_with(
+            "install-server.sh orbitbot --start --harden --tz America/Argentina/Buenos_Aires 2>&1'"
+        ));
+        assert!(install_command(false, Some("Etc/GMT+5")).contains("--start --tz Etc/GMT+5 "));
+        for bad in ["", "/etc", "../x", "A;id", "A $(id)", "A\nB", "A//B"] {
+            assert!(
+                install_command(false, Some(bad)).ends_with("--start 2>&1'"),
+                "{bad}"
+            );
+        }
+        assert!(install_command(false, None).ends_with("--start 2>&1'"));
     }
 
     #[test]
@@ -762,7 +954,14 @@ mod tests {
             assert!(server_supported(&["x86_64", os, "0"]).is_err(), "{os}");
         }
         assert!(server_supported(&["x86_64", "debian 12", "0"]).is_err());
-        assert!(server_supported(&["x86_64", "ubuntu 24.04", "1000"]).is_err());
+        let not_root = server_supported(&["x86_64", "ubuntu 24.04", "1000"]).unwrap_err();
+        assert_eq!(not_root, "Melde dich mit dem Benutzer root an.");
+        // An update names the way without root as well, in both languages; other errors stay.
+        let update = update_error(not_root);
+        assert!(update.ends_with("aktualisiere ihn direkt auf dem Server."));
+        let english = include_str!("../ui/i18n.js").replace('\\', "");
+        assert!(english.contains(&format!("[/^{update}$/")), "{update}");
+        assert_eq!(update_error(CANCELLED.into()), CANCELLED);
     }
 
     #[test]

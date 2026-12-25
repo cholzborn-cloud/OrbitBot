@@ -13,6 +13,7 @@ use crate::cards;
 use crate::chat::budget::{self, Decision};
 use crate::chat::{finish, narration};
 use crate::db::{Attachment, BotPatch, Message, Report};
+use crate::routine::report;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -22,8 +23,12 @@ pub enum Gate {
     Open,
     /// A new bubble is in the chat (its message id, when the gate knows it).
     Posted(Option<i64>),
+    /// It should be in the direct chat, but could not be saved (a full disk).
+    Failed,
     /// The text replaced the earlier final answer (the id of that bubble).
     Replaced(Option<i64>),
+    /// The same, but the new text says all of the old one: nothing the user read is gone.
+    Restated(Option<i64>),
     /// Not posted. The Orbi hears why in `message`; it is a 200 answer so it does not retry.
     Held {
         reason: &'static str,
@@ -106,6 +111,171 @@ pub(crate) fn keeps_quiet(text: &str) -> bool {
                 || concluded.is_some_and(|end| at < end) && is_unmet(part)
         })
 }
+
+/// Whether a part of the text says that something went wrong. "Ich konnte nichts Neues finden" and
+/// "Keine Fehler" do not.
+pub(crate) fn tells_failure(text: &str) -> bool {
+    let text = HARMLESS
+        .iter()
+        .fold(text.to_lowercase(), |text, words| text.replace(words, " "));
+    parts_of(&text)
+        .iter()
+        .any(|part| says(part, &FAILURES) && !says_nothing(part))
+}
+
+/// Whether the text only tells that a page or a script does not work, with what goes with it: that
+/// there is nothing new, that the Orbi tries again. A value or any other part makes it news.
+pub(crate) fn only_no_access(text: &str) -> bool {
+    let text = text.trim().to_lowercase();
+    if text.is_empty() || text.contains('?') {
+        return false;
+    }
+    let parts = parts_of(&text);
+    let tells = |part: &str| {
+        says(part, &NO_ACCESS) || says(part, &PLACES) && says(part, &FAILURES) || is_script(part)
+    };
+    // "…, ob es eine neue Version gibt", "Zuletzt lag er bei 399 €".
+    let known = |part: &str| {
+        [
+            "ob ",
+            "whether ",
+            "zuletzt war",
+            "zuletzt lag",
+            "zuletzt stand",
+        ]
+        .iter()
+        .any(|start| part.starts_with(start))
+    };
+    parts.iter().any(|part| tells(part))
+        && parts.iter().all(|part| {
+            known(part)
+                || !holds_a_value(part)
+                    && (tells(part)
+                        || says(part, &AGAIN)
+                        || says_nothing(part)
+                        || only_looked(part))
+        })
+}
+
+fn is_script(part: &str) -> bool {
+    part.contains("skript") || part.contains("check script")
+}
+
+/// A price, a share or any number that is not the answer of a server ("Fehler 500") or how often
+/// and when somebody tried.
+fn holds_a_value(text: &str) -> bool {
+    if ["€", "$", "£", "%", "euro", "dollar"]
+        .iter()
+        .any(|sign| text.contains(sign))
+    {
+        return true;
+    }
+    let words: Vec<&str> = text.split_whitespace().map(bare).collect();
+    words.iter().enumerate().any(|(at, word)| {
+        if !word.contains(|c: char| c.is_ascii_digit()) {
+            return false;
+        }
+        let server = word.parse::<u16>().is_ok_and(|n| (400..600).contains(&n));
+        let next = words.get(at + 1).copied().unwrap_or_default();
+        let counts = [
+            "mal", "versuch", "minute", "sekunde", "stunde", "attempt", "time", "second", "hour",
+        ];
+        !(server && !["stück", "plätze", "mails"].contains(&next)
+            || word.parse::<u8>().is_ok() && counts.iter().any(|unit| next.starts_with(unit)))
+    })
+}
+
+/// The Orbi did not get to what it wanted to look at.
+const NO_ACCESS: [&str; 36] = [
+    "nicht erreichbar",
+    "unerreichbar",
+    "nicht erreichen",
+    "nicht zu erreichen",
+    "antwortet nicht",
+    "antwortet gerade nicht",
+    "nicht geantwortet",
+    "keine antwort von",
+    "nicht abrufen",
+    "nicht abgerufen",
+    "nicht abfragen",
+    "nicht laden",
+    "nicht geladen",
+    "lädt nicht",
+    "nicht nachsehen",
+    "nicht nachschauen",
+    "nicht prüfen",
+    "nicht überprüfen",
+    "nicht auslesen",
+    "nicht herankommen",
+    "nicht ran",
+    "serverfehler",
+    "server-fehler",
+    "zeitüberschreitung",
+    "fehler 50",
+    "fehler 40",
+    "http 50",
+    "http 40",
+    "timed out",
+    "unreachable",
+    "not reachable",
+    "couldn't reach",
+    "could not reach",
+    "couldn't check",
+    "could not check",
+    "server error",
+];
+const PLACES: [&str; 9] = [
+    "seite",
+    "server",
+    "adresse",
+    "verbindung",
+    "abruf",
+    "abfrage",
+    "page",
+    "website",
+    "request",
+];
+/// It tries again.
+const AGAIN: [&str; 16] = [
+    "versuch",
+    "probier",
+    "schaue weiter",
+    "schau weiter",
+    "schaue ich weiter",
+    "schaue wieder",
+    "schau wieder",
+    "sehe weiter",
+    "sehe wieder",
+    "ich melde mich",
+    "melde ich mich",
+    "sobald",
+    "beim nächsten",
+    "try again",
+    "keep checking",
+    "let you know",
+];
+
+const HARMLESS: [&str; 19] = [
+    "konnte nichts neues",
+    "konnte keine neuen",
+    "konnte keine neue",
+    "couldn't find anything new",
+    "could not find anything new",
+    "couldn't find any new",
+    "could not find any new",
+    "kein fehler",
+    "keine fehler",
+    "keinen fehler",
+    "ohne fehler",
+    "kein problem",
+    "keine probleme",
+    "ohne probleme",
+    "keine störung",
+    "keine ausfälle",
+    "no error",
+    "no problem",
+    "without error",
+];
 
 fn says(text: &str, list: &[&str]) -> bool {
     list.iter().any(|part| text.contains(part))
@@ -749,7 +919,13 @@ impl App {
                 .all(|features| features.iter().any(|f| f == "step7"));
         let mut features = if step7 { vec!["step7"] } else { vec![] };
         if self.on_mac() {
+            // The `botctl` there is the server's own.
             features.push(crate::prompt::MAC);
+        } else if known
+            .iter()
+            .any(|features| !features.iter().any(|f| f == "botctl512"))
+        {
+            features.push(crate::prompt::OLD_IMAGE);
         }
         features
     }
@@ -910,6 +1086,32 @@ impl App {
             && !old.is_some_and(|old| old == new || narration::is_early_final(old, new))
     }
 
+    /// Whether the first answer of the running request stood for more than one message of the
+    /// user: one that was cut off before, or one heard while the turn ran. Then a later final may
+    /// answer another one, and must not take another's place. A correction the server asked for is
+    /// none of this. The first answer, not the newest: behind the second one every earlier message
+    /// looks answered, and the third would take its place.
+    fn answered_several(&self, bot_id: &str, request: i64) -> bool {
+        let turn = self.with_run(bot_id, |r| r.turn);
+        let Some(msg) = self.db.message(turn) else {
+            return false;
+        };
+        if msg
+            .card
+            .as_ref()
+            .is_some_and(|c| c["textCheck"] == true || !c["finishCheck"].is_null())
+        {
+            return false;
+        }
+        let continued = self.continued_order(bot_id, &msg);
+        let head = continued.as_ref().unwrap_or(&msg);
+        let Some(first_final) = self.db.first_final_of_request(request) else {
+            return false;
+        };
+        let (open, _) = self.unanswered(head, &self.cut_orders(head), first_final);
+        !open.is_empty() || self.db.heard_words(request) > 0
+    }
+
     pub(crate) fn note_final(&self, bot_id: &str, id: i64) {
         self.with_run(bot_id, |r| r.final_id = Some(id));
     }
@@ -960,7 +1162,9 @@ impl App {
             };
             // A refused final is the Orbi's result all the same: kept, so it is not lost if no
             // better one follows (the turn then ends with it).
+            // In a check-in work may stay open: it only reminds of it.
             let refused = if finish::open_work(&text).is_some()
+                && !self.db.in_nudge(request)
                 && self.refuse_once(bot_id, "answer_looks_unfinished")
             {
                 Some(("answer_looks_unfinished", LOOKS_UNFINISHED))
@@ -1005,12 +1209,16 @@ impl App {
                 self.mark_shown(bot_id);
                 self.note_final(bot_id, m.id);
                 self.push_message(&m);
-                return Gate::Replaced(Some(m.id));
+                return Gate::Restated(Some(m.id));
             }
         }
         let earlier_turn = prior_final.is_some_and(|id| {
             let old = self.db.message(id).map(|m| m.text);
-            self.keeps_earlier_final(bot_id, id, old.as_deref(), &text)
+            let old = old.as_deref();
+            self.keeps_earlier_final(bot_id, id, old, &text)
+                || is_final
+                    && !old.is_some_and(|old| old == text || narration::is_early_final(old, &text))
+                    && self.answered_several(bot_id, request)
         });
         let decision = budget::decide(
             interims,
@@ -1029,22 +1237,22 @@ impl App {
             }
             // A replace cannot take files along: they go into a bubble of their own.
             Decision::Replace(id) if files.is_empty() => {
-                self.mark_shown(bot_id);
+                let old = self.db.message(id).map(|m| m.text);
+                let restated =
+                    old.is_some_and(|old| old == text || narration::is_early_final(&old, &text));
                 match self.db.replace_final(id, &text) {
                     Ok(Some(m)) => {
+                        self.mark_shown(bot_id);
                         self.note_final(bot_id, m.id);
                         self.push_message(&m);
-                        Gate::Replaced(Some(m.id))
+                        if restated {
+                            Gate::Restated(Some(m.id))
+                        } else {
+                            Gate::Replaced(Some(m.id))
+                        }
                     }
                     // The user wrote after the answer meanwhile: the new text is a new bubble.
-                    Ok(None) => {
-                        let posted =
-                            self.post_request_bubble(bot_id, request, &text, files, "final");
-                        if let Some(m) = &posted {
-                            self.note_final(bot_id, m.id);
-                        }
-                        Gate::Posted(posted.map(|m| m.id))
-                    }
+                    Ok(None) => self.gate_post(bot_id, request, &text, files, "final"),
                     Err(e) => {
                         warn!("chat", "Could not replace a final answer: {e}");
                         Gate::Open
@@ -1053,14 +1261,28 @@ impl App {
             }
             Decision::Post | Decision::PostNew | Decision::Replace(_) => {
                 let kind = if is_final { "final" } else { "interim" };
-                let posted = self.post_request_bubble(bot_id, request, &text, files, kind);
-                self.mark_shown(bot_id);
-                if let Some(m) = posted.as_ref().filter(|_| is_final) {
-                    self.note_final(bot_id, m.id);
-                }
-                Gate::Posted(posted.map(|m| m.id))
+                self.gate_post(bot_id, request, &text, files, kind)
             }
         }
+    }
+
+    /// Posts the bubble the gate let through. Only a saved one counts as shown.
+    fn gate_post(
+        self: &Arc<Self>,
+        bot_id: &str,
+        request: i64,
+        text: &str,
+        files: &[Attachment],
+        kind: &str,
+    ) -> Gate {
+        let Some(m) = self.post_request_bubble(bot_id, request, text, files, kind) else {
+            return Gate::Failed;
+        };
+        self.mark_shown(bot_id);
+        if kind == "final" {
+            self.note_final(bot_id, m.id);
+        }
+        Gate::Posted(Some(m.id))
     }
 
     /// Runs the gate for the text of the first `botctl show` result card of a request: the text
@@ -1240,6 +1462,15 @@ impl App {
                 } else {
                     "final"
                 };
+                if kind == "interim"
+                    && self
+                        .db
+                        .open_interims(request)
+                        .first()
+                        .is_some_and(|m| narration::same_text(&m.text, &text))
+                {
+                    return;
+                }
                 // The answer said once as an interim and again as the closing text: one bubble,
                 // the same rule as for `say --final` (prod 0.3.3, Coder: interim + closing text).
                 if kind == "final" {
@@ -1274,7 +1505,7 @@ impl App {
         let card = |key: &str| msg.card.as_ref().map_or(&Value::Null, |card| &card[key]);
         if !matches!(msg.role.as_str(), "routine" | "event" | "reply")
             || card("mayBeSilent") == true
-            || keeps_quiet(text)
+            || self.is_silence(msg, text)
             || self.only_says_it_is_handed_on(bot_id, text)
         {
             return false;
@@ -1313,10 +1544,49 @@ impl App {
             && !self.request_goes_on(bot_id, request)
     }
 
-    /// The role of the message a request goes back to, through delegations asked in the turn that
-    /// brought another answer.
+    /// Whether the closing text of a background turn says nothing. "Nichts Neues" is the result of
+    /// a routine that always reports (ADR 39); only the word for silence is none there.
+    fn is_silence(&self, msg: &Message, text: &str) -> bool {
+        let always = || {
+            self.routine_behind(&self.root_of(msg))
+                .is_some_and(|r| report::reports(&r) == Some(report::Reports::Always))
+        };
+        non_answer(text)
+            || crate::group::silent(text)
+            || keeps_quiet(text) && !always()
+            || self.only_tells_broken_look(msg, text)
+    }
+
+    /// The routine whose run began with `root` (`root_of`).
+    pub fn routine_behind(&self, root: &Message) -> Option<crate::db::Routine> {
+        if root.role != "routine" {
+            return None;
+        }
+        self.db.routine(&self.db.routine_of_start(root.id)?)
+    }
+
+    /// A run of a routine that has to report ended twice without a word: the chat says so.
+    pub fn say_no_result(&self, bot_id: &str, routine: &str, turn: i64) {
+        self.say_error(bot_id, &self.no_result(routine), "retry", turn);
+    }
+
+    pub(crate) fn no_result(&self, routine: &str) -> String {
+        if self.language() == "Englisch" {
+            format!("The routine “{routine}” ran, but no result came out of it.")
+        } else {
+            format!("Die Routine „{routine}“ ist gelaufen, aber es kam kein Ergebnis heraus.")
+        }
+    }
+
+    /// The role of the message a request goes back to.
     fn began_with(&self, request: i64) -> Option<String> {
-        let mut message = self.db.message(request)?;
+        self.db.message(request).map(|m| self.root_of(&m).role)
+    }
+
+    /// The message the work of `msg` goes back to, through continuations and delegations asked in
+    /// the turn that brought another answer.
+    pub fn root_of(&self, msg: &Message) -> Message {
+        let mut message = msg.clone();
         // A bound instead of a visited list: chains of this length do not happen.
         for _ in 0..20 {
             let continues = message.card.as_ref().and_then(|c| c["continues"].as_i64());
@@ -1330,7 +1600,7 @@ impl App {
                 None => break,
             }
         }
-        Some(message.role)
+        message
     }
 
     /// A direct-chat request that got interim bubbles but no result yet, and nothing else of it
@@ -1352,7 +1622,7 @@ impl App {
 
     /// Whether something else of this request still runs or waits: an open handoff of the
     /// Orbi's turn, or a queued continuation of it.
-    fn request_goes_on(&self, bot_id: &str, request: i64) -> bool {
+    pub fn request_goes_on(&self, bot_id: &str, request: i64) -> bool {
         let open = self
             .db
             .open_delegations()
@@ -1444,7 +1714,7 @@ impl App {
 
     /// A turn of a gated request ended well: if its last bubble sounds unfinished and nothing is
     /// awaited, one quiet event asks the Orbi to finish (at most twice per request, nothing the
-    /// user sees). `before` is the newest message id when the turn started.
+    /// user sees). Never after a check-in, which does no work. `before` is the newest message id when the turn started.
     pub(super) fn after_request_turn(
         self: &Arc<Self>,
         bot_id: &str,
@@ -1453,7 +1723,7 @@ impl App {
         ended_well: bool,
         contract: Option<Contract>,
     ) {
-        if !ended_well {
+        if !ended_well || self.db.in_nudge(request) {
             return;
         }
         let Some(last) = self.db.last_request_bubble(request, before) else {
@@ -1511,7 +1781,6 @@ impl App {
     /// Queues one quiet event that asks the Orbi to answer. It is stale (not run) once the
     /// request gets a bubble newer than message `checked`.
     fn queue_text_check(self: &Arc<Self>, bot_id: &str, request: i64, checked: i64, body: &str) {
-        let text = crate::prompt::turn("event", "", body, &crate::prompt::now_de());
         let mut card = json!({ "continues": request, "textCheck": true, "checked": checked });
         // What the closing text of the check is worth (`closing_is_news`).
         if body == CARD_CHECK {
@@ -1521,7 +1790,7 @@ impl App {
         }
         if let Some(check) = self
             .db
-            .add_message(bot_id, "event", &text, Some(&card), false, Some("queued"))
+            .add_message(bot_id, "event", body, Some(&card), false, Some("queued"))
             .report("queue a text check")
         {
             self.push_message(&check);
@@ -1533,8 +1802,12 @@ impl App {
     /// not answer by a bubble yet (`drop_answered_words` kept them) are settled now, after the
     /// held texts were released: a bubble after the hearing is the answer, and the words get no
     /// turn of their own. Without one the words are dropped as well, and one quiet text check
-    /// asks the Orbi to answer (ADR 23: no second turn for heard words).
+    /// asks the Orbi to answer (ADR 23: no second turn for heard words). Words heard in a check-in
+    /// do get their turn: there the Orbi may not do what they ask for.
     pub(super) fn settle_heard_words(self: &Arc<Self>, bot_id: &str, request: i64) {
+        if self.db.in_nudge(request) {
+            return;
+        }
         let ids: Vec<i64> = self
             .state()
             .get(bot_id)
@@ -1787,6 +2060,41 @@ mod tests {
             "domain": "shop.example", "color": "#000000", "status": "Bezahlt", "items": "1"});
         app.add_card(&bot.id, order).unwrap();
         assert_eq!(app.show_target(&bot.id), None);
+    }
+
+    #[test]
+    fn a_text_about_a_page_that_is_gone_is_told_from_news() {
+        for text in [
+            "Ich konnte die Seite nach mehreren Versuchen nicht abrufen. Ich schaue weiter jede Minute nach.",
+            "Die Testseite antwortet gerade mit Fehler 500, deshalb konnte ich den Preis nicht prüfen. Ich versuche es beim nächsten Mal wieder.",
+            "Die Seite ist nicht erreichbar (HTTP 500).",
+            "Das Prüf-Skript klappt nicht. Ich habe das Skript berichtigt.",
+            "Der Server meldet einen Fehler, sobald er wieder da ist, melde ich mich.",
+            "The page is not reachable, I'll try again.",
+            // What Haiku and Sonnet wrote before they were told otherwise.
+            "Den Preis der Kamera konnte ich gerade nicht prüfen, weil die Seite nicht erreichbar ist. Zuletzt lag er bei 399 €.",
+            "Die Rust-Seite ist gerade nicht erreichbar (Serverfehler), deshalb kann ich nicht prüfen, ob es eine neue Version gibt. 🦀",
+            "Ich konnte gerade nicht nachsehen, ob es eine neue Rust-Version gibt, weil die Seite nicht erreichbar ist. Zuletzt war 1.101.0 aktuell.",
+            "Die Tisch-Seite ist gerade nicht erreichbar (Serverfehler), deshalb kann ich nicht prüfen, ob der Tisch wieder lieferbar ist. 🪑",
+            "Ich konnte gerade nicht nachsehen, ob der Tisch wieder lieferbar ist, weil die Seite nicht erreichbar ist. Zuletzt war er nicht lieferbar.",
+        ] {
+            assert!(super::only_no_access(text), "{text}");
+        }
+        for text in [
+            "",
+            "Nichts Neues.",
+            "Der Preis ist auf 349 € gefallen.",
+            "Die Seite war kurz nicht erreichbar. Der Preis ist jetzt 349 €.",
+            "Auf der Seite steht jetzt 73, das Skript ging nicht.",
+            "Die Seite antwortete zuerst nicht. Version 1.102.0 ist da!",
+            "Das Skript klappt nicht, aber der Tisch ist wieder lieferbar.",
+            "Die S3 fällt heute aus, Grund ist eine Störung.",
+            "Deine Anmeldung ist abgelaufen. Melde dich bitte neu an.",
+            "Die Seite geht nicht. Soll ich woanders nachsehen?",
+            "Der Server hat nur noch 500 Plätze frei.",
+        ] {
+            assert!(!super::only_no_access(text), "{text}");
+        }
     }
 
     #[test]

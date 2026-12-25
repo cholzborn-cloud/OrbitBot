@@ -46,7 +46,7 @@ fn p1_group_turn_carries_the_mac_line() {
         &format!("/api/groups/{group}/messages"),
         json!({"text": "@Primary hallo"}),
     );
-    let turn = wait_prompt(&server, &primary, "[group] Gruppenchat");
+    let turn = wait_prompt(&server, &primary, "Gruppenchat „");
     assert!(
         turn.contains("Der Mac von Test User:"),
         "a group turn must say whether the Mac is connected: {turn}"
@@ -194,12 +194,10 @@ fn p6_words_during_limit_are_one_turn() {
     let server = Server::start_ready(30);
     let id = id_of(&server.primary());
     server.send_text(&id, "job:limit:3:say:fertig bitte");
+    // Until the server holds the order: a word sent while the run still ends would cut it off.
     wait_for("the limit", Duration::from_secs(15), || {
-        server
-            .root
-            .join(format!("control/{id}.limited"))
-            .exists()
-            .then_some(())
+        let limited = server.root.join(format!("control/{id}.limited")).exists();
+        (limited && server.bot(&id)["waiting"] == true).then_some(())
     });
     server.send_text(&id, "erste Worte");
     server.send_text(&id, "zweite Worte");

@@ -74,3 +74,41 @@ describe('mountPrograms refresh', () => {
     expect(localStorage.getItem('orbit.firstSignIn.v1')).toBeNull();
   });
 });
+
+describe('a check that does not get through', () => {
+  const setup = (answers, options = {}) => {
+    store.set({ serverState: { harnesses: ['claude', 'codex'], defaultHarness: 'claude' } });
+    vi.stubGlobal('fetch', vi.fn(async url => {
+      if (String(url).includes('harnesses/auth?known=1')) return new Response(JSON.stringify({ harnesses: [], cached: false }));
+      if (String(url).includes('harnesses/auth')) { const next = answers.shift(); if (!next) throw new TypeError('Failed to fetch'); return new Response(JSON.stringify({ harnesses: next })); }
+      return new Response('{}');
+    }));
+    const host = document.createElement('div');
+    document.body.append(host);
+    return { host, programs: mountPrograms(host, options) };
+  };
+  const both = [{ id: 'claude', state: 'ok' }, { id: 'codex', state: 'ok' }];
+
+  it('keeps the rows as they were, says so, and tells the setup nothing', async () => {
+    const onChange = vi.fn(), { host, programs } = setup([both, null, both], { onChange });
+    await vi.waitFor(() => expect(host.querySelectorAll('[data-program-row]').length).toBeGreaterThan(1));
+    const claude = () => host.querySelector('[data-program-row="claude"]').textContent;
+    expect(claude()).toContain('Angemeldet');
+    await programs.refresh();
+    expect(claude()).toContain('Angemeldet');
+    expect(host.textContent).not.toContain('Fehlende Programme');
+    expect(host.querySelector('[role="alert"]').textContent).toContain('nicht prüfen');
+    expect(onChange).toHaveBeenCalledTimes(1);
+    host.querySelector('[data-check-again]').click();
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(2));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('a first check that fails offers another try instead of a ring that never ends', async () => {
+    const { host } = setup([null, both]);
+    await vi.waitFor(() => expect(host.querySelector('[data-check-again]')).not.toBeNull());
+    expect(host.querySelector('.st-programs').hidden).toBe(true);
+    host.querySelector('[data-check-again]').click();
+    await vi.waitFor(() => expect(host.querySelector('[data-program-row="codex"]')?.textContent).toContain('Angemeldet'));
+  });
+});

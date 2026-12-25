@@ -4,16 +4,16 @@ Read [Security and licence](legal.md#security-read-this-first) before you instal
 AI programs real access to a computer.
 
 **Status: early beta.** It works for its author, but it has not been tested by many people. The
-checks with real accounts for routines, messages between Orbis, approvals and the headless browser are
-still open ([roadmap](roadmap.md)). Expect rough edges and breaking changes.
+[roadmap](roadmap.md#checks-still-open) lists what has not been checked with real accounts yet. Expect rough edges and breaking changes.
 
 ## Requirements
 
 - For an always-on installation, use a dedicated Ubuntu 24.04 server. The server bundles
   target x86-64 and arm64. Without a server, OrbitBot runs on a Mac with Apple silicon, directly on it or in a
   private Ubuntu VM: see [With the macOS app](#with-the-macos-app).
-- The server needs at least 20 GB of free disk space and should have 4 GB of memory or more: each Orbi may use
-  up to 2 GB, and two work at the same time. Port 7420 must be free.
+- The server should have 20 GB of free disk space (the installer stops below 10 GB) and 4 GB of memory or more: each Orbi may use
+  up to 2 GB, and two work at the same time. The browser of an Orbi takes about 1 GB of that and is closed when the
+  Orbi has rested for two hours. Port 7420 must be free.
 - At least one supported program account: Claude Code, Codex, Cursor or Antigravity. You sign in from
   the UI after the install.
 
@@ -25,7 +25,7 @@ still open ([roadmap](roadmap.md)). Expect rough edges and breaking changes.
   | Antigravity | Google account | Checked once with a real account |
 
 - To use the macOS app: a Mac with Apple silicon and macOS 13 or newer. The app is not notarized.
-- To build from source: Rust 1.90 or newer. Node is only needed for the development checks.
+- To build from source: Rust 1.90 or newer and a C compiler (Ubuntu: `build-essential`; Mac: `xcode-select --install`). Node is only needed for the development checks.
 
 ## Install
 
@@ -41,7 +41,7 @@ sudo systemctl start orbitbotd.service
 ```
 
 The installer builds the checked-out commit, installs Docker and the sandbox image and enables
-the service. Add `--caddy '<domain>'` for HTTPS. OrbitBot listens only on the server itself:
+the service. On a small server this takes a good 20 minutes. Add `--caddy '<domain>'` for HTTPS. OrbitBot listens only on the server itself:
 
 1. Show the login key on the server and copy it.
 
@@ -62,6 +62,10 @@ the service. Add `--caddy '<domain>'` for HTTPS. OrbitBot listens only on the se
 
 Did you set `AUTH_PASSWORD` yourself, use that instead of the key. Check `COMPUTER=docker`, `TZ` and `USER_NAME`
 in `/etc/orbitbot/orbitbot.env`. All steps, settings, backup and restore are in [Deploy](deploy.md).
+
+`TZ` is the time zone of your routines, for example `TZ=America/New_York`. When the Mac app sets up a server, it takes the one
+of your Mac; an installation by hand starts with `Europe/Berlin`. To change it later, edit that line and run
+`sudo systemctl restart orbitbotd.service`. An update never changes it.
 
 ### With the macOS app
 
@@ -88,6 +92,7 @@ in `/etc/orbitbot/orbitbot.env`. All steps, settings, backup and restore are in 
     see [Directly on this Mac](#directly-on-this-mac). Tested on macOS 27 only.
   - **With a computer of their own** needs at least 8 GB of memory and 30 GB of free storage. The app downloads several GB
     and creates a private Ubuntu 24.04 VM with Lima. OrbitBot runs the server and Docker sandboxes inside that VM.
+    Quitting OrbitBot, or connecting another way, shuts the VM down; running work stops there.
     Tested on macOS 27 only; Lima is built for macOS 26, on older versions it may not start.
 
 On a server and in the VM, the programs and the Linux desktop load in the background while you go through the first steps.
@@ -99,8 +104,8 @@ Sign in to your AI program during setup. While the app is connected, Orbis can r
 and use files on this Mac. To let them also see the screen and click, grant Screen Recording
 and Accessibility when prompted. The OrbitBot menu lets you pause Mac access and view the Mac
 activity log. Pausing also stops the command, file transfer or screen action
-that is running; a program that an already finished command left in the background keeps
-running. The first time an Orbi reaches into an app such as Notes, Reminders or Calendar,
+that is running; quitting OrbitBot does the same. A program that an already finished command
+left in the background keeps running. The first time an Orbi reaches into an app such as Notes, Reminders or Calendar,
 macOS asks whether OrbitBot may. If the connection fails, choose **Try again** or
 **Choose another way** to return to setup.
 
@@ -151,7 +156,8 @@ and signed in as your user.
 ```sh
 git clone https://github.com/cholzborn-cloud/OrbitBot.git orbitbot && cd orbitbot
 cp .env.example .env     # optional, defaults work on loopback
-cargo run --release --locked --bin orbitbotd
+cargo build --release --locked   # builds orbitbotd and botctl, the tool the Orbis talk to the server with
+./target/release/orbitbotd
 ```
 
 Open [http://127.0.0.1:7420](http://127.0.0.1:7420). The browser asks for a password: any user name, and as the password
@@ -166,7 +172,7 @@ the new server. For a remote installation, choose
 **Update server** when offered.
 
 **Back to the version before, directly on this Mac.** Before a new version starts for the first time, OrbitBot copies the
-database to `~/.orbitbot-mac/backup/<old version>_<date>_<time>.sqlite` and keeps the newest copies. What you did after that
+database to `~/.orbitbot-mac/backup/<old version>_<date>_<time>.sqlite` and keeps the newest three copies. What you did after that
 moment is not in it.
 
 1. Quit OrbitBot and wait until its icon is gone from the menu bar.
@@ -192,12 +198,16 @@ sudo ./share/deploy/install-server.sh orbitbot
 sudo systemctl restart orbitbotd.service
 ```
 
-Existing sandboxes use the new image on their next run and keep their data.
+Use the account of the first installation instead of `orbitbot` if you chose another one. The Mac app updates a server
+only as root: if you connect with another user and cannot sign in as root, update it with these commands.
+
+Existing sandboxes use the new image on their next run and keep their data. The daily update of the programs waits
+while an Orbi works or a handoff is open.
 
 ## Uninstall
 
 On the Mac, **OrbitBot → Remove OrbitBot … → Remove permanently** in the menu bar permanently deletes
-the private VM or the folder `.orbitbot-mac`, the Orbis and their data, app settings and cached files. Back up anything
+the private VM or the folder `.orbitbot-mac`, the Orbis and their data, app settings, server keys you pasted (keychain) and cached files. Back up anything
 you need first. Then drag the app from Applications to the Trash. Remote servers remain in place. The app's SSH key is copied to
 `~/.ssh/orbitbot_ed25519`; a file already there is never replaced, the key then gets the next
 free name (`orbitbot_ed25519_2`, …), which OrbitBot tells you.

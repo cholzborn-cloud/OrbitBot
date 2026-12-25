@@ -88,13 +88,13 @@ async fn teach_request(app: &AppState, id: &str, v: &Value) -> Res {
 // ---------------------------------------------------------------- skills
 
 /// `botctl skill draft --json F`: the Orbi's draft of a skill, built from what the user showed.
-/// `{name, description, inputs?: [name], steps: [{intent, hint?, check}], recording?}`.
+/// `{name, title?, description, inputs?: [name], steps: [{intent, hint?, check}], recording?}`.
 async fn skill_draft(
     State(app): State<AppState>,
     Extension(Caller(me)): Extension<Caller>,
     Json(v): Json<Value>,
 ) -> Res {
-    let skill = skill_from_draft(&v)?;
+    let mut skill = skill_from_draft(&v)?;
     // What the user typed in front of the Orbi's browser must never end up in the library.
     if app.vault.mask(&skill.body) != skill.body
         || app.vault.mask(&skill.description) != skill.description
@@ -105,6 +105,15 @@ async fn skill_draft(
         ));
     }
     let dir = app.skills_dir();
+    // The Orbi made the short name from the user's words and left the words out: take them back
+    // from their message.
+    if skill.title.is_none()
+        && !app.in_other_chat(&me)
+        && skills::load(&dir, &skill.name).is_none_or(|old| old.title.is_none())
+        && let Some(message) = app.db.last_message(&me, "user")
+    {
+        skill.title = skills::title_in(&message.text, &skill.name);
+    }
     // The same card an overwrite through `botctl app POST /skills` needs (app_bridge `for_body`).
     if skills::load(&dir, &skill.name).is_some() {
         let risk = Risk::Ask {
@@ -128,7 +137,10 @@ async fn skill_draft(
                 &me,
                 &risk,
                 app.cfg.approval_timeout.min(BOTCTL_WAIT),
-                json!({ "overwrite": true }),
+                json!({
+                    "overwrite": true,
+                    (crate::approval_review::ACTION): { "skill": skill.name, "description": skill.description, "body": skill.body },
+                }),
             )
             .await
         {
@@ -153,7 +165,7 @@ async fn skill_draft(
     if !app.in_other_chat(&me) {
         app.add_card(
             &me,
-            json!({"kind":"line", "icon":"spark", "title":"Fähigkeit gelernt", "text": skill.name}),
+            json!({"kind":"line", "icon":"spark", "title":"Fähigkeit gelernt", "text": skill.title.as_deref().unwrap_or(&skill.name)}),
         )
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
@@ -167,6 +179,7 @@ async fn skill_draft(
 pub fn skill_from_draft(v: &Value) -> Result<skills::Skill, ApiError> {
     let invalid = |message: String| ApiError::bad("skill_invalid", message);
     let name = text_of(v, "name", 40)?;
+    let title = text_of(v, "title", 60).ok();
     if !skills::valid_name(&name) {
         return Err(invalid(
             "Der Name hat 1 bis 40 Kleinbuchstaben, Ziffern oder Bindestriche.".into(),
@@ -223,6 +236,7 @@ pub fn skill_from_draft(v: &Value) -> Result<skills::Skill, ApiError> {
     }
     Ok(skills::Skill {
         name,
+        title,
         description,
         body: body.trim_end().to_string(),
     })
@@ -340,7 +354,9 @@ pub async fn onepassword_login(
     };
     // The user allowed this very card after the Orbi had stopped waiting: that "Erlauben" is
     // good for exactly one fill, so they are not asked twice.
-    let decision = if let Some(id) = late_allowance(app, me, &risk) {
+    // Two entries may carry one title: the item itself is what the card asks about.
+    let whole = json!({ "1password": found.item_id, "vault": found.vault_id, "site": found.site, "url": url });
+    let decision = if let Some(id) = late_allowance(app, me, &risk, &whole) {
         used_allowances().insert(id);
         Some(true)
     } else {
@@ -348,7 +364,7 @@ pub async fn onepassword_login(
             me,
             &risk,
             app.cfg.approval_timeout.min(BOTCTL_WAIT),
-            json!({ "source": "1password" }),
+            json!({ "source": "1password", (crate::approval_review::ACTION): whole }),
         )
         .await
     };
@@ -380,8 +396,8 @@ fn used_allowances() -> std::sync::MutexGuard<'static, std::collections::HashSet
 
 /// The id of an allowed 1Password card for exactly this login that the Orbi was woken with
 /// ("Freigabe N (…) wurde erlaubt") and that has not paid for a fill yet.
-fn late_allowance(app: &AppState, me: &str, risk: &Risk) -> Option<i64> {
-    let Risk::Ask { kind, text, .. } = risk else {
+fn late_allowance(app: &AppState, me: &str, risk: &Risk, whole: &Value) -> Option<i64> {
+    let Risk::Ask { kind, .. } = risk else {
         return None;
     };
     if app.run_origin(me).as_deref() != Some("event") {
@@ -397,7 +413,7 @@ fn late_allowance(app: &AppState, me: &str, risk: &Risk) -> Option<i64> {
     (approval.bot_id == me
         && approval.status == "allowed"
         && approval.kind == *kind
-        && approval.text == *text
+        && app.db.approval_fingerprint(id) == app.card_fingerprint(me, risk, whole).ok()
         && fresh
         && !used_allowances().contains(&id))
     .then_some(id)
@@ -501,6 +517,63 @@ mod tests {
             classify("POST", "/memory/import").unwrap().1,
             Access::Card(RiskReason::Permanent, "Gemeinsames Gedächtnis ändern")
         ));
+    }
+
+    #[tokio::test]
+    async fn a_skill_saved_from_the_chat_keeps_the_name_the_user_typed() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let draft = async |asked: &str, v: Value| {
+            app.db
+                .add_message(&bot.id, "user", asked, None, false, None)
+                .unwrap();
+            let name = skill_draft(
+                State(app.clone()),
+                Extension(Caller(bot.id.clone())),
+                Json(v),
+            )
+            .await
+            .map_err(|e| e.error)
+            .unwrap()
+            .0["name"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let stored = skills::load(&app.skills_dir(), &name).unwrap();
+            (name, stored.title)
+        };
+        let of = |name: &str| json!({"name": name, "description": "d", "steps": [{"intent":"a","check":"b"}]});
+        // The Orbi made the short name itself: the words stand in the user's message.
+        assert_eq!(
+            draft(
+                "Speicher das als Skill „Packliste schreiben“.",
+                of("packliste-schreiben")
+            )
+            .await,
+            (
+                "packliste-schreiben".into(),
+                Some("Packliste schreiben".into())
+            )
+        );
+        // Umlauts spell the same short name.
+        assert_eq!(
+            draft(
+                "Merk dir die Prüfung für Ärzte!",
+                of("pruefung-fuer-aerzte")
+            )
+            .await
+            .1
+            .as_deref(),
+            Some("Prüfung für Ärzte")
+        );
+        let mut titled = of("wochenplan");
+        titled["title"] = json!("Mein Wochenplan!");
+        assert_eq!(
+            draft("ok", titled).await.1.as_deref(),
+            Some("Mein Wochenplan!")
+        );
+        // Words nobody typed give no title.
+        assert_eq!(draft("Lern das", of("morgen-routine")).await.1, None);
     }
 
     #[test]

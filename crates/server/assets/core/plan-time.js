@@ -18,10 +18,10 @@ function spokenTime(message) {
 // ("die Mails von gestern Abend"), so the noun counts only bound to the time words "am", "heute", "jeden", "diesen", "morgen".
 const EVENING = /\b(abends|nachmittags|(?:am|heute|jeden|diesen|morgen)\s+(?:abend|nachmittag)|in the\s+(?:evening|afternoon)|this\s+(?:evening|afternoon)|tonight)\b/i;
 
-/** "08:00" for "um 8 Uhr", "7 pm", "7:45", "halb 8"; "abends", "am Abend" or "in the evening" moves an hour under 12 to the afternoon. */
+/** "08:00" for "um 8 Uhr", "7 pm", "7:45", "8.30 Uhr", "halb 8"; "abends", "am Abend" or "in the evening" moves an hour under 12 to the afternoon. */
 export function planTime(message) {
   const spoken = spokenTime(message);
-  const clock = spoken ? null : /\b([01]?\d|2[0-3])(?::([0-5]\d)\b|(?=\s*(?:uhr|am|pm)\b))(?:\s*(am|pm)\b)?/i.exec(message)
+  const clock = spoken ? null : /\b([01]?\d|2[0-3])(?:(?::|\.(?=[0-5]\d\s*uhr\b))([0-5]\d)\b|(?=\s*(?:uhr|am|pm)\b))(?:\s*(am|pm)\b)?/i.exec(message)
     || /\b(?:um|at)\s+([01]?\d|2[0-3])\b/i.exec(message);
   if (!spoken && !clock) return '';
   // After German "um", "am" is "on" ("um 12 am Freitag" is noon on Friday), not a.m.

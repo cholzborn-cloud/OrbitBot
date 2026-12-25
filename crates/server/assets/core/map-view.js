@@ -11,7 +11,7 @@ import { svg } from './icons.js';
 import { imageSrc, stars } from './blocks.js';
 
 const WORLD = 256, MIN_ZOOM = 2, MAX_ZOOM = 18.5;
-const CARD = { w: 140, h: 132 }, TEXT_CARD = { w: 150, h: 48 }, PIN = 11, GAP = 15;
+const CARD = { w: 140, h: 132 }, TEXT_CARD = { w: 186, h: 48 }, PIN = 11, GAP = 15;
 /** Half the room of a pin with its photo when its place is chosen. The cards of the others keep clear of it from the start. */
 const CHOSEN = 27;
 /** Free space at the edges of a still map; below it leaves room for the credit line. */
@@ -31,6 +31,9 @@ export function worldPoint(x, y, zoom) {
   const n = WORLD * 2 ** zoom;
   return { lat: (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / n))) * 180) / Math.PI, lon: (((x / n) * 360) % 360 + 360) % 360 - 180 };
 }
+
+/** How far `x` lies from `mid` on a world `world` pixels wide, the shorter way round (across the date line too). */
+const across = (x, mid, world) => x - mid - Math.round((x - mid) / world) * world;
 
 /**
  * The view on the way from `a` to `b` (`p` from 0 to 1). The zoom changes evenly around the one point that stays where it
@@ -307,7 +310,8 @@ function wholeOf(spec, w, h, room = FREE) {
   const c = worldPx(all.lat, all.lon, all.z);
   return { ...worldPoint(c.x + (room.right - room.left) / 2, c.y + (room.bottom - room.top) / 2, all.z), z: all.z, sides: all.pins.map(beside) };
 }
-const project = (pins, v, w, h) => { const mid = worldPx(v.lat, v.lon, v.z); return pins.map(p => { const q = worldPx(p.lat, p.lon, v.z); return { ...p, x: q.x - mid.x + w / 2, y: q.y - mid.y + h / 2 }; }); };
+/** The pixel of every pin in the view `v` of a `w` x `h` map. */
+export const project = (pins, v, w, h) => { const mid = worldPx(v.lat, v.lon, v.z); return pins.map(p => { const q = worldPx(p.lat, p.lon, v.z); return { ...p, x: across(q.x, mid.x, WORLD * 2 ** v.z) + w / 2, y: q.y - mid.y + h / 2 }; }); };
 /** Round photo pins (the places `alone`, without a card) that would cover each other stand side by side, so each stays in reach. */
 export function sideBySide(points, alone = points.map(() => true), room = 46) {
   const out = points.map(p => ({ ...p }));
@@ -355,7 +359,7 @@ export function liveMap(el, { from = null, room = () => FREE } = {}) {
     const mid = worldPx(view.lat, view.lon, view.z);
     for (const shot of shots) {
       const p = worldPx(shot.lat, shot.lon, view.z), scale = 2 ** (view.z - shot.z);
-      shot.image.style.transform = `translate(${(p.x - mid.x + w / 2 - shot.w * scale / 2).toFixed(1)}px, ${(p.y - mid.y + h / 2 - shot.h * scale / 2).toFixed(1)}px) scale(${scale.toFixed(4)})`;
+      shot.image.style.transform = `translate(${(across(p.x, mid.x, WORLD * 2 ** view.z) + w / 2 - shot.w * scale / 2).toFixed(1)}px, ${(p.y - mid.y + h / 2 - shot.h * scale / 2).toFixed(1)}px) scale(${scale.toFixed(4)})`;
     }
     arrange(el, withCards(at, sides), chosen);
   };
@@ -453,7 +457,7 @@ export function liveMap(el, { from = null, room = () => FREE } = {}) {
     const step = now => {
       const part = 1 - Math.exp(-Math.min(50, last ? now - last : 16) / 60), c = worldPx(view.lat, view.lon, view.z), g = worldPx(goal.lat, goal.lon, view.z);
       last = now;
-      const near = Math.abs(goal.z - view.z) < .004 && Math.hypot(g.x - c.x, g.y - c.y) < .4;
+      const near = Math.abs(goal.z - view.z) < .004 && Math.hypot(across(g.x, c.x, WORLD * 2 ** view.z), g.y - c.y) < .4;
       show(near ? goal : between(view, goal, part));
       if (near) { halt(); settle(0); } else frame = requestAnimationFrame(step);
     };

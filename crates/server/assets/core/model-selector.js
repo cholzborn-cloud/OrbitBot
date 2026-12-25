@@ -6,7 +6,7 @@
 // Model: { id, name, shortName?, provider?, group?, icon? (16 px SVG markup), badge?, description?,
 //          intelligence? (1-5), speed? (1-5), contextWindow? (tokens), efforts?: [{ id, label,
 //          description?, tone?: 'max' | 'ultra' }], defaultEffort?, isDisabled? }
-import { closeButton, esc } from './ui.js';
+import { closeButton, composing, esc } from './ui.js';
 import { svg } from './icons.js';
 import { t, lang } from './i18n.js';
 import { openPopover, listNavigation, pressStates, isKeyboardModality } from './popover.js';
@@ -418,6 +418,7 @@ export function createModelSelector(options = {}) {
         if (!query) hideDetail(true);
       });
       input.addEventListener('keydown', event => {
+        if (composing(event)) return;
         const list_ = rows(), index = list_.indexOf(active);
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault();

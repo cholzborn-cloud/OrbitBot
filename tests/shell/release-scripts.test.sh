@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regression tests for the release and docs scripts. Runs offline in a throwaway folder.
-# Usage: bash tests/shell/opus-deploy.test.sh
+# Usage: bash tests/shell/release-scripts.test.sh
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -204,7 +204,7 @@ fi
 # is often back before apt gives up), then the app hears a sentence and no text of Docker. A full disk is
 # never tried again.
 parts=$(sed -n '/^state_of()/p; /^disk_full()/p; /^tries=/p; /^log_size()/p; /^this_try()/p' "$repo/share/deploy/install-server.sh")
-for part in online wait_for_internet another_try setup_failed; do parts+=$'\n'$(take "$part"); done
+for part in online wait_for_internet another_try docker_is_ours prune_cache setup_failed; do parts+=$'\n'$(take "$part"); done
 mkdir -p "$net/share/deploy"
 printf 'echo "again $* $ORBITBOT_SETUP_LOGS $ORBITBOT_SETUP_TRIES${ORBITBOT_SETUP_BY_HAND#0}"\n' > "$net/share/deploy/install-server.sh"
 # A step fails: the log ends with $1, $2 MB are free, $3 tries were made, the sites answer from try $4 on.
@@ -212,12 +212,13 @@ failed_step() {
     printf '%s\n' "$1" > "$net/log"
     : > "$net/tries"
     printf '#!/bin/sh\necho x >> "%s/tries"\n[ "$(wc -l < "%s/tries")" -ge %s ]\n' "$net" "$net" "$4" > "$net/bin/timeout"
-    printf '#!/bin/sh\necho "docker $*" >&2\n' > "$net/bin/docker"
-    PATH=$net/bin:$PATH log=$net/log log_from=${5:-0} by_hand=${6:-0} repo=$net service_user=svc step=3 text=T ORBITBOT_SETUP_TRIES=$3 free=$2 \
+    printf '#!/bin/sh\necho "docker $*" >&2\n[ "$1" != run ] || [ -n "$OLD_IMAGE" ]\n' > "$net/bin/docker"
+    chmod +x "$net/bin/docker"
+    PATH=$net/bin:$PATH log=$net/log log_from=${5:-0} by_hand=${6:-0} repo=$net service_user=svc step=3 text=T ORBITBOT_SETUP_TRIES=$3 free=$2 pending=$net/pending \
         bash -euo pipefail -c "$parts"$'\n''
         report() { echo "$1 $2 $3 $4 ${5:-}"; }
         reported() { echo 0.4; }
-        free_mb() { echo "$free"; }
+        free_mb() { echo "$free"; }; docker_free_mb() { echo "$free"; }; image_need_mb() { echo 8000; }
         trap setup_failed ERR
         false' 2>&1 || true
 }
@@ -243,6 +244,15 @@ fi
 check_step 'a full disk fails at once' "$full" "$(failed_step x 100 0 1 | grep -v '^docker')"
 check_step 'also when the build has cleared the space again' "$full" "$(failed_step 'write /x: no space left on device' 9000 0 1)"
 
+export OLD_IMAGE=1
+got=$(failed_step 'write /x: no space left on device' 9000 0 1 | grep -v '^docker')
+unset OLD_IMAGE
+if [[ $got == 'done 4 Fertig 1 Das Update der Programme hat'* || $got == 'done 4 Fertig 1 Für das Update'* ]]; then
+    pass 'install-server: a failed update is no failed server while the old image starts'
+else
+    fail "install-server: a failed update must end as done: $got"
+fi
+
 # The log keeps the try before, whose full disk the user has cleared since.
 before=$'write /x: no space left on device\n'
 check_step 'a full disk of an earlier try counts no more' "$again"$'\nagain svc --background 1 1' \
@@ -264,6 +274,77 @@ got=$(PATH=$net/bin:$PATH log=$net/log bash -euo pipefail -c "$parts"$'\n'"$(tak
 one=$'docker build --progress plain --tag tag dir\nfollow ready 4 0.4'
 check_step 'a build runs three times at most' "$one"$'\nready 4 0.4\n'"$one"$'\nready 4 0.4\n'"$one"$'\nover' "$got"
 
+# The image in use stays until the new one is built and starts, and too little room keeps it.
+images=$work/images
+mkdir -p "$images/bin"
+cat > "$images/bin/docker" <<'SH'
+#!/bin/sh
+echo "$*" >> "$IMAGES/calls"
+case "$*" in
+    "run "*"--entrypoint df"*) printf 'header\nfs 1 1 %s 1%% /\n' "$(($(cat "$IMAGES/free") * 1024))" ;;
+    "run "*) [ ! -e "$IMAGES/broken" ] ;;
+    "image inspect --format {{.Size}}"*) echo 1241640253 ;;
+    "image inspect --format {{.Id}}"*) echo sha256:new ;;
+    "ps -aq "*) printf 'c1\nc2\n' ;;
+    "inspect --format {{.Image}} c1") echo sha256:old ;;
+    "inspect --format {{.Image}} c2") echo sha256:new ;;
+    "history "*) printf '3000000000\n328925696\n' ;;
+    "image ls --quiet"*) echo aaa ;;
+    "image ls --format"*) echo 'orbitbot-sandbox bbb'; [ ! -e "$IMAGES/foreign" ] || echo 'postgres ccc' ;;
+    "ps "*) echo orbitbot-o1 ;;
+    "builder prune -af --max-used-space"*) [ ! -e "$IMAGES/old" ] ;;
+    "builder prune -af --keep-storage"*) [ ! -e "$IMAGES/ancient" ] ;;
+esac
+SH
+printf '#!/bin/sh\nshift\nexec "$@"\n' > "$images/bin/timeout"
+chmod +x "$images/bin/"*
+image_part="$(take prune_cache)"$'\n'"$(take after_build)"$'\n'"$(take drop_old_computers)"$'\n'"$(take docker_is_ours)"$'\n'"$(take docker_free_mb)"$'\n'"$(take image_need_mb)"$'\n'"$(take make_room)"$'\n'"$(take sandbox_image)"
+image_run() { # free MB
+    : > "$images/calls"
+    echo "$1" > "$images/free"
+    IMAGES=$images PATH=$images/bin:$PATH bash -euo pipefail -c "$image_part"$'\n''
+        mark() { echo m; }; build_image() { echo "build $1" >> "$IMAGES/calls"; }
+        image_waits=0; set -o errtrace; trap "echo failed; exit 0" ERR
+        sandbox_image dir 3 T
+        echo "waits $image_waits"' 2>&1 || true
+}
+check_step 'the need comes from the size of the image' 8399 "$(IMAGES=$images PATH=$images/bin:$PATH bash -euo pipefail -c "$image_part"$'\nimage_need_mb')"
+check_step 'with room the image is built' 'waits 0' "$(image_run 9000)"
+check_step 'then a stopped computer of an older image goes; with little room the build cache too' \
+    $'rm c1\nbuilder prune -af' "$(grep -E '^(rm |builder)' "$images/calls" || true)"
+if [[ $(grep -E '^(build|tag) ' "$images/calls") == $'build orbitbot-sandbox:setup-next\ntag orbitbot-sandbox:latest orbitbot-sandbox:previous\ntag orbitbot-sandbox:setup-next orbitbot-sandbox:latest' ]]; then
+    pass 'install-server: the new image gets the name after it started, the old one stays to go back'
+else
+    fail "install-server: the image names are wrong: $(cat "$images/calls")"
+fi
+: > "$images/broken"
+check_step 'an image that does not start is a failure' failed "$(image_run 9000)"
+check_step 'and takes no name' '' "$(grep '^tag' "$images/calls" || true)"
+rm "$images/broken"
+check_step 'without room the old image stays' 'waits 1' "$(image_run 900)"
+check_step 'and nothing is built' '' "$(grep '^build ' "$images/calls" || true)"
+check_step 'after the own cache and the old image are gone' $'builder prune -af\nimage rm orbitbot-sandbox:previous' \
+    "$(grep -E '^(builder|image rm)' "$images/calls" || true)"
+: > "$images/foreign"
+image_run 900 >/dev/null
+check_step 'a cache that others may use stays' 'image rm orbitbot-sandbox:previous' "$(grep -E '^(builder|image rm)' "$images/calls" || true)"
+cache_after() { # built, free MB
+    : > "$images/calls"
+    echo "$2" > "$images/free"
+    IMAGES=$images PATH=$images/bin:$PATH bash -euo pipefail -c "$image_part"$'\n'"mark() { echo m; }; after_build $1" 2>&1 || true
+    grep '^builder' "$images/calls" || true
+}
+rm "$images/foreign"
+capped='builder prune -af --max-used-space 6GB'
+check_step 'with plenty of room the build cache stays up to a size' "$capped" "$(cache_after 1 40000)"
+check_step 'after a failed build it goes' 'builder prune -af' "$(cache_after 0 40000)"
+: > "$images/old"
+check_step 'an older Docker gets the option it knows' "$capped"$'\nbuilder prune -af --keep-storage 6GB' "$(cache_after 1 40000)"
+: > "$images/ancient"
+check_step 'the oldest removes by age' \
+    "$capped"$'\nbuilder prune -af --keep-storage 6GB\nbuilder prune -f --filter until=48h' "$(cache_after 1 40000)"
+rm "$images/old" "$images/ancient"
+
 # apt only warns about a list that did not load; here that is an error, but not for good.
 cat > "$net/bin/apt-get" <<'SH'
 #!/bin/sh
@@ -275,6 +356,18 @@ if [[ $(grep -c 'Error-Mode=any .*Timeout=30.* update$' "$net/apt") == 6 && $(ta
     pass 'install-server: a package list that did not load is tried again'
 else
     fail "install-server: a package list that did not load must be tried again: $(cat "$net/apt")"
+fi
+
+# An apt that was cut off refuses everything until dpkg finished it: also before the background part.
+cut=$work/cut
+mkdir -p "$cut"
+printf 'apt_install() { [[ -e %s/done ]]; }\napt_update() { :; }\ndpkg() { [[ "$*" == *"--configure -a" ]] && : > %s/done; }\n' \
+    "$cut" "$cut" > "$cut/fakes"
+got=$(bash -euo pipefail -c "$(cat "$cut/fakes")"$'\n'"$(take harden_server | sed -n '/apt_install/,/# Automatic/p' | sed '$d')"$'\n''echo installed' 2>&1 || true)
+if [[ $got == installed ]]; then
+    pass 'install-server: an install that was cut off is finished before the firewall'
+else
+    fail "install-server: an install that was cut off must be finished before the firewall: $got"
 fi
 
 # Killed, the script itself can say nothing: systemd asks it with --stopped.
@@ -348,15 +441,149 @@ printf '#!/bin/sh\nshift\nexec "$@"\n' > "$left/bin/timeout"
 printf '#!/bin/sh\necho "0123456789abcdef  -"\n' > "$left/bin/md5sum"
 printf '#!/bin/sh\necho "find $*" >> "$LOG"\n' > "$left/bin/find"
 chmod +x "$left/bin/"*
-LOG=$left/log PATH=$left/bin:$PATH runtime=/opt/orbitbot bash -euo pipefail -c "$(take tidy_leftovers)"$'\n''tidy_leftovers'
+LOG=$left/log PATH=$left/bin:$PATH runtime=/opt/orbitbot bash -euo pipefail -c "$(take mark)"$'\n'"$(take tidy_leftovers)"$'\n''tidy_leftovers'
 if grep -q '^ps -aq --filter name=^orbitbot-query-01234567- --filter status=created' "$left/log" &&
     grep -qx 'rm -f abc' "$left/log" &&
     grep -qx 'image prune -f --filter label=orbitbot.image' "$left/log" &&
-    [[ $(grep -vc '^find /tmp -maxdepth 1 ' "$left/log") == 3 ]]; then
+    grep -qx 'image rm orbitbot-sandbox:setup-next' "$left/log" &&
+    [[ $(grep -vc '^find /tmp -maxdepth 1 ' "$left/log") == 4 ]]; then
     pass 'install-server: a new build removes only what OrbitBot left behind'
 else
     fail "install-server: a new build must remove only what OrbitBot left behind: $(cat "$left/log")"
 fi
+
+# The sentences for the app keep their umlauts, or their translation is not found. LC_ALL=C makes the tr of
+# macOS count bytes, too, like the one of Ubuntu.
+PATH=$ended/bin:$PATH LC_ALL=C service_user=svc status_file=$ended/setup.json by_hand=0 \
+    bash -euo pipefail -c "$(take report)"$'\n''report failed 3 T 0 $'"'"'Prüfe es später "noch\\ein\nmal"'"'"
+check_step 'an error keeps its umlauts and stays valid JSON' 'Prüfe es später nochein mal' \
+    "$(sed -E 's/.*"error":"([^"]*)".*/\1/' "$ended/setup.json")"
+
+# Docker without buildx cannot build the images: the setup adds it also to a Docker that was there before,
+# and a failure to do so is one (tried again), not silence.
+docker_part=$(sed -n "/^    step=2; text='Docker/,/^    systemctl enable --now docker/p" "$repo/share/deploy/install-server.sh")
+with_docker() { # what `docker buildx version` answers, the package apt has
+    BUILDX=$1 HAS=$2 bash -euo pipefail -c '
+        set -o errtrace
+        trap "echo failed" ERR
+        report() { :; }; systemctl() { echo "systemctl $*"; }
+        docker() { [[ "$*" == "buildx version" ]] && return "$BUILDX"; }
+        apt_install() { echo "apt $*"; [[ $1 == "$HAS" ]]; }
+        part() { '"$docker_part"$'\n''}; part' 2>&1 || true
+}
+check_step 'a Docker with buildx stays as it is' 'systemctl enable --now docker.service' "$(with_docker 0 none)"
+check_step 'a Docker without buildx gets it' $'apt docker-buildx\nsystemctl enable --now docker.service' \
+    "$(with_docker 1 docker-buildx)"
+check_step 'also under its other name' $'apt docker-buildx\napt docker-buildx-plugin\nsystemctl enable --now docker.service' \
+    "$(with_docker 1 docker-buildx-plugin)"
+got=$(with_docker 1 none)
+if [[ $got == *failed* && $got != *systemctl* ]]; then
+    pass 'install-server: buildx that cannot be installed is a failure'
+else
+    fail "install-server: buildx that cannot be installed must be a failure: $got"
+fi
+
+# The old names of time zones that browsers send are a package of their own on Ubuntu 24.04 and unknown before.
+packages=$(awk '/^    apt_update$/ { on = 1 } on { print } on && /^$/ { exit }' "$repo/share/deploy/install-server.sh")
+got=$(bash -euo pipefail -c 'apt_update() { :; }; apt_install() { echo "$*"; [[ $1 != tzdata-legacy ]]; }'$'\n'"$packages"$'\n''echo on' 2>&1 || true)
+check_step 'the old time zone names are installed where there are any' $'ca-certificates curl openssh-client\ntzdata-legacy\non' "$got"
+
+# A new settings file gets the time zone of the person, under a name the server knows; an existing one stays.
+zones=$work/zones
+mkdir -p "$zones/info/America" "$zones/info/Asia"
+touch "$zones/info/America/New_York" "$zones/info/Asia/Kolkata"
+printf 'Z Asia/Kolkata 5:30 - IST\nL Asia/Kolkata Asia/Calcutta\nL Asia/Gone Asia/Missing\n' > "$zones/info/tzdata.zi"
+settings=$(sed -n '/^if \[\[ ! -e \$env_file \]\]; then$/,/^fi$/p' "$repo/share/deploy/install-server.sh")
+for case in 'America/New_York|America/New_York' 'Asia/Calcutta|Asia/Kolkata' 'Asia/Missing|Europe/Berlin' \
+    'Mars/Base|Europe/Berlin' 'America|Europe/Berlin' '|Europe/Berlin'; do
+    rm -f "$zones/env"
+    env_file=$zones/env repo=$repo zone=${case%|*} bash -euo pipefail -c "$(take known_zone)"$'\n'"zoneinfo=$zones/info"$'\n''
+        # The sed of macOS wants a suffix after -i.
+        sed() { command sed "$2" "$3" > "$3.new"; mv "$3.new" "$3"; }'$'\n'"$settings" 2> "$zones/said" || true
+    check_step "time zone \"${case%|*}\"" "TZ=${case##*|}" "$(grep '^TZ=' "$zones/env")"
+done
+printf 'TZ=Asia/Tokyo\n' > "$zones/env"
+env_file=$zones/env repo=$repo zone=America/New_York bash -euo pipefail -c "$settings"
+check_step 'an existing settings file keeps its time zone' 'TZ=Asia/Tokyo' "$(cat "$zones/env")"
+for bad in '../etc/passwd' 'A;id' '/etc/passwd' 'a b' ''; do
+    code=0
+    bash "$repo/share/deploy/install-server.sh" svc --tz "$bad" >/dev/null 2>&1 || code=$?
+    check_step "\"$bad\" is no time zone" 2 "$code"
+done
+
+# An update keeps the account the installed service runs as: only that one can read the data. The app always
+# names its own default account, a person at the console hears it before anything changes.
+account=$(sed -n '/^own_user=/,/^fi$/p' "$repo/share/deploy/install-server.sh")
+mkdir -p "$work/units"
+account_after() { # the User= lines of the installed unit, the account asked for, --start or not
+    rm -f "$work/units/orbitbotd.service"
+    [[ -z $1 ]] || printf "[Service]\n$1\nType=simple\n" > "$work/units/orbitbotd.service"
+    units=$work/units service_user=$2 start=$3 bash -euo pipefail -c "$(take fail)"$'\n'"$account"$'\n''echo "$service_user"' 2>/dev/null || true
+}
+check_step 'an update by the app keeps the account of the service' anna "$(account_after User=anna orbitbot 1)"
+check_step 'another account at the console stops the installation' \
+    '::orbitbot-error OrbitBot läuft auf diesem Server mit dem Konto „anna“. Installiere es mit demselben Konto.' \
+    "$(account_after User=anna orbitbot 0)"
+check_step 'the same account goes on' anna "$(account_after User=anna anna 0)"
+check_step 'a new server takes the account asked for' orbitbot "$(account_after '' orbitbot 1)"
+check_step 'a service of root is not taken over' \
+    '::orbitbot-error OrbitBot läuft auf diesem Server mit dem Konto „root“. Installiere es mit demselben Konto.' \
+    "$(account_after User=root orbitbot 1)"
+
+# A full disk stops an update before it changes anything, in words; a new server has its own check.
+update_space=$(sed -n '/^if \[\[ -e \$env_file \]\]/,/^fi$/p' "$repo/share/deploy/install-server.sh")
+space_for_update() {
+    env_file=$1 FREE=$2 prebuilt=${3:-1} bash -euo pipefail -c "$(take fail)"$'\n''free_mb() { echo "$FREE"; }'$'\n'"$update_space"$'\n''echo on' 2>/dev/null || true
+}
+touch "$work/settings"
+check_step 'an update on a full disk says so' \
+    '::orbitbot-error Auf dem Server sind nur 40 MB frei. OrbitBot braucht 1000 MB.' "$(space_for_update "$work/settings" 40)"
+check_step 'an update with some space goes on' on "$(space_for_update "$work/settings" 1000)"
+check_step 'an update built from source needs more' \
+    '::orbitbot-error Auf dem Server sind nur 1500 MB frei. OrbitBot braucht 4000 MB.' "$(space_for_update "$work/settings" 1500 0)"
+check_step 'without settings it is no update' on "$(space_for_update "$work/no-settings" 40)"
+
+# A program that did not fit is not left behind half copied, and the old one stays.
+copy_part=$(sed -n '/^staging=\$(mktemp/,/^trap .* EXIT$/p; /^for binary in /,/^done$/p' "$repo/share/deploy/install-server.sh")
+mkdir -p "$work/bin"
+echo old > "$work/bin/orbitbotd"
+orbitbotd=$work/new/orbitbotd botctl=$work/new/botctl bash -euo pipefail -c '
+    install() { echo half > "${!#}"; return 1; }
+    '"${copy_part//\/usr\/local\/bin/$work/bin}" >/dev/null 2>&1 || true
+check_step 'a copy that was cut off is removed' orbitbotd "$(ls -A "$work/bin")"
+check_step 'and the installed program stays' old "$(cat "$work/bin/orbitbotd")"
+
+# An uninstall in the middle of the setup takes the build folders along, and only those of OrbitBot.
+mkdir -p "$work/tmp/orbitbot-sandbox.Ab12Cd" "$work/tmp/orbitbot-install.Ab12Cd" "$work/tmp/orbitbot-mine" "$work/tmp/other"
+left=$(sed -n '/^find \/tmp /,/|| true$/p' "$repo/share/deploy/uninstall-server.sh")
+left=${left/\/tmp/$work/tmp}
+bash -euo pipefail -c "${left/-user root/-user $(id -un)}"
+check_step 'an uninstall removes left-over build folders' $'orbitbot-mine\nother' "$(ls "$work/tmp")"
+# A build from source belongs to the service account: only its own folders with exactly this name go, not a link.
+mkdir -p "$work/tmp/orbitbot-build.Ab12Cd/target" "$work/tmp/orbitbot-build.of-mine" "$work/kept"
+ln -s "$work/kept" "$work/tmp/orbitbot-build.L1nk00"
+left=$(sed -n '/^# The build from source/,/^fi$/p' "$repo/share/deploy/uninstall-server.sh")
+service_user=$(id -un) bash -euo pipefail -c "${left/\/tmp/$work/tmp}"
+check_step 'also the build of the service account, and nothing else' \
+    $'orbitbot-build.L1nk00\norbitbot-build.of-mine\norbitbot-mine\nother' "$(ls "$work/tmp")"
+
+# Ubuntu starts sshd only with the first connection. Until then its folder is missing and there is nothing to
+# reload: neither may end an installation at the console.
+ssh_part=$(sed -n '/^if \[\[ -d \/etc\/ssh\/sshd_config.d \]\]; then$/,/^fi$/p' "$repo/share/deploy/install-server.sh")
+with_sshd() { # the service that runs, the exit code of the reload
+    ACTIVE=$1 RELOAD=$2 staging=$work bash -euo pipefail -c "$(take reload_sshd)"$'\n''
+        folder=0
+        install() { [[ "$*" != "-d -m 0755 /run/sshd" ]] || folder=1; }
+        sshd() { (( folder )); }
+        fail() { echo "fail $1"; exit 1; }
+        systemctl() {
+            if [[ $1 == is-active ]]; then [[ $3 == "$ACTIVE" ]]; else echo "$*"; return "$RELOAD"; fi
+        }'$'\n'"${ssh_part/-d \/etc\/ssh\/sshd_config.d/-n x}"$'\n''echo on' 2>&1 || true
+}
+check_step 'sshd that has not started yet needs no reload' 'on' "$(with_sshd none 1)"
+check_step 'a running ssh is reloaded' $'reload ssh\non' "$(with_sshd ssh 0)"
+check_step 'or sshd, as it may be called' $'reload sshd\non' "$(with_sshd sshd 0)"
+check_step 'a reload that fails still ends the installation' 'reload ssh' "$(with_sshd ssh 1)"
 
 # --- step7-test-instance.sh: STEP7_VAR with a trailing slash still finds the instance's own
 # containers (it compares mount paths with "$var/"), so `down` removes them.

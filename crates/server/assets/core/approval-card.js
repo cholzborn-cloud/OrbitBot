@@ -13,7 +13,7 @@
 // updates a rendered card in place (no re-render while the user types); mountApprovalCard(root, …)
 // wires all of it for a standalone card (the gallery). The chat (chat.js) wires the same functions
 // into its feed. Risky actions never use this card: they go through `botctl approve` (ADR 12, 16).
-import { closeButton, esc } from './ui.js';
+import { closeButton, composing, esc } from './ui.js';
 import { svg } from './icons.js';
 import { t } from './i18n.js';
 
@@ -110,7 +110,7 @@ export function reduce(questions, state, action) {
 const textOf = element => element?.matches?.('input, textarea, [contenteditable="true"]');
 /** The documented keys → an action, or null. The caller calls preventDefault for a returned action. */
 export function keyAction(event, questions, state) {
-  if (event.isComposing || event.defaultPrevented || state.sent && !event.target.closest?.('.approval-card__step')) return null;
+  if (composing(event) || event.defaultPrevented || state.sent && !event.target.closest?.('.approval-card__step')) return null;
   const question = questions[state.step], target = event.target;
   if (!question) return null;
   const ready = isConfirmation(question) || isAnswered(question, state.value[question.id]);

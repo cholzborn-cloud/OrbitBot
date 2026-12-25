@@ -17,6 +17,10 @@ mod mac;
 mod mission;
 #[path = "botctl/product.rs"]
 mod product;
+#[path = "botctl/routine.rs"]
+mod routine;
+#[path = "botctl/shape.rs"]
+mod shape;
 #[path = "botctl/shop.rs"]
 mod shop;
 #[path = "../text.rs"]
@@ -42,7 +46,7 @@ const HELP: &str = r#"botctl: tools for Orbis.
                                                     at the same time, all asks but the last
   botctl ask --status <N>                           State and answer of delegation N
   botctl delegations                                Your delegations, both directions
-  botctl say "<text>"                               Send one interim chat bubble (at most three per
+  botctl say "<text>"                               Send one interim chat bubble (at most two per
                                                     request; the server holds the rest)
   botctl say --final "<text>"                       Send the result. A second --final replaces the first
                                                     quietly
@@ -101,7 +105,7 @@ const HELP: &str = r#"botctl: tools for Orbis.
                                                     Read versions with `botctl bots`; a stale one fails
   botctl skills                                     List the shared skill library
   botctl skill <name>                               Load one skill's instructions
-  botctl skill draft --json FILE                    Save a skill you built from a taught task (name, description,
+  botctl skill draft --json FILE                    Save a skill you built from a taught task (name, title?, description,
                                                     steps with intent, hint, check; the overwrite card applies)
   botctl teach "<task>"                             Ask the user to show you a task once on the live screen;
                                                     then end your turn (a [teach] turn follows)
@@ -117,13 +121,14 @@ const HELP: &str = r#"botctl: tools for Orbis.
                                                     shop, pictures, rating, offers and data of up to 8 product pages.
                                                     Needed before a products card; `show` then fills it by url
   botctl cart add --url U --name N --price CENT [--qty N] [--variant V] | cart list | cart show
+  botctl cart remove ID | cart qty ID N             Take an item out or change how many (ID from cart list)
                                                     Put an item in the cart (shown to the user), read it, or show its card again
   botctl order create --json FILE                   Ask to buy: the user gets a money card; pay on the screen
   botctl order status ID paid|declined|failed|price_changed|shipped|delivered|problem [--number N] [--tracking CARRIER:NR] [--total CENT]
                                                     Report what you saw; only after the user tapped Fertig
   botctl parcel add CARRIER NUMBER [--order ID]     Track a parcel
   botctl watch add --url U (--below CENT | --available) [--name N]
-                                                    Watch a price or stock; you are woken only on a hit
+                                                    Watch a price (CENT in the shop's currency) or stock; you are woken only on a hit
   botctl history [--search TEXT] [--before ID] [--limit N] [--chat direct|GROUP]
                                                     Search and page through this chat
   botctl log [--limit N]                            Read your dated work log
@@ -156,12 +161,26 @@ const HELP: &str = r#"botctl: tools for Orbis.
                                                     Sign in with a saved login (fills, submits, goes through
                                                     two-step pages). No login saved: the user gets a card with
                                                     e-mail and password (--field totp adds a code field)
-  botctl routine list
+  botctl routine list [--all]                       --all: one line per routine of every Orbi
   botctl routine add "<name>" "<cron>" "<what to do>" [--no-catch-up]
   botctl routine add "<name>" --at "YYYY-MM-DD HH:MM" "<what to do>"
                                                     One-time routine
+                                                    Both take --only-news (writes only when there is something
+                                                    new) or --always (writes after every run: a
+                                                    reminder, a briefing), else the Orbi decides, and
+                                                    --model ID [--program claude|codex] [--effort E]
+                                                    (a model of its own; without it: yours)
+                                                    --check-file FILE: a small shell script that looks
+                                                    before each run. What it prints is the news and
+                                                    starts the run; no output = nothing new, no run.
+                                                    It may remember something in the file "$STATE"
+                                                    --then "NAME: what to do": this Orbi works on with the
+                                                    result; up to 3 times, in order
+  botctl routine check <id>                         Try the script once; nothing is saved
   botctl routine runs <id>                          Last 20 runs with status
   botctl routine update <id> [--name N] [--cron C] [--instruction I] [--pause | --resume]
+                        [--only-news | --always | --if-needed] [--model ID | --model orbi]
+                        [--check-file FILE | --no-check] [--then "NAME: WHAT" | --no-then]
   botctl routine remove <id>
   botctl browser <agent-browser args…>              Headless browser with your own profile
   botctl screen shot [DISPLAY] | displays | click X Y | type TEXT | key K
@@ -263,7 +282,7 @@ impl Reply {
 /// What this `botctl` can do, told to the server with every call: the server only tells an Orbi
 /// to use `say --final` when its sandbox has a `botctl` that knows it (an older image sends no
 /// header at all). Add a word when a new switch matters to the server.
-const FEATURES: &str = "final,step7";
+const FEATURES: &str = "final,step7,botctl512";
 
 /// The request target of `path`: a space, a control character (CR, LF) or a non-ASCII byte in an
 /// id, a name or an app PATH (`botctl skill "my skill"`, `botctl app GET "/x?q=a b"`) would break
@@ -446,11 +465,37 @@ fn api(method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
     let (code, bytes) = reply.bytes()?;
     if (200..300).contains(&code) {
         let body = String::from_utf8_lossy(&bytes).into_owned();
-        Ok(serde_json::from_str(&body).unwrap_or(Value::String(body)))
+        let v = serde_json::from_str(&body).unwrap_or(Value::String(body));
+        match card_stop(&v) {
+            Some(stop) => Err(stop),
+            None => Ok(v),
+        }
     } else {
         Err(failure(code, &bytes))
     }
 }
+
+/// Added when a final answer took the place of the one before.
+const REPLACED: &str = " Das hat deine vorige Antwort ersetzt, sie ist nicht mehr im Chat. Fehlt jetzt etwas daraus, schick alles zusammen noch einmal mit `botctl say --final`.";
+
+const FINAL_SENT: &str = " Das Ergebnis steht im Chat. Ist damit alles erledigt, beende den Turn ohne weiteren Text, auch wenn du aufgefordert wirst, dich zu melden.";
+
+/// The server's answer for a card that is still open or was refused (`{status, message}`, also
+/// with a 2xx code): nothing has happened, so the command fails and a `&&` chain stops there.
+fn card_stop(v: &Value) -> Option<String> {
+    let message = v
+        .as_object()
+        .filter(|o| o.len() == 2)?
+        .get("message")?
+        .as_str()?;
+    match v["status"].as_str()? {
+        "pending" => Some(format!("{NOTHING_DONE} {message}")),
+        "denied" => Some(message.into()),
+        _ => None,
+    }
+}
+
+const NOTHING_DONE: &str = "Noch nichts passiert: Die Karte wartet auf den Nutzer.";
 
 /// `botctl app METHOD PATH [JSON]`: one user route through the bridge. A card that
 /// is still open (`202`) or refused (`403` with a status) exits 1 with the server's sentence.
@@ -480,8 +525,10 @@ fn app_call(args: &[String]) -> Result<(String, u8), String> {
     let (code, bytes) = reply.bytes()?;
     let v: Value = serde_json::from_slice(&bytes)
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
-    if matches!(v["status"].as_str(), Some("pending" | "denied")) && matches!(code, 202 | 403) {
-        return Ok((v["message"].as_str().unwrap_or("").into(), 1));
+    if matches!(code, 202 | 403)
+        && let Some(stop) = card_stop(&v)
+    {
+        return Ok((stop, 1));
     }
     if (200..300).contains(&code) {
         Ok((text(v), 0))
@@ -594,15 +641,6 @@ fn flag(args: &mut Vec<String>, name: &str) -> Option<String> {
     Some(args.remove(i))
 }
 
-/// A value flag left over after `flag` took the others: it was the last word, without its value
-/// (`botctl say --file`). Without this check it would be sent as the text itself.
-fn dangling(args: &[String], names: &[&str]) -> Result<(), String> {
-    match args.iter().find(|a| names.contains(&a.as_str())) {
-        Some(name) => Err(format!("{name} needs a value")),
-        None => Ok(()),
-    }
-}
-
 /// A `--help` or `-h` after the command word and before a `--`, outside the commands that pass
 /// their words on (`browser`, `mac`) or type them as they are (`screen type`, `screen key`).
 /// Words after `--` are never switches of botctl: `secret run db --env V -- psql -h host` runs
@@ -638,6 +676,7 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
     if wants_help(&args) {
         return ok(HELP.into());
     }
+    shape::arrange(&mut args, unknown)?;
     texts::repair(&mut args);
     let first: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
     match first.as_slice() {
@@ -894,11 +933,17 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             let response = api("POST", "/secrets/totp", Some(json!({"name":args[2]})))?;
             ok(response["code"].as_str().unwrap_or("").into())
         }
+        ["routine", "list"] | ["routines", ..] if args.iter().any(|a| a == "--all") => {
+            let list = api("GET", "/routines?all=true", None)?;
+            ok(list["text"].as_str().unwrap_or_default().into())
+        }
         ["routine", "list"] | ["routines", ..] => ok(text(api("GET", "/routines", None)?)),
         ["routine", "add"] => {
             let at = flag(&mut args, "--at");
             let catch_up = !take_switch(&mut args, "--no-catch-up");
-            let body = match (&at, &args[..]) {
+            let mut extra = json!({});
+            routine::fields(&mut args, &mut extra)?;
+            let mut body = match (&at, &args[..]) {
                 (Some(at), [_, _, name, what]) => {
                     json!({ "name": name, "at": at, "instruction": what, "catchUp": catch_up })
                 }
@@ -907,21 +952,20 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
                 }
                 _ => return Err(unknown(&args)),
             };
-            let r = api("POST", "/routines", Some(body))?;
-            ok(format!(
-                "Routine {} angelegt. Nächster Lauf: {}.",
-                r["id"].as_str().unwrap_or("?"),
-                r["nextRunAt"]
-                    .as_i64()
-                    .map(|t| t.to_string())
-                    .unwrap_or_else(|| "keiner".into())
-            ))
+            for (key, value) in extra.as_object().into_iter().flatten() {
+                body[key] = value.clone();
+            }
+            ok(routine::made(&api("POST", "/routines", Some(body))?))
         }
         ["routine", "runs"] if args.len() == 3 => ok(text(api(
             "GET",
             &format!("/routines/{}/runs", args[2]),
             None,
         )?)),
+        ["routine", "check"] if args.len() == 3 => {
+            let path = format!("/routines/{}/check", args[2]);
+            ok(routine::looked(&api("POST", &path, None)?))
+        }
         ["routine", "update"] if args.len() >= 3 => {
             let id = args.remove(2);
             let mut body = json!({});
@@ -930,10 +974,20 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
                     body[key] = json!(v);
                 }
             }
-            if args.iter().any(|a| a == "--pause") {
-                body["enabled"] = json!(false);
-            } else if args.iter().any(|a| a == "--resume") {
-                body["enabled"] = json!(true);
+            let pause = take_switch(&mut args, "--pause");
+            let resume = take_switch(&mut args, "--resume");
+            if pause && resume {
+                return Err("--pause and --resume exclude each other.".into());
+            }
+            if pause || resume {
+                body["enabled"] = json!(resume);
+            }
+            routine::fields(&mut args, &mut body)?;
+            if body.as_object().is_none_or(|fields| fields.is_empty()) {
+                return Err(
+                    "Nothing to change: give --name, --cron, --instruction, --only-news, --always, --if-needed, --model, --check-file, --no-check, --then, --no-then, --pause or --resume."
+                        .into(),
+                );
             }
             ok(text(api("PATCH", &format!("/routines/{id}"), Some(body))?))
         }
@@ -990,7 +1044,6 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             while let Some(path) = flag(&mut args, "--file") {
                 paths.push(path);
             }
-            dangling(&args, &["--file"])?;
             let text = match args.len() {
                 2 => args[1].clone(),
                 1 if !paths.is_empty() => String::new(),
@@ -1015,11 +1068,20 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             if let Some(message) = reply["message"].as_str() {
                 return ok(message.into());
             }
-            ok(if ids.is_empty() {
-                "Gesendet.".into()
+            let mut sent = if ids.is_empty() {
+                "Gesendet.".to_string()
             } else {
                 format!("Gesendet, mit {} Datei(en) im Chat.", ids.len())
-            })
+            };
+            // The server took the place of the earlier final answer: never claim both are there.
+            if reply["replaced"] == true {
+                sent.push_str(REPLACED);
+            }
+            // Claude Code does not count `botctl say` as output and asks for a word afterwards.
+            if is_final {
+                sent.push_str(FINAL_SENT);
+            }
+            ok(sent)
         }
         ["show", ..] => {
             // The result of the request as cards: one or more JSON files (each a card or a list
@@ -1105,6 +1167,10 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
                     "An answer to a mail is always a draft: use `botctl draft --reply-to`.".into(),
                 );
             }
+            // Only a tool sends from an account; without one the account would be dropped.
+            if account.is_some() && tool.is_none() {
+                return Err("--account needs --tool.".into());
+            }
             let mut recipients = Vec::new();
             while let Some(recipient) = flag(&mut args, "--to") {
                 recipients.push(recipient);
@@ -1114,18 +1180,6 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             while let Some(path) = flag(&mut args, "--file") {
                 paths.push(path);
             }
-            dangling(
-                &args,
-                &[
-                    "--channel",
-                    "--subject",
-                    "--tool",
-                    "--account",
-                    "--reply-to",
-                    "--to",
-                    "--file",
-                ],
-            )?;
             let [_, body] = &args[..] else {
                 return Err("send/draft needs one body and at least one --to".into());
             };
@@ -1155,10 +1209,12 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
                     "replyTo": reply_to
                 })),
             )?;
-            ok(response["message"]
-                .as_str()
-                .unwrap_or("Entwurf erstellt.")
-                .into())
+            let message = response["message"].as_str().unwrap_or("Entwurf erstellt.");
+            // `send` that only made a draft card has sent nothing.
+            if !draft_only && response["status"] == "draft" {
+                return Ok((format!("Noch nichts gesendet. {message}"), 1));
+            }
+            ok(message.into())
         }
         ["question", ..] if args.len() == 2 => {
             let mut card: Value =
@@ -1196,7 +1252,6 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             }
             let reason = flag(&mut args, "--reason").ok_or("approve needs --reason")?;
             let said = flag(&mut args, "--said").unwrap_or_default();
-            dangling(&args, &["--reason", "--said"])?;
             let [_, summary] = &args[..] else {
                 return Err("approve needs one summary".into());
             };
@@ -1523,7 +1578,8 @@ fn brain_text(route: &str, v: &Value) -> String {
             if hits.is_empty() {
                 return "Keine Treffer.".into();
             }
-            hits.iter()
+            let mut lines: Vec<String> = hits
+                .iter()
                 .map(|h| {
                     let path = h["path"].as_str().unwrap_or("?");
                     match h["line"].as_u64() {
@@ -1533,8 +1589,11 @@ fn brain_text(route: &str, v: &Value) -> String {
                         None => path.to_string(),
                     }
                 })
-                .collect::<Vec<_>>()
-                .join("\n")
+                .collect();
+            if v["more"] == true {
+                lines.push("Es gibt mehr Treffer, such genauer.".into());
+            }
+            lines.join("\n")
         }
         "/brain/read" => v["text"].as_str().unwrap_or("").to_string(),
         _ => {
@@ -1950,9 +2009,11 @@ mod tests {
             &["orbi", "update", "b1", "--version", "2", "--job", "x"],
             &["orbi", "remove", "b1", "--version", "2"],
             &["routine", "list"],
+            &["routine", "list", "--all"],
             &["routine", "add", "n", "* * * * *", "x"],
             &["routine", "add", "n", "--at", "2030-01-01 09:00", "x"],
             &["routine", "runs", "r1"],
+            &["routine", "check", "r1"],
             &["routine", "update", "r1", "--pause"],
             &["routine", "remove", "r1"],
             &["ask", "Orbi", "hi"],
@@ -2311,6 +2372,22 @@ mod tests {
     }
 
     #[test]
+    fn an_open_or_refused_card_is_a_failure_and_says_that_nothing_happened() {
+        let open = card_stop(&json!({"status":"pending","message":"Warte."})).unwrap();
+        assert!(open.starts_with("Noch nichts passiert"), "{open}");
+        let no = card_stop(&json!({"status":"denied","message":"Abgelehnt."}));
+        assert_eq!(no.as_deref(), Some("Abgelehnt."));
+        for other in [
+            json!({"status":"done","message":"ok"}),
+            json!({"status":"pending","message":"an order","id":1}),
+            json!([1, 2]),
+            json!("text"),
+        ] {
+            assert_eq!(card_stop(&other), None, "{other}");
+        }
+    }
+
+    #[test]
     fn a_batch_comes_from_stdin_and_only_full_consent_exits_with_zero() {
         assert_eq!(batch_input("-", "{}".as_bytes()).unwrap(), "{}");
         assert_eq!(batch_input("{}", "other".as_bytes()).unwrap(), "{}");
@@ -2400,6 +2477,12 @@ mod tests {
         assert_eq!(
             brain_text("/brain/search", &hits),
             "MEMORY.md:12: Urlaub im Mai\nUrlaub.md"
+        );
+        let mut cut = hits.clone();
+        cut["more"] = json!(true);
+        assert!(
+            brain_text("/brain/search", &cut)
+                .ends_with("\nUrlaub.md\nEs gibt mehr Treffer, such genauer.")
         );
         assert_eq!(
             brain_text("/brain/search", &json!({"hits": []})),

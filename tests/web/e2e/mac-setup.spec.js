@@ -15,6 +15,8 @@ async function macSetup(page, { fail = 'Der Server antwortet nicht auf dem angeg
   await page.addInitScript(([message, status]) => {
     window.__TAURI__ = {
       core: { invoke: async (command, args) => {
+        window.calls?.push(args === undefined ? [command] : [command, args]);
+        if (window.answers?.[command]) return window.answers[command](args);
         if (command === 'connect') window.connectedTo = args;
         if (command === 'connection_status') return status;
         // A connect that never answers when the test sets `window.connectHangs`: "Abbrechen" ends it.
@@ -263,6 +265,26 @@ test('straight on this Mac: the setup asks for no server, shows its steps and en
   expect(await page.evaluate(() => window.asked.map(request => request.kind))).toEqual(['native', 'native']);
 });
 
+test('with a computer of their own: a download shows how much is there', async ({ page }) => {
+  await macSetup(page, { status: { nativeAvailable: false } });
+  await page.addInitScript(() => {
+    window.__TAURI__.event.listen = async (name, run) => { if (name === 'server-setup') window.progress = payload => run({ payload }); return () => {}; };
+    const { invoke } = window.__TAURI__.core;
+    window.__TAURI__.core.invoke = async (command, args) => command === 'setup_server' ? new Promise(() => {}) : invoke(command, args);
+  });
+  await page.reload();
+  await page.locator('#start').click();
+  await page.locator('#chooseLocal').click();
+  await page.locator('#localStart').click();
+  await expect(page.locator('#installing')).toBeVisible();
+  await page.evaluate(() => window.progress({ phase: 'connect', text: 'Lima wird geladen (12 MB).' }));
+  await expect(page.locator('#installText')).toHaveText('Lima wird geladen (12 MB).');
+  await page.evaluate(() => window.progress({ phase: 'connect', text: 'Ubuntu wird geladen (340 MB).' }));
+  await expect(page.locator('#installText')).toHaveText('Ubuntu wird geladen (340 MB).');
+  await page.evaluate(() => window.progress({ phase: 'connect', text: 'Ubuntu wird gestartet.' }));
+  await expect(page.locator('#installText')).toHaveText('Der geschützte Bereich startet. Beim ersten Mal lädt er einige GB.');
+});
+
 test('a saved server on this Mac that does not start says so in Mac words, once', async ({ page }) => {
   await macSetup(page, { fail: 'OrbitBot konnte auf diesem Mac nicht starten.', status: { settings: { kind: 'native', target: 'this-mac', remotePort: 7420 }, nativeAvailable: true }, start: '#offline' });
   await expect(page.locator('#offlineTitle')).toHaveText('OrbitBot konnte auf diesem Mac nicht starten');
@@ -277,4 +299,100 @@ test('an app without the server for this Mac only offers the way with a computer
   await expect(page.locator('#local')).toBeHidden();
   await page.locator('#back').click();
   await expect(page.locator('#choose')).toBeVisible();
+});
+
+// After a failed update "Erneut versuchen" goes on with the server of the update.
+const serverA = { target: 'root@203.0.113.10', remotePort: 7420, kind: 'own' };
+const serverB = { target: 'root@198.51.100.20', remotePort: 7420, kind: 'own' };
+
+/** Chooses server B, whose update then fails: before the installer ran, or `after` it, at the connection. */
+async function failedUpdate(page, after) {
+  await page.evaluate(([pending, after]) => {
+    window.answers = {
+      setup_server: ({ request }) => {
+        if (request.kind === 'local') throw 'Lima meldet keinen SSH-Port.';
+        window.pending = pending;
+        throw 'Server aktualisieren';
+      },
+      update_server: () => {
+        if (!after) throw 'Das Hochladen hat nicht geklappt (Broken pipe).';
+        window.pending = null; // `connect_checked` clears it before the tunnel starts
+        throw 'SSH-Verbindung fehlgeschlagen: Broken pipe';
+      },
+      connection_status: () => ({ settings: null, pendingUpdate: window.pending }),
+    };
+  }, [serverB, after]);
+  await page.locator('#chooseExisting').click();
+  await page.locator('#host').fill('198.51.100.20');
+  await page.locator('#provisionButton').click();
+  await page.locator('#updateServer').click();
+  await expect(page.locator('#retry')).toBeVisible();
+  await page.evaluate(() => { window.calls = []; });
+  await page.locator('#retry').click();
+  await expect(page.locator('#offline')).toBeVisible();
+}
+
+for (const [name, status, before] of [
+  ['with another server saved', { settings: serverA }, async page => { await page.locator('#other').click(); }],
+  ['with no server saved', {}, async page => { await page.locator('#start').click(); }],
+  ['after a try on this Mac', {}, async page => {
+    await page.locator('#start').click();
+    await page.locator('#chooseLocal').click();
+    await page.locator('#chooseVm').click();
+    await page.locator('#localStart').click();
+    await page.locator('#other').click();
+  }],
+]) for (const after of [false, true]) {
+  test(`Retry stays with the server whose ${after ? 'connection after the update' : 'update'} failed, ${name}`, async ({ page }) => {
+    await macSetup(page, { status, start: status.settings ? '#offline' : '#welcome' });
+    await before(page);
+    await failedUpdate(page, after);
+    expect(await page.evaluate(() => window.calls)).toEqual([['connect', { target: serverB.target, remotePort: 7420 }]]);
+  });
+}
+
+const changedKey = `SSH-Verbindung fehlgeschlagen: @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @
+IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!
+Host key verification failed.`;
+const unknownKey = 'SSH-Verbindung fehlgeschlagen: No ED25519 host key is known for srv and you have requested strict checking.\nHost key verification failed.';
+for (const [locale, changed, unknown] of [
+  ['de-DE', /^Der Server hat sich verändert\. .*„Neuer Server“.*„Mein Server“/, /^Dein Mac kennt diesen Server noch nicht\. .*„Mein Server“/],
+  ['en-US', /^The server has changed\. .*“New server”.*“My server”/, /^Your Mac does not know this server yet\. .*“My server”/],
+]) test.describe(locale, () => {
+  test.use({ locale });
+  for (const [name, fail, text] of [['changed', changedKey, changed], ['is still unknown', unknownKey, unknown]]) {
+    test(`a host key that ${name} is explained with a way out`, async ({ page }) => {
+      await macSetup(page, { status: { settings: serverA }, start: '#offline', fail });
+      await expect(page.locator('#offlineReason')).toHaveText(text);
+    });
+  }
+});
+
+// The same rule as in the app's screens: the second click of a double click presses nothing that just came in.
+test('a double click goes one step: a screen that just came in takes no click', async ({ page }) => {
+  await macSetup(page);
+  await page.locator('#start').click();
+  await page.locator('#chooseExisting').click();
+  await page.locator('#sshAlias').click();
+  await page.locator('#target').fill('name@203.0.113.10');
+  await page.evaluate(() => { window.calls = []; });
+  // Back to the choice, with the second click where "Mein Server" comes in.
+  const target = await page.locator('#back').boundingBox();
+  await page.evaluate(() => {
+    document.querySelector('#back').addEventListener('click', () => {
+      const button = document.createElement('button');
+      button.id = 'late';
+      button.textContent = 'x';
+      const box = document.querySelector('#back').getBoundingClientRect();
+      button.style.cssText = `position:fixed;left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px;z-index:99`;
+      button.addEventListener('click', () => { window.lateClicked = true; });
+      document.body.append(button);
+    }, { once: true });
+  });
+  await page.mouse.dblclick(target.x + target.width / 2, target.y + target.height / 2);
+  await expect(page.locator('#late')).toBeVisible();
+  expect(await page.evaluate(() => window.lateClicked)).toBeUndefined();
+  await page.locator('#late').click();
+  expect(await page.evaluate(() => window.lateClicked)).toBe(true);
 });

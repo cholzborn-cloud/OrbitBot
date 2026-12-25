@@ -11,7 +11,7 @@
 import { lang, t } from './i18n.js';
 import { svg } from './icons.js';
 import { isKeyboardModality, listNavigation, openPopover, pressStates } from './popover.js';
-import { esc } from './ui.js';
+import { esc, searchField } from './ui.js';
 
 /** HeroUI's default indicator, ChevronsExpandVertical (Gravity UI icons, MIT): two chevrons at the top and bottom edge. */
 export const chevronsUpDown = (size = 12, className = '') => {
@@ -60,6 +60,7 @@ export class SelectElement extends HTMLElement {
     this.#options = options.map(option => ({
       value: option.getAttribute('value') ?? option.textContent,
       label: option.textContent,
+      ...(option.dataset.search ? { search: option.dataset.search } : {}),
       ...(option.dataset.description ? { description: option.dataset.description } : {}),
       ...(option.hasAttribute('disabled') ? { disabled: true } : {}),
     }));
@@ -266,15 +267,69 @@ export class SelectElement extends HTMLElement {
     this.#popover.update();
     this.#trigger.setAttribute('aria-controls', list.id);
     for (const element of [this, this.#trigger, this.#indicator]) if (element) element.dataset.open = 'true';
-    this.#nav = listNavigation(list, { itemSelector: '.list-box-item', onAction: (item, event) => this.#pick(item, event) });
+    this.#nav = listNavigation(list, { itemSelector: '.list-box-item', focusOnHover: !this.hasAttribute('search'), onAction: (item, event) => this.#pick(item, event) });
     // Tab: close and put focus back on the trigger before the browser's own Tab step, so it continues from there.
     this.#onListKey = event => { if (event.key === 'Tab' && !event.defaultPrevented) this.close(); };
     list.addEventListener('keydown', this.#onListKey);
+    if (this.hasAttribute('search')) {
+      this.#addSearch(list);
+      return;
+    }
     const keyboard = isKeyboardModality();
     const rows = [...list.querySelectorAll('.list-box-item:not([data-disabled="true"])')];
     if (focus === 'last') this.#nav.focus(rows.at(-1), keyboard);
     else if (focus === 'first') this.#nav.focus(rows[0], keyboard);
     else this.#nav.focusFirst(keyboard);
+  }
+
+  #addSearch(list) {
+    const pop = this.#popover;
+    const matches = () => [...list.querySelectorAll('[role="option"]:not([hidden], [data-disabled="true"])')];
+    const empty = document.createElement('div');
+    empty.className = 'select__empty';
+    empty.setAttribute('role', 'status');
+    empty.hidden = true;
+    empty.textContent = t('Keine Treffer', 'No results');
+    const field = searchField({
+      placeholder: this.getAttribute('search'),
+      onInput: value => {
+        const query = value.trim().toLocaleLowerCase();
+        for (const row of list.children) {
+          const option = this.#options[row.dataset.index];
+          row.hidden = ![option.label, option.value, option.search].some(text => text?.toLocaleLowerCase().includes(query));
+        }
+        empty.hidden = !!matches().length;
+        pop.update();
+      },
+    });
+    const input = field.querySelector('input');
+    input.setAttribute('aria-controls', list.id);
+    field.querySelector('button').tabIndex = -1;
+    field.addEventListener('keydown', event => {
+      if (event.isComposing) return;
+      if (event.key === 'Tab') { this.close(); return; }
+      const rows = matches();
+      if (!rows.length) return;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        this.#nav.focus(event.key === 'ArrowDown' ? rows[0] : rows.at(-1), true);
+      } else if (event.key === 'Enter' && event.target === input && input.value.trim()) {
+        event.preventDefault();
+        this.#pick(rows[0], event);
+      }
+    });
+    list.addEventListener('keydown', event => {
+      if (event.key === 'ArrowUp' && event.target === matches()[0]) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        input.focus();
+      }
+    }, true);
+    pop.el.classList.add('select__popover--search');
+    list.before(field);
+    list.after(empty);
+    pop.update();
+    input.focus({ preventScroll: true });
   }
 
   /** Closes the list; focus returns to the trigger unless `restoreFocus` is false. */
@@ -329,7 +384,7 @@ export class SelectElement extends HTMLElement {
       this.open(key === 'ArrowUp' && !this.#values.length ? 'last' : 'selected');
       return;
     }
-    if (this.multiple) return;
+    if (this.multiple || this.hasAttribute('search')) return;
     const enabled = this.#options.filter(option => !option.disabled);
     if (!enabled.length) return;
     const index = enabled.findIndex(option => option.value === this.#values[0]);
@@ -383,14 +438,14 @@ class CellSelectElement extends SelectElement {
 if (!customElements.get('orbit-cell-select')) customElements.define('orbit-cell-select', CellSelectElement);
 
 /** Shared markup builder of both selects (attributes are escaped, options become <option> children). */
-export function selectMarkup(tag, { id = '', options = [], value = '', label = '', cellLabel = '', className = '', disabled = false, variant = '', placeholder = '', placement = '', multiple = false, invalid = false, name = '' } = {}) {
+export function selectMarkup(tag, { id = '', options = [], value = '', label = '', cellLabel = '', className = '', disabled = false, variant = '', placeholder = '', placement = '', search = '', multiple = false, invalid = false, name = '' } = {}) {
   const chosen = new Set((Array.isArray(value) ? value : [value]).map(String));
   const attrs = [
     id && `id="${esc(id)}"`, className && `class="${esc(className)}"`, label && `label="${esc(label)}"`, cellLabel && `cell-label="${esc(cellLabel)}"`,
     variant && `variant="${esc(variant)}"`, placeholder && `placeholder="${esc(placeholder)}"`, placement && `placement="${esc(placement)}"`,
-    multiple && 'selection-mode="multiple"', disabled && 'disabled', invalid && 'invalid', name && `name="${esc(name)}"`,
+    search && `search="${esc(search)}"`, multiple && 'selection-mode="multiple"', disabled && 'disabled', invalid && 'invalid', name && `name="${esc(name)}"`,
   ].filter(Boolean).join(' ');
-  const rows = options.map(normalizeOption).map(option => `<option value="${esc(option.value)}"${chosen.has(option.value) ? ' selected' : ''}${option.description ? ` data-description="${esc(option.description)}"` : ''}${option.disabled ? ' disabled' : ''}>${esc(option.label)}</option>`).join('');
+  const rows = options.map(normalizeOption).map(option => `<option value="${esc(option.value)}"${chosen.has(option.value) ? ' selected' : ''}${option.search ? ` data-search="${esc(option.search)}"` : ''}${option.description ? ` data-description="${esc(option.description)}"` : ''}${option.disabled ? ' disabled' : ''}>${esc(option.label)}</option>`).join('');
   return `<${tag}${attrs ? ` ${attrs}` : ''}>${rows}</${tag}>`;
 }
 
@@ -408,7 +463,7 @@ export function buildSelect(tag, options = {}) {
 /**
  * Markup of a cell select for templates. Options as in dropdownHtml(): id, options, value, label (accessible name),
  * className, disabled; plus cellLabel (visible leading text), variant ('default' | 'secondary'), placeholder,
- * placement ('bottom end' default, e.g. 'top start'), multiple, invalid, name (form field: hidden inputs carry the value).
+ * placement (default bottom end), search (placeholder), multiple, invalid, name (form field: hidden inputs carry the value).
  */
 export const cellSelectHtml = (options = {}) => selectMarkup('orbit-cell-select', options);
 

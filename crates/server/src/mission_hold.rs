@@ -134,7 +134,7 @@ impl App {
     }
 
     /// The provider's usage limit holds this Orbi.
-    fn limited(&self, bot_id: &str) -> bool {
+    pub(crate) fn limited(&self, bot_id: &str) -> bool {
         self.state()
             .get(bot_id)
             .and_then(|state| state.limited_until)
@@ -154,15 +154,18 @@ impl App {
             })
     }
 
-    /// A pause, a usage limit or the setup of a new server holds work of `bot_id` that would run later.
+    /// A pause, a usage limit, the setup of a new server or the wait for a free run slot holds
+    /// work of `bot_id` that would run later.
     fn holds_work(&self, bot_id: &str) -> bool {
-        self.state()
-            .get(bot_id)
-            .is_some_and(|state| state.holds_work() || state.setup_wait)
+        self.state().get(bot_id).is_some_and(|state| {
+            state.holds_work()
+                || state.setup_wait
+                || state.shows_slot_wait() && state.queue.iter().any(|m| m.role == "user")
+        })
     }
 
-    /// "Stopp" typed while a turn of the user runs in the direct chat of `bot_id`, or while a
-    /// pause or a usage limit holds work of the Orbi: saved as a done
+    /// "Stopp" typed while a turn of the user runs in the direct chat of `bot_id`, or while
+    /// work of the Orbi waits (`holds_work`): saved as a done
     /// message and handled like the stop button (the run ends, queued turns and the Orbi's
     /// delegations are cancelled). `None` when it is no stop request or nothing runs or waits: then it is
     /// an ordinary message. The caller holds `chat_ops`: everything is saved and signalled under

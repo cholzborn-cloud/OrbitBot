@@ -43,7 +43,7 @@ export function loadChatMissions(key) {
       // Offline the connection banner already explains it.
       if (inflight.get(key) === request && store.get().connected) {
         console.warn('missions', key, error);
-        toast(t('Die Aufträge dieses Chats konnten nicht geladen werden. Öffne den Chat noch einmal.', 'The jobs of this chat could not be loaded. Open the chat again.'), true);
+        toast(t('Die Aufträge dieses Chats konnten nicht geladen werden. Öffne den Chat noch einmal.', 'The tasks of this chat could not be loaded. Open the chat again.'), true);
       }
     })
     .finally(() => { if (inflight.get(key) === request) inflight.delete(key); })

@@ -8,16 +8,18 @@ const rust = name => Object.entries(sources).find(([file]) => file.endsWith(`/${
 const withoutTests = raw => raw.split('#[cfg(test)]')[0];
 const RUNNER = ['runner', 'approval_cards', 'delegation', 'group_run']; // runner.rs and the child modules that hold parts of it
 const sample = text => text.replace(/\{when\}/g, 'um 10:00').replace(/\{mins\}/g, '5').replace(/\{\w*\}/g, 'x');
-const GERMAN = /[äöüß]|\b(der|die|das|nicht|ist|und|ein|eine|dich|dir|deine|deinen|einen|einem|einer|im|an)\b/i;
+const GERMAN = /[äöüß]|\b(der|die|das|nicht|ist|und|ein|eine|dich|dir|deine|deinen|deinem|einen|einem|einer|im|an)\b/i;
 
 let english;
 let german;
 let englishError;
+let englishPair;
 beforeAll(async () => {
   vi.resetModules();
   await inEnglish(async () => {
     english = await import('../../../crates/server/assets/core/i18n.js');
     englishError = (await import('../../../crates/server/assets/core/ui.js')).germanError;
+    englishPair = await import('../../../crates/server/assets/pair-items.js');
   });
   vi.resetModules();
   german = await import('../../../crates/server/assets/core/i18n.js?german'); // its own module: the language is read once at load
@@ -108,11 +110,11 @@ describe('the sentences on an approval card', () => {
   // Every sentence the checks write (crates/approvals) is read from their source: a new one without English fails here.
   const files = import.meta.glob(['../../../crates/approvals/src/*.rs', '!../../../crates/approvals/src/*tests*.rs'], { query: '?raw', import: 'default', eager: true });
   const code = Object.entries(files).map(([file, raw]) => [file.split('/').at(-1), withoutTests(raw).replace(/^\s*\/\/.*$/gm, '')]);
-  // Not a sentence on a card: why a step runs only alone (for the Orbi), and a hint below hidden values.
-  const ELSEWHERE = ['OrbitBot bedient nur der Nutzer', 'Dialog des Systems', 'Feld für Passwort, Code oder Karte', 'Return kann senden oder bestätigen', 'Zugangsdaten werden nicht angezeigt. Prüfe, welchem Dienst du den Zugriff erlaubst.'];
+  // Not a sentence on a card: why a step runs only alone (for the Orbi).
+  const ELSEWHERE = ['OrbitBot bedient nur der Nutzer', 'Dialog des Systems', 'Feld für Passwort, Code oder Karte', 'Return kann senden oder bestätigen'];
   const cards = () => [...new Set(code.flatMap(([, raw]) => [...raw.matchAll(/"([A-ZÄÖÜ][^"\\\n]* [^"\\\n]*)"/g)].map(match => match[1])))]
     .filter(line => (GERMAN.test(line) || /^\S+t /.test(line)) && !ELSEWHERE.includes(line) && !line.startsWith('Das läuft ohne'))
-    .map(line => line.replace('Liest private Daten ({}){}{how}', 'Liest private Daten (Kontakte): x').replace('{name}“ {text}', 'x“ löscht').replace('{}. Das', 'Öffnet etwas auf deinem Mac. Das').replace(/\{\w*\}/g, 'x'));
+    .map(line => line.replace('Liest private Daten ({}){}{how}', 'Liest private Daten (Kontakte): x').replace('Schickt {what}{from}{names} an {to}', 'Schickt Zugangsdaten von deinem Mac (.env) an fremd.example').replace('auf deinem Mac ({labels}){how}', 'auf deinem Mac (SSH-Schlüssel): x').replace('{name}“ {text}', 'x“ löscht').replace('{}. Das', 'Öffnet etwas auf deinem Mac. Das').replace(/\{\w*\}/g, 'x'));
   const ways = () => code.find(([file]) => file === 'escape.rs')[1];
 
   it('are all there in English', () => {
@@ -154,9 +156,97 @@ describe('the sentences on an approval card', () => {
     expect(titles.filter(title => english.serverText(title) === title)).toEqual([]);
   });
 
+  it('what sends a message without a named button, also with the purpose behind it', () => {
+    const line = what => `Sendet oder postet in deinem Namen: ${what}`;
+    expect(english.serverText(line('Eingabe bestätigen'))).toBe('Sends or posts in your name: Confirm the input');
+    expect(english.serverText(line('Text mit Zeilenumbruch (Reply to Anna)'))).toBe('Sends or posts in your name: Text with a line break (Reply to Anna)');
+    expect(english.serverText(line('Tastenkürzel zum Senden (Reply to Anna)'))).toBe('Sends or posts in your name: Keyboard shortcut for sending (Reply to Anna)');
+    // A button's own name and other text stay as they are.
+    expect(english.serverText(line('„Eingabe bestätigen“ (Reply)'))).toBe('Sends or posts in your name: „Eingabe bestätigen“ (Reply)');
+    expect(english.serverText('Sendet in deinem Namen: Eingabe bestätigen')).toBe('Sends in your name: Eingabe bestätigen');
+    expect(german.serverText(line('Eingabe bestätigen (Antwort)'))).toBe(line('Eingabe bestätigen (Antwort)'));
+  });
+
   it('keep whom it goes to', () => {
     expect(english.serverText('Sendet eine Nachricht in deinem Namen an a@b.de')).toBe('Sends a message in your name to a@b.de');
     expect(english.serverText('Liest private Daten (Kontakte, Fotos): sqlite3 x')).toBe('Reads private data (contacts, photos): sqlite3 x');
+    // Every kind of login details has an English name (crates/approvals/src/private/logins.rs).
+    const logins = Object.values(import.meta.glob('../../../crates/approvals/src/private/logins.rs', { query: '?raw', import: 'default', eager: true }))[0];
+    const labels = [...logins.matchAll(/kind\(\s*"\w+",\s*"([^"]+)"/g)].map(match => match[1]);
+    expect(labels).toHaveLength(4);
+    for (const label of labels) expect(english.serverText(`Liest Zugangsdaten auf deinem Mac (${label}): cat x`)).not.toContain(label);
+    expect(english.serverText('Schickt Zugangsdaten (shop/.env) an 172.17.0.1:18620')).toBe('Sends login details (shop/.env) to 172.17.0.1:18620');
+    expect(english.serverText('Schickt Zugangsdaten von deinem Mac (SSH-Schlüssel) an einen anderen Rechner')).toBe('Sends login details from your Mac (SSH keys) to another computer');
+    expect(english.serverText('Schickt private Daten von deinem Mac (Kontakte) an fremd.example')).toBe('Sends private data from your Mac (contacts) to fremd.example');
+    // Cards of an older version.
+    expect(english.serverText('Schickt Zugangsdaten von deinem Mac (.env-Datei) an einen anderen Rechner: scp x')).toBe('Sends login details from your Mac (.env file) to another computer: scp x');
+    expect(english.serverText('Schickt private Daten von deinem Mac (Kontakte) an einen anderen Rechner: scp x')).toBe('Sends private data from your Mac (contacts) to another computer: scp x');
+    expect(english.serverText('Liest Zugangsdaten auf deinem Mac (SSH-Schlüssel, .env-Datei): cat x')).toBe('Reads login details on your Mac (SSH keys, .env file): cat x');
+  });
+});
+
+describe('the status lines of a payment', () => {
+  const shop = import.meta.glob('../../../crates/server/src/shop/pay_{b,c,own}.rs', { query: '?raw', import: 'default', eager: true });
+  const code = Object.values(shop).map(raw => raw.split('mod tests {')[0].replace(/\\\n\s*/g, '')).join('\n');
+  const literals = (pattern, keep = () => true) => [...new Set([...code.matchAll(pattern)].flatMap(call => [...call[1].matchAll(/"([^"]+)"/g)].map(match => match[1])).filter(keep))];
+  const filled = line => line.replace('statt {}', 'statt 20,00 €').replace('verlangt {}', 'verlangt 25,00 €').replace('Gekauft für {}', 'Gekauft für 12,90 €').replace('{why}', 'Die Kasse hat sich geändert.').replace(/\{\w*\}/g, 'shop.example');
+  const isGerman = line => /[äöüß]|\b(?:Kasse|Bezahl|Karte|Shop fragt|nicht|bitte)\b/i.test(line);
+  const sentence = line => / /.test(line) && /^[A-ZÄÖÜ{]/.test(line);
+  const reasons = () => [...literals(/(?:on_screen|to_screen|fall_back|Before::Screen)\(([\s\S]*?)\)[;,)]/g, line => /^[A-ZÄÖÜ].* .*\.$/.test(line)), ...literals(/fn from_vault\(([\s\S]*?)\n {4}\}/g, line => /\.$/.test(line))].map(filled);
+
+  it('say why the user pays, in English', () => {
+    expect(reasons().length).toBeGreaterThan(22);
+    for (const reason of reasons()) {
+      for (const line of [`${reason} Bezahl bitte selbst auf dem Bildschirm.`, `Der Kauf bei shop.example läuft nicht allein: ${reason} Du bekommst eine neue Bezahlkarte.`]) {
+        expect(isGerman(english.serverText(line)), english.serverText(line)).toBe(false);
+        expect(german.serverText(line)).toBe(line);
+      }
+    }
+    expect(english.serverText('Der Kauf bei shop.example läuft nicht allein: Die Kasse verlangt 25,00 € statt 20,00 €. Du bekommst eine neue Bezahlkarte.')).toBe('The purchase at shop.example does not run by itself: The checkout asks for 25,00 € instead of 20,00 €. You get a new pay card.');
+  });
+
+  it('and every other title and text', () => {
+    const lines = literals(/\bline\(\n([\s\S]*?)\n\s*\);/g, sentence).map(filled);
+    expect(lines.length).toBeGreaterThan(12);
+    expect(lines.filter(line => isGerman(english.serverText(line)))).toEqual([]);
+    expect(english.serverText('shop.example, Bestellung Nr. A-17')).toBe('shop.example, order no. A-17');
+    expect(english.serverText('Neue Schuhe: Jetzt 12,90 €')).toBe('Neue Schuhe: now 12,90 €');
+    expect(english.serverText('Neue Schuhe: Wieder da')).toBe('Neue Schuhe: back in stock');
+  });
+});
+
+describe('single server lines a person acts on', () => {
+  it('the warning about a sign-in page that does not belong to the 1Password item', () => {
+    const warning = own => `Achtung: Der Eintrag „GitHub“ ${own}, die Seite ist aber githud.com. Trotzdem mit dem Login aus 1Password anmelden?`;
+    expect(english.serverText(warning('gehört zu github.com'))).toBe('Warning: The item “GitHub” belongs to github.com, but the page is githud.com. Sign in with the login from 1Password anyway?');
+    expect(english.serverText(warning('gehört zu github.com, gist.github.com'))).toContain('belongs to github.com, gist.github.com, but the page is githud.com.');
+    expect(english.serverText(warning('hat in 1Password keine Website'))).toBe('Warning: The item “GitHub” has no website in 1Password, and the page is githud.com. Sign in with the login from 1Password anyway?');
+    const rust = Object.values(import.meta.glob('../../../crates/server/src/onepassword.rs', { query: '?raw', import: 'default', eager: true }))[0];
+    expect(rust).toContain('Achtung: Der Eintrag „{}“ {own}, die Seite ist aber {domain}. Trotzdem mit dem Login aus 1Password anmelden?');
+  });
+
+  it('the pair page says in English why a handoff ended without an answer', () => {
+    const rust = Object.values(import.meta.glob('../../../crates/server/src/chat/handoff.rs', { query: '?raw', import: 'default', eager: true }))[0];
+    const reasons = [...withoutTests(rust).matchAll(/format!\("\{to_name\} ([^"]+)"\)/g)].map(m => `Research Buddy ${m[1]}`).concat('Research Buddy wurde gelöscht.');
+    expect(reasons.map(english.serverText)).toEqual(['Research Buddy answered without text.', 'Research Buddy failed.', 'Research Buddy was stopped.', 'Research Buddy did not answer in time.', 'Research Buddy was deleted.']);
+    const html = englishPair.pairHtml([{ id: 1, fromBot: 'a', toBot: 'b', brief: 'x', reply: null, state: 'quiet', reason: 'Mira hat ohne Text geantwortet.', createdAt: 0, finishedAt: 1, notes: [], approval: null }], { nameOf: () => 'Mira' });
+    expect(html).toContain('Mira answered without text.');
+  });
+
+  it('why some mails of a full routine are not handled', () => {
+    const rust = Object.values(import.meta.glob('../../../crates/server/src/mail/ingest.rs', { query: '?raw', import: 'default', eager: true }))[0];
+    const [, title, text] = withoutTests(rust).match(/"cap",\s*"([^"]+)",\s*format!\("([^"]+)"\)/);
+    expect(english.serverText(title)).toBe('Emails skipped');
+    expect(english.serverText(text.replace('{name}', 'Receipts'))).toBe('Receipts: Too many emails at once. Some will not be handled.');
+    // lines an older version already wrote into the chat
+    expect(english.serverText('Receipts: zu viele Mails auf einmal, einige warten nicht.')).toBe('Receipts: Too many emails at once. Some will not be handled.');
+  });
+
+  it('why a mail to oneself starts no routine', () => {
+    const rust = Object.values(import.meta.glob('../../../crates/server/src/mail/ingest.rs', { query: '?raw', import: 'default', eager: true }))[0];
+    const [, title, text] = withoutTests(rust).match(/"own",\s*"([^"]+)",\s*format!\("([^"]+)"\)/);
+    expect(english.serverText(title)).toBe('Skipped your own email');
+    expect(english.serverText(text.replace('{name}', 'Receipts'))).toBe('Receipts: emails from yourself do not count, test from another address.');
   });
 });
 

@@ -490,7 +490,7 @@ impl App {
                 login.site
             ));
         }
-        Ok(login_answer(&end, &login.title))
+        Ok(login_answer(&end, &login.title, self.pc.has_live_screen()))
     }
 
     /// Called after the token was saved through its secure form: runs the status check, shows the

@@ -102,12 +102,15 @@ function renderAll() {
     // The page owns the inline setup, outside the store's frequent repaints.
     const own = S.list.filter(plugin => plugin.custom);
     const rows = own.map(plugin => row(plugin, t('Eigene Verbindung', 'Own connection'), connectControl(plugin))).join('');
-    return rows ? section(t('Eigene MCP', 'Custom MCP'), `<div class="card">${rows}</div>`, 'data-anchor="plugins"') : '';
+    return rows ? section(t('Eigene MCP-Server', 'Your MCP servers'), `<div class="card">${rows}</div>`, 'data-anchor="plugins"') : '';
   }
+  const more = S.nextCursor ? `<button type="button" class="btn pl-more" data-action="more" ${S.loadingMore ? 'disabled' : ''}>${S.loadingMore ? `${spinner}${t('Wird geladen …', 'Loading …')}` : t('Mehr laden', 'Load more')}</button>` : '';
   let body;
   if (S.loading && !S.list.length) body = isWaiting(t('Plugins werden geladen …', 'Loading plugins …'));
   else if (S.error) body = errorBand(S.error, 'retry');
-  else if (S.list.length) body = `<div class="card ${S.loading ? 'pl-dim' : ''}">${S.list.map(plugin => row(plugin, plugin.custom ? t('Eigene Verbindung', 'Own connection') : plugin.description, connectControl(plugin))).join('')}</div>${S.nextCursor ? `<button type="button" class="btn pl-more" data-action="more" ${S.loadingMore ? 'disabled' : ''}>${S.loadingMore ? `${spinner}${t('Wird geladen …', 'Loading …')}` : t('Mehr laden', 'Load more')}</button>` : ''}`;
+  else if (S.list.length) body = `<div class="card ${S.loading ? 'pl-dim' : ''}">${S.list.map(plugin => row(plugin, plugin.custom ? t('Eigene Verbindung', 'Own connection') : plugin.description, connectControl(plugin))).join('')}</div>${more}`;
+  // The server picks the category out of one page at a time: nothing in this one says nothing about the next.
+  else if (S.nextCursor) body = `<div class="card">${listRow({ title: t('Bisher ist nichts Passendes dabei.', 'Nothing that fits so far.'), text: t('Es gibt noch mehr Apps. Lade weitere.', 'There are more apps. Load more.') })}</div>${more}`;
   else body = `<div class="card">${listRow({ title: S.q ? t(`Für „${S.q}“ gibt es kein Plugin.`, `There is no plugin for “${S.q}”.`) : S.category !== 'Alle' ? t(`In „${S.category}“ gibt es noch keine Plugins.`, `There are no plugins in “${categoryLabel(S.category)}” yet.`) : t('Keine Plugins gefunden.', 'No plugins found.') })}</div>`;
   return section('', body, 'data-anchor="plugins"');
 }
@@ -397,7 +400,7 @@ function finished(slug, text) {
 // Existing own connections can still be removed here; adding new ones is not offered in the app.
 async function removeServer() {
   const entry = S.detail;
-  if (!entry?.custom || !await confirmDialog({ title: t(`${entry.name} entfernen?`, `Remove ${entry.name}?`), text: t('Deine Orbis können diese Verbindung danach nicht mehr nutzen.', 'Your Orbis can no longer use this connection afterwards.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
+  if (!entry?.custom || !await confirmDialog({ title: t(`${entry.name} entfernen?`, `Remove ${entry.name}?`), text: t('Deine Orbis können diese Verbindung danach nicht mehr nutzen. Ein Zugangsschlüssel dafür bleibt im Tresor, dort kannst du ihn löschen.', 'Your Orbis can no longer use this connection afterwards. An access key for it stays in the vault, you can delete it there.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
   try {
     await api(`mcp/${enc(entry.id)}`, 'DELETE', undefined, true);
     toast(t(`${entry.name} entfernt`, `${entry.name} removed`));

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU16;
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{AppHandle, Manager as _, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 /// Runs in every page of every window: no native right-click menu (it offers "Reload").
@@ -82,8 +82,13 @@ fn connection_status(
 /// (no right to read it) the server's page asks for it, see `keep_pasted_key`. Never on the main thread:
 /// reading the cookies back is what waits until the cookie is really stored.
 fn sign_in(webview: &tauri::Webview, connections: &connection::Manager, url: &str) {
-    let (Some(key), Ok(url)) = (connections.login(), url.parse::<Url>()) else {
+    let Ok(url) = url.parse::<Url>() else {
         return;
+    };
+    let Some(key) = connections.login() else {
+        // The cookie counts for 127.0.0.1 on every port: the key of the server before must not
+        // travel to this one.
+        return forget_login(webview);
     };
     let cookie = format!(
         "{}={key}; Domain=127.0.0.1; Path=/; HttpOnly; SameSite=Lax",
@@ -95,6 +100,22 @@ fn sign_in(webview: &tauri::Webview, connections: &connection::Manager, url: &st
         .and_then(|()| webview.cookies_for_url(url).map_err(|e| e.to_string()));
     if let Err(error) = stored {
         eprintln!("The window could not sign in: {error}");
+    }
+}
+
+/// Never on the main thread, like `sign_in`.
+fn forget_login(webview: &tauri::Webview) {
+    let cookies = match webview.cookies() {
+        Ok(cookies) => cookies,
+        Err(error) => return eprintln!("The window's cookies are not readable: {error}"),
+    };
+    for cookie in cookies {
+        if cookie.name() == files::LOGIN_COOKIE
+            && cookie.domain() == Some("127.0.0.1")
+            && let Err(error) = webview.delete_cookie(cookie)
+        {
+            eprintln!("The window kept an old login: {error}");
+        }
     }
 }
 
@@ -654,6 +675,47 @@ fn fetch_file(state: &AppState, id: &str) -> Result<std::path::PathBuf, String> 
     files::store(&base, id, &name, &bytes)
 }
 
+/// "Herunterladen": saves the attachment in the Downloads folder and shows it in Finder.
+fn download(app: &AppHandle, id: &str) {
+    let fetched = || -> Result<_, String> {
+        let connections = &app.state::<AppState>().connections;
+        let port = connections.port().ok_or("Der Server ist nicht verbunden")?;
+        files::fetch(port, id, connections.login().as_deref())
+    };
+    // The error for the log and what the user reads about it.
+    let saved = || -> Result<PathBuf, (String, String)> {
+        let (name, bytes) = fetched().map_err(|error| {
+            let reason = files::reason(&error, lang::english());
+            (error, reason)
+        })?;
+        let folder = app.path().download_dir().map_err(|error| error.to_string());
+        folder
+            .and_then(|folder| files::save_new(&folder, &name, &bytes))
+            .map_err(|error| {
+                let hint = lang::t(
+                    "Prüfe, ob auf deinem Mac noch Speicher frei ist und ob OrbitBot in den Systemeinstellungen unter „Datenschutz & Sicherheit → Dateien & Ordner“ auf „Downloads“ zugreifen darf. Versuche es dann noch einmal.",
+                    "Check that your Mac has free storage and that OrbitBot may use “Downloads Folder” in System Settings under “Privacy & Security → Files & Folders”. Then try again.",
+                );
+                (error, hint.into())
+            })
+    };
+    match saved() {
+        Ok(file) => {
+            let _ = files::perform(&files::Choice::Finder(file));
+        }
+        Err((error, reason)) => {
+            eprintln!("The download failed: {error}");
+            alert(
+                lang::t(
+                    "Die Datei konnte nicht heruntergeladen werden",
+                    "The file could not be downloaded",
+                ),
+                &reason,
+            );
+        }
+    }
+}
+
 /// "Öffnen mit" (ADR 25): fetches the attachment, asks macOS which apps open it and remembers that
 /// list for `file_open_with`. Only an attachment id comes in.
 #[tauri::command(async)]
@@ -961,22 +1023,45 @@ fn alert(title: &str, message: &str) {
         .status();
 }
 
+/// The question the settings page asks before "Server wechseln", for the same entry of the menu.
+/// `here`: OrbitBot runs on this Mac, so leaving it ends what the Orbis are doing.
+fn change_dialog(here: bool) -> [&'static str; 4] {
+    use lang::t;
+    let text = if here {
+        t(
+            "Danach wählst du neu, wo OrbitBot läuft. Deine Orbis und Chats bleiben auf diesem Mac. Was sie gerade tun, kann dabei abbrechen.",
+            "Then you choose again where OrbitBot runs. Your Orbis and chats stay on this Mac. What they are doing right now may stop.",
+        )
+    } else {
+        t(
+            "OrbitBot trennt die App von diesem Server. Deine Orbis und Chats bleiben auf dem Server. Du kannst dich jederzeit wieder verbinden.",
+            "OrbitBot disconnects the app from this server. Your Orbis and chats stay on the server. You can reconnect at any time.",
+        )
+    };
+    [
+        t("Server wechseln?", "Change server?"),
+        text,
+        t("Abbrechen", "Cancel"),
+        t("Server wechseln", "Change server"),
+    ]
+}
+
 /// Title, text, "keep" button and "remove" button of the dialog before OrbitBot is removed.
 fn remove_dialog() -> [&'static str; 4] {
     use lang::t;
     [
         t("OrbitBot entfernen?", "Remove OrbitBot?"),
         t(
-            "OrbitBot auf diesem Mac (auch die lokale Ubuntu-VM), alle darin gespeicherten Orbis, App-Daten und zwischengespeicherte Dateien werden endgültig gelöscht. Externe Server bleiben erhalten, ihr SSH-Schlüssel bleibt im Ordner ~/.ssh (orbitbot_ed25519; eine dort schon vorhandene Datei wird nicht ersetzt).",
-            "OrbitBot on this Mac (also the local Ubuntu VM), all Orbis stored in it, app data and cached files are deleted for good. External servers are kept, their SSH key stays in the folder ~/.ssh (orbitbot_ed25519; a file already there is not replaced).",
+            "OrbitBot auf diesem Mac (auch die lokale Ubuntu-VM), alle darin gespeicherten Orbis, App-Daten, eingefügte Server-Schlüssel im Schlüsselbund und zwischengespeicherte Dateien werden endgültig gelöscht. Externe Server bleiben erhalten, ihr SSH-Schlüssel bleibt im Ordner ~/.ssh (orbitbot_ed25519; eine dort schon vorhandene Datei wird nicht ersetzt).",
+            "OrbitBot on this Mac (also the local Ubuntu VM), all Orbis stored in it, app data, pasted server keys in your keychain and cached files are deleted for good. External servers are kept, their SSH key stays in the folder ~/.ssh (orbitbot_ed25519; a file already there is not replaced).",
         ),
         t("Abbrechen", "Cancel"),
         t("Endgültig entfernen", "Remove permanently"),
     ]
 }
 
-fn remove_orbitbot(app: &AppHandle) -> Result<(), String> {
-    let [title, text, cancel, confirm] = remove_dialog();
+/// A dialog of macOS whose default is `cancel`; `true` only after a click on `confirm`.
+fn confirmed([title, text, cancel, confirm]: [&str; 4]) -> Result<bool, String> {
     let output = std::process::Command::new("/usr/bin/osascript")
         .args([
             "-e",
@@ -993,7 +1078,11 @@ fn remove_orbitbot(app: &AppHandle) -> Result<(), String> {
         ])
         .output()
         .map_err(|e| e.to_string())?;
-    if !output.status.success() {
+    Ok(output.status.success())
+}
+
+fn remove_orbitbot(app: &AppHandle) -> Result<(), String> {
+    if !confirmed(remove_dialog())? {
         return Ok(());
     }
     let state = app.state::<AppState>();
@@ -1006,6 +1095,8 @@ fn remove_orbitbot(app: &AppHandle) -> Result<(), String> {
     let dir = connection::app_dir()?;
     // Delete the VM first. A failed limactl command leaves its files and keys
     // intact so removal can be retried.
+    // The tunnel first: its watch would start the VM again while it is deleted.
+    state.connections.close()?;
     lima::remove(&dir)?;
     state.connections.remove_native()?;
     bridge::PAUSED.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1030,6 +1121,17 @@ fn remove_orbitbot(app: &AppHandle) -> Result<(), String> {
         }
     }
     std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+    // A key that stays is told, but never stops the removal.
+    if let Err(error) = keychain::forget_all() {
+        eprintln!("{error}");
+        alert(
+            lang::t("OrbitBot entfernt", "OrbitBot removed"),
+            lang::t(
+                "Ein Server-Schlüssel liegt noch im Schlüsselbund. Du kannst ihn in der App „Schlüsselbundverwaltung“ unter „dev.orbitbot.Orbit.login“ löschen.",
+                "A server key is still in your keychain. You can delete it in “Keychain Access” under “dev.orbitbot.Orbit.login”.",
+            ),
+        );
+    }
     // Else the app, still in /Applications, starts at the next login and makes its folder again.
     // A problem with the login item never blocks the removal.
     if system::open_at_login()
@@ -1116,6 +1218,21 @@ fn on_menu(app: &AppHandle, id: &str) {
             }
         }
         "change-server" => {
+            // Only a running connection is asked about; without one nothing is cut off.
+            let connections = &app.state::<AppState>().connections;
+            if connections.port().is_some() {
+                let here = connections.settings().ok().flatten().is_some_and(|saved| {
+                    matches!(
+                        saved.kind,
+                        connection::Kind::Local | connection::Kind::Native
+                    )
+                });
+                match confirmed(change_dialog(here)) {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(error) => return eprintln!("{error}"),
+                }
+            }
             if let Err(error) = show_setup(app) {
                 eprintln!("{error}");
             }
@@ -1237,6 +1354,7 @@ fn main() {
                 .ok_or("The window configuration is missing")?;
             let navigation_port = port.clone();
             let window_port = port.clone();
+            let download_port = port.clone();
             let main = WebviewWindowBuilder::from_config(app.handle(), &config)?
                 .initialization_script(NO_CONTEXT_MENU)
                 // Tauri's own drop handler would swallow every file dropped on the chat (ADR 27);
@@ -1260,6 +1378,19 @@ fn main() {
                         open_link(&url);
                     }
                     NewWindowResponse::Deny
+                })
+                // The app fetches the file itself, like "Open with": the web view's own download
+                // carries no quarantine mark and does not say where it ended. Without this handler a
+                // click on "Download" does nothing at all.
+                .on_download(move |webview, event| {
+                    if let DownloadEvent::Requested { url, .. } = event
+                        && let Some(id) =
+                            files::download_id(&url, connection::current_port(&download_port))
+                    {
+                        let app = webview.app_handle().clone();
+                        std::thread::spawn(move || download(&app, &id));
+                    }
+                    false
                 })
                 .build()?;
             let theme = app
@@ -1306,9 +1437,10 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Orbit could not start");
     app.run(|app, event| {
-        // Close the SSH tunnel on quit, so no orphaned tunnel keeps the local port busy, and end a
-        // server on this Mac.
+        // Stop what Orbis run on this Mac, close the SSH tunnel on quit, so no orphaned tunnel
+        // keeps the local port busy, and end a server on this Mac or the VM.
         if let tauri::RunEvent::Exit = event {
+            bridge::quit();
             app.state::<AppState>().connections.quit();
         }
         // The bundled icon is the light one; only a different choice needs applying.
@@ -1340,7 +1472,11 @@ mod tests {
         // Only this test switches the language; it switches back.
         crate::lang::set("en");
         let english = super::remove_dialog();
+        let change = [super::change_dialog(true), super::change_dialog(false)];
         crate::lang::set("de");
+        assert!(change[0][1].contains("stay on this Mac"));
+        assert!(change[1][1].contains("stay on the server"));
+        assert_eq!(super::change_dialog(true)[0], "Server wechseln?");
         assert_eq!(english[0], "Remove OrbitBot?");
         assert_eq!(english[3], "Remove permanently");
         assert_eq!(super::remove_dialog()[0], "OrbitBot entfernen?");
@@ -1400,8 +1536,11 @@ mod tests {
             "NSRemindersUsageDescription",
             "NSRemindersFullAccessUsageDescription",
             "NSContactsUsageDescription",
+            "NSDownloadsFolderUsageDescription",
         ] {
             assert!(info.contains(&format!("<key>{key}</key>")), "{key}");
+            let german = include_str!("../de.lproj/InfoPlist.strings");
+            assert!(german.contains(&format!("{key} = \"")), "{key}");
         }
         assert!(
             include_str!("../Entitlements.plist")

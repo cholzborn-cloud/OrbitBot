@@ -1,7 +1,7 @@
 /* The batch approval card (core/batch-card.js, ADR 34). Header, footer and buttons are those of the
    question card (core/approval-card.css); only what is its own is here. One calm surface: no boxes
    inside it and no lines between its rows, three levels of text, colour only for the Orbi and for loss. */
-.approval-card.batch-card { gap: 16px; padding: 16px; border-radius: var(--radius-karte-gross); }
+.approval-card.batch-card { gap: 16px; padding: var(--karte-innen); border-radius: var(--radius-karte-gross); }
 .batch-card ul { margin: 0; padding: 0; list-style: none; }
 .batch-card__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
@@ -50,7 +50,7 @@
 .batch-card__questions { display: flex; flex-direction: column; gap: 16px; }
 .batch-card__question { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .batch-card__ask { margin: 0; color: var(--text-primaer); font: var(--t-text); letter-spacing: var(--ls); overflow-wrap: anywhere; }
-.batch-card__need { margin-left: 8px; color: var(--text-tertiaer); font: var(--t-klein); letter-spacing: var(--ls); }
+.batch-card__need { color: var(--text-tertiaer); font: var(--t-klein); letter-spacing: var(--ls); }
 .batch-card__choices { display: flex; flex-wrap: wrap; gap: 6px; }
 .batch-card__choices[data-stacked] { flex-direction: column; gap: 4px; }
 .batch-card__choice { position: relative; display: flex; min-width: 0; max-width: 100%; }

@@ -6,7 +6,7 @@
 // Groups: [{ id?, heading?, items: [{ id, label, description?, icon?, shortcut?, keywords?,
 //            textValue?, disabled?, html? (row markup instead of icon/label/shortcut) }] }
 //          | { type: 'separator' }]   (a plain item array is one group without a heading)
-import { closeButton, esc, reducedMotion } from './ui.js';
+import { closeButton, composing, esc, reducedMotion } from './ui.js';
 import { svg } from './icons.js';
 import { t } from './i18n.js';
 import { isKeyboardModality } from './popover.js';
@@ -140,6 +140,7 @@ export function createCommand(options = {}) {
   }
 
   const onKey = event => {
+    if (composing(event)) return;
     const list_ = enabled();
     const index = list_.findIndex(row => row.dataset.key === activeId);
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {

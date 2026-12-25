@@ -4,7 +4,8 @@ The maintainer decides when a version is released.
 
 1. Run the checks for a release in [CONTRIBUTING.md](../.github/CONTRIBUTING.md#required-checks).
 2. Set the version in `Cargo.toml`, `apps/macos/Cargo.toml` and `apps/macos/tauri.conf.json`, and its section in the
-   [changelog](CHANGELOG.md). Then run `python3 share/release/third-party-notices.py` and commit
+   [changelog](CHANGELOG.md). Set the same version and what is new in `crates/server/assets/core/whats-new.js`; the app shows
+   it. The date in both is the day the release goes public, a test compares them. Then run `python3 share/release/third-party-notices.py` and commit
    [THIRD-PARTY-NOTICES](../THIRD-PARTY-NOTICES) with it: it has the licence texts of all packages, and the DMG build stops
    when it is out of date.
 3. Take the pictures again when the look changed: `node design/readme/shoot.mjs`. They use only made-up data. The drawings of

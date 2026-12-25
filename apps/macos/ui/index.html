@@ -686,6 +686,9 @@ function plain(message) {
   if (/timed out|antwortet nicht|No route/i.test(message)) return t('Der Server antwortet nicht. Prüfe die Adresse und deine Internetverbindung.', 'The server does not answer. Check the address and your internet connection.');
   if (/Permission denied/i.test(message)) return t('Der Server lässt die App nicht herein. Prüfe Adresse und Zugangsdaten.', 'The server does not let the app in. Check the address and your login details.');
   if (/Could not resolve/i.test(message)) return t('Diese Adresse gibt es nicht. Prüfe, ob du dich vertippt hast.', 'This address does not exist. Check for typos.');
+  if (/REMOTE HOST IDENTIFICATION HAS CHANGED/.test(message)) return t('Der Server hat sich verändert. Wenn du ihn neu aufgesetzt hast, wähle einen anderen Weg: „Neuer Server“, oder „Mein Server“, wenn OrbitBot dort schon läuft.', 'The server has changed. If you set it up again, choose another way: “New server”, or “My server” if OrbitBot already runs there.');
+  // The same last line comes for a server this Mac has never seen: the way with an SSH name asks nobody.
+  if (/Host key verification failed/i.test(message)) return t('Dein Mac kennt diesen Server noch nicht. Verbinde ihn über „Mein Server“.', 'Your Mac does not know this server yet. Connect it through “My server”.');
   return native(message);
 }
 
@@ -810,6 +813,9 @@ function setupProgress({ payload }) {
     // Installer steps 1–3 (the quick part); step 2 belongs to step 1 in the list.
     const key = ['3', '1'].find(k => Number(k) <= payload.step) || '1';
     markStep(key, onThisMac() ? INSTALL_LABELS.local[ORDER.indexOf(key) + 1] : payload.text);
+  } else if (onThisMac() && payload.phase === 'connect' && /\(\d+ MB\)/.test(payload.text)) {
+    // A download says how far it is: else the bar stands still for minutes without a sign of life.
+    markStep('connect', payload.text);
   } else if (onThisMac() && payload.phase === 'connect') {
     markStep('connect', /Ubuntu/.test(payload.text) ? t('Der geschützte Bereich startet. Beim ersten Mal lädt er einige GB.', 'The sealed-off area is starting. The first time it downloads a few GB.') : t('Dein Mac wird vorbereitet.', 'Preparing your Mac.'));
   } else if (payload.phase === 'connect-app') {
@@ -829,6 +835,11 @@ $('updateServer').addEventListener('click', async () => {
   $('installing').querySelector('h2').textContent = local ? t('OrbitBot wird aktualisiert', 'Updating OrbitBot') : t('Server wird aktualisiert', 'Updating the server');
   show('installing');
   markStep('connect', local ? t('Dein Mac wird vorbereitet.', 'Preparing your Mac.') : t('Verbindung zum Server wird aufgebaut.', 'Connecting to the server.'));
+  // "Erneut versuchen" means this server: the setup may have found it, while `address` and `retryStart` still
+  // stand for another one from before.
+  const pending = await invoke('connection_status').then(status => status.pendingUpdate, () => null);
+  if (pending) address = { target: pending.target, remotePort: pending.remotePort || 7420 };
+  retryStart = () => connect(true);
   try { window.location.replace(await invoke('update_server')); }
   catch (error) { installing = false; startError(String(error)); }
 });
@@ -912,7 +923,7 @@ const PROVIDERS = [
   ['IONOS', 'https://my.ionos.de', [['Server & Cloud', t('Server auswählen', 'Select server')], t('Die IPv4 steht in der Übersicht.', 'The IPv4 is in the overview.')], [['Server & Cloud', t('Server auswählen', 'Select server'), t('Zugangsdaten', 'Access data')], t('Das ist das Initial-Passwort.', 'This is the initial password.')]],
   ['netcup', 'https://www.servercontrolpanel.de', [['Server Control Panel', 'Server', t('Netzwerk', 'Network')], t('Dort steht die IPv4.', 'The IPv4 is there.')], [[], t('Steht in der E-Mail zur Einrichtung. Ein neues setzt du beim Neuinstallieren des Images.', 'It is in the setup email. Set a new one when you reinstall the image.')]],
   ['Contabo', 'https://my.contabo.com', [[t('Kundenbereich', 'Customer area'), t('Deine Server', 'Your servers')], t('Die IP steht in der Liste.', 'The IP is in the list.')], [[t('Verwalten', 'Manage'), t('Passwort zurücksetzen', 'Reset password')], t('Du hast es bei der Bestellung festgelegt.', 'You chose it when you ordered.')]],
-  ['DigitalOcean', 'https://cloud.digitalocean.com/droplets', [['Droplets'], t('Die ipv4 steht neben dem Namen.', 'The ipv4 is next to the name.')], [['Droplet', 'Access', 'Reset Root Password'], t('Das neue kommt per E-Mail.', 'The new one arrives by email.')]],
+  ['DigitalOcean', 'https://cloud.digitalocean.com/droplets', [['Droplets'], t('Die IPv4 steht neben dem Namen.', 'The IPv4 is next to the name.')], [['Droplet', 'Access', 'Reset Root Password'], t('Das neue kommt per E-Mail.', 'The new one arrives by email.')]],
   ['Vultr', 'https://my.vultr.com', [['Products', 'Server', 'Overview'], t('Steht unter „IP Address“.', 'Listed under “IP Address”.')], [['Products', 'Server', 'Overview'], t('Steht unter „Password“, das Auge zeigt es an.', 'Listed under “Password”; the eye shows it.')]],
   ['Akamai (Linode)', 'https://cloud.linode.com/linodes', [['Linodes'], t('Die IPv4 steht in der Liste.', 'The IPv4 is in the list.')], [['Linode', 'Settings', 'Reset Root Password'], t('Der Server muss dafür aus sein.', 'The server must be off for this.')]],
   [t('Anderer', 'Other'), '', [[], t('Suche im Kundenbereich nach „IPv4“ oder „IP-Adresse“.', 'Look in the customer area for “IPv4” or “IP address”.')], [[], t('Suche nach „Root-Passwort“ oder „Zugangsdaten“. Oft kommt es auch per E-Mail.', 'Look for “Root password” or “Access data”. It often arrives by email too.')]],
@@ -942,6 +953,13 @@ $('providerChips').addEventListener('keydown', event => {
   $('providerChips').children[providerIndex].focus();
 });
 renderProvider();
+// A double click goes one step only: its second click must not press a button of the screen that just came in.
+let firstPressed = null;
+window.addEventListener('click', event => {
+  const control = event.target.closest('button');
+  if (event.detail <= 1) { firstPressed = control; return; }
+  if (control && control !== firstPressed) { event.preventDefault(); event.stopImmediatePropagation(); }
+}, true);
 $('back').addEventListener('click', goBack);
 $('cancelConnect').addEventListener('click', () => {
   cancelConnect();

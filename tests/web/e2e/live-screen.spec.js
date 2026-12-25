@@ -156,3 +156,19 @@ for (const [name, width, height] of [['narrow', 390, 780], ['wide', 1900, 700]])
     expect(frame.y + frame.height).toBeLessThanOrEqual(height);
   });
 }
+
+test('closing the window before the control was handed over gives it back all the same', async ({ page }) => {
+  let answer;
+  const gate = new Promise(resolve => { answer = resolve; });
+  await page.route(/\/api\/bots\/[^/]+\/takeover$/, async route => {
+    if (route.request().postDataJSON().on) await gate;
+    return route.fallback();
+  });
+  await open(page);
+  await page.locator('#takeoverBtn').click();
+  await page.locator('#orbisComputer [data-close]').first().click();
+  await expect(page.locator('#orbisComputer')).toHaveCount(0);
+  answer();
+  await expect.poll(() => takeovers).toEqual([true, false]);
+  expect(await page.evaluate(async () => (await import('/assets/core/app.js')).store.get().bots.some(bot => bot.takeover))).toBe(false);
+});

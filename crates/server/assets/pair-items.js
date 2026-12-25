@@ -2,7 +2,7 @@
 // sends (`GET /api/pairs/:a/:b`, see docs/api.md) become time-ordered rows, and the rows become HTML. Never shown: ids, paths, the
 // brief's frame or the file list (the server strips them); the files the asked Orbi showed are the chat's file cards. Styles: pair.css (classes only).
 import { esc } from './core/ui.js';
-import { t } from './core/i18n.js';
+import { serverText, t } from './core/i18n.js';
 import { markdownHtml } from './core/markdown.js';
 import { gotAnswer, stateLabel, WAITING } from './handoff-line.js';
 export { pairHash, pairOf, parsePairHash } from './handoff-line.js';
@@ -42,7 +42,7 @@ function statusHtml(row, ctx) {
   let body;
   if (h.approval != null && WAITING.has(h.state)) body = `${esc(t(`${name} wartet auf deine Freigabe.`, `${name} is waiting for your approval.`))} <a class="pair-approval" href="#bot=${esc(h.toBot)}">${esc(t(`Zur Freigabe im Chat von ${name}`, `Open it in ${name}'s chat`))}</a>`;
   else if (WAITING.has(h.state)) body = esc(h.state === 'working' ? t(`${name} arbeitet daran …`, `${name} is working on it …`) : t(`${name} hat die Nachricht noch nicht gelesen …`, `${name} has not read the message yet …`));
-  else body = esc(h.reason || stateLabel(h.state));
+  else body = esc(serverText(h.reason) || stateLabel(h.state));
   return `<div class="pair-status" data-handoff-state="${esc(h.state)}" data-handoff-id="${esc(h.id)}" role="note">${body}</div>`;
 }
 

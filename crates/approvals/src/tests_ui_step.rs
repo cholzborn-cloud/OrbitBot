@@ -810,6 +810,140 @@ fn nothing_in_a_terminal_goes_in_a_batch() {
 }
 
 #[test]
+fn a_single_call_in_a_terminal_is_known_by_every_name_of_the_app() {
+    let none = json!({});
+    let inside = |tool: &str, args: &Value, apps: &[&str], element: Option<&UiElement>| {
+        let apps: Vec<String> = apps.iter().map(|app| app.to_string()).collect();
+        mac_ui_in_terminal(tool, args, &apps, element)
+    };
+    for apps in [
+        &["Terminal", "com.apple.Terminal"][..],
+        &["iTerm2"],
+        &["iTerm.app"],
+        &["Ghostty", "com.mitchellh.ghostty"],
+        &["Finder", "WARP"],
+        &["com.googlecode.iterm2"],
+    ] {
+        for tool in [
+            "type_text",
+            "press_key",
+            "hotkey",
+            "set_value",
+            "click",
+            "scroll",
+        ] {
+            assert!(inside(tool, &none, apps, None), "{tool} {apps:?}");
+        }
+        for tool in ["get_window_state", "list_windows", "zoom"] {
+            assert!(!inside(tool, &none, apps, None), "{tool} {apps:?}");
+        }
+    }
+    for args in [
+        json!({"name": "Terminal"}),
+        json!({"bundle_id": "com.apple.Terminal"}),
+        json!({"app": "/System/Applications/Utilities/Terminal.app"}),
+    ] {
+        assert!(inside("launch_app", &args, &[], None), "{args}");
+    }
+    // The terminal inside an editor, by the name of its field.
+    let field = el("AXTextArea", "Terminal 1, zsh");
+    assert!(inside("type_text", &none, &["Code"], Some(&field)));
+    assert!(!inside("click", &none, &["Code"], Some(&field)));
+    for apps in [&["TextEdit", "com.apple.TextEdit"][..], &["Safari"], &[]] {
+        assert!(!inside("type_text", &none, apps, None), "{apps:?}");
+    }
+    assert!(!inside(
+        "type_text",
+        &json!({"text": "Terminal"}),
+        &["Notes"],
+        None
+    ));
+}
+
+#[test]
+fn what_sends_in_a_chat_or_mail_program_asks_and_nothing_else_does() {
+    let asks = |tool: &str, args: &Value, app: &str, element: Option<&UiElement>| {
+        match classify_mac_ui_sends(tool, args, &[app.to_string()], element, "Eingabe beenden") {
+            Risk::Free => false,
+            Risk::Ask { reason, kind, .. } => {
+                assert_eq!((reason, &*kind), (RiskReason::Message, "mac_ui:nachricht"));
+                true
+            }
+        }
+    };
+    let enter = json!({"pid": 70, "key": "return"});
+    let (field, search) = (
+        el("AXTextArea", "Nachricht an Mama"),
+        el("AXSearchField", "Suchen"),
+    );
+    let fake = UiElement {
+        names: vec!["Nachricht senden".into()],
+        ..el("AXTextField", "Suchen")
+    };
+    for app in [
+        "\u{200e}WhatsApp",
+        "net.whatsapp.WhatsApp",
+        "Slack",
+        "com.tinyspeck.slackmacgap",
+        "Nachrichten",
+        "com.apple.MobileSMS",
+        "Telegram Lite",
+        "Signal",
+        "Discord.app",
+        "Microsoft Teams",
+        "com.microsoft.teams2",
+        "Threema",
+    ] {
+        for args in [
+            enter.clone(),
+            json!({"key": "Enter", "modifiers": ["cmd"]}),
+            json!({"key": "cmd+Return"}),
+        ] {
+            assert!(asks("press_key", &args, app, None), "{app} {args}");
+        }
+        let chord = json!({"keys": ["cmd", "return"]});
+        assert!(asks("hotkey", &chord, app, None), "{app}");
+        assert!(asks("press_key", &enter, app, Some(&field)), "{app}");
+        assert!(asks("press_key", &enter, app, Some(&fake)), "{app}");
+        assert!(!asks("press_key", &enter, app, Some(&search)), "{app}");
+        let confirm = json!({"action": "confirm"});
+        assert!(asks("click", &confirm, app, Some(&field)), "{app}");
+        assert!(!asks("click", &json!({}), app, Some(&field)), "{app}");
+        assert!(asks("type_text", &json!({"text": "Hallo\n"}), app, None));
+        assert!(!asks("type_text", &json!({"text": "Hallo"}), app, None));
+        assert!(!asks("press_key", &json!({"key": "tab"}), app, None));
+    }
+    let new_line = json!({"keys": ["shift", "return"]});
+    assert!(!asks("hotkey", &new_line, "Slack", None));
+    assert!(asks("hotkey", &new_line, "Nachrichten", None));
+
+    // Mail: Return is a new line, the shortcuts send.
+    for app in ["Mail", "com.apple.mail", "Microsoft Outlook"] {
+        assert!(!asks("press_key", &enter, app, None), "{app}");
+        assert!(!asks(
+            "type_text",
+            &json!({"text": "Hallo\n\nDu"}),
+            app,
+            None
+        ));
+        for keys in [json!(["cmd", "shift", "d"]), json!(["cmd", "return"])] {
+            assert!(asks("hotkey", &json!({ "keys": keys }), app, None), "{app}");
+        }
+    }
+    // Everywhere else typing stays as it is.
+    for app in ["Notizen", "Finder", "TextEdit", "Safari", "Code", "Mailbox"] {
+        assert!(!asks("press_key", &enter, app, Some(&field)), "{app}");
+        assert!(!asks("type_text", &json!({"text": "a\nb"}), app, None));
+        assert!(!asks(
+            "hotkey",
+            &json!({"keys": ["cmd", "return"]}),
+            app,
+            None
+        ));
+    }
+}
+
+#[test]
 fn a_blocked_app_is_known_by_its_bundle_id() {
     for id in [
         "com.apple.systempreferences",
@@ -926,6 +1060,8 @@ fn the_lists_are_written_as_labels_are_compared() {
         TERMINAL_APPS,
         SECRET_WORDS,
         OPEN_CODES,
+        CHAT_APPS,
+        MAIL_APPS,
         CALCULATOR_CLEARS,
     ] {
         for phrase in list {

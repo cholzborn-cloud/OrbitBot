@@ -239,8 +239,14 @@ const orbitForms = (() => {
   const SOME = /\b(gesamt|summe|total|betrag|amount)\b/i;
   /** The total the page wants. The words of the pay button win, then "Gesamtsumme", then "Summe". */
   const totalOf = buttons => {
-    const amount = text => (text.match(PRICE) || [])[0];
-    const only = list => { const set = new Set(list.map(x => x.replace(/[^\d.,]/g, ''))); return set.size === 1 ? list[0] : null; };
+    // The amount with the sign or code right beside it: the same number in francs is another price.
+    const priced = text => {
+      const found = text.match(PRICE);
+      if (!found) return null;
+      const near = found[0] + text.slice(found.index + found[0].length).match(/^\s?(?:€|£|\$|(?:EUR|CHF|USD|GBP)\b)?/i)[0];
+      return { text: found[0], currency: (near.match(/€|£|\$|EUR|CHF|USD|GBP/i) || [null])[0] };
+    };
+    const only = list => { const set = new Set(list.map(x => x.text.replace(/[^\d.,]/g, ''))); if (set.size !== 1) return null; const signs = new Set(list.map(x => x.currency).filter(Boolean)); return { text: list[0].text, currency: signs.size === 1 ? [...signs][0] : null }; };
     const tiers = [[], []];
     for (const e of all()) {
       if (e.matches('script, style, option, button, body, html, form, table, tbody') || !shown(e)) continue;
@@ -252,10 +258,10 @@ const orbitForms = (() => {
       if ([...e.children].some(c => { const t = textOf(c); return label.test(t) && PRICE.test(t); })) continue;
       const at = text.search(label), head = text.slice(0, at + 14);
       if (NOT_TOTAL.test(head) || /^(inkl\.?|incl\.?|enth|davon|darin|zzgl\.?|mwst|ust|steuer|vat|tax)/i.test(text)) continue;
-      const found = amount(text.slice(at)) || amount(text);
+      const found = priced(text.slice(at)) || priced(text);
       if (found) tiers[label === TOP ? 0 : 1].push(found);
     }
-    const said = buttons.map(b => amount(labelOf(b))).filter(Boolean);
+    const said = buttons.map(b => priced(labelOf(b))).filter(Boolean);
     return only(said) || (tiers[0].length ? only(tiers[0]) : only(tiers[1])) || null;
   };
 
@@ -313,8 +319,9 @@ const orbitForms = (() => {
     const list = frames();
     const text = pageText().slice(0, 3000);
     const bank = list.some(f => f.width >= 200 && f.height >= 150 && /3ds|three-?ds|3d_?-?secure|\/acs\b|\bacs[.-]|challenge/i.test(f.url) && !/captcha/i.test(f.url));
+    const total = totalOf(same ? buttons : []);
     return {
-      url: address(), fields, submit: buttons.length > 0 && same, unclear: buttons.length > 1 && !same, total: totalOf(same ? buttons : []),
+      url: address(), fields, submit: buttons.length > 0 && same, unclear: buttons.length > 1 && !same, total: total?.text ?? null, currency: total?.currency ?? null,
       captcha: captcha(), threeDs: bank,
       // A page of the bank that asks for something, and one that only talks about such checks.
       bankAsks: /(bestätig|genehmig|freigeb|approve|confirm|authori[sz]e).{0,90}(banking-?app|bank app|\btan\b|per sms|deiner bank|ihrer bank|your bank)|(tan|sicherheitscode aus der sms) eingeben|enter the (code|otp).{0,40}(sms|bank|phone)/i.test(text),

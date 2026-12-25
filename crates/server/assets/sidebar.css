@@ -2,8 +2,9 @@
    Neu-Menü (03_14) and Profilmenü (01_05). The card itself (.side) and the window bar are the base's. */
 .side {
   --sb-done: var(--status-fertig); --sb-needs: var(--status-braucht-dich); --sb-star: var(--orbi-gelborange-figur);
-  isolation: isolate; padding: 12px; gap: 2px;
+  isolation: isolate; padding: 0 var(--abstand-8) var(--spacing); gap: 0;
 }
+@media (max-width: 760px) { .side { padding-top: 60px; } } /* it floats under the window bar there (orbitbot.css) */
 .side .sb-bg { position: absolute; inset: 0; z-index: -1; background: var(--flaeche-seitenleiste); transform-origin: top left; pointer-events: none; }
 
 .side button:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: -2px; }
@@ -13,17 +14,17 @@
 .side .sb-top { height: 2px; flex: none; }
 .side .sb-pins { display: flex; justify-content: center; flex: none; margin-top: 12px; }
 .side .sb-pins.many { flex-wrap: wrap; gap: 12px; max-height: 230px; overflow-y: auto; }
-.side .sb-sep { display: grid; justify-items: center; align-items: center; height: 16px; flex: none; }
+.side .sb-sep { display: grid; justify-items: center; align-items: center; height: var(--abstand-16); flex: none; }
 .side .sb-sep::after { content: ""; width: 32px; height: 1px; background: var(--linie-stark); opacity: 0; transition: opacity var(--orbit-dur) var(--orbit-ease-out); }
 body.mini .side .sb-sep::after { opacity: 1; }
 .side .sb-tile {
   position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  width: fit-content; min-width: 76px; max-width: 84px; height: 88px; padding: 6px 8px; border: 0; border-radius: var(--radius-kachel);
+  width: calc(24 * var(--spacing) - var(--border-width)); min-width: 0; height: calc(23 * var(--spacing)); padding: var(--abstand-4) var(--abstand-8); border: 0; border-radius: var(--radius-kachel);
   background: transparent; color: var(--text-sekundaer); cursor: default; transition: background-color var(--orbit-dur) var(--orbit-ease), color var(--orbit-dur) var(--orbit-ease);
 }
 .side .sb-tile:hover { background: var(--seitenleiste-hover); }  /* old app: hover .04 dark / .06 light, lighter than selected .08 */
 .side .sb-tile[aria-current="true"] { color: var(--text-primaer); } /* its highlight is the shared .sb-select */
-.side .sb-tile .sb-fig { width: 58px; height: 58px; }
+.side .sb-tile .sb-fig { width: calc(16 * var(--spacing)); height: calc(16 * var(--spacing)); }
 .side .sb-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--t-mini); letter-spacing: var(--ls); }
 
 /* "Chatliste": rows 62 high, gap 4, padding 9/12, figure 36, gap 12. */
@@ -31,15 +32,15 @@ body.mini .side .sb-sep::after { opacity: 1; }
 .side .sb-list { position: relative; display: flex; flex-direction: column; gap: 4px; }
 .side .sb-select { /* the ONE selection highlight (sidebar.js placeSelect): under tiles and rows, moved by transform */
   position: absolute; left: 0; top: 0; width: 0; height: 0; border-radius: var(--radius-zeile); transform-origin: 0 0;
-  background: var(--zustand-ausgewaehlt); opacity: 0; pointer-events: none;
+  background: var(--overlay); opacity: 0; pointer-events: none;
   transition: opacity var(--orbit-dur) var(--orbit-ease), background-color var(--orbit-dur) var(--orbit-ease);
 }
 .side .sb-select.on { opacity: 1; }
 .side:has(.sb-row[aria-current="true"]:hover, .sb-tile[aria-current="true"]:hover) .sb-select { background: var(--zustand-ausgewaehlt-hover); }
 /* The "Archiviert" row looks like a chat row but is no chat: its own class keeps it out of every `.sb-row` query. */
 .side .sb-row, .side .sb-archive {
-  position: relative; display: flex; align-items: center; gap: 12px; width: 100%; height: 62px; flex: none;
-  padding: 9px 12px; border: 0; border-radius: var(--radius-zeile); background: transparent; color: var(--text-primaer); text-align: left; cursor: default;
+  position: relative; display: flex; align-items: center; gap: calc(2.5 * var(--spacing)); width: 100%; height: calc(13.5 * var(--spacing)); flex: none;
+  padding: var(--abstand-8) var(--spacing); border: 0; border-radius: var(--radius-zeile); background: transparent; color: var(--text-primaer); text-align: left; cursor: default;
   transition: background-color var(--orbit-dur) var(--orbit-ease);
 }
 .side .sb-row:not([aria-current="true"]):hover, .side .sb-archive:hover { background: var(--seitenleiste-hover); }
@@ -79,28 +80,23 @@ body.mini .side .sb-sep::after { opacity: 1; }
 .side .sb-foot { position: relative; display: flex; align-items: center; gap: 6px; flex: none; padding: 8px 0 4px; }
 .side .sb-foot::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 28px; background: linear-gradient(to top, var(--flaeche-seitenleiste), transparent); pointer-events: none; }
 .side .sb-profile {
-  display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; height: 36px; margin: 0 auto 0 7px; padding: 0 8px 0 5px;
-  border: 0; border-radius: var(--radius-voll); background: transparent; color: var(--text-primaer); text-align: left; cursor: default;
+  display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; height: 36px; margin: 0 auto 0 0; padding: 0 var(--spacing);
+  border: 0; border-radius: var(--radius-voll); background: transparent; color: var(--text-sekundaer); text-align: left; cursor: default;
 }
-.side .sb-profile-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 450 14px/20px var(--font); }
+.side .sb-profile-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--t-text); }
 .side .sb-avatar { display: block; width: 36px; height: 36px; flex: none; border-radius: 50%; overflow: hidden; }
 .side .sb-avatar .avatar-circle { width: 100%; height: 100%; font: var(--t-mini-betont, var(--t-mini)); letter-spacing: 0; }
 .side .sb-plugins {
-  display: grid; place-items: center; flex: none; width: 36px; height: 36px; margin-right: 4px; padding: 0; border: 0; border-radius: 50%;
-  background: color-mix(in oklab, var(--text-primaer) 6%, transparent); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text-primaer) 7%, transparent); color: var(--text-primaer); cursor: default;
+  display: grid; place-items: center; flex: none; width: 36px; height: 36px; margin-right: var(--spacing); padding: 0; border: 0; border-radius: 50%;
+  background: var(--overlay); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text-primaer) 7%, transparent); color: var(--text-primaer); cursor: default;
   transition: background-color var(--orbit-dur) var(--orbit-ease), scale var(--orbit-dur) var(--orbit-ease-out);
 }
 @media (hover: hover) { .side .sb-plugins:hover { background: color-mix(in oklab, var(--text-primaer) 11%, transparent); } }
 .side .sb-plugins:active { scale: .95; }
-/* Its menu: 229 px, rows of 32 px with 2 px between them, icons of 14 px; the first row is lit until a pointer or a key is on another. */
-.popover.sb-me.sb-me { width: 229px; min-width: 0; padding: 0; border-radius: 19px; }
-.popover.sb-me.context-menu__popover--sub { width: 180px; }
-.sb-me .menu.context-menu__menu { gap: 2px; padding: 6px; }
-.sb-me .menu .menu-item { gap: 7px; min-height: 32px; padding: 6px 8px 6px 10px; border-radius: 13px; font-size: 14px; line-height: 20px; }
-.sb-me .menu .menu-item > svg { width: 14px; height: 14px; }
+/* Only the profile menu has a fixed width. Menu rows and spacing live in heroui.css. */
+.popover.sb-me.sb-me { width: var(--menu-width); min-width: 0; }
+.popover.sb-me.context-menu__popover--sub { width: calc(45 * var(--spacing)); }
 .sb-me .menu-item__value { font-variant-numeric: tabular-nums; }
-.sb-me .context-menu__separator { margin: 4px 8px; background: color-mix(in oklab, var(--text-primaer) 11%, transparent); }
-.sb-me:not(.context-menu__popover--sub) > .menu:not(:has(> .menu-item:is(:hover, [data-focus-visible="true"], [data-hovered="true"], [aria-expanded="true"]))) > .menu-item:first-child { background-color: var(--default); }
 
 /* Mini sidebar: 88 px, figures only. */
 body.mini .side { align-items: center; }
@@ -125,7 +121,7 @@ body.mini .side .sb-profile { flex: none; width: 44px; height: 44px; justify-con
    While it runs the content keeps the width of the target state (set by sidebar.js as --sb-target) and
    is clipped by the card, so nothing re-wraps or re-centres mid-animation; it only fades in. */
 @keyframes sb-content-in { 0%, 30% { opacity: 0; } 100% { opacity: 1; } }
-body.sb-anim .side > :not(.sb-bg, .sb-sep) { width: calc(var(--sb-target) - 24px); flex-shrink: 0; animation: sb-content-in var(--orbit-dur-leiste) var(--orbit-ease) both; }
+body.sb-anim .side > :not(.sb-bg, .sb-sep) { width: calc(var(--sb-target) - var(--abstand-16)); flex-shrink: 0; animation: sb-content-in var(--orbit-dur-leiste) var(--orbit-ease) both; }
 body.sb-anim:not(.rail-dragging) .sidebar-resize { display: none; }
 
 /* Menus opened from the pill while settings cover the window (z 44) */

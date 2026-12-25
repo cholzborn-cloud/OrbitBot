@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { CSV_MAX_COLUMNS, CSV_MAX_ROWS, csvRows, fileSizeLabel, fillPreview, prettyJson, previewKind } from '../../../crates/server/assets/core/file-preview.js';
+import { CSV_MAX_COLUMNS, CSV_MAX_ROWS, csvRows, decodeText, fileSizeLabel, fillPreview, prettyJson, previewKind } from '../../../crates/server/assets/core/file-preview.js';
 
 afterEach(() => { document.body.innerHTML = ''; });
 
@@ -112,5 +112,42 @@ describe('fillPreview is safe', () => {
     await fillPreview(box, { id: 'e', name: 'a.docx', mediaType: 'x/y', size: 5 }, { thumbnail: async () => { throw 'Die App kann die Datei nicht laden.'; } });
     expect(box.querySelector('.fp-card').textContent).toContain('laden.');
     expect(box.querySelector('.fp-card').textContent).not.toContain('..');
+  });
+});
+
+describe('the PDF preview', () => {
+  const pdf = { id: 'p', name: 'a.pdf', mediaType: 'application/pdf', size: 5 };
+  it('offers a new tab in the browser, not in the Mac app, whose browser is not signed in', async () => {
+    const box = document.body.appendChild(document.createElement('div'));
+    await fillPreview(box, pdf);
+    expect(box.querySelector('a[target="_blank"]')).not.toBeNull();
+    await fillPreview(box, pdf, { thumbnail: async () => '' });
+    expect(box.querySelector('iframe')).not.toBeNull();
+    expect(box.querySelector('a')).toBeNull();
+  });
+});
+
+describe('decodeText', () => {
+  const bytes = (...values) => new Uint8Array(values).buffer;
+  const utf8 = text => new TextEncoder().encode(text);
+  it('reads UTF-8 with and without a mark, UTF-16 with one, and Windows-1252 as Excel saves it', () => {
+    expect(decodeText(utf8('Müller;Köln').buffer)).toBe('Müller;Köln');
+    expect(decodeText(utf8('\uFEFFMüller').buffer)).toBe('Müller');
+    expect(decodeText(bytes(0x4d, 0xfc, 0x6c, 0x6c, 0x65, 0x72, 0x3b, 0x80))).toBe('Müller;€');
+    expect(decodeText(bytes(0xff, 0xfe, 0x4d, 0, 0xfc, 0))).toBe('Mü');
+    expect(decodeText(bytes(0xfe, 0xff, 0, 0x4d, 0, 0xfc))).toBe('Mü');
+    expect(decodeText(bytes())).toBe('');
+  });
+  it('a UTF-8 text cut in the middle of a letter stays UTF-8', () => {
+    expect(decodeText(utf8('Köln Mü').slice(0, -1).buffer)).toBe('Köln M');
+  });
+  it('the preview window reads through it', async () => {
+    const real = window.fetch;
+    window.fetch = async () => new Response(new Uint8Array([0x4d, 0xfc, 0x3b, 0x31]));
+    try {
+      const box = document.body.appendChild(document.createElement('div'));
+      await fillPreview(box, { id: 'c', name: 'a.csv', mediaType: 'text/csv', size: 4 });
+      expect(box.querySelector('th').textContent).toBe('Mü');
+    } finally { window.fetch = real; }
   });
 });

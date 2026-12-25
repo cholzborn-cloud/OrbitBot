@@ -27,6 +27,35 @@ pub fn set_interval_seconds(seconds: u64) {
     INTERVAL.store(seconds.max(1), Ordering::Relaxed);
 }
 
+/// A page that did not answer once is tried again after 15 minutes, not after 6 hours.
+const RETRY_MS: i64 = 15 * 60 * 1000;
+/// What `watch_state.error` starts with while that second try is open.
+const RETRYING: &str = "Neuer Versuch in 15 Minuten: ";
+/// The page was read, but it names nothing the server can compare.
+const NO_OFFER: &str =
+    "Auf der Seite steht nicht, worauf die Beobachtung wartet: Preis oder Vorrat (JSON-LD).";
+
+/// What `fetch_page` starts its error with when the server answered, but not with the page.
+const ANSWERED: &str = "Die Seite antwortet mit ";
+
+/// The status of a shop that says no (4xx): asking again brings the same. 408 and 429 pass.
+fn refused_status(error: &str) -> Option<u16> {
+    let status: u16 = error
+        .strip_prefix(ANSWERED)?
+        .trim_end_matches('.')
+        .parse()
+        .ok()?;
+    ((400..500).contains(&status) && status != 408 && status != 429).then_some(status)
+}
+
+/// Whether the offer says anything about what the watch waits for. A sold-out product may have
+/// no price for now.
+fn answers(below: bool, want_available: bool, offer: &Offer) -> bool {
+    (below && offer.cents.is_some())
+        || (want_available && offer.available.is_some())
+        || offer.available == Some(false)
+}
+
 fn interval_ms() -> i64 {
     (INTERVAL.load(Ordering::Relaxed) * 1000) as i64
 }
@@ -36,6 +65,10 @@ fn interval_ms() -> i64 {
 pub struct Offer {
     pub cents: Option<i64>,
     pub available: Option<bool>,
+    /// The currency the page names (`CHF`); most pages without one mean euros.
+    pub currency: Option<String>,
+    /// What the page calls the product.
+    pub name: Option<String>,
 }
 
 // ---------------------------------------------------------------- the guard
@@ -185,10 +218,7 @@ async fn fetch_limited(
             continue;
         }
         if !response.status().is_success() {
-            return Err(format!(
-                "Die Seite antwortet mit {}.",
-                response.status().as_u16()
-            ));
+            return Err(format!("{ANSWERED}{}.", response.status().as_u16()));
         }
         let mut body = Vec::new();
         while let Some(chunk) = response
@@ -334,11 +364,50 @@ fn number_cents(number: &str) -> Option<i64> {
     whole.checked_mul(100)?.checked_add(cents)
 }
 
-fn offer_of(node: &Value) -> Option<Offer> {
+/// The words that tell a variant apart ("Größe M, schwarz" is `m` and `schwarz`).
+fn variant_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| {
+            !w.is_empty() && !["größe", "groesse", "size", "farbe", "color", "colour"].contains(w)
+        })
+        .map(String::from)
+        .collect()
+}
+
+/// Whether a product of `hasVariant` is the wanted one: its own fields hold every word of it.
+fn is_variant(product: &Value, wanted: &[String]) -> bool {
+    let text = ["name", "sku", "size", "color", "material", "pattern"]
+        .iter()
+        .filter_map(|key| {
+            let value = &product[key];
+            value.as_str().or_else(|| value["name"].as_str())
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let words = variant_words(&text);
+    wanted.iter().all(|word| words.contains(word))
+}
+
+/// The currency of an offer: its own, else the one of its price specification.
+fn currency_of(map: &serde_json::Map<String, Value>) -> Option<String> {
+    let of = |v: &Value| v["priceCurrency"].as_str().map(str::to_string);
+    map.get("priceCurrency")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| match map.get("priceSpecification")? {
+            Value::Array(list) => list.iter().find_map(of),
+            one => of(one),
+        })
+        .map(|code| code.trim().to_uppercase())
+        .filter(|code| code.len() == 3 && code.chars().all(|c| c.is_ascii_uppercase()))
+}
+
+fn offer_of(node: &Value, variant: &[String]) -> Option<Offer> {
     match node {
         Value::Array(list) => {
             // Several offers: the cheapest one that is available, else the cheapest.
-            let offers: Vec<Offer> = list.iter().filter_map(offer_of).collect();
+            let offers: Vec<Offer> = list.iter().filter_map(|n| offer_of(n, variant)).collect();
             offers
                 .iter()
                 .filter(|o| o.available != Some(false))
@@ -347,11 +416,31 @@ fn offer_of(node: &Value) -> Option<Offer> {
                 .cloned()
         }
         Value::Object(map) => {
+            let variants = map.get("hasVariant").map(|v| match v {
+                Value::Array(list) => list.as_slice(),
+                one => std::slice::from_ref(one),
+            });
+            // A watch for one variant never hits on the price of another one.
+            if let Some(variants) = variants
+                && !variant.is_empty()
+            {
+                return variants
+                    .iter()
+                    .filter(|product| is_variant(product, variant))
+                    .find_map(|product| offer_of(product, variant));
+            }
             if let Some(offers) = map.get("offers") {
-                return offer_of(offers);
+                return offer_of(offers, variant).map(|offer| Offer {
+                    currency: offer.currency.or_else(|| currency_of(map)),
+                    name: name_of(map).or(offer.name),
+                    ..offer
+                });
             }
             if let Some(graph) = map.get("@graph") {
-                return offer_of(graph);
+                return offer_of(graph, variant);
+            }
+            if let Some(Value::Array(_)) = map.get("hasVariant") {
+                return offer_of(&map["hasVariant"], variant);
             }
             let price = map
                 .get("price")
@@ -381,14 +470,63 @@ fn offer_of(node: &Value) -> Option<Offer> {
             (price.is_some() || available.is_some()).then_some(Offer {
                 cents: price,
                 available,
+                currency: currency_of(map),
+                name: name_of(map),
             })
         }
         _ => None,
     }
 }
 
-/// The offer in the first JSON-LD block that has one.
-pub fn parse_offer(html: &str) -> Option<Offer> {
+/// The product name of a JSON-LD node, as one short line.
+fn name_of(map: &serde_json::Map<String, Value>) -> Option<String> {
+    one_line(
+        &map.get("name")?
+            .as_str()?
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+            .replace("&amp;", "&"),
+    )
+}
+
+/// At most 70 characters without line breaks, cut with "…".
+fn one_line(text: &str) -> Option<String> {
+    let text = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cut = match text.char_indices().nth(70) {
+        Some((at, _)) => format!("{}…", text[..at].trim_end()),
+        None => text,
+    };
+    (!cut.is_empty()).then_some(cut)
+}
+
+/// The shop of a watched address, and what the address itself says about the article: its last
+/// readable part ("gelbe lampe" of `/p/gelbe-lampe.html`).
+fn shop_and_path(url: &str) -> (String, Option<String>) {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return (url.to_string(), None);
+    };
+    let host = url.host_str().unwrap_or_default();
+    let shop = host.strip_prefix("www.").unwrap_or(host).to_string();
+    let words = url.path_segments().and_then(|segments| {
+        segments
+            .rev()
+            .map(|part| {
+                let part = part.rsplit_once('.').map_or(part, |(stem, _)| stem);
+                part.replace(['-', '_', '+'], " ")
+            })
+            .find(|part| part != "index" && part.chars().filter(|c| c.is_alphabetic()).count() >= 3)
+    });
+    (shop, words.and_then(|words| one_line(&words)))
+}
+
+/// The offer in the first JSON-LD block that has one; of a page with variants the wanted one.
+pub fn parse_offer(html: &str, variant: Option<&str>) -> Option<Offer> {
+    let variant = variant_words(variant.unwrap_or_default());
     // Same length as `html`: "İ" has more bytes in full lower case, and the places found would shift.
     let lower = html.to_ascii_lowercase();
     let mut from = 0;
@@ -396,7 +534,7 @@ pub fn parse_offer(html: &str) -> Option<Offer> {
         let tag_end = lower[from + start..].find('>')? + from + start + 1;
         let close = lower[tag_end..].find("</script")? + tag_end;
         if let Ok(json) = serde_json::from_str::<Value>(html[tag_end..close].trim())
-            && let Some(offer) = offer_of(&json)
+            && let Some(offer) = offer_of(&json, &variant)
         {
             return Some(offer);
         }
@@ -414,11 +552,21 @@ fn condition(watch: &Watch, cents: Option<i64>, available: Option<bool>) -> bool
     cheap || there
 }
 
-/// A hit: the condition holds now and did not hold at the last check (or there was none). Fires once per change.
+/// A hit: the condition holds now and did not hold at the last check, or the price within the limit
+/// fell further. A first price that only equals the limit is the price of now, not a drop.
 pub fn is_hit(watch: &Watch, offer: &Offer) -> bool {
     let before =
         watch.checked_at.is_some() && condition(watch, watch.last_cents, watch.last_available);
-    condition(watch, offer.cents, offer.available) && !before
+    let fell = offer
+        .cents
+        .zip(watch.last_cents)
+        .zip(watch.below_cents)
+        .is_some_and(|((now, last), limit)| now < last && now <= limit);
+    let unchanged = watch.last_cents.is_none()
+        && offer.cents.is_some()
+        && offer.cents == watch.below_cents
+        && !(watch.want_available && offer.available == Some(true));
+    condition(watch, offer.cents, offer.available) && !unchanged && (!before || fell)
 }
 
 // ---------------------------------------------------------------- creating and ticking
@@ -427,8 +575,58 @@ fn refused(message: impl Into<String>) -> ApiError {
     ApiError::coded(StatusCode::BAD_REQUEST, "watch_url_refused", message.into())
 }
 
+/// Reads the page once before a watch is promised. A shop that says no, a page that is not there
+/// and a page without what the watch waits for are refused; a shop's block is never worked around.
+/// `Some` is what to say instead of the plain promise when the page did not answer just now.
+pub async fn probe(v: &Value) -> Result<(Option<Offer>, Option<&'static str>), ApiError> {
+    let url = v["url"].as_str().map(str::trim).unwrap_or_default();
+    let below = v["belowCents"].as_i64().is_some();
+    let want = v["wantAvailable"].as_bool().unwrap_or(false);
+    // What `create` refuses anyway is not fetched.
+    if super::origin_of(url).is_none() || !(below || want) {
+        return Ok((None, None));
+    }
+    let unreadable = |why: String| {
+        ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "watch_page_unreadable",
+            format!(
+                "{why} Es ist keine Beobachtung angelegt. Sag dem Nutzer, dass diese Seite nicht beobachtet werden kann. Hat er die Seite oder den Shop genannt, nimm ohne sein Ja kein anderes Angebot und richte auch keinen Ersatz ein (Routine): nenn höchstens ein anderes Angebot mit Shop und Preis und frag. Nur wenn er keinen Shop genannt hat, nimm die Seite eines anderen Shops."
+            ),
+        )
+    };
+    match fetch_page(url).await {
+        Ok(html) => parse_offer(&html, v["variant"].as_str())
+            .filter(|offer| answers(below, want, offer))
+            .map(|offer| (Some(offer), None))
+            .ok_or_else(|| unreadable(NO_OFFER.into())),
+        Err(error) => match refused_status(&error) {
+            Some(404 | 410) => Err(unreadable("Diese Seite gibt es nicht.".into())),
+            Some(status) => Err(unreadable(format!(
+                "Dieser Shop lässt die Abfrage nicht zu ({status})."
+            ))),
+            None => Ok((
+                None,
+                Some(
+                    "Die Beobachtung ist angelegt, aber die Seite ließ sich gerade nicht lesen. Ob sie klappt, zeigt sich bei der nächsten Prüfung; versprich nichts.",
+                ),
+            )),
+        },
+    }
+}
+
+/// `POST /api/orbi/watches`: the page is read once, then the watch is created.
+pub async fn add(app: &App, me: &str, v: &Value) -> Result<Value, ApiError> {
+    let (seen, note) = probe(v).await?;
+    let mut reply = create(app, me, v, seen.as_ref())?;
+    if let Some(note) = note {
+        reply["message"] = json!(note);
+    }
+    Ok(reply)
+}
+
 /// `POST /api/orbi/watches`: a routine that starts only when the page shows what the user waits for.
-pub fn create(app: &App, me: &str, v: &Value) -> Result<Value, ApiError> {
+pub fn create(app: &App, me: &str, v: &Value, seen: Option<&Offer>) -> Result<Value, ApiError> {
     if app.in_other_chat(me) {
         return Err(ApiError::coded(
             StatusCode::FORBIDDEN,
@@ -464,6 +662,12 @@ pub fn create(app: &App, me: &str, v: &Value) -> Result<Value, ApiError> {
         ));
     }
     let want_available = v["wantAvailable"].as_bool().unwrap_or(false);
+    // "Cheaper" without a named limit comes as the price of now: only a lower one is news.
+    let now_cents = seen.and_then(|offer| offer.cents);
+    let asked_now = below.is_some() && below == now_cents;
+    let below = below.map(|b| if asked_now { (b - 1).max(1) } else { b });
+    let reached = below.zip(now_cents).is_some_and(|(b, now)| now <= b) || asked_now;
+    let there = want_available && seen.is_some_and(|offer| offer.available == Some(true));
     if below.is_none() && !want_available {
         return Err(ApiError::bad(
             "watch_invalid",
@@ -522,14 +726,66 @@ pub fn create(app: &App, me: &str, v: &Value) -> Result<Value, ApiError> {
     };
     app.db.watch_put(&watch)?;
     app.db.set_watch_trigger(&routine.id)?;
-    let goal = match below {
-        Some(cents) => format!("bei {} oder weniger", super::money(cents, "EUR")),
-        None => "wenn wieder da".to_string(),
+    // What the page said a moment ago is the first check: nothing that holds already is a hit.
+    if let Some(offer) = seen {
+        app.db.watch_checked(
+            &routine.id,
+            offer.cents,
+            offer.available,
+            false,
+            None,
+            crate::db::now() + interval_ms(),
+        )?;
+    }
+    let currency = seen.and_then(|o| o.currency.as_deref()).unwrap_or("EUR");
+    let price = |cents| super::money(cents, currency);
+    // The confirmation is the server's: article, shop, today's price and limit, whatever the
+    // Orbi says about it.
+    let (shop, from_path) = shop_and_path(&watch.url);
+    let article = seen
+        .and_then(|o| o.name.clone())
+        .or_else(|| {
+            v["name"]
+                .as_str()
+                .filter(|n| !n.trim().is_empty())
+                .and_then(one_line)
+        })
+        .or(from_path)
+        .unwrap_or_else(|| "Artikel".into());
+    let today = match now_cents {
+        Some(now) => format!("heute {}", price(now)),
+        None => "Preis heute unbekannt".to_string(),
     };
-    status_line(app, me, "Beobachtung läuft", &format!("{name}: {goal}"));
-    Ok(
-        json!({ "ok": true, "routineId": routine.id, "watch": watch.view(), "message": "Die Beobachtung läuft. Der Server prüft die Seite alle 6 Stunden und weckt dich nur bei einem Treffer." }),
-    )
+    let goal = match (below, now_cents) {
+        (Some(_), Some(now)) if asked_now => format!("Meldung unter {}", price(now)),
+        (Some(cents), Some(_)) if reached => format!(
+            "Grenze {} schon erreicht, Meldung erst, wenn es billiger wird",
+            price(cents)
+        ),
+        (Some(cents), Some(_)) => format!("Meldung bei {} oder weniger", price(cents)),
+        // The page was not read: only the shop knows its currency.
+        (Some(cents), None) => format!(
+            "Meldung bei {} (Währung des Shops) oder weniger",
+            super::amount(cents)
+        ),
+        (None, _) if there => "ist jetzt schon da".to_string(),
+        (None, _) => "Meldung, wenn wieder da".to_string(),
+    };
+    let line = format!("{article} bei {shop}: {today}, {goal}");
+    let mut message = format!(
+        "Die Beobachtung läuft: {line}. Nenn in deiner Antwort Artikel, Shop, heutigen Preis und Grenze. Der Server prüft die Seite alle 6 Stunden und weckt dich nur bei einem Treffer."
+    );
+    if let Some(now) = now_cents.filter(|_| reached) {
+        message.push_str(&format!(
+            " Es kostet jetzt {}: Hat der Nutzer diese Grenze genannt, sag ihm sofort, dass sie schon erreicht ist. Ein Treffer kommt erst, wenn es billiger wird.",
+            price(now)
+        ));
+    }
+    if there {
+        message.push_str(" Es ist jetzt schon verfügbar: Sag das sofort.");
+    }
+    status_line(app, me, "Beobachtung läuft", &line);
+    Ok(json!({ "ok": true, "routineId": routine.id, "watch": watch.view(), "message": message }))
 }
 
 impl crate::db::Db {
@@ -562,18 +818,72 @@ pub async fn check(app: &Arc<App>, watch: &Watch) {
     let Some(routine) = app.db.routine(&watch.routine_id).filter(|r| r.enabled) else {
         return;
     };
-    let offer = page.and_then(|html| {
-        parse_offer(&html)
-            .ok_or_else(|| "Auf der Seite stehen keine Preisdaten (JSON-LD).".to_string())
-    });
-    let offer = match offer {
-        Ok(offer) => offer,
-        Err(error) => {
-            app.db
-                .watch_checked(&watch.routine_id, None, None, false, Some(&error), next)
-                .report("save a watch check");
+    let failed = |error: &str, next: i64| {
+        app.db
+            .watch_checked(&watch.routine_id, None, None, false, Some(error), next)
+            .report("save a watch check");
+    };
+    let before = watch.error.as_deref();
+    let html = match page {
+        Ok(html) => html,
+        // One hiccup is tried again soon. Only when that fails too the user hears of it, once.
+        Err(error) if before.is_none_or(|e| e == NO_OFFER) => {
+            failed(
+                &format!("{RETRYING}{error}"),
+                next.min(crate::db::now() + RETRY_MS),
+            );
             return;
         }
+        Err(error) => {
+            failed(&error, next);
+            if before.is_some_and(|e| e.starts_with(RETRYING)) {
+                // A no, an error page and silence are three different things.
+                let (title, what) = match (refused_status(&error), error.strip_prefix(ANSWERED)) {
+                    (Some(status), _) => (
+                        "Seite gesperrt",
+                        format!(
+                            "Der Shop lässt die Abfrage nicht zu ({status}). So kommt kein Hinweis."
+                        ),
+                    ),
+                    (None, Some(status)) => (
+                        "Seite nicht erreichbar",
+                        format!(
+                            "Zweimal antwortete die Seite mit Fehler {status} Der Server versucht es alle 6 Stunden weiter."
+                        ),
+                    ),
+                    (None, None) => (
+                        "Seite nicht erreichbar",
+                        "Zweimal kam keine Antwort. Der Server versucht es alle 6 Stunden weiter."
+                            .into(),
+                    ),
+                };
+                status_line(
+                    app,
+                    &watch.bot_id,
+                    title,
+                    &format!("{}: {what}", routine.name),
+                );
+            }
+            return;
+        }
+    };
+    // The page has to answer what the watch waits for; otherwise it would stay silent for good.
+    let Some(offer) = parse_offer(&html, watch.variant.as_deref())
+        .filter(|offer| answers(watch.below_cents.is_some(), watch.want_available, offer))
+    else {
+        failed(NO_OFFER, next);
+        if before != Some(NO_OFFER) {
+            status_line(
+                app,
+                &watch.bot_id,
+                "Seite nicht lesbar",
+                &format!(
+                    "{}: Der Server kann auf der Seite nicht lesen, worauf die Beobachtung wartet (Preis oder Vorrat). So kommt kein Hinweis.",
+                    routine.name
+                ),
+            );
+        }
+        return;
     };
     let hit = is_hit(watch, &offer);
     app.db
@@ -589,8 +899,9 @@ pub async fn check(app: &Arc<App>, watch: &Watch) {
     if !hit {
         return;
     }
+    let currency = offer.currency.as_deref().unwrap_or("EUR");
     let seen = match offer.cents {
-        Some(cents) => format!("Jetzt {}", super::money(cents, "EUR")),
+        Some(cents) => format!("Jetzt {}", super::money(cents, currency)),
         None => "Wieder da".to_string(),
     };
     status_line(
@@ -600,7 +911,7 @@ pub async fn check(app: &Arc<App>, watch: &Watch) {
         &format!("{}: {seen}", routine.name),
     );
     let data = json!({
-        "url": watch.url, "priceCents": offer.cents, "available": offer.available,
+        "url": watch.url, "priceCents": offer.cents, "currency": currency, "available": offer.available,
         "belowCents": watch.below_cents, "wantAvailable": watch.want_available, "variant": watch.variant,
     });
     crate::cron::fire(app, &routine, "watch", Some(&data.to_string())).report("start a watch turn");
@@ -763,37 +1074,78 @@ mod tests {
     #[test]
     fn a_json_ld_number_is_always_a_decimal_price() {
         let page = r#"<script type="application/ld+json">{"@type":"Product","offers":{"price":9.999,"availability":"InStock"}}</script>"#;
-        assert_eq!(parse_offer(page).and_then(|o| o.cents), Some(1000));
+        assert_eq!(parse_offer(page, None).and_then(|o| o.cents), Some(1000));
         let page = r#"<script type="application/ld+json">{"@type":"Product","offers":{"price":1290,"availability":"InStock"}}</script>"#;
-        assert_eq!(parse_offer(page).and_then(|o| o.cents), Some(129000));
+        assert_eq!(parse_offer(page, None).and_then(|o| o.cents), Some(129000));
     }
 
     #[test]
     fn json_ld_price_parsed() {
         let page = r#"<html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Kaffee","offers":{"@type":"Offer","price":"12.90","priceCurrency":"EUR","availability":"https://schema.org/InStock"}}</script></head></html>"#;
         assert_eq!(
-            parse_offer(page),
+            parse_offer(page, None),
             Some(Offer {
                 cents: Some(1290),
-                available: Some(true)
+                available: Some(true),
+                currency: Some("EUR".into()),
+                name: Some("Kaffee".into()),
             })
         );
         let list = r#"<script type="application/ld+json">[{"@type":"Product","offers":[{"price":"14,99","availability":"https://schema.org/OutOfStock"},{"price":"1.299,00","availability":"https://schema.org/InStock"}]}]</script>"#;
         assert_eq!(
-            parse_offer(list),
+            parse_offer(list, None),
             Some(Offer {
                 cents: Some(129900),
-                available: Some(true)
+                available: Some(true),
+                currency: None,
+                name: None,
             })
         );
         let graph = r#"<script type="application/ld+json">{"@graph":[{"@type":"Product","offers":{"price":9.99}}]}</script>"#;
-        assert_eq!(parse_offer(graph).unwrap().cents, Some(999));
-        assert_eq!(parse_offer("<html>kein JSON-LD</html>"), None);
+        assert_eq!(parse_offer(graph, None).unwrap().cents, Some(999));
+        assert_eq!(parse_offer("<html>kein JSON-LD</html>", None), None);
         // Letters that grow in lower case, before the block: the price is still found.
         assert_eq!(
-            parse_offer(&format!("<title>{}</title>{page}", "İ".repeat(400))),
-            parse_offer(page)
+            parse_offer(&format!("<title>{}</title>{page}", "İ".repeat(400)), None),
+            parse_offer(page, None)
         );
+    }
+
+    #[test]
+    fn a_page_with_variants_is_read_and_only_the_wanted_one_counts() {
+        let page = r#"<script type="application/ld+json">{"@type":"ProductGroup","name":"T-Shirt","hasVariant":[
+            {"@type":"Product","name":"T-Shirt","size":"M","color":"Schwarz","offers":{"price":"59.00","priceCurrency":"EUR","availability":"https://schema.org/InStock"}},
+            {"@type":"Product","name":"T-Shirt","size":"XL","color":"Weiß","offers":{"price":"19.00","priceCurrency":"EUR","availability":"https://schema.org/InStock"}}]}</script>"#;
+        let cents = |variant| parse_offer(page, variant).and_then(|o| o.cents);
+        assert_eq!(cents(None), Some(1900));
+        assert_eq!(cents(Some("Größe M, schwarz")), Some(5900));
+        assert_eq!(cents(Some("XL")), Some(1900));
+        // Not on the page: no price of another variant.
+        assert_eq!(cents(Some("S")), None);
+    }
+
+    #[test]
+    fn the_currency_of_the_page_is_read() {
+        let currency = |offer: &str| {
+            parse_offer(
+                &format!(r#"<script type="application/ld+json">{{"offers":{offer}}}</script>"#),
+                None,
+            )
+            .and_then(|o| o.currency)
+        };
+        assert_eq!(
+            currency(r#"{"price":48,"priceCurrency":"GBP"}"#).as_deref(),
+            Some("GBP")
+        );
+        assert_eq!(
+            currency(r#"{"price":48,"priceSpecification":[{"priceCurrency":"chf"}]}"#).as_deref(),
+            Some("CHF")
+        );
+        assert_eq!(
+            currency(r#"{"priceCurrency":"SEK","offers":[{"price":48}]}"#).as_deref(),
+            Some("SEK")
+        );
+        assert_eq!(currency(r#"{"price":48}"#), None);
     }
 
     #[test]
@@ -804,7 +1156,9 @@ mod tests {
             &w,
             &Offer {
                 cents: Some(1290),
-                available: Some(true)
+                available: Some(true),
+                currency: None,
+                name: None,
             }
         ));
         w.checked_at = Some(1);
@@ -814,7 +1168,9 @@ mod tests {
             &w,
             &Offer {
                 cents: Some(999),
-                available: Some(true)
+                available: Some(true),
+                currency: None,
+                name: None,
             }
         ));
         w.last_cents = Some(999);
@@ -823,7 +1179,9 @@ mod tests {
             &w,
             &Offer {
                 cents: Some(999),
-                available: Some(true)
+                available: Some(true),
+                currency: None,
+                name: None,
             }
         ));
         // It rises and falls again: a second hit.
@@ -832,7 +1190,9 @@ mod tests {
             &w,
             &Offer {
                 cents: Some(950),
-                available: Some(true)
+                available: Some(true),
+                currency: None,
+                name: None,
             }
         ));
         // Availability watch: back in stock fires, staying in stock does not.
@@ -843,7 +1203,9 @@ mod tests {
             &a,
             &Offer {
                 cents: Some(1),
-                available: Some(true)
+                available: Some(true),
+                currency: None,
+                name: None,
             }
         ));
         a.last_available = Some(true);
@@ -851,7 +1213,9 @@ mod tests {
             &a,
             &Offer {
                 cents: Some(1),
-                available: Some(true)
+                available: Some(true),
+                currency: None,
+                name: None,
             }
         ));
     }
@@ -868,6 +1232,7 @@ mod tests {
             &app,
             &bot.id,
             &json!({"url": "https://shop.example/p", "belowCents": 1000}),
+            None,
         )
         .unwrap();
         let routine = app.db.routine(made["routineId"].as_str().unwrap()).unwrap();
@@ -889,7 +1254,7 @@ mod tests {
         super::super::set_test_origin(None);
         let app = crate::runner::test_app();
         let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
-        let code = |v: Value| create(&app, &bot.id, &v).err().map(|e| e.code);
+        let code = |v: Value| create(&app, &bot.id, &v, None).err().map(|e| e.code);
         assert_eq!(
             code(json!({"url": "http://shop.example/p", "belowCents": 1000})),
             Some("watch_url_refused")
@@ -911,6 +1276,7 @@ mod tests {
                 &app,
                 &bot.id,
                 &json!({"url": format!("https://shop.example/p/{n}"), "belowCents": 1000}),
+                None,
             );
             assert!(made.is_ok(), "{n}");
         }
@@ -943,6 +1309,273 @@ mod tests {
         origin
     }
 
+    /// Serves each request with the next answer of the list, then with the last one.
+    fn answering_shop(answers: Vec<(&'static str, String)>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().enumerate() {
+                let Ok(mut stream) = stream else { continue };
+                let _ = stream.read(&mut [0; 4096]);
+                let (status, body) = &answers[n.min(answers.len() - 1)];
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        origin
+    }
+
+    // The lock only keeps two tests from changing the test origin at the same time.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_watch_that_reads_nothing_says_so_once() {
+        let _lock = super::super::tests::ORIGIN_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let offer = |price: &str| {
+            format!(
+                r#"<script type="application/ld+json">{{"offers":{{"price":"{price}","priceCurrency":"GBP"}}}}</script>"#
+            )
+        };
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        // The titles of the lines after each check, without the one of the start.
+        let run_for = async |goal: (&str, Value),
+                             answers: Vec<(&'static str, String)>,
+                             checks: usize| {
+            let origin = answering_shop(answers);
+            super::super::set_test_origin(Some(origin.clone()));
+            let made = create(
+                &app,
+                &bot.id,
+                &json!({"url": format!("{origin}/p"), goal.0: goal.1}),
+                None,
+            )
+            .unwrap();
+            let id = made["routineId"].as_str().unwrap().to_string();
+            let start = app.db.last_message(&bot.id, "bot").unwrap();
+            let first = start.id;
+            if goal.0 == "belowCents" {
+                // The currency of the shop is not known yet.
+                assert_eq!(
+                    start.card.unwrap()["text"],
+                    "Artikel bei 127.0.0.1: Preis heute unbekannt, Meldung bei 50,00 (Währung des Shops) oder weniger"
+                );
+            }
+            let mut waits = Vec::new();
+            for _ in 0..checks {
+                app.db
+                    .conn()
+                    .execute("UPDATE watch_state SET next_check_at = 0", [])
+                    .unwrap();
+                let now = crate::db::now();
+                tick(&app).await;
+                let watch = app.db.watches_of(&bot.id).remove(0);
+                waits.push((watch.next_check_at - now + 30_000) / 60_000);
+            }
+            super::super::set_test_origin(None);
+            app.db.watch_delete(&id).unwrap();
+            let lines: Vec<String> = app
+                .db
+                .messages_page(&bot.id, None, 50, None)
+                .into_iter()
+                .filter(|m| m.id > first)
+                .filter_map(|m| m.card)
+                .map(|card| {
+                    format!(
+                        "{} {}",
+                        card["title"].as_str().unwrap(),
+                        card["text"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            (lines, waits)
+        };
+        let run =
+            async |answers, checks| run_for(("belowCents", json!(5000)), answers, checks).await;
+        let ok = "200 OK";
+        // No price on the page: said at once, and only once.
+        let (lines, waits) = run(vec![(ok, "<html>nichts</html>".into())], 3).await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("Seite nicht lesbar"), "{lines:?}");
+        assert_eq!(waits, [360, 360, 360]);
+        // Who waits for the stock hears that the page names only a price.
+        let stock = || ("wantAvailable", json!(true));
+        let (lines, _) = run_for(stock(), vec![(ok, offer("60"))], 4).await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("Seite nicht lesbar"), "{lines:?}");
+        // Sold out is an answer, also without a price.
+        let sold_out = r#"<script type="application/ld+json">{"offers":{"availability":"https://schema.org/OutOfStock"}}</script>"#;
+        let (lines, _) = run_for(stock(), vec![(ok, sold_out.into())], 2).await;
+        assert!(lines.is_empty(), "{lines:?}");
+        // One hiccup is tried again soon and says nothing.
+        let down = || ("503 Service Unavailable", String::new());
+        let (lines, waits) = run(vec![down(), (ok, offer("60"))], 2).await;
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(waits, [15, 360]);
+        // A page that stays away: said after the second try, and only once.
+        let (lines, waits) = run(vec![down()], 4).await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("Seite nicht erreichbar"), "{lines:?}");
+        assert_eq!(waits, [15, 360, 360, 360]);
+        // A shop that says no is named as that, not as silence.
+        let (lines, _) = run(vec![("403 Forbidden", String::new())], 3).await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("lässt die Abfrage nicht zu (403)"),
+            "{lines:?}"
+        );
+        // A hit names the currency of the page.
+        let (lines, _) = run(vec![(ok, offer("48.00"))], 1).await;
+        assert!(lines[0].contains("Jetzt 48,00 GBP"), "{lines:?}");
+    }
+
+    // The lock only keeps two tests from changing the test origin at the same time.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_watch_is_only_promised_for_a_page_that_can_be_read() {
+        let _lock = super::super::tests::ORIGIN_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let price = r#"<script type="application/ld+json">{"offers":{"price":"60"}}</script>"#;
+        let probed = async |status: &'static str, body: &str| {
+            let origin = answering_shop(vec![(status, body.to_string())]);
+            super::super::set_test_origin(Some(origin.clone()));
+            probe(&json!({"url": format!("{origin}/p"), "belowCents": 5000}))
+                .await
+                .map(|(_, note)| note.is_some())
+                .map_err(|e| e.error)
+        };
+        assert_eq!(probed("200 OK", price).await, Ok(false));
+        for (status, body, why) in [
+            ("403 Forbidden", "", "lässt die Abfrage nicht zu (403)"),
+            ("404 Not Found", "", "gibt es nicht"),
+            ("200 OK", "<html>nichts</html>", "JSON-LD"),
+        ] {
+            let error = probed(status, body).await.unwrap_err();
+            assert!(error.contains(why), "{error}");
+        }
+        // A hiccup is no refusal, but nothing is promised either.
+        assert_eq!(probed("503 Service Unavailable", "").await, Ok(true));
+        assert_eq!(probed("429 Too Many Requests", "").await, Ok(true));
+        super::super::set_test_origin(None);
+    }
+
+    // The lock only keeps two tests from changing the test origin at the same time.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_price_of_now_is_no_hit_and_every_further_drop_is_one() {
+        let _lock = super::super::tests::ORIGIN_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let price = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(50));
+        let origin = page_shop(price.clone());
+        super::super::set_test_origin(Some(origin.clone()));
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let hits = async |now: i64| {
+            price.store(now, std::sync::atomic::Ordering::SeqCst);
+            app.db
+                .conn()
+                .execute("UPDATE watch_state SET next_check_at = 0", [])
+                .unwrap();
+            tick(&app).await;
+            app.db.watches_of(&bot.id).remove(0).hits
+        };
+        let start = async |below: i64| {
+            price.store(50, std::sync::atomic::Ordering::SeqCst);
+            add(
+                &app,
+                &bot.id,
+                &json!({"url": format!("{origin}/p"), "name": "Lampe", "belowCents": below}),
+            )
+            .await
+            .unwrap()
+        };
+        // "Tell me when it gets cheaper": the Orbi passes today's price.
+        let reply = start(5000).await;
+        let line = app.db.last_message(&bot.id, "bot").unwrap().card.unwrap();
+        assert_eq!(
+            line["text"],
+            "Lampe bei 127.0.0.1: heute 50,00 €, Meldung unter 50,00 €"
+        );
+        assert!(
+            reply["message"].as_str().unwrap().contains("jetzt 50,00 €"),
+            "{reply}"
+        );
+        for (now, expected) in [
+            (50, 0),
+            (55, 0),
+            (50, 0),
+            (48, 1),
+            (48, 1),
+            (45, 2),
+            (60, 2),
+            (49, 3),
+        ] {
+            assert_eq!(hits(now).await, expected, "at {now}");
+        }
+        app.db
+            .watch_delete(&app.db.watches_of(&bot.id)[0].routine_id)
+            .unwrap();
+        // A limit that is reached already is said at once; only a lower price is news.
+        let reply = start(6000).await;
+        assert!(
+            reply["message"]
+                .as_str()
+                .unwrap()
+                .contains("schon erreicht"),
+            "{reply}"
+        );
+        assert_eq!(hits(50).await, 0);
+        assert_eq!(hits(40).await, 1);
+        super::super::set_test_origin(None);
+    }
+
+    // The confirmation is the server's own line: it never depends on what the model says.
+    #[tokio::test]
+    async fn the_confirmation_names_article_shop_price_and_limit() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let html = r#"<script type="application/ld+json">{"@type":"Product","name":"A Light in the Attic","offers":{"price":"51.77","priceCurrency":"GBP"}}</script>"#;
+        let seen = parse_offer(html, None).unwrap();
+        let said = |url: &str, below: i64, seen: Option<&Offer>| {
+            let reply = create(
+                &app,
+                &bot.id,
+                &json!({"url": url, "belowCents": below}),
+                seen,
+            )
+            .unwrap();
+            let line = app.db.last_message(&bot.id, "bot").unwrap().card.unwrap();
+            let text = line["text"].as_str().unwrap().to_string();
+            assert!(
+                reply["message"].as_str().unwrap().contains(&text),
+                "{reply}"
+            );
+            text
+        };
+        assert_eq!(
+            said(
+                "https://www.books.example/a-light_1000/index.html",
+                3000,
+                Some(&seen)
+            ),
+            "A Light in the Attic bei books.example: heute 51,77 GBP, Meldung bei 30,00 GBP oder weniger"
+        );
+        // A page the server could not read just now: the article comes from the address.
+        assert_eq!(
+            said("https://shop.example/p/gelbe-lampe.html", 3000, None),
+            "gelbe lampe bei shop.example: Preis heute unbekannt, Meldung bei 30,00 (Währung des Shops) oder weniger"
+        );
+    }
+
     // The lock only keeps two tests from changing the test origin at the same time.
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
@@ -960,6 +1593,7 @@ mod tests {
             &app,
             &bot.id,
             &json!({"url": format!("{origin}/p"), "belowCents": 5000}),
+            None,
         )
         .unwrap();
         let id = made["routineId"].as_str().unwrap().to_string();

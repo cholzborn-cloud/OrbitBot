@@ -183,6 +183,8 @@ fn disposition_name(value: &str) -> Option<String> {
 /// The cookie the server accepts its login key in (`COOKIE` in the server's `login.rs`).
 pub const LOGIN_COOKIE: &str = "orbitbot_login";
 
+const LOGIN_NEEDED: &str = "Der Server verlangt eine Anmeldung. Starte OrbitBot neu. Fragt es dann nach dem Schlüssel des Servers, füge ihn ein.";
+
 /// `GET /api/attachments/{id}` on the tunnel's local port. Only status 200 counts; at most
 /// [`MAX_BYTES`]. Returns the file name from the headers and the bytes. `login` is the server's
 /// login key (ADR 35), sent like the window sends it.
@@ -217,9 +219,7 @@ pub fn fetch(port: u16, id: &str, login: Option<&str>) -> Result<(String, Vec<u8
     let status = lines.next().unwrap_or_default();
     if status.split_whitespace().nth(1) != Some("200") {
         return Err(match status.split_whitespace().nth(1) {
-            Some("401") => {
-                "Der Server verlangt eine Anmeldung. Starte OrbitBot neu. Fragt es dann nach dem Schlüssel des Servers, füge ihn ein.".into()
-            }
+            Some("401") => LOGIN_NEEDED.into(),
             Some("404") => "Die Datei gibt es nicht mehr".into(),
             _ => "Der Server hat die Datei nicht geliefert".into(),
         });
@@ -248,6 +248,33 @@ pub fn fetch(port: u16, id: &str, login: Option<&str>) -> Result<(String, Vec<u8
         .and_then(|value| disposition_name(&value))
         .unwrap_or_default();
     Ok((clean_name(&name), body))
+}
+
+/// Why a download failed, as a sentence in the language of the app. The errors of [`fetch`] are German,
+/// like those of every command.
+pub fn reason(error: &str, english: bool) -> String {
+    let text = match error {
+        _ if !english => error,
+        "Der Server ist nicht verbunden" => "The server is not connected",
+        "Der Server ist nicht erreichbar" => "The server cannot be reached",
+        "Die Datei konnte nicht geladen werden" => "The file could not be loaded",
+        "Die Antwort des Servers ist unvollständig" => "The answer of the server is incomplete",
+        "Die Antwort des Servers wird nicht unterstützt" => {
+            "The answer of the server is not supported"
+        }
+        "Die Datei gibt es nicht mehr" => "The file no longer exists",
+        "Der Server hat die Datei nicht geliefert" => "The server did not deliver the file",
+        "Die Datei ist größer als 25 MB" => "The file is larger than 25 MB",
+        "Die Übertragung der Datei wurde unterbrochen" => {
+            "The transfer of the file was interrupted"
+        }
+        "Ungültige Datei-ID" => "The file ID is not valid",
+        _ if error == LOGIN_NEEDED => {
+            "The server asks for a login. Restart OrbitBot. If it then asks for the server’s key, paste it."
+        }
+        other => other,
+    };
+    format!("{}.", text.trim_end_matches('.'))
 }
 
 /// The file of an attachment id that is already on disk: the one the `.saved` note names (never a link). It stays the one
@@ -379,6 +406,43 @@ pub fn store(base: &Path, id: &str, name: &str, bytes: &[u8]) -> Result<PathBuf,
     })();
     let _ = fs::remove_file(&part);
     written.map(|()| file)
+}
+
+/// The attachment a download link of the server UI names: `/api/attachments/{id}` on the tunnel's port, nothing else.
+pub fn download_id(url: &tauri::Url, port: Option<u16>) -> Option<String> {
+    if crate::access::caller(url, port) != Some(crate::access::Caller::Server) {
+        return None;
+    }
+    let id = url.path().strip_prefix("/api/attachments/")?;
+    valid_id(id).then(|| id.to_string())
+}
+
+/// Saves a downloaded file in `folder` under its own name, or "name (1).ext" and so on: a file that is
+/// there already is never replaced. It gets the quarantine mark first and is not kept half-written.
+pub fn save_new(folder: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let name = clean_name(name);
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) => (stem, format!(".{extension}")),
+        None => (name.as_str(), String::new()),
+    };
+    for number in 0..1000 {
+        let file = folder.join(match number {
+            0 => name.clone(),
+            _ => format!("{stem} ({number}){extension}"),
+        });
+        let mut out = match OpenOptions::new().write(true).create_new(true).open(&file) {
+            Ok(out) => out,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        let written = quarantine(&file)
+            .and_then(|()| out.write_all(bytes).map_err(|error| error.to_string()));
+        if written.is_err() {
+            let _ = fs::remove_file(&file);
+        }
+        return written.map(|()| file);
+    }
+    Err("Kein freier Name für die Datei".into())
 }
 
 /// Size and modification second of a file, as the sidecar `.saved` keeps them.
@@ -856,6 +920,52 @@ mod tests {
     }
 
     #[test]
+    fn only_attachments_of_the_own_server_are_downloaded() {
+        let id = |url: &str, port| download_id(&url.parse().unwrap(), port);
+        let own = "http://127.0.0.1:7420/api/attachments/0a1b2c3d";
+        assert_eq!(id(own, Some(7420)).as_deref(), Some("0a1b2c3d"));
+        assert_eq!(id(own, Some(7421)), None);
+        assert_eq!(id(own, None), None);
+        for bad in [
+            "https://127.0.0.1:7420/api/attachments/0a1b2c3d",
+            "http://example.com/api/attachments/0a1b2c3d",
+            "tauri://localhost/api/attachments/0a1b2c3d",
+            "http://127.0.0.1:7420/api/state",
+            "http://127.0.0.1:7420/api/attachments/",
+            "http://127.0.0.1:7420/api/attachments/0a/content",
+            "http://127.0.0.1:7420/api/attachments/..%2f0a",
+        ] {
+            assert_eq!(id(bad, Some(7420)), None, "{bad}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_download_keeps_what_is_there_and_is_quarantined() {
+        let dir = std::env::temp_dir().join(format!("orbitbot-download-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let first = save_new(&dir, "Plan.md", b"one").unwrap();
+        let second = save_new(&dir, "Plan.md", b"two").unwrap();
+        assert_eq!(first, dir.join("Plan.md"));
+        assert_eq!(second, dir.join("Plan (1).md"));
+        assert_eq!(fs::read(&first).unwrap(), b"one");
+        assert_eq!(fs::read(&second).unwrap(), b"two");
+        assert_eq!(
+            save_new(&dir, "../.zshrc", b"x").unwrap(),
+            dir.join("_.zshrc")
+        );
+        let mark = Command::new("/usr/bin/xattr")
+            .args(["-p", "com.apple.quarantine"])
+            .arg(&second)
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&mark.stdout).contains("OrbitBot"));
+        assert!(save_new(&dir.join("missing"), "a.txt", b"x").is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn names_become_one_safe_path_part() {
         assert_eq!(clean_name("Bericht Q3.docx"), "Bericht Q3.docx");
         assert_eq!(clean_name("../../etc/passwd"), "_.._etc_passwd");
@@ -1027,6 +1137,37 @@ mod tests {
             "{error}"
         );
         assert!(fetch(1, "../x", None).is_err());
+    }
+
+    #[test]
+    fn a_failed_download_gives_its_reason_in_both_languages() {
+        let mut large = b"HTTP/1.0 200 OK\r\n\r\n".to_vec();
+        large.extend(std::iter::repeat_n(b'x', MAX_BYTES + 10));
+        let mut errors = vec![
+            "Der Server ist nicht verbunden".to_string(), // main.rs
+            "Die Datei konnte nicht geladen werden".to_string(),
+            fetch(1, "0a1b2c3d", None).unwrap_err(),
+            fetch(1, "../x", None).unwrap_err(),
+        ];
+        for answer in [
+            &b"HTTP/1.0 404 Not Found\r\n\r\n"[..],
+            b"HTTP/1.0 401 Unauthorized\r\n\r\n",
+            b"HTTP/1.0 500 Error\r\n\r\n",
+            b"HTTP/1.0 200 OK\r\nContent-Length: 10\r\n\r\nabc",
+            b"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+            b"HTTP/1.0 200 OK\r\n",
+            &large,
+        ] {
+            errors.push(fetch(serve(answer.to_vec()), "0a1b2c3d", None).unwrap_err());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for error in errors {
+            let (german, english) = (reason(&error, false), reason(&error, true));
+            assert_eq!(german.trim_end_matches('.'), error.trim_end_matches('.'));
+            assert_ne!(german, english);
+            assert!(german.ends_with('.') && english.ends_with('.'));
+            assert!(seen.insert(english), "{error}: said twice");
+        }
     }
 
     #[test]

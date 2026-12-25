@@ -60,6 +60,8 @@ pub fn defaults(name: &str) -> Value {
         // message brings the chat back into the sidebar; the client compares the two.
         "archived": {},
         "brain": null,
+        // The nightly upkeep of MEMORY.md and USER.md (ADR 41).
+        "memoryCare": true,
         "sidebar": {"collapsed": false, "width": 336, "panelWidth": 340},
         "setupDone": false
     })
@@ -95,7 +97,7 @@ pub fn preferences(settings: &Value) -> String {
         }
     };
     let mut text = format!(
-        "\n\n## Einstellungen des Nutzers\nApp-Sprache: {language}. Antworte in der Sprache der letzten Nachricht des Nutzers, auch in Karten. Nur wenn die unklar ist (keine Wörter, nur eine Datei, eine Kartenantwort, eine Routine oder ein Hintergrund-Turn), antworte auf {language}.\n{length} Diese Längenvorgabe gilt für jede Antwort, auch mit botctl say, und hat Vorrang vor allgemeinen Längenhinweisen in deinen Grundregeln. Ein ausdrücklicher Wunsch in der aktuellen Nachricht oder in den eigenen Anweisungen geht vor.\n"
+        "\n\n## Einstellungen des Nutzers\nApp-Sprache: {language}. Antworte in der Sprache der Nachricht, auf die du antwortest (ein früherer Auftrag behält seine), auch in Karten. Nur wenn die unklar ist (keine Wörter, nur eine Datei, eine Kartenantwort, eine Routine oder ein Hintergrund-Turn), antworte auf {language}.\n{length} Diese Längenvorgabe gilt für jede Antwort, auch mit botctl say, und hat Vorrang vor allgemeinen Längenhinweisen in deinen Grundregeln. Ein ausdrücklicher Wunsch in der aktuellen Nachricht oder in den eigenen Anweisungen geht vor.\n"
     );
     if let Some(job) = settings["occupation"]
         .as_str()
@@ -257,6 +259,9 @@ pub fn patch(current: &Value, patch: &Value) -> Result<Value, String> {
             json!(brain_folder(value)?)
         };
     }
+    if let Some(value) = patch.get("memoryCare") {
+        out["memoryCare"] = json!(value.as_bool().ok_or("memoryCare must be boolean")?);
+    }
     if let Some(value) = patch.get("setupDone") {
         out["setupDone"] = json!(value.as_bool().ok_or("setupDone must be boolean")?);
     }
@@ -394,7 +399,7 @@ mod tests {
         assert!(text.contains("Englisch") && text.contains("ein bis zwei Sätze"));
         // The setting is the app language; the reply follows the user's latest message.
         assert!(text.contains("App-Sprache: Englisch."));
-        assert!(text.contains("Antworte in der Sprache der letzten Nachricht des Nutzers"));
+        assert!(text.contains("Antworte in der Sprache der Nachricht, auf die du antwortest"));
         assert!(text.contains("antworte auf Englisch."));
         assert!(!text.contains("Sprache: Antworte auf"));
         assert!(text.contains("Beruf des Nutzers: Designerin."));

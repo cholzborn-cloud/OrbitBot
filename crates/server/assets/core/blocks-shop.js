@@ -209,11 +209,15 @@ const ORDER_STATE = {
 export const orderStatus = card => (['paying', 'waiting_3ds'].includes(card.state) && paysSelf() ? t('Du bezahlst im Browser', 'You pay in your browser')
   : Object.hasOwn(ORDER_STATE, card.state || '') ? t(...ORDER_STATE[card.state]) : card.status);
 const BAD = ['declined', 'failed', 'problem', 'cancelled', 'expired'];
+/** An unclear order: the user can say that it was paid. It pays nothing. */
+const unclear = card => `<p class="blk-sub">${t(`Es ist unklar, ob bezahlt wurde (freigegeben: ${esc(card.total)}). Der Knopf bezahlt nichts, er hält nur fest, dass du schon bezahlt hast.`, `It is unclear whether this was paid (approved: ${esc(card.total)}). The button pays nothing, it only records that you have already paid.`)}</p>
+  <div class="blk-foot"><button type="button" class="btn" data-paid="${esc(card.orderId)}">${t('Ja, wurde bezahlt', 'Yes, it was paid')}</button></div>`;
 function order(card) {
   const logo = logoHtml({ name: card.shop, domain: card.domain, kinds: SHOP_KINDS }, { cls: 'blk-logo', letter: String(card.shop).slice(0, 1), color: card.color });
   const track = card.carrier ? `<button type="button" class="btn" data-say="${t('Verfolg das Paket bei', 'Track the parcel with')} ${esc(card.carrier)} · ${esc(card.shop)} ${esc(card.no || '')}">${esc(t(`Bei ${card.carrier} verfolgen`, `Track with ${card.carrier}`))}</button>` : '';
   return `<div class="blk-card">${parcelHead(logo, orderStatus(card), [[card.items, card.shop].filter(Boolean).join(' · ')], BAD.includes(card.state))}
     ${card.progress != null || card.carrier ? parcelBar(card, percent(card.progress)) : ''}
+    ${card.state === 'unknown' && card.orderId ? unclear(card) : ''}
     ${card.no || track ? `<div class="blk-foot"><span class="blk-sub">${card.no ? `${t('Bestellung', 'Order')} ${esc(card.no)}` : ''}</span>${track}</div>` : ''}</div>`;
 }
 
@@ -229,4 +233,10 @@ function parcel(card) {
 }
 
 export const DRAW = { products, cart, grid, order, parcel };
-export const ACT = { products: productsAct, cart: cartAct };
+// One request per order: the button rests until the answer is there, and comes back when it did not work.
+const orderAct = async ({ d, button, onAction }) => {
+  if (!d.paid) return;
+  button.disabled = true;
+  if (!await onAction?.({ type: 'orderPaid', order: d.paid })) button.disabled = false;
+};
+export const ACT = { products: productsAct, cart: cartAct, order: orderAct };

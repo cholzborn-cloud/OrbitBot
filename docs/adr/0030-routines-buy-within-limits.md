@@ -64,7 +64,7 @@ Anything else falls back to the normal D2 order card. That card is a background 
 
 ## Addendum (2026-12-10, ADR 31)
 
-Superseded by the [ADR 31 amendment of 2026-12-11](0031-pay-card-in-chat.md#amendment-2026-12-11-maintainer): a card the pay card saves keeps its CVC again, encrypted in the vault.
+Since 0.5.12 no new security code is stored and none is used, also not one saved earlier (an old one stays in the record and in backups until the entry is edited or deleted); a shop that asks for one goes back to the user ([ADR 31](0031-pay-card-in-chat.md#change-for-0512)). This replaces the last sentence below. In between, from 2026-12-11 until 0.5.12, a card the pay card saved kept its CVC, encrypted in the vault.
 
 [ADR 31](0031-pay-card-in-chat.md) D2: a card saved in the vault from now on keeps no CVC. A routine that pays with such a card cannot pay at a shop whose recipe asks for a CVC: the server sends no empty CVC, cancels the order and falls back to a pay card for the user (`pay_c::run`, test `a_new_card_without_cvc_never_pays_a_shop_that_asks_for_one`). A card saved before ADR 31 keeps its stored CVC (editing it never writes a new one) until the entry is deleted.
 

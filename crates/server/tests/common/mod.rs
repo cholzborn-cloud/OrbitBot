@@ -426,6 +426,13 @@ impl Server {
         self.request("DELETE", path, None)
     }
 
+    /// A delete that has real work to do first, such as copying a large folder: the answer may take longer than the usual
+    /// few seconds on a busy machine.
+    pub fn delete_slow(&self, path: &str) -> Response {
+        let limit = Duration::from_secs(120);
+        raw_request_within(limit, self.port, "DELETE", path, None, None, &self.login()).unwrap()
+    }
+
     pub fn primary(&self) -> Value {
         self.get("/api/bots")
             .body
@@ -580,8 +587,8 @@ impl Drop for Server {
     }
 }
 
-/// Before the first start: the main Orbi is not woken on its own. A run of the tests that met the minute
-/// of a check-in (every two hours) saw one turn more than it expected.
+/// Before the first start: the main Orbi is not woken on its own. An occasion of a test (an open card, a
+/// failed routine) would bring one turn more than it expects.
 pub fn no_check_ins(data: &std::path::Path) {
     rusqlite::Connection::open(data.join("orbitbot.sqlite"))
         .unwrap()
@@ -619,10 +626,23 @@ fn raw_request(
     host: Option<&str>,
     login: &str,
 ) -> std::io::Result<Response> {
+    let limit = Duration::from_secs(10);
+    raw_request_within(limit, port, method, path, body, host, login)
+}
+
+fn raw_request_within(
+    limit: Duration,
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    host: Option<&str>,
+    login: &str,
+) -> std::io::Result<Response> {
     let address = format!("127.0.0.1:{port}");
     let mut stream = TcpStream::connect(address)?;
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_read_timeout(Some(limit))?;
+    stream.set_write_timeout(Some(limit))?;
     let body = body.map(|body| body.to_string()).unwrap_or_default();
     let host = host
         .map(str::to_string)

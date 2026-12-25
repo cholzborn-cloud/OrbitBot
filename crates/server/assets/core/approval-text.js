@@ -1,7 +1,7 @@
 // What an approval card says in plain words, read from the parts the server itself found in the command
 // (crates/approvals, "Teilaktionen"): never from the Orbi's own words. A deletion names the files; when
 // something in the command cannot be named for sure, the card keeps the server's checked line.
-import { t } from './i18n.js';
+import { serverText, t, valueMarks } from './i18n.js';
 
 const HEADING = 'Teilaktionen:\n', DELETE = 'Endgültig löschen', SAID = /^Löscht endgültig: /;
 /** The headings of that list (`label_de` in crates/approvals) in English. */
@@ -9,6 +9,12 @@ const HEADINGS = {
   'Geld ausgeben': 'Spend money', 'Veröffentlichen': 'Publish', 'Nachricht in deinem Namen': 'Message in your name', 'Endgültig löschen': 'Delete for good', 'Zugangsdaten': 'Login details',
   'Systemeingriff': 'System change', 'Dauerhafte Änderung': 'Permanent change', 'Kalender lesen': 'Read calendar', 'Private Daten lesen': 'Read private data',
 };
+/** The kind of an approval (`card.label`, always German from the server) in the app's language. */
+export const approvalLabel = label => (label ? t(label, HEADINGS[label] || label) : '');
+/** The lines the server writes for a message or a payment through a connected service (connector.rs), in its order; the draft comes last. */
+const FIELDS = [['Empfänger', 'To'], ['CC', 'CC'], ['BCC', 'BCC'], ['Betreff', 'Subject'], ['Entwurf', 'Draft'], ['Betrag', 'Amount'], ['Währung', 'Currency']];
+const NOT_FOUND = /^(Entwurf|Betrag) konnte nicht automatisch erkannt werden\.$/;
+const GRANT_NOTE = 'Gilt für jeden Kauf in diesem Shop bis zum Limit, nicht nur für den genannten Artikel. Du kannst jederzeit in der Routine-Liste widerrufen.';
 const quote = name => t(`„${name}“`, `“${name}”`);
 const clip = name => (name.length > 48 ? `${name.slice(0, 26)}…${name.slice(-20)}` : name);
 
@@ -21,18 +27,74 @@ export function partsOf(detail) {
     const cut = line.indexOf(': ');
     let groups = null;
     try { groups = JSON.parse(line.slice(cut + 2)); } catch { return null; }
-    if (cut < 0 || !Array.isArray(groups) || !groups.every(group => Array.isArray(group) && typeof group[0] === 'string')) return null;
-    parts.push({ label: line.slice(0, cut), targets: groups.map(group => group[0]) });
+    if (cut < 0 || !Array.isArray(groups) || !groups.every(group => Array.isArray(group) && (!group.length || typeof group[0] === 'string'))) return null;
+    // An empty group is a target nothing can name.
+    parts.push({ label: line.slice(0, cut), targets: groups.filter(group => group.length).map(group => group[0]) });
   }
   return parts.length ? { base: text.slice(0, at).trim(), parts } : null;
+}
+
+/** The first line of a detail that leaves out the middle of a long command (`shown_whole` in crates/approvals), or ''. */
+const CUT = /^\[Gekürzt: In der Mitte fehlen (\d+) Zeichen\](?=\n)/;
+export function cutNote(detail) {
+  const left = CUT.exec(String(detail || ''))?.[1];
+  return left ? t(`Gekürzt: In der Mitte fehlen ${left} Zeichen`, `Shortened: ${left} characters are missing in the middle`) : '';
+}
+
+/** The lines about a file that goes out (`show_files` in crates/approvals): its content is set in below them, so no file can write one itself. */
+const FILE = /^Inhalt aus (?:Datei (.+?)|einer Datei)(?:(:)|, (hier nicht gezeigt)| \(gekürzt: In der Mitte fehlen (\d+) Zeichen\)(:))$/;
+function fileLine(line) {
+  const found = FILE.exec(line);
+  if (!found) return null;
+  const [, name, , missing, cut] = found, of = name ? t(`Inhalt aus Datei ${name}`, `Content of file ${name}`) : t('Inhalt aus einer Datei', 'Content of a file');
+  if (missing) return { text: `${of}, ${t('hier nicht gezeigt', 'not shown here')}`, open: true };
+  return cut ? { text: `${of} ${t(`(gekürzt: In der Mitte fehlen ${cut} Zeichen)`, `(shortened: ${cut} characters are missing in the middle)`)}:`, open: true } : { text: `${of}:`, open: false };
+}
+/** What of a file that goes out the card does not show: in sight without opening the details. */
+export const fileNotes = detail => String(detail || '').split('\n').map(fileLine).filter(line => line?.open).map(line => line.text.replace(/:$/, ''));
+
+/** The server's own words in a detail in the app's language. A command, a value or the text of a draft stays as it is. */
+function saidBy(detail) {
+  if (t('de', 'en') === 'de') return detail;
+  if (cutNote(detail)) return detail.replace(CUT, `[${cutNote(detail)}]`);
+  const lines = detail.split('\n');
+  if (lines.at(-1) === GRANT_NOTE) { // shop/grant.rs
+    return [...lines.slice(0, -1).map(line => line.replace(/^Bezahlt mit Karte …/, 'Paid with card …').replace(/^Lieferung an /, 'Delivery to ')),
+      'Applies to every purchase in this shop up to the limit, not only to the item named. You can revoke it in the list of routines at any time.'].join('\n');
+  }
+  // The arguments of a deletion or publication (connector.rs `argument_lines`): only their labels are words.
+  if (/^(ID|Titel|Text|Name|Wert|[A-Za-z0-9_.-]+): /.test(lines[0]) && !FIELDS.some(([name]) => lines[0].startsWith(`${name}: `))) {
+    return valueMarks(lines.map(line => line.replace(/^Titel: /, 'Title: ').replace(/^Wert: /, 'Value: ').replace('[weitere Angaben nicht angezeigt]', '[more not shown]')).join('\n'));
+  }
+  let next = 0;
+  for (const [i, line] of lines.entries()) {
+    const missing = NOT_FOUND.exec(line)?.[1];
+    const at = FIELDS.findIndex(([name], index) => (missing ? name === missing : index >= next && line.startsWith(`${name}: `)));
+    if (at < 0) {
+      if (i) continue; // a value over several lines
+      return lines.length === 1 ? serverText(detail) : detail; // not this list: a command, for example
+    }
+    const [name, english] = FIELDS[at];
+    lines[i] = missing ? `${english} could not be recognised automatically.` : english + line.slice(name.length);
+    if (name === 'Entwurf') break; // every line below belongs to the draft
+    next = at + 1;
+  }
+  return valueMarks(lines.join('\n'));
+}
+
+/** The same with the files below it. */
+function saidAbout(detail) {
+  const lines = detail.split('\n'), at = lines.findIndex(line => fileLine(line));
+  if (at < 0) return saidBy(detail);
+  return [saidBy(lines.slice(0, at).join('\n').trimEnd()), lines.slice(at).map(line => fileLine(line)?.text ?? line).join('\n')].filter(Boolean).join('\n\n');
 }
 
 /** The detail as a person reads it: one path or target per line instead of the server's list. */
 export function readableDetail(detail) {
   const found = partsOf(detail);
-  if (!found) return String(detail || '');
-  const lines = found.parts.filter(part => part.targets.length).map(part => `${t(part.label, HEADINGS[part.label] || part.label)}:\n${part.targets.map(target => `  ${target}`).join('\n')}`);
-  return [found.base, ...lines].filter(Boolean).join('\n\n');
+  if (!found) return saidAbout(String(detail || ''));
+  const lines = found.parts.filter(part => part.targets.length).map(part => `${approvalLabel(part.label)}:\n${part.targets.map(target => `  ${target}`).join('\n')}`);
+  return [saidAbout(found.base), ...lines].filter(Boolean).join('\n\n');
 }
 
 /** One target in words, or null when its name does not say for sure what goes. `full` puts its folder in front. */

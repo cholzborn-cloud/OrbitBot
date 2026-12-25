@@ -61,7 +61,7 @@
 @media (hover: hover) { .command__item:hover { background-color: var(--default); } }
 .command__item[data-hovered="true"], .command__item[data-focused="true"] { background-color: var(--default); }
 .command__item:active, .command__item[data-pressed="true"] { background-color: var(--default-hover); }
-.command__item[data-focus-visible="true"] { background-color: var(--default); }
+.command__item[data-focus-visible="true"] { background-color: var(--default); box-shadow: inset 0 0 0 2px var(--focus); }
 .command__item[data-disabled="true"] { opacity: .5; cursor: default; }
 /* An Orbi keeps its own drawn size; :where() leaves the specificity as it was. */
 .command__item svg:not(:where(.orbi > svg)) { flex-shrink: 0; width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); color: var(--muted); }

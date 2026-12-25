@@ -25,7 +25,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -94,6 +94,7 @@ pub fn local_time(seconds: i64) -> String {
 const PRIO_PROCESS: i32 = 0;
 const SIGSTOP: i32 = 17;
 const SIGCONT: i32 = 19;
+const SIGTERM: i32 = 15;
 /// The user stays able to work while an Orbi renders (maintainer, 2026-12-03): a command gives way
 /// on the CPU from its start, and once the graphics are this busy its programs run and pause in
 /// turns until they end. macOS has no own limit for the GPU.
@@ -493,9 +494,43 @@ fn peer_pid(stream: &UnixStream) -> Option<u32> {
 
 pub static PAUSED: AtomicBool = AtomicBool::new(false);
 pub const PAUSED_TEXT: &str = "Der Mac-Zugriff ist pausiert.";
+const QUIT_TEXT: &str = "OrbitBot wurde beendet, der Befehl ist abgebrochen.";
 
 fn paused() -> bool {
     PAUSED.load(Ordering::SeqCst)
+}
+
+static QUITTING: AtomicBool = AtomicBool::new(false);
+/// Commands of Orbis that are running right now.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+/// A command that is stopped because the app ends gets this long to clean up after `SIGTERM`.
+const QUIT_GRACE: Duration = Duration::from_millis(500);
+
+/// The app ends. A command of an Orbi would run on without its time limit and out of reach of the
+/// pause, so it is stopped like by the pause, and the Orbi hears why.
+pub fn quit() {
+    QUITTING.store(true, Ordering::SeqCst);
+    PAUSED.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + QUIT_GRACE * 4;
+    while RUNNING.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Counts a command while `run_shell` watches it.
+struct Running;
+
+impl Running {
+    fn new() -> Self {
+        RUNNING.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 pub const LOG_NAME: &str = "Mac-Protokoll.log";
 const PAUSE_NAME: &str = "mac-paused";
@@ -1010,6 +1045,7 @@ fn run_shell(
         .process_group(0)
         .spawn()
         .map_err(|error| format!("The command could not start: {error}"))?;
+    let _running = Running::new();
     let (stdout, stdout_reader) = collect(child.stdout.take().ok_or("stdout is missing")?);
     let (stderr, stderr_reader) = collect(child.stderr.take().ok_or("stderr is missing")?);
     let group = i32::try_from(child.id()).ok();
@@ -1023,11 +1059,26 @@ fn run_shell(
         }
         // Before the GPU branch below, which starts over without reaching the end of the loop.
         if paused() {
+            let quitting = QUITTING.load(Ordering::SeqCst);
             if let Some(pid) = group {
+                if quitting {
+                    unsafe { kill(-pid, SIGCONT) };
+                    unsafe { kill(-pid, SIGTERM) };
+                    // The whole group gets the time: of `a && b` or a pipe the shell dies at
+                    // once, the program that has to clean up does not. `try_wait` takes the
+                    // shell away, which would else count as a member.
+                    let end = Instant::now() + QUIT_GRACE;
+                    while Instant::now() < end
+                        && (matches!(child.try_wait(), Ok(None)) || unsafe { kill(-pid, 0) } == 0)
+                    {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                }
                 unsafe { kill(-pid, 9) };
             }
             child.wait().map_err(|error| error.to_string())?;
-            return Err(Failure(403, PAUSED_TEXT.into()));
+            let why = if quitting { QUIT_TEXT } else { PAUSED_TEXT };
+            return Err(Failure(403, why.into()));
         }
         if Instant::now() >= deadline {
             timed_out = true;
@@ -1621,6 +1672,60 @@ mod tests {
             "timeouts stop at 600 s"
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `quit` sets flags of the whole program, so this runs in a program of its own.
+    #[test]
+    fn quitting_stops_a_running_command_and_lets_it_clean_up() {
+        const ALONE: &str = "ORBITBOT_QUIT_TEST";
+        if std::env::var_os(ALONE).is_none() {
+            let alone = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "bridge::tests::quitting_stops_a_running_command_and_lets_it_clean_up",
+                ])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&alone.stdout);
+            assert!(alone.status.success() && out.contains("1 passed"), "{out}");
+            return;
+        }
+        // The shell itself cleans up, and a program behind a shell that dies at once.
+        let commands = [
+            "trap 'touch cleaned; exit' TERM; touch started; sleep 20 & wait; touch late",
+            "sh -c \"trap 'sleep 0.2; touch cleaned; exit' TERM; touch started; sleep 20 & wait\"; touch late",
+        ];
+        let running: Vec<_> = commands
+            .into_iter()
+            .enumerate()
+            .map(|(n, script)| {
+                let dir = temp_dir(&format!("quit{n}"));
+                let cwd = dir.clone();
+                let run = thread::spawn(move || {
+                    let mut command = Command::new("/bin/sh");
+                    command.args(["-c", script]);
+                    run_shell(&mut command, &cwd, Duration::from_secs(30), &paused)
+                });
+                (dir, run)
+            })
+            .collect();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !running.iter().all(|(dir, _)| dir.join("started").exists()) {
+            assert!(Instant::now() < deadline, "a command did not start");
+            thread::sleep(Duration::from_millis(10));
+        }
+        quit();
+        assert_eq!(RUNNING.load(Ordering::SeqCst), 0);
+        for (dir, run) in running {
+            assert!(dir.join("cleaned").exists(), "{}", dir.display());
+            assert!(!dir.join("late").exists());
+            let Err(Failure(403, why)) = run.join().unwrap() else {
+                panic!("the command was not reported as stopped");
+            };
+            assert_eq!(why, QUIT_TEXT);
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

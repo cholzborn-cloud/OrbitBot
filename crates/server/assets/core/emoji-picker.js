@@ -10,7 +10,7 @@
 import { t } from './i18n.js';
 import { svg } from './icons.js';
 import { openPopover, isKeyboardModality, listNavigation, pressStates } from './popover.js';
-import { closeButton, esc } from './ui.js';
+import { closeButton, composing, esc } from './ui.js';
 
 // ---------------------------------------------------------------- data
 // One line per category: "emoji english name|deutscher name", entries split by ";". A * after the emoji
@@ -210,6 +210,7 @@ function buildContent(options) {
   on(input, 'keydown', event => {
     // The grid owns these keys: a host menu (core/ui.js listens on document) must not move focus with them.
     if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Enter'].includes(event.key)) event.stopPropagation();
+    if (composing(event)) return;
     const count = rendered.length; if (!count) return;
     const cols = columns(), active = focused >= 0;
     let next = null;

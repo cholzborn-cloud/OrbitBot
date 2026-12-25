@@ -111,3 +111,132 @@ test('the input bar grows upwards: files and the reply stand inside it, long tex
   await page.locator('#chatAttachments [data-remove-file]').click();
   await expect(chip).toHaveCount(0);
 });
+
+const emit = (page, value) => page.evaluate(value => window.__stream.onmessage({ data: JSON.stringify(value), lastEventId: '' }), value);
+const questionCard = { kind: 'question', question: 'Tee oder Kaffee?', options: ['Tee', 'Kaffee'] };
+
+test('an answer the server refuses leaves the Orbi at work: "Anhalten" stays', async ({ page }) => {
+  const { me } = await open(page, args => [...base(args), { id: 5, botId: args.me.id, role: 'bot', text: '', at: args.at(1), status: 'done', card: questionCard }]);
+  await page.route(url => url.pathname === `/api/bots/${me.id}/messages`, route => (route.request().method() === 'POST' ? route.fulfill({ status: 503, json: { error: 'unavailable' } }) : route.fallback()));
+  const stop = page.locator('#chatForm button[title="Anhalten"]');
+  await emit(page, { type: 'status', botId: me.id, working: true, status: 'Liest' });
+  await expect(stop).toBeVisible();
+  const refused = page.waitForResponse(response => response.status() === 503);
+  await page.locator('[data-question-group]').getByText('Kaffee', { exact: true }).click();
+  await page.locator('[data-question-group] .approval-card__continue').click();
+  await refused;
+  await page.waitForTimeout(300);
+  await expect(stop).toBeVisible();
+  await emit(page, { type: 'status', botId: me.id, working: false, status: '' });
+  await expect(stop).toHaveCount(0);
+});
+
+test('after "Anhalten" the app asks how things stand, also when no event arrives', async ({ page }) => {
+  const { me } = await open(page, base);
+  const stop = page.locator('#chatForm button[title="Anhalten"]');
+  await emit(page, { type: 'status', botId: me.id, working: true, status: 'Liest' });
+  await expect(stop).toBeVisible();
+  // The stream brings nothing more: the server, asked again, says that the Orbi does nothing.
+  await stop.click();
+  await expect(stop).toHaveCount(0);
+  await expect(page.locator('#chatColumn .chat-live')).toHaveCount(0);
+});
+
+test('a deletion at a web service says why without a click: "nachrichten/100" says too little', async ({ page }) => {
+  const address = 'http://127.0.0.1:18620/nachrichten/100';
+  const card = { kind: 'approval', approvalId: 901, status: 'pending', reason: 'loeschen', label: 'Endgültig löschen', text: `Löscht endgültig: ${address}`, detail: `curl -X DELETE ${address}\n\nTeilaktionen:\nEndgültig löschen: [["${address}"]]`, why: 'Die Notiz zu den Trikots ist veraltet.' };
+  await open(page, args => [...base(args), { id: 5, botId: args.me.id, role: 'bot', text: '', at: args.at(1), status: 'done', card }]);
+  const shown = page.locator('.chat-approval[data-message-id="5"]');
+  await expect(shown.locator('.fg-what')).toHaveText('Löscht „nachrichten/100“ endgültig');
+  await expect(shown.locator('.fg-why')).toBeVisible();
+  await expect(shown.locator('.fg-why')).toContainText('Trikots');
+});
+
+test('marked text and a table scrolled sideways stay while other Orbis work', async ({ page }) => {
+  const wide = 'Donaudampfschifffahrtsgesellschaft-Kapitänsmütze';
+  const { me, bea } = await open(page, args => [...base(args), { id: 5, botId: args.me.id, role: 'bot', text: 'Tabelle', at: args.at(1), status: 'done', card: { kind: 'block', v: 1, rev: 1, type: 'grid', columns: [...'ABCDEFGH'], rows: [Array(8).fill(wide)] } }]);
+  const table = page.locator('#chatColumn .blk-table');
+  await table.evaluate(el => { el.scrollLeft = 200; });
+  expect(await table.evaluate(el => el.scrollLeft)).toBe(200);
+  const bubble = entry(page, 4).locator('.chat-bubble.bot');
+  await bubble.evaluate(el => { window.kept = el; getSelection().selectAllChildren(el); });
+  const marked = () => page.evaluate(() => getSelection().toString().trim());
+  for (const status of ['Liest', 'Schreibt']) await emit(page, { type: 'status', botId: bea.id, working: true, status });
+  await emit(page, { type: 'bot', bot: { ...bea, unread: 1, working: false } });
+  await page.waitForTimeout(300);
+  expect(await marked()).toBe('Der Ordner ist aufgeräumt.');
+  expect(await page.evaluate(() => window.kept.isConnected)).toBe(true);
+  // A new name that stands in none of the messages changes none of them.
+  await emit(page, { type: 'bot', bot: { ...bea, name: 'Beate' } });
+  await page.waitForTimeout(300);
+  expect(await marked()).toBe('Der Ordner ist aufgeräumt.');
+  expect(await page.evaluate(() => window.kept.isConnected)).toBe(true);
+  // The table itself changes and is drawn anew: it stays where it was all the same.
+  await table.evaluate(el => { window.table = el; });
+  await push(page, me, { id: 5, card: { ...shown.at(-1).card, rev: 2, rows: [Array(8).fill(wide), Array(8).fill('Neu')] } });
+  await expect.poll(() => page.evaluate(() => window.table.isConnected)).toBe(false);
+  await expect.poll(() => table.evaluate(el => el.scrollLeft)).toBe(200);
+  await push(page, me, { id: 31, role: 'bot', text: 'Noch eine Nachricht.', msgKind: 'final' });
+  await expect(entry(page, 31)).toBeVisible();
+  expect(await table.evaluate(el => el.scrollLeft)).toBe(200);
+});
+
+test('the next step of a working Orbi changes only its own line, the messages are not drawn anew', async ({ page }) => {
+  const { me } = await open(page, base);
+  const live = page.locator('#chatColumn .chat-live');
+  await emit(page, { type: 'status', botId: me.id, working: true, status: 'Liest eine Anleitung' });
+  await expect(live).toContainText('Liest eine Anleitung');
+  await page.waitForTimeout(300);
+  await entry(page, 4).evaluate(el => { window.kept = el; });
+  await emit(page, { type: 'status', botId: me.id, working: true, status: 'Durchsucht Dateien' });
+  await expect(live).toContainText('Durchsucht Dateien');
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.kept.isConnected)).toBe(true);
+  await emit(page, { type: 'status', botId: me.id, working: false, status: '' });
+  await expect(live).toHaveCount(0);
+});
+
+test('the Enter that ends an input method sends nothing', async ({ page }) => {
+  const { me } = await open(page, base);
+  let sent = 0;
+  await page.route(url => url.pathname === `/api/bots/${me.id}/messages`, route => { if (route.request().method() !== 'POST') return route.fallback(); sent++; return route.fulfill({ status: 503, json: { error: 'unavailable' } }); });
+  const input = page.locator('#chatInput');
+  await input.fill('にほん');
+  const enter = keyCode => input.evaluate((el, keyCode) => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode, bubbles: true, cancelable: true })), keyCode);
+  await enter(229);
+  await page.waitForTimeout(200);
+  expect(sent).toBe(0);
+  await enter(13);
+  await expect.poll(() => sent).toBe(1);
+});
+
+test('cells of a spreadsheet are pasted as text, a screenshot is attached', async ({ page }) => {
+  await open(page, base);
+  let uploads = 0;
+  await page.route(url => /\/attachments$/.test(url.pathname), route => { uploads++; return route.fulfill({ status: 201, json: { id: `f${uploads}`, name: 'image.png', size: 1, mediaType: 'image/png' } }); });
+  const paste = text => page.locator('#chatInput').evaluate((el, text) => {
+    const data = new DataTransfer();
+    if (text) data.setData('text/plain', text);
+    data.items.add(new File(['x'], 'image.png', { type: 'image/png' }));
+    const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true });
+    el.dispatchEvent(event);
+    return event.defaultPrevented;
+  }, text);
+  expect(await paste('Miete\t900')).toBe(false); // the field takes the text itself
+  await page.waitForTimeout(200);
+  expect(uploads).toBe(0);
+  expect(await paste('')).toBe(true);
+  await expect.poll(() => uploads).toBe(1);
+});
+
+test('a mail draft goes out to the person it was written to, also with a comma in the name', async ({ page }) => {
+  const recipients = ['"Müller, Hans" <hans@example.com>'], patches = [];
+  const { me } = await open(page, args => [...base(args), { id: 5, botId: args.me.id, role: 'bot', text: '', at: args.at(1), status: 'done', card: { kind: 'draft', status: 'draft', channel: 'email', recipients, subject: 'Hallo', body: 'Hallo Hans', options: ['Senden', 'Bearbeiten', 'Verwerfen'] } }]);
+  await page.route(url => url.pathname.startsWith('/api/drafts/5'), route => {
+    if (route.request().method() === 'PATCH') patches.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ...shown.at(-1), botId: me.id, card: { ...shown.at(-1).card, status: patches.length ? 'sent' : 'draft' } } });
+  });
+  await page.locator('.chat-card.draft [data-draft="send"]').click();
+  await expect.poll(() => patches.length).toBe(1);
+  expect(patches[0].recipients).toEqual(recipients);
+});

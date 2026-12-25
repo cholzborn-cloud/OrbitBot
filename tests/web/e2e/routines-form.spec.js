@@ -67,6 +67,14 @@ test('weekday chips show only for Wöchentlich; an empty name becomes the whole 
   await chooseOption(page, '#rtFreq', 'weekly');
   await expect(chips).toBeVisible();
   await chips.getByRole('checkbox', { name: 'Montag' }).click();
+  // The name stands in the middle of its button.
+  const off = await chips.locator('> button').first().evaluate(button => {
+    const range = document.createRange(), box = button.getBoundingClientRect();
+    range.selectNodeContents(button);
+    const text = range.getBoundingClientRect();
+    return [text.left + text.width / 2 - box.left - box.width / 2, text.top + text.height / 2 - box.top - box.height / 2].map(Math.abs);
+  });
+  expect(Math.max(...off)).toBeLessThan(2);
   await chooseOption(page, '#rtFreq', 'monthly');
   await expect(chips).toBeHidden();
   await chooseOption(page, '#rtFreq', 'daily');
@@ -309,4 +317,27 @@ test('a new routine opened in a group chat is aimed at that group', async ({ pag
     if (group) await request.delete(`/api/groups/${group.id}`);
     for (const id of [other.id, third.id]) await request.delete(`/api/bots/${id}`);
   }
+});
+
+test('a named date becomes one run on that day, what cannot be read stays open', async ({ page, request }) => {
+  await page.clock.setFixedTime(new Date(2030, 11, 24, 12));
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText(/Live/);
+  await openPanel(page);
+  const cases = [
+    ['Erinnere mich am 31. Dezember um 23 Uhr an das Feuerwerk', 'once', '2030-12-31'],
+    ['Erinnere mich am Montag um 9 Uhr', 'once', '2030-12-30'],
+    ['Remind me on January 2 at 9 am', 'once', '2031-01-02'],
+    ['Erinnere mich nächste Woche um 9 Uhr', 'once', ''],
+    ['Jeden Freitag um 9 Uhr', 'repeat', null],
+  ];
+  for (const [message, kind, date] of cases) {
+    await plan(page, message);
+    await expect(page.locator('.rt-form [data-part="once"]')).toBeVisible({ visible: kind === 'once' });
+    if (date !== null) await expect(page.locator('#rtDate')).toHaveValue(date);
+    await expect(page.locator('#rtSentence')).toContainText(date === '' ? 'Wähle Datum und Uhrzeit.' : kind === 'once' ? 'Läuft einmal' : 'Läuft jeden Freitag');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.rt-form')).toHaveCount(0);
+  }
+  expect(await routinesOf(request)).toEqual([]);
 });

@@ -3,41 +3,71 @@
 //! calendar reads are still classified (their reasons stay for "Erst fragen" rules) but make no
 //! card by default (`RiskReason::asks_by_default`). Everything else runs without asking.
 
+mod asked;
 mod bash;
 mod browser;
 mod connector;
+mod cover;
 mod escape;
 mod exact;
+mod looks;
 mod mac;
 mod macrun;
 mod own;
 mod private;
+mod said;
+mod spelling;
 mod talk;
 mod ui_step;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_asked;
+#[cfg(test)]
+mod tests_carried;
+#[cfg(test)]
+mod tests_cover;
+#[cfg(test)]
+mod tests_leaving;
+#[cfg(test)]
+mod tests_logins;
+#[cfg(test)]
+mod tests_spelling;
+#[cfg(test)]
 mod tests_step7;
 
+pub use asked::{still_wants_to_be_asked, wants_to_be_asked};
 pub use bash::classify_bash;
 pub use browser::classify_browser;
-pub use connector::{BCC_KEYS, BODY_KEYS, CC_KEYS, SUBJECT_KEYS, TO_KEYS, argument_key};
+pub use connector::looks_like_secret;
+pub use connector::tool_only_reads;
+pub use connector::{
+    BCC_KEYS, BODY_KEYS, CC_KEYS, GUEST_KEYS, SUBJECT_KEYS, TO_KEYS, argument_key, guests,
+};
+pub use cover::{COVERED, cover_secrets, cover_words, names_secret, show_hidden};
 pub use escape::{
     APP_KIND, ESCAPE_KIND, Escape, SYSTEM_PATH, is_bounded_escape, leaves_sandbox,
     mac_app_only_writes, mac_escape_app, mac_escape_path, mac_escape_run, mac_escape_ui,
     with_escape,
 };
 pub use exact::{NotExact, exact_command, hidden_char};
+pub use looks::tool_only_looks;
 pub use macrun::{
-    MacOverwrite, classify_mac_overwrite, classify_mac_run, classify_mac_ui, classify_screen,
-    is_mac_ui_discovery, mac_overwrite_card, mac_path_exists_script, mac_write_check,
+    MacOverwrite, classify_mac_overwrite, classify_mac_run, classify_mac_run_in, classify_mac_ui,
+    classify_screen, is_mac_ui_discovery, mac_overwrite_card, mac_path_exists_script,
+    mac_write_check,
 };
 pub use own::{MacFolders, reaches_orbitbot, tool_reaches_orbitbot, ui_reaches_orbitbot};
-pub use private::{classify_mac_pull, classify_mac_ui_private, mac_ui_apps_of, mac_ui_targets};
+pub use private::{
+    Carried, Packed, Source, carried_files, classify_mac_pull, classify_mac_ui_private,
+    holds_logins, is_archive, mac_ui_apps_of, mac_ui_targets, sends_logins, sent_archives,
+    sent_folders, with_login_files, with_logins, with_unread_archive,
+};
 use serde_json::{Value, json};
 pub use ui_step::{
-    UiAct, UiElement, UiVerdict, classify_mac_ui_element, ui_bundle_blocked, ui_key, ui_step,
+    UiAct, UiElement, UiVerdict, classify_mac_ui_element, classify_mac_ui_sends,
+    mac_ui_in_terminal, mac_ui_types, ui_bundle_blocked, ui_key, ui_step,
 };
 
 use RiskReason::*;
@@ -267,11 +297,27 @@ pub fn merge(risks: impl IntoIterator<Item = Risk>) -> Risk {
     else {
         return Risk::Free;
     };
-    let base = detail.as_deref().map(|detail| {
-        detail
-            .rsplit_once(PARTS_HEADING)
-            .map_or(detail, |(base, _)| base)
-            .to_owned()
+    // That login details go out, and where to, is what the card says first.
+    let text = risks
+        .iter()
+        .filter(|_| *reason != Money)
+        .find_map(|risk| match risk {
+            Risk::Ask { text, .. } if private::sends_logins(risk) => Some(text),
+            _ => None,
+        })
+        .unwrap_or(text);
+    let base_of = |detail: &Option<String>| {
+        let detail = detail.as_deref()?;
+        let base = detail.rsplit_once(PARTS_HEADING);
+        let base = base.map_or(detail, |(base, _)| base);
+        (!base.is_empty()).then(|| base.to_owned())
+    };
+    // A card about a replaced file knows only the file: what the command sends is with the others.
+    let base = base_of(detail).or_else(|| {
+        risks.iter().find_map(|risk| match risk {
+            Risk::Ask { detail, .. } => base_of(detail),
+            Risk::Free => None,
+        })
     });
     // A GUI action and a replaced file keep the card from ever being waived by words or by an
     // earlier card.
@@ -308,6 +354,76 @@ pub fn has_money_part(risk: &Risk) -> bool {
                     .lines()
                     .any(|line| line.starts_with(&format!("{}: ", RiskReason::Money.label_de())))
             })
+}
+
+/// A file whose content goes out, for the details of a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileText {
+    /// As the command names it; empty when only running it tells.
+    pub name: String,
+    /// What stands in it, login details covered; `None` when nobody could read it safely.
+    pub text: Option<String>,
+}
+
+/// `risk` with the content of `files` under its details. What is left out is said in a line that
+/// starts at the margin; what a file holds is set in, so no file can write such a line itself.
+pub fn show_files(risk: Risk, files: &[FileText]) -> Risk {
+    /// Characters of one file, and of all of them.
+    const ONE: usize = 6_000;
+    const ALL: usize = 18_000;
+    let parts = parts_of(&risk);
+    let Risk::Ask {
+        reason,
+        kind,
+        text,
+        detail,
+    } = &risk
+    else {
+        return risk;
+    };
+    if files.is_empty() {
+        return risk;
+    }
+    // A rule of the user ("Vorher fragen bei …", "Immer erlauben") reads the card, never a file.
+    let silent = reason.can_be_always_allowed();
+    let base = detail.as_deref().unwrap_or_default();
+    let base = base
+        .rsplit_once(PARTS_HEADING)
+        .map_or(base, |(base, _)| base);
+    let mut shown = base.to_string();
+    let mut left = ALL;
+    for file in files {
+        let name = show_hidden(&file.name.replace(['\n', '\r'], " "));
+        let of = if name.is_empty() {
+            "Inhalt aus einer Datei".to_string()
+        } else {
+            format!("Inhalt aus Datei {name}")
+        };
+        shown.push_str("\n\n");
+        let text = file.text.as_deref().filter(|_| !silent && left > 0);
+        let Some(text) = text else {
+            shown.push_str(&format!("{of}, hier nicht gezeigt"));
+            continue;
+        };
+        let (count, room) = (text.chars().count(), ONE.min(left));
+        left -= room.min(count);
+        let inside = if count <= room {
+            shown.push_str(&format!("{of}:\n"));
+            text.to_string()
+        } else {
+            let end = room / 3;
+            let gone = count - room;
+            shown.push_str(&format!(
+                "{of} (gekürzt: In der Mitte fehlen {gone} Zeichen):\n"
+            ));
+            let start: String = text.chars().take(room - end).collect();
+            let tail: String = text.chars().skip(count - end).collect();
+            format!("{start}\n[…]\n{tail}")
+        };
+        let lines: Vec<String> = inside.lines().map(|line| format!("  {line}")).collect();
+        shown.push_str(&lines.join("\n"));
+    }
+    ask(*reason, kind, text, Some(shown.trim_start().into()), parts)
 }
 
 const PARTS_HEADING: &str = "\n\nTeilaktionen:\n";
@@ -498,7 +614,22 @@ pub fn forced_push(input: &Value) -> bool {
 /// server has to look at (all of them must be paths in the container). None: it asks as always.
 pub fn own_push_folders(input: &Value, cwd: &str) -> Option<Vec<String>> {
     let command = shell_command(input)?;
-    const OUT: [&str; 8] = [":", "@", "remote", "config", "GIT_", "gh ", "$", "`"];
+    // `pushd` and the options that name another repository lead out of these folders too.
+    const OUT: [&str; 13] = [
+        ":",
+        "@",
+        "remote",
+        "config",
+        "GIT_",
+        "gh ",
+        "$",
+        "`",
+        "pushd",
+        "popd",
+        "--git-dir",
+        "--work-tree",
+        "--chdir",
+    ];
     if !command.contains("push") || OUT.iter().any(|part| command.contains(part)) {
         return None;
     }
@@ -510,21 +641,31 @@ pub fn own_push_folders(input: &Value, cwd: &str) -> Option<Vec<String>> {
     let mut folders = vec![cwd.to_string()];
     for part in bash::segments(&command) {
         let words = bash::tokenize(&part);
-        for pair in words.windows(2) {
-            if pair[0] == "cd" || pair[0] == "-C" {
-                folders.push(if pair[1].starts_with('/') {
-                    pair[1].clone()
-                } else {
-                    format!("{}/{}", folders.last()?, pair[1])
-                });
+        for (index, word) in words.iter().enumerate() {
+            // A script in quotes (`bash -c 'cd /x && git push -f'`) goes where it wants.
+            if word.contains("push") && (word.contains("cd ") || word.contains("-C ")) {
+                return None;
             }
+            if word != "cd" && word != "-C" {
+                continue;
+            }
+            // `cd`, `cd ~/x`, `cd -` and `cd -- x`: a folder the text does not tell.
+            let folder = words.get(index + 1)?;
+            if folder.starts_with(['~', '-']) {
+                return None;
+            }
+            folders.push(if folder.starts_with('/') {
+                folder.clone()
+            } else {
+                format!("{}/{folder}", folders.last()?)
+            });
         }
     }
     Some(folders)
 }
 
 /// Whether the shell would eat part of a message: in double quotes it runs `` `code` `` and turns
-/// `$50` into "0". Only for the `botctl` commands that send text or type it on the Mac; a quoted
+/// `$50` into "0" and the sign behind an amount, as in `**100 $**`, into nothing. Only for the `botctl` commands that send text or type it on the Mac; a quoted
 /// heredoc is safe.
 pub fn shell_eats_text(input: &Value) -> bool {
     let Some(command) = shell_command(input) else {
@@ -548,13 +689,22 @@ pub fn shell_eats_text(input: &Value) -> bool {
     }
     let mut quote = None;
     let mut chars = command.chars().peekable();
+    // Whether an amount stands right before: then a `$` is money, not a variable.
+    let mut amount = false;
     while let Some(ch) = chars.next() {
+        let after_amount = amount;
+        amount = ch.is_ascii_digit() || amount && " \u{a0}\u{202f}*_".contains(ch);
         match (quote, ch) {
             (None | Some('"'), '\\') => {
                 chars.next();
             }
             (Some('"'), '`') => return true,
             (Some('"'), '$') if chars.peek().is_some_and(char::is_ascii_digit) => return true,
+            (Some('"'), '$')
+                if after_amount && chars.peek().is_some_and(|next| "*@#?!-$".contains(*next)) =>
+            {
+                return true;
+            }
             (None, '"' | '\'') => quote = Some(ch),
             (Some(open), _) if open == ch => quote = None,
             _ => {}
@@ -585,13 +735,24 @@ fn classify_tool_at(tool: &str, input: &Value, place: bash::Place) -> Risk {
             if c.len() > bash::MAX_INPUT {
                 return bash::unclear(&c);
             }
-            let c = bash::resolve_names(&c);
+            let given = c;
+            let c = bash::resolve_names(&given);
             // The server judges a lone `botctl mac …` call and every `botctl screen key|type`
             // itself; asking here too would show two cards for one action.
             if macrun::single_botctl_mac(&c) {
                 Risk::Free
             } else {
-                macrun::critical_shell(&c, place)
+                let risks = [
+                    macrun::critical_shell(&c, place),
+                    private::logins_leave(&given),
+                ];
+                let risk = spelling::with_plain(merge(risks), &given, |text| {
+                    merge([
+                        macrun::critical_shell(text, place),
+                        private::logins_leave(text),
+                    ])
+                });
+                bash::show_command(risk, &given)
             }
         }),
         "Write"
@@ -613,8 +774,12 @@ fn classify_tool_at(tool: &str, input: &Value, place: bash::Place) -> Risk {
             .iter()
             .find_map(|key| string(key))
             .map_or(Risk::Free, classify_patch),
-        "mac_shell" => string("command").map_or(Risk::Free, mac::classify_shell),
-        "mac_applescript" => string("script").map_or(Risk::Free, mac::classify_applescript),
+        "mac_shell" => string("command").map_or(Risk::Free, |command| {
+            bash::show_command(mac::classify_shell(command), command)
+        }),
+        "mac_applescript" => string("script").map_or(Risk::Free, |script| {
+            bash::show_command(mac::classify_applescript(script), script)
+        }),
         "mac_shortcut" => string("name").map_or(Risk::Free, mac::classify_shortcut),
         "orbitbot_approve" | "confirm_action" => {
             let reason = string("reason")
@@ -697,7 +862,7 @@ fn classify_tool_at(tool: &str, input: &Value, place: bash::Place) -> Risk {
                 });
             match connector {
                 Some((server, name)) if !server.is_empty() && !name.is_empty() => {
-                    connector::classify(tool, server, name, input)
+                    connector::classify_call(tool, server, name, input)
                 }
                 _ => Risk::Free,
             }
@@ -772,14 +937,14 @@ pub fn user_said_covers(quote: &str, last_user_message: &str, risk: &Risk) -> bo
     user_said_covers_listed(quote, last_user_message, "", risk)
 }
 
-/// Like `user_said_covers`, but a full path also counts as named when the Orbi's reply right
-/// before the user's message (`listed`) names it: "lösche alles aus 1" after a list of paths.
-/// `listed` is the Orbi's own bubble only, never a handoff text or its `say --here` sentence
-/// about another Orbi's job (the server's `reply_before` skips those, ADR 23).
-/// shortcut: the whole reply counts, not only the item the user picked ("1"); narrow it if
-/// Orbis start listing paths they were not asked to remove.
+/// Whether the user's request is for the private data `risk` reads (`private::said_store`).
 pub fn user_asked_for_private(request: &str, risk: &Risk) -> bool {
-    let stores: Vec<String> = parts_of(risk)
+    let parts = parts_of(risk);
+    // Who wants to see something does not want it sent somewhere.
+    if parts.iter().any(|part| part.reason == Message) {
+        return false;
+    }
+    let stores: Vec<String> = parts
         .into_iter()
         .filter(|part| part.reason == Private)
         .flat_map(|part| part.targets.into_iter().flatten())
@@ -790,6 +955,12 @@ pub fn user_asked_for_private(request: &str, risk: &Risk) -> bool {
             .all(|store| private::said_store(request, store))
 }
 
+/// Like `user_said_covers`, but a full path also counts as named when the Orbi's reply right
+/// before the user's message (`listed`) names it: "lösche alles aus 1" after a list of paths.
+/// `listed` is the Orbi's own bubble only, never a handoff text or its `say --here` sentence
+/// about another Orbi's job (the server's `reply_before` skips those, ADR 23).
+/// shortcut: the whole reply counts, not only the item the user picked ("1"); narrow it if
+/// Orbis start listing paths they were not asked to remove.
 pub fn user_said_covers_listed(
     quote: &str,
     last_user_message: &str,
@@ -799,11 +970,11 @@ pub fn user_said_covers_listed(
     let Risk::Ask { reason, detail, .. } = risk else {
         return false;
     };
-    let said = normalize_said(quote);
+    let said = normalize_said(&said::own_lines(quote));
     if said.encode_utf16().count() < 8 || !said.contains(' ') {
         return false;
     }
-    let text = normalize_said(last_user_message);
+    let text = normalize_said(&said::own_lines(last_user_message));
     let Some(at) = text.find(&said) else {
         return false;
     };
@@ -817,7 +988,12 @@ pub fn user_said_covers_listed(
     else {
         return said_reason(&said, *reason);
     };
-    let listed = home_paths(listed);
+    let own = said::Said::new(&text, at..at + said.len());
+    let listed = if own.takes_the_whole_list() {
+        home_paths(listed)
+    } else {
+        String::new()
+    };
     let mut lines = parts.lines().peekable();
     if !lines
         .peek()
@@ -843,35 +1019,51 @@ pub fn user_said_covers_listed(
             return targets
                 .iter()
                 .flatten()
-                .all(|store| private::said_store(&said, store));
+                // The folder counts from the whole message, also when the quote leaves it out.
+                .all(|store| {
+                    private::said_store(&said, store)
+                        && (!store.contains('@') || private::said_store(&text, store))
+                });
         }
         said_reason(&said, reason)
             && targets.iter().all(|group| {
-                group
-                    .iter()
-                    .any(|target| !target.is_empty() && names_target(&said, target))
-                    || group.iter().any(|target| names_path(&listed, target))
+                own.names(group, reason) || group.iter().any(|target| names_path(&listed, target))
             })
     })
 }
 
-/// The text, normalized like a quote, with the home folder (`/Users/name/`, `$HOME/`) as `~/`.
+/// The text, normalized like a quote, with the home folder (`/Users/name/`, `/home/name/`,
+/// `$HOME/`) as `~/`. A folder called `Users` on another disk is none.
 fn home_paths(text: &str) -> String {
     let mut text = normalize_said(text)
         .replace("${home}/", "~/")
         .replace("$home/", "~/");
-    let mut from = 0;
-    while let Some(at) = text[from..].find("/users/").map(|at| at + from) {
-        let name = &text[at + 7..];
-        match name.find('/') {
-            Some(end) if end > 0 && !name[..end].contains(' ') => {
-                text.replace_range(at..at + 7 + end + 1, "~/");
-                from = at + 2;
+    for homes in ["/users/", "/home/"] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(homes).map(|at| at + from) {
+            let name = &text[at + homes.len()..];
+            match name.find('/') {
+                Some(end)
+                    if end > 0 && !name[..end].contains(' ') && !goes_on(&text[..at], homes) =>
+                {
+                    text.replace_range(at..at + homes.len() + end + 1, "~/");
+                    from = at + 2;
+                }
+                _ => from = at + homes.len(),
             }
-            _ => from = at + 7,
         }
     }
     text
+}
+
+/// Whether `path` is only the rest of a longer path that `before` starts: `/Users/anna` in
+/// `/Volumes/Backup/Users/anna`, `docs/a` in `mydocs/a`.
+fn goes_on(before: &str, path: &str) -> bool {
+    before.ends_with(|ch: char| {
+        ch.is_alphanumeric()
+            || matches!(ch, '_' | '-' | '.')
+            || matches!(ch, '~' | '/') && path.starts_with(['/', '~'])
+    })
 }
 
 /// Whether `text` names exactly this path (not only a folder inside it). Only full paths with
@@ -884,6 +1076,9 @@ fn names_path(text: &str, target: &str) -> bool {
         return false;
     }
     text.match_indices(path).any(|(at, _)| {
+        if goes_on(&text[..at], path) {
+            return false;
+        }
         let rest = &text[at + path.len()..];
         let rest = rest.strip_prefix(['/', '.', ',', '!', '?']).unwrap_or(rest);
         rest.chars()
@@ -930,27 +1125,6 @@ fn clause_negates(text: &str, at: usize, len: usize) -> bool {
                 .flat_map(|words| words.iter())
                 .any(|word| names_word(clause, word))
                 || has_word(clause, "rm"))
-    })
-}
-
-/// Whether `said` names `target` as a whole name: `~/Documents` is not in `~/Documents2`, and
-/// `Docs` is not in `MyDocs`.
-fn names_target(said: &str, target: &str) -> bool {
-    let target = normalize_said(target);
-    if target.is_empty() {
-        return false;
-    }
-    said.match_indices(&target).any(|(at, _)| {
-        let before = said[..at].chars().next_back();
-        let tail = &said[at + target.len()..];
-        let after = tail.chars().next();
-        let mut following = tail.chars().skip(1);
-        before.is_none_or(|ch| !(ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.')))
-            && after.is_none_or(|ch| {
-                !(ch.is_alphanumeric() || matches!(ch, '_' | '-'))
-                    // A dot ends a sentence, but `Documents.bak` is another name.
-                    && !(ch == '.' && following.next().is_some_and(char::is_alphanumeric))
-            })
     })
 }
 
@@ -1087,17 +1261,41 @@ fn said_reason(said: &str, reason: RiskReason) -> bool {
     // The reasons that ask are matched by whole words ("Postfach" is no "post"); the others make
     // no card by default, so their old, loose match only matters after an "Erst fragen" rule.
     let strict = reason.asks_by_default();
-    words.iter().any(|word| {
-        if strict {
-            names_word(said, word)
-        } else {
-            said.contains(word)
-        }
-    }) || reason == Delete && has_word(said, "rm")
+    // "Lade x nach … hoch" sends it there, like "schick x an …".
+    reason == Message && uploads(said)
+        || words.iter().any(|word| {
+            if strict {
+                names_word(said, word)
+            } else {
+                said.contains(word)
+            }
+        })
+        || reason == Delete && has_word(said, "rm")
         || reason == Message
             && said
                 .match_indices("dm")
                 .any(|(at, _)| !said[at + 2..].starts_with(ascii_word))
+}
+
+/// "lade … hoch", "hochladen", "upload". Where to and what stays the business of the targets.
+fn uploads(said: &str) -> bool {
+    // An address may hold the word (`…/upload`): it says nothing about what to do.
+    let said: Vec<&str> = said.split(' ').filter(|word| !word.contains('/')).collect();
+    // "upload" is also the noun ("der letzte Upload"): it asks only where a request starts.
+    let asks = said.iter().enumerate().any(|(at, word)| {
+        let before = at.checked_sub(1).map(|at| said[at]).unwrap_or(".");
+        word.trim_end_matches(['.', ',', '!', '?', ':']) == "upload"
+            && (before.ends_with(['.', ',', '!', '?', ':'])
+                || [
+                    "bitte", "please", "und", "and", "dann", "then", "you", "mal", "jetzt", "now",
+                ]
+                .contains(&before))
+    });
+    let said = said.join(" ");
+    asks || ["hochlad", "hochzulad"]
+        .iter()
+        .any(|word| names_word(&said, word))
+        || (has_word(&said, "lade") || has_word(&said, "lad")) && has_word(&said, "hoch")
 }
 
 /// The endings a word may carry after the stem of a keyword: "lösch" is "löschen" and "lösche",

@@ -26,6 +26,9 @@ between them. The existing card opens the whole reason until their next message
   Account and send tool are resolved when the card is made: another account later is another action.
 - **Not on a batch card:** money (the whole call is refused), screen actions, 1Password, a foreign
   login page, unreadable commands, sends with files or `--reply-to`, turns for another Orbi.
+  A shell command that uploads text files is an item since 2026-12-25: its row names address and file, shows
+  what stands in it, and is bound to that content. Login details, a folder, a picture, an archive and uploads
+  from the Mac keep their own card.
   Commands with variables or `$(…)`, wildcards when deleting, and invisible or direction characters
   are refused too. So are these inside `sh -c`, `ssh`, `eval`, `env -S` and the like, hard spaces
   in commands and paths, and files in a plugin message or post.

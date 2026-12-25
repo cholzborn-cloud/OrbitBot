@@ -1710,7 +1710,7 @@ mod flow_tests {
         let _ = crate::change_routine(
             &w.app,
             &w.routine,
-            None,
+            crate::By::User,
             Some(
                 &json!({"name": "Anders", "instruction": before.instruction, "cron": before.cron}),
             ),
@@ -1722,7 +1722,7 @@ mod flow_tests {
             crate::change_routine(
                 &w.app,
                 &w.routine,
-                None,
+                crate::By::User,
                 Some(&json!({"name":"Lost", "instruction":"Changed"}))
             )
             .is_err()
@@ -1737,7 +1737,7 @@ mod flow_tests {
         let _ = crate::change_routine(
             &w.app,
             &w.routine,
-            None,
+            crate::By::User,
             Some(&json!({"instruction": "Kauf etwas anderes"})),
         )
         .unwrap();

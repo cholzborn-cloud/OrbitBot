@@ -2,11 +2,52 @@
 //! (the rules are in `group.rs`). A child module of `runner`, so it shares its private state.
 
 use super::{App, BotState, RunEnd, lock};
-use crate::db::{Bot, Message, Report};
+use crate::db::{Bot, GroupMessage, Message, Report};
 use crate::mission::{MissionStatus, gate, text};
 use crate::prompt;
+use crate::routine::report;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Arc;
+
+/// More open messages than this are not repeated.
+const MAX_OPEN: usize = 20;
+
+/// A discussion ends for good with a stop and at its limits.
+fn is_over(turns: &[Message]) -> bool {
+    let card = |t: &Message, key: &str| t.card.as_ref().map(|c| c[key].clone());
+    let round = turns.iter().filter_map(|t| card(t, "round")?.as_i64());
+    round.max().unwrap_or(1) >= crate::group::MAX_CHAIN
+        || turns.len() >= crate::group::MAX_TURNS
+        || turns
+            .iter()
+            .any(|t| card(t, "stopped") == Some(json!(true)))
+}
+
+/// A message the user wrote into a group.
+fn is_users(m: &GroupMessage) -> bool {
+    m.sender.is_none() && m.routine.is_none() && m.kind.is_none()
+}
+
+fn flag(t: &Message, key: &str) -> bool {
+    t.card.as_ref().is_some_and(|c| c[key] == true)
+}
+
+/// The list of message ids `key` of a turn names `id`.
+fn lists(t: &Message, key: &str, id: i64) -> bool {
+    let list = t.card.as_ref().and_then(|c| c[key].as_array());
+    list.is_some_and(|a| a.contains(&json!(id)))
+}
+
+fn first_round(t: &Message) -> bool {
+    t.card.as_ref().is_some_and(|c| c["round"] == 1)
+}
+
+/// Every member asked has to answer: the user asked several by name, or everyone ("jeder").
+fn each_answers(turns: &[Message], m: &GroupMessage) -> bool {
+    let several = turns.iter().filter(|t| first_round(t)).count() > 1;
+    several && (!turns.iter().any(|t| flag(t, "all")) || crate::group::asks_everyone(&m.text))
+}
 
 impl App {
     // Group chats
@@ -117,14 +158,21 @@ impl App {
         }
     }
 
-    /// A pause cut this group turn off: it runs again as a new turn that goes on (`cut_turn`).
+    /// A pause cut this group turn off: it runs again as a new turn that goes on (`cut_turn`). First
+    /// like any paused turn (`requeue`): behind the older work it had cut off, that one would give
+    /// way to it as to a new message, again and again.
     pub(super) fn group_turn_again(self: &Arc<Self>, bot_id: &str, text: &str, card: &Value) {
+        let mut card = card.clone();
+        if let Some(card) = card.as_object_mut() {
+            card.remove("cut");
+            card.remove("open");
+        }
         let t = self
             .db
-            .add_message(bot_id, "group", text, Some(card), false, Some("queued"));
+            .add_message(bot_id, "group", text, Some(&card), false, Some("queued"));
         if let Some(t) = t.report("queue a cut group turn again") {
             let again = super::cut_turn(&self.db, &t);
-            self.enqueue(again);
+            self.enqueue_at(again, true);
             self.push_group_of(&t);
         }
     }
@@ -178,7 +226,7 @@ impl App {
     /// A routine's discussion is over once none of its turns is open: its run ends. Also called
     /// on start for every run still queued, since the last turn and the run are two writes and
     /// a newer message of the user hides an older discussion from `check_group_round`.
-    pub(super) fn finish_group_run(&self, root: i64) {
+    pub(super) fn finish_group_run(self: &Arc<Self>, root: i64) {
         if self
             .db
             .group_message(root)
@@ -204,11 +252,50 @@ impl App {
         } else if failed || turns.is_empty() {
             "error"
         } else {
-            "done"
+            self.group_ending(root)
         };
         self.db
             .finish_routine_run(root, status)
             .report("finish a routine run");
+    }
+
+    /// The discussion of a routine ended well. When nobody wrote, there was nothing new: its line
+    /// goes from the group and only the history knows of it (ADR 39). A routine that has to report
+    /// says that no result came out.
+    fn group_ending(self: &Arc<Self>, root: i64) -> &'static str {
+        let Some(line) = self.db.group_message(root) else {
+            return "done";
+        };
+        if self.db.group_wrote_after(&line.group_id, root) {
+            return "done";
+        }
+        let run = self.db.routine_of_message(root);
+        let routine = run.and_then(|id| self.db.routine(&id));
+        let Some((r, how)) = routine.and_then(|r| report::reports(&r).map(|how| (r, how))) else {
+            return "done"; // nobody chose how it reports: as before
+        };
+        if how == report::Reports::Always {
+            let text = self.no_result(&r.name);
+            self.post(&r.bot_id, Some(&line.group_id), &text);
+            self.db
+                .note_run(root, &text)
+                .report("note why a routine run failed");
+            return "error";
+        }
+        if self.db.routine_run_trigger(root).as_deref() == Some("manual") {
+            return "quiet"; // whoever started it by hand sees that it ran
+        }
+        if self
+            .db
+            .hide_group_message(root)
+            .report("hide a silent routine")
+            .is_some()
+        {
+            let mut hidden = json!(line);
+            hidden["cardAnswer"] = json!(true);
+            self.send(json!({ "type": "groupMessage", "message": hidden }));
+        }
+        "quiet"
     }
 
     fn schedule_followups(self: &Arc<Self>, turn: &Message, end: &RunEnd, ended: bool) {
@@ -229,8 +316,7 @@ impl App {
         let round = turns.iter().filter_map(number).max().unwrap_or(1);
         let is =
             |t: &Message, key: &str, value: Value| t.card.as_ref().is_some_and(|c| c[key] == value);
-        let over = (round >= crate::group::MAX_CHAIN || turns.len() >= crate::group::MAX_TURNS)
-            || turns.iter().any(|t| is(t, "stopped", json!(true)));
+        let over = is_over(&turns);
         // A paused Orbi does not keep the others waiting.
         let open = turns.iter().any(|t| {
             t.status.as_deref() != Some("done")
@@ -247,10 +333,23 @@ impl App {
             .any(|m| m.sender.is_none() && m.routine.is_none() && m.kind.is_none() && m.id > root);
         // Introductions are no discussion: the user answers next.
         let welcome = asked.routine.as_deref() == Some(crate::group::WELCOME);
-        if over || open || newer || welcome {
+        if welcome {
+            return;
+        }
+        // An older discussion may be the last one to end.
+        if newer {
+            self.collect_open(group);
+            return;
+        }
+        if over || open {
             return;
         }
         let newest = messages.last().map_or(root, |m| m.id);
+        // It was at rest when a member was deleted, and nobody wrote since (`settle_groups_of`).
+        let at_rest = |t: &Message| t.card.as_ref().and_then(|c| c["settled"].as_i64());
+        if turns.iter().filter_map(at_rest).any(|id| id >= newest) {
+            return;
+        }
         // How far an Orbi has read: up to its last turn.
         let seen = |bot: &str| {
             let upto = |t: &Message| t.card.as_ref().and_then(|c| c["upto"].as_i64());
@@ -284,17 +383,33 @@ impl App {
         let holder = turns
             .iter()
             .find(|t| self.withheld(&t.bot_id, root).is_some());
+        // The turns of a deleted Orbi are gone; what it answered still counts.
+        let wrote = |m: &crate::db::GroupMessage| match &m.sender {
+            Some(id) if turns.iter().any(|t| t.bot_id == *id) => true,
+            Some(id) => m.msg_kind.as_deref() != Some("interim") && self.db.bot(id).is_none(),
+            None => false,
+        };
         let answered = messages.iter().any(|m| {
             m.id > root
-                && turns.iter().any(|t| m.sender.as_ref() == Some(&t.bot_id))
+                && wrote(m)
                 && (holder.is_none() || !crate::group::NOTICES.contains(&m.text.as_str()))
         });
-        if !answered && asked.routine.is_none() {
+        let must = asked.routine.is_none()
+            || self
+                .db
+                .routine_of_message(root)
+                .and_then(|id| self.db.routine(&id))
+                .is_some_and(|r| report::reports(&r) == Some(report::Reports::Always));
+        if !answered && must {
+            if asked.routine.is_none() && self.collect_open(group) {
+                return;
+            }
             let lead = holder
                 .or_else(|| turns.iter().find(|t| is(t, "lead", json!(true))))
                 .or(turns.first());
-            if let Some(lead) = lead.filter(|_| !turns.iter().any(|t| is(t, "why", json!("must"))))
-            {
+            let had_its_turn =
+                |t: &Message| is(t, "why", json!("must")) || lists(t, "collect", root);
+            if let Some(lead) = lead.filter(|_| !turns.iter().any(had_its_turn)) {
                 follow(&lead.bot_id, "must", false);
             }
             return;
@@ -446,6 +561,7 @@ impl App {
                 .for_each(|(bot, back)| follow(bot, "asked", *back));
         } else if let Some(bot) = due {
             follow(&bot, "due", false);
+        } else if asked.routine.is_none() && self.collect_open(group) {
         } else if let Some((_, bot)) = react {
             follow(&bot, "others", false);
         } else if let Some(closer) = self
@@ -568,6 +684,13 @@ impl App {
     /// between two rounds, or when the member the others waited for was paused.
     pub fn check_group_round(self: &Arc<Self>, group: &str) {
         let _one_at_a_time = self.lock_group_rounds();
+        if let Some(last) = self.newest_discussion(group).1.last() {
+            self.next_round(last, &RunEnd::default(), false);
+        }
+    }
+
+    /// The id of the group's newest message and the turns of its newest discussion.
+    fn newest_discussion(&self, group: &str) -> (i64, Vec<Message>) {
         let messages = self.db.group_dialogue(group, i64::MAX, 100);
         let turns = messages
             .iter()
@@ -575,8 +698,406 @@ impl App {
             .find(|m| m.sender.is_none() && m.kind.is_none())
             .map(|root| self.db.group_turns(root.id))
             .unwrap_or_default();
-        if let Some(last) = turns.last() {
-            self.next_round(last, &RunEnd::default(), false);
+        (messages.last().map_or(0, |m| m.id), turns)
+    }
+
+    /// This Orbi is about to be deleted, and its turns with it: its group turns say who was asked,
+    /// who answered and that a discussion was stopped. Without them a finished discussion would
+    /// look open again and wake the others for an old question. So a turn that stays notes up to
+    /// which message all is settled; for good when the discussion is over. Returns its groups.
+    pub(super) fn settle_groups_of(&self, bot_id: &str) -> Vec<String> {
+        let _one_at_a_time = self.lock_group_rounds();
+        let groups = self.db.groups().into_iter();
+        let groups: Vec<String> = groups
+            .filter(|group| group.members.iter().any(|id| id == bot_id))
+            .map(|group| group.id)
+            .collect();
+        for group in &groups {
+            let (newest, turns) = self.newest_discussion(group);
+            let settled = if is_over(&turns) {
+                i64::MAX
+            } else if turns.iter().all(|t| t.status.as_deref() == Some("done")) {
+                newest
+            } else {
+                continue; // somebody still works: the discussion goes on
+            };
+            let stays = turns.iter().rfind(|t| t.bot_id != bot_id);
+            if let Some((turn, mut card)) = stays.and_then(|t| Some((t, t.card.clone()?))) {
+                card["settled"] = json!(settled);
+                self.db
+                    .set_card(turn.id, &card)
+                    .report("settle a group discussion");
+            }
+        }
+        groups
+    }
+
+    /// The user's messages this turn still owes an answer (tester, 2026-12-24): a newer message or
+    /// a pause cut the work on it off and nobody answered. Each belongs to the members it was
+    /// addressed to; one to all belongs to exactly one of them (`owner_of`), so that it is neither
+    /// dropped nor answered twice. A turn that collects (`collect_open`) gets just those. A stop
+    /// ends everything before it. Each comes with a word on whose it is.
+    pub(super) fn open_in_group(&self, turn: &Message) -> Vec<(GroupMessage, String)> {
+        let empty = Value::Null;
+        let card = turn.card.as_ref().unwrap_or(&empty);
+        // Turns of a later round only react to the others.
+        let asks = card["round"].as_i64().unwrap_or(1) == 1
+            || matches!(card["why"].as_str(), Some("must" | "due" | "collect"));
+        let (Some(group), Some(root), true) = (
+            card["groupId"].as_str(),
+            card["groupMessageId"].as_i64(),
+            asks,
+        ) else {
+            return Vec::new();
+        };
+        if !self.db.group_message(root).is_some_and(|m| is_users(&m)) {
+            return Vec::new();
+        }
+        let said = self.db.group_dialogue(group, i64::MAX, 100);
+        if card["why"] == "collect" {
+            let ids = card["collect"].as_array().cloned().unwrap_or_default();
+            return ids
+                .iter()
+                .filter_map(|id| self.db.group_message(id.as_i64()?))
+                .filter(|m| {
+                    let turns = self.db.group_turns(m.id);
+                    let own = each_answers(&turns, m).then_some(turn.bot_id.as_str());
+                    !self.answered_in_group(&said, m, own)
+                })
+                .map(|m| {
+                    let turns = self.db.group_turns(m.id);
+                    let own = each_answers(&turns, &m).then_some(turn.bot_id.as_str());
+                    let heard = !self.replies_in_group(&said, m.id, own).is_empty();
+                    let what = if own.is_some() {
+                        crate::group::OWN_PART
+                    } else if heard {
+                        "vielleicht schon beantwortet, sieh im Verlauf nach"
+                    } else {
+                        "noch ohne Antwort"
+                    };
+                    (m, what.to_string())
+                })
+                .collect();
+        }
+        let delegated = self.db.open_delegations();
+        let mut open = Vec::new();
+        let mut ended = false;
+        for m in self
+            .db
+            .group_dialogue(group, root - 1, 100)
+            .into_iter()
+            .rev()
+        {
+            if !is_users(&m) {
+                continue;
+            }
+            let turns = self.db.group_turns(m.id);
+            if turns.iter().any(|t| flag(t, "stopped")) || open.len() >= MAX_OPEN {
+                break;
+            }
+            // What the user takes back ends all before it.
+            if ended {
+                break;
+            }
+            ended = crate::mission::text::takes_back(&m.text);
+            let mine: Vec<_> = turns.iter().filter(|t| t.bot_id == turn.bot_id).collect();
+            let unfinished = |t: &&Message| t.status.as_deref() != Some("done");
+            // What it took over to collect and could not finish stays with it.
+            let carried = self.carries(turn, m.id);
+            let each = each_answers(&turns, &m);
+            let own = each.then_some(turn.bot_id.as_str());
+            if !(carried || mine.iter().any(|t| flag(t, "cut")))
+                // It runs again by itself.
+                || mine.iter().any(unfinished)
+                // Another Orbi works on it: its answer comes by itself.
+                || delegated
+                    .iter()
+                    .any(|d| d.from_bot == turn.bot_id && mine.iter().any(|t| t.id == d.turn_id))
+                || !each && !carried && self.owner_of(&turns) != Some(turn.bot_id.as_str())
+                || self.answered_in_group(&said, &m, own)
+                || self.was_collected(group, m.id, own)
+            {
+                continue;
+            }
+            let whose = self.whose(&turns, &m, turn);
+            open.push((m, whose));
+        }
+        open.reverse();
+        open
+    }
+
+    /// Whether a collecting turn of this member, cut off, had taken over the message `id`.
+    fn carries(&self, turn: &Message, id: i64) -> bool {
+        let Some(root) = turn
+            .card
+            .as_ref()
+            .and_then(|c| c["groupMessageId"].as_i64())
+        else {
+            return false;
+        };
+        let Some(group) = self.db.group_message(root).map(|m| m.group_id) else {
+            return false;
+        };
+        let roots = self.db.group_dialogue(&group, root, 100);
+        roots.iter().filter(|m| is_users(m) && m.id >= id).any(|m| {
+            self.db
+                .group_turns(m.id)
+                .iter()
+                .any(|t| t.bot_id == turn.bot_id && flag(t, "cut") && lists(t, "collect", id))
+        })
+    }
+
+    /// Whose a message to all is while nobody has answered it: the first member of its first
+    /// round (the lead first) that has not finished its part.
+    fn owner_of<'a>(&self, turns: &'a [Message]) -> Option<&'a str> {
+        turns
+            .iter()
+            .filter(|t| first_round(t))
+            .map(|t| t.bot_id.as_str())
+            .find(|id| {
+                turns.iter().any(|t| {
+                    t.bot_id == *id && (flag(t, "cut") || t.status.as_deref() != Some("done"))
+                }) && !self.state().get(*id).is_some_and(BotState::held)
+            })
+    }
+
+    /// A collecting turn (`only`: of this member) looked after the message `id` already: what it
+    /// left out, it found answered.
+    fn was_collected(&self, group: &str, id: i64, only: Option<&str>) -> bool {
+        let said = self.db.group_dialogue(group, i64::MAX, 100);
+        said.iter().filter(|m| is_users(m) && m.id >= id).any(|m| {
+            self.db.group_turns(m.id).iter().any(|t| {
+                lists(t, "collect", id)
+                    && !flag(t, "cut")
+                    && t.status.as_deref() == Some("done")
+                    && only.is_none_or(|only| only == t.bot_id)
+            })
+        })
+    }
+
+    /// Somebody (`only`: this member) gave a finished answer to the user's message `m`. A turn that
+    /// had several messages to answer may have left one out (2026-12-25: the game was there, the
+    /// capital asked for right after it never came): there the text has to take `m` up. When it
+    /// cannot be told, `m` is not answered, and one member looks once (`collect_open`).
+    fn answered_in_group(
+        &self,
+        said: &[GroupMessage],
+        m: &GroupMessage,
+        only: Option<&str>,
+    ) -> bool {
+        let names = self.group_names(&m.group_id);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.replies_in_group(said, m.id, only)
+            .iter()
+            .any(|(x, alone)| {
+                let own = x.sender.as_deref().and_then(|id| self.db.bot(id));
+                *alone
+                    || !x.attachments.is_empty()
+                    || crate::group::takes_up(
+                        &x.text,
+                        &crate::group::part_of(
+                            &m.text,
+                            &own.map_or(String::new(), |b| b.name),
+                            &names,
+                        ),
+                    )
+            })
+    }
+
+    /// The names of the members of a group.
+    fn group_names(&self, group: &str) -> Vec<String> {
+        let members = self.db.group(group).map(|g| g.members).unwrap_or_default();
+        let bots = members.iter().filter_map(|id| self.db.bot(id));
+        bots.map(|b| b.name).collect()
+    }
+
+    /// The finished lines (`only`: of this member) of turns that heard the user's message `id`, each
+    /// with whether that turn had nothing else to answer. An in-between text of a turn that was cut
+    /// off is not finished.
+    fn replies_in_group<'a>(
+        &self,
+        said: &'a [GroupMessage],
+        id: i64,
+        only: Option<&str>,
+    ) -> Vec<(&'a GroupMessage, bool)> {
+        let reply = |x: &'a GroupMessage| {
+            let (sender, request) = (x.sender.as_deref()?, x.request_id?);
+            if only.is_some_and(|only| only != sender)
+                || request < id
+                || crate::group::NOTICES.contains(&x.text.as_str())
+            {
+                return None;
+            }
+            let turns = self.db.group_turns(request);
+            let own: Vec<_> = turns.iter().filter(|t| t.bot_id == sender).collect();
+            let collects = |t: &&Message| t.card.as_ref().is_some_and(|c| c["why"] == "collect");
+            // How many messages a turn had to answer: what it heard of, and the new one.
+            let subjects = |t: &&Message| {
+                let open = t.card.as_ref().and_then(|c| c["open"].as_array());
+                open.map_or(0, Vec::len) + usize::from(!collects(t))
+            };
+            let heard = own.iter().any(|t| lists(t, "open", id))
+                || request == id && (own.is_empty() || !own.iter().all(collects));
+            let whole = x.msg_kind.as_deref() != Some("interim")
+                || !x.attachments.is_empty()
+                || !own.iter().any(|t| flag(t, "cut"));
+            (heard && whole).then(|| (x, own.iter().all(|t| subjects(t) < 2)))
+        };
+        said.iter().filter_map(reply).collect()
+    }
+
+    /// Whose an open message is. `turns`: those of that message; `turn`: the one that hears of it.
+    fn whose(&self, turns: &[Message], m: &GroupMessage, turn: &Message) -> String {
+        let names: Vec<String> = turns
+            .iter()
+            .filter(|t| first_round(t) && t.bot_id != turn.bot_id)
+            .filter_map(|t| self.db.bot(&t.bot_id).map(|b| b.name))
+            .collect();
+        let all = turns.iter().any(|t| flag(t, "all"));
+        if names.is_empty() {
+            "an dich".to_string()
+        } else if all && crate::group::asks_everyone(&m.text) {
+            "an alle: jeder antwortet, auch du".to_string()
+        } else if all {
+            "an alle: deins, gehört es nach dem Job klar einem anderen, gib es mit @Name weiter"
+                .to_string()
+        } else {
+            format!("an dich und {}: mach deinen Teil", names.join(", "))
+        }
+    }
+
+    /// A round is over and messages of the user are still without an answer: whoever they belong
+    /// to gets them collected, once. A turn that was cut off does not count, so it cannot loop.
+    fn collect_open(self: &Arc<Self>, group: &str) -> bool {
+        let said = self.db.group_dialogue(group, i64::MAX, 100);
+        let mut roots = Vec::new();
+        for m in said.iter().rev().filter(|m| is_users(m)) {
+            let turns = self.db.group_turns(m.id);
+            // Older versions did not note what may be collected; a stop ends all before it.
+            if !turns.iter().any(|t| flag(t, "track"))
+                || turns.iter().any(|t| flag(t, "stopped"))
+                || roots.len() >= MAX_OPEN
+            {
+                break;
+            }
+            let ends = crate::mission::text::takes_back(&m.text);
+            roots.push((m, turns));
+            // What came before it is off the table.
+            if ends {
+                break;
+            }
+        }
+        let Some((newest, latest)) = roots.first().map(|(m, t)| (m.id, t.clone())) else {
+            return false;
+        };
+        let held = |bot: &str| self.state().get(bot).is_some_and(BotState::held);
+        let working = |t: &Message| t.status.as_deref() != Some("done") && !held(&t.bot_id);
+        if is_over(&latest) || roots.iter().any(|(_, turns)| turns.iter().any(&working)) {
+            return false;
+        }
+        let team = |turns: &[Message]| -> Vec<String> {
+            let first = turns.iter().filter(|t| first_round(t));
+            first.map(|t| t.bot_id.clone()).collect()
+        };
+        let collector = team(&latest).into_iter().find(|id| !held(id));
+        let collected = |id: i64| {
+            roots.iter().any(|(_, turns)| {
+                turns
+                    .iter()
+                    .any(|t| lists(t, "collect", id) && !flag(t, "cut"))
+            })
+        };
+        // A line outside a request (a late answer of another Orbi) answers what came before it.
+        let written = |x: &&GroupMessage| {
+            x.sender.is_some() && !crate::group::NOTICES.contains(&x.text.as_str())
+        };
+        let answered = |m: &GroupMessage| {
+            let mut lines = said.iter().filter(written);
+            lines.any(|x| x.id > m.id && x.request_id.is_none())
+                || self.answered_in_group(&said, m, None)
+        };
+        // The turn that took it over failed and said so in the chat: asked again it only said the
+        // same once more.
+        let failed = |id: i64, bot: Option<&str>| {
+            let mut turns = roots.iter().flat_map(|(_, turns)| turns);
+            turns.any(|t| {
+                flag(t, "failed") && lists(t, "open", id) && bot.is_none_or(|bot| bot == t.bot_id)
+            })
+        };
+        let mut lists_of: Vec<(String, Vec<i64>)> = Vec::new();
+        for (m, turns) in roots.iter().rev() {
+            // A failure was said in the chat already; handed on work answers by itself.
+            if collected(m.id)
+                || turns.iter().any(|t| flag(t, "failed"))
+                || turns
+                    .iter()
+                    .any(|t| self.db.turn_root(&t.bot_id, t.id).is_some())
+            {
+                continue;
+            }
+            // What was addressed by @ never goes to another member.
+            let addressed = !turns.iter().any(|t| flag(t, "all"));
+            let owners: Vec<String> = if each_answers(turns, m) || addressed {
+                team(turns)
+                    .into_iter()
+                    .filter(|id| !held(id) && !failed(m.id, Some(id)))
+                    .filter(|id| !self.answered_in_group(&said, m, Some(id.as_str())))
+                    .collect()
+            } else if answered(m) || failed(m.id, None) {
+                Vec::new()
+            } else {
+                collector.iter().cloned().collect()
+            };
+            for owner in owners {
+                match lists_of.iter_mut().find(|(id, _)| *id == owner) {
+                    Some((_, ids)) => ids.push(m.id),
+                    None => lists_of.push((owner, vec![m.id])),
+                }
+            }
+        }
+        let only_newest = lists_of.iter().all(|(_, ids)| *ids == [newest]);
+        // Nobody wrote anything since the newest message: its `must` turn does that.
+        let silent = !said.iter().filter(written).any(|m| m.id > newest);
+        if lists_of.is_empty() || only_newest && silent {
+            return false;
+        }
+        let number = |t: &Message| t.card.as_ref().and_then(|c| c["round"].as_i64());
+        let round = latest.iter().filter_map(number).max().unwrap_or(1);
+        let all = latest.iter().any(|t| flag(t, "all"));
+        let upto = said.last().map_or(newest, |m| m.id);
+        for (bot, ids) in lists_of {
+            let card = json!({
+                "groupId": group, "groupMessageId": newest, "all": all, "why": "collect",
+                "round": round + 1, "after": upto, "upto": upto, "collect": ids,
+            });
+            // No text: the messages stand in its open block, and no words of the user waive a
+            // card of a turn that hears of them only now.
+            self.group_turn(&bot, "", &card);
+        }
+        true
+    }
+
+    /// Notes on a turn which open messages it heard of: what it writes answers them too.
+    fn note_open(&self, turn: &Message, open: &[(GroupMessage, String)]) {
+        if open.is_empty() {
+            return;
+        }
+        let card = self.db.message(turn.id).and_then(|m| m.card);
+        if let Some(mut card) = card {
+            card["open"] = open.iter().map(|(m, _)| m.id).collect();
+            self.db
+                .set_card(turn.id, &card)
+                .report("note the open messages of a group turn");
+        }
+    }
+
+    /// A newer message or a pause cut this group turn off: what it was asked may still be open.
+    pub(super) fn note_cut_group_turn(&self, turn: i64) {
+        if let Some(mut card) = self.db.message(turn).and_then(|m| m.card) {
+            card["cut"] = json!(true);
+            self.db
+                .set_card(turn, &card)
+                .report("note a cut group turn");
         }
     }
 
@@ -595,6 +1116,10 @@ impl App {
         };
         let members: Vec<Bot> = g.members.iter().filter_map(|id| self.db.bot(id)).collect();
         let mut asked = turn.text.clone();
+        for (m, _) in self.open_in_group(turn) {
+            asked.push('\n');
+            asked.push_str(&m.text);
+        }
         for m in self.db.group_dialogue(group, upto, 30) {
             // Among Orbis only the `@` hands a part on.
             let names_me = || {
@@ -621,10 +1146,15 @@ impl App {
         // Turns queued before ADR 20 have no round: they answer the user's message.
         let after = card["after"].as_i64().unwrap_or(root);
         let upto = card["upto"].as_i64().unwrap_or(root);
-        let history = self.db.group_dialogue(&g.id, upto, 30);
+        let open = self.open_in_group(trigger);
+        self.note_open(trigger, &open);
+        let mut history = self.db.group_dialogue(&g.id, upto, 30);
+        history.retain(|m| !open.iter().any(|(o, _)| o.id == m.id));
         let first = card["round"].as_i64().unwrap_or(1) == 1;
         let (new, earlier): (Vec<_>, Vec<_>) = history.iter().partition(|m| {
-            if first || card["why"] == "must" {
+            if card["why"] == "collect" {
+                false
+            } else if first || card["why"] == "must" {
                 m.id == root
             } else {
                 m.id > after && m.sender.as_deref() != Some(&trigger.bot_id)
@@ -636,11 +1166,24 @@ impl App {
             Some("finish") => Why::Finish,
             Some("must") => Why::Must,
             Some("due") => Why::Due,
+            Some("collect") => Why::Collect,
             Some("welcome") if card["lead"] == true => Why::WelcomeLead,
             Some("welcome") => Why::Welcome,
             Some(_) => Why::Others,
             None if card["all"] == true && card["lead"] == true => Why::Lead,
-            None if card["all"] == true => Why::Everyone,
+            None if card["all"] == true => {
+                let turns = self.db.group_turns(root);
+                let lead = turns.iter().find(|t| flag(t, "lead"));
+                let lead = lead.and_then(|t| self.db.bot(&t.bot_id)).map(|b| b.name);
+                // A question to each member is every member's.
+                let each = self
+                    .db
+                    .group_message(root)
+                    .is_some_and(|m| crate::group::asks_everyone(&m.text));
+                Why::Everyone {
+                    lead: lead.filter(|_| !each),
+                }
+            }
             None if card["together"] == true => {
                 let turns = self.db.group_turns(root);
                 let others = turns.iter().filter(|t| t.bot_id != trigger.bot_id);
@@ -680,6 +1223,7 @@ impl App {
             &jobs.join("\n"),
             &earlier,
             &new,
+            &open,
             &why,
             self.db
                 .group_message(root)?
@@ -688,6 +1232,26 @@ impl App {
                 .filter(|name| *name != crate::group::WELCOME),
             &prompt::now_de(),
         );
+        if let Some(routine) = self
+            .db
+            .routine_of_message(root)
+            .and_then(|id| self.db.routine(&id))
+        {
+            let start = self
+                .db
+                .group_message(root)
+                .map(|m| m.text)
+                .unwrap_or_default();
+            let by_hand = self.asked_by_hand(&[root]);
+            if crate::routine::check::tells_broken(&start) && !by_hand {
+                prompt.push_str(crate::routine::broken::GROUP_LINE);
+            } else if let Some(how) = report::reports(&routine) {
+                prompt.push_str(report::group_line(how));
+            }
+            if let Some(line) = crate::routine::check::line(&start, by_hand) {
+                prompt.push_str(&format!("\n\n{line}"));
+            }
+        }
         if card["why"] == "finish"
             && let Some(m) = self.current_mission(&crate::mission::ChatRef::Group(g.id.clone()))
         {
@@ -695,10 +1259,21 @@ impl App {
             prompt.push_str("\n\n");
             prompt.push_str(&text::finish_nudge(&m, &missing, &self.bot_names()));
         }
+        let stopped = self.stopped_in_group(&g.id, root);
+        if !stopped.is_empty() {
+            prompt.push_str(&format!(
+                "\n\nDas hat {user} gestoppt. Mach nichts davon weiter oder fertig, auch nicht nebenbei, erwähne es nicht und biete es nicht an, außer die neue Nachricht bittet ausdrücklich darum (gestoppt, keine neue Freigabe):\n{}\n",
+                stopped.join("\n")
+            ));
+        }
         // It remembers writing its answer and takes it for sent.
-        if !card["why"].is_null()
-            && let Some(text) = self.withheld(&trigger.bot_id, root)
-        {
+        let roots = std::iter::once(root).chain(open.iter().map(|(m, _)| m.id));
+        let mut held: Vec<String> = roots
+            .filter_map(|id| self.withheld(&trigger.bot_id, id))
+            .collect();
+        held.dedup();
+        if !card["why"].is_null() && !held.is_empty() {
+            let text = held.join("\n");
             prompt.push_str(&format!(
                 "\n\nDein Text aus deiner letzten Runde wurde nicht gesendet, niemand hat ihn gesehen:\n<not_sent>\n{text}\n</not_sent>\nPasst er noch, schick ihn jetzt."
             ));
@@ -706,7 +1281,100 @@ impl App {
         Some(prompt)
     }
 
-    /// The job question (`App::job_check`) held this text back: it stays with the turn until the
+    /// What the user stopped in this group shortly before the message `root`: the message whose
+    /// turns the stop met and those it cut off before. The Orbis remember the work and went on with
+    /// it next to the new question (2026-12-25).
+    fn stopped_in_group(&self, group: &str, root: i64) -> Vec<String> {
+        let said = self.db.group_dialogue(group, root - 1, 30);
+        let mut stopped = Vec::new();
+        let mut before = false;
+        for m in said.iter().rev().filter(|m| is_users(m)).take(6) {
+            let turns = self.db.group_turns(m.id);
+            let met = turns.iter().any(|t| flag(t, "stopped"));
+            before = met || before && turns.iter().any(|t| flag(t, "cut"));
+            if before {
+                stopped.push(format!("„{}“", crate::adapters::short(&m.text)));
+            }
+        }
+        stopped.reverse();
+        stopped
+    }
+
+    /// How long a member's answer to a message to all waits for the members before it, so that the
+    /// same small question is not answered twice at the same moment.
+    const FIRST_WORD: std::time::Duration = std::time::Duration::from_secs(20);
+
+    /// The turn `msg` answers a message to all that is nobody's in particular, and nothing else:
+    /// then the first answer is enough.
+    pub(super) fn one_answer_does(&self, msg: &Message) -> Option<GroupMessage> {
+        let card = msg.card.as_ref().filter(|c| c["why"].is_null())?;
+        let root = self.db.group_message(card["groupMessageId"].as_i64()?)?;
+        let more = card["open"].as_array().is_some_and(|open| !open.is_empty());
+        (super::may_be_silent(msg)
+            && !more
+            && is_users(&root)
+            && !crate::group::asks_everyone(&root.text))
+        .then_some(root)
+    }
+
+    /// What the others answered to `root` by now.
+    fn answers_of_others(&self, bot_id: &str, root: &GroupMessage) -> Vec<(String, String)> {
+        let said = self.db.group_dialogue(&root.group_id, i64::MAX, 30);
+        self.replies_in_group(&said, root.id, None)
+            .into_iter()
+            .map(|(x, _)| x)
+            .filter(|x| x.sender.as_deref() != Some(bot_id) && !x.text.trim().is_empty())
+            .filter_map(|x| {
+                let name = self.db.bot(x.sender.as_deref()?)?.name;
+                Some((name, x.text.clone()))
+            })
+            .collect()
+    }
+
+    /// Before the answer of the turn `msg` goes out: the members that were woken before it and are
+    /// writing right now go first, for a short time (`FIRST_WORD`). `goes_on`: the turn still runs.
+    pub(super) async fn wait_for_the_first(&self, msg: &Message, goes_on: impl Fn() -> bool) {
+        let Some(root) = self.one_answer_does(msg) else {
+            return;
+        };
+        let start = std::time::Instant::now();
+        while start.elapsed() < Self::FIRST_WORD && goes_on() {
+            let writes = |t: &Message| {
+                t.id < msg.id
+                    && t.bot_id != msg.bot_id
+                    && first_round(t)
+                    && t.status.as_deref() == Some("running")
+                    && !self.state().get(&t.bot_id).is_some_and(BotState::held)
+            };
+            if !self.db.group_turns(root.id).iter().any(writes)
+                || !self.answers_of_others(&msg.bot_id, &root).is_empty()
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+
+    /// The finished `text` of a member says once more what another one just answered: it hears that
+    /// once and decides (`job_check`). Everything else goes out as it is. The server never asks
+    /// whose job an answer was: small models then dropped answers nobody else gave (2026-12-25).
+    pub(super) fn answered_already(&self, msg: &Message, text: &str) -> Option<String> {
+        let root = self.one_answer_does(msg)?;
+        let others = self.answers_of_others(&msg.bot_id, &root);
+        let said: Vec<&str> = others.iter().map(|(_, text)| text.as_str()).collect();
+        let (name, answer) = others.last()?;
+        let twice = crate::group::takes_up(text, &root.text)
+            || crate::group::says_nothing_new(text, &said, &root.text);
+        twice.then(|| {
+            format!(
+                "Noch nicht gesendet: Auf „{}“ hat {name} gerade schon geantwortet: „{}“. Sagt dein Text dasselbe, beende den Turn jetzt nur mit dem Wort STILL. Fehlt dort etwas, widersprichst du oder geht es in deinem Text um etwas anderes, schick ihn noch einmal: Dann geht er sofort raus.",
+                crate::adapters::short(&root.text),
+                crate::adapters::short(answer)
+            )
+        })
+    }
+
+    /// `App::job_check` held this text back: it stays with the turn until the
     /// member posts something, so an answer never vanishes when nobody else gives one.
     pub(super) fn withhold(&self, turn: i64, text: &str) {
         let text = self.vault.mask(text.trim());
@@ -721,7 +1389,7 @@ impl App {
         }
     }
 
-    /// The text of `bot` in the discussion `root` that the job question held back and that never
+    /// The text of `bot` in the discussion `root` that `App::job_check` held back and that never
     /// reached the chat: `None` once the member wrote anything there.
     pub(super) fn withheld(&self, bot: &str, root: i64) -> Option<String> {
         let turns = self.db.group_turns(root);
@@ -784,6 +1452,9 @@ impl App {
             .group_message(root)
             .map(|m| m.attachments)
             .unwrap_or_default();
+        for (m, _) in self.open_in_group(trigger) {
+            files.extend(m.attachments);
+        }
         for m in self.db.group_dialogue(group, upto, 30) {
             if m.id > after && m.id != root {
                 files.extend(m.attachments);
@@ -791,57 +1462,25 @@ impl App {
         }
         let mut extra = String::new();
         let mut ready = Vec::new();
-        let target = self.attachment_dir(bot_id);
         for a in &files {
-            let stored = crate::attachments::stored_entry(a);
-            if a.bot_id != bot_id {
-                let copied = if crate::attachments::is_folder(&a.media_type) {
-                    // A folder is copied as plain files only, with the limits of an upload,
-                    // folder by folder without following a link.
-                    let (from, to) = (self.bot_dir(&a.bot_id), self.bot_dir(bot_id));
-                    if target.join(&stored).exists() {
-                        Ok(())
-                    } else {
-                        crate::attachments::copy_tree_plain(
-                            &crate::attachments::TreeRef {
-                                base: &from,
-                                rel: &["attachments", &stored],
-                            },
-                            &crate::attachments::TreeRef {
-                                base: &to,
-                                rel: &["attachments", &stored],
-                            },
-                            &self.cfg.data_dir.join("uploads"),
-                            crate::attachments::MAX_FOLDER_FILES,
-                            crate::attachments::MAX_FOLDER_BYTES,
-                        )
-                    }
+            if a.bot_id != bot_id
+                && let Err(e) = self.copy_attachment(a, bot_id)
+            {
+                warn!(
+                    "runner",
+                    "Could not copy group attachment {} for {bot_id}: {e}", a.id
+                );
+                // The member is told, not left without a word: it can ask for the file again.
+                let what = if crate::attachments::is_folder(&a.media_type) {
+                    "Ordner"
                 } else {
-                    self.read_attachment(&a.bot_id, &stored).and_then(|bytes| {
-                        crate::attachments::ensure_dir(&target)?;
-                        match crate::attachments::write_new(&target, &stored, &bytes) {
-                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-                            other => other.map(|_| ()),
-                        }
-                    })
+                    "Datei"
                 };
-                if let Err(e) = copied {
-                    warn!(
-                        "runner",
-                        "Could not copy group attachment {} for {bot_id}: {e}", a.id
-                    );
-                    // The member is told, not left without a word: it can ask for the file again.
-                    let what = if crate::attachments::is_folder(&a.media_type) {
-                        "Ordner"
-                    } else {
-                        "Datei"
-                    };
-                    extra.push_str(&format!(
-                        "\nAnhang: {what} „{}“ konnte nicht für dich kopiert werden.",
-                        a.name
-                    ));
-                    continue;
-                }
+                extra.push_str(&format!(
+                    "\nAnhang: {what} „{}“ konnte nicht für dich kopiert werden.",
+                    a.name
+                ));
+                continue;
             }
             extra.push_str(&crate::attachments::prompt_line(a, state_dir));
             if self.pc.is_ssh() {
@@ -849,6 +1488,103 @@ impl App {
             }
         }
         (extra, ready)
+    }
+
+    /// A copy of the attachment `a` of another Orbi in the private folder of `bot_id`; one that is
+    /// there already stays.
+    fn copy_attachment(&self, a: &crate::db::Attachment, bot_id: &str) -> std::io::Result<()> {
+        let stored = crate::attachments::stored_entry(a);
+        let target = self.attachment_dir(bot_id);
+        if crate::attachments::is_folder(&a.media_type) {
+            // A folder is copied as plain files only, with the limits of an upload, folder by
+            // folder without following a link.
+            let (from, to) = (self.bot_dir(&a.bot_id), self.bot_dir(bot_id));
+            if target.join(&stored).exists() {
+                return Ok(());
+            }
+            return crate::attachments::copy_tree_plain(
+                &crate::attachments::TreeRef {
+                    base: &from,
+                    rel: &["attachments", &stored],
+                },
+                &crate::attachments::TreeRef {
+                    base: &to,
+                    rel: &["attachments", &stored],
+                },
+                &self.cfg.data_dir.join("uploads"),
+                crate::attachments::MAX_FOLDER_FILES,
+                crate::attachments::MAX_FOLDER_BYTES,
+            );
+        }
+        let bytes = self.read_attachment(&a.bot_id, &stored)?;
+        crate::attachments::ensure_dir(&target)?;
+        match crate::attachments::write_new(&target, &stored, &bytes) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            other => other.map(|_| ()),
+        }
+    }
+
+    /// Before `bot_id` is deleted: what the user sent to a group lies in the folder of its first
+    /// member and would go with it, while the group stays. The next member takes these files over:
+    /// as a copy, or the thing itself when it cannot be copied (the Orbi worked in the folder and it
+    /// is too big now).
+    pub(super) fn hand_over_group_files(&self, bot_id: &str) -> Result<(), String> {
+        use std::io::ErrorKind;
+        let deleting = |id: &String| self.state().get(id).is_some_and(|s| s.deleting);
+        for group in self.db.groups() {
+            let Some(heir) = group
+                .members
+                .iter()
+                .find(|id| *id != bot_id && !deleting(id))
+            else {
+                continue;
+            };
+            // Each file for itself: when a later one fails, this Orbi stays and its rows are right.
+            let give = |file: &crate::db::Attachment, to: &String| {
+                self.db
+                    .move_attachments(&HashMap::from([(file.id.clone(), to.clone())]))
+            };
+            for file in self.db.user_files_in_group(&group.id, bot_id) {
+                let error = match self.copy_attachment(&file, heir) {
+                    Ok(()) => {
+                        give(&file, heir)?;
+                        continue;
+                    }
+                    Err(e) => e,
+                };
+                if matches!(
+                    error.kind(),
+                    ErrorKind::StorageFull | ErrorKind::QuotaExceeded
+                ) {
+                    return Err("Der Speicher des Servers ist voll.".into());
+                }
+                let entry = crate::attachments::stored_entry(&file);
+                let folder = crate::attachments::is_folder(&file.media_type);
+                let (from, to) = (self.bot_dir(bot_id), self.bot_dir(heir));
+                match crate::attachments::move_plain(&from, &to, &entry, folder) {
+                    Ok(true) => {
+                        if let Err(e) = give(&file, heir) {
+                            let _ = crate::attachments::move_plain(&to, &from, &entry, folder);
+                            return Err(e.into());
+                        }
+                    }
+                    // Gone, or the Orbi put something else in its place: nothing to keep.
+                    Ok(false) => warn!(
+                        "runner",
+                        "Could not keep group attachment {} of {bot_id}: {error}", file.id
+                    ),
+                    Err(e) => {
+                        warn!(
+                            "runner",
+                            "Could not hand over group attachment {} of {bot_id}: {error}; {e}",
+                            file.id
+                        );
+                        return Err("Eine Datei aus einer Gruppe ließ sich nicht an den nächsten Orbi übergeben. Versuch das Löschen noch einmal.".into());
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Stops the members' turns for this group, running and queued, and nothing else.
@@ -1311,13 +2047,13 @@ mod tests {
         assert!(first.contains("Auch angesprochen: Orbi.") && first.contains("Du fängst an"));
         assert!(second.contains("Auch angesprochen: Milo.") && !second.contains("Du fängst an"));
         assert!(second.contains("ausdrücklich auf dem Ergebnis eines anderen"));
-        // Neither gets the job question; a message to all still asks it.
+        // Each answers for itself; to a message to all one answer is enough.
         for turn in &turns {
-            assert_eq!(app.job_question(&turn.bot_id, turn), None);
+            assert!(app.one_answer_does(turn).is_none());
         }
         let all = app.db.group_turns(post("Name three places."));
         assert_eq!(all.len(), 3);
-        assert!(app.job_question(&all[0].bot_id, &all[0]).is_some());
+        assert!(app.one_answer_does(&all[0]).is_some());
         // One name alone is like one mention.
         let one = app.db.group_turns(post("Milo, name three places."));
         assert_eq!(one.len(), 1);
@@ -1408,9 +2144,8 @@ mod tests {
             bot_id: bots[1].id.clone(),
             ..own.clone()
         };
-        let question = app.job_question(&bots[1].id, &of_milo).unwrap();
-        assert!(!question.contains("Schon geantwortet"), "{question}");
-        // Its text that the job question held back is still owed, and cards need a bubble of its own.
+        assert_eq!(app.answered_already(&of_milo, "Rom, Pisa, Bari"), None);
+        // Its text that the check held back is still owed, and cards need a bubble of its own.
         app.withhold(own.id, "Rom, Pisa, Bari");
         assert_eq!(
             app.withheld(&bots[0].id, root).as_deref(),
@@ -1425,6 +2160,169 @@ mod tests {
         let last = app.db.group_turns(root).pop().unwrap();
         assert_eq!(last.card.unwrap()["why"], "must");
         assert_eq!(last.bot_id, bots[0].id);
+    }
+
+    /// The turns of `root` end; each member of `lines` wrote its text in it.
+    fn round_with(app: &Arc<App>, group: &str, root: i64, lines: &[(&Bot, &str)]) -> Message {
+        app.state().clear();
+        let turns = app.db.group_turns(root);
+        for (bot, text) in lines {
+            let turn = turns.iter().find(|t| t.bot_id == bot.id).unwrap();
+            app.post_group(&bot.id, group, text, &[], Some("final"), Some(turn));
+        }
+        for turn in &turns {
+            app.db.set_status(turn.id, "done").unwrap();
+        }
+        turns[0].clone()
+    }
+
+    /// 2026-12-25: "Jeder von euch …", a second question right after it: every member named its game,
+    /// the capital never came, and the server took any text of the turn for the answer.
+    #[tokio::test]
+    async fn what_an_answer_to_several_messages_leaves_out_is_looked_after_once() {
+        let scene = |lead: &str| {
+            let app = test_app();
+            let (group, bots) = team(&app, &["Pino", "Zora", "Kuno"]);
+            let post = |text: &str| app.post_to_group(&group, None, text, None, &[]).unwrap().id;
+            let each = post("Jeder von euch: nennt je ein Spiel.");
+            for turn in app.db.group_turns(each) {
+                app.note_cut_group_turn(turn.id);
+                app.db.set_status(turn.id, "done").unwrap();
+            }
+            let rome = post("Und was ist die Hauptstadt von Italien?");
+            for turn in app.db.group_turns(rome) {
+                let prompt = app.group_prompt(&turn).unwrap();
+                assert!(prompt.contains("jeder antwortet, auch du"), "{prompt}");
+                assert!(prompt.contains("STILL gilt jetzt nicht"), "{prompt}");
+                // One member takes the new question, the others leave it to that one.
+                let others = prompt.contains("beantwortet Pino: Lass sie weg");
+                assert_eq!(others, turn.bot_id != bots[0].id, "{prompt}");
+                let turn = app.db.message(turn.id).unwrap();
+                assert!(app.one_answer_does(&turn).is_none(), "nothing is held back");
+            }
+            let lines = [
+                (&bots[0], lead),
+                (&bots[1], "Mein Spiel: Codenames 🎲"),
+                (&bots[2], "Mein Spiel: Activity"),
+            ];
+            let turn = round_with(&app, &group, rome, &lines);
+            app.next_group_round(&turn, &RunEnd::default());
+            (app, group, rome, bots[0].id.clone())
+        };
+        let (app, group, rome, lead) = scene("Mein Spiel: Carcassonne");
+        let collects_of = |app: &App, root: i64| {
+            let mut turns = app.db.group_turns(root);
+            turns.retain(|t| t.card.as_ref().unwrap()["why"] == "collect");
+            turns
+        };
+        let collects = |app: &App| collects_of(app, rome);
+        let turns = collects(&app);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].bot_id, lead);
+        assert_eq!(turns[0].text, "", "no words of the user waive a card");
+        assert_eq!(turns[0].card.as_ref().unwrap()["collect"], json!([rome]));
+        let prompt = app.group_prompt(&turns[0]).unwrap();
+        assert!(prompt.contains("vielleicht schon beantwortet"), "{prompt}");
+        assert!(!prompt.contains("Jeder von euch: nennt je ein Spiel.\n</open>"));
+        // Whatever it says, that was the one look.
+        app.state().clear();
+        app.db.set_status(turns[0].id, "done").unwrap();
+        app.next_group_round(&turns[0], &RunEnd::default());
+        assert_eq!(collects(&app).len(), 1);
+        assert!(app.was_collected(&group, rome, None));
+        // A member that kept its own part to itself is asked for it, whatever the others wrote.
+        let app = test_app();
+        let (id, bots) = team(&app, &["Pino", "Kuno"]);
+        let post = |text: &str| app.post_to_group(&id, None, text, None, &[]).unwrap().id;
+        let each = post("Jeder von euch: nennt je ein Spiel.");
+        for turn in app.db.group_turns(each) {
+            app.note_cut_group_turn(turn.id);
+            app.db.set_status(turn.id, "done").unwrap();
+        }
+        let rome = post("Und was ist die Hauptstadt von Italien?");
+        for turn in app.db.group_turns(rome) {
+            app.group_prompt(&turn).unwrap();
+        }
+        let lines = [(&bots[0], "Mein Spiel: Uno. Die Hauptstadt ist Rom.")];
+        let turn = round_with(&app, &id, rome, &lines);
+        app.next_group_round(&turn, &RunEnd::default());
+        let turns = collects_of(&app, rome);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].bot_id, bots[1].id);
+        let prompt = app.group_prompt(&turns[0]).unwrap();
+        assert!(
+            prompt.contains("ersetzt deine eigene Antwort nicht"),
+            "{prompt}"
+        );
+        // The lead answered both.
+        let (app, ..) = scene("Mein Spiel: Carcassonne. Italiens Hauptstadt ist Rom.");
+        assert!(collects(&app).is_empty());
+    }
+
+    /// 2026-12-25: the finished schedule was refused with "that is not your job" and dropped. Only a
+    /// text that says once more what another member answered is asked about.
+    #[tokio::test]
+    async fn only_the_same_answer_again_is_held_back() {
+        let app = test_app();
+        let (group, bots) = team(&app, &["Pino", "Zora"]);
+        let post = |text: &str| app.post_to_group(&group, None, text, None, &[]).unwrap().id;
+        let root = post("Und was war nochmal der Termin?");
+        app.state().clear();
+        let turns = app.db.group_turns(root);
+        let zora = &turns[1];
+        assert_eq!(app.answered_already(zora, "Der Termin ist Samstag."), None);
+        app.post_group(
+            &bots[0].id,
+            &group,
+            "Samstag, 26. Dezember",
+            &[],
+            Some("final"),
+            Some(&turns[0]),
+        );
+        let plan = "Der Ablauf: 18 Uhr Ankommen, 19 Uhr Spiele, 21 Uhr Essen";
+        assert_eq!(app.answered_already(zora, plan), None);
+        for same in ["Der Termin ist Samstag.", "Samstag 🎲"] {
+            let said = app.answered_already(zora, same).unwrap();
+            assert!(said.contains("hat Pino gerade schon geantwortet"), "{said}");
+        }
+        // Its own answer holds nothing back.
+        assert_eq!(app.answered_already(&turns[0], "Samstag"), None);
+    }
+
+    /// 2026-12-25: after a stop the next question brought the stopped recipes to an end.
+    #[tokio::test]
+    async fn the_turns_after_a_stop_hear_what_was_stopped() {
+        let app = test_app();
+        let (group, _) = team(&app, &["Pino", "Zora"]);
+        let post = |text: &str| app.post_to_group(&group, None, text, None, &[]).unwrap().id;
+        let end = |root: i64, stopped: bool| {
+            app.state().clear();
+            for turn in app.db.group_turns(root) {
+                if stopped {
+                    app.stop_discussion(&turn);
+                }
+                app.db.set_status(turn.id, "done").unwrap();
+            }
+        };
+        end(post("Wie spät ist es?"), false);
+        let recipes = post("Jeder: schreibt vier Rezepte.");
+        for turn in app.db.group_turns(recipes) {
+            app.note_cut_group_turn(turn.id);
+        }
+        end(recipes, false);
+        end(post("Und wie lange backen sie?"), true);
+        let next = app
+            .db
+            .group_turns(post("Wie heißt die Hauptstadt von Portugal?"));
+        let prompt = app.group_prompt(&next[0]).unwrap();
+        let (_, stopped) = prompt
+            .split_once("gestoppt, keine neue Freigabe):")
+            .unwrap();
+        assert!(
+            stopped.contains("vier Rezepte") && stopped.contains("backen sie"),
+            "{prompt}"
+        );
+        assert!(!stopped.contains("Wie spät"), "{prompt}");
     }
 
     #[tokio::test]
@@ -1754,7 +2652,7 @@ mod tests {
         app.db.add_group_message(&group, None, "Neu", None).unwrap();
         assert!(app.db.routine_active(&done.id) && app.db.routine_active(&stopped.id));
         app.recover();
-        assert_eq!(app.db.routine_runs(&done.id)[0].status, "done");
+        assert_eq!(app.db.routine_runs(&done.id)[0].status, "done"); // nobody wrote
         assert_eq!(app.db.routine_runs(&stopped.id)[0].status, "stopped");
         // A run whose first round was lost (an older version) did not run: an error, not done.
         let lost = app

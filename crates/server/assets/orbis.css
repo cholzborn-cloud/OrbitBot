@@ -57,15 +57,27 @@
 .oo-customize { display: flex; flex-direction: column; gap: 18px; }
 .oo-customize[hidden], .oo-form[hidden] { display: none; }
 /* Look on the left, name and job on the right. Narrow windows stack them. */
-.oo-columns { display: grid; grid-template-columns: 276px minmax(0, 1fr); gap: 28px; align-items: start; }
+.oo-columns { display: grid; grid-template-columns: 276px minmax(0, 1fr); gap: var(--abstand-24); align-items: start; }
 .oo-columns .oo-shapes { display: grid; grid-template-columns: repeat(5, 44px); }
 .oo-columns .oo-shapes > div { display: contents; } /* 15 figures: three full rows */
 .oo-columns > .oo-form { padding: 12px 0 18px; border-radius: var(--radius-karte); background: var(--flaeche-feld); }
 .oo-editor :is(.oo-shapes, .oo-colors) button:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 1px; }
 .oo-customize { min-width: 0; }
-.oo-columns .oo-colors { flex-wrap: wrap; height: auto; max-width: 190px; } /* 14 colours: two full rows */
+.oo-columns .oo-colors { flex-wrap: wrap; height: auto; max-width: calc(49 * var(--spacing)); gap: var(--spacing); } /* 14 colours: two full rows */
 #orbiNameField { margin-bottom: -14px; } /* the reserved error line fills the normal gap */
-@media (max-width: 640px) { .oo-columns { grid-template-columns: minmax(0, 1fr); } }
+.oo-columns .oo-colors button { width: var(--abstand-24); height: var(--abstand-24); }
+@media (min-width: 641px) {
+  .oo-columns > .oo-customize { align-self: stretch; }
+  .oo-customize .fld:has(#orbiJob), #orbiJob { flex-grow: 1; }
+}
+@media (max-width: 640px) {
+  .oo-columns { grid-template-columns: minmax(0, 1fr); gap: var(--abstand-16); }
+  .oo-columns > .oo-form { gap: var(--abstand-8); padding-block: var(--abstand-12); }
+  .oo-columns #orbiEditorAvatar { grid-template-rows: minmax(0, 1fr); height: calc(16 * var(--spacing)); }
+  #orbiEditorAvatar > .orbi { transform: scale(.56); align-self: center; }
+  .oo-columns .oo-shapes { grid-template-columns: repeat(5, var(--groesse-kopf-pille)); }
+  .oo-columns .oo-shapes button { width: var(--groesse-kopf-pille); height: var(--groesse-kopf-pille); }
+}
 /* no reserved gap: the error line only takes room when it has text */
 .dialog.oo-editor > p.dialog-error { margin: -8px 0 0; }
 .dialog.oo-editor > p.dialog-error:empty { display: none; }
@@ -111,7 +123,8 @@
 /* ------------------------------------------------------------------ right panel (reference "rechtes-panel"): padding 12 16 14 */
 .right {
   display: flex; flex-direction: column; gap: 12px; padding: 12px 16px 14px; overflow-y: auto;
-  border-left: 0; background: var(--flaeche-seitenleiste); scrollbar-width: thin;
+  --flaeche-seitenleiste: var(--flaeche-hintergrund);
+  border-left: 0; background: var(--flaeche-hintergrund); box-shadow: inset var(--border-width) 0 var(--flaeche-flaeche); scrollbar-width: thin;
 }
 /* Slide: the grid column (.app) animates 0 <-> --rw; the content keeps its final width, so nothing reflows or wraps. */
 .right { overflow-x: hidden; min-width: 0; visibility: hidden; transition: visibility 0s linear var(--orbit-dur-leiste); }
@@ -126,9 +139,9 @@ body.panel .right > * { opacity: 1; transition: opacity var(--orbit-dur-slow) va
 .right > * { width: calc(min(var(--rw), 94vw) - 32px); flex-shrink: 0; }
 .right > #tabs { width: fit-content; }
 .oo-panel-header { display: flex; justify-content: flex-end; align-items: center; height: 36px; flex: none; }
-.oo-orbi-header { display: flex; flex-direction: column; align-items: center; gap: 12px; flex: none; margin: 0 0 4px; text-align: center; }
+.oo-orbi-header { display: flex; flex-direction: column; align-items: center; gap: var(--abstand-12); flex: none; margin: calc(1.5 * var(--spacing)) 0 var(--abstand-8); text-align: center; }
 .oo-orbi-follow { display: grid; width: 100%; justify-items: center; }
-.oo-orbi-header .edit { position: relative; display: grid; place-items: center; width: 104px; height: 104px; border-radius: var(--radius-karte); cursor: default; }
+.oo-orbi-header .edit { position: relative; display: grid; place-items: center; width: calc(18 * var(--spacing)); height: calc(18 * var(--spacing)); border-radius: var(--radius-karte); cursor: default; }
 .oo-orbi-header .edit:focus-visible { outline: 2px solid var(--fokus-ring); }
 /* Hover greys the drawn figure itself (a filter follows every form and movement), never a field around it. */
 .oo-edit-indicator { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; opacity: 0; pointer-events: none; transition: opacity var(--orbit-dur) var(--orbit-ease); }
@@ -136,7 +149,7 @@ body.panel .right > * { opacity: 1; transition: opacity var(--orbit-dur-slow) va
 .oo-orbi-header .edit:is(:hover, :focus-visible) .oo-edit-indicator { opacity: 1; }
 #orbisPanelAvatar { display: grid; place-items: center; transition: filter var(--orbit-dur) var(--orbit-ease); }
 .oo-orbi-header .edit:is(:hover, :focus-visible) #orbisPanelAvatar { filter: grayscale(1) brightness(.55); }
-.oo-orbi-header h3 { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--t-seitentitel); letter-spacing: var(--ls); color: var(--text-primaer); }
+.oo-orbi-header h3 { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--t-suche-treffer); letter-spacing: var(--ls); color: var(--text-primaer); }
 .oo-content { display: flex; flex-direction: column; flex: 1 0 auto; min-height: 0; margin-top: 8px; }
 .right .pane { display: flex; flex-direction: column; gap: 24px; }
 .right .pane[hidden] { display: none; }
@@ -174,7 +187,7 @@ button.oo-line:focus-visible { outline: 2px solid var(--fokus-ring); outline-off
 .oo-tile { display: grid; place-items: center; width: var(--karte-kachel); height: var(--karte-kachel); flex: none; border-radius: var(--radius-kachel-klein); box-shadow: inset 0 0 0 1px var(--linie-bedienelement-weich); color: var(--text-sekundaer); }
 .oo-line .oo-row-text { gap: 2px; }
 .oo-line .oo-row-text small { display: flex; align-items: center; gap: 6px; white-space: normal; }
-.oo-line .oo-row-text small.oo-mac-help { display: block; }
+.oo-line .oo-row-text small.oo-mac-help { display: block; overflow-wrap: anywhere; } /* a long Orbi name wraps, it is not cut in the middle of the sentence */
 .oo-mac-help:empty { display: none; }
 .oo-line-end { flex: none; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 .oo-line > svg { flex: none; margin-left: -6px; color: var(--text-tertiaer); }
@@ -220,6 +233,8 @@ button.oo-file-body:hover .oo-file-image::after { box-shadow: inset 0 0 0 2px va
   background: var(--flaeche-seitenleiste); transform: translateX(100%); visibility: hidden;
   transition: transform var(--orbit-dur-gleiten) var(--orbit-ease-out), visibility 0s linear var(--orbit-dur-gleiten);
 }
+/* Narrow window: the panel lies under the window bar, so the page begins below it (its header sticks to the top of the page). */
+@media (max-width: 760px) { .right > .oo-page { top: 56px; } }
 .right.page-opened .oo-page { transform: none; visibility: visible; transition: transform var(--orbit-dur-gleiten) var(--orbit-ease-out), visibility 0s; }
 .right > .oo-page { width: auto; }
 .right.page-anim > :not(.oo-page) { transition: transform var(--orbit-dur-gleiten) var(--orbit-ease-out), opacity var(--orbit-dur-gleiten) var(--orbit-ease-out); }

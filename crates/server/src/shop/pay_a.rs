@@ -176,6 +176,8 @@ pub(crate) fn show_handoff(app: &Arc<App>, order: &Order, open_checkout: bool) {
             return;
         }
         app.start_takeover(&order.bot_id);
+        // After a stop its computer stands still, and with it the browser.
+        app.wake_after_stop(&order.bot_id);
         // The user pays on the live screen: the checkout must be open there (live test
         // 2026-12-10: the Orbi had closed its browser, the screen showed an empty desktop).
         // A browser that stands on the shop already keeps its page: opening it again would throw
@@ -212,30 +214,96 @@ pub fn handoff_answered(app: &Arc<App>, bot_id: &str, order_id: &str, done: bool
     let Some(order) = app.db.order(order_id).filter(|o| o.bot_id == bot_id) else {
         return;
     };
+    cleaned_then(app, order, move |app, order| go_on(app, order, done));
+}
+
+/// Lets `next` run the Orbi again once the checkout holds no card any more. A card the user typed on
+/// the live screen may still stand in the form, whoever ended the payment: a tap, the clock or a
+/// restart. Until then the Orbi stays paused.
+///
+/// Once the payment is confirmed the form was emptied or is gone, and the Orbi works again, maybe on
+/// something else: that turn is not cut.
+fn cleaned_then(
+    app: &Arc<App>,
+    order: Order,
+    next: impl FnOnce(&Arc<App>, &Order) + Send + 'static,
+) {
     if !super::pay_own::possible(app) {
-        return go_on(app, &order, done);
+        return next(app, &order);
     }
-    // A card the user typed on the screen may still stand in the form: it is emptied while the Orbi
-    // is still paused.
+    cleaned_with(app, order, super::pay_own::clean_after_handoff, next);
+}
+
+fn cleaned_with(
+    app: &Arc<App>,
+    order: Order,
+    clean: impl FnOnce(&Arc<App>, &Order) + Send + 'static,
+    next: impl FnOnce(&Arc<App>, &Order) + Send + 'static,
+) {
+    if order.confirmed_by_user {
+        return next(app, &order);
+    }
     let app = app.clone();
     tokio::spawn(async move {
         let (app2, order2) = (app.clone(), order.clone());
         let cleaned = tokio::task::spawn_blocking(move || {
-            super::pay_own::clean_after_handoff(&app2, &order2);
+            // After a restart nobody paused the Orbi yet.
+            app2.pause(&order2.bot_id, true);
+            clean(&app2, &order2);
         });
         if cleaned.await.is_err() {
             warn!("shop", "Could not clean the checkout of {}", order.id);
         }
-        go_on(&app, &order, done);
+        next(&app, &order);
+    });
+}
+
+/// Whether the user gives the screen back in the middle of a payment ("Zurückgeben" instead of
+/// "Erledigt"): then a typed card may stand in the form, and the Orbi may not go on yet.
+pub(crate) fn card_may_stand(app: &App, bot_id: &str) -> Option<Order> {
+    app.db
+        .orders_in(&["paying", "waiting_3ds"])
+        .into_iter()
+        .find(|o| o.bot_id == bot_id && o.payment_kind == "screen" && !o.confirmed_by_user)
+        .filter(|_| super::pay_own::possible(app))
+}
+
+/// Empties the card fields of a payment that still runs, then gives the Orbi its screen back. When a
+/// value stays the Orbi stays paused: the pay card's buttons or the clock end it.
+pub(crate) fn give_back(
+    app: &Arc<App>,
+    order: Order,
+    next: impl FnOnce(&Arc<App>) + Send + 'static,
+) {
+    let app = app.clone();
+    tokio::spawn(async move {
+        let (app2, order2) = (app.clone(), order.clone());
+        let empty = tokio::task::spawn_blocking(move || {
+            let mut browser = super::pay_own::AgentBrowser::new(&app2, &order2);
+            super::pay_own::clear_for_the_orbi(&mut browser)
+        });
+        if empty.await.unwrap_or(false) {
+            return next(&app);
+        }
+        warn!("shop", "The checkout of {} still holds a card", order.id);
+        super::pay_c::line(
+            &app,
+            &order.bot_id,
+            "alert",
+            "Der Orbi wartet noch",
+            "In der Kasse steht vielleicht noch deine Karte. Tippe auf der Karte im Chat auf Erledigt oder Gerade nicht, dann macht er weiter.",
+        );
     });
 }
 
 fn go_on(app: &Arc<App>, order: &Order, done: bool) {
     let (bot_id, order_id) = (order.bot_id.as_str(), order.id.as_str());
-    // Before any [event] is queued: the queued event then finds an Orbi that can run.
-    unpause(app, bot_id);
+    // The order moves first: the end of the takeover then finds no open payment. The Orbi runs before
+    // any [event] is queued: the queued event then finds one that can run.
     if done {
-        if app.db.order_confirm(order_id).report("confirm an order") == Some(true) {
+        let confirmed = app.db.order_confirm(order_id).report("confirm an order");
+        unpause(app, bot_id);
+        if confirmed == Some(true) {
             if app.on_mac() {
                 wake(
                     app,
@@ -251,7 +319,7 @@ fn go_on(app: &Arc<App>, order: &Order, done: bool) {
                 app,
                 bot_id,
                 &format!(
-                    "Der Nutzer hat bei der Bestellung {order_id} auf Erledigt getippt. Lies die Bestätigungsseite im Browser und melde das Ergebnis: `botctl order status {order_id} paid --number <Bestellnummer>` (oder declined / failed). Wartet die Seite noch auf die Bank, melde `waiting_3ds` und bitte um die Bestätigung. Beende danach deinen Turn."
+                    "Der Nutzer hat bei der Bestellung {order_id} auf Erledigt getippt. Lies die Bestätigungsseite im Browser und melde das Ergebnis: `botctl order status {order_id} paid --number <Bestellnummer> --total <Cent, wie die Seite sie zeigt>` (oder declined / failed). Wartet die Seite noch auf die Bank, melde `waiting_3ds` und bitte um die Bestätigung. Beende danach deinen Turn."
                 ),
             );
         }
@@ -268,6 +336,7 @@ fn go_on(app: &Arc<App>, order: &Order, done: bool) {
             ..Default::default()
         },
     );
+    unpause(app, bot_id);
     if moved.report("cancel an order") == Some(true) {
         super::pay_b::close_pay_card(app, order, "cancelled");
         refreshed(app, order_id);
@@ -623,6 +692,43 @@ pub fn cancel(app: &Arc<App>, order_id: &str) -> Result<Order, ApiError> {
         .ok_or_else(|| ApiError::not_found("order_not_found", "Diese Bestellung gibt es nicht."))
 }
 
+/// "Ja, wurde bezahlt" (the user alone): an unclear order is booked as paid. It pays and orders
+/// nothing; the cart follows like after any payment.
+pub fn confirm_paid(app: &Arc<App>, order_id: &str) -> Result<Order, ApiError> {
+    let gone = || ApiError::not_found("order_not_found", "Diese Bestellung gibt es nicht.");
+    let order = app.db.order(order_id).ok_or_else(gone)?;
+    let moved = app.db.order_move(
+        order_id,
+        &Move {
+            from: &["unknown"],
+            to: "paid",
+            actor: "user",
+            detail: "Ja, wurde bezahlt".into(),
+            confirmed: true,
+            // "Unklar, ob bezahlt" is answered.
+            error: Some(String::new()),
+            ..Default::default()
+        },
+    )?;
+    if !moved {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "order_state",
+            "Diese Bestellung ist nicht mehr unklar.",
+        ));
+    }
+    super::pay_b::set_pay_card(app, &order, "paid", None);
+    let fresh = refreshed(app, order_id).ok_or_else(gone)?;
+    wake(
+        app,
+        &order.bot_id,
+        &format!(
+            "Der Nutzer sagt, die unklare Bestellung {order_id} wurde bezahlt. Sie ist jetzt als bestellt gebucht. Bestell und bezahl nichts noch einmal."
+        ),
+    );
+    Ok(fresh)
+}
+
 /// Nobody knows whether the money moved: `unknown`, never retried. `true` when this call moved it.
 fn settle_unknown(app: &Arc<App>, order: &Order, detail: &str) -> bool {
     let moved = app.db.order_move(
@@ -658,15 +764,17 @@ pub fn sweep(app: &Arc<App>) {
     };
     for order in cut_off {
         if settle_unknown(app, &order, "restart while paying") {
-            unpause(app, &order.bot_id);
-            wake(
-                app,
-                &order.bot_id,
-                &format!(
-                    "Ein Neustart hat die Bestellung {} beim Bezahlen unterbrochen. Sie steht auf unklar. Bestell nichts nochmal; sag dem Nutzer, er soll Bank oder Bestellmail prüfen.",
-                    order.id
-                ),
-            );
+            cleaned_then(app, order, |app, order| {
+                unpause(app, &order.bot_id);
+                wake(
+                    app,
+                    &order.bot_id,
+                    &format!(
+                        "Ein Neustart hat die Bestellung {} beim Bezahlen unterbrochen. Sie steht auf unklar. Bestell nichts nochmal; sag dem Nutzer, er soll Bank oder Bestellmail prüfen.",
+                        order.id
+                    ),
+                );
+            });
         }
     }
     for order in app.db.orders_in(&["approved"]) {
@@ -719,15 +827,17 @@ pub fn timeout_tick(app: &Arc<App>) {
 pub fn expire_paying(app: &Arc<App>, before: i64) {
     for order in app.db.orders_paying_idle(before) {
         if settle_unknown(app, &order, "pay timeout") {
-            unpause(app, &order.bot_id);
-            wake(
-                app,
-                &order.bot_id,
-                &format!(
-                    "Die Bestellung {} blieb zu lange beim Bezahlen. Sie steht auf unklar. Bestell nichts nochmal; sag dem Nutzer, er soll Bank oder Bestellmail prüfen.",
-                    order.id
-                ),
-            );
+            cleaned_then(app, order, |app, order| {
+                unpause(app, &order.bot_id);
+                wake(
+                    app,
+                    &order.bot_id,
+                    &format!(
+                        "Die Bestellung {} blieb zu lange beim Bezahlen. Sie steht auf unklar. Bestell nichts nochmal; sag dem Nutzer, er soll Bank oder Bestellmail prüfen.",
+                        order.id
+                    ),
+                );
+            });
         }
     }
 }
@@ -817,11 +927,11 @@ fn probe_result(output: Result<std::process::Output, String>) -> Probe {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::shop::store::tests::new_order;
 
-    fn order_in(app: &Arc<App>, paying: bool) -> Order {
+    pub(crate) fn order_in(app: &Arc<App>, paying: bool) -> Order {
         let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
         let (order, _) = app
             .db
@@ -842,6 +952,104 @@ mod tests {
             }
         }
         app.db.order(&order.id).unwrap()
+    }
+
+    /// The clock or a restart ends a payment: the form is emptied while the Orbi is paused, and only
+    /// then does it run and read the page.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_payment_that_ends_by_itself_empties_the_form_before_the_orbi_runs() {
+        let app = crate::runner::test_app();
+        let order = order_in(&app, true);
+        assert!(!app.is_paused(&order.bot_id), "as after a restart");
+        let (tell, told) = std::sync::mpsc::channel();
+        let tell2 = tell.clone();
+        cleaned_with(
+            &app,
+            order,
+            move |app, order| tell.send(("clean", app.is_paused(&order.bot_id))).unwrap(),
+            move |app, order| tell2.send(("next", app.is_paused(&order.bot_id))).unwrap(),
+        );
+        let seen =
+            tokio::task::spawn_blocking(move || [told.recv().unwrap(), told.recv().unwrap()]);
+        assert_eq!(seen.await.unwrap(), [("clean", true), ("next", true)]);
+    }
+
+    /// After "Erledigt" the Orbi works again: the end of the wait does not cut that turn.
+    #[tokio::test]
+    async fn a_confirmed_payment_that_runs_out_does_not_stop_the_orbi() {
+        let app = crate::runner::test_app();
+        let order = order_in(&app, true);
+        assert!(app.db.order_confirm(&order.id).unwrap());
+        let order = app.db.order(&order.id).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        cleaned_with(
+            &app,
+            order,
+            |_, _| panic!("the form was emptied before"),
+            move |app, order| tell.send(app.is_paused(&order.bot_id)).unwrap(),
+        );
+        assert_eq!(told.try_recv(), Ok(false));
+    }
+
+    /// "Chat leeren" before the user paid: the pay card stays, else the order waits with nothing
+    /// to pay or to decline it with.
+    #[tokio::test]
+    async fn a_cleared_chat_keeps_the_pay_card_of_a_waiting_order() {
+        let app = crate::runner::test_app();
+        let order = order_in(&app, false);
+        let bot = order.bot_id.clone();
+        crate::shop::order::post_cards(&app, &order).await.unwrap();
+        let cards: Vec<_> = app.db.messages_page(&bot, None, 80, None);
+        let cards: Vec<i64> = cards.iter().map(|m| m.id).collect();
+        assert_eq!(cards.len(), 2);
+        app.db
+            .add_message(&bot, "bot", "Hallo", None, false, None)
+            .unwrap();
+        assert!(app.clear_chat(&bot).unwrap());
+        let left = app.db.messages_page(&bot, None, 80, None);
+        assert_eq!(left.iter().map(|m| m.id).collect::<Vec<_>>(), cards);
+        // Declined: the next clear takes both.
+        let declined = Move {
+            from: &["awaiting_approval"],
+            to: "cancelled",
+            actor: "test",
+            finished: true,
+            ..Default::default()
+        };
+        assert!(app.db.order_move(&order.id, &declined).unwrap());
+        assert!(app.db.clear_messages(&bot).unwrap());
+        assert!(app.db.messages_page(&bot, None, 80, None).is_empty());
+    }
+
+    /// "Chat leeren" keeps the order card whose money may still move: only there is
+    /// "Ja, wurde bezahlt".
+    #[tokio::test]
+    async fn a_cleared_chat_keeps_the_card_of_an_open_order() {
+        let app = crate::runner::test_app();
+        let order = order_in(&app, true);
+        let bot = order.bot_id.clone();
+        use crate::cards::{self, Producer};
+        let block = crate::shop::order::block_of(&order);
+        let block = cards::validate(Producer::Server, &block).unwrap();
+        let card = app.add_card(&bot, block).unwrap();
+        app.db.order_link(&order.id, None, Some(card.id)).unwrap();
+        app.db
+            .add_message(&bot, "bot", "Hallo", None, false, None)
+            .unwrap();
+        assert!(settle_unknown(&app, &order, "test")); // unclear now
+        assert!(app.clear_chat(&bot).unwrap());
+        let left = app.db.messages_page(&bot, None, 80, None);
+        assert_eq!(left.iter().map(|m| m.id).collect::<Vec<_>>(), [card.id]);
+        assert_eq!(left[0].card.as_ref().unwrap()["orderId"], order.id.as_str());
+        confirm_paid(&app, &order.id).unwrap();
+        let shown = app.db.message(card.id).unwrap().card.unwrap();
+        assert_eq!(shown["state"], "paid", "{shown}");
+        // Settled: the next clear takes the card too. (The answer woke the Orbi: end its turn.)
+        for message in app.db.messages_page(&bot, None, 80, None) {
+            app.db.set_status(message.id, "done").unwrap();
+        }
+        assert!(app.db.clear_messages(&bot).unwrap());
+        assert!(app.db.message(card.id).is_none());
     }
 
     #[tokio::test]

@@ -433,6 +433,10 @@ fn a_reworded_ask_for_the_same_step_joins_and_for_another_step_starts_a_new_dele
     let server = ready(&[("ASK_WAIT_SECS", "1")]);
     let a = id(&server.primary());
     id(&server.create_bot("Bea"));
+    // Both steps stay open, so the server reminds the Orbi of them. The fake program would do the
+    // order again from the reminder: one more delegation, which the next ask joins or does not,
+    // as fast as the machine happens to be.
+    server.write_control("nudge-quiet", "");
     // Same step, other words: one delegation, the second ask is told so.
     job(
         &server,
@@ -447,6 +451,7 @@ fn a_reworded_ask_for_the_same_step_joins_and_for_another_step_starts_a_new_dele
     // Another step, other words: a second delegation tied to that step. Only after the first
     // ended: a new message's ask for the same step would correct the running one.
     settled(&server);
+    control_lines(&server, &format!("{a}.nudges"), 1);
     job(&server, &a, "job:stepasktwice:1:2:Bea:sleep:3:reply:twice");
     let both = linked_delegations(&server);
     assert_eq!(both.len(), 3, "{both:?}");

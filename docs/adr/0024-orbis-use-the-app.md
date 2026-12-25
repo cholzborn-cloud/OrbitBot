@@ -16,11 +16,12 @@ Orbi made two Orbis and then had to tell the user to make the group in the app t
   or never. A unit test fails when a route has no class, so a new feature cannot ship without that
   decision.
 - **Free:** reading the app, groups, Orbis, routines, skills, plugins (connect makes a link the user
-  opens), stop, pause, uploads into the own chat.
+  opens), stop, pause, uploads into the own chat. Of an own MCP server an Orbi reads only scheme, host
+  and port of the address and no arguments, because a key may stand in them.
 - **Card:** every deletion, resetting or wiping a computer, clearing a chat, settings, the instructions for
-  all Orbis, check-ins, installing programs, adding an MCP server, and changing the Orbi itself. Always a
-  card, also when the user's message named the action, and the card shows the request body (review
-  2026-12-07: a word like "lösch" must not cover deleting an Orbi).
+  all Orbis, check-ins, installing programs, adding an MCP server, and changing the Orbi itself (free since
+  2026-12-16, see the last note). Always a card, also when the user's message named the action, and the card
+  shows the request body (review 2026-12-07: a word like "lösch" must not cover deleting an Orbi).
 - **Never** (the user decides these, the maintainer's reading of "alles" by the agent): deciding
   approvals or approval rules, secrets, the vault, sign-ins and program keys, sending drafts, writing
   messages or reactions in the user's name, taking over a screen, reading another Orbi's direct chat,
@@ -35,7 +36,7 @@ Orbi made two Orbis and then had to tell the user to make the group in the app t
 
 - `tower` is now a direct dependency of the server; it was already built as part of axum.
 - `share/prompts/modules/team-profil.md` teaches `botctl app`; the line "Du änderst dich nicht selbst"
-  now says: only after a card.
+  then said: only after a card (without one since 2026-12-16, see the last note).
 
 - Added 2026-12-08 (security review): the bridge keeps ADR 16, D20. Reading the own direct chat or a group
   chat in a relayed turn needs the same card as `botctl history`; a group only for its members. Other
@@ -44,7 +45,8 @@ Orbi made two Orbis and then had to tell the user to make the group in the app t
   path parameter answered 500 before (path parameters piled up); fixed. Also: `PATCH /groups/:id` of a
   group the Orbi is not in is a card; `task`, `status` and `preview` of other Orbis are emptied; reading chats
   needs a running turn (`no_running_turn`); creating, changing, running or deleting another Orbi's routines
-  is never bridged (a routine would read that Orbi's private chat), and `PATCH /bots/:id` of another Orbi is a card.
+  is never bridged (a routine would read that Orbi's private chat), and `PATCH /bots/:id` of another Orbi is a card
+  (free since 2026-12-16, see the last note).
 - Added 2026-12-16 (code review of 0.4.0): what two Orbis wrote each other is theirs. `GET /pairs/{a}/{b}` is
   free only for a or b; any other Orbi is refused like another Orbi's direct chat (briefs carry the user's
   words, the files are the asked Orbi's). For a or b it is a chat read: a running turn, and in a relayed turn the
@@ -54,3 +56,6 @@ Orbi made two Orbis and then had to tell the user to make the group in the app t
 - Added 2026-12-22 (security review before the public start): `POST /mcp` with `kind: "command"` is never bridged.
   Such a server starts its program as the service account next to OrbitBot, outside every container, and that
   account controls Docker. With mode *Auto* or *Allow everything* no user would have seen it. Only the user adds one.
+- Added 2026-12-23: an Orbi changes itself (`PATCH /bots/<own ID>`: name, color, role, model, pace) without a card, as
+  the class of the route says since 0.3.5; for another Orbi since 0.3.6 (both 2026-12-16). In a relayed turn a new
+  name, job or program still needs the relay card (ADR 16, D20). The prompts now all say so: only when the user wants it, and it takes effect at once.

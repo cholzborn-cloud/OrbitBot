@@ -270,12 +270,16 @@ fn pending_keep()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The payment of `order_id` ended as `to`: keeps the card unless the shop declined it or nothing was sent.
+/// The payment of `order_id` ended as `to`: keeps the card unless the shop declined it or nothing
+/// was bought. Only the first end counts, a second call finds nothing.
 pub(super) fn finish_keep(app: &App, order_id: &str, to: &str) {
     let Some((keep, last4)) = pending_keep().remove(order_id) else {
         return;
     };
-    if !matches!(to, "declined" | "failed" | "price_changed") {
+    if !matches!(
+        to,
+        "declined" | "failed" | "price_changed" | "cancelled" | "expired" | "readdress"
+    ) {
         keep_card(app, keep, &last4);
     }
 }
@@ -486,8 +490,11 @@ pub fn set_pay_card(app: &App, order: &Order, status: &str, last4: Option<&str>)
     }
 }
 
-/// A pay card that is still open stops asking (`cancelled`, `expired`, …).
+/// A pay card that is still open stops asking (`cancelled`, `expired`, …). Every end of a payment
+/// comes through here, also one that the Orbi reports or the clock decides, so the typed card is
+/// kept or forgotten here.
 pub fn close_pay_card(app: &App, order: &Order, status: &str) {
+    finish_keep(app, &order.id, status);
     set_pay_card(app, order, status, None);
 }
 
@@ -530,7 +537,6 @@ pub fn expire_cards(app: &Arc<App>) {
 /// Path A: the server cannot fill this checkout, so the user pays on the live screen.
 pub(super) fn on_screen(app: &Arc<App>, order: &Order, why: &str) {
     // The user pays on the screen with the card they typed: it is kept (a decline there is theirs to see).
-    finish_keep(app, &order.id, "screen");
     close_pay_card(app, order, "screen");
     pay_c::line(
         app,
@@ -579,7 +585,6 @@ pub fn run(app: &Arc<App>, order_id: &str, card: CardValues) {
     match session.read_total().map(|t| parse_price(&t)) {
         Ok(Some(cents)) if cents == order.total_cents => {}
         Ok(Some(cents)) => {
-            finish_keep(app, order_id, "price_changed");
             close_pay_card(app, &order, "price_changed");
             return pay_c::fall_back(
                 app,
@@ -819,14 +824,17 @@ mod tests {
         let twice = pay(&app, &id, &card("4242424242424242")).await.unwrap_err();
         assert_eq!(twice.code, "order_state");
         // No recipe for this shop: it falls back to the live screen (path A), paying once.
-        for _ in 0..50 {
-            if app.db.order(&id).unwrap().status == "paying" {
+        // The order says "paying" a moment before the card for the live screen is in the chat: wait for the card.
+        let messages =
+            || serde_json::to_string(&app.db.messages_page(&bot, None, 80, None)).unwrap();
+        for _ in 0..600 {
+            if messages().contains("handoff") {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         assert_eq!(app.db.order(&id).unwrap().status, "paying");
-        let all = serde_json::to_string(&app.db.messages_page(&bot, None, 80, None)).unwrap();
+        let all = messages();
         assert!(
             !all.contains("4242424242424242") && !all.contains("\"123\""),
             "{all}"
@@ -970,6 +978,35 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         panic!("{name} was not kept");
+    }
+
+    /// Path B ends with the Orbi's report or the user's "Gerade nicht", not in the payment itself.
+    #[test]
+    fn the_end_of_an_order_decides_about_the_typed_card() {
+        let app = crate::runner::test_app();
+        for (n, (status, keeps)) in [
+            ("paid", true),
+            ("unknown", true),
+            ("declined", false),
+            ("cancelled", false),
+            ("expired", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let order = super::super::pay_a::tests::order_in(&app, true);
+            let last4 = format!("{n:04}");
+            let card = json!({"number": format!("400000000000{last4}"), "expiry": "12/99", "holder": "Anna"});
+            pending_keep().insert(order.id.clone(), (Keep::New(card), last4.clone()));
+            close_pay_card(&app, &order, status);
+            assert!(!pending_keep().contains_key(&order.id), "{status}");
+            let entry = app.db.vault_entry_by_name(&format!("Karte •••• {last4}"));
+            assert_eq!(entry.is_some(), keeps, "{status}");
+            if let Some(entry) = entry {
+                let default = app.db.meta(crate::vault::DEFAULT_CARD);
+                assert_eq!(default.as_deref(), Some(entry.id.as_str()), "{status}");
+            }
+        }
     }
 
     #[test]

@@ -193,3 +193,44 @@ test('Wissen restored right after a reload lists the Orbis once they are known',
   await page.reload();
   await expect(page.locator(`#settingsWindow [data-memory-bot="${bot.id}"]`)).toBeVisible();
 });
+
+// The chat keeps a routine's start as "name: order" (cron.rs). A name with a time in it must not end at its colon.
+test('the start line of a routine names it whole, also with a time such as 7:45 in the name', async ({ page, request }) => {
+  const [bot] = await (await request.get('/api/bots')).json();
+  const message = { id: 900301, botId: bot.id, role: 'routine', text: 'Montags um 7:45 Termine: Fasse meine Termine zusammen.', at: Date.now(), status: 'done', attachments: [], reactions: [] };
+  await page.route(url => url.pathname === `/api/bots/${bot.id}/messages` && !url.search, route => route.request().method() === 'GET' ? route.fulfill({ json: [message] }) : route.continue());
+  await page.goto(`/#bot=${bot.id}`);
+  await page.reload();
+  await expect(page.locator('.chat-system b')).toHaveText('Montags um 7:45 Termine');
+});
+
+// The day chip stands before the first row of its day, also a quiet system line: "Heute" under a line of today read as if
+// that line were older. A day with only quiet lines has its chip too, and older messages loaded later add no second one.
+test('the day chip stands before the quiet lines of its day, once per day, also after loading older messages', async ({ page, request }) => {
+  const [bot] = await (await request.get('/api/bots')).json();
+  const noon = new Date(); noon.setHours(12, 0, 0, 0);
+  const at = (daysAgo, minutes) => noon.getTime() - daysAgo * 86_400_000 + minutes * 60_000;
+  const message = (id, role, text, when) => ({ id, botId: bot.id, role, text, at: when, status: 'done', attachments: [], reactions: [] });
+  // A full page (200) says there may be older ones: yesterday one quiet line, today a quiet line first, then bubbles.
+  const newest = [
+    message(1000, 'routine', 'Gestern Abend: Aufräumen.', at(1, 0)),
+    message(1001, 'routine', 'Heute früh: Termine.', at(0, -60)),
+    ...Array.from({ length: 198 }, (_, i) => message(1002 + i, i % 2 ? 'bot' : 'user', `Nachricht ${i}`, at(0, i / 10))),
+  ];
+  const older = [message(998, 'routine', 'Vorgestern: Blumen.', at(2, 0)), message(999, 'routine', 'Gestern früh: Post.', at(1, -60))];
+  await page.route(url => url.pathname === `/api/bots/${bot.id}/messages`, route => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({ json: new URL(route.request().url()).searchParams.has('before') ? older : newest });
+  });
+  await page.goto(`/#bot=${bot.id}`);
+  await page.reload();
+  const rows = () => page.locator('#chatColumn').locator('.chat-time, .chat-system b').allTextContents();
+  await expect.poll(rows).toEqual(['Gestern', 'Gestern Abend', 'Heute', 'Heute früh']);
+  // Not click(): it scrolls to the button, and the chat then loads the older messages by itself. A list that comes in at
+  // that moment (the live stream just opened) starts over, with the button: press it again, as a user does.
+  const more = page.locator('#chatColumn [data-load-more]');
+  await expect(async () => {
+    if (await more.count()) await more.dispatchEvent('click', undefined, { timeout: 500 });
+    await expect.poll(rows, { timeout: 1500 }).toEqual([expect.not.stringMatching(/^(Heute|Gestern)/), 'Vorgestern', 'Gestern', 'Gestern früh', 'Gestern Abend', 'Heute', 'Heute früh']);
+  }).toPass({ timeout: 15_000 });
+});

@@ -178,7 +178,7 @@ mod real {
         fn run(&self, bot: &str) {
             let data = self.dir.join("d");
             self.pc
-                .prepare_run(bot, "claude", &data, &data, None, &[])
+                .prepare_run(bot, "claude", &data, &data, None, Duration::ZERO, &[])
                 .unwrap();
         }
 

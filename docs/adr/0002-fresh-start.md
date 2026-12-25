@@ -28,7 +28,7 @@ flow into OrbitBot by default.
 | Orbit's Orbi system prompt (2026-11-23) | Wording adopted 1:1 into `share/prompts/`, split into modules ([ADR 5](0005-milestone-1-sources.md)) |
 | Orbit's approval rules (2026-11-23) | Ported to `crates/approvals` ([ADR 5](0005-milestone-1-sources.md)) |
 | [superbot](https://github.com/davidondrej/superbot) backend structure (MIT) | Structure of the server, adapters, runner and `botctl` ([ADR 5](0005-milestone-1-sources.md)) |
-| Earlier Orbit source and documentation (2026-11-23) | Read-only feature comparison and maintainer checklist in `docs/history/orbit-comparison.md`; each feature still needs a separate explicit selection before implementation |
+| Earlier Orbit source and documentation (2026-11-23) | Read-only feature comparison and maintainer checklist in `docs/history/orbit-comparison.md` (not part of the public repository); each feature still needs a separate explicit selection before implementation |
 | Orbit's plugin design (Composio tool router, search + execute gateway, connect cards, 7 German categories) (2026-11-24) | Design reference, no code copied |
 | SuperBot current state incl. its internals notes (2026-11-24) | Reference for vault, plugins and takeover |
 | Layout, menus, sidebar, right-click menus, setup flow, settings and animations of the old Orbit app (recorded 2026-11-29, adopted 2026-11-25 by [ADR 7](0007-adopt-old-orbit-app-ui.md)) | Rebuilt as plain HTML, CSS and JS in `crates/server/assets` and `apps/macos/ui`; the account and login parts are not adopted |

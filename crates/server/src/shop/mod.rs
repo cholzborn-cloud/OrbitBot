@@ -4,6 +4,9 @@
 //! (D28). Card data is never handled here.
 
 pub mod cart;
+pub mod cart_paid;
+#[cfg(test)]
+mod cart_paid_tests;
 pub mod grant;
 pub mod order;
 pub mod parcel;
@@ -103,13 +106,18 @@ pub fn color_of(domain: &str) -> &'static str {
 
 /// `12,90 €` for a price in cents.
 pub fn money(cents: i64, currency: &str) -> String {
-    let sign = if cents < 0 { "-" } else { "" };
-    let cents = cents.abs();
     let symbol = match currency {
         "EUR" => "€",
         other => other,
     };
-    format!("{sign}{},{:02} {symbol}", cents / 100, cents % 100)
+    format!("{} {symbol}", amount(cents))
+}
+
+/// `12,90` for a price in cents whose currency nobody knows yet.
+pub fn amount(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let cents = cents.abs();
+    format!("{sign}{},{:02}", cents / 100, cents % 100)
 }
 
 #[cfg(test)]

@@ -1084,10 +1084,8 @@ pub fn ui_step(act: UiAct, element: Option<&UiElement>, app: &str, window: &str)
         return Alone("das Element hat keinen Namen");
     }
     if is_text(element) {
-        // A click only sets the cursor and typing changes nothing outside the field. The editors
-        // with a built-in terminal call its field so.
-        let terminal = |words: &str| has(words, &["terminal", "konsole", "console", "shell"]);
-        return if act == UiAct::Type && labels.iter().any(|(_, words)| terminal(words)) {
+        // A click only sets the cursor and typing changes nothing outside the field.
+        return if act == UiAct::Type && labels.iter().any(|(_, words)| names_terminal(words)) {
             Alone(TERMINAL)
         } else {
             Free
@@ -1137,14 +1135,7 @@ pub fn ui_key(key: &str, element: Option<&UiElement>, app: &str, window: &str) -
         .chars()
         .filter(|ch| !matches!(ch, ' ' | '_' | '-'))
         .collect();
-    // "Suchen", but described as "Nachricht senden", is no search field.
-    let searches = |element: &UiElement| {
-        is_search(element)
-            && element
-                .labels()
-                .iter()
-                .all(|(label, words)| name_verdict(element, label, words, app, window) == Free)
-    };
+    let searches = |element: &UiElement| only_searches(element, app, window);
     match key.as_str() {
         "tab" | "shift+tab" | "escape" | "esc" | "pageup" | "pagedown" | "home" | "end" | "up"
         | "down" | "left" | "right" | "arrowup" | "arrowdown" | "arrowleft" | "arrowright" => Free,
@@ -1206,6 +1197,206 @@ pub fn classify_mac_ui_element(
         None,
         vec![],
     )
+}
+
+/// A search field, and nothing it is called sends or buys: "Suchen", but described as "Nachricht
+/// senden", is none.
+fn only_searches(element: &UiElement, app: &str, window: &str) -> bool {
+    is_search(element)
+        && element
+            .labels()
+            .iter()
+            .all(|(label, words)| name_verdict(element, label, words, app, window) == Free)
+}
+
+/// Programs in which Return sends what was typed. Not the mail programs: there it is a new line.
+const CHAT_APPS: &[&str] = &[
+    "messages",
+    "nachrichten",
+    "whatsapp",
+    "telegram",
+    "signal",
+    "slack",
+    "discord",
+    "teams",
+    "microsoft teams",
+    "threema",
+    "messenger",
+    "skype",
+    "viber",
+    "mattermost",
+];
+/// Parts of the bundle ids of these programs (small letters).
+const CHAT_BUNDLES: &[&str] = &[
+    "com.apple.mobilesms",
+    "net.whatsapp.",
+    "telegram",
+    "whispersystems.signal",
+    "tinyspeck.slackmacgap",
+    "com.hnc.discord",
+    "com.microsoft.teams",
+    "ch.threema.",
+    "com.facebook.archon",
+    "com.skype.",
+    "com.viber.",
+    "mattermost.desktop",
+];
+/// Programs that send with a shortcut: ⇧⌘D or ⌘Return.
+const MAIL_APPS: &[&str] = &[
+    "mail",
+    "outlook",
+    "microsoft outlook",
+    "spark",
+    "thunderbird",
+    "mimestream",
+    "airmail",
+];
+const MAIL_BUNDLES: &[&str] = &[
+    "com.apple.mail",
+    "com.microsoft.outlook",
+    "com.readdle.spark",
+    "com.readdle.smartemail",
+    "org.mozilla.thunderbird",
+    "com.mimestream.",
+    "it.bloop.airmail",
+];
+
+/// Whether one of `apps` (names or bundle ids) is in these lists. "Telegram Lite" is a Telegram.
+fn is_one_of(apps: &[String], names: &[&str], bundles: &[&str]) -> bool {
+    apps.iter().any(|app| {
+        // The name of WhatsApp starts with a hidden direction mark.
+        let name = words_of(app.trim().trim_end_matches(".app"));
+        let id = app.trim().to_lowercase();
+        id.contains('.') && bundles.iter().any(|part| id.contains(part))
+            || names.iter().any(|known| {
+                name.strip_prefix(known)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+            })
+    })
+}
+
+/// The keys of `press_key` or `hotkey`, one by one in small letters: `cmd+Return` is two.
+fn pressed(args: &Value) -> Vec<String> {
+    let mut keys = Vec::new();
+    for value in [&args["key"], &args["keys"], &args["modifiers"]] {
+        let list = value
+            .as_array()
+            .map_or(std::slice::from_ref(value), Vec::as_slice);
+        for key in list.iter().filter_map(Value::as_str) {
+            if key.contains(['\n', '\r']) {
+                keys.push("return".into());
+            }
+            keys.extend(
+                key.split('+')
+                    .map(|key| key.trim().to_lowercase())
+                    .filter(|key| !key.is_empty()),
+            );
+        }
+    }
+    keys
+}
+
+/// A key or a text that sends a message in a chat or mail program (`apps`: what stands behind the
+/// call's process and window numbers) asks like a click on its send button.
+pub fn classify_mac_ui_sends(
+    tool: &str,
+    args: &Value,
+    apps: &[String],
+    element: Option<&UiElement>,
+    purpose: &str,
+) -> Risk {
+    let keys = match tool {
+        "press_key" | "hotkey" => pressed(args),
+        _ => Vec::new(),
+    };
+    let held = |names: &[&str]| keys.iter().any(|key| names.contains(&key.as_str()));
+    let enters = held(&["return", "enter", "kp_enter", "numpad_enter"]);
+    let (command, shift) = (
+        held(&["cmd", "command", "⌘", "meta"]),
+        held(&["shift", "⇧"]),
+    );
+    // Return in the search field only searches.
+    let chat = is_one_of(apps, CHAT_APPS, CHAT_BUNDLES)
+        && !element.is_some_and(|element| only_searches(element, "", ""));
+    // ⇧Return is the new line of a chat program. Of Apple's own nobody promises that.
+    let new_line = shift
+        && keys.len() == 2
+        && !is_one_of(apps, &["messages", "nachrichten"], &["com.apple.mobilesms"]);
+    let what = if chat && enters && !new_line {
+        "Return"
+    } else if chat
+        && matches!(tool, "click" | "double_click")
+        && args["action"] == "confirm"
+        && element.is_none_or(is_text)
+    {
+        "Eingabe bestätigen"
+    } else if chat
+        && tool == "type_text"
+        && args["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(['\n', '\r']))
+    {
+        "Text mit Zeilenumbruch"
+    } else if is_one_of(apps, MAIL_APPS, MAIL_BUNDLES)
+        && command
+        && (enters || shift && held(&["d"]))
+    {
+        "Tastenkürzel zum Senden"
+    } else {
+        return Risk::Free;
+    };
+    let what = match purpose.trim() {
+        "" => what.to_string(),
+        purpose => format!("{what} ({purpose})"),
+    };
+    ask(
+        RiskReason::Message,
+        format!("mac_ui:{}", RiskReason::Message.as_str()),
+        format!("Sendet oder postet in deinem Namen: {what}"),
+        None,
+        vec![],
+    )
+}
+
+/// The tools that put text or keys into whatever has the focus.
+pub fn mac_ui_types(tool: &str) -> bool {
+    matches!(tool, "type_text" | "press_key" | "hotkey" | "set_value")
+}
+
+/// Whether a call acts on a terminal, where any key can run a command: by the programs behind its
+/// process and window numbers (`apps`), by the one it names itself (`launch_app`), or by the field
+/// of an editor's built-in terminal. Looking is no action.
+pub fn mac_ui_in_terminal(
+    tool: &str,
+    args: &Value,
+    apps: &[String],
+    element: Option<&UiElement>,
+) -> bool {
+    if super::is_mac_ui_discovery(tool)
+        || matches!(tool, "zoom" | "verify_state" | "get_accessibility_tree")
+    {
+        return false;
+    }
+    let named = ["name", "app", "bundle_id", "app_name", "bundleId"]
+        .iter()
+        .filter_map(|key| args[*key].as_str());
+    apps.iter()
+        .map(String::as_str)
+        .chain(named)
+        .any(|app| is_terminal(&super::escape::app_name(app)))
+        || mac_ui_types(tool)
+            && element.is_some_and(|element| {
+                is_text(element)
+                    && element
+                        .labels()
+                        .iter()
+                        .any(|(_, words)| names_terminal(words))
+            })
+}
+
+/// The editors with a built-in terminal call its field so.
+fn names_terminal(words: &str) -> bool {
+    has(words, &["terminal", "konsole", "console", "shell"])
 }
 
 /// Why pressing something with this name asks, and what the card says it does.

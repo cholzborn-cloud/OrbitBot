@@ -84,6 +84,7 @@ describe('THE question card (HeroUI Pro Approval Card anatomy)', () => {
     expect(key(option, 'Enter', { metaKey: true })).toBeNull();
     expect(key(step, 'ArrowRight')).toEqual({ type: 'step', index: 1 });
     expect(key(option, 'Enter', { isComposing: true })).toBeNull();
+    expect(key(option, 'Enter', { keyCode: 229 })).toBeNull(); // WebKit: the input method has just taken this Enter
     const ready = keyAction({ key: 'Enter', target: option, metaKey: true }, QS, { ...createState(), value: { where: { selected: ['0'] } } });
     expect(ready).toEqual({ type: 'continue' });
   });

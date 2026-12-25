@@ -3,6 +3,7 @@
 //! other: one after the other gets what the others wrote until all are silent (ADR 20).
 
 use crate::db::{Bot, Group, GroupMessage};
+use crate::excerpt;
 
 pub const MIN_MEMBERS: usize = 2;
 pub const MAX_MEMBERS: usize = 6;
@@ -178,6 +179,381 @@ fn in_word(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-')
 }
 
+/// Words that say nothing about the subject of a text.
+const COMMON: &[&str] = &[
+    "aber",
+    "alle",
+    "allen",
+    "alles",
+    "also",
+    "and",
+    "answer",
+    "any",
+    "are",
+    "auch",
+    "auf",
+    "aus",
+    "bei",
+    "beim",
+    "bin",
+    "bis",
+    "bist",
+    "bitte",
+    "brauchen",
+    "brauche",
+    "braucht",
+    "can",
+    "das",
+    "dass",
+    "dein",
+    "deine",
+    "dem",
+    "den",
+    "denk",
+    "denkt",
+    "der",
+    "des",
+    "dich",
+    "die",
+    "dies",
+    "diese",
+    "dir",
+    "doch",
+    "does",
+    "dran",
+    "du",
+    "durch",
+    "each",
+    "ein",
+    "eine",
+    "einen",
+    "einer",
+    "eines",
+    "einem",
+    "einfach",
+    "er",
+    "es",
+    "euch",
+    "euer",
+    "eure",
+    "everyone",
+    "for",
+    "frage",
+    "from",
+    "für",
+    "ganz",
+    "geben",
+    "gebt",
+    "gib",
+    "gibt",
+    "give",
+    "gut",
+    "haben",
+    "habt",
+    "hat",
+    "hast",
+    "have",
+    "heißt",
+    "how",
+    "ich",
+    "ihm",
+    "ihr",
+    "ihre",
+    "ihren",
+    "ist",
+    "jede",
+    "jeden",
+    "jeder",
+    "jedes",
+    "jetzt",
+    "kann",
+    "kannst",
+    "kein",
+    "keine",
+    "könnt",
+    "können",
+    "kurz",
+    "mach",
+    "machen",
+    "macht",
+    "mal",
+    "many",
+    "mehr",
+    "mein",
+    "meine",
+    "mich",
+    "mir",
+    "mit",
+    "much",
+    "muss",
+    "müssen",
+    "nach",
+    "name",
+    "nenn",
+    "nenne",
+    "nennen",
+    "nennt",
+    "nicht",
+    "noch",
+    "nochmal",
+    "nun",
+    "nur",
+    "oder",
+    "ohne",
+    "one",
+    "our",
+    "please",
+    "question",
+    "quick",
+    "sag",
+    "sage",
+    "sagen",
+    "sagt",
+    "schon",
+    "sehr",
+    "seid",
+    "sein",
+    "seine",
+    "sich",
+    "sie",
+    "sind",
+    "soll",
+    "sollen",
+    "tell",
+    "that",
+    "the",
+    "their",
+    "there",
+    "they",
+    "this",
+    "times",
+    "uns",
+    "und",
+    "unser",
+    "unsere",
+    "ungefähr",
+    "viel",
+    "viele",
+    "vom",
+    "von",
+    "vor",
+    "wann",
+    "war",
+    "waren",
+    "warum",
+    "was",
+    "welche",
+    "welchen",
+    "welcher",
+    "welches",
+    "wenn",
+    "wer",
+    "werden",
+    "what",
+    "when",
+    "where",
+    "which",
+    "while",
+    "who",
+    "why",
+    "wie",
+    "will",
+    "willst",
+    "wir",
+    "wird",
+    "with",
+    "wo",
+    "wollen",
+    "work",
+    "wurde",
+    "you",
+    "your",
+    "zu",
+    "zum",
+    "zur",
+];
+
+/// The words that say what a text is about, lower case.
+fn telling(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| {
+            word.contains(char::is_numeric) || word.chars().count() > 2 && !COMMON.contains(word)
+        })
+        .map(String::from)
+        .collect()
+}
+
+/// The same word, also in another form ("Vegetarier", "vegetarisch").
+fn same_word(a: &str, b: &str) -> bool {
+    let shared = a.chars().zip(b.chars()).take_while(|(x, y)| x == y);
+    let shared = shared.count();
+    let shorter = a.chars().count().min(b.chars().count());
+    a == b || !a.contains(char::is_numeric) && shared >= 4 && shared * 10 >= shorter * 7
+}
+
+/// `text` speaks of what `asked` is about. Without a word to tell by, every text does.
+pub fn takes_up(text: &str, asked: &str) -> bool {
+    let (words, asked) = (telling(text), telling(asked));
+    asked.is_empty()
+        || asked
+            .iter()
+            .any(|a| words.iter().any(|word| same_word(a, word)))
+}
+
+/// How many of the telling words of `text` stand in `said`, and how many there are. The words of
+/// the question do not count.
+fn known(text: &str, said: &[&str], asked: &str) -> (usize, usize) {
+    let asked = telling(asked);
+    let said: Vec<String> = said.iter().flat_map(|text| telling(text)).collect();
+    let mut words = telling(text);
+    words.retain(|word| !asked.iter().any(|a| same_word(a, word)));
+    let known = words
+        .iter()
+        .filter(|word| said.iter().any(|other| same_word(other, word)));
+    (known.count(), words.len())
+}
+
+/// Nearly everything `text` says about `asked` stands in `said` already.
+pub fn says_nothing_new(text: &str, said: &[&str], asked: &str) -> bool {
+    let (known, all) = known(text, said, asked);
+    known * 10 >= all * 8
+}
+
+/// `text` brings no number that `said` lacks, and at least half of its words stand there.
+pub fn mostly_said(text: &str, said: &[&str]) -> bool {
+    let (known, all) = known(text, said, "");
+    all > 0 && known * 2 >= all && numbers_said(text, said)
+}
+
+/// Every word of `text` with a digit in it stands in `said`.
+pub fn numbers_said(text: &str, said: &[&str]) -> bool {
+    let said: Vec<String> = said.iter().flat_map(|text| telling(text)).collect();
+    telling(text)
+        .iter()
+        .all(|word| !word.contains(char::is_numeric) || said.contains(word))
+}
+
+/// `new` is `old` once more in other words, not an answer to something else.
+pub fn restates(new: &str, old: &str) -> bool {
+    let (known, all) = known(old, &[new], "");
+    known * 2 >= all
+}
+
+/// What a text of the user gives the member `name`: the words after its name up to the next
+/// member's ("Zora macht den Ablauf, Pino die Einkaufsliste"), else the whole text.
+pub fn part_of(text: &str, name: &str, names: &[&str]) -> String {
+    let lower = text.to_lowercase();
+    let after = |name: &str| {
+        let name = name.to_lowercase();
+        let mut found = lower.match_indices(&name).filter(|(at, _)| {
+            !name.is_empty()
+                && !lower[..*at].chars().next_back().is_some_and(in_word)
+                && !lower[at + name.len()..].chars().next().is_some_and(in_word)
+        });
+        found.next().map(|(at, _)| (at, at + name.len()))
+    };
+    let Some((_, from)) = after(name) else {
+        return lower;
+    };
+    let others = names.iter().filter(|other| **other != name);
+    let to = others
+        .filter_map(|other| after(other))
+        .map(|(at, _)| at)
+        .filter(|at| *at >= from)
+        .min();
+    let part = lower[from..to.unwrap_or(lower.len())].to_string();
+    if telling(&part).is_empty() {
+        lower
+    } else {
+        part
+    }
+}
+
+/// What a member does with its part, right after its name.
+const TASKS: &[&str] = &[
+    "bekommt",
+    "bereitet",
+    "bucht",
+    "checks",
+    "creates",
+    "does",
+    "entwirft",
+    "erledigt",
+    "erstellt",
+    "findet",
+    "finds",
+    "gets",
+    "gibt",
+    "handles",
+    "holt",
+    "kriegt",
+    "kümmert",
+    "liefert",
+    "lists",
+    "macht",
+    "makes",
+    "nennt",
+    "nimmt",
+    "plans",
+    "plant",
+    "prepares",
+    "prüft",
+    "rechnet",
+    "recherchiert",
+    "researches",
+    "sammelt",
+    "schaut",
+    "schreibt",
+    "should",
+    "soll",
+    "sorgt",
+    "sucht",
+    "takes",
+    "testet",
+    "übernimmt",
+    "will",
+    "writes",
+];
+
+/// The members a text shares work out to without calling them ("Zora macht den Ablauf, Pino die
+/// Einkaufsliste, Kuno drei Spiele"): each opens a part of the sentence, the first with what it
+/// does. Two at least; one alone is only spoken of.
+fn shared_out<'a>(text: &str, names: &[&'a str]) -> Vec<&'a str> {
+    let mut out: Vec<&'a str> = Vec::new();
+    let mut code = false;
+    for line in text.to_lowercase().lines() {
+        let line = line.trim_start();
+        code ^= line.starts_with("```");
+        if code || line.starts_with('>') || line.starts_with("```") {
+            continue;
+        }
+        let line = line.replace(" und ", ", ").replace(" and ", ", ");
+        for part in line.split([',', ';', ':', '.', '!', '?', '–', '—']) {
+            let part = part.trim_start_matches(|c: char| !c.is_alphanumeric());
+            let named = names.iter().filter(|n| !n.is_empty()).filter_map(|n| {
+                let rest = part.strip_prefix(n.to_lowercase().as_str())?;
+                rest.starts_with(' ').then_some((*n, rest))
+            });
+            let Some((name, rest)) = named.max_by_key(|(n, _)| n.len()) else {
+                continue;
+            };
+            let next = rest.split_whitespace().next().unwrap_or("");
+            let told = [
+                "hat", "hatte", "ist", "war", "has", "had", "is", "was", "auch", "too",
+            ];
+            if (TASKS.contains(&next) || !out.is_empty() && !next.is_empty())
+                && !told.contains(&next)
+                && !out.contains(&name)
+                && !EVERYDAY.contains(&name.to_lowercase().as_str())
+            {
+                out.push(name);
+            }
+        }
+    }
+    if out.len() > 1 { out } else { Vec::new() }
+}
+
 /// Names that are everyday words or labels: "Morgen, wie wird es?", "Klar, mach das", "Mail:
 /// a@b.de". An Orbi with such a name is only addressed with `@`.
 const EVERYDAY: &[&str] = &[
@@ -276,7 +652,8 @@ const ABBREVIATIONS: &[&str] = &[
 /// or a line and a colon or a comma follows ("Orbi: nenn drei Orte. Milo: sag danach …", "Hey
 /// Milo, …", "Orbi und Milo: …"). After one such call, "…, Milo: …" and "… und Milo: …" count
 /// inside the sentence too. A name that is only mentioned ("Milo hat gestern …", "Milo, der Hund,
-/// …", "Milo, Orbi und Anna waren da") calls nobody, nor does one in a quote or a code block.
+/// …", "Milo, Orbi und Anna waren da") calls nobody, nor does one in a quote or a code block. Work
+/// shared out by name calls everyone who gets a part (`shared_out`).
 pub fn called<'a>(text: &str, names: &[&'a str]) -> Vec<&'a str> {
     let mut out: Vec<&'a str> = Vec::new();
     let mut code = false;
@@ -327,6 +704,9 @@ pub fn called<'a>(text: &str, names: &[&'a str]) -> Vec<&'a str> {
                 out.push(name);
             }
         }
+    }
+    if out.is_empty() {
+        out = shared_out(text, names);
     }
     out
 }
@@ -468,8 +848,8 @@ pub enum Why {
     Together { others: String, first: bool },
     /// The same, and it waited for the others: its part comes now.
     Due,
-    /// The user wrote to everyone.
-    Everyone,
+    /// The user wrote to everyone; `lead` answers what is nobody's job.
+    Everyone { lead: Option<String> },
     /// The same, for the member that keeps the work together.
     Lead,
     /// The work is done: the lead sums it up.
@@ -478,6 +858,8 @@ pub enum Why {
     Finish,
     /// Nobody answered the user: this one does.
     Must,
+    /// A round is over and these messages of the user are still without an answer.
+    Collect,
     /// Another Orbi named it.
     Asked,
     /// The others wrote something; it may react.
@@ -488,6 +870,9 @@ pub enum Why {
     WelcomeLead,
 }
 
+/// What an open message to everyone ("jeder von euch …") is marked with when a turn collects it.
+pub const OWN_PART: &str = "noch ohne deinen Teil";
+
 /// The turn prompt for one member (`routine`: the one that started the discussion): group, rule, the group's instruction, history with sender names, then what is new.
 #[allow(clippy::too_many_arguments)]
 pub fn prompt(
@@ -496,6 +881,8 @@ pub fn prompt(
     jobs: &str,
     earlier: &[&GroupMessage],
     new: &[&GroupMessage],
+    // Messages of the user still without an answer, each with a word on whose it is.
+    open: &[(GroupMessage, String)],
     why: &Why,
     routine: Option<&str>,
     now: &str,
@@ -520,7 +907,7 @@ pub fn prompt(
         Why::Due => {
             "Du wurdest direkt angesprochen und hast auf die anderen gewartet. Jetzt bist du dran: mach deinen Teil der letzten Nachricht des Nutzers mit dem, was die anderen geschrieben haben. STILL gilt hier nicht."
         }
-        Why::Everyone => {
+        Why::Everyone { .. } => {
             "Die Nachricht geht an alle, aber nur Zuständige antworten. Entscheide zuerst mit der Jobliste: Wessen Job passt am besten zur neuesten Nachricht? Nur wenn es deiner ist oder ausdrücklich alle gefragt sind („alle“, „jeder“), antwortest du. Dass du die Antwort auch weißt, ist kein Grund. Sonst ist deine ganze Antwort das eine Wort STILL, ohne `botctl say` und ohne jeden weiteren Satz."
         }
         Why::Lead => {
@@ -534,6 +921,9 @@ pub fn prompt(
         }
         Why::Must => {
             "Niemand hat auf diese Nachricht geantwortet, deshalb antwortest du jetzt, auch wenn etwas Ähnliches schon im Verlauf steht. STILL gilt hier nicht. Ist jemand anderes besser zuständig, gib sie mit @Name weiter."
+        }
+        Why::Collect => {
+            "Die Runde ist vorbei, und auf die Nachrichten unter „Noch offen“ hat der Nutzer noch keine Antwort oder nur vielleicht eine. Du sammelst sie jetzt ein, niemand sonst tut das. Prüf zuerst jeden Punkt am Verlauf unten: Steht dort schon eine fertige Antwort darauf, egal von wem, lass den Punkt weg und wiederhole sie nicht. Nur wenn das für alle Punkte gilt, ist deine ganze Antwort das eine Wort STILL. Gehört ein Punkt nach dem Job klar einem anderen, gib ihn mit @Name weiter."
         }
         Why::Asked => {
             "Ein anderer Orbi hat dich mit @ angesprochen: antworte ihm direkt. Will er nichts mehr von dir, ist es also nur Dank oder Zustimmung, oder hast du das Verlangte schon geliefert, ist deine ganze Antwort das eine Wort STILL. Schreib @Name nur, wenn du selbst noch eine Antwort brauchst."
@@ -556,18 +946,40 @@ pub fn prompt(
             "Das haben die anderen gerade geschrieben. Antworte ihnen direkt, wenn du widersprichst, etwas ergänzt oder fragst. Ist es die Antwort auf deine Frage, mach damit deinen Auftrag fertig. Im Zweifel, bei Zustimmung oder wenn alles gesagt ist, ist deine ganze Antwort das eine Wort STILL, ohne `botctl say` und ohne jeden weiteren Satz."
         }
     };
-    let lines = |list: &[&GroupMessage]| {
+    let lines = |list: &[&GroupMessage], room: usize| {
+        let sizes: Vec<usize> = list.iter().map(|m| m.text.len()).collect();
         list.iter()
-            .map(|m| {
+            .zip(excerpt::shares(&sizes, room))
+            .map(|(m, room)| {
                 let from = m.routine.as_ref();
                 let from = from.map_or_else(
                     || names(m.sender.as_deref()),
                     |name| format!("Routine „{name}“"),
                 );
-                format!("[{from}]: {}", m.text)
+                let text = excerpt::fit(m.text.clone(), room, excerpt::Rest::Message(m.id));
+                format!("[{from}]: {text}")
             })
             .collect::<Vec<_>>()
             .join("\n")
+    };
+    // Below such work the way out of the rule is gone: a small model took the rule at its word and
+    // stayed silent although its own part was open (2026-12-25).
+    let owes = match why {
+        Why::Everyone { .. } | Why::Lead if !open.is_empty() => {
+            let newest = match why {
+                Why::Everyone { lead: Some(lead) } => format!(
+                    " Die neueste Nachricht selbst beantwortet {lead}: Lass sie weg und erwähne sie nicht, außer dein Job passt klar besser."
+                ),
+                _ => String::new(),
+            };
+            format!(
+                " Das gilt nur für die neueste Nachricht. Unter „Noch offen“ steht aber etwas, das nur du beantwortest: Darauf antwortest du in diesem Turn auf jeden Fall, STILL gilt jetzt nicht.{newest}"
+            )
+        }
+        Why::Collect if open.iter().any(|(_, whose)| whose == OWN_PART) => {
+            " Bei „noch ohne deinen Teil“ ist jeder einzeln gefragt: Was die anderen geschrieben haben, ersetzt deine eigene Antwort nicht. Gib sie jetzt, STILL gilt hier nicht.".to_string()
+        }
+        _ => String::new(),
     };
     let instruction = group.instruction.as_ref().map_or_else(String::new, |text| {
         format!(
@@ -581,14 +993,47 @@ pub fn prompt(
             names(None)
         )
     });
+    let new = lines(new, excerpt::ROOM);
+    let collecting = matches!(why, Why::Collect);
+    let (focus, open) = if open.is_empty() {
+        ("die neueste Nachricht", String::new())
+    } else {
+        let sizes: Vec<usize> = open.iter().map(|(m, _)| m.text.len()).collect();
+        let list: Vec<String> = open
+            .iter()
+            .zip(excerpt::shares(&sizes, excerpt::room_beside(&new)))
+            .map(|((m, whose), room)| {
+                let text = excerpt::fit(m.text.clone(), room, excerpt::Rest::Message(m.id));
+                format!("[{}, {whose}]: {text}", names(None))
+            })
+            .collect();
+        let header = if collecting {
+            format!(
+                "Noch offen: Hier fehlt {} eine Antwort. Es zählt nur, was unter <earlier_history> steht: Was du bloß formuliert, aber nicht geschickt hast, hat niemand gesehen. Beantworte jeden Punkt, der dort fehlt, in genau einem Ergebnis (`botctl say --final`), ohne Ankündigung vorab. Eine reine Angabe („einer ist Vegetarier“) arbeitest du in das Ergebnis ein, zu dem sie gehört. Hat eine spätere Nachricht einen Punkt geändert, ersetzt oder beendet, gilt die spätere. Sieh zuerst nach, was schon passiert ist, und wiederhole nichts Erledigtes. Antworte auf jeden Punkt in der Sprache, in der er geschrieben ist.",
+                names(None)
+            )
+        } else {
+            format!(
+                "Noch offen: Darauf hat {} noch keine fertige Antwort bekommen, deine Arbeit daran wurde abgebrochen (auch wenn du eine Antwort im Verlauf schon formuliert hast). Erledige und beantworte jeden Punkt darunter in einem Ergebnis (`botctl say --final`), ohne Ankündigung vorab, außer eine spätere Nachricht ändert, ersetzt oder beendet ihn. Diese Punkte sind deine, niemand sonst beantwortet sie für dich, für sie gilt kein STILL. Ob auch die neue Nachricht deine ist, entscheidet die Regel oben: Ist sie es, kommt ihre Antwort in dasselbe Ergebnis, sonst lässt du nur sie weg. Fragt die neue Nachricht nach dem Stand, sag ihn kurz und mach weiter. Sieh zuerst nach, was schon passiert ist, und wiederhole nichts Erledigtes. Antworte auf jeden Punkt in der Sprache, in der er geschrieben ist.",
+                names(None)
+            )
+        };
+        (
+            if collecting {
+                "alles unter „Noch offen“"
+            } else {
+                "die neue Nachricht und alles unter „Noch offen“"
+            },
+            format!("{header}\n<open>\n{}\n</open>\n\n", list.join("\n")),
+        )
+    };
+    let earlier = lines(earlier, excerpt::room_beside(&new));
     format!(
-        "[group] Gruppenchat „{}“ mit {}, {}. {rule}{routine}\nJetzt: {now}\nBleib beim Thema dieser Gruppe: Name und Auftrag geben es vor. Geh genau auf die neueste Nachricht ein, schweif nicht ab und fang keine neuen Themen an. Was du aus Einzelchats oder anderen Gruppen weißt, bringst du nicht von dir aus ein. Fragt {} aber danach oder braucht der Auftrag es, siehst du nach (`botctl history --chat direct --search <Wort>`) und antwortest hier. Verweigere es nicht.\nJobs in dieser Gruppe:\n{jobs}{instruction}\n\n<earlier_history>\n{}\n</earlier_history>\n\n{}",
+        "[group]\nJetzt: {now}\n\nGruppenchat „{}“ mit {}, {}. {rule}{owes}{routine}\nBleib beim Thema dieser Gruppe: Name und Auftrag geben es vor. Geh genau auf {focus} ein, schweif nicht ab und fang keine neuen Themen an. Was du aus Einzelchats oder anderen Gruppen weißt, bringst du nicht von dir aus ein. Fragt {} aber danach oder braucht der Auftrag es, siehst du nach (`botctl history --chat direct --search <Wort>`) und antwortest hier. Verweigere es nicht.\nJobs in dieser Gruppe:\n{jobs}{instruction}\n\n<earlier_history>\n{earlier}\n</earlier_history>\n\n{open}{new}",
         group.name,
         names(None),
         members.join(", "),
         names(None),
-        lines(earlier),
-        lines(new),
     )
 }
 
@@ -692,6 +1137,62 @@ mod tests {
     }
 
     #[test]
+    fn work_shared_out_by_name_calls_everyone_who_gets_a_part() {
+        // 2026-12-25: this went to all, the lead answered its part and the other two were lost.
+        let names = ["Pino", "Zora", "Kuno"];
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "Plant mir bitte einen Spieleabend für Samstag mit 6 Leuten: Zora macht den Ablauf, Pino die Einkaufsliste, Kuno drei Spielevorschläge.",
+                &["Zora", "Pino", "Kuno"],
+            ),
+            ("Zora sucht Hotels und Kuno Flüge.", &["Zora", "Kuno"]),
+            ("- Zora does the plan\n- Pino the list", &["Zora", "Pino"]),
+            ("Zora macht das gut.", &[]),
+            ("Zora macht Urlaub, Pino ist krank.", &[]),
+            ("Zora und Pino waren da.", &[]),
+            ("Macht Zora den Ablauf?", &[]),
+        ];
+        for (text, calls) in cases {
+            assert_eq!(called(text, &names), *calls, "{text}");
+        }
+        let part = |name| part_of(cases[0].0, name, &names);
+        assert_eq!(part("Zora"), " macht den ablauf, ");
+        assert_eq!(part("Kuno"), " drei spielevorschläge.");
+        assert!(takes_up("Der Ablauf: 18 Uhr Ankommen", &part("Zora")));
+        assert!(!takes_up("Der Termin ist Samstag.", &part("Zora")));
+        assert_eq!(part_of("Wie spät?", "Zora", &names), "wie spät?");
+    }
+
+    #[test]
+    fn what_a_text_is_about_and_whether_it_says_something_new() {
+        let rome = "Und was ist die Hauptstadt von Italien?";
+        assert!(takes_up("Italiens Hauptstadt ist Rom.", rome));
+        assert!(!takes_up("Mein Spiel: Activity 🎲", rome));
+        assert!(takes_up(
+            "Alles vegetarisch.",
+            "Einer ist Vegetarier, denkt dran."
+        ));
+        assert!(!takes_up("Mein Hauptspiel: Catan", "Welche Hauptstadt?"));
+        assert!(takes_up(
+            "17 × 23 = 391",
+            "Quick question while you work: what is 17 times 23?"
+        ));
+        assert!(takes_up("Ja, gern", "Und?"), "nothing to tell by");
+        let said = ["Die Hauptstadt von Italien ist Rom."];
+        assert!(says_nothing_new("Rom 🎲", &said, rome));
+        assert!(!says_nothing_new(
+            "Rom, Ablauf ab 18 Uhr: Ankommen, Spiele, Essen",
+            &said,
+            rome
+        ));
+        assert!(restates(
+            "Wir brauchen 12 Flaschen, davon 6 Wasser.",
+            "10 Flaschen Wasser"
+        ));
+        assert!(!restates("Rom.", "Mein Spiel: Activity"));
+    }
+
+    #[test]
     fn a_name_counts_as_a_whole_word() {
         assert!(says_name("Sobald Orbi die Liste geschickt hat", "Orbi"));
         assert!(says_name("Sobald @Orbi fertig ist", "Orbi"));
@@ -733,7 +1234,7 @@ mod tests {
         let names = |_: Option<&str>| "Alex".to_string();
         let rule = |why: Why| {
             let g = app.db.group(&id).unwrap();
-            prompt(&g, &names, "", &[], &[], &why, None, "jetzt")
+            prompt(&g, &names, "", &[], &[], &[], &why, None, "jetzt")
         };
         let bare = rule(Why::WelcomeLead);
         assert!(bare.contains("wofür die Gruppe da ist, was als Erstes ansteht"));

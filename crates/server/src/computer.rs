@@ -55,6 +55,22 @@ pub trait Jail:
         args: &[String],
         env: &[(String, String)],
     ) -> Result<Command, String>;
+    /// Like `command` for `Profile::Orbi`, marked on top, so `end_check(name)` ends exactly what this
+    /// command started. For the check script of a routine: nothing of it may stay behind.
+    fn check_command(
+        &self,
+        bot: &str,
+        _name: &str,
+        bin: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> Result<Command, String> {
+        self.command(Profile::Orbi, Some(bot), bin, args, env)
+    }
+    /// Ends every process of `check_command(.., name, ..)`, also one that left its process group.
+    fn end_check(&self, _name: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// Makes the Orbi's folders (home, workspace, browser, temporary) and ports ready for a run.
     fn prepare(&self, bot: &str) -> Result<(), String>;
     /// What the shell `script` prints for `path` (`$1`) with the size limit `$2`, read as the Orbi. Ends
@@ -256,7 +272,15 @@ impl Computer {
             memory,
             cpus,
             socket_dir,
+            ..Sandbox::default()
         };
+        self
+    }
+
+    /// Tests: use a stand-in for the `docker` program.
+    #[cfg(test)]
+    pub fn with_docker_program(mut self, program: &str) -> Self {
+        self.sandbox.program = program.into();
         self
     }
 
@@ -637,6 +661,37 @@ impl Computer {
         env: &[(String, String)],
         run_for: Option<&str>,
     ) -> Command {
+        self.command_marked(bin, args, env, run_for, None)
+    }
+
+    /// The command of a check script. On a Mac `end_check(name)` ends what it left behind; elsewhere
+    /// the script looks after that itself (`routine/check.rs`).
+    pub fn check_command(
+        &self,
+        name: &str,
+        bin: &str,
+        args: &[String],
+        env: &[(String, String)],
+        run_for: Option<&str>,
+    ) -> Command {
+        self.command_marked(bin, args, env, run_for, Some(name))
+    }
+
+    pub fn end_check(&self, name: &str) -> Result<(), String> {
+        match self.kind {
+            Kind::Mac => self.jail.end_check(name),
+            _ => Ok(()),
+        }
+    }
+
+    fn command_marked(
+        &self,
+        bin: &str,
+        args: &[String],
+        env: &[(String, String)],
+        run_for: Option<&str>,
+        check: Option<&str>,
+    ) -> Command {
         match &self.kind {
             Kind::Local => {
                 let mut c = Command::new(bin);
@@ -673,7 +728,11 @@ impl Computer {
                     }
                     env.extend(browsers.env(bot));
                 }
-                match self.jail.command(Profile::Orbi, Some(bot), bin, args, &env) {
+                let command = match check {
+                    Some(name) => self.jail.check_command(bot, name, bin, args, &env),
+                    None => self.jail.command(Profile::Orbi, Some(bot), bin, args, &env),
+                };
+                match command {
                     Ok(mut c) => {
                         c.current_dir(self.run_workspace(bot));
                         c
@@ -747,6 +806,8 @@ impl Computer {
         })
     }
 
+    /// `keep`: see `Sandbox::prepare`.
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare_run(
         &self,
         bot_id: &str,
@@ -754,13 +815,15 @@ impl Computer {
         prompts: &Path,
         data_dir: &Path,
         claude_login: Option<&Path>,
+        keep: Duration,
         files: &[crate::db::Attachment],
     ) -> Result<(), String> {
         match self.kind {
             Kind::Local => Ok(()),
-            Kind::Docker => self
-                .sandbox
-                .prepare(bot_id, harness, prompts, data_dir, claude_login),
+            Kind::Docker => {
+                self.sandbox
+                    .prepare(bot_id, harness, prompts, data_dir, claude_login, keep)
+            }
             Kind::Mac => {
                 valid_id(bot_id)?;
                 let Some(browsers) = self.ready_browsers() else {
@@ -836,10 +899,55 @@ impl Computer {
                 Some(0) => {}
                 _ => return Err(format!("Could not copy {name} back from the SSH computer")),
             }
-            let temp = target.with_extension(format!("md.{bot_id}.tmp"));
-            std::fs::write(&temp, output.stdout)
-                .and_then(|()| std::fs::rename(&temp, &target))
+            save_memory(&target, bot_id, &output.stdout)
                 .map_err(|e| format!("Save SSH memory {name}: {e}"))?;
+            // Saved here: the next turn has nothing to bring back. Without this it would look again
+            // and find it all here already.
+            let _ = self
+                .ssh(&[])
+                .args(["--", &format!("cp -- {file} {original}")])
+                .output();
+        }
+        Ok(())
+    }
+
+    /// Brings back what an earlier turn wrote into its memory files and `finish_run` could not
+    /// fetch (the line was down, the server stopped): the copies from here would overwrite it.
+    fn rescue_memory(&self, bot_id: &str, bot_dir: &str, home: &Path) -> Result<(), String> {
+        let remote = |script: String| -> Result<String, String> {
+            let out = self
+                .ssh(&[])
+                .args(["--", &script])
+                .output()
+                .map_err(|e| format!("SSH memory read: {e}"))?;
+            if !out.status.success() {
+                return Err(
+                    "Could not bring back what the last turn saved on the SSH computer".into(),
+                );
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let dir = quote(bot_dir);
+        let changed = remote(format!(
+            "cd {dir} && for f in MEMORY.md USER.md; do if test -f $f && test -f $f.before-run && ! cmp -s $f.before-run $f; then echo $f; fi; done"
+        ))?;
+        for name in ["MEMORY.md", "USER.md"] {
+            if !changed.lines().any(|line| line.trim() == name) {
+                continue;
+            }
+            let base = remote(format!("cat -- {dir}/{name}.before-run"))?;
+            let mine = remote(format!("cat -- {dir}/{name}"))?;
+            let target = home.join(name);
+            let here = match std::fs::read_to_string(&target) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(format!("Read {name}: {e}")),
+            };
+            let merged = merge_again(&base, &mine, &here);
+            if merged != here {
+                save_memory(&target, bot_id, merged.as_bytes())
+                    .map_err(|e| format!("Save SSH memory {name}: {e}"))?;
+            }
         }
         Ok(())
     }
@@ -970,7 +1078,8 @@ impl Computer {
         if let Kind::Ssh { .. } = self.kind {
             let dir = quote(&format!("{}/.orbitbot/bots/{bot_id}", self.workspace));
             let remote = format!(
-                "if [ -d {dir} ]; then find {dir} -mindepth 1 -maxdepth 1 ! -name MEMORY.md -exec rm -rf -- {{}} +; fi"
+                "if [ -d {dir} ]; then {}find {dir} -mindepth 1 -maxdepth 1 ! -name MEMORY.md -exec rm -rf -- {{}} +; fi",
+                open_folders_line(&dir)
             );
             let out = self
                 .ssh(&[])
@@ -996,9 +1105,10 @@ impl Computer {
         match self.kind {
             Kind::Docker => return self.sandbox.cleanup(bot_id, data_dir),
             Kind::Ssh { .. } => {
+                let dir = quote(&format!("{}/.orbitbot/bots/{bot_id}", self.workspace));
                 let remote = format!(
-                    "rm -rf -- {} {} {}",
-                    quote(&format!("{}/.orbitbot/bots/{bot_id}", self.workspace)),
+                    "{}rm -rf -- {dir} {} {}",
+                    open_folders_line(&dir),
                     quote(&socket(bot_id)),
                     quote(&pid_file(bot_id)),
                 );
@@ -1108,6 +1218,8 @@ impl Computer {
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().into());
         }
+        // `USER.md` here is this turn's copy of the shared one: the end of the turn merges it back.
+        self.rescue_memory(bot_id, &bot_dir, &data_dir.join("bots").join(bot_id))?;
         self.push_tar(prompts, &prompt_dir, ".")?;
         self.push_tar(data_dir, &root, &format!("bots/{bot_id}/MEMORY.md"))?;
         let snapshot = format!(
@@ -1269,9 +1381,44 @@ fn valid_id(bot_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `remove_dir_all` for a folder an Orbi filled: it can hold folders nobody may write, such as the module
+/// cache of Go, and what lies in them only goes once they may be written.
+pub(crate) fn remove_tree(dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            open_folders(dir);
+            std::fs::remove_dir_all(dir)
+        }
+        done => done,
+    }
+}
+
+/// Gives the owner every right on `dir` and the folders in it, never through a link.
+fn open_folders(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o700));
+    }
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        open_folders(&entry.path());
+    }
+}
+
+/// `open_folders` for the SSH computer, as a shell line in front of the `rm` of this quoted folder.
+fn open_folders_line(dir: &str) -> String {
+    format!("find {dir} -type d ! -perm -700 -exec chmod u+rwx {{}} + 2>/dev/null; ")
+}
+
 /// Removes a folder of an Orbi; one that is gone already is fine.
 fn remove_dir(dir: &Path) -> Result<(), String> {
-    match std::fs::remove_dir_all(dir) {
+    match remove_tree(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Orbi data: {e}")),
         _ => Ok(()),
     }
@@ -1282,13 +1429,15 @@ fn wipe_dir(dir: &Path) -> Result<(), String> {
         return Ok(());
     };
     for entry in entries.flatten() {
-        if entry.file_name() == "MEMORY.md" {
-            continue;
-        }
         let path = entry.path();
         let is_dir = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
+        // `attachments` holds what the chats and groups show, not the computer's own state.
+        // Only a real folder: a link in its place goes.
+        if entry.file_name() == "MEMORY.md" || (entry.file_name() == "attachments" && is_dir) {
+            continue;
+        }
         let removed = if is_dir {
-            std::fs::remove_dir_all(&path)
+            remove_tree(&path)
         } else {
             std::fs::remove_file(&path)
         };
@@ -1476,6 +1625,31 @@ fn failing(message: &str) -> Command {
 
 pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// Writes a memory file as a whole or not at all.
+fn save_memory(target: &Path, bot_id: &str, text: &[u8]) -> std::io::Result<()> {
+    let temp = target.with_extension(format!("md.{bot_id}.tmp"));
+    std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, target))
+}
+
+/// The changes from `base` to `mine` put into `current`. Lines that are in `current` already do
+/// not come a second time: the same changes may have been fetched before.
+pub(crate) fn merge_again(base: &str, mine: &str, current: &str) -> String {
+    let known: Vec<&str> = current.lines().collect();
+    let mut old: Vec<&str> = base.lines().collect();
+    let mut left = old.clone();
+    for line in mine.lines() {
+        if let Some(i) = left.iter().position(|l| *l == line) {
+            left.remove(i);
+        } else if known.contains(&line) {
+            old.push(line);
+        }
+    }
+    if old.join("\n") == mine.trim_end_matches('\n') {
+        return current.into();
+    }
+    crate::runner::merge_lines(&old.join("\n"), mine, current)
 }
 
 #[cfg(test)]
@@ -1690,6 +1864,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn folders_nobody_may_write_go_too_and_a_link_out_of_them_is_not_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let lock = |path: &Path| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o555)).unwrap()
+        };
+        let root = std::env::temp_dir().join(format!("orbitbot-locked-{}", std::process::id()));
+        let _ = remove_tree(&root);
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("letter"), "x").unwrap();
+        lock(&outside);
+        // The module cache of Go: folders without the right to write.
+        let fill = |bot: &str| {
+            let dir = root.join("bots").join(bot);
+            let module = dir.join("home/go/pkg/mod/x@v1");
+            std::fs::create_dir_all(&module).unwrap();
+            std::fs::write(module.join("x.go"), "package x").unwrap();
+            std::os::unix::fs::symlink(&outside, module.join("link")).unwrap();
+            lock(&module);
+            lock(module.parent().unwrap());
+            dir
+        };
+        let (deleted, wiped, remote) = (fill("ab"), fill("cd"), fill("ef"));
+        std::fs::write(wiped.join("MEMORY.md"), "me").unwrap();
+        // What the user sent: the chats still show it.
+        std::fs::create_dir(wiped.join("attachments")).unwrap();
+        std::fs::write(wiped.join("attachments/a1.pdf"), "Vertrag").unwrap();
+
+        remove_dir(&deleted).unwrap();
+        assert!(!deleted.exists());
+        wipe_dir(&wiped).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&wiped).unwrap().flatten().collect();
+        assert_eq!(left.len(), 2, "memory and chat files stay: {left:?}");
+        assert!(wiped.join("attachments/a1.pdf").is_file());
+        // The same line in front of `rm` on an SSH computer.
+        let dir = quote(&remote.display().to_string());
+        let line = format!("{}rm -rf -- {dir}", open_folders_line(&dir));
+        assert!(
+            Command::new("sh")
+                .args(["-c", &line])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(!remote.exists());
+
+        assert_eq!(mode(&outside), 0o555);
+        assert!(outside.join("letter").exists());
+        remove_tree(&root).unwrap();
+    }
+
     fn mac(name: &str) -> (Computer, Arc<NotingJail>, PathBuf) {
         let dir = std::env::temp_dir().join(format!("orbitbot-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1768,10 +1995,10 @@ mod tests {
             "folder of the question is gone"
         );
         assert_eq!(pc.read_as("ab", "/x", "cat").unwrap(), b"seen");
-        pc.prepare_run("ab", "claude", &dir, &dir, None, &[])
+        pc.prepare_run("ab", "claude", &dir, &dir, None, Duration::ZERO, &[])
             .unwrap();
         assert!(
-            pc.prepare_run("../x", "claude", &dir, &dir, None, &[])
+            pc.prepare_run("../x", "claude", &dir, &dir, None, Duration::ZERO, &[])
                 .is_err()
         );
         pc.pause_run("ab").unwrap();
@@ -1808,7 +2035,15 @@ mod tests {
         assert!(!out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), NOT_BUILT);
         assert_eq!(
-            pc.prepare_run("ab", "claude", Path::new("/"), Path::new("/"), None, &[]),
+            pc.prepare_run(
+                "ab",
+                "claude",
+                Path::new("/"),
+                Path::new("/"),
+                None,
+                Duration::ZERO,
+                &[]
+            ),
             Err(NOT_BUILT.into())
         );
     }
@@ -2028,5 +2263,79 @@ mod tests {
         ] {
             assert!(args.iter().any(|a| a == option), "{option}");
         }
+    }
+
+    /// Orbis keep what they learned although the line drops when a turn ends.
+    #[cfg(unix)]
+    #[test]
+    fn memory_that_could_not_be_fetched_is_brought_back_before_the_next_turn() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("orbitbot-rescue-{}", crate::short_id()));
+        let home = dir.join("data/bots/ava");
+        let prompts = dir.join("prompts");
+        for folder in [&home, &prompts, &dir.join("ws")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(prompts.join("CORE.md"), "x").unwrap();
+        // The line is down while `down` exists.
+        let (ssh, down) = (dir.join("ssh"), dir.join("down"));
+        std::fs::write(
+            &ssh,
+            format!(
+                "#!/bin/sh\n[ -e {} ] && exit 255\nfor last; do :; done\nexec sh -c \"$last\"\n",
+                down.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ws = dir.join("ws").display().to_string();
+        let pc = Computer::parse("ssh://orbi@box-1", ws, "/x".into(), 7420)
+            .unwrap()
+            .with_ssh_program(&ssh.display().to_string());
+        let data = dir.join("data");
+        let there = dir.join("ws/.orbitbot/bots/ava");
+        let read = |file: PathBuf| std::fs::read_to_string(file).unwrap();
+        std::fs::write(home.join("MEMORY.md"), "alt\n").unwrap();
+        std::fs::write(home.join("USER.md"), "- Tee\n").unwrap();
+
+        pc.prepare_ssh("ava", &prompts, &data).unwrap();
+        std::fs::write(there.join("MEMORY.md"), "alt\nneu gelernt\n").unwrap();
+        std::fs::write(there.join("USER.md"), "- Tee\n- Kiel\n").unwrap();
+        std::fs::write(&down, "").unwrap();
+        assert!(pc.finish_run("ava", &data).is_err());
+        assert_eq!(read(home.join("MEMORY.md")), "alt\n");
+        // Still down: the turn does not start and nothing is lost there.
+        assert!(pc.prepare_ssh("ava", &prompts, &data).is_err());
+        std::fs::remove_file(&down).unwrap();
+
+        // Meanwhile another Orbi added a line to the shared file.
+        std::fs::write(home.join("USER.md"), "- Tee\n- Rad\n").unwrap();
+        pc.prepare_ssh("ava", &prompts, &data).unwrap();
+        for memory in [home.join("MEMORY.md"), there.join("MEMORY.md")] {
+            assert_eq!(read(memory), "alt\nneu gelernt\n");
+        }
+        for user in [home.join("USER.md"), there.join("USER.md")] {
+            let text = read(user);
+            for line in ["- Tee", "- Rad", "- Kiel"] {
+                assert_eq!(text.matches(line).count(), 1, "{text}");
+            }
+        }
+
+        // Fetched the usual way it is not brought back again: a later edit in the app stays.
+        std::fs::write(there.join("MEMORY.md"), "alt\nneu gelernt\nnoch was\n").unwrap();
+        pc.finish_run("ava", &data).unwrap();
+        assert!(read(home.join("MEMORY.md")).contains("noch was"));
+        std::fs::write(home.join("MEMORY.md"), "vom Nutzer\n").unwrap();
+        pc.prepare_ssh("ava", &prompts, &data).unwrap();
+        assert_eq!(read(there.join("MEMORY.md")), "vom Nutzer\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changes_that_are_here_already_do_not_come_twice() {
+        assert_eq!(merge_again("a\n", "a\nb\n", "a\nb\n"), "a\nb\n");
+        assert_eq!(merge_again("a\n", "a\nb\n", "a\nb\nc\n"), "a\nb\nc\n");
+        assert_eq!(merge_again("a\nx\n", "a\nb\n", "a\nx\nc\n"), "a\nb\nc\n");
+        assert_eq!(merge_again("", "b\n", ""), "b\n");
     }
 }

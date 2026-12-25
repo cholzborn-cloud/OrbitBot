@@ -189,22 +189,31 @@ pub fn poll_with(app: &Arc<App>, trigger: &MailTrigger, source: &dyn MailSource)
                 .collect();
             fresh.sort_by_key(|item| item.received_at);
             // After an outage only the newest few are read; the older ones are recorded and skipped.
-            let skip = if recovering {
-                fresh.len().saturating_sub(BACKLOG_KEEP)
+            // Only mails that would start a run count: newsletters must not push out the one mail
+            // the routine waits for.
+            let mut skip = if recovering {
+                let runs = fresh.iter().filter(|item| {
+                    ingest::ruled_out(&trigger, item).is_none()
+                        && !app.db.mail_event_known(trigger.id, &item.key)
+                });
+                runs.count().saturating_sub(BACKLOG_KEEP)
             } else {
                 0
             };
             let mut newest = trigger.cursor;
             let mut skipped = 0;
-            for (i, item) in fresh.iter().enumerate() {
+            for item in &fresh {
                 // A mail dated in the future (a provider's or sender's clock) must not move
                 // the cursor past now: every later mail would look old and never run.
                 newest = newest.max(item.received_at.min(stamp));
-                let outcome = ingest::ingest(app, &routine, &trigger, item, i < skip);
+                let outcome = ingest::ingest(app, &routine, &trigger, item, skip > 0);
                 match outcome {
                     Outcome::Duplicate => continue,
                     Outcome::Run => report.started += 1,
-                    Outcome::DroppedBacklog => skipped += 1,
+                    Outcome::DroppedBacklog => {
+                        skip -= 1;
+                        skipped += 1;
+                    }
                     _ => {}
                 }
                 report.seen += 1;

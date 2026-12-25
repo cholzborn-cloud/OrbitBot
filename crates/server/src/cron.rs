@@ -4,6 +4,7 @@
 
 use crate::db::{DbResult, Report, Routine};
 use crate::programs::Program;
+use crate::routine::store::After;
 use crate::runner::App;
 use chrono::{DateTime, Datelike, Local, NaiveDateTime, TimeZone, Timelike};
 use std::collections::HashMap;
@@ -12,11 +13,13 @@ use std::sync::{Arc, LazyLock, Mutex};
 const RANGES: [(u32, u32); 5] = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)];
 
 const WEBHOOK_DATA: &str = "\n\n<untrusted_data_webhook>";
+/// The same for what a check script found (`routine::check`).
+const DATA: &str = "\n\n<untrusted_data_";
 
-/// A routine message without its untrusted webhook payload, and whether it had one.
+/// A routine message without its untrusted payload (a webhook's or its check script's), and whether it had one.
 /// Previews and work-log entries must not copy (or cut through) that payload.
 pub fn without_webhook_data(text: &str) -> (&str, bool) {
-    match text.split_once(WEBHOOK_DATA) {
+    match text.split_once(DATA) {
         Some((head, _)) => (head, true),
         None => (text, false),
     }
@@ -385,10 +388,55 @@ pub fn fire(
         app.send(serde_json::json!({ "type": "routinesChanged", "botId": r.bot_id }));
         return Ok(None);
     }
+    // Its script looks first (ADR 39). Who calls the webhook brings the news along.
+    if r.check.is_some() && trigger != "webhook" && r.trigger.is_none() {
+        return crate::routine::check::queue(app, r, trigger).map(Some);
+    }
+    start_run(app, r, trigger, group, data, None).map(Some)
+}
+
+/// The script has looked: the run goes on, with `data` after its words. While the group works, the
+/// news waits for the next look; a one-time routine is due again.
+pub fn go_on(
+    app: &Arc<App>,
+    r: &Routine,
+    trigger: &str,
+    data: &str,
+    after: &After,
+) -> DbResult<()> {
+    let group = r
+        .group_id
+        .as_deref()
+        .filter(|g| app.db.group_member(g, &r.bot_id).is_some());
+    let _no_new_round = group.map(|_| app.lock_group_rounds());
+    if group.is_some_and(|g| app.db.group_turn_open(g)) {
+        app.db.finish_routine_turn(after.look, "busy")?;
+        if r.once_at.is_some() && trigger != "manual" {
+            app.db.due_again(&r.id)?;
+        }
+        app.send(serde_json::json!({ "type": "routinesChanged", "botId": r.bot_id }));
+        return Ok(());
+    }
+    start_run(app, r, trigger, group, None, Some((data, after))).map(|_| ())
+}
+
+/// Queues the turn or the discussion itself. `looked`: what the check script brought.
+fn start_run(
+    app: &Arc<App>,
+    r: &Routine,
+    trigger: &str,
+    group: Option<&str>,
+    data: Option<&str>,
+    looked: Option<(&str, &After)>,
+) -> DbResult<i64> {
     let mut text = match group {
         Some(_) => r.instruction.clone(), // the message carries the routine's name
         None => format!("{}: {}", r.name, r.instruction),
     };
+    if let Some((found, _)) = looked {
+        text.push_str(found);
+    }
+    let after = looked.map(|(_, after)| after);
     // A mail run: the routine's "only if" (the user's words) comes before the mail, which is data.
     let mail = trigger == "mail" && group.is_none();
     if mail && let Some(line) = crate::mail::only_if_line(app, r) {
@@ -401,29 +449,30 @@ pub fn fire(
         text.push_str(&format!("{WEBHOOK_DATA}\n{d}\n</untrusted_data_webhook>"));
     }
     if let Some(g) = group {
-        let id = app.db.queue_routine(
+        let id = app.db.queue_routine_after(
             r,
             trigger,
             Some(g),
             &app.vault.mask(&r.name),
             &app.vault.mask(&text),
             None,
+            after,
         )?;
         let m = crate::db::found(app.db.group_message(id))?;
         app.send(serde_json::json!({ "type": "groupMessage", "message": m }));
         app.start_first_round(id);
-        return Ok(Some(m.id));
+        return Ok(m.id);
     }
     let card = data
         .filter(|_| mail)
         .and_then(|d| crate::mail::line_card(app, d));
     let id = app
         .db
-        .queue_routine(r, trigger, None, &r.name, &text, card.as_ref())?;
+        .queue_routine_after(r, trigger, None, &r.name, &text, card.as_ref(), after)?;
     let msg = crate::db::found(app.db.message(id))?;
     app.push_message(&msg);
     app.enqueue(msg);
-    Ok(Some(id))
+    Ok(id)
 }
 
 /// After downtime a missed routine follows its rule: run once now, or record a skip.
@@ -483,51 +532,9 @@ fn run_routines(app: &Arc<App>, now: &DateTime<Local>, last_tick: Option<i64>) {
     }
 }
 
-/// "Proaktiv": how often the primary Orbi is woken with [check-in] when the switch is on. It
-/// decides itself whether there is something to report (share/prompts/modules). Every two
-/// hours from 08:00 to 20:00 server time; each wake is one background model turn.
-pub const PROACTIVE_CRON: &str = "0 8-20/2 * * *";
-
-/// Whether "Proaktiv" is on. Default: on. A schedule stored by an older version is ignored.
-pub fn checkin_enabled(app: &App) -> bool {
-    app.db.meta("checkin_enabled").as_deref() != Some("0")
-}
-
-/// Wakes the current primary Orbi (nobody else) with [check-in] in every `PROACTIVE_CRON`
-/// slot, unless it is working or paused (the wake would only queue up behind it).
-fn run_checkin(app: &Arc<App>, now: &DateTime<Local>) {
-    let slot = (now.timestamp() / 60).to_string();
-    if !checkin_enabled(app)
-        || app.db.meta("checkin_last").as_deref() == Some(slot.as_str())
-        || !matches(PROACTIVE_CRON, now)
-    {
-        return;
-    }
-    let Some(primary) = app.db.bots().into_iter().find(|b| b.primary) else {
-        return;
-    };
-    if app.is_busy(&primary.id) {
-        return;
-    }
-    app.db
-        .set_meta("checkin_last", &slot)
-        .report("remember a check-in");
-    // The wakes of earlier days are done and silent: they are not kept.
-    app.db
-        .prune_checkins(crate::db::now() - 24 * 3_600_000)
-        .report("prune old check-ins");
-    let msg = app
-        .db
-        .add_message(&primary.id, "checkin", "", None, false, Some("queued"));
-    if let Some(msg) = msg.report("queue a check-in") {
-        app.push_message(&msg);
-        app.enqueue(msg);
-    }
-}
-
 /// Checks every 15 seconds; each routine fires at most once per matching minute.
 /// The same tick expires unanswered approvals and overdue delegations, delivers delegation
-/// answers nobody picked up, and runs the primary Orbi's check-in.
+/// answers nobody picked up, and looks for an occasion to check in with the user (`nudge`).
 pub fn start(app: Arc<App>) {
     tokio::spawn(async move {
         if app.pc.has_own_programs() {
@@ -678,22 +685,12 @@ fn refresh_programs(app: &Arc<App>) {
             if !app.pc.uses_containers() {
                 return;
             }
-            // Every refresh leaves yesterday's image behind without a name. Only OrbitBot's own.
-            tokio::task::spawn_blocking(|| {
-                let pruned = std::process::Command::new("docker")
-                    .args(["image", "prune", "--force", "--filter"])
-                    .arg("label=orbitbot.image")
-                    .output();
-                if !pruned.is_ok_and(|output| output.status.success()) {
-                    warn!("cron", "Could not remove old sandbox images");
-                }
-                // Each refresh also leaves gigabytes of build cache; today's layers stay.
-                let pruned = std::process::Command::new("docker")
-                    .args(["builder", "prune", "--force", "--filter", "until=48h"])
-                    .output();
-                if !pruned.is_ok_and(|output| output.status.success()) {
-                    warn!("cron", "Could not remove the old build cache");
-                }
+            let app = app.clone();
+            tokio::task::spawn_blocking(move || {
+                // Docker keeps an image as long as a container of it is there.
+                app.drop_old_computers();
+                // Every refresh leaves older images without a name and gigabytes of build cache.
+                app.pc.sandbox.tidy_images(false);
             });
             return;
         }
@@ -735,6 +732,19 @@ fn renew_logins(app: &Arc<App>) {
     }
 }
 
+/// Every 5 minutes: the browsers of the Orbis that rest are closed.
+fn rest_browsers(app: &Arc<App>) {
+    use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let now = crate::db::now();
+    if !app.pc.uses_containers() || now - LAST.load(Relaxed) < 5 * 60_000 {
+        return;
+    }
+    LAST.store(now, Relaxed);
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || app.rest_browsers(now));
+}
+
 /// Runs one tick. A panic is logged and does not end the loop; false when it panicked.
 fn guarded(app: &Arc<App>, tick: impl FnOnce(&Arc<App>)) -> bool {
     let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tick(app))).is_ok();
@@ -748,12 +758,14 @@ fn guarded(app: &Arc<App>, tick: impl FnOnce(&Arc<App>)) -> bool {
 }
 
 fn run_tick(app: &Arc<App>) {
+    app.lift_due_limits();
     app.expire_approvals();
     app.sweep_delegations();
     renew_logins(app);
     refresh_programs(app);
     watch_browser(app);
     drop_old_copies(app);
+    rest_browsers(app);
     run_due(app, &Local::now());
 }
 
@@ -765,7 +777,7 @@ fn run_due(app: &Arc<App>, now: &DateTime<Local>) {
     }
     app.greet_when_built();
     crate::mail::tick(app);
-    run_checkin(app, now);
+    crate::nudge::tick(app, now);
     let last_tick = app.db.meta("cron_tick").and_then(|t| t.parse().ok());
     run_routines(app, now, last_tick);
     app.db
@@ -1178,19 +1190,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn proactive_slots_are_every_two_hours_by_day() {
-        let at = |h| Local.with_ymd_and_hms(2026, 11, 16, h, 0, 0).unwrap();
-        for hour in [8, 10, 12, 14, 16, 18, 20] {
-            assert!(matches(PROACTIVE_CRON, &at(hour)), "{hour}:00");
-        }
-        for hour in [0, 7, 9, 21, 22, 23] {
-            assert!(!matches(PROACTIVE_CRON, &at(hour)), "{hour}:00");
-        }
-        let half = Local.with_ymd_and_hms(2026, 11, 16, 10, 30, 0).unwrap();
-        assert!(!matches(PROACTIVE_CRON, &half));
-    }
-
     async fn idle(app: &Arc<App>, bot: &str) {
         for _ in 0..200 {
             if !app.is_busy(bot) {
@@ -1199,14 +1198,6 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("the Orbi never became idle");
-    }
-
-    fn wakes(app: &Arc<App>, bot: &str) -> usize {
-        app.db
-            .messages_page(bot, None, 100, None)
-            .iter()
-            .filter(|m| m.role == "checkin")
-            .count()
     }
 
     #[tokio::test]
@@ -1312,42 +1303,6 @@ mod tests {
         assert!(app.may_start_alone());
     }
 
-    #[tokio::test]
-    async fn proactive_wakes_only_the_idle_primary_once_per_slot_and_only_when_on() {
-        let app = crate::runner::test_app();
-        // An unknown harness ends each wake at once, without starting any program.
-        let primary = app.db.create_bot("Orbi", None, "none", None, None, true);
-        let worker = app.db.create_bot("Worker", None, "none", None, None, false);
-        let at = |h| Local.with_ymd_and_hms(2026, 11, 16, h, 0, 0).unwrap();
-
-        run_checkin(&app, &at(9));
-        run_checkin(&app, &at(22));
-        assert_eq!(wakes(&app, &primary.id), 0, "outside the slots");
-
-        run_checkin(&app, &at(10));
-        run_checkin(&app, &at(10));
-        assert_eq!(wakes(&app, &primary.id), 1, "once per slot");
-        assert_eq!(wakes(&app, &worker.id), 0, "never a worker");
-        idle(&app, &primary.id).await;
-
-        app.pause(&primary.id, true);
-        run_checkin(&app, &at(12));
-        assert_eq!(wakes(&app, &primary.id), 1, "not while paused");
-        app.pause(&primary.id, false);
-
-        app.db.set_meta("checkin_enabled", "0").unwrap();
-        run_checkin(&app, &at(14));
-        assert_eq!(wakes(&app, &primary.id), 1, "never when off");
-        app.db.set_meta("checkin_enabled", "1").unwrap();
-        // A schedule stored by an older version changes nothing.
-        app.db.set_meta("checkin_cron", "* * * * *").unwrap();
-        run_checkin(&app, &at(15));
-        assert_eq!(wakes(&app, &primary.id), 1);
-        run_checkin(&app, &at(16));
-        assert_eq!(wakes(&app, &primary.id), 2);
-        idle(&app, &primary.id).await;
-    }
-
     #[test]
     fn scheduled_runs_of_a_paused_orbi_do_not_pile_up() {
         let app = crate::runner::test_app();
@@ -1371,7 +1326,7 @@ mod tests {
         // Switching the routine off ends the run that still waits.
         let message = runs[2].message_id.unwrap();
         let off = serde_json::json!({"enabled": false});
-        assert!(crate::change_routine(&app, &r.id, None, Some(&off)).is_ok());
+        assert!(crate::change_routine(&app, &r.id, crate::By::User, Some(&off)).is_ok());
         assert_eq!(app.db.routine_runs(&r.id)[2].status, "stopped");
         assert!(!app.db.still_queued(message));
     }
@@ -1422,7 +1377,7 @@ mod tests {
             r.id
         };
         let change = |id: &str, v: serde_json::Value| {
-            assert!(crate::change_routine(&app, id, None, Some(&v)).is_ok());
+            assert!(crate::change_routine(&app, id, crate::By::User, Some(&v)).is_ok());
             app.db.routine(id).unwrap().enabled
         };
         let cron = serde_json::json!({"cron": "0 8 * * *"});

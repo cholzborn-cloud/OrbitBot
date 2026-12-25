@@ -31,7 +31,7 @@ every rebuilt element in every state in a local gallery next to the HeroUI refer
   licence, public repository).
 - **Gallery.** `tests/web/gallery/server.mjs` serves `/gallery/components.html`: every component
   in every state, light/dark and reduced-motion switches, the HeroUI reference beside it, and
-  the real app with test data.
+  the real app with test data. Neither script is part of the public repository.
 
 ## Consequences
 

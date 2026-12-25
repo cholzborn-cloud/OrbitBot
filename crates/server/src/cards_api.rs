@@ -269,7 +269,7 @@ async fn show(
             app.answered_words(&me);
             (id, false)
         }
-        Gate::Replaced(id) => {
+        Gate::Replaced(id) | Gate::Restated(id) => {
             app.answered_words(&me);
             (id, true)
         }
@@ -283,6 +283,7 @@ async fn show(
             ));
         }
         Gate::Refused { code, message } => return Err(ApiError::bad(code, message)),
+        Gate::Failed => return Err(crate::chat_run_failed()),
     };
     if let Some(group) = group.as_deref()
         && let Some(id) = app.add_group_cards(&me, group, turn, list.clone(), replace)

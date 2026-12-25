@@ -175,6 +175,38 @@ fn a_run_lets_claude_code_look_after_its_login_only_when_nobody_did() {
 }
 
 #[test]
+fn a_failed_login_check_is_not_repeated_by_every_run() {
+    let server = server();
+    let id = server.primary()["id"].as_str().unwrap().to_string();
+    server.write_control("usage.fail", "");
+    assert_eq!(sign_in(&server, "right-code")["status"], "done");
+    for _ in 0..3 {
+        run_login(&server, &id);
+    }
+    let checks = server.control("claude.auth").matches("usage").count();
+    assert_eq!(checks, 1);
+}
+
+/// The check after a run can take as long as Docker needs: the answer does not wait for it.
+#[test]
+fn a_slow_login_check_after_a_run_holds_neither_the_answer_nor_the_slot() {
+    let server = server();
+    let id = server.primary()["id"].as_str().unwrap().to_string();
+    assert_eq!(sign_in(&server, "right-code")["status"], "done");
+    server.send_text(&id, "job:sleep:3:reply:fertig");
+    wait_for("the run", Duration::from_secs(20), || {
+        server.prompts(&id).contains("sleep:3").then_some(())
+    });
+    server.write_control("usage.hang", "");
+    let db = rusqlite::Connection::open(server.root.join("data/orbitbot.sqlite")).unwrap();
+    db.execute("DELETE FROM meta WHERE key LIKE 'auth_check%'", [])
+        .unwrap();
+    server.wait_message(&id, "fertig", Duration::from_secs(10));
+    server.wait_idle(&id);
+    std::fs::remove_file(server.control.join("usage.hang")).unwrap();
+}
+
+#[test]
 fn without_work_the_server_does_not_start_claude_code() {
     let mut server = server();
     assert_eq!(sign_in(&server, "right-code")["status"], "done");

@@ -1,6 +1,5 @@
-// The UI language (Settings → Sprache / Language): German or English. The server owns the setting
-// (`language`); this browser remembers it so every module reads it at load, before its first
-// render. A change stores the new language and reloads the page once (useLanguage).
+// The server understands de/en. Following the system is local to this browser.
+// Resolve it before the first render, even when the last server language differs.
 // English is the default; a browser set to German starts in German (maintainer, 2026-12-16).
 const KEY = 'orbit.lang';
 
@@ -21,9 +20,10 @@ document.documentElement.lang = lang;
  *  app's language again. `lang`, `t` and serverText follow until the next call. */
 export function speak(value) { lang = value === 'de' || value === 'en' ? value : own; }
 
+// Only words that tell the two apart: "in" and "an" are both German and English.
 const WORDS = {
   de: new Set('ich du der die das den ist sind nicht und oder ein eine einen für mit mir mich mein meine dein bitte wie was wo wann zeig such suche buch buche reservier heute morgen abend uhr tisch mal auf im am ob kannst gib mach'.split(' ')),
-  en: new Set('i you the a an is are am not and or for with me my your please how what where when show find search book reserve today tonight tomorrow table can could to of on in at give make some any'.split(' ')),
+  en: new Set('i you the a is are am not and or for with me my your please how what where when show find search book reserve today tonight tomorrow table can could to of on at give make some any'.split(' ')),
 };
 /** The language of a message the user wrote, or null when it does not tell ("ok", "2"). */
 export function detectLanguage(text) {
@@ -40,41 +40,48 @@ let reloading = false;
 /** True once a new language is stored and the page is about to reload in it (screens skip a repaint and a toast in the old one). */
 export const languageReloading = () => reloading;
 
-/** Called with the server's `language`: a different one is remembered and the page reloads once.
- *  `null` (a new server, no language chosen yet) changes nothing: the page stays in its own language. */
-export function useLanguage(value) {
-  if (value !== 'de' && value !== 'en') return;
-  const next = value;
-  if (next === own) {
-    if (!reloading && remembered() !== next) try { localStorage.setItem(KEY, next); } catch {}
-    return;
-  }
-  if (reloading) return;
-  try { localStorage.setItem(KEY, next); } catch { return; }
-  reloading = true; // the answer to the save, its live event and a resync all bring the new language: one reload
-  const reload = () => { window.dispatchEvent(new Event('orbit:language-reload')); location.reload(); };
-  const wait = glideLeft();
-  if (wait > 0) setTimeout(reload, wait); else reload();
+export const languageChoice = () => remembered() === 'system' ? 'system' : own;
+
+let pendingChoice = false;
+/** A settings event can arrive before the save returns. Only commit the local choice after success. */
+export async function saveLanguage(choice, save) {
+  pendingChoice = true;
+  try {
+    const saved = await save(pickLanguage(choice, navigator.language));
+    applyChoice(choice);
+    return saved;
+  } finally { pendingChoice = false; }
 }
 
-/** How long the glide of a segment indicator (the Sprache pill) still runs, at most 400 ms: the reload waits for it,
- *  so the pill first slides to the new language. Nothing runs with reduced motion, and the page reloads at once. */
-function glideLeft() {
-  let left = 0;
-  for (const animation of document.getAnimations?.() || []) {
-    if (animation.playState !== 'running' || !animation.effect?.target?.matches?.('.segment__indicator')) continue;
-    const { endTime, localTime } = animation.effect.getComputedTiming();
-    if (Number.isFinite(endTime) && localTime != null) left = Math.max(left, endTime - localTime);
-  }
-  return Math.min(left, 400);
+function applyChoice(choice) {
+  if (reloading) return;
+  const next = pickLanguage(choice, navigator.language);
+  if (remembered() !== choice) try { localStorage.setItem(KEY, choice); } catch { return; }
+  if (next === own) return;
+  reloading = true;
+  window.dispatchEvent(new Event('orbit:language-reload'));
+  location.reload();
 }
+
+export function useLanguage(value) {
+  if (pendingChoice || languageChoice() === 'system') return;
+  if (value === 'de' || value === 'en') applyChoice(value);
+}
+
+window.addEventListener('languagechange', () => {
+  if (languageChoice() === 'system') applyChoice('system');
+});
 
 /**
  * The server writes fixed German lines into chats, previews, errors and the live status line (auth.rs, runner.rs,
  * group.rs, status.rs). In English they are shown in English. Every pattern is anchored to the whole line, so an
  * Orbi's own words, and any server text that is not listed here, stay as they are.
  */
+/** ui_step.rs: what sends when no button is named ("Sendet oder postet in deinem Namen: Eingabe bestätigen (…)"). */
+const SEND_STEPS = { 'Eingabe bestätigen': 'Confirm the input', 'Text mit Zeilenumbruch': 'Text with a line break', 'Tastenkürzel zum Senden': 'Keyboard shortcut for sending' };
+const SEND_STEP = new RegExp(`^(?:${Object.keys(SEND_STEPS).join('|')})(?=$| \\()`);
 const APPROVAL_LINES = {
+  ...SEND_STEPS,
   'Gibt Geld aus': 'Spends money', 'Veröffentlicht öffentlich im Netz': 'Publishes publicly on the web', 'Schickt Daten nach außen an': 'Sends data out to',
   'Sendet in deinem Namen': 'Sends in your name', 'Löscht endgültig': 'Deletes permanently', 'Liest Zugangsdaten': 'Reads login details',
   'Greift ins System ein': 'Changes the system', 'Ändert etwas dauerhaft': 'Changes something permanently', 'Liest deinen Kalender': 'Reads your calendar',
@@ -104,13 +111,13 @@ const APPROVAL_LINES = {
   // bash.rs, browser.rs, connector.rs
   'Zu lang oder zu verschachtelt, um sicher zu sein': 'Too long or too nested to be sure', 'Will im Browser einen Kauf-Knopf drücken': 'Wants to press a buy button in the browser',
   'Veröffentlicht etwas öffentlich im Netz': 'Publishes something publicly on the web', 'Sendet eine Nachricht in deinem Namen': 'Sends a message in your name',
-  'Löscht etwas endgültig': 'Deletes something permanently', 'Nutzt Zugangsdaten': 'Uses login details', 'Ändert etwas am System': 'Changes something in the system',
+  'Löscht etwas endgültig': 'Deletes something permanently', 'Ziel steht erst beim Ausführen fest': 'Target is only known when it runs', 'Nutzt Zugangsdaten': 'Uses login details', 'Ändert etwas am System': 'Changes something in the system',
   // app_bridge.rs: what an Orbi wants to change in the app
   'Einstellungen der App ändern': 'Change the app settings', 'Anweisungen für alle Orbis ändern': 'Change the instructions for all Orbis',
   'Einrichtung neu starten': 'Start the setup again', 'Programme installieren': 'Install programs', 'Spracheingabe installieren': 'Install voice input', 'Spracheingabe entfernen': 'Remove voice input',
   'Orbi löschen': 'Delete an Orbi', 'Chat leeren': 'Clear the chat', 'Datei löschen': 'Delete a file',
   'Computer eines Orbis zurücksetzen': 'Reset the computer of an Orbi', 'Computer eines Orbis löschen': 'Delete the computer of an Orbi',
-  'Routine löschen': 'Delete a routine', 'Check-ins ändern': 'Change the check-ins', 'Skill löschen': 'Delete a skill', 'Bestehenden Skill überschreiben': 'Overwrite an existing skill',
+  'Routine löschen': 'Delete a routine', 'Proaktiv ändern': 'Change “Proactive”', 'Check-ins ändern': 'Change the check-ins', 'Skill löschen': 'Delete a skill', 'Bestehenden Skill überschreiben': 'Overwrite an existing skill',
   'Plugin-Konto trennen': 'Disconnect a plugin account', 'Plugin-Konten trennen': 'Disconnect plugin accounts',
   'MCP-Server hinzufügen': 'Add an MCP server', 'MCP-Server entfernen': 'Remove an MCP server', 'Gruppe löschen': 'Delete a group',
   'Gruppenchat leeren': 'Clear the group chat', 'Warenkorb leeren': 'Empty the cart',
@@ -123,21 +130,29 @@ const APPROVAL_LINE = new RegExp(`^(?:(${longestFirst(APPROVAL_LINES)})|Steuert 
 const UNPROTECTED = 'Das läuft ohne den Schutz von OrbitBot und kann an alle deine Daten: ';
 /** The Mac apps a card names (`APPS` in escape.rs); every other one is called the same in English. */
 const MAC_APPS = { Kalender: 'Calendar', Erinnerungen: 'Reminders', Notizen: 'Notes', Kontakte: 'Contacts', Musik: 'Music', Nachrichten: 'Messages', Fotos: 'Photos', Karten: 'Maps', Vorschau: 'Preview', Notizzettel: 'Stickies' };
+/** What crates/approvals (connector.rs) puts in place of a value it does not show. */
+const VALUE_MARKS = { '[Inhalt enthält möglicherweise Zugangsdaten und wird nicht angezeigt]': '[may contain login details and is not shown]', '[weitere Angaben nicht angezeigt]': '[more values not shown]', '… [gekürzt]': '… [shortened]',
+  'Ziel steht erst beim Ausführen fest': 'target is only known when it runs', 'bisherigen Stand auf dem Git-Server': 'the previous state on the Git server', '(Zweig ': '(branch ' };
+export const valueMarks = text => (lang === 'en' ? Object.entries(VALUE_MARKS).reduce((line, [german, english]) => line.replaceAll(german, english), text) : text);
 function approvalLine(value) {
   const [, label, apps, joint, rest] = APPROVAL_LINE.exec(value) || [];
   if (!label && !apps) return null;
   const english = label ? APPROVAL_LINES[label] : `Controls ${apps.split(' und ').map(app => MAC_APPS[app] || app).join(' and ')} on your Mac`;
   if (joint === undefined) return english;
-  if (joint === ' an ') return `${english} to ${rest}`;
-  if (joint === ': ') return `${english}: ${rest}`;
+  if (joint === ' an ') return `${english} to ${valueMarks(rest)}`;
+  if (joint === ': ') return `${english}: ${label === 'Sendet oder postet in deinem Namen' ? rest.replace(SEND_STEP, step => SEND_STEPS[step]) : valueMarks(rest)}`;
   const more = rest.startsWith(UNPROTECTED) ? `This runs without OrbitBot’s protection and can reach all your data: ${rest.slice(UNPROTECTED.length)}` : approvalLine(rest);
   return more === null ? null : `${english}. ${more}`; // anything else behind the full stop is an Orbi's own sentence
 }
-const STORE_NAMES = { Kontakte: 'contacts', Nachrichten: 'messages', Mails: 'mail', Kalender: 'calendar', Erinnerungen: 'reminders', Notizen: 'notes', Fotos: 'photos', Browserverlauf: 'browser history', 'Passwörter': 'passwords' };
+const STORE_NAMES = { Kontakte: 'contacts', Nachrichten: 'messages', Mails: 'mail', Kalender: 'calendar', Erinnerungen: 'reminders', Notizen: 'notes', Fotos: 'photos', Browserverlauf: 'browser history', 'Passwörter': 'passwords',
+  'SSH-Schlüssel': 'SSH keys', '.env-Datei': '.env file', 'geheime Schlüssel': 'secret keys', 'gespeicherte Anmeldungen': 'saved logins' };
+const storeNames = stores => stores.split(', ').map(store => STORE_NAMES[store] || store).join(', ');
 const EXACT = {
   // runner.rs, group.rs
   'Gestoppt.': 'Stopped.',
   'Okay, ich hab gestoppt.': 'Okay, I stopped.',
+  // connector.rs: below hidden values on an approval card
+  'Zugangsdaten werden nicht angezeigt. Prüfe, welchem Dienst du den Zugriff erlaubst.': 'Login details are not shown. Check which service you give access to.',
   // teach.rs, learn_api.rs, onepassword.rs (step 7 learning cards)
   'Zeig mir die Aufgabe einmal. Tipp auf „Fertig“, wenn du durch bist.': 'Show me the task once. Tap “Done” when you are through.',
   'Fähigkeit gelernt': 'Skill learned',
@@ -158,6 +173,8 @@ const EXACT = {
   'Ein Neustart des Servers hat mich hier unterbrochen.': 'A server restart interrupted me here.',
   'OrbitBot ist kurz neu gestartet und hat mich hier unterbrochen.': 'OrbitBot restarted for a moment and interrupted me here.',
   'OrbitBot ist neu gestartet, bevor ich fertig war. Schick es nochmal, wenn du es noch brauchst.': 'OrbitBot restarted before I was done. Send it again if you still need it.',
+  'OrbitBot ist neu gestartet, bevor ich fertig war. Ein Teil kann schon erledigt sein. Schick es nochmal, wenn du es noch brauchst.': 'OrbitBot restarted before I was done. Part of it may already be done. Send it again if you still need it.',
+  'OrbitBot ist neu gestartet. Die offene Karte gilt weiter.': 'OrbitBot restarted. The open card still counts.',
   'OrbitBot ist kurz neu gestartet und hat mich unterbrochen. Ich mache gleich selbst weiter.': 'OrbitBot restarted for a moment and interrupted me. I will go on by myself.',
   'Nach dem Neustart mache ich da weiter, wo ich aufgehört hab.': 'After the restart I pick up where I left off.',
   'Auf deinem Mac läuft gerade etwas Größeres für mich. Das dauert ein bisschen.': 'Something bigger is running on your Mac for me right now. It will take a little while.',
@@ -193,12 +210,14 @@ const EXACT = {
   'Die Einrichtung ist mehrmals an derselben Stelle gescheitert. Versuche es später noch einmal. Einzelheiten stehen auf dem Server in /var/log/orbitbot-setup.log.': 'The setup failed several times at the same point. Try again later. The details are on the server in /var/log/orbitbot-setup.log.',
   'Die Einrichtung wurde auf dem Server abgebrochen. Versuche es noch einmal.': 'The setup was cut off on the server. Please try again.',
   'Der Speicher des Servers ist voll.': 'The server’s disk is full.',
+  'Die Notizen über dich (USER.md) lassen sich nicht lesen. Es wurde nichts geändert.': 'The notes about you (USER.md) cannot be read. Nothing was changed.',
+  'Eine Datei aus einer Gruppe ließ sich nicht an den nächsten Orbi übergeben. Versuch das Löschen noch einmal.': 'A file of a group could not be handed to the next Orbi. Try deleting again.',
   'Die Spracheingabe konnte nicht installiert werden. Du kannst sie in den Einstellungen erneut installieren.': 'Voice input could not be installed. You can install it again in Settings.',
   // status.rs: the live "what is the Orbi doing" sentences
   'Denkt nach': 'Thinking',
   'Schreibt die Antwort': 'Writing the answer',
   'Notiert den Stand der Aufgabe': 'Noting the state of the task',
-  'Arbeitet an deiner Anfrage': 'Working on your request',
+  'Arbeitet an deiner Anfrage': 'Working on your request', 'Arbeitet auf deinem Mac': 'Working on your Mac', 'Wartet auf dich': 'Waiting for you',
   'Wartet, bis ein anderer Orbi fertig ist': 'Waiting for another Orbi to finish',
   'Wartet, bis der Computer eingerichtet ist': 'Waiting until the computer is set up',
   'Schaut sich ein Bildschirmfoto an': 'Looks at a screenshot',
@@ -261,25 +280,34 @@ const EXACT = {
   'Postfach pausiert': 'Mailbox paused',
   // mail/mod.rs, mail/ingest.rs: the status lines of a mail routine; shop/cart.rs: the empty cart
   'Anderes Postfach': 'Other mailbox',
-  'Ältere Mails übersprungen': 'Older mails skipped',
+  'Ältere Mails übersprungen': 'Older emails skipped',
   'Postfach getrennt': 'Mailbox disconnected',
   'Verbinde dein Postfach in den Einstellungen neu, dann geht die Routine weiter.': 'Connect your mailbox again in Settings, then the routine continues.',
   'Neue Mail': 'New mail',
-  'Mails übersprungen': 'Mails skipped',
+  'Mails übersprungen': 'Emails skipped',
+  'Eigene Mail übersprungen': 'Skipped your own email',
   'Warenkorb': 'Cart',
   'Der Warenkorb ist leer.': 'The cart is empty.',
   'Es kamen sehr viele Mails. Ältere wurden vielleicht übersprungen.': 'A lot of mail came in. Older ones may have been skipped.',
+  'Unklar, ob gesendet. Schau erst in deinen Gesendet-Ordner, bevor du es noch einmal sendest.': 'Unclear whether it was sent. Check your Sent folder before you send it again.',
   'Unklar, ob gesendet: Der Server wurde dabei neu gestartet. Schau erst in deinen Gesendet-Ordner.': 'Unclear whether it was sent: the server restarted while sending. Check your Sent folder first.',
   // shop/watch.rs, shop/pay_b.rs, shop/pay_own.rs, shop/grant.rs: the status lines of watches and payments
   'Beobachtung läuft': 'Watch running',
   'Treffer': 'Hit',
+  'Seite nicht lesbar': 'Page not readable',
+  'Seite nicht erreichbar': 'Page not reachable',
   'Bitte selbst bezahlen': 'Please pay yourself',
   'Bitte bei der Bank bestätigen': 'Please confirm with your bank',
   'Nicht bezahlt': 'Not paid',
   'Unklar, ob bezahlt': 'Unclear whether paid',
+  'Der Orbi wartet noch': 'The Orbi is still waiting',
+  'In der Kasse steht vielleicht noch deine Karte. Tippe auf der Karte im Chat auf Erledigt oder Gerade nicht, dann macht er weiter.': 'Your card may still be in the checkout. Tap Done or Not now on the card in the chat, then the Orbi goes on.',
   'Die Bank oder der Shop will eine Bestätigung, oder die Seite war unklar. Bitte Bank oder Bestellmail prüfen. Es wird nichts noch einmal bestellt.': 'The bank or the shop wants a confirmation, or the page was unclear. Please check your bank or the order mail. Nothing is ordered again.',
   'Die Kasse blieb nach dem Klick stehen. Bitte Bank oder Bestellmail prüfen. Es wird nichts noch einmal bestellt.': 'The checkout stopped after the click. Please check your bank or the order mail. Nothing is ordered again.',
   'Die Karte ist eingetragen. Deine Bank will die Zahlung bestätigen lassen: mach das auf dem Live-Bildschirm und tippe danach auf Erledigt.': 'The card is filled in. Your bank wants to confirm the payment: do that on the live screen, then tap Done.',
+  'Bitte Bank oder Bestellmail prüfen. Es wird nichts noch einmal bestellt.': 'Please check your bank or the order mail. Nothing is ordered again.',
+  'Die Seite nach dem Bezahlen war unklar. Bitte Bank oder Bestellmail prüfen.': 'The page after the payment was unclear. Please check your bank or the order mail.',
+  'Bitte selbst freigeben': 'Please approve it yourself',
   'Kaufen widerrufen': 'Buying revoked',
   'OrbitBot ist neu gestartet, dabei wurde die Arbeit unterbrochen.': 'OrbitBot restarted, which interrupted the work.',
   'Für die Zusammenfassung fehlt ein Modell. Melde Claude (Sonnet) oder Codex (Sol) an.': 'The summary needs a model. Sign in to Claude (Sonnet) or Codex (Sol).',
@@ -290,9 +318,56 @@ const EXACT = {
   'Der Browser wird gerade eingerichtet. Versuch es in einer Minute noch einmal.': 'The browser is being set up. Try again in a minute.',
   'Der Browser ist auf diesem Computer ausgeschaltet.': 'The browser is turned off on this computer.',
 };
+/** Why the server does not pay by itself (shop/pay_own.rs, pay_b.rs, pay_c.rs): the first part of a status line. */
+const PAY_REASONS = {
+  'Der Browser steht nicht auf der Kasse des Shops.': 'The browser is not on the shop’s checkout.',
+  'Die Bank will die Zahlung direkt bestätigen lassen.': 'The bank wants to confirm the payment directly.',
+  'Die Kasse rechnet in einer anderen Währung als die Bestellung.': 'The checkout uses another currency than the order.',
+  'Die Kasse zeigt eine Prüfung gegen Roboter.': 'The checkout shows a check against robots.',
+  'Die Kartenfelder liegen in einem Rahmen eines unbekannten Anbieters.': 'The card fields are in a frame of an unknown provider.',
+  'Die Kartenfelder der Kasse habe ich nicht sicher erkannt.': 'I could not recognise the card fields of the checkout for sure.',
+  'Den Betrag der Kasse konnte ich nicht sicher lesen.': 'I could not read the amount at the checkout for sure.',
+  'Den Betrag der Kasse konnte ich nicht lesen.': 'I could not read the amount at the checkout.',
+  'Den Betrag der Kasse gibt es nicht.': 'The checkout shows no amount.',
+  'Den Knopf zum Bezahlen habe ich nicht sicher erkannt.': 'I could not recognise the pay button for sure.',
+  'Der Shop fragt nach der Prüfnummer.': 'The shop asks for the security code.',
+  'Der Orbi ließ sich nicht anhalten.': 'The Orbi could not be paused.',
+  'Auf der Kasse fehlt noch eine Angabe, zum Beispiel ein Häkchen.': 'Something is still missing at the checkout, for example a tick.',
+  'Der Browser des Orbis antwortet nicht.': 'The Orbi’s browser does not answer.',
+  'Ein Kartenfeld der Kasse ließ sich nicht ausfüllen.': 'A card field of the checkout could not be filled in.',
+  'Die Kasse hat sich geändert.': 'The checkout has changed.',
+  'Für diesen Shop kann der Server die Karte nicht eintragen.': 'The server cannot fill in the card for this shop.',
+  'Die Kasse ist keine bekannte Bezahlseite.': 'The checkout is not a known payment page.',
+  'Die Kasse ließ sich nicht öffnen.': 'The checkout could not be opened.',
+  'Die Kasse ließ sich nicht lesen.': 'The checkout could not be read.',
+  'Für diesen Shop gibt es keine Bezahl-Anleitung.': 'There are no payment instructions for this shop.',
+  'Die gespeicherte Karte ist abgelaufen.': 'The saved card has expired.',
+  'Die gespeicherte Karte hat keine Prüfnummer, und dieser Shop fragt danach.': 'The saved card has no security code, and this shop asks for it.',
+  'Der Bezahl-Container startet nicht.': 'The payment container does not start.',
+  'Die Erlaubnis gilt nicht mehr.': 'The permission is no longer valid.',
+  'Die Karte gibt es nicht mehr.': 'The card no longer exists.',
+  'Die Karte lässt sich nicht lesen.': 'The card cannot be read.',
+  'In der Karte fehlt die Nummer.': 'The card has no number.',
+};
+const payReason = why => PAY_REASONS[why] || why.replace(/^Die Kasse verlangt (.+) statt (.+)\.$/, 'The checkout asks for $1 instead of $2.');
 const FILE_VERBS = { 'Löscht': 'Deleting', 'Speichert': 'Saving', 'Bearbeitet': 'Editing', 'Öffnet': 'Opening' };
 const dropped = n => (n === '1' ? '1 waiting message dropped' : `${n} waiting messages dropped`);
+const WATCH_GOALS = [
+  [/^Meldung unter (.+)$/, 'told below $1'],
+  [/^Meldung bei (.+) \(Währung des Shops\) oder weniger$/, 'told at $1 (currency of the shop) or less'],
+  [/^Meldung bei (.+) oder weniger$/, 'told at $1 or less'],
+  [/^Grenze (.+) schon erreicht, Meldung erst, wenn es billiger wird$/, 'limit $1 already reached, told only when it gets cheaper'],
+  [/^ist jetzt schon da$/, 'in stock already'],
+  [/^Meldung, wenn wieder da$/, 'told when back in stock'],
+];
+const watchGoal = goal => {
+  const hit = WATCH_GOALS.find(([pattern]) => pattern.test(goal));
+  return hit ? goal.replace(hit[0], hit[1]) : goal;
+};
 const SERVER_LINES = [
+  [/^(.+) bei (\S+): (heute [^,]*,\d\d [^,]+|Preis heute unbekannt), (.+)$/, (_, article, shop, today, goal) => `${article} at ${shop}: ${today.startsWith('heute ') ? `today ${today.slice(6)}` : 'price today unknown'}, ${watchGoal(goal)}`],
+  [/^(.+): Der Server kann auf der Seite nicht lesen, worauf die Beobachtung wartet \(Preis oder Vorrat\)\. So kommt kein Hinweis\.$/, (_, name) => `${name}: The server cannot read on the page what the watch waits for (price or stock). You will get no hint this way.`],
+  [/^(.+): Zweimal kam keine Antwort\. Der Server versucht es alle 6 Stunden weiter\.$/, (_, name) => `${name}: No answer twice. The server keeps trying every 6 hours.`],
   [/^Ich bin gerade abgemeldet\. Melde mich unter Einstellungen → Programme kurz neu an\.$/, () => 'I am signed out right now. Sign me in again briefly under Settings → Programs.'],
   [/^(.+?) ist nicht mehr angemeldet\. Melde dich unter Einstellungen → Programme neu an\.$/, (_, name) => `${name} is signed out. Sign in again under Settings → Programs.`],
   [/^(.+?) ist auf dem Server nicht installiert\.$/, (_, name) => `${name} is not installed on the server.`],
@@ -311,18 +386,30 @@ const SERVER_LINES = [
   [/^Limit erreicht, geht (?:am (\d\d)\.(\d\d)\. )?um (\d\d:\d\d) weiter\.$/, (_, day, month, time) => `Usage limit reached, continues ${day ? `on ${day}/${month} ` : ''}at ${time}.`],
   [/^(Löscht|Speichert|Bearbeitet|Öffnet) (?:die Datei (.+)|(eine geschützte Datei)|eine Datei)$/, (_, verb, name, protectedFile) => `${FILE_VERBS[verb]} ${name ? `the file ${name}` : protectedFile ? 'a protected file' : 'a file'}`],
   [/^Meldet sich bei (\S+) mit deinem Login aus 1Password an\.$/, (_, site) => `Signs in at ${site} with your login from 1Password.`],
+  // onepassword.rs card_text: the login belongs to another website than the page
+  [/^Achtung: Der Eintrag „([\s\S]+)“ (?:hat in 1Password keine Website|gehört zu (.+)), die Seite ist aber (\S+)\. Trotzdem mit dem Login aus 1Password anmelden\?$/, (_, title, hosts, page) => `Warning: The item “${title}” ${hosts ? `belongs to ${hosts}, but` : 'has no website in 1Password, and'} the page is ${page}. Sign in with the login from 1Password anyway?`],
+  [/^Eintrag „(.+)“ in 1Password$/, (_, title) => `Item “${title}” in 1Password`],
+  [/^Skill „(.+)“\. Die alte Fassung geht verloren\.$/, (_, name) => `Skill “${name}”. The old version is lost.`], // learn_api.rs
   [/^Die Routine liest jetzt (\S+)\.$/, (_, email) => `The routine now reads ${email}.`],
   [/^(\S+) hat die Karte abgelehnt\. Nimm eine andere Karte in der neuen Bezahlkarte\.$/, (_, domain) => `${domain} declined the card. Use another card in the new pay card.`],
+  [/^(\S+) hat die Zahlung abgelehnt\.$/, (_, domain) => `${domain} declined the payment.`],
+  [/^(\S+) will eine Bestätigung \(zum Beispiel 3-D Secure\)\. Der Server kann das nicht; prüf die Bestellung selbst\.$/, (_, domain) => `${domain} wants a confirmation (for example 3-D Secure). The server cannot do that; please check the order yourself.`],
+  [/^(.+) Bezahl bitte selbst auf dem Bildschirm\.$/, (_, why) => `${payReason(why)} Please pay yourself on the screen.`],
+  [/^Der Kauf bei (\S+) läuft nicht allein: (.+) Du bekommst eine neue Bezahlkarte\.$/, (_, domain, why) => `The purchase at ${domain} does not run by itself: ${payReason(why)} You get a new pay card.`],
+  [/^Gekauft für (-?\d+,\d\d \S+)$/, (_, price) => `Bought for ${price}`],
+  [/^(\S+), Bestellung Nr\. (\S+)$/, (_, domain, no) => `${domain}, order no. ${no}`],
   [/^Die Routine „(.+)“ darf nicht mehr selbst kaufen\.$/, (_, name) => `The routine “${name}” may no longer buy on its own.`],
-  [/^(.+): bei (-?\d+,\d\d \S+) oder weniger$/, (_, name, price) => `${name}: at ${price} or less`], // shop/watch.rs: a watch's goal
+  [/^(.+): bei (-?\d+,\d\d) oder weniger \(Währung des Shops\)$/, (_, name, price) => `${name}: at ${price} or less (currency of the shop)`], // shop/watch.rs: a watch's goal
+  [/^(.+): bei (-?\d+,\d\d \S+) oder weniger$/, (_, name, price) => `${name}: at ${price} or less`], // the same line of older versions
   [/^Bezahl (?:bei (\S+) im Browser|(auf dem Live-Bildschirm))\. Prüf: Gesamt (.+) bei (\S+)\. Tipp danach auf Erledigt\.$/, (_, site, _screen, total, domain) => `Pay ${site ? `at ${site} in your browser` : 'on the live screen'}. Check: total ${total} at ${domain}. Then tap Done.`], // shop/pay_a.rs show_handoff
   [/^(.+): wenn wieder da$/, (_, name) => `${name}: when back in stock`],
-  [/^(\d+) Mails aus der Zeit ohne Verbindung\.$/, (_, n) => `${n} mails from the time without a connection.`],
-  [/^Mindestens (\d+) Mails aus der Zeit ohne Verbindung\.$/, (_, n) => `At least ${n} mails from the time without a connection.`],
-  [/^(.+?): zu viele Mails auf einmal, einige warten nicht\.$/, (_, name) => `${name}: too many mails at once, some do not wait.`],
+  [/^(.+): (?:Jetzt (-?\d+,\d\d \S+)|Wieder da)$/, (_, name, price) => `${name}: ${price ? `now ${price}` : 'back in stock'}`], // shop/watch.rs: a hit
+  [/^(\d+) Mails aus der Zeit ohne Verbindung\.$/, (_, n) => `${n} emails from the time without a connection.`],
+  [/^Mindestens (\d+) Mails aus der Zeit ohne Verbindung\.$/, (_, n) => `At least ${n} emails from the time without a connection.`],
+  [/^(.+?): (?:Zu viele Mails auf einmal\. Einige werden nicht bearbeitet|zu viele Mails auf einmal, einige warten nicht)\.$/, (_, name) => `${name}: Too many emails at once. Some will not be handled.`], // the second wording: older versions
+  [/^(.+?): Mails von dir selbst zählen nicht, teste von einer anderen Adresse\.$/, (_, name) => `${name}: emails from yourself do not count, test from another address.`],
   [/^(\d+) (?:neue Einträge|neuer Eintrag)$/, (_, n) => `${n} new ${n === '1' ? 'entry' : 'entries'}`], // learn_api.rs: "1 neuer Eintrag", "3 neue Einträge"
   [/^Die Gruppe wurde gestoppt\.$/, () => 'The group was stopped.'],
-  [/^(\S+) wurde gestoppt\.$/, (_, name) => `${name} was stopped.`],
   [/^(\S+) wurde pausiert, bevor die Aufgabe fertig war\.$/, (_, name) => `${name} was paused before the task was done.`],
   [/^(\S+) war zu lange dran und hat aufgehört\.$/, (_, name) => `${name} took too long and stopped.`],
   [/^(\S+) ist nicht weitergekommen: ([\s\S]+)$/, (_, name, why) => `${name} did not get any further: ${why}`],
@@ -342,7 +429,17 @@ const SERVER_LINES = [
   [/^Legt Orbi „(.+)“ an$/, (_, name) => `Creates the Orbi “${name}”`],
   [/^Lädt ein zu Termin „(.+)“ in „(.+)“$/, (_, title, calendar) => `Invites people to “${title}” in “${calendar}”`],
   [/^Sendet über (\S+): ([\s\S]*)$/, (_, channel, body) => `Sends by ${channel}: ${body}`],
-  [/^Liest private Daten \(([^)]*)\)(?:: ([\s\S]*))?$/, (_, stores, rest) => `Reads private data (${stores.split(', ').map(store => STORE_NAMES[store] || store).join(', ')})${rest === undefined ? '' : `: ${rest}`}`],
+  [/^Liest private Daten \(([^)]*)\)(?:: ([\s\S]*))?$/, (_, stores, rest) => `Reads private data (${storeNames(stores)})${rest === undefined ? '' : `: ${rest}`}`],
+  [/^Schickt (Zugangsdaten|private Daten) von deinem Mac \(([^)]*)\) an einen anderen Rechner(?:: ([\s\S]*))?$/, (_, what, stores, rest) => `Sends ${what === 'Zugangsdaten' ? 'login details' : 'private data'} from your Mac (${storeNames(stores)}) to another computer${rest === undefined ? '' : `: ${rest}`}`],
+  [/^Schickt (Zugangsdaten|private Daten)( von deinem Mac)?(?: \(([^)]*)\))? an ([\s\S]+)$/, (_, what, mac, names, to) => `Sends ${what === 'Zugangsdaten' ? 'login details' : 'private data'}${mac ? ' from your Mac' : ''}${names ? ` (${storeNames(names)})` : ''} to ${to === 'einen anderen Rechner' ? 'another computer' : to}`],
+  [/^Schickt ([^\n]+) an ([^\n]+), Inhalt nicht geprüft$/, (_, what, to) => `Sends ${what.replace(/^ein Archiv/, 'an archive')} to ${to === 'einen anderen Rechner' ? 'another computer' : to}, contents not checked`],
+  [/^Liest Zugangsdaten auf deinem Mac \(([^)]*)\)(?:: ([\s\S]*))?$/, (_, stores, rest) => `Reads login details on your Mac (${storeNames(stores)})${rest === undefined ? '' : `: ${rest}`}`],
+  // Why a handoff ended without an answer (chat/handoff.rs, runner.rs). Last: a name may hold spaces, so these match widely.
+  [/^([^.:]+) wurde gestoppt\.$/, (_, name) => `${name} was stopped.`],
+  [/^([^.:]+) wurde gelöscht\.$/, (_, name) => `${name} was deleted.`],
+  [/^([^.:]+) hat ohne Text geantwortet\.$/, (_, name) => `${name} answered without text.`],
+  [/^([^.:]+) ist fehlgeschlagen\.$/, (_, name) => `${name} failed.`],
+  [/^([^.:]+) hat nicht rechtzeitig geantwortet\.$/, (_, name) => `${name} did not answer in time.`],
 ];
 export function serverText(text) {
   if (lang !== 'en' || !text) return text;

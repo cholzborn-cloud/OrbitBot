@@ -1,5 +1,5 @@
-import { api, botById, can, currentBot, groupById, failure, nav, store, stateIsLoaded, paysSelf, toast, selectChat, putBot, putGroup, putSavedBot, hasNative, nativeInvoke, chatInView } from './core/app.js';
-import { $, esc, loadingRing, copyText, closePops, reducedMotion, confirmDialog, modal, germanError, isReplacedDraft, ghost, ghostFadeOut, ms, curve, setBusy, closeButton, dropdownHtml, watchRows } from './core/ui.js';
+import { api, botById, can, currentBot, groupById, failure, nav, store, stateIsLoaded, paysSelf, toast, selectChat, putBot, putGroup, putSavedBot, hasNative, nativeInvoke, chatInView, resync } from './core/app.js';
+import { $, esc, loadingRing, copyText, closePops, reducedMotion, confirmDialog, modal, germanError, isReplacedDraft, ghost, ghostFadeOut, ms, curve, setBusy, closeButton, composing, dropdownHtml, watchRows } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { batchCardHtml, batchEvent, createBatchState, syncBatchCard } from './core/batch-card.js';
 import { approvalCardHtml, clickAction, createState, focusQuestion, isConfirmation, keyAction, normalizeQuestions, optionOf, reduce, syncCard } from './core/approval-card.js';
@@ -19,25 +19,28 @@ import { openEmojiPicker } from './core/emoji-picker.js';
 import { closeAllPopovers, isKeyboardModality, listNavigation, openPopover, pressStates } from './core/popover.js';
 import { bindFileDrop } from './core/drop-zone.js';
 import { loadChatMissions } from './core/missions.js';
+import { drawRows, redrawRow } from './core/feed-rows.js';
 import { createUnreadPill, handoffLineOf, NEAR_BOTTOM } from './core/unread-pill.js';
-import { deletionTitle, readableDetail } from './core/approval-text.js';
+import { approvalLabel, cutNote, deletionTitle, fileNotes, readableDetail } from './core/approval-text.js';
 import { COUNTRIES, SECRET_FIELDS, readableSiteName } from './core/secret-fields.js';
-import { forgetSend, joinDictation, DRAFTS_KEY, OUTBOX, loadDrafts, loadSends, saveDraft, saveSend } from './core/composer-text.js';
+import { forgetSend, joinDictation, pastedFiles, recipientsOf, DRAFTS_KEY, OUTBOX, loadDrafts, loadSends, saveDraft, saveSend } from './core/composer-text.js';
 import { blockHtml, blockParts, hydrate as hydrateBlocks, wire as wireBlocks, SHOP_KINDS } from './core/blocks.js';
-import { cartOf, setCart } from './core/cart.js';
+import { askCart, cartOf, setCart } from './core/cart.js';
 import { createCartPill, openCart } from './core/cart-window.js';
 import { brandOf, cardBrand, logoHtml as brandLogoHtml } from './core/brand-logos.js';
 import { MARKS } from './core/brand-marks.js';
 import { bindHandoffLines, fromOrbi, groupChatItems, groupHandoffs, handoffLineHtml, routeLineHtml, saidBefore } from './handoff-line.js';
-import { fileSizeLabel, fileThumbnailHtml, observeFileThumbnails, openFilePreview, previewKind } from './core/file-preview.js';
+import { decodeText, fileSizeLabel, fileThumbnailHtml, observeFileThumbnails, openFilePreview, previewKind } from './core/file-preview.js';
 import { deleteTarget, groupFigure, liveMembers, onServerEvent, openGroupEditor, orbOf, lookOf, showContextMenu } from './orbis.js';
 
 // Chat area 1:1 from Figma "Orbit · App 1:1": frames 01_01-01_06 (chat window) and 02.01-02.16
 // (cards, menus, model picker, composer states). Layout numbers live in chat.css.
 const HIDDEN = new Set(['wake', 'event', 'group', 'checkin']);
+/** The mark on the start line of a routine run by hand that found nothing: not a card of its own. */
+const onlyQuiet = card => card.quiet === true && !card.kind;
 const isHidden = message => HIDDEN.has(message.role) || message.card?.kind === 'moved' || message.cardAnswer === true || isReplacedDraft(message); // a card answer shows inside its card only
 /** The one button of an error message (card {kind:'error', fix}): its label per fix id; the click is in the feed handler. */
-const ERROR_FIXES = { login: () => t('Anmelden', 'Sign in'), model: () => t('Modell wählen', 'Choose model'), computer: () => t('Computer prüfen', 'Check computer'), retry: () => t('Nochmal versuchen', 'Try again') };
+const ERROR_FIXES = { login: () => t('Anmelden', 'Sign in'), model: () => t('Modell wählen', 'Choose model'), retry: () => t('Nochmal versuchen', 'Try again') };
 const SYSTEM_ROLES = new Set(['routine', 'peer', 'reply', 'sent']);
 const QUICK = ['👍', '❤️', '😂', '🎉', '🙏', '👀'];
 /** Saved address and card facts for the forms (`secrets/{id}/form-values`), loaded once per entry. */
@@ -167,7 +170,7 @@ for (const [key, items] of outbox) {
 const ENTRY_MS = 220, NEW_MS = 900, LIVE_MS = 220, STAGGER_MS = 420; // entry animation of a new message; minimum gap between messages of the Orbi
 let cartPill = null; // how much is in the open Orbi's cart (core/cart-window.js)
 let unreadPill = null; // the round button back to the end of the chat, with the count of new messages (core/unread-pill.js)
-let activeKey = '', shownKey = '', loadSequence = 0, loadingOlder = false, connectTimer = null;
+let activeKey = '', shownKey = '', loadSequence = 0, resyncSequence = 0, loadingOlder = false, connectTimer = null;
 const connectedPlugins = { list: [], at: 0 };
 
 function mapFor(key, create = false) {
@@ -205,13 +208,13 @@ function build() {
     <div class="chat-composer" id="chatComposer"><div class="chat-composer-inner">
       <p class="chat-error" id="chatError" role="alert" hidden></p>
       <div class="chat-paused" id="chatPaused" role="status"></div>
-      <form class="chat-bar" id="chatForm"><div class="chat-mentions" id="chatMentions" hidden></div>
+      <form class="chat-bar" id="chatForm"><div class="chat-mentions" id="chatMentions" role="listbox" aria-label="${t('Erwähnen', 'Mention')}" hidden></div>
         <div class="chat-reply" id="chatReply">${svg('reply', 14)}<span class="chat-reply-copy" id="chatReplyText"></span>${closeButton({ label: t('Antwortbezug entfernen', 'Remove reply'), attrs: `id="chatReplyX" title="${t('Antwortbezug entfernen', 'Remove reply')}"`, small: true })}</div>
         <div class="chat-attachment-list" id="chatAttachments" aria-label="${t('Anhänge', 'Attachments')}"></div>
         <div class="chat-bar-row" id="chatRow">
         <button type="button" class="chat-round" id="chatAttach" title="${t('Anhängen', 'Attach')}" aria-label="${t('Anhängen', 'Attach')}" aria-haspopup="menu" aria-expanded="false">${svg('plus', 18)}</button>
         <button type="button" class="chat-round" id="chatMode" aria-haspopup="menu" aria-expanded="false" hidden>${svg('lockOpen', 16)}</button>
-        <div class="chat-input-field"><div class="chat-marked" id="chatMarked" aria-hidden="true"></div><textarea id="chatInput" rows="1" autocomplete="off" maxlength="100000" placeholder="${t('Nachricht schreiben', 'Write a message')}" aria-label="${t('Nachricht', 'Message')}"></textarea></div>
+        <div class="chat-input-field"><div class="chat-marked" id="chatMarked" aria-hidden="true"></div><textarea id="chatInput" rows="1" autocomplete="off" maxlength="100000" placeholder="${t('Nachricht schreiben', 'Write a message')}" aria-label="${t('Nachricht', 'Message')}" aria-autocomplete="list" aria-controls="chatMentions"></textarea></div>
         <button type="button" class="chat-model" id="chatModel" title="${t('Modell wählen', 'Choose a model')}" aria-label="${t('Modell wählen', 'Choose a model')}" aria-haspopup="dialog" hidden></button>
         <button type="button" class="chat-round" id="chatMic" title="${t('Diktieren', 'Dictate')}" aria-label="${t('Diktieren', 'Dictate')}">${svg('mic', 18)}</button>
         <button type="submit" class="chat-round" id="chatSend" data-mode="send" title="${t('Senden', 'Send')}" aria-label="${t('Senden', 'Send')}"><i class="ico-send">${svg('arrowup', 18)}</i><i class="ico-stop">${svg('stop', 14)}</i></button>
@@ -231,8 +234,8 @@ function build() {
     event.preventDefault();
     const open = !!nav.get().panel; // the same for an Orbi and a group: the right panel; the menu is behind "…" and the right click
     nav.setPanel(open ? null : 'overview');
-    pill.setAttribute('aria-expanded', String(!open));
   });
+  nav.subscribe(state => pill.setAttribute('aria-expanded', String(!!state.panel))); // however the panel was opened or closed
   $('#chatGroupHint').addEventListener('click', event => {
     const cur = current(), action = event.target.closest('[data-group-hint]')?.dataset.groupHint;
     if (cur?.type !== 'group') return;
@@ -331,12 +334,13 @@ function build() {
   $('#chatInput').oninput = event => { setDraft(activeKey, event.target.value); resizeInput(); renderComposer(); renderMentions(); };
   $('#chatInput').onkeydown = inputKeydown;
   $('#chatInput').addEventListener('scroll', () => { $('#chatMarked').scrollTop = $('#chatInput').scrollTop; });
-  $('#chatInput').onpaste = event => { if (event.clipboardData.files.length) { event.preventDefault(); addFiles(event.clipboardData.files); } };
+  $('#chatInput').onpaste = event => { const files = pastedFiles(event.clipboardData); if (files.length) { event.preventDefault(); addFiles(files); } };
   $('#chatInput').onselect = renderMentions;
   $('#chatInput').onfocus = renderMentions;
-  $('#chatInput').onblur = () => setTimeout(() => { $('#chatMentions').hidden = true; }, 120);
+  $('#chatInput').onblur = () => setTimeout(hideMentions, 120);
   $('#chatForm').onsubmit = sendCurrent;
   $('#chatFeed').addEventListener('scroll', onScroll, { passive: true });
+  $('#chatColumn').addEventListener('scroll', event => { if (event.target.scrollLeft) scrolledSideways.add(event.target); }, { capture: true, passive: true });
   unreadPill = createUnreadPill({ feed: $('#chatFeed'), host: view, composer: $('#chatComposer'), 
     onJump: ({ keyboard }) => { tapped = null; following = activeKey; seen.set(activeKey, true); if (keyboard) $('#chatInput').focus({ preventScroll: true }); },
     onArrive: () => { userScroll(); onScroll(); } });
@@ -358,12 +362,20 @@ function build() {
   feed.addEventListener('scroll', () => { if (pressed) { userScroll(); showBar(); } }, { passive: true });
   bindMarkdown($('#chatFeed')); // copy code / copy path (click, Enter, Space), the only copy handler of the feed
   bindChatSources($('#chatFeed'));
-  // A tap on a card redraws it or writes its message: in the card's language, only for that tap.
+  // A tap on a card redraws it or writes its message: in the card's language, only for that tap. What opens a window of
+  // the app itself (settings, sign-in, live screen) calls speak(null) first: that window speaks the app's language.
   $('#chatFeed').addEventListener('click', event => { speak(event.target.closest('[data-lang]')?.dataset.lang); setTimeout(() => speak(null)); }, true);
   $('#chatFeed').addEventListener('click', noteTap, true); // before any handler changes a card …
   $('#chatFeed').addEventListener('click', event => { // the summary toggles after the click: what will be open then
     const details = event.target.closest?.('.chat-details:not([data-bc]) > summary')?.parentElement;
-    if (details) detailsOpen.set(detailsKey(details), !details.open);
+    if (!details) return;
+    detailsOpen.set(detailsKey(details), !details.open);
+    const id = !details.open && details.closest('.chat-approval:not(.done)')?.dataset.messageId;
+    // The card grew: its buttons must not end up behind the message box. After the card has settled.
+    if (id) setTimeout(() => {
+      tapped = null;
+      document.querySelector(`#chatColumn .chat-approval[data-message-id="${CSS.escape(id)}"] .approval-card__footer`)?.scrollIntoView({ block: 'nearest' });
+    }, TAP_MS / 2);
   });
   $('#chatFeed').addEventListener('click', feedClick);
   // Block card buttons only write into the message box; nothing posts by itself. The one thing the app does itself is the
@@ -372,14 +384,14 @@ function build() {
     const key = action.chat || activeKey, bot = key.startsWith('bot:') ? key.slice(4) : '';
     if (!bot) return false;
     try {
-      if (action.type === 'cartQty') setCart(key, await api(`bots/${bot}/cart/${action.item}`, 'PATCH', { qty: action.qty }, true));
-      else if (action.type === 'cartClear') setCart(key, await api(`bots/${bot}/cart`, 'DELETE', undefined, true));
-      else if (action.type === 'cartAdd') setCart(key, await api(`bots/${bot}/cart`, 'POST', { message: action.message, card: action.card, item: action.item, offer: action.offer ?? undefined, url: action.url, price: action.price }, true));
+      if (action.type === 'cartQty') await askCart(key, () => api(`bots/${bot}/cart/${action.item}`, 'PATCH', { qty: action.qty }, true));
+      else if (action.type === 'cartClear') await askCart(key, () => api(`bots/${bot}/cart`, 'DELETE', undefined, true));
+      else if (action.type === 'orderPaid') await api(`orders/${action.order}/confirm-paid`, 'POST', {}, true).catch(error => { if (error.status !== 409) throw error; }); // said already, in another window
+      else if (action.type === 'cartAdd') await askCart(key, () => api(`bots/${bot}/cart`, 'POST', { message: action.message, card: action.card, item: action.item, offer: action.offer ?? undefined, url: action.url, price: action.price }, true));
       return true;
     } catch (error) {
       // The Orbi may have changed the cart meanwhile: what is really in it is asked for anew.
-      const there = await api(`bots/${bot}/cart`, 'GET', undefined, true).catch(() => null);
-      if (there) setCart(key, there);
+      await askCart(key, () => api(`bots/${bot}/cart`, 'GET', undefined, true)).catch(() => {});
       if (action.type === 'cartQty' && action.qty === 0 && error.status === 404) return true; // it is out already
       toast(germanError(error), true); return false;
     }
@@ -439,7 +451,7 @@ function build() {
   });
   for (const part of ['#chatRow', '#chatModel', '#chatMic']) fit.observe($(part));
   window.addEventListener('resize', closeMessageMenu);
-  window.addEventListener('orbit:messages-cleared', event => clearMessages(event.detail?.chatType, event.detail?.chatId));
+  window.addEventListener('orbit:messages-cleared', event => clearMessages(event.detail?.chatType, event.detail?.chatId, event.detail?.kept));
   window.addEventListener('orbit:card-foot', event => followFoot(event.detail?.el));
   window.addEventListener('orbit:open-message', event => focusMessage(event.detail?.message));
 }
@@ -484,7 +496,7 @@ function renderMarked() {
   mountAll(layer);
   layer.scrollTop = input.scrollTop;
 }
-const ONE_LINE = 46; // the field with one line is 36 px high, with two 56 px
+const ONE_LINE = 38; // midway between one line (28 px) and two (48 px)
 /**
  * The field follows its text at once: a height transition would animate a layout property on every keystroke.
  * Text that fits beside the buttons stays there. Once it reaches the model picker the bar grows upwards: the text gets
@@ -497,7 +509,7 @@ function resizeInput() {
   let text = height();
   if (text <= ONE_LINE && row.classList.contains('stacked')) { row.classList.remove('stacked'); text = height(); }
   if (text > ONE_LINE && !row.classList.contains('stacked')) { row.classList.add('stacked'); text = height(); }
-  const next = Math.min(180, Math.max(36, text));
+  const next = Math.min(180, text);
   input.style.overflowY = next >= 180 ? 'auto' : 'hidden';
   input.style.height = `${next}px`;
   $('#chatMarked').scrollTop = input.scrollTop; // the layer follows the final height and scroll
@@ -519,6 +531,13 @@ function renderAttachments() {
   if (!attachmentGroup) {
     attachmentGroup = createChatAttachmentGroup({ label: t('Anhänge', 'Attachments'), onRemove: file => removeAttachment(file.id) });
     box.replaceChildren(attachmentGroup.el);
+    // A picture or video this browser cannot draw (HEIC in Chrome) shows its name and size instead of an empty tile.
+    box.addEventListener('error', event => {
+      const id = [...previews].find(([, url]) => url === event.target.src?.split('#')[0])?.[0]; // a video's address ends in #t=0.1
+      if (!id) return;
+      URL.revokeObjectURL(previews.get(id)); previews.delete(id);
+      renderAttachments();
+    }, true);
   }
   const kept = new Set([...attachments.values()].flat().map(file => file.localId));
   for (const [id, url] of previews) if (!kept.has(id)) { URL.revokeObjectURL(url); previews.delete(id); }
@@ -754,7 +773,7 @@ function senderOf(message, type) {
 const isUser = (message, type) => type === 'group' ? message.sender == null && !message.routine && message.kind !== 'route' : message.role === 'user';
 function nameOf(message, type) { return isUser(message, type) ? t('Du', 'You') : message.routine ? `Routine ${message.routine}` : senderOf(message, type)?.name || 'Orbi'; }
 /** A message as one plain line (quotes, the thread line, the screen reader): no Markdown marks, a file link is only its name. */
-const plainText = message => plainPreview(serverText(message.text) || message.card?.question || message.card?.label || (message.card?.kind === 'batch' ? t('Freigaben', 'Approvals') : '') || (message.attachments?.length ? t('Datei', 'File') : ''));
+const plainText = message => plainPreview(serverText(message.text) || serverText(message.card?.question) || approvalLabel(message.card?.label) || (message.card?.kind === 'batch' ? t('Freigaben', 'Approvals') : '') || (message.attachments?.length ? t('Datei', 'File') : ''));
 
 /** THE mention pill (one building block, .chat-brand in chat.css): the Orbi's figure and name on a soft tint of that Orbi's colour. */
 const mentionPill = bot => `<span class="chat-brand" data-color="${colorOf(bot)}">${orbOf(bot, 16)}<span>${esc(bot.name)}</span></span>`;
@@ -762,7 +781,7 @@ const mentionPill = bot => `<span class="chat-brand" data-color="${colorOf(bot)}
 const mentionHtml = html => pillify(html, { bots: store.get().bots, plugins: connectedPlugins.list, botPill: mentionPill });
 function quoteHtml(message, type, saved) {
   if (!message.replyTo) return '';
-  const original = messageById(message.replyTo);
+  const original = messageById(message.replyTo) || quoted.get(`${activeKey}:${message.replyTo}`);
   const sender = original ? nameOf(original, type) : saved?.name || t('Nachricht', 'Message');
   const text = original ? plainText(original) : saved?.text || t('Originalnachricht nicht geladen.', 'Original message not loaded.');
   return `<button type="button" class="chat-quote" data-quote="${esc(message.replyTo)}">${svg('reply', 14)}<span><b>${esc(sender)}</b><span>${esc(text)}</span></span></button>`;
@@ -774,17 +793,31 @@ function quoteHtml(message, type, saved) {
 const TEXT_TYPES = /^(text\/(plain|markdown|csv|tab-separated-values|x-diff)|application\/json)$/;
 let stopThumbnails;
 const snippets = new Map(); // attachment id -> its first lines (loaded once)
+/** Pictures only some browsers draw (HEIC, TIFF, Photoshop …), by attachment id. One that did not load here becomes a file card and
+ *  stays one; the formats every browser draws only fail with the connection, so they keep their place. */
+const rarePictures = new Map(), notDrawn = new Set();
+const COMMON_PICTURE = /^image\/(png|jpeg|gif|webp|svg\+xml|avif|bmp)$/;
+document.addEventListener('error', event => {
+  const picture = event.target.closest?.('.chat-media[data-preview]'), file = rarePictures.get(picture?.dataset.preview);
+  if (!file) return;
+  notDrawn.add(String(file.id));
+  picture.outerHTML = attachmentHtml(file);
+}, true); // an image's error does not bubble
+// A picture or video that did not load (the connection was gone) is asked for again with the next draw of the chat.
+document.addEventListener('error', event => { const el = event.composedPath().find(node => node.parentElement?.closest?.('#chatColumn')); if (el) redrawRow(el); }, true);
 function attachmentHtml(file) {
   const url = `/api/attachments/${encodeURIComponent(file.id)}`, type = file.mediaType, name = esc(file.name), id = esc(file.id);
   // A folder is one card without a link, a preview or a download (ADR 27).
   if (type === FOLDER_TYPE) return `<div class="chat-card row chat-doc" role="group" aria-label="${name}"><span class="chat-doc-preview"><span class="chat-doc-page">${svg('folder', 20)}</span></span><span class="chat-texts"><b>${name}</b><small>${esc(folderMeta(file.files ?? 0, file.size))}</small></span></div>`;
   // Pictures, videos and audio are just a small picture or player (maintainer, 2026-12-01: "ganz simpler mini player und mini foto").
-  if (type.startsWith('image/')) return `<button type="button" class="chat-media" data-preview="${id}" aria-label="${name} · ${t('Vorschau öffnen', 'Open preview')}"><img src="${url}" alt="${name}" loading="lazy"></button>`;
+  if (type.startsWith('image/') && !COMMON_PICTURE.test(type)) rarePictures.set(String(file.id), file);
+  if (type.startsWith('image/') && !notDrawn.has(String(file.id))) return `<button type="button" class="chat-media" data-preview="${id}" aria-label="${name} · ${t('Vorschau öffnen', 'Open preview')}"><img src="${url}" alt="${name}" loading="lazy"></button>`;
   if (type.startsWith('video/') || type.startsWith('audio/')) return playerHtml(id, url, name, type.startsWith('video/'));
   // Documents are a card with a small preview: the first lines of a text file, a page for a PDF.
   // Every document opens the preview window; the link (download) is what stays without script.
   const card = (preview, kind) => `<a class="chat-card row chat-doc" href="${url}" data-preview="${id}" download="${name}"><span class="chat-doc-preview">${preview}</span><span class="chat-texts"><b>${name}</b><small>${kind} · ${fileSizeLabel(file.size)}</small></span></a>`;
   const ext = (file.name.includes('.') ? file.name.split('.').pop() : '').toLowerCase(), label = ext.toUpperCase().slice(0, 5);
+  if (type.startsWith('image/')) return card(`<span class="chat-doc-page">${svg('image', 20)}</span>`, label || t('Bild', 'Picture'));
   if (TEXT_TYPES.test(type)) return card(`<pre data-snippet="${id}">${esc(snippets.get(String(file.id)) ?? '')}</pre>`, label || t('Text', 'Text'));
   return card(fileThumbnailHtml(file), type === 'application/pdf' ? 'PDF' : label || t('Datei', 'File'));
 }
@@ -852,9 +885,9 @@ function loadSnippets(root) {
     if (snippets.has(id)) return;
     snippets.set(id, '');
     fetch(`/api/attachments/${encodeURIComponent(id)}`, { headers: { Range: 'bytes=0-4095' } })
-      .then(response => response.ok ? response.text() : Promise.reject())
-      .then(text => {
-        const lines = text.split('\n');
+      .then(response => response.ok ? response.arrayBuffer() : Promise.reject())
+      .then(buffer => {
+        const lines = decodeText(buffer).split('\n');
         snippets.set(id, lines.slice(0, 6).join('\n'));
       })
       .catch(() => snippets.set(id, ''))
@@ -877,8 +910,8 @@ function hoverBarHtml() {
   return `<div class="chat-hover" role="group" aria-label="${t('Nachrichtenaktionen', 'Message actions')}">${button('react', 'smile', 'Reagieren', 'React', true)}${button('reply', 'reply', 'Antworten', 'Reply')}${button('more', 'ellipsis', 'Mehr', 'More', true)}</div>`;
 }
 /** A small status card: an icon, a title and at most one fact. The chat shows bubbles and cards only (maintainer, 2026-12-18). */
-function systemHtml(icon, text, strong, id = '') {
-  return `<div class="chat-system" ${id ? `data-message-id="${esc(id)}"` : ''} role="note"><span><i>${svg(icon, 12)}</i><em>${esc(text)}${strong ? ` · <b>${esc(strong)}</b>` : ''}</em></span></div>`;
+function systemHtml(icon, text, strong, id = '', wrap = false) {
+  return `<div class="chat-system${wrap ? ' wrap' : ''}" ${id ? `data-message-id="${esc(id)}"` : ''} role="note"><span><i>${svg(icon, 12)}</i><em>${esc(text)}${strong ? ` · <b>${esc(strong)}</b>` : ''}</em></span></div>`;
 }
 /** Approval cards: icon and a plain title per reason ("Romy will …"). */
 const APPROVAL = {
@@ -900,18 +933,29 @@ const APPROVAL_KIND = {
   veroeffentlichen: () => t('Veröffentlichen', 'Publish'), geheimnis: () => t('Zugangsdaten nutzen', 'Use login details'),
   system: () => t('Systemeinstellung ändern', 'Change system settings'), dauerhaft: () => t('Dauerhaft ändern', 'Change for good'),
 };
+/** The names of a card's target lines (`card.target`, approval_cards.rs `card_target`). */
+const TARGET_LABEL = {
+  owner: () => t('Konto', 'Account'), repo: () => t('Repository', 'Repository'), file: () => t('Datei', 'File'), folder: () => t('Ordner', 'Folder'),
+  title: () => t('Titel', 'Title'), name: () => t('Name', 'Name'), to: () => t('An', 'To'), url: () => t('Adresse', 'Address'),
+  branch: () => t('Zweig', 'Branch'), table: () => t('Tabelle', 'Table'), channel: () => t('Kanal', 'Channel'), number: () => t('Nummer', 'Number'), id: () => 'ID',
+  amount: () => t('Betrag', 'Amount'), purpose: () => t('Zweck', 'Purpose'),
+  role: () => t('Rolle', 'Role'), type: () => t('Art', 'Type'), visibility: () => t('Sichtbarkeit', 'Visibility'), private: () => t('Privat', 'Private'),
+};
 /** A card that replaces something (`card.overwrite`): its own title instead of "delete for good". */
 const OVERWRITE = ['pen', t('will etwas überschreiben', 'wants to overwrite something')];
 /** Up to this length the action line is shown whole; longer, it is cut to two lines and the whole text is under Details. */
 const LONG_APPROVAL = 240;
 function tile(icon, extra = '') { return `<span class="chat-tile ${extra}">${svg(icon, 16)}</span>`; }
-/** The server's sign-in error ("Codex ist nicht mehr angemeldet. …", auth.rs login_hint) → the program id, else ''. */
-const loginNeeded = text => {
-  if (/^Ich bin gerade abgemeldet\./.test(text || '')) return modelOwner(current())?.harness || ''; // the plain line names no program: it is the one of this chat
-  const name = /^(.+?) ist nicht mehr angemeldet\./.exec(text || '')?.[1]; return Object.keys(HARNESS_LABELS).find(id => HARNESS_LABELS[id] === name) || '';
+/** The program a sign-in error of the server is about (errors.rs `Kind::Auth`, older rows auth.rs `login_hint`), else ''. */
+const loginNeeded = message => {
+  const text = message.text || '', name = /^(.+?) ist nicht mehr angemeldet\./.exec(text)?.[1], named = Object.keys(HARNESS_LABELS).find(id => HARNESS_LABELS[id] === name);
+  if (named) return named;
+  // The plain line names no program: it is the one of this chat. The card's `fix` tells it in every language, the words only in rows without a card.
+  const harness = message.card?.fix === 'login' || /^Ich bin gerade abgemeldet\./.test(text) ? modelOwner(current())?.harness : '';
+  return HARNESS_LABELS[harness] ? harness : '';
 };
 /** An error card that only says "sign in" for a known program keeps the older sign-in card (it opens the login dialog right here). */
-const signInCard = message => message.card?.kind === 'error' && message.card.fix === 'login' && message.error && !!loginNeeded(message.text);
+const signInCard = message => message.card?.kind === 'error' && message.card.fix === 'login' && message.error && !!loginNeeded(message);
 const hasOwnCard = message => !!message.card && !signInCard(message);
 /** A card for something that went wrong: what it is, the program's own words folded away, the buttons. */
 function noticeHtml(id, title, actions = '', raw = '') {
@@ -1075,6 +1119,9 @@ function takeCarry(message, cards) {
 /** The lists of a pay card open and fold: what stands below glides, the choices fade in. */
 const watchPay = key => watchRows(() => document.querySelector(`#chatColumn [data-message-id="${CSS.escape(key)}"]`), '.chat-pay-group, .chat-pay-pick[data-pay-option], .chat-pay-form, .chat-pay-total, .approval-card__footer',
   el => `${el.classList[0]}:${el.dataset.value ?? el.querySelector('[data-pay-pick]')?.dataset.payPick ?? ''}`, { height: true });
+/** After a choice the list folds and its rows are gone: the focus goes to a named place. By its number (placeFocus) it would land on
+ *  "Abbrechen", and the next Enter would cancel the order. */
+const focusPay = (key, target) => document.querySelector(`#chatColumn [data-message-id="${CSS.escape(key)}"] ${target}`)?.focus({ preventScroll: true });
 /** A row of a pay card's card or address list was picked. */
 async function choosePay(button, message) {
   const key = String(message.id), card = message.card, value = button.dataset.value;
@@ -1082,12 +1129,13 @@ async function choosePay(button, message) {
   if (button.dataset.payOption === 'card') {
     const code = button.closest('form')?.querySelector('[data-pay="cvc"]');
     if (code) code.value = '';
-    payChoice.set(key, value); payErrors.delete(key); const play = watchPay(key); render(); play(); return;
+    payChoice.set(key, value); payErrors.delete(key); const play = watchPay(key); render(); play();
+    focusPay(key, value === 'new' ? '[data-pay="number"]' : '[data-pay-pick="card"]'); return;
   }
   payErrors.delete(key);
   if (value === 'new') { payNewAddress.add(key); render(); document.querySelector(`#chatColumn [data-message-id="${key}"] [data-pay="street"]`)?.focus(); return; }
   payNewAddress.delete(key);
-  if (value === card.addressEntry) { render(); return; }
+  if (value === card.addressEntry) { render(); focusPay(key, '[data-pay-pick="address"]'); return; }
   const picked = card.addresses?.find(a => a.entryId === value);
   await changeAddress(message, { addressEntry: value }, picked?.text || card.address);
 }
@@ -1102,7 +1150,11 @@ async function changeAddress(message, body, text) {
     payNewAddress.delete(key);
     message.card = { ...card, status: 'readdress', address: text };
     render();
-  } catch (error) { payErrors.set(key, germanError(error, t('Die Adresse ließ sich nicht ändern.', 'The address could not be changed.'))); render(); }
+  } catch (error) {
+    const held = body.addressEntry && document.activeElement?.closest(`[data-message-id="${CSS.escape(key)}"]`);
+    payErrors.set(key, germanError(error, t('Die Adresse ließ sich nicht ändern.', 'The address could not be changed.'))); render();
+    if (held) focusPay(key, '[data-pay-pick="address"]');
+  }
   finally { payAddressBusy.delete(key); }
 }
 /** Shows the scheme of the typed number from its first digits; only the scheme name, never the digits. */
@@ -1159,7 +1211,7 @@ async function submitPay(form, message) {
   if (!/^\d{3,4}$/.test(body.card.cvc)) problem = problem || t('Die Prüfnummer hat 3 oder 4 Ziffern.', 'The security code has 3 or 4 digits.');
   if (problem) { payErrors.set(key, problem); render(); return; }
   payErrors.delete(key);
-  const button = form.querySelector('[data-pay-submit]'); if (button) button.disabled = true;
+  const button = form.querySelector('[data-pay-submit]'); if (button) { button.disabled = true; redrawRow(form); }
   try {
     await api(`orders/${encodeURIComponent(card.orderId)}/pay`, 'POST', body, true);
     form.querySelectorAll('[data-pay]').forEach(input => { input.value = ''; });
@@ -1230,7 +1282,7 @@ function cardHtml(message, chat) {
     // A quiet "Verwerfen" and one "Senden" pill; its arrow opens the rest (attach a file, add Cc or Bcc).
     const busy = busyCards.has(message.id) ? ' disabled' : '';
     const actions = `<div class="chat-actions"><button class="btn quiet" type="button" data-draft="discard"${busy}>${t('Verwerfen', 'Discard')}</button><span class="chat-send-split" role="group" aria-label="${t('Senden', 'Send')}"><button class="btn" type="button" data-draft="send"${busy}>${t('Senden', 'Send')}</button><button class="btn" type="button" data-draft-menu aria-haspopup="menu" aria-expanded="false" aria-label="${t('Weitere Optionen', 'More options')}"${draftUploads.has(message.id) ? ' aria-busy="true"' : ''}${busy}>${svg('chevd', 14)}</button></span></div>`;
-    return `<div class="chat-card draft" data-message-id="${id}">${header('')}${answers}${letter}${card.error ? `<p class="error">${esc(germanError(card.error, t('Senden hat nicht geklappt. Versuch es noch einmal.', 'Sending did not work. Try again.')))}</p>` : ''}${actions}</div>`;
+    return `<div class="chat-card draft" data-message-id="${id}">${header('')}${answers}${letter}${card.error ? `<p class="error">${esc(germanError({ code: card.errorCode, message: card.error }, t('Senden hat nicht geklappt. Versuch es noch einmal.', 'Sending did not work. Try again.')))}</p>` : ''}${actions}</div>`;
   }
   if (card.kind === 'approval') {
     const open = card.status === 'pending';
@@ -1246,9 +1298,19 @@ function cardHtml(message, chat) {
     const details = [card.text && card.text !== message.text && !named ? readable(serverText(card.text)) : '', card.detail ? readable(readableDetail(card.detail)) : ''].filter(Boolean).join('\n');
     const extra = !!details && details !== what, long = what.length > LONG_APPROVAL;
     const shown = [long && !(extra && details.includes(what)) ? what : '', extra ? details : ''].filter(Boolean).join('\n\n');
-    const rule = card.label || card.reason;
+    const rule = approvalLabel(card.label) || card.reason;
     const kind = card.overwrite ? t('Überschreiben', 'Overwrite') : APPROVAL_KIND[card.reason]?.() || esc(rule);
-    const more = why || shown ? `<details class="chat-details"><summary>${t('Details', 'Details')}${svg('chevd', 14)}</summary><p class="fg-kind">${kind}</p>${why ? `<p class="fg-why"><b>${t('Warum', 'Why')}:</b> ${esc(why)}</p>` : ''}${shown ? `<div class="chat-code-row">${esc(shown)}</div>` : ''}</details>` : '';
+    // An address alone does not say what goes there: then the Orbi's reason is in sight as well.
+    // A deletion at an address is titled by the end of it ("nachrichten/100"), so its address is looked for too.
+    const reasoned = why && ['nachricht', 'veroeffentlichen', 'loeschen'].includes(card.reason) && /https?:\/\//.test(card.reason === 'loeschen' ? `${what}\n${card.detail || ''}` : what), whyLine = why ? `<p class="fg-why"><b>${t('Warum', 'Why')}:</b> ${esc(why)}</p>` : '';
+    // What the card does not show of a command or of a file that goes out.
+    const notes = [cutNote(card.detail), ...fileNotes(card.detail)].filter(Boolean), missing = notes.length > 4 ? [...notes.slice(0, 3), t(`+${notes.length - 3} weitere`, `+${notes.length - 3} more`)] : notes;
+    const cut = missing.map(note => `<p class="fg-target">${esc(note)}</p>`).join('');
+    const more = (why && !reasoned) || shown ? `<details class="chat-details"><summary>${t('Details', 'Details')}${svg('chevd', 14)}</summary><p class="fg-kind">${kind}</p>${reasoned ? '' : whyLine}${shown ? `<div class="chat-code-row">${esc(shown)}</div>` : ''}</details>` : '';
+    // What it hits (repository, file, folder …): in sight without a click, so two cards that read
+    // the same are told apart.
+    const hits = (card.target || []).map(([label, value]) => label === 'more' ? t(`+${value} weitere`, `+${value} more`) : `${TARGET_LABEL[label]?.() || label}: ${value}`).join(' · ');
+    const target = hits ? `<p class="fg-target">${esc(hits)}</p>` : '';
     const state = { allowed: t('Erlaubt', 'Allowed'), denied: t('Abgelehnt', 'Denied'), expired: t('Abgelaufen', 'Expired'), closed: t('Geschlossen', 'Closed') }[card.status] || esc(card.status);
     const heading = what
       ? `<span class="fg-what${long ? '' : ' full'}">${named ? esc(what).replace(/„[^“]*“|“[^”]*”/g, '<span class="fg-name">$&</span>') : esc(what)}</span>`
@@ -1258,7 +1320,7 @@ function cardHtml(message, chat) {
     const actions = open
       ? `<div class="approval-card__actions">${(typeof card.alwaysAllow === 'boolean' ? card.alwaysAllow : canAlwaysAllow(card.reason)) ? `<button class="btn quiet fg-always" type="button" data-approval="always" title="${t(`${esc(name)} fragt bei „${esc(rule)}“ nicht mehr`, `${esc(name)} will stop asking for “${esc(rule)}”`)}">${t('Immer erlauben', 'Always allow')}</button>` : ''}<button class="btn" type="button" data-approval="deny">${t('Ablehnen', 'Deny')}</button><button class="btn ${card.reason === 'loeschen' ? 'danger' : 'primary'}" type="button" data-approval="allow">${t('Erlauben', 'Allow')}</button></div>`
       : `<span class="chat-result ${card.status === 'allowed' ? '' : 'off'}">${card.status === 'allowed' ? svg('check', 14) : ''}${state}</span>`;
-    return `<div class="approval-card chat-approval${open ? '' : ' done'}" role="group" aria-labelledby="ap${id}" data-variant="default" data-message-id="${id}"><div class="approval-card__header">${tile(icon, `fg-${esc(card.reason)}`)}<div class="approval-card__title" id="ap${id}">${heading}</div></div>${more ? `<div class="approval-card__content">${more}</div>` : ''}<div class="approval-card__footer">${actions}</div></div>`;
+    return `<div class="approval-card chat-approval${open ? '' : ' done'}" role="group" aria-labelledby="ap${id}" data-variant="default" data-message-id="${id}"><div class="approval-card__header">${tile(icon, `fg-${esc(card.reason)}`)}<div class="approval-card__title" id="ap${id}">${heading}</div></div>${target || reasoned || more || open ? `<div class="approval-card__content">${reasoned ? whyLine : ''}${target}${cut}${more}${open ? `<p class="fg-kind fg-tap">${t('Nur ein Tipp auf den Knopf zählt, keine Antwort im Chat.', 'Only a tap on a button counts, not a reply in the chat.')}</p>` : ''}</div>` : ''}<div class="approval-card__footer">${actions}</div></div>`;
   }
   if (card.kind === 'handoff') {
     // "Du bist dran": plain and friendly. The buttons carry the words of the card's options, so the user bubble after the click says exactly what was pressed.
@@ -1315,11 +1377,14 @@ function questionGroupHtml(group, closedBefore) {
   });
 }
 
-/** One visible block of the feed: a run of bubbles, a card, a system row, a time mark … */
+/** The visible blocks of the feed for drawRows: a run of bubbles, a card, a system row, a time mark … */
 function blocksFor(list, cur) {
   const blocks = [], type = cur.type, chat = cur.chat;
-  let lastAt = 0, run = null;
-  const push = html => { blocks.push(html); run = null; };
+  let shownDay = '', day = null, run = null;
+  // One small chip per day, right before the first thing drawn that day: a quiet system line too, so it never stands under
+  // the line of its own day. A message that draws nothing brings no chip.
+  const dayMark = () => { if (!day) return; blocks.push(`<div class="chat-time">${day.label}</div>`); shownDay = day.key; day = null; run = null; };
+  const push = html => { if (html) dayMark(); blocks.push(html); run = null; };
   // A picked option shows inside its answered card, not again as a chat message.
   const picks = new Map();
   for (const message of list) {
@@ -1329,8 +1394,8 @@ function blocksFor(list, cur) {
   }
   // The same sign-in error twice (e.g. at the Orbi's first start and again after the next message) shows once: the newest card, which has "Jetzt anmelden".
   const lastSignIn = new Map();
-  for (const message of list) if (message.role === 'bot' && message.error && !hasOwnCard(message) && loginNeeded(message.text)) lastSignIn.set(loginNeeded(message.text), message.id);
-  const supersededSignIn = message => message.role === 'bot' && message.error && !hasOwnCard(message) && lastSignIn.get(loginNeeded(message.text)) !== undefined && lastSignIn.get(loginNeeded(message.text)) !== message.id;
+  for (const message of list) if (message.role === 'bot' && message.error && !hasOwnCard(message) && loginNeeded(message)) lastSignIn.set(loginNeeded(message), message.id);
+  const supersededSignIn = message => message.role === 'bot' && message.error && !hasOwnCard(message) && lastSignIn.get(loginNeeded(message)) !== undefined && lastSignIn.get(loginNeeded(message)) !== message.id;
   // Question cards right after each other become one card to click through (one alone too).
   const groups = new Map(), grouped = new Set();
   if (type === 'bot') {
@@ -1365,6 +1430,9 @@ function blocksFor(list, cur) {
     for (const message of list) if (message.msgKind === 'member') hiddenMembers.add(String(message.id));
   }
   const closedBefore = Math.max(0, ...list.filter(message => message.role === 'user' && !message.cardAnswer && !isStatusAsk(message)).map(message => Number(message.id) || 0));
+  // The server runs again only the newest failed work, and only while the Orbi has nothing to do (runner.rs retry_failed).
+  const lastError = Math.max(0, ...list.filter(message => message.error).map(message => Number(message.id) || 0));
+  const retryRefused = message => Number(message.id) < lastError || working(cur) || !!chat.waiting;
   // The fixed words on a card follow the language the user wrote in before it (core/i18n.js speak).
   let said = null;
   for (const message of list) {
@@ -1376,12 +1444,9 @@ function blocksFor(list, cur) {
     if (type === 'bot' && message.role === 'user' && message.replyTo != null && picks.get(String(message.replyTo)) === message.text) continue;
     if (type === 'bot' && message.role === 'user' && answerMessages.has(String(message.id))) continue;
     if (grouped.has(String(message.id)) && !groups.has(String(message.id))) continue;
-    const card0 = message.card, quiet = type === 'bot' && SYSTEM_ROLES.has(message.role) && !card0
-      || card0 && card0.kind === 'handoff' && card0.picked != null
-      || type === 'bot' && message.role === 'bot' && message.error && !card0;
-    // One small chip per day; the exact time of a message is in its menu (Info).
-    if (!quiet && new Date(message.at).toDateString() !== new Date(lastAt).toDateString()) { push(`<div class="chat-time">${dayLabel(message.at)}</div>`); }
-    if (!quiet) lastAt = message.at;
+    // The exact time of a message is in its menu (Info).
+    const dayKey = new Date(message.at).toDateString();
+    day = dayKey === shownDay ? null : { key: dayKey, label: dayLabel(message.at) };
     const started = animated.get(`${activeKey}:${message.id}`), age = Date.now() - started;
     // `is-new`: what moves inside a card that just came in (events, bars, a parcel on its way) plays once and goes on over a re-render too.
     const entering = age < ms(ENTRY_MS), animate = age < ms(NEW_MS) ? `${entering ? ' chat-entry-in' : ''} is-new` : '', delay = animate ? `${entering ? ` data-entry-age="${age}"` : ''} data-new-age="${age}"` : ''; // a re-render mid-animation continues it (applied via CSSOM: the CSP blocks style="")
@@ -1396,10 +1461,10 @@ function blocksFor(list, cur) {
       if (text) push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${esc(message.id)}"><div class="chat-bubble bot chat-status-answer">${esc(text)}</div></article></div>`);
       continue;
     }
-    if (type === 'bot' && SYSTEM_ROLES.has(message.role) && !message.card) {
-      const text = String(message.text || '').replace(/\s*<untrusted_data_webhook>[\s\S]*$/, '').replace(/\s+/g, ' ').trim();
+    if (type === 'bot' && SYSTEM_ROLES.has(message.role) && (!message.card || onlyQuiet(message.card))) {
+      const text = String(message.text || '').replace(/\s*<untrusted_data_[\s\S]*$/, '').replace(/\s+/g, ' ').trim();
       const webhook = /<untrusted_data_webhook>/.test(message.text || '');
-      if (message.role === 'routine') { const [routine, ...rest] = text.split(':'); push(systemHtml('clock', webhook ? t('Von außen gestartet: Routine', 'Started from outside: routine') : t('Routine gestartet', 'Routine started'), rest.length ? routine : text, message.id)); }
+      if (message.role === 'routine') { const [routine, ...rest] = text.split(': '); /* "name: order" (cron.rs); a name with a time such as 7:45 stays whole */ push(systemHtml('clock', message.card?.quiet ? t('Nichts Neues', 'Nothing new') : webhook ? t('Von außen gestartet: Routine', 'Started from outside: routine') : t('Routine gestartet', 'Routine started'), rest.length ? routine : text, message.id)); }
       else if (lines.has(String(message.id))) push(handoffLineHtml(lines.get(String(message.id)), { nameOf: id => botById(id)?.name || '', botOf: botById, orb: orbOf, age, fileHtml: attachmentHtml, sayBubble: announced.has(String(message.id)) ? null : (text, id, toIds, key) => sayBubbleHtml(text, id, false, toIds, key) })); // Orbi-to-Orbi: sent, asked or answered
       continue;
     }
@@ -1408,7 +1473,7 @@ function blocksFor(list, cur) {
     const groupCards = type === 'group' && (message.card?.kind === 'block' || message.card?.kind === 'stack');
     if (message.card && !signInCard(message) && !groupCards) {
       const card = message.card;
-      if (card.kind === 'line') { push(systemHtml(card.icon, serverText(card.title), serverText(card.text), message.id)); continue; } // a short status line (ADR 29), like the other system lines: in the app's language
+      if (card.kind === 'line') { push(systemHtml(card.icon, serverText(card.title), serverText(card.text), message.id, true)); continue; } // a short status line (ADR 29), like the other system lines: in the app's language
       speak(said);
       // A decided "Du bist dran" reads as the chat it was (maintainer, 2026-12-11): the Orbi's request as its
       // bubble, the user's answer as theirs. Closed by the server: the request alone.
@@ -1425,7 +1490,7 @@ function blocksFor(list, cur) {
         continue;
       }
       if (card.kind === 'error') {
-        const fix = ERROR_FIXES[card.fix];
+        const fix = card.retried || card.fix === 'retry' && retryRefused(message) ? null : ERROR_FIXES[card.fix]; // the server runs an order again only once
         push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${noticeHtml(message.id, inlineMarkdown(serverText(message.text || '')), fix ? `<button class="btn" type="button" data-error-fix="${esc(card.fix)}"${busyCards.has(message.id) ? ' disabled' : ''}>${fix()}</button>` : '')}</div>`);
         continue;
       }
@@ -1445,7 +1510,7 @@ function blocksFor(list, cur) {
     if (type === 'bot' && message.role === 'bot' && message.error) {
       if (/^(?:Gestoppt|Okay, ich hab gestoppt)\b/.test(message.text || '')) continue; // old rows: the stop button already showed it
       if (closedCards.has(String(message.id))) continue;
-      const signIn = loginNeeded(message.text), raw = String(message.text || '').trim(), plain = serverText(raw) !== raw ? serverText(raw) : germanError(raw, '');
+      const signIn = loginNeeded(message), raw = String(message.text || '').trim(), plain = serverText(raw) !== raw ? serverText(raw) : germanError(raw, '');
       const close = `<button class="btn quiet" type="button" data-close-card>${t('Schließen', 'Close')}</button>`;
       push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${signIn
         ? noticeHtml(message.id, t(`${esc(HARNESS_LABELS[signIn])} ist nicht angemeldet`, `${esc(HARNESS_LABELS[signIn])} is not signed in`), `${close}<button class="btn" type="button" data-sign-in="${signIn}">${t('Jetzt anmelden', 'Sign in now')}</button>`)
@@ -1463,16 +1528,17 @@ function blocksFor(list, cur) {
     if (type === 'group' && message.routine) push(systemHtml('clock', webhook ? t('Von außen gestartet: Routine', 'Started from outside: routine') : 'Routine', message.routine)); // a routine started this discussion (ADR 21)
     const user = isUser(message, type), sender = senderOf(message, type), who = user ? 'user' : `bot:${sender?.id || ''}`;
     const files = message.attachments || [];
-    const text = message.text ? mentionHtml(markdown(user ? message.text : webhook ? message.text.replace(/\s*<untrusted_data_webhook>[\s\S]*$/, '') : serverText(message.text))) : '';
-    const joins = run && run.who === who && !message.replyTo;
+    const text = message.text ? mentionHtml(markdown(user ? message.text : message.routine ? message.text.replace(/\s*<untrusted_data_[\s\S]*$/, '') : serverText(message.text))) : '';
+    const joins = !day && run && run.who === who && !message.replyTo;
     const bubble = text || message.replyTo ? `<div class="chat-bubble ${user ? 'user' : 'bot'}" tabindex="0" role="group" aria-label="${t('Nachricht von', 'Message from')} ${esc(user ? t('dir', 'you') : sender?.name || message.routine || chat.name)}">${quoteHtml(message, type)}${text}</div>` : '';
     // An Orbi's pictures and files come under its text ("ein Bild unter dem Text"); the user's stay above theirs.
     const fileList = files.map(file => attachmentHtml(file, user)).join('');
     const entry = `<article class="chat-entry${animate}"${delay} data-message-id="${message.id}">${user ? fileList + bubble : bubble + fileList}${reactionsHtml(message)}${bubble || fileList ? hoverBarHtml() : ''}</article>`;
-    if (joins) { run.items.push(entry); blocks[run.index] = runHtml(run); }
+    if (joins) run.items.push(entry);
     else {
-      run = { who, user, label: type === 'group' && !user && sender ? senderHtml(sender) : '', items: [entry], index: blocks.length };
-      blocks.push(runHtml(run));
+      dayMark();
+      run = { who, shell: `chat-run ${user ? 'from-user' : 'from-bot'}`, items: [...(type === 'group' && !user && sender ? [senderHtml(sender)] : []), entry] };
+      blocks.push(run);
     }
     if (groupCards) {
       blockParts(message).forEach(part => {
@@ -1492,9 +1558,6 @@ function sayBubbleHtml(text, botId, group, toIds = [], key = '') {
 }
 /** Who writes in a group: the Orbi and its name above the first bubble of a run. */
 const senderHtml = bot => `<div class="chat-sender">${orbOf(bot, 20)}<span>${esc(bot.name)}</span></div>`;
-function runHtml(run) {
-  return `<div class="chat-run ${run.user ? 'from-user' : 'from-bot'}">${run.label}${run.items.join('')}</div>`;
-}
 function failedHtml(cur) {
   return (outbox.get(cur.key) || []).filter(item => !item.sending && !item.editing).map(({ body, files, reply, error }) => {
     const id = esc(body.clientId), disabled = emptyGroup(cur) ? ' disabled' : '';
@@ -1564,7 +1627,7 @@ setInterval(() => {
 function swapLiveText(row, text) {
   const span = row?.querySelector(':scope > .chat-live-text'), shimmer = span?.querySelector('.text-shimmer');
   if (!span || !shimmer || shimmer.querySelector('.text-shimmer__text')?.textContent === text) return !!span;
-  setShimmerText(shimmer, text); span.classList.remove('new'); void span.offsetWidth; span.classList.add('new'); // both shimmer layers change together
+  redrawRow(row); setShimmerText(shimmer, text); span.classList.remove('new'); void span.offsetWidth; span.classList.add('new'); // both shimmer layers change together
   return true;
 }
 /** Changes the live sentence in place, so the line does not flicker on every update. */
@@ -1626,7 +1689,7 @@ const focusables = root => [...root.querySelectorAll(FOCUSABLE)].filter(canFocus
 const SPOT_ATTRS = ['data-message-id', 'data-focus-key'];
 const SPOT_BLOCK = SPOT_ATTRS.map(name => `[${name}]`).join(', ');
 const spotBlock = (root, spot) => root.querySelectorAll(`[${spot.attr}="${CSS.escape(spot.key)}"]`)[Math.max(spot.nth, 0)];
-/** Where the focus sits in the feed, by block rather than by element: every render builds new elements, so the focused
+/** Where the focus sits in the feed, by block rather than by element: a row that changed is built anew, so the focused
  *  bubble, card button or "Load older messages" would otherwise be gone and the focus fall to the page (keyboard users
  *  then start again at the sidebar). `visible`: a keyboard focus (:focus-visible), the only one that may move on to
  *  another control or into the message box; a tap or click that focused a button never opens the screen keyboard. */
@@ -1661,6 +1724,7 @@ function disableCard(entry, selector = 'button, input') {
   const spot = (column && controls.includes(active) && entrySpot(column, active)) || null;
   if (spot) lostSpot = spot;
   controls.forEach(control => { control.disabled = true; });
+  redrawRow(entry);
   return { controls, spot };
 }
 /** Puts the focus back on its spot (see focusSpot) when it fell to the page; a focus the user moved elsewhere stays.
@@ -1700,12 +1764,13 @@ function focusBack(spot) {
   lostSpot = null;
   if (spot) placeFocus($('#chatColumn'), spot, { again: true });
 }
+const isTyped = element => element.value !== element.defaultValue.replace(/\r\n?/g, '\n');
 /** Keeps typed values of card inputs (secure form, free answer, draft edit) and the focus across re-renders. */
 function snapshot(root) {
   const values = new Map();
   root.querySelectorAll('[data-keep]').forEach(element => {
     // A draft field nobody typed into follows the server: kept, an old window would put old text back and send it.
-    if (element.dataset.df && element.value === element.defaultValue.replace(/\r\n?/g, '\n')) return;
+    if (element.dataset.df && !isTyped(element)) return;
     values.set(element.dataset.keep, element.value);
   });
   const active = document.activeElement, focused = active?.closest?.('#chatColumn [data-keep]');
@@ -1713,7 +1778,22 @@ function snapshot(root) {
   const lost = !active || active === document.body || !!active.disabled;
   const spot = (lost && lostSpot) || focusSpot(root, active);
   lostSpot = null;
-  return { values, focus: focused?.dataset.keep, start: focused?.selectionStart, end: focused?.selectionEnd, spot };
+  return { values, focus: focused?.dataset.keep, start: focused?.selectionStart, end: focused?.selectionEnd, spot, sideways: sidewaysSpots(root) };
+}
+// What the user scrolled sideways inside a message (a wide table, the hours of the weather, a code block) stays there when the
+// feed is drawn anew: the message, the element's first class and which one of them in that message it is.
+const scrolledSideways = new Set();
+const sidewaysIn = (root, id, kind) => [...root.querySelectorAll(`[data-message-id="${CSS.escape(id)}"] ${kind}`)];
+function sidewaysSpots(root) {
+  const spots = [];
+  for (const el of scrolledSideways) {
+    const id = el.scrollLeft && root.contains(el) && el.closest('[data-message-id]')?.dataset.messageId;
+    if (!id) continue;
+    const kind = el.classList[0] ? `.${CSS.escape(el.classList[0])}` : el.localName;
+    spots.push({ id, kind, index: sidewaysIn(root, id, kind).indexOf(el), left: el.scrollLeft });
+  }
+  scrolledSideways.clear();
+  return spots;
 }
 // Menus that open on a button in the feed: the arrow beside "Senden" of a mail draft, a handoff line to several Orbis.
 const FEED_MENU_BUTTONS = '[data-draft-menu], [data-handoff-pair]';
@@ -1736,23 +1816,32 @@ function keepFeedMenu(column, menu, same) {
   if (!menu.anchor.isConnected) closeMenuAt(menu.anchor);
   return null;
 }
-function fitMailText(root) {
+function fitMailText(areas) {
+  if (!areas.length) return;
   // Measuring collapses the field for a moment; keep the feed where it was, or it jumps up.
   const feed = $('#chatFeed'), top = feed?.scrollTop;
-  root.querySelectorAll('textarea.chat-mailtext').forEach(area => { area.style.height = 'auto'; area.style.height = `${area.scrollHeight}px`; });
+  areas.forEach(area => { area.style.height = 'auto'; area.style.height = `${area.scrollHeight}px`; });
   if (feed && feed.scrollTop !== top) feed.scrollTop = top;
 }
-function restore(root, state) {
-  root.querySelectorAll('[data-keep]').forEach(element => {
+/** `find`: what is new in the column by selector (render). Rows that stayed have their values and the focus still. */
+let fittedWidth = 0; // the width the letters of the drafts were last fitted to
+function restore(root, state, find) {
+  for (const { id, kind, index, left } of state.sideways || []) {
+    const el = sidewaysIn(root, id, kind)[index];
+    if (el) { el.scrollLeft = left; scrolledSideways.add(el); }
+  }
+  find('[data-keep]').forEach(element => {
     if (state.values.has(element.dataset.keep)) element.value = state.values.get(element.dataset.keep);
     if (element.dataset.keep === state.focus) {
       element.focus({ preventScroll: true });
       try { element.setSelectionRange(state.start, state.end); } catch {}
     }
   });
-  root.querySelectorAll('[data-pay="number"]').forEach(updatePayScheme);
-  fitMailText(root);
-  requestAnimationFrame(() => fitMailText(root));
+  find('[data-pay="number"]').forEach(updatePayScheme);
+  const same = fittedWidth === root.clientWidth, areas = same ? find('textarea.chat-mailtext') : [...root.querySelectorAll('textarea.chat-mailtext')];
+  fittedWidth = root.clientWidth;
+  fitMailText(areas);
+  if (areas.length) requestAnimationFrame(() => fitMailText(areas));
 }
 // While the user reads further up, the message at the top edge of the feed keeps its place when something above it
 // changes size later: a picture that finishes loading (loading="lazy", 0 px until then), an older page, a card that
@@ -1836,8 +1925,8 @@ function showFoot(feed) {
   if (hidden < 1) return;
   layoutChanged(); feed.scrollTop += hidden; noteReading(feed, $('#chatColumn'), activeKey);
 }
-/** A click lands on the nearest element shared by its press and its release. Every render builds the column anew, so a
- *  render between the two (an Orbi streaming, any store update) took the pressed button away and the release clicked
+/** A click lands on the nearest element shared by its press and its release. A render between the two (an Orbi
+ *  streaming, any store update) that builds the pressed card anew would take the button away and the release would click
  *  nothing. While the primary button is held inside the column, renders wait; the one render they add up to runs once the
  *  click has had its turn. A render the click itself asks for (a card that closes, a pay choice) runs at once and takes the
  *  waiting one with it. */
@@ -1884,6 +1973,25 @@ for (const type of ['pointerup', 'pointercancel', 'dragend']) window.addEventLis
 window.addEventListener('blur', event => { if (event.target === window) releasePress(); }); // the window, not a field losing focus
 document.addEventListener('visibilitychange', releasePress);
 
+/** A chat that stays open for days keeps its last page: every message in it costs time with each change. What goes is
+ *  further up, "Load older messages" brings it back. Only at the end of the chat, and never what is in use there. */
+const SHOWN_MAX = PAGE + 100;
+const quoted = new Map(); // chat key and message id -> a message that went while an answer below still quotes it
+let jumping = false; // on the way to an older message (focusMessage)
+function trimChat(key, column) {
+  const map = mapFor(key);
+  if (!loaded.has(key) || !map || map.size <= SHOWN_MAX || loadingOlder || jumping || unreadPill?.gliding || freshTap()) return;
+  const marked = getSelection();
+  if (!marked.isCollapsed && marked.containsNode(column, true)) return;
+  const inUse = [...[...column.querySelectorAll('[data-keep]')].filter(isTyped), ...column.querySelectorAll('.chat-player.playing')];
+  const cut = Math.min([...map.keys()].filter(Number.isFinite).sort((a, b) => b - a)[PAGE - 1], ...inUse.map(el => Number(el.closest('[data-message-id]')?.dataset.messageId) || Infinity));
+  const gone = new Map([...map].filter(([id]) => id < cut));
+  if (!gone.size) return;
+  for (const id of gone.keys()) map.delete(id);
+  for (const { replyTo } of map.values()) if (gone.has(Number(replyTo))) quoted.set(`${key}:${replyTo}`, gone.get(Number(replyTo)));
+  hasMore.set(key, true); olderErrors.delete(key);
+}
+
 function render(options = {}) {
   if (pressHeld) { heldRender = mergeRender(heldRender, options); return; }
   if (heldRender) { options = mergeRender(heldRender, options); heldRender = null; }
@@ -1906,48 +2014,56 @@ function render(options = {}) {
   if (holdSpot) noteReading(feed, column, cur.key); // the spot in the feed that is shown now, before it is rebuilt
   stopThumbnails?.();
   stopThumbnails = null;
-  const savedThumbs = new Map((same ? [...column.querySelectorAll('.fp-thumb[data-ready]')] : []).map(el => [el.dataset.thumbnail, el]));
   const kept = same ? snapshot(column) : { values: new Map() };
   const menuSpot = feedMenuSpot(column); // a menu open on a button in the feed (see keepFeedMenu)
-  const players = new Map((same ? [...column.querySelectorAll('[data-player]')] : []).map(el => [el.dataset.player, el])); // a playing video keeps playing
   // A card that was just answered, allowed, sent or saved shrinks to its short form smoothly, and its tick pops.
   const openCards = new Map();
   if (same) for (const el of column.querySelectorAll(CARDS)) { const state = stateOf(el); if (state !== 'done') openCards.set(el.dataset.messageId, { state, height: el.offsetHeight }); }
-  const leaving = same && loaded.has(cur.key) && !reducedMotion() ? [...column.querySelectorAll('.chat-live')].map(el => ({ id: el.dataset.live, ghost: ghostOf(ghost(el, column)) })) : []; // the live line fades out instead of vanishing
+  const leaving = same && loaded.has(cur.key) && !reducedMotion() ? [...column.querySelectorAll('.chat-live[data-live]')].map(el => ({ id: el.dataset.live, ghost: ghostOf(ghost(el, column)) })) : []; // the live line fades out instead of vanishing
   liveSwap = leaving.length > 0;
-  closeMessageMenu();
+  if (!same) closeMessageMenu(); // in the same chat the menu of a message stays through a redraw, see below
   unreadPill?.chat(cur?.key || '');
-  if (!cur) { column.innerHTML = noChats() ? emptyHtml() : `<div class="chat-loading" role="status">${loadingRing(14)}${loadingChatsText()}</div>`; keepFeedMenu(column, menuSpot, false); activeKey = shownKey = ''; delete column.dataset.chatKey; cartPill?.sync(); renderHeader(); renderComposer(); mountAll(column); return; }
+  if (!cur) { drawRows(column, [noChats() ? emptyHtml() : `<div class="chat-loading" role="status">${loadingRing(14)}${loadingChatsText()}</div>`], true); keepFeedMenu(column, menuSpot, false); activeKey = shownKey = ''; delete column.dataset.chatKey; cartPill?.sync(); renderHeader(); renderComposer(); mountAll(column); return; }
   if (activeKey !== cur.key) activeKey = cur.key;
   shownKey = cur.key;
   column.dataset.chatKey = cur.key; // the chat of the cards in it (blocks.js chatOf)
+  if (stick && !options.atTop && !options.preserveOlder) trimChat(cur.key, column);
   const list = listFor(cur.key), failed = failedHtml(cur);
-  if (loadErrors.has(cur.key)) column.innerHTML = loadErrorHtml(loadErrors.get(cur.key)) + failed;
-  else if (!loaded.has(cur.key)) column.innerHTML = `<div class="chat-loading" role="status">${loadingRing(14)}${t('Lade Chat …', 'Loading chat …')}</div>${failed}`;
-  else if (!list.length && !failed) column.innerHTML = helloHtml(cur);
-  else { const liveLine = liveHtml(cur); column.innerHTML = `${hasMore.get(cur.key) ? `<button type="button" class="chat-load-more" data-load-more>${olderErrors.has(cur.key) ? t('Nicht geladen · Erneut versuchen', 'Not loaded · Try again') : t('Ältere Nachrichten laden', 'Load older messages')}</button>` : ''}${blocksFor(list, cur).join('')}${failed}${liveLine}${failed ? '' : firstStepsHtml(cur, list, liveLine)}`; }
-  column.querySelectorAll('[data-player]').forEach(el => { const old = players.get(el.dataset.player); if (old && old !== el) el.replaceWith(old); });
+  let parts;
+  if (loadErrors.has(cur.key)) parts = [loadErrorHtml(loadErrors.get(cur.key)), failed];
+  else if (!loaded.has(cur.key)) parts = [`<div class="chat-loading" role="status">${loadingRing(14)}${t('Lade Chat …', 'Loading chat …')}</div>`, failed];
+  else if (!list.length && !failed) parts = [helloHtml(cur)];
+  else { const liveLine = liveHtml(cur); parts = [hasMore.get(cur.key) ? `<button type="button" class="chat-load-more" data-load-more>${olderErrors.has(cur.key) ? t('Nicht geladen · Erneut versuchen', 'Not loaded · Try again') : t('Ältere Nachrichten laden', 'Load older messages')}</button>` : '', ...blocksFor(list, cur), failed, liveLine, failed ? '' : firstStepsHtml(cur, list, liveLine)]; }
+  const { added, removed } = drawRows(column, parts.filter(Boolean), !same);
+  // A menu goes with its message, and one opened on a button of its row goes with that button.
+  if (messageMenu && (!messageById(messageMenu.message) || messageMenu.button && !messageMenu.button.isConnected)) closeMessageMenu();
+  const find = (selector, nodes = added) => nodes.flatMap(node => [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]);
+  // A playing video keeps playing, a drawn thumbnail stays, also when their row was built anew.
+  const players = new Map(find('[data-player]', removed).map(el => [el.dataset.player, el]));
+  // One that did not load is not kept: the new one asks for its file again.
+  find('[data-player]').forEach(el => { const old = players.get(el.dataset.player); if (old && !old.querySelector('video, audio')?.error) { el.replaceWith(old); players.delete(el.dataset.player); } });
   loadSnippets(column); wirePlayers(column);
   if (column.querySelector('.fp-thumb')) {
-    for (const el of column.querySelectorAll('.fp-thumb')) {
+    const savedThumbs = new Map(find('.fp-thumb[data-ready]', removed).map(el => [el.dataset.thumbnail, el]));
+    for (const el of find('.fp-thumb')) {
       const old = savedThumbs.get(el.dataset.thumbnail);
       if (old) { el.replaceWith(old); savedThumbs.delete(el.dataset.thumbnail); }
     }
     stopThumbnails = observeFileThumbnails(column, list.flatMap(message => message.attachments || []), { native: hasNative() ? { invoke: nativeInvoke } : null });
   }
-  column.querySelectorAll('[data-entry-age]').forEach(el => { el.style.animationDelay = `-${el.dataset.entryAge}ms`; });
-  column.querySelectorAll('[data-new-age]').forEach(el => { el.style.setProperty('--age', `${el.dataset.newAge}ms`); });
-  for (const el of column.querySelectorAll('.chat-details:not([data-bc])')) { // the batch card keeps its own, per item
+  find('[data-entry-age]').forEach(el => { el.style.animationDelay = `-${el.dataset.entryAge}ms`; });
+  find('[data-new-age]').forEach(el => { el.style.setProperty('--age', `${el.dataset.newAge}ms`); });
+  for (const el of find('.chat-details:not([data-bc])')) { // the batch card keeps its own, per item
     const open = detailsOpen.get(detailsKey(el));
     if (open !== undefined) el.open = open;
   }
   loadCart(cur); cartPill?.sync();
-  hydrateBlocks(column, id => messageById(id)?.card); // block cards: data-c, data-l, data-r, data-w → custom properties (the CSP blocks style="")
+  for (const node of added) hydrateBlocks(node, id => messageById(id)?.card); // block cards: data-c, data-l, data-r, data-w → custom properties (the CSP blocks style="")
   for (const [id, at] of animated) if (Date.now() - at >= ms(NEW_MS)) animated.delete(id);
   seen.set(cur.key, stick);
   const placeMenu = keepFeedMenu(column, menuSpot, same);
-  restore(column, kept);
-  if (!reducedMotion()) column.querySelectorAll(CARDS).forEach(el => {
+  restore(column, kept, find);
+  if (!reducedMotion()) find(CARDS).forEach(el => {
     const id = el.dataset.messageId, before = openCards.get(id), state = stateOf(el);
     if (state === 'open') return;
     if (before && before.state !== state) collapsing.set(id, { what: before.height, at: Date.now() });
@@ -1988,7 +2104,7 @@ function render(options = {}) {
   placeMenu?.();
   requestAnimationFrame(() => { if (activeKey === cur.key) place(true); placeMenu?.(); });
 }
-/** The chat is rebuilt as a whole on every change, so a live region around it would read the whole history again.
+/** Cards and lines are drawn anew when they change, so a live region around the chat would read them again.
  *  Instead one small status line says each new Orbi message once, after the message has settled. */
 const announced = new Map();
 function announceNew(key, list) {
@@ -2032,7 +2148,7 @@ async function activate() {
   const switching = !!activeKey && activeKey !== cur?.key;
   column._chatEntrance?.cancel();
   const enter = () => { if (switching && !reducedMotion()) fadeInChat(column); };
-  closePops(); closeMessageMenu(); $('#chatMentions').hidden = true;
+  closePops(); closeMessageMenu(); hideMentions();
   if (!cur) { activeKey = ''; $('#chatInput').value = ''; resizeInput(); render({ bottom: true }); return; }
   loadChatMissions(cur.key);
   if (activeKey !== cur.key && !cartOf(cur.key)) cartAsked.delete(cur.key);
@@ -2043,6 +2159,7 @@ async function activate() {
     if (cur.chat.unread && chatInView()) api(`${cur.type === 'group' ? 'groups' : 'bots'}/${cur.chat.id}/read`, 'POST', {}, true).catch(() => {});
   } else render();
   if (loaded.has(cur.key)) return; // render() faded it in
+  const resyncs = resyncSequence;
   try {
     const list = await api(messagesPath(cur), 'GET', undefined, true);
     if (seq !== loadSequence || activeKey !== cur.key) return;
@@ -2053,6 +2170,8 @@ async function activate() {
     seen.set(cur.key, true); render({ bottom: true });
     enter();
     watchConnectCards();
+    // A resync came while the list was on its way: what was said before the live stream opened may be in neither.
+    if (resyncs !== resyncSequence) resyncChat();
   } catch (error) {
     if (seq !== loadSequence || activeKey !== cur.key) return;
     // Kept apart from `loaded`, so the next render (any store update) still shows the error and its retry button.
@@ -2077,7 +2196,7 @@ async function loadOlder() {
   $('#chatFeed')?.setAttribute('aria-busy', 'true');
   const more = $('#chatColumn [data-load-more]');
   // aria-disabled, not disabled: a disabled button drops the focus to the page (loadingOlder already blocks a second load).
-  if (more) { more.setAttribute('aria-disabled', 'true'); more.innerHTML = `${loadingRing(12)}${t('Wird geladen …', 'Loading …')}`; }
+  if (more) { redrawRow(more); more.setAttribute('aria-disabled', 'true'); more.innerHTML = `${loadingRing(12)}${t('Wird geladen …', 'Loading …')}`; }
   // Pressed with the keyboard, the view stays at the top with the button, so its focus ring stays in sight; a click or a
   // scroll keeps the messages that were on screen in place.
   const keyboard = !!more && more === document.activeElement && more.matches(':focus-visible');
@@ -2105,12 +2224,13 @@ function upsert(message, type, animate = false) {
   if (animate && !known && key === activeKey) animated.set(`${key}:${message.id}`, Date.now());
   if (key === activeKey && loaded.has(key)) { render({ bottom: isUser(message, type) || (arrival && following === key), smooth: animate }); if (arrival) unreadPill?.arrived(key, message.id, message.role === 'reply' ? message.handoff?.id ?? null : null); }
 }
-function clearMessages(type, id) {
+/** `kept`: the messages the server did not clear (the cards of open orders). */
+function clearMessages(type, id, kept = []) {
   if (!type || !id) return;
   const key = keyOf(type, id);
   for (const message of messages.get(key)?.values() || []) { ccOpened.delete(String(message.id)); bccOpened.delete(String(message.id)); }
   for (const kept of [...detailsOpen.keys()]) if (kept.startsWith(`${key}:`)) detailsOpen.delete(kept);
-  messages.set(key, new Map()); loaded.add(key); hasMore.delete(key); loadErrors.delete(key); olderErrors.delete(key);
+  messages.set(key, new Map(kept.map(message => [message.id, message]))); loaded.add(key); hasMore.delete(key); loadErrors.delete(key); olderErrors.delete(key);
   reveal.queue = reveal.queue.filter(event => !(event.message && (type === 'group' ? event.message.groupId : event.message.botId) === id));
   for (const item of outbox.get(key) || []) forgetSend(item.body.clientId);
   outbox.delete(key);
@@ -2118,7 +2238,7 @@ function clearMessages(type, id) {
   attachments.delete(key); replies.delete(key); setDraft(key, '');
   if (key === activeKey) {
     ++loadSequence; // invalidate a still-pending first page, including its error path
-    closeMessageMenu(); $('#chatMentions').hidden = true; $('#chatError').hidden = true;
+    closeMessageMenu(); hideMentions(); $('#chatError').hidden = true;
     $('#chatInput').value = ''; resizeInput(); render({ bottom: true });
   }
 }
@@ -2154,13 +2274,18 @@ async function loadBackTo(cur, id) {
     return false;
   } finally { loadingOlder = false; }
 }
+/** Lights a message up for a moment. */
+function flash(el) { el?.classList.add('flash'); setTimeout(() => el?.classList.remove('flash'), 1300); }
 /** Jumps to a message of a chat (a search hit, a quote): loads back to it first. */
 async function focusMessage(message) {
   if (!message) return;
   const type = message.groupId ? 'group' : 'bot', id = message.groupId || message.botId, key = keyOf(type, id);
   for (let attempt = 0; attempt < 40 && !(activeKey === key && loaded.has(key)); attempt++) await new Promise(resolve => setTimeout(resolve, 50));
-  if (activeKey !== key || !await loadBackTo(current(), message.id)) return;
+  if (activeKey !== key) return;
+  jumping = true;
+  if (!await loadBackTo(current(), message.id)) { jumping = false; return; }
   requestAnimationFrame(() => {
+    jumping = false;
     if (activeKey !== key) return;
     const known = mapFor(key)?.get(message.id);
     const entry = rowOf($('#chatColumn'), message.id, known?.handoff?.id ?? message.handoff?.id);
@@ -2168,7 +2293,7 @@ async function focusMessage(message) {
     if (!entry) return toast(known ? t('Die Nachricht ist im Chat nicht zu sehen.', 'That message is not visible in the chat.') : t('Die Nachricht ist nicht mehr da.', 'That message is gone.'), true);
     seen.set(activeKey, false); reading = null; tapped = null; // jumping to a found message must not snap back down (nor back to the old spot)
     entry.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
-    (entry.querySelector('.chat-bubble') || entry).classList.add('flash');
+    flash(entry.querySelector('.chat-bubble') || entry);
   });
 }
 
@@ -2185,7 +2310,8 @@ async function addFiles(fileList, cur = current()) {
     if (attachments.get(cur.key) !== list) return;
     const item = { localId: crypto.randomUUID(), name: file.name, mediaType: file.type || 'application/octet-stream', size: file.size, uploading: true };
     if (/^(image|video)\//.test(file.type) && file.size <= MAX_FILE) previews.set(item.localId, URL.createObjectURL(file)); // the HeroUI thumbnail
-    if (file.size > MAX_FILE) { item.uploading = false; item.error = t('Die Datei ist größer als 25 MB.', 'The file is larger than 25 MB.'); list.push(item); renderAttachments(); continue; }
+    const refused = file.size > MAX_FILE ? t('Die Datei ist größer als 25 MB.', 'The file is larger than 25 MB.') : !file.size ? t('Die Datei ist leer.', 'The file is empty.') : '';
+    if (refused) { item.uploading = false; item.error = refused; list.push(item); renderAttachments(); continue; }
     const controller = new AbortController(); item.controller = controller; list.push(item); renderAttachments(); renderComposer();
     try {
       const response = await fetch(`/api/bots/${owner}/attachments?name=${encodeURIComponent(file.name)}`, {
@@ -2215,7 +2341,7 @@ async function addFolder(folder, cur = current()) {
   const checked = prepareFolder(folder);
   if (checked.error) return toast(checked.error, true);
   const left = checked.skipped + checked.tooBig;
-  if (left) toast(t(`${left} ${left === 1 ? 'Eintrag wurde' : 'Einträge wurden'} nicht mitgeschickt (Dateien oder ganze Ordner: versteckt, ein Build-Ordner oder über 25 MB).`, `${left} ${left === 1 ? 'item was' : 'items were'} not sent (files or whole folders: hidden, a build folder or over 25 MB).`));
+  if (left) toast(t(`${left} ${left === 1 ? 'Eintrag wurde' : 'Einträge wurden'} nicht mitgeschickt (Dateien oder ganze Ordner: versteckt, ein Build-Ordner, nicht lesbar oder über 25 MB).`, `${left} ${left === 1 ? 'item was' : 'items were'} not sent (files or whole folders: hidden, a build folder, not readable or over 25 MB).`));
   attachments.set(cur.key, list);
   const controller = new AbortController(), { signal } = controller;
   const item = { localId: crypto.randomUUID(), name: folder.name, mediaType: FOLDER_TYPE, size: checked.size, files: checked.entries.length, uploading: true, controller, owner };
@@ -2356,6 +2482,8 @@ async function deliver(cur, item) {
   removeSend(key, item);
   upsert(message, cur.type, true);
 }
+/** How long after "Anhalten" the state is read again. */
+const STOP_CHECK_MS = 1500;
 async function sendCurrent(event) {
   event?.preventDefault();
   const cur = current(); if (!cur || emptyGroup(cur)) return;
@@ -2364,7 +2492,8 @@ async function sendCurrent(event) {
   if (files.some(file => file.error || !file.id)) return toast(t('Entferne zuerst die Dateien, die nicht hochgeladen wurden.', 'First remove the files that failed to upload.'), true);
   if (!text && !files.length) {
     // Only the round button stops the Orbi; Enter on an empty field does nothing.
-    if (event?.submitter?.id === 'chatSend' && stoppable(cur)) await act(api(`${cur.type === 'group' ? 'groups' : 'bots'}/${cur.chat.id}/stop`, 'POST', {}, true)).catch(() => {});
+    // An event can get lost: once the run had time to end, ask how things stand.
+    if (event?.submitter?.id === 'chatSend' && stoppable(cur)) await act(api(`${cur.type === 'group' ? 'groups' : 'bots'}/${cur.chat.id}/stop`, 'POST', {}, true)).then(() => setTimeout(resync, STOP_CHECK_MS), () => {});
     return;
   }
   const reply = replies.get(cur.key), edit = editingSend(cur.key);
@@ -2415,19 +2544,27 @@ function mentionState() {
   if (!match) return null;
   return { start: before.length - match[2].length - 1, query: match[2].toLowerCase() };
 }
+function hideMentions() { $('#chatMentions').hidden = true; $('#chatInput').removeAttribute('aria-activedescendant'); }
+/** The row Enter takes: marked, in sight, and named to a screen reader (the focus itself stays in the message box). */
+function markMention(row) {
+  for (const other of $('#chatMentions').querySelectorAll('[data-mention]')) { other.classList.toggle('on', other === row); other.setAttribute('aria-selected', String(other === row)); }
+  if (row) { $('#chatInput').setAttribute('aria-activedescendant', row.id); row.scrollIntoView({ block: 'nearest' }); }
+  else $('#chatInput').removeAttribute('aria-activedescendant');
+}
 function renderMentions() {
-  const at = mentionState(), box = $('#chatMentions'); if (!at) { box.hidden = true; return; }
+  const at = mentionState(), box = $('#chatMentions'); if (!at) { hideMentions(); return; }
   const cur = current();
   loadConnectedPlugins();
   const pool = cur.type === 'group' ? cur.chat.members.map(botById) : store.get().bots.filter(bot => bot.id !== cur.chat.id);
   const bots = pool.filter(bot => bot?.name.toLowerCase().includes(at.query)).slice(0, 12);
   const plugins = connectedPlugins.list.filter(plugin => plugin.name.toLowerCase().includes(at.query)).slice(0, 6);
   const logo = plugin => brandLogo(plugin.slug, 16) || (plugin.logoUrl && /^https:\/\//i.test(plugin.logoUrl) ? `<img src="${esc(plugin.logoUrl)}" alt="" referrerpolicy="no-referrer">` : svg('plug', 16));
-  box.innerHTML = (bots.length ? `<small>Orbis</small>${bots.map(bot => `<button type="button" data-mention="${esc(bot.name)}">${orbOf(bot, 18)}<span>${esc(bot.name)}</span></button>`).join('')}` : '')
-    + (plugins.length ? `<small>Plugins</small>${plugins.map(plugin => `<button type="button" data-mention="${esc(plugin.name)}">${logo(plugin)}<span>${esc(plugin.name)}</span></button>`).join('')}` : '')
+  box.innerHTML = (bots.length ? `<small role="presentation">Orbis</small>${bots.map(bot => `<button type="button" role="option" data-mention="${esc(bot.name)}">${orbOf(bot, 18)}<span>${esc(bot.name)}</span></button>`).join('')}` : '')
+    + (plugins.length ? `<small role="presentation">Plugins</small>${plugins.map(plugin => `<button type="button" role="option" data-mention="${esc(plugin.name)}">${logo(plugin)}<span>${esc(plugin.name)}</span></button>`).join('')}` : '')
     || `<span>${t('Kein Orbi gefunden.', 'No Orbi found.')}</span>`;
-  box.querySelector('[data-mention]')?.classList.add('on');
+  box.querySelectorAll('[data-mention]').forEach((row, index) => { row.id = `chatMention${index}`; });
   box.hidden = false;
+  markMention(box.querySelector('[data-mention]'));
   mountAll(box);
   box.querySelectorAll('[data-mention]').forEach(button => { button.onmousedown = event => { event.preventDefault(); chooseMention(button.dataset.mention); }; });
 }
@@ -2435,20 +2572,20 @@ function chooseMention(name) {
   const at = mentionState(), input = $('#chatInput'); if (!at) return;
   input.value = `${input.value.slice(0, at.start)}@${name} ${input.value.slice(input.selectionStart)}`;
   const position = at.start + name.length + 2; input.focus(); input.setSelectionRange(position, position);
-  setDraft(activeKey, input.value); $('#chatMentions').hidden = true; renderMarked(); renderComposer();
+  setDraft(activeKey, input.value); hideMentions(); renderMarked(); renderComposer();
 }
 function inputKeydown(event) {
   const box = $('#chatMentions');
   if (!box.hidden && box.querySelector('[data-mention]')) {
     const buttons = [...box.querySelectorAll('[data-mention]')], active = box.querySelector('.on') || buttons[0], index = buttons.indexOf(active);
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault(); buttons.forEach(button => button.classList.remove('on'));
-      buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length].classList.add('on'); return;
+      event.preventDefault();
+      markMention(buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]); return;
     }
-    if ((event.key === 'Enter' || event.key === 'Tab') && !event.isComposing) { event.preventDefault(); chooseMention(active.dataset.mention); return; }
-    if (event.key === 'Escape') { event.preventDefault(); box.hidden = true; return; }
+    if ((event.key === 'Enter' || event.key === 'Tab') && !composing(event)) { event.preventDefault(); chooseMention(active.dataset.mention); return; }
+    if (event.key === 'Escape') { event.preventDefault(); hideMentions(); return; }
   }
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('#chatForm').requestSubmit(); }
+  if (event.key === 'Enter' && !event.shiftKey && !composing(event)) { event.preventDefault(); $('#chatForm').requestSubmit(); }
 }
 
 /** Dictation: the input bar turns into a voice bubble (live level, time, discard, done), then a
@@ -2571,7 +2708,7 @@ function openMessageMenu(id, anchor, { reactionsOnly = false } = {}) {
     onClose: () => { nav.destroy(); entry.el.removeAttribute('id'); if (messageMenu === entry) messageMenu = null; release(); },
   });
   entry.el.id = 'chatMessageMenu';
-  messageMenu = entry;
+  messageMenu = Object.assign(entry, { message: id, button: anchor instanceof Element ? anchor : null });
   const action = async item => {
     if (item.dataset.menuReaction) { closeMessageMenu(true); await react(message, item.dataset.menuReaction); return; }
     if (item.hasAttribute('data-more-emoji')) { // "+" swaps the menu for the full HeroUI Emoji Picker at the same spot
@@ -2584,7 +2721,7 @@ function openMessageMenu(id, anchor, { reactionsOnly = false } = {}) {
     else if (kind === 'copy') {
       // The menu is closed by now: the bubble flashes once on success, a failure shows in the composer.
       const copied = await copyText(message.text || message.card?.question || message.card?.text || '');
-      if (copied) { const bubble = $(`#chatColumn [data-message-id="${message.id}"]`); const target = bubble?.querySelector('.chat-bubble') || bubble; target?.classList.add('flash'); setTimeout(() => target?.classList.remove('flash'), 1300); }
+      if (copied) { const bubble = $(`#chatColumn [data-message-id="${message.id}"]`); flash(bubble?.querySelector('.chat-bubble') || bubble); }
       else chatError(t('Kopieren hat nicht geklappt.', 'Copying did not work.'));
     } else if (kind === 'info') openInfo(message);
   };
@@ -2781,8 +2918,7 @@ async function feedClick(event) {
   const errorFix = event.target.closest('[data-error-fix]')?.dataset.errorFix;
   if (errorFix) {
     const open = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail, cancelable: true }));
-    if (errorFix === 'login') open('orbit:open-settings', { page: 'programs' });
-    else if (errorFix === 'computer') open('orbit:open-settings', { page: 'workspace' });
+    if (errorFix === 'login') { speak(null); open('orbit:open-settings', { page: 'programs' }); }
     else if (errorFix === 'model') setTimeout(() => $('#chatModel')?.click()); // the model is chosen in the chat bar's picker; one tick later so the picker's outside-click close does not take this same click
     else if (errorFix === 'retry' && message) await retryFailed(message, entry);
     return;
@@ -2791,7 +2927,7 @@ async function feedClick(event) {
   if (entry.dataset.questionGroup) { questionGroupClick(event, entry, message); return; }
   if (event.target.closest('[data-close-card]')) { closeCard(message.id); render(); return; }
   const signIn = event.target.closest('[data-sign-in]')?.dataset.signIn;
-  if (signIn) { if (await openLogin(signIn)) { toast(t(`${HARNESS_LABELS[signIn]} ist angemeldet`, `${HARNESS_LABELS[signIn]} is signed in`)); closeCard(message.id); render(); } return; }
+  if (signIn) { speak(null); if (await openLogin(signIn)) { toast(t(`${HARNESS_LABELS[signIn]} ist angemeldet`, `${HARNESS_LABELS[signIn]} is signed in`)); closeCard(message.id); render(); } return; }
   const connect = event.target.closest('[data-connect]');
   if (connect) {
     if (connect.dataset.connect === 'later') { closeCard(message.id); render(); }
@@ -2799,7 +2935,8 @@ async function feedClick(event) {
     else if (!message.card.manual) { connectOpened.set(message.id, Date.now()); setTimeout(() => { render(); watchConnectCards(); }, 0); }
     return;
   }
-  const option = event.target.closest('[data-option]');
+  // The radios and ticks of a batch card carry data-option too (core/batch-card.js): they are that card's own.
+  const option = event.target.closest('[data-option]:not([data-bc])');
   if (option) {
     option.classList.add('chosen');
     const { spot } = disableCard(entry, 'button');
@@ -2811,13 +2948,13 @@ async function feedClick(event) {
     } catch (error) { if (error.code === 'client_id_reused') answerKeys.delete(scope); render(); focusBack(spot); }
     return;
   }
-  if (event.target.closest('[data-screen]')) { nav.setPanel('computer'); setTimeout(() => $('#takeoverBtn:not([hidden])')?.click(), 60); return; }
+  if (event.target.closest('[data-screen]')) { speak(null); nav.setPanel('computer'); setTimeout(() => $('#takeoverBtn:not([hidden])')?.click(), 60); return; }
   if (event.target.closest('[data-pay-self]')) { paySelf(message); return; } // the link itself opens the shop
   const payCancel = event.target.closest('[data-pay-cancel]');
   if (payCancel && message.card?.orderId) {
     // The order waits for the payment: cancelling ends it, the Orbi learns it from the order state.
     const key = String(message.id);
-    payCancel.disabled = true;
+    payCancel.disabled = true; redrawRow(entry);
     try { await api(`orders/${encodeURIComponent(message.card.orderId)}/cancel`, 'POST', {}, true); payErrors.delete(key); }
     catch (error) { payErrors.set(key, germanError(error, t('Abbrechen hat nicht geklappt.', 'Cancelling did not work.'))); payCancel.disabled = false; render(); }
     return;
@@ -2845,7 +2982,7 @@ async function feedClick(event) {
       // An answer to a mail has only its text to edit; the rest goes back as the server wrote it.
       const reply = !!message.card.inReplyTo;
       // A hidden (empty) Bcc row keeps the card's own list.
-      const list = key => { const field = entry.querySelector(`[data-df="${key}"]`); return reply || !field ? message.card[key] || [] : field.value.split(/[,;]/).map(item => item.trim()).filter(Boolean); };
+      const list = key => { const field = entry.querySelector(`[data-df="${key}"]`); return reply || !field ? message.card[key] || [] : recipientsOf(field.value, message.card[key]); };
       const value = key => { const field = entry.querySelector(`[data-df="${key}"]`); return reply && key !== 'body' || !field ? message.card[key] || '' : field.value.trim(); };
       const fields = { channel: message.card.channel, recipients: list('recipients'), cc: list('cc'), bcc: list('bcc'), subject: value('subject'), body: value('body') };
       await draftRequest(message, entry, async () => {
@@ -2935,9 +3072,16 @@ function pickDraftFiles(message) {
 async function editDraftFiles(message, ids) {
   try { upsert(await act(api(`drafts/${message.id}`, 'PATCH', { attachments: ids }, true)), 'bot'); } catch {}
 }
-/** After an answer the Orbi's working line shows at once, before the server reports the turn. */
-function showWorking(botId) { live.set(botId, { ...(live.get(botId) || {}), working: true }); render({ bottom: true }); }
-function stopWorking(botId) { live.set(botId, { ...(live.get(botId) || {}), working: false }); render(); }
+/** After an answer the Orbi's working line shows at once, before the server reports the turn. The returned function takes that
+ *  back when the answer did not go through: to what was known before, unless a status event brought something newer meanwhile. */
+function showWorking(botId) {
+  const before = live.get(botId), shown = { ...before, working: true };
+  live.set(botId, shown); render({ bottom: true });
+  return () => {
+    if (live.get(botId) === shown) { if (before) live.set(botId, before); else live.delete(botId); }
+    render();
+  };
+}
 function questionGroupClick(event, entry, first) { applyQuestionAction(entry, first, clickAction(event)); }
 /** The open card set behind a rendered question card. */
 function questionContext(entry, first) {
@@ -2977,12 +3121,12 @@ async function sendQuestionGroup(first, items, questions, { answers }) {
   const scope = `answers:${first.botId}:${first.id}`;
   if (state) state.sent = true;
   const card = questionCard(first), { spot } = card ? disableCard(card) : {};
-  showWorking(first.botId);
+  const undoWorking = showWorking(first.botId);
   try {
     const sent = await act(api(`bots/${first.botId}/messages`, 'POST', { answers: body, clientId: answerKey(scope, body) }, true));
     answerKeys.delete(scope);
     answerMessages.add(String(sent.id)); if (state) Object.assign(state, { step: 0, sent: false }); upsert(sent, 'bot', true);
-  } catch (error) { if (error.code === 'client_id_reused') answerKeys.delete(scope); if (state) state.sent = false; stopWorking(first.botId); focusBack(spot); }
+  } catch (error) { if (error.code === 'client_id_reused') answerKeys.delete(scope); if (state) state.sent = false; undoWorking(); focusBack(spot); }
 }
 /** Every event of a batch card (core/batch-card.js): ticks and typed answers stay in this window, one click sends them. */
 async function feedBatch(event) {
@@ -3001,7 +3145,7 @@ function feedInput(event) {
     if (first) applyQuestionAction(entry, first, { type: 'custom', text: event.target.value });
     return;
   }
-  if (event.target.matches?.('textarea.chat-mailtext')) fitMailText(event.target.parentNode);
+  if (event.target.matches?.('textarea.chat-mailtext')) fitMailText([event.target]);
   if (event.target.matches?.('[data-pay="number"], [data-pay="expiry"]')) formatPayInput(event.target, event.inputType?.startsWith('delete'));
   if (event.target.matches?.('[data-pay="number"]')) updatePayScheme(event.target);
 }
@@ -3073,7 +3217,10 @@ function apply(value) {
   else if (value.type === 'reaction') {
     const key = keyOf(value.chatType, value.chatId), message = mapFor(key)?.get(value.messageId);
     if (message) { message.reactions = value.reactions; if (key === activeKey) scheduleRender(); }
-  } else if (value.type === 'messagesCleared') clearMessages(value.chatType, value.chatId);
+  } else if (value.type === 'messagesCleared') clearMessages(value.chatType, value.chatId, value.kept);
+  // Nobody can open a deleted chat again: what was typed or failed to send there must not stay in this browser.
+  else if (value.type === 'botDeleted') clearMessages('bot', value.botId);
+  else if (value.type === 'groupDeleted') clearMessages('group', value.groupId);
   else if (value.type === 'cart') setCart(keyOf('bot', value.botId), value.cart);
   else if (value.type === 'status') {
     const state = live.get(value.botId) || {}, whatWorking = !!(state.working ?? botById(value.botId)?.working);
@@ -3093,12 +3240,10 @@ const cartAsked = new Set();
 function loadCart(cur) {
   if (cur.type !== 'bot' || cartAsked.has(cur.key)) return;
   cartAsked.add(cur.key);
-  const before = cartOf(cur.key);
-  api(`bots/${cur.chat.id}/cart`, 'GET', undefined, true).then(cart => { if (cartOf(cur.key) === before) setCart(cur.key, cart); }, () => {}); // a change that came meanwhile is newer
+  askCart(cur.key, () => api(`bots/${cur.chat.id}/cart`, 'GET', undefined, true)).catch(() => {});
 }
 
 /** The live stream was down or lagged: working lines, cards and messages may be stale, so reload the open chat. */
-let resyncSequence = 0;
 async function resyncChat() {
   const sequence = ++resyncSequence;
   live.clear(); cartAsked.clear();
@@ -3109,7 +3254,7 @@ async function resyncChat() {
   for (const key of [...olderErrors]) if (key !== keep) olderErrors.delete(key);
   if (!keep) return;
   if (loadErrors.has(keep)) { loadErrors.delete(keep); activate(); return; }
-  if (!loaded.has(keep)) return; // still loading: that request is already fresh
+  if (!loaded.has(keep)) return; // still loading: activate() reads once more when that request is back
   const previous = messages.get(keep), known = new Map(previous);
   try {
     const list = await api(messagesPath(cur), 'GET', undefined, true);
@@ -3160,11 +3305,25 @@ window.addEventListener('storage', event => {
   else if (event.key?.startsWith(OUTBOX)) adoptSend(event.key.slice(OUTBOX.length), event.newValue);
 });
 
+/** True when a change of the store shows nowhere in the open chat: another Orbi works, stops or got a message, or the chat's own
+ *  Orbi reports its next step (updateLive writes that into its line). Drawing the feed anew for it would only take away the text
+ *  the user has just marked. */
+function changedElsewhere(state, previous) {
+  const cur = current(), ours = cur?.type === 'group' ? cur.chat.members : [cur?.chat.id];
+  const differ = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(key => a[key] !== b[key]);
+  const face = bot => `${bot.name}|${JSON.stringify(lookOf(bot))}`; // all a chat shows of an Orbi that is not in it
+  const quiet = (list, same) => state[list] === previous[list] || state[list].length === previous[list].length
+    && state[list].every((item, i) => item === previous[list][i] || item.id === previous[list][i].id && same(item, previous[list][i]));
+  return !!cur && differ(state, previous).every(key => ['bots', 'groups', 'current'].includes(key))
+    && quiet('bots', (a, b) => (ours.includes(a.id) ? differ(a, b).every(key => key === 'status') : face(a) === face(b)))
+    && quiet('groups', a => !(cur.type === 'group' && cur.chat.id === a.id));
+}
+
 build();
 store.subscribe((state, previous) => {
   const before = previous.current && keyOf(previous.currentType, previous.current.id), after = state.current && keyOf(state.currentType, state.current.id);
   if (before !== after || !activeKey && after) activate();
-  else scheduleRender();
+  else if (!changedElsewhere(state, previous)) scheduleRender();
 });
 onServerEvent(onEvent);
 activate();

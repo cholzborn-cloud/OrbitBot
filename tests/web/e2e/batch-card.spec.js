@@ -144,3 +144,21 @@ test('English: deny with the keyboard, the second window shows it', async ({ pag
   expect(await run).toContain('"status":"denied"');
   await other.close();
 });
+
+// A chosen answer of the card must not be taken for the answer of a question card: "Ablehnen" stays free.
+test('after a chosen answer the card can still be denied', async ({ page, request }) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await request.put('/api/settings', { data: { language: 'de' } });
+  const run = runAsOrbi(request, script({ items: [{ approve: { reason: 'veroeffentlichen', text: 'Die Liste veröffentlichen' } }], questions }));
+  await open(page);
+  const card = lastCard(page), deny = card.locator('[data-bc="deny"]');
+  await expect(card.locator('[data-bc="pick"]').first()).toBeVisible({ timeout: 25000 });
+  await card.locator('.batch-card__choice').first().click();
+  await expect(card.locator('[data-bc="pick"]').first()).toBeChecked();
+  await expect(deny).toBeEnabled();
+  expect(errors).toEqual([]);
+  await deny.click();
+  await expect(card.locator('.batch-card__result')).toHaveText('Abgelehnt');
+  expect(await run).toContain('"status":"denied"');
+});

@@ -3,7 +3,8 @@ use crate::{connection::app_dir, provision};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -56,6 +57,13 @@ fn runtime(dir: &Path, report: &dyn Fn(Value)) -> Result<(), String> {
             "--retry",
             "4",
             "--retry-all-errors",
+            // A network that swallows the load ends it, instead of a bar that never moves.
+            "--connect-timeout",
+            "20",
+            "--speed-limit",
+            "1",
+            "--speed-time",
+            "60",
             "-o",
         ])
         .arg(&archive)
@@ -77,6 +85,13 @@ fn runtime(dir: &Path, report: &dyn Fn(Value)) -> Result<(), String> {
         return Err("Die Lima-Prüfsumme stimmt nicht.".into());
     }
     let staging = dir.join("lima-install");
+    // What is left of a runtime that lost its program, or of an unpacking that broke off.
+    for old in [&staging, &dir.join(RUNTIME)] {
+        match fs::remove_dir_all(old) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+    }
     fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
     output(
         Command::new("/usr/bin/tar")
@@ -91,13 +106,23 @@ fn runtime(dir: &Path, report: &dyn Fn(Value)) -> Result<(), String> {
 
 /// LIMA_HOME. Short on purpose: Lima's SSH socket path must stay under 104 bytes, which
 /// `~/Library/Application Support/...` breaks for account names of 22+ characters.
+#[cfg(not(test))]
 pub fn vm_home() -> Result<std::path::PathBuf, String> {
     let home = std::env::var_os("HOME").ok_or("HOME is not available")?;
     Ok(std::path::PathBuf::from(home).join(".orbitbot-lima"))
 }
 
+/// No test ever reaches a VM of the person running the tests.
+#[cfg(test)]
+pub fn vm_home() -> Result<std::path::PathBuf, String> {
+    Ok(std::env::temp_dir().join(format!("orbitbot-lima-{}", std::process::id())))
+}
+
 fn ctl(dir: &Path) -> Result<Command, String> {
-    let vm = vm_home()?;
+    ctl_in(dir, vm_home()?)
+}
+
+fn ctl_in(dir: &Path, vm: PathBuf) -> Result<Command, String> {
     for path in [vm.clone(), vm.join(VM), dir.join(RUNTIME)] {
         match fs::symlink_metadata(path) {
             Ok(meta) if meta.is_symlink() => {
@@ -122,10 +147,17 @@ fn machine_yaml(memory: u64, port: u16) -> String {
     )
 }
 
+/// Puts `limactl` into the app folder where it is not there.
+type Fetch<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
+
 pub fn remove(dir: &Path) -> Result<(), String> {
-    let vm = vm_home()?;
+    remove_in(dir, vm_home()?, &|dir| runtime(dir, &|_| {}))
+}
+
+fn remove_in(dir: &Path, vm: PathBuf, fetch: Fetch) -> Result<(), String> {
     if vm.join(VM).exists() {
-        output(ctl(dir)?.args(["delete", "--force", VM]))?;
+        fetch(dir)?;
+        output(ctl_in(dir, vm.clone())?.args(["delete", "--force", VM]))?;
     }
     match fs::remove_dir_all(vm) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
@@ -136,14 +168,80 @@ pub fn remove(dir: &Path) -> Result<(), String> {
 /// Cancelling kills only the waiting `limactl` client. Lima's host agent runs detached and
 /// keeps booting the VM, so a later start finds it running instead of half started.
 pub fn start(cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    let dir = app_dir()?;
+    runtime(&dir, &|_| {})?;
+    wait_for_stop(&dir, cancelled);
     let output = provision::output_unless(
-        ctl(&app_dir()?)?.args(["start", VM]).stdin(Stdio::null()),
+        ctl(&dir)?.args(["start", VM]).stdin(Stdio::null()),
         cancelled,
     )?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
     Ok(())
+}
+
+/// Shuts the VM down, where there is one, so Orbis in it work only while OrbitBot is open. Without
+/// `--force`: Ubuntu ends its programs as for any shutdown. `limactl` runs on its own, so the end
+/// of the app neither waits for it nor cuts it off.
+pub fn stop() {
+    let Ok(vm) = vm_home() else { return };
+    // Before `app_dir`, which would make the folder again right after "Remove OrbitBot".
+    if vm.join(VM).exists()
+        && let Ok(dir) = app_dir()
+    {
+        stop_in(&dir, vm);
+    }
+}
+
+fn stop_in(dir: &Path, vm: PathBuf) {
+    let Ok(mut command) = ctl_in(dir, vm) else {
+        return;
+    };
+    let child = command
+        .args(["stop", VM])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+    match child {
+        Ok(mut child) => {
+            // For a `start` that comes while the VM still shuts down, also of the next app.
+            let _ = fs::write(dir.join(STOPPING), child.id().to_string());
+            drop(std::thread::spawn(move || child.wait()));
+        }
+        Err(error) => eprintln!("The VM could not be stopped: {error}"),
+    }
+}
+
+/// Holds the process of the `limactl stop` that may still run.
+const STOPPING: &str = "vm-stop.pid";
+/// A shutdown that is not over by now is stuck: `limactl` then says what is wrong.
+const STOP_WAIT: Duration = Duration::from_secs(30);
+
+/// `limactl start` calls a VM that still shuts down "running", and nothing connects to it: the
+/// stop is waited for.
+fn wait_for_stop(dir: &Path, cancelled: &dyn Fn() -> bool) {
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    let file = dir.join(STOPPING);
+    // An older note is of a process long gone, whose number another one may have now.
+    let fresh = fs::metadata(&file)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < STOP_WAIT));
+    let pid = fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+        .filter(|pid| fresh && *pid > 1);
+    if let Some(pid) = pid {
+        let end = std::time::Instant::now() + STOP_WAIT;
+        while unsafe { kill(pid, 0) } == 0 && std::time::Instant::now() < end && !cancelled() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let _ = fs::remove_file(file);
 }
 
 /// Megabytes of the Ubuntu image Lima has loaded so far; `None` while nothing is loading.
@@ -195,6 +293,8 @@ fn first_start(
 
 pub fn setup(report: &dyn Fn(Value)) -> Result<u16, String> {
     let dir = app_dir()?;
+    // Also for a VM that is already there: somebody may have deleted the app folder with `limactl`.
+    runtime(&dir, report)?;
     if !vm_home()?.join(VM).join("lima.yaml").is_file() {
         let ram = output(Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]))?
             .parse()
@@ -210,7 +310,6 @@ pub fn setup(report: &dyn Fn(Value)) -> Result<u16, String> {
             .and_then(|n| n.parse().ok())
             .ok_or("Freier Speicher unbekannt")?;
         let size = memory(arm, ram, free.saturating_mul(1024))?;
-        runtime(&dir, report)?;
         let port = std::net::TcpListener::bind(("127.0.0.1", 0))
             .and_then(|l| l.local_addr())
             .map_err(|e| e.to_string())?
@@ -285,6 +384,76 @@ mod tests {
         assert_eq!(run(99, "no vz"), Err("no vz".into()));
         assert_eq!(tries.get(), 1);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A VM of its own in a temporary folder and a `limactl` that only writes down what it is asked.
+    fn lost_app_folder(name: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("orbit-lima-{name}-{}", std::process::id()));
+        let vm = root.join("vm");
+        fs::create_dir_all(vm.join(VM)).unwrap();
+        fs::create_dir_all(root.join("app")).unwrap();
+        (root.join("app"), vm)
+    }
+
+    fn fake_limactl(dir: &Path) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join(RUNTIME).join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("limactl");
+        fs::write(&program, "#!/bin/sh\necho \"$*\" >> \"$HOME/asked\"\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn removing_fetches_the_program_that_went_with_the_app_folder() {
+        let (dir, vm) = lost_app_folder("remove");
+        assert_eq!(remove_in(&dir, vm.clone(), &fake_limactl), Ok(()));
+        assert_eq!(
+            fs::read_to_string(dir.join("asked")).unwrap(),
+            "--tty=false delete --force orbitbot\n"
+        );
+        assert!(!vm.exists());
+        // No VM, nothing to load.
+        let never = |_: &Path| -> Result<(), String> { panic!("loaded for nothing") };
+        assert_eq!(remove_in(&dir, vm, &never), Ok(()));
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn stopping_asks_lima_to_shut_down_and_does_not_wait() {
+        let (dir, vm) = lost_app_folder("stop");
+        fake_limactl(&dir).unwrap();
+        stop_in(&dir, vm);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while fs::read_to_string(dir.join("asked")).unwrap_or_default()
+            != "--tty=false stop orbitbot\n"
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "limactl was not asked"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_start_waits_for_the_stop_that_still_runs() {
+        let (dir, _) = lost_app_folder("stopping");
+        fs::create_dir_all(&dir).unwrap();
+        let mut stop = std::process::Command::new("/bin/sleep")
+            .arg("0.5")
+            .spawn()
+            .unwrap();
+        fs::write(dir.join(STOPPING), stop.id().to_string()).unwrap();
+        let waiting = std::thread::spawn(move || stop.wait());
+        let started = std::time::Instant::now();
+        wait_for_stop(&dir, &|| false);
+        assert!(started.elapsed() >= Duration::from_millis(400));
+        assert!(!dir.join(STOPPING).exists());
+        waiting.join().unwrap().unwrap();
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]

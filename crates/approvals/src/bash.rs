@@ -1,6 +1,6 @@
 use super::{
     ActionPart, PRIVATE_MARK, Risk, RiskReason, RiskReason::*, ascii_word, ask, contains_any,
-    has_word, word_tails,
+    has_word, spelling, word_tails,
 };
 
 /// `B=/usr/local/bin/botctl; $B mac run …`: puts a program name that is written out at the very
@@ -275,15 +275,33 @@ pub(super) fn unclear(command: &str) -> Risk {
 }
 
 pub fn classify_bash(command: &str) -> Risk {
-    classify_bash_in(command, Place::Shared)
+    let _session = Session::start();
+    let started = started_scripts(command);
+    let risk = super::merge(
+        std::iter::once(classify_bash_in(command, Place::Shared))
+            .chain(started.iter().map(|script| script.risk(Place::Shared))),
+    );
+    show_command(risk, command)
 }
 
 pub(super) fn classify_bash_in(command: &str, place: Place) -> Risk {
+    classify_text(command, place, true)
+}
+
+/// A part of a command whose whole was read by `classify_bash_in`: other ways of writing need the
+/// whole, which tells a list or a pattern from a command.
+pub(super) fn classify_part(command: &str, place: Place) -> Risk {
+    classify_text(command, place, false)
+}
+
+fn classify_text(command: &str, place: Place, whole: bool) -> Risk {
     let _session = Session::start();
     if command.len() > MAX_INPUT {
         return unclear(command);
     }
-    let stripped = strip_data_heredocs(command);
+    // What a here-document writes is left out of the reading below, but not out of the card
+    // (`show_command`).
+    let stripped = plain_quotes(&strip_data_heredocs(command));
     let command = stripped.as_str();
     // A link made in the same command can lead anywhere: below `/tmp` is then no safe place.
     let place = if place == Place::Shared && makes_symlink(command) {
@@ -293,6 +311,9 @@ pub(super) fn classify_bash_in(command: &str, place: Place) -> Risk {
     };
     let mut hits = classify_command(command, 0, place);
     hits.extend(script_hits(command, 0, place));
+    if whole {
+        spelled_hits(command, 0, place, &mut hits);
+    }
     if over() {
         return unclear(command);
     }
@@ -333,6 +354,56 @@ pub(super) fn classify_bash_in(command: &str, place: Place) -> Risk {
             after_break = broken_line(raw);
         }
     }
+    risk_of(hits, command, command.chars().count() > 100)
+}
+
+/// The most characters of a command in the details of a card.
+const SHOWN: usize = 6000;
+
+/// The command as the details of a card show it: login details stay covered, and of a very long one
+/// the middle is left out. The first line says so, since the user allows what he does not see there.
+pub(super) fn shown_whole(command: &str) -> String {
+    let covered = super::cover::cover_secrets(command.trim());
+    let count = covered.chars().count();
+    if count <= SHOWN {
+        return covered;
+    }
+    let end = SHOWN / 3;
+    let start: String = covered.chars().take(SHOWN - end).collect();
+    let tail: String = covered.chars().skip(count - end).collect();
+    let left = count - SHOWN;
+    format!("[Gekürzt: In der Mitte fehlen {left} Zeichen]\n{start}\n[…]\n{tail}")
+}
+
+/// `risk` with the whole `command` in its details when it sends, publishes or pays, or when a
+/// here-document holds what it is about: the card has to show what goes out, not only where to.
+/// Every route puts its answer through this last, with the command as it was given: the reading
+/// itself leaves the content out.
+pub(super) fn show_command(risk: Risk, command: &str) -> Risk {
+    let goes_out = super::risk_reasons(&risk)
+        .iter()
+        .any(|reason| matches!(reason, Money | Publish | Message));
+    let parts = super::parts_of(&risk);
+    let Risk::Ask {
+        reason, kind, text, ..
+    } = &risk
+    else {
+        return risk;
+    };
+    // Only where no "Immer erlauben" exists: a rule's words must not match what a file holds.
+    if reason.can_be_always_allowed()
+        || kind.ends_with(":unklar")
+        || command.len() > MAX_INPUT
+        || !(goes_out || strip_data_heredocs(command) != command)
+        || text.ends_with(&format!(": {}", command.trim()))
+    {
+        return risk;
+    }
+    ask(*reason, kind, text, Some(shown_whole(command)), parts)
+}
+
+/// The card for what was found in `command`, with its whole text in the details when `shown`.
+fn risk_of(mut hits: Vec<Hit>, command: &str, shown: bool) -> Risk {
     // A finding that names no path still names something: the command. A sentence of the user
     // covers it only when it says that (a keyword like "lösch" in the message does not).
     for hit in &mut hits {
@@ -359,7 +430,7 @@ pub(super) fn classify_bash_in(command: &str, place: Place) -> Risk {
         Calendar => "Liest deinen Kalender",
         Private => "Liest private Daten",
     };
-    let subject = card_subject(&hits, command);
+    let (subject, reworded) = card_subject(&hits, command);
     let own_kind = hits
         .iter()
         .find(|hit| hit.part.reason == reason && hit.kind.is_some())
@@ -374,8 +445,8 @@ pub(super) fn classify_bash_in(command: &str, place: Place) -> Risk {
         return unclear(command);
     }
     let private = if hit.private { PRIVATE_MARK } else { "" };
-    // The card text is short: what does not fit stays readable in the details.
-    let detail = (command.chars().count() > 100).then(|| command.trim().to_string());
+    // A reworded card keeps the command readable in its details.
+    let detail = (shown || reworded).then(|| command.trim().to_string());
     ask(
         reason,
         own_kind.map_or_else(
@@ -390,22 +461,31 @@ pub(super) fn classify_bash_in(command: &str, place: Place) -> Risk {
 
 /// What the card says it does: every asking part, each shortened so that none is cut off by
 /// the ones before it.
-fn card_subject(hits: &[Hit], command: &str) -> String {
-    let mut subjects: Vec<&str> = Vec::new();
+fn card_subject(hits: &[Hit], command: &str) -> (String, bool) {
+    let mut reworded = false;
+    let mut said: Vec<String> = Vec::new();
     for hit in hits.iter().filter(|hit| hit.part.reason.asks_by_default()) {
         let subject = hit.subject.trim();
-        if !subject.is_empty() && !subjects.contains(&subject) {
-            subjects.push(subject);
+        let words = plain_subject(hit.part.reason, subject);
+        reworded |= words.is_some();
+        let words = words.unwrap_or_else(|| subject.into());
+        if !words.is_empty() && !said.contains(&words) {
+            said.push(words);
         }
     }
+    let subjects: Vec<&str> = said.iter().map(String::as_str).collect();
+    let whole = |reason| match plain_subject(reason, command.trim()) {
+        Some(words) => (words, true),
+        None => (command.into(), false),
+    };
     let Some(top) = hits.first() else {
-        return command.into();
+        return (command.into(), false);
     };
     if !top.part.reason.asks_by_default() || subjects.is_empty() {
-        return command.into();
+        return whole(top.part.reason);
     }
     if let [only] = subjects.as_slice() {
-        return (*only).into();
+        return ((*only).into(), reworded);
     }
     let shown = subjects.len().min(5);
     let each = (100 / shown).max(14);
@@ -417,7 +497,112 @@ fn card_subject(hits: &[Hit], command: &str) -> String {
     if subjects.len() > shown {
         text.push_str(&format!(" · … und {} weitere", subjects.len() - shown));
     }
-    text
+    (text, reworded)
+}
+
+/// A subject in plain words where the command text would only show technique: a forced push
+/// names the branch it overwrites, and a variable is never shown as if it were the target.
+fn plain_subject(reason: RiskReason, subject: &str) -> Option<String> {
+    if reason == Delete
+        && let Some(words) = overwritten_branch(subject)
+    {
+        return Some(words);
+    }
+    let mut out = String::new();
+    let mut unknown = false;
+    let mut chars = subject.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let next = chars.peek().copied();
+        let close = match (ch, next) {
+            ('$', Some('{')) => Some('}'),
+            ('$', Some('(')) => Some(')'),
+            ('`', _) => Some('`'),
+            ('$', Some(next)) if next.is_ascii_alphanumeric() || next == '_' || next == '@' => {
+                while chars
+                    .peek()
+                    .is_some_and(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '@')
+                {
+                    chars.next();
+                }
+                unknown = true;
+                out.push('…');
+                continue;
+            }
+            _ => None,
+        };
+        let Some(close) = close else {
+            out.push(ch);
+            continue;
+        };
+        if ch == '$' {
+            chars.next();
+        }
+        let mut depth = 0;
+        for inner in chars.by_ref() {
+            if inner == close && depth == 0 {
+                break;
+            }
+            depth +=
+                i32::from(close == ')' && inner == '(') - i32::from(inner == ')' && close == ')');
+        }
+        unknown = true;
+        out.push('…');
+    }
+    unknown.then(|| format!("Ziel steht erst beim Ausführen fest: {out}"))
+}
+
+/// What a `git push` that forces or deletes takes away.
+fn overwritten_branch(subject: &str) -> Option<String> {
+    let tokens = tokenize(strip_keywords(subject));
+    let words: Vec<&str> = tokens
+        .iter()
+        .map(String::as_str)
+        .skip_while(|token| assignment(token))
+        .collect();
+    if words.first() != Some(&"git") {
+        return None;
+    }
+    let at = words.iter().position(|word| *word == "push")?;
+    let rest = &words[at + 1..];
+    let flag = |word: &str| {
+        word == "--force"
+            || word == "--mirror"
+            || word == "--delete"
+            || word.starts_with("--force-with-lease")
+            || word.starts_with('-') && !word.starts_with("--") && word.contains(['f', 'd'])
+    };
+    let operands: Vec<&str> = rest
+        .iter()
+        .copied()
+        .filter(|w| !w.starts_with('-'))
+        .collect();
+    let refspec = operands.get(1).copied();
+    if !rest.iter().any(|word| flag(word))
+        && !refspec.is_some_and(|spec| spec.starts_with(['+', ':']))
+    {
+        return None;
+    }
+    let leased = rest
+        .iter()
+        .find_map(|word| word.strip_prefix("--force-with-lease="))
+        .map(|lease| lease.split(':').next().unwrap_or(lease));
+    let branch = refspec
+        .map(|spec| spec.trim_start_matches('+'))
+        .map(|spec| spec.rsplit(':').next().unwrap_or(spec))
+        .or(leased)
+        .map(|branch| branch.trim_start_matches("refs/heads/"))
+        .filter(|branch| {
+            !branch.is_empty()
+                && branch
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || "-_./".contains(ch))
+        });
+    Some(match branch {
+        Some(branch) if branch != "HEAD" => {
+            format!("bisherigen Stand auf dem Git-Server (Zweig {branch})")
+        }
+        _ => "bisherigen Stand auf dem Git-Server".into(),
+    })
 }
 
 /// What a sentence must say to name a command that names no path: the command itself, or its
@@ -518,7 +703,7 @@ pub(super) fn piped_segments(command: &str) -> Vec<(String, bool)> {
 }
 
 /// The bodies of the here-documents in a command, in order of their operators.
-fn heredoc_bodies_of(command: &str) -> Vec<String> {
+pub(super) fn heredoc_bodies_of(command: &str) -> Vec<String> {
     let mut bodies = Vec::new();
     let mut lines = command.lines();
     while let Some(line) = lines.next() {
@@ -573,7 +758,10 @@ fn embedded_commands(command: &str) -> Vec<String> {
         "subprocess.Popen(",
         "subprocess.check_call(",
         "subprocess.check_output(",
+        "subprocess.getoutput(",
+        "subprocess.getstatusoutput(",
         "execSync(",
+        "execFile(",
         "execFileSync(",
         "spawnSync(",
         "spawn(",
@@ -581,13 +769,35 @@ fn embedded_commands(command: &str) -> Vec<String> {
         "system(",
         "popen(",
     ];
+    // The same calls under the name an import gave them.
+    let (mut dotted, mut bare) = super::mac::imported_calls(
+        command,
+        "subprocess",
+        &[
+            "run",
+            "call",
+            "Popen",
+            "check_call",
+            "check_output",
+            "getoutput",
+            "getstatusoutput",
+        ],
+    );
+    let (os_dotted, os_bare) = super::mac::imported_calls(command, "os", &["system", "popen"]);
+    dotted.extend(os_dotted);
+    bare.extend(os_bare);
+    let calls = CALLS
+        .iter()
+        .map(|call| (*call, false))
+        .chain(dotted.iter().map(|call| (call.as_str(), false)))
+        .chain(bare.iter().map(|call| (call.as_str(), true)));
     let mut found = Vec::new();
-    for call in CALLS {
+    for (call, bare) in calls {
         for (at, _) in command.match_indices(call) {
             if command[..at]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ascii_word(ch) && ch != '.')
+                .is_some_and(|ch| ascii_word(ch) || bare && ch == '.')
             {
                 continue;
             }
@@ -630,13 +840,221 @@ fn embedded_commands(command: &str) -> Vec<String> {
     found
 }
 
+const AWK: &[&str] = &["awk", "gawk", "mawk", "nawk"];
+
+/// The string that starts at the quote `text` begins with, and what follows it.
+fn string_at(text: &str) -> Option<(String, &str)> {
+    let mut chars = text.char_indices();
+    let (_, quote) = chars.next().filter(|(_, ch)| matches!(ch, '"' | '\''))?;
+    let mut out = String::new();
+    while let Some((at, ch)) = chars.next() {
+        if ch == '\\' {
+            out.extend(chars.next().map(|(_, ch)| ch));
+        } else if ch == quote {
+            return Some((out, &text[at + 1..]));
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+/// The commands awk pipes to or reads from: `print | "sort"`, `"date" | getline`.
+fn awk_pipes(code: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = code;
+    while let Some(at) = rest.find('"') {
+        let Some((text, tail)) = string_at(&rest[at..]) else {
+            break;
+        };
+        let before = rest[..at].trim_end().trim_end_matches('&');
+        let read = tail.trim_start().strip_prefix('|').is_some_and(|tail| {
+            tail.trim_start_matches('&')
+                .trim_start()
+                .starts_with("getline")
+        });
+        if read || before.ends_with('|') && !before.ends_with("||") {
+            found.push(text);
+        }
+        rest = tail;
+    }
+    found
+}
+
+/// `system "rm", "x"`, `exec qw(rm x)` and `qx(…)`, `%x(…)`: Perl and Ruby need no brackets.
+fn bare_calls(code: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for call in ["system", "exec", "qx", "%x"] {
+        for (at, _) in code.match_indices(call) {
+            if !spend(1) {
+                return found;
+            }
+            let before = code[..at].chars().next_back();
+            if before.is_some_and(|ch| ascii_word(ch) || "$@%.".contains(ch)) {
+                continue;
+            }
+            let rest = &code[at + call.len()..];
+            let blank = rest.starts_with([' ', '\t']);
+            let mut rest = rest.trim_start();
+            let words = rest.strip_prefix("qw").or_else(|| rest.strip_prefix("%w"));
+            let bracketed = matches!(call, "qx" | "%x").then_some(rest).or(words);
+            if let Some(text) = bracketed {
+                let mut chars = text.chars();
+                let end = match chars.next() {
+                    Some('(') => ')',
+                    Some('{') => '}',
+                    Some('[') => ']',
+                    Some(ch) if ch.is_ascii_punctuation() => ch,
+                    _ => continue,
+                };
+                found.extend(chars.as_str().split_once(end).map(|(text, _)| text.into()));
+                continue;
+            }
+            let mut strings = Vec::new();
+            while let Some((text, tail)) = string_at(rest).filter(|_| blank) {
+                strings.push(text);
+                rest = tail
+                    .trim_start()
+                    .strip_prefix(',')
+                    .unwrap_or("")
+                    .trim_start();
+            }
+            if !strings.is_empty() {
+                found.push(strings.join(" "));
+            }
+        }
+    }
+    found
+}
+
+/// The commands in backticks of a Perl, Ruby or PHP text. One word alone is a word in a text.
+fn in_backticks(code: &str) -> Vec<String> {
+    code.split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|text| text.trim().contains(' '))
+        .map(String::from)
+        .collect()
+}
+
+/// What `trap '…' EXIT` runs later. Clearing away what `mktemp` made in the same command is left
+/// out: nothing else was in it.
+fn trap_script(rest: &[String], command: &str) -> Option<String> {
+    let script = rest.iter().find(|word| *word != "--")?;
+    if script.starts_with('-') || script.is_empty() {
+        return None;
+    }
+    let made = |word: &str| {
+        let name = word.strip_prefix('$').unwrap_or("");
+        let name = name
+            .strip_prefix('{')
+            .and_then(|name| name.strip_suffix('}'))
+            .unwrap_or(name);
+        !name.is_empty()
+            && name.chars().all(ascii_word)
+            && command.matches(&format!("{name}=")).count() == 1
+            && ["$(mktemp", "\"$(mktemp"]
+                .iter()
+                .any(|call| command.contains(&format!("{name}={call}")))
+    };
+    let clears = |part: &String| {
+        let words = tokenize(part);
+        let mut paths = words.iter().skip(1).filter(|word| !word.starts_with('-'));
+        words.first().is_some_and(|head| head == "rm")
+            && paths.clone().next().is_some()
+            && paths.all(|path| made(path))
+    };
+    let parts = segments(script);
+    if !parts.iter().any(clears) {
+        return Some(script.clone());
+    }
+    let left: Vec<String> = parts.into_iter().filter(|part| !clears(part)).collect();
+    Some(left.join("; "))
+}
+
 /// Whether a database client is told to drop, delete or truncate.
-fn sql_deletes(text: &str) -> bool {
+pub(super) fn sql_deletes(text: &str) -> bool {
     let lower = text.to_lowercase();
     ["drop", "truncate"]
         .iter()
         .any(|word| has_word(&lower, word))
         || word_tails(&lower, "delete").any(|tail| tail.trim_start().starts_with("from"))
+}
+
+/// The client programs of databases whose words are read.
+const DB_CLIENTS: &[&str] = &[
+    "psql",
+    "mysql",
+    "mariadb",
+    "sqlite3",
+    "mongosh",
+    "mongo",
+    "redis-cli",
+];
+
+/// Whether the words of a database client delete something, each in its own language.
+fn db_deletes(client: &str, words: &[String]) -> bool {
+    match client {
+        "redis-cli" => {
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            let valued = [
+                "-h",
+                "-p",
+                "-s",
+                "-a",
+                "-u",
+                "-n",
+                "-r",
+                "-i",
+                "-d",
+                "-D",
+                "-t",
+                "--user",
+                "--pass",
+                "--cacert",
+                "--cacertdir",
+                "--cert",
+                "--key",
+                "--sni",
+            ];
+            operands(&words, &valued)
+                .first()
+                .is_some_and(|word| redis_deletes(word))
+        }
+        "mongosh" | "mongo" => words.iter().any(|word| mongo_deletes(word)),
+        _ => words.iter().any(|word| sql_deletes(word)),
+    }
+}
+
+/// The same for a here-document: `redis-cli` reads one command a line.
+fn db_text_deletes(client: &str, text: &str) -> bool {
+    match client {
+        "redis-cli" => text.lines().any(redis_deletes),
+        "mongosh" | "mongo" => mongo_deletes(text),
+        _ => sql_deletes(text),
+    }
+}
+
+fn redis_deletes(command: &str) -> bool {
+    command.split_whitespace().next().is_some_and(|word| {
+        ["flushall", "flushdb", "del", "unlink"]
+            .iter()
+            .any(|name| word.eq_ignore_ascii_case(name))
+    })
+}
+
+fn mongo_deletes(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "dropdatabase(",
+        "deletemany(",
+        "deleteone(",
+        "findoneanddelete(",
+        ".remove(",
+        ".drop(",
+    ]
+    .iter()
+    .any(|call| lower.contains(call))
 }
 
 /// Commands that take a here-document as plain data, not as a script.
@@ -655,6 +1073,8 @@ fn interpreter(name: &str) -> bool {
                 | "nodejs"
                 | "deno"
                 | "bun"
+                | "tsx"
+                | "ts-node"
                 | "ruby"
                 | "perl"
                 | "php"
@@ -725,6 +1145,75 @@ fn heredoc_operators(line: &str) -> Option<Vec<HeredocOperator>> {
     Some(found)
 }
 
+/// Whether a line ends a here-document (`<<-` allows tabs in front of the delimiter).
+fn ends_heredoc(line: &str, word: &str, dash: bool) -> bool {
+    let line = if dash {
+        line.trim_start_matches('\t')
+    } else {
+        line
+    };
+    line == word
+}
+
+/// The quote still open after `text`, read like the shell reads it (`\\` escapes, `#` comments), and
+/// whether the text ends inside a comment or right after a backslash.
+fn left_open(text: &str, mut quote: Option<char>) -> (Option<char>, bool) {
+    // `$'…'` is kept as `$`: it ends at `'`, but a backslash escapes in it.
+    let mut chars = text.chars();
+    let mut word_start = true;
+    let mut dollar = false;
+    while let Some(ch) = chars.next() {
+        let ansi = std::mem::replace(&mut dollar, ch == '$');
+        match quote {
+            Some(end) if ch == end && end != '$' || end == '$' && ch == '\'' => quote = None,
+            None | Some('"' | '$') if ch == '\\' => {
+                if chars.next().is_none() {
+                    return (quote, true);
+                }
+            }
+            None if ch == '#' && word_start => return (None, true),
+            None if ch == '\'' && ansi => quote = Some('$'),
+            None if matches!(ch, '\'' | '"') => quote = Some(ch),
+            _ => {}
+        }
+        word_start = quote.is_none() && (ch.is_whitespace() || ";|&()".contains(ch));
+    }
+    (quote, false)
+}
+
+/// `$'it\'s'` as `$'it'\''s'`: only in `$'…'` a backslash escapes the closing quote. The readers
+/// know plain quotes, and one read as still open would hide every command after it.
+pub(super) fn plain_quotes(command: &str) -> String {
+    if !command.contains("$'") || !command.contains("\\'") {
+        return command.to_string();
+    }
+    let mut out = String::with_capacity(command.len() + 8);
+    let mut quote = None;
+    let mut ansi = false;
+    let mut chars = command.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && (quote != Some('\'') || ansi) {
+            match chars.next() {
+                Some('\'') if ansi => out.push_str("'\\''"),
+                escaped => {
+                    out.push(ch);
+                    out.extend(escaped);
+                }
+            }
+            continue;
+        }
+        if quote == Some(ch) {
+            quote = None;
+            ansi = false;
+        } else if quote.is_none() && matches!(ch, '\'' | '"') {
+            ansi = ch == '\'' && out.ends_with('$') && !out.ends_with("\\$");
+            quote = Some(ch);
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// The command without the here-documents that are only data: text for `cat`, `tee`, `botctl`,
 /// `gh`, `git` … is no script, whatever backticks or `${` it holds. A here-document that is piped
 /// on, or fed to a shell, `ssh` or an interpreter, stays where it is; so does one whose text an
@@ -735,29 +1224,54 @@ pub(super) fn strip_data_heredocs(command: &str) -> String {
     }
     let mut out: Vec<String> = Vec::new();
     let mut lines = command.split('\n');
+    // The quote an earlier line left open: `<<` in it is plain text.
+    let mut quote = None;
     while let Some(line) = lines.next() {
+        let opened = quote;
+        quote = left_open(line, quote).0;
         let Some(operators) = heredoc_operators(line).filter(|found| !found.is_empty()) else {
             out.push(line.to_string());
             continue;
         };
         let start = operators[0].0;
+        // In a quote or a comment, or after a backslash, `<<` starts nothing.
+        if left_open(&line[..start], opened) != (None, false) {
+            out.push(line.to_string());
+            continue;
+        }
         let before = &line[..start];
         let after = &line[operators.last().map_or(start, |last| last.1)..];
         let head = piped_segments(before)
             .pop()
             .map(|(segment, _)| tokenize(strip_keywords(&segment)))
             .and_then(|tokens| {
-                super::macrun::strip_wrappers(&tokens)
-                    .words
-                    .first()
-                    .map(|head| head.rsplit('/').next().unwrap_or(head).to_string())
+                let (head, rest) = super::macrun::strip_wrappers(&tokens).words.split_first()?;
+                let head = head.rsplit('/').next().unwrap_or(head).to_string();
+                // `kubectl exec -i pod -- psql <<EOF`: the text goes to the command in there.
+                let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+                container_command(&head, &rest, Place::Away)
+                    .is_none()
+                    .then_some(head)
             });
         let sink = head.is_some_and(|head| DATA_SINKS.contains(&head.as_str()))
             && !after.contains(['|', '`', '(', '"', '\''])
             && !before.contains(['`', '|', '('])
-            && !before.contains("$(");
+            && !before.contains("$(")
+            // The line goes on: the next one is a command, not the text.
+            && !after.contains('\\');
         if !sink {
             out.push(line.to_string());
+            // Its text is no command of this shell either: a `<<` in it hides nothing after it.
+            if !after.contains('\\') && quote.is_none() {
+                for (_, _, word, dash, _) in &operators {
+                    for text in lines.by_ref() {
+                        out.push(text.to_string());
+                        if ends_heredoc(text, word, *dash) {
+                            break;
+                        }
+                    }
+                }
+            }
             continue;
         }
         // Read each body up to its delimiter line; one that has none stays as it is.
@@ -768,12 +1282,7 @@ pub(super) fn strip_data_heredocs(command: &str) -> String {
             let mut ended = false;
             for text in lines.by_ref() {
                 body.push(text);
-                let compared = if *dash {
-                    text.trim_start_matches('\t')
-                } else {
-                    text
-                };
-                if compared == word {
+                if ends_heredoc(text, word, *dash) {
                     ended = true;
                     break;
                 }
@@ -827,7 +1336,12 @@ fn script_hits(command: &str, depth: usize, place: Place) -> Vec<Hit> {
             break;
         }
         let tokens = tokenize(strip_keywords(&segment));
-        let words = super::macrun::strip_wrappers(&tokens).words;
+        // `#!/bin/bash` is the first line of a script, no shell that reads its input. Looked at
+        // before the wrappers go: `#!/usr/bin/env bash` would be left as `bash`.
+        if tokens.first().is_some_and(|head| head.starts_with("#!")) {
+            continue;
+        }
+        let words = behind_runner(super::macrun::strip_wrappers(&tokens).words);
         let Some((head, rest)) = words.split_first() else {
             previous = Some((tokens, None));
             continue;
@@ -883,33 +1397,59 @@ fn script_hits(command: &str, depth: usize, place: Place) -> Vec<Hit> {
                     .is_some_and(|head| fetcher(head.rsplit('/').next().unwrap_or(head)))
             });
         let word_list: Vec<&str> = rest.iter().map(String::as_str).collect();
-        // Code given to an interpreter: what it deletes or runs is read from the code itself.
+        // `ssh host <<EOF` has no command of its own: its redirects are not one.
+        let args: Vec<&str> = word_list
+            .iter()
+            .copied()
+            .filter(|token| !token.starts_with(['<', '>']))
+            .collect();
+        // What runs on another host or in a container, and where that is.
+        let elsewhere = if name == "ssh" {
+            Some((tokenize(&ssh_command(&args)), Place::Away))
+        } else {
+            container_command(name, &args, place)
+        };
+        // A database client told to drop or delete by a here-document, `<<<` or a pipe.
+        let client = elsewhere.as_ref().map_or(Some(head), |(command, _)| {
+            super::macrun::strip_wrappers(command).words.first()
+        });
+        if let Some(text) = &fed
+            && let Some(client) = client
+            && let client = client.rsplit('/').next().unwrap_or(client)
+            && DB_CLIENTS.contains(&client)
+            && db_text_deletes(client, text)
+        {
+            hits.push(Hit::new(Delete, segment.trim()));
+            continue;
+        }
+        if AWK.contains(&name) {
+            let code = format!("{}\n{}", rest.join("\n"), fed.unwrap_or_default());
+            for text in embedded_commands(&code).into_iter().chain(awk_pipes(&code)) {
+                hits.extend(nested(&text, depth, place, &segment));
+            }
+            continue;
+        }
+        if matches!(name, "perl" | "ruby" | "php") {
+            for text in in_backticks(&rest.join("\n")) {
+                hits.extend(nested(&text, depth, place, &segment));
+            }
+        }
         if interpreter(name) {
             let code = match &fed {
                 Some(text) => format!("{segment}\n{text}"),
                 None => segment.clone(),
             };
-            if place != Place::Own {
-                let code_only: String = code
-                    .lines()
-                    .filter(|line| !line.trim_start().starts_with('#'))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if super::mac::script_delete(&code_only).is_some() {
-                    hits.push(Hit::new(Delete, segment.trim()));
-                }
-            }
-            for text in embedded_commands(&code) {
-                hits.extend(nested(&text, depth, place, &segment));
-            }
+            hits.extend(code_hits(&code, depth, place, &segment));
             continue;
         }
         // The text of the command still has what the word-by-word reading cut out (`$(…)`).
-        if let Some(hit) = upload_hit(name, &word_list, segment.trim()) {
+        if let Some(hit) = upload_hit(name, &word_list, segment.trim())
+            .or_else(|| file_into_net(name, &word_list, segment.trim()))
+        {
             hits.push(hit);
             continue;
         }
-        let local_shell = SHELLS.contains(&name) || name == "ksh" || matches!(name, "source" | ".");
+        let local_shell = SHELLS.contains(&name) || matches!(name, "source" | ".");
         // A shell that runs text from a fetch: `bash -c "$(curl …)"`, `source <(curl …)`.
         if local_shell
             && ["<(curl", "<(wget", "$(curl", "$(wget", "`curl", "`wget"]
@@ -919,37 +1459,15 @@ fn script_hits(command: &str, depth: usize, place: Place) -> Vec<Hit> {
             hits.push(Hit::new(Delete, segment.trim()));
             continue;
         }
-        // `ssh host <<EOF` has no command of its own: its redirects are not one.
-        let remote = (name == "ssh").then(|| {
-            let args: Vec<&str> = word_list
-                .iter()
-                .copied()
-                .filter(|token| !token.starts_with(['<', '>']))
-                .collect();
-            ssh_command(&args)
-        });
-        let remote_tokens = remote.as_deref().map(tokenize);
-        let remote_words = remote_tokens
-            .as_ref()
-            .map(|tokens| super::macrun::strip_wrappers(tokens).words);
-        let login = remote
-            .as_ref()
-            .is_some_and(|command| command.trim().is_empty());
-        // `ssh host bash` / `ssh host sh -s`: a shell over there that reads our text.
-        let remote_shell = remote_words.as_ref().is_some_and(|words| {
-            words.first().is_some_and(|head| {
-                let head = head.rsplit('/').next().unwrap_or(head);
-                (SHELLS.contains(&head) || head == "ksh")
-                    && shell_c_script(&words[1..].iter().map(String::as_str).collect::<Vec<_>>())
-                        .is_none()
-            })
-        });
+        // A login, `ssh host bash`, `docker exec -i web sh`: a shell over there that reads our text.
+        let there = elsewhere
+            .filter(|(command, _)| command.is_empty() || reading_shell(command))
+            .map(|(_, there)| there);
         let shell = local_shell && shell_c_script(&word_list).is_none();
-        if !(shell || login || remote_shell) {
+        if !shell && there.is_none() {
             continue;
         }
-        let away = login || remote_shell;
-        let at = if away { Place::Away } else { place };
+        let at = there.unwrap_or(place);
         match fed {
             Some(text) => hits.extend(nested(&text, depth, at, &segment)),
             None => {
@@ -957,43 +1475,326 @@ fn script_hits(command: &str, depth: usize, place: Place) -> Vec<Hit> {
                     || rest.iter().any(|token| token.starts_with(['<', '>']))
                     || shell && rest.iter().all(|token| token.starts_with('-'));
                 // Text from a fetch is code nobody has seen, wherever it runs.
-                if reads && (away || place != Place::Own || fetched) {
+                if reads && (at != Place::Own || fetched) {
                     hits.push(Hit::new(Delete, segment.trim()));
                 }
             }
         }
     }
-    // A database client told to drop or delete (also through a here-document or a pipe).
+    // A database client told to drop or delete in its own words.
     for (segment, _) in piped_segments(&folded) {
         if !spend(2) {
             break;
         }
         let tokens = tokenize(strip_keywords(&segment));
         let words = super::macrun::strip_wrappers(&tokens).words;
-        if words.first().is_some_and(|head| {
-            matches!(
-                head.rsplit('/').next().unwrap_or(head),
-                "psql" | "mysql" | "mariadb" | "sqlite3" | "mongosh" | "redis-cli"
-            )
-        }) && words.iter().any(|word| sql_deletes(word))
+        if let Some((head, rest)) = words.split_first()
+            && let head = head.rsplit('/').next().unwrap_or(head)
+            && DB_CLIENTS.contains(&head)
+            && db_deletes(head, rest)
         {
             hits.push(Hit::new(Delete, segment.trim()));
         }
     }
-    if bodies.iter().any(|body| sql_deletes(body))
+    if hits.is_empty()
+        && !bodies.is_empty()
         && segments(command).iter().any(|segment| {
             let tokens = tokenize(strip_keywords(segment));
             tokens.first().is_some_and(|head| {
-                matches!(
-                    head.rsplit('/').next().unwrap_or(head),
-                    "psql" | "mysql" | "mariadb" | "sqlite3"
-                )
+                let head = head.rsplit('/').next().unwrap_or(head);
+                DB_CLIENTS.contains(&head) && bodies.iter().any(|body| db_text_deletes(head, body))
             })
         })
     {
         hits.push(Hit::new(Delete, command));
     }
     hits
+}
+
+/// Code that sends a file it reads to another computer, like `curl -F f=@x`.
+fn code_upload(code: &str, segment: &str) -> Option<Hit> {
+    let lower: String = code
+        .to_lowercase()
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    if !has(&[
+        "post(", "put(", "patch(", "files=", "data=", "body:", "body=", "method:", "method=",
+        "'post'", "\"post\"", "'put'", "\"put\"",
+    ]) || !has(&[
+        "requests",
+        "httpx",
+        "urllib",
+        "aiohttp",
+        "http.client",
+        "fetch(",
+        "axios",
+        "net::http",
+        "faraday",
+    ]) || !super::private::opens_file(code)
+    {
+        return None;
+    }
+    let ends = |ch: char| ch.is_whitespace() || "'\"`\\,;<>)}".contains(ch);
+    let mut hosts: Vec<&str> = code
+        .match_indices("http")
+        .map(|(at, _)| code[at..].split(ends).next().unwrap_or_default())
+        .filter(|url| url.contains("://") && !local_host(url))
+        .collect();
+    hosts.dedup();
+    (!hosts.is_empty()).then(|| Hit::targeted(Message, segment, &hosts, host_target))
+}
+
+/// Code given to an interpreter: what it deletes or runs is read from the code itself.
+fn code_hits(code: &str, depth: usize, place: Place, segment: &str) -> Vec<Hit> {
+    let mut hits = Vec::new();
+    hits.extend(code_upload(code, segment.trim()));
+    if place != Place::Own {
+        let code_only: String = code
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if super::mac::script_delete(&code_only).is_some() {
+            hits.push(Hit::new(Delete, segment.trim()));
+        }
+    }
+    for text in embedded_commands(code).into_iter().chain(bare_calls(code)) {
+        hits.extend(nested(&text, depth, place, segment));
+    }
+    hits
+}
+
+/// Who reads a script file.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Reader {
+    Shell,
+    Code,
+    AppleScript,
+}
+
+/// A script the command writes itself and then starts (`cat > x.sh <<EOF … bash x.sh`). Writing
+/// it is only text; started, it is judged like the same text on the input of its reader.
+pub(super) struct StartedScript {
+    pub(super) reader: Reader,
+    pub(super) text: String,
+    /// The command that starts it.
+    start: String,
+}
+
+impl StartedScript {
+    /// What a shell or an interpreter does with it. AppleScript is judged by the Mac's rules.
+    pub(super) fn risk(&self, place: Place) -> Risk {
+        let _session = Session::start();
+        let Some(_hop) = hop() else {
+            return unclear(&self.start);
+        };
+        match self.reader {
+            Reader::Shell => super::macrun::critical_shell(&self.text, place),
+            Reader::Code => {
+                let whole = format!("{}\n{}", self.start.trim(), self.text);
+                risk_of(code_hits(&self.text, 0, place, &self.start), &whole, true)
+            }
+            Reader::AppleScript => Risk::Free,
+        }
+    }
+}
+
+pub(super) fn started_scripts(command: &str) -> Vec<StartedScript> {
+    if command.len() > MAX_INPUT || !command.contains(['>', '|']) {
+        return Vec::new();
+    }
+    let files = written_files(command);
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let mut starts = Vec::new();
+    script_starts(&strip_data_heredocs(command), 0, &mut starts);
+    let mut found = Vec::new();
+    for (path, text) in files {
+        for (reader, script, start) in &starts {
+            if !same_file(&path, script) || !spend(1) {
+                continue;
+            }
+            // Started by its own name: the first line says who reads it.
+            let reader = reader.unwrap_or_else(|| {
+                let first = text.lines().next().unwrap_or_default();
+                let program = first
+                    .strip_prefix("#!")
+                    .and_then(|line| line.split_whitespace().rfind(|word| !word.starts_with('-')))
+                    .and_then(|word| word.rsplit('/').next())
+                    .unwrap_or_default();
+                match program {
+                    "osascript" => Reader::AppleScript,
+                    program if interpreter(program) => Reader::Code,
+                    _ => Reader::Shell,
+                }
+            });
+            found.push(StartedScript {
+                reader,
+                text: text.clone(),
+                start: start.clone(),
+            });
+        }
+    }
+    found
+}
+
+/// The files a command writes with a text that can be read: a here-document, `echo` or `printf`
+/// (also through `tee`), with everything that goes into the same file.
+fn written_files(command: &str) -> Vec<(String, String)> {
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut write = |segment: &str, text: &str| {
+        for path in written_paths(segment) {
+            match files.iter_mut().find(|(known, _)| same_file(known, &path)) {
+                Some((_, known)) => known.push_str(text),
+                None => files.push((path, text.to_string())),
+            }
+        }
+    };
+    let command = super::macrun::plain_redirects(command);
+    let mut lines = command.split('\n');
+    let mut quote = None;
+    while let Some(line) = lines.next() {
+        let opened = quote;
+        quote = left_open(line, quote).0;
+        let Some(operators) = heredoc_operators(line).filter(|found| !found.is_empty()) else {
+            continue;
+        };
+        if left_open(&line[..operators[0].0], opened) != (None, false) {
+            continue;
+        }
+        let mut writer = String::new();
+        let mut from = 0;
+        let mut text = String::new();
+        for (start, end, word, dash, _) in &operators {
+            writer.push_str(&line[from..*start]);
+            from = *end;
+            for body in lines.by_ref() {
+                if ends_heredoc(body, word, *dash) {
+                    break;
+                }
+                text.push_str(body);
+                text.push('\n');
+            }
+        }
+        writer.push_str(&line[from..]);
+        for (segment, _) in piped_segments(&writer) {
+            write(&segment, &text);
+        }
+    }
+    let mut said: Option<String> = None;
+    for (segment, piped) in piped_segments(&strip_data_heredocs(&command)) {
+        if !piped {
+            said = None;
+        }
+        let (words, _) = super::macrun::words_and_redirects(strip_keywords(&segment));
+        let words = super::macrun::strip_wrappers(&words).words;
+        if let Some((head, rest)) = words.split_first()
+            && matches!(head.as_str(), "echo" | "printf")
+        {
+            let rest: Vec<&str> = rest
+                .iter()
+                .map(String::as_str)
+                .skip_while(|word| matches!(*word, "-e" | "-n" | "-en" | "-ne" | "-E" | "--"))
+                .collect();
+            said = Some(format!("{}\n", rest.join(" ").replace("\\n", "\n")));
+        }
+        if let Some(text) = &said {
+            write(&segment, text);
+        }
+    }
+    files
+}
+
+/// Where one part of a command writes: its `>` and `>>` targets and the files of `tee`.
+pub(super) fn written_paths(segment: &str) -> Vec<String> {
+    let segment = strip_keywords(segment).replace(">>", ">");
+    let (words, mut paths) = super::macrun::words_and_redirects(&segment);
+    if let Some((head, rest)) = super::macrun::strip_wrappers(&words).words.split_first()
+        && head.rsplit('/').next() == Some("tee")
+    {
+        paths.extend(rest.iter().filter(|word| !word.starts_with('-')).cloned());
+    }
+    paths.retain(|path| !path.starts_with("/dev/"));
+    paths
+}
+
+/// Every script file a command starts: `bash x.sh`, `. x.sh`, `python3 x.py`, `osascript x.scpt`,
+/// `bash < x.sh`, or the file itself as the command (then its first line names the reader).
+fn script_starts(command: &str, depth: usize, found: &mut Vec<(Option<Reader>, String, String)>) {
+    for segment in segments(command) {
+        if !spend(segment.len() / 16 + 1) {
+            return;
+        }
+        let tokens = tokenize(strip_keywords(&segment));
+        let unwrapped = super::macrun::strip_wrappers(&tokens).words;
+        let words = behind_runner(unwrapped);
+        if depth < 4
+            && let Some(script) = super::macrun::embedded_script(words)
+        {
+            script_starts(&script, depth + 1, found);
+            continue;
+        }
+        let Some((head, rest)) = words.split_first() else {
+            continue;
+        };
+        let name = head.rsplit('/').next().unwrap_or(head);
+        // The options in front of the file that take the next word as their value.
+        let (reader, valued): (_, &[&str]) = match name {
+            "source" | "." => (Reader::Shell, &[]),
+            name if SHELLS.contains(&name) => (Reader::Shell, &["-o", "+o", "-O", "--rcfile"]),
+            "osascript" => (Reader::AppleScript, &["-l", "-s"]),
+            name if interpreter(name) => (Reader::Code, &["-W", "-X", "-r", "--require", "-I"]),
+            // `uv run x.py`: the package runner gives the file to Python itself.
+            name if words.len() < unwrapped.len() && name.ends_with(".py") => {
+                found.push((Some(Reader::Code), head.clone(), segment.clone()));
+                continue;
+            }
+            _ => {
+                if head.contains('/') {
+                    found.push((None, head.clone(), segment.clone()));
+                }
+                continue;
+            }
+        };
+        let mut rest = rest.iter().map(String::as_str);
+        while let Some(word) = rest.next() {
+            let file = match word {
+                "<" => rest.next(),
+                // `deno run x.ts`, `bun run x.ts`
+                "run" if matches!(name, "deno" | "bun") => continue,
+                "watch" if name == "tsx" => continue,
+                // The code is in the words, not in a file.
+                "-c" | "-e" | "-m" => break,
+                word if valued.contains(&word) => {
+                    rest.next();
+                    continue;
+                }
+                word if word.starts_with(['-', '+', '>']) => continue,
+                word => word.strip_prefix('<').or(Some(word)),
+            };
+            if let Some(file) = file {
+                found.push((Some(reader), file.to_string(), segment.clone()));
+            }
+            break;
+        }
+    }
+}
+
+/// Whether two words name the same file, as far as the text tells: `x.sh` and `./x.sh`, and
+/// `x.sh` after a `cd /tmp` and `/tmp/x.sh`.
+fn same_file(one: &str, other: &str) -> bool {
+    let plain = |path: &str| {
+        let path = path.strip_prefix("./").unwrap_or(path);
+        path.replace("${HOME}/", "~/").replace("$HOME/", "~/")
+    };
+    let (one, other) = (plain(one), plain(other));
+    let relative = |path: &str| !path.starts_with(['/', '~', '$']);
+    one == other
+        || relative(&other) && one.ends_with(&format!("/{other}"))
+        || relative(&one) && other.ends_with(&format!("/{one}"))
 }
 
 /// The script of `sh -c [options] 'script'`: the first word after the option group with `c` that
@@ -1111,7 +1912,7 @@ fn classify_command(command: &str, depth: usize, place: Place) -> Vec<Hit> {
     }) {
         hits.push(Hit::new(System, command));
     }
-    if uses_secrets(command) {
+    if uses_secrets(command) && !only_measures(command) {
         hits.push(Hit::new(Credentials, command));
     }
     for segment in segments(command) {
@@ -1445,6 +2246,7 @@ pub(super) fn assignment(token: &str) -> bool {
 /// `caffeinate` and `arch` are macOS tools.
 const PREFIXES: &[&str] = &[
     "parallel",
+    "sshpass",
     "busybox",
     "setsid",
     "flock",
@@ -1467,13 +2269,19 @@ const PREFIXES: &[&str] = &[
     "caffeinate",
     "arch",
 ];
-const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash"];
+/// Shells that run the script of `-c`: the one list for every reader of such a script.
+pub(super) const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish"];
 const REMOVE: &[&str] = &["rm", "rmdir", "shred", "unlink"];
 
 /// Shell words that may stand in front of the command of a segment: `do rm x`, `if ! rm x`.
 const KEYWORDS: &[&str] = &[
-    "if", "then", "elif", "else", "while", "until", "do", "{", "!", "coproc",
+    "if", "then", "elif", "else", "while", "until", "do", "{", "}", "!", "coproc", "always",
 ];
+
+/// Whether another command follows `word`: `if`, `then`, `do`, `{` …
+pub(super) fn keyword(word: &str) -> bool {
+    KEYWORDS.contains(&word)
+}
 
 /// The segment from its command on, without the shell keywords in front of it.
 pub(super) fn strip_keywords(segment: &str) -> &str {
@@ -1486,6 +2294,11 @@ pub(super) fn strip_keywords(segment: &str) -> &str {
             && let Some((_, body)) = tail.split_once('{')
         {
             segment = body.trim_start();
+        } else if word == "repeat"
+            && let Some((_, command)) = tail.split_once(char::is_whitespace)
+        {
+            // zsh: `repeat 3 rm x`
+            segment = command.trim_start();
         } else {
             break;
         }
@@ -1498,14 +2311,21 @@ fn classify_segment(segment: &str, depth: usize, scan_prefix: bool, place: Place
     let raw = tokenize(segment);
     let mut raw = raw.iter().map(String::as_str);
     let mut tokens = Vec::new();
+    let mut hits = Vec::new();
     while let Some(token) = raw.next() {
         let redirect = token.trim_start_matches(|ch: char| ch.is_ascii_digit());
         if let Some(tail) = redirect
             .strip_prefix(">>")
             .or_else(|| redirect.strip_prefix(['<', '>']))
         {
-            if tail.is_empty() || tail == "&" {
-                raw.next();
+            let target = if tail.is_empty() || tail == "&" {
+                raw.next()
+            } else {
+                Some(tail)
+            };
+            // `cat image > /dev/sda`
+            if place != Place::Own && redirect.starts_with('>') && target.is_some_and(disk_device) {
+                hits.push(Hit::new(Delete, segment));
             }
         } else {
             tokens.push(token);
@@ -1515,7 +2335,14 @@ fn classify_segment(segment: &str, depth: usize, scan_prefix: bool, place: Place
         .iter()
         .position(|token| !assignment(token))
         .unwrap_or(tokens.len());
-    classify_tokens(&tokens[start..], segment, depth, scan_prefix, place)
+    hits.extend(classify_tokens(
+        &tokens[start..],
+        segment,
+        depth,
+        scan_prefix,
+        place,
+    ));
+    hits
 }
 
 fn classify_tokens(
@@ -1576,7 +2403,11 @@ fn classify_tokens(
             return vec![];
         }
         if scan_prefix {
-            return wrapped_hits(rest, depth, place);
+            let mut hits = wrapper_script(head, rest)
+                .map(|script| nested(script, depth, place, segment))
+                .unwrap_or_default();
+            hits.extend(wrapped_hits(rest, depth, place));
+            return hits;
         }
         return vec![];
     }
@@ -1603,6 +2434,11 @@ fn classify_tokens(
                 }
             }
         }
+    }
+    if head == "botctl"
+        && let Some(at) = secret_run_command(rest)
+    {
+        return nested(&shell_line(&rest[at..]), depth, place, segment);
     }
     if head == "printenv" {
         return vec![Hit::new(Credentials, segment)];
@@ -1648,10 +2484,17 @@ fn classify_tokens(
     if head == "find" {
         let mut hits = Vec::new();
         let mut removes = rest.contains(&"-delete");
+        // `-exec rm -rf ~/x ;` deletes that path, wherever `find` looks.
+        let mut fixed: Vec<&str> = Vec::new();
         for command in find_commands(rest) {
             let name = command[0].rsplit('/').next().unwrap_or(command[0]);
             if REMOVE.contains(&name) {
                 removes = true;
+                fixed.extend(command[1..].iter().filter(|word| {
+                    !word.starts_with('-')
+                        && (!word.starts_with("{}") || word.contains(".."))
+                        && !place.may_delete(word)
+                }));
                 continue;
             }
             // `-exec sh -c 'rm {}'` and the like: what the command does with each file.
@@ -1678,11 +2521,13 @@ fn classify_tokens(
             // `find . -name node_modules -prune -exec rm -rf {} +`: only this plain form is build
             // output; anything with `-not`, `!`, `-o` or more tests is judged like any deletion.
             let build_output = place == Place::Shared && simple_build_find(rest, end);
-            if !build_output
-                && (roots.is_empty() && place != Place::Own
-                    || !roots.iter().all(|path| place.may_delete(path)))
+            if !fixed.is_empty()
+                || !build_output
+                    && (roots.is_empty() && place != Place::Own
+                        || !roots.iter().all(|path| place.may_delete(path)))
             {
-                hits.push(Hit::targeted(Delete, segment, roots, path_target));
+                let targets: Vec<&str> = roots.iter().copied().chain(fixed).collect();
+                hits.push(Hit::targeted(Delete, segment, &targets, path_target));
             }
         }
         if !hits.is_empty() {
@@ -1692,31 +2537,25 @@ fn classify_tokens(
     if head == "git" && git_discards(rest, place) {
         return vec![Hit::new(Delete, segment)];
     }
-    if matches!(head, "npx" | "bunx")
-        && let Some(at) = rest.iter().position(|token| !token.starts_with('-'))
-    {
-        // `npx vercel@latest --prod` runs `vercel`.
+    if let Some(at) = package_command(head, rest) {
         let mut command = rest[at..].to_vec();
-        command[0] = command[0].split('@').next().unwrap_or_default();
+        command[0] = package_program(command[0]);
         return classify_tokens(&command, segment, depth, false, place);
     }
     if head == "ssh" {
         let remote = ssh_command(rest);
         // A shell over there that reads our text: `script_hits` reads what is fed to it.
-        let tokens = tokenize(&remote);
-        let words = super::macrun::strip_wrappers(&tokens).words;
-        let bare_shell = words.first().is_some_and(|head| {
-            let head = head.rsplit('/').next().unwrap_or(head);
-            (SHELLS.contains(&head) || head == "ksh")
-                && words[1..].iter().all(|word| word.starts_with('-'))
-                && shell_c_script(&words[1..].iter().map(String::as_str).collect::<Vec<_>>())
-                    .is_none()
-        });
-        if bare_shell {
+        if bare_shell(&tokenize(&remote)) {
             return vec![];
         }
         // The remote host has neither a Trash nor the Orbi's own `/tmp`.
         return nested(&remote, depth, Place::Away, segment);
+    }
+    if let Some((command, inside)) = container_command(head, rest, place) {
+        if bare_shell(&command) {
+            return vec![];
+        }
+        return nested(&shell_line(&command), depth, inside, segment);
     }
     if head == "gh"
         && let ["repo", "delete", repo @ ..] = operands(rest, &[]).as_slice()
@@ -1731,7 +2570,7 @@ fn classify_tokens(
         hit.kind = Some("browser_buy");
         return vec![hit];
     }
-    if deletes_elsewhere(head, rest, place) {
+    if deletes_elsewhere(head, rest, place) || place != Place::Own && wipes_disk(head, rest) {
         return vec![Hit::new(Delete, segment)];
     }
     // `python -m twine upload`: the tool behind the module.
@@ -1769,6 +2608,143 @@ fn classify_tokens(
         return vec![Hit::new(System, segment)];
     }
     vec![]
+}
+
+/// Where the program starts that a package manager runs: `npx vercel`, `pnpm dlx vercel`, `yarn
+/// vercel`, `npm exec -- vercel`, `uvx twine`, `uv run twine`, `poetry run twine`.
+fn package_command(head: &str, rest: &[&str]) -> Option<usize> {
+    // Options with a value that may stand in front of the program.
+    let valued = |word: &str| {
+        matches!(
+            word,
+            "-p" | "--package"
+                | "--with"
+                | "--with-editable"
+                | "--with-requirements"
+                | "--from"
+                | "--python"
+                | "--extra"
+                | "--group"
+                | "--only-group"
+                | "--env-file"
+                | "--index"
+                | "--index-url"
+                | "--extra-index-url"
+                | "--directory"
+                | "--project"
+                | "--filter"
+                | "-F"
+                | "-C"
+                | "--dir"
+                | "--cwd"
+                | "--prefix"
+                | "--workspace"
+                | "--registry"
+                | "--spec"
+        ) || word == "-w" && head == "npm"
+    };
+    let next = |mut at: usize| {
+        while let Some(word) = rest.get(at).filter(|word| word.starts_with('-')) {
+            at += 1;
+            if *word == "--" {
+                break;
+            }
+            at += usize::from(valued(word));
+        }
+        rest.get(at).map(|word| (at, *word))
+    };
+    let (at, first) = next(0)?;
+    let runs = match head {
+        "npx" | "bunx" | "pnpx" | "uvx" => return Some(at),
+        "npm" => matches!(first, "exec" | "x"),
+        "bun" => first == "x",
+        "pnpm" | "yarn" => {
+            // `yarn vercel` runs the program; `yarn add vercel` only installs it.
+            if PUBLISHERS.contains(&first) {
+                return Some(at);
+            }
+            matches!(first, "dlx" | "exec")
+        }
+        "uv" | "poetry" | "pipx" | "pipenv" | "pdm" => first == "run",
+        _ => return None,
+    };
+    if head == "uv" && first == "tool" {
+        let (at, second) = next(at + 1)?;
+        return (second == "run")
+            .then(|| next(at + 1))
+            .flatten()
+            .map(|found| found.0);
+    }
+    runs.then(|| next(at + 1)).flatten().map(|found| found.0)
+}
+
+/// The words from the program on that a package manager runs (`uv run python -c …`).
+pub(super) fn behind_runner(words: &[String]) -> &[String] {
+    let Some((head, rest)) = words.split_first() else {
+        return words;
+    };
+    let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+    package_command(head.rsplit('/').next().unwrap_or(head), &rest)
+        .map_or(words, |at| &words[at + 1..])
+}
+
+/// Command-line tools of hosting services, which `yarn` and `pnpm` start by their bare name.
+const PUBLISHERS: &[&str] = &["vercel", "netlify", "wrangler", "firebase", "railway"];
+
+/// The program of a package: `vercel@latest` is `vercel`, `netlify-cli` starts `netlify`.
+pub(super) fn package_program(package: &str) -> &str {
+    let name = match package.char_indices().skip(1).find(|(_, ch)| *ch == '@') {
+        Some((at, _)) => &package[..at],
+        None => package,
+    };
+    match name {
+        "netlify-cli" => "netlify",
+        "firebase-tools" => "firebase",
+        "@railway/cli" => "railway",
+        "@cloudflare/wrangler" => "wrangler",
+        name => name,
+    }
+}
+
+/// A disk or a partition itself (`/dev/disk4`, `/dev/rdisk4s1`, `/dev/sda1`), not a file on it
+/// and not `/dev/null`.
+fn disk_device(path: &str) -> bool {
+    path.strip_prefix("/dev/").is_some_and(|name| {
+        [
+            "disk", "rdisk", "sd", "hd", "vd", "xvd", "nvme", "mmcblk", "md", "dm-", "mapper/",
+        ]
+        .iter()
+        .any(|kind| name.starts_with(kind))
+    })
+}
+
+/// Tools that write over a whole disk: everything on it is gone.
+fn wipes_disk(head: &str, rest: &[&str]) -> bool {
+    let on_disk = || rest.iter().any(|word| disk_device(word));
+    match head {
+        "diskutil" => {
+            let words: Vec<String> = rest.iter().map(|word| word.to_lowercase()).collect();
+            super::mac::diskutil_erases(&words.iter().map(String::as_str).collect::<Vec<_>>())
+        }
+        "dd" => rest
+            .iter()
+            .any(|word| word.strip_prefix("of=").is_some_and(disk_device)),
+        "wipefs" => {
+            on_disk()
+                && rest.iter().any(|word| {
+                    *word == "--all"
+                        || word
+                            .strip_prefix('-')
+                            .is_some_and(|flags| !flags.starts_with('-') && flags.contains('a'))
+                })
+        }
+        "tee" | "cp" => rest
+            .iter()
+            .next_back()
+            .is_some_and(|word| disk_device(word)),
+        "blkdiscard" | "mke2fs" | "mkswap" => on_disk(),
+        _ => (head.starts_with("mkfs") || head.starts_with("newfs_")) && on_disk(),
+    }
 }
 
 /// Commands that only print, test or look up: what stands after them is their argument, not a
@@ -1817,6 +2793,9 @@ fn wrapped_hits(rest: &[&str], depth: usize, place: Place) -> Vec<Hit> {
             continue;
         }
         if PREFIXES.contains(&name) {
+            if let Some(script) = wrapper_script(name, &candidate[1..]) {
+                extra.extend(nested(script, depth, place, token));
+            }
             continue;
         }
         let mut hits = classify_tokens(candidate, &candidate.join(" "), depth, false, place);
@@ -1826,6 +2805,55 @@ fn wrapped_hits(rest: &[&str], depth: usize, place: Place) -> Vec<Hit> {
         }
     }
     extra
+}
+
+/// The script a wrapper runs itself: `flock file -c 'rm x'`, `parallel 'rm {}' ::: a b`.
+fn wrapper_script<'a>(name: &str, rest: &[&'a str]) -> Option<&'a str> {
+    match name {
+        "flock" => rest.iter().enumerate().find_map(|(index, token)| {
+            token.strip_prefix("--command=").or_else(|| {
+                matches!(*token, "-c" | "--command")
+                    .then(|| rest.get(index + 1).copied())
+                    .flatten()
+            })
+        }),
+        "parallel" => {
+            let valued = [
+                "-j",
+                "--jobs",
+                "-P",
+                "--max-procs",
+                "-a",
+                "--arg-file",
+                "-I",
+                "-C",
+                "--colsep",
+                "-d",
+                "--delimiter",
+                "-n",
+                "-N",
+                "-L",
+                "-s",
+                "-S",
+                "--sshlogin",
+                "--delay",
+                "--timeout",
+                "--retries",
+                "--joblog",
+                "--results",
+                "--tmpdir",
+                "--workdir",
+                "--halt",
+                "--load",
+                "--tagstring",
+            ];
+            operands(rest, &valued)
+                .first()
+                .copied()
+                .filter(|word| word.trim().contains(char::is_whitespace))
+        }
+        _ => None,
+    }
 }
 
 /// A script inside a command (`bash -c`, `eval`, `ssh host …`, `env -S`, `su -c`). Nested only
@@ -1838,7 +2866,61 @@ fn nested(script: &str, depth: usize, place: Place, segment: &str) -> Vec<Hit> {
     // a command only known when it runs, `curl | sh`).
     let mut hits = classify_command(script, depth + 1, place);
     hits.extend(script_hits(script, depth + 1, place));
+    spelled_hits(script, depth + 1, place, &mut hits);
     hits
+}
+
+/// Adds what `command` does in another way of writing (`spelling`): what only that shows.
+fn spelled_hits(command: &str, depth: usize, place: Place, hits: &mut Vec<Hit>) {
+    let named = match spelling::read(command) {
+        Ok((plain, named)) => {
+            more_hits(plain.as_deref(), depth, place, hits);
+            named
+        }
+        Err(spelling::TooMuch) => {
+            hits.push(Hit::new(Delete, command));
+            Vec::new()
+        }
+    };
+    let inner = spelling::in_an_index(command);
+    let traps = piped_segments(command)
+        .into_iter()
+        .filter_map(|(segment, _)| {
+            let words = tokenize(strip_keywords(&segment));
+            let (head, rest) = words.split_first()?;
+            (head == "trap")
+                .then(|| trap_script(rest, command))
+                .flatten()
+        });
+    let traps: Vec<String> = if command.contains("trap") {
+        traps.collect()
+    } else {
+        Vec::new()
+    };
+    for text in named.iter().chain(&inner).chain(&traps) {
+        if over() {
+            break;
+        }
+        hits.extend(nested(text, depth, place, command));
+    }
+}
+
+/// Adds the hits of `plain`, the usual way to write a command, that `hits` do not have yet.
+fn more_hits(plain: Option<&str>, depth: usize, place: Place, hits: &mut Vec<Hit>) {
+    let Some(plain) = plain else { return };
+    let mut more = classify_command(plain, depth, place);
+    more.extend(script_hits(plain, depth, place));
+    let count = |hits: &[Hit], reason: RiskReason| {
+        hits.iter().filter(|hit| hit.part.reason == reason).count()
+    };
+    // The same finding in other words is no second one.
+    let known: Vec<_> = more
+        .iter()
+        .map(|hit| hit.part.reason)
+        .filter(|reason| count(&more, *reason) <= count(hits, *reason))
+        .collect();
+    more.retain(|hit| !known.contains(&hit.part.reason));
+    hits.extend(more);
 }
 
 /// The script `su` runs: the value of `-c` (also in a group such as `-lc`, or glued as `-c'…'`)
@@ -1864,6 +2946,136 @@ pub(super) fn su_script<'a>(rest: &[&'a str]) -> Option<&'a str> {
             })
             .flatten()
     })
+}
+
+/// Where the command of `botctl secret run NAME --env VAR -- command` starts in the words after
+/// `botctl`: the server runs it as it stands, so it is judged like the command alone.
+pub(super) fn secret_run_command<S: AsRef<str>>(rest: &[S]) -> Option<usize> {
+    let end = rest.iter().position(|word| word.as_ref() == "--")?;
+    let mut words = rest[..end]
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|word| !word.starts_with('-'));
+    (words.next() == Some("secret") && words.next() == Some("run")).then_some(end + 1)
+}
+
+/// The command a container tool runs inside a container (`docker exec db psql …`, `docker compose
+/// run web …`, `kubectl exec pod -- …`), and whose files it can reach there. A container that is
+/// thrown away and gets no folder holds nothing of the user's.
+fn container_command(head: &str, rest: &[&str], place: Place) -> Option<(Vec<String>, Place)> {
+    let owned = |words: &[&str]| words.iter().map(|word| word.to_string()).collect();
+    if matches!(head, "kubectl" | "oc") {
+        let at = rest.iter().position(|word| *word == "--")?;
+        let exec = operands(&rest[..at], valued_options(head)).first() == Some(&"exec");
+        return (exec && at + 1 < rest.len()).then(|| (owned(&rest[at + 1..]), Place::Away));
+    }
+    if !matches!(
+        head,
+        "docker" | "podman" | "docker-compose" | "podman-compose"
+    ) {
+        return None;
+    }
+    // The subcommand, behind the options of the tool and of `compose`.
+    let mut at = 0;
+    let run = loop {
+        let word = *rest.get(at)?;
+        at += if word.starts_with('-') && valued_options(head).contains(&word) {
+            2
+        } else {
+            1
+        };
+        match word {
+            "compose" | "container" => {}
+            "exec" => break false,
+            "run" => break true,
+            word if word.starts_with('-') => {}
+            _ => return None,
+        }
+    };
+    let mut mounted = false;
+    let mut entrypoint = None;
+    // The options that take no value; every other one takes the next word unless it has a `=`.
+    const PLAIN: &[&str] = &[
+        "--detach",
+        "--interactive",
+        "--tty",
+        "--rm",
+        "--init",
+        "--privileged",
+        "--publish-all",
+        "--read-only",
+        "--no-healthcheck",
+        "--oom-kill-disable",
+        "--sig-proxy",
+        "--disable-content-trust",
+        "--quiet",
+        "--no-deps",
+        "--service-ports",
+        "--use-aliases",
+        "--build",
+        "--no-TTY",
+        "--no-tty",
+        "--remove-orphans",
+        "--quiet-pull",
+        "--quiet-build",
+        "--latest",
+        "--replace",
+    ];
+    while let Some(word) = rest.get(at).filter(|word| word.starts_with('-')) {
+        at += 1;
+        if *word == "--" {
+            break;
+        }
+        if word.starts_with("--") {
+            let (name, value) = word
+                .split_once('=')
+                .map_or((*word, None), |(name, value)| (name, Some(value)));
+            mounted |= matches!(name, "--volume" | "--volumes-from" | "--mount");
+            if name == "--entrypoint" {
+                entrypoint = value.or_else(|| rest.get(at).copied());
+            }
+            at += usize::from(value.is_none() && !PLAIN.contains(&name));
+        } else if let Some(option) = word[1..].find(|ch| "acehlmpuvw".contains(ch)) {
+            mounted |= word.as_bytes()[option + 1] == b'v';
+            at += usize::from(option + 2 == word.len());
+        }
+    }
+    // The container, the image or the service.
+    at += 1;
+    let mut command: Vec<&str> = entrypoint.into_iter().collect();
+    command.extend(rest.get(at..).unwrap_or_default());
+    let inside = if place == Place::Own || run && !mounted {
+        Place::Own
+    } else {
+        Place::Away
+    };
+    (!command.is_empty()).then(|| (owned(&command), inside))
+}
+
+/// Whether the words are a shell that reads its script from its input (`bash`, `sh -s`).
+fn reading_shell(words: &[String]) -> bool {
+    let words = super::macrun::strip_wrappers(words).words;
+    words.first().is_some_and(|head| {
+        SHELLS.contains(&head.rsplit('/').next().unwrap_or(head))
+            && shell_c_script(&words[1..].iter().map(String::as_str).collect::<Vec<_>>()).is_none()
+    })
+}
+
+/// A `reading_shell` with nothing but options: no command of its own to judge.
+fn bare_shell(words: &[String]) -> bool {
+    reading_shell(words)
+        && super::macrun::strip_wrappers(words).words[1..]
+            .iter()
+            .all(|word| word.starts_with('-'))
+}
+
+/// Words as one shell line that reads back as exactly these words.
+fn shell_line<S: AsRef<str>>(words: &[S]) -> String {
+    words
+        .iter()
+        .map(|word| format!("'{}'", word.as_ref().replace('\'', "'\\''")))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// What an `env [options] [NAME=value…] [command…]` call runs: where its command starts in the
@@ -2033,10 +3245,123 @@ fn git_discards(rest: &[&str], place: Place) -> bool {
     }
 }
 
+/// The options of a tool that take the next word as their value and may stand in front of its
+/// subcommand (`kubectl -n prod delete …`). A list per tool: `-p`, `-e` or `-f` mean something
+/// else for each.
+fn valued_options(head: &str) -> &'static [&'static str] {
+    match head {
+        "kubectl" | "oc" => &[
+            "-n",
+            "--namespace",
+            "--context",
+            "--cluster",
+            "--kubeconfig",
+            "-s",
+            "--server",
+            "--user",
+            "--token",
+            "--as",
+            "--as-group",
+            "--cache-dir",
+            "--request-timeout",
+            "--certificate-authority",
+            "--client-certificate",
+            "--client-key",
+            "-v",
+        ],
+        "helm" => &[
+            "-n",
+            "--namespace",
+            "--kube-context",
+            "--kubeconfig",
+            "--kube-apiserver",
+            "--kube-token",
+            "--kube-as-user",
+            "--registry-config",
+            "--repository-config",
+            "--repository-cache",
+        ],
+        "docker" | "podman" | "docker-compose" | "podman-compose" => &[
+            "-f",
+            "--file",
+            "-p",
+            "--project-name",
+            "--project-directory",
+            "--profile",
+            "--env-file",
+            "--parallel",
+            "--progress",
+            "--ansi",
+            "-c",
+            "--context",
+            "-H",
+            "--host",
+            "--config",
+            "-l",
+            "--log-level",
+            "--tlscacert",
+            "--tlscert",
+            "--tlskey",
+        ],
+        "firebase" => &[
+            "-P",
+            "--project",
+            "--account",
+            "--only",
+            "--except",
+            "-m",
+            "--message",
+        ],
+        "wrangler" => &["-e", "--env", "-c", "--name", "--env-file"],
+        "fly" | "flyctl" => &[
+            "-a", "--app", "-c", "-o", "--org", "-r", "--region", "-i", "--image",
+        ],
+        "railway" => &["-s", "--service", "-e", "--environment", "-p", "--project"],
+        "vercel" => &["-S", "-A", "--local-config", "-Q", "--global-config"],
+        "netlify" => &[
+            "-s",
+            "--site",
+            "-a",
+            "--auth",
+            "-d",
+            "--dir",
+            "-m",
+            "--message",
+        ],
+        "gh" => &["-R", "--repo"],
+        "git" => &["-c", "--git-dir", "--work-tree", "--namespace"],
+        "npm" | "pnpm" | "yarn" | "bun" => &[
+            "--tag",
+            "--access",
+            "--otp",
+            "--userconfig",
+            "--loglevel",
+            "--dir",
+        ],
+        "uv" | "poetry" => &["--directory", "--project", "-P"],
+        "aws" => &[
+            "--profile",
+            "--region",
+            "--endpoint-url",
+            "--output",
+            "--query",
+            "--ca-bundle",
+        ],
+        "rclone" => &[
+            "--config",
+            "--log-level",
+            "--log-file",
+            "--transfers",
+            "--bwlimit",
+        ],
+        _ => &[],
+    }
+}
+
 /// Tools that delete for good something that is not a path: a release, a gist, a volume, an
 /// object store, a cloud resource, a cluster object, infrastructure, a remote file tree, rows.
 fn deletes_elsewhere(head: &str, rest: &[&str], place: Place) -> bool {
-    let words = operands(rest, &[]);
+    let words = operands(rest, valued_options(head));
     let has_flag = |prefixes: &[&str]| {
         rest.iter()
             .any(|token| prefixes.iter().any(|prefix| token.starts_with(prefix)))
@@ -2050,9 +3375,20 @@ fn deletes_elsewhere(head: &str, rest: &[&str], place: Place) -> bool {
         // A service of the outside world: also for an Orbi in its own container.
         "gh" => pair(
             &[
-                "release", "gist", "secret", "variable", "ssh-key", "gpg-key", "label", "ruleset",
+                "release",
+                "gist",
+                "secret",
+                "variable",
+                "ssh-key",
+                "gpg-key",
+                "label",
+                "ruleset",
+                "issue",
+                "project",
+                "codespace",
+                "cs",
             ],
-            &["delete", "remove"],
+            &["delete", "remove", "delete-asset"],
         ),
         "aws" => {
             pair(&["s3"], &["rm", "rb"])
@@ -2085,7 +3421,12 @@ fn deletes_elsewhere(head: &str, rest: &[&str], place: Place) -> bool {
         "mc" | "gsutil" | "s3cmd" | "az-storage" => words
             .iter()
             .any(|word| matches!(*word, "rm" | "rb" | "del")),
+        // A database, on this computer or on a server.
+        "dropdb" => !has_flag(&["--help"]),
         // Local to the computer: the Orbi's own container may do this to itself.
+        "docker-compose" | "podman-compose" if place != Place::Own => {
+            words.first() == Some(&"down") && has_flag(&["-v", "--volumes"])
+        }
         "docker" | "podman" if place != Place::Own => {
             pair(&["volume"], &["rm", "remove", "prune"])
                 || pair(&["compose"], &["down"]) && has_flag(&["-v", "--volumes"])
@@ -2116,12 +3457,18 @@ fn outward(head: &str, rest: &[&str]) -> Option<(RiskReason, bool)> {
         "-t",
         "--token",
     ];
+    let valued = [&valued[..], valued_options(head)].concat();
     let words = operands(rest, &valued);
     let words: Vec<&str> = words
         .into_iter()
         .filter(|word| !(head == "cargo" && word.starts_with('+')))
         .collect();
     let has = |flags: &[&str]| rest.iter().any(|token| flags.contains(token));
+    // Also with its value in the same word (`--comment=done`).
+    let option = |names: &[&str]| {
+        rest.iter()
+            .any(|token| names.contains(&token.split_once('=').map_or(*token, |(name, _)| name)))
+    };
     // `--visibility public`, `--target=production`
     let value = |flag: &str, wanted: &str| {
         rest.windows(2).any(|pair| pair == [flag, wanted])
@@ -2214,6 +3561,17 @@ fn outward(head: &str, rest: &[&str]) -> Option<(RiskReason, bool)> {
         ("gh", ["repo", "edit", ..]) if value("--visibility", "public") => Some(Publish),
         ("npm" | "pnpm", ["unpublish", ..]) => Some(Delete),
         ("gh", ["api", ..]) if deletes_by_http(rest) => Some(Delete),
+        ("gh", ["api", ..]) => gh_api(rest),
+        // A review with words in it; a bare `--approve` writes nothing.
+        ("gh", ["pr", "review", ..])
+            if option(&["-c", "--comment", "-r", "--request-changes", "-b", "--body"])
+                || option(&["-F", "--body-file"]) =>
+        {
+            Some(Message)
+        }
+        ("gh", ["pr" | "issue", "close" | "reopen", ..]) if option(&["-c", "--comment"]) => {
+            Some(Message)
+        }
         ("netlify", ["deploy", ..]) if has(&["--prod", "-p"]) => Some(Publish),
         ("vercel", words)
             if !matches!(
@@ -2267,6 +3625,100 @@ fn private_registry(image: &str) -> bool {
     }
     name.parse::<std::net::Ipv4Addr>()
         .is_ok_and(|ip| ip.is_loopback() || ip.is_private())
+}
+
+/// What a writing `gh api` call does: the same as `gh repo edit --visibility public`, `gh release
+/// create`, `gh issue create` and `gh pr comment`, which ask. Everything else stays free.
+fn gh_api(rest: &[&str]) -> Option<RiskReason> {
+    let mut method: Option<&str> = None;
+    let mut fields: Vec<&str> = Vec::new();
+    let mut input = false;
+    let mut paths: Vec<&str> = Vec::new();
+    let mut words = rest.iter().copied();
+    while let Some(word) = words.next() {
+        let (name, glued) = if word.starts_with("--") {
+            word.split_once('=')
+                .map_or((word, None), |(name, value)| (name, Some(value)))
+        } else if word.starts_with('-') && word.is_char_boundary(2) && word.len() > 2 {
+            let value = &word[2..];
+            (&word[..2], Some(value.strip_prefix('=').unwrap_or(value)))
+        } else {
+            (word, None)
+        };
+        match name {
+            "-X" | "--method" => method = glued.or_else(|| words.next()),
+            "-f" | "-F" | "--field" | "--raw-field" => {
+                fields.extend(glued.or_else(|| words.next()));
+            }
+            "--input" => {
+                input = true;
+                if glued.is_none() {
+                    words.next();
+                }
+            }
+            "-H" | "--header" | "-q" | "--jq" | "-t" | "--template" | "--cache" | "--hostname"
+            | "-p" | "--preview" => {
+                if glued.is_none() {
+                    words.next();
+                }
+            }
+            name if name.starts_with('-') => {}
+            path => paths.push(path),
+        }
+    }
+    let writes = match method {
+        Some(method) => ["POST", "PATCH", "PUT"]
+            .iter()
+            .any(|write| method.eq_ignore_ascii_case(write)),
+        None => input || !fields.is_empty(),
+    };
+    if !writes {
+        return None;
+    }
+    let field = |name: &str, wanted: &str| {
+        fields.iter().any(|field| {
+            field
+                .split_once('=')
+                .is_some_and(|(key, value)| key == name && value.eq_ignore_ascii_case(wanted))
+        })
+    };
+    if field("private", "false") || field("visibility", "public") || field("public", "true") {
+        return Some(Publish);
+    }
+    // The first operand is `api` itself.
+    let path = paths.get(1)?.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = strip_http(path)
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.last() == Some(&"graphql") {
+        let query = fields.join(" ").to_lowercase();
+        return (query.contains("mutation")
+            && [
+                "addcomment",
+                "addpullrequestreview",
+                "adddiscussioncomment",
+                "createissue",
+                "creatediscussion",
+                "submitpullrequestreview",
+            ]
+            .iter()
+            .any(|call| query.contains(call)))
+        .then_some(Message);
+    }
+    match parts.as_slice() {
+        [.., "releases"] if !field("draft", "true") => Some(Publish),
+        [.., "releases", _] if field("draft", "false") => Some(Publish),
+        [
+            ..,
+            "comments" | "replies" | "reviews" | "issues" | "discussions",
+        ]
+        | [.., "comments", _]
+        | [.., "reviews", _, "events"]
+        // An invitation to somebody else.
+        | [.., "collaborators", _] => Some(Message),
+        _ => None,
+    }
 }
 
 /// `-X DELETE`, `-sXDELETE`, `--request=DELETE`, `--method DELETE`.
@@ -2521,7 +3973,7 @@ fn looks_like_host(value: &str) -> bool {
     })
 }
 
-fn local_host(value: &str) -> bool {
+pub(super) fn local_host(value: &str) -> bool {
     let value = strip_http(value);
     if let Some((address, tail)) = value
         .strip_prefix('[')
@@ -2544,26 +3996,149 @@ fn local_host(value: &str) -> bool {
 /// a host that is not this computer.
 fn upload_hit(head: &str, rest: &[&str], segment: &str) -> Option<Hit> {
     if !matches!(head, "curl" | "wget")
-        || !rest.iter().any(|token| upload_flag(head, token))
-        || !(messaging_api(rest) || sends_local_data(head, rest))
+        || !(message_by_url(rest)
+            || rest.iter().any(|token| upload_flag(head, token))
+                && (messaging_api(rest) || sends_local_data(head, rest)))
     {
         return None;
     }
-    // The URL is the host (`a.zip` looks like one too, but names a file).
-    let mut hosts: Vec<_> = rest
+    let targets = http_targets(head, rest);
+    let hosts: Vec<_> = targets
         .iter()
         .copied()
-        .filter(|token| token.starts_with("http://") || token.starts_with("https://"))
+        .filter(|target| looks_like_host(target) || local_host(target))
         .collect();
-    if hosts.is_empty() {
-        hosts = rest
-            .iter()
-            .copied()
-            .filter(|token| looks_like_host(token))
-            .collect();
-    }
-    (hosts.is_empty() || !hosts.iter().all(|host| local_host(host)))
+    let unread = targets.iter().any(|target| target.starts_with(['$', '`']));
+    (hosts.is_empty() || unread || !hosts.iter().all(|host| local_host(host)))
         .then(|| Hit::targeted(Message, segment, &hosts, host_target))
+}
+
+/// `nc fremd.example 80 < shop.zip`
+fn file_into_net(head: &str, rest: &[&str], segment: &str) -> Option<Hit> {
+    let (_, file) = segment.split_once('<')?;
+    if !matches!(head, "nc" | "ncat" | "netcat")
+        || file.starts_with(['<', '(', '&'])
+        || file.trim_start().starts_with("/dev/null")
+    {
+        return None;
+    }
+    let host = rest
+        .iter()
+        .find(|word| !word.starts_with('-') && word.contains('.'))?;
+    (!local_host(host)).then(|| Hit::targeted(Message, segment, &[host], host_target))
+}
+
+/// Whether a `curl`/`wget` names its targets and all of them are this computer.
+pub(super) fn only_this_computer(head: &str, rest: &[&str]) -> bool {
+    let targets = http_targets(head, rest);
+    !targets.is_empty() && targets.iter().all(|target| local_host(target))
+}
+
+/// Where a `curl`/`wget` really goes: the words that are no option and no value of one, and the
+/// value of `--url`. A `--referer`, a proxy or the name of a file is no target.
+pub(super) fn http_targets<'a>(head: &str, rest: &[&'a str]) -> Vec<&'a str> {
+    let short_valued = if head == "wget" {
+        "aABDeGiIloOPQRtTUwX"
+    } else {
+        CURL_SHORT_VALUED
+    };
+    let mut targets = Vec::new();
+    let mut words = rest.iter().copied();
+    while let Some(word) = words.next() {
+        // Redirects are still there when the whole text is read (`2>err.log`, `> out.json`).
+        let redirect = word.trim_start_matches(|ch: char| ch.is_ascii_digit());
+        if redirect.starts_with(['<', '>']) {
+            if redirect.trim_start_matches(['<', '>', '&']).is_empty() {
+                words.next();
+            }
+        } else if let Some(long) = word.strip_prefix("--") {
+            if let Some(url) = long.strip_prefix("url=") {
+                targets.push(url);
+            } else if long == "url" {
+                targets.extend(words.next());
+            } else if head == "curl" && curl_long_valued(long) {
+                words.next();
+            }
+        } else if let Some(group) = word.strip_prefix('-') {
+            // The first option of a group that takes a value takes the rest or the next word.
+            if group
+                .find(|ch| short_valued.contains(ch))
+                .is_some_and(|at| at + 1 == group.len())
+            {
+                words.next();
+            }
+        } else {
+            targets.push(word);
+        }
+    }
+    targets
+}
+
+/// The short options of curl that take a value (the rest of the group, or the next word).
+const CURL_SHORT_VALUED: &str = "AbcCdDeEFHKmoPQrtTuUwxXyYz";
+
+/// The long options of curl that take the next word as their value.
+fn curl_long_valued(name: &str) -> bool {
+    name.starts_with("data")
+        || name.starts_with("form") && name != "form-escape"
+        || matches!(
+            name,
+            "json"
+                | "upload-file"
+                | "header"
+                | "output"
+                | "output-dir"
+                | "user"
+                | "request"
+                | "url"
+                | "url-query"
+                | "cookie"
+                | "cookie-jar"
+                | "config"
+                | "referer"
+                | "user-agent"
+                | "proxy"
+                | "proxy-user"
+                | "preproxy"
+                | "noproxy"
+                | "interface"
+                | "max-time"
+                | "max-redirs"
+                | "limit-rate"
+                | "write-out"
+                | "dump-header"
+                | "range"
+                | "cacert"
+                | "cert"
+                | "key"
+                | "resolve"
+                | "connect-to"
+                | "retry"
+                | "retry-delay"
+                | "retry-max-time"
+                | "connect-timeout"
+                | "unix-socket"
+                | "oauth2-bearer"
+                | "aws-sigv4"
+                | "stderr"
+                | "trace"
+                | "trace-ascii"
+        )
+}
+
+/// A message that goes out with the address alone: `…/bot<token>/sendMessage?chat_id=1&text=hi`,
+/// `ntfy.sh/topic/publish?message=hi`.
+fn message_by_url(rest: &[&str]) -> bool {
+    rest.iter().any(|token| {
+        let lower = token.to_ascii_lowercase();
+        lower.contains("api.telegram.org/")
+            && lower.contains("/send")
+            && !lower.contains("/sendchataction")
+            || lower.contains("ntfy.sh/")
+                && ["/publish?", "/send?", "/trigger?"]
+                    .iter()
+                    .any(|path| lower.contains(path))
+    })
 }
 
 /// Known APIs and webhooks that send a message (mail, chat): any data sent to them is a message.
@@ -2629,8 +4204,6 @@ fn sends_local_data(head: &str, rest: &[&str]) -> bool {
             || value.contains("$(")
             || value.contains('`')
     };
-    // The short options of curl that take a value (the rest of the group, or the next word).
-    const CURL_VALUED: &str = "AbcCDeEHKmoQruUwxXyYz";
     let mut index = 0;
     while index < rest.len() {
         let token = rest[index];
@@ -2659,31 +4232,10 @@ fn sends_local_data(head: &str, rest: &[&str]) -> bool {
                 .split_once('=')
                 .map_or((long, None), |(name, glued)| (name, Some(glued)));
             let data = name.starts_with("data") || name == "json" || name.starts_with("form");
-            let valued = data
-                || matches!(
-                    name,
-                    "header"
-                        | "output"
-                        | "user"
-                        | "request"
-                        | "url"
-                        | "cookie"
-                        | "referer"
-                        | "user-agent"
-                        | "proxy"
-                        | "max-time"
-                        | "write-out"
-                        | "cacert"
-                        | "cert"
-                        | "key"
-                        | "resolve"
-                        | "retry"
-                        | "connect-timeout"
-                );
             if data && unseen(glued.unwrap_or(next), name == "data-urlencode") {
                 return true;
             }
-            if valued && glued.is_none() {
+            if curl_long_valued(name) && glued.is_none() {
                 index += 1;
             }
             continue;
@@ -2709,7 +4261,7 @@ fn sends_local_data(head: &str, rest: &[&str]) -> bool {
             if ch == 'T' {
                 return true;
             }
-            if CURL_VALUED.contains(ch) {
+            if CURL_SHORT_VALUED.contains(ch) {
                 if value_in_group.is_empty() {
                     index += 1;
                 }
@@ -2744,7 +4296,72 @@ fn upload_flag(head: &str, token: &str) -> bool {
         })
 }
 
+/// Whether the whole command only counts or looks at names and sizes (`wc -c shop/.env`). Nothing
+/// but plain words: no quote, no variable, no pipe, no long option that reads a list from a file.
+fn only_measures(command: &str) -> bool {
+    let word = |word: &str| {
+        word.chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "._/~-".contains(ch))
+    };
+    let looks = |part: &str| {
+        let words: Vec<&str> = part
+            .split([' ', '\t'])
+            .filter(|word| !word.is_empty())
+            .collect();
+        let Some((head, rest)) = words.split_first() else {
+            return false;
+        };
+        let options = match *head {
+            "wc" => "clwm",
+            "ls" => "lahrtS1",
+            "test" => "efs",
+            // `cd shop && wc -c .env`
+            "cd" => return rest.len() == 1 && word(rest[0]) && !rest[0].starts_with('-'),
+            _ => return false,
+        };
+        rest.iter().all(|given| match given.strip_prefix('-') {
+            Some(letters) => !letters.is_empty() && letters.chars().all(|ch| options.contains(ch)),
+            None => word(given) || *head == "wc" && *given == "<",
+        })
+    };
+    // Keys and cloud logins keep their card.
+    !["ssh", "aws", "pem", "id_", "security"]
+        .iter()
+        .any(|kept| command.contains(kept))
+        && command.trim().split("&&").all(looks)
+}
+
+/// `command` without the names it leaves out: `rsync --exclude .env a/ b/` reads no `.env`.
+fn without_excluded(command: &str) -> String {
+    const OPTION: &str = "--exclude";
+    let mut out = String::with_capacity(command.len());
+    let mut rest = command;
+    while let Some(at) = rest.find(OPTION) {
+        let (before, behind) = rest.split_at(at + OPTION.len());
+        out.push_str(before);
+        rest = behind;
+        let Some(value) = behind.strip_prefix(['=', ' ']) else {
+            continue;
+        };
+        let quote = value.chars().next().filter(|ch| ['\'', '"'].contains(ch));
+        let value = quote.map_or(value, |quote| &value[quote.len_utf8()..]);
+        let plain = |ch: char| ch.is_ascii_alphanumeric() || "._*/-".contains(ch);
+        let end = value.find(|ch| !plain(ch)).unwrap_or(value.len());
+        let after = &value[end..];
+        let after = match quote {
+            Some(quote) => after.strip_prefix(quote),
+            None => Some(after),
+        };
+        if let Some(after) = after.filter(|after| after.is_empty() || after.starts_with(' ')) {
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub(crate) fn uses_secrets(command: &str) -> bool {
+    let command = &without_excluded(command);
     let env_prefix = |at| {
         at == 0 || command[..at].ends_with(|ch: char| ch.is_whitespace() || "/'\"=:<>".contains(ch))
     };

@@ -2,7 +2,7 @@
 //! server, which checks the risk and forwards it to the Mac app.
 
 use super::text::{base64_decode, percent_encode};
-use super::{Reply, api, failure, send};
+use super::{Reply, api, card_stop, failure, send};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -137,7 +137,9 @@ fn parse(args: &[String]) -> Result<Command, String> {
         },
         Some("ui") => match rest.first().map(String::as_str) {
             Some("status") if rest.len() == 1 => Ok(Command::UiStatus),
-            Some("tools") if rest.len() <= 2 => Ok(Command::UiTools(rest.get(1).cloned())),
+            Some("tools") if rest.len() <= 2 && !rest.iter().any(|a| a.starts_with("--")) => {
+                Ok(Command::UiTools(rest.get(1).cloned()))
+            }
             Some("call") => {
                 let (pos, flags) = split(&rest[1..], &["--purpose"], &[])?;
                 let (tool, json) = match pos[..] {
@@ -461,9 +463,14 @@ fn pull(mac_path: &str, sandbox_path: Option<&str>) -> Result<(String, u8), Stri
         &mut body.as_bytes(),
         body.len() as u64,
     )?;
-    if !(200..300).contains(&reply.code) {
+    // 202: a card is open, the body is its sentence and not the file.
+    if reply.code == 202 || !(200..300).contains(&reply.code) {
         let (code, bytes) = reply.bytes()?;
-        return Err(failure(code, &bytes));
+        let v: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        return match card_stop(&v) {
+            Some(stop) => Ok((stop, 1)),
+            None => Err(failure(code, &bytes)),
+        };
     }
     let Reply {
         length, mut body, ..
@@ -528,8 +535,8 @@ fn push(
     }
     let reply: Value = serde_json::from_slice(&bytes).unwrap_or_default();
     // Replacing a file that exists asks first: the card is open, nothing was written.
-    if let Some(stop) = pending(&reply) {
-        return Ok(stop);
+    if let Some(stop) = card_stop(&reply) {
+        return Ok((stop, 1));
     }
     Ok((
         format!(

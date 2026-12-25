@@ -212,6 +212,10 @@ pub const FRAME_START: &str = "\n\n---\n";
 
 /// The request part of a delegation brief: everything before its answer-format frame.
 pub fn without_frame(brief: &str) -> &str {
+    // The result of a routine that goes on (ADR 39) may hold anything: cut before it first.
+    if let Some((own, _)) = brief.split_once(crate::routine::chain::FRAME) {
+        return own;
+    }
     match brief.rsplit_once(FRAME_START) {
         Some((own, frame)) if frame.contains("Schließ deine Antwort") => own,
         _ => brief,
@@ -407,6 +411,35 @@ pub fn is_stop_request(text: &str) -> bool {
         .any(|word| has(word))
             || ((has("hör") || has("hoer")) && has("auf"))
             || (has("brich") && has("ab")))
+}
+
+/// Whether a message takes back what came before it ("@Helper Stopp, … soll doch nicht …",
+/// "lass das"). Only used to stop asking about older messages, so a miss costs one more card.
+pub fn takes_back(text: &str) -> bool {
+    let lowered = text.to_lowercase();
+    let words: Vec<&str> = lowered
+        .split_whitespace()
+        .filter(|word| !word.starts_with('@'))
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let said = format!(" {} ", words.join(" "));
+    words
+        .first()
+        .is_some_and(|word| ["stopp", "stop", "halt", "abbrechen", "cancel"].contains(word))
+        || [
+            "doch nicht",
+            "vergiss das",
+            "vergiss es",
+            "lass das",
+            "lass es",
+            "brich das ab",
+            "never mind",
+            "forget it",
+            "forget that",
+        ]
+        .iter()
+        .any(|phrase| said.contains(&format!(" {phrase} ")))
 }
 
 #[cfg(test)]

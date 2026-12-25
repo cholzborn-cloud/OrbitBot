@@ -132,6 +132,45 @@ fn a_paused_routine_goes_on_after_resume() {
     assert_eq!(again, 1, "{prompts}");
 }
 
+/// Older work waits behind a group answer, then both are paused and go on (2026-12-25: the two gave
+/// way to each other for ever, and two such Orbis took every place).
+#[test]
+fn a_paused_group_answer_and_the_older_work_behind_it_both_end() {
+    let server = ready();
+    let (a, b) = (id(&server.create_bot("Ada")), id(&server.create_bot("Ben")));
+    server.wait_idle(&a);
+    server.wait_idle(&b);
+    let group = server.post("/api/groups", json!({"name": "Zwei", "members": [a, b]}));
+    let group = id(&group.body);
+    server.wait_idle(&a);
+    server.wait_idle(&b);
+    let routine = routine(&server, &a, "job:hangonce");
+    wait_file(&server, &format!("{a}.hang"));
+    let sent = server.post(
+        &format!("/api/groups/{group}/messages"),
+        json!({"text": "@Ada group-slow bitte"}),
+    );
+    assert!(sent.status < 300, "{sent:?}");
+    wait_for("the group turn", SOON, || {
+        server
+            .prompts(&a)
+            .contains("group-slow bitte")
+            .then_some(())
+    });
+    pause(&server, &a, true);
+    wait_stopped_working(&server, &a);
+    pause(&server, &a, false);
+    let answer = format!("group-slow-{a}");
+    wait_for("the group answer", SOON, || {
+        group_texts(&server, &group).contains(&answer).then_some(())
+    });
+    wait_run(&server, &routine, "done");
+    server.wait_idle(&a);
+    let answers = group_texts(&server, &group);
+    let count = answers.iter().filter(|text| **text == answer).count();
+    assert_eq!(count, 1, "{answers:?}");
+}
+
 #[test]
 fn a_paused_task_done_turn_goes_on_after_resume() {
     let server = ready();
@@ -703,4 +742,25 @@ fn two_waiting_turns_make_way_for_a_message_written_during_a_pause() {
     wait_run(&server, &first, "done");
     wait_run(&server, &second, "done");
     assert!(place(&server, &a, "zuerst") < place(&server, &a, "zweite"));
+}
+
+/// A reminder that meets the usage limit is named on the line, so the user knows what waits.
+#[test]
+fn a_routine_that_meets_the_limit_is_named_on_the_line() {
+    let server = common::Server::start_ready(30);
+    let bot = server.primary()["id"].as_str().unwrap().to_string();
+    let made = server.post(
+        &format!("/api/bots/{bot}/routines"),
+        serde_json::json!({"name": "Tee", "instruction": "job:limit:60:silent", "cron": "0 0 1 1 *"}),
+    );
+    assert_eq!(made.status, 201, "{made:?}");
+    let routine = made.body["id"].as_str().unwrap().to_string();
+    let run = server.post(
+        &format!("/api/routines/{routine}/run"),
+        serde_json::json!({}),
+    );
+    assert!(run.status < 300, "{run:?}");
+    let line = server.wait_message(&bot, "Limit erreicht", std::time::Duration::from_secs(20));
+    let text = line["card"]["text"].as_str().unwrap();
+    assert!(text.starts_with("„Tee“ geht "), "{line}");
 }

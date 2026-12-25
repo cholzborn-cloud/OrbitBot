@@ -440,11 +440,25 @@ impl Db {
             .unwrap_or(0)
     }
 
-    /// Mail events older than `before` (ms) go.
+    /// Whether this mail was recorded before.
+    pub fn mail_event_known(&self, trigger_id: i64, key: &str) -> bool {
+        self.conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM mail_events WHERE trigger_id = ? AND message_key = ?)",
+                params![trigger_id, key],
+                |r| r.get(0),
+            )
+            .unwrap_or(false)
+    }
+
+    /// Mail events older than `before` (ms) go. Not those a poll reads again (from the cursor on):
+    /// in a quiet mailbox the newest mail would look new after 30 days and run once more.
     pub fn prune_mail_events(&self, before: i64) -> DbResult<usize> {
-        Ok(self
-            .conn()
-            .execute("DELETE FROM mail_events WHERE created_at < ?", [before])?)
+        Ok(self.conn().execute(
+            "DELETE FROM mail_events WHERE created_at < ?1 AND NOT EXISTS
+               (SELECT 1 FROM mail_triggers t WHERE t.id = trigger_id AND mail_events.received_at >= t.cursor)",
+            [before],
+        )?)
     }
 }
 
@@ -539,7 +553,18 @@ pub mod tests {
         app.db.save_mail_trigger(&r.id, &trigger()).unwrap();
         let t = app.db.mail_trigger(&r.id).unwrap();
         app.db.insert_mail_event(t.id, &event("m1")).unwrap();
+        let newest = NewEvent {
+            received_at: t.cursor,
+            ..event("m2")
+        };
+        app.db.insert_mail_event(t.id, &newest).unwrap();
         assert_eq!(app.db.prune_mail_events(now() - 1000).unwrap(), 0);
+        // The poll reads the newest mail again: forgotten, it would run a second time.
+        assert_eq!(app.db.prune_mail_events(now() + 1000).unwrap(), 1);
+        assert_eq!(app.db.mail_events(&r.id, 10).len(), 1);
+        assert!(app.db.mail_event_known(t.id, "m2"));
+        // One newer mail later it is an old one like any other.
+        app.db.mail_polled(t.id, t.cursor + 1, 0).unwrap();
         assert_eq!(app.db.prune_mail_events(now() + 1000).unwrap(), 1);
         app.db.delete_routine(&r.id).unwrap();
         assert!(app.db.mail_trigger(&r.id).is_none());

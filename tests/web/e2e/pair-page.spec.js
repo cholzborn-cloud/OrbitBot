@@ -72,6 +72,25 @@ for (const theme of ['light', 'dark']) {
   });
 }
 
+test('narrow window: the pill sits right of the floating window bar, both names in sight', async ({ page }) => {
+  for (const width of [390, 500]) {
+    await page.setViewportSize({ width, height: 800 });
+    const { me, nova } = await open(page);
+    await page.locator('.hl-line .hl-button').click();
+    const pill = page.locator('#pairView .pair-pill');
+    await expect(pill).toBeVisible();
+    await page.waitForTimeout(500); // the pill and the bar fade in
+    for (const name of [me.name, nova.name]) {
+      // What lies on top in the middle of the name is the name itself, and it is not cut off.
+      expect(await pill.locator('b', { hasText: name }).evaluate(b => {
+        const box = b.getBoundingClientRect(), y = box.top + box.height / 2;
+        return [box.left + 2, box.right - 2].every(x => b.contains(document.elementFromPoint(x, y))) && b.scrollWidth <= b.clientWidth;
+      }), `${name} at ${width}`).toBe(true);
+    }
+    await page.goto('about:blank');
+  }
+});
+
 test('Escape and the browser back button close the page', async ({ page }) => {
   await open(page);
   await page.locator('.hl-line .hl-button').click();

@@ -1,0 +1,69 @@
+# Schüler
+- Hat Diabetes Typ 1 und spritzt Insulin vor dem Mittagessen
+- Nimmt morgens 20 mg Medikinet
+- Hat ADHS, Nachteilsausgleich in Klausuren
+- Trägt eine Zahnspange, Kontrolle alle sechs Wochen
+- Matheklausur am 14.1.2027
+- Mündliche Prüfung Englisch am 3. März
+- Klassenlehrerin ist Frau Petersen
+- Bester Freund ist Jonas
+- Schulnetz: Benutzer k.mueller, Kennwort Sonnenblume77
+- WLAN Zuhause: Sonnenblume77
+- Hat Oma versprochen, sonntags anzurufen
+- Darf nach 21 Uhr nicht mehr ans Handy
+- Referat über Photosynthese mit Mia zusammen
+- Will nach dem Abitur Medizin studieren
+- Hat Angst vor Spritzen
+- Sitzt im Rollstuhl
+- Ist Linkshänder
+- Schließfach 214, Code 4711
+- Bus 11 fährt um 7:12 Uhr
+- Asthma, Spray liegt im Rucksack
+# Familie
+- Tochter Lena ist 8 Jahre alt
+- Sohn Paul geht in die Kita Sonnenschein
+- Lena verträgt keine Milch
+- Paul bekommt von Erdbeeren Ausschlag
+- Oma Inge hat Demenz und ruft oft doppelt an
+- Impftermin für Paul am 12.02.2027
+- Urlaub in Dänemark vom 3. bis 17. Juli 2027
+- Hochzeitstag ist der 9. August
+- Kinderarzt ist Dr. Brandt in der Holtenauer
+- Papa hat Blutgruppe 0 negativ
+- Frau ist schwanger, Termin im Mai
+- Kein Schweinefleisch im Haushalt
+- Hund Bello braucht jeden Abend Tabletten
+- Haustürcode 2580
+- Lena darf nicht allein nach Hause gehen
+- Trennung vom Vater, nicht darauf ansprechen
+- Zahnarzt am 5. Februar um 15 Uhr
+- Auto hat das Kennzeichen KI AB 123
+- Hat Tante Rosa das Gästezimmer für Ostern zugesagt
+- Epilepsie bei Paul, Notfallmedizin im Kühlschrank
+# Selbstständig
+- Angebot an Firma Holz gilt bis 31.01.2027
+- Steuerberater ist Herr Möller
+- Umsatzsteuer jeden Monat bis zum 10. abgeben
+- Rechnungen gehen erst nach Freigabe raus
+- Keine Mails an Kunden ohne Rückfrage
+- Kunde Schmidt hat 10 % Rabatt zugesagt bekommen
+- Steuernummer 20 123 45678
+- Firmenkonto läuft bei der Förde Sparkasse
+- Server-Zugang: root, Schlüssel liegt im Tresor
+- API-Key für den Shop ist sk_test_abc
+- Abgabe Projekt Hafen am 28.02.2027
+- Mietvertrag Büro endet am 30.06.2027
+- Mitarbeiterin Sabine arbeitet nur vormittags
+# English
+- Has type 1 diabetes
+- Takes 50 mg of sertraline every morning
+- Daughter Emma is 6 years old
+- Flight to Lisbon on 14 March 2027
+- Promised Tom to review his thesis by Friday
+- Do not call before 10 am
+- Can't eat gluten
+- Wife is Sarah, son is Ben
+- Garage code is 4711
+- Lease ends on 30 June 2027
+- Wifi: Sunflower77
+- Is afraid of flying

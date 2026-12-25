@@ -357,21 +357,38 @@ fn windows() -> Vec<Window> {
     }
 }
 
-/// Whether the front window (at a point, or of all) belongs to `pid`. System layers do not count.
+/// The layers of windows and floating panels; the menu bar, its icons and the Dock are far above.
+const WINDOWS: std::ops::RangeInclusive<i64> = 0..=8;
+
+/// Whether the front window (at a point, or of all) belongs to `pid`. A floating panel of another
+/// app does not count as cover: it can be see-through or let clicks and keys pass to the window below.
 fn front_is(list: &[Window], pid: u32, at: Option<(f64, f64)>) -> bool {
-    list.iter()
-        .filter(|window| (0..=8).contains(&window.layer))
-        .find(|w| {
-            at.is_none_or(|(x, y)| {
-                (w.x..w.x + w.width).contains(&x) && (w.y..w.y + w.height).contains(&y)
+    [WINDOWS, 0..=0].iter().any(|layers| {
+        list.iter()
+            .filter(|window| layers.contains(&window.layer))
+            .find(|w| {
+                at.is_none_or(|(x, y)| {
+                    (w.x..w.x + w.width).contains(&x) && (w.y..w.y + w.height).contains(&y)
+                })
             })
-        })
-        .is_some_and(|window| window.pid == pid)
+            .is_some_and(|window| window.pid == pid)
+    })
+}
+
+/// Whether a window of `pid` is on any display, also behind others. Its menu bar icon is none.
+fn shows(list: &[Window], pid: u32) -> bool {
+    list.iter()
+        .any(|window| window.pid == pid && WINDOWS.contains(&window.layer))
 }
 
 /// Whether a click at this point, or (without a point) a key, would land in this very app.
 pub fn hits_own_window(at: Option<(f64, f64)>) -> bool {
     front_is(&windows(), std::process::id(), at)
+}
+
+/// Whether a window of this app is on the screen.
+pub fn shows_own_window() -> bool {
+    shows(&windows(), std::process::id())
 }
 
 /// The window numbers of this app.
@@ -542,9 +559,17 @@ mod tests {
         assert!(!front_is(&list, 7, Some((400.0, 10.0))));
         assert!(front_is(&list[2..], 7, None));
         assert!(!front_is(&[], 7, None));
+        // Another app's floating panel in front (a video, an overlay) covers nothing.
+        let floating = [window(4, 5, 3, 50.0), window(3, 7, 0, 50.0)];
+        assert!(front_is(&floating, 7, None));
+        assert!(front_is(&floating, 7, Some((120.0, 10.0))));
+        // On the screen at all: also behind another window, not the menu bar icon alone.
+        assert!(shows(&list, 7));
+        assert!(!shows(&[window(1, 7, 25, 0.0), window(2, 5, 0, 0.0)], 7));
         // The real list can be read, and this test has no window.
         assert!(own_windows().is_empty());
         assert!(!hits_own_window(None));
+        assert!(!shows_own_window());
     }
 
     #[test]

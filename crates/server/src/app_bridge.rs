@@ -132,6 +132,21 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
         Never("Logos zeichnet die App selbst; Orbis rufen keine Logos ab."),
     ),
     ("DELETE", "/attachments/{id}", Card(Delete, "Datei löschen")),
+    (
+        "GET",
+        "/memory/trash",
+        Never("Die aussortierten Einträge aller Orbis sind nur für den Nutzer."),
+    ),
+    (
+        "POST",
+        "/memory/trash/{id}/restore",
+        Never("Nur der Nutzer holt aussortierte Einträge zurück."),
+    ),
+    (
+        "DELETE",
+        "/memory/trash/{id}",
+        Never("Nur der Nutzer löscht aussortierte Einträge endgültig."),
+    ),
     ("GET", "/bots/{id}/log", Free),
     ("GET", "/bots/{id}/memory", Free),
     (
@@ -198,7 +213,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ),
     ("POST", "/transcribe", Free),
     ("GET", "/checkin", Free),
-    ("PUT", "/checkin", Card(Permanent, "Check-ins ändern")),
+    ("PUT", "/checkin", Card(Permanent, "Proaktiv ändern")),
     ("GET", "/skills", Free),
     ("POST", "/skills", Free),
     ("GET", "/skills/{name}", Free),
@@ -281,6 +296,11 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
         Never(
             "Eine Bestellung bricht nur der Nutzer ab. Du bestellst nichts mehr und sagst ihm Bescheid.",
         ),
+    ),
+    (
+        "POST",
+        "/orders/{id}/confirm-paid",
+        Never("Ob eine unklare Bestellung bezahlt wurde, sagt nur der Nutzer in der Bestellkarte."),
     ),
     (
         "POST",
@@ -444,8 +464,37 @@ pub fn for_pair(pattern: &str, path: &str, access: Access, caller: &str) -> Acce
 /// know whether a program works (`state`, `reason`, `via`, `keySet` …).
 const PANEL_ONLY: [&str; 3] = ["account", "keyMasked", "verifyUrl"];
 
+/// An own MCP server without what may hold its key: only scheme, host and port of the address,
+/// and no arguments of its command. The user's form needs both, an Orbi neither.
+fn hide_server_keys(entry: &mut serde_json::Value) {
+    let Some(entry) = entry.as_object_mut() else {
+        return;
+    };
+    if let Some(url) = entry.get_mut("url") {
+        let origin = url
+            .as_str()
+            .and_then(|url| reqwest::Url::parse(url).ok())
+            .filter(|url| url.has_host())
+            .map(|url| url.origin().ascii_serialization())
+            .filter(|origin| origin != "null");
+        *url = origin.unwrap_or_default().into();
+    }
+    if let Some(args) = entry.get_mut("args") {
+        *args = serde_json::json!([]);
+    }
+}
+
 /// Takes out of the answer of one route what is only for the user's own screens.
 pub fn sanitize_route(pattern: &str, value: &mut serde_json::Value) {
+    match pattern {
+        "/mcp" => {
+            for server in value.as_array_mut().into_iter().flatten() {
+                hide_server_keys(server);
+            }
+        }
+        "/plugins/{slug}" if value["custom"] == true => hide_server_keys(value),
+        _ => {}
+    }
     if pattern != "/harnesses/auth" {
         return;
     }
@@ -557,9 +606,9 @@ pub fn card_sentence(
             )
         ),
         ("PUT", "/checkin") => match body["enabled"].as_bool() {
-            Some(true) => say("Schaltet die Check-ins ein", "Turns check-ins on"),
-            Some(false) => say("Schaltet die Check-ins aus", "Turns check-ins off"),
-            None => say("Ändert die Check-ins", "Changes the check-ins"),
+            Some(true) => say("Schaltet „Proaktiv“ ein", "Turns “Proactive” on"),
+            Some(false) => say("Schaltet „Proaktiv“ aus", "Turns “Proactive” off"),
+            None => say("Ändert „Proaktiv“", "Changes “Proactive”"),
         },
         ("DELETE", "/skills/{name}") => format!(
             "{} {}",
@@ -815,7 +864,8 @@ pub fn sanitize(value: &mut serde_json::Value, caller: &str, relayed: bool) {
                 .and_then(|v| v.as_str())
                 .is_some_and(|bot| bot != caller)
             {
-                for key in ["grant", "pendingGrant"] {
+                // What its check script found may be private, like the mails of a routine.
+                for key in ["grant", "pendingGrant", "check"] {
                     if map.contains_key(key) {
                         map.insert(key.into(), serde_json::Value::Null);
                     }
@@ -1168,6 +1218,7 @@ mod tests {
             ("POST", "/groups/g1/messages"),
             ("POST", "/drafts/3/send"),
             ("POST", "/orders/o1/pay"),
+            ("POST", "/orders/o1/confirm-paid"),
             ("GET", "/secrets/e1/form-values"),
         ] {
             let (_, access) = classify(method, path).unwrap();
@@ -1451,12 +1502,15 @@ mod tests {
         // (`GET /routines/{id}/grant`): the list must not show it either.
         let grant = serde_json::json!({"limitCents": 5000, "shop": "otto.de"});
         let mut v = serde_json::json!([
-            {"id": "r1", "botId": "b2", "grant": grant, "pendingGrant": grant},
-            {"id": "r2", "botId": "a1", "grant": grant, "pendingGrant": null}
+            {"id": "r1", "botId": "b2", "grant": grant, "pendingGrant": grant, "check": {"script": "x"}},
+            {"id": "r2", "botId": "a1", "grant": grant, "pendingGrant": null, "check": {"script": "x"}}
         ]);
         sanitize(&mut v, "a1", false);
         assert!(v[0]["grant"].is_null(), "{v}");
         assert!(v[0]["pendingGrant"].is_null(), "{v}");
+        // What a check script found may be private, too (ADR 39).
+        assert!(v[0]["check"].is_null(), "{v}");
+        assert_eq!(v[1]["check"]["script"], "x");
         assert_eq!(v[1]["grant"], grant);
     }
 

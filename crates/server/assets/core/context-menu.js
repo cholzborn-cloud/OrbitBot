@@ -95,19 +95,20 @@ export function openMenuAnchor() { return openRoot?.anchor instanceof Element ? 
  * button back in place of `fresh`, its rebuilt copy, with the copy's attributes and content (aria-expanded stays),
  * and places the menu at it again. So the menu stays open, aria-expanded stays true, Escape gives the focus back to
  * a button that is in the page, and a second press on it still closes the menu (closeMenuAt).
- * Returns a function that places the menu at the button once more (nothing once it closed), or null when nothing moved:
+ * Returns a function that places the menu at the button once more (nothing once it closed), or null without an open menu:
  * the list calls it after its own late layout (scroll kept, cards measured), which only the list knows the end of.
  */
 export function moveMenuAnchor(fresh) {
   const anchor = openMenuAnchor();
-  if (!anchor || !(fresh instanceof Element) || fresh === anchor) return null;
+  if (!anchor || !(fresh instanceof Element)) return null;
+  const root = openRoot, place = () => { if (openRoot === root) root.update(); };
+  if (fresh === anchor) return place; // its row stayed: only the list around it moved
   for (const { name } of [...anchor.attributes]) if (name !== 'aria-expanded' && !fresh.hasAttribute(name)) anchor.removeAttribute(name);
   for (const { name, value } of [...fresh.attributes]) if (name !== 'aria-expanded') anchor.setAttribute(name, value);
   anchor.replaceChildren(...fresh.childNodes);
   fresh.replaceWith(anchor);
-  const root = openRoot;
-  root.update();
-  return () => { if (openRoot === root) root.update(); };
+  place();
+  return place;
 }
 
 /**
@@ -245,8 +246,11 @@ export function openContextMenu(anchor, options = {}) {
         if (on) r.dataset.selected = 'true'; else r.removeAttribute('data-selected');
       }
     }
+    const closing = mode !== 'multiple' && options.closeOnSelect !== false;
+    // The focus leaves the menu before the action: a dialog it opens gives the focus back to the opener, not to a row that is gone.
+    if (closing && anchor instanceof HTMLElement && menus.some(entry => entry.menu.contains(document.activeElement))) anchor.focus({ preventScroll: true });
     onAction?.(item.id, item);
-    if (mode !== 'multiple' && options.closeOnSelect !== false) close();
+    if (closing) close();
   }
   function onKey(level, event) {
     const row = event.target.closest?.('.menu-item');

@@ -1,6 +1,6 @@
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.svg"><img src="docs/assets/readme/hero-light.svg" alt="OrbitBot. Your own team of AI assistants." width="100%"></picture>
 
-<p align="center">Each Orbi has its own job, its own memory and its own computer. You just chat.</p>
+<p align="center">Chat with several AI assistants, called Orbis. Each one has its own job and its own memory.</p>
 
 <p align="center"><a href="https://github.com/cholzborn-cloud/OrbitBot/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/download-dark.svg"><img src="docs/assets/readme/download-light.svg" alt="Download for Mac" width="224"></picture></a></p>
 
@@ -19,17 +19,21 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/tile-mac-dark.svg"><img src="docs/assets/readme/tile-mac-light.svg" alt="They can use your Mac while the Mac app is open. You can pause it, and a log notes every access." width="408"></picture>
 </p>
 
+Routines can stay quiet until there is news. Try: "Check this page every morning and tell me only when the price
+changes." More examples are in the [tour](docs/tour.md#routines-that-only-speak-up-when-it-matters).
+
 ## The auto review
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/review-dark.svg"><img src="docs/assets/readme/review-light.svg" alt="You ask an Orbi to clean up your inbox and buy two cinema tickets. Deleting newsletters goes on, because you asked for it. Sending your invoices is held back, because a mail told it to. Paying always asks you." width="100%"></picture>
 
-Before a risky step, a second small AI compares it with what you asked for. If it says no or gives no clear answer, you get a
+Before a risky step, a second small AI compares it with what you asked for. It lets most steps through and can miss something. If it says no or gives no clear answer, you get a
 card. This check runs on Claude Code or Codex; without either, *Auto* asks you each time. You choose the mode for each Orbi:
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/modes-dark.svg"><img src="docs/assets/readme/modes-light.svg" alt="Three modes, shown with ten risky steps. Ask: all ten ask. Auto, the default: about one asks. Allow everything: none asks. Money always asks." width="100%"></picture>
 
 The diagram illustrates the modes. How often Auto asks depends on the task and the reviewer.
-For sensitive work, choose **+ → Approvals → Ask**. A routine can act within a purchase limit you approved.
+For sensitive work, choose **+ → Approvals → Ask**. Purchase limits for routines are
+prepared, but no shop is enabled for them yet, so every purchase asks.
 Checkout is experimental. Use test data only.
 
 ## How it is built
@@ -52,15 +56,14 @@ and JavaScript, the [Mac app](apps/macos) is Tauri. The [prompts](share/prompts)
 
 ## Install
 
-You need an account for Claude Code, Codex, Cursor or Antigravity.
+You need an account for Claude Code, Codex, Cursor or Antigravity. Directly on a Mac only Claude Code and Codex work.
 Read the [security notes](docs/legal.md) before connecting a program.
 
-**On a Mac** with Apple silicon and macOS 13 or newer: open the [DMG](https://github.com/cholzborn-cloud/OrbitBot/releases)
+**On a Mac** with Apple silicon and macOS 13 or newer (tested on macOS 27 only): open the [DMG](https://github.com/cholzborn-cloud/OrbitBot/releases)
 and drag OrbitBot to Applications. The app is not notarized by Apple, so macOS blocks the first start: click **Done**, then
-**Open Anyway** in **System Settings → Privacy & Security**. It then sets up your server. Or OrbitBot
-runs without one, **directly on this Mac** (new, about 3 GB) or in a private Linux VM (8 GB of memory, 30 GB free).
+**Open Anyway** in **System Settings → Privacy & Security**. In the app you choose where OrbitBot runs: on your server, **directly on this Mac** (new, about 3 GB) or in a private Linux VM on this Mac (8 GB of memory, 30 GB free).
 
-Directly on this Mac, Orbis work only while the Mac is awake, need Google Chrome for websites and have no live screen, and you pay
+Directly on this Mac is quick to try, but less protected than the other two ways. Orbis work only while the Mac is awake, need Google Chrome for websites and have no live screen, and you pay
 in your own browser. The [install guide](docs/install.md#directly-on-this-mac) lists what else is different.
 
 **On a fresh Ubuntu 24.04 server** with 4 GB of memory and 20 GB of free disk space, as a user with `sudo`:
@@ -69,7 +72,7 @@ in your own browser. The [install guide](docs/install.md#directly-on-this-mac) l
 git clone https://github.com/cholzborn-cloud/OrbitBot.git orbitbot && cd orbitbot
 sudo ./share/deploy/install-server.sh orbitbot
 sudo systemctl start orbitbotd.service
-curl -fsS http://127.0.0.1:7420/healthz
+curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:7420/healthz
 ```
 
 OrbitBot listens only on the server itself and asks for a key. The [install guide](docs/install.md) shows how to open it,
@@ -79,7 +82,7 @@ update it and remove it.
 
 - **This is an early beta.** It works every day for its author. Few other people have tried it.
 - **Approvals lower the risk, they do not remove it.** Use a separate server and keep valuable data off it. While the Mac app
-  is open, Orbis can also run commands and use files on that Mac; **Pause Mac access** in its menu stops this.
+  is open, Orbis can also run commands and use files on that Mac. This is on from the start; **Pause Mac access** in its menu stops it.
 - **All Orbis share your login.** A provider can limit or close a subscription account. An API key is the safer choice.
 - **OrbitBot is free, the AI is not.** Every answer uses your plan or your API credit.
 - **Much of the code was written with AI.** The decisions are in [docs/adr](docs/adr), the checks in
@@ -90,4 +93,4 @@ update it and remove it.
 
 [Apache 2.0](LICENSE). Built with ideas from [superbot](https://github.com/davidondrej/superbot) and with
 [Cua Driver](https://github.com/trycua/cua), all parts are in [NOTICE](NOTICE). Not affiliated with Anthropic, OpenAI,
-Google or Cursor. The screenshots use fictional data and local test programs.
+Google or Cursor. The pictures use fictional data and local test programs.

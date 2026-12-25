@@ -1,13 +1,14 @@
 import { api, botById, copyButton, currentBot, currentGroup, groupById, nav, onServerEvent, onThisMac, paysSelf, selectChat, stateLoaded, showFailure, store, toast } from './core/app.js';
-import { $, confirmDialog, copyText, curve, dropdownHtml, esc, escAddress, fieldLine, germanError, glideHeight, modal, ms, outsideOrigin, pillTabs, reducedMotion, setBusy, watchRows } from './core/ui.js';
+import { $, composing, confirmDialog, copyText, curve, dropdownHtml, esc, escAddress, fieldLine, germanError, glideHeight, modal, ms, outsideOrigin, pillTabs, reducedMotion, setBusy, watchRows } from './core/ui.js';
 import { svg } from './core/icons.js';
 import { switchHtml } from './core/cell-switch.js';
 import { createCheckboxButtonGroup } from './core/checkbox-button-group.js';
 import { t, lang } from './core/i18n.js';
 import { mountAll } from './core/orbi.js';
-import { planTime } from './core/plan-time.js';
+import { planSchedule } from './core/plan-schedule.js';
 import { pollText } from './core/mail-poll.js';
 import { orbOf } from './orbis.js';
+import { checkField, lookedLine, modelField, modelLine, nextField, nextLine } from './routine-options.js';
 
 // Routines. A new one starts in the planner: the Orbi asks what and when, the user answers and
 // reviews an editable summary (openRoutineEditor with a draft) before anything is saved. What the
@@ -17,7 +18,7 @@ import { orbOf } from './orbis.js';
 // Times are device times (CRON_TZ when the device zone differs from the server's).
 const WEEKDAYS_SHORT = lang === 'en' ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] : ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 const WEEKDAYS_EACH = lang === 'en' ? ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] : ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
-const RUN_STATUS = { queued: [t('Wartet', 'Waiting'), 'off'], done: [t('Fertig', 'Done'), 'ok'], error: [t('Hat nicht geklappt', 'Did not work'), 'danger'], stopped: [t('Angehalten', 'Stopped'), 'off'], skipped: [t('Ausgelassen', 'Skipped'), 'off'], busy: [t('Ausgelassen: Der letzte Lauf war noch nicht fertig', 'Skipped: the last run had not finished'), 'off'] };
+const RUN_STATUS = { queued: [t('Wartet', 'Waiting'), 'off'], done: [t('Fertig', 'Done'), 'ok'], error: [t('Hat nicht geklappt', 'Did not work'), 'danger'], stopped: [t('Angehalten', 'Stopped'), 'off'], skipped: [t('Ausgelassen', 'Skipped'), 'off'], quiet: [t('Nichts Neues', 'Nothing new'), 'off'], busy: [t('Ausgelassen: Der letzte Lauf war noch nicht fertig', 'Skipped: the last run had not finished'), 'off'] };
 /** `busy` in a group routine means the group was, in a direct chat the routine's own last run. */
 const runStatus = (status, routine) => (status === 'busy' && routine.groupId ? t('Ausgelassen: Die Gruppe war beschäftigt', 'Skipped: the group was busy') : RUN_STATUS[status]?.[0]);
 const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
@@ -198,7 +199,7 @@ function describeAny(cron) {
   return [month, day, time].filter(Boolean).join(' ');
 }
 /** A routine that waits for a mailbox (only that kind is polled with "Jetzt prüfen"). */
-const isMail = routine => routine.trigger?.kind === 'mail';
+const isMail = routine => routine?.trigger?.kind === 'mail';
 /** A routine that only a webhook call starts: no schedule, no trigger. */
 const hookOnly = routine => !!routine?.webhook && !routine.cron && !routine.onceAt && !routine.trigger;
 /** A one-time routine that already ran (or whose moment passed): it is done, not paused. */
@@ -355,6 +356,9 @@ function routineRow(routine, all = false) {
     ${open ? `<div class="rt-details">
       <p>${esc(routine.instruction)}</p>
       <small>${esc([!all && next, ran].filter(Boolean).join(' · '))}</small>
+      ${routine.model ? `<small>${t('Modell', 'Model')}: ${modelLine(routine)}</small>` : ''}
+      ${routine.next?.length ? `<small>${esc(nextLine(routine))}</small>` : ''}
+      ${routine.check ? `<small>${t('Schaut vorher nach', 'Looks first')}. ${esc(lookedLine(routine.check))}</small>` : ''}
       ${isMail(routine) ? `<small class="rt-polled">${esc(polledLine(routine))}</small>` : ''}
       ${routine.webhook && routine.webhookKey ? hookHtml(routine) : ''}
       ${grantLines(routine.grant, routine.pendingGrant).map(line => `<small class="rt-grant" data-grant="${esc(line.state)}">${esc(line.text)}</small>`).join('')}
@@ -382,6 +386,13 @@ function hookHtml(routine) {
   </div>`;
 }
 
+/** Redrawing a list keeps the focus on the same control of the same routine. Call the result after the list was drawn. */
+function keepRowFocus(root) {
+  const focus = document.activeElement, rowId = focus?.closest('[data-routine]')?.dataset.routine;
+  const control = root.contains(focus) && rowId && ['[data-toggle]', '.rt-row-text', '.expander', '[data-change]', '[data-history]', '[data-run]', '[data-delete]', '[data-revoke]', '[data-copy-hook="url"]', '[data-copy-hook="curl"]'].find(selector => focus.matches(selector));
+  return () => { if (control) root.querySelector(`[data-routine="${CSS.escape(rowId)}"] ${control}`)?.focus({ preventScroll: true }); };
+}
+
 function renderPanel() {
   const root = $('#rtView');
   const bot = currentBot();
@@ -393,7 +404,9 @@ function renderPanel() {
     : routines.length ? `<div class="rt-list">${routines.map(routine => routineRow(routine)).join('')}</div>`
     : `<p class="rt-empty">${t('Noch keine Routinen. Mit + legst du eine an.', 'No routines yet. Use + to add one.')}</p>`;
   root.dataset.bot = bot.id;
+  const keep = keepRowFocus(root);
   root.innerHTML = `<div class="rt-section-header"><span>${t('Routinen', 'Routines')}</span><button type="button" class="round rt-new" data-new title="${t('Neue Routine', 'New routine')}" aria-label="${t('Neue Routine', 'New routine')}">${svg('plus', 16)}</button></div>${body}`;
+  keep();
 }
 
 async function loadRoutines(botId) {
@@ -453,14 +466,12 @@ function syncPanel(force = false) {
 function renderOverview() {
   if (!overview) return;
   const { root, routines, failed } = overview;
-  const focus = document.activeElement;
-  const rowId = focus.closest('[data-routine]')?.dataset.routine;
-  const control = root.contains(focus) && rowId && ['[data-toggle]', '.rt-row-text', '.expander', '[data-change]', '[data-history]', '[data-run]', '[data-delete]', '[data-revoke]', '[data-copy-hook="url"]', '[data-copy-hook="curl"]'].find(selector => focus.matches(selector));
+  const keep = keepRowFocus(root);
   const warning = failed.length ? `<div class="rt-warning" role="alert">${esc(t(`Nicht geladen: ${joinList(failed)}`, `Could not load: ${joinList(failed)}`))}<button class="btn small" type="button" data-retry>${t('Erneut versuchen', 'Try again')}</button></div>` : '';
   const empty = failed.length ? '' : `<p class="rt-empty">${t('Noch keine Routinen. Beschreibe im Chat, was dein Orbi für dich erledigen soll.', 'No routines yet. Describe in chat what your Orbi should do for you.')}</p>`;
   root.innerHTML = warning + (routines.length ? `<div class="rt-list">${routines.map(item => routineRow(item, true)).join('')}</div>` : empty);
   mountAll(root);
-  if (control) root.querySelector(`[data-routine="${CSS.escape(rowId)}"] ${control}`)?.focus({ preventScroll: true });
+  keep();
 }
 
 // "heute", "morgen" and "gestern" depend on the date, and a passed next run is stale. Redraw at
@@ -527,7 +538,7 @@ export async function openRunHistory(routine) {
       const [, dot] = RUN_STATUS[run.status] || [run.status, 'off'];
       const status = runStatus(run.status, routine) || run.status;
       const at = new Date(run.at);
-      return `<div class="rt-run-row"><span class="status-dot ${dot}" aria-hidden="true"></span><span class="rt-run-text">${esc(at.toLocaleDateString(lang === 'en' ? 'en-GB' : 'de-DE', { weekday: 'long', day: 'numeric', month: 'long' }))}, ${clock(at)}</span><small>${esc(status)}</small></div>`;
+      return `<div class="rt-run-row"><span class="status-dot ${dot}" aria-hidden="true"></span><span class="rt-run-text">${esc(at.toLocaleDateString(lang === 'en' ? 'en-GB' : 'de-DE', { weekday: 'long', day: 'numeric', month: 'long' }))}, ${clock(at)}${run.note ? `<em>${esc(run.note)}</em>` : ''}</span><small>${esc(status)}</small></div>`;
     }).join('') : `<div class="rt-run-row"><small>${t('Noch nicht gelaufen.', 'Has not run yet.')}</small></div>`;
   modal({ title: t(`Verlauf: ${routine.name}`, `History: ${routine.name}`), className: 'medium', body: `<div class="rt-history-list rt-up">${rows}</div>`, foot: `<button class="btn" type="button" data-close>${t('Schließen', 'Close')}</button>` });
 }
@@ -627,6 +638,13 @@ export function cronFor({ freq, time, days = [], day = '1' }) {
   return freq === 'weekdays' ? `${when} * * 1-5` : freq === 'weekly' ? `${when} * * ${[...days].sort((a, b) => a - b).join(',')}` : freq === 'monthly' ? `${when} ${Number(day)} * *` : `${when} * * *`;
 }
 
+/** When a run writes into the chat. A routine from before this choice runs as it always did until the user picks one. */
+const REPORTS = [['open', t('Der Orbi entscheidet', 'The Orbi decides')], ['always', t('Immer, auch ohne Neuigkeiten', 'Always, even without news')], ['news', t('Nur wenn es etwas Neues gibt', 'Only when there is something new')]];
+const reportOf = routine => (routine ? routine.report || '' : 'open');
+const reportChoices = routine => (reportOf(routine) ? REPORTS : [['', t('Wie bisher', 'As before')], ...REPORTS]);
+/** What the server refuses about the start of a routine is said at "Wann?", everything else above the buttons. */
+const START_ERRORS = ['schedule_invalid', 'at_in_past', 'routine_incomplete'];
+
 /** What the form starts with: the routine's own schedule when the form can show it, else a morning default. */
 function startChoice(routine) {
   const soon = new Date();
@@ -643,26 +661,6 @@ function startChoice(routine) {
   return { ...choice, ...parsed };
 }
 
-// Only suggest choices the editor can show. The full message remains editable. A missing
-// time stays blank, so an ambiguous request cannot silently turn into a daily 8am job.
-function planSchedule(message) {
-  const choice = startChoice();
-  choice.time = choice.onceTime = planTime(message);
-  const days = ['sonntag|sunday', 'montag|monday', 'dienstag|tuesday', 'mittwoch|wednesday', 'donnerstag|thursday', 'freitag|friday', 'samstag|saturday'];
-  const matches = DAY_ORDER.filter(day => new RegExp(`\\b(?:${days[day]})s?\\b`, 'i').test(message));
-  const daily = /\b(täglich|jeden (tag|morgen|abend)|daily|every (day|morning|evening))\b/i.test(message);
-  if (/\b(werktags|wochentags|weekdays|montag bis freitag|monday to friday)\b/i.test(message)) choice.freq = 'weekdays';
-  else if (matches.length || /\b(wöchentlich|weekly)\b/i.test(message)) { choice.freq = 'weekly'; choice.days = matches; }
-  else if (/\b(monatlich|jedes monats|monthly|every month)\b/i.test(message)) {
-    choice.freq = 'monthly';
-    choice.day = /\b([1-9]|1\d|2[0-8])(?:\.|st|nd|rd|th)/i.exec(message)?.[1] || '1';
-  } else if (!daily && /\b(einmal|heute|morgen|once|today|tomorrow)\b/i.test(message)) {
-    choice.kind = 'once';
-    if (/\b(heute|today)\b/i.test(message)) choice.date = dateValue(new Date());
-  }
-  return choice;
-}
-
 /** `fromGroup`: the group chat the user opened it from (sidebar "Neu", the palette, the panel's +). Then one of its members
  *  asks, and the draft is aimed at the group. The overview "Alle Routinen" is global and passes none. A draft that comes back
  *  ("Zurück zum Chat") keeps the target the user chose. */
@@ -674,7 +672,7 @@ function openRoutineChat(botId = currentBot()?.id, previous = null, fromGroup = 
   const bot = botById(member || botId) || bots.find(item => item.primary) || bots[0];
   if (!bot) { toast(t('Lege zuerst einen Orbi an.', 'Create an Orbi first.'), true); return; }
   const prompt = t('Was soll ich für dich tun und wann?', 'What should I do for you, and when?');
-  const example = t('Fasse mir werktags um 8 Uhr meine Mails zusammen.', 'Summarize my emails on weekdays at 8 am.');
+  const example = t('Fasse mir werktags um 8 Uhr meine Mails zusammen. Oder: Schau jeden Morgen auf example.com und sag nur Bescheid, wenn es Neues gibt.', 'Summarize my emails on weekdays at 8 am. Or: check example.com every morning and tell me only when something is new.');
   modal({
     title: t('Neue Routine', 'New routine'), className: 'medium rt-planner', form: true, start: '#rtMessage',
     body: `<div class="rt-question">${orbOf(bot, 36)}<div><b>${esc(bot.name)}</b><p>${prompt}</p></div></div>
@@ -689,7 +687,7 @@ function openRoutineChat(botId = currentBot()?.id, previous = null, fromGroup = 
       update();
       message.addEventListener('input', update);
       message.addEventListener('keydown', event => {
-        if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+        if (event.key !== 'Enter' || event.shiftKey || composing(event)) return;
         event.preventDefault();
         if (!event.repeat) preview.click();
       });
@@ -706,7 +704,7 @@ function openRoutineChat(botId = currentBot()?.id, previous = null, fromGroup = 
         event.preventDefault();
         const instruction = message.value.trim();
         if (!instruction) return;
-        const schedule = previous?.schedule || planSchedule(instruction);
+        const schedule = previous?.schedule || planSchedule(instruction, startChoice());
         dialog.close();
         openRoutineEditor(bot.id, null, false, { ...previous, instruction, schedule });
       };
@@ -752,6 +750,11 @@ export function openRoutineEditor(botId = currentBot()?.id, routine = null, rear
         <p class="rt-sentence" id="rtSentence" aria-live="polite"></p>
       </div>
       <div class="rt-destination">${orbiField}<div class="fld" id="rtTargetField" hidden></div></div>
+      <details class="oo-advanced rt-more" id="rtMore"${routine?.check || routine?.next?.length || routine?.model || ['always', 'news'].includes(routine?.report) ? ' open' : ''}><summary>${t('Mehr', 'More')}${svg('chevd', 14)}</summary><div class="dialog-fields">
+        ${isMail(routine) ? '' : `<div class="fld" id="rtReportField"><span>${t('Wann meldet sie sich?', 'When does it write to you?')}</span>${dropdownHtml({ id: 'rtReport', options: reportChoices(routine), value: reportOf(routine), label: t('Wann meldet sie sich?', 'When does it write to you?') })}</div>`}
+        <div id="rtOptions"></div>
+      </div></details>
+      <small class="rt-error" id="rtSaveError" role="alert"></small>
       ${hasGrant(routine) ? `<small class="rt-warning">${t('Änderungen an Aufgabe, Zeitplan oder Ziel beenden das Kauflimit.', 'Changing the task, schedule or target ends the purchase limit.')}</small>` : ''}
     </div>`,
     foot: `${routine ? '' : `<button type="button" class="rt-chat" id="rtChat">${draft ? t('Zurück zum Chat', 'Back to chat') : t('Im Chat beschreiben', 'Describe in chat')}</button>`}<button type="button" class="btn quiet" data-close>${t('Abbrechen', 'Cancel')}</button><button type="submit" class="btn primary" id="rtSave">${routine ? t('Speichern', 'Save') : t('Anlegen', 'Create')}</button>`,
@@ -781,11 +784,23 @@ export function openRoutineEditor(botId = currentBot()?.id, routine = null, rear
         q('#rtTargetField').innerHTML = `<span>${label}</span>${groups.length ? dropdownHtml({ id: 'rtTarget', options: [['', chat], ...groups.map(group => [group.id, t(`Gruppe ${group.name}`, `Group ${group.name}`)])], value: groups.some(group => group.id === target) ? target : '', label }) : `<p class="rt-readonly">${esc(chat)}</p>`}`;
       };
       showTarget(owner.id);
+      // A group has one model for everyone, so a routine there has none of its own.
+      // There the Orbis agree among themselves, so it hands nothing on either.
+      const models = modelField(routine, owner), after = nextField(routine, owner);
+      const showOptions = () => { models.el.hidden = after.el.hidden = !!q('#rtTarget')?.value; };
+      // With a look before the run only news starts it: there is nothing left to choose.
+      const showReport = () => { const field = q('#rtReportField'); if (field) field.hidden = look.on(); };
+      const look = checkField(routine, () => showReport());
+      q('#rtOptions').replaceWith(look.el, after.el, models.el);
+      models.load();
+      showOptions();
+      showReport();
+      layer.addEventListener('change', event => { if (event.target.closest('#rtTarget')) showOptions(); });
       // The browser normalizes CRLF in textareas. Compare to the displayed value
       // so renaming alone cannot invalidate an existing permission to buy.
       const originalInstruction = q('#rtWhat').value.trim();
       const originalTarget = q('#rtTarget')?.value || null;
-      q('#rtBot')?.addEventListener('change', () => showTarget(q('#rtBot').value));
+      q('#rtBot')?.addEventListener('change', () => { showTarget(q('#rtBot').value); models.setBot(q('#rtBot').value); after.setBot(q('#rtBot').value); showOptions(); });
 
       const choice = () => ({ freq: q('#rtFreq').value, time: q('#rtTime').value, days: [...days], day: q('#rtDay').value });
       // Compare the visible choices. Even a round trip through the fields must preserve
@@ -858,6 +873,8 @@ export function openRoutineEditor(botId = currentBot()?.id, routine = null, rear
         whatError(instruction ? '' : t('Schreib auf, was passieren soll.', 'Write down what should happen.'));
         if (!instruction) { q('#rtWhat').focus(); return; }
         if (scheduleError) { (!q('#rtTime').value ? q('#rtTime') : kind === 'once' ? q('#rtDate') : q('#rtDays button')).focus(); return; }
+        q('#rtSaveError').textContent = '';
+        if (!q('#rtTarget')?.value && !after.check(() => { q('#rtMore').open = true; })) return;
         const name = q('#rtName').value.trim() || nameFrom(instruction);
         // Only what changed is sent, so a save never overwrites a field that changed elsewhere (finding 19).
         // The server compares values: a really changed task, schedule or target ends a purchase limit
@@ -868,6 +885,10 @@ export function openRoutineEditor(botId = currentBot()?.id, routine = null, rear
         if (onceOver(routine) && (body.at || body.cron)) body.enabled = true; // a new time switches a finished one-time routine back on
         const groupId = q('#rtTarget')?.value || null;
         if (groupId !== originalTarget) body.groupId = groupId;
+        const report = q('#rtReport')?.value;
+        if (report && !look.on() && (!routine || report !== reportOf(routine))) body.report = report;
+        if (!groupId) Object.assign(body, models.patch(), after.patch());
+        Object.assign(body, look.patch());
         if (!Object.keys(body).length) { dialog.close(false); return; }
         busy = true;
         setBusy(q('#rtSave'));
@@ -883,8 +904,10 @@ export function openRoutineEditor(botId = currentBot()?.id, routine = null, rear
         } catch (error) {
           busy = false;
           setBusy(q('#rtSave'), false);
-          if (routine?.trigger) toast(germanError(error), true);
-          else showFailure(q('#rtWhenError'), germanError(error));
+          // It may stand far above or below what the user sees right now.
+          const line = q(START_ERRORS.includes(error.code) && !routine?.trigger ? '#rtWhenError' : '#rtSaveError');
+          showFailure(line, germanError(error));
+          line?.scrollIntoView({ block: 'nearest' });
         }
       };
     },
@@ -915,13 +938,15 @@ async function toggleRoutine(routine, button) {
     button.closest('.switch')?.toggleAttribute('data-selected', on);
     button.closest('.switch__content')?.toggleAttribute('data-selected', on);
   };
+  if (button.dataset.saving) { flip(!routine.enabled); return; } // a second press while the first is saved changes nothing
   flip(!routine.enabled); // the switch moves at once; the server answer only confirms (and a failure moves it back)
-  button.disabled = true;
+  button.dataset.saving = 'true'; // not `disabled`: that would drop the keyboard focus before the list is drawn anew
   try {
     const saved = await api(`routines/${encodeURIComponent(id)}`, 'PATCH', { enabled: !routine.enabled }, true);
     if (cache.has(saved.botId)) cache.set(saved.botId, cache.get(saved.botId).map(item => item.id === id ? saved : item));
     notifyChanged(saved.botId);
-  } catch (error) { toast(germanError(error), true); flip(!!routine.enabled); button.disabled = false; }
+  } catch (error) { toast(germanError(error), true); flip(!!routine.enabled); }
+  finally { delete button.dataset.saving; }
 }
 
 function initRoutines() {

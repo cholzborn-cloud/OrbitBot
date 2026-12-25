@@ -4,6 +4,8 @@
 mod common;
 
 use common::{Server, wait_for};
+use serde_json::json;
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 #[test]
@@ -98,4 +100,30 @@ fn p9_context_too_long_forgets_the_session() {
     assert!(sessions.len() >= 3, "{sessions:?}");
     assert_eq!(&sessions[0], before, "{sessions:?}");
     assert_ne!(last, before, "the next turn starts fresh: {sessions:?}");
+}
+
+#[test]
+fn a_codex_conversation_whose_file_is_gone_starts_afresh() {
+    let server = Server::start_ready(30);
+    let bin = server.root.join("bin/codex");
+    std::fs::write(&bin, include_str!("fixtures/fake_codex.sh")).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let created = server.post(
+        "/api/bots",
+        json!({"name": "Cody", "job": "Harmless test worker", "harness": "codex"}),
+    );
+    let id = created.body["id"].as_str().unwrap().to_string();
+    server.wait_message(&id, "codex-answer", Duration::from_secs(15));
+    server.wait_idle(&id);
+    server.write_control("codex.lost", "");
+    let before = server.messages(&id).len();
+    server.send_text(&id, "hello");
+    wait_for("the answer", Duration::from_secs(15), || {
+        let messages = server.messages(&id);
+        messages[before..]
+            .iter()
+            .any(|m| m["role"] == "bot" && m["text"] == "codex-answer" && m["error"] == false)
+            .then_some(())
+    });
+    assert_eq!(server.control("codex.resumes"), "resume\n", "tried once");
 }

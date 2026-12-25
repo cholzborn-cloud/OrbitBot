@@ -232,6 +232,58 @@ fn the_bridge_keeps_other_chats_vault_headers_and_webhook_keys_from_an_orbi() {
     );
 }
 
+#[test]
+fn an_orbi_reads_no_key_of_an_own_mcp_server() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    let url = "https://nutzer:GEHEIM@mcp.example.com:8443/s/GEHEIM/mcp?key=GEHEIM";
+    for (name, body) in [
+        (
+            "zap",
+            serde_json::json!({"name":"zap","kind":"https","url":url,"headers":[]}),
+        ),
+        (
+            "kommando",
+            serde_json::json!({"name":"kommando","kind":"command","command":"mcp-tool","args":["--api-key","GEHEIM"]}),
+        ),
+    ] {
+        assert_eq!(server.post("/api/mcp", body).status, 201, "{name}");
+    }
+    server.write_control(
+        "mcp.sh",
+        "r() { out=$(\"$@\" 2>&1); printf '%s|%s\\n' \"$?\" \"$(printf '%s' \"$out\" | tr '\\n' ' ')\"; }\n\
+         r botctl app GET /mcp\n\
+         r botctl app GET /plugins/zap\n\
+         r botctl app GET /plugins/kommando\n",
+    );
+    server.send_text(&a, "job:relayscript:mcp:silent");
+    let lines: Vec<String> = wait_for("three bridge calls", Duration::from_secs(40), || {
+        let out = server.control(&format!("{a}.mcp"));
+        (out.lines().count() >= 3).then(|| out.lines().map(String::from).collect())
+    });
+    for line in &lines {
+        assert!(line.starts_with("0|") && !line.contains("GEHEIM"), "{line}");
+    }
+    assert!(
+        lines[0].contains("https://mcp.example.com:8443\""),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains("https://mcp.example.com:8443\""),
+        "{}",
+        lines[1]
+    );
+    assert!(lines[2].contains("mcp-tool"), "{}", lines[2]);
+    // The user's form still gets everything.
+    assert_eq!(server.get("/api/plugins/zap").body["url"], url);
+    assert_eq!(
+        server.get("/api/plugins/kommando").body["args"][1],
+        "GEHEIM"
+    );
+    assert!(server.get("/api/mcp").body.to_string().contains("GEHEIM"));
+}
+
 /// `r CMD…` records "exit|output" of one bridge call per line.
 const RECORD: &str = "r() { out=$(\"$@\" 2>&1); printf '%s|%s\\n' \"$?\" \"$(printf '%s' \"$out\" | tr '\\n' ' ')\"; }\n";
 

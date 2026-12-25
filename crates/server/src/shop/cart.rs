@@ -53,6 +53,11 @@ pub fn sync(app: &App, bot_id: &str) {
     draw(app, bot_id, true);
 }
 
+/// After a purchase: the open apps and a cart card that is there follow; no new one is posted.
+pub(super) fn redraw(app: &App, bot_id: &str) {
+    draw(app, bot_id, false);
+}
+
 /// Like [`sync`]; without `post` a chat that has no cart card yet gets none. Every open app learns
 /// the new cart (`{type: "cart"}`), so the product cards show what is in it.
 fn draw(app: &App, bot_id: &str, post: bool) {

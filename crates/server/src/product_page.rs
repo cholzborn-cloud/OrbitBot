@@ -253,6 +253,40 @@ fn says_something(name: &str, value: &str) -> bool {
         .any(|w| name.trim_end_matches(['.', ':']) == *w)
 }
 
+/// The shop's name for a card: what the page calls its site (`og:site_name`), when that is a name.
+/// An advert there ("Treedom: Pflanze Bäume …") gives the part that the address also carries; a
+/// cut-off or a long sentence gives the address itself.
+fn shop_name(site: Option<&str>, host: Option<&str>) -> Option<String> {
+    const MAX: usize = 30;
+    let address: String = host
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+    let parts: Vec<&str> = site
+        .unwrap_or_default()
+        .split([':', '|', '»', '•'])
+        .flat_map(|part| part.split(" - "))
+        .flat_map(|part| part.split(" – "))
+        .map(str::trim)
+        .filter(|part| !part.is_empty() && !part.ends_with('…') && !part.ends_with("..."))
+        .filter(|part| part.chars().count() <= MAX)
+        .collect();
+    let in_address = |part: &&str| {
+        let letters: String = part
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+        !letters.is_empty() && address.contains(&letters)
+    };
+    let named = parts.iter().copied().find(in_address);
+    named
+        .or_else(|| parts.first().copied())
+        .or(host)
+        .map(String::from)
+}
+
 /// What the product `found` (schema.org) and the rest of its page say, as fields of a card.
 /// `images` are links; `card_images.rs` fetches them.
 fn facts(page: &Value, found: &[&Value]) -> Map<String, Value> {
@@ -415,8 +449,8 @@ fn facts(page: &Value, found: &[&Value]) -> Map<String, Value> {
                     u.host_str()
                         .map(|h| h.trim_start_matches("www.").to_string())
                 });
-            let site = text(&page["site"]).map(String::from).or(host);
-            put("shop", site.map(|s| json!(cut(&s, 80))));
+            let shop = shop_name(text(&page["site"]), host.as_deref());
+            put("shop", shop.map(|s| json!(cut(&s, 80))));
             out.remove("offerCount");
         }
     }
@@ -880,6 +914,37 @@ mod tests {
             "offers": [{"shop": "Amazon", "price": "59,00 €", "total": "59,00 €", "delivery": "", "url": "https://www.vergleich.example/go/1"}, {"shop": "otto.de", "price": "59,00 €", "total": "63,95 €", "delivery": "bis Do. 24.12.", "url": "https://www.vergleich.example/go/2"}],
             "list": [{"name": "Werbung", "price": "105,00 €", "image": "https://cdn.example/w.jpg", "url": "https://ads.example/1"}]
         })
+    }
+
+    #[test]
+    fn a_shop_is_named_like_a_shop_not_like_its_advert() {
+        let shop = |url: &str, site: &str| {
+            let product = json!({"@type": "Product", "name": "Baum", "offers": {"price": "20", "priceCurrency": "EUR"}});
+            facts(&json!({"url": url, "site": site}), &[&product])["shop"].clone()
+        };
+        let treedom = "https://www.treedom.net/de/baum";
+        assert_eq!(
+            shop(treedom, "Treedom: Pflanze Bäume und schenke sie"),
+            "Treedom"
+        );
+        assert_eq!(
+            shop(treedom, "Bäume pflanzen und verschenken | Treedom"),
+            "Treedom"
+        );
+        assert_eq!(
+            shop(treedom, "Pflanze einen Baum und verfolge sein Wach…"),
+            "treedom.net"
+        );
+        assert_eq!(
+            shop(
+                treedom,
+                "Der Online-Shop für nachhaltige Geschenke aller Art"
+            ),
+            "treedom.net"
+        );
+        assert_eq!(shop("https://www.amazon.de/dp/1", "Amazon.de"), "Amazon.de");
+        assert_eq!(shop("https://www.mueller.de/p", "Müller"), "Müller");
+        assert_eq!(shop(treedom, ""), "treedom.net");
     }
 
     #[test]

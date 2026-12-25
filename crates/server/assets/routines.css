@@ -33,6 +33,14 @@
 .rt-hook-row .btn.small { flex: none; }
 .rt-empty { padding: 0 8px; color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls); }
 
+/* In the narrow side panel "Pausiert" goes on its own line, or it cuts the routine's name short. */
+#rtView { container-type: inline-size; }
+@container (width < 320px) {
+  #rtView .rt-row-header { flex-wrap: wrap; row-gap: var(--spacing); }
+  #rtView .rt-row-text { flex-basis: 0; }
+  #rtView .rt-pause { order: 1; flex-basis: 100%; max-width: none; }
+}
+
 /* The overview reads as one agenda. Orbi, task and next run stay together, even in a narrow window. */
 .rt-overview .rt-list { overflow: visible; border-radius: 0; background: none; }
 .rt-overview .rt-list::after { display: none; }
@@ -76,6 +84,7 @@
 .rt-history-list.rt-up { max-height: 320px; }
 .rt-run-row { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
 .rt-run-text { flex: 1; min-width: 0; font: var(--t-text); letter-spacing: var(--ls); }
+.rt-run-text em { display: block; margin-top: 2px; color: var(--text-sekundaer); font: var(--t-klein); font-style: normal; letter-spacing: var(--ls); overflow-wrap: anywhere; }
 .rt-run-row small { flex: none; max-width: 50%; color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); }
 
 /* ---------------------------------------------------------------- the form (new and change) */
@@ -84,7 +93,7 @@
 .rt-form .rt-when .segment { align-self: stretch; }
 .rt-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .rt-days { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px; }
-.rt-days > button { min-width: 40px; width: auto; height: 36px; min-height: 36px; padding: 0 10px; border-radius: var(--radius-bedien); background: var(--default); color: var(--muted); font: var(--t-text); letter-spacing: var(--ls); }
+.rt-days > button { align-items: center; justify-content: center; min-width: 40px; width: auto; height: 36px; min-height: 36px; padding: 0 10px; border-radius: var(--radius-bedien); background: var(--default); color: var(--muted); font: var(--t-text); letter-spacing: var(--ls); }
 .rt-days > button[data-selected="true"] { border-color: var(--accent); background: var(--accent); color: var(--accent-foreground); font-weight: 600; }
 .rt-keep { display: flex; }
 .rt-sentence { margin: 0; overflow-wrap: anywhere; color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls); }
@@ -95,8 +104,25 @@
 .dialog-footer > .rt-chat { min-height: 36px; margin-right: auto; padding: 0; border: 0; background: none; color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls); text-decoration: underline; text-decoration-color: var(--text-tertiaer); text-underline-offset: 3px; cursor: pointer; } /* a quiet text link back to the chat, on the edge of the fields */
 @media (hover: hover) { .dialog-footer > .rt-chat:hover { color: var(--text-primaer); text-decoration-color: currentColor; } }
 
+.rt-more > .dialog-fields { padding-top: 6px; }
+.rt-check { gap: 6px; }
+.rt-next-field { gap: 10px; }
+.rt-next-field > [data-add] { align-self: flex-start; }
+.rt-next-field > small:not(.rt-error) { color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); }
+.rt-next-step { display: flex; flex-direction: column; gap: 8px; }
+.rt-next-head { display: flex; align-items: center; gap: 8px; }
+.rt-next-head > :first-child { flex: 1; min-width: 0; }
+.rt-check > small { color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); }
+.rt-check .chat-details { color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); }
+.rt-check .chat-details p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.rt-check .rt-found { white-space: pre-wrap; max-height: 120px; overflow-y: auto; }
+.rt-check pre { margin: 0; max-height: 220px; overflow: auto; padding: 10px 12px; border-radius: var(--radius-feld); background: var(--field-background); color: var(--text-primaer); font: 12px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+
 /* A routine just created: its row glows once. Reduced motion: a still ring for the same time. */
 .rt-row.fresh { animation: rt-fresh 1.6s var(--orbit-ease) both; }
 @keyframes rt-fresh { 0%, 40% { box-shadow: inset 0 0 0 2px var(--fokus-ring); } 100% { box-shadow: none; } }
 :root[data-motion="reduce"] .rt-row.fresh { animation: none; box-shadow: inset 0 0 0 2px var(--fokus-ring); }
 @media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .rt-row.fresh { animation: none; box-shadow: inset 0 0 0 2px var(--fokus-ring); } }
+@media (max-width: 420px) {
+  .rt-form .dialog-footer > #rtChat { flex-basis: 100%; text-align: left; }
+}

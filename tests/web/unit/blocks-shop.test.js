@@ -423,3 +423,23 @@ describe('product card: cart and window', () => {
     expect(shopOf('Nothing Store', 'https://de.nothing.tech/products/ear-a').url).toContain('nothing.tech');
   });
 });
+
+describe('"Ja, wurde bezahlt"', () => {
+  const unclear = { kind: 'block', v: 1, type: 'order', orderId: 'o1', state: 'unknown', shop: 'Shop', total: '5,00 €', items: [] };
+
+  it('asks once while the answer is out and is free again when it failed', async () => {
+    const feed = document.createElement('div'), calls = [];
+    let answer;
+    feed.innerHTML = `<div data-message-id="1">${blockHtml(message(unclear))}</div>`;
+    document.body.append(feed);
+    wire(feed, () => unclear, action => { calls.push(action); return new Promise(resolve => { answer = resolve; }); });
+    const button = feed.querySelector('[data-paid]');
+    button.click(); clock.later(); button.click(); button.click();
+    expect(calls).toHaveLength(1);
+    expect(button.disabled).toBe(true);
+    answer(false);
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+    button.click();
+    expect(calls).toHaveLength(2);
+  });
+});

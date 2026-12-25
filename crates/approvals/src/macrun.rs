@@ -14,6 +14,17 @@ const BACKTICK: char = '\u{60}';
 /// judged and the findings are combined: the card reason is the worst one found anywhere, and
 /// the targets are those of all parts.
 pub fn classify_mac_run(command: &str) -> Risk {
+    classify_mac_run_in(command, None)
+}
+
+/// The same for a command that starts in the folder `cwd` (`None`: the home folder).
+pub fn classify_mac_run_in(command: &str, cwd: Option<&str>) -> Risk {
+    super::spelling::with_plain(run_as_given(command, cwd), command, |text| {
+        run_as_given(text, cwd)
+    })
+}
+
+fn run_as_given(command: &str, cwd: Option<&str>) -> Risk {
     let _session = bash::Session::start();
     if command.len() > bash::MAX_INPUT {
         return mac::with_kind(bash::unclear(command), "mac_run");
@@ -22,9 +33,11 @@ pub fn classify_mac_run(command: &str) -> Risk {
     let Some(_hop) = bash::mac_hop() else {
         return mac::with_kind(bash::unclear(command), "mac_run");
     };
+    let started = bash::started_scripts(command);
+    let given = command;
     let command = &bash::resolve_names(&bash::strip_data_heredocs(command));
     // `defaults` is judged below by its domain, not by the generic "any write" rule.
-    let base = critical_shell(
+    let base = critical_text(
         &rename_word(command, "defaults", "defaultz"),
         bash::Place::Away,
     );
@@ -40,11 +53,27 @@ pub fn classify_mac_run(command: &str) -> Risk {
         }
     }
     special_parts(command, 0, command, &mut risks);
-    risks.push(private::private_read("mac_run", command));
+    risks.push(private::private_read("mac_run", command, cwd));
+    risks.push(private::packed_on_mac(given));
+    for script in &started {
+        if !matches!(script.reader, bash::Reader::Shell) {
+            risks.push(private::private_read("mac_run", &script.text, cwd));
+        }
+        if matches!(script.reader, bash::Reader::Code) {
+            risks.push(private::code_read("mac_run", &script.text));
+        }
+        risks.push(match script.reader {
+            bash::Reader::Shell => classify_mac_run_in(&script.text, cwd),
+            bash::Reader::Code => mac::with_kind(script.risk(bash::Place::Away), "mac_run"),
+            bash::Reader::AppleScript => {
+                mac::with_kind(mac::classify_applescript(&script.text), "mac_run")
+            }
+        });
+    }
     if bash::over() {
         return mac::with_kind(bash::unclear(command), "mac_run");
     }
-    merge(risks)
+    bash::show_command(merge(risks), given)
 }
 
 /// The account tools and shortcuts of every part of `command`, also inside a `sh -c`, `su -c`,
@@ -77,7 +106,7 @@ fn special_parts(command: &str, depth: usize, whole: &str, risks: &mut Vec<Risk>
 pub(super) fn embedded_script(tokens: &[String]) -> Option<String> {
     let (head, rest) = tokens.split_first()?;
     match head.rsplit('/').next().unwrap_or(head) {
-        "sh" | "bash" | "zsh" | "dash" | "ksh" => shell_script(rest).map(str::to_string),
+        head if bash::SHELLS.contains(&head) => shell_script(rest).map(str::to_string),
         "su" => {
             let words: Vec<&str> = rest.iter().map(String::as_str).collect();
             bash::su_script(&words).map(str::to_string)
@@ -185,7 +214,7 @@ pub fn mac_write_check(command: &str) -> Option<String> {
 
 /// `>|` and `>&file` are plain `>` for the check (`bash::segments` would cut both at `|`/`&`).
 /// `>&2` and `>&-` copy or close a descriptor and stay.
-fn plain_redirects(command: &str) -> String {
+pub(super) fn plain_redirects(command: &str) -> String {
     let mut out = String::new();
     let mut chars = command.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -266,7 +295,7 @@ fn overwrite_checks(
                     _ => Cwd::Unknown,
                 };
             }
-            "sh" | "bash" | "zsh" | "dash" | "ksh" | "su" => {
+            head if head == "su" || bash::SHELLS.contains(&head) => {
                 let script = if head == "su" {
                     let words: Vec<&str> = rest.iter().map(String::as_str).collect();
                     bash::su_script(&words)
@@ -516,7 +545,8 @@ fn finds_a_writer(rest: &[String]) -> bool {
             .map(|word| word.rsplit('/').next().unwrap_or(word));
         match name {
             Some("cp" | "mv" | "tee" | "dd" | "install" | "rsync" | "ditto" | "truncate")
-            | Some("sh" | "bash" | "zsh" | "dash" | "ksh" | "eval") => true,
+            | Some("eval") => true,
+            Some(shell) if bash::SHELLS.contains(&shell) => true,
             Some("sed") => command[1..].iter().any(|word| {
                 word.starts_with("--in-place") || short_flags(word).is_some_and(|g| g.contains('i'))
             }),
@@ -541,7 +571,7 @@ fn sed_in_place(rest: &[String]) -> bool {
 /// The words of a segment (quotes removed) and the targets of its `>` redirects. An unquoted
 /// `>` splits a word: `x>~/a`, `2>f`, `&>f`, `>|f`. `>>` appends and `>&2` copies a
 /// descriptor, so neither is a target.
-fn words_and_redirects(segment: &str) -> (Vec<String>, Vec<String>) {
+pub(super) fn words_and_redirects(segment: &str) -> (Vec<String>, Vec<String>) {
     #[derive(PartialEq)]
     enum Next {
         Word,
@@ -643,6 +673,12 @@ pub(super) fn strip_wrappers(words: &[String]) -> Wrapped<'_> {
             script = script.or(call.script);
             continue;
         }
+        if name == "botctl"
+            && let Some(start) = bash::secret_run_command(&words[at + 1..])
+        {
+            at += 1 + start;
+            continue;
+        }
         // Flags that take the next word as their value.
         let (valued, positional): (&[&str], usize) = match name {
             // `-`, `noglob` and `nocorrect`: zsh precommand modifiers (`- rm x` runs `rm x`).
@@ -655,6 +691,7 @@ pub(super) fn strip_wrappers(words: &[String]) -> Wrapped<'_> {
             "arch" => (&["-arch", "-d", "-e"], 0),
             "doas" => (&["-u", "-C", "-a"], 0),
             "timeout" => (&["-s", "-k"], 1),
+            "sshpass" => (&["-p", "-f", "-d", "-P"], 0),
             "sudo" => (
                 &[
                     "-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t", "--user",
@@ -835,7 +872,7 @@ pub(super) fn unknown_command(command: &str) -> bool {
         if unknown_name || name == "eval" {
             return true;
         }
-        if ["bash", "sh", "zsh", "dash", "ksh"].contains(&name) {
+        if bash::SHELLS.contains(&name) {
             let variable =
                 bash::shell_c_script(&rest).is_some_and(|text| text.contains(['$', BACKTICK]));
             if variable {
@@ -852,10 +889,24 @@ pub(super) fn unknown_command(command: &str) -> bool {
 /// nothing worse is there: an "Erst fragen" rule must find them.
 pub(super) fn critical_shell(command: &str, place: bash::Place) -> Risk {
     let _session = bash::Session::start();
+    let started = bash::started_scripts(command);
+    let risk = merge(
+        std::iter::once(critical_text(command, place))
+            .chain(started.iter().map(|script| script.risk(place))),
+    );
+    if bash::over() {
+        return bash::unclear(command);
+    }
+    risk
+}
+
+/// `critical_shell` without the scripts the command writes and starts itself.
+fn critical_text(command: &str, place: bash::Place) -> Risk {
+    let _session = bash::Session::start();
     if command.len() > bash::MAX_INPUT {
         return bash::unclear(command);
     }
-    let stripped = bash::strip_data_heredocs(command);
+    let stripped = bash::plain_quotes(&bash::strip_data_heredocs(command));
     let command = stripped.as_str();
     // A money part is never hidden behind an earlier critical part (`rm -rf x && … click "Jetzt
     // kaufen"`): the whole command is judged first, and it puts Money on top.
@@ -868,7 +919,7 @@ pub(super) fn critical_shell(command: &str, place: bash::Place) -> Risk {
         if bash::over() {
             Risk::Free
         } else {
-            bash::classify_bash_in(part, place)
+            bash::classify_part(part, place)
         }
     })));
     if bash::over() {

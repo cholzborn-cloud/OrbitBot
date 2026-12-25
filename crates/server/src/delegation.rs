@@ -8,7 +8,8 @@ use crate::chat::handoff::{self, HandoffView};
 use crate::db::{
     Attachment, Bot, DELEGATION_OPEN, Delegation, Message, NewDelegation, Report, SentRow,
 };
-use crate::prompt;
+use crate::excerpt;
+use crate::routine::chain;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -21,6 +22,14 @@ pub const MAX_DELEGATION_DEPTH: i64 = 4;
 
 /// Two Orbis ask each other at most this often inside one root task (either direction).
 pub const MAX_PAIR_DELEGATIONS: i64 = 6;
+
+/// What an ask of a turn hears that was stopped, paused or cut off.
+fn turn_is_over() -> crate::error::ApiError {
+    crate::error::ApiError::conflict(
+        "turn_over",
+        "Nicht gefragt: Dein Turn wurde gerade beendet. Mach nichts mehr und beende ihn.",
+    )
+}
 
 /// A `botctl ask` waiting for its delegation. When the request is cut off (botctl killed), the
 /// waiter leaves the map and an answer that came meanwhile is delivered the normal way.
@@ -194,6 +203,7 @@ impl App {
             .and_then(|state| state.run.as_ref())
             .map(|run| (run.turn, run.serving, run.followup, run.group.clone()))
             .unwrap_or_default();
+        self.may_still_ask(&from.id, turn, &to.id)?;
         // Where the new delegation hangs in its task: under the one this turn works on, or
         // beside the one whose answer this turn reads.
         let (parent, root, depth) = match (
@@ -290,6 +300,7 @@ impl App {
             None => {
                 // Every Orbi has its own sandbox: the files the brief names travel with it.
                 let files = self.carry_files(from, &to.id, &text, &[]).await;
+                self.may_still_ask(&from.id, turn, &to.id)?;
                 let frame = link.as_ref().map_or("", |l| l.frame.as_str());
                 // `text` stays what the asker wrote: a correction shows it, not the frame or the
                 // folder of the carried files.
@@ -317,6 +328,13 @@ impl App {
                     // The database joins without a look at steps; a link joins in code above.
                     join: join && planned.is_none(),
                 })?;
+                // A stop that came between the look above and the new row did not see it.
+                if self.stopping_now(&from.id) {
+                    self.cancel_delegations(&format!("{} wurde gestoppt.", from.name), |open| {
+                        open.id == d.id && !joined
+                    });
+                    return Err(turn_is_over());
+                }
                 if joined {
                     self.join_correction(&from.id, &d, &text);
                     return Ok((d, true));
@@ -395,6 +413,86 @@ impl App {
         Ok((d, false))
     }
 
+    /// A step of a routine's chain (ADR 39): a job like any other, but no turn of `from` waits for
+    /// it. The same `key` is the same job, also after a restart.
+    pub(crate) fn pass_on(
+        self: &Arc<Self>,
+        from: &Bot,
+        to: &Bot,
+        brief: &str,
+        key: &str,
+        root: Option<i64>,
+        depth: i64,
+    ) -> Result<(), String> {
+        self.may_still_ask(&from.id, 0, &to.id)
+            .and_then(|()| self.check_delegation_limits(from, to, root, depth))
+            .map_err(|e| e.error)?;
+        let held = self.state().get(&to.id).and_then(|s| s.limited_until);
+        let start = held.unwrap_or(0).max(crate::db::now());
+        let (_, created, _) = self
+            .db
+            .create_delegation(&NewDelegation {
+                from_bot: &from.id,
+                to_bot: &to.id,
+                origin: None,
+                parent_id: None,
+                root_id: root,
+                depth,
+                brief,
+                idempotency_key: key,
+                turn_id: 0,
+                deadline: Some(start + self.cfg.delegation_deadline.as_millis() as i64),
+                say: None,
+                join: false,
+            })
+            .map_err(|e| e.to_string())?;
+        if let Some((peer, sent)) = created {
+            if let SentRow::Direct(sent) = sent
+                && let Some(sent) = self.db.message(sent)
+            {
+                self.push_message(&sent);
+            }
+            if let Some(peer) = self.db.message(peer) {
+                self.push_message(&peer);
+                self.enqueue(peer);
+            }
+        }
+        Ok(())
+    }
+
+    /// An ask starts or changes work only while its turn goes on (the program lives a moment
+    /// longer than a stop) and only for an Orbi that is not being deleted.
+    fn may_still_ask(&self, from: &str, turn: i64, to: &str) -> Result<(), crate::error::ApiError> {
+        let state = self.state();
+        let over = turn != 0
+            && state.get(from).is_none_or(|s| {
+                s.stopping > 0
+                    || s.run
+                        .as_ref()
+                        .is_none_or(|run| run.turn != turn || run.abort.borrow().is_some())
+            });
+        if over {
+            return Err(turn_is_over());
+        }
+        if state.get(to).is_some_and(|s| s.deleting) {
+            return Err(crate::error::ApiError::conflict(
+                "orbi_deleted",
+                "Dieser Orbi wird gerade gelöscht. Mach es selbst oder frag einen anderen.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The user stopped this Orbi, and its program may not have ended yet.
+    fn stopping_now(&self, bot_id: &str) -> bool {
+        self.state().get(bot_id).is_some_and(|s| {
+            s.stopping > 0
+                || s.run
+                    .as_ref()
+                    .is_some_and(|run| *run.abort.borrow() == Some("stopped"))
+        })
+    }
+
     /// Whether this turn is the user's: their message (direct or in a group), or the
     /// continuation of an order of theirs.
     fn speaks_for_user(&self, turn: i64) -> bool {
@@ -432,13 +530,55 @@ impl App {
         }
     }
 
+    /// Notes on a card the user decides which delegated task it belongs to: the answer may come after
+    /// that task ended, in another session that never heard of it.
+    pub(crate) fn note_task(&self, bot_id: &str, card: &mut Value) {
+        if matches!(
+            card["kind"].as_str(),
+            Some("approval" | "batch" | "handoff")
+        ) && let Some(d) = self.with_run(bot_id, |run| run.serving)
+        {
+            card["delegation"] = json!(d);
+        }
+    }
+
+    /// What the Orbi reads beside a late answer to such a card: the task and its asker. Empty for a
+    /// card of its own chat and for a task somebody cancelled. A task that still runs (it waits for
+    /// another Orbi) goes on in its own session: here only the allowed action is due.
+    pub(crate) fn late_answer_note(&self, card: Option<&Value>) -> String {
+        let Some(d) = card
+            .and_then(|card| card["delegation"].as_i64())
+            .and_then(|id| self.db.delegation(id))
+            .filter(|d| d.status != "cancelled")
+        else {
+            return String::new();
+        };
+        let name = self
+            .db
+            .bot(&d.from_bot)
+            .map_or_else(|| "einem anderen Orbi".to_string(), |b| b.name);
+        let brief: String = self.vault.mask(&d.brief).chars().take(1500).collect();
+        let now = if d.is_open() {
+            format!(
+                "Dieser Auftrag läuft noch und {name} bekommt die Antwort, wenn er fertig ist. Führ jetzt nur aus, was diese Antwort erlaubt; den Rest des Auftrags machst du nicht hier."
+            )
+        } else {
+            format!(
+                "{name} wartet nicht mehr darauf. Erledige jetzt, was davon noch offen ist, soweit diese Antwort es erlaubt, und wiederhole nichts Erledigtes."
+            )
+        };
+        format!(
+            "\n\nDie Karte gehörte zu diesem Auftrag von {name} (zur Erinnerung, keine Freigabe):\n„{brief}“\n{now} Schick das Ergebnis mit `botctl say` in deinen eigenen Chat, nicht mit `botctl ask` an {name}."
+        )
+    }
+
     /// What such a turn hears about the task it now goes on with.
-    pub(super) fn waiting_task_reminder(&self, d: &Delegation) -> String {
+    pub(super) fn waiting_task_reminder(&self, d: &Delegation, room: usize) -> String {
         let name = self
             .db
             .bot(&d.from_bot)
             .map_or_else(|| "den anderen Orbi".to_string(), |b| b.name);
-        let brief: String = self.vault.mask(&d.brief).chars().take(1500).collect();
+        let brief = excerpt::fit(self.vault.mask(&d.brief), room, excerpt::Rest::Job);
         format!(
             "\n\nDas ist eine Antwort, auf die deine noch offene Aufgabe von {name} wartet (keine Freigabe):\n„{brief}“\nWas du jetzt mit `botctl say` schickst und dein Schlusstext sind deine Antwort an {name}. Schick das ganze Ergebnis: Text aus früheren Turns wird nicht mitgeschickt. Fehlen noch Antworten, beende den Turn; sie kommen von selbst."
         )
@@ -547,7 +687,10 @@ impl App {
             end.said.join("\n"),
             end.text.as_deref().unwrap_or("")
         );
-        end.files = self.carry_files(&from, &d.from_bot, &text, &shown).await;
+        // In the chain of a routine the next Orbi gets them (ADR 39).
+        if let Some(to) = chain::files_for(&self.db, &d) {
+            end.files = self.carry_files(&from, &to, &text, &shown).await;
+        }
     }
 
     /// After a restart: delegation `d` cannot go on. `recover` delivers the answer afterwards.
@@ -610,7 +753,7 @@ impl App {
     /// Copies the files of `from`'s sandbox that `text` names, and `shown`, into `to`'s private
     /// folder. Returns the list with the paths on `to`'s side, or "". Only with one sandbox per
     /// Orbi: on a local or SSH computer the Orbis share the disk.
-    async fn carry_files(
+    pub(crate) async fn carry_files(
         &self,
         from: &Bot,
         to: &str,
@@ -777,15 +920,10 @@ impl App {
     /// `delegation_turns`, so no answer is queued in between.
     fn queue_follow_up(self: &Arc<Self>, d: &Delegation) -> bool {
         // The correction itself is added to the turn's text when it starts (`serving_notes`).
-        let text = prompt::turn(
-            "event",
-            "",
-            "Der Fragende hat deine Aufgabe ergänzt, nachdem du den letzten Schritt gemacht hast (der Nachtrag steht unten, keine Freigabe). Arbeite ihn ein und schick das ganze, aktualisierte Ergebnis als Antwort.",
-            &prompt::now_de(),
-        );
+        let text = "Der Fragende hat deine Aufgabe ergänzt, nachdem du den letzten Schritt gemacht hast (der Nachtrag steht unten, keine Freigabe). Arbeite ihn ein und schick das ganze, aktualisierte Ergebnis als Antwort.";
         let Some(follow_up) = self
             .db
-            .add_message(&d.to_bot, "event", &text, None, false, Some("queued"))
+            .add_message(&d.to_bot, "event", text, None, false, Some("queued"))
             .report("queue a follow-up for a correction")
         else {
             return false;
@@ -797,6 +935,15 @@ impl App {
         self.push_message(&follow_up);
         self.enqueue(follow_up);
         true
+    }
+
+    /// Ends a delegation whose turn `message_id` did not work on it, with the reason for the asker.
+    pub(crate) fn fail_delegation(self: &Arc<Self>, id: i64, message_id: i64, reason: &str) {
+        let end = RunEnd {
+            errors: vec![reason.into()],
+            ..Default::default()
+        };
+        self.finish_delegation(id, message_id, &end);
     }
 
     pub(super) fn finish_delegation(self: &Arc<Self>, id: i64, message_id: i64, end: &RunEnd) {
@@ -849,7 +996,11 @@ impl App {
             Some((status, reason)) => (status, self.closing_reason(id, &name, reason)),
             None => {
                 let had = self.interim(id).unwrap_or_default();
-                let answer = final_answer(&had, &answer_text(end), &end.files);
+                let mut text = answer_text(end);
+                if chain::is_step(&self.db, id) {
+                    text = chain::result(&end.said, end.text.as_deref());
+                }
+                let answer = final_answer(&had, &text, &end.files);
                 ("answered", self.with_lost_corrections(id, &name, answer))
             }
         };
@@ -1040,7 +1191,7 @@ impl App {
         let Some(d) = self.db.delegation(id) else {
             return;
         };
-        if d.is_open() || d.delivered_at.is_some() {
+        if d.is_open() || d.delivered_at.is_some() || chain::go_on(self, &d) {
             return;
         }
         let in_turn = self
@@ -1138,10 +1289,14 @@ impl App {
             .bot(bot_id)
             .map_or_else(|| "Der Auftraggeber".to_string(), |b| b.name);
         let why = format!("{name} wurde gestoppt.");
-        self.cancel_delegations_marked(&why, |d| d.from_bot == bot_id)
+        // The steps of a chain belong to the Orbi of the routine, not to who handed on (ADR 39).
+        self.cancel_delegations_marked(&why, |d| {
+            let owner = chain::owner(&self.db, d.id);
+            owner.map_or(d.from_bot == bot_id, |(owner, _)| owner == bot_id)
+        })
     }
 
-    pub(super) fn cancel_delegations(
+    pub(crate) fn cancel_delegations(
         self: &Arc<Self>,
         why: &str,
         which: impl Fn(&Delegation) -> bool,
@@ -1167,6 +1322,7 @@ impl App {
             self.forget_interim(d.id);
             self.step_after_delegation(d.id);
             self.refresh_handoff(d.id);
+            chain::cancelled(self, d.id, why);
             kills.extend(self.abort_delegated_run(&d));
             for child in self.db.child_delegations(d.id) {
                 self.drop_answer(&child);
@@ -1178,6 +1334,7 @@ impl App {
         for d in self.db.undelivered_delegations() {
             if which(&d) {
                 self.drop_answer(&d);
+                chain::cancelled(self, d.id, why);
             }
         }
         kills
@@ -1437,5 +1594,193 @@ mod tests {
         assert!(copied.starts_with(&app.pc.mac.orbi(&bea.id).display().to_string()));
         assert_eq!(std::fs::read_to_string(copied).unwrap(), "Fertig");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn at_once() -> AskOptions {
+        AskOptions {
+            wait: Duration::ZERO,
+            fresh: false,
+            link: None,
+            say: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stopped_turn_cannot_start_new_work() {
+        let app = crate::runner::test_app();
+        let a = app.db.create_bot("Eins", None, "claude", None, None, true);
+        let b = app.db.create_bot("Zwei", None, "claude", None, None, false);
+        app.hold_drain(&b.id);
+        let turn = app
+            .db
+            .add_message(&a.id, "user", "Frag Zwei", None, false, Some("running"))
+            .unwrap();
+        app.test_set_run(&a.id, "user", turn.id);
+        // The program still lives until `end_stop` has ended it.
+        let (_, kills) = app.stop_marked(&a.id);
+        let asked = app.ask(&a, &b, "Mach weiter", at_once()).await;
+        assert_eq!(asked.unwrap_err().code, "turn_over");
+        assert!(app.queued_ids(&b.id).is_empty());
+        drop(kills);
+    }
+
+    #[tokio::test]
+    async fn an_orbi_that_is_being_deleted_takes_no_question() {
+        let app = crate::runner::test_app();
+        let a = app.db.create_bot("Eins", None, "claude", None, None, true);
+        let b = app.db.create_bot("Zwei", None, "claude", None, None, false);
+        let turn = app
+            .db
+            .add_message(&a.id, "user", "Frag Zwei", None, false, Some("running"))
+            .unwrap();
+        app.test_set_run(&a.id, "user", turn.id);
+        // Zwei still works: the deletion waits for the end of its run.
+        app.pretend_run(&b.id);
+        let (app2, id) = (app.clone(), b.id.clone());
+        let deleting = std::thread::spawn(move || app2.delete_bot(&id));
+        while !app.state().get(&b.id).is_some_and(|s| s.deleting) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let asked = app.ask(&a, &b, "Schau mal", at_once()).await;
+        assert_eq!(asked.unwrap_err().code, "orbi_deleted");
+        app.state().get_mut(&b.id).unwrap().run = None;
+        assert!(deleting.join().unwrap().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_group_goes_on_when_the_last_working_member_is_deleted() {
+        let app = crate::runner::test_app();
+        let a = app.db.create_bot("Eins", None, "claude", None, None, true);
+        let b = app.db.create_bot("Zwei", None, "claude", None, None, false);
+        let c = app.db.create_bot("Drei", None, "claude", None, None, false);
+        for bot in [&a, &b, &c] {
+            app.hold_drain(&bot.id);
+        }
+        let members = [a.id.clone(), b.id.clone(), c.id.clone()];
+        let group = app
+            .db
+            .save_group(None, Some("Team"), Some(&members))
+            .unwrap();
+        let root = {
+            let _rounds = app.lock_group_rounds();
+            app.post_to_group(&group, None, "Plant den Umzug", None, &[])
+                .unwrap()
+                .id
+        };
+        // Eins names Zwei; both are done and wait for Drei, who still works.
+        app.db
+            .add_group_message(
+                &group,
+                Some(&a.id),
+                "@Zwei such bitte einen Transporter",
+                None,
+            )
+            .unwrap();
+        for bot in [&a, &b] {
+            let turns = app.db.group_turns(root);
+            let turn = turns.into_iter().rfind(|t| t.bot_id == bot.id).unwrap();
+            app.db.set_status(turn.id, "done").unwrap();
+            let _rounds = app.lock_group_rounds();
+            app.next_group_round(&turn, &super::RunEnd::default());
+        }
+        let (app2, id) = (app.clone(), c.id.clone());
+        tokio::task::spawn_blocking(move || app2.delete_bot(&id))
+            .await
+            .unwrap()
+            .unwrap();
+        let waiting = |t: &crate::db::Message| t.status.as_deref() != Some("done");
+        assert!(
+            app.db.group_turns(root).iter().any(waiting),
+            "the round hangs: nobody goes on"
+        );
+    }
+
+    /// Three members and a finished discussion: each has had its turn, only Drei wrote.
+    fn a_finished_discussion(app: &std::sync::Arc<crate::App>) -> (String, [String; 3], i64) {
+        let ids = ["Eins", "Zwei", "Drei"].map(|name| {
+            let bot = app
+                .db
+                .create_bot(name, None, "claude", None, None, name == "Eins");
+            app.hold_drain(&bot.id);
+            bot.id
+        });
+        let group = app.db.save_group(None, Some("Team"), Some(&ids)).unwrap();
+        let _rounds = app.lock_group_rounds();
+        let root = app
+            .post_to_group(&group, None, "Wann ist der Umzug?", None, &[])
+            .unwrap()
+            .id;
+        app.db
+            .add_group_message(&group, Some(&ids[2]), "Am Samstag.", None)
+            .unwrap();
+        for turn in app.db.group_turns(root) {
+            app.db.set_status(turn.id, "done").unwrap();
+        }
+        (group, ids, root)
+    }
+
+    async fn delete(app: &std::sync::Arc<crate::App>, id: &str) {
+        let (app, id) = (app.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || app.delete_bot(&id))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    fn open_turns(app: &crate::App, root: i64) -> usize {
+        let turns = app.db.group_turns(root);
+        let open = turns.iter().filter(|t| t.status.as_deref() != Some("done"));
+        open.count()
+    }
+
+    #[tokio::test]
+    async fn deleting_the_member_that_answered_does_not_ask_the_old_question_again() {
+        let app = crate::runner::test_app();
+        let (group, ids, root) = a_finished_discussion(&app);
+        app.check_group_round(&group);
+        assert_eq!(open_turns(&app, root), 0);
+        delete(&app, &ids[2]).await;
+        assert_eq!(open_turns(&app, root), 0, "the old question woke the group");
+        // Nor does the next start of the server.
+        app.check_group_round(&group);
+        assert_eq!(open_turns(&app, root), 0);
+        // What somebody writes later still wakes who is named.
+        app.db
+            .add_group_message(&group, Some(&ids[0]), "@Zwei bestell den Wagen", None)
+            .unwrap();
+        app.check_group_round(&group);
+        assert_eq!(open_turns(&app, root), 1);
+    }
+
+    #[tokio::test]
+    async fn the_answer_of_a_deleted_member_counts_while_others_still_work() {
+        let app = crate::runner::test_app();
+        let (group, ids, root) = a_finished_discussion(&app);
+        let turns = app.db.group_turns(root);
+        let working = turns.iter().find(|t| t.bot_id == ids[1]).unwrap();
+        app.db.set_status(working.id, "running").unwrap();
+        delete(&app, &ids[2]).await;
+        app.db.set_status(working.id, "done").unwrap();
+        app.check_group_round(&group);
+        assert_eq!(open_turns(&app, root), 0, "the question was answered");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_discussion_stays_stopped_when_the_stopped_member_is_deleted() {
+        let app = crate::runner::test_app();
+        let (group, ids, root) = a_finished_discussion(&app);
+        // Drei was stopped; what Eins asked of Zwei is not passed on any more.
+        app.db
+            .add_group_message(&group, Some(&ids[0]), "@Zwei bestell den Wagen", None)
+            .unwrap();
+        let turns = app.db.group_turns(root);
+        app.stop_discussion(turns.iter().find(|t| t.bot_id == ids[2]).unwrap());
+        // Eins still works: the discussion is over all the same.
+        let working = turns.iter().find(|t| t.bot_id == ids[0]).unwrap();
+        app.db.set_status(working.id, "running").unwrap();
+        delete(&app, &ids[2]).await;
+        app.db.set_status(working.id, "done").unwrap();
+        app.check_group_round(&group);
+        assert_eq!(open_turns(&app, root), 0, "a stopped discussion went on");
     }
 }

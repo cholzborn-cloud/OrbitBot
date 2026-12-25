@@ -25,6 +25,10 @@ pub const MARK: &str = "@@orbit-brain@@";
 pub const MAX_WRITE: usize = 100 * 1024;
 pub const MEMORY_NAMES: [&str; 2] = ["MEMORY.md", "USER.md"];
 pub const BACKUP_DIR: &str = "06 Archiv/Orbit-Sicherungen";
+/// The folder of `BACKUP_DIR` the search leaves out: old versions would crowd out the notes.
+const BACKUP_FOLDER: &str = "Orbit-Sicherungen";
+/// What `Vault::mask` shows an Orbi in place of a hidden value.
+const HIDDEN: &str = "••••••";
 pub const MEMORY_MODE_TEXT: &str =
     "Kein Brain-Ordner verbunden. Halte Wissen wie bisher in deinem Gedächtnis (MEMORY.md) fest.";
 
@@ -40,6 +44,7 @@ pub const EXIT_NO_HEADING: i64 = 46;
 pub const EXIT_TOO_LARGE: i64 = 95;
 pub const EXIT_UNREADABLE: i64 = 96;
 pub const EXIT_SEARCH: i64 = 97;
+pub const EXIT_HIDDEN: i64 = 98;
 
 /// One search hit. Filename hits have no line and no text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,8 +163,8 @@ fn clip(text: &str) -> String {
 }
 
 /// Case-insensitive fixed-string search over `(name, text)` pairs: a hit for the name and one
-/// per matching line, at most `MAX_HITS`.
-pub fn search_texts(files: &[(&str, &str)], query: &str) -> Vec<Hit> {
+/// per matching line, at most `MAX_HITS`, and whether there were more.
+pub fn search_texts(files: &[(&str, &str)], query: &str) -> (Vec<Hit>, bool) {
     let needle = query.to_lowercase();
     let mut hits = Vec::new();
     for (name, _) in files {
@@ -182,8 +187,9 @@ pub fn search_texts(files: &[(&str, &str)], query: &str) -> Vec<Hit> {
             }
         }
     }
+    let more = hits.len() > MAX_HITS;
     hits.truncate(MAX_HITS);
-    hits
+    (hits, more)
 }
 
 /// Reads at most `MAX_READ` bytes of a plain file (no link, no FIFO). A missing file is `None`.
@@ -279,32 +285,78 @@ pub fn heading_key(heading: &str) -> String {
     heading.trim().trim_start_matches('#').trim().to_string()
 }
 
+/// Accented letters as one character and as a letter with a combining mark after it:
+/// `(mark, letters, the same letters with the mark)`.
+const ACCENTS: &[(char, &str, &str)] = &[
+    ('\u{300}', "AEIOUaeiou", "ÀÈÌÒÙàèìòù"),
+    (
+        '\u{301}',
+        "AEIOUYaeiouyCcLlNnRrSsZz",
+        "ÁÉÍÓÚÝáéíóúýĆćĹĺŃńŔŕŚśŹź",
+    ),
+    ('\u{302}', "AEIOUaeiou", "ÂÊÎÔÛâêîôû"),
+    ('\u{303}', "ANOano", "ÃÑÕãñõ"),
+    ('\u{306}', "AaGg", "ĂăĞğ"),
+    ('\u{307}', "IZz", "İŻż"),
+    ('\u{308}', "AEIOUaeiouyY", "ÄËÏÖÜäëïöüÿŸ"),
+    ('\u{30a}', "AaUu", "ÅåŮů"),
+    ('\u{30b}', "OoUu", "ŐőŰű"),
+    ('\u{30c}', "CcDdEeLlNnRrSsTtZz", "ČčĎďĚěĽľŇňŘřŠšŤťŽž"),
+    ('\u{327}', "CcSs", "ÇçŞş"),
+    ('\u{328}', "AaEe", "ĄąĘę"),
+];
+
+/// `text` in every spelling of its accents. Many Mac programs write the `Ä` of a file name as `A`
+/// and a combining mark, a keyboard types it as one character, and `grep` compares bytes.
+fn spellings(text: &str) -> Vec<String> {
+    let mut one = text.to_string();
+    let mut two = text.to_string();
+    for (mark, letters, accented) in ACCENTS {
+        for (letter, accented) in letters.chars().zip(accented.chars()) {
+            let pair = format!("{letter}{mark}");
+            one = one.replace(&pair, &accented.to_string());
+            two = two.replace(accented, &pair);
+        }
+    }
+    let mut all = vec![text.to_string()];
+    for spelling in [one, two] {
+        if !all.contains(&spelling) {
+            all.push(spelling);
+        }
+    }
+    all
+}
+
 /// Search: lines `F:<path>` for file names (the last path component matches, at most
 /// `MAX_NAME_HITS`) and `L:<path>:<line>:<text>` for lines. One row more than fits is printed of
 /// each, so `search_was_cut` can tell a full answer from a cut one. A search that could not look
-/// at anything exits `EXIT_SEARCH`.
+/// at anything exits `EXIT_SEARCH`. Only `grep` runs in a UTF-8 locale (it has to know that `ü`
+/// is a small `Ü`): `cut` and `sed` would stop at the first line in an old encoding there.
 pub fn search_script(query: &str) -> String {
+    let words: String = spellings(query)
+        .iter()
+        .map(|spelling| format!(" -e {}", quote(spelling)))
+        .collect();
     format!(
-        "{START}q={}\n\
-         list=$(find . \\( -name .obsidian -o -name .git -o -name .trash \\) -prune -o -type f -iname '*.md' -print 2>/dev/null)\n\
+        "{START}export LC_ALL=C\n\
+         list=$(find . \\( -name .obsidian -o -name .git -o -name .trash -o -name {BACKUP_FOLDER} \\) -prune -o -type f -iname '*.md' -print 2>/dev/null)\n\
          fr=$?\n\
          if [ \"$fr\" -ne 0 ] && [ -z \"$list\" ]; then exit 97; fi\n\
          if [ -n \"$list\" ]; then\n\
-         nums=$(printf '%s\\n' \"$list\" | sed 's|.*/||' | grep -inF -e \"$q\" | cut -d: -f1 | head -n {} | sed 's/$/p/')\n\
+         nums=$(printf '%s\\n' \"$list\" | sed 's|.*/||' | LC_ALL=en_US.UTF-8 grep -inF{words} | cut -d: -f1 | head -n {} | sed 's/$/p/')\n\
          if [ -n \"$nums\" ]; then printf '%s\\n' \"$list\" | sed -n \"$nums\" | sed 's/^\\.\\///;s/^/F:/'; fi\n\
          fi\n\
-         g=$(grep -rnIiF --include='*.[mM][dD]' --exclude-dir=.obsidian --exclude-dir=.git --exclude-dir=.trash -e \"$q\" . 2>/dev/null)\n\
+         g=$(LC_ALL=en_US.UTF-8 grep -rnIiF --include='*.[mM][dD]' --exclude-dir=.obsidian --exclude-dir=.git --exclude-dir=.trash --exclude-dir={BACKUP_FOLDER}{words} . 2>/dev/null)\n\
          gr=$?\n\
          if [ \"$gr\" -ge 2 ] && [ -z \"$g\" ]; then exit 97; fi\n\
          if [ -n \"$g\" ]; then printf '%s\\n' \"$g\" | head -n {} | cut -c1-1200 | sed 's/^\\.\\///;s/^/L:/'; fi\n\
          exit 0\n",
-        quote(query),
         MAX_NAME_HITS + 1,
         MAX_HITS - MAX_NAME_HITS + 1,
     )
 }
 
-/// List: every note of the folder (`.md`, the same folders skipped as by `search_script`), one
+/// List: every note of the folder (`.md`, hidden folders skipped, the backups shown), one
 /// relative path per line, sorted, at most `MAX_LIST + 1` lines so a longer list shows as cut.
 pub fn list_script() -> String {
     format!(
@@ -423,7 +475,9 @@ pub fn backup_name(path: &str) -> String {
 /// Write: `create` (fails with 45 when the note exists), `append` and `replace` (both need
 /// the note, 44 otherwise). `replace` first copies the old note into the backup folder and
 /// prints `BACKUP:<relative path>`, then writes a temporary file next to the note and moves it
-/// over the note, so the note is never half written. `text` is written as is.
+/// over the note, so the note is never half written. `text` is written as is. A `replace` with
+/// more hidden values (`HIDDEN`) than the note itself holds is refused with `EXIT_HIDDEN`: the
+/// Orbi read the note masked, and its dots would overwrite the real words.
 pub fn write_script(path: &str, mode: Mode, text: &str) -> String {
     let mut script = String::from(START);
     script.push_str(&locate(path, mode == Mode::Create));
@@ -440,8 +494,15 @@ pub fn write_script(path: &str, mode: Mode, text: &str) -> String {
         ),
         Mode::Replace => {
             let name = backup_name(path);
+            script.push_str("[ -f \"$f\" ] || exit 44\n");
+            let hidden = text.matches(HIDDEN).count();
+            if hidden > 0 {
+                script.push_str(&format!(
+                    "[ \"$(LC_ALL=C grep -aoF -e '{HIDDEN}' -- \"$f\" | wc -l)\" -ge {hidden} ] || exit 98\n"
+                ));
+            }
             script.push_str(&format!(
-                "[ -f \"$f\" ] || exit 44\n\
+                "\
                  nd=$ar\n\
                  bdir={}\n\
                  real_in_root \"$bdir\"\n\
@@ -841,7 +902,8 @@ mod tests {
     fn memory_search_hits_both_files_with_lines_and_names() {
         let memory = "Start\nDer Hund heißt Rex\n";
         let user = "Name: Anna\nsie mag HUND und Katze\n";
-        let hits = search_texts(&[("MEMORY.md", memory), ("USER.md", user)], "hund");
+        let (hits, more) = search_texts(&[("MEMORY.md", memory), ("USER.md", user)], "hund");
+        assert!(!more);
         assert_eq!(
             hits,
             vec![
@@ -857,17 +919,15 @@ mod tests {
                 },
             ]
         );
-        let by_name = search_texts(&[("MEMORY.md", ""), ("USER.md", "")], "user");
+        let (by_name, _) = search_texts(&[("MEMORY.md", ""), ("USER.md", "")], "user");
         assert_eq!(by_name.len(), 1);
         assert_eq!((by_name[0].line, by_name[0].text.as_str()), (None, ""));
         let long = format!("treffer {}", "x".repeat(900));
-        let hit = &search_texts(&[("MEMORY.md", &long)], "treffer")[0];
+        let hit = &search_texts(&[("MEMORY.md", &long)], "treffer").0[0];
         assert_eq!(hit.text.chars().count(), HIT_CHARS);
         let many = "treffer\n".repeat(80);
-        assert_eq!(
-            search_texts(&[("MEMORY.md", &many)], "treffer").len(),
-            MAX_HITS
-        );
+        let (hits, more) = search_texts(&[("MEMORY.md", &many)], "treffer");
+        assert_eq!((hits.len(), more), (MAX_HITS, true));
     }
 
     #[test]
@@ -922,6 +982,132 @@ mod tests {
         assert_eq!(parse_search_output(&out)[0].path, "q.md");
         let (code, out) = sh(&dir, &search_script("gibtesnicht"));
         assert_eq!((code, out.as_str()), (0, ""));
+    }
+
+    /// Every `replace` leaves a full copy with the note's name: the copies filled the hits, and
+    /// the Orbi answered from an old version.
+    #[test]
+    fn folder_search_finds_the_note_and_not_its_old_versions() {
+        each_shell(|| {
+            let dir = temp("search-backups");
+            fs::create_dir_all(dir.join("Projekte")).unwrap();
+            fs::create_dir_all(dir.join(BACKUP_DIR)).unwrap();
+            assert!(BACKUP_DIR.ends_with(&format!("/{BACKUP_FOLDER}")));
+            fs::write(dir.join("Projekte/Reise.md"), "Flug nach Lissabon\n").unwrap();
+            for n in 0..45 {
+                let copy = format!("{BACKUP_DIR}/Projekte__Reise-{n:02}.md");
+                fs::write(dir.join(copy), "Flug nach Lissabon im Mai\n").unwrap();
+            }
+            for query in ["Reise", "Lissabon"] {
+                let (code, out) = sh(&dir, &search_script(query));
+                let hits = parse_search_output(&out);
+                assert_eq!((code, hits.len()), (0, 1), "{query}: {out}");
+                assert_eq!(hits[0].path, "Projekte/Reise.md");
+                assert!(!search_was_cut(&out, false));
+            }
+            fs::remove_dir_all(&dir).unwrap();
+        });
+    }
+
+    /// Runs `script` with no locale at all, like a service or an older macOS, or with `locale`.
+    fn sh_locale(dir: &Path, script: &str, locale: Option<&str>) -> (i64, String) {
+        let mut command = Command::new(SHELL.get());
+        command.arg("-c").arg(script).current_dir(dir);
+        for name in ["LANG", "LC_ALL", "LC_CTYPE"] {
+            command.env_remove(name);
+        }
+        if let Some(locale) = locale {
+            command.env("LC_ALL", locale);
+        }
+        let out = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        (
+            i64::from(out.status.code().unwrap()),
+            after_mark(&stdout).unwrap_or("").to_string(),
+        )
+    }
+
+    #[test]
+    fn folder_search_finds_umlauts_in_every_spelling() {
+        assert_eq!(
+            spellings("Ärzte"),
+            ["Ärzte".to_string(), "A\u{308}rzte".into()]
+        );
+        assert_eq!(
+            spellings("A\u{308}rzte"),
+            ["A\u{308}rzte".to_string(), "Ärzte".into()]
+        );
+        assert_eq!(spellings("Plan"), ["Plan"]);
+        for (mark, letters, accented) in ACCENTS {
+            assert_eq!(
+                letters.chars().count(),
+                accented.chars().count(),
+                "{mark:?}"
+            );
+        }
+        each_shell(|| {
+            let dir = temp("umlauts");
+            fs::write(dir.join("A\u{308}rzte.md"), "Die Übung am Montag\n").unwrap();
+            fs::write(dir.join("Öl.md"), "Cafe\u{301} am Eck\n").unwrap();
+            // Every Mac has the UTF-8 locale that knows `ü` as a small `Ü`; a Linux may not.
+            let mut cases = vec![("Ärzte", None), ("A\u{308}rzte", None), ("Café", Some(1))];
+            if cfg!(target_os = "macos") {
+                cases.extend([("ärzte", None), ("öl", None), ("übung", Some(1))]);
+            }
+            for locale in [None, Some("en_US.UTF-8")] {
+                for (query, line) in &cases {
+                    let (code, out) = sh_locale(&dir, &search_script(query), locale);
+                    let hits = parse_search_output(&out);
+                    assert_eq!((code, hits.len()), (0, 1), "{query} {locale:?}: {out}");
+                    assert_eq!(hits[0].line, *line, "{query}");
+                }
+            }
+            fs::remove_dir_all(&dir).unwrap();
+        });
+    }
+
+    /// One note in an old encoding ended the list of hits in a UTF-8 locale, without a word.
+    #[test]
+    fn a_note_in_an_old_encoding_does_not_end_the_search() {
+        each_shell(|| {
+            let dir = temp("latin1");
+            for n in 0..6 {
+                let text: &[u8] = if n == 2 {
+                    b"Zebra f\xfcr alle\n"
+                } else {
+                    b"Zebra\n"
+                };
+                fs::write(dir.join(format!("n{n}.md")), text).unwrap();
+            }
+            for locale in [None, Some("en_US.UTF-8")] {
+                let (code, out) = sh_locale(&dir, &search_script("Zebra"), locale);
+                let hits = parse_search_output(&out);
+                assert_eq!((code, hits.len()), (0, 6), "{locale:?}: {out}");
+            }
+            fs::remove_dir_all(&dir).unwrap();
+        });
+    }
+
+    /// The Orbi reads a note with vault values hidden, so its new text holds the dots.
+    #[test]
+    fn a_replace_never_writes_the_dots_of_a_hidden_value() {
+        each_shell(|| {
+            let dir = temp("hidden");
+            let replace = |text: &str| sh(&dir, &write_script("n.md", Mode::Replace, text)).0;
+            let note = || fs::read_to_string(dir.join("n.md")).unwrap();
+            fs::write(dir.join("n.md"), "WLAN: geheim-4711\n").unwrap();
+            assert_eq!(replace("# WLAN\n••••••\n"), EXIT_HIDDEN);
+            assert_eq!(note(), "WLAN: geheim-4711\n");
+            assert!(!dir.join(BACKUP_DIR).exists());
+            // Dots of the user's own stay, but no further ones come.
+            let own = "PIN: ••••••\nWLAN: geheim-4711\n";
+            fs::write(dir.join("n.md"), own).unwrap();
+            assert_eq!(replace("PIN: ••••••\nWLAN: ••••••\n"), EXIT_HIDDEN);
+            assert_eq!(note(), own);
+            assert_eq!(replace("PIN: ••••••\n"), 0);
+            assert_eq!(note(), "PIN: ••••••\n");
+            fs::remove_dir_all(&dir).unwrap();
+        });
     }
 
     /// The settings' view shows the start of a note that is too long to read at once

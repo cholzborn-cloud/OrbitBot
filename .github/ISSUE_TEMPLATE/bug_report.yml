@@ -32,7 +32,7 @@ body:
     id: where
     attributes:
       label: Where do your Orbis run?
-      options: [Server set up by the Mac app, Server set up by hand, On the Mac (private VM), Development build]
+      options: [Server set up by the Mac app, Server set up by hand, Directly on this Mac, On the Mac (private VM), Development build]
     validations:
       required: true
   - type: dropdown

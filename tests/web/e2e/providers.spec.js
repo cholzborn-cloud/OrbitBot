@@ -264,7 +264,7 @@ test('English in a narrow light window: recovery, installation, plugin localisat
 test('own MCP server: add with a plain form, then remove after a question', async ({ page, browserName }) => {
   const name = `test-${browserName}`;
   await openProviders(page, 'plugins');
-  await page.getByRole('button', { name: 'Eigenen MCP hinzufügen' }).click();
+  await page.getByRole('button', { name: 'Eigenen MCP-Server hinzufügen' }).click();
   const form = page.getByRole('dialog', { name: 'MCP-Server hinzufügen' });
   await form.locator('#pvServerName').fill(`${name} !`);
   await expect(form.locator('#pvServerName')).toHaveValue(`${name}-`); // only letters, digits and dashes
@@ -273,6 +273,10 @@ test('own MCP server: add with a plain form, then remove after a question', asyn
   await form.getByRole('button', { name: 'Hinzufügen' }).click();
   await expect(form.locator('#pvServerError')).toContainText('https://');
   await form.locator('#pvServerUrl').fill('https://example.com/mcp');
+  await form.locator('#pvServerName').fill(`${name}_`); // no Orbi could call its tools
+  await form.getByRole('button', { name: 'Hinzufügen' }).click();
+  await expect(form.locator('#pvServerError')).toContainText('kein _ am Ende');
+  await form.locator('#pvServerName').fill(name);
   await form.getByRole('button', { name: 'Hinzufügen' }).click();
   await expect(form).toHaveCount(0);
   const entry = page.locator('.pv-body .st-row', { hasText: name });
@@ -383,6 +387,12 @@ test('own MCP server: Ändern keeps arguments with spaces and every header', asy
   await expect(form.locator('#pvServerError')).toContainText(`„${secrets[1]}“ fehlt`);
   expect(await server(remote)).toMatchObject({ headers });
   await form.getByRole('button', { name: 'Abbrechen' }).click();
+
+  // The question before removing says what becomes of the key.
+  await page.locator('.pv-own .st-row', { hasText: remote }).getByRole('button', { name: 'Entfernen' }).click();
+  const question = page.getByRole('alertdialog');
+  await expect(question).toContainText('Sein Zugangsschlüssel bleibt im Tresor');
+  await question.getByRole('button', { name: 'Abbrechen' }).click();
 
   // The change fails, the put-back works: the next save still finds the server.
   let posts = 0;
@@ -560,7 +570,7 @@ test('Composio and the MCP server form look plain: one Abmelden, no folds, techn
       await page.waitForTimeout(400); // the settings page fades in
       await composio.screenshot({ path: shot('composio', look) });
 
-      await page.getByRole('button', { name: 'Eigenen MCP hinzufügen' }).click();
+      await page.getByRole('button', { name: 'Eigenen MCP-Server hinzufügen' }).click();
       const form = page.getByRole('dialog', { name: 'MCP-Server hinzufügen' });
       await expect(form.locator('details, summary')).toHaveCount(0);
       await expect(form.getByRole('tab', { name: 'HTTP' })).toBeVisible();
@@ -573,11 +583,22 @@ test('Composio and the MCP server form look plain: one Abmelden, no folds, techn
       await expect(form.locator('#pvServerArgs')).toBeVisible();
       await form.locator('#pvServerName').fill('x');
       await form.getByRole('button', { name: 'Hinzufügen' }).click();
-      await expect(form.locator('#pvServerError')).toHaveText('Command fehlt.');
+      await expect(form.locator('#pvServerError')).toHaveText('Befehl fehlt.');
       await form.screenshot({ path: shot('server-stdio', look) });
       await form.getByRole('button', { name: 'Abbrechen' }).click();
     }
   } finally {
     await request.put('/api/settings', { data: { theme: theme || 'dark' } });
   }
+});
+
+test('programs: an update that waits for room on the server says so', async ({ page }) => {
+  await page.route(url => url.pathname === '/api/state', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), updateWaits: { freeGb: 1, needGb: 6 } } });
+  });
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText(/Live/);
+  await openProviders(page);
+  await expect(page.locator('[data-update-waits]')).toContainText('nur 1 GB frei, es braucht 6 GB');
 });

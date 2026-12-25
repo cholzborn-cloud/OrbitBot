@@ -8,10 +8,23 @@ This page says what stays with you, what leaves your machine, and who gets it.
 ## What stays on your server
 
 Everything OrbitBot stores is in one folder, `/opt/orbitbot/data` on a server set up by the installer. With **On this Mac** the
-same folder is inside the private VM on your Mac, or in `.orbitbot-mac/data` in your home folder when OrbitBot runs
-directly on the Mac.
+same folder is inside the private VM on your Mac. When OrbitBot runs directly on the Mac, everything is in `.orbitbot-mac`
+in your home folder: the data in `data`, copies of the database in `backup` and the log in `server.log`.
 
-- **Chats and work:** messages, groups, routines, approvals, orders and the mails a routine has seen (deleted after 30 days).
+- **Chats and work:** messages, groups, routines, approvals and orders.
+- **Mails that can start a routine:** the list of mails a routine has seen (sender, subject and a short excerpt) is deleted
+  after 30 days; the newest one stays until a newer one comes. A mail that started a routine stays with its text in that
+  chat or group until you clear the chat or delete the Orbi or the group.
+- **Removed memory entries:** what the nightly tidying took out, with its heading and date, listed under
+  **Settings → Knowledge → Removed** and deleted after 30 days. **Delete** removes one at once. Deleting an Orbi removes
+  its entries; those from your shared notes stay their 30 days. A fingerprint of what you brought back is kept, so it is
+  not removed again. The whole memory file is copied only while it is rewritten; if a restart leaves the file in an
+  unexpected state, that copy stays for 30 days.
+- **Routines that look first:** the script, what it remembers between looks and the result of its last look, until you
+  change the script or delete the routine.
+- **Follow-ups:** the note the main Orbi is woken with is deleted at a later follow-up, once it is a day old. The list of
+  what was already followed up on, which can hold titles of appointments, is kept for about 90 days. What the Orbi writes
+  to you is a normal chat message.
 - **Your Orbis:** their memory, files and browser profiles, and your own notes about yourself.
 - **Files** you attach or they send.
 - **Sign-ins** of your AI programs.
@@ -23,7 +36,14 @@ the Mac, that is you, every administrator of the Mac and every program that runs
 each other's files.
 
 **Clear chat** removes the messages of one chat; the Orbi's memory and files stay. Deleting an Orbi removes its own chat,
-memory and files. The [uninstaller](docs/install.md#uninstall) removes the whole folder. Backups you made stay.
+memory and files. Files you sent to a group lie in the folder of one member: when that Orbi is deleted, the next member
+takes them over, and deleting only the group does not remove them. What stays in the database: the titles, steps and closing
+report of its bigger tasks, and what it and another Orbi handed over to each other. The same goes for the tasks of a deleted
+group. The [uninstaller](docs/install.md#uninstall) removes the whole folder. Backups you made stay.
+
+Directly on the Mac, OrbitBot copies its database before a new version starts for the first time and keeps the newest three
+copies in `.orbitbot-mac/backup`. What you delete stays in them until newer copies replace them; you can delete these files
+yourself. **Remove OrbitBot** deletes them too.
 
 ## What stays on your Mac
 
@@ -39,11 +59,15 @@ access, never the command or the content.
 | Who | What | When |
 | --- | --- | --- |
 | **Your AI provider:** Anthropic, OpenAI, Google or Cursor, by the program you chose | Your messages and everything the Orbi reads for them: files, web pages, mails, screenshots, its memory | Every time an Orbi works |
+| **The provider of another Orbi or of a routine's own model,** which can be a different one | The job and the result handed on, with its files | When one Orbi asks another, in a group, or when a routine hands its result on or has a model of its own |
+| **The provider of your main Orbi,** for follow-ups (*Proactive*) | What is open: from its own chat questions, drafts, approvals, unfinished work, orders, sender and subject of mails its mail routine left out and tomorrow's entries of a calendar card; from other chats only that something waits, with names of Orbis, groups and routines. What it reads in connected calendar, mail, task and message apps, through Composio or your MCP server | Only with an occasion, between 8:00 and 21:00, at most four times a day, the apps at most twice. On by default; switch it off under **Settings → General** |
 | **Anthropic or OpenAI,** for the *Auto* check | The risky step with its details, your last message and the task; vault values are masked | Before a risky step in *Auto*, also when the Orbi itself runs on Cursor or Antigravity |
+| **Anthropic or OpenAI,** for simple tasks in a Mac app | The goal, the app, the window title, what was done so far and the texts in that window; vault values are masked | When an Orbi hands such a task to a smaller model, also when the Orbi itself runs on Cursor or Antigravity |
+| **Anthropic or OpenAI,** for tidying the memory | Lines of a work log that look finished, each with the later entry that finishes it and their headings; vault values are masked. Lines that simply stand twice are found without any AI | At night, or at the next quiet moment if the server was off then; also for Orbis that run on Cursor or Antigravity. On by default; switch it off under **Settings → Knowledge** |
 | **Anthropic or OpenAI,** for the memory summary | What all your Orbis remember about you | Only when you ask for the summary |
 | **[Composio](https://composio.dev)** | What an Orbi asks a connected app and what the app answers, under a random id. Composio holds the sign-ins of these apps | Only if you connect apps with your Composio key; mail triggers ask regularly |
 | **Your own MCP servers, 1Password, DHL** | What the task needs, for example a parcel number | Only if you set them up |
-| **Websites and shops** | What any visitor sends, and what an Orbi fills in there: a login, an address, a card | When an Orbi uses its browser, and for the pictures, logos and prices on cards |
+| **Websites and shops** | What any visitor sends, and what an Orbi fills in there: a login, an address, a card | When an Orbi uses its browser or a routine looks first, and for the pictures, logos and prices on cards. A routine's check script asks its sites at each scheduled run, without any AI; what it prints, or why it failed, then goes to the AI provider |
 | **Map, place and weather services:** OpenFreeMap, Photon (komoot), Nominatim (OpenStreetMap), Wikimedia Commons, Bright Sky, Open-Meteo | The place or the part of the map, no name and no account | When a card shows a map, a place or the weather |
 
 Your server asks these services, so they see its address. With **On this Mac** that is your own address. One exception: logos of
@@ -62,14 +86,18 @@ deleted afterwards.
 OrbitBot does not look for new versions and does not call home. The Mac app only compares the server with the package it
 brings along. Downloads come from the usual places, which see the address of your server or Mac:
 
-- once a day the current versions of the AI programs, from npm, Cursor and Google,
-- during setup Ubuntu packages, Docker images and a browser for the Orbis; in the VM on your Mac also Lima from GitHub and an
-  Ubuntu image, directly on the Mac only Claude Code and Codex from their makers; with voice input the speech model from Hugging Face.
+- once a day the current versions of the AI programs: on a server and in the VM from npm, Cursor and Google, directly on
+  the Mac from Anthropic (Claude Code) and GitHub (Codex). On a server and in the VM this builds a new image for the
+  Orbis, so Docker Hub is asked for its base image, and if that changed, the Debian packages and the browser are loaded
+  again. The image used before is kept to go back to, unless space runs short; it holds programs, none of your data,
+- during setup Ubuntu and Debian packages, Docker images and a browser for the Orbis; in the VM on your Mac also Lima from GitHub and an
+  Ubuntu image, directly on the Mac only Claude Code and Codex from their makers and, if Google Chrome is installed, the browser
+  driver from npm; with voice input the speech model from Hugging Face.
 
 ## Logs
 
-The server writes a technical log on your server or Mac only (on a server: `journalctl -u orbitbotd`). Read it before you paste it into an issue:
-issues are public.
+The server writes a technical log on your server or Mac only: on a server `journalctl -u orbitbotd`, directly on the Mac
+`.orbitbot-mac/server.log` in your home folder (an older part in `server.log.1`). Read it before you paste it into an issue: issues are public.
 
 ## Questions
 

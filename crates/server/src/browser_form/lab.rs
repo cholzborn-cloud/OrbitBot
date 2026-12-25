@@ -102,7 +102,7 @@ pub fn logins(app: &App, bot: &str, site: &str) {
             .iter()
             .any(|l| l["password"] == true);
         let status = match &outcome {
-            Ok(end) => crate::vault::login_answer(end, "lab")["status"]
+            Ok(end) => crate::vault::login_answer(end, "lab", true)["status"]
                 .as_str()
                 .unwrap()
                 .to_string(),

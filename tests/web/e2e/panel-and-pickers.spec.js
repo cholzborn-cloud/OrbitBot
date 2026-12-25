@@ -310,3 +310,31 @@ test('a new Orbi gets a figure and a colour of its own, then still no look twice
   expect(new Set(looks.slice(0, 12).map(look => look[1])).size).toBe(12);
   expect(new Set(looks.slice(0, 15).map(look => look[0])).size).toBe(15);
 });
+
+test('the open panel reads the memory when its Orbi has finished, not with every change', async ({ page, request }) => {
+  const [bot] = await (await request.get('/api/bots')).json();
+  let reads = 0;
+  await page.route(url => url.pathname === `/api/bots/${bot.id}/memory`, route => { reads++; return route.fulfill({ json: { text: '- Mag Tee', user: '' } }); });
+  await page.goto(`/#bot=${bot.id}`);
+  await expect(page.locator('#connection')).toHaveText(/Live/);
+  await openPanel(page);
+  await expect.poll(() => reads).toBeGreaterThan(0);
+  await page.waitForTimeout(300);
+  const put = patch => page.evaluate(async patch => (await import('/assets/core/app.js')).putBot(patch), { id: bot.id, ...patch });
+  const before = reads;
+  for (let i = 0; i < 10; i++) await put({ working: true, status: `Schritt ${i}` });
+  await page.waitForTimeout(200);
+  expect(reads).toBe(before);
+  await put({ working: false, status: '' });
+  await expect.poll(() => reads).toBe(before + 1);
+});
+
+test('Cmd+N keeps what is typed in an open Orbi window', async ({ page }) => {
+  await page.keyboard.press('ControlOrMeta+n');
+  const name = page.locator('#orbiName');
+  await name.fill('Meine lange Eingabe');
+  await page.keyboard.press('ControlOrMeta+n');
+  await page.waitForTimeout(300);
+  await expect(page.locator('.modal.open')).toHaveCount(1);
+  await expect(name).toHaveValue('Meine lange Eingabe');
+});

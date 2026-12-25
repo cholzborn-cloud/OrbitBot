@@ -643,13 +643,22 @@ fn approvals_stay_open_follow_rules_and_close_on_new_messages() {
     assert_eq!(server.bot(&id)["preview"], "Rule fixture");
     server.wait_idle(&id);
 
-    // Sending from a routine always becomes a draft.
+    // A message the Orbi sends itself (a click in the browser) waits for a yes, not for "Senden" on
+    // a draft that no account could send.
     let (rid, key) = hook_routine(&server, &id, "approve-send-e2e");
     server.post_with_bearer(&format!("/hooks/routines/{rid}"), Some(&key), "");
     assert_eq!(control_lines(&server, "send.exit", 1), ["1"]);
-    assert!(server.messages(&id).iter().any(|message| {
-        message["card"]["kind"] == "draft" && message["card"]["body"] == "Send fixture"
-    }));
+    let asked = card(&server, &id, "Send fixture").unwrap();
+    assert_eq!(
+        (&asked["status"], &asked["reason"]),
+        (&json!("pending"), &json!("nachricht"))
+    );
+    assert!(
+        !server
+            .messages(&id)
+            .iter()
+            .any(|message| message["card"]["kind"] == "draft")
+    );
     assert_eq!(server.get(rules).body.as_array().unwrap().len(), 2);
     assert_eq!(
         server.delete(&format!("{rules}/{}", ask.body["id"])).status,
@@ -692,7 +701,7 @@ fn routine_crud_leads_to_a_real_scheduled_run() {
     assert!(
         server
             .control(&format!("{id}.prompts"))
-            .contains("[routine] After: routine-e2e")
+            .contains("\n\nAfter: routine-e2e")
     );
     // A background turn's final text stays internal.
     assert!(
@@ -836,7 +845,7 @@ fn replies_are_a_tool_with_a_fallback_for_user_turns() {
 #[test]
 fn proactive_check_in_is_one_switch_without_a_schedule() {
     let server = Server::start_ready(30);
-    // The wake slots (every two hours, 08-20) are covered by the cron unit tests.
+    // What starts a check-in is covered by the unit tests of `nudge`.
     // The test server switches them off (`no_check_ins`): back to what a new server has.
     rusqlite::Connection::open(server.root.join("data/orbitbot.sqlite"))
         .unwrap()
@@ -844,7 +853,7 @@ fn proactive_check_in_is_one_switch_without_a_schedule() {
         .unwrap();
     let initial = server.get("/api/checkin").body;
     assert_eq!(initial["enabled"], true);
-    assert_eq!(initial["cron"], "0 8-20/2 * * *");
+    assert!(initial["cron"].is_null(), "{initial}");
     // A schedule is not settable any more.
     for body in [json!({"cron": "* * * * *"}), json!({"cron": "nope"})] {
         assert_eq!(
@@ -858,6 +867,68 @@ fn proactive_check_in_is_one_switch_without_a_schedule() {
     assert_eq!(server.get("/api/checkin").body["enabled"], false);
     let on = server.request("PUT", "/api/checkin", Some(json!({"enabled": true})));
     assert_eq!(on.body["enabled"], true);
+}
+
+/// The whole way (ADR 40): the scheduler finds an old question, the Orbi may only read, its message is
+/// in the chat, and the occasion is dealt with.
+#[test]
+fn an_open_question_wakes_the_primary_orbi_once_and_it_only_reminds() {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    // Half past one for the server, whatever the time is here.
+    let ahead = 13 - (seconds / 3600) % 24;
+    let zone = format!("Etc/GMT{:+}", -ahead);
+    let server = Server::start_ready_with(30, &[("TZ", &zone)]);
+    let id = server.primary()["id"].as_str().unwrap().to_string();
+    let db = rusqlite::Connection::open(server.root.join("data/orbitbot.sqlite")).unwrap();
+    // The greeting and the question are five hours old.
+    db.execute("UPDATE messages SET created_at = created_at - 18000000", [])
+        .unwrap();
+    db.execute(
+        "INSERT INTO messages (id, bot_id, role, text, card, created_at)
+         VALUES ((SELECT value FROM meta WHERE key = 'message_id'), ?1, 'bot', '', ?2, ?3)",
+        (
+            &id,
+            r#"{"kind":"question","question":"nudge-act?","options":["Ja","Nein"]}"#,
+            seconds * 1000 - 18_000_000,
+        ),
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE meta SET value = value + 1 WHERE key = 'message_id'",
+        [],
+    )
+    .unwrap();
+    server.request("PUT", "/api/checkin", Some(json!({"enabled": true})));
+    server.wait_message(&id, "nudge-said", Duration::from_secs(60));
+    server.wait_idle(&id);
+    let prompt = server.control(&format!("{id}.prompts"));
+    let prompt = prompt.rsplit("---").nth(1).unwrap();
+    assert!(prompt.contains("[check-in]\nJetzt: "), "{prompt}");
+    assert!(prompt.contains("Nachhaken: "), "{prompt}");
+    assert!(prompt.contains("ist noch offen: „nudge-act?“"), "{prompt}");
+    let refused = server.control(&format!("{id}.nudge"));
+    assert!(refused.contains("Beim Nachhaken liest du nur"), "{refused}");
+    // One bubble: neither the wake nor STILL nor the closing text is shown.
+    let shown = server.messages(&id);
+    let texts: Vec<_> = shown.iter().filter_map(|m| m["text"].as_str()).collect();
+    assert_eq!(texts.iter().filter(|t| **t == "nudge-said").count(), 1);
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("STILL") || t.contains("nudge-internal") || t.contains("Anlässe")),
+        "{texts:?}"
+    );
+    let done: i64 = db
+        .query_row(
+            "SELECT SUM(done) FROM nudges WHERE key LIKE 'card:%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(done, 1);
 }
 
 fn group_texts(server: &Server, group: &str) -> Vec<(Value, String)> {

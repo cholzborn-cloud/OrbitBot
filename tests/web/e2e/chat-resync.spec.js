@@ -33,6 +33,37 @@ test('a message that arrives while the resync list is on its way stays in the ch
   await expect(page.locator('#chatColumn')).toContainText(text);
 });
 
+// The live stream can open while the chat is still being read for the first time: what was said between that read and the
+// stream is in neither, so the chat is read once more.
+test('a message said before the live stream opened, while the chat was still loading, is shown', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  const [bot] = await (await request.get('/api/bots')).json();
+  await request.delete(`/api/bots/${bot.id}/messages`);
+  let reads = 0, sendList, openStream, listRead;
+  const list = new Promise(resolve => { sendList = resolve; });
+  const stream = new Promise(resolve => { openStream = resolve; });
+  const read = new Promise(resolve => { listRead = resolve; });
+  await page.route(`**/api/bots/${bot.id}/messages*`, async route => {
+    const url = new URL(route.request().url());
+    if (route.request().method() !== 'GET' || url.search || ++reads > 1) return route.fallback();
+    const response = await route.fetch();
+    listRead();
+    await list;
+    return route.fulfill({ response });
+  });
+  await page.route('**/api/events', async route => { await stream; return route.fallback(); });
+  await page.addInitScript(() => { window.addEventListener('orbit:resync', () => { window.__resynced = true; }); });
+  await page.goto(`/#bot=${bot.id}`);
+  await read; // the chat has its (empty) list on the way
+  const text = 'Diese Zeile kam vor dem Live-Strom.';
+  await runAsOrbi(request, [orbiCall('say', { text, final: true }), 'echo END'].join('\n'));
+  await expect.poll(async () => JSON.stringify(await (await request.get(`/api/bots/${bot.id}/messages`)).json())).toContain(text);
+  openStream();
+  await expect.poll(() => page.evaluate(() => window.__resynced)).toBe(true);
+  sendList();
+  await expect(page.locator('#chatColumn')).toContainText(text);
+});
+
 // Older pages that were loaded stay after a resync (a tab that was in the background, a server restart): the reader keeps
 // the place. 450 mocked messages; the page is 200.
 async function longChat(page, request) {
@@ -52,7 +83,9 @@ async function longChat(page, request) {
   await page.goto(`/#bot=${bot.id}`);
   await expect.poll(() => page.evaluate(() => window.__resyncs)).toBeGreaterThan(0);
   await expect(page.locator('#chatColumn [data-message-id="450"]')).toBeVisible();
-  await page.locator('#chatColumn [data-load-more]').click();
+  // Without scrolling to the button first: at the top the chat loads the older page by itself, and on a slow machine that
+  // took the button away while the click was still waiting for it.
+  await page.locator('#chatColumn [data-load-more]').dispatchEvent('click');
   await expect(page.locator('#chatColumn [data-message-id="51"]')).toHaveCount(1);
   return state;
 }

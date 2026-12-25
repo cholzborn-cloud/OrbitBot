@@ -998,7 +998,7 @@ mod tests {
             .id;
         let none = Path::new("");
         app.pc
-            .prepare_run(&bot, "claude", none, none, None, &[])
+            .prepare_run(&bot, "claude", none, none, None, Duration::ZERO, &[])
             .unwrap();
         save(
             &app,

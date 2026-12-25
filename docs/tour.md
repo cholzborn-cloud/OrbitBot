@@ -59,6 +59,23 @@ The pictures above come from one session. The examples below show the interface 
   need a permission from macOS. You can pause all of it in the menu, and a log notes every access: when and what kind, not
   the content.
 
+## Routines that only speak up when it matters
+
+Write any of these to an Orbi. It sets things up in the chat.
+
+- **Quiet until there is news.** "Check this page every morning and tell me only when the price changes." A run
+  with nothing new writes nothing and stands in the routine's history.
+- **A look before the model runs.** "Look every hour whether there is a new release, without using my limit
+  when there is none." The Orbi writes a small script that only looks. You can read it in the routine and switch it off.
+- **A model of its own.** "Use Haiku for the daily weather routine." The chat keeps its model.
+- **Hand the result on.** "Every Monday, look for offers and pass the result to Bea to check them." Up to three
+  Orbis, one after the other.
+- **Follow-ups.** "Remind me on Friday if the landlord has not answered." With **Proactive** switched on, your main
+  Orbi also speaks up by itself when something is open or coming up: between 8:00 and 21:00, four times a day at
+  most. It only looks and asks then.
+- **A tidier memory.** At night OrbitBot removes a line that stands twice in a row and finished steps from the work log.
+  Under **Settings → Knowledge → Removed** you can bring them back for 30 days, or switch the tidying off.
+
 ## Approvals
 
 Several steps that wait at the same time come on one card. You tick the ones to allow.

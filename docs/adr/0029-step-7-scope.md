@@ -6,7 +6,7 @@ The maintainer asked for an unattended night build with the recommendations of t
 
 ## Context
 
-ADR 2 says the product research is reference only, so step 7 needs its own scope record (D17). Commerce plan §0, the maintainer's cut of 2026-12-08, supersedes build plan §2 and steps 0.4/0.5: no agent-ui.js or HeroUI port and no orbit-* kinds. Interaction follows the researched assistant app and the look is OrbitBot (core/tokens.css, Gravity icons). The 16 flows in tests/web/gallery/neu.html are the acceptance list.
+ADR 2 says the product research is reference only, so step 7 needs its own scope record (D17). Commerce plan §0, the maintainer's cut of 2026-12-08, supersedes build plan §2 and steps 0.4/0.5: no agent-ui.js or HeroUI port and no orbit-* kinds. Interaction follows the researched assistant app and the look is OrbitBot (core/tokens.css, Gravity icons). The 16 flows in tests/web/gallery/neu.html are the acceptance list (that page is not part of the public repository; the flows are in `tests/web/gallery/neu-flows.js`).
 
 ## Decisions
 

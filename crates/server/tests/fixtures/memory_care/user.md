@@ -1,0 +1,28 @@
+# Über Anna
+
+- Name: Anna
+- Hat Diabetes Typ 1 und spritzt Insulin vor dem Mittagessen
+- Muss vor dem Sport etwas essen, wegen Diabetes
+- Tochter Lena ist 8 Jahre alt
+- Sohn Paul geht in die Kita Sonnenschein
+- Hat zwei Kinder, Lena und Paul
+- Lena verträgt keine Milch
+- Lena trinkt inzwischen laktosefreie Milch
+- Impftermin für Paul am 12.02.2027
+- Paul hat im Februar 2027 einen Impftermin
+- Zahnarzt am 5. Februar um 15 Uhr
+- Urlaub in Dänemark vom 3. bis 17. Juli 2027
+- Sucht ein Ferienhaus in Dänemark
+- Schließfach 214, Code 4711
+- WLAN Zuhause: Sonnenblume77
+- WLAN Zuhause hat ein neues Kennwort bekommen: Rosenblatt88
+- Hat Tante Rosa das Gästezimmer für Ostern zugesagt
+- Tante Rosa kommt an Ostern
+- Steuerberater ist Herr Möller
+- Umsatzsteuer jeden Monat bis zum 10. abgeben
+- Umsatzsteuer für November ist abgegeben
+- Keine Mails an Kunden ohne Rückfrage
+- Kunde Schmidt hat 10 % Rabatt zugesagt bekommen
+- Kunde Schmidt hat die Rechnung bezahlt
+- Mietvertrag Büro endet am 30.06.2027
+- Sucht ein neues Büro ab Juli 2027

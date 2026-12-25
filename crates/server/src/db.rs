@@ -6,7 +6,21 @@ use crate::approval_review::ApprovalMode;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Mutex;
+
+/// An entry the memory upkeep removed (ADR 41).
+#[derive(Debug, Clone)]
+pub struct MemoryTrash {
+    pub id: i64,
+    /// The Orbi whose `MEMORY.md` it was, `""` for `USER.md`.
+    pub owner: String,
+    pub text: String,
+    pub section: String,
+    pub reason: String,
+    pub replacement: String,
+    pub removed_at: i64,
+}
 
 #[derive(Clone, Serialize)]
 pub struct Bot {
@@ -160,6 +174,15 @@ pub struct Routine {
     pub created_at: i64,
     /// What starts the routine instead of a schedule: `{kind:"mail", …}` (step 7). None = the schedule.
     pub trigger: Option<Value>,
+    /// When a run writes: "always", "news" or "open". `None`: nobody chose, it runs as in 0.5.11 (ADR 39).
+    pub report: Option<String>,
+    /// The program and model its runs use; `None` = those of the Orbi (ADR 39).
+    #[serde(rename = "model")]
+    pub own_model: Option<crate::routine::model::OwnModel>,
+    /// The script that looks for news before a run (ADR 39).
+    pub check: Option<crate::routine::check::Check>,
+    /// The Orbis that work on with its result, in order (ADR 39).
+    pub next: Vec<crate::routine::chain::Next>,
 }
 
 #[derive(Clone, Serialize)]
@@ -171,9 +194,12 @@ pub struct RoutineRun {
     pub message_id: Option<i64>,
     /// "schedule", "once", "catch-up", "webhook" or "manual"
     pub trigger: String,
-    /// "queued", "done", "error", "stopped", "skipped" or "busy" (its group was working)
+    /// "queued", "done", "quiet" (nothing new, no message), "error", "stopped", "skipped" or
+    /// "busy" (its group was working)
     pub status: String,
     pub at: i64,
+    /// One line for the user: why the run went the way it did.
+    pub note: Option<String>,
 }
 
 /// A turn whose discussion the user stopped (`card.stopped`, see `stop_discussion`) never runs.
@@ -208,6 +234,12 @@ pub struct RoutinePatch {
     pub catch_up: Option<bool>,
     pub webhook_key: Option<Option<String>>,
     pub group_id: Option<Option<String>>,
+    pub report: Option<Option<String>>,
+    pub own_model: Option<Option<crate::routine::model::OwnModel>>,
+    pub check: Option<Option<String>>,
+    pub next: Option<Vec<crate::routine::chain::Next>>,
+    /// A reminder an Orbi notes in a check-in: its run is one, too (ADR 40).
+    pub nudge: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -724,7 +756,15 @@ fn routine_row(r: &Row) -> rusqlite::Result<Routine> {
         trigger: r
             .get::<_, Option<String>>("trigger")?
             .and_then(|text| serde_json::from_str(&text).ok()),
+        report: r.get("report")?,
+        own_model: crate::routine::model::row(r)?,
+        check: crate::routine::check::row(r)?,
+        next: crate::routine::chain::row(r)?,
     })
+}
+
+fn note_order_key(bot_id: &str) -> String {
+    format!("note_order:{bot_id}")
 }
 
 fn task_note_row(r: &Row) -> rusqlite::Result<TaskNote> {
@@ -1019,6 +1059,25 @@ impl Db {
               next TEXT NOT NULL DEFAULT '',
               revision INTEGER NOT NULL DEFAULT 1,
               updated_at INTEGER NOT NULL
+            );
+            -- Memory upkeep (ADR 41): the file before a change while it is written, and what was removed.
+            CREATE TABLE IF NOT EXISTS memory_changes (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              owner TEXT NOT NULL,
+              old TEXT NOT NULL,
+              new TEXT NOT NULL,
+              pending INTEGER NOT NULL DEFAULT 1,
+              at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS memory_trash (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              change_id INTEGER NOT NULL,
+              owner TEXT NOT NULL,
+              text TEXT NOT NULL,
+              section TEXT NOT NULL,
+              reason TEXT NOT NULL,
+              replacement TEXT NOT NULL,
+              removed_at INTEGER NOT NULL
             );",
         )?;
         // Columns added after the first release. Adding an existing column fails harmlessly.
@@ -1047,6 +1106,8 @@ impl Db {
             ("routines", "webhook_key TEXT"),
             ("approvals", "origin TEXT NOT NULL DEFAULT 'background'"),
             ("approvals", "expires_at INTEGER"),
+            // What the card asks about (`approval_batch::action_digest`); NULL: never taken up again.
+            ("approvals", "fingerprint TEXT"),
             ("groups", "read_up_to INTEGER NOT NULL DEFAULT 0"),
             ("bots", "peer_session_id TEXT"),
             // ADR 33: Orbis that exist already become "auto".
@@ -1066,6 +1127,9 @@ impl Db {
                 "routines",
                 "group_id TEXT REFERENCES groups(id) ON DELETE SET NULL",
             ),
+            // ADR 40: work a check-in handed on may no more than the check-in (`Db::in_nudge`).
+            ("delegations", "nudge INTEGER NOT NULL DEFAULT 0"),
+            ("routines", "nudge INTEGER NOT NULL DEFAULT 0"),
         ] {
             let added = c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column}"), []);
             if added.is_ok() && column.starts_with("read_up_to") {
@@ -1106,13 +1170,17 @@ impl Db {
         )?;
         // Missions, their steps and events. After the loop: an index reads delegations.mission_id.
         c.execute_batch(crate::mission::store::SCHEMA)?;
+        // How routines report, and what else they do besides starting a turn (ADR 39).
+        // Before the runs a crash left open are ended: a chain goes on.
+        crate::routine::store::migrate(&c)?;
         c.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS messages_client ON messages(bot_id,client_id) WHERE client_id IS NOT NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS group_messages_client ON group_messages(group_id,client_id) WHERE client_id IS NOT NULL;
             UPDATE routine_runs SET status='stopped' WHERE status='queued' AND message_id IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM messages WHERE id=routine_runs.message_id)
             AND NOT EXISTS (SELECT 1 FROM group_messages WHERE id=routine_runs.message_id);
             UPDATE routine_runs SET status='error' WHERE status='queued' AND EXISTS
-            (SELECT 1 FROM messages WHERE id=routine_runs.message_id AND role IN ('routine', 'event') AND status='done');")?;
+            (SELECT 1 FROM messages WHERE id=routine_runs.message_id AND role IN ('routine', 'event') AND status='done')
+            AND (chain IS NULL OR NOT EXISTS (SELECT 1 FROM delegations WHERE delivered_at IS NULL AND idempotency_key LIKE 'chain:' || routine_runs.id || ':%'));")?;
         crate::mission::store::migrate(&c)?;
         // Request marks, held says, corrections and check images (ADR 23).
         crate::chat::store::migrate(&c)?;
@@ -1130,6 +1198,8 @@ impl Db {
         crate::approval_batch::migrate(&c)?;
         // Steps on the Mac (ADR 36); what a crash left begun becomes unclear.
         crate::operate::ledger::migrate(&c)?;
+        // The occasions the server already reminded of (ADR 40).
+        crate::nudge::migrate(&c)?;
         let db = Db(Mutex::new(c));
         db.migrate_looks();
         db.migrate_unknown_figures();
@@ -1395,21 +1465,20 @@ impl Db {
         c.commit()
     }
 
-    pub(crate) fn next_message_id(c: &Connection) -> i64 {
-        let current: String = c
+    pub(crate) fn next_message_id(c: &Connection) -> rusqlite::Result<i64> {
+        let current: Option<String> = c
             .query_row(
                 "SELECT value FROM meta WHERE key = 'message_id'",
                 [],
                 |row| row.get(0),
             )
-            .unwrap_or_else(|_| "1".into());
-        let id = current.parse::<i64>().unwrap_or(1);
+            .optional()?;
+        let id = current.and_then(|id| id.parse::<i64>().ok()).unwrap_or(1);
         c.execute(
             "INSERT INTO meta (key, value) VALUES ('message_id', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1",
             [(id + 1).to_string()],
-        )
-        .unwrap();
-        id
+        )?;
+        Ok(id)
     }
 
     fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -1474,6 +1543,155 @@ impl Db {
             None => self.c().execute("DELETE FROM meta WHERE key = ?", [key])?,
         };
         Ok(())
+    }
+
+    // Memory upkeep (ADR 41)
+
+    /// The newest message the user wrote in any chat.
+    pub fn last_user_message_at(&self) -> Option<i64> {
+        self.c()
+            .query_row(
+                "SELECT MAX(at) FROM (
+                   SELECT MAX(created_at) AS at FROM messages WHERE role = 'user'
+                   UNION ALL SELECT MAX(created_at) FROM group_messages WHERE sender IS NULL)",
+                [],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten()
+    }
+
+    /// Keeps the old file and what goes, before it is written: the id of the pending change.
+    pub fn keep_memory_change(
+        &self,
+        owner: &str,
+        old: &str,
+        new: &str,
+        removed: &[crate::memory_care::Removed],
+        at: i64,
+    ) -> Option<i64> {
+        let mut conn = self.c();
+        let mut keep = || -> rusqlite::Result<i64> {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO memory_changes (owner, old, new, at) VALUES (?1, ?2, ?3, ?4)",
+                params![owner, old, new, at],
+            )?;
+            let change = tx.last_insert_rowid();
+            for r in removed {
+                tx.execute(
+                    "INSERT INTO memory_trash
+                       (change_id, owner, text, section, reason, replacement, removed_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        change,
+                        owner,
+                        r.text,
+                        r.section,
+                        r.reason,
+                        r.replacement,
+                        at
+                    ],
+                )?;
+            }
+            tx.commit()?;
+            Ok(change)
+        };
+        keep()
+            .map_err(DbError::from)
+            .report("keep the memory before the upkeep")
+    }
+
+    /// The file is written: the old and the new version go at once, only the removed entries
+    /// stay.
+    pub fn finish_memory_change(&self, id: i64) {
+        self.c()
+            .execute("DELETE FROM memory_changes WHERE id = ?", [id])
+            .map_err(DbError::from)
+            .report("finish a memory change");
+    }
+
+    /// The file is neither the old nor the new one: the version stays for 30 days.
+    pub fn park_memory_change(&self, id: i64) {
+        self.c()
+            .execute("UPDATE memory_changes SET pending = 2 WHERE id = ?", [id])
+            .map_err(DbError::from)
+            .report("park a memory change");
+    }
+
+    /// The file was not written: nothing was removed.
+    pub fn drop_memory_change(&self, id: i64) {
+        let conn = self.c();
+        conn.execute("DELETE FROM memory_trash WHERE change_id = ?", [id])
+            .map_err(DbError::from)
+            .report("drop the entries of a memory change");
+        conn.execute("DELETE FROM memory_changes WHERE id = ?", [id])
+            .map_err(DbError::from)
+            .report("drop a memory change");
+    }
+
+    /// `(id, owner, old, new)` of the changes a restart cut off.
+    pub fn unfinished_memory_changes(&self) -> Vec<(i64, String, String, String)> {
+        let conn = self.c();
+        let read = || -> rusqlite::Result<Vec<_>> {
+            conn.prepare("SELECT id, owner, old, new FROM memory_changes WHERE pending = 1")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect()
+        };
+        read().unwrap_or_default()
+    }
+
+    /// The removed entries of written changes, newest first.
+    pub fn memory_trash(&self) -> Vec<MemoryTrash> {
+        let conn = self.c();
+        let read = || -> rusqlite::Result<Vec<_>> {
+            conn.prepare(
+                "SELECT t.id, t.owner, t.text, t.section, t.reason, t.replacement, t.removed_at
+                 FROM memory_trash t LEFT JOIN memory_changes c ON c.id = t.change_id
+                 WHERE IFNULL(c.pending, 0) != 1 ORDER BY t.removed_at DESC, t.id",
+            )?
+            .query_map([], |r| {
+                Ok(MemoryTrash {
+                    id: r.get(0)?,
+                    owner: r.get(1)?,
+                    text: r.get(2)?,
+                    section: r.get(3)?,
+                    reason: r.get(4)?,
+                    replacement: r.get(5)?,
+                    removed_at: r.get(6)?,
+                })
+            })?
+            .collect()
+        };
+        read().unwrap_or_default()
+    }
+
+    pub fn drop_memory_entry(&self, id: i64) {
+        self.c()
+            .execute("DELETE FROM memory_trash WHERE id = ?", [id])
+            .map_err(DbError::from)
+            .report("remove a restored memory entry");
+    }
+
+    #[cfg(test)]
+    pub fn memory_changes_count(&self) -> i64 {
+        self.c()
+            .query_row("SELECT COUNT(*) FROM memory_changes", [], |r| r.get(0))
+            .unwrap_or(-1)
+    }
+
+    /// Forgets entries and old files from before `before`.
+    pub fn purge_memory_trash(&self, before: i64) {
+        let conn = self.c();
+        conn.execute("DELETE FROM memory_trash WHERE removed_at < ?", [before])
+            .map_err(DbError::from)
+            .report("empty the memory trash");
+        conn.execute(
+            "DELETE FROM memory_changes WHERE at < ? AND pending != 1",
+            [before],
+        )
+        .map_err(DbError::from)
+        .report("remove old memory versions");
     }
 
     /// A turn interrupted by a restart runs again at most once: true only for the first claim.
@@ -1790,6 +2008,11 @@ impl Db {
 
     pub fn delete_bot(&self, id: &str) -> DbResult<()> {
         self.c().execute("DELETE FROM bots WHERE id = ?", [id])?;
+        // What the memory upkeep kept of this Orbi goes with it.
+        self.c()
+            .execute("DELETE FROM memory_trash WHERE owner = ?", [id])?;
+        self.c()
+            .execute("DELETE FROM memory_changes WHERE owner = ?", [id])?;
         Ok(())
     }
 
@@ -1914,7 +2137,30 @@ impl Db {
     pub fn clear_task_note(&self, bot_id: &str) -> DbResult<()> {
         self.c()
             .execute("DELETE FROM task_notes WHERE bot_id = ?", [bot_id])?;
-        Ok(())
+        self.delete_meta(&note_order_key(bot_id), None)
+    }
+
+    /// The order (message id) the task note of the direct chat belongs to.
+    pub fn note_order(&self, bot_id: &str) -> Option<i64> {
+        self.meta(&note_order_key(bot_id))?.parse().ok()
+    }
+
+    pub fn set_note_order(&self, bot_id: &str, order: i64) -> DbResult<()> {
+        self.set_meta(&note_order_key(bot_id), &order.to_string())
+    }
+
+    /// Whether the Orbi has answered a message of the user with words of its own (an error line
+    /// is a card and no answer).
+    pub fn has_answered_user(&self, bot_id: &str) -> bool {
+        self.c()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages u JOIN messages b ON b.bot_id = u.bot_id AND b.id > u.id
+                 WHERE u.bot_id = ?1 AND u.role = 'user' AND u.status = 'done'
+                 AND b.role = 'bot' AND b.card IS NULL AND b.text != '')",
+                [bot_id],
+                |row| row.get(0),
+            )
+            .unwrap_or(false)
     }
 
     /// The newest message with one of these roles. A group turn a routine started is none of the
@@ -1933,6 +2179,17 @@ impl Db {
             .optional()
             .ok()
             .flatten()
+    }
+
+    /// The user's newest messages in their own words, newest first: no answers to cards.
+    pub fn own_words(&self, bot_id: &str, count: i64) -> DbResult<Vec<String>> {
+        let c = self.c();
+        let mut messages = c.prepare_cached(
+            "SELECT text FROM messages WHERE bot_id = ? AND role = 'user' AND card_answer = 0
+               AND status_ask = 0 ORDER BY id DESC LIMIT ?",
+        )?;
+        let rows = messages.query_map(params![bot_id, count], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The Orbi's last reply with text before message `before`: what the user answered. Its
@@ -2063,7 +2320,7 @@ impl Db {
         status_ask: bool,
     ) -> DbResult<Message> {
         let c = self.c();
-        let id = Self::next_message_id(&c);
+        let id = Self::next_message_id(&c)?;
         c.execute(
             "INSERT INTO messages (id, bot_id, role, text, status, status_ask, created_at,client_id) VALUES (?, ?, 'user', ?, 'done', ?, ?, ?)",
             params![id, bot_id, text, status_ask, now(), key],
@@ -2076,7 +2333,7 @@ impl Db {
     #[cfg(test)]
     pub fn add_status_answer(&self, bot_id: &str, text: &str, reply_to: i64) -> DbResult<Message> {
         let c = self.c();
-        let id = Self::next_message_id(&c);
+        let id = Self::next_message_id(&c)?;
         c.execute(
             "INSERT INTO messages (id, bot_id, role, text, reply_to, status, created_at) VALUES (?, ?, 'status', ?, ?, 'done', ?)",
             params![id, bot_id, text, reply_to, now()],
@@ -2119,7 +2376,7 @@ impl Db {
         attachments: &[Attachment],
     ) -> DbResult<Message> {
         let c = self.c();
-        let id = Self::next_message_id(&c);
+        let id = Self::next_message_id(&c)?;
         c.execute(
             "INSERT INTO messages (id, bot_id, role, text, card, error, status, from_bot, reply_to, attachments, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![id, bot_id, role, text, card.map(|q| q.to_string()), error, status, from_bot, reply_to, serde_json::to_string(attachments)?, now()],
@@ -2139,7 +2396,7 @@ impl Db {
         from_bot: &str,
         delegation: Option<i64>,
     ) -> rusqlite::Result<i64> {
-        let id = Self::next_message_id(c);
+        let id = Self::next_message_id(c)?;
         c.execute(
             "INSERT INTO messages (id, bot_id, role, text, status, from_bot, delegation_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             params![id, bot_id, role, text, status, from_bot, delegation, now()],
@@ -2176,7 +2433,7 @@ impl Db {
     pub fn submit_message(&self, bot_id: &str, s: &Submission<'_>) -> DbResult<Message> {
         let mut c = self.c();
         let tx = c.transaction()?;
-        let id = Self::next_message_id(&tx);
+        let id = Self::next_message_id(&tx)?;
         tx.execute(
             "INSERT INTO messages (id, bot_id, client_id, text, reply_to, attachments, created_at, card_answer, role, status) VALUES (?,?,?,?,?,?,?,?,'user',?)",
             params![
@@ -2213,12 +2470,23 @@ impl Db {
         if tx.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE bot_id=? AND status IN ('queued','running'))",[bot_id],|r|r.get::<_,bool>(0))? {
             return Ok(false);
         }
-        tx.execute("DELETE FROM messages WHERE bot_id = ?", [bot_id])?;
+        // The cards of an order that is open or whose money may still move stay: the pay card is
+        // the only place to pay or to decline, the order card the only one for "Ja, wurde
+        // bezahlt". Once paid, declined or expired, the next clear takes them.
+        tx.execute(
+            "WITH open AS (SELECT id, message_id FROM orders WHERE bot_id = ?1
+               AND status IN ('awaiting_approval','approved','paying','waiting_3ds','unknown'))
+             DELETE FROM messages WHERE bot_id = ?1
+               AND id NOT IN (SELECT message_id FROM open WHERE message_id IS NOT NULL)
+               AND coalesce(json_extract(card, '$.orderId'), '') NOT IN (SELECT id FROM open)",
+            [bot_id],
+        )?;
         tx.execute(
             "UPDATE bots SET unread=0, session_id=NULL, version=version+1 WHERE id=?",
             [bot_id],
         )?;
         tx.execute("DELETE FROM task_notes WHERE bot_id=?", [bot_id])?;
+        tx.execute("DELETE FROM meta WHERE key=?", [note_order_key(bot_id)])?;
         tx.commit()?;
         Ok(true)
     }
@@ -2477,6 +2745,10 @@ impl Db {
         if let Some(v) = p.name {
             set("name", &v)?;
         }
+        // Whoever gives it a new task or time outside a check-in makes it a routine like any other.
+        if p.nudge || p.cron.is_some() || p.once_at.is_some() || p.instruction.is_some() {
+            set("nudge", &p.nudge)?;
+        }
         if let Some(v) = p.cron {
             set("cron", &v)?;
         }
@@ -2502,10 +2774,23 @@ impl Db {
         if let Some(v) = p.group_id {
             set("group_id", &v)?;
         }
+        if let Some(v) = p.report {
+            set("report", &v)?;
+        }
+        if let Some(v) = p.own_model {
+            crate::routine::model::write(c, id, v.as_ref())?;
+        }
+        if let Some(v) = p.check {
+            crate::routine::check::write(c, id, v.as_deref())?;
+        }
+        if let Some(v) = p.next {
+            crate::routine::chain::write(c, id, &v)?;
+        }
         Ok(())
     }
 
     /// The clock, turn and run must agree even after a crash or a full disk.
+    #[cfg(test)]
     pub fn queue_routine(
         &self,
         r: &Routine,
@@ -2515,9 +2800,24 @@ impl Db {
         text: &str,
         card: Option<&Value>,
     ) -> DbResult<i64> {
+        self.queue_routine_after(r, trigger, group, name, text, card, None)
+    }
+
+    /// `after`: the look of its check script, whose run goes on with this turn (ADR 39).
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_routine_after(
+        &self,
+        r: &Routine,
+        trigger: &str,
+        group: Option<&str>,
+        name: &str,
+        text: &str,
+        card: Option<&Value>,
+        after: Option<&crate::routine::store::After>,
+    ) -> DbResult<i64> {
         let mut c = self.c();
         let tx = c.transaction()?;
-        let id = Self::next_message_id(&tx);
+        let id = Self::next_message_id(&tx)?;
         let at = now();
         if let Some(g) = group {
             tx.execute("INSERT INTO group_messages (id,group_id,routine,text,created_at) VALUES (?,?,?,?,?)",params![id,g,name,text,at])?;
@@ -2539,10 +2839,30 @@ impl Db {
             };
             Self::insert_first_round(&tx, g, id, &round, "")?;
         } else {
-            tx.execute("INSERT INTO messages (id,bot_id,role,text,card,status,created_at) VALUES (?,?,'routine',?,?,'queued',?)",params![id,r.bot_id,text,card.map(Value::to_string),at])?;
+            tx.execute("INSERT INTO messages (id,bot_id,role,text,card,status,created_at,routine_id) VALUES (?,?,'routine',?,?,'queued',?,?)",params![id,r.bot_id,text,card.map(Value::to_string),at,r.id])?;
+        }
+        if let Some(after) = after {
+            crate::routine::store::hand_on(&tx, after, id)?;
+            tx.commit()?;
+            return Ok(id);
         }
         Self::record_routine_run(&tx, &r.id, trigger, "queued", Some(id))?;
         if !matches!(trigger, "manual" | "webhook") {
+            Self::advance_clock(&tx, &r.id, at)?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// The turn in which the check script of a routine looks (ADR 39). No chat shows it.
+    pub fn queue_look(&self, r: &Routine, trigger: &str, card: &Value) -> DbResult<i64> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let id = Self::next_message_id(&tx)?;
+        let at = now();
+        tx.execute("INSERT INTO messages (id,bot_id,role,text,card,status,created_at,card_answer) VALUES (?,?,'event',?,?,'queued',?,1)",params![id,r.bot_id,r.name,card.to_string(),at])?;
+        Self::record_routine_run(&tx, &r.id, trigger, "queued", Some(id))?;
+        if trigger != "manual" {
             Self::advance_clock(&tx, &r.id, at)?;
         }
         tx.commit()?;
@@ -2565,11 +2885,13 @@ impl Db {
                 "groupId": group, "groupMessageId": root, "all": round.all,
                 "lead": n == 0 && round.team.len() > 1, "round": 1, "after": root, "upto": root,
                 "why": round.why,
+                // Only these can be collected when nobody answers (`collect_open`).
+                "track": true,
             });
             if round.together {
                 card["together"] = json!(true);
             }
-            let turn = Self::next_message_id(tx);
+            let turn = Self::next_message_id(tx)?;
             tx.execute("INSERT INTO messages (id,bot_id,role,text,card,status,created_at) VALUES (?,?,'group',?,?,'queued',?)",params![turn,bot,text,card.to_string(),at])?;
         }
         Ok(())
@@ -2588,7 +2910,7 @@ impl Db {
     ) -> DbResult<i64> {
         let mut c = self.c();
         let tx = c.transaction()?;
-        let id = Self::next_message_id(&tx);
+        let id = Self::next_message_id(&tx)?;
         tx.execute(
             "INSERT INTO group_messages (id, group_id, client_id, text, reply_to, attachments, created_at) VALUES (?,?,?,?,?,?,?)",
             params![id, group, key, text, reply_to, serde_json::to_string(files)?, now()],
@@ -2613,7 +2935,7 @@ impl Db {
     ) -> DbResult<i64> {
         let mut c = self.c();
         let tx = c.transaction()?;
-        let id = Self::next_message_id(&tx);
+        let id = Self::next_message_id(&tx)?;
         tx.execute(
             "INSERT INTO group_messages (id, group_id, routine, text, created_at) VALUES (?, ?, ?, ?, ?)",
             params![id, group, routine, text, now()],
@@ -2623,7 +2945,8 @@ impl Db {
         Ok(id)
     }
 
-    /// Records a routine run and keeps the newest 20 per routine.
+    /// Records a routine run and keeps the newest 20 per routine, and one whose script state the next
+    /// look still has to take over.
     #[cfg(test)]
     pub fn add_routine_run(
         &self,
@@ -2648,7 +2971,10 @@ impl Db {
         )
         ?;
         c.execute(
-            "DELETE FROM routine_runs WHERE routine_id = ?1 AND status != 'queued' AND id NOT IN (SELECT id FROM routine_runs WHERE routine_id = ?1 ORDER BY id DESC LIMIT 20)",
+            // The last run that worked before a series of failures stays, too: it tells when the series
+            // began.
+            "DELETE FROM routine_runs WHERE routine_id = ?1 AND status != 'queued' AND NOT (check_state IS NOT NULL AND status IN ('done', 'quiet')) AND id NOT IN (SELECT id FROM routine_runs WHERE routine_id = ?1 ORDER BY id DESC LIMIT 20)
+             AND id != (SELECT COALESCE(MAX(id), 0) FROM routine_runs WHERE routine_id = ?1 AND status IN ('done', 'quiet', 'stopped'))",
             [routine_id],
         )
         ?;
@@ -2705,6 +3031,7 @@ impl Db {
                 trigger: r.get("trigger")?,
                 status: r.get("status")?,
                 at: r.get("at")?,
+                note: r.get("note")?,
             })
         })
         .unwrap()
@@ -2975,12 +3302,12 @@ impl Db {
             .collect()
     }
 
-    /// Orbis that run this program, in their direct chat or in a group.
+    /// Orbis that run this program, in their direct chat, in a group or for a routine.
     pub fn bots_using(&self, harness: &str) -> Vec<Bot> {
         let groups: Vec<String> = {
             let c = self.c();
             let mut s = c
-                .prepare("SELECT DISTINCT m.bot_id FROM group_members m JOIN groups g ON g.id = m.group_id WHERE g.harness = ?")
+                .prepare("SELECT m.bot_id FROM group_members m JOIN groups g ON g.id = m.group_id WHERE g.harness = ?1 UNION SELECT bot_id FROM routines WHERE harness = ?1")
                 .unwrap();
             s.query_map([harness], |r| r.get(0))
                 .unwrap()
@@ -3018,7 +3345,7 @@ impl Db {
         attachments: &[Attachment],
     ) -> DbResult<GroupMessage> {
         let c = self.c();
-        let id = Self::next_message_id(&c);
+        let id = Self::next_message_id(&c)?;
         c.execute(
             "INSERT INTO group_messages (id, group_id, sender, text, reply_to, attachments, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             params![id, group_id, sender, text, reply_to, serde_json::to_string(attachments)?, now()],
@@ -3041,7 +3368,7 @@ impl Db {
         key: Option<&str>,
     ) -> DbResult<GroupMessage> {
         let c = self.c();
-        let id = Self::next_message_id(&c);
+        let id = Self::next_message_id(&c)?;
         c.execute(
             "INSERT INTO group_messages (id, group_id, text, reply_to, kind, created_at, client_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
             params![id, group_id, text, reply_to, kind, now(),key],
@@ -3059,7 +3386,7 @@ impl Db {
         text: &str,
     ) -> DbResult<GroupMessage> {
         let c = self.c();
-        let id = Self::next_message_id(&c);
+        let id = Self::next_message_id(&c)?;
         c.execute(
             "INSERT INTO group_messages (id, group_id, routine, text, created_at) VALUES (?, ?, ?, ?, ?)",
             params![id, group_id, routine, text, now()],
@@ -3138,7 +3465,7 @@ impl Db {
     pub fn group_messages(&self, group_id: &str, until: i64, limit: i64) -> Vec<GroupMessage> {
         let c = self.c();
         let mut s = c
-            .prepare("SELECT * FROM (SELECT * FROM group_messages WHERE group_id = ? AND id <= ? AND routine IS NOT 'orbitbot:welcome' ORDER BY id DESC LIMIT ?) ORDER BY id")
+            .prepare("SELECT * FROM (SELECT * FROM group_messages WHERE group_id = ? AND id <= ? AND hidden = 0 AND routine IS NOT 'orbitbot:welcome' ORDER BY id DESC LIMIT ?) ORDER BY id")
             .unwrap();
         s.query_map(params![group_id, until, limit], group_message_row)
             .unwrap()
@@ -3151,7 +3478,7 @@ impl Db {
     pub fn group_dialogue(&self, group_id: &str, until: i64, limit: i64) -> Vec<GroupMessage> {
         let c = self.c();
         let mut s = c
-            .prepare("SELECT * FROM (SELECT * FROM group_messages WHERE group_id = ? AND id <= ? AND kind IS NULL AND routine IS NOT 'orbitbot:welcome' ORDER BY id DESC LIMIT ?) ORDER BY id")
+            .prepare("SELECT * FROM (SELECT * FROM group_messages WHERE group_id = ? AND id <= ? AND hidden = 0 AND kind IS NULL AND routine IS NOT 'orbitbot:welcome' ORDER BY id DESC LIMIT ?) ORDER BY id")
             .unwrap();
         s.query_map(params![group_id, until, limit], group_message_row)
             .unwrap()
@@ -3268,6 +3595,65 @@ impl Db {
             .collect()
     }
 
+    /// The files of the user's messages in this group that belong to `bot_id`.
+    pub fn user_files_in_group(&self, group_id: &str, bot_id: &str) -> Vec<Attachment> {
+        let files: Vec<Attachment> = {
+            let c = self.c();
+            let mut statement = c
+                .prepare(
+                    "SELECT * FROM group_messages WHERE group_id = ? AND sender IS NULL AND attachments != '[]' ORDER BY id",
+                )
+                .unwrap();
+            statement
+                .query_map([group_id], group_message_row)
+                .unwrap()
+                .filter_map(Result::ok)
+                .flat_map(|m| m.attachments)
+                .collect()
+        };
+        files
+            .into_iter()
+            .filter_map(|file| self.attachment(&file.id))
+            .filter(|file| file.bot_id == bot_id)
+            .collect()
+    }
+
+    /// Gives attachments (id -> new Orbi) to other Orbis, in every group message that shows them, too.
+    pub fn move_attachments(&self, moved: &HashMap<String, String>) -> DbResult<()> {
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        for (id, bot) in moved {
+            tx.execute(
+                "UPDATE attachments SET bot_id = ? WHERE id = ?",
+                params![bot, id],
+            )?;
+        }
+        let rows: Vec<(i64, Vec<Attachment>)> = tx
+            .prepare("SELECT id, attachments FROM group_messages WHERE attachments != '[]'")?
+            .query_map([], |r| Ok((r.get("id")?, attachment_column(r)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (message, mut files) in rows {
+            let mut changed = false;
+            for file in &mut files {
+                if let Some(bot) = moved.get(&file.id) {
+                    file.bot_id.clone_from(bot);
+                    changed = true;
+                }
+            }
+            if changed {
+                tx.execute(
+                    "UPDATE group_messages SET attachments = ? WHERE id = ?",
+                    params![serde_json::to_string(&files)?, message],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn delete_attachment(&self, id: &str) -> DbResult<Option<Attachment>> {
         let Some(attachment) = self.attachment(id) else {
             return Ok(None);
@@ -3315,6 +3701,61 @@ impl Db {
             .unwrap_or(false)
     }
 
+    /// Start and end of the Orbi's last finished run.
+    pub fn last_run(&self, bot_id: &str) -> Option<(i64, i64)> {
+        self.conn()
+            .query_row(
+                "SELECT started_at, started_at + duration_ms FROM usage_runs WHERE bot_id = ? ORDER BY id DESC LIMIT 1",
+                [bot_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()
+    }
+
+    /// Whether the page of a handoff made since `left` is still in use: nobody answered it yet, or
+    /// the card or its answer came after the turn that began at `turn`.
+    pub fn handoff_in_use(&self, bot_id: &str, turn: i64, left: i64) -> bool {
+        self.conn()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages m WHERE m.bot_id = ?1 AND m.created_at >= ?3
+                   AND json_extract(m.card, '$.kind') = 'handoff'
+                   AND (json_extract(m.card, '$.picked') IS NULL OR m.created_at >= ?2
+                     OR EXISTS (SELECT 1 FROM messages a WHERE a.bot_id = ?1 AND a.reply_to = m.id
+                       AND a.card_answer = 1 AND a.created_at >= ?2)))",
+                params![bot_id, turn, left],
+                |r| r.get(0),
+            )
+            // Unreadable: nobody loses the page over that.
+            .unwrap_or(true)
+    }
+
+    /// Whether an unanswered handoff still waits for the user on the Orbi's screen. One the user
+    /// went past with a new message counts only when it is younger than `left_since`.
+    pub fn waits_on_screen(&self, bot_id: &str, left_since: i64) -> bool {
+        self.conn()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages m WHERE m.bot_id = ?1
+                   AND json_extract(m.card, '$.kind') = 'handoff' AND json_extract(m.card, '$.picked') IS NULL
+                   AND (m.created_at >= ?2 OR NOT EXISTS (SELECT 1 FROM messages u WHERE u.bot_id = ?1
+                     AND u.id > m.id AND u.role = 'user' AND u.card_answer = 0 AND u.status_ask = 0)))",
+                params![bot_id, left_since],
+                |r| r.get(0),
+            )
+            // Unreadable: nobody loses the page over that.
+            .unwrap_or(true)
+    }
+
+    /// When the last run of this Orbi ended (ms), if it ever ran.
+    pub fn last_run_end(&self, bot_id: &str) -> Option<i64> {
+        self.conn()
+            .query_row(
+                "SELECT MAX(started_at + duration_ms) FROM usage_runs WHERE bot_id = ?",
+                [bot_id],
+                |r| r.get(0),
+            )
+            .unwrap_or_default()
+    }
+
     pub fn usage_runs(&self, from: Option<i64>, to: Option<i64>) -> Vec<UsageRun> {
         let c = self.c();
         let mut statement = c
@@ -3347,7 +3788,7 @@ impl Db {
             "SELECT id, text, created_at FROM messages WHERE role NOT IN ('group', 'wake', 'event', 'checkin') AND card_answer = 0 AND text LIKE ?1 ESCAPE '\\'",
         );
         let groups = candidates(
-            "SELECT id, text, created_at FROM group_messages WHERE routine IS NOT 'orbitbot:welcome' AND text LIKE ?1 ESCAPE '\\'",
+            "SELECT id, text, created_at FROM group_messages WHERE hidden = 0 AND routine IS NOT 'orbitbot:welcome' AND text LIKE ?1 ESCAPE '\\'",
         );
         let rank = |text: &str| {
             let text = text.to_lowercase();
@@ -3411,6 +3852,27 @@ impl Db {
         found(self.approval(id))
     }
 
+    pub fn set_approval_fingerprint(&self, id: i64, fingerprint: &str) -> DbResult<()> {
+        self.c().execute(
+            "UPDATE approvals SET fingerprint = ? WHERE id = ?",
+            params![fingerprint, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn approval_fingerprint(&self, id: i64) -> Option<String> {
+        self.c()
+            .query_row(
+                "SELECT fingerprint FROM approvals WHERE id = ?",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .flatten()
+    }
+
     pub fn approval(&self, id: i64) -> Option<Approval> {
         self.c()
             .query_row("SELECT * FROM approvals WHERE id = ?", [id], approval_row)
@@ -3432,6 +3894,17 @@ impl Db {
             .ok()
             .flatten()?;
         self.approval(id)
+    }
+
+    /// The chat message that shows the card of this approval.
+    pub fn approval_card_message(&self, bot_id: &str, id: i64) -> Option<i64> {
+        self.c()
+            .query_row(
+                "SELECT id FROM messages WHERE bot_id = ?1 AND json_extract(card, '$.approvalId') = ?2 ORDER BY id DESC LIMIT 1",
+                params![bot_id, id],
+                |row| row.get(0),
+            )
+            .ok()
     }
 
     pub fn set_approval_message(&self, id: i64, message_id: i64) -> DbResult<()> {
@@ -3504,6 +3977,20 @@ impl Db {
             .flatten()
     }
 
+    /// Whether an approval was closed in this span.
+    pub fn approval_closed_between(&self, bot_id: &str, from: i64, to: i64) -> bool {
+        self.c()
+            .query_row(
+                "SELECT 1 FROM approvals WHERE bot_id = ? AND status = 'closed' AND decided_at BETWEEN ? AND ?",
+                params![bot_id, from, to],
+                |_| Ok(()),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
     pub fn last_approval_status(&self, bot_id: &str, kind: &str) -> Option<String> {
         self.c()
             .query_row(
@@ -3516,34 +4003,27 @@ impl Db {
             .flatten()
     }
 
-    /// Approvals of this Orbi with this kind, text and detail, newest first, created since
-    /// `since` (ms): a bridged app call finds the card the user already answered.
-    pub fn approvals_like(
-        &self,
-        bot_id: &str,
-        kind: &str,
-        text: &str,
-        detail: Option<&str>,
-        since: i64,
-    ) -> Vec<Approval> {
-        let c = self.c();
-        let mut s = c
-            .prepare("SELECT * FROM approvals WHERE bot_id = ? AND kind = ? AND text = ? AND detail IS ? AND created_at >= ? ORDER BY id DESC")
-            .unwrap();
-        s.query_map(params![bot_id, kind, text, detail, since], approval_row)
-            .unwrap()
-            .filter_map(Result::ok)
-            .collect()
+    /// Whether a bridge card for exactly this call (its fingerprint) is open, created since
+    /// `since` (ms).
+    pub fn app_card_open(&self, bot_id: &str, fingerprint: &str, since: i64) -> bool {
+        self.c()
+            .query_row(
+                "SELECT 1 FROM approvals WHERE bot_id = ? AND kind = 'app' AND status = 'pending' AND fingerprint = ? AND created_at >= ? LIMIT 1",
+                params![bot_id, fingerprint, since],
+                |_| Ok(()),
+            )
+            .is_ok()
     }
 
-    /// Uses up the oldest allowed bridge card of this Orbi for exactly this call (kind, text and
-    /// detail, created since `since`): the card then reads `app-used`, in the database, so it
-    /// opens one call for good, also after a restart and for two calls at once.
-    pub fn use_app_card(&self, bot_id: &str, text: &str, detail: Option<&str>, since: i64) -> bool {
+    /// Uses up the oldest allowed bridge card of this Orbi for exactly this call (its
+    /// fingerprint: two bodies that differ only in a covered value read the same), created since
+    /// `since`: the card then reads `app-used`, in the database, so it opens one call for good,
+    /// also after a restart and for two calls at once.
+    pub fn use_app_card(&self, bot_id: &str, fingerprint: &str, since: i64) -> bool {
         self.c()
             .execute(
-                "UPDATE approvals SET kind = 'app-used' WHERE id = (SELECT id FROM approvals WHERE bot_id = ? AND kind = 'app' AND status = 'allowed' AND text = ? AND detail IS ? AND created_at >= ? ORDER BY id LIMIT 1)",
-                params![bot_id, text, detail, since],
+                "UPDATE approvals SET kind = 'app-used' WHERE id = (SELECT id FROM approvals WHERE bot_id = ? AND kind = 'app' AND status = 'allowed' AND fingerprint = ? AND created_at >= ? ORDER BY id LIMIT 1)",
+                params![bot_id, fingerprint, since],
             )
             .is_ok_and(|rows| rows == 1)
     }
@@ -3678,12 +4158,13 @@ impl Db {
                 .optional()?,
             root => root,
         };
+        let nudge = Self::nudge_turn(&c, new.turn_id)?;
         if new.join
             && let Some(root) = root
             && let Some(open) = c
                 .query_row(
-                    "SELECT * FROM delegations WHERE from_bot = ? AND to_bot = ? AND root_id = ? AND status IN ('queued', 'running') ORDER BY id LIMIT 1",
-                    params![new.from_bot, new.to_bot, root],
+                    "SELECT * FROM delegations WHERE from_bot = ? AND to_bot = ? AND root_id = ? AND nudge = ? AND status IN ('queued', 'running') ORDER BY id LIMIT 1",
+                    params![new.from_bot, new.to_bot, root, nudge],
                     delegation_row,
                 )
                 .optional()?
@@ -3691,8 +4172,8 @@ impl Db {
             return Ok((open, None, true));
         }
         c.execute(
-            "INSERT INTO delegations (from_bot, to_bot, origin, parent_id, root_id, depth, brief, idempotency_key, turn_id, created_at, deadline, say) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![new.from_bot, new.to_bot, new.origin, new.parent_id, root.unwrap_or(0), new.depth, new.brief, new.idempotency_key, new.turn_id, now(), new.deadline, new.say],
+            "INSERT INTO delegations (from_bot, to_bot, origin, parent_id, root_id, depth, brief, idempotency_key, turn_id, created_at, deadline, say, nudge) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![new.from_bot, new.to_bot, new.origin, new.parent_id, root.unwrap_or(0), new.depth, new.brief, new.idempotency_key, new.turn_id, now(), new.deadline, new.say, nudge],
         )?;
         let id = c.last_insert_rowid();
         let peer = Self::insert_turn(
@@ -3726,7 +4207,7 @@ impl Db {
                     )
                     .optional()?
                     .flatten();
-                let row = Self::next_message_id(&c);
+                let row = Self::next_message_id(&c)?;
                 c.execute(
                     "INSERT INTO group_messages (id, group_id, sender, text, kind, delegation_id, request_id, created_at) VALUES (?, ?, ?, ?, 'handoff', ?, ?, ?)",
                     params![row, group, new.from_bot, new.brief, id, request, now()],
@@ -5197,16 +5678,17 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert!(!db.use_app_card(&bot.id, "Skill löschen", Some("{}"), 0));
+        assert!(!db.app_card_open(&bot.id, "a", 0), "nobody knows for what");
+        db.set_approval_fingerprint(card.id, "a").unwrap();
+        assert!(db.app_card_open(&bot.id, "a", 0) && !db.app_card_open(&bot.id, "b", 0));
+        assert!(!db.use_app_card(&bot.id, "a", 0));
         assert!(db.decide_approval(card.id, "allowed").unwrap());
-        assert!(!db.use_app_card(&bot.id, "anderer Text", Some("{}"), 0));
-        assert!(db.use_app_card(&bot.id, "Skill löschen", Some("{}"), 0));
+        // The same words for another call.
+        assert!(!db.use_app_card(&bot.id, "b", 0));
+        assert!(db.use_app_card(&bot.id, "a", 0));
         // Used for good: the database says so, no memory of the process is needed.
-        assert!(!db.use_app_card(&bot.id, "Skill löschen", Some("{}"), 0));
-        assert!(
-            db.approvals_like(&bot.id, "app", "Skill löschen", Some("{}"), 0)
-                .is_empty()
-        );
+        assert!(!db.use_app_card(&bot.id, "a", 0));
+        assert!(!db.app_card_open(&bot.id, "a", 0));
     }
 
     #[test]
@@ -5217,6 +5699,7 @@ mod tests {
             let c = db
                 .add_approval(&bot.id, "x", "app", "Skill löschen", None, "user", None)
                 .unwrap();
+            db.set_approval_fingerprint(c.id, "a").unwrap();
             db.decide_approval(c.id, "allowed").unwrap();
             c.id
         };
@@ -5225,12 +5708,12 @@ mod tests {
         let since = now();
         std::thread::sleep(std::time::Duration::from_millis(5));
         let new = add();
-        assert!(db.use_app_card(&bot.id, "Skill löschen", None, since));
+        assert!(db.use_app_card(&bot.id, "a", since));
         assert_eq!(db.approval(new).unwrap().kind, "app-used");
         assert_eq!(db.approval(old).unwrap().kind, "app");
         // The older one is out of reach for `since`, but not for an earlier start.
-        assert!(!db.use_app_card(&bot.id, "Skill löschen", None, since));
-        assert!(db.use_app_card(&bot.id, "Skill löschen", None, 0));
+        assert!(!db.use_app_card(&bot.id, "a", since));
+        assert!(db.use_app_card(&bot.id, "a", 0));
     }
 
     #[test]

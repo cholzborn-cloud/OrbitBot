@@ -69,7 +69,7 @@ test('the dropdown opens the one menu look and is fully keyboard-operable', asyn
   await expect(trigger).toHaveAttribute('aria-expanded', 'true');
   await expect(list.locator('[role="option"][aria-selected="true"]')).toBeFocused(); // focus starts on the chosen row
   const radius = await list.evaluate(element => getComputedStyle(element).borderRadius);
-  expect(radius).toBe('16px'); // the one menu look, as the model picker: radius * 2 with the 8 px token
+  expect(radius).toBe('19px'); // same corner as the sidebar profile menu
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('End');
   await page.keyboard.press('Home');
@@ -199,37 +199,65 @@ test('a settings pill glides on the click, before the server answers, and on thr
   expect(errors).toEqual([]);
 });
 
-test('the Sprache pill slides to English first, then the page reloads once in English with the pill already there', async ({ page, request }) => {
+test('the language menu filters both names, restores focus and changes the language by keyboard', async ({ page, request }) => {
   await request.put('/api/settings', { data: { language: 'de' } });
   try {
     await start(page);
     await openSettingsPage(page, 'general');
-    const ends = await recordPill(page, 'language', 'en');
+    const trigger = page.locator('#settingsLanguage .select__trigger');
+    await trigger.press('Enter');
+    const menu = page.locator('.select__popover--search:not([data-exiting])');
+    const search = menu.getByRole('searchbox');
+    await expect(search).toBeFocused();
+    await expect(menu.getByRole('option')).toHaveText(['System befolgen', 'Deutsch', 'Englisch']);
+    const system = menu.getByRole('option', { name: 'System befolgen' });
+    const divider = () => system.evaluate(row => getComputedStyle(row, '::after').height);
+    expect(await divider()).toBe('1px');
+    await search.fill('sys');
+    await expect(menu.getByRole('option')).toHaveCount(1);
+    expect(await divider()).not.toBe('1px');
+    await search.fill('xyz');
+    await expect(menu.getByRole('status')).toHaveText('Keine Treffer');
+    await menu.getByRole('button', { name: 'Suche leeren' }).click();
+    await expect(menu.getByRole('option')).toHaveCount(3);
+    await search.press('Escape');
+    await expect(trigger).toBeFocused();
+    await trigger.press('ArrowDown');
+    await search.fill('english');
+    await expect(menu.getByRole('option')).toHaveText(['Englisch']);
+    await search.press('ArrowDown');
+    await expect(menu.getByRole('option')).toBeFocused();
+    await page.keyboard.press('Enter');
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-    const samples = await page.evaluate(() => JSON.parse(sessionStorage.getItem('pill-record') || '[]'));
-    const before = samples.filter(sample => !sample.leaving);
-    expectOneGlide(before, ends, 'before the reload', 3); // the reload waited for the glide: it is on English before the page goes
-    const indicator = page.locator('#settingsContent .segment:has([data-setting="language"]) .segment__indicator');
-    await expect(page.locator('#settingsContent [data-setting="language"][data-value="en"]')).toHaveAttribute('data-selected', 'true');
-    expect(await indicator.evaluate(element => element.getAnimations().length)).toBe(0); // no second glide after the reload
+    await expect(trigger).toHaveText('English');
   } finally {
+    await page.goto('about:blank');
     await request.put('/api/settings', { data: { language: 'de' } });
   }
 });
 
-test('with reduced motion the Sprache pill jumps and the page reloads at once', async ({ browser, request }) => {
+test('follow system survives reload and ignores another device language until explicitly changed', async ({ page, request }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await request.put('/api/settings', { data: { language: 'de' } });
-  const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } });
   try {
-    const page = await context.newPage();
     await start(page);
     await openSettingsPage(page, 'general');
-    await recordPill(page, 'language', 'en');
+    const trigger = page.locator('#settingsLanguage .select__trigger');
+    await trigger.click();
+    const menu = page.locator('.select__popover--search');
+    await expect(menu.getByRole('searchbox')).toBeFocused();
+    expect(await menu.evaluate(element => element.getAnimations().length)).toBe(0);
+    await menu.getByRole('option', { name: 'System befolgen' }).click();
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('orbit.lang'))).toBe('system');
+    await request.put('/api/settings', { data: { language: 'en' } });
+    await page.reload();
+    await expect(trigger).toHaveText('System befolgen');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+    await chooseOption(page, '#settingsLanguage', 'en');
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-    const samples = await page.evaluate(() => JSON.parse(sessionStorage.getItem('pill-record') || '[]'));
-    expect(samples.every(sample => sample.animations === 0), JSON.stringify(samples)).toBe(true);
+    await expect(trigger).toHaveText('English');
   } finally {
-    await context.close();
+    await page.goto('about:blank');
     await request.put('/api/settings', { data: { language: 'de' } });
   }
 });

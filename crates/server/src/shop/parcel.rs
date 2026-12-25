@@ -40,6 +40,21 @@ pub async fn register(
         .report("start tracking a parcel")
 }
 
+/// What the Orbi reads about a parcel nobody has a status of yet: whether the server will ask.
+pub fn not_looked_up(app: &App, parcel: &Parcel) -> String {
+    let polled =
+        parcel.carrier == "DHL" && app.vault.value_by_name(&app.db, "dhl", "value").is_ok();
+    let server = if polled {
+        "Der Server fragt DHL alle 2 Stunden ab, hat aber noch keine Antwort."
+    } else {
+        "Der Server prüft dieses Paket nicht selbst: Versprich nicht, es im Auge zu behalten."
+    };
+    format!(
+        "{} {} ist notiert. Der Stand ist unbekannt, noch hat niemand bei {} nachgesehen. {server} Willst du einen Stand nennen, lies ihn jetzt auf der Seite des Versenders; sonst sag, dass du ihn nicht kennst.",
+        parcel.carrier, parcel.number, parcel.carrier
+    )
+}
+
 /// The Orbi's status report moves the parcel of this order along.
 pub fn note_status(app: &Arc<App>, order_id: &str, status: &str, note: Option<&str>) {
     use crate::db::Report;

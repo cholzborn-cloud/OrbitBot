@@ -75,7 +75,6 @@
 @keyframes heroui-overlay-exit { to { opacity: 0; transform: scale(.95); } }
 .popover {
   position: fixed; z-index: 60; min-width: 160px; max-height: min(420px, calc(100vh - 16px)); overflow: auto; overscroll-behavior: contain;
-  --menu-radius: calc(var(--radius) * 2); --menu-padding: calc(var(--spacing) * 1.5); --menu-row-radius: calc(var(--menu-radius) - var(--menu-padding));
   padding: 0; border-radius: var(--menu-radius); background-color: var(--overlay); color: var(--overlay-foreground);
   box-shadow: var(--overlay-shadow); font-size: var(--text-sm); line-height: var(--text-sm--line-height);
   transform-origin: var(--trigger-anchor-point, top); scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent;
@@ -92,18 +91,18 @@ iframe[data-under-popover="true"] { visibility: hidden; } /* core/popover.js: th
 /* ------------------------------------------------------------------ menu and list box (same row anatomy) */
 .menu, .list-box { position: relative; display: flex; flex-direction: column; gap: var(--spacing); width: 100%; padding: var(--spacing); overflow: clip; outline: none; }
 .list-box { gap: var(--spacing); }
-.popover :is(.menu, .list-box) { gap: 0; }
-.popover > .menu, .popover > .list-box { padding: var(--menu-padding); }
+.popover :is(.menu, .list-box, .menu-section, .list-box-section) { gap: var(--menu-row-gap); }
+.popover > .menu, .popover > .list-box, .chat-message-menu > .menu { padding: var(--menu-padding); }
 .menu-section, .list-box-section { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
 .menu-section__header, .list-box-section__header { padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 2) var(--spacing); color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: var(--font-weight-medium); }
 .menu-item, .list-box-item {
-  position: relative; display: flex; align-items: center; justify-content: flex-start; gap: calc(var(--spacing) * 2.5); width: 100%;
-  min-height: calc(var(--spacing) * 9); padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 2); border-radius: var(--menu-row-radius, calc(var(--radius) * 1.25));
+  position: relative; display: flex; align-items: center; justify-content: flex-start; gap: var(--menu-icon-gap); width: 100%;
+  min-height: var(--menu-row-height); padding: var(--menu-row-padding); border-radius: var(--menu-row-radius);
   color: var(--foreground); font-size: var(--text-sm); line-height: var(--text-sm--line-height); text-align: start;
   cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent;
   transition: transform .25s var(--ease-out-quart), box-shadow .15s var(--ease-out), background-color .15s var(--ease-smooth);
 }
-.menu-item > svg, .list-box-item > svg { flex-shrink: 0; width: 16px; height: 16px; color: var(--muted); }
+.menu-item > svg, .list-box-item > svg { flex-shrink: 0; width: var(--groesse-symbol-menue); height: var(--groesse-symbol-menue); color: var(--muted); }
 .menu-item [data-slot="label"], .list-box-item [data-slot="label"] { min-width: 0; max-width: 100%; overflow-wrap: break-word; pointer-events: none; user-select: none; }
 .menu-item [data-slot="description"], .list-box-item [data-slot="description"] { display: block; color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); pointer-events: none; user-select: none; }
 .menu-item__content, .list-box-item__content { display: flex; flex-direction: column; min-width: 0; flex: 1; }
@@ -126,7 +125,7 @@ iframe[data-under-popover="true"] { visibility: hidden; } /* core/popover.js: th
 .list-box-item[data-selected="true"] .list-box-item__indicator svg, .list-box-item[aria-selected="true"] .list-box-item__indicator svg { stroke-dashoffset: 0; opacity: 1; }
 .menu-item__indicator--submenu { margin-inline-start: auto; color: var(--muted); }
 .menu-item__indicator--submenu svg { width: 12px; height: 12px; stroke-dasharray: none; stroke-dashoffset: 0; }
-.popover :is(.menu, .list-box) > :is(.separator, [data-slot="separator"]) { width: auto; margin: calc(var(--spacing) * 1.5) 0; }
+.popover :is(.menu, .list-box) > :is(.separator, [data-slot="separator"]) { width: auto; margin: var(--spacing) var(--abstand-8); background: var(--menu-divider); }
 /* The chosen row reads a little stronger, as in the model picker. */
 .popover :is(.menu-item[aria-checked="true"], .list-box-item[data-selected="true"]) [data-slot="label"] { font-weight: var(--font-weight-medium); }
 /* A finger needs more room than a pointer. */

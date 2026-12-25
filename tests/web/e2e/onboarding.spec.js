@@ -100,6 +100,9 @@ test('repeat from search traps focus, restores the opener and resumes without re
   await searchSetup(page);
   const dialog = page.locator('.ob');
   await expect(dialog.locator('[name=occupation]')).toHaveValue('Autor');
+  // Setup leaves the window bar only its slot for the traffic lights; afterwards its buttons are back.
+  await expect(page.locator('.window-bar')).toHaveCSS('width', '88px');
+  await expect(page.locator('#openSearch')).toBeHidden();
   await dialog.locator('[type=submit]').focus();
   await page.keyboard.press('Tab');
   await expect(dialog.locator('.ob-cancel')).toBeFocused();
@@ -113,6 +116,7 @@ test('repeat from search traps focus, restores the opener and resumes without re
   await expect(dialog.locator('[name=orbiName]')).not.toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.locator('#openSearch')).toBeFocused();
+  await expect(page.locator('#openSearch')).toBeVisible();
   settings.occupation = 'Redaktion';
   await page.reload();
   await searchSetup(page);
@@ -127,6 +131,7 @@ test('repeat from search traps focus, restores the opener and resumes without re
 });
 
 test('a slow server setup shows its bar and says that it still loads', async ({ page }) => {
+  test.slow(); // the faked clock runs minutes here, which takes WebKit about 15 s
   const { base } = await fixture(page);
   const text = 'Programme und Linux-Desktop für die Orbis laden';
   let setup = { state: 'running', step: 3, total: 4, share: 0.15, text, updatedAt: 1 };
@@ -335,4 +340,70 @@ test('420 wide: the welcome keeps a margin and every colour of the first Orbi is
   for (const dot of await dots.all()) await expect(dot).toBeInViewport({ ratio: 1 });
   await dots.first().click();
   await expect(dots.first()).toHaveAttribute('aria-checked', 'true');
+});
+
+for (const [width, height] of [[375, 667], [420, 800], [600, 700]]) test(`${width} wide: no figure of the welcome lies behind the words or the button`, async ({ page }) => {
+  const { base } = await fixture(page);
+  await page.setViewportSize({ width, height });
+  await page.goto(base);
+  const dialog = page.locator('.ob');
+  await expect(dialog.getByRole('button', { name: 'Los geht’s' })).toBeEnabled();
+  await page.waitForTimeout(300);
+  const hits = await page.evaluate(() => {
+    const boxes = selector => [...document.querySelectorAll(selector)].map(el => el.getBoundingClientRect());
+    const solid = [...boxes('.ob-word'), ...boxes('.ob-go button'), ...boxes('.ob-cancel')], figures = boxes('.ob-orb');
+    return { figures: figures.length, seen: figures.filter(f => f.top >= 0 && f.bottom <= innerHeight).length, over: figures.filter(f => solid.some(s => f.left < s.right && s.left < f.right && f.top < s.bottom && s.top < f.bottom)).length };
+  });
+  expect(hits).toEqual({ figures: 15, seen: 15, over: 0 });
+});
+
+// "Später fortsetzen" and then another language in the settings: the setup is still open, and the next page kept taking the system's.
+for (const [locale, language, start] of [['de-DE', 'en', /Let’s go/], ['en-US', 'de', /Los geht’s/]]) test(`a chosen language stays while the setup is open (${locale} → ${language})`, async ({ browser }) => {
+  const context = await browser.newContext({ locale, reducedMotion: 'reduce' }), page = await context.newPage();
+  const { base, writes, settings } = await fixture(page);
+  settings.language = language;
+  await page.goto(base);
+  await expect(page.locator('html')).toHaveAttribute('lang', language);
+  await page.waitForTimeout(800);
+  await expect(page.locator('html')).toHaveAttribute('lang', language);
+  await expect(page.locator('.ob-go button')).toHaveText(start);
+  expect(writes.filter(write => write.path === '/api/settings' && write.data?.language)).toEqual([]);
+  await context.close();
+});
+
+test('a new server without a language takes the one of the browser once', async ({ browser }) => {
+  for (const [locale, language] of [['de-DE', 'de'], ['en-US', 'en']]) {
+    const context = await browser.newContext({ locale, reducedMotion: 'reduce' }), page = await context.newPage();
+    const { base, writes, settings } = await fixture(page);
+    settings.language = null;
+    await page.goto(base);
+    await expect.poll(() => settings.language).toBe(language);
+    await expect(page.locator('html')).toHaveAttribute('lang', language);
+    expect(writes.filter(write => write.data?.language)).toHaveLength(1);
+    await context.close();
+  }
+});
+
+test('"Alle erlauben" goes on to screen and control after a no to notifications', async ({ page }) => {
+  const { base } = await fixture(page, { mac: true });
+  await page.addInitScript(() => {
+    window.asked = []; window.opened = [];
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (command, args) => {
+      if (command === 'request_permission') { window.asked.push(args.kind); if (args.kind !== 'notifications') window.access[args.kind] = true; }
+      if (command === 'open_permission_settings') window.opened.push(args.kind);
+      if (command === 'set_open_at_login') { window.asked.push('login'); return { enabled: true }; }
+      return invoke(command, args);
+    };
+  });
+  await page.goto(base);
+  await page.locator('.ob [type=submit]').click();
+  await page.locator('.ob [data-all]').click();
+  await expect(page.locator('.ob-row', { hasText: 'Apps steuern' })).toContainText('Erlaubt');
+  expect(await page.evaluate(() => window.asked)).toEqual(['notifications', 'login', 'screen', 'input']);
+  expect(await page.evaluate(() => window.opened)).toEqual([]);
+  await expect(page.locator('.ob-error')).toContainText('Benachrichtigungen sind noch nicht erlaubt');
+  // The row alone still leads to the settings: macOS asks only once.
+  await page.locator('.ob-row', { hasText: 'Benachrichtigungen' }).click();
+  await expect.poll(() => page.evaluate(() => window.opened)).toEqual(['notifications']);
 });

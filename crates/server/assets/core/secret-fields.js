@@ -100,6 +100,16 @@ export function cardExpired(expiry, now = new Date()) {
   return !!parsed && parsed.year * 12 + parsed.month < now.getFullYear() * 12 + now.getMonth() + 1;
 }
 
+/** A website a sign-in can open: http(s), no spaces; without "http" the name needs a dot ("nas" alone is just a word). */
+function usableAddress(text) {
+  if (/\s/.test(text)) return false;
+  const bare = !text.includes('://');
+  try {
+    const url = new URL(bare ? `https://${text}` : text);
+    return /^https?:$/.test(url.protocol) && (!bare || /[.[]/.test(url.hostname) || url.hostname === 'localhost');
+  } catch { return false; }
+}
+
 /**
  * What is wrong with one field of a Tresor form, as a sentence, or '' when it is fine. `keep`: an empty field keeps
  * its saved value (a masked field while editing), so empty is fine there.
@@ -111,6 +121,9 @@ export function vaultFieldError(kind, field, value, { keep = false } = {}) {
   if (field === 'number' && !luhn(text)) return t('Die Kartennummer stimmt nicht. Prüf die Ziffern.', 'The card number is not valid. Check the digits.');
   if (field === 'expiry' && !parseExpiry(text)) return t('Gültig bis braucht die Form MM/JJ, zum Beispiel 08/29.', 'Valid until needs the form MM/YY, for example 08/29.');
   if (field === 'cvc' && !/^\d{3,4}$/.test(text)) return t('Die Prüfnummer hat 3 oder 4 Ziffern.', 'The security code has 3 or 4 digits.');
+  if (field === 'url' && !usableAddress(text)) return t('Die Website-Adresse stimmt nicht, zum Beispiel https://beispiel.de.', 'The website address is not valid, for example https://example.com.');
+  // Base32 as the server reads it: letters and 2 to 7, spaces and "=" allowed.
+  if (field === 'totp' && !(/^[a-z2-7\s=]+$/i.test(text) && text.replace(/[\s=]/g, '').length > 1)) return t('Der Authenticator-Schlüssel stimmt nicht. Er besteht aus Buchstaben und den Ziffern 2 bis 7.', 'The authenticator key is not valid. It has letters and the digits 2 to 7.');
   if (field === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)) return t('Die E-Mail-Adresse stimmt nicht.', 'The email address is not valid.');
   return '';
 }

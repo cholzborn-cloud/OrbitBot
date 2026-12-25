@@ -27,6 +27,14 @@ describe('Mac setup: local errors (i18n.localError)', () => {
     const space = 'Die Installation ist abgebrochen. Auf dem Server sind nur 8 GB frei. OrbitBot braucht 10 GB.';
     expect(localError(space)).toBe(t('OrbitBots Computer auf deinem Mac hat nur noch 8 GB frei. Er braucht 10 GB.', 'OrbitBot’s computer on your Mac has only 8 GB left. It needs 10 GB.'));
     expect(native(space)).toBe(t(space, 'The installation was stopped. The server has only 8 GB of free disk space. OrbitBot needs 10 GB.'));
+    const update = 'Die Installation ist abgebrochen. Auf dem Server sind nur 40 MB frei. OrbitBot braucht 500 MB.';
+    expect(localError(update)).toBe(t('OrbitBots Computer auf deinem Mac hat nur noch 40 MB frei. Er braucht 500 MB.', 'OrbitBot’s computer on your Mac has only 40 MB left. It needs 500 MB.'));
+    expect(native(update)).toBe(t(update, 'The installation was stopped. The server has only 40 MB of free disk space. OrbitBot needs 500 MB.'));
+    const upload = 'Auf dem Server ist kein Speicherplatz mehr frei. Lösche dort, was du nicht brauchst, und versuche es noch einmal.'; // provision.rs
+    expect(localError(upload)).toBe(t('OrbitBots Computer auf deinem Mac hat keinen Speicherplatz mehr frei.', 'OrbitBot’s computer on your Mac has no free space left.'));
+    expect(native(upload)).toBe(t(upload, 'The server has no free disk space left. Delete what you do not need there, then try again.'));
+    const account = 'Die Installation ist abgebrochen. OrbitBot läuft auf diesem Server mit dem Konto „anna“. Installiere es mit demselben Konto.';
+    expect(native(account)).toBe(t(account, 'The installation was stopped. OrbitBot runs with the account “anna” on this server. Install it with the same account.'));
     expect(localError('Die Installation ist abgebrochen. OrbitBot antwortet nach dem Start nicht (ERROR db: kaputt).')).toContain('ERROR db: kaputt');
   });
 

@@ -3,7 +3,7 @@
 use super::{api, flag, take_switch, text};
 use serde_json::{Value, json};
 
-pub const USAGE: &str = "Nutzung: cart add --url U --name N --price CENT [--qty N] [--variant V] [--shop S] [--image attachment:ID] | cart list | cart show | order create --json DATEI | order status ID paid|declined|failed|waiting_3ds|price_changed|shipped|out_for_delivery|delivered|problem [--number N] [--tracking CARRIER:NR] [--total CENT] [--note T] | order show ID | order list | parcel add CARRIER NR [--order ID] | watch add --url U (--below CENT | --available) [--name N] [--variant V] | watch list | grant request --routine R --per-order CENT --per-month CENT --origin URL [--payment NAME] [--address NAME] [--days N] [--what TEXT]";
+pub const USAGE: &str = "Nutzung: cart add --url U --name N --price CENT [--qty N] [--variant V] [--shop S] [--image attachment:ID] | cart list | cart show | cart remove ID | cart qty ID N | order create --json DATEI | order status ID paid|declined|failed|waiting_3ds|price_changed|shipped|out_for_delivery|delivered|problem [--number N] [--tracking CARRIER:NR] [--total CENT] [--note T] | order show ID | order list | parcel add CARRIER NR [--order ID] | watch add --url U (--below CENT | --available) [--name N] [--variant V] | watch list | grant request --routine R --per-order CENT --per-month CENT --origin URL [--payment NAME] [--address NAME] [--days N] [--what TEXT]";
 
 fn reply(v: Value) -> Result<(String, u8), String> {
     let message = v["message"].as_str().map(String::from);
@@ -27,12 +27,36 @@ fn strings(args: &mut Vec<String>, map: &[(&str, &str)], body: &mut Value) {
     }
 }
 
+/// `cart remove` and `cart qty`: the same user route the +, - and bin of the cart card use
+/// (ADR 24). The id is the one `cart list` prints.
+fn change_cart(item: &str, qty: Option<i64>) -> Result<(String, u8), String> {
+    let item: i64 = item
+        .parse()
+        .map_err(|_| "Die ID ist eine Zahl aus `botctl cart list`.".to_string())?;
+    let cart = api("GET", "/cart", None)?;
+    let bot = cart["botId"]
+        .as_str()
+        .ok_or("Der Server nennt deinen Warenkorb nicht.")?;
+    let path = format!("/app/bots/{bot}/cart/{item}");
+    reply(match qty {
+        Some(qty) => api("PATCH", &path, Some(json!({ "qty": qty })))?,
+        None => api("DELETE", &path, None)?,
+    })
+}
+
 pub fn run(args: &[String]) -> Result<(String, u8), String> {
     let mut args = args.to_vec();
     let words: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
     match words.as_slice() {
         ["cart", "list"] => reply(api("GET", "/cart", None)?),
         ["cart", "show"] => reply(api("POST", "/cart/show", None)?),
+        ["cart", "remove"] if args.len() == 3 => change_cart(&args[2], None),
+        ["cart", "qty"] if args.len() == 4 => {
+            let qty = args[3]
+                .parse::<i64>()
+                .map_err(|_| "qty braucht eine ganze Zahl.".to_string())?;
+            change_cart(&args[2], Some(qty))
+        }
         ["cart", "add"] => {
             args.drain(..2);
             let mut body = json!({});

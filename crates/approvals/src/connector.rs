@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::{
     ActionPart, PRIVATE_MARK, Risk, RiskReason, RiskReason::*, ascii_word, ask, clip, contains_any,
-    js_string, number_string, word_tails,
+    cover::cover_words, js_string, number_string, word_tails,
 };
 
 const NAME_RULES: &[(RiskReason, &[&str])] = &[
@@ -212,10 +212,8 @@ fn name_words(name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every reason the tool's name gives, the worst first, and whether an amount in its arguments
-/// can move money.
-fn name_reason(words: &[String]) -> (Vec<RiskReason>, bool) {
-    let parts: Vec<&str> = words.iter().map(String::as_str).collect();
+/// Whether the name says that the tool only reads.
+fn only_reads(parts: &[&str]) -> bool {
     // Composio names start with the toolkit (`OUTLOOK_GET_MESSAGE`), so a read verb may
     // also come second, unless the first word is itself an action such as `send`.
     let read_at = |index: usize| {
@@ -231,14 +229,100 @@ fn name_reason(words: &[String]) -> (Vec<RiskReason>, bool) {
     let noun_first = parts
         .first()
         .is_some_and(|first| MONEY_NOUNS.contains(first));
-    let read = read_at(0) || (read_at(1) && (noun_first || (parts.len() > 2 && !action_first)));
+    read_at(0) || (read_at(1) && (noun_first || (parts.len() > 2 && !action_first)))
+}
+
+/// Words that say a tool changes something, whatever else its name says.
+const CHANGE_WORDS: &[&str] = &[
+    "set",
+    "mark",
+    "label",
+    "archive",
+    "reply",
+    "forward",
+    "post",
+    "publish",
+    "upload",
+    "complete",
+    "close",
+    "reopen",
+    "assign",
+    "share",
+    "edit",
+    "write",
+    "rename",
+    "replace",
+    "append",
+    "submit",
+    "approve",
+    "reject",
+    "book",
+    "buy",
+    "pay",
+    "execute",
+    "run",
+    "start",
+    "join",
+    "leave",
+    "mute",
+    "snooze",
+    "star",
+    "pin",
+    "trash",
+    "restore",
+    "enable",
+    "disable",
+    "subscribe",
+    "unsubscribe",
+    "sync",
+    "merge",
+    "duplicate",
+    "modify",
+    "change",
+    "draft",
+    "put",
+    "empty",
+    "purge",
+];
+
+/// Whether the name of a plugin tool says that it reads and changes nothing. A name that says
+/// neither counts as a change.
+pub fn tool_only_reads(tool: &str) -> bool {
+    let name = tool.rsplit("__").next().unwrap_or(tool);
+    let words = name_words(name);
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(&word.as_str()));
+    has(READ_VERBS) && !has(CHANGE_WORDS) && !has(CALENDAR_WRITE_WORDS)
+}
+
+/// What a tool does besides reading: `find_and_delete_file`, `get_or_send_mail`. Only a verb right
+/// after the joining word counts: `get_name_and_email` reads both.
+fn joined_action(parts: &[&str], reason: RiskReason) -> bool {
+    parts.windows(2).any(|pair| {
+        matches!(pair[0], "and" | "or" | "then")
+            && match reason {
+                Delete => NAME_RULES
+                    .iter()
+                    .any(|(rule, patterns)| *rule == Delete && patterns.contains(&pair[1])),
+                Message => SENDING_VERBS.contains(&pair[1]),
+                Money => matches!(pair[1], "pay" | "buy" | "purchase"),
+                Publish => pair[1] == "publish",
+                _ => false,
+            }
+    })
+}
+
+/// Every reason the tool's name gives, the worst first, and whether an amount in its arguments
+/// can move money.
+fn name_reason(words: &[String]) -> (Vec<RiskReason>, bool) {
+    let parts: Vec<&str> = words.iter().map(String::as_str).collect();
+    let read = only_reads(&parts);
     let organise_only = parts.iter().any(|part| ORGANISE_VERBS.contains(part))
         && !parts.iter().any(|part| SENDING_VERBS.contains(part));
     let joined = format!("_{}_", parts.join("_"));
     let mut reasons: Vec<RiskReason> = NAME_RULES
         .iter()
         .filter_map(|(reason, patterns)| {
-            ((!read || *reason == Credentials)
+            ((!read || *reason == Credentials || joined_action(&parts, *reason))
                 && !(organise_only && *reason == Message)
                 && (patterns
                     .iter()
@@ -264,12 +348,7 @@ fn has_amount(input: &Value) -> bool {
                 .iter()
                 .any(|word| matches!(word.as_str(), "amount" | "betrag"));
             // The user's own table or page: a column called "Betrag" moves no money.
-            let table = words.last().is_some_and(|word| {
-                matches!(
-                    word.as_str(),
-                    "properties" | "fields" | "values" | "records" | "rows" | "cells"
-                )
-            });
+            let table = names_table(&words);
             named
                 && (value.is_object() || js_string(value).contains(|ch: char| ch.is_ascii_digit()))
                 || !table && has_amount(value)
@@ -277,6 +356,229 @@ fn has_amount(input: &Value) -> bool {
         Value::Array(items) => items.iter().any(has_amount),
         _ => false,
     }
+}
+
+/// Whether an argument with these words holds the user's own table or page, not settings.
+fn names_table(words: &[String]) -> bool {
+    words.last().is_some_and(|word| {
+        matches!(
+            word.as_str(),
+            "properties" | "fields" | "values" | "records" | "rows" | "cells"
+        )
+    })
+}
+
+/// Whether the arguments make something visible to everybody: `private: false`, `public: true`,
+/// `privacyStatus: public`, a file shared with `anyone`. A `public` event only shows its details to
+/// those who see the calendar anyway.
+fn makes_public(input: &Value, event: bool) -> bool {
+    match input {
+        Value::Object(object) => object.iter().any(|(key, value)| {
+            let text = js_string(value).trim().to_lowercase();
+            match normal_key(key).as_str() {
+                "private" => text == "false",
+                "public" | "ispublic" => text == "true",
+                "visibility" | "privacystatus" => text == "public" && !event,
+                "type" | "scope" => matches!(text.as_str(), "anyone" | "anonymous"),
+                _ => !names_table(&name_words(key)) && makes_public(value, event),
+            }
+        }),
+        Value::Array(items) => items.iter().any(|item| makes_public(item, event)),
+        _ => false,
+    }
+}
+
+/// Argument names a calendar tool uses for its guests.
+pub const GUEST_KEYS: &[&str] = &["attendees", "attendeeemails", "invitees", "guests"];
+
+/// The guests in the arguments of a calendar tool: they get an invitation in the user's name.
+pub fn guests(input: &Value) -> Vec<String> {
+    let mut found = vec![];
+    collect_guests(input, &mut found);
+    found
+}
+
+fn collect_guests(input: &Value, found: &mut Vec<String>) {
+    match input {
+        Value::Object(object) => {
+            for (key, value) in object {
+                let key = normal_key(key);
+                if ["attendee", "invitee", "guest"]
+                    .iter()
+                    .any(|name| key.starts_with(name))
+                {
+                    for guest in values(value) {
+                        match guest {
+                            Value::String(text) => found.extend(
+                                text.split([',', ';'])
+                                    .map(str::trim)
+                                    .filter(|text| !text.is_empty())
+                                    .map(str::to_owned),
+                            ),
+                            guest => collect_recipients(guest, found),
+                        }
+                    }
+                } else {
+                    collect_guests(value, found);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| collect_guests(item, found)),
+        _ => {}
+    }
+}
+
+/// The SQL in the arguments that drops, empties or deletes. `query` is SQL only for a tool of a
+/// database, or when it is such a statement word for word: a search for "drop shipping" is none.
+fn deleting_sql(input: &Value, database: bool, searches: bool) -> Option<&str> {
+    match input {
+        Value::Object(object) => object.iter().find_map(|(key, value)| {
+            let key = normal_key(key);
+            let sql = key.starts_with("sql") || matches!(key.as_str(), "statement" | "statements");
+            let query = matches!(key.as_str(), "query" | "queries");
+            if query && searches {
+                return None;
+            }
+            if !sql && !query {
+                return deleting_sql(value, database, searches);
+            }
+            values(value).iter().find_map(|item| match item {
+                Value::String(text) => (if sql || database {
+                    super::bash::sql_deletes(text)
+                } else {
+                    deleting_statement(text)
+                })
+                .then_some(text.as_str()),
+                item => deleting_sql(item, database, searches),
+            })
+        }),
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| deleting_sql(item, database, searches)),
+        _ => None,
+    }
+}
+
+fn deleting_statement(text: &str) -> bool {
+    text.to_lowercase().split(';').any(|statement| {
+        let mut words = statement.split_whitespace();
+        match (words.next(), words.next(), words.next()) {
+            (Some("drop"), Some(kind), Some(_)) => matches!(
+                kind,
+                "table"
+                    | "database"
+                    | "schema"
+                    | "view"
+                    | "materialized"
+                    | "index"
+                    | "function"
+                    | "role"
+                    | "user"
+                    | "type"
+                    | "sequence"
+                    | "trigger"
+                    | "policy"
+                    | "extension"
+            ),
+            (Some("truncate"), Some("table"), Some(_))
+            | (Some("delete"), Some("from"), Some(_)) => true,
+            _ => false,
+        }
+    })
+}
+
+/// Services with something to look for in words. A search tool of any other one may run its `query`.
+const SEARCHED: &[&str] = &[
+    "github",
+    "gitlab",
+    "bitbucket",
+    "gmail",
+    "mail",
+    "outlook",
+    "drive",
+    "docs",
+    "doc",
+    "sheets",
+    "calendar",
+    "googlecalendar",
+    "googledrive",
+    "googledocs",
+    "dropbox",
+    "onedrive",
+    "sharepoint",
+    "notion",
+    "obsidian",
+    "confluence",
+    "jira",
+    "linear",
+    "asana",
+    "trello",
+    "todoist",
+    "slack",
+    "discord",
+    "teams",
+    "telegram",
+    "whatsapp",
+    "reddit",
+    "twitter",
+    "youtube",
+    "spotify",
+    "linkedin",
+    "hubspot",
+    "zendesk",
+    "intercom",
+    "web",
+    "google",
+    "bing",
+    "brave",
+    "duckduckgo",
+    "exa",
+    "tavily",
+    "perplexity",
+    "serpapi",
+    "firecrawl",
+    "wikipedia",
+    "arxiv",
+    "context7",
+    "stackoverflow",
+    "docs",
+    "documentation",
+    "news",
+    "maps",
+    "places",
+    "images",
+    "contacts",
+    "messages",
+    "emails",
+    "issues",
+    "files",
+    "pages",
+];
+
+/// Whether a tool or its server is one of a database.
+fn names_database(server: &str, words: &[String]) -> bool {
+    name_words(server).iter().chain(words).any(|word| {
+        [
+            "sql",
+            "postgres",
+            "supabase",
+            "database",
+            "migration",
+            "bigquery",
+            "motherduck",
+            "duckdb",
+            "turso",
+            "metabase",
+            "redshift",
+            "databricks",
+            "planetscale",
+            "cockroach",
+            "mariadb",
+        ]
+        .iter()
+        .any(|name| word.contains(name))
+            || matches!(word.as_str(), "db" | "neon" | "snowflake" | "clickhouse")
+    })
 }
 
 /// Words that make a calendar tool a write. A name with one of them keeps the class it had
@@ -347,13 +649,68 @@ fn private_publish(words: &[String]) -> bool {
     names_private(words) && !has(PUBLIC_WORDS) && !has(WRITING_WORDS)
 }
 
-pub(super) fn classify(tool: &str, server: &str, name: &str, input: &Value) -> Risk {
+/// `classify`, and whether the call hands login details to somebody: as a file or as text.
+pub(super) fn classify_call(tool: &str, server: &str, name: &str, input: &Value) -> Risk {
+    let risk = classify(tool, server, name, input);
+    let reasons = super::risk_reasons(&risk);
+    let words = name_words(name);
+    let hands_over = reasons
+        .iter()
+        .any(|reason| matches!(reason, Message | Publish))
+        || words
+            .iter()
+            .any(|word| ["upload", "attach", "attachment", "share"].contains(&word.as_str()));
+    if !hands_over {
+        return risk;
+    }
+    let mut to = Vec::new();
+    collect_recipients(input, &mut to);
+    super::merge([super::private::logins_in_call(tool, input, &to), risk])
+}
+
+fn classify(tool: &str, server: &str, name: &str, input: &Value) -> Risk {
     // The kind is the tool name, which an outside server chose: it can never carry the mark of a
     // private publication.
     let tool = tool.replace('|', "_");
     let tool = tool.as_str();
     let words = name_words(name);
     let (mut named, moves_money) = name_reason(&words);
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(&word.as_str()));
+    let read = only_reads(&words.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut add = |reason: RiskReason| {
+        if !named.contains(&reason) {
+            named.push(reason);
+            named.sort_by_key(|reason| reason.rank());
+        }
+    };
+    let database = names_database(server, &words);
+    // What the search tool of a known service takes as `query` is what to look for, never run.
+    let searches = read
+        && !database
+        && has(&["search", "find", "lookup"])
+        && name_words(server)
+            .iter()
+            .chain(&words)
+            .any(|word| SEARCHED.contains(&word.as_str()));
+    let sql = deleting_sql(input, database, searches);
+    if sql.is_some() {
+        add(Delete);
+    }
+    let event = words
+        .iter()
+        .any(|word| word.contains("calendar") || matches!(word.as_str(), "event" | "events"));
+    let public = !read && makes_public(input, event);
+    if public {
+        add(Publish);
+    }
+    // A new or changed event with guests is an invitation in the user's name.
+    let mut invited = vec![];
+    if event && has(CALENDAR_WRITE_WORDS) {
+        invited = guests(input);
+        if !invited.is_empty() {
+            add(Message);
+        }
+    }
     // An amount turns anything that is no plain read into a payment, a deletion with one too.
     if moves_money
         && has_amount(input)
@@ -395,9 +752,10 @@ pub(super) fn classify(tool: &str, server: &str, name: &str, input: &Value) -> R
         reason = Message;
     }
     // A private deploy asks nobody by default, but stays a publication for the rules.
-    let private = reason == Publish && private_publish(&words);
-    let mut recipients = vec![];
-    if matches!(reason, Message | Money) {
+    let private = reason == Publish && !public && private_publish(&words);
+    let invites = !invited.is_empty();
+    let mut recipients = invited;
+    if !invites && matches!(reason, Message | Money) {
         collect_recipients(input, &mut recipients);
     }
     // A payment that also sends something (a reminder, a payout to somebody) has both parts.
@@ -410,22 +768,14 @@ pub(super) fn classify(tool: &str, server: &str, name: &str, input: &Value) -> R
     let to = if recipients.is_empty() {
         String::new()
     } else {
-        let safe: Vec<_> = recipients
-            .iter()
-            .map(|value| {
-                if looks_like_secret(value) {
-                    HIDDEN
-                } else {
-                    value
-                }
-            })
-            .collect();
+        let safe: Vec<_> = recipients.iter().map(|value| cover_words(value)).collect();
         format!(" an {}", safe.join(", "))
     };
     // Plain words for the user: the server and tool name never show (the kind keeps them for rules).
     let text = match reason {
         Money => "Gibt Geld aus",
         Publish => "Veröffentlicht etwas öffentlich im Netz",
+        Message if invites => "Lädt Teilnehmer ein",
         Message => "Sendet eine Nachricht in deinem Namen",
         Delete => "Löscht etwas endgültig",
         Credentials => "Nutzt Zugangsdaten",
@@ -460,7 +810,10 @@ pub(super) fn classify(tool: &str, server: &str, name: &str, input: &Value) -> R
     // A deletion or publication that names no target of its own is named by the tool: the user's
     // words must say what it does ("delete a repository secret"), not just contain "delete".
     for part in &mut parts {
-        if part.targets.is_empty() && matches!(part.reason, Delete | Publish) {
+        // What the statement says is what the user has to have named.
+        if let Some(sql) = sql.filter(|_| part.reason == Delete) {
+            part.targets = vec![vec![sql.trim().to_string()]];
+        } else if part.targets.is_empty() && matches!(part.reason, Delete | Publish) {
             // Composio names start with the toolkit (`GITHUB_DELETE_…`): the rest is also a name.
             let mut names = vec![name.to_string(), words.join(" "), words.join("_")];
             if words.len() > 2 {
@@ -478,7 +831,8 @@ pub(super) fn classify(tool: &str, server: &str, name: &str, input: &Value) -> R
         reason,
         kind,
         format!("{text}{to}"),
-        approval_detail(reason, input),
+        approval_detail(reason, input)
+            .or_else(|| sql.map(|sql| clip(sql.trim(), 4000, 4000, "… [gekürzt]"))),
         parts,
     )
 }
@@ -591,7 +945,8 @@ fn amounts(input: &Value) -> Vec<Vec<String>> {
 
 const SECRET_DETAIL: &str =
     "Zugangsdaten werden nicht angezeigt. Prüfe, welchem Dienst du den Zugriff erlaubst.";
-const HIDDEN: &str = "[Inhalt enthält möglicherweise Zugangsdaten und wird nicht angezeigt]";
+pub(crate) const HIDDEN: &str =
+    "[Inhalt enthält möglicherweise Zugangsdaten und wird nicht angezeigt]";
 const MESSAGE_FIELDS: &[(&str, &[&str])] = &[
     ("Empfänger", TO_KEYS),
     ("CC", CC_KEYS),
@@ -609,6 +964,9 @@ fn approval_detail(reason: RiskReason, args: &Value) -> Option<String> {
         Credentials => return Some(SECRET_DETAIL.into()),
         Message => (MESSAGE_FIELDS, "Entwurf"),
         Money => (PAYMENT_FIELDS, "Betrag"),
+        // What goes or gets published: the arguments themselves. Both reasons have no "Immer
+        // erlauben", so the longer text only makes a card more specific.
+        Delete | Publish => return argument_lines(args),
         _ => return None,
     };
     let mut found = vec![Vec::new(); fields.len()];
@@ -629,6 +987,108 @@ fn approval_detail(reason: RiskReason, args: &Value) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// The arguments of a call as `Name: value` lines: what it hits first, the long text last.
+/// Keys and values that hold login details stay covered. A value of several lines is indented, so
+/// none of it reads as a line of the card.
+fn argument_lines(args: &Value) -> Option<String> {
+    const SHOWN: usize = 20;
+    let mut found = Vec::new();
+    collect_arguments(args, "", 0, &mut found);
+    if found.is_empty() {
+        return None;
+    }
+    found.sort_by_key(|(rank, ..)| *rank);
+    let more = found.len() > SHOWN;
+    let mut lines: Vec<String> = found
+        .into_iter()
+        .take(SHOWN)
+        .map(|(_, label, value)| format!("{label}: {}", value.replace('\n', "\n  ")))
+        .collect();
+    if more {
+        lines.push("[weitere Angaben nicht angezeigt]".into());
+    }
+    Some(lines.join("\n"))
+}
+
+fn collect_arguments(
+    value: &Value,
+    path: &str,
+    depth: usize,
+    found: &mut Vec<(u8, String, String)>,
+) {
+    if depth > 5 || found.len() > 40 {
+        return;
+    }
+    match value {
+        Value::Object(object) => {
+            for (key, item) in object {
+                let name = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                if secret_key(&key.to_lowercase()) {
+                    let (rank, label) = argument_label(&name);
+                    found.push((rank, label, HIDDEN.into()));
+                } else {
+                    collect_arguments(item, &name, depth + 1, found);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_arguments(item, path, depth + 1, found);
+            }
+        }
+        Value::Null => {}
+        other => {
+            let text = js_string(other);
+            let text = text.trim().replace('\r', "");
+            if text.is_empty() {
+                return;
+            }
+            let (rank, label) = argument_label(path);
+            // Only the secret itself: an argument can be a command, and the rest of it acts too.
+            let shown = clip(&cover_words(&text), 1000, 999, "… [gekürzt]");
+            found.push((rank, label, shown));
+        }
+    }
+}
+
+fn argument_label(path: &str) -> (u8, String) {
+    let name = path.rsplit('.').next().unwrap_or(path);
+    match normal_key(&name.to_lowercase()).as_str() {
+        "id" => (0, "ID".into()),
+        "title" => (1, "Titel".into()),
+        "name" => (2, "Name".into()),
+        key if BODY_KEYS.contains(&key) => (9, "Text".into()),
+        "" => (5, "Wert".into()),
+        _ => (5, path.to_string()),
+    }
+}
+
+fn secret_key(key: &str) -> bool {
+    contains_any(
+        key,
+        &[
+            "secret",
+            "password",
+            "passwort",
+            "token",
+            "credential",
+            "authorization",
+            "cookie",
+        ],
+    ) || key.match_indices("api").any(|(at, _)| {
+        let tail = &key[at + 3..];
+        tail.starts_with("key")
+            || tail.chars().next().is_some_and(|ch| {
+                !matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+                    && tail[ch.len_utf8()..].starts_with("key")
+            })
+    })
+}
+
 fn visit_fields(
     value: &Value,
     depth: usize,
@@ -642,17 +1102,7 @@ fn visit_fields(
         Value::Object(object) => {
             for (key, item) in object {
                 let key = key.to_lowercase();
-                if contains_any(
-                    &key,
-                    &["secret", "password", "passwort", "token", "credential"],
-                ) || key.match_indices("api").any(|(at, _)| {
-                    let tail = &key[at + 3..];
-                    tail.starts_with("key")
-                        || tail.chars().next().is_some_and(|ch| {
-                            !matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
-                                && tail[ch.len_utf8()..].starts_with("key")
-                        })
-                }) {
+                if secret_key(&key) {
                     continue;
                 }
                 if let Some(index) = fields
@@ -670,11 +1120,9 @@ fn visit_fields(
                         }
                         let entries = &mut found[index];
                         match entries.len() {
-                            0..10 => entries.push(if looks_like_secret(text) {
-                                HIDDEN.into()
-                            } else {
-                                clip(text, 4000, 4000, "… [gekürzt]")
-                            }),
+                            0..10 => {
+                                entries.push(clip(&cover_words(text), 4000, 4000, "… [gekürzt]"));
+                            }
                             10 => entries.push("[weitere Angaben nicht angezeigt]".into()),
                             _ => break,
                         }
@@ -692,7 +1140,7 @@ fn visit_fields(
     }
 }
 
-pub(super) fn looks_like_secret(text: &str) -> bool {
+pub fn looks_like_secret(text: &str) -> bool {
     let long = |text: &str, min, pred: fn(char) -> bool| {
         text.chars().take_while(|&ch| pred(ch)).take(min).count() == min
     };
@@ -712,8 +1160,10 @@ pub(super) fn looks_like_secret(text: &str) -> bool {
                 ch.is_ascii_digit() || ch.is_ascii_uppercase()
             }) && !tail[16..].starts_with(ascii_word)
         })
-        || prefixed("AIza", 30, |ch| {
-            ch.is_ascii_alphanumeric() || "_-".contains(ch)
+        || ["AIza", "AQ."].iter().any(|prefix| {
+            prefixed(prefix, 30, |ch| {
+                ch.is_ascii_alphanumeric() || "_-".contains(ch)
+            })
         })
         || text.match_indices("-----BEGIN ").any(|(at, prefix)| {
             text[at + prefix.len()..]

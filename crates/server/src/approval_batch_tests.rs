@@ -859,3 +859,51 @@ fn a_hard_space_at_an_edge_is_another_command_and_no_folder() {
     let folder = shell("rm -rf old", Some("/w\u{a0}"));
     assert_eq!(folder.check(&risk), Err(BatchError::Hidden));
 }
+
+/// A card the user decided stays decided in the chat, also after the next message took the
+/// unused actions back (user test: "Nicht mehr gültig" instead of "Erlaubt").
+#[test]
+fn a_decided_card_still_reads_as_decided_after_the_next_message() {
+    let s = setup();
+    let worded = |text| {
+        item((
+            Action::Approve {
+                reason: RiskReason::Permanent,
+                text,
+            },
+            Risk::Ask {
+                reason: RiskReason::Permanent,
+                kind: "approve".into(),
+                text: text.into(),
+                detail: None,
+            },
+        ))
+    };
+    let id = s.create(vec![
+        worded("Das alte Konto schließen"),
+        worded("Die Sicherung verwerfen"),
+    ]);
+    s.db.decide_batch(id, &Decision::Allow(&[1]))
+        .unwrap()
+        .expect("an open card");
+    // The card in the chat, written when it was decided and again when the items end.
+    let mut card = s.db.batch_card(id, &[]).unwrap().unwrap();
+    s.db.end_batch_items(&s.bot).unwrap();
+    s.db.refresh_batch_card(id, &mut card).unwrap();
+    let shown: Vec<&str> = card["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(shown, ["allowed", "denied"]);
+    // Only the card: the yes itself is taken back as before.
+    assert_eq!(s.statuses(id), ["ended", "denied"]);
+
+    // An action nobody decided on is over.
+    let open = s.create(vec![item(mac("rm -rf ~/c"))]);
+    let mut card = s.db.batch_card(open, &[]).unwrap().unwrap();
+    s.db.end_batch_items(&s.bot).unwrap();
+    s.db.refresh_batch_card(open, &mut card).unwrap();
+    assert_eq!(card["items"][0]["status"], "ended");
+}

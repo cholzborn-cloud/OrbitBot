@@ -52,3 +52,29 @@ test('an older sidebar list does not bring back "Braucht dich" after a newer mes
   await page.waitForTimeout(800);
   await expect(page.locator(`#sidebar [data-key="bot:${bot.id}"] [data-dot="needs-you"]`)).toHaveCount(0);
 });
+
+// The server ends a turn that waits for the user, and the Orbi writes one more line under its card: that is the normal case,
+// so the mark must not hang on the very last message. A reload and a resync read the same list.
+test('"Braucht dich" survives a reload when a line follows the open card', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  const [bot] = await (await request.get('/api/bots')).json();
+  const line = (id, role, extra) => ({ id, botId: bot.id, role, text: 'Ich warte auf dich.', at: Date.now() - (1000 - id) * 1000, ...extra });
+  const approval = status => ({ card: { kind: 'approval', approvalId: 77, status, text: 'Datei löschen' } }), question = { card: { kind: 'question', question: 'Passt das so?', options: ['Ja', 'Nein'] } };
+  let list = [];
+  await page.route(url => url.pathname === `/api/bots/${bot.id}/messages` && url.searchParams.get('limit') === '12', route => route.fulfill(json(list)));
+  const dot = page.locator(`#sidebar [data-key="bot:${bot.id}"] [data-dot="needs-you"]`);
+  for (const [name, messages, open] of [
+    ['an approval and a line', [line(1, 'bot', approval('pending')), line(2, 'bot')], true],
+    ['an approval stays open after the user writes', [line(1, 'bot', approval('pending')), line(2, 'user')], true],
+    ['a question and a line', [line(1, 'bot', question), line(2, 'bot')], true],
+    ['a question the user wrote past', [line(1, 'bot', question), line(2, 'user'), line(3, 'bot')], false],
+    ['a decided approval', [line(1, 'bot', approval('allowed')), line(2, 'bot')], false],
+  ]) {
+    list = messages;
+    await page.goto('about:blank');
+    await page.goto(`/#bot=${bot.id}`);
+    await expect(page.locator('#connection')).toHaveText(/Live/);
+    await page.waitForTimeout(open ? 0 : 500);
+    await expect(dot, name).toHaveCount(open ? 1 : 0);
+  }
+});

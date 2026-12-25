@@ -57,7 +57,16 @@ if [[ -e /etc/ssh/sshd_config.d/orbitbot.conf ]]; then
     fi
 fi
 
-rm -f /usr/local/bin/orbitbotd /usr/local/bin/botctl /etc/caddy/orbitbot.Caddyfile
+rm -f /usr/local/bin/orbitbotd /usr/local/bin/botctl /usr/local/bin/.orbitbotd.new /usr/local/bin/.botctl.new \
+    /etc/caddy/orbitbot.Caddyfile
+# What an installation or a setup that was cut off left behind.
+find /tmp -maxdepth 1 -type d -user root \
+    \( -name 'orbitbot-sandbox.??????' -o -name 'orbitbot-install.??????' -o -name 'orbitbot-build.??????' \) \
+    -exec rm -rf -- {} + || true
+# The build from source belongs to the service account once it runs.
+if id "$service_user" >/dev/null 2>&1; then
+    find /tmp -maxdepth 1 -type d -user "$service_user" -name 'orbitbot-build.??????' -exec rm -rf -- {} + || true
+fi
 # The Mac app uploads as /opt/orbitbot-upload.lock, orbitbot-dist.staging and orbitbot-dist.tgz.part.
 rm -rf /opt/orbitbot /opt/orbitbot-dist /opt/orbitbot-dist.staging /opt/orbitbot-dist.tgz.part /opt/orbitbot-upload.lock
 rm -rf /etc/orbitbot /var/log/orbitbot-setup.log /run/orbitbot-setup.lock

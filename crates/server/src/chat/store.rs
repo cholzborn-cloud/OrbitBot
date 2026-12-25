@@ -110,7 +110,7 @@ impl Db {
     ) -> DbResult<Message> {
         let id = {
             let c = self.conn();
-            let id = Self::next_message_id(&c);
+            let id = Self::next_message_id(&c)?;
             c.execute(
                 "INSERT INTO messages (id, bot_id, role, text, attachments, request_id, msg_kind, created_at) VALUES (?, ?, 'bot', ?, ?, ?, ?, ?)",
                 params![id, bot_id, text, serde_json::to_string(attachments)?, request_id, msg_kind, now()],
@@ -141,7 +141,7 @@ impl Db {
             if said {
                 return Ok(None);
             }
-            let id = Self::next_message_id(&c);
+            let id = Self::next_message_id(&c)?;
             c.execute(
                 "INSERT INTO messages (id, bot_id, role, text, delegation_id, msg_kind, created_at) VALUES (?, ?, 'bot', ?, ?, 'here', ?)",
                 params![id, bot_id, text, delegation_id, now()],
@@ -213,6 +213,19 @@ impl Db {
             .flatten()
     }
 
+    /// The request's first final bubble.
+    pub fn first_final_of_request(&self, request_id: i64) -> Option<i64> {
+        self.conn()
+            .query_row(
+                "SELECT id FROM messages WHERE request_id = ? AND msg_kind = 'final' ORDER BY id LIMIT 1",
+                [request_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     /// The request's newest bubble with `msg_kind` set that is newer than message `after`.
     pub fn last_request_bubble(&self, request_id: i64, after: i64) -> Option<Message> {
         self.conn()
@@ -255,6 +268,32 @@ impl Db {
             .ok()
             .flatten()
             .is_some()
+    }
+
+    /// How many messages of the user the running request heard while it worked.
+    pub fn heard_words(&self, request_id: i64) -> u32 {
+        self.conn()
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE request_id = ? AND role = 'user' AND heard_at IS NOT NULL AND status_ask = 0",
+                [request_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+    }
+
+    /// The Orbi's bubbles in this chat after message `after`, the oldest first: what the user got.
+    pub fn bubbles_after(&self, bot_id: &str, after: i64) -> Vec<Message> {
+        let c = self.conn();
+        let mut statement = c
+            .prepare(
+                "SELECT * FROM messages WHERE bot_id = ? AND role = 'bot' AND id > ? ORDER BY id",
+            )
+            .unwrap();
+        statement
+            .query_map(params![bot_id, after], crate::db::message_row)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect()
     }
 
     /// The text of a message, changed in place without marking it corrected: a further result

@@ -62,6 +62,15 @@ answer each other, and a group turn ran in the Orbi's direct session with its di
   or a comma after it now counts like `@Name`. Members called together keep the reaction turns of a message to
   all; one that waited for another gets one `due` turn. What the job question holds back is kept until the
   member writes something, so it cannot vanish when nobody else answers.
+- Changed 2026-12-25 (three small models, five messages in ten seconds): the job question is gone. It made
+  small models drop finished answers that nobody else gave. Now a finished answer is shown. `409 job_check`
+  comes once, and only for a text that repeats what another member just answered to the same message; sent
+  again it goes out. Before that a member waits up to 20 seconds for one that was woken earlier and is still
+  writing. What an answer to several messages does not touch, the round collects afterwards, once: "each of
+  you" from every member still missing, the rest by one member. Work shared out by name ("Zora macht den
+  Ablauf, Pino die Einkaufsliste") counts like calling each of them. After a stop the next turns are told what
+  was stopped and not to go on with it. A second final text of a turn that says something else is a second
+  bubble. The price is an occasional double answer to a small question.
 - Added 2026-12-07 (step 6 phase 3): a recognised status question in a group is answered by the server
   (`kind` `status_ask` and `status_answer`). It does not end the discussion, wakes nobody and starts no
   round; running work goes on. Orbis do not see these messages in their prompt or history.

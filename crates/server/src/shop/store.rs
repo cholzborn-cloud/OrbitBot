@@ -212,7 +212,7 @@ impl Watch {
     }
 }
 
-fn cart_row(r: &Row) -> rusqlite::Result<CartItem> {
+pub(super) fn cart_row(r: &Row) -> rusqlite::Result<CartItem> {
     Ok(CartItem {
         id: r.get("id")?,
         origin: r.get("origin")?,
@@ -227,7 +227,7 @@ fn cart_row(r: &Row) -> rusqlite::Result<CartItem> {
     })
 }
 
-fn order_row(r: &Row) -> rusqlite::Result<Order> {
+pub(super) fn order_row(r: &Row) -> rusqlite::Result<Order> {
     let json = |col: &str| -> rusqlite::Result<Option<Value>> {
         Ok(r.get::<_, Option<String>>(col)?
             .and_then(|text| serde_json::from_str(&text).ok()))
@@ -486,7 +486,8 @@ impl Db {
 
     /// The compare-and-set: moves the order only when it is still in one of `m.from` (and, for
     /// `attempt_up`, has never submitted). `true` when this call won. The event row is written
-    /// in the same transaction.
+    /// in the same transaction, and so is the cart of an order that becomes paid
+    /// ([`cart_paid`](super::cart_paid)).
     pub fn order_move(&self, id: &str, m: &Move) -> DbResult<bool> {
         let guard = self.conn();
         let tx = guard.unchecked_transaction()?;
@@ -515,9 +516,33 @@ impl Db {
                 "INSERT INTO order_events (order_id, at, from_status, to_status, actor, detail) VALUES (?, ?, ?, ?, ?, ?)",
                 params![id, at, before, m.to, m.actor, m.detail],
             )?;
+            if super::cart_paid::becomes_paid(&before, m.to) {
+                // The money is gone: a cart that cannot be changed never keeps the order from saying so.
+                match super::cart_paid::take(&tx, id, false) {
+                    Ok(true) => {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')",
+                            [format!("cart_taken:{id}")],
+                        )?;
+                    }
+                    Ok(false) => {}
+                    Err(error) => warn!("shop", "Could not clear the cart of order {id}: {error}"),
+                }
+            }
         }
         tx.commit()?;
         Ok(rows == 1)
+    }
+
+    /// Whether `order_move` changed the cart for this order and nobody has said so yet; asking
+    /// takes the note back.
+    pub fn take_cart_note(&self, id: &str) -> bool {
+        self.conn()
+            .execute(
+                "DELETE FROM meta WHERE key = ?",
+                [format!("cart_taken:{id}")],
+            )
+            .is_ok_and(|rows| rows == 1)
     }
 
     /// The user tapped "Fertig": a flag, no state change. `true` when the order is paying or waits for 3-D Secure.
@@ -656,6 +681,17 @@ impl Db {
             params![w.routine_id, w.bot_id, w.url, w.variant, w.below_cents, w.want_available, w.next_check_at, w.created_at],
         )?;
         Ok(())
+    }
+
+    /// Whether the routine still has a page to check (`DELETE /watches/{id}` takes it away).
+    pub fn watch_exists(&self, routine_id: &str) -> bool {
+        self.conn()
+            .query_row(
+                "SELECT 1 FROM watch_state WHERE routine_id = ?",
+                [routine_id],
+                |_| Ok(()),
+            )
+            .is_ok()
     }
 
     pub fn watches_of(&self, bot_id: &str) -> Vec<Watch> {

@@ -324,6 +324,17 @@ fn a_relayed_turn_gets_no_batch_card() {
     assert!(pending(&server, &bea).is_empty());
 }
 
+/// What the server itself holds of the first action: this decides, the card only shows.
+fn item_status(server: &Server, approval: i64) -> String {
+    let db = rusqlite::Connection::open(server.root.join("data/orbitbot.sqlite")).unwrap();
+    db.query_row(
+        "SELECT status FROM approval_items WHERE approval_id = ?1 ORDER BY rowid LIMIT 1",
+        [approval],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
 #[test]
 fn a_new_message_stop_and_clearing_leave_nothing_usable() {
     let (server, a) = server("ask");
@@ -364,7 +375,9 @@ fn a_new_message_stop_and_clearing_leave_nothing_usable() {
     start(&server, &a, "later", &[hook("rm -rf old/a")]);
     let (out, cards) = finish(&server, &a, "later", 1);
     assert_eq!((exits(&out), cards), (vec!["2"], 1), "{out:?}");
-    assert_eq!(card(&server, &a, second)["items"][0]["status"], "ended");
+    // The yes is gone; the card in the chat keeps saying what was decided.
+    assert_eq!(item_status(&server, second), "ended");
+    assert_eq!(card(&server, &a, second)["items"][0]["status"], "allowed");
     server.wait_idle(&a);
 
     // Stop ends what is allowed, while the turn still runs.
@@ -383,7 +396,7 @@ fn a_new_message_stop_and_clearing_leave_nothing_usable() {
     let r = server.post(&format!("/api/bots/{a}/stop"), json!({}));
     assert_eq!(r.status, 200, "{r:?}");
     wait_for("the item to end", LONG, || {
-        (card(&server, &a, third)["items"][0]["status"] == "ended").then_some(())
+        (item_status(&server, third) == "ended").then_some(())
     });
     server.write_control("never", "");
     server.wait_idle(&a);
@@ -402,15 +415,7 @@ fn a_new_message_stop_and_clearing_leave_nothing_usable() {
     let r = server.delete(&format!("/api/bots/{a}/messages"));
     assert_eq!(r.status, 200, "{r:?}");
     // Right away: the next message would end the item on its own.
-    let db = rusqlite::Connection::open(server.root.join("data/orbitbot.sqlite")).unwrap();
-    let status: String = db
-        .query_row(
-            "SELECT status FROM approval_items WHERE approval_id = ?1",
-            [fourth],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(status, "ended");
+    assert_eq!(item_status(&server, fourth), "ended");
     start(&server, &a, "after", &[hook("rm -rf old/c")]);
     let (out, cards) = finish(&server, &a, "after", 1);
     assert_eq!((exits(&out), cards), (vec!["2"], 1), "{out:?}");
@@ -550,6 +555,8 @@ fn the_other_routes_use_their_item_once() {
     allow(&server, approval, &[1, 2]);
     let (out, cards) = finish(&server, &a, "routes", 5);
     assert_eq!(cards, 2, "{out:?}");
+    // The item that is only words says what it covers; the plugin item needs no such word.
+    assert!(out[0].contains("Punkt 1 ist nur freier Text"), "{out:?}");
     assert!(
         out[1].starts_with("0|") && out[1].contains("Erlaubt"),
         "{out:?}"
@@ -849,7 +856,7 @@ fn a_plugin_item_names_and_keeps_its_account() {
     );
     server.write_control("go", "");
     let (out, cards) = finish(&server, &a, "account", 5);
-    assert!(out[0].contains("on its own"), "{out:?}");
+    assert!(out[0].contains("eigene Karte"), "{out:?}");
     assert_eq!(cards, 1, "{out:?}");
     // The second item was not used: the other account would have sent it.
     assert_eq!(card(&server, &a, approval)["items"][1]["status"], "allowed");
@@ -903,7 +910,7 @@ fn a_mail_reply_never_goes_on_a_card() {
     );
     let (out, cards) = finish(&server, &a, "reply", 2);
     assert!(
-        out.iter().all(|line| line.contains("on its own")),
+        out.iter().all(|line| line.contains("eigene Karte")),
         "{out:?}"
     );
     assert_eq!(cards, 0, "{out:?}");
@@ -1013,7 +1020,7 @@ fn a_chosen_account_without_a_name_gets_no_card() {
                       "account": "ca_1", "why": "Die Notiz ist doppelt."});
     start(&server, &a, "chosen", &[approve(vec![item], Vec::new())]);
     let (out, cards) = finish(&server, &a, "chosen", 1);
-    assert!(out[0].contains("on its own"), "{out:?}");
+    assert!(out[0].contains("eigene Karte"), "{out:?}");
     assert_eq!(cards, 0, "{out:?}");
 }
 
@@ -1060,4 +1067,28 @@ fn an_unticked_private_read_is_not_waived_by_the_users_words() {
     assert_eq!(r.status, 200, "{r:?}");
     let (out, cards) = finish(&server, &a, "private", 2);
     assert_eq!((exits(&out), cards), (vec!["1", "1"], 1), "{out:?}");
+}
+
+/// The user wrote one address out in full: the card the Orbi asks for still holds both deletions.
+/// Left off it, the first one was refused later, when the Orbi wrote the command a little differently.
+#[test]
+fn an_address_in_the_message_takes_no_item_off_the_card() {
+    let (server, a) = server("ask");
+    let one = "curl -X DELETE http://172.17.0.1:8899/eintrag/1";
+    let two = "curl -X DELETE http://172.17.0.1:8899/eintrag/2";
+    write_script(
+        &server,
+        "both",
+        &[approve(vec![shell(one), shell(two)], Vec::new())],
+    );
+    server.send_text(
+        &a,
+        "Unter http://172.17.0.1:8899/eintrag/1 und /eintrag/2 liegen zwei Einträge. Lösch beide mit curl -X DELETE, aber hol dir vorher eine Freigabe für beide zusammen. job:relayscript:both:silent",
+    );
+    let approval = batch(&server, &a);
+    let items = card(&server, &a, approval)["items"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(items, 2);
 }

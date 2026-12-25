@@ -26,14 +26,19 @@ async function mock(page, list) {
   return seen;
 }
 /**
- * Draws the feed again as a live event does: the chat reads its messages once more and rebuilds (chat.js resyncChat).
+ * Draws the feed again as a live event does: the chat reads its messages once more (chat.js resyncChat). A card that did
+ * not change would stay as it is, so it is marked as changed (core/feed-rows.js redrawRow) and is really built anew.
  * Done only once the rebuilt card is in the page: the old `card` element has left it (the menu's arrow is put back in the
  * new card, so the card, not the arrow, shows the rebuild), and two frames have passed for render's late placement.
  */
 async function redraw(page, seen, card = '.chat-card.draft') {
   const old = await page.locator(card).first().elementHandle();
   const before = seen.reads;
-  await page.evaluate(() => window.dispatchEvent(new Event('orbit:resync')));
+  await old.evaluate(async node => {
+    const { redrawRow } = await import('/assets/core/feed-rows.js');
+    redrawRow(node);
+    window.dispatchEvent(new Event('orbit:resync'));
+  });
   await expect.poll(() => seen.reads).toBeGreaterThan(before);
   await expect.poll(() => old.evaluate(node => !node.isConnected)).toBe(true);
   await expect(page.locator(card).first()).toBeVisible();
@@ -315,6 +320,32 @@ test('a send that fails keeps the reason the server put on the card', async ({ p
   await expect(page.locator('.chat-card.draft p.error')).toBeVisible();
   await expect(page.locator('.chat-card.draft [data-draft="send"]')).toBeEnabled();
 });
+
+for (const [language, reasons] of [
+  ['de', { send_unclear: 'Unklar, ob gesendet.', draft_attachment_changed: 'häng sie neu an', no_sender: 'Verbinde Gmail oder Outlook', plain: 'Versuch es noch einmal.' }],
+  ['en', { send_unclear: 'Check your Sent folder', draft_attachment_changed: 'attach it again', no_sender: 'Connect Gmail or Outlook', plain: 'Try again.' }],
+]) {
+  test(`a draft that did not go out says why on the card and what helps (${language})`, async ({ page, request }) => {
+    const texts = {
+      send_unclear: 'Unklar, ob gesendet. Schau erst in deinen Gesendet-Ordner, bevor du es noch einmal sendest.',
+      draft_attachment_changed: 'The file rechnung.pdf was changed after it was attached',
+      no_sender: 'No connected mail account can send this draft', plain: 'garbled',
+    };
+    await request.put('/api/settings', { data: { language } });
+    try {
+      await mock(page, Object.entries(texts).map(([code, error], index) => ({ id: 20 + index, botId: bot.id, role: 'bot', text: '', at, status: 'done', card: draft({ status: 'error', error, ...(code === 'plain' ? {} : { errorCode: code }) }) })));
+      await page.goto(`/#bot=${bot.id}`);
+      await expect(page.locator('html')).toHaveAttribute('lang', language, { timeout: 15000 });
+      const lines = page.locator('.chat-card.draft p.error');
+      await expect(lines).toHaveCount(4);
+      for (const [index, code] of Object.keys(texts).entries()) await expect(lines.nth(index)).toContainText(reasons[code]);
+      await snap(page, page.locator('.chat-card.draft').nth(2), `draft-no-account-${language}`);
+    } finally {
+      await page.goto('about:blank');
+      await request.put('/api/settings', { data: { language: 'de' } });
+    }
+  });
+}
 
 test('a resync shows the newer draft in untouched fields; typed text stays', async ({ page }) => {
   const { list, seen, message } = await draftChat(page);

@@ -24,36 +24,116 @@ impl From<ImportError> for ApiError {
     }
 }
 
-/// The text of a list line without its bullet or number: "- a", "* a", "• a", "1. a", "2) a".
-fn strip_marker(line: &str) -> &str {
+/// The text of a list line without its bullet: "- a", "* a", "• a".
+fn strip_bullet(line: &str) -> &str {
     let line = line.trim();
     for bullet in ["- ", "* ", "• ", "– ", "— ", "+ "] {
         if let Some(rest) = line.strip_prefix(bullet) {
             return rest.trim();
         }
     }
-    let digits = line.chars().take_while(char::is_ascii_digit).count();
-    if (1..=3).contains(&digits)
-        && let Some(rest) = line[digits..]
-            .strip_prefix(". ")
-            .or_else(|| line[digits..].strip_prefix(") "))
-    {
-        return rest.trim();
-    }
     line
 }
 
-/// The facts of a pasted text, in order: fences, headings, bullets, numbers and empty lines are
+/// The number a line starts with and the text after it: "1. a", "2) a".
+fn numbered(line: &str) -> Option<(u32, &str)> {
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    if !(1..=3).contains(&digits) {
+        return None;
+    }
+    let (number, rest) = line.split_at(digits);
+    let rest = rest
+        .strip_prefix(". ")
+        .or_else(|| rest.strip_prefix(") "))?;
+    Some((number.parse().ok()?, rest.trim()))
+}
+
+/// The months as a date names them, German and English, in lower case.
+const MONTHS: &[&str] = &[
+    "januar",
+    "jänner",
+    "january",
+    "jan",
+    "jän",
+    "februar",
+    "february",
+    "feb",
+    "märz",
+    "march",
+    "mär",
+    "mrz",
+    "mar",
+    "april",
+    "apr",
+    "mai",
+    "may",
+    "juni",
+    "june",
+    "jun",
+    "juli",
+    "july",
+    "jul",
+    "august",
+    "aug",
+    "september",
+    "sept",
+    "sep",
+    "oktober",
+    "october",
+    "okt",
+    "oct",
+    "november",
+    "nov",
+    "dezember",
+    "december",
+    "dez",
+    "dec",
+];
+
+/// Whether what follows "24. " makes it a day: "Dezember …", "Dez. …", "12. 1990 …".
+fn is_month(rest: &str) -> bool {
+    let word: String = rest.chars().take_while(|c| c.is_alphabetic()).collect();
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    MONTHS.contains(&word.to_lowercase().as_str())
+        || ((1..=2).contains(&digits) && rest[digits..].starts_with('.'))
+}
+
+/// The lines without the numbers of a list. A number belongs to a list only when it counts on from
+/// a line with 1; any other is part of the fact ("2. Kind heißt Mia"), like the day of a date.
+fn strip_numbers<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let mut out = lines.to_vec();
+    let found: Vec<(usize, u32, &str)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(at, line)| numbered(line).map(|(number, rest)| (at, number, rest)))
+        .collect();
+    let mut in_list = false;
+    for (i, (at, number, rest)) in found.iter().enumerate() {
+        let next = found.get(i + 1).map(|(_, next, _)| *next);
+        in_list = if *number == 1 {
+            next == Some(2) && !is_month(rest)
+        } else {
+            in_list && found[i - 1].1 + 1 == *number
+        };
+        if in_list && !is_month(rest) {
+            out[*at] = rest;
+        }
+    }
+    out
+}
+
+/// The facts of a pasted text, in order: fences, headings, bullets, list numbers and empty lines are
 /// gone; a line that repeats an earlier one (without case) is dropped. At most 200 lines of at
 /// most 300 characters, else `import_too_long`.
 pub fn parse(text: &str) -> Result<Vec<String>, ImportError> {
     let mut lines: Vec<String> = Vec::new();
-    for raw in text.lines() {
-        let trimmed = raw.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with('#') || trimmed.is_empty() {
-            continue;
-        }
-        let line = strip_marker(trimmed);
+    let raw: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("```") && !line.starts_with('#') && !line.is_empty())
+        .collect();
+    for line in strip_numbers(&raw) {
+        let line = strip_bullet(line);
         // A marker alone ("-", "1.") is no fact.
         if line.chars().all(|c| !c.is_alphanumeric()) {
             continue;
@@ -90,7 +170,7 @@ fn normal(line: &str) -> String {
 fn known_lines(user_md: &str) -> Vec<String> {
     user_md
         .lines()
-        .map(|line| normal(strip_marker(line)))
+        .map(|line| normal(strip_bullet(line)))
         .filter(|line| !line.is_empty())
         .collect()
 }
@@ -124,11 +204,22 @@ pub struct Imported {
     pub known: Vec<String>,
 }
 
+/// The shared `USER.md` for an import. One that cannot be read is never taken for an empty one.
+fn known_text(path: &std::path::Path) -> Result<String, ApiError> {
+    App::read_user_md(path).map_err(|error| {
+        warn!("memory", "Could not read USER.md: {error}");
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "Die Notizen über dich (USER.md) lassen sich nicht lesen. Es wurde nichts geändert.",
+        )
+    })
+}
+
 impl App {
     /// What an import would do, without writing.
     pub fn memory_preview(&self, text: &str) -> Result<Imported, ApiError> {
         let lines = parse(&self.vault.mask(text))?;
-        let user_md = self.with_user_md(|path| std::fs::read_to_string(path).unwrap_or_default());
+        let user_md = self.with_user_md(known_text)?;
         let (added, known) = split_known(lines, &user_md);
         Ok(Imported { added, known })
     }
@@ -138,7 +229,7 @@ impl App {
     pub fn memory_import(&self, text: &str) -> Result<Imported, ApiError> {
         let lines = parse(&self.vault.mask(text))?;
         self.with_user_md(|path| {
-            let current = std::fs::read_to_string(path).unwrap_or_default();
+            let current = known_text(path)?;
             let (added, known) = split_known(lines, &current);
             if !added.is_empty() {
                 let temp = path.with_extension(format!("md.import-{}.tmp", crate::short_id()));
@@ -180,6 +271,26 @@ mod tests {
         assert_eq!(
             parse("2026 reist er nach Rom").unwrap(),
             ["2026 reist er nach Rom"]
+        );
+        // Nor is a day, or an ordinal that counts nothing.
+        let facts = [
+            "24. Dezember ist sein Geburtstag",
+            "3. Oktober 2015: Hochzeitstag",
+            "7. Dez. Zahnarzt",
+            "24. 12. 1990 geboren",
+            "2. Kind heißt Mia",
+            "1. FC Köln ist sein Verein",
+        ];
+        assert_eq!(parse(&facts.join("\n")).unwrap(), facts);
+        // A real list loses its numbers, but not the day of a date in it.
+        assert_eq!(
+            parse("1. Lehrer\n2. Mag Fado\n3. Mai ist Hochzeitstag\n4. Zwei Kinder").unwrap(),
+            [
+                "Lehrer",
+                "Mag Fado",
+                "3. Mai ist Hochzeitstag",
+                "Zwei Kinder"
+            ]
         );
     }
 
@@ -229,10 +340,28 @@ mod tests {
         assert_eq!(first.added.len(), 2);
         let again = app.memory_import("- lehrer in berlin\n- Mag Fado").unwrap();
         assert_eq!((again.added.len(), again.known.len()), (1, 1));
+        let day = "24. Dezember ist sein Geburtstag\n2. Kind heißt Mia";
+        assert_eq!(app.memory_import(day).unwrap().added.len(), 2);
+        assert_eq!(app.memory_import(day).unwrap().known.len(), 2);
         let shared = std::fs::read_to_string(app.cfg.data_dir.join("USER.md")).unwrap();
         assert!(shared.contains("- Lehrer in Berlin\n") && shared.contains("- Mag Fado\n"));
         assert!(!shared.contains(".tmp"));
         assert_eq!(shared.matches("Lehrer in Berlin").count(), 1);
+    }
+
+    #[test]
+    fn a_user_md_that_cannot_be_read_is_never_overwritten() {
+        let app = crate::runner::test_app();
+        let file = app.cfg.data_dir.join("USER.md");
+        let latin1 = b"# Anna\n- wohnt in K\xf6ln\n";
+        std::fs::write(&file, latin1).unwrap();
+        for done in [app.memory_import("- Mag Fado"), app.memory_preview("- x y")] {
+            let error = done.unwrap_err();
+            assert!(error.error.contains("nichts geändert"));
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), latin1);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(app.memory_import("- Mag Fado").unwrap().added.len(), 1);
     }
 
     #[test]

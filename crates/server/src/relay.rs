@@ -8,7 +8,7 @@ use crate::approvals::{Risk, RiskReason};
 use crate::db::{Approval, Report};
 use crate::error::ApiError;
 use axum::http::StatusCode;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,6 +19,38 @@ pub struct Relay {
     /// The delegation, or for a group member that only another Orbi named, the turn: the
     /// grant of one card never reaches another job.
     pub scope: String,
+}
+
+/// So much of a target stands in the question; a longer one is whole in the details.
+const SHOWN: usize = 300;
+
+/// What another Orbi's request is about. The yes counts for all of it.
+#[derive(Default)]
+pub struct RelayAsk<'a> {
+    pub target: &'a str,
+    /// Where or on what: a folder, the arguments of a plugin, the command that gets a secret.
+    pub place: String,
+    /// More of it for the details of the card.
+    pub detail: Option<String>,
+    /// What the texts leave out: ids behind a name, every argument.
+    pub whole: Value,
+}
+
+impl<'a> RelayAsk<'a> {
+    pub fn of(target: &'a str) -> Self {
+        Self {
+            target,
+            ..Self::default()
+        }
+    }
+
+    pub fn with(target: &'a str, whole: Value) -> Self {
+        Self {
+            target,
+            whole,
+            ..Self::default()
+        }
+    }
 }
 
 impl App {
@@ -63,8 +95,12 @@ impl App {
     /// chat they are not there, and without them a wish like "clean up Mia's chat" looks like
     /// another Orbi prying. They waive no card by themselves (D20).
     pub(crate) fn asked_of_the_asker(&self, bot_id: &str) -> Option<String> {
-        let serving = self.with_run(bot_id, |run| run.serving)?;
-        let first = self.db.delegation(serving)?;
+        self.users_words(self.with_run(bot_id, |run| run.serving)?)
+    }
+
+    /// The same for a delegation the Orbi no longer works on.
+    fn users_words(&self, delegation: i64) -> Option<String> {
+        let first = self.db.delegation(delegation)?;
         let root = self.db.delegation(first.root_id).unwrap_or(first);
         let turn = self.db.message(root.turn_id)?;
         let theirs = matches!(self.turn_origin(&turn).as_str(), "user" | "group")
@@ -82,6 +118,17 @@ impl App {
         action: &str,
         target: &str,
     ) -> Result<(), ApiError> {
+        self.relay_gate_for(bot_id, action, RelayAsk::of(target))
+            .await
+    }
+
+    /// `relay_gate` for a call that is more than its name: the yes counts for `asked.whole` only.
+    pub async fn relay_gate_for(
+        self: &Arc<Self>,
+        bot_id: &str,
+        action: &str,
+        asked: RelayAsk<'_>,
+    ) -> Result<(), ApiError> {
         if !self.state().get(bot_id).is_some_and(|s| s.run.is_some()) {
             return Err(ApiError::coded(
                 StatusCode::FORBIDDEN,
@@ -90,13 +137,15 @@ impl App {
             ));
         }
         match self.relayed_turn(bot_id) {
-            Some(relay) => self.relay_check(bot_id, &relay, action, target).await,
+            // A check-in makes no card for the user to decide (ADR 40).
+            Some(_) if self.nudging(bot_id) => Err(self.nudge_refusal()),
+            Some(relay) => self.relay_check(bot_id, &relay, action, asked).await,
             None => Ok(()),
         }
     }
 
     /// Like `relay_gate` for a turn already known to be relayed. One card per delegation, action
-    /// and target (the key is the hash of the whole target, never a cut-off start); an allowed
+    /// and whole call (the key is a keyed digest of all of it, never of a cut-off start); an allowed
     /// card is used up by the first call that passes. Looking at or using the Mac screen
     /// (`mac_view`, `mac_operate`) and reading in the Brain folder (`brain_read`) is one card for
     /// the whole delegation: it stays valid, and operating covers looking.
@@ -105,16 +154,14 @@ impl App {
         bot_id: &str,
         relay: &Relay,
         action: &str,
-        target: &str,
+        asked: RelayAsk<'_>,
     ) -> Result<(), ApiError> {
-        let key = |action: &str| {
-            use sha1::Digest;
-            format!(
-                "relay:{}:{action}:{}",
-                relay.scope,
-                crate::hex(&sha1::Sha1::digest(target.as_bytes()))
-            )
-        };
+        // Keyed: the kind is stored, and a call may hold login details.
+        let digest = self
+            .db
+            .action_digest(&json!([asked.target, asked.place, asked.whole]))
+            .map_err(crate::internal)?;
+        let key = |action: &str| format!("relay:{}:{action}:{digest}", relay.scope);
         let kind = key(action);
         let granted = match action {
             "mac_view" => {
@@ -129,13 +176,23 @@ impl App {
         }
         // The card shows the whole target up to 300 characters; a longer one is cut with its
         // length and the full text goes into the detail.
-        let length = target.chars().count();
-        let shown: String = if length > 300 {
-            let start: String = target.chars().take(300).collect();
-            format!("{start}… ({length} Zeichen)")
-        } else {
-            target.to_string()
+        // Covered before it is cut: half a password would not be known as one.
+        let cut = |text: &str| {
+            let length = text.chars().count();
+            if length > SHOWN {
+                let start: String = text.chars().take(SHOWN).collect();
+                format!("{start}… ({length} Zeichen)")
+            } else {
+                text.to_string()
+            }
         };
+        let (target, place) = (self.on_card(asked.target), self.on_card(&asked.place));
+        let mut full = [&target, &place]
+            .into_iter()
+            .filter(|text| text.chars().count() > SHOWN)
+            .cloned()
+            .collect::<Vec<_>>();
+        full.extend(asked.detail.as_deref().map(|text| self.on_card(text)));
         let user = crate::prompt::capitalize(&self.user().nom());
         let last = self.db.last_approval_status(bot_id, &kind);
         match last.as_deref() {
@@ -147,16 +204,17 @@ impl App {
                 let risk = Risk::Ask {
                     reason: RiskReason::System,
                     kind: kind.clone(),
-                    text: self.relay_question(&relay.asker, action, &shown),
+                    text: self.relay_question(&relay.asker, action, &cut(&target), &cut(&place)),
                     detail: Some({
                         let mut detail: String = self.tr(
                             "Die Bitte kommt von einem anderen Orbi, nicht direkt von dir. Ohne deine Freigabe bleibt es dabei.",
                             "The request comes from another Orbi, not directly from you. Without your approval nothing happens.",
                         ).into();
-                        if length > 300 {
+                        if !full.is_empty() {
                             detail.push_str(&format!(
-                                "\n\n{}\n{target}",
-                                self.tr("Vollständig:", "In full:")
+                                "\n\n{}\n{}",
+                                self.tr("Vollständig:", "In full:"),
+                                full.join("\n")
                             ));
                         }
                         detail
@@ -183,7 +241,7 @@ impl App {
     /// What a decision on a relay card does (D20). It never starts a new turn: a turn without the
     /// relay would find every gated route open. A card allowed while the relayed work still runs
     /// just waits there for the call; once that work is over, one line in the worker's own chat
-    /// says so. Denied and expired cards say nothing.
+    /// says so and gives the job to send back. Denied and expired cards say nothing.
     pub(super) fn relay_decided(&self, a: &Approval, status: &str) {
         let scope = a.kind.split(':').nth(1).unwrap_or_default();
         if status != "allowed"
@@ -199,10 +257,27 @@ impl App {
             .and_then(|m| m.card)
             .and_then(|card| card["asker"].as_str().map(String::from))
             .unwrap_or_else(|| self.tr("der andere Orbi", "the other Orbi").to_string());
-        let text = if self.language() == "Englisch" {
-            format!("Allowed. Tell {asker} the request may come again.")
-        } else {
-            format!("Erlaubt. Sag {asker}, die Bitte darf noch einmal kommen.")
+        // Asking again only makes the next card, and no new turn starts here (ADR 16). What
+        // works is the user writing the job to this Orbi: that turn is their own.
+        // The job in the user's own words, never the brief: that is one Orbi talking to another.
+        let job = scope
+            .strip_prefix('d')
+            .and_then(|id| self.users_words(id.parse().ok()?))
+            .map(|words| self.on_card(&words));
+        let english = self.language() == "Englisch";
+        let text = match job {
+            Some(job) if english => format!(
+                "Allowed, but nothing has happened yet: I am no longer working on the request of {asker}. To have me do it now, send me this here:\n\n\"{job}\""
+            ),
+            Some(job) => format!(
+                "Erlaubt, aber noch nichts passiert: An der Bitte von {asker} arbeite ich nicht mehr. Damit ich es jetzt mache, schick mir hier:\n\n„{job}“"
+            ),
+            None if english => {
+                "Allowed, but nothing has happened yet. Tell me here in full what to do.".into()
+            }
+            None => {
+                "Erlaubt, aber noch nichts passiert. Schreib mir hier den ganzen Auftrag.".into()
+            }
         };
         if let Some(m) = self
             .db
@@ -228,12 +303,16 @@ impl App {
     }
 
     /// The question on the card, in the words of the Settings language.
-    fn relay_question(&self, asker: &str, action: &str, target: &str) -> String {
+    fn relay_question(&self, asker: &str, action: &str, target: &str, place: &str) -> String {
         let english = self.language() == "Englisch";
         let (de, en) = match action {
             "mac_pull" | "mac_fetch" => (
                 format!("`{target}` von deinem Mac lese"),
                 format!("read `{target}` from your Mac"),
+            ),
+            "mac_run" if !place.is_empty() => (
+                format!("auf deinem Mac im Ordner `{place}` `{target}` ausführe"),
+                format!("run `{target}` on your Mac in the folder `{place}`"),
             ),
             "mac_run" => (
                 format!("auf deinem Mac `{target}` ausführe"),
@@ -246,6 +325,10 @@ impl App {
             "mac_operate" => (
                 "deinen Mac-Bildschirm bediene (klicken, tippen, Tasten)".to_string(),
                 "use your Mac screen (click, type, keys)".to_string(),
+            ),
+            "mac_push" if !place.is_empty() => (
+                format!("eine Datei nach `{target}` auf deinem Mac lege und die alte dort ersetze"),
+                format!("put a file at `{target}` on your Mac and replace the old one there"),
             ),
             "mac_push" => (
                 format!("eine Datei nach `{target}` auf deinem Mac lege"),
@@ -282,16 +365,24 @@ impl App {
                 format!("change this group to: {target}"),
             ),
             "secret_run" => (
-                format!("mit deinem Geheimnis „{target}“ einen Befehl ausführe"),
-                format!("run a command with your secret “{target}”"),
+                format!("mit deinem Geheimnis „{target}“ diesen Befehl ausführe: `{place}`"),
+                format!("run this command with your secret “{target}”: `{place}`"),
             ),
             "secret_totp" => (
                 format!("den Code für „{target}“ abrufe"),
                 format!("fetch the code for “{target}”"),
             ),
+            "browser_login" if !place.is_empty() => (
+                format!("mich mit „{target}“ auf `{place}` im Browser anmelde"),
+                format!("sign in with “{target}” on `{place}` in the browser"),
+            ),
             "browser_login" => (
                 format!("mich mit „{target}“ im Browser anmelde"),
                 format!("sign in with “{target}” in the browser"),
+            ),
+            "plugin_run" if !place.is_empty() => (
+                format!("`{target}` in deinen verbundenen Konten ausführe ({place})"),
+                format!("run `{target}` in your connected accounts ({place})"),
             ),
             "plugin_run" => (
                 format!("`{target}` in deinen verbundenen Konten ausführe"),

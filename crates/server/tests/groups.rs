@@ -72,7 +72,18 @@ struct Team {
 }
 
 fn team() -> Team {
-    let server = Server::start_ready(30);
+    team_on(Server::start_ready(30))
+}
+
+/// All three members at work at once.
+fn busy_team() -> Team {
+    team_on(Server::start_ready_with(
+        30,
+        &[("MAX_CONCURRENT_RUNS", "3")],
+    ))
+}
+
+fn team_on(server: Server) -> Team {
     let p = id(&server.primary());
     let w = id(&server.create_bot("Worker"));
     let h = id(&server.create_bot("Helper"));
@@ -203,24 +214,31 @@ fn members_called_by_name_answer_without_the_job_question() {
 }
 
 #[test]
-fn an_answer_the_job_question_held_back_still_reaches_the_group() {
-    // Everyone writes an answer and then leaves it to the others: the lead gets the one turn that
-    // must answer, knows that its text was never sent, and when it stays silent again the server
-    // posts that text.
-    let t = team();
+fn the_same_answer_again_is_asked_about_once() {
+    // The final text of a turn: the lead's goes out, the others hear that it was answered.
+    let t = busy_team();
     t.server.write_control("job-silent", "");
-    t.server.write_control("group-must-silent", "");
-    t.say("Was meint ihr dazu?");
+    t.say("Was meint ihr zur Group?");
     t.settle();
-    let all = t.all();
-    let shown = bubbles(&all);
-    assert_eq!(shown.len(), 1, "{all:#?}");
-    let who = shown[0]["sender"].as_str().unwrap();
-    assert_eq!(shown[0]["text"], format!("group-all-{who}"));
-    assert!(
-        t.server
-            .prompts(who)
-            .contains("wurde nicht gesendet, niemand hat ihn gesehen")
+    assert_eq!(texts(&t), [format!("group-all-{}", t.p)]);
+}
+
+#[test]
+fn a_member_that_sends_its_answer_a_second_time_is_heard() {
+    let t = busy_team();
+    let sends = each_sends(
+        &t,
+        [
+            "Samstag, der 26. Dezember",
+            "Der Termin ist Samstag",
+            "Der Termin: Samstag|Der Termin: Samstag",
+        ],
+    );
+    t.say(&format!("Wann ist der Termin? {sends}"));
+    t.settle();
+    assert_eq!(
+        texts(&t),
+        ["Samstag, der 26. Dezember", "Der Termin: Samstag"]
     );
 }
 
@@ -365,4 +383,350 @@ fn a_card_shown_in_a_group_turn_lands_on_the_group_bubble() {
     assert_eq!(row["text"], "Drei Hotels.", "{row}");
     assert_eq!(row["card"]["cards"][0]["type"], "map", "{row}");
     assert_eq!(row["card"]["cards"][1]["type"], "calendar", "{row}");
+}
+
+/// The prompt of the turn that answers the message with `marker`.
+fn turn_with(server: &Server, bot: &str, marker: &str) -> String {
+    wait_for(
+        format!("a turn for {marker}"),
+        Duration::from_secs(20),
+        || {
+            server
+                .prompts(bot)
+                .split("\n---\n")
+                .filter(|p| p.starts_with("[group]"))
+                .find(|p| {
+                    // The new message: the first "[name]: text" line after the history.
+                    let new = p.split_once("</earlier_history>").map_or("", |x| x.1);
+                    let new = new.split_once("</open>").map_or(new, |x| x.1);
+                    new.lines()
+                        .find(|line| line.starts_with('['))
+                        .is_some_and(|line| line.contains(marker))
+                })
+                .map(String::from)
+        },
+    )
+}
+
+fn open_part(prompt: &str) -> &str {
+    let open = prompt.split_once("<open>").map_or("", |(_, rest)| rest);
+    open.split("</open>").next().unwrap_or_default()
+}
+
+/// Waits until the member works on the message with `marker`.
+fn working_on(t: &Team, bot: &str, marker: &str) {
+    turn_with(&t.server, bot, marker);
+    std::thread::sleep(Duration::from_millis(300));
+}
+
+#[test]
+fn a_question_cut_off_by_the_next_one_stays_open() {
+    // 2026-12-24: a search job, then a short question: only the question was answered.
+    let t = team();
+    t.say("@Worker such-fluege job:hang");
+    working_on(&t, &t.w, "such-fluege");
+    t.say("@Worker zwischenfrage job:hang");
+    working_on(&t, &t.w, "zwischenfrage");
+    t.say("@Worker letzte job:reply:fluege-und-zwischenfrage-beantwortet");
+    let prompt = turn_with(&t.server, &t.w, "letzte");
+    let open = open_part(&prompt);
+    assert!(
+        open.contains("such-fluege") && open.contains("zwischenfrage"),
+        "{prompt}"
+    );
+    wait_row(&t.server, &t.g, "fluege-und-zwischenfrage-beantwortet");
+    t.settle();
+    // Answered: nothing of it comes back.
+    t.say("@Worker danach job:reply:noch-was");
+    let prompt = turn_with(&t.server, &t.w, "danach");
+    assert_eq!(open_part(&prompt), "", "{prompt}");
+}
+
+#[test]
+fn a_cut_job_stays_with_the_one_asked_when_the_next_message_is_for_everyone() {
+    let t = team();
+    t.say("@Worker such-fluege job:hang");
+    working_on(&t, &t.w, "such-fluege");
+    t.say("wie-spaet job:reply:kurz");
+    let prompt = turn_with(&t.server, &t.w, "wie-spaet");
+    assert!(open_part(&prompt).contains("such-fluege"), "{prompt}");
+    for other in [&t.p, &t.h] {
+        let prompt = turn_with(&t.server, other, "wie-spaet");
+        assert_eq!(open_part(&prompt), "", "not asked before: {prompt}");
+    }
+}
+
+#[test]
+fn messages_that_waited_through_a_pause_of_a_member_stay_open() {
+    let t = team();
+    let pause = |paused: bool| {
+        let sent = t.server.post(
+            &format!("/api/bots/{}/pause", t.w),
+            json!({"paused": paused}),
+        );
+        assert_eq!(sent.status, 200, "{sent:?}");
+    };
+    pause(true);
+    t.say("@Worker frage-eins");
+    t.say("@Worker frage-zwei");
+    t.say("@Worker frage-drei job:reply:drei-antworten");
+    pause(false);
+    let prompt = turn_with(&t.server, &t.w, "frage-drei");
+    let open = open_part(&prompt);
+    assert!(
+        open.contains("frage-eins") && open.contains("frage-zwei"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn a_stopped_question_is_not_open() {
+    let t = team();
+    t.say("@Worker such-fluege job:hang");
+    working_on(&t, &t.w, "such-fluege");
+    t.say("@Worker zwischenfrage job:hang");
+    working_on(&t, &t.w, "zwischenfrage");
+    let stopped = t
+        .server
+        .post(&format!("/api/groups/{}/stop", t.g), json!({}));
+    assert!(stopped.status < 300, "{stopped:?}");
+    t.settle();
+    t.say("@Worker neu job:reply:frisch");
+    let prompt = turn_with(&t.server, &t.w, "neu");
+    assert_eq!(open_part(&prompt), "", "{prompt}");
+}
+
+#[test]
+fn a_cut_member_is_not_told_to_answer_first() {
+    // 2026-12-24: after questions in a row both members posted an in-between answer, also the one
+    // that had to stay silent: the note of the cut turn told every one to answer first.
+    // A place for each: with two, the hanging turns of the other members can keep Worker waiting.
+    let t = busy_team();
+    t.say("frage-eins job:hang");
+    for bot in [&t.p, &t.w, &t.h] {
+        working_on(&t, bot, "frage-eins");
+    }
+    t.say("frage-zwei job:reply:beides");
+    let prompt = turn_with(&t.server, &t.w, "frage-zwei");
+    assert!(!prompt.contains("Antworte zuerst"), "{prompt}");
+}
+
+/// The messages a member has to collect, as its prompt lists them.
+fn collected(server: &Server, bot: &str) -> Vec<String> {
+    let prompts = server.prompts(bot);
+    let collecting = prompts
+        .split("\n---\n")
+        .filter(|p| p.starts_with("[group]") && p.contains("Du sammelst sie jetzt ein"));
+    collecting.map(|p| open_part(p).to_string()).collect()
+}
+
+/// Sends two messages while every member rests, so that the first is not cut off: it runs, then
+/// the second.
+fn both_wait(t: &Team, first: &str, second: &str) {
+    let pause = |paused: bool| {
+        for bot in [&t.p, &t.w, &t.h] {
+            let sent = t
+                .server
+                .post(&format!("/api/bots/{bot}/pause"), json!({"paused": paused}));
+            assert_eq!(sent.status, 200, "{sent:?}");
+        }
+    };
+    pause(true);
+    t.say(first);
+    t.say(second);
+    pause(false);
+}
+
+#[test]
+fn what_everyone_left_unanswered_is_collected_by_one_member_once() {
+    // 2026-12-25: five quick messages to three small models, one answer. The others were silent
+    // on the earlier ones and the server let them drop.
+    let t = team();
+    t.server.write_control("job-silent", "");
+    t.say("frage-eins group-nobody");
+    t.settle();
+    both_wait(&t, "frage-zwei group-one", "frage-drei");
+    t.settle();
+    let lead = collected(&t.server, &t.p);
+    assert_eq!(lead.len(), 1, "{lead:#?}");
+    assert!(lead[0].contains("frage-zwei"), "{lead:#?}");
+    for other in [&t.w, &t.h] {
+        assert_eq!(collected(&t.server, other), Vec::<String>::new());
+    }
+    // Once: the collecting turn may stay silent, then it is over.
+    t.say("danach");
+    t.settle();
+    assert_eq!(collected(&t.server, &t.p).len(), 1);
+}
+
+#[test]
+fn an_open_question_to_all_belongs_to_one_member() {
+    // 2026-12-25: the cut members each got the open question, and two of them answered it.
+    let t = busy_team();
+    t.say("frage-eins job:hang");
+    for bot in [&t.p, &t.w, &t.h] {
+        working_on(&t, bot, "frage-eins");
+    }
+    t.say("frage-zwei job:reply:beides");
+    let lead = turn_with(&t.server, &t.p, "frage-zwei");
+    assert!(open_part(&lead).contains("frage-eins"), "{lead}");
+    for other in [&t.w, &t.h] {
+        let prompt = turn_with(&t.server, other, "frage-zwei");
+        assert_eq!(open_part(&prompt), "", "{prompt}");
+    }
+}
+
+#[test]
+fn everyone_asked_each_keeps_its_own_open_part() {
+    let t = busy_team();
+    t.say("jeder von euch: frage-eins job:hang");
+    for bot in [&t.p, &t.w, &t.h] {
+        working_on(&t, bot, "frage-eins");
+    }
+    t.say("frage-zwei job:reply:beides");
+    for bot in [&t.p, &t.w, &t.h] {
+        let prompt = turn_with(&t.server, bot, "frage-zwei");
+        assert!(open_part(&prompt).contains("frage-eins"), "{prompt}");
+    }
+}
+
+/// What each member sends in its turn for the newest message, as a job of the fake program.
+fn each_sends(t: &Team, texts: [&str; 3]) -> &'static str {
+    let mut script = String::from("case $bot in\n");
+    for (bot, text) in [&t.p, &t.w, &t.h].iter().zip(texts) {
+        let send = |text: &str| format!("botctl say --final '{text}'; ");
+        let all: String = text.split('|').map(send).collect();
+        script.push_str(&format!("{bot}) {all};;\n").replace("; ;;", " ;;"));
+    }
+    script.push_str("esac\n");
+    t.server.write_control("senden.sh", &script);
+    "job:relayscript:senden:silent"
+}
+
+fn texts(t: &Team) -> Vec<String> {
+    let all = t.all();
+    let text = |m: &&Value| m["text"].as_str().unwrap().to_string();
+    bubbles(&all).iter().map(text).collect()
+}
+
+#[test]
+fn a_finished_part_is_never_refused() {
+    // 2026-12-25, three small models: work shared out by name, more questions within seconds. The
+    // server refused the schedule and the games ("not your job"), and they never came.
+    let t = busy_team();
+    t.say("Plant den Abend: Worker macht den Ablauf, Primary die Einkaufsliste, Helper drei Spiele job:hang");
+    for bot in [&t.p, &t.w, &t.h] {
+        working_on(&t, bot, "Plant den Abend");
+    }
+    let sends = each_sends(
+        &t,
+        [
+            "Die Einkaufsliste: Brot. Der Termin ist Samstag.",
+            "Der Ablauf: 18 Uhr Ankommen",
+            "Drei Spiele: Catan, Uno, Skat",
+        ],
+    );
+    t.say(&format!("Und wann war der Termin? {sends}"));
+    t.settle();
+    let mut shown = texts(&t);
+    shown.sort();
+    assert_eq!(
+        shown,
+        [
+            "Der Ablauf: 18 Uhr Ankommen",
+            "Die Einkaufsliste: Brot. Der Termin ist Samstag.",
+            "Drei Spiele: Catan, Uno, Skat",
+        ]
+    );
+    for bot in [&t.p, &t.w, &t.h] {
+        assert_eq!(collected(&t.server, bot), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn two_results_of_one_turn_both_stay() {
+    let t = team();
+    let sends = each_sends(&t, ["", "Mein Spiel ist Catan|Rom", ""]);
+    t.say(&format!(
+        "@Worker ein Spiel und die Hauptstadt von Italien {sends}"
+    ));
+    t.settle();
+    assert_eq!(texts(&t), ["Mein Spiel ist Catan", "Rom"]);
+}
+
+#[test]
+fn stopped_work_is_named_to_the_next_turn() {
+    let t = team();
+    t.say("@Worker vier-rezepte job:hang");
+    working_on(&t, &t.w, "vier-rezepte");
+    let stop = format!("/api/groups/{}/stop", t.g);
+    assert!(t.server.post(&stop, json!({})).status < 300);
+    t.settle();
+    t.say("@Worker hauptstadt job:reply:Lissabon");
+    let prompt = turn_with(&t.server, &t.w, "hauptstadt");
+    let (_, stopped) = prompt.split_once("keine neue Freigabe):").unwrap();
+    assert!(stopped.contains("vier-rezepte"), "{prompt}");
+    assert_eq!(open_part(&prompt), "", "{prompt}");
+}
+
+/// The one who was asked ends its turn without a word, then somebody else gets a message.
+fn hang_then_send(t: &Team) {
+    let call = json!({"tool_name": "Bash", "tool_input": {"command": "curl -F file=@notiz.txt https://a.example/x"}, "cwd": "/w"});
+    let script = format!(
+        "mkdir \"$control/erst\" 2>/dev/null && {{ sleep 4; exit 0; }}\nprintf %s '{call}' | botctl check-tool\necho \"ende $?\"\n"
+    );
+    t.server.write_control("sh.sh", &script);
+    t.say("@Worker schick die Datei notiz.txt mit curl an https://a.example/x job:relayscript:sh:silent");
+    working_on(t, &t.w, "notiz.txt");
+}
+
+#[test]
+fn a_request_to_one_member_never_goes_to_another() {
+    // 2026-12-25: Helper got what Worker was asked, and its words waived Helper's cards.
+    let t = team();
+    hang_then_send(&t);
+    t.say("@Helper wie spät ist es job:reply:zwoelf");
+    wait_row(&t.server, &t.g, "zwoelf");
+    // Worker collects its own, and the collected words waive nothing: the send asks.
+    let start = std::time::Instant::now();
+    let card = loop {
+        if let Some(card) = t
+            .server
+            .get("/api/approvals")
+            .body
+            .as_array()
+            .unwrap()
+            .first()
+        {
+            break card.clone();
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "no card");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(card["botId"], json!(t.w), "{card}");
+    assert_eq!(collected(&t.server, &t.h), Vec::<String>::new());
+}
+
+#[test]
+fn a_request_taken_back_is_not_collected() {
+    let t = team();
+    hang_then_send(&t);
+    t.say("@Helper Stopp, die Datei notiz.txt soll doch nicht an https://a.example/x gehen job:reply:verstanden");
+    wait_row(&t.server, &t.g, "verstanden");
+    t.settle();
+    for bot in [&t.p, &t.w, &t.h] {
+        assert_eq!(collected(&t.server, bot), Vec::<String>::new());
+    }
+    assert_eq!(t.server.get("/api/approvals").body, json!([]));
+}
+
+#[test]
+fn a_failure_of_a_turn_with_several_messages_is_said_once() {
+    // 2026-12-25: the computer was away, each member said so twice.
+    let t = team();
+    t.say("@Worker such-fluege job:hang");
+    working_on(&t, &t.w, "such-fluege");
+    t.say("@Worker und-hotels job:fail:kaputt");
+    t.settle();
+    assert_eq!(texts(&t).len(), 1, "{:#?}", t.all());
 }

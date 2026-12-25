@@ -100,6 +100,8 @@ enum Mark<'a> {
     Login,
     /// One single answer, by the name of its folder: several run side by side
     Oneshot(&'a str),
+    /// One run of a check script, on top of the run of its Orbi
+    Check(&'a str),
     /// Everything this server started
     All,
     /// Allowed in no profile: a process that may look it up is not locked in by OrbitBot.
@@ -295,7 +297,8 @@ impl Seatbelt {
             || too_long(&tmp.join("0123456789abcdef"), TMP_PATH)
         {
             return Err(format!(
-                "Der Ordner von OrbitBot hat einen zu langen Namen: {}",
+                "{}: {}",
+                crate::errors::PATH_TOO_LONG,
                 data.display()
             ));
         }
@@ -309,6 +312,7 @@ impl Seatbelt {
             Mark::Browser(bot) => format!("orbitbot.{id}.browser.{bot}"),
             Mark::Login => format!("orbitbot.{id}.login"),
             Mark::Oneshot(name) => format!("orbitbot.{id}.oneshot.{name}"),
+            Mark::Check(name) => format!("orbitbot.{id}.check.{name}"),
             Mark::All => format!("orbitbot.{id}.all"),
             Mark::Nobody => format!("orbitbot.{id}.nobody"),
         }
@@ -604,6 +608,23 @@ impl Seatbelt {
         Ok(())
     }
 
+    /// The sandbox of a run or a command of the Orbi.
+    fn orbi_sandbox(&self, bot: &str, env: &[(String, String)]) -> Result<Sandbox, String> {
+        let ports = self.ports(bot)?; // checks the id
+        self.watch(bot)?;
+        let (own, tmp) = (self.roots.orbi(bot), self.roots.tmp.join(bot));
+        let mut sandbox = self.sandbox(ORBI, &own, &tmp, Mark::Run(bot));
+        sandbox.home = own.join("home");
+        sandbox.fixed.extend(FOLDERS.map(|folder| own.join(folder)));
+        sandbox.param("RUN", &own.join("run"));
+        sandbox.param("MEMORY", &own.join("MEMORY.md"));
+        sandbox.rules.push_str(&port_rules(ports));
+        sandbox.param("API_SOCKET", &self.roots.api_socket());
+        self.claude_login(&mut sandbox, CLAUDE_READ, env)?;
+        self.claude_key(&mut sandbox, env)?;
+        Ok(sandbox)
+    }
+
     /// The processes that run in a sandbox with one of `marks`.
     fn pids(&self, marks: &[Mark<'_>]) -> Result<Vec<i32>, String> {
         self.finder(marks)?.pids()
@@ -626,21 +647,7 @@ impl Jail for Seatbelt {
     ) -> Result<Command, String> {
         self.check()?;
         let sandbox = match (profile, bot) {
-            (Profile::Orbi, Some(bot)) => {
-                let ports = self.ports(bot)?; // checks the id
-                self.watch(bot)?;
-                let (own, tmp) = (self.roots.orbi(bot), self.roots.tmp.join(bot));
-                let mut sandbox = self.sandbox(ORBI, &own, &tmp, Mark::Run(bot));
-                sandbox.home = own.join("home");
-                sandbox.fixed.extend(FOLDERS.map(|folder| own.join(folder)));
-                sandbox.param("RUN", &own.join("run"));
-                sandbox.param("MEMORY", &own.join("MEMORY.md"));
-                sandbox.rules.push_str(&port_rules(ports));
-                sandbox.param("API_SOCKET", &self.roots.api_socket());
-                self.claude_login(&mut sandbox, CLAUDE_READ, env)?;
-                self.claude_key(&mut sandbox, env)?;
-                sandbox
-            }
+            (Profile::Orbi, Some(bot)) => self.orbi_sandbox(bot, env)?,
             (Profile::Login { home }, None) => {
                 let home = self.login_home(home)?;
                 if home.starts_with(self.roots.data.join("bots")) {
@@ -675,6 +682,28 @@ impl Jail for Seatbelt {
             _ => return Err("this program needs an Orbi, or must not have one".into()),
         };
         self.start(sandbox, bin, args, env)
+    }
+
+    fn check_command(
+        &self,
+        bot: &str,
+        name: &str,
+        bin: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> Result<Command, String> {
+        self.check()?;
+        let mut sandbox = self.orbi_sandbox(bot, env)?;
+        // A name of our own (hexadecimal): it goes into the rules as it is.
+        let mark = self.mark(Mark::Check(name));
+        sandbox
+            .rules
+            .push_str(&format!("(allow mach-lookup (global-name \"{mark}\"))\n"));
+        self.start(sandbox, bin, args, env)
+    }
+
+    fn end_check(&self, name: &str) -> Result<(), String> {
+        self.end(&[Mark::Check(name)], Duration::ZERO)
     }
 
     fn prepare(&self, bot: &str) -> Result<(), String> {

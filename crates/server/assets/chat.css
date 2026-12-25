@@ -2,7 +2,7 @@
    Numbers come from the Figma JSON; colours are Figma variables only. The Orbi colour of the
    open chat is set as data-color on #chatView and maps to --bubble-bg / --on-bubble below. */
 
-.chat-view { --link-accent: var(--orbi-pink-akzent); --col: clamp(960px, 56vw, 1120px); --bubble: clamp(562px, 34vw, 680px); position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; --bubble-bg: var(--orbi-pink-blase); --on-bubble: var(--orbi-pink-auf-blase); }
+.chat-view { --link-accent: var(--orbi-pink-akzent); --col: var(--chat-column); --bubble: var(--chat-bubble); position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; --bubble-bg: var(--orbi-pink-blase); --on-bubble: var(--orbi-pink-auf-blase); }
 .chat-view[data-color="pink"] { --bubble-bg: var(--orbi-pink-blase); --on-bubble: var(--orbi-pink-auf-blase); --link-accent: var(--orbi-pink-akzent); }
 .chat-view[data-color="blau"] { --bubble-bg: var(--orbi-blau-blase); --on-bubble: var(--orbi-blau-auf-blase); --link-accent: var(--orbi-blau-akzent); }
 .chat-view[data-color="gruen"] { --bubble-bg: var(--orbi-gruen-blase); --on-bubble: var(--orbi-gruen-auf-blase); --link-accent: var(--orbi-gruen-akzent); }
@@ -21,20 +21,23 @@
 /* Group chats: own bubble "Blase Ich (Gruppe)" = orbi/weiss/blase, send button = text/primaer. */
 .chat-view[data-group] { --bubble-bg: var(--orbi-weiss-blase); --on-bubble: var(--orbi-weiss-auf-blase); --link-accent: var(--accent-app); } /* a group has no single Orbi colour: links take the app blue */
 
-/* ------------------------------------------------------------------ Kopfleiste (60 px, pill at y 15) */
-.chat-top { height: 60px; padding: 10px 12px 0; }
+/* ------------------------------------------------------------------ Kopfleiste */
+.chat-top { height: calc(15 * var(--spacing)); padding: 0 var(--abstand-12); }
 .chat-top .identity {
-  top: 15px; height: 40px; max-width: min(52%, 360px); gap: 8px; padding: 0 16px 0 6px;
+  top: calc(2.5 * var(--spacing)); height: var(--groesse-kopf-pille); max-width: min(52%, 360px); gap: 8px; padding: 0 16px 0 6px;
   background: none; border: 0; border-radius: var(--radius-voll); isolation: isolate;
   transition: transform var(--orbit-dur) var(--orbit-ease);
 }
 .chat-top .identity:before {
   content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit;
-  background: var(--flaeche-flaeche); box-shadow: inset 0 0 0 1px var(--linie-fein);
+  background: var(--flaeche-erhoeht); box-shadow: inset 0 0 0 var(--border-width) var(--linie-stark);
   transition: right var(--orbit-dur-gleiten) var(--orbit-ease-out), background-color var(--orbit-dur) var(--orbit-ease), box-shadow var(--orbit-dur) var(--orbit-ease);
 }
 .chat-top .identity:hover { background: none; }
 .chat-top .identity:hover:before, .chat-top .identity[aria-expanded="true"]:before { background: var(--zustand-hover); box-shadow: inset 0 0 0 1px var(--linie-stark); }
+/* The round menu button floats like the name pill: opaque, so a card scrolled under it does not show through. */
+.chat-top .round.glass { background: var(--flaeche-erhoeht); box-shadow: inset 0 0 0 var(--border-width) var(--linie-stark); }
+.chat-top .round.glass:hover { background: var(--zustand-ausgewaehlt-hover); }
 /* Old Orbit app KopfPille: on hover the pill grows 24 px to the right and a small chevron slides in
    from behind the name (fill 340 ms, chevron 260 ms after 60 ms, same curve, so it reads as one move). */
 .chat-top .identity:hover:before, .chat-top .identity:focus-visible:before { right: -24px; }
@@ -48,7 +51,7 @@
 .chat-top .identity:active { transform: translateX(-50%) scale(.98); }
 .chat-top .identity .orbi { flex: none; }
 .chat-top .identity-copy { display: flex; align-items: center; height: 28px; }
-.chat-top .identity-copy b { font: var(--t-chat-betont); letter-spacing: var(--ls); color: var(--text-primaer); line-height: 28px; }
+.chat-top .identity-copy b { font: var(--t-text); letter-spacing: var(--ls); color: var(--text-primaer); line-height: 28px; }
 
 /* ------------------------------------------------------------------ Verlauf */
 #chatFeed {
@@ -61,7 +64,7 @@
 #chatFeed::-webkit-scrollbar-thumb { background-color: transparent; }
 #chatFeed.scrolling { scrollbar-color: var(--linie-stark) transparent; }
 #chatFeed.scrolling::-webkit-scrollbar-thumb { background-color: var(--linie-stark); }
-#chatColumn { position: relative; width: 100%; max-width: var(--col); margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+#chatColumn { position: relative; width: 100%; max-width: var(--col); margin: 0 auto; display: flex; flex-direction: column; gap: var(--abstand-16); }
 /* Files dragged over the feed (core/drop-zone.js bindFileDrop sets data-drop-target): the HeroUI drop zone's drag-over look. */
 .chat-view:has(> #chatFeed[data-drop-target="true"], > #chatComposer[data-drop-target="true"])::after {
   content: attr(data-drop-label); position: absolute; inset: 64px 16px 16px; z-index: 8; display: grid; place-items: center;
@@ -81,7 +84,7 @@
 .chat-entry-in { animation: orbit-up var(--orbit-dur-slow) var(--orbit-ease-out) both; }
 
 .chat-bubble {
-  position: relative; display: flex; flex-direction: column; gap: 6px; max-width: 100%; min-width: 0; padding: 7px 12px;
+  position: relative; display: flex; flex-direction: column; gap: 6px; max-width: 100%; min-width: 0; padding: var(--abstand-8) calc(3.5 * var(--spacing));
   border-radius: var(--radius-blase); font: var(--t-chat); letter-spacing: var(--ls); overflow-wrap: anywhere;
   background: var(--flaeche-orbi-blase); color: var(--text-primaer);
 }
@@ -216,7 +219,7 @@
    menu. Hidden it is only transparent, not invisible: Tab from the bubble blurs the bubble before the button takes the
    focus, and an invisible button could not take it (reduced motion leaves no transition delay to bridge that). The
    padding on the bubble's side bridges the gap, so the pointer can move over to it. A run narrower than the widest
-   bubble plus the bar (narrow window) puts it on the bubble's top corner instead, with 32 px buttons for a finger,
+   bubble (560 px) plus the bar (92 px), or an entry as wide as the run (a lone table), puts it on the bubble's top corner instead, with 32 px buttons for a finger,
    growing into the free side when the bubble is narrower than the bar (one emoji), so it never leaves the column. */
 .chat-run { container-type: inline-size; }
 .chat-hover {
@@ -229,11 +232,12 @@
 .chat-hover .button:is(:hover, [aria-expanded="true"]) { color: var(--text-primaer); }
 @media (hover: hover) { .chat-entry:hover > .chat-hover { opacity: 1; pointer-events: auto; } }
 .chat-entry:has(:focus-visible) > .chat-hover, .chat-hover[data-open] { opacity: 1; pointer-events: auto; }
-@container (width < 800px) {
+@container (width < 720px) {
   .chat-hover { --hover-w: 100px; /* three 32 px buttons and the padding */ top: -24px; left: max(0px, calc(100% - var(--hover-w) - 8px)); right: auto; padding: 2px; transform: none; border-radius: var(--radius-zeile); background: var(--flaeche-erhoeht); box-shadow: var(--schatten-menue); }
   .from-user .chat-hover { left: auto; right: max(0px, calc(100% - var(--hover-w) - 8px)); padding: 2px; }
   .chat-hover .button { width: 32px; height: 32px; }
 }
+.chat-entry:has(> .chat-bubble.bot .markdown > .markdown__block:only-child > [data-slot="markdown-table"]) > .chat-hover { top: -24px; left: auto; right: var(--abstand-8); padding: 2px; transform: none; border-radius: var(--radius-zeile); background: var(--flaeche-erhoeht); box-shadow: var(--schatten-menue); }
 /* A message that did not go out: a small card under it with what went wrong and the ways on. */
 .chat-status-line { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 12px; width: fit-content; max-width: 100%; padding: 8px 12px; border-radius: var(--radius-karte); background: var(--flaeche-erhoeht); box-shadow: inset 0 0 0 1px var(--linie-fein); color: var(--status-gefahr-text); font: var(--t-klein); letter-spacing: var(--ls); }
 .chat-status-line span { flex-basis: 100%; text-align: end; overflow-wrap: anywhere; }
@@ -248,6 +252,8 @@
 .chat-system i svg { width: 12px; height: 12px; }
 .chat-system em { min-width: 0; overflow: hidden; font-style: normal; text-overflow: ellipsis; white-space: nowrap; }
 .chat-system b { font-weight: 500; letter-spacing: 0; color: var(--text-primaer); }
+/* What a status line of the server says is read whole (a price watch: article, shop, price, limit). */
+.chat-system.wrap em { overflow: visible; white-space: normal; overflow-wrap: anywhere; text-align: center; }
 
 /* Live-Zeile: only one short sentence of what the Orbi does right now. */
 .chat-live { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 4px; color: var(--text-sekundaer); font: var(--t-chat); letter-spacing: var(--ls); }
@@ -388,6 +394,7 @@ textarea.chat-field { height: auto; min-height: 96px; padding: 10px 12px; line-h
 .chat-channel.alone { color: var(--text-primaer); font: var(--t-chat-betont); letter-spacing: var(--ls); }
 .chat-subject { flex: none; width: 100%; height: 24px; padding: 0; background: none; box-shadow: none; border-radius: 0; font: var(--t-chat-betont); letter-spacing: var(--ls); }
 b.chat-subject { height: auto; overflow-wrap: anywhere; }
+input.chat-subject:not(:focus) { text-overflow: ellipsis; } /* a long subject ends in …, not in half a letter */
 .chat-subject:focus { box-shadow: none; }
 .chat-subject:focus-visible { box-shadow: 0 2px 0 var(--fokus-eingabe); } /* an underline: the subject has no box */
 .chat-reply-quote { margin: 0; padding-left: 10px; border-left: 2px solid var(--linie-bedienelement); color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -438,9 +445,9 @@ b.chat-subject { height: auto; overflow-wrap: anywhere; }
 .chat-load-more:hover { color: var(--text-primaer); }
 
 /* ------------------------------------------------------------------ Eingabe (01_01, 02.11, 02.15) */
-.chat-composer { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; padding: 0 24px 20px; pointer-events: none; }
+.chat-composer { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; padding: 0 var(--abstand-16) var(--abstand-16); pointer-events: none; }
 .chat-composer > * { pointer-events: auto; }
-.chat-composer-inner { position: relative; display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: var(--col); margin: 0 auto; }
+.chat-composer-inner { position: relative; display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: calc(var(--col) + var(--abstand-16)); margin: 0 auto; }
 /* A paused Orbi: a small button above the bar. */
 .chat-paused { display: flex; justify-content: center; }
 .chat-paused:empty { display: none; }
@@ -462,9 +469,9 @@ b.chat-subject { height: auto; overflow-wrap: anywhere; }
 /* The input bar, calm: a pill only a touch lighter than the chat, a faint hairline instead of a border,
    quiet + and mic (no discs until hover) and a soft accent send button that fills once there is something to send. */
 .chat-bar {
-  --input-surface: color-mix(in srgb, var(--flaeche-hintergrund), #fff 4%);
-  --input-line: color-mix(in srgb, var(--text-primaer) 9%, transparent);
-  position: relative; display: flex; flex-direction: column; gap: 6px; min-height: 52px; padding: 7px; border: 1px solid var(--input-line); border-radius: 26px;
+  --input-surface: var(--flaeche-erhoeht);
+  --input-line: var(--field-border);
+  position: relative; display: flex; flex-direction: column; gap: 6px; min-height: calc(11 * var(--spacing)); padding: calc(var(--abstand-8) - var(--border-width)); border: var(--border-width) solid var(--input-line); border-radius: var(--radius-xxxl);
   background: var(--input-surface);
   transition: border-color var(--orbit-dur) var(--orbit-ease), background-color var(--orbit-dur-slow) var(--orbit-ease);
 }
@@ -477,7 +484,7 @@ b.chat-subject { height: auto; overflow-wrap: anywhere; }
 .chat-bar-row.stacked > #chatAttach:has(+ #chatMode[hidden]), .chat-bar-row.stacked > #chatMode { margin-right: auto; }
 /* The text field with a pill layer behind it: both share font, padding and wrapping so the pill sits exactly under the words. */
 .chat-input-field { position: relative; display: flex; flex: 1; min-width: 0; }
-.chat-marked, #chatInput { padding: 8px 4px; font: var(--t-chat); letter-spacing: var(--ls); }
+.chat-marked, #chatInput { padding: var(--abstand-4); font: var(--t-text); letter-spacing: var(--ls); }
 .chat-marked {
   position: absolute; inset: 0; overflow: hidden; color: var(--text-primaer); pointer-events: none;
   white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
@@ -488,12 +495,13 @@ b.chat-subject { height: auto; overflow-wrap: anywhere; }
 .chat-at .orbi { position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; translate: -50% -50%; }
 .chat-at .orbi svg { width: 14px; height: 14px; }
 #chatInput { scrollbar-width: none; }
-#chatInput { flex: 1; min-width: 0; height: 36px; max-height: 180px; padding: 8px 4px; color: transparent; /* the text shows in .chat-marked */ font: var(--t-chat); letter-spacing: var(--ls); overflow: auto; caret-color: var(--text-primaer); resize: none; transition: opacity var(--orbit-dur-slow) var(--orbit-ease); }
+#chatInput { flex: 1; min-width: 0; height: var(--chat-control); max-height: 180px; color: transparent; /* the text shows in .chat-marked */ overflow: auto; caret-color: var(--text-primaer); resize: none; transition: opacity var(--orbit-dur-slow) var(--orbit-ease); }
 #chatInput:focus-visible { outline: 0; }
 #chatInput::placeholder { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; color: var(--text-tertiaer); opacity: 1; transition: opacity var(--orbit-dur) var(--orbit-ease); }
-.chat-bar .chat-round { position: relative; display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 50%; color: var(--text-sekundaer); transition: background-color var(--orbit-dur) var(--orbit-ease), color var(--orbit-dur) var(--orbit-ease), opacity var(--orbit-dur) var(--orbit-ease), transform var(--orbit-dur) var(--orbit-ease); }
+.chat-bar .chat-round { position: relative; display: grid; place-items: center; width: var(--chat-control); height: var(--chat-control); flex: none; border-radius: 50%; color: var(--text-sekundaer); transition: background-color var(--orbit-dur) var(--orbit-ease), color var(--orbit-dur) var(--orbit-ease), opacity var(--orbit-dur) var(--orbit-ease), transform var(--orbit-dur) var(--orbit-ease); }
 .chat-bar .chat-round[hidden] { display: none; }
-.chat-bar .chat-round svg { width: 18px; height: 18px; }
+.chat-bar .chat-round svg { width: var(--groesse-symbol-mittel); height: var(--groesse-symbol-mittel); }
+.chat-bar .chat-round::before { content: ""; position: absolute; inset: calc(-.5 * var(--spacing)); }
 .chat-bar .chat-round:active:not(:disabled) { transform: scale(.92); }
 .chat-bar #chatAttach, .chat-bar #chatMic { background: transparent; color: var(--text-tertiaer); }
 .chat-bar #chatMode { background: transparent; color: var(--warning); }
@@ -514,20 +522,28 @@ b.chat-subject { height: auto; overflow-wrap: anywhere; }
 .chat-bar #chatSend > .ico-stop svg { width: 14px; height: 14px; fill: currentColor; }
 .chat-view[data-group] .chat-bar { --bubble-bg: var(--text-primaer); --on-bubble: var(--flaeche-hintergrund); }
 
+/* A finger needs 32 px: phones keep the bar's controls that large (28 px with a mouse). */
+@media (pointer: coarse), (max-width: 500px) {
+  .chat-view { --chat-control: calc(8 * var(--spacing)); }
+  .chat-marked, #chatInput { padding-block: calc(1.5 * var(--spacing)); }
+  .chat-bar .chat-round::before { content: none; }
+}
+
 /* @-Markieren (02.12) */
 .chat-mentions {
-  position: absolute; left: 8px; bottom: calc(100% + 8px); z-index: 12; width: 240px; max-height: 300px; overflow: auto; padding: 6px;
-  background: var(--overlay); border-radius: calc(var(--radius) * 2); box-shadow: var(--overlay-shadow);
+  position: absolute; left: 8px; bottom: calc(100% + 8px); z-index: 12; width: 240px; max-height: 300px; overflow: auto; padding: var(--menu-padding); scroll-padding-block: var(--menu-row-height) var(--menu-padding);
+  background: var(--overlay); border-radius: var(--menu-radius); box-shadow: var(--overlay-shadow);
 }
 .chat-mentions > small { display: block; padding: 6px 8px 4px; color: var(--muted); font: var(--font-weight-medium) var(--text-xs)/var(--text-xs--line-height) var(--font); letter-spacing: var(--ls); }
-.chat-mentions > button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 8px; border-radius: calc(var(--radius) * 2 - 6px); color: var(--foreground); font: var(--t-text); text-align: left; }
+.chat-mentions > button + button { margin-top: var(--menu-row-gap); }
+.chat-mentions > button { display: flex; align-items: center; gap: var(--menu-icon-gap); width: 100%; min-height: var(--menu-row-height); padding: var(--menu-row-padding); border-radius: var(--menu-row-radius); color: var(--foreground); font: var(--t-text); text-align: left; }
 .chat-mentions > button .orbi, .chat-mentions > button .orbi svg { width: 18px; height: 18px; }
 .chat-mentions > button img { width: 18px; height: 18px; object-fit: contain; }
 .chat-mentions > button:hover, .chat-mentions > button.on { background: var(--default); }
 .chat-mentions > span { display: block; padding: 8px; color: var(--text-sekundaer); font: var(--t-klein); }
 
 /* ------------------------------------------------------------------ Model display (left of the microphone): [logo Name | Stufe] */
-.chat-bar .chat-model { display: flex; align-items: center; gap: 6px; height: 36px; max-width: 300px; padding: 0 10px 0 8px; border-radius: var(--radius-voll); background: transparent; color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls); transition: color var(--orbit-dur) var(--orbit-ease), background-color var(--orbit-dur) var(--orbit-ease); }
+.chat-bar .chat-model { display: flex; align-items: center; gap: var(--spacing); height: var(--chat-control); max-width: 300px; padding: 0 10px 0 8px; border-radius: var(--radius-voll); background: transparent; color: var(--text-sekundaer); font: var(--t-text); letter-spacing: var(--ls); transition: color var(--orbit-dur) var(--orbit-ease), background-color var(--orbit-dur) var(--orbit-ease); }
 .chat-bar .chat-model[hidden] { display: none; }
 .chat-bar .chat-model > svg { flex: none; width: 18px; height: 18px; }
 .chat-bar .chat-model > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -147,7 +147,7 @@ function questionHtml(card, state, question, index, id) {
   const custom = question.allowCustom
     ? `<input class="batch-card__custom" type="text" data-bc="custom" data-question="${index}" data-keep="batch:${id}:${index}" maxlength="10000" autocomplete="off" aria-labelledby="${titleId}" placeholder="${esc(options.length ? t('Etwas anderes …', 'Something else…') : t('Deine Antwort …', 'Your answer…'))}" value="${esc(answer.custom)}"${state.sending ? ' disabled' : ''}>` : '';
   const need = question.allowSkip === false ? `<span class="batch-card__need">${t('Pflicht', 'Required')}</span>` : '';
-  return `<li class="batch-card__question"><p class="batch-card__ask" id="${titleId}">${esc(question.question)}${need}</p>`
+  return `<li class="batch-card__question"><p class="batch-card__ask" id="${titleId}">${esc(question.question)}${need ? ` ${need}` : ''}</p>`
     + (choices ? `<div class="batch-card__choices"${described ? ' data-stacked' : ''} role="${question.multi ? 'group' : 'radiogroup'}" aria-labelledby="${titleId}">${choices}</div>` : '')
     + `${custom}</li>`;
 }

@@ -116,7 +116,9 @@ function hotelsAct({ card, d, page, ask, host }) {
 const DOT = '<i class="blk-dot" aria-hidden="true"></i>';
 /** Open or closed now: from the opening hours when they can be read, else what the Orbi said. */
 function stateOf(p) {
-  const now = openNow(weekHours(p.opening_hours), p.countrycode);
+  const now = openNow(weekHours(p.opening_hours), p.countrycode, undefined, p.opening_hours);
+  // A holiday the source treats differently: no claim, also not the Orbi's.
+  if (now?.open === null) return null;
   if (now) return { open: now.open, word: now.open ? t('Geöffnet', 'Open') : t('Geschlossen', 'Closed'), more: now.text };
   return p.open == null ? null : { open: p.open, word: p.open ? t('Geöffnet', 'Open') : t('Geschlossen', 'Closed'), more: p.hours || '' };
 }

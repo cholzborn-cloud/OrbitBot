@@ -138,7 +138,46 @@ fn bright_sky(
             ("last_date", last.to_string()),
         ]),
     )?;
+    // On a mountain Bright Sky fills a missing reading from a valley station (2026-12-24: 4° on the
+    // Zugspitze, measured in Garmisch). Open-Meteo computes for the height of the place.
+    if other_height(&current, &hourly) {
+        return open_meteo(client, city, lat, lon, days);
+    }
     bright_sky_block(city, &current, &hourly, days).ok_or(WeatherError::Unavailable)
+}
+
+/// Metres between two stations from which their temperatures are not the same place's.
+const HEIGHT_GAP: f64 = 300.0;
+
+/// Whether the current temperature and the forecast of the same hour come from stations at clearly
+/// different heights. Without heights nothing is known against the reading.
+fn other_height(current: &Value, hourly: &Value) -> bool {
+    let height = |answer: &Value, reading: &Value| {
+        let id = reading["fallback_source_ids"]["temperature"]
+            .as_i64()
+            .or_else(|| reading["source_id"].as_i64())?;
+        answer["sources"]
+            .as_array()?
+            .iter()
+            .find(|source| source["id"].as_i64() == Some(id))?["height"]
+            .as_f64()
+    };
+    let now = &current["weather"];
+    let Some(hour) = now["timestamp"].as_str().and_then(|stamp| stamp.get(..13)) else {
+        return false;
+    };
+    let same_hour = hourly["weather"].as_array().and_then(|hours| {
+        hours
+            .iter()
+            .find(|h| h["timestamp"].as_str().and_then(|t| t.get(..13)) == Some(hour))
+    });
+    match (
+        height(current, now),
+        same_hour.and_then(|h| height(hourly, h)),
+    ) {
+        (Some(a), Some(b)) => (a - b).abs() > HEIGHT_GAP,
+        _ => false,
+    }
 }
 
 /// Today in Germany: the date of the service's own reading (asked with `tz=Europe/Berlin`, so it
@@ -614,6 +653,24 @@ mod tests {
         // A body without a current reading gives no block.
         assert!(open_meteo_block("X", &json!({}), 3).is_none());
         assert!(bright_sky_block("X", &json!({}), &json!({}), 3).is_none());
+    }
+
+    #[test]
+    fn a_reading_from_the_valley_is_not_the_mountains() {
+        // The stations of 2026-12-24: height of the current temperature, height of the same hour.
+        let apart = |current: f64, hour: f64| {
+            let answer = |height: f64, reading: Value| json!({"weather": reading, "sources": [{"id": 1, "height": 2956.0}, {"id": 2, "height": height}]});
+            let now = json!({"timestamp": "2026-12-24T19:30:00+01:00", "source_id": 1,
+                "fallback_source_ids": {"temperature": 2}});
+            let hours = json!([{"timestamp": "2026-12-24T19:00:00+01:00", "source_id": 2}]);
+            other_height(&answer(current, now), &answer(hour, hours))
+        };
+        assert!(apart(719.0, 2960.0), "Zugspitze from Garmisch");
+        assert!(apart(614.0, 1142.0), "Brocken from Schierke");
+        assert!(apart(885.0, 1710.0), "Füssen against the Tegelberg");
+        assert!(!apart(48.0, 50.0), "Berlin");
+        let (current, hourly) = bright_fixture();
+        assert!(!other_height(&current, &hourly));
     }
 
     #[test]

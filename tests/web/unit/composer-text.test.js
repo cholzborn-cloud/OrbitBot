@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DRAFTS_KEY, joinDictation, loadDrafts, saveDraft } from '../../../crates/server/assets/core/composer-text.js';
+import { DRAFTS_KEY, joinDictation, loadDrafts, pastedFiles, recipientsOf, saveDraft } from '../../../crates/server/assets/core/composer-text.js';
 
 // Unit files share one localStorage, so the draft store is tested with its own small storage.
 const memory = (initial = {}) => {
@@ -68,5 +68,44 @@ describe('draft store', () => {
     const throwing = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('full'); }, removeItem() {} };
     expect(loadDrafts(throwing).size).toBe(0);
     expect(() => saveDraft('bot:a', 'x', throwing)).not.toThrow();
+  });
+});
+
+describe('pastedFiles', () => {
+  const paste = (text, ...names) => ({ files: names.map(name => new File(['x'], name)), getData: type => (type === 'text/plain' ? text : '') });
+  const names = clipboard => pastedFiles(clipboard).map(file => file.name);
+  it('leaves cells of a spreadsheet to the text field, although their picture comes along', () => {
+    expect(names(paste('Miete\t900\nStrom\t80\n', 'image.png'))).toEqual([]);
+  });
+  it('attaches files copied in the Finder, whose text is their name or path', () => {
+    expect(names(paste('Bericht.pdf', 'Bericht.pdf'))).toEqual(['Bericht.pdf']);
+    expect(names(paste('U\u0308bersicht.pdf\r/Users/test/b.png', '\u00dcbersicht.pdf', 'b.png'))).toHaveLength(2);
+    expect(names(paste('file:///Users/test/Mein%20Plan.pdf', 'Mein Plan.pdf'))).toEqual(['Mein Plan.pdf']);
+  });
+  it('attaches a screenshot, and finds nothing in plain text or no clipboard', () => {
+    expect(names(paste('', 'image.png'))).toEqual(['image.png']);
+    expect(names(paste('Hallo'))).toEqual([]);
+    expect(pastedFiles(null)).toEqual([]);
+  });
+});
+
+describe('recipientsOf', () => {
+  it('sends an untouched field back as the list it came from', () => {
+    for (const list of [['"Müller, Hans" <hans@example.com>'], ['Müller, Hans <hans@example.com>', 'a@example.com'], []]) expect(recipientsOf(list.join(', '), list)).toEqual(list);
+  });
+  it('keeps names with a comma whole when something else changes', () => {
+    expect(recipientsOf('"Müller, Hans" <hans@example.com>; b@example.com', [])).toEqual(['"Müller, Hans" <hans@example.com>', 'b@example.com']);
+    expect(recipientsOf('neu@example.com, Müller, Hans (Büro) <hans@example.com>', ['Müller, Hans (Büro) <hans@example.com>'])).toEqual(['neu@example.com', 'Müller, Hans (Büro) <hans@example.com>']);
+  });
+  it('splits an entry that holds several addresses, untouched or not', () => {
+    const known = ['a@example.com, b@example.com'];
+    expect(recipientsOf(known[0], known)).toEqual(['a@example.com', 'b@example.com']);
+    expect(recipientsOf(`${known[0]}, c@example.com`, known)).toEqual(['a@example.com', 'b@example.com', 'c@example.com']);
+    const mixed = ['Müller, Hans <hans@example.com>', 'a@example.com; b@example.com'];
+    expect(recipientsOf(mixed.join(', '), mixed)).toEqual(['Müller, Hans <hans@example.com>', 'a@example.com', 'b@example.com']);
+  });
+  it('splits plain addresses, also after a quote nobody closed', () => {
+    expect(recipientsOf(' a@example.com,, b@example.com ;')).toEqual(['a@example.com', 'b@example.com']);
+    expect(recipientsOf('"a, b@example.com')).toEqual(['"a', 'b@example.com']);
   });
 });

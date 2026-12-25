@@ -163,6 +163,47 @@ pub fn move_dir_in(dir: &Path, from: &Path, id: &str) -> std::io::Result<()> {
     at::rename_between(&at::open_root(src_dir)?, src_name, &to, id)
 }
 
+/// Moves `entry` from the attachments of the Orbi folder `from` to those of `to`, as it is. False
+/// when there is no plain file (or folder) of that name: a link an Orbi put there is never moved.
+pub fn move_plain(from: &Path, to: &Path, entry: &str, folder: bool) -> std::io::Result<bool> {
+    use crate::sandbox::at;
+    use std::os::unix::fs::PermissionsExt;
+    const DIR: &str = "attachments";
+    if !std::fs::symlink_metadata(from.join(DIR)).is_ok_and(|meta| meta.is_dir()) {
+        return Ok(false);
+    }
+    let source = at::open_dir(&at::open_root(&std::fs::canonicalize(from)?)?, DIR)?;
+    let Some((_, listed)) = at::entries(&source)?
+        .into_iter()
+        .find(|(name, _)| name == entry)
+    else {
+        return Ok(false);
+    };
+    let wanted = if folder { at::DT_DIR } else { at::DT_REG };
+    let plain = match at::open(&source, entry, at::O_RDONLY | at::O_NONBLOCK, 0) {
+        Ok(opened) => {
+            let meta = opened.metadata()?;
+            if folder && meta.is_dir() {
+                // A folder nobody may write cannot change its parent.
+                let mode = meta.permissions().mode() | 0o700;
+                opened.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            }
+            if folder {
+                meta.is_dir()
+            } else {
+                meta.is_file()
+            }
+        }
+        // Not to be opened: a link, or a thing without the right to read it.
+        Err(_) => listed == wanted,
+    };
+    if !plain {
+        return Ok(false);
+    }
+    let target = at::open_or_make_dir(&at::open_root(&std::fs::canonicalize(to)?)?, DIR)?;
+    at::rename_between(&source, entry, &target, entry).map(|()| true)
+}
+
 /// Removes the folder `entry` of the attachment folder `dir`, never through a link: it is first
 /// moved with `renameat` into `scratch` (a folder no Orbi can reach) and deleted there.
 pub fn remove_dir_plain(dir: &Path, entry: &str, scratch: &Path) -> std::io::Result<()> {
@@ -245,6 +286,51 @@ pub fn open_plain(path: &Path) -> std::io::Result<std::fs::File> {
         ));
     }
     Ok(file)
+}
+
+/// Rewrites a plain text file in place with what `change` makes of it, if anything, through the
+/// same checks as `open_plain`. In place, since a container has the file itself mounted.
+pub fn change_plain(
+    path: &Path,
+    change: impl FnOnce(&str) -> Option<String>,
+) -> std::io::Result<()> {
+    let mut invalid = false;
+    change_plain_bytes(path, |bytes| match std::str::from_utf8(bytes) {
+        Ok(text) => change(text).map(String::into_bytes),
+        Err(_) => {
+            invalid = true;
+            None
+        }
+    })?;
+    if invalid {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
+/// `change_plain` for a file that may not be whole text.
+pub fn change_plain_bytes(
+    path: &Path,
+    change: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+) -> std::io::Result<()> {
+    use std::io::{Read, Seek};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut text = Vec::new();
+    file.read_to_end(&mut text)?;
+    if let Some(text) = change(&text) {
+        file.rewind()?;
+        file.write_all(&text)?;
+        file.set_len(text.len() as u64)?;
+    }
+    Ok(())
 }
 
 // The std library has no names for these flags and the values differ per platform.
@@ -563,6 +649,33 @@ mod tests {
         std::fs::create_dir_all(bot.join("id4/x")).unwrap();
         remove_dir_plain(&bot, "id4", &stage).unwrap();
         assert!(!bot.join("id4").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_a_plain_file_or_folder_moves_to_another_orbi() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = std::env::temp_dir().join(format!("orbitbot-att-{}", crate::short_id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        let own = a.join("attachments");
+        std::fs::create_dir_all(own.join("f1/Bau")).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(own.join("t1.txt"), "Vertrag").unwrap();
+        std::fs::set_permissions(own.join("f1"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(move_plain(&a, &b, "f1", true).unwrap());
+        assert!(move_plain(&a, &b, "t1.txt", false).unwrap());
+        assert!(b.join("attachments/f1/Bau").is_dir() && !own.join("f1").exists());
+        assert!(b.join("attachments/t1.txt").is_file());
+        symlink("/etc", own.join("f2")).unwrap();
+        symlink("/etc/hosts", own.join("t2")).unwrap();
+        std::fs::create_dir(own.join("t3")).unwrap();
+        for (entry, folder) in [("f2", true), ("t2", false), ("t3", false), ("weg", false)] {
+            assert!(!move_plain(&a, &b, entry, folder).unwrap(), "{entry}");
+            assert!(std::fs::symlink_metadata(b.join("attachments").join(entry)).is_err());
+        }
+        std::fs::remove_dir_all(&own).unwrap();
+        symlink(b.join("attachments"), &own).unwrap();
+        assert!(!move_plain(&a, &b, "f1", true).unwrap());
         let _ = std::fs::remove_dir_all(&root);
     }
 

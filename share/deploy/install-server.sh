@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-    echo 'Usage: sudo share/deploy/install-server.sh <service-user> [--start] [--harden] [--caddy <domain>]' >&2
+    echo 'Usage: sudo share/deploy/install-server.sh <service-user> [--start] [--harden] [--tz <zone>] [--caddy <domain>]' >&2
     exit 2
 }
 
@@ -21,6 +21,9 @@ usage() {
 # paths): firewall with only SSH open, automatic security updates, SSH password login off.
 # Routine updates and servers the user already ran before never pass it, so an update changes
 # nothing about how the server is reached.
+#
+# --tz is the time zone of the person who sets the server up, for example America/New_York. Only a new
+# settings file takes it.
 service_user=${1:-}
 [[ $service_user =~ ^[a-z_][a-z0-9_-]*$ && $service_user != root ]] || usage
 shift
@@ -29,6 +32,7 @@ start=0
 background=0
 stopped=0
 harden=0
+zone=
 # The long part runs in a terminal and not in the unit.
 by_hand=${ORBITBOT_SETUP_BY_HAND:-0}
 while (( $# )); do
@@ -37,6 +41,9 @@ while (( $# )); do
         --background) background=1; shift ;;
         --stopped) stopped=1; shift ;;
         --harden) harden=1; shift ;;
+        --tz)
+            [[ ${2:-} =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]] || usage
+            zone=$2; shift 2 ;;
         --caddy)
             [[ ${2:-} =~ ^([A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*$ ]] || usage
             domain=$2; shift 2 ;;
@@ -107,12 +114,13 @@ report() {
     # Whom the server asks when it hears nothing more: systemd for the unit `orbitbot-setup` (which does this
     # work, or will in a moment), the lock for a run by hand.
     (( ! by_hand )) || unit=false
-    error=$(printf '%s' "$error" | tr -d '\042\134' | tr -c '[:print:]' ' ' | cut -c1-300)
+    # `tr` works on bytes: naming what may stay would cut every umlaut.
+    error=$(printf '%s' "$error" | tr -d '\042\134' | tr '\000-\037\177' ' ' | cut -c1-300)
     # The data folder belongs to the service account, which could plant a link there. Write
     # as that account, so a link can never make root overwrite another file.
     # shellcheck disable=SC2016 # $1 is for the inner shell, not this one
-    printf '{"state":"%s","step":%s,"total":4,"text":"%s","share":%s,"error":"%s","updatedAt":%s,"unit":%s}\n' \
-        "$state" "$step" "$text" "$share" "$error" "$(date +%s)" "$unit" |
+    printf '{"state":"%s","step":%s,"total":4,"text":"%s","share":%s,"error":"%s","updatedAt":%s,"unit":%s%s}\n' \
+        "$state" "$step" "$text" "$share" "$error" "$(date +%s)" "$unit" "${6:-}" |
         runuser -u "$service_user" -- sh -c \
             'cat > "$1.tmp" && chmod 0644 "$1.tmp" && mv -f "$1.tmp" "$1"' _ "$status_file"
 }
@@ -252,14 +260,140 @@ another_try() {
     sleep $((tries * 30))
 }
 
+# This server's mark in the names of its throwaway containers (sandbox.rs `query_name`).
+mark() {
+    printf %s "$runtime/data" | md5sum | cut -c1-8
+}
+
+# Whether every image and container of this Docker is OrbitBot's. Only then is the build cache OrbitBot's own:
+# Docker cannot say who a cached layer belongs to. In doubt it is not.
+docker_is_ours() {
+    local labelled images containers repo id name
+    labelled=$(timeout 60 docker image ls --quiet --filter label=orbitbot.image) || return 1
+    images=$(timeout 60 docker image ls --format '{{.Repository}} {{.ID}}') || return 1
+    containers=$(timeout 60 docker ps --all --format '{{.Names}}') || return 1
+    while read -r repo id; do
+        [[ -z $repo || $repo == orbitbot-* ]] || grep -qx "$id" <<< "$labelled" || return 1
+    done <<< "$images"
+    while read -r name; do
+        [[ -z $name || $name == orbitbot-* ]] || return 1
+    done <<< "$containers"
+}
+
+# The free MB where Docker stores, asked from inside a container; without an image, the disk of /var/lib.
+docker_free_mb() {
+    local out
+    if out=$(timeout 1200 docker run --rm --pull never --name "orbitbot-query-$(mark)-df" --network none --entrypoint df \
+        orbitbot-sandbox:latest -Pk / 2>&1); then
+        awk 'NR > 1 { kib = $4 } END { print int(kib / 1024) }' <<< "$out"
+    elif grep -qiE 'no space left on device|enough free space' <<< "$out"; then
+        echo 0
+    else
+        free_mb
+    fi
+}
+
+# The MB a new build of the image in use may take while it runs: its layers unpacked twice (the states of
+# the build and the finished image), as Docker's newer image store keeps them packed once more, and 500 MB of
+# room (image.rs `build_need` does the same, with the measured numbers).
+image_need_mb() {
+    local size layers
+    size=$(timeout 60 docker image inspect --format '{{.Size}}' orbitbot-sandbox:latest 2>/dev/null) || size=0
+    layers=$(timeout 60 docker history --human=false --format '{{.Size}}' orbitbot-sandbox:latest 2>/dev/null |
+        awk '{ sum += $1 } END { printf "%.0f", sum }') || layers=0
+    awk -v s="${size:-0}" -v l="${layers:-0}" \
+        'BEGIN { if (s > 0 && l > 0) printf "%.0f", (2 * l + (s < l / 2 ? s : l / 2)) / 1000000 + 500; else print 8000 }'
+}
+
+# Makes sure $1 MB are free for a build: first OrbitBot's own leftovers go, then the build cache of a Docker
+# that is OrbitBot's alone, at last the image kept to go back to. False when that is not enough.
+make_room() {
+    local need=$1 stage
+    for stage in cache previous; do
+        (( $(docker_free_mb) < need )) || return 0
+        case $stage in
+            cache)
+                timeout 300 docker image prune -f --filter label=orbitbot.image >/dev/null || true
+                if docker_is_ours; then timeout 600 docker builder prune -af >/dev/null || true; fi ;;
+            previous) timeout 300 docker image rm orbitbot-sandbox:previous >/dev/null 2>&1 || true ;;
+        esac
+    done
+    (( $(docker_free_mb) >= need ))
+}
+
+# The build cache takes gigabytes; only a Docker that is OrbitBot's alone loses it.
+prune_cache() {
+    timeout 300 docker image prune -f --filter label=orbitbot.image >/dev/null || true
+    if docker_is_ours; then timeout 600 docker builder prune -af >/dev/null || true; fi
+}
+
+# After a build ($1: 1 when it worked), by the rule for the build cache in image.rs `after_build`: up to 6 GB
+# stay while the next build and 1 GB fit beside them, else all of it goes.
+after_build() {
+    if (( ! $1 || $(docker_free_mb) < $(image_need_mb) + 1000 )); then
+        prune_cache
+        return 0
+    fi
+    timeout 300 docker image prune -f --filter label=orbitbot.image >/dev/null || true
+    docker_is_ours || return 0
+    # The option has another name in older versions of Docker; the oldest get what goes by age.
+    timeout 600 docker builder prune -af --max-used-space 6GB >/dev/null 2>&1 ||
+        timeout 600 docker builder prune -af --keep-storage 6GB >/dev/null 2>&1 ||
+        timeout 600 docker builder prune -f --filter until=48h >/dev/null || true
+}
+
+# Stopped computers of older images keep those. Nothing of an Orbi is in them; the server makes new ones.
+drop_old_computers() {
+    local new id
+    new=$(docker image inspect --format '{{.Id}}' orbitbot-sandbox:latest) || return 0
+    timeout 60 docker ps -aq --filter label=orbitbot.managed=orbitbot \
+        --filter status=created --filter status=exited --filter status=dead |
+        while read -r id; do
+            [[ $(timeout 60 docker inspect --format '{{.Image}}' "$id") == "$new" ]] || timeout 60 docker rm "$id" >/dev/null || true
+        done || true
+}
+
+# Builds the Orbis' image under another name. It takes the name in use once it is built and starts; the one
+# before stays to go back to. Without room for it the old one stays (image_waits).
+image_waits=0
+# For the settings of the app (`update_waits` of the server): the room there is and the room needed, in GB.
+image_room=''
+sandbox_image() {
+    local context=$1 step=$2 text=$3 next=orbitbot-sandbox:setup-next
+    local need
+    need=$(image_need_mb)
+    if docker image inspect orbitbot-sandbox:latest >/dev/null 2>&1 && ! make_room "$need"; then
+        image_waits=1
+        image_room=",\"imageWaits\":{\"freeGb\":$(($(docker_free_mb) / 1000)),\"needGb\":$(((need + 999) / 1000))}"
+        return 0
+    fi
+    build_image "$next" "$context" "$step" "$text" || return 1
+    # Also unpacks it: a full disk shows here and not at the next message.
+    # shellcheck disable=SC2016 # the shell in the container expands it
+    timeout 1200 docker run --rm --name "orbitbot-query-$(mark)-probe" --network none --entrypoint sh "$next" -c \
+        'for p in claude codex cursor-agent agy botctl orbitbot-desktop; do command -v "$p" >/dev/null || exit 1; done' ||
+        return 1
+    if docker image inspect orbitbot-sandbox:latest >/dev/null 2>&1; then
+        docker tag orbitbot-sandbox:latest orbitbot-sandbox:previous
+    fi
+    docker tag "$next" orbitbot-sandbox:latest
+    docker image rm "$next" >/dev/null || true
+    drop_old_computers
+    after_build 1
+    # With less than 1 GB left the image to go back to goes.
+    if (( $(docker_free_mb) < 1000 )); then
+        timeout 300 docker image rm orbitbot-sandbox:previous >/dev/null 2>&1 || true
+        prune_cache
+    fi
+}
+
 # What a build that was cut off left behind. Only OrbitBot's own: its build folders, containers this
 # server asked something (their names carry its mark, sandbox.rs `query_name`) that never ran or
 # ended, and unnamed images with its label. Never another image or container.
 tidy_leftovers() {
-    local mark
-    mark=$(printf %s "$runtime/data" | md5sum | cut -c1-8)
+    timeout 60 docker image rm orbitbot-sandbox:setup-next >/dev/null 2>&1 || true
     find /tmp -maxdepth 1 -type d -user root -name 'orbitbot-sandbox.??????' -exec rm -rf -- {} + || true
-    timeout 60 docker ps -aq --filter "name=^orbitbot-query-$mark-" \
+    timeout 60 docker ps -aq --filter "name=^orbitbot-query-$(mark)-" \
         --filter status=created --filter status=exited --filter status=dead |
         timeout 60 xargs -r docker rm -f || true
     timeout 300 docker image prune -f --filter label=orbitbot.image || true
@@ -276,8 +410,21 @@ setup_failed() {
         exec env ORBITBOT_SETUP_LOGS=1 ORBITBOT_SETUP_TRIES="$tries" ORBITBOT_SETUP_BY_HAND="$by_hand" \
             /bin/bash "$repo/share/deploy/install-server.sh" "$service_user" --background
     fi
-    if disk_full; then
-        (( $(free_mb) >= 500 )) || docker builder prune -af >/dev/null 2>&1 || true
+    local full=0
+    ! disk_full || full=1
+    prune_cache >/dev/null 2>&1 || true
+    # A failed update is no failed server while the image in use still starts.
+    if docker run --rm --pull never --network none --entrypoint true orbitbot-sandbox:latest >/dev/null 2>&1; then
+        local room='' note='Das Update der Programme hat nicht geklappt. Die Orbis arbeiten mit den bisherigen Programmen weiter.'
+        if (( full )); then
+            note='Für das Update der Programme war nicht genug Platz. Die Orbis arbeiten mit den bisherigen Programmen weiter.'
+            room=",\"imageWaits\":{\"freeGb\":$(($(docker_free_mb) / 1000)),\"needGb\":$((($(image_need_mb) + 999) / 1000))}"
+        fi
+        rm -f "$pending"
+        report 'done' 4 'Fertig' 1 "$note" "$room"
+        return
+    fi
+    if (( full )); then
         error='Der Speicher des Servers ist voll.'
     elif grep -aqiE "$dropped" <(this_try); then
         error='Ein Download ist mehrmals abgebrochen. Prüfe die Internetverbindung des Servers und versuche es noch einmal.'
@@ -331,14 +478,18 @@ run_background() {
     dpkg --force-confdef --force-confold --configure -a || true
     apt_update
     apt_install ca-certificates curl openssh-client
+    # Browsers still name zones like Asia/Calcutta, which Ubuntu 24.04 moved to this package. Older
+    # releases do not have it: there the names are in tzdata.
+    apt_install tzdata-legacy || true
 
     step=2; text='Docker einrichten'
     report running "$step" "$text"
     if ! command -v docker >/dev/null; then
         apt_install docker.io
-        # BuildKit for the images; the package name differs between releases.
-        apt_install docker-buildx || apt_install docker-buildx-plugin || true
     fi
+    # BuildKit for the images; the package name differs between releases. Also for a Docker that was there
+    # before: Ubuntu's comes without it, and a setup that was cut off may have got only as far as Docker.
+    docker buildx version >/dev/null 2>&1 || apt_install docker-buildx || apt_install docker-buildx-plugin
     systemctl enable --now docker.service
 
     tries=0
@@ -349,7 +500,7 @@ run_background() {
     context=$(mktemp -d /tmp/orbitbot-sandbox.XXXXXX)
     cp -r "$repo/share/deploy/sandbox/." "$context/"
     install -m 0755 /usr/local/bin/botctl "$context/botctl"
-    build_image orbitbot-sandbox:latest "$context" "$step" "$text"
+    sandbox_image "$context" "$step" "$text"
     rm -rf -- "$context"
     # The Orbis can work now; speech input follows.
     report ready "$step" "$text" 1
@@ -357,15 +508,27 @@ run_background() {
     tries=0
     step=4; text='Spracheingabe einrichten'
     report ready "$step" "$text"
+    # A first dictation image needs room the Orbis must not lose.
     if [[ -f $repo/share/deploy/speech/Dockerfile ]] &&
-        ! build_image orbitbot-speech "$repo/share/deploy/speech" "$step" "$text"; then
+        { ! docker image inspect orbitbot-speech >/dev/null 2>&1 && ! make_room 4000; }; then
         trap - ERR
         speech_failed
         return 0
     fi
+    if [[ -f $repo/share/deploy/speech/Dockerfile ]] &&
+        ! build_image orbitbot-speech "$repo/share/deploy/speech" "$step" "$text"; then
+        trap - ERR
+        prune_cache
+        speech_failed
+        return 0
+    fi
     trap - ERR
+    after_build 1
     rm -f "$pending"
-    report 'done' "$step" 'Fertig' 1
+    local waits=''
+    (( ! image_waits )) ||
+        waits='Für das Update der Programme war nicht genug Platz. Die Orbis arbeiten mit den bisherigen Programmen weiter.'
+    report 'done' "$step" 'Fertig' 1 "$waits" "$image_room"
 }
 
 if (( stopped )); then
@@ -404,7 +567,7 @@ fail() {
     exit 1
 }
 
-# Two things no second try can fix are checked before anything changes on the server.
+# Things no second try can fix are checked before anything changes on the server.
 own_port=$(env_port)
 own_port=${own_port:-7420}
 port_owner=$(ss -ltnpH "sport = :$own_port" | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -n 1)
@@ -416,6 +579,25 @@ if [[ ! -e $env_file ]] && (( $(free_mb) < need_mb )); then
     free_gb=$(( $(free_mb) / 1000 ))
     fail "Auf dem Server sind nur $free_gb GB frei. OrbitBot braucht $((need_mb / 1000)) GB." \
         "The server has $free_gb GB of free disk space. OrbitBot needs $((need_mb / 1000)) GB."
+fi
+# An update writes the new programs, built from source a few GB; its image is checked on its own
+# (`make_room`). On a full disk it would stop halfway with an error nobody understands.
+if [[ -e $env_file ]] && (( $(free_mb) < (prebuilt ? 1000 : 4000) )); then
+    update_mb=$((prebuilt ? 1000 : 4000))
+    fail "Auf dem Server sind nur $(free_mb) MB frei. OrbitBot braucht $update_mb MB." \
+        "The server has $(free_mb) MB of free disk space. OrbitBot needs $update_mb MB."
+fi
+# The data belongs to the account the installed service runs as, and only that one can read it. The app
+# always names its own default account: an update keeps the one that is there.
+own_user=$({ sed -n 's/^User=//p' "$units/orbitbotd.service" 2>/dev/null || true; } | tail -n 1)
+if [[ -n $own_user && $own_user != "$service_user" ]]; then
+    if (( start )) && [[ $own_user =~ ^[a-z_][a-z0-9_-]*$ && $own_user != root ]]; then
+        service_user=$own_user
+    else
+        # shellcheck disable=SC1111 # the quotes are part of the German text
+        fail "OrbitBot läuft auf diesem Server mit dem Konto „${own_user}“. Installiere es mit demselben Konto." \
+            "OrbitBot runs with the account \"$own_user\" on this server. Run this again with \"$own_user\" instead of \"$service_user\"."
+    fi
 fi
 
 # Progress lines for the Mac app's setup: "::orbitbot-step <n>/<total> <text>".
@@ -450,7 +632,8 @@ fi
 usermod -a -G docker "$service_user"
 
 staging=$(mktemp -d /tmp/orbitbot-install.XXXXXX)
-trap 'rm -rf -- "$staging" "${build_dir:-}"' EXIT
+# A copy that was cut off (a full disk) goes, too.
+trap 'rm -rf -- "$staging" "${build_dir:-}" /usr/local/bin/.orbitbotd.new /usr/local/bin/.botctl.new' EXIT
 if (( prebuilt )); then
     orbitbotd=$repo/bin/orbitbotd
     botctl=$repo/bin/botctl
@@ -488,12 +671,30 @@ rm -rf -- "$runtime/prompts"
 cp -r "$prompts_source" "$runtime/prompts"
 chmod -R u=rwX,go=rX "$runtime/prompts"
 
+# The name this server knows for the time zone $1. A Mac may still use an old one (Asia/Calcutta), which
+# Ubuntu 24.04 only lists as a link in tzdata.zi. Fails for a zone it does not know at all.
+known_zone() {
+    local name=$1
+    [[ -f $zoneinfo/$name ]] ||
+        name=$(awk -v old="$name" '$1 == "L" && $3 == old { print $2; exit }' "$zoneinfo/tzdata.zi" 2>/dev/null) || return 1
+    [[ -n $name && -f $zoneinfo/$name ]] || return 1
+    echo "$name"
+}
+zoneinfo=/usr/share/zoneinfo
+
 step 2 'Dienst einrichten'
 install -d -m 0755 /etc/orbitbot
 if [[ ! -e $env_file ]]; then
     install -m 0600 "$repo/.env.example" "$env_file"
     sed -i 's/^COMPUTER=local$/COMPUTER=docker/' "$env_file"
     sed -i 's|^PROMPTS_DIR=./share/prompts$|PROMPTS_DIR=./prompts|' "$env_file"
+    if [[ -n $zone ]]; then
+        if known=$(known_zone "$zone"); then
+            sed -i "s|^TZ=.*|TZ=$known|" "$env_file"
+        else
+            echo "This server does not know the time zone $zone: TZ stays as it is in $env_file." >&2
+        fi
+    fi
 fi
 chown root:root "$env_file"
 chmod 0600 "$env_file"
@@ -517,7 +718,18 @@ d /run/orbitbot/mac 0700 $service_user $service_user -
 EOF
 install -m 0644 "$staging/orbitbot-tmpfiles.conf" /etc/tmpfiles.d/orbitbot.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/orbitbot.conf
+# Reload keeps open SSH sessions, including the one running this installer. Ubuntu starts the service only
+# with the first connection: until then there is nothing to reload, and it reads the new settings then.
+reload_sshd() {
+    if systemctl is-active --quiet ssh; then
+        systemctl reload ssh
+    elif systemctl is-active --quiet sshd; then
+        systemctl reload sshd
+    fi
+}
 if [[ -d /etc/ssh/sshd_config.d ]]; then
+    # `sshd -t` wants this folder, which also comes only with the start of the service.
+    install -d -m 0755 /run/sshd
     # Only the root login (the Mac app's tunnel) gets world-connectable sockets, not every account.
     printf 'StreamLocalBindUnlink yes\nMatch User root\n    StreamLocalBindMask 0111\n    ClientAliveInterval 30\n    ClientAliveCountMax 3\n' > "$staging/orbitbot-sshd.conf"
     install -m 0644 "$staging/orbitbot-sshd.conf" /etc/ssh/sshd_config.d/orbitbot.conf
@@ -526,15 +738,19 @@ if [[ -d /etc/ssh/sshd_config.d ]]; then
         fail 'Der SSH-Dienst des Servers nimmt die Einstellungen von OrbitBot nicht an.' \
             'sshd rejected the OrbitBot settings; they were removed again.'
     fi
-    # Reload keeps open SSH sessions, including the one running this installer.
-    systemctl reload ssh || systemctl reload sshd
+    reload_sshd
 else
     echo 'No /etc/ssh/sshd_config.d: add StreamLocalBindUnlink yes, StreamLocalBindMask 0111, ClientAliveInterval 30 and ClientAliveCountMax 3 to sshd_config.' >&2
 fi
 
 harden_server() {
     # A fresh cloud image may have no package lists yet; both packages are usually preinstalled.
-    apt_install ufw unattended-upgrades || { apt_update && apt_install ufw unattended-upgrades; }
+    # An install cut off in the middle (restart, lost connection) makes apt refuse everything until
+    # dpkg has finished it.
+    apt_install ufw unattended-upgrades || {
+        dpkg --force-confdef --force-confold --configure -a || true
+        apt_update && apt_install ufw unattended-upgrades
+    }
     # Automatic security updates; needrestart (below) keeps them from restarting orbitbotd.
     printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' \
         > "$staging/20auto-upgrades"
@@ -556,7 +772,7 @@ harden_server() {
             rm -f /etc/ssh/sshd_config.d/00-orbitbot-harden.conf
             echo 'sshd rejected the hardening; password login stays on.' >&2
         else
-            systemctl reload ssh || systemctl reload sshd
+            reload_sshd
         fi
     else
         echo 'No SSH key for root yet: password login stays on.' >&2

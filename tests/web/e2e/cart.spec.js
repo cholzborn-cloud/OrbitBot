@@ -65,6 +65,7 @@ test('the cart takes the place of the chat: a card per shop, quantities at once,
   await row(page, 'Schneidebrett').getByRole('button', { name: /Entfernen/ }).dblclick(); // one, not also the next
   await expect(cart(page).locator('.cart-row')).toHaveCount(1);
   await expect(row(page, 'Wollsocken').locator('output')).toHaveText('2');
+  await page.waitForTimeout(600); // after a row left, no tap counts for that long (restless in cart-window.js)
   await row(page, 'Wollsocken').getByRole('button', { name: 'Weniger' }).click();
   await row(page, 'Wollsocken').getByRole('button', { name: /Entfernen/ }).click({ delay: 500 });
   await expect(cart(page).locator('.cart-empty')).toBeVisible();
@@ -110,6 +111,32 @@ test('a change that fails goes back and says so', async ({ page }) => {
   await expect(note).toBeVisible();
   await expect(row(page, 'Teekanne').locator('output')).toHaveText('1');
   await expect(cart(page).locator('[data-total]')).toHaveText('24,00 €');
+});
+
+// The answer to the user's own change can reach the app after the news of a later one (a slow server or a busy computer).
+test('a late answer to a tap does not bring back what was taken out meanwhile', async ({ page, request }) => {
+  await put(page, 0, 1);
+  await pill(page).click();
+  await expect(cart(page).locator('.cart-row')).toHaveCount(2);
+  let release, held;
+  const gate = new Promise(resolve => { release = resolve; });
+  const answered = new Promise(resolve => { held = resolve; });
+  await page.route('**/api/bots/*/cart/*', async route => {
+    const response = await route.fetch(); // the server has done it, the app has not heard yet
+    held(); await gate;
+    await route.fulfill({ response });
+  });
+  await row(page, 'Wollsocken').getByRole('button', { name: 'Mehr' }).click();
+  await answered;
+  const tea = (await inCart(request)).find(i => i.name.startsWith('Teekanne'));
+  await request.patch(`/api/bots/${bot.id}/cart/${tea.id}`, { data: { qty: 0 } }); // the Orbi changes it
+  await expect(row(page, 'Teekanne')).toHaveCount(0);
+  const late = page.waitForResponse(response => response.request().method() === 'PATCH');
+  release(); await (await late).finished();
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100))); // the app has read it
+  await expect(row(page, 'Teekanne')).toHaveCount(0);
+  await expect(row(page, 'Wollsocken').locator('output')).toHaveText('2');
+  await expect(cart(page).locator('[data-total]')).toHaveText('25,00 €');
 });
 
 test('"Warenkorb leeren" asks first; another chat in the sidebar closes the cart', async ({ page, request }) => {

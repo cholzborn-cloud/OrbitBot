@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AREAS } from '../gallery/neu-flows.js';
 import { blockCard } from '../gallery/neu-cards.js';
+import { speak } from '../../../crates/server/assets/core/i18n.js';
 import { dateOf, joinCalendars, pagesOf } from '../../../crates/server/assets/core/blocks-calendar.js';
 import { whenOf } from '../../../crates/server/assets/core/blocks-day.js';
 import { stopsOf } from '../../../crates/server/assets/core/blocks-flights.js';
@@ -672,6 +673,18 @@ describe('block cards: layout', () => {
     wire(document.getElementById('chat'), () => card);
     return selector => document.querySelector(selector).click();
   };
+
+  it('the dates follow the language of the card, not the one the page started in', () => {
+    const card = calendar([{ date: '2026-12-28', title: 'Dentist' }, { date: '2027-01-03', title: 'Party' }]);
+    try {
+      for (const [language, span, day] of [['en', /28 December – 3 January/, 'Mon'], ['de', /28\. Dezember – 3\. Januar/, 'Mo'], ['en', /28 December – 3 January/, 'Mon']]) {
+        speak(language);
+        document.body.innerHTML = blockHtml(message(card));
+        expect(document.body.textContent).toMatch(span);
+        expect(document.body.textContent).toContain(day);
+      }
+    } finally { speak(null); }
+  });
 
   it('"ganztägig" stays clear of the title, and all titles of a day start in one line', () => withBlocksCss(() => {
     document.body.innerHTML = `<div style="width: 440px; font: 14px -apple-system, system-ui, sans-serif">${blockHtml(message(calendar([{ date: dayAt(1), from: '07:30', title: 'Bus' }, { date: dayAt(1), title: 'Präsentation' }])))}</div>`;

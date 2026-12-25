@@ -51,7 +51,7 @@
                .btn > svg                      icon 16 px, gap 8
                .round, .ghost                  28 / 32 px icon button: no disc at rest, one under the pointer
                .round.glass                    30 px disc that floats over content (chat header, preview)
-               .close, .on-card, .small         36 / 28 / 22 px, THE X (closeButton() in core/ui.js)
+               .close, .on-card, .small         36 / 28 / 24 px, THE X (closeButton() in core/ui.js)
      Corners   pills: buttons and segments; 6 badges, 9 icon tiles, 12 fields and rows, 16 list cards, 20 dialogs and chat cards
      Tab bars  <div class="tabs" role="tablist"><button role="tab" class="on" aria-selected="true">Alle</button>…</div>
                ONE moving slider for every tab bar / segmented control / chip row (.tabs, .oo-tab, .oo-filter, .filter, .cm-tabs,
@@ -165,9 +165,10 @@ html.mac-app .window-bar i, html[data-native="mac"] .window-bar i { visibility: 
 .window-bar button:hover { background: var(--zustand-hover); color: var(--text-primaer); }
 .window-bar button:active { transform: scale(.94); }
 .window-bar button:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: -2px; }
-/* First-run setup (Figma 06): "Fensterleiste · Nur Ampel", the 80 x 40 slot alone, above the setup layer. */
-body:has(.ob:not([hidden])) .window-bar { z-index: 901; width: 88px; height: var(--groesse-kopf-pille); border-radius: var(--radius-voll); transition: none; }
-body:has(.ob:not([hidden])) .window-bar > :not(.fl-light), body:has(.ob:not([hidden])) .window-bar .fl-actions { display: none; }
+/* First-run setup (Figma 06): "Fensterleiste · Nur Ampel", the 80 x 40 slot alone, above the setup layer.
+   A class (onboarding.js), not body:has(.ob): Chromium checks that rule against the whole page at every frame an Orbi moves. */
+body.ob-open .window-bar { z-index: 901; width: 88px; height: var(--groesse-kopf-pille); border-radius: var(--radius-voll); transition: none; }
+body.ob-open .window-bar > :not(.fl-light), body.ob-open .window-bar .fl-actions { display: none; }
 
 /* Transparent so the sidebar card's shadow stays visible over the content edge (Figma). */
 .main { position: relative; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: transparent; isolation: isolate; }
@@ -234,12 +235,13 @@ body.rail-dragging, body.rail-dragging * { cursor: col-resize !important; }
   position: relative; display: grid; place-items: center; flex: none; width: 36px; height: 36px; padding: 0; border: 0;
   border-radius: 50%; background: var(--default); color: var(--text-sekundaer); cursor: var(--cursor-interactive);
 }
-.close > svg { width: 16px; height: 16px; }
+.close > svg { width: var(--groesse-symbol-gross); height: var(--groesse-symbol-gross); }
+.close:focus-visible, .pop button:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: -2px; }
 .close::before { content: ""; position: absolute; inset: 0; }
 @media (hover: hover) { .close:hover { background: var(--surface-tertiary-hover); color: var(--foreground); } }
 .close:active { background: var(--surface-tertiary-hover); color: var(--foreground); }
 .close.on-card { width: 28px; height: 28px; }
-.close.small { width: 22px; height: 22px; background: transparent; }
+.close.small { width: var(--abstand-24); height: var(--abstand-24); background: transparent; }
 @media (hover: hover) { .close.small:hover { background: var(--default); } }
 @media (pointer: coarse) { .close.on-card::before { inset: -6px; } .close.small::before { inset: -9px; } }
 :is(.close.on-card, .close.small) > svg { width: 14px; height: 14px; }
@@ -455,30 +457,32 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
 .avatar-circle[data-font="mono"] { font-family: var(--font-mono) !important; }
 
 /* ---------------------------------------------------------------- menu / popover
-   ONE menu look (Neu-Menü, Profilmenü, Orbi menus, chat menus): the model picker's measures: 16 px corner, 6 px padding, menu shadow, rows 36 high,
+   ONE menu look (Neu-Menü, Profilmenü, Orbi menus, chat menus): the profile menu measures, menu shadow,
    grey icons, selected-grey hover. A menu only sets its own width (and what is inside it), never colours, radius or shadow. */
 /* Since ADR 18 every .pop is a HeroUI popover with a menu inside (core/heroui.css values). */
 .pop {
-  position: fixed; z-index: 40; display: none; min-width: 208px; padding: 6px;
-  background: var(--overlay); border-radius: calc(var(--radius) * 2);
+  position: fixed; z-index: 40; display: none; min-width: var(--menu-width); padding: var(--menu-padding);
+  background: var(--overlay); border-radius: var(--menu-radius);
   box-shadow: var(--overlay-shadow); color: var(--overlay-foreground);
 }
 .pop.compact { width: max-content; min-width: 152px; max-width: min(260px, calc(100dvw - 16px)); } /* Profile, Orbi and chat menus */
 .pop.open { display: block; transform-origin: var(--pop-origin, top); animation: heroui-overlay-enter-90 calc(150ms * var(--orbit-tempo)) var(--ease-smooth) both; } /* the one pop entrance (motion.css); the exit is fadeOut() */
+.pop button + button { margin-top: var(--menu-row-gap); }
 .pop button {
-  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 8px;
-  border-radius: calc(var(--radius) * 2 - 6px); text-align: left; color: var(--foreground);
+  display: flex; align-items: center; gap: var(--menu-icon-gap); width: 100%; min-height: var(--menu-row-height); padding: var(--menu-row-padding);
+  border-radius: var(--menu-row-radius); text-align: left; color: var(--foreground);
   font: var(--font-weight-normal) var(--text-sm)/var(--text-sm--line-height) var(--font); letter-spacing: 0; white-space: nowrap;
   transition: transform calc(250ms * var(--orbit-tempo)) var(--ease-out-quart), background-color calc(150ms * var(--orbit-tempo)) var(--ease-smooth), color var(--orbit-dur) var(--orbit-ease-out), opacity var(--orbit-dur) var(--orbit-ease-out);
 }
-.pop button > svg { width: 16px; height: 16px; flex: none; color: var(--muted); }
-.pop button:hover, .pop button:focus-visible, .pop button[aria-expanded="true"] { background: var(--default); outline: 0; }
-.pop button:active { transform: scale(.98); }
+.pop button > svg { width: var(--groesse-symbol-menue); height: var(--groesse-symbol-menue); flex: none; color: var(--muted); }
+.pop button:enabled:hover, .pop button:focus-visible, .pop button[aria-expanded="true"] { background: var(--default); }
+.pop button:enabled:active { transform: scale(.98); }
 .pop button.danger, .pop button.danger > svg { color: var(--status-gefahr); }
 .pop button > span { color: var(--text-sekundaer); }
+.pop.compact > button { white-space: normal; overflow-wrap: anywhere; }
 .pop button:disabled { opacity: var(--deckkraft-deaktiviert); }
 .pop small { margin-left: auto; padding-left: 10px; color: var(--text-sekundaer); font: var(--t-mini); }
-.pop hr { display: block; width: auto; height: 1px; margin: 6px 0; border: 0; border-radius: calc(var(--radius) * .5); background: var(--separator); }
+.pop hr { height: var(--border-width); margin: var(--spacing) var(--abstand-8); border: 0; background: var(--menu-divider); }
 
 /* ---------------------------------------------------------------- disclosure
    ONE look for every fold (this <details>, the pay card's pickers, flight details, the handoff line): the label, then a
@@ -510,7 +514,7 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
 .modal.open { display: grid; animation: orbit-fade-in var(--orbit-dur-slow) var(--orbit-ease-out) both; }
 .dialog {
   position: relative; display: flex; flex-direction: column; gap: 18px;
-  width: min(400px, 94vw); max-height: 96dvh; padding: 24px; overflow-y: auto;
+  width: min(400px, 94vw); max-height: 96dvh; padding: 24px; overflow-y: auto; scroll-padding-block: 60px 72px; /* the sticky title row and buttons */
   background: var(--flaeche-erhoeht); border-radius: var(--radius-dialog);
   box-shadow: var(--schatten-dialog); color: var(--text-primaer);
 }
@@ -525,7 +529,12 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
 /* A tall dialog scrolls its middle only: the header and the buttons stay (sticky, over the card's padding). */
 .dialog > :is(.dialog-header, .dialog-footer) { flex: none; } /* in a tall dialog the middle gives way, never the title row */
 .dialog .dialog-header { display: flex; align-items: center; gap: 8px; min-height: 28px; position: sticky; top: -24px; z-index: 2; margin: -24px -24px 0; padding: 20px 24px 4px; border-radius: var(--radius-dialog) var(--radius-dialog) 0 0; background: var(--flaeche-erhoeht); }
-.dialog-header > .close { margin: -4px -4px -4px 0; } /* the disc is taller than the title line: it must not push it */
+.dialog-header > .close {
+  width: var(--abstand-32); height: var(--abstand-32);
+  margin: calc(-1 * var(--menu-row-gap)) 0;
+  background: var(--default-soft); color: var(--foreground);
+}
+@media (hover: hover) { .dialog-header > .close:hover { background: var(--default); } } /* the disc is taller than the title line: it must not push it */
 .dialog h2 { flex: 1; min-width: 0; font: var(--t-titel); letter-spacing: var(--ls); }
 .dialog > p { font: var(--t-chat); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 /* A name in the text ("Die Gruppe … wird entfernt") can be one long word up to the field limit: it breaks inside the card instead of running past it. */
@@ -535,6 +544,14 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
 .dialog > p.dialog-hint { font: var(--t-klein); color: var(--text-sekundaer); }
 .dialog > p:empty { display: none; }
 .dialog .dialog-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; position: sticky; bottom: -24px; z-index: 2; margin: 0 -24px -24px; padding: 8px 24px 20px; border-radius: 0 0 var(--radius-dialog) var(--radius-dialog); background: var(--flaeche-erhoeht); }
+@media (max-width: 520px) {
+  .dialog:not(.free) { padding: var(--abstand-16); gap: var(--abstand-16); }
+  .dialog:not(.free) > :is(.dialog-header, .dialog-footer) {
+    margin-inline: calc(-1 * var(--abstand-16)); padding-inline: var(--abstand-16);
+  }
+  .dialog:not(.free) > .dialog-header { top: calc(-1 * var(--abstand-16)); margin-top: calc(-1 * var(--abstand-16)); padding-top: var(--abstand-16); }
+  .dialog:not(.free) > .dialog-footer { bottom: calc(-1 * var(--abstand-16)); margin-bottom: calc(-1 * var(--abstand-16)); padding-bottom: var(--abstand-16); flex-wrap: wrap; }
+}
 .dialog .dialog-footer > .btn.danger:first-child { margin-right: auto; } /* a delete button sits at the far left */
 .dialog > small { color: var(--text-sekundaer); font: var(--t-klein); }
 .dialog .dialog-fields { display: flex; flex-direction: column; gap: 18px; } /* a group of fields inside a dialog */
@@ -597,7 +614,7 @@ html[data-motion="reduce"] .toast { transform: translate(-50%, 0); transition: o
      so neither gets a grid row of its own that would push the composer up to the middle of the window. */
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
   .toast { bottom: 85px; }
-  .side { position: fixed; z-index: 35; left: 0; top: 0; bottom: 0; width: 290px; margin: 0; padding-top: 60px; border-radius: var(--radius-karte); transform: translateX(-110%); transition: transform var(--orbit-dur-leiste) var(--orbit-ease-out); }
+  .side { position: fixed; z-index: 35; left: 0; top: 0; bottom: 0; width: 290px; margin: 0; border-radius: var(--radius-karte); transform: translateX(-110%); transition: transform var(--orbit-dur-leiste) var(--orbit-ease-out); }
   body:not(.nav-open) .side { visibility: hidden; }
   body.nav-open .side { transform: none; }
   body.mini .side { width: 290px; margin: 0; border-radius: var(--radius-karte); }

@@ -14,6 +14,13 @@ describe('menus (.pop) stay hidden until .open', () => {
   });
 });
 
+describe('the page stays fast while an Orbi moves', () => {
+  it('no rule asks body or html what is somewhere inside them: Chromium would check the whole chat again at every frame', () => {
+    const bad = rules.filter(rule => rule.selector.split(',').some(part => /^(?:html|body|:root)[^\s>+~]*:has\(/.test(part.trim())));
+    expect(bad.map(rule => `${rule.file}: ${rule.selector}`)).toEqual([]);
+  });
+});
+
 describe('a variant is not undone by its own base', () => {
   it('no rule of `.x--variant` stands before a rule of `.x` that sets the same property: the later one would win', () => {
     const props = body => new Map(body.split(';').map(line => line.split(/:(.*)/s)).filter(([, value]) => value).map(([name, value]) => [name.trim(), value.trim()]));

@@ -220,6 +220,28 @@ fn botctl_approve_follows_the_mode() {
     );
 }
 
+/// A message the Orbi would send with a click in the browser: it got a draft that could never go out.
+#[test]
+fn a_message_sent_in_the_browser_is_a_yes_or_no() {
+    let (server, a) = server();
+    set_mode(&server, &a, "ask");
+    for (name, decision, exit) in [("yes", "allow", "0|"), ("no", "deny", "1|")] {
+        let call = format!("botctl approve --reason nachricht 'Bin gleich da an Anna, {name}'");
+        script(&server, &a, name, &[call]);
+        let card = pending_card(&server, &a);
+        let r = server.post(
+            &format!("/api/approvals/{card}"),
+            json!({ "decision": decision }),
+        );
+        assert_eq!(r.status, 200, "{r:?}");
+        let out = lines(&server, &a, name, 1);
+        assert!(out[0].starts_with(exit), "{out:?}");
+        server.wait_idle(&a);
+    }
+    let messages = server.messages(&a);
+    assert!(messages.iter().all(|m| m["card"]["kind"] != "draft"));
+}
+
 #[test]
 fn a_new_orbi_of_an_orbi_is_never_freer_than_its_creator() {
     let (server, a) = server();
@@ -307,4 +329,41 @@ fn removing_an_orbi_asks_like_the_app_bridge() {
     script(&server, &a, "allow", &[remove(&server)]);
     let out = lines(&server, &a, "allow", 1);
     assert!(out[0].starts_with("0|") && !exists(&server), "{out:?}");
+}
+
+/// A card nobody answered yet: the command fails, so what hangs on it with `&&` never runs
+/// ("Erledigt, ist weg" while the card was still open and the Orbi still there).
+#[test]
+fn an_open_card_is_no_success() {
+    let (server, a) = server();
+    let b = id(&server.create_bot("Bea"));
+    server.wait_idle(&b);
+    set_mode(&server, &a, "ask");
+    let version = server.bot(&b)["version"].as_i64().unwrap();
+    // The second call meets the open card of the first and returns at once.
+    let chain = format!(
+        "sh -c 'botctl orbi remove {b} --version {version} > /dev/null 2>&1 & sleep 2; \
+         botctl orbi remove {b} --version {version} && echo ERLEDIGT'"
+    );
+    script(&server, &a, "open", &[chain]);
+    let card = pending_card(&server, &a);
+    std::thread::sleep(Duration::from_secs(4));
+    deny(&server, card);
+    let out = lines(&server, &a, "open", 1);
+    assert!(out[0].starts_with("1|"), "{out:?}");
+    assert!(out[0].contains("Noch nichts passiert"), "{out:?}");
+    assert!(
+        !out[0].contains("Gelöscht") && !out[0].contains("ERLEDIGT"),
+        "{out:?}"
+    );
+    server.wait_idle(&a);
+
+    script(
+        &server,
+        &a,
+        "send",
+        &["sh -c 'botctl send --to anna@example.com Hallo && echo ERLEDIGT'".into()],
+    );
+    let out = lines(&server, &a, "send", 1);
+    assert!(out[0].starts_with("1|Noch nichts gesendet."), "{out:?}");
 }

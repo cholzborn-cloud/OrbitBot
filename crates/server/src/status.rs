@@ -8,6 +8,8 @@ pub const THINKING: &str = "Denkt nach";
 pub const WRITING: &str = "Schreibt die Antwort";
 pub const NOTING: &str = "Notiert den Stand der Aufgabe";
 pub const FALLBACK: &str = "Arbeitet an deiner Anfrage";
+/// A card is open and the run waits for the user's tap.
+pub const WAITING_USER: &str = "Wartet auf dich";
 /// No run slot is free (`MAX_CONCURRENT_RUNS`): the next turn waits for another Orbi to finish.
 pub const WAITING_SLOT: &str = "Wartet, bis ein anderer Orbi fertig ist";
 /// A new server still builds the computer of the Orbis (`setup_wait.rs`).

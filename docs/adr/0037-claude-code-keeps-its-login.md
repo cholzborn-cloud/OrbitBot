@@ -1,6 +1,6 @@
 # 37. Claude Code keeps its own login
 
-Date: 2026-12-22 · Status: built, waits for one test with a real account, supersedes [ADR 17](0017-server-renews-logins.md) for Claude Code · Decided by: the maintainer ("API key" and "Account" as equal choices)
+Date: 2026-12-22 · Status: built, the sign-in with an account and its renewal wait for a test with a real account, supersedes [ADR 17](0017-server-renews-logins.md) for Claude Code · Decided by: the maintainer ("API key" and "Account" as equal choices)
 
 ## Context
 
@@ -69,6 +69,8 @@ copy per Orbi, the first one that renews signs all others out.
 - **An Orbi can still read the login**, as it could read the token before. A full login can do more than a setup token (profile,
   sessions). Read-only stops deleting and swapping, not reading. A token that an Orbi prints is masked in chats and logs by
   its form, because OrbitBot does not know its value.
-- Tested with invented tokens on macOS; the read-only mount in Docker and a real account are not tested yet.
+- Tested with invented tokens on macOS, and on a test server with Docker where Orbis worked with a real account whose token was
+  put into the login folder by hand. `claude auth login`, the renewal by Claude Code and the sign-out have not been run with a
+  real account yet.
 - With `COMPUTER=local` (development) Orbis share the server's user, so the folder is writable for them. Over SSH the user signs in
   on that computer; nothing changes there.

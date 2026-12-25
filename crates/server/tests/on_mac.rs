@@ -387,6 +387,71 @@ printf '%s\n' '{{"type":"result","is_error":false}}'
     assert_eq!(fs::read_dir(workspace.join("../run")).unwrap().count(), 0);
 }
 
+/// The check script of a routine (ADR 39) runs in the same sandbox as the Orbi, and "stop" ends it at
+/// once.
+#[test]
+fn a_check_script_runs_in_the_sandbox_of_its_orbi_and_stop_ends_it() {
+    let root = folder();
+    fs::write(root.join("fremd.txt"), "gehoert-dem-mac").unwrap();
+    let script = "echo $$ > left\nprintf '%s\\n' '{\"type\":\"result\",\"is_error\":false}'\n";
+    let (mut server, workspace) = first_turn(&root, script);
+    let bot = workspace.parent().unwrap().file_name().unwrap();
+    let bot = bot.to_str().unwrap().to_string();
+    let json_of = |answer: String| -> serde_json::Value {
+        let body = answer.split_once("\r\n\r\n").unwrap().1;
+        serde_json::from_str(
+            &body[body.find(['{', '[']).unwrap()..=body.rfind(['}', ']']).unwrap()],
+        )
+        .unwrap_or_else(|e| panic!("{e}: {answer}"))
+    };
+    let start = |server: &mut AppServer, check: &str| {
+        let body =
+            json!({"name": "Schaut", "cron": "0 0 1 1 *", "instruction": "Sag es", "check": check});
+        let path = format!("/api/bots/{bot}/routines");
+        let made = json_of(server.request("POST", &path, &body.to_string()));
+        let id = made["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{made}"))
+            .to_string();
+        let path = format!("/api/routines/{id}/run");
+        until("the routine starts", || {
+            let ran = server.request("POST", &path, "{}");
+            ran.starts_with("HTTP/1.1 2").then_some(())
+        });
+        id
+    };
+    let look = format!(
+        "echo \"fremd=$(cat '{}' 2> /dev/null)\"\ncd \"$HOME/../workspace\" && ls left",
+        root.join("fremd.txt").display()
+    );
+    let id = start(&mut server, &look);
+    let path = format!("/api/bots/{bot}/routines");
+    let last = until("the script has looked", || {
+        let list = json_of(server.request("GET", &path, ""));
+        let mine = list.as_array()?.iter().find(|r| r["id"] == id.as_str())?;
+        mine["check"]["last"]
+            .is_object()
+            .then(|| mine["check"]["last"].clone())
+    });
+    assert_eq!(last["result"], "news", "{last}");
+    assert_eq!(last["text"], "fremd=\nleft", "{last}");
+
+    let slow = "cd \"$HOME/../workspace\"\nsleep 40 &\necho $! > look\nwait";
+    let id = start(&mut server, slow);
+    let pid = until("the slow script runs", || {
+        let pid = fs::read_to_string(workspace.join("look")).ok()?;
+        pid.ends_with('\n').then_some(pid)
+    });
+    assert!(alive(&pid));
+    let stopped = server.request("POST", &format!("/api/bots/{bot}/stop"), "{}");
+    assert!(stopped.starts_with("HTTP/1.1 2"), "{stopped}");
+    let since = Instant::now();
+    until("the script ends", || (!alive(&pid)).then_some(()));
+    assert!(since.elapsed() < Duration::from_secs(10));
+    let runs = json_of(server.request("GET", &format!("/api/routines/{id}/runs"), ""));
+    assert_eq!(runs[0]["status"], "stopped", "{runs}");
+}
+
 /// The whole way of the browser: the server loads its driver, the Orbi opens a page, reads it and
 /// shows a picture of it in the chat, and no Chrome is left behind.
 #[test]

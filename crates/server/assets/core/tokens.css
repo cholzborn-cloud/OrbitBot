@@ -253,6 +253,27 @@
   color-scheme: light;
 }
 
+/* The three chat columns share a neutral palette. Keep setup and the Mac windows on the base theme. */
+:root:not([data-theme="light"]) .app {
+  --background: #121212;
+  --foreground: #f5f5f5;
+  --surface: #1f1f1f;
+  --overlay: #202020;
+  --default: #303030;
+  --field-border: #404040;
+  --flaeche-seitenleiste: #0e0e0e;
+  --flaeche-hintergrund: var(--background);
+  --flaeche-erhoeht: var(--surface);
+  --flaeche-orbi-blase: var(--surface);
+  --flaeche-flaeche: #242424;
+  --linie-fein: #292929;
+  --linie-stark: #323232;
+  --text-primaer: var(--foreground);
+  --text-sekundaer: #aaa;
+  --text-tertiaer: #999;
+  --orbi-pink-blase: #d72c83;
+}
+
 /* Portal overlays carry the same Orbi accent as their chat trigger. */
 :is(.chat-view[data-color], .chat-view[data-group]) {
   --accent: var(--bubble-bg);
@@ -314,6 +335,16 @@
   --groesse-status-punkt: 8px;
   --groesse-kopf-pille: 40px;
   --groesse-chatkarte: 640px;
+  /* The profile menu is the reference for action and option lists. */
+  --menu-padding: calc(var(--spacing) * 1.5);
+  --menu-radius: calc(var(--radius-karte-gross) - var(--border-width));
+  --menu-row-radius: calc(var(--menu-radius) - var(--menu-padding));
+  --menu-row-height: var(--abstand-32);
+  --menu-row-gap: calc(var(--spacing) / 2);
+  --menu-icon-gap: calc(var(--abstand-8) - var(--border-width));
+  --menu-row-padding: var(--menu-padding) var(--abstand-8) var(--menu-padding) calc(2.5 * var(--spacing));
+  --menu-width: calc(57 * var(--spacing) + var(--border-width));
+  --menu-divider: color-mix(in oklab, var(--text-primaer) 11%, transparent);
   --groesse-menue-min: 240px;
   --groesse-menue-breit: 280px;
   --raster-leiste-oben: 52px;
@@ -400,8 +431,12 @@
   --window-solid: color-mix(in srgb, var(--flaeche-hintergrund) 93%, transparent);
 
   /* Layout (core/app.js sets --sw and --rw). */
-  --sw: 336px;
-  --rw: 340px;
+  --sw: 335px;
+  --rw: 300px;
+  --chat-column: calc(188 * var(--spacing));
+  --chat-bubble: calc(140 * var(--spacing));
+  --chat-control: calc(7 * var(--spacing));
+  --chat-product: calc(39 * var(--spacing));
   --col: 960px;
 
   /* Motion (motion.css): ONE scale. Durations 150 / 220 / 280 ms, one ease-out for everything that

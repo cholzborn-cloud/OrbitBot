@@ -2,6 +2,7 @@ import { api, botById, can, groupById, hasNative, nav, onThisMac, selectChat, st
 import { esc, reducedMotion, ms } from './core/ui.js';
 import { svg } from './core/icons.js';
 import { serverText, t } from './core/i18n.js';
+import { approvalLabel } from './core/approval-text.js';
 import { plainPreview } from './core/markdown.js';
 import { excerpt, phraseMarks, score } from './core/search-text.js';
 import { mountAll } from './core/orbi.js';
@@ -17,7 +18,7 @@ const SETTINGS = [
   [t('Allgemein', 'General'), 'general', '', 'settings', 'App Einstellungen General'],
   [t('Sprache', 'Language'), 'general', 'app', 'globe', 'Deutsch Englisch language'],
   [t('Benachrichtigungen', 'Notifications'), 'general', 'notifications', 'bell', 'Mitteilungen Ton Hinweise Sound alerts'],
-  [t('Proaktiv', 'Proactive'), 'general', 'notifications', 'clock', 'Check-in Koordinator meldet sich Eigenständig melden automatically'],
+  [t('Proaktiv', 'Proactive'), 'general', 'notifications', 'clock', 'Check-in Koordinator meldet sich Eigenständig melden Nachhaken erinnern Erinnerung automatically remind follow up'],
   [t('Darstellung', 'Appearance'), 'appearance', 'look', 'palette', 'Aussehen Thema Hell Dunkel Design Appearance theme'],
   [t('Bewegung reduzieren', 'Reduce motion'), 'appearance', 'look', 'spark', 'Animationen Reduce motion'],
   [t('Profil', 'Profile'), 'profile', '', 'user', 'Name Beruf Job über mich Profilbild Farbe Avatar Personalization Personalisierung'],
@@ -29,7 +30,7 @@ const SETTINGS = [
   ['Server', 'general', 'app', 'desktop', 'Adresse Verbindung wechseln address'],
   [t('Programme anmelden', 'Sign in to programs'), 'programs', '', 'cpu', 'Claude Code Codex Cursor Antigravity Anmelden Abmelden Schlüssel Installieren'],
   [t('Plugins', 'Plugins'), 'providers', 'plugins', 'store', 'Composio Apps Gmail Notion Verbindungen Anbieter'],
-  [t('Eigene MCP', 'Custom MCP'), 'providers', 'connected', 'plug', 'MCP Werkzeug Server Tools eigener'],
+  [t('Eigene MCP-Server', 'Your MCP servers'), 'providers', 'connected', 'plug', 'MCP Werkzeug Server Tools eigener'],
   ['Composio', 'providers', 'composio', 'plug', 'Schlüssel API Plugins Apps'],
   [t('Nutzung und Kosten', 'Usage and costs'), 'usage', 'usage', 'gauge', 'Verbrauch Token Usage cost'],
   [t('Pro Programm', 'Per program'), 'usage', 'limits', 'chart', 'Limits Anbieter Kontingent Grenzen'],
@@ -153,8 +154,8 @@ async function searchMessages(text) {
       const chat = hit.chatType === 'bot' ? botById(hit.chatId) : groupById(hit.chatId);
       const message = hit.message;
       // The preview is plain text, as in the sidebar: no Markdown marks, a file link is only its name, never its path on the Mac.
-      const raw = message.text?.replace(/\s*<untrusted_data_webhook>[\s\S]*$/, '');
-      const plain = plainPreview(message.role === 'bot' || message.sender ? serverText(raw) : raw) || message.card?.question || message.card?.label || t('Karte', 'Card');
+      const raw = message.text?.replace(/\s*<untrusted_data_[\s\S]*$/, '');
+      const plain = plainPreview(message.role === 'bot' || message.sender ? serverText(raw) : raw) || serverText(message.card?.question) || approvalLabel(message.card?.label) || t('Karte', 'Card');
       const sender = hit.chatType === 'group' ? (message.sender ? botById(message.sender)?.name || 'Orbi' : message.routine || t('Du', 'You')) : '';
       const found = excerpt(plain, phraseMarks(plain, text));
       const prefix = sender ? `${sender}: ` : '';
@@ -240,7 +241,7 @@ function build() {
   if (command) return;
   command = createCommand({
     size: 'lg', backdrop: 'blur', filter: false, label: t('Suchen', 'Search'),
-    placeholder: t('Orbis, Chats, Einstellungen durchsuchen …', 'Search Orbis, chats, settings …'),
+    placeholder: t('Orbis, Chats, Einstellungen …', 'Search Orbis, chats, settings …'),
     footer: `<span><kbd>↑</kbd><kbd>↓</kbd> ${t('Navigieren', 'Navigate')}</span><span><kbd>↵</kbd> ${t('Öffnen', 'Open')}</span><span><kbd>Esc</kbd> ${t('Schließen', 'Close')}</span>`,
     empty: () => searchError ? t('Die Suche ist gerade nicht erreichbar.', 'Search is not available right now.') : query.trim().length >= 2 && messageHits === null ? t('Suche läuft …', 'Searching …') : t('Keine Treffer. Versuche einen anderen Suchbegriff.', 'No results. Try a different search term.'),
     onAction: (_id, item) => choose(item?.candidate),

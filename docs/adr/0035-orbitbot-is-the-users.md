@@ -19,7 +19,7 @@ obvious ways; not against a person who already owns the Mac or the server.
 | The same from a container or another Orbi's token | Never worked: the server listens on loopback of the host, the container has only the Orbi-only socket, and a run token opens only `/api/orbi` |
 | `botctl app` | Unchanged: deciding cards is no route there; the list shows only the Orbi's own |
 | The page of two linked Orbis | Only reads their messages, behind the same login |
-| Clicking in the app's window (`mac ui`, `screen`, AppleScript) | Refused on the server by name, in the app by process, window and position |
+| Clicking in the app's window (`mac ui`, `screen`, AppleScript) | Refused on the server by name, in the app by process, window and position. While the app's window is on a display, also behind others, a mouse action that aims at the whole screen is refused; a browser tab and the pointer the driver only paints are not the screen |
 | The app's folder, web data and socket on the Mac | Refused by path; the socket serves `/mac/*` only to the app's own tunnel process |
 | A browser profile on the Mac that is signed in | See the limits |
 

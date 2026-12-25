@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { between, drawMaps, layoutMap, liveBox, liveMap, mapBox, mapUrl, pinsOf, placeCards, sideBySide, worldPoint, worldPx } from '../../../crates/server/assets/core/map-view.js';
+import { between, drawMaps, layoutMap, liveBox, liveMap, mapBox, mapUrl, pinsOf, placeCards, project, sideBySide, worldPoint, worldPx } from '../../../crates/server/assets/core/map-view.js';
 
 // The map of the cards: geometry, the small photo cards beside the pins, the still and the large map.
 const CARD = { w: 140, h: 132 };
@@ -28,6 +28,13 @@ describe('geometry', () => {
     const ca = worldPx(a.lat, a.lon, 0), cb = worldPx(b.lat, b.lon, 0), n = 2 ** a.z, f = 2 ** b.z, fixed = worldPoint((cb.x * f - ca.x * n) / (f - n), (cb.y * f - ca.y * n) / (f - n), 0);
     for (const p of [.25, .5, .75]) px(between(a, b, p), fixed).forEach((value, i) => expect(value).toBeCloseTo(px(a, fixed)[i], 1));
     expect(between({ lat: 0, lon: 179, z: 5 }, { lat: 0, lon: -179, z: 5 }, .5).lon).toBeCloseTo(-180, 3); // the short way round
+  });
+
+  it('the large map shows places on both sides of the date line where the small one does', () => {
+    for (const pins of [[[-36.85, 174.76], [21.31, -157.86]], [[35.68, 139.69], [37.77, -122.42]], [[35.68, 139.69], [40.71, -74]]].map(list => list.map(([lat, lon], i) => ({ n: i + 1, lat, lon })))) {
+      const small = layoutMap(pins, { w: 852, h: 780 });
+      project(pins, small, 852, 780).forEach((pin, i) => { expect(pin.x).toBeCloseTo(small.pins[i].x, 3); expect(pin.x).toBeGreaterThan(0); expect(pin.x).toBeLessThan(852); });
+    }
   });
 
   it('numbers the places by their spot in the list and leaves out one without a point', () => {

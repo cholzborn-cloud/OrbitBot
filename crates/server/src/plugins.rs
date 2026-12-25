@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::db::{ApprovalRule, McpServer, Message, Report};
 use crate::error::ApiError;
-use crate::outbound::Draft;
+use crate::outbound::{Draft, DraftFile};
 use crate::runner::App;
 use axum::http::StatusCode;
 
@@ -27,6 +27,38 @@ pub const SUGGESTED: [&str; 7] = [
     "googledrive",
     "todoist",
 ];
+/// Connected apps a check-in looks at (ADR 40), by a part of their name.
+const LOOK_AT: [(&str, &[&str]); 4] = [
+    ("calendar", &["calendar", "kalender", "caldav", "outlook"]),
+    ("mail", &["mail", "outlook"]),
+    (
+        "tasks",
+        &[
+            "todo", "task", "remind", "erinner", "ticktick", "trello", "asana", "linear", "jira",
+            "clickup", "notion",
+        ],
+    ),
+    ("chat", &["slack", "teams"]),
+];
+
+/// A connected app and what a check-in may find in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Service {
+    pub name: String,
+    pub kind: &'static str,
+}
+
+fn looks_at(name: &str) -> impl Iterator<Item = Service> {
+    let lower = name.to_lowercase();
+    LOOK_AT
+        .iter()
+        .filter(move |(_, parts)| parts.iter().any(|part| lower.contains(part)))
+        .map(move |(kind, _)| Service {
+            name: name.to_string(),
+            kind,
+        })
+}
+
 /// Store categories as in Figma 07 (decided by the user on 2026-11-26).
 pub const CATEGORIES: [&str; 7] = [
     "Nachrichten",
@@ -92,6 +124,17 @@ impl App {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, ApiError> {
+        self.composio_call(key, method, path, body)
+            .map_err(|failed| failed.error)
+    }
+
+    fn composio_call(
+        &self,
+        key: &str,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, CallFailed> {
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(45))
             .build()
@@ -106,7 +149,8 @@ impl App {
                 return Err(ApiError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Unsupported Composio method",
-                ));
+                )
+                .into());
             }
         };
         let request = request.header("x-api-key", key);
@@ -118,25 +162,32 @@ impl App {
             let message = self
                 .vault
                 .mask(&format!("Composio request failed: {error}"));
-            if error.is_timeout() {
-                ApiError::timeout("upstream_timeout", message)
-            } else {
-                ApiError::upstream("composio_unreachable", message)
+            CallFailed {
+                unclear: !error.is_connect(),
+                error: if error.is_timeout() {
+                    ApiError::timeout("upstream_timeout", message)
+                } else {
+                    ApiError::upstream("composio_unreachable", message)
+                },
             }
         })?;
         let status = response.status();
-        let text = response
-            .text()
-            .map_err(|error| ApiError::upstream("composio_unreachable", error.to_string()))?;
+        let text = response.text().map_err(|error| CallFailed {
+            unclear: true,
+            error: ApiError::upstream("composio_unreachable", error.to_string()),
+        })?;
         let value: Value = serde_json::from_str(&text)
             .unwrap_or_else(|_| json!({"message":self.vault.mask(&text)}));
         if status.is_success() {
             Ok(self.vault.mask_json(&value))
         } else {
-            Err(composio_failure(
-                status,
-                self.vault.mask(&format!("Composio HTTP {status}: {value}")),
-            ))
+            Err(CallFailed {
+                unclear: matches!(status.as_u16(), 408 | 504),
+                error: composio_failure(
+                    status,
+                    self.vault.mask(&format!("Composio HTTP {status}: {value}")),
+                ),
+            })
         }
     }
 
@@ -245,6 +296,49 @@ impl App {
             None,
         )?;
         Ok(own_accounts(&value, &user_id))
+    }
+
+    /// The connected apps a check-in of this Orbi may read without a card: calendar, mail, tasks and
+    /// messages. Without a Composio key only its own MCP servers count.
+    pub fn services_to_look_at(&self, bot_id: &str) -> Result<Vec<Service>, ApiError> {
+        let mut names: Vec<String> = match self.connected_accounts() {
+            Ok(accounts) => accounts
+                .iter()
+                .filter(|account| account_status(account) == "ACTIVE")
+                .filter_map(account_toolkit)
+                .collect(),
+            Err(error) if composio_needs_setup(&error) => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        names.sort();
+        names.dedup();
+        let mut found: Vec<Service> = names.iter().flat_map(|name| looks_at(name)).collect();
+        for server in self.db.mcp_servers() {
+            found.extend(looks_at(&server.name).map(|service| Service {
+                name: format!("mcp__{}", service.name),
+                ..service
+            }));
+        }
+        found.retain(|service| self.reads_without_card(bot_id, &service.name));
+        Ok(found)
+    }
+
+    /// Whether a look at this app raises no card. It would in the mode "ask" or with an "ask
+    /// first" rule, and a card nobody expects is worse than no look.
+    pub fn reads_without_card(&self, bot_id: &str, name: &str) -> bool {
+        let tool = if name.starts_with("mcp__") {
+            format!("{name}__list_events")
+        } else {
+            format!("{}_LIST_EVENTS", name.to_uppercase())
+        };
+        let risk = self.plugin_risk(bot_id, &tool, &json!({}));
+        self.allowed_without_card(bot_id, &risk, "").is_some()
+    }
+
+    /// The accounts as the app and an Orbi may see them (`public_account`), each with its toolkit.
+    pub fn public_accounts(&self) -> Result<Vec<Value>, ApiError> {
+        let accounts = self.connected_accounts()?;
+        Ok(accounts.iter().map(public_account_of).collect())
     }
 
     /// The plugin store: Composio toolkits with connection status, then custom MCP servers.
@@ -371,26 +465,7 @@ impl App {
             let result = self.plugin_tools(plugin)?;
             result["tools"].as_array().cloned().unwrap_or_default()
         } else {
-            safe_slug(plugin)?;
-            // Large toolkits (Outlook has 200+ tools) span several pages.
-            let mut tools = Vec::new();
-            let mut cursor = String::new();
-            for _ in 0..10 {
-                let value = self.composio(
-                    "GET",
-                    &format!("/tools?toolkit_slug={plugin}&limit=200{cursor}"),
-                    None,
-                )?;
-                tools.extend(items(&value));
-                match value["next_cursor"]
-                    .as_str()
-                    .filter(|next| !next.is_empty())
-                {
-                    Some(next) => cursor = format!("&cursor={}", crate::text::percent_encode(next)),
-                    None => break,
-                }
-            }
-            tools
+            self.composio_tools(plugin)?.0
         };
         let rules = self.db.approval_rules();
         let actions: Vec<Value> = tools
@@ -426,13 +501,49 @@ impl App {
         Ok(json!({"actions":actions}))
     }
 
+    /// The tools of a Composio toolkit, and whether the list is complete. Large toolkits (Outlook
+    /// has 300+ tools, GitHub 1300+) span several pages.
+    fn composio_tools(&self, plugin: &str) -> Result<(Vec<Value>, bool), ApiError> {
+        safe_slug(plugin)?;
+        let mut tools = Vec::new();
+        let mut cursor = String::new();
+        for _ in 0..10 {
+            let value = self.composio(
+                "GET",
+                &format!("/tools?toolkit_slug={plugin}&limit=200{cursor}"),
+                None,
+            )?;
+            tools.extend(items(&value));
+            match value["next_cursor"]
+                .as_str()
+                .filter(|next| !next.is_empty())
+            {
+                Some(next) => cursor = format!("&cursor={}", crate::text::percent_encode(next)),
+                None => return Ok((tools, true)),
+            }
+        }
+        Ok((tools, false))
+    }
+
+    /// What `botctl plugin tools` shows. A long list is short per tool (`short_tool`): in full it
+    /// would be megabytes.
     pub fn plugin_tools(&self, plugin: &str) -> Result<Value, ApiError> {
         if let Some(server) = self.db.mcp_server(plugin) {
-            return self.mcp_call(&server, "tools/list", json!({}));
+            return self
+                .mcp_call(&server, "tools/list", json!({}))
+                .map_err(|failed| failed.error);
         }
-        safe_slug(plugin)?;
-        let value = self.composio("GET", &format!("/tools?toolkit_slug={plugin}"), None)?;
-        Ok(json!(items(&value)))
+        let (mut tools, complete) = self.composio_tools(plugin)?;
+        if tools.len() > WHOLE_TOOLS {
+            let hints = tools.len() <= HINTED_TOOLS;
+            tools = tools.iter().map(|tool| short_tool(tool, hints)).collect();
+        }
+        if !complete {
+            tools.push(
+                json!({"note":"This list is cut off: the plugin has more tools than shown here."}),
+            );
+        }
+        Ok(json!(tools))
     }
 
     /// One-click connect. Returns `connected` right away when an active account exists (unless
@@ -656,7 +767,8 @@ impl App {
         plugin: &str,
         account_id: Option<&str>,
     ) -> Result<Value, ApiError> {
-        if let Some(server) = self.db.mcp_server(plugin) {
+        // An account is always one of the app, also when an own server has the app's name.
+        if let Some(server) = self.db.mcp_server(plugin).filter(|_| account_id.is_none()) {
             return Ok(json!({"connectionStatus":self.mcp_status(&server)}));
         }
         safe_slug(plugin)?;
@@ -830,6 +942,67 @@ impl App {
         arguments: &Value,
         account: Option<&str>,
     ) -> Result<Value, ApiError> {
+        self.call_plugin(tool, arguments, account)
+            .map_err(|failed| failed.error)
+    }
+
+    /// Like [`Self::execute_plugin`] for a tool that sends: a call that broke off after it was out
+    /// may have sent the message, and the usual "try again" would send it twice.
+    fn send_by_plugin(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        account: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        self.call_plugin(tool, arguments, account)
+            .map_err(|failed| {
+                if !failed.unclear {
+                    let mut error = failed.error;
+                    // The key was fine (that is `composio_key_rejected`): what was refused is
+                    // this message, so the card points at the recipients and the account.
+                    if error.code == "composio_refused" {
+                        error = ApiError::upstream("send_refused", error.error);
+                    }
+                    return error;
+                }
+                warn!("plugins", "A send broke off: {}", failed.error.error);
+                ApiError::timeout("send_unclear", crate::outbound::UNCLEAR)
+            })
+    }
+
+    /// The plugin call of an Orbi. After a message, a post or a payment broke off, "try again"
+    /// would do it twice: the Orbi learns that it may have gone through.
+    pub fn run_plugin(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        account: Option<&str>,
+        risk: &Risk,
+    ) -> Result<Value, ApiError> {
+        use crate::approvals::RiskReason::{Message, Money, Publish};
+        self.call_plugin(tool, arguments, account)
+            .map_err(|failed| {
+                let (code, text) = match risk {
+                    Risk::Ask {
+                        reason: Message | Publish,
+                        ..
+                    } if failed.unclear => ("send_unclear", self.unclear_send()),
+                    Risk::Ask { reason: Money, .. } if failed.unclear => {
+                        ("run_unclear", RUN_UNCLEAR.to_string())
+                    }
+                    _ => return failed.error,
+                };
+                warn!("plugins", "A plugin call broke off: {}", failed.error.error);
+                ApiError::timeout(code, text)
+            })
+    }
+
+    fn call_plugin(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        account: Option<&str>,
+    ) -> Result<Value, CallFailed> {
         let (plugin, bare_tool) = split_tool(tool);
         // Also for an own MCP server that points at Composio.
         // The plugin "Composio Search" only reads; its tools share the prefix.
@@ -856,10 +1029,9 @@ impl App {
                     .flatten()
                     .find_map(|item| text(item, &["text"]))
                     .unwrap_or_else(|| "MCP tool failed".into());
-                return Err(ApiError::upstream(
-                    "mcp_tool_failed",
-                    self.vault.mask(&message),
-                ));
+                return Err(
+                    ApiError::upstream("mcp_tool_failed", self.vault.mask(&message)).into(),
+                );
             }
             result
         };
@@ -939,7 +1111,7 @@ impl App {
         tool: &str,
         arguments: &Value,
         account: Option<&str>,
-    ) -> Result<Value, ApiError> {
+    ) -> Result<Value, CallFailed> {
         safe_slug(tool)?;
         let (_, chosen) = self.composio_account(tool, account)?;
         let account_id = chosen
@@ -949,14 +1121,16 @@ impl App {
             return Err(ApiError::upstream(
                 "account_not_found",
                 "Connected account is unavailable",
-            ));
+            )
+            .into());
         }
         let body = Self::composio_execution_body(
             &self.installation_user_id(),
             account_id.as_deref(),
             arguments,
         );
-        self.composio("POST", &format!("/tools/execute/{tool}"), Some(&body))
+        let key = self.composio_key()?;
+        self.composio_call(&key, "POST", &format!("/tools/execute/{tool}"), Some(&body))
     }
 
     fn composio_execution_body(
@@ -1038,7 +1212,8 @@ impl App {
         let tool = self.delivery_call(delivery)?;
         let account = text(delivery, &["connectedAccountId", "connected_account_id"]);
         if draft.attachments.is_empty() {
-            return self.execute_plugin(&tool, &delivery["arguments"], account.as_deref());
+            let result = self.send_by_plugin(&tool, &delivery["arguments"], account.as_deref())?;
+            return delivered(&tool, result);
         }
         // The files are put into the tool's own file argument now, never from the Orbi's input.
         if tool.starts_with("mcp__") {
@@ -1046,7 +1221,8 @@ impl App {
         }
         let mut arguments = delivery["arguments"].clone();
         self.attach_files(bot_id, &tool, draft, &mut arguments)?;
-        self.execute_plugin(&tool, &arguments, account.as_deref())
+        let result = self.send_by_plugin(&tool, &arguments, account.as_deref())?;
+        delivered(&tool, result)
     }
 
     /// The send action of the connected mail account (Outlook first, then Gmail) for an email
@@ -1055,7 +1231,14 @@ impl App {
         let none =
             || ApiError::upstream("no_sender", "No connected mail account can send this draft");
         if !draft.channel.to_lowercase().contains("mail") {
-            return Err(none());
+            // A mail account would not help here.
+            return Err(ApiError::upstream(
+                "no_sender",
+                format!(
+                    "No connected plugin can send this {} draft yet",
+                    draft.channel
+                ),
+            ));
         }
         // Without a Composio key no account can send: that is "no sender", not a setup error.
         let accounts = match self.connected_accounts() {
@@ -1104,15 +1287,13 @@ impl App {
             .timeout(Duration::from_secs(120))
             .build()
             .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        // All of them are checked before the first one leaves the server.
+        for file in &draft.attachments {
+            self.uploaded_file(bot_id, file)?;
+        }
         let mut files = Vec::new();
         for file in &draft.attachments {
-            let stored = crate::attachments::stored_name(&file.id, &file.name);
-            let bytes = self.read_attachment(bot_id, &stored).map_err(|_| {
-                ApiError::not_found(
-                    "draft_attachment_missing",
-                    format!("The file {} is no longer stored", file.name),
-                )
-            })?;
+            let bytes = self.uploaded_file(bot_id, file)?;
             let request = json!({
                 "toolkit_slug": toolkit,
                 "tool_slug": tool,
@@ -1161,16 +1342,45 @@ impl App {
         Ok(())
     }
 
+    /// The bytes of a draft's file as they were uploaded. The Orbi can write to the folder they
+    /// lie in, so a file that changed since is refused: the card shows the old one. A file from
+    /// before the sums were kept is checked by its size.
+    fn uploaded_file(&self, bot_id: &str, file: &DraftFile) -> Result<Vec<u8>, ApiError> {
+        let stored = crate::attachments::stored_name(&file.id, &file.name);
+        let bytes = self.read_attachment(bot_id, &stored).map_err(|_| {
+            ApiError::not_found(
+                "draft_attachment_missing",
+                format!("The file {} is no longer stored", file.name),
+            )
+        })?;
+        let same = match self.db.attachment_sha1(&file.id) {
+            Some(sha1) => sha1 == crate::attachments::sha1_hex(&bytes),
+            None => file.size == bytes.len() as i64,
+        };
+        if !same {
+            return Err(ApiError::conflict(
+                "draft_attachment_changed",
+                format!("The file {} was changed after it was attached", file.name),
+            ));
+        }
+        Ok(bytes)
+    }
+
     pub fn add_mcp_server(&self, value: &Value) -> Result<McpServer, ApiError> {
         let name = value["name"].as_str().map(str::trim).unwrap_or("");
+        // `mcp__<name>__<tool>` is read up to the first "__" (`split_tool`), and "composio" is
+        // Composio itself: such a server could never be called.
         if name.is_empty()
+            || name.contains("__")
+            || name.ends_with('_')
+            || name.eq_ignore_ascii_case("composio")
             || !name
                 .chars()
                 .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
         {
             return Err(ApiError::bad(
                 "mcp_name_invalid",
-                "MCP name needs letters, digits, dashes or underscores",
+                "MCP name needs letters, digits, dashes or single underscores, no underscore at the end, and cannot be \"composio\"",
             ));
         }
         if self.db.mcp_server(name).is_some() {
@@ -1255,7 +1465,12 @@ impl App {
         Ok(json!({"ok":true}))
     }
 
-    fn mcp_call(&self, server: &McpServer, method: &str, params: Value) -> Result<Value, ApiError> {
+    fn mcp_call(
+        &self,
+        server: &McpServer,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, CallFailed> {
         match server.kind.as_str() {
             "https" => self.mcp_https(server, method, params),
             "command" => self.mcp_command(server, method, params),
@@ -1268,18 +1483,22 @@ impl App {
         server: &McpServer,
         method: &str,
         params: Value,
-    ) -> Result<Value, ApiError> {
-        let (_, session) = self.mcp_http_request(
-            server,
-            "initialize",
-            json!({
-                "protocolVersion":"2025-03-26",
-                "capabilities":{},
-                "clientInfo":{"name":"orbitbotd", "version":"0.1.0"}
-            }),
-            Some(1),
-            None,
-        )?;
+    ) -> Result<Value, CallFailed> {
+        // Only the call itself can leave open whether it ran.
+        let before = |failed: CallFailed| CallFailed::from(failed.error);
+        let (_, session) = self
+            .mcp_http_request(
+                server,
+                "initialize",
+                json!({
+                    "protocolVersion":"2025-03-26",
+                    "capabilities":{},
+                    "clientInfo":{"name":"orbitbotd", "version":"0.1.0"}
+                }),
+                Some(1),
+                None,
+            )
+            .map_err(before)?;
         // A server that hands out a session id at `initialize` wants it on every later request.
         let session = session.as_deref();
         self.mcp_http_request(
@@ -1288,7 +1507,8 @@ impl App {
             json!({}),
             None,
             session,
-        )?;
+        )
+        .map_err(before)?;
         self.mcp_http_request(server, method, params, Some(2), session)
             .map(|(value, _)| value)
     }
@@ -1301,7 +1521,7 @@ impl App {
         params: Value,
         id: Option<u64>,
         session: Option<&str>,
-    ) -> Result<(Value, Option<String>), ApiError> {
+    ) -> Result<(Value, Option<String>), CallFailed> {
         let mut request = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(45))
             // Vault values go only to the URL named here, never where a redirect points.
@@ -1321,38 +1541,59 @@ impl App {
         if let Some(session) = session {
             request = request.header("mcp-session-id", session);
         }
-        let response = request
-            .json(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
-            .send()
-            .map_err(|error| {
-                let message = self.vault.mask(&error.to_string());
-                if error.is_timeout() {
+        let mut body = json!({"jsonrpc":"2.0", "method":method, "params":params});
+        // A notification has no `id` at all: strict servers refuse `"id":null`.
+        if let Some(id) = id {
+            body["id"] = json!(id);
+        }
+        let response = request.json(&body).send().map_err(|error| {
+            // The address may hold the key of the server: it stays out of the message.
+            let unclear = !error.is_connect();
+            let timeout = error.is_timeout();
+            let message = self.vault.mask(&error.without_url().to_string());
+            CallFailed {
+                unclear,
+                error: if timeout {
                     ApiError::timeout("upstream_timeout", message)
                 } else {
                     ApiError::upstream("mcp_failed", message)
-                }
-            })?;
+                },
+            }
+        })?;
         let status = response.status();
         let session = response
             .headers()
             .get("mcp-session-id")
             .and_then(|value| value.to_str().ok())
             .map(String::from);
-        let text = response
-            .text()
-            .map_err(|error| ApiError::upstream("mcp_failed", error.to_string()))?;
-        if !status.is_success() {
-            return Err(ApiError::upstream(
+        let text = response.text().map_err(|error| CallFailed {
+            unclear: true,
+            error: ApiError::upstream(
                 "mcp_failed",
-                self.vault.mask(&format!("MCP HTTP {status}: {text}")),
-            ));
+                self.vault.mask(&error.without_url().to_string()),
+            ),
+        })?;
+        if !status.is_success() {
+            return Err(CallFailed {
+                unclear: matches!(status.as_u16(), 408 | 504),
+                error: ApiError::upstream(
+                    "mcp_failed",
+                    self.vault.mask(&format!("MCP HTTP {status}: {text}")),
+                ),
+            });
         }
-        if id.is_none() || text.trim().is_empty() {
+        let Some(id) = id else {
             return Ok((json!({}), session));
+        };
+        match parse_mcp_response(&text, id) {
+            Some(Ok(value)) => Ok((value, session)),
+            Some(Err(error)) => Err(self.masked(error).into()),
+            // The server took the request and never said what became of it.
+            None => Err(CallFailed {
+                unclear: true,
+                error: ApiError::upstream("mcp_failed", "Invalid MCP JSON-RPC response"),
+            }),
         }
-        parse_mcp_response(&text, id)
-            .map(|value| (value, session))
-            .map_err(|error| self.masked(error))
     }
 
     /// The error with every vault value masked: an MCP server may echo what it was sent.
@@ -1387,7 +1628,7 @@ impl App {
         server: &McpServer,
         method: &str,
         params: Value,
-    ) -> Result<Value, ApiError> {
+    ) -> Result<Value, CallFailed> {
         self.refuse_command_server()?;
         let mut child = mcp_process(server)
             .stdin(Stdio::piped())
@@ -1416,16 +1657,22 @@ impl App {
         let output = child.stdout.take().expect("piped stdout");
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            let mut ready = false;
             let result = BufReader::new(output)
                 .lines()
                 .map_while(Result::ok)
-                .find_map(|line| mcp_reply(&line, Some(2)));
-            let _ = tx.send(result);
+                .find_map(|line| {
+                    ready |= matches!(mcp_reply(&line, 1), Some(Ok(_)));
+                    mcp_reply(&line, 2)
+                });
+            let _ = tx.send((ready, result));
         });
-        let result = rx
-            .recv_timeout(MCP_COMMAND_TIMEOUT)
+        let answer = rx.recv_timeout(MCP_COMMAND_TIMEOUT);
+        // A server that ended after it was ready may have run the call before.
+        let unclear = !matches!(&answer, Ok((false, _) | (_, Some(_))));
+        let result = answer
             .map_err(|_| ApiError::timeout("upstream_timeout", "MCP command timed out"))
-            .and_then(|result| {
+            .and_then(|(_, result)| {
                 result.unwrap_or_else(|| {
                     Err(ApiError::upstream(
                         "mcp_failed",
@@ -1437,8 +1684,47 @@ impl App {
         let _ = child.wait();
         result
             .map(|value| self.vault.mask_json(&value))
-            .map_err(|error| self.masked(error))
+            .map_err(|error| CallFailed {
+                error: self.masked(error),
+                unclear,
+            })
     }
+}
+
+const RUN_UNCLEAR: &str = "Unklar, ob ausgeführt. Tu es nicht noch einmal, sieh erst nach.";
+
+/// A plugin call that failed.
+#[derive(Debug)]
+struct CallFailed {
+    error: ApiError,
+    /// The call was out when it broke off: the tool may have done its work all the same.
+    unclear: bool,
+}
+
+impl<E: Into<ApiError>> From<E> for CallFailed {
+    fn from(error: E) -> Self {
+        Self {
+            error: error.into(),
+            unclear: false,
+        }
+    }
+}
+
+/// Composio answers HTTP 200 also when the service refused the action: `successful` says so. A
+/// message counts as sent only when it does not say no. (`result` is masked already.)
+fn delivered(tool: &str, result: Value) -> Result<Value, ApiError> {
+    if tool.starts_with("mcp__") || result["successful"] != false {
+        return Ok(result);
+    }
+    let reason = match &result["error"] {
+        Value::Null => "ohne Grund".to_string(),
+        Value::String(reason) => reason.clone(),
+        other => other.to_string(),
+    };
+    Err(ApiError::upstream(
+        "send_refused",
+        format!("Nicht gesendet, der Dienst hat abgelehnt: {reason}"),
+    ))
 }
 
 /// The request already filters by `user_ids`. Composio is phasing out `user_id` in responses,
@@ -1512,6 +1798,13 @@ fn public_account(account: &Value) -> Value {
     })
 }
 
+/// The same with the toolkit, for the list of all accounts.
+fn public_account_of(account: &Value) -> Value {
+    let mut public = public_account(account);
+    public["toolkit"] = json!(account_toolkit(account));
+    public
+}
+
 /// A store entry: Composio toolkit plus this installation's connection status.
 fn toolkit_entry(toolkit: &Value, accounts: &[Value]) -> Value {
     let slug = text(toolkit, &["slug"]).unwrap_or_default();
@@ -1547,6 +1840,85 @@ fn toolkit_entry(toolkit: &Value, accounts: &[Value]) -> Value {
     })
 }
 
+/// Up to this many tools a list shows whole, as Composio sends them.
+const WHOLE_TOOLS: usize = 20;
+/// Up to this many tools a list also says what each input is for.
+const HINTED_TOOLS: usize = 200;
+
+/// A tool of a long list: slug, what it does and its inputs in one line (`*` marks a required
+/// one), so that the list can be searched line by line.
+fn short_tool(tool: &Value, hints: bool) -> Value {
+    let schema = tool
+        .get("input_parameters")
+        .or_else(|| tool.get("inputParameters"))
+        .unwrap_or(&Value::Null);
+    let inputs: Vec<String> = schema["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, field)| {
+            let hint = text(field, &["description"])
+                .filter(|_| hints)
+                .map_or(String::new(), |hint| {
+                    format!(" ({})", shortened(&hint, 120))
+                });
+            format!("{}: {}{hint}", marked(schema, name), input_type(field))
+        })
+        .collect();
+    json!({
+        "slug":text(tool, &["slug", "name"]),
+        "description":shortened(&text(tool, &["description"]).unwrap_or_default(), 200),
+        "input":inputs.join("; ")
+    })
+}
+
+/// The name of an input, with `*` when it is required.
+fn marked(schema: &Value, name: &str) -> String {
+    let required = schema["required"]
+        .as_array()
+        .is_some_and(|names| names.iter().any(|required| required == name));
+    format!("{name}{}", if required { "*" } else { "" })
+}
+
+/// The type of an input in a few words: "string", "array of string", "object {id*, name}".
+fn input_type(field: &Value) -> String {
+    let variant = ["anyOf", "oneOf", "allOf"]
+        .iter()
+        .filter_map(|key| field[*key].as_array())
+        .flatten()
+        .find(|variant| variant["type"] != "null");
+    if let Some(variant) = variant {
+        return input_type(variant);
+    }
+    let kind = field["type"]
+        .as_str()
+        .or_else(|| {
+            let kinds = field["type"].as_array()?;
+            kinds
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|kind| *kind != "null")
+        })
+        .unwrap_or("any");
+    if kind == "array" && field["items"].is_object() {
+        return format!("array of {}", input_type(&field["items"]));
+    }
+    match field["properties"].as_object() {
+        Some(inner) if !inner.is_empty() => {
+            let names: Vec<_> = inner.keys().map(|name| marked(field, name)).collect();
+            format!("{kind} {{{}}}", names.join(", "))
+        }
+        _ => kind.to_string(),
+    }
+}
+
+fn shortened(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
 fn matches_query(plugin: &Value, query: &str) -> bool {
     ["slug", "name", "description"].iter().any(|key| {
         plugin[*key]
@@ -1555,6 +1927,8 @@ fn matches_query(plugin: &Value, query: &str) -> bool {
     })
 }
 
+/// The risk with the user's "Erst fragen" rules for plugin tools. A risk that asks nobody by
+/// itself (a calendar read) is no reason to skip them: the rule's reason joins its own.
 fn tighten_risk(
     risk: Risk,
     rules: &[ApprovalRule],
@@ -1562,53 +1936,50 @@ fn tighten_risk(
     card: &str,
     arguments: &Value,
 ) -> Risk {
-    if risk != Risk::Free {
+    if crate::approvals::asks_by_default(&risk) {
         return risk;
     }
+    // Only what holds for this Orbi: "Immer erlauben" for another one lifts nothing here.
+    let mut rules = rules.to_vec();
+    rules.retain(|rule| rule.bot_id.as_deref().is_none_or(|bot| bot == bot_id));
     let Some(rule) = rules.iter().find(|rule| {
         rule.mode == "ask"
-            && rule.bot_id.as_deref().is_none_or(|bot| bot == bot_id)
+            && !crate::runner::lifted(rule, &rules)
             && rule.contains.as_deref().is_none_or(|contains| {
                 contains.is_empty() || card.to_lowercase().contains(&contains.to_lowercase())
             })
     }) else {
-        return Risk::Free;
+        return risk;
     };
     let reason = RiskReason::parse(&rule.reason).unwrap_or(RiskReason::Permanent);
-    Risk::Ask {
+    let asked = Risk::Ask {
         reason,
         kind: "plugin".into(),
         text: card.into(),
         detail: Some(arguments.to_string()),
-    }
+    };
+    crate::approvals::merge([risk, asked])
 }
 
-fn parse_mcp_response(text: &str, id: Option<u64>) -> Result<Value, ApiError> {
-    text.lines()
-        .find_map(|line| mcp_reply(line, id))
-        .unwrap_or_else(|| {
-            Err(ApiError::upstream(
-                "mcp_failed",
-                "Invalid MCP JSON-RPC response",
-            ))
-        })
+/// The answer to `id` in the body of an MCP server: one JSON text or an event stream.
+fn parse_mcp_response(text: &str, id: u64) -> Option<Result<Value, ApiError>> {
+    mcp_reply(text, id).or_else(|| text.lines().find_map(|line| mcp_reply(line, id)))
 }
 
 /// The answer in one line of an MCP reply (plain JSON or an SSE `data:` line): `None` when the
-/// line is no JSON-RPC answer to `id`, else its result or its error.
-fn mcp_reply(line: &str, id: Option<u64>) -> Option<Result<Value, ApiError>> {
-    if line.starts_with(':') {
-        return None;
-    }
+/// line is no JSON-RPC answer to `id`, else its result or its error. An error without an id is
+/// about a request the server could not even read.
+fn mcp_reply(line: &str, id: u64) -> Option<Result<Value, ApiError>> {
     let candidate = line.strip_prefix("data:").unwrap_or(line).trim();
     if !candidate.starts_with('{') {
         return None;
     }
     let value = serde_json::from_str::<Value>(candidate).ok()?;
-    if id.is_some() && value["id"] != json!(id) {
+    let failed = !value["error"].is_null();
+    if value["id"] != json!(id) && !(failed && value["id"].is_null()) {
         return None;
     }
-    if !value["error"].is_null() {
+    if failed {
         return Some(Err(ApiError::upstream(
             "mcp_failed",
             value["error"]["message"].as_str().unwrap_or("MCP error"),
@@ -2002,6 +2373,131 @@ mod tests {
         Arc::new(app)
     }
 
+    #[test]
+    fn an_own_server_named_like_an_app_does_not_finish_the_sign_in_of_the_app() {
+        let app = connect_app(Arc::new(std::sync::Mutex::new("INITIATED")));
+        app.add_mcp_server(&json!({"name":"gmail", "url":"https://mcp.example.com"}))
+            .unwrap();
+        let account = app.connect_plugin(None, "gmail", false).unwrap()["accountId"].clone();
+        let status = app.plugin_status("gmail", account.as_str()).unwrap();
+        assert_eq!(status["connectionStatus"], "pending", "{status}");
+        let own = app.plugin_status("gmail", None).unwrap();
+        assert_eq!(own["connectionStatus"], "connected");
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_called_is_refused_for_an_own_server() {
+        let app = crate::runner::test_app();
+        let add = |name: &str| {
+            app.add_mcp_server(&json!({"name":name, "url":"https://mcp.example.com"}))
+                .map(|server| server.name)
+                .map_err(|error| error.code)
+        };
+        for name in ["mein__server", "abc_", "Composio", "composio"] {
+            assert_eq!(add(name), Err("mcp_name_invalid"), "{name}");
+        }
+        for name in ["mein_server", "_mein", "github", "composio-2"] {
+            assert_eq!(add(name).as_deref(), Ok(name));
+            let tool = format!("mcp__{name}___do_it");
+            assert_eq!(split_tool(&tool), (name, "_do_it"));
+        }
+    }
+
+    /// An app whose Composio answers `GET /tools?…` with `reply(request line)`.
+    fn tools_app(reply: impl Fn(&str) -> Value + Send + 'static) -> Arc<App> {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                let body = reply(&first).to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let mut app = Arc::into_inner(crate::runner::test_app()).expect("the only owner");
+        app.cfg.composio_url = url;
+        app.vault
+            .save(
+                &app.db,
+                None,
+                "composio",
+                "api_key",
+                &json!({"value":"ak_test_12345"}),
+            )
+            .unwrap();
+        Arc::new(app)
+    }
+
+    fn some_tools(prefix: &str, count: usize) -> Vec<Value> {
+        (0..count)
+            .map(|n| {
+                json!({"slug":format!("{prefix}_{n}"), "description":"x".repeat(500),
+                    "output_parameters":{"properties":{"data":{"type":"object"}}},
+                    "input_parameters":{"required":["owner"], "properties":{
+                        "owner":{"type":"string", "description":"Who owns it"},
+                        "labels":{"anyOf":[{"type":"array", "items":{"type":"string"}}, {"type":"null"}]}
+                    }}})
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_orbi_sees_the_tools_of_every_page() {
+        let app = tools_app(|request| {
+            if request.contains("cursor=a%20b") {
+                json!({"items":some_tools("SECOND", 10), "next_cursor":null})
+            } else {
+                json!({"items":some_tools("FIRST", 15), "next_cursor":"a b"})
+            }
+        });
+        let tools = app.plugin_tools("github").unwrap();
+        let tools = tools.as_array().unwrap();
+        assert_eq!(tools.len(), 25);
+        // A long list is short per tool: the name, what it does and what goes in.
+        let last = &tools[24];
+        assert_eq!(last["slug"], "SECOND_9");
+        assert_eq!(
+            last["input"],
+            "labels: array of string; owner*: string (Who owns it)"
+        );
+        assert!(last["description"].as_str().unwrap().chars().count() <= 201);
+        assert!(last.get("output_parameters").is_none(), "{last}");
+        // The settings page shows the same tools.
+        let actions = app.plugin_actions("github").unwrap();
+        assert_eq!(actions["actions"].as_array().unwrap().len(), 25);
+    }
+
+    #[test]
+    fn a_short_tool_list_stays_whole_and_a_cut_one_says_so() {
+        let app = tools_app(|_| json!({"items":some_tools("ONLY", 3)}));
+        assert_eq!(
+            app.plugin_tools("small").unwrap(),
+            json!(some_tools("ONLY", 3))
+        );
+        // Always another page: the list ends somewhere and says that tools are missing.
+        let app = tools_app(|_| json!({"items":some_tools("MORE", 5), "next_cursor":"next"}));
+        let tools = app.plugin_tools("endless").unwrap();
+        let tools = tools.as_array().unwrap();
+        assert_eq!(tools.len(), 51);
+        assert!(
+            tools[50]["note"].as_str().unwrap().contains("more tools"),
+            "{}",
+            tools[50]
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_connect_card_finishes_without_any_window_and_a_failed_one_gets_a_new_link() {
         // Composio is a blocking client, so the calls run where the server runs them: off the runtime.
@@ -2194,6 +2690,18 @@ mod tests {
                     headers,
                     String::from_utf8_lossy(&body).into_owned(),
                 ));
+                if first.contains("BREAKS_OFF_SEND") && first.starts_with("POST") {
+                    continue; // the tool ran, the answer never comes
+                }
+                let status = if first.contains("GATEWAY_SEND") && first.starts_with("POST") {
+                    "504 Gateway Timeout"
+                } else if first.contains("INVALID_SEND") && first.starts_with("POST") {
+                    "422 Unprocessable Entity"
+                } else if first.contains("BAD_KEY_SEND") && first.starts_with("POST") {
+                    "401 Unauthorized"
+                } else {
+                    "200 OK"
+                };
                 let reply = if first.starts_with("GET /tools/") {
                     schema.to_string()
                 } else if first.starts_with("POST /files/upload/request") {
@@ -2207,12 +2715,169 @@ mod tests {
                 };
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                     reply.len()
                 );
             }
         });
         (url, requests)
+    }
+
+    #[test]
+    fn a_send_composio_refused_is_about_the_message_not_the_key() {
+        let (url, _requests) = fake_composio(json!({"toolkit": {"slug": "outlook"}}));
+        let (app, bot, mut draft, dir) = attached_app(url);
+        draft.attachments.clear();
+        for (tool, code) in [
+            ("OUTLOOK_INVALID_SEND_EMAIL", "send_refused"),
+            ("OUTLOOK_BAD_KEY_SEND_EMAIL", "composio_key_rejected"),
+        ] {
+            draft.delivery.as_mut().unwrap()["tool"] = json!(tool);
+            let error = app.execute_delivery(&bot, &draft).unwrap_err();
+            assert_eq!(error.code, code, "{}", error.error);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_send_that_broke_off_is_unclear_and_never_try_again() {
+        let (url, _requests) = fake_composio(json!({"toolkit": {"slug": "outlook"}}));
+        let (app, bot, mut draft, dir) = attached_app(url);
+        draft.attachments.clear();
+        let mut send = |app: &App, tool: &str| {
+            draft.delivery.as_mut().unwrap()["tool"] = json!(tool);
+            app.execute_delivery(&bot, &draft).unwrap_err()
+        };
+        for tool in [
+            "OUTLOOK_BREAKS_OFF_SEND_EMAIL",
+            "OUTLOOK_GATEWAY_SEND_EMAIL",
+        ] {
+            let error = send(&app, tool);
+            assert_eq!(error.code, "send_unclear", "{tool}: {}", error.error);
+            assert!(error.error.contains("Gesendet-Ordner"), "{}", error.error);
+            // Any other call of a plugin keeps its own error.
+            let plain = app.execute_plugin(tool, &json!({}), None).unwrap_err();
+            assert_ne!(plain.code, "send_unclear");
+        }
+        // Nobody answers at all: nothing went out, trying again is right.
+        let mut app = app;
+        app.cfg.composio_url = "http://127.0.0.1:1".into();
+        assert_eq!(
+            send(&app, "OUTLOOK_SEND_EMAIL").code,
+            "composio_unreachable"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_draft_nobody_can_send_says_whether_a_mail_account_would_help() {
+        let app = Arc::into_inner(crate::runner::test_app()).expect("sole owner");
+        let reason = |channel: &str| {
+            let draft = crate::outbound::Draft::from_request(
+                &json!({"channel": channel, "recipients": ["Anna"], "body": "Hallo"}),
+            )
+            .unwrap();
+            let error = app.mail_delivery(&draft).unwrap_err();
+            assert_eq!(error.code, "no_sender");
+            error.error
+        };
+        assert!(reason("email").contains("mail account"));
+        let other = reason("WhatsApp");
+        assert!(
+            other.contains("WhatsApp") && !other.contains("mail account"),
+            "{other}"
+        );
+    }
+
+    /// The Orbi's own `plugin run`: after a message or a payment that broke off, its error must
+    /// not read like "try again".
+    #[test]
+    fn a_plugin_run_that_broke_off_says_so_for_messages_and_money() {
+        let (url, _requests) = fake_composio(json!({"toolkit": {"slug": "x"}}));
+        let mut app = Arc::into_inner(crate::runner::test_app()).expect("the only owner");
+        app.cfg.composio_url = url;
+        app.vault
+            .save(
+                &app.db,
+                None,
+                "composio",
+                "api_key",
+                &json!({"value":"ak_test_12345"}),
+            )
+            .unwrap();
+        let event = json!({"summary": "x", "attendees": ["a@example.invalid"]});
+        for (tool, arguments, code) in [
+            (
+                "SLACK_BREAKS_OFF_SEND_MESSAGE",
+                json!({"text": "x"}),
+                "send_unclear",
+            ),
+            (
+                "GOOGLECALENDAR_BREAKS_OFF_SEND_CREATE_EVENT",
+                event,
+                "send_unclear",
+            ),
+            (
+                "STRIPE_BREAKS_OFF_SEND_PAYMENT",
+                json!({"amount": 5}),
+                "run_unclear",
+            ),
+            (
+                "NOTION_BREAKS_OFF_SENDER",
+                json!({}),
+                "composio_unreachable",
+            ),
+        ] {
+            let risk = app.plugin_risk("orbi", tool, &arguments);
+            let error = app.run_plugin(tool, &arguments, None, &risk).unwrap_err();
+            assert_eq!(error.code, code, "{tool}: {}", error.error);
+            assert_eq!(
+                error.error.contains("nicht noch einmal"),
+                code != "composio_unreachable",
+                "{}",
+                error.error
+            );
+        }
+        // Nobody answers at all: nothing went out.
+        app.cfg.composio_url = "http://127.0.0.1:1".into();
+        let risk = app.plugin_risk("orbi", "SLACK_SEND_MESSAGE", &json!({}));
+        let error = app
+            .run_plugin("SLACK_SEND_MESSAGE", &json!({}), None, &risk)
+            .unwrap_err();
+        assert_eq!(error.code, "composio_unreachable");
+    }
+
+    /// An event with guests becomes a draft card: it shows who is invited and to what, and
+    /// "Senden" runs the tool with the same arguments.
+    #[test]
+    fn an_event_with_guests_is_a_draft_that_runs_unchanged() {
+        let (url, requests) = fake_composio(json!({"toolkit": {"slug": "googlecalendar"}}));
+        let (app, bot, _, dir) = attached_app(url);
+        for guests in [
+            json!(["a@example.invalid"]),
+            json!([{"email": "a@example.invalid", "optional": true}]),
+        ] {
+            let arguments = json!({"summary": "Lernen", "start_datetime": "2026-12-26T15:00:00",
+                "attendees": guests});
+            let tool = "GOOGLECALENDAR_CREATE_EVENT";
+            let risk = app.plugin_risk(&bot, tool, &arguments);
+            let draft = app.plugin_draft(tool, &arguments, None, &risk);
+            assert_eq!(draft.recipients, ["a@example.invalid"]);
+            let card = draft.card("draft");
+            let extra = card["extraArguments"].to_string();
+            assert!(
+                extra.contains("Lernen") && extra.contains("2026-12-26T15:00:00"),
+                "{card}"
+            );
+            app.execute_delivery(&bot, &draft).unwrap();
+            let sent = requests
+                .try_iter()
+                .find(|request| request.0.starts_with("POST /tools/execute/"))
+                .unwrap();
+            let sent: Value = serde_json::from_str(&sent.2).unwrap();
+            assert_eq!(sent["arguments"], arguments);
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn attached_app(url: String) -> (App, String, crate::outbound::Draft, std::path::PathBuf) {
@@ -2289,6 +2954,157 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The Orbi can write to its own attachments folder: only the bytes that were uploaded go out.
+    #[test]
+    fn a_file_changed_after_the_upload_is_never_sent() {
+        let (url, requests) = fake_composio(json!({
+            "toolkit": {"slug": "outlook"},
+            "input_parameters": {"properties": {
+                "attachment": {"type": "array", "items": {"type": "object", "file_uploadable": true}}
+            }}
+        }));
+        let (app, bot, draft, dir) = attached_app(url);
+        app.db
+            .set_attachment_sha1("f1", &crate::attachments::sha1_hex(b"abc"));
+        app.execute_delivery(&bot, &draft).unwrap();
+        requests.try_iter().for_each(drop);
+        let file = app
+            .attachment_dir(&bot)
+            .join(crate::attachments::stored_name("f1", "a.txt"));
+        let refused = |bytes: &[u8]| {
+            std::fs::write(&file, bytes).unwrap();
+            let error = app.execute_delivery(&bot, &draft).unwrap_err();
+            assert_eq!(
+                (error.status.as_u16(), error.code),
+                (409, "draft_attachment_changed")
+            );
+            let log: Vec<_> = requests.try_iter().map(|r| r.0).collect();
+            assert!(
+                log.iter()
+                    .all(|line| !line.starts_with("POST ") && !line.starts_with("PUT ")),
+                "{log:?}"
+            );
+        };
+        refused(b"xyz");
+        // A file from before the sums were kept: its size has to fit at least.
+        app.db
+            .conn()
+            .execute("UPDATE attachments SET sha1 = NULL", [])
+            .unwrap();
+        refused(b"longer");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_mail_the_service_refused_is_not_sent() {
+        use std::io::{BufRead, Read, Write};
+        // Composio answers 200 for a refused action, too. The second try goes through.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut executions = 0;
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let reply = if first.starts_with("POST /tools/execute/") {
+                    executions += 1;
+                    match executions {
+                        1 | 2 => json!({"data": {}, "successful": false,
+                            "error": "ErrorAccessDenied: Access is denied"}),
+                        _ => json!({"data": {}, "successful": true, "error": null}),
+                    }
+                } else {
+                    json!({"toolkit": {"slug": "outlook"}, "items": []})
+                }
+                .to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+        let steps = move || {
+            let (app, bot, mut draft, dir) = attached_app(url);
+            draft.attachments.clear();
+            let app = Arc::new(app);
+            *app.outbound.write().unwrap() = Arc::new(PluginSender::new(&app));
+            let error = app.execute_delivery(&bot, &draft).unwrap_err();
+            assert_eq!(error.code, "send_refused");
+            let card = app
+                .db
+                .add_message(&bot, "bot", "", Some(&draft.card("draft")), true, None)
+                .unwrap();
+            assert!(app.send_draft(card.id).is_err());
+            let shown = app.db.message(card.id).unwrap().card.unwrap();
+            assert_eq!(shown["status"], "error", "{shown}");
+            assert!(
+                shown["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Access is denied")
+            );
+            // The card can be sent again once the reason is gone.
+            app.send_draft(card.id).unwrap();
+            let shown = app.db.message(card.id).unwrap().card.unwrap();
+            assert_eq!(shown["status"], "sent", "{shown}");
+            let _ = std::fs::remove_dir_all(dir);
+        };
+        tokio::task::spawn_blocking(steps).await.unwrap();
+    }
+
+    #[test]
+    fn an_account_is_shown_without_its_connection_state() {
+        let account = json!({"id": "ca_1", "status": "ACTIVE", "user_id": "u",
+            "toolkit": {"slug": "GMAIL"}, "alias": "privat", "word_id": "w",
+            "state": {"val": {"oauth_token": "GEHEIM"}}, "data": {"access_token": "GEHEIM"}});
+        let public = public_account_of(&account);
+        assert_eq!(public["id"], "ca_1");
+        assert_eq!(public["toolkit"], "gmail");
+        assert!(!public.to_string().contains("GEHEIM"), "{public}");
+    }
+
+    #[test]
+    fn an_mcp_server_that_is_away_does_not_show_its_address() {
+        let app = crate::runner::test_app();
+        // A port nobody listens on.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        app.db
+            .put_mcp_server(&McpServer {
+                id: "m1".into(),
+                name: "zap".into(),
+                kind: "https".into(),
+                url: format!("http://127.0.0.1:{port}/s/GEHEIM/mcp?key=GEHEIM"),
+                command: String::new(),
+                args: vec![],
+                headers: json!([]),
+                created_at: 0,
+            })
+            .unwrap();
+        let error = app
+            .execute_plugin("mcp__zap__do", &json!({}), None)
+            .unwrap_err();
+        assert!(!error.error.contains("GEHEIM"), "{}", error.error);
+    }
+
     #[test]
     fn a_single_file_argument_takes_one_file_and_refuses_more() {
         let (url, requests) = fake_composio(json!({
@@ -2308,6 +3124,8 @@ mod tests {
         draft.attachments.push(draft.attachments[0].clone());
         let error = app.execute_delivery(&bot, &draft).unwrap_err();
         assert_eq!(error.code, "draft_attachments_unsupported");
+        // The app tells the two reasons of this code apart by this text (core/ui.js).
+        assert_eq!(error.error, "Diese Aktion kann nur eine Datei senden");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2513,6 +3331,46 @@ mod tests {
         );
     }
 
+    /// "Zuerst fragen" for one tool in the plugin's list (`dauerhaft` with the tool's name) holds
+    /// also for a tool that has a reason of its own which asks nobody.
+    #[test]
+    fn ask_first_for_one_tool_holds_for_calendar_and_secret_tools() {
+        let app = crate::runner::test_app();
+        let other = app.db.create_bot("Milo", None, "claude", None, None, true);
+        let arguments = json!({"calendar_id": "primary"});
+        let free = |tool: &str| {
+            let risk = app.plugin_risk("bot", tool, &arguments);
+            app.allowed_without_card("bot", &risk, "Was steht heute an?")
+                .is_some()
+        };
+        for tool in [
+            "GOOGLECALENDAR_EVENTS_LIST",
+            "GITHUB_CREATE_OR_UPDATE_A_REPOSITORY_SECRET",
+        ] {
+            assert!(free(tool), "{tool}");
+            let contains = format!("mcp__composio__{}", tool.to_lowercase());
+            app.db
+                .add_approval_rule("dauerhaft", "ask", None, Some(&contains))
+                .unwrap();
+            assert!(!free(tool), "{tool}");
+        }
+        assert!(free("GOOGLECALENDAR_FIND_EVENT"), "only the named tool");
+        // "Immer erlauben" on a card of the calendar does not lift the rule for the tool.
+        app.db
+            .add_approval_rule("kalender", "ask", None, None)
+            .unwrap();
+        assert!(!free("GOOGLECALENDAR_FIND_EVENT"));
+        app.db
+            .add_approval_rule("kalender", "allow", Some(&other.id), None)
+            .unwrap();
+        assert!(!free("GOOGLECALENDAR_FIND_EVENT"), "only for Milo");
+        app.db
+            .add_approval_rule("kalender", "allow", None, None)
+            .unwrap();
+        assert!(free("GOOGLECALENDAR_FIND_EVENT"));
+        assert!(!free("GOOGLECALENDAR_EVENTS_LIST"));
+    }
+
     #[test]
     fn composio_execution_only_includes_an_existing_account() {
         let without = App::composio_execution_body("orbitbot_own", None, &json!({}));
@@ -2539,7 +3397,7 @@ mod tests {
         let started = std::time::Instant::now();
         let error = app.mcp_command(&server, "tools/call", params).unwrap_err();
         assert_eq!(
-            (error.status.as_u16(), error.code),
+            (error.error.status.as_u16(), error.error.code),
             (504, "upstream_timeout")
         );
         assert!(
@@ -2653,10 +3511,102 @@ mod opus_tests {
         let error = app
             .mcp_command(&server, "tools/call", json!({"name":"x"}))
             .unwrap_err();
-        assert_eq!(error.code, "mcp_failed", "{error:?}");
+        assert_eq!(error.error.code, "mcp_failed", "{error:?}");
+        let error = error.error;
         assert!(error.error.contains("Unknown tool"), "{}", error.error);
         assert!(!error.error.contains("geheimwert-4711"), "{}", error.error);
         assert!(started.elapsed() < Duration::from_millis(1500));
+    }
+
+    /// A server that took the call and ended without an answer may have run it. One that never got
+    /// ready has not.
+    #[test]
+    fn a_command_server_that_dies_after_it_was_ready_leaves_the_call_unclear() {
+        let app = crate::runner::test_app();
+        let ready = r#"echo '{"jsonrpc":"2.0","id":1,"result":{}}'"#;
+        for (script, unclear) in [
+            (format!("read a; {ready}; read b; read c; exit 1"), true),
+            ("read a; exit 1".into(), false),
+            ("exit 1".into(), false),
+            (
+                format!(
+                    r#"read a; {ready}; read b; read c; echo '{{"jsonrpc":"2.0","id":2,"error":{{"message":"nein"}}}}'"#
+                ),
+                false,
+            ),
+        ] {
+            let error = app
+                .mcp_command(
+                    &command_server(&script),
+                    "tools/call",
+                    json!({"name":"send_message"}),
+                )
+                .unwrap_err();
+            assert_eq!(error.unclear, unclear, "{script}: {error:?}");
+        }
+    }
+
+    /// An HTTP server that says "200" and nothing about the call: neither done nor failed.
+    #[test]
+    fn an_http_answer_without_the_result_of_the_call_is_unclear() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                let reply = match request["method"].as_str().unwrap_or_default() {
+                    "initialize" => json!({"jsonrpc":"2.0","id":1,"result":{}}).to_string(),
+                    "tools/call" if first.contains("/leer") => String::new(),
+                    "tools/call" if first.contains("/andere") => {
+                        json!({"jsonrpc":"2.0","id":7,"result":{}}).to_string()
+                    }
+                    "tools/call" if first.contains("/fehler") => {
+                        json!({"jsonrpc":"2.0","id":2,"error":{"message":"nein"}}).to_string()
+                    }
+                    "tools/call" => serde_json::to_string_pretty(
+                        &json!({"jsonrpc":"2.0","id":2,"result":{"ok":true}}),
+                    )
+                    .unwrap(),
+                    _ => String::new(),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+        let app = crate::runner::test_app();
+        let call = |path: &str| {
+            let server = McpServer {
+                kind: "https".into(),
+                url: format!("{base}/{path}"),
+                ..command_server("")
+            };
+            app.mcp_https(&server, "tools/call", json!({"name":"send_message"}))
+        };
+        for (path, unclear) in [("leer", true), ("andere", true), ("fehler", false)] {
+            let error = call(path).unwrap_err();
+            assert_eq!(error.unclear, unclear, "{path}: {error:?}");
+        }
+        assert_eq!(call("gut").unwrap(), json!({"ok":true}));
     }
 
     /// Streamable HTTP: a server that hands out an `Mcp-Session-Id` at `initialize` refuses every
@@ -2692,6 +3642,7 @@ mod opus_tests {
                 let request: Value = serde_json::from_slice(&body).unwrap();
                 let method = request["method"].as_str().unwrap_or("").to_string();
                 let _ = sender.send((method.clone(), session.clone()));
+                let notification = method.starts_with("notifications/");
                 let (status, extra, reply) = if method == "initialize" {
                     (
                         "200 OK",
@@ -2701,7 +3652,14 @@ mod opus_tests {
                     )
                 } else if session.as_deref() != Some("sitzung-1") {
                     ("400 Bad Request", "", "no session".to_string())
-                } else if request["id"].is_null() {
+                } else if notification == request.get("id").is_some() {
+                    // Like the official TypeScript SDK: a notification with an id, also null, is refused.
+                    (
+                        "400 Bad Request",
+                        "",
+                        "Invalid JSON-RPC message".to_string(),
+                    )
+                } else if notification {
                     ("202 Accepted", "", String::new())
                 } else {
                     (

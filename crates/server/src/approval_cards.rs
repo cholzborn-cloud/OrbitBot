@@ -1,8 +1,9 @@
 //! Approval cards as they run: what needs none, asking, deciding and expiring (the rules are in
 //! `crate::approvals`). A child module of `runner`, so it shares its private state.
 
+use super::card_target::{card_target, shown};
 use super::{App, WaiterGuard, lock, user_origin};
-use crate::approval_review::{ApprovalMode, REVIEW_CONTENT};
+use crate::approval_review::{ACTION, ApprovalMode, REVIEW_CONTENT};
 use crate::approvals::{Risk, RiskReason};
 use crate::db::{Approval, ApprovalRule, DbResult, Report};
 use serde_json::{Value, json};
@@ -22,6 +23,12 @@ pub fn always_asks(kind: &str) -> bool {
     kind.starts_with("1password:") || kind.starts_with(crate::approvals::ESCAPE_KIND)
 }
 
+/// A click, a key or a script that does the same: the call says how, the screen says what. A yes
+/// counts for the one call that waits for it and never for the same call later.
+pub(crate) fn acts_on_screen(kind: &str) -> bool {
+    kind.starts_with("mac_ui")
+}
+
 /// Which of the user's rules hold for an action.
 #[derive(Default)]
 struct RuleMatch {
@@ -34,7 +41,7 @@ struct RuleMatch {
 /// The user's latest choice wins: an "Immer erlauben" newer than an "Erst fragen" rule for the same reason
 /// lifts it, but only when it is as wide: no text of its own, or the same text (a "Vorher fragen bei X"
 /// rule stays when the allow rule is for something else).
-fn lifted(ask: &ApprovalRule, rules: &[ApprovalRule]) -> bool {
+pub(crate) fn lifted(ask: &ApprovalRule, rules: &[ApprovalRule]) -> bool {
     rules.iter().any(|r| {
         r.mode == "allow"
             && r.reason == ask.reason
@@ -60,13 +67,30 @@ impl App {
     /// (one card per request, not one per command); then the user's `quote` (only in a turn
     /// they started), which may also name paths from the Orbi's reply right before it; then
     /// "always allow" rules, which never cover sending or publishing from background work.
+    /// In a check-in nothing that would ask goes ahead at all (ADR 40).
     pub fn allowed_without_card(
         &self,
         bot_id: &str,
         risk: &Risk,
         quote: &str,
     ) -> Option<&'static str> {
-        let Risk::Ask { reason, kind, .. } = risk else {
+        if matches!(risk, Risk::Ask { .. }) && self.nudging(bot_id) {
+            return None;
+        }
+        self.allowed_by_rules(bot_id, risk, quote)
+    }
+
+    /// `allowed_without_card` without a look at what kind of turn runs.
+    pub(crate) fn allowed_by_rules(
+        &self,
+        bot_id: &str,
+        risk: &Risk,
+        quote: &str,
+    ) -> Option<&'static str> {
+        let Risk::Ask {
+            reason, kind, text, ..
+        } = risk
+        else {
             return Some("Erlaubt.");
         };
         // A risky Mac GUI action has no target parts to compare with the user's words, so
@@ -76,6 +100,12 @@ impl App {
         }
         // A command that could not be read is covered by nothing: no quote, no earlier card, no rule.
         if kind.ends_with(":unklar") {
+            return None;
+        }
+        // Login details leave the computer only with a yes on the card that names file and address:
+        // an address in the user's message says where to, not that every password goes along.
+        if crate::approvals::sends_logins(risk) {
+            // "Alles erlauben" decides where the card would be made (`mode_allows_showing`).
             return None;
         }
         // A server-built order or grant card (D2) is always decided by the user.
@@ -108,6 +138,10 @@ impl App {
         {
             return Some("Erlaubt.");
         }
+        // Who wants to be asked first gave no yes with the same words: each action asks, also
+        // after an earlier card and with an "Immer erlauben" rule.
+        let asked_first = self.wants_to_be_asked(bot_id, risk);
+        let refused = refused || asked_first;
         let origin = self.run_origin(bot_id);
         // A turn resumed after a restart may already have done what the user's words or an
         // earlier card allowed: in it nothing of the request waives a card, only standing rules.
@@ -186,6 +220,8 @@ impl App {
                 })
                 .is_some_and(|a| {
                     a.origin == "user" && a.status == "allowed" && a.created_at > since
+                        // The same `botctl approve` again: the late yes itself answers it, once.
+                        && !(kind == "approve" && a.kind == "approve" && a.text == self.on_card(text))
                 }),
             _ => false,
         };
@@ -240,7 +276,7 @@ impl App {
         {
             return Some("Erlaubt: Die letzte Nachricht deckt das ab.");
         }
-        if !money && rules.allow {
+        if !money && !asked_first && rules.allow {
             return Some("Erlaubt durch eine Regel.");
         }
         None
@@ -282,6 +318,33 @@ impl App {
         crate::approvals::risk_reasons(risk)
             .iter()
             .any(|reason| denied.contains(reason))
+    }
+
+    /// Whether the user wrote that they want to be asked first ("frag mich vorher"), in the request
+    /// that runs or in their message right before it. Only a turn of the user counts: the late yes
+    /// on a card and background work carry other people's words.
+    fn wants_to_be_asked(&self, bot_id: &str, risk: &Risk) -> bool {
+        let origin = self.run_origin(bot_id);
+        if !user_origin(origin.as_deref()) {
+            return false;
+        }
+        let request = self.current_request(bot_id).unwrap_or_default();
+        if crate::approvals::wants_to_be_asked(&request) {
+            return true;
+        }
+        if origin.as_deref() != Some("user") {
+            return false;
+        }
+        // Their newest message counts too: it may have come while the turn runs.
+        let said = self.db.own_words(bot_id, 2).unwrap_or_default();
+        let Some(last) = said.first() else {
+            return false;
+        };
+        crate::approvals::wants_to_be_asked(last)
+            || said.get(1).is_some_and(|earlier| {
+                let reasons = crate::approvals::risk_reasons(risk);
+                crate::approvals::still_wants_to_be_asked(earlier, last, &reasons)
+            })
     }
 
     /// The "Erst fragen" rules that hold for this Orbi, in words for its turn. The server sees only some
@@ -388,6 +451,12 @@ impl App {
             || survives_user_message(kind)
             || self.rule_match(bot_id, risk).ask
             || self.refused_in_request(bot_id, risk)
+            // "Alles erlauben" follows no words, also no "nicht löschen": only the switch.
+            || self
+                .db
+                .bot(bot_id)
+                .is_some_and(|bot| bot.approval_mode == ApprovalMode::Auto)
+                && self.wants_to_be_asked(bot_id, risk)
     }
 
     /// Asks the user to approve `risk` (must be `Risk::Ask`) with a card in the Orbi's direct
@@ -397,6 +466,7 @@ impl App {
     ///
     /// The future is boxed: it is big, and every route that waits for a card holds it, which
     /// would otherwise fill the 2 MB stack of a worker in a debug build.
+    #[cfg(test)]
     pub fn approval<'a>(
         self: &'a Arc<Self>,
         bot_id: &'a str,
@@ -460,11 +530,37 @@ impl App {
         else {
             return Some(true);
         };
+        let screen = acts_on_screen(kind);
         // What the action sends is for the reviewer only, never part of the card.
         let content = extra
             .as_object_mut()
             .and_then(|extra| extra.remove(REVIEW_CONTENT));
         let content = content.as_ref().and_then(Value::as_str).unwrap_or_default();
+        let action = extra
+            .as_object_mut()
+            .and_then(|extra| extra.remove(ACTION))
+            .filter(|action| !action.is_null());
+        // The reviewer hears of the folder and the arguments too, and its yes to one call is
+        // none to another that only reads the same.
+        let whole = action
+            .as_ref()
+            .filter(|_| content.is_empty())
+            .map(Value::to_string);
+        let content = whole.as_deref().unwrap_or(content);
+        let fingerprint = action.as_ref().filter(|_| !screen).and_then(|action| {
+            self.card_fingerprint(bot_id, risk, action)
+                .report("fingerprint an approval")
+        });
+        // A message names its target already; a login shows none.
+        let target = action
+            .as_ref()
+            .filter(|_| !matches!(reason, RiskReason::Message | RiskReason::Credentials))
+            .map(|action| {
+                let money = crate::approvals::has_money_part(risk);
+                let unknown = self.tr("Währung unbekannt", "currency unknown");
+                card_target(action, money, unknown, &|text| self.vault.mask(text))
+            })
+            .filter(|target| !target.is_empty());
         // The one gate of the approval modes (ADR 33): every route that would make a card
         // comes through here. `wait` is the route's whole time, so the review comes out of it.
         let started = std::time::Instant::now();
@@ -472,8 +568,11 @@ impl App {
             return Some(true);
         }
         let wait = wait.saturating_sub(started.elapsed());
-        let text = self.vault.mask(text);
-        let detail = detail.as_ref().map(|detail| self.vault.mask(detail));
+        let text = self.on_card(text);
+        let detail = detail.as_ref().map(|detail| self.on_card(detail));
+        if let Some(why) = extra["why"].as_str().map(|why| self.on_card(why)) {
+            extra["why"] = json!(why);
+        }
         // The same action again in the turn that was just told no: no second card.
         if let Some(turn) = self.current_turn(bot_id).and_then(|id| self.db.message(id))
             && self
@@ -484,6 +583,13 @@ impl App {
         }
         // A relayed card (D20) is never the user's request: it must not waive other cards.
         let relayed = extra["relay"] == true;
+        if !relayed
+            && fingerprint
+                .as_deref()
+                .is_some_and(|fingerprint| self.take_late_yes(bot_id, fingerprint))
+        {
+            return Some(true);
+        }
         let origin = if user_origin(self.run_origin(bot_id).as_deref()) && !relayed {
             "user"
         } else {
@@ -497,39 +603,15 @@ impl App {
         // user decides, from a background run too (maintainer 2026-12-10): a late decision still
         // reaches the Orbi as an event, like a card of the user's own turn always did.
         let expires_at = expires_in.map(|limit| crate::db::now() + limit.as_millis() as i64);
-        // The waiter is there before anybody can see the approval: `decide` takes this lock after
-        // it recorded a decision, so a quick answer always finds it. Otherwise the Orbi would wait
-        // out the whole time for a decision already made.
-        let (tx, mut rx) = oneshot::channel();
-        let saved = {
-            let mut waiters = lock(&self.approval_waiters);
-            let saved = self.db.add_approval(
-                bot_id,
-                reason.as_str(),
-                kind,
-                &text,
-                detail.as_deref(),
-                origin,
-                expires_at,
-            );
-            if let Ok(a) = &saved {
-                waiters.insert(a.id, tx);
-            }
-            saved
-        };
-        // An approval that cannot be saved is never granted: the answer is "no".
-        let Some(a) = saved.report("save an approval") else {
-            return Some(false);
-        };
-        let waiting = WaiterGuard {
-            map: &self.approval_waiters,
-            id: a.id,
-        };
-        let card = json!({
-            "kind": "approval", "approvalId": a.id, "reason": reason.as_str(), "label": reason.label_de(),
+        let mut card = json!({
+            "kind": "approval", "reason": reason.as_str(), "label": reason.label_de(),
             "alwaysAllow": reason.can_be_always_allowed() && !always_asks(kind) && !kind.starts_with("relay:"), "text": text, "detail": detail, "status": "pending", "origin": origin, "expiresAt": expires_at,
         });
-        let mut card = card;
+        // What the action hits, in the card's own lines: two cards that read the same are told
+        // apart by it.
+        if let Some(target) = target {
+            card["target"] = json!(target);
+        }
         // A replaced file keeps the reason `loeschen` (rules, no "Immer erlauben"), but the card
         // says "overwrite": the old content is lost, nothing is moved to the Trash.
         if kind.starts_with("mac_overwrite:") {
@@ -544,31 +626,82 @@ impl App {
                 }
             }
         }
-        let Some(m) = self.add_card(bot_id, card).report("show an approval card") else {
-            self.db
-                .decide_approval(a.id, "denied")
-                .report("close an approval");
+        self.note_task(bot_id, &mut card);
+        // The waiter is there before anybody can see the approval: `decide` takes this lock after
+        // it recorded a decision, so a quick answer always finds it. Otherwise the Orbi would wait
+        // out the whole time for a decision already made. The same goes for a card that is still
+        // open: read as pending under this lock, its decision has not looked for a waiter yet.
+        let (tx, mut rx) = oneshot::channel();
+        let (saved, open) = {
+            let mut waiters = lock(&self.approval_waiters);
+            let open = self
+                .db
+                .pending_approvals(Some(bot_id))
+                .into_iter()
+                .find(|a| {
+                    !waiters.contains_key(&a.id)
+                        && self.asks_the_same(a, kind, fingerprint.as_deref())
+                });
+            let again = open.is_some();
+            let saved = match open {
+                Some(a) => Ok(a),
+                None => self.db.add_approval(
+                    bot_id,
+                    reason.as_str(),
+                    kind,
+                    &text,
+                    detail.as_deref(),
+                    origin,
+                    expires_at,
+                ),
+            };
+            if let Ok(a) = &saved {
+                if let Some(fingerprint) = fingerprint.as_deref().filter(|_| !again) {
+                    self.db
+                        .set_approval_fingerprint(a.id, fingerprint)
+                        .report("save what a card asks about");
+                }
+                waiters.insert(a.id, tx);
+            }
+            (saved, again)
+        };
+        // An approval that cannot be saved is never granted: the answer is "no".
+        let Some(a) = saved.report("save an approval") else {
             return Some(false);
         };
-        self.db
-            .set_approval_message(a.id, m.id)
-            .report("link an approval to its card");
-        // Decided before the card was linked: `close_approval` could not update it.
-        let now = self.db.approval(a.id);
-        if let Some(status) = now.as_ref().map(|a| &a.status).filter(|s| *s != "pending")
-            && let Some(mut m) = self.db.message(m.id)
-            && let Some(card) = m.card.as_mut()
-        {
-            card["status"] = json!(status);
+        let waiting = WaiterGuard {
+            map: &self.approval_waiters,
+            id: a.id,
+        };
+        if !open {
+            card["approvalId"] = json!(a.id);
+            let Some(m) = self.add_card(bot_id, card).report("show an approval card") else {
+                self.db
+                    .decide_approval(a.id, "denied")
+                    .report("close an approval");
+                return Some(false);
+            };
             self.db
-                .set_card(m.id, card)
-                .report("update an approval card");
-            self.push_message(&m);
+                .set_approval_message(a.id, m.id)
+                .report("link an approval to its card");
+            // Decided before the card was linked: `close_approval` could not update it.
+            let now = self.db.approval(a.id);
+            if let Some(status) = now.as_ref().map(|a| &a.status).filter(|s| *s != "pending")
+                && let Some(mut m) = self.db.message(m.id)
+                && let Some(card) = m.card.as_mut()
+            {
+                card["status"] = json!(status);
+                self.db
+                    .set_card(m.id, card)
+                    .report("update an approval card");
+                self.push_message(&m);
+            }
+            self.send(json!({ "type": "approval", "approval": now }));
         }
-        self.send(json!({ "type": "approval", "approval": now }));
         self.refresh_handoffs_to(bot_id);
         // A card the user has to answer: the missions of this Orbi wait for the user.
         self.reconcile_mission_hold(bot_id);
+        let before = self.show_waiting(bot_id);
         let parked = self.park_slot(bot_id);
         let decision = match tokio::time::timeout(wait, &mut rx).await {
             Ok(decision) => decision.ok(),
@@ -581,10 +714,88 @@ impl App {
         if let Some(parked) = parked {
             parked.finish().await;
         }
+        self.done_waiting(bot_id, &before);
         // Decided, expired or out of time: the waiter must be gone before the missions look.
         drop(waiting);
+        // Nobody clicks for a later yes, so the card does not stay open. The Orbi hears it as the
+        // answer to its call, not as an event.
+        if screen && decision.is_none() {
+            self.close_approval(a.id, "expired")
+                .report("close a card for the screen");
+        }
         self.reconcile_mission_hold(bot_id);
         decision
+    }
+
+    /// A text as a card may show it: no value of the vault, no other login details, and no
+    /// character that hides or turns what is read.
+    pub(crate) fn on_card(&self, text: &str) -> String {
+        shown(text, &|text| self.vault.mask(text))
+    }
+
+    /// What `risk` with `action` asks about. Two cards that look alike (a plugin card names no
+    /// arguments, a Mac card no folder) differ here.
+    pub(crate) fn card_fingerprint(
+        &self,
+        bot_id: &str,
+        risk: &Risk,
+        action: &Value,
+    ) -> crate::db::DbResult<String> {
+        let Risk::Ask {
+            reason,
+            kind,
+            text,
+            detail,
+        } = risk
+        else {
+            return self.db.action_digest(action);
+        };
+        self.db.action_digest(&json!([
+            bot_id,
+            reason.as_str(),
+            kind,
+            text,
+            detail,
+            action
+        ]))
+    }
+
+    /// Whether an open card nobody waits for any more (the server started again, or the wait ran
+    /// out) asks for exactly this action: it then waits for that one instead of a second card,
+    /// and one click decides it. Cards that run out or have a way of their own (orders, grants,
+    /// delegations, batches, changes in the app) are never taken up again, nor is a card
+    /// without a fingerprint, nor one for a step on the screen: what a click or a key hits depends
+    /// on what the screen shows by now.
+    fn asks_the_same(&self, open: &Approval, kind: &str, fingerprint: Option<&str>) -> bool {
+        if open.kind != kind || !can_be_taken_up(open) {
+            return false;
+        }
+        fingerprint.is_some()
+            // A card whose message is gone could not be answered.
+            && open.message_id.and_then(|id| self.db.message(id)).is_some()
+            && self.db.approval_fingerprint(open.id).as_deref() == fingerprint
+    }
+
+    /// At the start: a server that stopped while it made a card left the approval without one. A
+    /// card that is already in the chat gets linked; without one nobody could see or answer the
+    /// approval, so it is closed and the next ask makes a whole card.
+    pub(crate) fn repair_half_made_cards(self: &Arc<Self>) {
+        for a in self.db.pending_approvals(None) {
+            if a.message_id.is_some() {
+                continue;
+            }
+            match self.db.approval_card_message(&a.bot_id, a.id) {
+                Some(message) => {
+                    self.db
+                        .set_approval_message(a.id, message)
+                        .report("link an approval to its card");
+                }
+                None => {
+                    self.decide(a.id, "closed")
+                        .report("close an approval without a card");
+                }
+            }
+        }
     }
 
     /// A new message from the user closes the Orbi's open approval cards (counts as deny).
@@ -622,6 +833,45 @@ impl App {
         self.db.newest_approval_status(bot_id).as_deref() == Some("closed")
     }
 
+    /// The line for a turn whose message closed open cards: without it the Orbi only sees a
+    /// "ja" and puts the same card up again without a word.
+    pub(crate) fn closed_card_line(&self, bot_id: &str, sent_at: i64) -> Option<String> {
+        // Without the card's text: a closed card's action is over and must not come back.
+        self.db
+            .approval_closed_between(bot_id, sent_at - 5_000, sent_at)
+            .then(|| {
+                format!(
+                    "Durch diese Nachricht ging deine offene Freigabekarte zu. Getippter Text erlaubt nie etwas. Stimmt {} damit genau dieser Aktion zu, stell sie noch einmal und sag in einem Satz, dass nur der Knopf „Erlauben“ auf der Karte zählt. Sonst lass die alte Aktion.",
+                    self.user().nom()
+                )
+            })
+    }
+
+    /// The live line says the run waits for the user's tap, not that it works. Returns what it
+    /// said before, for `done_waiting`.
+    pub(super) fn show_waiting(&self, bot_id: &str) -> String {
+        let before = self
+            .state()
+            .get(bot_id)
+            .and_then(|s| s.run.as_ref().map(|run| run.status.clone()))
+            .unwrap_or_default();
+        if !before.is_empty() {
+            self.set_status(bot_id, crate::status::WAITING_USER);
+        }
+        before
+    }
+
+    pub(super) fn done_waiting(&self, bot_id: &str, before: &str) {
+        let still = self.state().get(bot_id).is_some_and(|s| {
+            s.run
+                .as_ref()
+                .is_some_and(|run| run.status == crate::status::WAITING_USER)
+        });
+        if still {
+            self.set_status(bot_id, before);
+        }
+    }
+
     /// Records a decision ("allowed", "denied", "expired") on a pending approval, updates its
     /// card, and tells the waiting Orbi, or wakes it with an [event] if it stopped waiting.
     pub fn decide(self: &Arc<Self>, id: i64, status: &str) -> DbResult<Option<Approval>> {
@@ -633,6 +883,16 @@ impl App {
                 .approval(id)
                 .and_then(|a| a.expires_at)
                 .is_some_and(|at| at <= crate::db::now());
+        // A yes to a click whose call is gone (the server started again) does nothing any more.
+        let late = late
+            || status == "allowed"
+                && self
+                    .db
+                    .approval(id)
+                    .is_some_and(|a| acts_on_screen(&a.kind))
+                && lock(&self.approval_waiters)
+                    .get(&id)
+                    .is_none_or(oneshot::Sender::is_closed);
         let status = if late { "expired" } else { status };
         // A batch card is allowed or denied only by the click on its items (ADR 34).
         if matches!(status, "allowed" | "denied")
@@ -680,11 +940,30 @@ impl App {
                 "denied" => "abgelehnt",
                 _ => "abgelaufen und damit abgelehnt",
             };
-            let text = format!("Freigabe {} ({}) wurde {word}.", a.id, a.text);
+            let card = a
+                .message_id
+                .and_then(|id| self.db.message(id))
+                .and_then(|m| m.card);
+            let text = format!(
+                "Freigabe {} ({}) wurde {word}.{}",
+                a.id,
+                a.text,
+                self.late_answer_note(card.as_ref())
+            );
             let m = self
                 .db
                 .add_message(&a.bot_id, "event", &text, None, false, Some("queued"));
             if let Some(m) = m.report("queue an approval answer") {
+                // The Orbi may ask the same again before it hears of this.
+                if status == "allowed"
+                    && can_be_taken_up(&a)
+                    && let Some(fingerprint) = self.db.approval_fingerprint(a.id)
+                {
+                    lock(&self.late_yes).insert(
+                        (a.bot_id.clone(), fingerprint),
+                        (m.id, std::time::Instant::now()),
+                    );
+                }
                 self.push_message(&m);
                 self.enqueue(m);
             }
@@ -728,11 +1007,49 @@ impl App {
     }
 }
 
+/// Cards that run out or have a way of their own (orders, grants, delegations, batches, changes
+/// in the app, steps on the screen) are never taken up again.
+fn can_be_taken_up(a: &Approval) -> bool {
+    !(a.expires_at.is_some()
+        || survives_user_message(&a.kind)
+        || a.kind.starts_with("relay:")
+        || acts_on_screen(&a.kind)
+        || matches!(a.kind.as_str(), "app" | "batch"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_app;
     use super::super::tests::idle_run;
     use super::*;
+
+    /// The server stopped between saving an approval and showing its card: nobody could see or
+    /// answer it, and the same question asked again got a second one beside it.
+    #[tokio::test]
+    async fn a_card_half_made_when_the_server_stopped_is_repaired_at_the_start() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let save = || {
+            app.db
+                .add_approval(&bot.id, "loeschen", "approve", "x", None, "user", None)
+                .unwrap()
+                .id
+        };
+        let (unshown, unlinked) = (save(), save());
+        let card = json!({"kind": "approval", "approvalId": unlinked, "status": "pending"});
+        let shown = app
+            .db
+            .add_message(&bot.id, "bot", "", Some(&card), false, None)
+            .unwrap();
+        app.recover();
+        assert_eq!(app.db.approval(unshown).unwrap().status, "closed");
+        let kept = app.db.approval(unlinked).unwrap();
+        assert_eq!(
+            (kept.status.as_str(), kept.message_id),
+            ("pending", Some(shown.id))
+        );
+    }
 
     #[test]
     fn a_risky_mac_gui_action_is_never_waived() {
@@ -1251,6 +1568,75 @@ mod tests {
         assert!(app.allowed_without_card(&bot.id, &contacts, "").is_none());
     }
 
+    /// Login details on the Mac are private data (2026-12-24): what only uses them runs on.
+    #[tokio::test]
+    async fn a_login_on_the_mac_is_read_only_after_a_card() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.state().entry(bot.id.clone()).or_default().run = Some(idle_run());
+        let say = |text: &str| {
+            app.db
+                .add_message(&bot.id, "user", text, None, false, Some("done"))
+                .unwrap()
+        };
+        say("Mach das Projekt startklar");
+        for (command, cwd, card) in [
+            ("cat ~/.ssh/id_ed25519", None, true),
+            ("cat credentials", Some("~/.aws"), true),
+            ("cat credentials", Some("~/Projekte"), false),
+            ("ssh -i ~/.ssh/id_ed25519 host uptime", None, false),
+            ("docker compose --env-file .env up -d", None, false),
+        ] {
+            let risk = Box::pin(crate::mac_run_risk(&app, command, cwd))
+                .await
+                .ok()
+                .unwrap();
+            let free = app.allowed_without_card(&bot.id, &risk, "").is_some();
+            assert_eq!(free, !card, "{command} {cwd:?}");
+        }
+        let env = crate::approvals::classify_mac_pull("~/Projekte/app/.env");
+        assert!(app.allowed_without_card(&bot.id, &env, "").is_none());
+        say("Was steht in meiner .env?");
+        assert!(app.allowed_without_card(&bot.id, &env, "").is_some());
+    }
+
+    #[test]
+    fn an_earlier_card_and_a_rule_cover_nothing_for_who_wants_to_be_asked() {
+        let app = test_app();
+        let bot = &app
+            .db
+            .create_bot("Orbi", None, "claude", None, None, true)
+            .id;
+        let rm = |path: &str| crate::approvals::classify_mac_run(&format!("rm -rf {path}"));
+        let ms = || std::thread::sleep(Duration::from_millis(3));
+        for (said, free) in [
+            ("Lösch ~/a und ~/b", true),
+            ("Lösch ~/a und ~/b, aber frag mich vorher", false),
+        ] {
+            ms();
+            let turn = app.db.add_message(bot, "user", said, None, false, None);
+            ms();
+            app.test_set_run(bot, "user", turn.unwrap().id);
+            app.test_set_request(bot, said);
+            let words = |path: &str| app.allowed_without_card(bot, &rm(path), said).is_some();
+            assert_eq!(words("~/a"), free, "{said}");
+            let card = app
+                .db
+                .add_approval(
+                    bot,
+                    "loeschen",
+                    "mac_run:loeschen",
+                    "~/a",
+                    None,
+                    "user",
+                    None,
+                )
+                .unwrap();
+            app.db.decide_approval(card.id, "allowed").unwrap();
+            assert_eq!(words("~/b"), free, "{said}");
+        }
+    }
+
     #[test]
     fn one_allowed_card_covers_the_rest_of_the_request() {
         let app = test_app();
@@ -1619,6 +2005,287 @@ mod tests {
         assert!(event.text.contains("erlaubt"), "{}", event.text);
     }
 
+    /// The card of a delegated task outlives the task: its answer comes in the Orbi's own chat, in a
+    /// session that never heard of it. The order and the asker come along.
+    #[tokio::test]
+    async fn a_late_answer_brings_the_delegated_task_along() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let toni = app.db.create_bot("Toni", None, "claude", None, None, false);
+        let ask = async |key: &str, status: &str| {
+            let (d, _, _) = app
+                .db
+                .create_delegation(&crate::db::NewDelegation {
+                    from_bot: &toni.id,
+                    to_bot: &bot.id,
+                    origin: None,
+                    parent_id: None,
+                    root_id: None,
+                    depth: 1,
+                    brief: "Kauf die Bohnen und nenn die Lieferzeit",
+                    idempotency_key: key,
+                    turn_id: 1,
+                    deadline: None,
+                    say: None,
+                    join: false,
+                })
+                .unwrap();
+            app.pretend_serving(&bot.id, d.id);
+            let wait = Duration::from_millis(1);
+            assert_eq!(app.approval(&bot.id, &money_risk(), wait).await, None);
+            // The turn of the task is over before the user answers.
+            let mut state = app.state();
+            let state = state.get_mut(&bot.id).unwrap();
+            (state.run, state.paused) = (None, true);
+            app.db
+                .conn()
+                .execute(
+                    "UPDATE delegations SET status = ? WHERE id = ?",
+                    rusqlite::params![status, d.id],
+                )
+                .unwrap();
+            let pending = app.db.pending_approvals(Some(&bot.id));
+            pending.last().unwrap().id
+        };
+        let id = ask("k1", "answered").await;
+        app.decide(id, "allowed").unwrap().unwrap();
+        let event = app.db.last_message(&bot.id, "event").unwrap().text;
+        assert!(event.starts_with(&format!("Freigabe {id} (")), "{event}");
+        for part in ["Kauf die Bohnen", "Toni wartet nicht mehr", "`botctl say`"] {
+            assert!(event.contains(part), "{part}: {event}");
+        }
+        // The task still waits for a third Orbi: nobody gave up on it.
+        let id = ask("k3", "queued").await;
+        app.decide(id, "allowed").unwrap().unwrap();
+        let event = app.db.last_message(&bot.id, "event").unwrap().text;
+        assert!(event.contains("Auftrag läuft noch"), "{event}");
+        assert!(!event.contains("wartet nicht mehr"), "{event}");
+        let id = ask("k2", "cancelled").await;
+        app.decide(id, "denied").unwrap().unwrap();
+        let event = app.db.last_message(&bot.id, "event").unwrap().text;
+        assert!(event.ends_with("wurde abgelehnt."), "{event}");
+    }
+
+    /// A plugin card names no arguments and a Mac card no folder: an open card is taken up only
+    /// for the very same action.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_open_card_is_taken_up_only_for_the_same_action() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.state().entry(bot.id.clone()).or_default().paused = true;
+        let risk = Risk::Ask {
+            reason: crate::approvals::RiskReason::Delete,
+            kind: "plugin_delete".into(),
+            text: "Löscht etwas endgültig".into(),
+            detail: None,
+        };
+        let ask = |action: Value| {
+            let (app, id, risk) = (app.clone(), bot.id.clone(), risk.clone());
+            async move {
+                let extra = if action.is_null() {
+                    json!({})
+                } else {
+                    json!({ (crate::approval_review::ACTION): action })
+                };
+                // The wait ends unanswered, like after a restart: nobody waits for the card.
+                app.approval_with(&id, &risk, Duration::from_millis(20), extra)
+                    .await
+            }
+        };
+        let open = || {
+            app.db
+                .pending_approvals(Some(&bot.id))
+                .iter()
+                .map(|a| a.id)
+                .collect::<Vec<_>>()
+        };
+        let delete = |repo: &str| json!({"plugin": "DELETE", "arguments": {"repo": repo}});
+        assert_eq!(ask(delete("alter-test")).await, None);
+        let first = open();
+        assert_eq!(ask(delete("alter-test")).await, None);
+        assert_eq!(open(), first, "the same action keeps its card");
+        assert_eq!(ask(delete("schulprojekt")).await, None);
+        let both = open();
+        assert_eq!(both.len(), 2);
+        // Nothing of the action is kept in the clear.
+        let stored = app.db.approval_fingerprint(both[1]).unwrap();
+        assert!(!stored.contains("schulprojekt"), "{stored}");
+        // The yes to the old card decides the old card only.
+        app.decide(first[0], "allowed").unwrap().unwrap();
+        assert_eq!(open(), vec![both[1]]);
+        // An action that cannot be told apart, or a card without a fingerprint: a new card.
+        for _ in 0..2 {
+            assert_eq!(ask(Value::Null).await, None);
+        }
+        assert_eq!(open().len(), 3);
+        assert_eq!(ask(delete("x")).await, None);
+        assert_eq!(open().len(), 4, "an old row without one is never taken up");
+    }
+
+    /// A yes that came late counts once for `botctl approve`: the turn it wakes gets one "allowed"
+    /// for that sentence, not a second one from the request it still belongs to.
+    #[tokio::test]
+    async fn a_late_yes_answers_the_same_approve_once() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.state().entry(bot.id.clone()).or_default().paused = true;
+        let run = |turn: i64, origin: &str, request: &str| {
+            let mut state = app.state();
+            let state = state.get_mut(&bot.id).unwrap();
+            state.queue.clear();
+            let mut run = idle_run();
+            run.turn = turn;
+            run.origin = origin.into();
+            run.request = request.into();
+            state.run = Some(run);
+        };
+        let said = app
+            .db
+            .add_message(
+                &bot.id,
+                "user",
+                "Stell den Beitrag online",
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        run(said.id, "user", &said.text);
+        let ask_for = |text: &str| Risk::Ask {
+            reason: crate::approvals::RiskReason::Publish,
+            kind: "approve".into(),
+            text: text.into(),
+            detail: None,
+        };
+        let risk = ask_for("Der Beitrag im Blog");
+        let ask = || {
+            let action = json!({ (ACTION): {"approve": "Der Beitrag im Blog"} });
+            app.approval_with(&bot.id, &risk, Duration::from_millis(20), action)
+        };
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(ask().await, None);
+        let id = app.db.pending_approvals(Some(&bot.id))[0].id;
+        app.decide(id, "allowed").unwrap().unwrap();
+        let event = app.db.last_message(&bot.id, "event").unwrap();
+        run(event.id, "event", &event.text);
+        assert!(app.allowed_without_card(&bot.id, &risk, "").is_none());
+        assert_eq!(ask().await, Some(true));
+        assert!(app.allowed_without_card(&bot.id, &risk, "").is_none());
+        assert_eq!(ask().await, None, "a second card for a second time");
+    }
+
+    /// Nobody waits for the click of an old card any more (the server started again): a yes does
+    /// nothing, and both the card and the Orbi are told so.
+    #[tokio::test]
+    async fn a_late_yes_to_a_click_says_that_the_card_ran_out() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        for (kind, status, word) in [
+            ("mac_ui:nachricht", "expired", "abgelaufen"),
+            ("mac_run:loeschen", "allowed", "erlaubt"),
+        ] {
+            let card = json!({"kind": "approval", "status": "pending"});
+            let message = app.add_card(&bot.id, card).unwrap();
+            let id = app
+                .db
+                .add_approval(&bot.id, "nachricht", kind, "x", None, "user", None)
+                .unwrap()
+                .id;
+            app.db.set_approval_message(id, message.id).unwrap();
+            let decided = app.decide(id, "allowed").unwrap().unwrap();
+            assert_eq!(decided.status, status, "{kind}");
+            let card = app.db.message(message.id).unwrap().card.unwrap();
+            assert_eq!(card["status"], status, "{kind}");
+            let told = app.db.last_message(&bot.id, "event").unwrap().text;
+            assert!(told.contains(word), "{told}");
+        }
+    }
+
+    /// Two refunds of the same amount to two people are two cards that say which is which.
+    #[tokio::test]
+    async fn a_money_card_says_who_gets_it() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        for (tool, input, target) in [
+            (
+                "mcp__stripe__STRIPE_CREATE_REFUND",
+                json!({"charge": "ch_Anna", "amount": 500}),
+                json!([["amount", "500 (Währung unbekannt)"], ["charge", "ch_Anna"]]),
+            ),
+            (
+                "mcp__stripe__STRIPE_CREATE_REFUND",
+                json!({"charge": "ch_Ben", "amount": 500}),
+                json!([["amount", "500 (Währung unbekannt)"], ["charge", "ch_Ben"]]),
+            ),
+            (
+                "mcp__stripe__STRIPE_CANCEL_SUBSCRIPTION",
+                json!({"subscription_id": "sub_Anna"}),
+                json!([["subscription_id", "sub_Anna"]]),
+            ),
+        ] {
+            let risk = crate::approvals::classify_tool(tool, &input);
+            let extra = json!({ (ACTION): { "hook": tool, "input": input } });
+            let wait = Duration::from_millis(5);
+            assert_eq!(app.approval_with(&bot.id, &risk, wait, extra).await, None);
+            let open = app.db.pending_approvals(Some(&bot.id));
+            let card = app.db.message(open.last().unwrap().message_id.unwrap());
+            assert_eq!(card.unwrap().card.unwrap()["target"], target, "{input}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_amount_without_a_currency_is_said_in_english_too() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.db.set_meta("settings", r#"{"language":"en"}"#).unwrap();
+        let tool = "mcp__stripe__STRIPE_CREATE_REFUND";
+        let input = json!({"charge": "ch_Anna", "amount": 500});
+        let risk = crate::approvals::classify_tool(tool, &input);
+        let extra = json!({ (ACTION): { "hook": tool, "input": input } });
+        let wait = Duration::from_millis(5);
+        assert_eq!(app.approval_with(&bot.id, &risk, wait, extra).await, None);
+        let open = app.db.pending_approvals(Some(&bot.id));
+        let card = app.db.message(open.last().unwrap().message_id.unwrap());
+        assert_eq!(
+            card.unwrap().card.unwrap()["target"][0],
+            json!(["amount", "500 (currency unknown)"])
+        );
+    }
+
+    /// Whatever a text of a card is made of, no login details stand on it, and nothing hides.
+    #[tokio::test]
+    async fn no_field_of_a_card_shows_login_details() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let risk = Risk::Ask {
+            reason: RiskReason::Delete,
+            kind: "mac_rm".into(),
+            text: "Löscht: psql postgres://anna:hunter2@db.example/x".into(),
+            detail: Some("curl -H 'Authorization: Bearer hunter2' 'https://a.example/?session_id=hunter2'\nrm a\u{202e}b".into()),
+        };
+        let extra = json!({
+            "why": "Weil PASSWORD=hunter2 alt ist.",
+            (crate::approval_review::ACTION): {"mac": "run", "command": "x", "cwd": "/tmp/token=hunter2"},
+        });
+        let decision = app
+            .approval_with(&bot.id, &risk, Duration::from_millis(5), extra)
+            .await;
+        assert_eq!(decision, None);
+        let open = app.db.pending_approvals(Some(&bot.id));
+        let card = app.db.message(open[0].message_id.unwrap()).unwrap().card;
+        let shown = format!("{} {:?} {:?}", json!(card), open[0].text, open[0].detail);
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(
+            shown.contains("db.example") && shown.contains("Authorization: Bearer •••"),
+            "{shown}"
+        );
+        assert!(shown.contains("a⟨U+202E⟩b"), "{shown}");
+        assert_eq!(
+            card.unwrap()["target"],
+            json!([["folder", "/tmp/token=•••"]])
+        );
+    }
+
     #[tokio::test]
     async fn a_late_login_allow_lets_the_retry_pass_once() {
         let app = test_app();
@@ -1718,10 +2385,32 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(crate::refusal(&app, &bot.id), crate::DENIED);
+        // The live line says who is waiting for whom.
+        let mut run = idle_run();
+        run.status = "Arbeitet".into();
+        app.state().entry(bot.id.clone()).or_default().run = Some(run);
+        let before = app.show_waiting(&bot.id);
+        let status = || {
+            app.state()[&bot.id]
+                .run
+                .as_ref()
+                .map(|run| run.status.clone())
+        };
+        assert_eq!(status().as_deref(), Some(crate::status::WAITING_USER));
+        app.done_waiting(&bot.id, &before);
+        assert_eq!(status().as_deref(), Some("Arbeitet"));
         app.close_open_cards(&bot.id);
         assert_eq!(task.await.unwrap(), Some(false));
         let heard = crate::refusal(&app, &bot.id);
         assert!(heard.contains("keine Ablehnung"), "{heard}");
+        assert!(heard.contains("nur der Knopf"), "{heard}");
+        // The next turn hears it too, when nobody was waiting any more.
+        let line = app.closed_card_line(&bot.id, crate::db::now()).unwrap();
+        assert!(line.contains("nur der Knopf"), "{line}");
+        assert_eq!(
+            app.closed_card_line(&bot.id, crate::db::now() + 60_000),
+            None
+        );
     }
 
     #[tokio::test]

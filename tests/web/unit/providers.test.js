@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { store } from '../../../crates/server/assets/core/app.js';
-import { mountPrograms, programStatus, serverName } from '../../../crates/server/assets/providers.js';
+import { callableName, mountPrograms, programStatus, serverName } from '../../../crates/server/assets/providers.js';
 
 // Settings → Programme (providers.js): one plain status line per program, from GET /api/harnesses/auth.
 describe('programStatus', () => {
@@ -24,6 +24,10 @@ describe('serverName', () => {
   it('keeps letters, digits, - and _', () => {
     expect(serverName('Mein Wetter-Dienst!')).toBe('Mein-Wetter-Dienst');
     expect(serverName('Größe_1')).toBe('Groesse_1');
+  });
+  it('refuses a name under which no Orbi could call a tool', () => {
+    for (const name of ['mein__server', 'abc_', 'Composio']) expect(callableName(name), name).toBe(false);
+    for (const name of ['mein_server', '_mein', 'github', 'composio-2']) expect(callableName(name), name).toBe(true);
   });
 });
 
@@ -64,5 +68,33 @@ describe('the Claude Code panel', () => {
   it('without a sign-in on the server (SSH) a stored token can still be removed', async () => {
     const panel = await open({ state: 'ok', via: 'token', canLogin: false, account: { method: 'token' }, keySet: false }, {});
     expect(texts(panel, '.pv-actions button')).toEqual(['Abmelden']);
+  });
+});
+
+// Google's own guide: the program ignores a Gemini key unless its settings name the provider, which OrbitBot does not write.
+describe('Antigravity without a key of its own', () => {
+  afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
+  const open = async entry => {
+    store.set({ serverState: { harnesses: ['antigravity'], defaultHarness: 'antigravity' } });
+    vi.stubGlobal('fetch', vi.fn(async url => Response.json(String(url).includes('harnesses/auth') ? { harnesses: [{ id: 'antigravity', canLogin: true, ...entry }], cached: true } : { models: [] })));
+    const host = document.createElement('div');
+    document.body.append(host);
+    mountPrograms(host);
+    await vi.waitFor(() => expect(host.querySelector('[data-program-row="antigravity"] .pv-toggle')).not.toBeNull());
+    host.querySelector('[data-program-row="antigravity"] .pv-toggle').click();
+    return host.querySelector('[data-program-row="antigravity"] .pv-panel');
+  };
+  it('offers the sign-in only', async () => {
+    const panel = await open({ state: 'login' });
+    expect(panel.querySelector('[data-login]')).not.toBeNull();
+    expect(panel.querySelector('[data-key-edit], [data-key-form]')).toBeNull();
+  });
+  it('a key an older version saved can be removed, not changed', async () => {
+    for (const entry of [{ state: 'ok', via: 'key', keySet: true }, { state: 'login', keySet: true, keyInvalid: true }]) {
+      const panel = await open(entry);
+      expect(panel.querySelector('[data-key-delete]')).not.toBeNull();
+      expect(panel.querySelector('[data-key-edit], [data-key-form]')).toBeNull();
+      document.body.replaceChildren();
+    }
   });
 });

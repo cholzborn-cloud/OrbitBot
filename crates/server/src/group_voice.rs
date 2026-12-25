@@ -8,6 +8,7 @@
 use super::App;
 use super::chat_run::{BUDGET_SPENT, Gate, held};
 use crate::chat::budget::{self, Decision};
+use crate::chat::narration;
 use crate::db::{Attachment, GroupMessage, Message, Report};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -125,9 +126,23 @@ impl App {
         let text = self.vault.mask(text.trim());
         let prior_final = self.db.group_final_of(root, bot_id);
         let user_after = prior_final.is_some_and(|id| self.db.group_user_wrote_after(&group, id));
+        // What it collects comes on top of its earlier answer and never replaces it.
+        let collecting = self
+            .db
+            .message(self.with_run(bot_id, |r| r.turn))
+            .is_some_and(|t| t.card.is_some_and(|c| c["why"] == "collect"));
         let earlier_turn = prior_final.is_some_and(|id| {
+            if collecting {
+                return true;
+            }
             let old = self.db.group_message(id).map(|m| m.text);
-            self.keeps_earlier_final(bot_id, id, old.as_deref(), &text)
+            let old = old.as_deref();
+            // Two results of one turn, one after the other: neither goes.
+            is_final && old.is_some_and(|old| !crate::group::restates(&text, old))
+                || self.keeps_earlier_final(bot_id, id, old, &text)
+                || is_final
+                    && !old.is_some_and(|old| old == text || narration::is_early_final(old, &text))
+                    && self.cut_request_open(bot_id, root)
         });
         let decision = budget::decide(
             self.db.group_interim_count(root, bot_id),
@@ -147,11 +162,17 @@ impl App {
             Decision::Replace(id) if files.is_empty() => {
                 self.mark_shown(bot_id);
                 self.note_final(bot_id, id);
+                let old = self.db.group_message(id).map(|m| m.text);
+                let restated =
+                    old.is_some_and(|old| old == text || narration::is_early_final(&old, &text));
                 let replaced = self
                     .db
                     .replace_group_final(id, &text)
                     .report("replace a final answer");
-                self.show_group_final(id, replaced)
+                match self.show_group_final(id, replaced) {
+                    Gate::Replaced(id) if restated => Gate::Restated(id),
+                    gate => gate,
+                }
             }
             Decision::Post | Decision::PostNew | Decision::Replace(_) => {
                 let kind = if is_final { "final" } else { "interim" };
@@ -163,6 +184,33 @@ impl App {
                 Gate::Posted(None)
             }
         })
+    }
+
+    /// The direct chat's `answered_several` for a group: a message of the user cut this member's
+    /// turn for an earlier request off, and that request got no final answer from it. Then the
+    /// first final of `request` may answer the earlier one and the next final the new one.
+    fn cut_request_open(&self, bot_id: &str, request: i64) -> bool {
+        let mut next = self.db.message(self.with_run(bot_id, |r| r.turn));
+        // As far back as `cut_orders` goes.
+        for _ in 0..20 {
+            let Some(turn) = next else {
+                break;
+            };
+            next = turn
+                .request_id
+                .and_then(|id| self.db.message(id))
+                .filter(|cut| cut.bot_id == bot_id && cut.id < turn.id);
+            let open = next
+                .as_ref()
+                .and_then(|cut| self.request_of_group_turn(cut))
+                .is_some_and(|(_, cut)| {
+                    cut != request && self.db.group_final_of(cut, bot_id).is_none()
+                });
+            if open {
+                return true;
+            }
+        }
+        false
     }
 
     /// Shows what `replace_group_final` gave back for the final bubble `id`. The user wrote after
@@ -272,6 +320,91 @@ mod tests {
             }
         }
         (ids, group)
+    }
+
+    /// The user's second message cuts the member's turn for the first one off, and the next turn
+    /// answers both with a final each: the second must not take the first one's place.
+    #[tokio::test]
+    async fn a_second_final_keeps_the_first_when_a_cut_request_was_still_open() {
+        for answered_before_the_cut in [false, true] {
+            let (app, group, one, first) = request_scene();
+            let cut = app.db.group_turns(first);
+            let cut = cut.into_iter().find(|t| t.bot_id == one).unwrap();
+            if answered_before_the_cut {
+                app.gate_group_say(&one, "391.", &[], true);
+            }
+            let g = app.db.group(&group).unwrap();
+            let second = app
+                .post_to_group(&g.id, None, "Und ein Quiz", None, &[])
+                .unwrap()
+                .id;
+            assert!(!app.after_cut(&one, &cut, false));
+            let turn = app.db.group_turns(second);
+            let turn = turn.into_iter().find(|t| t.bot_id == one).unwrap();
+            app.state()
+                .get_mut(&one)
+                .unwrap()
+                .run
+                .as_mut()
+                .unwrap()
+                .turn = turn.id;
+            let texts = || {
+                let shown = app.db.group_dialogue(&group, i64::MAX, 30).into_iter();
+                let mine = shown.filter(|m| m.sender.as_deref() == Some(one.as_str()));
+                mine.map(|m| m.text).collect::<Vec<_>>()
+            };
+            app.gate_group_say(&one, "Merksatz.", &[], true);
+            let gate = app.gate_group_say(&one, "Das Quiz.", &[], true);
+            if answered_before_the_cut {
+                assert!(matches!(gate, Some(Gate::Posted(_))));
+                assert_eq!(texts(), ["391.", "Merksatz.", "Das Quiz."]);
+                // The same once more with a change is a correction.
+                assert!(matches!(
+                    app.gate_group_say(&one, "Das Quiz, verbessert.", &[], true),
+                    Some(Gate::Replaced(_))
+                ));
+                assert_eq!(texts(), ["391.", "Merksatz.", "Das Quiz, verbessert."]);
+            } else {
+                assert!(matches!(gate, Some(Gate::Posted(_))));
+                assert_eq!(texts(), ["Merksatz.", "Das Quiz."]);
+                // Said again in other words of the same text: nothing the user read is gone.
+                assert!(matches!(
+                    app.gate_group_say(&one, "Das Quiz.", &[], true),
+                    Some(Gate::Restated(_))
+                ));
+            }
+        }
+    }
+
+    /// The same for three and four messages, each cutting the turn before it off.
+    #[tokio::test]
+    async fn every_final_of_a_group_member_stays_for_three_and_four_messages() {
+        for n in [3, 4] {
+            let (app, group, one, first) = request_scene();
+            let mut root = first;
+            for text in &["Peru?", "Ein Quiz?", "Wetter?"][..n - 1] {
+                let cut = app.db.group_turns(root);
+                let cut = cut.into_iter().find(|t| t.bot_id == one).unwrap();
+                root = app.post_to_group(&group, None, text, None, &[]).unwrap().id;
+                assert!(!app.after_cut(&one, &cut, false));
+                let turn = app.db.group_turns(root);
+                let turn = turn.into_iter().find(|t| t.bot_id == one).unwrap();
+                app.state()
+                    .get_mut(&one)
+                    .unwrap()
+                    .run
+                    .as_mut()
+                    .unwrap()
+                    .turn = turn.id;
+            }
+            let says = &["391.", "Lima.", "Das Quiz.", "Sonne."][..n];
+            for text in says {
+                app.gate_group_say(&one, text, &[], true);
+            }
+            let shown = app.db.group_dialogue(&group, i64::MAX, 30).into_iter();
+            let mine = shown.filter(|m| m.sender.as_deref() == Some(one.as_str()));
+            assert_eq!(mine.map(|m| m.text).collect::<Vec<_>>(), says);
+        }
     }
 
     /// A second final after the user answered the first is a new bubble: `gate_group_say` says

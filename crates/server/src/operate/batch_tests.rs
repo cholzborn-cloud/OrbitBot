@@ -1298,6 +1298,23 @@ async fn content_is_no_name() {
 }
 
 #[tokio::test]
+async fn a_text_about_a_terminal_is_no_terminal() {
+    let text = "Treffpunkt am Flughafen, Terminal 2";
+    let (app, ava, mac) = setup(vec![untitled(text)], typist());
+    let mut step = into(text, "Neu");
+    step["replace"] = json!(true);
+    let steps = steps_of(json!([step]));
+    let report = run_steps(&app, &ava.id, &probe(), &steps).await.unwrap();
+    assert!(report.done, "{report:?}");
+    // A field that is really called so still is one.
+    let zsh = json!({ "role": "AXTextArea", "label": "Terminal 1, zsh", "value": "" });
+    mac.set(|s| s.elements = vec![zsh]);
+    let steps = steps_of(json!([into("Terminal 1, zsh", "ls")]));
+    let report = run_steps(&app, &ava.id, &probe(), &steps).await.unwrap();
+    assert_eq!(report.reason.as_deref(), Some("risky"), "{report:?}");
+}
+
+#[tokio::test]
 async fn the_route_takes_the_word_that_the_answer_arrived() {
     let (app, ava, mac) = setup(vec![field("Titel", "Brief")], typist());
     let post = |body: Value| {

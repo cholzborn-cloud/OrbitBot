@@ -80,7 +80,8 @@ fn wait_for_lock(path: &Path, limit: std::time::Duration) -> std::io::Result<Opt
 /// its bridge. `Ok(false)` means another app already runs. One that is just quitting (`QUIT_STOP` in
 /// `host.rs`) gets a moment: opened again right then, OrbitBot starts instead of doing nothing.
 pub fn claim_instance(path: &Path) -> Result<bool, String> {
-    let free = wait_for_lock(path, std::time::Duration::from_secs(2));
+    // The end of an app may take 2 s for its commands, 2 s for `ssh` and 1 s for its server.
+    let free = wait_for_lock(path, std::time::Duration::from_secs(6));
     match free.map_err(|error| format!("{}: {error}", path.display()))? {
         Some(file) => {
             let _ = INSTANCE.set(file);

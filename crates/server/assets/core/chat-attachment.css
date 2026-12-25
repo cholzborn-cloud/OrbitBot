@@ -37,7 +37,7 @@
 .chat-attachment[data-variant="media"] .chat-attachment__name { color: var(--white); font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: var(--font-weight-medium); }
 .chat-attachment__size { display: block; overflow: hidden; color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .chat-attachment[data-variant="media"] .chat-attachment__size { display: none; }
-.chat-attachment[data-invalid="true"] .chat-attachment__size { color: var(--danger); }
+.chat-attachment[data-invalid="true"] .chat-attachment__size { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; color: var(--danger); white-space: normal; } /* why it failed, readable */
 
 /* Remove: THE small X (.close.small); on a picture it needs its disc to be seen. */
 .chat-attachment[data-variant="media"] .chat-attachment__remove {

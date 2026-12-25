@@ -5,6 +5,7 @@
 .hl-button:hover { color: var(--text-primaer); }
 .hl-button:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 2px; }
 .hl-text { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; column-gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+.hl-main { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; column-gap: 5px; min-width: 0; } /* in a group it starts with the asking Orbi */
 .hl-who { display: inline-flex; align-items: center; gap: 5px; color: var(--text-sekundaer); }
 .hl-who > .orbi, .hl-who > .orbi svg { width: 16px; height: 16px; flex: none; }
 /* A handoff that failed, ran out or was stopped stays as quiet as the others: no red, the words say it ("Keine Antwort von Bea"). */

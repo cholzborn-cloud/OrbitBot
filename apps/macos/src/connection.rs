@@ -113,12 +113,16 @@ struct Shared {
     /// Bumped by every new connect, by `close` and by `cancel`. A tunnel that was started
     /// under an older number is dropped instead of stored (see `install`).
     generation: AtomicU64,
+    /// Every `ssh` that carries a tunnel holds a clone, also while it starts (see `quit`).
+    ssh_alive: Arc<()>,
     /// The `ssh` program; tests put a fake one here.
     ssh: OsString,
     /// The `-R` value for the Mac bridge, if available.
     mac: fn() -> Option<String>,
     /// `lima::start`; tests put a fake one here.
     start_vm: StartVm,
+    /// `lima::stop`: another way took over, or the app ends.
+    stop_vm: fn(),
     /// The server straight on this Mac.
     host: Result<Host, String>,
 }
@@ -135,6 +139,9 @@ struct Lost {
 const STABLE: Duration = Duration::from_secs(60);
 /// The first start of a new version may have to convert a large database.
 const HOST_START: Duration = Duration::from_secs(120);
+
+/// `quit` waits this long for an `ssh` that is still starting; the attempt looks every 150 ms.
+const QUIT_SSH: Duration = Duration::from_secs(2);
 
 /// The watcher checks the tunnel this often.
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
@@ -174,9 +181,11 @@ impl Manager {
                 login: Mutex::default(),
                 keys,
                 generation: AtomicU64::new(0),
+                ssh_alive: Arc::default(),
                 ssh,
                 mac,
                 start_vm,
+                stop_vm: crate::lima::stop,
                 host,
             }),
         }
@@ -377,9 +386,15 @@ impl Manager {
         crate::bridge::trust(0, native, self.shared.own_folder());
     }
 
-    /// `close` for the end of the app: gives a server on this Mac a moment to end.
+    /// `close` for the end of the app: gives an `ssh` that is still starting and a server on this Mac
+    /// a moment to end. Without the app, that `ssh` would keep the local port.
     pub fn quit(&self) {
         let _ = self.close();
+        (self.shared.stop_vm)();
+        let deadline = Instant::now() + QUIT_SSH;
+        while Arc::strong_count(&self.shared.ssh_alive) > 1 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
         if let Ok(host) = &self.shared.host {
             host.settle(host::QUIT_STOP);
         }
@@ -494,6 +509,10 @@ impl Shared {
         if let Some(settings) = save {
             persist(settings)?;
         }
+        // OrbitBot runs somewhere else now: the Orbis in the VM stop.
+        if tunnel.settings.kind != Kind::Local {
+            (self.stop_vm)();
+        }
         let url = tunnel.url();
         if let Ok(mut login) = self.login.lock() {
             login.clone_from(&tunnel.login);
@@ -556,6 +575,14 @@ fn supervise(shared: &Shared, interval: Duration, backoff: &[Duration], on_url: 
             // Someone closed, cancelled or connected elsewhere: not our tunnel any more.
             if shared.generation.load(Ordering::SeqCst) != lost.generation {
                 break;
+            }
+            // The VM may have ended with its `ssh`: a crash, or out of memory.
+            if lost.settings.kind == Kind::Local {
+                shared.transition(lost.generation, Phase::StartingVm);
+                if let Err(reason) = (shared.start_vm)(&|| !shared.is_current(lost.generation)) {
+                    shared.transition(lost.generation, Phase::Offline { reason });
+                    continue;
+                }
             }
             // The same local port first, so the open server UI reconnects by itself.
             shared.transition(lost.generation, Phase::Connecting);
@@ -647,7 +674,8 @@ pub fn current_port(port: &AtomicU16) -> Option<u16> {
 
 /// The process that carries the connection.
 enum Link {
-    Ssh(Child),
+    /// With its mark in `Shared::ssh_alive`, which goes after the process.
+    Ssh { child: Child, _alive: Arc<()> },
     /// The server on this Mac itself. It ends by its own `Drop`.
     Host(host::Server),
 }
@@ -655,14 +683,14 @@ enum Link {
 impl Link {
     fn id(&self) -> u32 {
         match self {
-            Self::Ssh(child) => child.id(),
+            Self::Ssh { child, .. } => child.id(),
             Self::Host(server) => server.id(),
         }
     }
 
     fn exited(&mut self) -> bool {
         match self {
-            Self::Ssh(child) => child.try_wait().ok().flatten().is_some(),
+            Self::Ssh { child, .. } => child.try_wait().ok().flatten().is_some(),
             Self::Host(server) => server.exited(),
         }
     }
@@ -927,6 +955,8 @@ impl Tunnel {
         preferred_port: u16,
         mac: Option<&str>,
     ) -> Result<Self, String> {
+        // Before the check: `quit` either sees this attempt or has already cancelled it.
+        let alive = shared.ssh_alive.clone();
         if shared.generation.load(Ordering::SeqCst) != generation {
             return Err(CANCELLED.into());
         }
@@ -956,12 +986,6 @@ impl Tunnel {
                 "ServerAliveInterval=30",
                 "-o",
                 "ServerAliveCountMax=3",
-                // Its own connection, never one a shared master from ~/.ssh/config holds: the
-                // Mac bridge answers only this very process (see `bridge.rs`).
-                "-o",
-                "ControlMaster=no",
-                "-o",
-                "ControlPath=none",
                 &settings.target,
             ])
             .stdin(Stdio::null())
@@ -1005,7 +1029,10 @@ impl Tunnel {
                     });
                 }
                 let mut tunnel = Self {
-                    link: Link::Ssh(child),
+                    link: Link::Ssh {
+                        child,
+                        _alive: alive,
+                    },
                     since: Instant::now(),
                     local_port,
                     settings,
@@ -1042,7 +1069,7 @@ impl Drop for Tunnel {
     fn drop(&mut self) {
         // The process number may be given out again; a newer tunnel keeps its own.
         crate::bridge::distrust(self.link.id());
-        if let Link::Ssh(child) = &mut self.link {
+        if let Link::Ssh { child, .. } = &mut self.link {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -1153,9 +1180,26 @@ fn reverse_spec(id: &str, bridge: &Path) -> String {
     format!("{MAC_SOCKET_DIR}/{id}.sock:{}", bridge.display())
 }
 
+/// The app's private folder: connection, SSH key, settings, sockets.
 pub fn app_dir() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or("HOME is not available")?;
-    let path = PathBuf::from(home).join("Library/Application Support/OrbitBot");
+    app_dir_in(&app_home()?)
+}
+
+#[cfg(not(test))]
+fn app_home() -> Result<PathBuf, String> {
+    Ok(std::env::var_os("HOME")
+        .ok_or("HOME is not available")?
+        .into())
+}
+
+/// No test ever reaches the data of an app installed on this Mac, whatever it calls.
+#[cfg(test)]
+fn app_home() -> Result<PathBuf, String> {
+    Ok(std::env::temp_dir().join(format!("orbitbot-home-{}", std::process::id())))
+}
+
+fn app_dir_in(home: &Path) -> Result<PathBuf, String> {
+    let path = home.join("Library/Application Support/OrbitBot");
     fs::create_dir_all(&path).map_err(|error| error.to_string())?;
     if fs::symlink_metadata(&path)
         .map_err(|e| e.to_string())?
@@ -1247,6 +1291,15 @@ mod tests {
         fn with_vm(ssh: OsString, mac: fn() -> Option<String>, start_vm: StartVm) -> Self {
             Self::with_all(ssh, mac, start_vm, Box::new(Kept::default()), no_host())
         }
+    }
+
+    #[test]
+    fn a_test_never_gets_the_folder_of_the_installed_app() {
+        let real = PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library");
+        let dir = app_dir().unwrap();
+        assert!(!dir.starts_with(real), "{}", dir.display());
+        assert!(dir.starts_with(std::env::temp_dir()));
+        assert_eq!(config_path().unwrap().parent(), Some(dir.as_path()));
     }
 
     #[test]
@@ -1350,6 +1403,33 @@ mod tests {
         });
         assert_eq!(result.err().as_deref(), Some(CANCELLED));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_reconnect_starts_the_vm_again() {
+        static STARTS: AtomicU64 = AtomicU64::new(0);
+        fn count(_: &dyn Fn() -> bool) -> Result<(), String> {
+            STARTS.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        let local = Settings {
+            kind: Kind::Local,
+            ..server("root@127.0.0.1", 2222)
+        };
+        let (manager, ..) = watch_reconnect_as(CURRENT_HEALTH, "vm", local, count);
+        assert!(STARTS.load(Ordering::SeqCst) >= 1);
+        manager.close().unwrap();
+    }
+
+    #[test]
+    fn quitting_shuts_the_vm_down() {
+        static STOPS: AtomicU64 = AtomicU64::new(0);
+        let mut manager = idle();
+        Arc::get_mut(&mut manager.shared).unwrap().stop_vm = || {
+            STOPS.fetch_add(1, Ordering::SeqCst);
+        };
+        manager.quit();
+        assert_eq!(STOPS.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1482,7 +1562,10 @@ mod tests {
 
     fn sleeping_tunnel(local_port: u16) -> Tunnel {
         Tunnel {
-            link: Link::Ssh(Command::new("sleep").arg("30").spawn().unwrap()),
+            link: Link::Ssh {
+                child: Command::new("sleep").arg("30").spawn().unwrap(),
+                _alive: Arc::default(),
+            },
             since: Instant::now(),
             local_port,
             settings: server("root@a", 22),
@@ -1519,6 +1602,40 @@ mod tests {
         let result = attempt.join().unwrap();
         fs::remove_dir_all(dir).unwrap();
         assert_eq!(result.err().as_deref(), Some(CANCELLED));
+    }
+
+    /// The app ends right after `quit`: an `ssh` that was just starting must be gone by then, or it
+    /// keeps the local port.
+    #[test]
+    fn quitting_also_ends_an_ssh_that_is_still_starting() {
+        let dir = std::env::temp_dir().join(format!("orbitbot-quit-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("ssh");
+        let started = dir.join("pid");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho $$ > '{0}.new'\nmv '{0}.new' '{0}'\nexec sleep 10\n",
+                started.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let manager = Manager::with(script.into_os_string(), || None);
+        let shared = manager.shared.clone();
+        let attempt = thread::spawn(move || Tunnel::start(&shared, 0, server("root@a", 22), 0));
+        wait_until("not started", || started.exists());
+        let pid = fs::read_to_string(&started).unwrap();
+        manager.quit();
+        let alive = Command::new("/bin/kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(!alive, "still running after quit");
+        assert_eq!(attempt.join().unwrap().err().as_deref(), Some(CANCELLED));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// The same numbers stand in the server's `login.rs`.
@@ -1666,7 +1783,7 @@ mod tests {
         let manager = idle();
         let generation = manager.shared.generation.load(Ordering::SeqCst);
         let mut tunnel = sleeping_tunnel(40004);
-        let Link::Ssh(child) = &mut tunnel.link else {
+        let Link::Ssh { child, .. } = &mut tunnel.link else {
             unreachable!("made by `sleeping_tunnel`");
         };
         child.kill().unwrap();
@@ -1789,6 +1906,20 @@ mod tests {
     const OTHER: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
 
     fn watch_reconnect(second_health: &'static str, name: &str) -> (Manager, String, u16) {
+        watch_reconnect_as(
+            second_health,
+            name,
+            server("root@a", 2200),
+            crate::lima::start,
+        )
+    }
+
+    fn watch_reconnect_as(
+        second_health: &'static str,
+        name: &str,
+        settings: Settings,
+        start_vm: StartVm,
+    ) -> (Manager, String, u16) {
         let dir =
             std::env::temp_dir().join(format!("orbitbot-watch-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -1811,7 +1942,7 @@ mod tests {
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
 
-        let manager = Manager::with(script.into_os_string(), || None);
+        let manager = Manager::with_vm(script.into_os_string(), || None, start_vm);
         let runs = dir.join("runs");
         let ports = move || -> Vec<u16> {
             fs::read_to_string(&runs)
@@ -1856,7 +1987,7 @@ mod tests {
 
         // `connect_with` saves the connection, so use `install` like it does.
         let generation = manager.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let tunnel = Tunnel::start(&manager.shared, generation, server("root@a", 2200), 0).unwrap();
+        let tunnel = Tunnel::start(&manager.shared, generation, settings, 0).unwrap();
         let first = tunnel.local_port;
         manager.shared.install(tunnel, generation, None).unwrap();
         assert_eq!(manager.port(), Some(first));

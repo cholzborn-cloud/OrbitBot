@@ -63,6 +63,7 @@ describe('chatAttachmentHtml', () => {
     document.body.innerHTML = chatAttachmentHtml({ name: 'clip.mp4', mimeType: 'video/mp4', src: '/v.mp4' });
     const video = document.querySelector('video.chat-attachment__preview-video');
     expect(video.muted).toBe(true);
+    expect(video.getAttribute('src')).toBe('/v.mp4#t=0.1'); // WebKit paints no frame without a time
   });
 
   it('root is a link with href, a button with open, a div with remove', () => {
@@ -249,6 +250,19 @@ describe('folders (ADR 27)', () => {
     const many = await readDroppedItems({ items: [{ kind: 'file', webkitGetAsEntry: () => flat, getAsFile: () => null }], files: [] });
     expect(read).toBe(FOLDER_LIMITS.files + 1);
     expect(prepareFolder(many.folders[0]).error).toContain('mehr als 1000 Dateien');
+  });
+
+  it('one unreadable subfolder or file does not take the rest along, and it is counted', async () => {
+    const fileEntry = name => ({ isFile: true, isDirectory: false, name, file: ok => ok(file(name)) });
+    const dirEntry = (name, children) => ({ isFile: false, isDirectory: true, name, createReader() { let at = 0; return { readEntries(ok) { const round = children.slice(at, at + 100); at += 100; ok(round); } }; } });
+    const locked = { ...dirEntry('geheim', []), createReader: () => ({ readEntries: (_, no) => no(new DOMException('no', 'NotReadableError')) }) };
+    const gone = { ...fileEntry('weg.txt'), file: (_, no) => no(new DOMException('no', 'NotFoundError')) };
+    const root = dirEntry('P', [fileEntry('a.txt'), locked, gone, dirEntry('b', [fileEntry('b.txt')]), fileEntry('z.txt')]);
+    const drop = entry => readDroppedItems({ items: [{ kind: 'file', webkitGetAsEntry: () => entry, getAsFile: () => null }], files: [] });
+    const { folders } = await drop(root);
+    expect(folders[0].entries.map(entry => entry.path)).toEqual(['a.txt', 'b/b.txt', 'z.txt']);
+    expect(prepareFolder(folders[0])).toMatchObject({ skipped: 2, error: '' });
+    expect(prepareFolder((await drop(locked)).folders[0]).error).toContain('keine Datei');
   });
 
   it('falls back to the plain files without the entry API', async () => {

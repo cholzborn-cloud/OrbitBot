@@ -6,8 +6,12 @@ import { t } from './core/i18n.js';
 
 let skillCtl = null, opening = 0;
 
-/** Skill names are stored as "wochenplan-erstellen"; people see "Wochenplan erstellen". */
-export const skillTitle = name => { const text = String(name || '').replace(/-+/g, ' ').trim(); return text ? text[0].toUpperCase() + text.slice(1) : ''; };
+/** People see the name as they typed it (`title`). Skills without one are stored as "wochenplan-erstellen" and read "Wochenplan erstellen". */
+export const skillTitle = skill => {
+  if (skill?.title) return skill.title;
+  const text = String(skill?.name ?? skill ?? '').replace(/-+/g, ' ').trim();
+  return text ? text[0].toUpperCase() + text.slice(1) : '';
+};
 const slug = title => String(title || '').trim().toLowerCase()
   .replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss')
   .normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
@@ -32,20 +36,22 @@ export async function openSkillEditor(name = null) {
     onOpen: (layer, ctl) => {
       layer.id = 'skillEditor';
       const $ = selector => layer.querySelector(selector);
-      $('#skillName').value = skill ? skillTitle(skill.name) : '';
+      $('#skillName').value = skill ? skillTitle(skill) : '';
       $('#skillDescription').value = skill?.description || '';
       $('#skillBody').value = skill?.body || '';
-      $('#skillDelete')?.addEventListener('click', () => deleteSkill(editingSkill));
+      $('#skillDelete')?.addEventListener('click', () => deleteSkill(skill));
       layer.onsubmit = async event => {
         event.preventDefault();
-        const slugged = slug($('#skillName').value), description = $('#skillDescription').value.trim(), body = $('#skillBody').value;
-        const error = !slugged ? t('Gib dem Skill einen Namen.', 'Give the skill a name.') : !description ? t('Beschreibe kurz, wofür der Skill gut ist.', 'Briefly describe what the skill is for.') : !body.trim() ? t('Schreib auf, was die Orbis tun sollen.', 'Write down what the Orbis should do.') : '';
+        const title = $('#skillName').value.trim();
+        // An unchanged name keeps the short name, also one that came from botctl or a lesson.
+        const slugged = skill && title === skillTitle(skill) ? editingSkill : slug(title), description = $('#skillDescription').value.trim(), body = $('#skillBody').value;
+        const error = !title ? t('Gib dem Skill einen Namen.', 'Give the skill a name.') : !slugged ? t('Der Name braucht mindestens einen Buchstaben oder eine Zahl.', 'The name needs at least one letter or number.') : !description ? t('Beschreibe kurz, wofür der Skill gut ist.', 'Briefly describe what the skill is for.') : !body.trim() ? t('Schreib auf, was die Orbis tun sollen.', 'Write down what the Orbis should do.') : '';
         $('#skillError').textContent = error;
         if (error) return;
         setBusy($('#skillSave'));
         try {
           if (slugged !== editingSkill && (await api('skills', 'GET', undefined, true)).some(entry => entry.name === slugged)) { showFailure($('#skillError'), t('Einen Skill mit diesem Namen gibt es schon.', 'A skill with this name already exists.')); setBusy($('#skillSave'), false); return; }
-          await api('skills', 'POST', { name: slugged, description, body }, true);
+          await api('skills', 'POST', { name: slugged, title, description, body }, true);
           // A new name is a new skill; the old one goes away.
           if (editingSkill && editingSkill !== slugged) await api(`skills/${encodeURIComponent(editingSkill)}`, 'DELETE', undefined, true);
           ctl.close(true);
@@ -58,9 +64,10 @@ export async function openSkillEditor(name = null) {
 }
 
 /** Figma 03_18. */
-async function deleteSkill(name) {
+async function deleteSkill(skill) {
+  const name = skill?.name;
   if (!name) return;
-  if (!await confirmDialog({ title: t(`Skill „${skillTitle(name)}“ löschen?`, `Delete skill “${skillTitle(name)}”?`), text: t('Der Skill wird für alle Orbis entfernt. Das lässt sich nicht rückgängig machen.', 'The skill is removed for all Orbis. This cannot be undone.'), confirm: t('Löschen', 'Delete'), danger: true })) return;
+  if (!await confirmDialog({ title: t(`Skill „${skillTitle(skill)}“ löschen?`, `Delete skill “${skillTitle(skill)}”?`), text: t('Der Skill wird für alle Orbis entfernt. Das lässt sich nicht rückgängig machen.', 'The skill is removed for all Orbis. This cannot be undone.'), confirm: t('Löschen', 'Delete'), danger: true })) return;
   try {
     await api(`skills/${encodeURIComponent(name)}`, 'DELETE', undefined, true);
     skillCtl?.close(true);

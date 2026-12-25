@@ -1,6 +1,6 @@
 ---
 name: app-audit
-description: Audit the whole OrbitBot app (Rust server, approvals crate, macOS Tauri app, web UI, API) systematically and fix the root causes of what it finds, then verify every fix in code and in the rendered app. Use only when the maintainer asks for an app audit, "app-audit", "prüfe die ganze App" or a full quality pass. Not for single features; use app-pruefen or the normal checks for those.
+description: Audit the whole OrbitBot app (Rust server, approvals crate, macOS Tauri app, web UI, API) systematically and fix the root causes of what it finds, then verify every fix in code and in the rendered app. Use only when the maintainer asks for an app audit, "app-audit", "prüfe die ganze App" or a full quality pass. Not for single features; use the normal checks for those.
 ---
 
 # App audit

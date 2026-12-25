@@ -29,7 +29,14 @@ fi
 
 # `claude -p … /usage`: how the server lets Claude Code renew its login.
 case " $* " in
-  *" /usage ") echo usage >> "$control/claude.auth"; echo "You are using your subscription"; exit 0 ;;
+  # Waits while $control/usage.hang exists, fails while $control/usage.fail does.
+  *" /usage ")
+    echo usage >> "$control/claude.auth"
+    while [ -e "$control/usage.hang" ]; do sleep 0.1; done
+    [ ! -e "$control/usage.fail" ] || exit 1
+    echo "You are using your subscription"
+    exit 0
+    ;;
 esac
 
 # `claude auth status --json`: signed in only while $control/claude.signedin exists.
@@ -76,6 +83,14 @@ case " $* " in
     printf '%s\n' "$*" > "$control/summary.args"
     # In one step: the shell writes a long prompt in pieces, and a test must not read half of it.
     printf '%s\n' "$arg" > "$control/summary.prompt.new" && mv "$control/summary.prompt.new" "$control/summary.prompt"
+    # The memory upkeep (tests/memory_care.rs) is such a run too: its test gives the whole answer line.
+    case "$arg" in
+      "Du pflegst das Arbeitslog"*|"You tidy the work log"*)
+        if [ -e "$control/care.reply" ]; then cat "$control/care.reply"; fi
+        printf '%s\n' '{"type":"result","is_error":false,"total_cost_usd":0.001,"usage":{"input_tokens":10,"output_tokens":2}}'
+        exit 0
+        ;;
+    esac
     while [ -e "$control/summary.hang" ]; do sleep 0.1; done
     if [ -e "$control/summary.fail" ]; then
       printf '%s\n' '{"type":"result","is_error":true,"result":"fake summary failure"}'
@@ -100,15 +115,22 @@ all_args="$*"
 prompt=
 session_id=
 effort=
+model=
+resumed=new
 system=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --session-id | --resume)
+      [ "$1" = --resume ] && resumed=resume
       session_id=$2
       shift 2
       ;;
     --append-system-prompt)
       system=$2
+      shift 2
+      ;;
+    --model)
+      model=$2
       shift 2
       ;;
     --effort)
@@ -131,6 +153,7 @@ memory=$(printf '%s\n' "$system" | sed -n 's/^Deine Datei: //p')
 bot_dir=${memory%/MEMORY.md}
 bot=${bot_dir##*/}
 printf '%s\n' "$session_id" >> "$control/$bot.sessions"
+printf '%s %s\n' "$resumed" "${model:-none}" >> "$control/$bot.models"
 printf '%s\n' "$all_args" | grep -o -- '--effort [a-z]*' >> "$control/$bot.effort"
 printf '%s|%s|%s|%s\n' "${ANTHROPIC_API_KEY-}" "${OPENAI_API_KEY-}" "${GEMINI_API_KEY-}" "${CURSOR_API_KEY-}" >> "$control/$bot.keys"
 printf '%s|%s\n' "${CLAUDE_CODE_OAUTH_TOKEN-}" "${CLAUDE_SECURESTORAGE_CONFIG_DIR-}" >> "$control/$bot.login"
@@ -140,7 +163,9 @@ printf '%s\n' "$system" > "$control/$bot.system"
 text() {
   printf '%s' "$1" > "$control/$bot.last-text"
   printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1"
-  printf '%s\n' '{"type":"result","is_error":false,"total_cost_usd":0.001,"usage":{"input_tokens":10,"output_tokens":2}}'
+  # Like Claude Code: the cost of the whole session so far, the tokens of this run.
+  runs=$(grep -c -x -e "$session_id" "$control/$bot.sessions")
+  printf '{"type":"result","is_error":false,"total_cost_usd":%s,"usage":{"input_tokens":10,"output_tokens":2}}\n' "$(printf '%s' "$runs" | awk '{ print $1 / 1000 }')"
 }
 
 # One Claude Code tool call: tool_use NAME JSON-INPUT
@@ -348,6 +373,23 @@ run_job() {
       esac
       botctl ask --no-wait "${rest%%:*}" "job:${rest#*:}" > /dev/null 2>&1
       text "asked-on"
+      ;;
+    nomodel:*)
+      # nomodel:MODEL:JOB: a run with MODEL fails as if the provider no longer had it, else JOB.
+      rest=${1#nomodel:}
+      if [ "$model" = "${rest%%:*}" ]; then
+        failed "The model ${rest%%:*} does not exist"
+      else
+        run_job "${rest#*:}"
+      fi
+      ;;
+    quietonce:*)
+      # The first run says nothing; run again, JOB.
+      if [ ! -e "$control/$bot.quiet" ]; then
+        : > "$control/$bot.quiet"
+      else
+        run_job "${1#quietonce:}"
+      fi
       ;;
     failonce:*)
       # The turn fails once; run again, JOB.
@@ -642,7 +684,7 @@ run_job() {
     relayscript:*)
       rest=${1#relayscript:}
       name=${rest%%:*}
-      out=$(control="$control" sh "$control/$name.sh" 2>&1)
+      out=$(control="$control" bot="$bot" sh "$control/$name.sh" 2>&1)
       printf '%s\n' "$out" >> "$control/$bot.$name"
       run_job "${rest#*:}"
       ;;
@@ -688,9 +730,16 @@ if [ -e "$control/logged-out" ]; then
   esac
 fi
 
+# What the user stopped is only quoted: nothing of it is a job.
+heard_text=$prompt
 case "$prompt" in
-  # A member checks its job before its first answer to a message to all: it stays with it.
-  *"Noch nicht gesendet. Prüf einmal"*)
+  "[group]"*"(gestoppt, keine neue Freigabe):"*)
+    heard_text=$(printf '%s\n' "$prompt" | sed '/(gestoppt, keine neue Freigabe):$/,/^$/{/^„/d;}')
+    ;;
+esac
+case "$heard_text" in
+  # Another member said the same before: it stays with it.
+  *"Noch nicht gesendet: Auf "*)
     if [ -e "$control/job-silent" ]; then text "STILL"; else text "$(cat "$control/$bot.last-text")"; fi
     ;;
   # The turn contract's reminders (tests/contract.rs): recorded, then the Orbi stays quiet.
@@ -718,7 +767,16 @@ case "$prompt" in
     if [ -e "$control/taskdone-sayrec" ]; then run_job "sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:silent"; fi
     ;;
   *job:*)
-    run_job "$(printf '%s\n' "$prompt" | sed -n 's/^.*job:\([^ ]*\).*$/\1/p' | tail -n 1)"
+    # A stopped order quoted after a stop is not asked for again: its job does not run.
+    # A finish reminder quotes the order, job and all, so this program does the job again.
+    # With `nudge-quiet` it only records the reminder.
+    quiet=""
+    case "$prompt" in *"[Auftrag offen] Dein"*) [ -e "$control/nudge-quiet" ] && quiet=1 ;; esac
+    if [ -n "$quiet" ]; then
+      printf '%s\n---\n' "$prompt" >> "$control/$bot.nudges"
+    else
+      run_job "$(printf '%s\n' "$prompt" | sed '/(gestoppt, keine neue Freigabe):$/,/^$/{/^„/d;}' | sed -n 's/^.*job:\([^ ]*\).*$/\1/p' | tail -n 1)"
+    fi
     ;;
   "[group]"*"</earlier_history>"*group-approve*)
     botctl approve --reason veroeffentlichen "Group approval fixture" > "$control/group-approve.out" 2>&1
@@ -786,6 +844,15 @@ case "$prompt" in
     sleep 2
     text routine-slow-internal
     ;;
+  *"[check-in]"*nudge-script*)
+    run_job "relayscript:nudge:silent"
+    ;;
+  *"[check-in]"*nudge-act*)
+    botctl plugin run GMAIL_SEND_EMAIL --json '{}' > "$control/$bot.nudge" 2>&1
+    botctl say STILL > /dev/null
+    botctl say --final nudge-said > /dev/null
+    text nudge-internal
+    ;;
   *"[check-in]"*)
     text checkin-internal
     ;;
@@ -851,7 +918,7 @@ case "$prompt" in
       text unexpected-replay
     fi
     ;;
-  *"[event] Fortsetzung nach Kontext"*)
+  *"Fortsetzung nach Kontext"*)
     printf '%s\n' "$prompt" > "$control/continuation.prompt"
     text long-task-continued
     ;;

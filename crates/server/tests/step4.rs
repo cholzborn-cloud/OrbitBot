@@ -408,6 +408,11 @@ fn usage_records_each_run_and_sums_providers() {
     assert_eq!(runs[0]["status"], "done");
     assert_eq!(runs[0]["inputTokens"], 10);
     assert_eq!(runs[0]["outputTokens"], 2);
+    // The program reports the total of the session: each run has only its own part.
+    for run in &runs {
+        let cost = run["costUsd"].as_f64().unwrap();
+        assert!((cost - 0.001).abs() < 1e-9, "{usage}");
+    }
     let claude = usage["providers"]
         .as_array()
         .unwrap()
@@ -444,11 +449,7 @@ fn setup_holds_first_greetings_and_panel_data_is_served() {
     assert_eq!(renamed.status, 200, "{renamed:?}");
     server.finish_setup();
     server.wait_message(&id, "fake-ready", Duration::from_secs(30));
-    assert!(
-        server
-            .prompts(&id)
-            .contains("[first run] Rolle: Haupt-Orbi.")
-    );
+    assert!(server.prompts(&id).contains("Rolle: Haupt-Orbi."));
     // A second PUT does not wake again; a restart keeps setupDone.
     server.finish_setup();
     server.wait_idle(&id);
@@ -464,7 +465,7 @@ fn setup_holds_first_greetings_and_panel_data_is_served() {
     // Panel data: private memory, server time zone and the last message time.
     let memory = server.get(&format!("/api/bots/{id}/memory"));
     assert_eq!(memory.status, 200, "{memory:?}");
-    assert!(memory.body["text"].as_str().unwrap().contains("## Job"));
+    assert!(memory.body["text"].as_str().unwrap().contains("## Regeln"));
     assert_eq!(server.get("/api/bots/nope/memory").status, 404);
     let state = server.get("/api/state").body;
     assert_eq!(state["tz"], "UTC");

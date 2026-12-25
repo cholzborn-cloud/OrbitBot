@@ -14,6 +14,8 @@ test('deletion card: says why in plain words first, then what is affected', asyn
     await expect(box.locator('.fg-why')).toHaveText(`Warum: ${why}`);
     await expect(box.locator('.fg-what')).toContainText('alt.xlsx');
     await expect(box.locator('[data-approval="always"]')).toHaveCount(0);
+    // Typed text never allows: the open card says so before anybody tries.
+    await expect(box.locator('.fg-tap')).toHaveText('Nur ein Tipp auf den Knopf zählt, keine Antwort im Chat.');
     await page.waitForTimeout(500);
     await box.screenshot({ path: 'test-results/delete-card.png' });
   } finally { await request.delete(`/api/bots/${bot.id}`); }
@@ -90,4 +92,125 @@ test('sandbox card in English: the line and the details', async ({ page, request
     await request.delete(`/api/bots/${bot.id}`);
     await request.put('/api/settings', { data: { language: before.language || 'de' } });
   }
+});
+
+// "Details" grew the card until the buttons lay behind the message box.
+test('approval card: the buttons stay in sight after opening the details', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  const bot = await (await request.post('/api/bots', { data: { name: 'Tiefka', harness: 'claude' } })).json();
+  const card = { kind: 'approval', approvalId: 41, reason: 'loeschen', label: 'Endgültig löschen', alwaysAllow: false, status: 'pending', origin: 'user', expiresAt: null, text: 'Löscht etwas endgültig', detail: Array.from({ length: 12 }, (_, i) => `Zeile ${i}`).join('\n'), why: 'Aufräumen.' };
+  const message = { id: 900041, botId: bot.id, role: 'bot', text: '', card, error: false, attachments: [], reactions: [], createdAt: Date.now() };
+  const before = Array.from({ length: 20 }, (_, i) => ({ ...message, id: 900050 + i, card: null, text: `Nachricht ${i}`, createdAt: message.createdAt - 100 + i }));
+  before.sort((a, b) => a.id - b.id);
+  await page.route(new RegExp(`/api/bots/${bot.id}/messages(\\?.*)?$`), route => route.fulfill({ json: [...before, { ...message, id: 900099 }] }));
+  try {
+    await page.goto(`/#bot=${bot.id}`);
+    const box = page.locator('.chat-approval');
+    await expect(box.locator('[data-approval="allow"]')).toBeInViewport();
+    await page.waitForTimeout(800);
+    await box.locator('.chat-details > summary').click();
+    await page.waitForTimeout(800);
+    await expect.poll(async () => {
+      const button = await box.locator('[data-approval="allow"]').boundingBox(), composer = await page.locator('#chatComposer').boundingBox();
+      return composer.y - (button.y + button.height);
+    }).toBeGreaterThanOrEqual(0);
+  } finally { await request.delete(`/api/bots/${bot.id}`); }
+});
+
+// Two cards of one connected service read the same: what they hit stands on the card itself.
+test('approval card: names what it hits, in German and English', async ({ page, request }) => {
+  const before = await (await request.get('/api/settings')).json();
+  const bot = await (await request.post('/api/bots', { data: { name: 'Zielka', harness: 'claude' } })).json();
+  const base = { kind: 'approval', reason: 'loeschen', label: 'Endgültig löschen', alwaysAllow: false, status: 'pending', origin: 'user', expiresAt: null, detail: null, why: null, text: 'Löscht etwas endgültig' };
+  const message = (id, target) => ({ id, botId: bot.id, role: 'bot', text: '', card: { ...base, approvalId: id, target }, error: false, attachments: [], reactions: [], createdAt: Date.now() + id });
+  const messages = [
+    message(900031, [['owner', 'anna'], ['repo', 'alter-test']]),
+    message(900032, [['folder', '~/Projekte/schule']]),
+    message(900033, [['to', 'eve@x.example'], ['role', 'writer'], ['into.repo', 'b'], ['more', '3']]),
+  ];
+  await page.route(new RegExp(`/api/bots/${bot.id}/messages(\\?.*)?$`), route => route.fulfill({ json: messages }));
+  try {
+    for (const [language, first, second, third] of [['de', 'Konto: anna · Repository: alter-test', 'Ordner: ~/Projekte/schule', 'An: eve@x.example · Rolle: writer · into.repo: b · +3 weitere'], ['en', 'Account: anna · Repository: alter-test', 'Folder: ~/Projekte/schule', 'To: eve@x.example · Role: writer · into.repo: b · +3 more']]) {
+      // Away from the app first: an open page loads itself anew when the language changes, right into the next goto.
+      await page.goto('about:blank');
+      await request.put('/api/settings', { data: { setupDone: true, language } });
+      await page.goto(`/#bot=${bot.id}`);
+      await expect(page.locator('.chat-approval[data-message-id="900031"] .fg-target')).toHaveText(first);
+      await expect(page.locator('.chat-approval[data-message-id="900032"] .fg-target')).toHaveText(second);
+      await expect(page.locator('.chat-approval[data-message-id="900033"] .fg-target')).toHaveText(third);
+      await page.waitForTimeout(500);
+      await page.locator('.chat-approval[data-message-id="900031"]').screenshot({ path: `test-results/target-card-${language}.png` });
+      await page.locator('.chat-approval[data-message-id="900033"]').screenshot({ path: `test-results/target-card-more-${language}.png` });
+    }
+  } finally {
+    await request.delete(`/api/bots/${bot.id}`);
+    await request.put('/api/settings', { data: { language: before.language } });
+  }
+});
+
+// Two refunds of the same amount looked the same: the card names who gets the money, how much and what for.
+test('money card: to whom, how much and what for', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  const bot = await (await request.post('/api/bots', { data: { name: 'Geldka', harness: 'claude' } })).json();
+  const card = { kind: 'approval', approvalId: 21, reason: 'geld', label: 'Geld ausgeben', alwaysAllow: false, status: 'pending', origin: 'user', expiresAt: null, text: 'Gibt Geld aus', detail: null, target: [['to', 'anna@beispiel.de'], ['amount', '20.00 EUR'], ['purpose', 'Miete']] };
+  const message = { id: 900021, botId: bot.id, role: 'bot', text: '', card, error: false, attachments: [], reactions: [], createdAt: Date.now() };
+  await page.route(new RegExp(`/api/bots/${bot.id}/messages(\\?.*)?$`), route => route.fulfill({ json: [message] }));
+  try {
+    await page.goto(`/#bot=${bot.id}`);
+    const box = page.locator('.chat-approval');
+    await expect(box.locator('.fg-target')).toHaveText('An: anna@beispiel.de · Betrag: 20.00 EUR · Zweck: Miete');
+    await page.waitForTimeout(500);
+    await box.screenshot({ path: 'test-results/money-card.png' });
+  } finally { await request.delete(`/api/bots/${bot.id}`); }
+});
+
+// Real Orbis, 2026-12-24: the card said only `cat > termine.json` and the address, not what went online.
+test('publish card: what goes out, why, and that a long text is cut', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  const bot = await (await request.post('/api/bots', { data: { name: 'Sendka', harness: 'claude' } })).json();
+  const url = 'https://verein.example/api/posts/5', why = 'Der Beitrag „Elternabend“ bekommt den neuen Termin.';
+  const command = `cat > termine.json <<'E'\n{"title": "Elternabend", "text": "Montag 19 Uhr"}\nE\ncurl -X POST ${url} -d @termine.json`;
+  const parts = `\n\nTeilaktionen:\nNachricht in deinem Namen: [["${url}","verein.example"]]`;
+  const base = { kind: 'approval', reason: 'nachricht', label: 'Nachricht in deinem Namen', alwaysAllow: false, status: 'pending', origin: 'user', expiresAt: null, text: `Schickt Daten nach außen an: ${url}` };
+  const message = (id, card) => ({ id, botId: bot.id, role: 'bot', text: '', card: { ...base, ...card }, error: false, attachments: [], reactions: [], createdAt: Date.now() + id });
+  const messages = [
+    message(900031, { approvalId: 31, why, detail: command + parts }),
+    message(900032, { approvalId: 32, detail: `[Gekürzt: In der Mitte fehlen 812 Zeichen]\n${command}${parts}` }),
+  ];
+  await page.route(new RegExp(`/api/bots/${bot.id}/messages(\\?.*)?$`), route => route.fulfill({ json: messages }));
+  try {
+    await page.goto(`/#bot=${bot.id}`);
+    const card = page.locator('.chat-approval[data-message-id="900031"]');
+    await expect(card.locator('.fg-why')).toHaveText(`Warum: ${why}`);
+    await expect(card.locator('.fg-why')).toBeVisible();
+    await expect(card.locator('.chat-details .fg-why')).toHaveCount(0);
+    await card.locator('.chat-details summary').click();
+    await expect(card.locator('.chat-code-row')).toBeVisible();
+    await expect(card.locator('.chat-code-row')).toContainText('"text": "Montag 19 Uhr"');
+    const long = page.locator('.chat-approval[data-message-id="900032"]');
+    await expect(long.getByText('Gekürzt: In der Mitte fehlen 812 Zeichen', { exact: true })).toBeVisible();
+    await page.waitForTimeout(500);
+    await card.screenshot({ path: 'test-results/publish-card.png' });
+    await long.screenshot({ path: 'test-results/publish-card-long.png' });
+  } finally { await request.delete(`/api/bots/${bot.id}`); }
+});
+
+// A command sent a file of 13.5 KB, and the card showed only the address and the command.
+test('sending card: shows the file that goes out and says openly what it does not show', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  const bot = await (await request.post('/api/bots', { data: { name: 'Sendka', harness: 'claude' } })).json();
+  const detail = 'curl -F a=@chronik.md -F b=@bild.png https://a.example\n\nInhalt aus Datei chronik.md (gekürzt: In der Mitte fehlen 7500 Zeichen):\n  Kapitel eins\n  […]\n  Ende\n\nInhalt aus Datei bild.png, hier nicht gezeigt\n\nTeilaktionen:\nNachricht in deinem Namen: [["https://a.example"]]';
+  const card = { kind: 'approval', approvalId: 21, reason: 'nachricht', label: 'Nachricht in deinem Namen', alwaysAllow: false, status: 'pending', origin: 'user', expiresAt: null, text: 'Schickt Daten nach außen an: https://a.example', detail, why: 'Du wolltest die Chronik dort haben.' };
+  const message = { id: 900021, botId: bot.id, role: 'bot', text: '', card, error: false, attachments: [], reactions: [], createdAt: Date.now() };
+  await page.route(new RegExp(`/api/bots/${bot.id}/messages(\\?.*)?$`), route => route.fulfill({ json: [message] }));
+  try {
+    await page.goto(`/#bot=${bot.id}`);
+    const box = page.locator('.chat-approval');
+    await expect(box.locator('.fg-target')).toHaveText(['Inhalt aus Datei chronik.md (gekürzt: In der Mitte fehlen 7500 Zeichen)', 'Inhalt aus Datei bild.png, hier nicht gezeigt']);
+    await expect(box.locator('.fg-target').first()).toBeVisible();
+    await box.locator('.chat-details summary').click();
+    await expect(box.locator('.chat-code-row')).toContainText('Kapitel eins');
+    await page.waitForTimeout(500);
+    await box.screenshot({ path: 'test-results/sending-card.png' });
+  } finally { await request.delete(`/api/bots/${bot.id}`); }
 });

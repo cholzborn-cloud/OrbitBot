@@ -16,8 +16,8 @@ export function pollText({ seen = 0, started = 0, skipped = {}, status = '' } = 
   if (status === 'error_quota') return t('Das Mail-Limit ist voll. Die Routine prüft später wieder.', 'The mail limit is used up. The routine checks again later.');
   if (status.startsWith('error')) return t('Das Postfach antwortet gerade nicht. Die Routine prüft später wieder.', 'The mailbox is not answering right now. The routine checks again later.');
   if (status === 'paused') return t('Die Routine ist pausiert.', 'The routine is paused.');
-  if (!seen) return t('Geprüft: keine neue Mail', 'Checked: no new mail');
-  const mails = n => (n === 1 ? t('1 neue Mail', '1 new mail') : t(`${n} neue Mails`, `${n} new mails`));
+  if (!seen) return t('Geprüft: keine neue Mail', 'Checked: no new email');
+  const mails = n => (n === 1 ? t('1 neue Mail', '1 new email') : t(`${n} neue Mails`, `${n} new emails`));
   const why = Object.entries(skipped).map(([word, n]) => `${SKIP_REASONS[word]?.[lang === 'en' ? 1 : 0] || word}${seen > 1 ? ` (${n})` : ''}`).join(', ');
   if (!started) return t(`Geprüft: ${mails(seen)}, übersprungen: ${why}`, `Checked: ${mails(seen)}, skipped: ${why}`);
   return why ? t(`Geprüft: ${mails(seen)}, Routine läuft · übersprungen: ${why}`, `Checked: ${mails(seen)}, routine running · skipped: ${why}`) : t(`Geprüft: ${mails(seen)}, Routine läuft`, `Checked: ${mails(seen)}, routine running`);

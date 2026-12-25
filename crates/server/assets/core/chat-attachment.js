@@ -86,7 +86,7 @@ export function chatAttachmentHtml(file = {}) {
   const tag = href && !removable ? 'a' : open && !removable ? 'button' : 'div';
   const preview = variant === 'media'
     ? (mediaType === 'video'
-      ? `<video class="chat-attachment__preview-video" data-slot="chat-attachment-preview-video" src="${esc(src)}" muted playsinline preload="metadata"></video>`
+      ? `<video class="chat-attachment__preview-video" data-slot="chat-attachment-preview-video" src="${esc(src)}#t=0.1" muted playsinline preload="metadata"></video>`
       : `<img class="chat-attachment__preview-image" data-slot="chat-attachment-preview-image" src="${esc(src)}" alt="" loading="lazy" draggable="false">`)
     : `<span class="chat-attachment__icon" data-slot="chat-attachment-icon">${fileIcon(kind)}</span>`;
   const sizeText = error || meta || formatChatAttachmentSize(size); // `meta` is a ready line, e.g. a folder's "3 Dateien · 12 KB"
@@ -245,14 +245,18 @@ const fileOf = entry => new Promise((resolve, reject) => entry.file(resolve, rej
 // readEntries gives at most about 100 entries per call (Chrome, Safari): ask again until a call comes back empty.
 // Litter is left out while walking (a node_modules with ten thousand files is never read) and the walk stops at one
 // file more than a folder may hold: prepareFolder then reports "too many" without the rest being read.
+// What cannot be read (a subfolder of another user, a file that is gone) is left out and counted; the rest still arrives.
 async function walk(directory, prefix, into, left) {
-  const reader = directory.createReader();
-  for (let batch = await readBatch(reader); batch.length; batch = await readBatch(reader)) {
+  const reader = directory.createReader(), next = () => readBatch(reader).catch(() => { left.count += 1; return []; });
+  for (let batch = await next(); batch.length; batch = await next()) {
     for (const entry of batch) {
       if (into.length > FOLDER_LIMITS.files) return;
       if (skippedSegment(entry.name)) { left.count += 1; continue; }
       if (entry.isDirectory) await walk(entry, `${prefix}${entry.name}/`, into, left);
-      else if (entry.isFile) into.push({ path: `${prefix}${entry.name}`, file: await fileOf(entry) });
+      else if (entry.isFile) {
+        const file = await fileOf(entry).catch(() => null);
+        if (file) into.push({ path: `${prefix}${entry.name}`, file }); else left.count += 1;
+      }
     }
   }
 }
@@ -270,7 +274,7 @@ export async function readDroppedItems(dataTransfer) {
   for (const { entry, file } of taken) {
     if (entry?.isDirectory) {
       const found = [], left = { count: 0 };
-      try { await walk(entry, '', found, left); } catch { /* an unreadable folder arrives with what could be read */ }
+      await walk(entry, '', found, left);
       folders.push({ name: entry.name, entries: found, skipped: left.count });
     } else if (file) files.push(file);
   }
@@ -278,8 +282,8 @@ export async function readDroppedItems(dataTransfer) {
 }
 
 /**
- * Checks a folder before it is sent. Returns { name, entries (the files to send), size, skipped (left out as litter, secrets or
- * odd paths), tooBig (files over 25 MB), error ('' or a German sentence: nothing to send, over 1000 files, over 500 MB) }.
+ * Checks a folder before it is sent. Returns { name, entries (the files to send), size, skipped (left out as litter, secrets,
+ * odd paths or unreadable), tooBig (files over 25 MB), error ('' or a German sentence: nothing to send, over 1000 files, over 500 MB) }.
  */
 export function prepareFolder(folder) {
   const name = folder.name;

@@ -59,3 +59,25 @@ fn a_plain_message_gets_no_reminder() {
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(reminders(&server, &a), "");
 }
+
+/// `botctl cart add` draws the cart card itself: no reminder to show one.
+#[test]
+fn an_item_put_in_the_cart_counts_as_the_card() {
+    let server = Server::start_ready(30);
+    let a = server.primary()["id"].as_str().unwrap().to_string();
+    server.write_control(
+        "cart.sh",
+        "botctl cart add --url https://shop.example/p/1 --name Kaffee --price 1290\n",
+    );
+    server.send_text(
+        &a,
+        "Bestell mir Kaffeebohnen job:relayscript:cart:reply:Liegt_im_Warenkorb",
+    );
+    wait_for("the cart", Duration::from_secs(40), || {
+        let cart = server.get(&format!("/api/bots/{a}/cart")).body;
+        (cart["totalCents"] == 1290).then_some(())
+    });
+    server.wait_idle(&a);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(reminders(&server, &a), "");
+}

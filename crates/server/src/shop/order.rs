@@ -112,7 +112,26 @@ pub fn block_of(order: &Order) -> Value {
     ) {
         block["problem"] = json!(true);
     }
+    if order.status == "unknown" {
+        // The approved amount, never another one a shop may have shown.
+        block["orderId"] = json!(order.id);
+        block["total"] = json!(money(order.total_cents, &order.currency));
+    }
     block
+}
+
+/// At the start: orders that became unclear before there was "Ja, wurde bezahlt" get the button.
+pub fn redraw_unclear(app: &App) {
+    for order in app.db.orders_in(&["unknown"]) {
+        let lacks = order
+            .message_id
+            .and_then(|id| app.db.message(id))
+            .and_then(|m| m.card)
+            .is_some_and(|card| card["type"] == "order" && card["orderId"].is_null());
+        if lacks {
+            refresh_block(app, &order);
+        }
+    }
 }
 
 /// Redraws the order's block in its chat (same message, higher `rev`).
@@ -139,6 +158,10 @@ pub fn refresh_block(app: &App, order: &Order) {
 pub fn refreshed(app: &App, id: &str) -> Option<Order> {
     let order = app.db.order(id)?;
     refresh_block(app, &order);
+    // Every way to `paid` passes here, so the open apps hear of the cart it emptied.
+    if app.db.take_cart_note(id) {
+        super::cart::redraw(app, &order.bot_id);
+    }
     Some(order)
 }
 
@@ -240,6 +263,11 @@ fn parse(v: &Value) -> Result<Request, ApiError> {
             .filter(|c| (0..=MAX_TOTAL_CENTS).contains(c))
         {
             entry["priceCents"] = json!(cents);
+        }
+        // The row of the cart this is, as `cart list` writes its id (cart_paid).
+        let row = &item["cartId"];
+        if let Some(id) = row.as_i64().or_else(|| row.as_str()?.parse().ok()) {
+            entry["cartId"] = json!(id);
         }
         clean.push(entry);
     }
@@ -668,6 +696,9 @@ mod tests {
         good["shop"] = json!("Kaffee");
         good["addressEntry"] = json!("Zuhause");
         assert!(parse(&good).is_ok());
+        // The row of the cart an article comes from, as `cart list` writes it.
+        good["items"][0]["cartId"] = json!("7");
+        assert_eq!(parse(&good).unwrap().items[0]["cartId"], 7);
     }
 
     #[test]

@@ -81,13 +81,16 @@ const NATIVE_LINES = [
   [/^OrbitBot braucht einen Server mit x86-64- oder ARM64-Prozessor \(dieser hat (.+)\)\.$/, (_, a) => `OrbitBot needs a server with an x86-64 or ARM64 processor (this one has ${a}).`],
   [/^OrbitBot braucht Ubuntu 24\.04 oder neuer\. Wähle bei deinem Anbieter „Ubuntu 24\.04“ als Betriebssystem\.$/, () => 'OrbitBot needs Ubuntu 24.04 or newer. Choose “Ubuntu 24.04” as the operating system at your provider.'],
   [/^Melde dich mit dem Benutzer root an\.$/, () => 'Sign in as the user root.'],
+  [/^Die App kann diesen Server nur als root aktualisieren\. Verbinde dich als root oder aktualisiere ihn direkt auf dem Server\.$/, () => 'The app can update this server only as root. Connect as root, or update it directly on the server.'],
   [/^Das Server-Paket fehlt in dieser App\. Lade die App neu herunter\.$/, () => 'The server package is missing in this app. Download the app again.'],
   [/^Das Hochladen hat nicht geklappt \(([\s\S]*)\)\.$/, (_, e) => `The upload did not work (${e}).`],
+  [/^Auf dem Server ist kein Speicherplatz mehr frei\. Lösche dort, was du nicht brauchst, und versuche es noch einmal\.$/, () => 'The server has no free disk space left. Delete what you do not need there, then try again.'],
   [/^Die Installation ist abgebrochen\. Versuche es noch einmal\. \(([\s\S]*)\)$/, (_, e) => `The installation was stopped. Try again. (${e})`],
   [/^Die Installation ist abgebrochen\. ([\s\S]+)$/, (_, e) => `The installation was stopped. ${native(e)}`],
   // the reasons share/deploy/install-server.sh names itself (`fail`)
   [/^Port (\d+) wird auf dem Server schon von einem anderen Programm benutzt \((.*)\)\. Beende es zuerst\.$/, (_, p, n) => `Another program on the server already uses port ${p} (${n}). Stop it first.`],
-  [/^Auf dem Server sind nur (\d+) GB frei\. OrbitBot braucht (\d+) GB\.$/, (_, f, n) => `The server has only ${f} GB of free disk space. OrbitBot needs ${n} GB.`],
+  [/^Auf dem Server sind nur (\d+ [GM]B) frei\. OrbitBot braucht (\d+ [GM]B)\.$/, (_, f, n) => `The server has only ${f} of free disk space. OrbitBot needs ${n}.`],
+  [/^OrbitBot läuft auf diesem Server mit dem Konto „(.*)“\. Installiere es mit demselben Konto\.$/, (_, u) => `OrbitBot runs with the account “${u}” on this server. Install it with the same account.`],
   [/^Der SSH-Dienst des Servers nimmt die Einstellungen von OrbitBot nicht an\.$/, () => 'The server’s SSH service does not accept OrbitBot’s settings.'],
   [/^OrbitBot antwortet nach dem Start nicht(?: \(([\s\S]+)\))?\.$/, (_, e) => `OrbitBot does not answer after the start${e ? ` (${e})` : ''}.`],
   // progress lines (provision.rs, share/deploy/install-server.sh)
@@ -130,8 +133,9 @@ if (lang === 'en') {
 const localError = (message, kind = 'local') => {
   const line = String(message).trim();
   // The installer names its reason; before the checks below, which would read its numbers as theirs.
-  const space = /^Die Installation ist abgebrochen\. Auf dem Server sind nur (\d+) GB frei\. OrbitBot braucht (\d+) GB\.$/.exec(line);
-  if (space) return t(`OrbitBots Computer auf deinem Mac hat nur noch ${space[1]} GB frei. Er braucht ${space[2]} GB.`, `OrbitBot’s computer on your Mac has only ${space[1]} GB left. It needs ${space[2]} GB.`);
+  const space = /^Die Installation ist abgebrochen\. Auf dem Server sind nur (\d+ [GM]B) frei\. OrbitBot braucht (\d+ [GM]B)\.$/.exec(line);
+  if (space) return t(`OrbitBots Computer auf deinem Mac hat nur noch ${space[1]} frei. Er braucht ${space[2]}.`, `OrbitBot’s computer on your Mac has only ${space[1]} left. It needs ${space[2]}.`);
+  if (/^Auf dem Server ist kein Speicherplatz mehr frei\./.test(line)) return t('OrbitBots Computer auf deinem Mac hat keinen Speicherplatz mehr frei.', 'OrbitBot’s computer on your Mac has no free space left.');
   if (/^Die Installation ist abgebrochen\./.test(line)) return native(line);
   if (/Apple-Chip|Apple silicon/.test(line)) return t('Du brauchst einen Mac mit Apple-Chip.', 'You need a Mac with Apple silicon.');
   if (/8 GB/.test(line)) return t('Dein Mac braucht mindestens 8 GB Arbeitsspeicher.', 'Your Mac needs at least 8 GB of memory.');

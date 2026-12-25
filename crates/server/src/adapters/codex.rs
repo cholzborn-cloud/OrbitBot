@@ -1,6 +1,10 @@
 //! Codex CLI: `codex exec --json`. Resumes with `codex exec resume <thread id>`.
 //! Limitation: Codex fixes its instructions when a session starts, so CORE.md and memory
-//! changes reach a resumed session only through the files, not the system prompt.
+//! changes reach a resumed session through the files and the turn, not the system prompt. The turn
+//! names what changed, the user's own instructions too (`keeps_first_system_prompt`). After Codex
+//! compacts, the next request carries the instructions of the current run (*measured* with 0.177.4
+//! when it compacts at the start of a turn), so a summarized note is no loss. `exec --json` says
+//! nothing about a compaction.
 //! Approvals: Codex has Claude-compatible hooks (feature `hooks`); the PreToolUse hook is
 //! passed as a session config flag.
 
@@ -17,6 +21,18 @@ pub struct Codex {
 impl Adapter for Codex {
     fn bin(&self) -> &'static str {
         "codex"
+    }
+
+    fn keeps_first_system_prompt(&self) -> bool {
+        true
+    }
+
+    /// The usage of `turn.completed` counts the whole thread (0.177.4).
+    fn running_totals(&self) -> super::RunningTotals {
+        super::RunningTotals {
+            tokens: true,
+            cost: false,
+        }
     }
 
     fn args(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Vec<String> {

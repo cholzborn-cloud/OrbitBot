@@ -3,9 +3,8 @@
    (13 px, darker grey). Pictures and maps run to the edge of the card. Colour comes from the Orbi; red is for what went wrong.
    Same surface, radius, type and buttons as the app's chat cards (chat.css .chat-card); only tokens from core/tokens.css. */
 .blk { margin-top: 8px; width: 100%; max-width: var(--bubble, 560px); min-width: 0; font-size: var(--fs-chat, var(--text-sm)); }
-/* A row of products is wider than a card but not as wide as the chat: three tiles and the start of the fourth. Without photos it is a list, as wide as every card. */
-.blk--products { max-width: min(768px, 100%); }
-.blk--products:has(.prod-list) { max-width: var(--bubble, 100%); }
+/* Product carousels share the right edge of the chat column. Plain product lists use the standard card width. */
+.blk--products:has(> .prod-card--tiles) { max-width: 100%; }
 /* A table as wide as its text needs, from the normal card width up to the chat column: long cells wrap less. */
 .blk--grid { width: fit-content; min-width: min(var(--bubble, 560px), 100%); max-width: 100%; }
 .blk--line { width: auto; }
@@ -90,25 +89,28 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
 .prod-strip.has-after { mask-image: linear-gradient(to left, transparent, #000 28px); }
 .prod-strip.has-before { mask-image: linear-gradient(to right, transparent, #000 28px); }
 .prod-strip.has-before.has-after { mask-image: linear-gradient(to right, transparent, #000 28px calc(100% - 28px), transparent); }
-.prod-strip > .blk-prod { flex: 0 0 200px; min-width: 0; }
-.prod-strip > .blk-prod:only-child { flex-basis: min(240px, 100%); }
+.prod-strip > .blk-prod { flex: 0 0 min(var(--chat-product), 100%); min-width: 0; }
+/* With at least three products, share any spare space. Longer rows still scroll at the base tile width; on a narrow row
+   the tiles give up a little, so the next one shows clearly past the fade and the row reads as one that goes on. */
+.prod-strip:has(> .blk-prod:nth-child(3)) > .blk-prod { flex: 1 0 min(var(--chat-product), 40%); }
 .prod-strip .blk-prod__open { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; padding: 0; border: 0; border-radius: var(--radius-karte-gross); background: var(--flaeche-erhoeht); color: var(--text-primaer); text-align: left; overflow: hidden; cursor: pointer; transition: scale var(--orbit-dur) var(--orbit-ease-out); }
 .prod-strip .blk-prod__open::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--linie-fein); border-radius: inherit; pointer-events: none; }
 .prod-strip .blk-prod__open:active { scale: .98; }
 .blk-prod__pic { position: relative; display: block; flex: none; }
-.blk-prod__pic > .prod-ph { height: 240px; }
+.blk-prod__pic > .prod-ph { height: calc(var(--spacing) * 30); }
 .blk-prod__pic > .prod-badge { position: absolute; left: 10px; top: 10px; z-index: 1; padding: 3px 9px; border-radius: var(--radius-voll); background: var(--eclipse); color: var(--white); font: 500 var(--text-2xs)/16px var(--font); }
 .prod-strip .prod-ph__img { transition: scale var(--orbit-dur-gleiten) var(--orbit-ease-out); }
 @media (hover: hover) { .prod-strip .blk-prod__open:hover .prod-ph__img { scale: 1.03; } }
 .blk-prod__pic .blk-noimg .blk-logo { width: 56px; height: 56px; border-radius: 14px; }
 .blk-prod__text { display: flex; flex-direction: column; flex: 1; gap: 2px; min-width: 0; padding: 12px; }
-.blk-prod__name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font: var(--t-chat-betont); overflow-wrap: anywhere; }
+.blk-prod__name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font: var(--t-text-betont); overflow-wrap: anywhere; }
 .prod-strip.has-long .blk-prod__name { min-height: 2lh; }
 .blk-prod__fact { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .blk-prod--line .blk-prod__name { display: block; text-overflow: ellipsis; white-space: nowrap; }
-.blk-prod__cost { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 2px; font: var(--t-chat); }
+.blk-prod__cost { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: var(--spacing); margin-top: calc(var(--spacing) * .5); font: var(--t-text); }
 .blk-prod__cost .blk-rating { flex: none; font: var(--t-text); }
 .blk-prod__why { margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--text-sekundaer); font: var(--t-text); }
+.prod-strip .prod-price { white-space: normal; overflow-wrap: anywhere; }
 .prod-price { color: var(--text-primaer); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .prod-card s { color: var(--text-tertiaer); font-size: var(--text-xs); }
 .blk-shop { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-tertiaer); font: var(--t-klein); }
@@ -351,13 +353,8 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
 .blk-flight__list { position: relative; margin: 0 -8px; }
 .blk-flight__list.is-leaving { position: absolute; inset: 0; margin: 0; overflow: clip; pointer-events: none; }
 :is(.blk--flights, .blk--hotels) { container-type: inline-size; }
-@container (max-width: 420px) {
-  .blk-flights .blk-flight__row { grid-template-columns: 32px auto minmax(60px, 1fr) auto minmax(44px, auto) 18px; column-gap: 9px; padding-inline: 9px; }
-  .blk-flights .blk-flight__row > .blk-logo { width: 32px; height: 32px; }
-  .blk-flights .blk-flight__end > b { font-size: 16px; }
-}
-/* Very narrow: the price stands beside the airline, so the times keep their room. */
-@container (max-width: 340px) {
+/* Narrow: the price stands beside the airline, so the times keep their room (also "10:55 AM" next to a price in four figures). */
+@container (max-width: 460px) {
   .blk-flights .blk-flight__row { grid-template: "logo dep way arr radio" auto "logo air air price price" auto / 28px auto minmax(40px, 1fr) auto 18px; column-gap: 8px; }
   .blk-flights .blk-flight__row > .blk-logo { width: 28px; height: 28px; }
   .blk-flights .blk-flight__end > b { font-size: 15px; }
@@ -382,7 +379,7 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
 .blk-flight__row > .blk-logo { grid-area: logo; }
 .blk-flight__end { display: flex; flex-direction: column; gap: 1px; min-width: 0; max-width: 112px; font-variant-numeric: tabular-nums; overflow-wrap: break-word; }
 .blk-flight__end.is-last { grid-area: arr; text-align: right; }
-.blk-flight__end > b { font-size: 17px; font-weight: 500; line-height: 20px; }
+.blk-flight__end > b { font-size: 17px; font-weight: 500; line-height: 20px; white-space: nowrap; }
 .blk-flight__end sup, .blk-pass__way sup { position: absolute; margin: .25em 0 0 1px; font-size: .58em; font-weight: 500; line-height: 1; color: var(--text-sekundaer); }
 .blk-flight__end > span { color: var(--text-sekundaer); font-size: var(--text-xs); line-height: 16px; }
 .blk-flight__price { grid-area: price; justify-self: end; margin-left: 6px; max-width: 116px; overflow-wrap: break-word; font: var(--t-chat-betont); text-align: right; }
@@ -554,11 +551,11 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
 .blk-wx__hours > span > b { color: var(--text-primaer); font: var(--t-text-betont); }
 .blk-wx__hours > span > .blk-sub { white-space: nowrap; color: var(--text-tertiaer); font-size: var(--text-xs); }
 .blk-wx__days { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.blk-wx__days li { display: grid; grid-template-columns: minmax(48px, max-content) 44px 28px minmax(0, 1fr) 28px; gap: 8px; align-items: center; min-height: 34px; color: var(--text-primaer); font: var(--t-text); font-variant-numeric: tabular-nums; }
+.blk-wx__days li { display: grid; grid-template-columns: minmax(48px, max-content) 44px 38px minmax(0, 1fr) 38px; gap: 8px; align-items: center; min-height: 34px; color: var(--text-primaer); font: var(--t-text); font-variant-numeric: tabular-nums; }
 .blk-wx__days li > span:first-child { overflow-wrap: normal; white-space: nowrap; }
 .blk-wx__days li.is-today > span:first-child { font-weight: 500; }
-.blk-wx__days li > .blk-sub { font: inherit; text-align: right; }
-.blk-wx__days li > span:last-child { text-align: right; }
+.blk-wx__days li > .blk-sub { font: inherit; text-align: right; white-space: nowrap; }
+.blk-wx__days li > span:last-child { text-align: right; white-space: nowrap; }
 .blk-wx__ico { display: flex; flex-direction: column; align-items: center; color: var(--text-sekundaer); }
 .blk-wx__ico > svg { width: 18px; height: 18px; }
 .blk-wx__ico > .blk-wx__part { scale: .82; }
@@ -820,7 +817,7 @@ button.mv-pin { cursor: pointer; }
 .mv-card__text > b { font: 500 var(--text-xs)/16px var(--font); }
 .mv-card__text > span { color: var(--text-sekundaer); font-size: var(--text-2xs); line-height: 14px; }
 .mv-card__text .blk-rating svg { width: 9px; height: 9px; }
-.mv-card--text { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 8px; align-items: center; width: 150px; height: 48px; padding: 8px; }
+.mv-card--text { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 8px; align-items: center; width: 186px; height: 48px; padding: 8px; }
 .mv-card--text .mv-card__text { padding: 0; }
 .mv-card__icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: var(--default); color: var(--text-sekundaer); }
 @media (hover: hover) { .mv-card:hover .mv-card__pic > img { scale: 1.05; } .mv-card:hover { z-index: 1; } }

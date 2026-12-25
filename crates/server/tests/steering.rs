@@ -260,4 +260,217 @@ fn the_message_after_a_stop_says_that_the_work_was_stopped() {
     settle(&server, &a);
     let prompts = server.prompts(&a);
     assert_eq!(prompts.matches(NOTE).count(), 1, "{prompts}");
+    // „mach weiter“ needs to know with what (2026-12-24: the Orbi asked which job was meant).
+    let note = prompts.split(NOTE).nth(1).unwrap_or_default();
+    assert!(
+        note.split("\n---\n").next().unwrap().contains("„stop-e2e“"),
+        "{prompts}"
+    );
+}
+
+/// A long order (a pasted mail) with its last words at the very end.
+fn long_order() -> String {
+    format!("Mail: {}ENDE-MARKER", "Wort ".repeat(1000))
+}
+
+#[test]
+fn a_long_order_reaches_the_next_turn_whole_with_the_message_it_answered() {
+    let server = Server::start_ready_with(30, &[("MAX_CONCURRENT_RUNS", "1")]);
+    let a = id(&server.primary());
+    let greeting = server.wait_message(&a, "fake-ready", Duration::from_secs(20));
+    let b = id(&server.create_bot("Bea"));
+    settle(&server, &b);
+    // Bea has the only place, so the orders of the first Orbi wait and become one turn.
+    server.send_text(&b, "job:sleep:6:reply:bea-fertig");
+    wait_for("Bea works", Duration::from_secs(20), || {
+        server.prompts(&b).contains("sleep:6").then_some(())
+    });
+    server.send_text(&a, &long_order());
+    let answer = serde_json::json!({"text": "Mach daraus eine Liste", "replyTo": greeting["id"]});
+    let sent = server.post(&format!("/api/bots/{a}/messages"), answer);
+    assert!(sent.status < 300, "{sent:?}");
+    server.send_text(&a, "Uebersetz das bitte job:reply:zweite");
+    server.wait_message(&a, "zweite", Duration::from_secs(40));
+    settle(&server, &a);
+    let prompts = server.prompts(&a);
+    let turn = prompts
+        .split("\n---\n")
+        .find(|turn| turn.contains("Uebersetz das"))
+        .unwrap();
+    assert!(turn.contains("ENDE-MARKER"), "the order is cut: {turn}");
+    assert!(!turn.contains("Gekürzt"), "{turn}");
+    let quoted = turn.find("Mach daraus eine Liste").unwrap();
+    assert!(
+        turn[quoted..].contains("fake-ready"),
+        "the words the order answers are lost: {turn}"
+    );
+}
+
+#[test]
+fn a_message_too_long_for_a_program_starts_cut_and_says_where_the_rest_is() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    settle(&server, &a);
+    let before = server.prompts(&a).len();
+    // Two bytes per letter: far more than Linux takes as one argument (128 KiB).
+    let text = format!("job:reply:lang {}", "Привет мир ".repeat(6500));
+    server.send_text(&a, &text);
+    server.wait_message(&a, "lang", Duration::from_secs(20));
+    let turn = &server.prompts(&a)[before..];
+    assert!(turn.len() < 100_000, "{} bytes", turn.len());
+    assert!(turn.contains("[Gekürzt: ") && turn.contains("botctl history --before"));
+    // Even longer is refused, in a sentence, and nothing is silently dropped.
+    let refused = server.post(
+        &format!("/api/bots/{a}/messages"),
+        serde_json::json!({"text": "x".repeat(100_001)}),
+    );
+    assert_eq!(refused.status, 413, "{refused:?}");
+    assert_eq!(refused.body["code"], "text_too_long");
+}
+
+#[test]
+fn a_say_that_could_not_be_saved_is_not_reported_as_sent() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    settle(&server, &a);
+    let db = db(&server);
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON messages WHEN NEW.role = 'bot'
+         BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;",
+    )
+    .unwrap();
+    server.send_text(&a, "job:sayrec:Die_Antwort_ist_42:silent");
+    let says = server.wait_control(&format!("{a}.says"));
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    assert!(!says.starts_with("0|"), "{says}");
+    assert!(says.contains("noch einmal"), "{says}");
+}
+
+/// A second message while the Orbi waits for a place: it keeps its turn in line, and nothing is
+/// called "interrupted" that never began.
+#[test]
+fn a_second_message_while_waiting_for_a_place_costs_no_place_in_line() {
+    let server = Server::start_ready_with(30, &[("MAX_CONCURRENT_RUNS", "1")]);
+    let a = id(&server.primary());
+    let b = id(&server.create_bot("Bea"));
+    settle(&server, &b);
+    let c = id(&server.create_bot("Cem"));
+    settle(&server, &c);
+    server.send_text(&b, "job:sleep:5:reply:bea-fertig");
+    wait_for("Bea works", Duration::from_secs(20), || {
+        server.prompts(&b).contains("sleep:5").then_some(())
+    });
+    server.send_text(&a, "Bau mir einen Spickzettel");
+    server.send_text(&c, "job:sleep:5:reply:cem-fertig");
+    server.send_text(&a, "wie weit bist du? job:reply:spickzettel");
+    server.wait_message(&a, "spickzettel", Duration::from_secs(40));
+    let done = |id: &str, text: &str| {
+        let said = |m: &serde_json::Value| m["role"] == "bot" && m["text"].as_str() == Some(text);
+        server.messages(id).iter().any(said)
+    };
+    assert!(!done(&c, "cem-fertig"), "Cem went first");
+    let prompts = server.prompts(&a);
+    let turn = prompts
+        .split("\n---\n")
+        .find(|turn| turn.contains("wie weit bist du?"))
+        .unwrap();
+    assert!(turn.contains("hat noch nicht begonnen"), "{turn}");
+    assert!(
+        !turn.contains("mitten in der Arbeit unterbrochen"),
+        "{turn}"
+    );
+    assert!(turn.contains("Spickzettel"), "{turn}");
+    server.wait_message(&c, "cem-fertig", Duration::from_secs(40));
+}
+
+/// A typed "stopp" while the Orbi only waits for a place ends the waiting order at once, like the
+/// stop button, without a run of its own.
+#[test]
+fn a_typed_stop_ends_an_order_that_waits_for_a_place() {
+    let server = Server::start_ready_with(30, &[("MAX_CONCURRENT_RUNS", "1")]);
+    let a = id(&server.primary());
+    let b = id(&server.create_bot("Bea"));
+    settle(&server, &b);
+    server.send_text(&b, "job:sleep:5:reply:bea-fertig");
+    wait_for("Bea works", Duration::from_secs(20), || {
+        server.prompts(&b).contains("sleep:5").then_some(())
+    });
+    server.send_text(&a, "Schreib ein langes Gedicht");
+    assert_eq!(server.bot(&a)["working"], true, "{}", server.bot(&a));
+    let before = server.messages(&a).len();
+    server.send_text(&a, "stopp");
+    // What the app sees is the same as after stopping a running order (ADR 23): the line
+    // "waits" is gone at once, and the server writes nothing in the Orbi's name.
+    assert_ne!(server.bot(&a)["working"], true, "{}", server.bot(&a));
+    assert_eq!(server.messages(&a).len(), before + 1);
+    // Bea still has the only place: nothing is left to do for the first Orbi.
+    let db = db(&server);
+    let open: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE bot_id = ?1 AND status IN ('queued', 'running')",
+            [&a],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(open, 0);
+    server.wait_message(&b, "bea-fertig", Duration::from_secs(40));
+    settle(&server, &a);
+    let prompts = server.prompts(&a);
+    assert!(
+        !prompts.contains("Gedicht") && !prompts.contains("stopp"),
+        "{prompts}"
+    );
+}
+
+/// The greeting of a new Orbi waits for a place; the user writes first and gets an answer. Then no
+/// introduction follows in mid-conversation.
+#[test]
+fn a_greeting_overtaken_by_the_conversation_is_not_said() {
+    let server = Server::start_ready_with(30, &[("MAX_CONCURRENT_RUNS", "1")]);
+    let b = id(&server.create_bot("Bea"));
+    settle(&server, &b);
+    server.send_text(&b, "job:sleep:5:reply:bea-fertig");
+    wait_for("Bea works", Duration::from_secs(20), || {
+        server.prompts(&b).contains("sleep:5").then_some(())
+    });
+    let made = server.post(
+        "/api/bots",
+        serde_json::json!({"name": "Cem", "harness": "claude"}),
+    );
+    assert_eq!(made.status, 201, "{made:?}");
+    let c = id(&made.body);
+    server.send_text(&c, "job:reply:hallo-zurueck");
+    server.wait_message(&c, "hallo-zurueck", Duration::from_secs(40));
+    settle(&server, &c);
+    let prompts = server.prompts(&c);
+    assert!(!prompts.contains("[first run]"), "{prompts}");
+}
+
+/// "In 4 Minuten" counts from when it was sent: a message that waited says when that was.
+#[test]
+fn a_message_that_waited_says_when_it_was_written() {
+    let server = Server::start_ready_with(30, &[("MAX_CONCURRENT_RUNS", "1")]);
+    let a = id(&server.primary());
+    let b = id(&server.create_bot("Bea"));
+    settle(&server, &b);
+    server.send_text(&b, "job:sleep:4:reply:bea-fertig");
+    wait_for("Bea works", Duration::from_secs(20), || {
+        server.prompts(&b).contains("sleep:4").then_some(())
+    });
+    server.send_text(&a, "Erinner mich in 4 Minuten job:reply:ok-mach-ich");
+    // As if it had waited for ten minutes.
+    db(&server)
+        .execute(
+            "UPDATE messages SET created_at = created_at - 600000 WHERE bot_id = ?1 AND status = 'queued'",
+            [&a],
+        )
+        .unwrap();
+    server.wait_message(&a, "ok-mach-ich", Duration::from_secs(40));
+    let prompts = server.prompts(&a);
+    let turn = prompts
+        .split("\n---\n")
+        .find(|turn| turn.contains("Erinner mich"))
+        .unwrap();
+    assert!(turn.contains("geschrieben"), "{turn}");
 }

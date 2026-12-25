@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { speak } from '../../../crates/server/assets/core/i18n.js';
 import { cardNoticeBody } from '../../../crates/server/assets/core/mission-notice.js';
 
 describe('cardNoticeBody', () => {
@@ -13,5 +14,17 @@ describe('cardNoticeBody', () => {
     expect(cardNoticeBody({ kind: 'approval', reason: 'loeschen', label: 'Endgültig löschen' })).toBe('Endgültig löschen');
     expect(cardNoticeBody({ kind: 'approval', reason: 'geld' })).toBe('geld');
     expect(cardNoticeBody({ kind: 'draft' })).toMatch(/Antwort|answer/);
+  });
+
+  it('says in English what every kind of approval is about, and the server\'s own request', () => {
+    const rust = import.meta.glob('../../../crates/approvals/src/lib.rs', { query: '?raw', import: 'default', eager: true });
+    const labels = [...Object.values(rust)[0].split('fn label_de')[1].split('fn parse')[0].matchAll(/=> "([^"]+)"/g)].map(match => match[1]);
+    expect(labels).toHaveLength(9);
+    speak('en');
+    try {
+      for (const label of labels) expect(cardNoticeBody({ kind: 'approval', reason: 'x', label })).not.toContain(label);
+      expect(cardNoticeBody({ kind: 'approval', reason: 'geld', label: 'Geld ausgeben' })).toBe('Spend money');
+      expect(cardNoticeBody({ kind: 'handoff', question: 'Bezahl auf dem Live-Bildschirm. Prüf: Gesamt 12,90 € bei shop.example. Tipp danach auf Erledigt.' })).toBe('Pay on the live screen. Check: total 12,90 € at shop.example. Then tap Done.');
+    } finally { speak(null); }
   });
 });

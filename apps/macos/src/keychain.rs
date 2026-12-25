@@ -129,6 +129,43 @@ fn write(keychain: Ref, account: &str, key: &str) -> Result<(), String> {
     }
 }
 
+/// Deletes every login key the app keeps, for "Remove OrbitBot". `keychain`: null means the
+/// user's own.
+fn clear(keychain: Ref) -> Result<(), String> {
+    loop {
+        let mut item = null_mut();
+        // No account: any of them.
+        let found = unsafe {
+            SecKeychainFindGenericPassword(
+                keychain,
+                SERVICE.len() as u32,
+                SERVICE.as_ptr().cast(),
+                0,
+                null(),
+                null_mut(),
+                null_mut(),
+                &mut item,
+            )
+        };
+        let status = match found {
+            0 => {
+                let removed = unsafe { SecKeychainItemDelete(item) };
+                drop(unsafe { crate::native::Owned::new(item) });
+                removed
+            }
+            NOT_FOUND => return Ok(()),
+            error => error,
+        };
+        if status != 0 {
+            return Err(format!("The keychain kept a login key ({status})"));
+        }
+    }
+}
+
+pub fn forget_all() -> Result<(), String> {
+    silently(|| clear(null_mut()))
+}
+
 impl Keys for Keychain {
     fn read(&self, account: &str) -> Option<String> {
         silently(|| read(null_mut(), account))
@@ -174,6 +211,10 @@ mod tests {
             write(keychain, "root@a:22/7420", "three").unwrap();
             assert_eq!(read(keychain, "root@a:22/7420").as_deref(), Some("three"));
             assert_eq!(read(keychain, "root@a:22/7421").as_deref(), Some("two"));
+            clear(keychain).unwrap();
+            assert_eq!(read(keychain, "root@a:22/7420"), None);
+            assert_eq!(read(keychain, "root@a:22/7421"), None);
+            clear(keychain).unwrap();
             if std::env::var_os("KEEP_KEYCHAIN").is_none() {
                 assert_eq!(unsafe { SecKeychainDelete(keychain) }, 0);
                 assert!(!path.exists());

@@ -1,4 +1,4 @@
-// Step 7 as it would look in the real chat (plan: docs/history/step-7-commerce-plan.md §0). Rules from the
+// Step 7 as it would look in the real chat. Rules from the
 // maintainer (2026-12-08): the Orbi speaks in normal messages; where the app already has a card it uses that
 // one (connect, draft, approval, question, secureForm, handoff, attachments). New cards follow the
 // step 7 research (2026-12-08) and are drawn by neu-cards.js: products and product page,

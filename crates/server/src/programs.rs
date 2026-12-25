@@ -904,7 +904,7 @@ fn signed_by(file: &Path, team: &str) -> Result<(), String> {
 }
 
 /// Free bytes on the volume of `path`. Unknown is no reason to stop: a full disk shows while writing.
-fn free_space(path: &Path) -> Option<u64> {
+pub(crate) fn free_space(path: &Path) -> Option<u64> {
     let output = system("/bin/df").arg("-Pk").arg(path).output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let kib: u64 = text

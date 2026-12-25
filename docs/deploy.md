@@ -25,7 +25,8 @@ A server OrbitBot sets up from scratch also gets `--harden`: `ufw` with only SSH
 listens on loopback and is reached through the tunnel), automatic security updates
 (`unattended-upgrades`) and, once root logs in with a key, SSH password login off
 (`/etc/ssh/sshd_config.d/00-orbitbot-harden.conf`). Updates and servers that ran before never
-get it, so an update does not change how a server is reached. `share/deploy/uninstall-server.sh orbitbot --yes`
+get it, so an update does not change how a server is reached. `--tz <zone>` puts the Mac's time zone into a new
+`orbitbot.env`; one that is there keeps its `TZ`. `share/deploy/uninstall-server.sh orbitbot --yes`
 (in `/opt/orbitbot-dist` when the app set up the server) removes OrbitBot from a server again (back up `/opt/orbitbot` and `/etc/orbitbot` first). It removes
 the service account and its home only if the installer created it (marker
 `/etc/orbitbot/created-user`); an account that existed before stays, and is only taken out of the
@@ -42,7 +43,8 @@ the Mac app uses, not to other SSH users. The same block sets `ClientAliveInterv
 these sshd keeps the dead tunnel and its socket. A server installed earlier gets them when the
 installer runs again. The app connects as root, so without the mask its socket would be `0600 root` and the service
 account could not use it; the `0700` folder is what keeps other accounts out. The installer
-checks the settings with `sshd -t` and reloads SSH, which keeps open sessions.
+checks the settings with `sshd -t` and reloads SSH, which keeps open sessions. Where SSH waits for its first
+connection (Ubuntu's `ssh.socket`), there is nothing to reload yet.
 `uninstall-server.sh` removes both files again. The server finds the Mac under `MAC_SOCKET_DIR`
 (default `/run/orbitbot/mac`).
 
@@ -77,7 +79,8 @@ without sudo access for OrbitBot and its harnesses.
    sudo ./share/deploy/install-server.sh '<service-user>'
    ```
 
-   For HTTPS, append `--caddy '<domain>'` to the installer command.
+   For HTTPS, append `--caddy '<domain>'` to the installer command. The Caddy package starts Caddy at once: on a fresh
+   server it answers on port 80 with its own default page. OrbitBot is reachable there only after step 5.
 
 3. **Check the settings.** Open the root-owned environment file. A fresh server
    installation selects `COMPUTER=docker`; local development defaults to
@@ -110,7 +113,8 @@ without sudo access for OrbitBot and its harnesses.
    **Sign in** starts the program's own sign-in on the server and shows its link or
    device code; finish it in the browser. The server then copies the credentials to
    every Orbi of that program and to the service account. **Sign out** removes them
-   again, and **Use API key** stores a provider API key instead. Claude Code offers
+   again, and **Use API key** stores a provider API key instead (not for
+   Antigravity, which signs in with a Google account only). Claude Code offers
    **Account** and **API key** side by side; it keeps the account's login itself in
    `DATA_DIR/auth/claude/login`, which the Orbis can only read
    ([ADR 37](adr/0037-claude-code-keeps-its-login.md)).
@@ -212,7 +216,8 @@ without sudo access for OrbitBot and its harnesses.
    Existing managed containers are recreated against the restored API socket on
    their next runs. Their old root filesystems contain no unique persistent state.
 
-7. **Update and check logs.** Pull a newer commit and rerun the installer. It builds
+7. **Update and check logs.** Pull a newer commit and rerun the installer with the same account; with another one it
+   stops, because only the first account can read the data. An update by the Mac app keeps the account. The installer builds
    a new image. Existing sandboxes adopt it on their next run without losing their
    mounted state.
 
@@ -232,17 +237,27 @@ A second Linux account on the same VPS is enough to test SSH; a second VPS works
 same way. This mode is separate from the recommended per-Orbi Docker sandbox and
 uses the computer account's shared workspace.
 
-1. Copy `share/deploy/install-computer.sh` to the computer and prepare its account. Create
-   a dedicated Ed25519 key as the server service account and pass only its public-key
-   file to the installer:
+1. On the server, create a dedicated Ed25519 key as the server service account. Then copy
+   the installer and only the public key to `/tmp` on the computer. Run these in the
+   repository checkout:
 
    ```sh
    sudo -iu '<service-user>'
    install -d -m 0700 ~/.ssh
    ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519
    exit
+   sudo cp "$(getent passwd '<service-user>' | cut -d: -f6)/.ssh/id_ed25519.pub" /tmp/orbitbot-server.pub
+   cp share/deploy/install-computer.sh /tmp/orbitbot-install-computer.sh
+   # Only for a second VPS; a second account on the same VPS already sees both files.
+   scp -P '<computer-ssh-port>' /tmp/orbitbot-install-computer.sh /tmp/orbitbot-server.pub \
+     '<admin-user>@<computer-host>:/tmp/'
+   ```
+
+   On the computer, prepare the account:
+
+   ```sh
    sudo bash /tmp/orbitbot-install-computer.sh '<computer-user>' \
-     --authorized-key '<server-public-key-file>' \
+     --authorized-key /tmp/orbitbot-server.pub \
      --workspace '<absolute-computer-workspace>'
    ```
 
@@ -295,7 +310,7 @@ on 2 cores, plus about 3 s container start), full precision from 8 cores and 16 
 Whisper base in int8 below 3 GB of memory. Set the build argument `SPEECH_MODEL`
 (for example `nemo-parakeet-tdt-0.6b-v3:int8`) to override it. The manual alternative:
 
-`POST /api/transcribe` turns a recording into text on the server. It stays off (503)
+`POST /api/transcribe` turns a recording into text on the server. Without that image it stays off (503)
 until `TRANSCRIBE_COMMAND` names a local command that prints the text of the audio
 file it receives. `share/deploy/transcribe-parakeet.sh` uses NVIDIA Parakeet TDT 0.6B v3
 (German and English) with ONNX Runtime on the CPU. These are runtime dependencies

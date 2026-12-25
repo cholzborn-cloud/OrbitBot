@@ -1,5 +1,6 @@
 use axum::extract::ws::{Message, WebSocket};
 use std::process::Stdio;
+use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio_stream::StreamExt;
@@ -7,11 +8,13 @@ use tokio_stream::StreamExt;
 use crate::computer::Kind;
 use crate::runner::App;
 
-pub async fn proxy(app: &App, bot_id: &str, socket: WebSocket) -> Result<(), String> {
+pub async fn proxy(app: &Arc<App>, bot_id: &str, socket: WebSocket) -> Result<(), String> {
+    // Its browser stays as long as someone looks at it.
+    let _watching = app.watching(bot_id);
     match &app.pc.kind {
         Kind::Docker => {
-            let (sandbox, bot) = (app.pc.sandbox.clone(), bot_id.to_string());
-            tokio::task::spawn_blocking(move || sandbox.wake(&bot))
+            let (waking, bot) = (app.clone(), bot_id.to_string());
+            tokio::task::spawn_blocking(move || waking.wake_computer(&bot))
                 .await
                 .map_err(|error| error.to_string())??;
             let mut child = Command::new("docker")

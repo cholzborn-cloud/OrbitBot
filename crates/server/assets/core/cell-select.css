@@ -44,6 +44,22 @@
   min-width: var(--trigger-width, 0);
   scroll-padding-block: var(--spacing); outline: none;
 }
+.popover.select__popover--search { width: min(var(--menu-width), calc(100dvw - var(--abstand-16))); }
+.select__popover--search > .search-field {
+  height: var(--menu-row-height); margin: var(--menu-padding) var(--menu-padding) 0;
+  padding-inline: calc(2.5 * var(--spacing)); border-radius: var(--menu-row-radius);
+}
+/* Separate the system preference from the explicit choices only while both groups are visible. */
+.select__popover--search [data-value="system"]:has(~ [role="option"]:not([hidden])) {
+  margin-bottom: calc(2 * var(--menu-padding) + var(--border-width) - var(--menu-row-gap));
+}
+.select__popover--search [data-value="system"]:has(~ [role="option"]:not([hidden]))::after {
+  content: ""; position: absolute; inset-inline: var(--abstand-8); top: calc(100% + var(--menu-padding));
+  height: var(--border-width); background: var(--menu-divider); pointer-events: none;
+}
+.select__popover--search .select__empty { padding: var(--abstand-12); color: var(--muted); font: var(--t-klein); text-align: center; }
+.select__popover--search .list-box-item:not(:focus) { background-color: transparent; }
+@media (hover: hover) { .select__popover--search .list-box-item:hover { background-color: var(--default); } }
 /* The shared check hides by dash offset; its round cap still leaves a dot, so unselected rows hide it. */
 .cell-select__popover .list-box-item:not([data-selected="true"]) .list-box-item__indicator svg { visibility: hidden; }
 

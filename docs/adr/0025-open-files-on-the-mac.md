@@ -46,6 +46,9 @@ and says to look again when the allowlist grows. These commands write a file to 
   `.saved` note remembers size and time as saved; a changed copy stays). "Used" is every call that hands the copy out
   ("Öffnen mit", preview): it renews the note's time. An id that a call is using right now is skipped. macOS clears caches only when space runs short.
   A file deleted on the server stays on the Mac until then.
+- **Download** (link in the chat and in the preview window): the web view reports the click and saves nothing itself. The app
+  accepts only `/api/attachments/{id}` on the tunnel port, fetches the file like above and saves it in the Downloads folder
+  under a free name, with the quarantine mark, then shows it in Finder. macOS asks once for access to that folder.
 - A server with a password (`AUTH_PASSWORD`) answers the app with 401: "Öffnen mit" then fails with a plain
   message. The page does not hand file bytes to the app.
 

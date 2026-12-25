@@ -6,3 +6,4 @@ NSCalendarsFullAccessUsageDescription = "Deine Orbis lesen und ändern deinen Ka
 NSRemindersUsageDescription = "Deine Orbis lesen und ändern deine Erinnerungen nur für deine Aufträge.";
 NSRemindersFullAccessUsageDescription = "Deine Orbis lesen und ändern deine Erinnerungen nur für deine Aufträge.";
 NSContactsUsageDescription = "Deine Orbis lesen deine Kontakte nur für deine Aufträge.";
+NSDownloadsFolderUsageDescription = "OrbitBot speichert dort die Dateien, die du herunterlädst. Deine Orbis nutzen den Ordner nur für deine Aufträge.";

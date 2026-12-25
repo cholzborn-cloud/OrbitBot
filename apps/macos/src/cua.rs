@@ -47,10 +47,17 @@ pub fn request(request: &Value) -> Result<Value, String> {
         Value::Object(_) => request["args"].clone(),
         _ => return Err("args must be a JSON object".into()),
     };
-    if aimed_at_self(&args, std::process::id(), &crate::native::own_windows())
-        || on_the_screen(&args).is_some_and(crate::native::hits_own_window)
-    {
+    if aimed_at_self(&args, std::process::id(), &crate::native::own_windows()) {
         return Err(OWN_WINDOW.into());
+    }
+    match on_the_screen(tool, &args) {
+        Some(Screen::Pointer) if crate::native::shows_own_window() => {
+            return Err(WHOLE_SCREEN.into());
+        }
+        Some(Screen::Keys) if crate::native::hits_own_window(None) => {
+            return Err(OWN_WINDOW.into());
+        }
+        _ => {}
     }
     let socket = socket()?;
     let mut command = Command::new(binary()?);
@@ -71,6 +78,9 @@ fn paused() -> bool {
 
 /// OrbitBot's own window holds the user's approvals: no Orbi operates it (ADR 35).
 pub const OWN_WINDOW: &str = "OrbitBot selbst bedient nur der Nutzer: Freigaben, Chats und Einstellungen gehören ihm. Was du in der App tun darfst, geht mit `botctl app`.";
+
+/// The same for the mouse on the whole screen while OrbitBot's window is on it.
+const WHOLE_SCREEN: &str = "OrbitBot selbst bedient nur der Nutzer, und sein Fenster ist gerade auf dem Bildschirm. Darum geht dort keine Mausaktion ohne Fenster: kein Klicken, Ziehen, Scrollen oder Bewegen des Zeigers. Nenne das Fenster, das du meinst, mit `pid` und `window_id` (aus `list_windows`; bei `move_cursor` in `target`) und nimm die Koordinaten aus `get_window_state`.";
 
 /// Whether a tool call names this app: its process, one of its windows, its bundle id or name, on
 /// any level (`run_steps` holds whole calls). In a longer text (`run_script`) the bundle id, the
@@ -101,19 +111,60 @@ fn aimed_at_self(args: &Value, pid: u32, windows: &[u32]) -> bool {
     }
 }
 
-/// Where a call without a target acts: at a point of the screen (`Some(Some(point))`), or
-/// wherever the keys go (`Some(None)`). `None` when it names a process, a window or an element.
-fn on_the_screen(args: &Value) -> Option<Option<(f64, f64)>> {
-    let named = ["pid", "window_id", "element_token", "target"]
-        .iter()
-        .any(|key| !args[*key].is_null());
-    if named {
+/// What a call does that names no window and so acts on the whole screen.
+#[derive(Debug, PartialEq)]
+enum Screen {
+    /// Moves or presses the pointer somewhere.
+    Pointer,
+    /// Types into whatever is in front.
+    Keys,
+}
+
+/// How a call acts on the whole screen; `None` when it names a process, a window or an element, or
+/// does neither. The desktop as the target (`target.kind` or `scope`) is the whole screen, whatever
+/// else the call names. The place of the pointer is not looked at: it counts in pixels of the
+/// driver's own picture, which depend on the display and on the size asked for.
+/// The `browser_*` tools name a tab, and their coordinates and text stay in its page. `move_cursor`
+/// without the desktop only paints a pointer.
+fn on_the_screen(tool: &str, args: &Value) -> Option<Screen> {
+    let names = |value: &Value| {
+        ["pid", "window_id", "element_token"]
+            .iter()
+            .any(|key| !value[*key].is_null())
+    };
+    let desktop = aims_at_desktop(args);
+    let tab = tool.starts_with("browser_")
+        && ["target_id", "tab_id"]
+            .iter()
+            .all(|key| args[*key].as_str().is_some_and(|id| !id.is_empty()));
+    let elsewhere = names(args) || names(&args["target"]) || tab || tool == "move_cursor";
+    if !desktop && elsewhere {
         return None;
     }
-    match (args["x"].as_f64(), args["y"].as_f64()) {
-        (Some(x), Some(y)) => Some(Some((x, y))),
-        _ => (args["key"].is_string() || args["keys"].is_array() || args["text"].is_string())
-            .then_some(None),
+    let pointer = ["x", "y", "from_x", "from_y", "to_x", "to_y"]
+        .iter()
+        .any(|key| !args[*key].is_null());
+    let keys = ["key", "keys", "text"]
+        .iter()
+        .any(|key| !args[*key].is_null());
+    match (pointer, keys) {
+        (false, true) => Some(Screen::Keys),
+        (true, _) => Some(Screen::Pointer),
+        // Also the desktop in a step of `run_steps`, whatever the step does.
+        (false, false) => desktop.then_some(Screen::Pointer),
+    }
+}
+
+/// Whether the desktop is the target, on any level (`run_steps` holds whole calls).
+fn aims_at_desktop(args: &Value) -> bool {
+    match args {
+        Value::Object(map) => map.iter().any(|(key, value)| match key.as_str() {
+            "scope" if value == "desktop" => true,
+            "target" if value["kind"] == "desktop" => true,
+            _ => aims_at_desktop(value),
+        }),
+        Value::Array(list) => list.iter().any(aims_at_desktop),
+        _ => false,
     }
 }
 
@@ -383,13 +434,101 @@ mod tests {
         ] {
             assert!(!own(args.clone()), "{args}");
         }
-        assert_eq!(
-            on_the_screen(&json!({"x": 1, "y": 2})),
-            Some(Some((1.0, 2.0)))
-        );
-        assert_eq!(on_the_screen(&json!({"key": "return"})), Some(None));
-        assert_eq!(on_the_screen(&json!({"pid": 9, "key": "return"})), None);
-        assert_eq!(on_the_screen(&json!({})), None);
+    }
+
+    #[test]
+    fn the_whole_screen_is_a_target_of_its_own() {
+        let desktop = json!({"kind": "desktop", "display_id": "primary"});
+        for args in [
+            json!({"x": 1, "y": 2}),
+            json!({"target": desktop, "x": 2200, "y": 1400}),
+            json!({"scope": "desktop", "x": 2200, "y": 1400}),
+            json!({"scope": "desktop", "pid": 99, "window_id": 5, "x": 1, "y": 2}),
+            json!({"scope": "desktop", "from_x": 1, "from_y": 2, "to_x": 3, "to_y": 4}),
+            json!({"target": desktop, "from_x": 1, "from_y": 2, "to_x": 3, "to_y": 4}),
+            json!({"target": desktop, "x": 1, "y": 2, "text": "a"}),
+            json!({"pid": 99, "steps": [{"tool": "click", "args": {"target": desktop, "x": 1, "y": 2}}]}),
+            json!({"steps": [{"press_key": {"scope": "desktop", "key": "return"}}]}),
+        ] {
+            assert_eq!(
+                on_the_screen("click", &args),
+                Some(Screen::Pointer),
+                "{args}"
+            );
+        }
+        for args in [
+            json!({"key": "return"}),
+            json!({"target": desktop, "key": "return"}),
+            json!({"scope": "desktop", "keys": ["cmd", "return"]}),
+            json!({"target": desktop, "text": "ja"}),
+        ] {
+            assert_eq!(on_the_screen("hotkey", &args), Some(Screen::Keys), "{args}");
+        }
+        for args in [
+            json!({"pid": 9, "key": "return"}),
+            json!({"target": {"kind": "window", "pid": 99, "window_id": 5}, "x": 1, "y": 2}),
+            json!({"element_token": "s0000002a:11"}),
+            json!({"pid": 9, "window_id": 5, "from_x": 1, "from_y": 2, "to_x": 3, "to_y": 4}),
+            json!({"pid": 9, "window_id": 5, "text": "scope desktop"}),
+            json!({"max_image_dimension": 1000}),
+            json!({}),
+        ] {
+            assert_eq!(on_the_screen("click", &args), None, "{args}");
+        }
+    }
+
+    #[test]
+    fn a_browser_tab_and_the_painted_pointer_are_not_the_screen() {
+        for (tool, args) in [
+            (
+                "browser_click",
+                json!({"target_id": "b1", "tab_id": "t1", "x": 5, "y": 5}),
+            ),
+            (
+                "browser_pointer",
+                json!({"target_id": "b1", "tab_id": "t1", "action": "drag", "x": 1, "y": 2, "to_x": 3, "to_y": 4}),
+            ),
+            (
+                "browser_type",
+                json!({"target_id": "b1", "tab_id": "t1", "ref": "p1:2", "text": "a"}),
+            ),
+            ("move_cursor", json!({"x": 5, "y": 5})),
+            ("move_cursor", json!({"scope": "window", "x": 5, "y": 5})),
+            ("scroll", json!({"pid": 9, "direction": "down"})),
+        ] {
+            assert_eq!(on_the_screen(tool, &args), None, "{tool} {args}");
+        }
+        let desktop = json!({"kind": "desktop", "display_id": "primary"});
+        for (tool, args) in [
+            // The ids of a tab count only for the tools that have a tab, and only both of them.
+            (
+                "click",
+                json!({"target_id": "b1", "tab_id": "t1", "x": 5, "y": 5}),
+            ),
+            ("browser_click", json!({"tab_id": "t1", "x": 5, "y": 5})),
+            (
+                "browser_click",
+                json!({"target_id": "b1", "tab_id": "", "x": 5, "y": 5}),
+            ),
+            (
+                "browser_click",
+                json!({"target_id": "b1", "tab_id": "t1", "scope": "desktop", "x": 5, "y": 5}),
+            ),
+            // The real pointer.
+            ("move_cursor", json!({"scope": "desktop", "x": 5, "y": 5})),
+            ("move_cursor", json!({"target": desktop, "x": 5, "y": 5})),
+            ("scroll", json!({"scope": "desktop", "direction": "down"})),
+            ("scroll", json!({"direction": "down", "x": 5, "y": 5})),
+        ] {
+            assert_eq!(
+                on_the_screen(tool, &args),
+                Some(Screen::Pointer),
+                "{tool} {args}"
+            );
+        }
+        // Naming OrbitBot itself stays refused, also in a call for a tab.
+        let own = json!({"target_id": "b1", "tab_id": "t1", "pid": 4321, "x": 5, "y": 5});
+        assert!(aimed_at_self(&own, 4321, &[]));
     }
 
     /// One test, because it sets process-wide variables.

@@ -130,6 +130,7 @@ impl App {
         self.send(json!({ "type": "approval", "approval": self.db.approval(approval_id) }));
         self.refresh_handoffs_to(bot_id);
         self.reconcile_mission_hold(bot_id);
+        let before = self.show_waiting(bot_id);
         let parked = self.park_slot(bot_id);
         let decision = match tokio::time::timeout(wait, &mut rx).await {
             Ok(decision) => decision.ok(),
@@ -141,6 +142,7 @@ impl App {
         if let Some(parked) = parked {
             parked.finish().await;
         }
+        self.done_waiting(bot_id, &before);
         drop(rx);
         drop(waiting);
         self.reconcile_mission_hold(bot_id);
@@ -214,11 +216,16 @@ impl App {
         } else {
             "abgelehnt"
         };
+        let card = a
+            .message_id
+            .and_then(|id| self.db.message(id))
+            .and_then(|m| m.card);
         let text = format!(
-            "Freigabe {} ({}) wurde {word}.\n{}",
+            "Freigabe {} ({}) wurde {word}.\n{}{}",
             a.id,
             a.text,
-            self.batch_report(a.id, answers)
+            self.batch_report(a.id, answers),
+            self.late_answer_note(card.as_ref())
         );
         let m = self
             .db
@@ -257,6 +264,14 @@ impl App {
             "Führ jede erlaubte Handlung einzeln und unverändert aus; jede gilt einmal. Abgelehntes lässt du weg, auch auf anderem Weg."
                 .into(),
         );
+        let worded = self.db.batch_worded_items(approval_id).unwrap_or_default();
+        if !worded.is_empty() {
+            let numbers: Vec<_> = worded.iter().map(i64::to_string).collect();
+            lines.push(format!(
+                "Punkt {} ist nur freier Text: Er gilt für einen Klick im Browser. Ein Befehl, Plugin-Aufruf oder `botctl send` ist damit nicht erlaubt und fragt noch einmal; trag solche Handlungen künftig als shell, mac, plugin oder send ein.",
+                numbers.join(", ")
+            ));
+        }
         lines.join("\n")
     }
 
@@ -303,7 +318,7 @@ impl App {
             .unwrap_or(Redeem::Gate);
         if let Redeem::Use { approval_id, .. } = found {
             let text = match risk {
-                Risk::Ask { text, .. } => self.vault.mask(text).replace(['\n', '\r'], " "),
+                Risk::Ask { text, .. } => self.on_card(text).replace(['\n', '\r'], " "),
                 Risk::Free => String::new(),
             };
             self.db

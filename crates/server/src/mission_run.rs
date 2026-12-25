@@ -299,6 +299,9 @@ impl App {
             revision,
             updated_at: crate::db::now(),
         };
+        if let Some(order) = m.mission.origin_message {
+            self.claim_note(bot, order);
+        }
         self.db
             .put_task_note(bot, &note)
             .report("mirror the plan into the task note");
@@ -440,6 +443,12 @@ impl App {
                 })?
             }
         };
+        if planned.mission.origin_message.is_none()
+            && let ChatRef::Direct(bot) = &planned.mission.chat
+            && let Some(order) = order
+        {
+            self.claim_note(bot, order);
+        }
         self.mirror_note(&planned);
         Ok(planned)
     }
@@ -804,7 +813,8 @@ impl App {
         // The time the turn started: the closing words of the owner are newer than this.
         started_at: i64,
     ) {
-        if serving.is_some() {
+        // A check-in only asked about the plan: nothing goes on because of it (ADR 40).
+        if serving.is_some() || self.db.in_nudge(msg.id) {
             return;
         }
         let group = match msg.role.as_str() {
@@ -907,12 +917,7 @@ impl App {
             return;
         }
         let id = m.mission.id;
-        let text = crate::prompt::turn(
-            "event",
-            "",
-            &text::finish_nudge(&m, &missing, &self.bot_names()),
-            &crate::prompt::now_de(),
-        );
+        let text = text::finish_nudge(&m, &missing, &self.bot_names());
         // The order is quoted again as a reminder, never as a new permission.
         let card = match order {
             Some(order) => json!({ "continues": order, "finishCheck": id }),
@@ -2553,5 +2558,17 @@ mod tests {
         let (at, text) = app.db.report_of(id).unwrap();
         assert!(at > 0 && text.is_none());
         assert!(app.mission_view_of(id).unwrap().report.is_some());
+    }
+
+    #[test]
+    fn deleting_an_orbi_ends_its_open_plan() {
+        let (app, _, bea) = setup();
+        user_turn(&app, &bea);
+        let plan = plan("Umzug", &["Kisten", "Wagen"]);
+        let id = app.plan_mission(&bea.id, plan).unwrap().mission.id;
+        app.state().get_mut(&bea.id).unwrap().run = None;
+        assert!(app.delete_bot(&bea.id).unwrap());
+        let status = app.db.mission(id).unwrap().mission.status;
+        assert_eq!(status, MissionStatus::Cancelled);
     }
 }

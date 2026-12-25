@@ -2,6 +2,7 @@
 // existing notification preferences decide.
 //   done / failed  -> the chat's own switch: `direct` for a direct chat, `group` for a group
 //   waiting_user   -> nothing: the approval card that makes a mission wait notifies by itself (onboarding.js)
+import { approvalLabel } from './approval-text.js';
 import { serverText, t } from './i18n.js';
 
 const short = text => String(text || '').replace(/\s+/g, ' ').trim();
@@ -34,5 +35,5 @@ export function noticeFor(event, prefs, seen, _names) {
  *  löschen", but replaces something: it says what it overwrites, as the chat title does. */
 export function cardNoticeBody(card) {
   if (card?.kind === 'approval' && card.overwrite) return short(serverText(card.text)) || t('Will etwas überschreiben', 'Wants to overwrite something');
-  return short(card?.question || card?.label || card?.reason || t('Braucht deine Antwort', 'Needs your answer'));
+  return short(serverText(card?.question) || approvalLabel(card?.label) || card?.reason || t('Braucht deine Antwort', 'Needs your answer'));
 }

@@ -106,7 +106,7 @@ impl Db {
     ) -> DbResult<GroupMessage> {
         let id = {
             let c = self.conn();
-            let id = Self::next_message_id(&c);
+            let id = Self::next_message_id(&c)?;
             c.execute(
                 "INSERT INTO group_messages (id, group_id, sender, text, attachments, request_id, msg_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 params![id, group, sender, text, serde_json::to_string(files)?, request, msg_kind, now()],
@@ -201,7 +201,7 @@ impl Db {
             };
             match answered {
                 Some((group, sender, request)) => {
-                    let new = Self::next_message_id(&c);
+                    let new = Self::next_message_id(&c)?;
                     c.execute(
                         "INSERT INTO group_messages (id, group_id, sender, text, attachments, request_id, msg_kind, created_at) VALUES (?, ?, ?, ?, '[]', ?, 'final', ?)",
                         params![new, group, sender, text, request, now()],

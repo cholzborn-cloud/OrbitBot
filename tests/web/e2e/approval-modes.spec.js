@@ -135,23 +135,28 @@ test('a group chat has no approvals row and no sign', async ({ page }) => {
 });
 
 test('the diagonal way to the submenu crosses the rows between without closing it', async ({ page }) => {
+  await page.clock.install();
   await start(page, { mode: 'auto' });
   await page.locator('#chatAttach').click();
   const opener = await root(page).locator('[data-key="approvals"]').boundingBox();
   await page.mouse.move(opener.x + opener.width / 2, opener.y + opener.height / 2);
   await expect(sub(page)).toBeVisible();
   const target = await row(page, 'ask').boundingBox();
+  // From here the page's time moves only as the test says: the way is that of a hand also on a busy machine, where a step of
+  // the test takes longer than the menu waits for a resting pointer.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000);
   const from = { x: opener.x + opener.width / 2, y: opener.y + opener.height / 2 }, to = { x: target.x + 30, y: target.y + target.height / 2 };
-  for (let step = 1; step <= 25; step++) { // at the speed of a hand, over "Ordner": longer than the delay that opens and closes
+  for (let step = 1; step <= 25; step++) { // at the speed of a slow hand, over "Ordner": longer than the delay that opens and closes
     await page.mouse.move(from.x + (to.x - from.x) * step / 25, from.y + (to.y - from.y) * step / 25);
-    await page.waitForTimeout(16);
+    await page.clock.runFor(40);
   }
   await expect(row(page, 'ask')).toBeVisible();
-  await page.waitForTimeout(500);
+  await page.clock.runFor(500);
   await expect(row(page, 'ask')).toBeVisible();
   // A pointer that rests on another row of the menu means that row.
   const files = await root(page).locator('[data-key="files"]').boundingBox();
   await page.mouse.move(files.x + 20, files.y + files.height / 2, { steps: 10 });
+  await page.clock.runFor(500);
   await expect(sub(page)).toHaveCount(0);
 });
 

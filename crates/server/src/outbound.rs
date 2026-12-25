@@ -1,5 +1,6 @@
 use crate::approvals::{
-    BCC_KEYS, BODY_KEYS, CC_KEYS, Risk, SUBJECT_KEYS, TO_KEYS, argument_key, user_said_covers,
+    BCC_KEYS, BODY_KEYS, CC_KEYS, GUEST_KEYS, Risk, SUBJECT_KEYS, TO_KEYS, argument_key,
+    user_said_covers,
 };
 use crate::error::ApiError;
 use serde::{Deserialize, Serialize};
@@ -171,7 +172,9 @@ impl Draft {
             _ => false,
         };
         let filled = |value: &Value| value.as_str().is_some_and(|text| !text.trim().is_empty());
-        let recipient_key = argument_key(input, TO_KEYS, listed);
+        // An event goes to its guests.
+        let recipient_key = argument_key(input, TO_KEYS, listed)
+            .or_else(|| argument_key(input, GUEST_KEYS, listed));
         let cc_key = argument_key(input, CC_KEYS, listed);
         let bcc_key = argument_key(input, BCC_KEYS, listed);
         let subject_key = argument_key(input, SUBJECT_KEYS, filled);
@@ -192,6 +195,9 @@ impl Draft {
             _ => Vec::new(),
         };
         let mut recipients: Vec<String> = addresses(recipient_key, false);
+        if recipients.is_empty() {
+            recipients = crate::approvals::guests(input);
+        }
         if recipients.is_empty() {
             recipients.push(NO_RECIPIENT.into());
         }
@@ -440,13 +446,16 @@ impl Draft {
     }
 
     pub fn risk(&self) -> Risk {
-        crate::approvals::outbound(
+        let risk = crate::approvals::outbound(
             &self.channel,
             &self.recipients,
             &self.cc,
             &self.bcc,
             &self.body,
-        )
+        );
+        let files: Vec<&str> = self.attachments.iter().map(|f| f.name.as_str()).collect();
+        let handed = json!([self.subject, self.body, files]);
+        crate::approvals::with_logins(risk, &handed, &self.recipients)
     }
 }
 
@@ -641,6 +650,10 @@ pub fn forced_draft(origin: Option<&str>) -> bool {
     !matches!(origin, Some("user" | "group"))
 }
 
+/// A send that broke off after it was out: it may have gone through.
+pub(crate) const UNCLEAR: &str =
+    "Unklar, ob gesendet. Schau erst in deinen Gesendet-Ordner, bevor du es noch einmal sendest.";
+
 impl crate::runner::App {
     /// The files behind attachment ids: each must exist and belong to this Orbi's chat. Name,
     /// type and size come from the store, never from the request.
@@ -670,6 +683,24 @@ impl crate::runner::App {
                     .ok_or_else(|| ApiError::bad("draft_attachment_unknown", "Unknown attachment"))
             })
             .collect()
+    }
+
+    /// `risk` of sending `draft`, with what its attachments hold: a renamed `.env` is one, too.
+    fn with_attached(&self, bot_id: &str, draft: &Draft, risk: Risk) -> Risk {
+        /// No file with login details is bigger.
+        const MOST: u64 = 256 * 1024;
+        let dir = self.attachment_dir(bot_id);
+        let held: Vec<String> = draft
+            .attachments
+            .iter()
+            .filter(|file| u64::try_from(file.size).is_ok_and(|size| size <= MOST))
+            .filter_map(|file| self.db.attachment(&file.id))
+            .filter_map(|file| {
+                crate::attachments::read_plain(&dir, &crate::attachments::stored_entry(&file)).ok()
+            })
+            .filter_map(|bytes| String::from_utf8(bytes).ok())
+            .collect();
+        crate::approvals::with_logins(risk, &json!(held), &draft.recipients)
     }
 
     /// A draft from a request body of this Orbi, with its attachments resolved. `replyTo` (a mail
@@ -800,7 +831,7 @@ impl crate::runner::App {
         // "Senden" (ADR 29 D6).
         let reply = answers_mail(draft);
         let by_mode = !used && !said && !reply && !self.must_ask(bot_id, &risk) && {
-            let full = draft.send_risk(public_post);
+            let full = self.with_attached(bot_id, draft, draft.send_risk(public_post));
             let content = draft.review_content(public_post);
             self.mode_allows_showing(bot_id, &full, &content).await
         };
@@ -812,21 +843,49 @@ impl crate::runner::App {
                     Ok(()) => return Ok(json!({"status":"sent", "message":"Gesendet."})),
                     // No account can send it: without the user's words it stays a draft.
                     Err(error) if (by_mode || used) && error.code == "no_sender" => {}
+                    // The Orbi would try again by itself.
+                    Err(error) if error.code == "send_unclear" => {
+                        return Err(ApiError::timeout("send_unclear", app.unclear_send()));
+                    }
                     Err(error) => return Err(error),
                 }
             }
-            let message = app.create_draft(&bot_id, &draft)?;
-            Ok(json!({
-                "status": "draft",
-                "messageId": message.id,
-                "message": format!(
+            let mut message = app.create_draft(&bot_id, &draft)?;
+            // Nobody can send it yet: the card and the Orbi say so now, not only after "Senden".
+            let missing = app
+                .pin_send(&draft)
+                .err()
+                .filter(|error| error.code == "no_sender");
+            let note = match missing {
+                Some(error) => {
+                    let card = message.card.as_mut().expect("draft card");
+                    card["error"] = json!(error.error);
+                    card["errorCode"] = json!(error.code);
+                    app.db
+                        .set_card(message.id, message.card.as_ref().expect("draft card"))?;
+                    app.push_message(&message);
+                    format!(
+                        "Entwurf erstellt, aber gerade kann ihn nichts senden: Es ist kein passendes Konto oder Plugin verbunden. Sag {} genau das: Ein Mailkonto (Gmail oder Outlook) wird unter Einstellungen → Plugins verbunden, erst danach geht „Senden“. Versprich nicht, dass die Nachricht rausgeht.",
+                        app.user().dat()
+                    )
+                }
+                None => format!(
                     "Entwurf erstellt. {} kann ihn bearbeiten, senden oder verwerfen.",
                     crate::prompt::capitalize(&app.user().nom())
-                )
-            }))
+                ),
+            };
+            Ok(json!({"status": "draft", "messageId": message.id, "message": note}))
         })
         .await
         .map_err(|e| ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    }
+
+    /// What the Orbi reads when a send broke off after it was out.
+    pub(crate) fn unclear_send(&self) -> String {
+        format!(
+            "Unklar, ob gesendet. Sende es nicht noch einmal: Sag {}, dass du nicht weißt, ob die Nachricht raus ist, und dass ein Blick in den Gesendet-Ordner es zeigt.",
+            self.user().dat()
+        )
     }
 
     /// How a send counts for the batch card (ADR 34), the same when it is put on a card and
@@ -844,7 +903,7 @@ impl crate::runner::App {
             .as_ref()
             .filter(|delivery| !delivery_is_message(delivery));
         BatchSend {
-            risk: draft.send_risk(public_post),
+            risk: self.with_attached(bot_id, draft, draft.send_risk(public_post)),
             content: draft.review_content(public_post),
             covered: !forced_draft(self.run_origin(bot_id).as_deref())
                 && public_post.is_none()
@@ -873,7 +932,9 @@ impl crate::runner::App {
 
     pub fn send_draft(&self, message_id: i64) -> Result<Value, ApiError> {
         let _sending = self.sending(); // until the card says what became of it
-        let _guard = self
+        // The lock covers check and mark only: `sending` then keeps every other writer off this
+        // card, and a delivery takes minutes (the other draft routes wait for it on a worker).
+        let guard = self
             .draft_ops
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -901,8 +962,12 @@ impl crate::runner::App {
             )
         })?;
         card["status"] = json!("sending");
-        card.as_object_mut().map(|card| card.remove("error"));
+        if let Some(card) = card.as_object_mut() {
+            card.remove("error");
+            card.remove("errorCode");
+        }
         self.db.set_card(message.id, card)?;
+        drop(guard);
         self.push_message(&message);
         match self.deliver(&message.bot_id, &draft) {
             Ok(()) => {
@@ -913,8 +978,11 @@ impl crate::runner::App {
                 Ok(json!(message))
             }
             Err(error) => {
-                message.card.as_mut().expect("draft card")["status"] = json!("error");
-                message.card.as_mut().expect("draft card")["error"] = json!(error.error);
+                let card = message.card.as_mut().expect("draft card");
+                card["status"] = json!("error");
+                card["error"] = json!(error.error);
+                // The app words the reason by this code, as it does for the answer of the route.
+                card["errorCode"] = json!(error.code);
                 self.db
                     .set_card(message.id, message.card.as_ref().expect("draft card"))?;
                 self.push_message(&message);
@@ -1445,6 +1513,82 @@ mod tests {
             "sent"
         );
         assert!(app.discard_draft(cut).is_ok());
+    }
+
+    struct Fails(std::sync::Mutex<Vec<Result<(), ApiError>>>);
+
+    impl Sender for Fails {
+        fn send(&self, _bot_id: &str, _draft: &Draft) -> Result<(), ApiError> {
+            self.0.lock().unwrap().remove(0)
+        }
+    }
+
+    #[test]
+    fn a_failed_send_leaves_its_code_on_the_card_until_the_next_try() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        *app.outbound.write().unwrap() = std::sync::Arc::new(Fails(std::sync::Mutex::new(vec![
+            Err(ApiError::timeout("send_unclear", UNCLEAR)),
+            Ok(()),
+        ])));
+        let draft = json!({"kind": "draft", "status": "draft", "channel": "mail",
+            "recipients": ["a@example.com"], "subject": "S", "body": "B"});
+        let id = app.add_card(&bot.id, draft).unwrap().id;
+        let card = || app.db.message(id).unwrap().card.unwrap();
+        assert!(app.send_draft(id).is_err());
+        assert_eq!(card()["status"], "error");
+        assert_eq!(card()["error"], UNCLEAR);
+        assert_eq!(card()["errorCode"], "send_unclear");
+        assert!(app.send_draft(id).is_ok());
+        assert_eq!(card()["status"], "sent");
+        assert!(card().get("error").is_none() && card().get("errorCode").is_none());
+    }
+
+    struct NoAccount;
+
+    impl Sender for NoAccount {
+        fn send(&self, _bot_id: &str, _draft: &Draft) -> Result<(), ApiError> {
+            Err(ApiError::upstream(
+                "no_sender",
+                "No connected mail account can send this draft",
+            ))
+        }
+        fn pin(&self, _draft: &Draft) -> Result<(Draft, Option<String>), ApiError> {
+            Err(ApiError::upstream(
+                "no_sender",
+                "No connected mail account can send this draft",
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft_nothing_can_send_says_so_when_it_is_made() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        *app.outbound.write().unwrap() = std::sync::Arc::new(NoAccount);
+        let draft = Draft::from_card(
+            &json!({"kind": "draft", "status": "draft", "channel": "email",
+            "recipients": ["a@example.com"], "subject": "S", "body": "B"}),
+        )
+        .unwrap();
+        let reply = app.request_send(&bot.id, &draft).await.unwrap();
+        assert!(
+            reply["message"]
+                .as_str()
+                .unwrap()
+                .contains("kein passendes Konto"),
+            "{reply}"
+        );
+        let card = app
+            .db
+            .message(reply["messageId"].as_i64().unwrap())
+            .unwrap()
+            .card
+            .unwrap();
+        assert_eq!(
+            (card["status"].as_str(), card["errorCode"].as_str()),
+            (Some("draft"), Some("no_sender"))
+        );
     }
 
     struct Blocked(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);

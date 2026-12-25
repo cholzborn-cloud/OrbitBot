@@ -315,7 +315,7 @@ fn free_port(wish: Option<u16>) -> Result<u16, String> {
 }
 
 /// The Mac's time zone, for example "Europe/Berlin".
-fn time_zone() -> Option<String> {
+pub fn time_zone() -> Option<String> {
     let link = fs::read_link("/etc/localtime").ok()?;
     let (_, zone) = link.to_str()?.split_once("zoneinfo/")?;
     Some(zone.to_string())

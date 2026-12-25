@@ -388,3 +388,23 @@ chatTest('a second window drops its "not sent" copy once the first one delivered
   await expect(second.locator('.chat-bubble.user', { hasText: 'Nur einmal, bitte.' })).toHaveCount(1);
   await second.close();
 });
+
+// The chat is drawn anew with every message, reaction or status of the server, also while a menu on a message is open.
+chatTest('the message menu stays open when the chat is drawn anew under it, and goes with another chat', async ({ page, request, bot }) => {
+  const path = `/api/bots/${bot.id}/messages`;
+  const original = await (await request.post(path, { data: { text: 'Bezug' } })).json();
+  await open(page, 'bot', bot);
+  await page.locator(`[data-message-id="${original.id}"] .chat-bubble`).click({ button: 'right' });
+  const menu = page.locator('#chatMessageMenu');
+  await expect(menu).toBeVisible();
+  await request.post(path, { data: { text: 'Noch etwas' } });
+  await expect(page.locator('#chatColumn')).toContainText('Noch etwas');
+  await expect(menu).toBeVisible();
+  await menu.locator('[data-key="reply"]').click(); // still the menu of that message
+  await expect(page.locator('#chatReplyX')).toBeVisible();
+  await page.locator(`[data-message-id="${original.id}"] .chat-bubble`).click({ button: 'right' });
+  await expect(menu).toBeVisible();
+  const [other] = await (await request.get('/api/bots')).json();
+  await page.evaluate(id => { location.hash = `#bot=${id}`; }, other.id);
+  await expect(menu).toHaveCount(0);
+});

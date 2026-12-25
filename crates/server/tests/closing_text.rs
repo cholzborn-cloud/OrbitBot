@@ -16,7 +16,7 @@ fn primary(server: &Server) -> String {
 fn routine(server: &Server, bot: &str, job: &str) {
     let made = server.post(
         &format!("/api/bots/{bot}/routines"),
-        json!({"name": "Bericht", "cron": "0 0 1 1 *", "instruction": format!("job:{job}")}),
+        json!({"name": "Bericht", "cron": "0 0 1 1 *", "instruction": format!("job:{job}"), "report": "news"}),
     );
     assert_eq!(made.status, 201, "{}", made.body);
     let id = made.body["id"].as_str().unwrap();
@@ -24,7 +24,10 @@ fn routine(server: &Server, bot: &str, job: &str) {
     assert!(run.status < 300, "{}", run.body);
     wait_for("the routine", Duration::from_secs(20), || {
         let runs = server.get(&format!("/api/routines/{id}/runs")).body;
-        (runs[0]["status"] == "done").then_some(())
+        let status = runs[0]["status"].as_str();
+        status
+            .is_some_and(|s| ["done", "quiet"].contains(&s))
+            .then_some(())
     });
     server.wait_idle(bot);
 }
@@ -128,4 +131,19 @@ fn a_request_that_has_its_answer_gets_no_second_one() {
     server.wait_idle(&bot);
     let said = bubbles(&server, &bot);
     assert!(!said.iter().any(|t| t.contains("gemeldet")), "{said:?}");
+}
+
+/// A short sentence said with `botctl say` and once more as the closing text is one bubble.
+#[test]
+fn a_short_sentence_repeated_as_closing_text_comes_once() {
+    let server = common::Server::start_ready(30);
+    let id = server.primary()["id"].as_str().unwrap().to_string();
+    server.send_text(&id, "job:saythen:Ok,_um_halb_fuenf.:Ok,_um_halb_fuenf.");
+    server.wait_message(&id, "halb fuenf", std::time::Duration::from_secs(30));
+    server.wait_idle(&id);
+    let said = server.messages(&id);
+    let said = said.iter().filter(|m| {
+        m["role"] == "bot" && m["text"].as_str().is_some_and(|t| t.contains("halb fuenf"))
+    });
+    assert_eq!(said.count(), 1);
 }

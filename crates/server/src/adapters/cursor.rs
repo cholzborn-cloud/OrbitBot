@@ -72,12 +72,16 @@ impl Adapter for Cursor {
         if let Some(id) = &input.session_id {
             a.extend(["--resume".into(), id.clone()]);
         }
-        if let Some(model) = &input.model {
-            a.extend([
-                "--model".into(),
-                model_with_effort(model, input.effort.as_deref()),
-            ]);
-        }
+        // Always a model: the CLI stores `--model` as the account's choice and a resumed chat keeps
+        // its last one (read in cursor-agent 2026.12.14), so without it the small model of
+        // onboarding would stay.
+        a.extend([
+            "--model".into(),
+            input.model.as_deref().map_or_else(
+                || "auto".into(),
+                |model| model_with_effort(model, input.effort.as_deref()),
+            ),
+        ]);
         a.push(format!("{}\n\n{}", input.system, input.prompt));
         a
     }
@@ -265,6 +269,16 @@ mod tests {
     use super::super::{feed, input};
     use super::*;
     use std::fs;
+
+    #[test]
+    fn no_chosen_model_is_said_so_the_last_one_does_not_stay() {
+        for session in [None, Some("chat-1".to_string())] {
+            let mut i = input();
+            (i.model, i.session_id) = (None, session);
+            let a = Cursor::default().args(&i, &mut vec![]);
+            assert!(a.windows(2).any(|x| x == ["--model", "auto"]), "{a:?}");
+        }
+    }
 
     #[test]
     fn args_resume_and_add_model_effort() {

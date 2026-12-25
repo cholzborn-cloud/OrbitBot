@@ -36,6 +36,8 @@ everything "except buying and so on", computer use and permanent deletion includ
 
 - **A command the server cannot read** (too long, too deeply nested, not classified in time;
   `*:unklar`) gets the card in every mode: nothing rules out money or a rule of the user.
+- **Login details that leave the computer** always get the card in `ask` and in `auto`: the reviewer is not asked, and nothing the user
+  wrote covers it ([ADR 16](0016-one-approval-per-request.md), "what covers nothing", 2026-12-24). `all` stays as it is: no card.
 - **A reply to a mail stays a draft in every mode**, on every send route: `botctl send`,
   `botctl plugin run` and connector calls through the hook. A mail tool that names the thread or
   message it goes to counts as a reply ([ADR 29](0029-step-7-scope.md) D6).

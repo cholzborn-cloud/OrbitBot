@@ -12,12 +12,13 @@ import { loadProgramModels } from './core/model-picker.js';
 import { loadAuth, loadKnownAuth, openInstall, openLogin } from './login.js';
 import { mountPluginStore, openDetail, showPluginList } from './plugins.js';
 
-/** Who issues a key, where to get one, and how a real key starts (a quick check against typos). */
+/** Who issues a key, where to get one, and how a real key starts (a quick check against typos).
+ *  Not Antigravity: it uses a Gemini key only with `modelProvider` in its own settings, which OrbitBot does not write. A key
+ *  saved by an older version can still be removed. */
 const PROVIDER = {
   claude: { maker: 'Anthropic', url: 'https://console.anthropic.com/settings/keys', prefix: 'sk-ant-' },
   codex: { maker: 'OpenAI', url: 'https://platform.openai.com/api-keys', prefix: 'sk-' },
   cursor: { maker: 'Cursor', url: 'https://cursor.com/dashboard?tab=integrations', prefix: '' },
-  antigravity: { maker: 'Google', url: 'https://aistudio.google.com/apikey', prefix: 'AIza' },
 };
 const TABS = [['plugins', 'Plugins'], ['connected', t('Verbunden', 'Connected')]];
 const COMPOSIO_URL = 'https://dashboard.composio.dev';
@@ -45,7 +46,7 @@ function loginSteps(id) {
 
 // Claude Code: account and API key are equal choices, so neither is the main button.
 function ways(id) {
-  const way = (attr, title, text) => `<button type="button" class="pv-way" ${attr}="${esc(id)}"><b>${title}</b><small>${text}</small></button>`;
+  const way = (attr, title, text) => `<button type="button" class="pv-way" ${attr}="${esc(id)}"><b>${title}${svg('chevr', 14)}</b><small>${text}</small></button>`;
   return `<div class="pv-ways">${way('data-login', t('Konto', 'Account'), t('Melde dich im Browser mit deinem Claude-Konto an.', 'Sign in with your Claude account in your browser.'))}${way('data-key-edit', t('API-Schlüssel', 'API key'), t('Füge einen Schlüssel aus der Anthropic Console ein.', 'Paste a key from the Anthropic Console.'))}</div>`;
 }
 
@@ -105,7 +106,8 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
   // models: what the open program offers, loaded once per program when its panel opens.
   // checks: counts the live checks, so only the newest answer counts (one from before a sign-out says "Angemeldet").
   // just: the program of the last sign-in or key until a check that counts handled it; running: the newest check.
-  const S = { auth: null, expanded: null, editing: false, keyError: '', drafts: {}, notice: null, busy: false, error: '', models: {}, checks: 0, just: null, running: null };
+  // unchecked: the last live check did not get through; the rows keep what was known before.
+  const S = { auth: null, unchecked: false, expanded: null, editing: false, keyError: '', drafts: {}, notice: null, busy: false, error: '', models: {}, checks: 0, just: null, running: null };
   const root = document.createElement('div');
   root.className = 'pv-programs';
   container.append(root);
@@ -193,7 +195,8 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
       help = `<p>${t('Melde dich auf deinem eigenen Rechner im Terminal an. Öffne danach die Programme erneut.', 'Sign in using the terminal on your computer, then reopen Programs.')}</p>`;
     }
     if (entry.keySet) {
-      actions.push(`<button type="button" class="btn small" data-key-edit="${esc(id)}">${t('Schlüssel ändern', 'Change key')}</button>`, remove);
+      if (PROVIDER[id]) actions.push(`<button type="button" class="btn small" data-key-edit="${esc(id)}">${t('Schlüssel ändern', 'Change key')}</button>`);
+      actions.push(remove);
     } else if (!usable(entry) && PROVIDER[id]) {
       actions.push(`<button type="button" class="st-link" data-key-edit="${esc(id)}">${t('API-Schlüssel verwenden', 'Use API key')}</button>`);
     }
@@ -205,7 +208,7 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
     const kind = entry.keyInvalid ? 'danger' : usable(entry) ? 'ok' : entry.reason === 'expired' || held(entry) ? 'needs' : 'off';
     let action = t('Details', 'Details');
     if (entry.state === 'missing') action = ssh() ? t('Anleitung', 'Instructions') : t('Installieren', 'Install');
-    else if (entry.keyInvalid) action = expanded && !S.editing ? t('Verwalten', 'Manage') : t('Schlüssel ändern', 'Change key');
+    else if (entry.keyInvalid) action = !PROVIDER[id] || expanded && !S.editing ? t('Verwalten', 'Manage') : t('Schlüssel ändern', 'Change key');
     else if (usable(entry)) action = entry.keySet || entry.canLogin ? t('Verwalten', 'Manage') : action;
     else if (held(entry)) action = t('Bestätigen', 'Verify');
     else if (entry.canLogin) action = entry.reason === 'expired' ? t('Neu anmelden', 'Sign in again') : t('Anmelden', 'Sign in');
@@ -217,11 +220,21 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
     </div>`;
   }
 
+  /** The daily update of the programs that waits for room on the server's disk. */
+  function updateNote() {
+    const waits = store.get().serverState?.updateWaits;
+    if (!waits) return '';
+    const known = waits.freeGb != null;
+    return `<p class="pv-error" role="status" data-update-waits>${t(`Das Update der Programme wartet: ${known ? `Auf dem Server sind nur ${esc(waits.freeGb)} GB frei, es braucht ${esc(waits.needGb)} GB.` : `Auf dem Server ist nicht genug Platz, es braucht ${esc(waits.needGb)} GB.`} Deine Orbis arbeiten mit den bisherigen Programmen weiter. Lösche große Dateien oder gib dem Server mehr Speicher, dann holt OrbitBot das Update von selbst nach.`,
+      `The update of the programs is waiting: ${known ? `the server has only ${esc(waits.freeGb)} GB free and it needs ${esc(waits.needGb)} GB.` : `the server has not enough room, it needs ${esc(waits.needGb)} GB.`} Your Orbis go on with the programs they have. Delete large files or give the server more storage, then OrbitBot runs the update by itself.`)}</p>`;
+  }
+
   function render() {
     const focused = document.activeElement?.closest('[data-program-row]');
     const previous = root.contains(focused) ? focused.dataset.programRow : null;
-    root.innerHTML = `${S.error ? `<p class="pv-error" role="alert">${esc(S.error)}</p>` : ''}
-      <div class="card st-programs">${S.auth ? ids().map(programRow).join('') : `<p class="st-load" role="status">${loadingRing()}${t('Programme werden geprüft …', 'Checking programs …')}</p>`}</div>`;
+    root.innerHTML = `${updateNote()}${S.error ? `<p class="pv-error" role="alert">${esc(S.error)}</p>` : ''}
+      ${S.unchecked ? `<p class="pv-error" role="alert">${t('Die Programme ließen sich gerade nicht prüfen.', 'The programs could not be checked just now.')} <button type="button" class="st-link" data-check-again>${t('Erneut versuchen', 'Try again')}</button></p>` : ''}
+      <div class="card st-programs"${S.unchecked && !S.auth ? ' hidden' : ''}>${S.auth ? ids().map(programRow).join('') : `<p class="st-load" role="status">${loadingRing()}${t('Programme werden geprüft …', 'Checking programs …')}</p>`}</div>`;
     // A pasted key stays in its field over a repaint and after the field was closed for another action.
     root.querySelectorAll('[data-key-form]').forEach(form => { if (S.drafts[form.dataset.keyForm]) form.querySelector('input').value = S.drafts[form.dataset.keyForm]; });
     ids().forEach(showProgress);
@@ -274,6 +287,8 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
     const auth = await loadAuth();
     // A newer check started meanwhile (the user signed out or in): this answer is old, and nothing may act on it.
     if (check !== S.checks) return;
+    S.unchecked = !auth;
+    if (!auth) { render(); return; } // the rows keep the last known state, and nothing acts on a failed check
     const just = S.just;
     S.auth = auth;
     render();
@@ -309,7 +324,7 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
       if (S.busy) return;
       const id = toggle.closest('[data-program-row]').dataset.programRow;
       S.expanded = S.expanded === id ? null : id;
-      S.editing = !!S.expanded && !!entryOf(id).keyInvalid;
+      S.editing = !!S.expanded && !!entryOf(id).keyInvalid && !!PROVIDER[id];
       S.keyError = '';
       if (S.expanded && usable(entryOf(id))) loadModels(id);
       render();
@@ -333,11 +348,12 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
       target.closest('[data-recheck]').disabled = true;
       await refresh(recheck).finally(() => { S.busy = false; });
       if (usable(S.auth?.[recheck])) { loadModels(recheck); S.notice = { id: recheck, text: t(`${harnessName(recheck)} ist bereit.`, `${harnessName(recheck)} is ready.`) }; }
-      else S.notice = { id: recheck, text: t('Google hält das Konto noch zurück.', 'Google is still holding the account back.') };
+      else if (!S.unchecked) S.notice = { id: recheck, text: t('Google hält das Konto noch zurück.', 'Google is still holding the account back.') };
       render();
       root.querySelector(`[data-program-row="${CSS.escape(recheck)}"] .pv-toggle`)?.focus();
       return;
     }
+    if (target.closest('[data-check-again]')) { S.unchecked = false; render(); await refresh(); return; }
     const logout = target.closest('[data-logout]')?.dataset.logout;
     if (logout) {
       const who = users(logout);
@@ -484,6 +500,7 @@ function mountComposioSettings(container, refreshStore) {
     refreshStore(setup.configured);
   };
   const show = setup => {
+    container.classList.remove('pv-failed');
     const invalid = setup.configured && setup.valid === false;
     const working = setup.configured && !invalid;
     const status = invalid ? t('Schlüssel abgelehnt', 'Key rejected') : working ? t('Composio ist eingerichtet', 'Composio is set up') : t('Composio ist noch nicht eingerichtet', 'Composio is not set up yet');
@@ -533,6 +550,7 @@ function mountComposioSettings(container, refreshStore) {
     catch {
       try { show(await api('setup/composio', 'GET', undefined, true)); }
       catch (error) {
+        container.classList.add('pv-failed'); // hidden while the plugin list below says the same (providers.css)
         container.innerHTML = `<div class="st-error" role="alert"><span>${esc(germanError(error))}</span><button class="btn small" type="button">${t('Erneut versuchen', 'Try again')}</button></div>`;
         container.querySelector('button').addEventListener('click', load);
       }
@@ -550,16 +568,20 @@ function mountComposioSettings(container, refreshStore) {
 // ---------------------------------------------------------------- Eigene Server (MCP)
 
 const MCP_ERRORS = {
-  mcp_name_invalid: t('Nur Buchstaben, Zahlen, - und _.', 'Only letters, digits, - and _.'),
-  command_not_found: t('Command gibt es dort nicht, wo OrbitBot läuft.', 'Command not found where OrbitBot runs.'),
+  mcp_name_invalid: t('Nur Buchstaben, Zahlen, - und einzelne _, kein _ am Ende und nicht „composio“.', 'Only letters, digits, - and single _, no _ at the end and not “composio”.'),
+  command_not_found: t('Den Befehl gibt es dort nicht, wo OrbitBot läuft.', 'Command not found where OrbitBot runs.'),
   name_taken: t('Name ist schon vergeben.', 'Name is already taken.'),
   https_required: t('URL muss mit https:// beginnen.', 'URL must start with https://.'),
-  command_required: t('Command fehlt.', 'Command is missing.'),
+  command_required: t('Befehl fehlt.', 'Command is missing.'),
   header_invalid: t('Header-Wert: Tresor-Eintrag wählen.', 'Header value: choose a vault entry.'),
 };
+const KEY_STAYS = t('Sein Zugangsschlüssel bleibt im Tresor, dort kannst du ihn löschen.', 'Its access key stays in the vault, you can delete it there.');
 /** "Mein Wetter-Dienst!" → "Mein-Wetter-Dienst": the server accepts letters, digits, - and _. */
 export const serverName = text => String(text).replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/Ä/g, 'Ae').replace(/Ö/g, 'Oe').replace(/Ü/g, 'Ue').replace(/ß/g, 'ss')
   .replace(/\s+/g, '-').replace(/[^A-Za-z0-9_-]/g, '').replace(/-+/g, '-').slice(0, 64);
+
+/** Whether Orbis can call a server of this name: tools are named mcp__name__tool, and "composio" is Composio itself. */
+export const callableName = name => !/__|_$/.test(name) && name.toLowerCase() !== 'composio';
 
 /** Splits at spaces, but an argument the server already had ("/data/My Files") stays one argument. */
 export const splitArgs = (text, known = []) => {
@@ -579,7 +601,7 @@ function mountServers(container) {
   let servers = null, failed = '';
   const render = () => {
     container.hidden = !failed && !servers?.length; // nothing of your own yet: the "+" above is enough
-    container.innerHTML = `<h2>${t('Eigene MCP', 'Own MCP')}</h2><div class="card">${failed ? `<p class="pv-error" role="alert">${esc(failed)}</p>` : (servers || []).map(serverRow).join('')}</div>`;
+    container.innerHTML = `<h2>${t('Eigene MCP-Server', 'Your MCP servers')}</h2><div class="card">${failed ? `<p class="pv-error" role="alert">${esc(failed)}</p>` : (servers || []).map(serverRow).join('')}</div>`;
   };
   const load = async () => {
     try { servers = await api('mcp', 'GET', undefined, true); failed = ''; }
@@ -617,7 +639,9 @@ function mountServers(container) {
     }
     const remove = event.target.closest('[data-server-delete]');
     if (remove) {
-      if (!await confirmDialog({ title: t(`${remove.dataset.name} entfernen?`, `Remove ${remove.dataset.name}?`), text: t('Deine Orbis können die Werkzeuge dieses Servers danach nicht mehr nutzen. Der Server selbst bleibt, wo er ist.', 'Your Orbis can no longer use the tools of this server afterwards. The server itself stays where it is.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
+      const keyed = servers.find(entry => entry.id === remove.dataset.serverDelete)?.headers?.length;
+      const keyStays = keyed ? ` ${KEY_STAYS}` : '';
+      if (!await confirmDialog({ title: t(`${remove.dataset.name} entfernen?`, `Remove ${remove.dataset.name}?`), text: t('Deine Orbis können die Werkzeuge dieses Servers danach nicht mehr nutzen. Der Server selbst bleibt, wo er ist.', 'Your Orbis can no longer use the tools of this server afterwards. The server itself stays where it is.') + keyStays, confirm: t('Entfernen', 'Remove'), danger: true })) return;
       try { await api(`mcp/${encodeURIComponent(remove.dataset.serverDelete)}`, 'DELETE', undefined, true); toast(t('Server entfernt', 'Server removed')); }
       catch (error) { toast(germanError(error), true); }
       load();
@@ -655,7 +679,7 @@ export async function openServerForm(existing = null) {
           ${vault.length ? `<label class="fld"><span>${t('Wert aus dem Tresor', 'Value from the vault')}</span>${dropdownHtml({ id: 'pvServerSecret', options: [['', t('Keiner', 'None')], ...vault.map(entry => [entry.name, entry.name])], value: '', label: t('Wert aus dem Tresor', 'Value from the vault') })}</label>` : ''}
           <small id="pvServerKeyHint" class="dialog-hint">${t('Ein neuer Wert wird verschlüsselt im Tresor gespeichert.', 'A new value is stored encrypted in the vault.')}</small>
         </fieldset></div>
-      <div data-kind="command" hidden><label class="fld"><span>Command</span><input class="field pv-mono" id="pvServerCommand" maxlength="500" autocomplete="off" spellcheck="false" placeholder="npx"></label>
+      <div data-kind="command" hidden><label class="fld"><span>${t('Befehl', 'Command')}</span><input class="field pv-mono" id="pvServerCommand" maxlength="500" autocomplete="off" spellcheck="false" placeholder="npx"></label>
         <label class="fld"><span>${t('Args (optional)', 'Args (optional)')}</span><input class="field pv-mono" id="pvServerArgs" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="-y @scope/mcp-server" aria-describedby="pvServerArgsHint"><small id="pvServerArgsHint" class="dialog-hint">${t('Durch Leerzeichen getrennt. Läuft auf dem OrbitBot-Server.', 'Separated by spaces. Runs on the OrbitBot server.')}</small></label></div>
       <p class="dialog-error" id="pvServerError" role="alert"></p>`,
     foot: `<button type="button" class="btn quiet" data-close>${t('Abbrechen', 'Cancel')}</button><button type="submit" class="btn primary" id="pvServerSave">${existing ? t('Speichern', 'Save') : t('Hinzufügen', 'Add')}</button>`,
@@ -698,6 +722,7 @@ export async function openServerForm(existing = null) {
     if (saving) return;
     const name = serverName($('#pvServerName').value);
     if (!name) return fail(t('Name fehlt.', 'Name is missing.'), '#pvServerName');
+    if (!callableName(name)) return fail(MCP_ERRORS.mcp_name_invalid, '#pvServerName'); // before the old entry is removed below
     const body = { name, kind };
     const rest = (existing?.headers || []).slice(1); // the form shows the first header only
     if (kind === 'https') {
@@ -783,6 +808,10 @@ export function mountProviders(container, tab = 'plugins') {
       service.dataset.anchor = 'composio';
       body.prepend(service);
       page.openComposio = mountComposioSettings(service, storeView.refresh);
+      // "Erneut versuchen" of the list loads this part again too.
+      holder.addEventListener('click', event => {
+        if (event.target.closest('[data-action="retry"]') && service.classList.contains('pv-failed')) page.openComposio = mountComposioSettings(service, storeView.refresh);
+      });
       return null;
     }
     const own = document.createElement('section');
@@ -794,7 +823,7 @@ export function mountProviders(container, tab = 'plugins') {
   tabs.classList.add('st-pills');
   tabs.style.setProperty('--w', '128px');
   const add = document.createElement('button');
-  Object.assign(add, { type: 'button', className: 'btn', innerHTML: `${svg('plus', 16)}${t('Eigenen MCP hinzufügen', 'Add your own MCP')}` });
+  Object.assign(add, { type: 'button', className: 'btn', innerHTML: `${svg('plus', 16)}${t('Eigenen MCP-Server hinzufügen', 'Add your own MCP server')}` });
   add.addEventListener('click', async () => {
     const added = await openServerForm();
     if (!added || !container.contains(tabs)) return;

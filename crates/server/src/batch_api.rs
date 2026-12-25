@@ -1,13 +1,13 @@
 //! The routes of the batch approval card (ADR 34): `botctl approve --all` and the user's click.
 //! Each item is judged here, by the server, with the same checks as the route that will run it.
 
-use crate::approval_batch::{Action, BatchError, NewBatch, NewItem};
+use crate::approval_batch::{Action, BatchError, Files, NewBatch, NewItem};
 use crate::approvals::{self, Risk, RiskReason};
 use crate::db::Approval;
 use crate::error::ApiError;
 use crate::{
     AppState, BOTCTL_WAIT, Caller, DENIED, PENDING, Res, apply_answer, classify_call, mac,
-    mac_run_risk, names_real_folder, need_bot, need_mac, needs_why, outbound, overwrite_risk,
+    mac_run_risk_in, names_real_folder, need_bot, need_mac, needs_why, outbound, overwrite_risk,
     question_card, refuse_own_app, text_field,
 };
 use axum::Json;
@@ -28,6 +28,7 @@ enum Owned {
     Shell {
         command: String,
         cwd: Option<String>,
+        files: Option<Files>,
     },
     Push {
         path: String,
@@ -53,10 +54,11 @@ impl Owned {
                 command,
                 cwd: cwd.as_deref(),
             },
-            Owned::Shell { command, cwd } => Action::Shell {
+            Owned::Shell {
                 command,
-                cwd: cwd.as_deref(),
-            },
+                cwd,
+                files,
+            } => Action::shell(command, cwd.as_deref(), files.as_ref()),
             Owned::Push { path } => Action::Push { path },
             Owned::Plugin {
                 tool,
@@ -118,15 +120,10 @@ fn carries_files(arguments: &Value) -> bool {
     })
 }
 
-/// The current request of the user, the words that may cover an action (ADR 16).
-fn quote(app: &AppState, me: &str) -> String {
-    app.current_request(me).unwrap_or_else(|| {
-        app.db
-            .last_message(me, "user")
-            .map(|message| message.text)
-            .unwrap_or_default()
-    })
-}
+/// What the user wrote takes nothing off a card the Orbi asks for: left off, an item was refused
+/// later, when the Orbi wrote the command a little differently. Only what never asks and a standing
+/// rule leave one out.
+const NO_QUOTE: &str = "";
 
 /// Judges one item with the checks of the route that will run it.
 async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
@@ -159,10 +156,14 @@ async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
             &format!("{folder}/\n{command}"),
             &ports,
         ))?;
-        let risk = Box::pin(mac_run_risk(app, &command, cwd.as_deref())).await?;
-        free = app
-            .allowed_without_card(me, &risk, &quote(app, me))
-            .is_some();
+        // The row names the real folder and counts for that one, like the call itself.
+        let (risk, cwd) = Box::pin(mac_run_risk_in(app, &command, cwd.as_deref())).await?;
+        free = app.allowed_without_card(me, &risk, NO_QUOTE).is_some();
+        let sent = app.sent_files(me, &risk, &command, None).await;
+        let risk = sent.judged(risk, &command);
+        if !free && !sent.is_empty() && !approvals::sends_logins(&risk) {
+            return Err(batch_error(n, &BatchError::Alone));
+        }
         (Owned::Mac { command, cwd }, risk)
     } else if v.get("shell").is_some() {
         let command = text_of("shell")?;
@@ -183,17 +184,30 @@ async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
             ))?;
         }
         let (risk, folders, _) = classify_call(app, me, "Bash", &input, cwd.as_deref()).await;
-        content = input.to_string();
+        let folder = app.pc.run_workspace(me);
+        let folder = cwd.as_deref().unwrap_or(&folder);
+        let sent = app.sent_files(me, &risk, &command, Some(folder)).await;
+        let risk = sent.judged(risk, &command);
+        content = format!("{input}{}", sent.for_review());
         why = why.or_else(|| approvals::shell_why(&input));
         let own = match &folders {
             Some(folders) => app.remotes_stay_inside(me, folders).await,
             None => false,
         };
-        free = own
-            || app
-                .allowed_without_card(me, &risk, &quote(app, me))
-                .is_some();
-        (Owned::Shell { command, cwd }, risk)
+        free = own || app.allowed_without_card(me, &risk, NO_QUOTE).is_some();
+        // The row names the files and shows what stands in them. Login details ask on their own.
+        let files = sent.on_batch();
+        if !free && (approvals::sends_logins(&risk) || files.is_none() && !sent.is_empty()) {
+            return Err(batch_error(n, &BatchError::Alone));
+        }
+        (
+            Owned::Shell {
+                command,
+                cwd,
+                files,
+            },
+            risk,
+        )
     } else if v.get("push").is_some() {
         let path = text_of("push")?;
         refuse_own_app(approvals::reaches_orbitbot(&path, &[]))?;
@@ -204,9 +218,7 @@ async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
         };
         let risk = Box::pin(overwrite_risk(app, check, None, &path)).await;
         let risk = app.escape_risk(risk, approvals::mac_escape_path(&path), &path);
-        free = app
-            .allowed_without_card(me, &risk, &quote(app, me))
-            .is_some();
+        free = app.allowed_without_card(me, &risk, NO_QUOTE).is_some();
         (Owned::Push { path }, risk)
     } else if v.get("plugin").is_some() {
         let tool = text_of("plugin")?;
@@ -240,9 +252,7 @@ async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
             return Err(batch_error(n, &BatchError::Alone));
         }
         content = arguments.to_string();
-        free = app
-            .allowed_without_card(me, &risk, &quote(app, me))
-            .is_some();
+        free = app.allowed_without_card(me, &risk, NO_QUOTE).is_some();
         if !free {
             let (server, tool, named) = (app.clone(), tool.clone(), account.clone());
             // When nothing can say where it would go, it is asked on its own.
@@ -464,7 +474,7 @@ pub(crate) async fn create(
         let vault = app.clone();
         let created = app
             .db
-            .create_batch(&new, &move |text| vault.vault.mask(text))
+            .create_batch(&new, &move |text| vault.on_card(text))
             .map_err(|error| batch_error(0, &error))?;
         for old in &created.superseded {
             app.close_batch(*old);
@@ -506,7 +516,10 @@ pub(crate) async fn create(
     if closed {
         return Ok(reply(
             "denied",
-            vec!["Die Karte ist geschlossen: Nichts davon ist erlaubt.".into()],
+            vec![match app.card_closed_by_message(&me) {
+                true => crate::CLOSED_BY_MESSAGE.into(),
+                false => "Die Karte ist geschlossen: Nichts davon ist erlaubt.".into(),
+            }],
         ));
     }
     decided_reply(&app, id, skipped)

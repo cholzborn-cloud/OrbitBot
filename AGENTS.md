@@ -51,32 +51,26 @@ The maintainer wants thorough work, every time.
   which files, what changes, which edge cases, how each step is checked. No vague
   steps like "fix the UI".
 - **Prove the goal works.** "Done" means the goal the maintainer gave works cleanly
-  in the real app or on the live VPS, not only that the code compiles or the tests
+  in the real app or on a running server, not only that the code compiles or the tests
   pass. Run it, use it like the maintainer would, check the edge cases, and show the
   proof (command output, screenshot). If something could not be verified, say so
   plainly.
 
-## Keep everything current, without asking
+## Keep your change complete
 
-The maintainer wants every change finished everywhere, without follow-up questions.
+- Before starting and before finishing, run `git status` and `git stash list`. Commit only the files
+  you changed yourself, and never files that hold credentials or runtime data.
+- A change is finished when the code, the tests, the documentation and the
+  [changelog](docs/CHANGELOG.md) say the same.
+- Work on a branch and open a pull request as described in
+  [CONTRIBUTING.md](.github/CONTRIBUTING.md). Do not push to `main`, publish or deploy to any server
+  unless the person you work for asks for it.
+- Ask before spending money, deleting data for good or changing anything outside this repository.
 
-- Before starting and before finishing, run `git status` and `git stash list`. Treat
-  uncommitted or unpushed work as the current state: commit it and take it along, so
-  nothing is rolled back. Only skip files that hold credentials or runtime data, and say so.
-  Never apply a stash that is older than the last commit; that would roll work back.
-- After every change: commit, `git pull --rebase`, push to GitHub `main`, and update the
-  live VPS (deploy, restart services) so local, GitHub and VPS match.
-- Do everything you can do yourself: run commands, restart the VPS or its services,
-  deploy, run checks. Do not hand these steps to the maintainer.
-- Only ask before spending money, deleting data for good, publishing outside this repo,
-  or when a merge conflict has no obvious fix.
+## Talking to the person you work for
 
-## Talking to the maintainer
-
-- Keep every answer as short as possible.
-- Explain in plain language, as if the maintainer has no technical background.
-  No jargon; if a technical term is needed, explain it in one short sentence.
-- Always say exactly what is done and what the next concrete step is, in numbered steps.
+- Keep answers short and in plain language. Explain a technical term in one short sentence.
+- Say exactly what is done, what is still open or unchecked and what the next concrete step is.
 - Prefer short sentences and lists over long paragraphs.
 
 ## Skills

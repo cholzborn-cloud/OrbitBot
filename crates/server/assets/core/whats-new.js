@@ -6,13 +6,13 @@ import { lang, t } from './i18n.js';
 import { svg } from './icons.js';
 
 export const RELEASE = {
-  version: '0.5.12', date: '2026-12-23',
+  version: '0.5.12', date: '2026-12-25',
   notes: [
-    [t('Direkt auf deinem Mac', 'Directly on your Mac'), t('OrbitBot läuft jetzt auch ohne Server und ohne 30 GB Speicher. Jeder Orbi bleibt in seinem eigenen Bereich.', 'OrbitBot now also runs without a server and without 30 GB of storage. Each Orbi stays in its own area.')],
-    [t('Claude: Konto oder API-Schlüssel', 'Claude: account or API key'), t('Beide Wege stehen gleich nebeneinander. Mit dem Konto kümmert sich Claude Code selbst um die Anmeldung.', 'Both ways are side by side. With the account, Claude Code looks after the login itself.')],
-    [t('Orbis bleiben in ihrem Computer', 'Orbis stay in their computer'), t('MCP-Server, die einen Befehl auf dem Server starten, richtest nur noch du ein.', 'Only you add MCP servers that start a command on the server.')],
-    [t('Karten ohne Prüfziffer', 'Cards without the security code'), t('Die Prüfziffer gibst du bei jeder Zahlung neu ein. Gespeichert wird sie nicht.', 'You type in the security code at every payment. It is not saved.')],
-    [t('Einrichten bleibt nicht mehr stehen', 'The setup no longer gets stuck'), t('Voller Speicher, belegter Port oder ein Neustart: OrbitBot sagt, was los ist, oder macht weiter.', 'Full storage, a port in use or a restart: OrbitBot says what is wrong or goes on.')],
+    [t('Direkt auf deinem Mac', 'Directly on your Mac'), t('OrbitBot läuft auch ohne Server und ohne 30 GB Speicher. Jeder Orbi bleibt in seinem eigenen Bereich.', 'OrbitBot also runs without a server and without 30 GB of storage. Each Orbi stays in its own area.')],
+    [t('Routinen nur, wenn es etwas Neues gibt', 'Routines only when there is news'), t('Sag „nur wenn sich etwas ändert“, dann bleibt der Chat sonst still. Dein Orbi kann auch erst kurz nachsehen, ob es etwas gibt.', 'Say “only when something changes” and the chat stays quiet otherwise. Your Orbi can also take a quick look first.')],
+    [t('Nachhaken statt Check-ins', 'Follow-ups instead of check-ins'), t('Statt alle zwei Stunden meldet sich dein Haupt-Orbi nur, wenn etwas offen ist oder bald ansteht. Höchstens viermal am Tag, nie nachts.', 'Instead of every two hours, your main Orbi writes only when something is open or coming up. Four times a day at most, never at night.')],
+    [t('Routinen mit Helfern', 'Routines with helpers'), t('Eine Routine kann ein eigenes KI-Modell nutzen und ihr Ergebnis an andere Orbis weitergeben.', 'A routine can use its own AI model and hand its result on to other Orbis.')],
+    [t('Gedächtnis wird aufgeräumt', 'A tidier memory'), t('Nachts geht vorsichtig weg, was direkt doppelt dasteht oder im Arbeitslog erledigt ist. 30 Tage lang holst du es unter „Aussortiert“ zurück.', 'At night, lines doubled in a row and finished work-log steps are carefully removed. For 30 days you can bring them back under “Removed”.')],
   ],
 };
 /** "22. Dezember 2026" */

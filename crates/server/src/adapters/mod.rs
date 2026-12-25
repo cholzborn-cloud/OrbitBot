@@ -33,7 +33,8 @@ pub enum AgentEvent {
     Limit {
         retry_at: Option<i64>,
     },
-    /// Token and cost figures the harness reported; a run may send several.
+    /// Token and cost figures the harness reported; a run may send several. What
+    /// `Adapter::running_totals` names counts the whole session so far, the rest only this run.
     Usage {
         input: Option<i64>,
         output: Option<i64>,
@@ -61,6 +62,13 @@ pub struct RunInput {
     pub on_mac: bool,
 }
 
+/// The figures a harness reports for the whole session so far, not for the run alone.
+#[derive(Clone, Copy, Default)]
+pub struct RunningTotals {
+    pub tokens: bool,
+    pub cost: bool,
+}
+
 pub trait Adapter: Send {
     fn bin(&self) -> &'static str;
     /// Writes adapter-local configuration on the computer before the harness starts.
@@ -78,6 +86,16 @@ pub trait Adapter: Send {
         pc: &Computer,
         home: Option<&std::path::Path>,
     ) -> Result<Vec<ModelOption>, String>;
+    /// Whether a session keeps the system prompt it started with: a later one never reaches the
+    /// model, so what the user changed since has to come with the turn.
+    fn keeps_first_system_prompt(&self) -> bool {
+        false
+    }
+
+    /// Which figures of `AgentEvent::Usage` go on counting when a session is resumed.
+    fn running_totals(&self) -> RunningTotals {
+        RunningTotals::default()
+    }
     /// Whether the harness has a fast mode that `RunInput::fast` switches on.
     fn fast(&self) -> bool {
         false
@@ -443,12 +461,17 @@ pub fn failure(message: impl Into<String>) -> AgentEvent {
 pub fn limit_retry_at(message: &str, now: chrono::DateTime<chrono::Local>) -> Option<Option<i64>> {
     use chrono::Duration;
     let lower = message.to_lowercase();
+    // No limit that passes: waiting would never end.
+    if crate::errors::out_of_credit(&lower) {
+        return None;
+    }
     let limit = [
         "usage limit",
         "rate limit",
         "rate_limit",
         "ratelimit",
         "hit your limit",
+        "out of usage credits",
         "weekly limit",
         "limit reached",
         "quota",
@@ -544,7 +567,8 @@ fn hit_your_limit(lower: &str) -> bool {
 
 /// The moment the words after "at"/"resets" name, up to the end of that sentence: a clock time
 /// and optionally a date ("dec 4", "5th dec", "2026"), a weekday and "UTC"/"GMT". A time alone
-/// is its next occurrence, a weekday its next one. None = no moment in these words;
+/// is its next occurrence, a weekday its next one; one that has just passed is a minute from now.
+/// None = no moment in these words;
 /// Some(None) = a moment that is not believable as a reset (see below), so retry with backoff.
 fn reset_moment(
     words: &[&str],
@@ -650,6 +674,22 @@ fn reset_moment(
     } else {
         now.date_naive()
     };
+    // The next moment on `today + ahead` or a `period` (in days) later. A provider names only the
+    // minute, so the limit can last some seconds longer: one that has just passed (also last
+    // evening's "11:59 PM") is still this one, not the one a day or a week later.
+    let next = |ahead: i64, period: i64| {
+        let this = resolve(today + Duration::days(ahead))?;
+        let before = resolve(today + Duration::days(ahead - period));
+        let just_passed =
+            |t: chrono::DateTime<chrono::Local>| t <= now && now - t <= Duration::minutes(2);
+        if just_passed(this) || before.is_some_and(just_passed) {
+            Some(now + Duration::minutes(1))
+        } else if this <= now {
+            resolve(today + Duration::days(ahead + period))
+        } else {
+            Some(this)
+        }
+    };
     // Day arithmetic is on the date, never on a local DateTime: that would shift across DST.
     let when = if let (Some(month), Some(day)) = (month, day) {
         let on = |y| NaiveDate::from_ymd_opt(y, month, day).and_then(resolve);
@@ -674,19 +714,9 @@ fn reset_moment(
         }
     } else if let Some(weekday) = weekday {
         let ahead = (weekday + 7 - today.weekday().num_days_from_monday()) % 7;
-        let this = resolve(today + Duration::days(i64::from(ahead)))?;
-        if this <= now {
-            resolve(today + Duration::days(i64::from(ahead) + 7))
-        } else {
-            Some(this)
-        }
+        next(i64::from(ahead), 7)
     } else {
-        let this = resolve(today)?;
-        if this <= now {
-            resolve(today + Duration::days(1))
-        } else {
-            Some(this)
-        }
+        next(0, 1)
     };
     Some(when)
 }
@@ -978,7 +1008,7 @@ mod tests {
                 .unwrap()
                 .timestamp_millis()
         };
-        let cases: [(&str, Option<Option<i64>>); 31] = [
+        let cases: [(&str, Option<Option<i64>>); 40] = [
             // Claude Code names the limit between "your" and "limit" (live, 2026-12-10).
             (
                 "You've hit your 5-hour limit · resets 9:50pm (Europe/Berlin)",
@@ -989,6 +1019,24 @@ mod tests {
                 Some(Some(at(3, 0, 1))),
             ),
             ("You have hit your head on the door", None),
+            // The extra credits of a Claude account (2.1.347): only with their end they are a pause.
+            (
+                "You're out of usage credits · resets 3:36pm (Europe/Berlin)",
+                Some(Some(at(15, 36, 0))),
+            ),
+            (
+                "You're out of usage credits · /usage-credits to buy more",
+                None,
+            ),
+            ("You've hit your monthly spend limit", None),
+            (
+                "API Error: Usage credits required for 1M context · turn on usage credits at https://claude.ai/settings/usage (they take effect in a new session), or use --model to switch to standard context",
+                None,
+            ),
+            (
+                "You hit your spend cap set in your workspace. Increase your spend cap to continue.",
+                None,
+            ),
             // Weekly limits name the day (now is Monday, 30 Nov 2026, 14:00).
             (
                 "Weekly limit reached ∙ resets Dec 4, 3pm (Europe/Berlin)",
@@ -1079,7 +1127,14 @@ mod tests {
                 "RESOURCE_EXHAUSTED: Quota exceeded for quota metric",
                 Some(None),
             ),
-            // Not limits: the context window ends, the task fails.
+            (
+                "You exceeded your current quota, please check your plan and billing details. Please retry in 32s",
+                Some(Some(in_ms(32_000))),
+            ),
+            // Not limits: the context window ends, the task fails, the credit is used up.
+            ("Quota exceeded. Check your plan and billing details.", None),
+            ("429 Too Many Requests: insufficient_quota", None),
+            ("Credit balance is too low", None),
             ("context window limit reached", None),
             ("Prompt is too long", None),
             ("Invalid API key", None),
@@ -1092,6 +1147,38 @@ mod tests {
             failure("Claude AI usage limit reached|1764511200"),
             AgentEvent::Limit { retry_at: Some(_) }
         ));
+    }
+
+    #[test]
+    fn a_reset_minute_that_has_just_passed_is_not_the_next_day_or_week() {
+        use chrono::{Duration, TimeZone};
+        let at = |d, h, mi, s| {
+            chrono::Local
+                .with_ymd_and_hms(2026, 11, d, h, mi, s)
+                .unwrap()
+        };
+        // 30 Nov 2026 is a Monday.
+        for (message, now) in [
+            ("try again at 8:47 PM.", at(23, 20, 47, 6)),
+            ("try again at 8:47 PM.", at(23, 20, 48, 30)),
+            ("try again at 11:59 PM.", at(24, 0, 0, 10)),
+            ("resets Mon 10am", at(30, 10, 0, 6)),
+            ("resets Sun 11:59 PM", at(30, 0, 0, 10)),
+        ] {
+            let text = format!("You've hit your usage limit · {message}");
+            let when = limit_retry_at(&text, now).unwrap().unwrap();
+            let wait = Duration::milliseconds(when - now.timestamp_millis());
+            assert!(
+                wait > Duration::zero() && wait <= Duration::minutes(2),
+                "{message} at {now}: {wait}"
+            );
+        }
+        // Longer ago it is the next one.
+        let now = at(23, 14, 0, 0);
+        assert_eq!(
+            limit_retry_at("You've hit your limit · resets 13:45", now),
+            Some(Some(at(24, 13, 45, 0).timestamp_millis()))
+        );
     }
 
     #[test]

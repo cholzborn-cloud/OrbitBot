@@ -149,44 +149,38 @@ impl App {
             .count()
     }
 
-    /// Each waiter leaves the list; it gets one event unless the user wrote since or the wait is
-    /// too old. The event waives no approval (ADR 16): it is no message of the user.
+    /// Each waiter gets one event unless the user wrote since or the wait is too old, and leaves the
+    /// list. One whose event could not be saved (a full disk) stays for the next try. The event
+    /// waives no approval (ADR 16): it is no message of the user.
     pub(super) fn wake_mac_waiters(self: &Arc<Self>, now: i64) {
-        let waiters = {
-            let mut waiting = lock(&self.mac_waiters);
-            for id in waiting.keys() {
-                self.db
-                    .set_meta(&format!("mac_wait:{id}"), "null")
-                    .report("clear Mac wait");
-            }
-            std::mem::take(&mut *waiting)
-        };
+        let waiters: Vec<(String, MacWait)> = lock(&self.mac_waiters)
+            .iter()
+            .map(|(id, wait)| (id.clone(), *wait))
+            .collect();
         for (bot_id, wait) in waiters {
+            let mut wake = None;
             let user_wrote = self.user_wrote_since(&bot_id, wait.since);
             if !user_wrote
                 && now - wait.since <= MAX_WAIT_MS
                 && self.mac_wakes(&bot_id, wait.order) < MAX_WAKES
             {
-                let text = crate::prompt::turn("event", "", WAKE, &crate::prompt::now_de());
                 let mut card = wait.order.map(|id| json!({ "continues": id }));
                 if wait.unseen {
                     card.get_or_insert_with(|| json!({}))["mayBeSilent"] = json!(true);
                 }
-                if let Some(event) = self
+                wake = self
                     .db
-                    .add_message(
-                        &bot_id,
-                        "event",
-                        &text,
-                        card.as_ref(),
-                        false,
-                        Some("queued"),
-                    )
-                    .report("queue the wake-up after the Mac is back")
-                {
-                    self.push_message(&event);
-                    self.enqueue_at(event, false);
+                    .add_message(&bot_id, "event", WAKE, card.as_ref(), false, Some("queued"))
+                    .report("queue the wake-up after the Mac is back");
+                if wake.is_none() {
+                    continue;
                 }
+            }
+            // Before its turn can start and wait for the Mac again.
+            self.forget_mac_wait_if(&bot_id, Some(wait.since));
+            if let Some(event) = wake {
+                self.push_message(&event);
+                self.enqueue_at(event, false);
             }
             self.reconcile_mission_hold(&bot_id);
         }
@@ -285,5 +279,41 @@ mod tests {
         assert!(!lock(&app.mac_waiters).contains_key("ben"));
         assert!(app.forget_mac_wait_if("ava", Some(fresh.since)));
         assert_eq!(app.db.meta("mac_wait:ava").as_deref(), Some("null"));
+    }
+
+    #[test]
+    fn a_wake_up_that_cannot_be_saved_is_tried_again() {
+        for table in ["messages", "meta"] {
+            let app = super::super::test_app();
+            let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+            app.hold_drain(&ava.id);
+            let now = crate::db::now();
+            let wait = MacWait {
+                order: None,
+                since: now,
+                unseen: false,
+            };
+            app.store_mac_wait(&ava.id, wait);
+            let wakes = || {
+                app.db
+                    .messages_page(&ava.id, None, 100, Some(WAKE))
+                    .iter()
+                    .filter(|m| m.role == "event")
+                    .count()
+            };
+            app.db.break_inserts(table);
+            app.wake_mac_waiters(now);
+            assert_eq!(wakes(), 0);
+            assert!(app.waits_for_mac(&ava.id), "{table}: the wait is lost");
+            let kept = app.db.meta(&format!("mac_wait:{}", ava.id));
+            assert!(kept.is_some_and(|m| m != "null"), "{table}");
+            app.db
+                .conn()
+                .execute_batch(&format!("DROP TRIGGER broken_{table}"))
+                .unwrap();
+            app.wake_mac_waiters(now);
+            assert_eq!(wakes(), 1, "{table}");
+            assert!(!app.waits_for_mac(&ava.id));
+        }
     }
 }

@@ -449,6 +449,25 @@ test('Plugins: Composio setup stays on the same page and is never a plugin', asy
   expect(errors).toEqual([]);
 });
 
+test('a plugin category with nothing on the first page goes on to the next one', async ({ page }) => {
+  await page.goto('/');
+  await page.route(url => url.pathname === '/api/setup/composio', route => route.fulfill(json({ configured: true, valid: true })));
+  await page.route(url => url.pathname === '/api/plugins', route => {
+    const query = new URL(route.request().url()).searchParams, music = query.get('category') === 'Musik', late = query.get('cursor') === 'two';
+    const app = (slug, name) => ({ slug, name, description: name, categories: [] });
+    return route.fulfill(json({ composioConfigured: true, categories: ['Musik'], nextCursor: late ? null : 'two', plugins: music ? (late ? [app('spotify', 'Spotify')] : []) : [app('gmail', 'Gmail')] }));
+  });
+  await settings(page, 'plugins');
+  const content = page.locator('.st-content');
+  await content.getByRole('radio', { name: 'Musik' }).click();
+  await expect(content.getByText('Bisher ist nichts Passendes dabei.')).toBeVisible();
+  await expect(content).not.toContainText('gibt es noch keine Plugins');
+  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/plugins-category.png` });
+  await content.getByRole('button', { name: 'Mehr laden' }).click();
+  await expect(content.getByText('Spotify', { exact: true }).first()).toBeVisible();
+  await expect(content.getByRole('button', { name: 'Mehr laden' })).toHaveCount(0);
+});
+
 test('Plugins are for every Orbi: no Orbi picker on the list, no Orbi switches on the detail page', async ({ page }) => {
   const errors = await start(page);
   await page.route(url => url.pathname === '/api/setup/composio', route => route.fulfill(json({ configured: true, valid: true })));

@@ -451,7 +451,7 @@ fn only_if_still_hides_message() {
     poll(&server, id);
     wait_for("the run to end", Duration::from_secs(30), || {
         let runs = server.get(&format!("/api/routines/{id}/runs")).body;
-        (runs[0]["status"] == "skipped").then_some(())
+        (runs[0]["status"] == "quiet").then_some(())
     });
     server.wait_idle(&bot);
     assert!(
@@ -737,7 +737,7 @@ fn a_silent_say_in_a_mail_run_is_no_bubble_and_the_run_is_skipped() {
     });
     server.wait_idle(&bot);
     let runs = server.get(&format!("/api/routines/{id}/runs")).body;
-    assert_eq!(runs[0]["status"], "skipped", "{runs}");
+    assert_eq!(runs[0]["status"], "quiet", "{runs}");
     assert_eq!(events(&server, id)[0]["outcome"], "still");
     let says = server.control(&format!("{bot}.says"));
     assert!(says.starts_with("0|"), "the say was accepted: {says}");
@@ -997,7 +997,7 @@ fn a_queued_still_run_is_skipped_although_an_earlier_run_posted_after_its_line()
     });
     server.wait_idle(&bot);
     assert_eq!(status(a), "done");
-    assert_eq!(status(b), "skipped", "A's answer is not part of B's turn");
+    assert_eq!(status(b), "quiet", "A's answer is not part of B's turn");
     assert_eq!(events(&server, b)[0]["outcome"], "still");
     assert_eq!(
         routine_messages(&server, &bot).len(),
@@ -1083,4 +1083,23 @@ fn a_failing_catch_up_keeps_the_mails_the_poll_already_has() {
         .filter(|m| m["card"]["title"] == "Ältere Mails übersprungen")
         .count();
     assert_eq!(said, 1, "the older mails may have been skipped");
+}
+
+#[test]
+fn after_an_outage_newsletters_do_not_push_out_the_mail_the_routine_waits_for() {
+    let (server, fake) = start();
+    let bot = server.primary()["id"].as_str().unwrap().to_string();
+    let mut trigger = gmail_trigger();
+    trigger["from"] = json!(["chef@example.com"]);
+    let routine = make_routine(&server, &bot, trigger, "Lies die Post");
+    let id = routine["id"].as_str().unwrap();
+    fake.lock().unwrap().mode = "down".into();
+    assert_eq!(poll(&server, id)["status"], "error_upstream");
+    let chef = gmail_mail("chef1", "t1", "chef@example.com", "Wichtig", "Bitte heute");
+    fake.lock().unwrap().inbox.push(("gmail".into(), chef));
+    newsletters(&fake, 8);
+    fake.lock().unwrap().mode = String::new();
+    let polled = poll(&server, id);
+    assert_eq!(polled["started"], 1, "{polled}");
+    assert_eq!(polled["skipped"], json!({"filtered": 8}), "{polled}");
 }

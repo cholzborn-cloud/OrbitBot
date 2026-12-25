@@ -50,7 +50,7 @@ Thumbs.db
 # Step 7 proof screenshots (local only)
 /tests/web/gallery/shots/
 
-# Comments typed into the card gallery (tests/web/gallery/alle.html)
+# Comments typed into a local card gallery
 /tests/web/gallery/alle-kommentare.json
 
 # The server copy the e2e checks of a worktree run (CONTRIBUTING, step 8)

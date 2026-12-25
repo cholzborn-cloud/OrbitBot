@@ -1,11 +1,13 @@
 //! The shared skill library: one Markdown file per skill in `DATA_DIR/skills`, with the
 //! description in a small front matter. Every Orbi sees names and descriptions in its
-//! prompt and loads a body with `botctl skill <name>`.
+//! prompt and loads a body with `botctl skill <name>`. `name` is the short name for files and
+//! commands; `title` is the name as the user typed it, when there is one.
 
 use std::path::Path;
 
 pub struct Skill {
     pub name: String,
+    pub title: Option<String>,
     pub description: String,
     pub body: String,
 }
@@ -18,24 +20,64 @@ pub fn valid_name(name: &str) -> bool {
         && !name.starts_with('-')
 }
 
+/// The short name of a typed one, as the app's editor builds it (`skills.js`).
+pub fn slug(title: &str) -> String {
+    let mut out = String::new();
+    for c in title.to_lowercase().chars() {
+        match c {
+            'a'..='z' | '0'..='9' => out.push(c),
+            'ä' => out.push_str("ae"),
+            'ö' => out.push_str("oe"),
+            'ü' => out.push_str("ue"),
+            'ß' => out.push_str("ss"),
+            'à' | 'á' | 'â' | 'ã' | 'å' => out.push('a'),
+            'è' | 'é' | 'ê' | 'ë' => out.push('e'),
+            'ì' | 'í' | 'î' | 'ï' => out.push('i'),
+            'ò' | 'ó' | 'ô' | 'õ' => out.push('o'),
+            'ù' | 'ú' | 'û' => out.push('u'),
+            'ç' => out.push('c'),
+            'ñ' => out.push('n'),
+            _ if !out.is_empty() && !out.ends_with('-') => out.push('-'),
+            _ => {}
+        }
+    }
+    out.truncate(40);
+    out.trim_end_matches('-').to_string()
+}
+
+/// The words of `message` that make up the short name `name`, as the user wrote them
+/// ("Packliste schreiben" for "packliste-schreiben").
+pub fn title_in(message: &str, name: &str) -> Option<String> {
+    let words: Vec<&str> = message.split_whitespace().collect();
+    (1..=6).find_map(|length| {
+        words.windows(length).find_map(|run| {
+            let text = run.join(" ");
+            let text = text.trim_matches(|c: char| !c.is_alphanumeric());
+            if slug(text) != name || text.chars().count() > 60 {
+                return None;
+            }
+            let mut chars = text.chars();
+            let first = chars.next()?;
+            Some(first.to_uppercase().chain(chars).collect())
+        })
+    })
+}
+
 fn parse(name: &str, text: &str) -> Skill {
     let text = text.replace("\r\n", "\n");
-    let (description, body) = text
+    let (head, body) = text
         .strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n"))
-        .map(|(head, body)| {
-            let description = head
-                .lines()
-                .find_map(|l| l.strip_prefix("description:"))
-                .unwrap_or_default()
-                .trim()
-                .to_string();
-            (description, body)
-        })
-        .unwrap_or((String::new(), text.as_str()));
+        .unwrap_or(("", text.as_str()));
+    let field = |key: &str| {
+        head.lines()
+            .find_map(|l| l.strip_prefix(key))
+            .map(str::trim)
+    };
     Skill {
         name: name.into(),
-        description,
+        title: field("title:").filter(|t| !t.is_empty()).map(String::from),
+        description: field("description:").unwrap_or_default().into(),
         body: body.trim().into(),
     }
 }
@@ -71,8 +113,15 @@ pub fn list(dir: &Path) -> Vec<Skill> {
 pub fn save(dir: &Path, skill: &Skill) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let description = skill.description.replace('\n', " ");
+    // A save without a title (a taught skill, an older client) keeps the one the user typed.
+    let title = skill
+        .title
+        .clone()
+        .or_else(|| load(dir, &skill.name)?.title)
+        .map(|t| t.replace(char::is_control, " "));
+    let title = title.map_or(String::new(), |t| format!("title: {}\n", t.trim()));
     let text = format!(
-        "---\ndescription: {description}\n---\n{}\n",
+        "---\n{title}description: {description}\n---\n{}\n",
         skill.body.trim()
     );
     let temp = dir.join(format!(".{}.tmp", skill.name));
@@ -103,12 +152,38 @@ mod tests {
     }
 
     #[test]
+    fn the_typed_title_stays_until_a_new_one_is_sent() {
+        let dir = temp_dir("title");
+        let mut skill = Skill {
+            name: "pruefung-fuer-aerzte".into(),
+            title: Some("Prüfung für Ärzte:\nÜberblick & Co".into()),
+            description: "d".into(),
+            body: "b".into(),
+        };
+        let loaded = || load(&dir, "pruefung-fuer-aerzte").unwrap();
+        save(&dir, &skill).unwrap();
+        assert_eq!(loaded().title.unwrap(), "Prüfung für Ärzte: Überblick & Co");
+        skill.title = None;
+        skill.body = "neu".into();
+        save(&dir, &skill).unwrap();
+        assert_eq!(loaded().title.unwrap(), "Prüfung für Ärzte: Überblick & Co");
+        assert_eq!(loaded().body, "neu");
+        assert!(
+            parse("old", "---\ndescription: x\n---\ny\n")
+                .title
+                .is_none()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn saves_lists_and_loads() {
         let dir = std::env::temp_dir().join(format!("orbitbot-skills-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(list(&dir).is_empty());
         let skill = Skill {
             name: "pdf-bauen".into(),
+            title: None,
             description: "PDF aus Markdown\nbauen".into(),
             body: "1. pandoc nutzen".into(),
         };
@@ -180,6 +255,7 @@ mod tests {
         let dir = temp_dir("save");
         let mut skill = Skill {
             name: "x".into(),
+            title: None,
             description: "d".into(),
             body: "eins".into(),
         };

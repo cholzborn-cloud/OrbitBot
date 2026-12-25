@@ -295,7 +295,7 @@ test('only-if mismatch → no bubble @step7', async ({ request }) => {
   endRun();
   await expect(async () => {
     const [run] = await (await request.get(`/api/routines/${routine.id}/runs`)).json();
-    expect(run.status).toBe('skipped');
+    expect(run.status).toBe('quiet');
   }).toPass({ timeout: 15000 });
   const visible = (await messages(request)).filter(m => !m.cardAnswer && (m.role === 'bot' || m.role === 'routine'));
   expect(visible.filter(m => m.text?.includes('STILL') || m.card?.text?.includes('Newsletter'))).toEqual([]);
@@ -303,7 +303,7 @@ test('only-if mismatch → no bubble @step7', async ({ request }) => {
   expect(seen.outcome).toBe('still');
 });
 
-test('only-if mismatch through botctl say STILL → no bubble, run skipped @step7', async ({ request }) => {
+test('only-if mismatch through botctl say STILL → no bubble, run quiet @step7', async ({ request }) => {
   const routine = await mailRoutine(request, { onlyIf: 'es geht um Geld' });
   await fake('/__inbox', { id: 'm_news2', from: 'news@example.com', subject: 'Angebote', body: 'Neue Angebote', date: later() });
   // A real Orbi answers with `botctl say`; its closing text is something else.
@@ -314,7 +314,7 @@ test('only-if mismatch through botctl say STILL → no bubble, run skipped @step
   await idle(request);
   await expect(async () => {
     const [run] = await (await request.get(`/api/routines/${routine.id}/runs`)).json();
-    expect(run.status).toBe('skipped');
+    expect(run.status).toBe('quiet');
   }).toPass({ timeout: 15000 });
   const visible = (await messages(request)).filter(m => !m.cardAnswer && (m.role === 'bot' || m.role === 'routine'));
   expect(visible.filter(m => m.text?.includes('STILL') || m.card?.text?.includes('Angebote'))).toEqual([]);

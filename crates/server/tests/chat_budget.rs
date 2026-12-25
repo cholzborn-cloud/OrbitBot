@@ -10,6 +10,12 @@ use rusqlite::Connection;
 use serde_json::Value;
 use std::time::Duration;
 
+/// What `botctl say --final` prints.
+const FINAL: &str = "0|Gesendet. Das Ergebnis steht im Chat. Ist damit alles erledigt, beende den Turn ohne weiteren Text, auch wenn du aufgefordert wirst, dich zu melden.";
+
+/// What it prints when the text took the place of another answer.
+const REPLACED: &str = "0|Gesendet. Das hat deine vorige Antwort ersetzt, sie ist nicht mehr im Chat. Fehlt jetzt etwas daraus, schick alles zusammen noch einmal mit `botctl say --final`. Das Ergebnis steht im Chat. Ist damit alles erledigt, beende den Turn ohne weiteren Text, auch wenn du aufgefordert wirst, dich zu melden.";
+
 fn id(bot: &Value) -> String {
     bot["id"].as_str().unwrap().to_string()
 }
@@ -122,7 +128,7 @@ fn final_in_fifth_call_arrives_uncapped() {
     let log = says(&server, &a);
     assert!(log[2].starts_with("0|Nicht gesendet:"), "{log:?}");
     assert!(log[3].starts_with("0|Nicht gesendet:"), "{log:?}");
-    assert_eq!(log[4], "0|Gesendet.", "{log:?}");
+    assert_eq!(log[4], FINAL, "{log:?}");
     assert_eq!(kinds(&server, &a), ["interim", "interim", "final"]);
     // The final answer was there: the held text is not posted on top of it.
     assert_eq!(bubbles(&server, &a).len(), 3);
@@ -270,7 +276,7 @@ fn second_final_replaces_one_bubble() {
     );
     settle(&server, &a);
     let log = says(&server, &a);
-    assert_eq!(log, ["0|Gesendet.", "0|Gesendet."], "{log:?}");
+    assert_eq!(log, [FINAL, REPLACED], "{log:?}");
     let all: Vec<Value> = server
         .messages(&a)
         .into_iter()
@@ -292,7 +298,7 @@ fn second_final_replaces_quietly_without_a_correction_line() {
     );
     settle(&server, &a);
     let log = says(&server, &a);
-    assert_eq!(log, ["0|Gesendet.", "0|Gesendet."], "{log:?}");
+    assert_eq!(log, [FINAL, REPLACED], "{log:?}");
     let shown = bubbles(&server, &a);
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0].0, "Die Farbe ist Rot.");
@@ -342,7 +348,7 @@ fn a_long_answer_without_headings_is_accepted() {
     server.send_text(&a, "job:saylongfin:silent");
     settle(&server, &a);
     let log = says(&server, &a);
-    assert_eq!(log, ["0|Gesendet.", "0|Gesendet."], "{log:?}");
+    assert_eq!(log, [FINAL, FINAL], "{log:?}");
     assert_eq!(bubbles(&server, &a).len(), 1);
 }
 
@@ -362,7 +368,7 @@ fn unfinished_answer_queues_one_text_check() {
     assert_eq!(check.matches("\n---\n").count(), 1, "{check}");
     let log = says(&server, &a);
     assert!(log[0].contains("noch offen"), "{log:?}");
-    assert_eq!(log[1], "0|Gesendet.", "{log:?}");
+    assert_eq!(log[1], FINAL, "{log:?}");
     // One event, never a user message: it waives nothing (ADR 16), and the user sees no bubble.
     let card: String = db(&server)
         .query_row(

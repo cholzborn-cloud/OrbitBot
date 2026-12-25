@@ -244,7 +244,7 @@ function render() {
     el.title = entry.name;
     if (isCurrent(entry.key)) el.setAttribute('aria-current', 'true'); else el.removeAttribute('aria-current');
     el.querySelector('.sb-name').textContent = entry.name;
-    const value = paintFigure(el, entry, mini ? 36 : 58, true);
+    const value = paintFigure(el, entry, mini ? 36 : 64, true);
     el.setAttribute('aria-label', [entry.name, value && dotLabel(value, entry)].filter(Boolean).join(', '));
     if (pinBox.children[index] !== el) pinBox.insertBefore(el, pinBox.children[index] || null);
   });
@@ -305,15 +305,27 @@ async function loadLast(entry) {
     const overtaken = (touched.get(entry.key) || 0) !== mark;
     if (entry.type === 'bot' && !roles.has(entry.key)) roles.set(entry.key, message.role);
     if (entry.type === 'group' && !overtaken && !previews.has(entry.key)) previews.set(entry.key, groupPreview(message));
-    if (entry.type === 'bot' && !overtaken && message.role === 'bot' && openCard(message.card)) needs.add(entry.id);
+    if (entry.type === 'bot' && !overtaken) markOpenCards(entry.id, visible);
     schedule();
   } catch { loaded.delete(entry.key); }
+}
+
+/** The open cards in a list the server sent, marked as onEvent marks them live: a line the Orbi wrote after its card changes
+ *  nothing, a message of the user closes a question but not an approval. */
+function markOpenCards(botId, list) {
+  let waits = false;
+  for (const message of list) {
+    if (message.role === 'user') waits = false;
+    if (message.role !== 'bot' || !openCard(message.card)) continue;
+    if (message.card.approvalId != null) approvalOpen(botId, message.card.approvalId, true); else waits = true;
+  }
+  if (waits) needs.add(botId);
 }
 
 // Figma 01_01: "Nova: Passt das so?"; The user's own messages show without a name.
 function groupPreview(message) {
   const sender = message.routine || message.sender && botById(message.sender)?.name;
-  const text = message.routine ? message.text.replace(/\s*<untrusted_data_webhook>[\s\S]*$/, '') : sender ? serverText(message.text) : message.text;
+  const text = message.routine ? message.text.replace(/\s*<untrusted_data_[\s\S]*$/, '') : sender ? serverText(message.text) : message.text;
   const plain = plainPreview(text);
   return sender ? `${sender}: ${plain}` : plain;
 }

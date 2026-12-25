@@ -94,8 +94,16 @@ test('every card form is recognised, with its total and its one pay button', asy
     const fields = seen.flatMap(look => look.fields).map(f => `${f.key}${f.select ? ' list' : ''}${f.format && f.key === 'expiry' ? ` ${f.format}` : ''}`);
     expect(fields.sort(), shape).toEqual([...want].sort());
     const main = seen.find(look => look.top);
-    expect({ total: main.total?.replace(/[^\d,.]/g, '').replace('.', ','), submit: main.submit, unclear: main.unclear, threeDs: main.threeDs, captcha: main.captcha }, shape)
-      .toEqual({ total: '12,90', submit: true, unclear: false, threeDs: false, captcha: false });
+    expect({ total: main.total?.replace(/[^\d,.]/g, '').replace('.', ','), currency: main.currency, submit: main.submit, unclear: main.unclear, threeDs: main.threeDs, captcha: main.captcha }, shape)
+      .toEqual({ total: '12,90', currency: '€', submit: true, unclear: false, threeDs: false, captcha: false });
+  }
+});
+
+test('the total comes with its currency, before or after the number', async ({ page }) => {
+  await page.goto(`${lab.site}/kasse/plain`);
+  for (const [text, currency] of [['Gesamtsumme: CHF 12.90', 'CHF'], ['Gesamtsumme: 12,90 CHF', 'CHF'], ['Order total: $12.90', '$'], ['Gesamtsumme: 12,90', null]]) {
+    await page.evaluate(line => { document.body.innerHTML = `<p>${line}</p><button>Jetzt bezahlen</button>`; }, text);
+    expect(await ask(page.mainFrame(), 'orbitForms.pay()'), text).toMatchObject({ currency });
   }
 });
 

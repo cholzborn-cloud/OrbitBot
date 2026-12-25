@@ -121,14 +121,14 @@ async function clearChat(type, id) {
   if (!target) return;
   // Like every other permanent delete: ask first (the menu item is red, too).
   if (!await question({ title: t(`Chat mit ${target.name} leeren?`, `Clear the chat with ${target.name}?`), text: t(`Alle Nachrichten in diesem Chat werden gelöscht. ${type === 'group' ? 'Die Gruppe und ihre Orbis bleiben.' : `${target.name} selbst, die Routinen und ${can('liveScreen') ? 'der Arbeitsrechner' : 'die Dateien'} bleiben.`} Das lässt sich nicht rückgängig machen.`, `All messages in this chat will be deleted. ${type === 'group' ? 'The group and its Orbis stay.' : `${target.name} itself, the routines and the ${can('liveScreen') ? 'work computer' : 'files'} stay.`} This can't be undone.`), confirm: t('Leeren', 'Clear') })) return;
-  await api(`${type === 'group' ? 'groups' : 'bots'}/${id}/messages`, 'DELETE');
-  window.dispatchEvent(new CustomEvent('orbit:messages-cleared', { detail: { chatType: type, chatId: id } }));
+  const { kept } = await api(`${type === 'group' ? 'groups' : 'bots'}/${id}/messages`, 'DELETE');
+  window.dispatchEvent(new CustomEvent('orbit:messages-cleared', { detail: { chatType: type, chatId: id, kept } }));
   toast(t('Chat geleert', 'Chat cleared'));
 }
 
 const joinNames = names => names.map(name => t(`„${name}“`, `“${name}”`)).join(', ').replace(/, ([^,]*)$/, t(' und $1', ' and $1'));
 /** What deleting an Orbi removes: its chat, routines (cascade) and computer files (cleanup_bot), and its place in every group. */
-function botDeleteText(bot) {
+function botDeleteText(bot, orders = []) {
   const groups = store.get().groups.filter(group => group.members.includes(bot.id));
   const left = group => group.members.length - 1; // members left after this Orbi goes
   const empty = groups.filter(group => left(group) < 1), single = groups.filter(group => left(group) === 1);
@@ -139,7 +139,15 @@ function botDeleteText(bot) {
   if (empty.length) text += empty.length === 1 ? t(` Die Gruppe ${joinNames([empty[0].name])} ist danach leer.`, ` The group ${joinNames([empty[0].name])} will be empty afterwards.`) : t(` Die Gruppen ${joinNames(empty.map(group => group.name))} sind danach leer.`, ` The groups ${joinNames(empty.map(group => group.name))} will be empty afterwards.`);
   if (single.length) text += single.length === 1 ? t(` Die Gruppe ${joinNames([single[0].name])} hat danach nur noch ein Mitglied.`, ` The group ${joinNames([single[0].name])} will have only one member left.`) : t(` Die Gruppen ${joinNames(single.map(group => group.name))} haben danach nur noch ein Mitglied.`, ` The groups ${joinNames(single.map(group => group.name))} will have only one member left.`);
   // The server keeps no primary Orbi once it is gone (db.delete_bot only removes the row).
-  if (bot.primary) text += t(' Danach hast du keinen Koordinator. Wähle einen neuen unter Bearbeiten.', ' After that you have no coordinator. Pick a new one under Edit.');
+  if (bot.primary && store.get().bots.length > 1) text += t(' Danach hast du keinen Koordinator. Wähle einen neuen unter Bearbeiten.', ' After that you have no coordinator. Pick a new one under Edit.');
+  // Their history goes with the Orbi (orders cascade), also while the money may still move.
+  const open = orders.filter(order => ['approved', 'paying', 'waiting_3ds', 'unknown'].includes(order.status));
+  if (open.length) {
+    const shops = joinNames([...new Set(open.map(order => order.shop || order.origin))]);
+    text += open.length === 1
+      ? t(` Achtung: Die Bestellung bei ${shops} ist noch offen oder unklar. Sie verschwindet hier mit, auch wenn das Geld abgeht. Prüf danach Bank oder Bestellmail.`, ` Careful: the order at ${shops} is still open or unclear. It disappears here too, even if the money is taken. Check your bank or the order mail afterwards.`)
+      : t(` Achtung: ${open.length} Bestellungen (${shops}) sind noch offen oder unklar. Sie verschwinden hier mit, auch wenn das Geld abgeht. Prüf danach Bank oder Bestellmails.`, ` Careful: ${open.length} orders (${shops}) are still open or unclear. They disappear here too, even if the money is taken. Check your bank or the order mails afterwards.`);
+  }
   return `${text} ${t('Das lässt sich nicht rückgängig machen.', "This can't be undone.")}`;
 }
 
@@ -149,13 +157,15 @@ export async function deleteTarget(type, id, fromEditor = false) {
   if (!target) return;
   closeMenus();
   const group = type === 'group', name = target.name;
+  // A list that cannot be read never stands in the way of deleting.
+  const orders = group ? [] : await api(`bots/${id}/orders`, 'GET', undefined, true).catch(() => []);
   const yes = await question(group ? {
     title: t(`${name} löschen?`, `Delete ${name}?`),
     text: t(`${fromEditor ? 'Die Gruppe und ihr Chat werden entfernt.' : `Die Gruppe ${name} und ihr Chat werden entfernt.`} Die Orbis bleiben. Das lässt sich nicht rückgängig machen.`, `${fromEditor ? 'The group and its chat will be removed.' : `The group ${name} and its chat will be removed.`} The Orbis stay. This can't be undone.`),
     confirm: t('Löschen', 'Delete'),
   } : {
     title: t(`${name} löschen?`, `Delete ${name}?`),
-    text: botDeleteText(target),
+    text: botDeleteText(target, orders),
     confirm: t('Löschen', 'Delete'),
   });
   if (!yes) return false;
@@ -172,7 +182,7 @@ async function computerAction(bot, kind, fromDialog = false) {
   const name = bot.name;
   // One text and one button style per action; only the dialog's title differs between the two entry points.
   const options = wipe
-    ? { title: fromDialog ? t('Arbeitsrechner löschen?', 'Delete the work computer?') : t(`Arbeitsrechner von ${name} löschen?`, `Delete ${name}'s work computer?`), text: t(`Der Arbeitsrechner von ${name} wird mit allen Dateien darauf entfernt. ${name} bekommt bei Bedarf einen neuen. Das lässt sich nicht rückgängig machen.`, `${name}'s work computer will be removed with all the files on it. ${name} gets a new one when needed. This can't be undone.`), confirm: t('Löschen', 'Delete') }
+    ? { title: fromDialog ? t('Arbeitsrechner löschen?', 'Delete the work computer?') : t(`Arbeitsrechner von ${name} löschen?`, `Delete ${name}'s work computer?`), text: t(`Der Arbeitsrechner von ${name} wird mit allen Dateien darauf entfernt. Der Chat und die Dateien aus euren Chats bleiben. ${name} bekommt bei Bedarf einen neuen. Das lässt sich nicht rückgängig machen.`, `${name}'s work computer will be removed with all the files on it. The chat and the files from your chats stay. ${name} gets a new one when needed. This can't be undone.`), confirm: t('Löschen', 'Delete') }
     : { title: fromDialog ? t('Arbeitsrechner zurücksetzen?', 'Reset the work computer?') : t(`Arbeitsrechner von ${name} zurücksetzen?`, `Reset ${name}'s work computer?`), text: t(`Der Arbeitsrechner von ${name} geht zurück auf den Anfangszustand. Programme darauf gehen verloren, Dateien und der Chat bleiben.`, `${name}'s work computer goes back to its initial state. Programs on it are lost; files and the chat stay.`), confirm: t('Zurücksetzen', 'Reset') };
   closeMenus();
   if (!await question({ ...options, wide: fromDialog })) return false;
@@ -331,7 +341,7 @@ const suggestName = () => {
 
 /** The program of a new Orbi: the server's default if it is signed in, else the first usable one, else the default. */
 async function pickHarness(fallback) {
-  const auth = await loadAuth();
+  const auth = await loadAuth() || {};
   const usable = id => auth[id]?.state === 'ok' || auth[id]?.via === 'key';
   return usable(fallback) ? fallback : HARNESS_ORDER.find(usable) || fallback;
 }
@@ -650,7 +660,11 @@ function setNotesOpen(open) {
   (open ? $('#orbNotesBack') : $('#orbNotesOpen'))?.focus({ preventScroll: true });
 }
 
-function selectPanelTab(tab) {
+// The memory is read when it comes into view and when its Orbi has finished working (then it may have noted something), not
+// with every change of the store.
+let memoryOf = null, memoryWorked = false;
+/** `redraw`: the panel is only drawn again, nobody opened or changed a tab. */
+function selectPanelTab(tab, redraw = false) {
   if ($('.right').classList.contains('group-panel')) { $$('.right .pane').forEach(pane => { pane.hidden = pane.dataset.p !== 'group'; }); return; }
   const [target, anchor] = PANEL_ALIAS[tab] || [tab];
   const valid = PANES.includes(target) ? target : 'activity';
@@ -664,7 +678,8 @@ function selectPanelTab(tab) {
   if (valid === 'bibliothek') { if (filePanel?.id !== bot.id) loadFiles(bot.id); }
   else {
     closeFiles();
-    loadMemory(bot.id);
+    if (!redraw || memoryOf !== bot.id || memoryWorked && !bot.working) loadMemory(bot.id);
+    memoryOf = bot.id; memoryWorked = !!bot.working;
     if (scrollTarget === '#orbNotes') { scrollTarget = null; setNotesOpen(true); }
     if (scrollTarget) { const el = $(scrollTarget); scrollTarget = null; requestAnimationFrame(() => el?.scrollIntoView({ block: 'start' })); }
   }
@@ -699,10 +714,10 @@ function renderGroupPanel(group) {
   closeFiles();
   const right = $('.right');
   right.classList.add('group-panel');
-  panelBotId = null;
+  panelBotId = memoryOf = null;
   const avatar = $('#orbisPanelAvatar'), members = group.members.map(botById).filter(Boolean);
   const look = `${group.id}|${members.map(bot => JSON.stringify(lookOf(bot))).join()}|${dark()}`;
-  if (avatar.dataset.look !== look) { avatar.dataset.look = look; avatar.innerHTML = groupFigure(96, group); mountAll(avatar); }
+  if (avatar.dataset.look !== look) { avatar.dataset.look = look; avatar.innerHTML = groupFigure(72, group); mountAll(avatar); }
   $$('.right [data-curname]').forEach(el => { el.textContent = group.name; });
   $('#editAv').setAttribute('aria-label', t('Gruppe bearbeiten', 'Edit group')); $('#editAv').title = t('Gruppe bearbeiten', 'Edit group');
   $('#orbisGroupList').innerHTML = members.map(bot => `<div class="row oo-group-row">${orbOf(bot, 28)}<span class="oo-row-text"><b>${esc(bot.name)}</b><small>${esc(bot.job || (bot.primary ? t('Koordinator', 'Coordinator') : 'Orbi'))}</small></span></div>`).join('');
@@ -720,7 +735,7 @@ function renderPanel() {
   if (!nav.get().panel) setNotesOpen(false);
   if (panelBotId !== bot.id) { panelBotId = bot.id; setNotesOpen(false); }
   const avatar = $('#orbisPanelAvatar'), look = `${JSON.stringify(lookOf(bot))}|${dark()}`;
-  if (avatar.dataset.look !== look) { avatar.dataset.look = look; avatar.innerHTML = orbOf(bot, 96, 'data-state="blick" data-follow'); mountAll(avatar); }
+  if (avatar.dataset.look !== look) { avatar.dataset.look = look; avatar.innerHTML = orbOf(bot, 72, 'data-state="blick" data-follow'); mountAll(avatar); }
   $$('.right [data-curname]').forEach(el => { el.textContent = bot.name; });
   renderMac();
   renderBrowser();
@@ -728,7 +743,7 @@ function renderPanel() {
   $('#orbisComputerSummary').textContent = bot.working ? t('Arbeitet', 'Working') : t('Bereit', 'Ready');
   $('#orbisComputerCard').title = t(`${computerName()}: Bildschirm ansehen`, `${computerName()}: view screen`);
   $('#orbisComputerDot').className = `oo-dot ${bot.working ? 'ok' : 'off'}`;
-  if (nav.get().panel) selectPanelTab(nav.get().panel);
+  if (nav.get().panel) selectPanelTab(nav.get().panel, true); else memoryOf = null;
 }
 
 /** Straight on the Mac the Orbi has a browser but no screen: one line says whether it is there. */
@@ -854,6 +869,7 @@ async function loadMemory(id) {
     $('#orbMemoryNote').textContent = entries.length ? t(`Das hat sich ${name} gemerkt.${shared} ${name} pflegt dieses Gedächtnis selbst.`, `This is what ${name} remembers.${shared} ${name} looks after this memory itself.`) : t(`${name} hat sich noch nichts gemerkt. Sag zum Beispiel: Merk dir, dass ich vegetarisch esse.`, `${name} has not remembered anything yet. Say, for example: Remember that I eat vegetarian.`);
   } catch {
     if (seq !== memorySequence) return;
+    memoryOf = null; // read again with the next change
     $('#orbMemory').innerHTML = '';
     $('#orbMemoryNote').textContent = t('Das Gedächtnis konnte nicht geladen werden.', 'The memory could not be loaded.');
   }
@@ -962,6 +978,11 @@ function askScreenAuth(session, types) {
 }
 
 let computerCtl = null, computerWorked = false;
+/** Hands the control back for a window that is closed. A failure is said: the Orbi stays paused until the user lets it go on. */
+async function giveBack(id) {
+  try { await api(`bots/${id}/takeover`, 'POST', { on: false }, true); putBot({ id, takeover: false }); }
+  catch (error) { toast(germanError(error), true); }
+}
 function buildComputer() {
   computerCtl = modal({
     title: t('Arbeitsrechner', 'Work computer'), className: 'free oo-computer-dialog',
@@ -975,15 +996,20 @@ function buildComputer() {
       computerCtl = null;
       closeScreen();
       // Closing the window must not leave the Orbi paused in takeover: give the control back.
-      if (taken(bot)) api(`bots/${bot.id}/takeover`, 'POST', { on: false }, true).then(() => putBot({ id: bot.id, takeover: false })).catch(() => {});
+      if (taken(bot)) giveBack(bot.id);
     },
     onOpen: layer => {
       layer.id = 'orbisComputer';
       $('#takeoverBtn').onclick = async () => {
         const bot = botById(computerBotId);
         if (!bot) return;
-        try { await api(`bots/${bot.id}/takeover`, 'POST', { on: true }); putBot({ id: bot.id, takeover: true }); renderComputer(); if (rfb) rfb.focus(); else wakeScreen(); }
-        catch (error) { toast(germanError(error), true); }
+        try {
+          await api(`bots/${bot.id}/takeover`, 'POST', { on: true });
+          putBot({ id: bot.id, takeover: true });
+          // Closed (or on to another Orbi) before the answer came: nobody is steering this one.
+          if (!computerCtl || computerBotId !== bot.id) { await giveBack(bot.id); return; }
+          renderComputer(); if (rfb) rfb.focus(); else wakeScreen();
+        } catch (error) { toast(germanError(error), true); }
       };
       $('#finishTakeover').onclick = async () => {
         const bot = botById(computerBotId);
@@ -1064,17 +1090,24 @@ export function initOrbis() {
     }
   });
   document.addEventListener('keydown', event => {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'n' && !document.querySelector('.ob')) { event.preventDefault(); openEditor(null); }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'n' && !document.querySelector('.ob')) {
+      event.preventDefault();
+      if (!document.querySelector('.modal.open')) openEditor(null); // an open dialog keeps what was typed into it
+    }
   }, true);
   const press = (selector, action) => $(selector).addEventListener('click', event => { event.preventDefault(); action(); });
   const editHere = () => (currentBot() ? openEditor(currentBot()) : currentGroup() && openGroupEditor(currentGroup()));
   press('#editAv', editHere);
   press('#orbisGroupEdit', editHere);
-  press('#closeRight', () => nav.setPanel(null));
+  press('#closeRight', () => {
+    const held = document.activeElement === $('#closeRight');
+    nav.setPanel(null);
+    if (held) $('#pill').focus({ preventScroll: true }); // back to the button that opens it
+  });
   window.addEventListener('orbit:open-orbi-editor', event => openEditor(event.detail?.botId ? botById(event.detail.botId) : null, event.detail?.tab));
   window.addEventListener('orbit:open-group-editor', event => openGroupEditor(event.detail?.groupId ? groupById(event.detail.groupId) : null, event.detail?.botId));
   window.addEventListener('orbit:theme', () => renderPanel());
-  window.addEventListener('orbit:resync', () => { loadFiles(panelBotId); wakeScreen(); });
+  window.addEventListener('orbit:resync', () => { memoryOf = null; loadFiles(panelBotId); if (nav.get().panel) renderPanel(); wakeScreen(); });
   window.addEventListener('online', () => wakeScreen());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeScreen(); });
   // After a sleep the old line may look alive for minutes and show a still picture.

@@ -8,7 +8,7 @@
 // as custom properties by hydrate() right after the HTML is in the page.
 // ask() opens a summary of a booking with a field for a wish; every other request is sent at once. Only the pay card approves
 // payment (ADR 31). Both go only to the chat the card was used in (chatOf), never to one opened meanwhile.
-import { curve, esc, loadingRing, modal, ms, reducedMotion } from './ui.js';
+import { composing, curve, esc, loadingRing, modal, ms, reducedMotion } from './ui.js';
 import { toast } from './app.js';
 import { speak, t } from './i18n.js';
 import { svg } from './icons.js';
@@ -153,7 +153,7 @@ export function ask({ title, body, wish = '', total = '', button, text, wire: ow
       error.textContent = result === 'moved' ? moved() : failed();
     },
   }, host);
-  ctl.card.querySelector('.blk-ask__wish input')?.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); ctl.card.querySelector('[data-act="send"]').click(); } });
+  ctl.card.querySelector('.blk-ask__wish input')?.addEventListener('keydown', event => { if (event.key === 'Enter' && !composing(event)) { event.preventDefault(); ctl.card.querySelector('[data-act="send"]').click(); } });
   own?.(ctl.card);
   return ctl;
 }

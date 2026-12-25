@@ -65,6 +65,16 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The files a shell item sends along.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Files {
+    pub names: String,
+    /// What stands in them, as on the card of a single command.
+    pub shown: String,
+    /// Name and digest of each, as they were when the card came.
+    pub digests: Value,
+}
+
 /// One action exactly as a route will run it. What the card says about it comes from here and
 /// from the server's own risk check, never from a description of the Orbi.
 pub enum Action<'a> {
@@ -79,16 +89,29 @@ pub enum Action<'a> {
         cwd: Option<&'a str>,
     },
     /// A file copied to this path on the Mac.
-    Push { path: &'a str },
+    /// A shell command that sends files along: the row names them and shows what stands in them.
+    Upload {
+        command: &'a str,
+        cwd: Option<&'a str>,
+        files: &'a Files,
+    },
+    Push {
+        path: &'a str,
+    },
     Plugin {
         tool: &'a str,
         account: Option<&'a str>,
         arguments: &'a Value,
     },
     /// The finished draft of the server (`outbound::Draft`), `delivery` included.
-    Send { draft: &'a Value },
+    Send {
+        draft: &'a Value,
+    },
     /// A step with no call of its own; the text is the Orbi's.
-    Approve { reason: RiskReason, text: &'a str },
+    Approve {
+        reason: RiskReason,
+        text: &'a str,
+    },
 }
 
 /// Outer whitespace and a leading `# warum:` / `# why:` line say nothing about what runs.
@@ -205,11 +228,24 @@ fn plugin_target(arguments: &Value) -> Option<String> {
     (named && line.chars().count() <= MAX_TARGET).then_some(line)
 }
 
+impl<'a> Action<'a> {
+    pub fn shell(command: &'a str, cwd: Option<&'a str>, files: Option<&'a Files>) -> Self {
+        match files {
+            Some(files) => Action::Upload {
+                command,
+                cwd,
+                files,
+            },
+            None => Action::Shell { command, cwd },
+        }
+    }
+}
+
 impl Action<'_> {
     pub fn kind(&self) -> &'static str {
         match self {
             Action::Mac { .. } => "mac",
-            Action::Shell { .. } => "shell",
+            Action::Shell { .. } | Action::Upload { .. } => "shell",
             Action::Push { .. } => "push",
             Action::Plugin { .. } => "plugin",
             Action::Send { .. } => "send",
@@ -224,6 +260,12 @@ impl Action<'_> {
             Action::Mac { command, cwd: at } | Action::Shell { command, cwd: at } => {
                 json!([self.kind(), bare(command), cwd(at)])
             }
+            // A file that changed after the yes is another action.
+            Action::Upload {
+                command,
+                cwd: at,
+                files,
+            } => json!([self.kind(), bare(command), cwd(at), files.digests]),
             Action::Push { path } => json!([self.kind(), path]),
             Action::Plugin {
                 tool,
@@ -241,7 +283,7 @@ impl Action<'_> {
         let named = |cwd: &Option<&str>| cwd.filter(|c| !c.is_empty()).map(str::to_owned);
         match self {
             Action::Mac { cwd, .. } => named(cwd).or_else(|| Some("~".into())),
-            Action::Shell { cwd, .. } => named(cwd),
+            Action::Shell { cwd, .. } | Action::Upload { cwd, .. } => named(cwd),
             Action::Push { path } => (!path.starts_with(['/', '~'])).then(|| "~".into()),
             _ => None,
         }
@@ -260,6 +302,7 @@ impl Action<'_> {
                 let target = plugin_target(arguments).ok_or(BatchError::Alone)?;
                 format!("{said}: {} ({target})", tool_words(tool))
             }
+            Action::Upload { files, .. } => format!("{said} (Datei: {})", files.names),
             _ => said.to_owned(),
         })
     }
@@ -269,6 +312,9 @@ impl Action<'_> {
         match self {
             Action::Mac { command, .. } | Action::Shell { command, .. } => {
                 command.trim().to_owned()
+            }
+            Action::Upload { command, files, .. } => {
+                format!("{}\n\n{}", command.trim(), files.shown)
             }
             Action::Push { path } => (*path).to_owned(),
             Action::Plugin {
@@ -305,7 +351,9 @@ impl Action<'_> {
             return Err(BatchError::Alone);
         }
         let hidden = match self {
-            Action::Mac { command, cwd } | Action::Shell { command, cwd } => {
+            Action::Mac { command, cwd }
+            | Action::Shell { command, cwd }
+            | Action::Upload { command, cwd, .. } => {
                 let deletes = risk_reasons(risk).contains(&RiskReason::Delete);
                 match exact_command(command, deletes) {
                     Err(NotExact::Hidden) => true,
@@ -414,7 +462,7 @@ pub struct NewBatch<'a> {
 pub enum BatchError {
     Count,
     Money,
-    /// Screen actions, unreadable commands, logins, sends with files: each asks on its own.
+    /// Screen actions, unreadable commands, logins, files the card cannot show: each asks alone.
     Alone,
     NotExact,
     Hidden,
@@ -451,7 +499,7 @@ impl std::fmt::Display for BatchError {
             Self::Count => "A batch holds 1 to 10 items and at most 10 questions",
             Self::Money => "Money is never part of a batch; ask for it on its own",
             Self::Alone => {
-                "This action is asked for on its own (screen, login, unreadable command, files)"
+                "Diese Handlung kommt nicht auf die Sammelkarte (Bildschirm, Anmeldung, unlesbarer Befehl, Zugangsdaten oder eine Datei, die sich nicht zeigen lässt). Lass sie weg und führ sie einzeln aus, dann kommt ihre eigene Karte. Frag die übrigen noch einmal zusammen an."
             }
             Self::NotExact => {
                 "Give the exact command: no variables, no $(…) or backticks, no wildcards when deleting"
@@ -579,6 +627,12 @@ impl Db {
     pub fn batch_digest(&self, action: &Action) -> DbResult<String> {
         let key = key_in(&self.conn())?;
         Ok(mac_hex(&key, &canonical(&action.content())))
+    }
+
+    /// Keyed digest of what an open card asks about, so a stored one holds no value in the clear.
+    pub fn action_digest(&self, action: &Value) -> DbResult<String> {
+        let key = key_in(&self.conn())?;
+        Ok(mac_hex(&key, &canonical(action)))
     }
 
     /// Checks every item and stores the card's rows. `mask` hides vault values in what is shown.
@@ -729,7 +783,7 @@ impl Db {
                     if item.waived_by.is_some() { "waived" } else { "pending" },
                     item.waived_by,
                     item.waived_by.map(|_| at),
-                    item.action.folder().map(|folder| mask(&folder)),
+                    item.action.folder().map(|folder| crate::runner::shown_path(&mask(&folder))),
                     item.account.map(mask),
                 ],
             )?;
@@ -1000,6 +1054,19 @@ impl Db {
         Ok(items)
     }
 
+    /// The positions of the allowed items that are only words (`approve`): no command, plugin
+    /// call or send is bound to them.
+    pub fn batch_worded_items(&self, approval_id: i64) -> DbResult<Vec<i64>> {
+        let c = self.conn();
+        let items = c
+            .prepare(
+                "SELECT position FROM approval_items WHERE approval_id = ?1 AND action = 'approve' AND status IN ('allowed', 'used') ORDER BY position",
+            )?
+            .query_map([approval_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(items)
+    }
+
     /// The `[event]` message that brings a late decision: its turn belongs to the card.
     pub fn set_batch_event(&self, approval_id: i64, message_id: i64) -> DbResult<()> {
         self.conn().execute(
@@ -1049,6 +1116,20 @@ impl Db {
     pub fn refresh_batch_card(&self, approval_id: i64, card: &mut Value) -> DbResult<()> {
         let questions = card["questions"].as_array().cloned().unwrap_or_default();
         if let Some(mut fresh) = self.batch_card(approval_id, &questions)? {
+            // What was decided reads as decided: a later message ends the yes, not the answer.
+            for item in fresh["items"].as_array_mut().into_iter().flatten() {
+                let before = card["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|old| old["n"] == item["n"]);
+                if let Some(old) = before.filter(|old| {
+                    item["status"] == "ended"
+                        && matches!(old["status"].as_str(), Some("allowed" | "denied"))
+                }) {
+                    item["status"] = old["status"].clone();
+                }
+            }
             // Fields added around the card (name of the Orbi, …) stay.
             if let (Some(old), Some(new)) = (card.as_object_mut(), fresh.as_object_mut()) {
                 old.append(new);

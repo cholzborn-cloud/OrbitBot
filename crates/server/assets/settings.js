@@ -8,7 +8,7 @@ import { switchHtml } from './core/cell-switch.js';
 import { hydrateSegment, segmentHtml } from './core/segment.js';
 import { formatNumber } from './core/number-value.js';
 import { brandLogo, svg } from './core/icons.js';
-import { lang, languageReloading, pickLanguage, t } from './core/i18n.js';
+import { lang, languageChoice, languageReloading, t } from './core/i18n.js';
 import { COUNTRIES, SECRET_FIELDS, SECRET_PLACEHOLDERS, VAULT_KIND_FIELDS, cardExpired, countryCode, secretLabel, vaultFieldError, vaultSummary } from './core/secret-fields.js';
 import { logoHtml as brandLogoHtml } from './core/brand-logos.js';
 import { mountAll } from './core/orbi.js';
@@ -126,7 +126,7 @@ function applyServerSettings(value) {
 async function updateSettings(patch, message = t('Gespeichert', 'Saved')) {
   const saved = await saveSettings(patch, true); // a failure shows as the band under the page title
   currentSettings = saved;
-  if (languageReloading()) return saved; // the page reloads in the new language once the pill has glided there: no repaint, no toast in the old one
+  if (languageReloading()) return saved; // the page reloads in the new language: no repaint, no toast in the old one
   if (root?.classList.contains('open')) render();
   if (message) toast(message);
   return saved;
@@ -503,13 +503,21 @@ function renderGeneral() {
       + listRow({ title: t('Beim Anmelden öffnen', 'Open at login'), text: t('OrbitBot startet, sobald du deinen Mac einschaltest.', 'OrbitBot starts as soon as you turn on your Mac.'), end: toggleSwitch('native.openAtLogin', cache.native.openAtLogin, t('Beim Anmelden öffnen', 'Open at login')) })
     : '';
   return section('OrbitBot', card(
-    mac + listRow({ title: t('Sprache', 'Language'), text: t('Deine Orbis antworten in der Sprache, in der du schreibst.', 'Your Orbis reply in the language you write in.'), end: pills('language', [['de', 'Deutsch'], ['en', 'English']], currentSettings.language || lang, 92, t('Sprache', 'Language')) })
+    mac + listRow({ title: t('Sprache', 'Language'), text: t('Deine Orbis antworten in der Sprache, in der du schreibst.', 'Your Orbis reply in the language you write in.'), end: dropdownHtml({
+      id: 'settingsLanguage', label: t('Sprache', 'Language'), search: t('Sprache suchen', 'Search languages'),
+      options: [
+        ['system', t('System befolgen', 'Follow system')],
+        { value: 'de', label: t('Deutsch', 'German'), search: t('German', 'Deutsch') },
+        { value: 'en', label: t('Englisch', 'English'), search: t('English', 'Englisch') },
+      ],
+      value: languageChoice(),
+    }) })
     + server + versionRow(),
   ), 'app')
     + section(t('Benachrichtigungen', 'Notifications'), card(
       listRow({ title: t('Wenn ein Orbi fertig ist', 'When an Orbi is done'), end: toggleSwitch('notify.done', done, t('Wenn ein Orbi fertig ist', 'When an Orbi is done')) })
       + listRow({ title: t('Wenn ein Orbi dich braucht', 'When an Orbi needs you'), text: t('Bei Rückfragen und Freigaben.', 'For questions and approvals.'), end: toggleSwitch('notify.needs', n.enabled && n.approval, t('Wenn ein Orbi dich braucht', 'When an Orbi needs you')) })
-      + listRow({ title: t('Proaktiv', 'Proactive'), text: t('Dein Koordinator meldet sich von selbst, wenn es etwas Wichtiges gibt.', 'Your coordinator gets in touch on its own when something important comes up.'), end: toggleSwitch('checkin.enabled', checkin?.enabled, t('Proaktiv', 'Proactive'), !checkin) })
+      + listRow({ title: t('Proaktiv', 'Proactive'), text: t('Dein Koordinator erinnert dich, wenn etwas offen ist oder bald ansteht. Dafür schaut er auch in verbundene Apps wie Kalender und Mail, ändert dort aber nichts. Höchstens viermal am Tag, zwischen 8 und 21 Uhr. Jedes Mal kostet etwas von deinem Limit.', 'Your coordinator reminds you when something is open or coming up. For that it also looks into connected apps like calendar and mail, but changes nothing there. Four times a day at most, between 8 am and 9 pm. Each time uses a little of your limit.'), end: toggleSwitch('checkin.enabled', checkin?.enabled, t('Proaktiv', 'Proactive'), !checkin) })
       + listRow({ title: t('Ton', 'Sound'), text: t('Wenn ein Orbi dir schreibt.', 'When an Orbi writes to you.'), end: toggleSwitch('sound', currentSettings.sound, t('Ton', 'Sound')) }),
     ), 'notifications')
     + section('', card(listRow({ title: t('Einstellungen zurücksetzen', 'Reset settings'), text: RESET_TEXT, end: button(t('Zurücksetzen', 'Reset'), 'data-action="reset-settings"', 'danger quiet') })), 'reset');
@@ -547,7 +555,65 @@ function renderKnowledge() {
   const memories = bots().map(bot => `<button type="button" class="st-row" data-memory-bot="${esc(bot.id)}">${orbOf(bot, 32)}<span class="st-text"><b>${esc(bot.name)}</b></span>${svg('chevr', 16)}</button>`).join('');
   const summary = bots().length ? section(t('Zusammenfassung', 'Summary'), card(summaryRow()), 'summary') : '';
   return summary + brainSection()
-    + section(t('Gedächtnis', 'Memory'), `<p class="st-hint-text">${t('Was sich jeder Orbi aus euren Gesprächen gemerkt hat.', 'What each Orbi remembers from your conversations.')}</p>${card(memories || listRow({ title: t('Noch keine Orbis', 'No Orbis yet') }))}`, 'memory');
+    + section(t('Gedächtnis', 'Memory'), `<p class="st-hint-text">${t('Was sich jeder Orbi aus euren Gesprächen gemerkt hat.', 'What each Orbi remembers from your conversations.')}</p>${card(memories || listRow({ title: t('Noch keine Orbis', 'No Orbis yet') }))}${upkeepCard()}`, 'memory');
+}
+
+/** The nightly upkeep (ADR 41): on unless switched off, and what it removed comes back from here. */
+function upkeepCard() {
+  const title = t('Automatisch aufräumen', 'Tidy automatically');
+  const row = listRow({ icon: 'sparkle', title, text: t('Nachts fliegt raus, was direkt hintereinander doppelt dasteht, und aus dem Arbeitslog ein erledigter Zwischenschritt. Alles andere bleibt, wie es ist. Welche Schritte erledigt sind, entscheidet ein kleines Modell von Claude oder Codex.', 'At night, a line that stands twice in a row is removed, and finished steps from the work log. Everything else stays as it is. A small Claude or Codex model decides which steps are finished.'), end: toggleSwitch('memoryCare', currentSettings?.memoryCare !== false, title) });
+  const trash = `<button type="button" class="st-row" data-action="memory-trash">${svg('trash', 16)}<span class="st-text"><b>${t('Aussortiert', 'Removed')}</b><small>${t('Du kannst alles 30 Tage lang zurückholen oder gleich löschen.', 'You can bring everything back for 30 days, or delete it right away.')}</small></span>${svg('chevr', 16)}</button>`;
+  return card(row + trash);
+}
+
+const trashReason = reason => reason === 'duplicate' ? t('Doppelt', 'Doubled') : t('Erledigt', 'Done');
+const plainEntry = text => String(text || '').replace(/^\s*(?:[-*+]|\d+\.)\s+/, '');
+
+/** What the upkeep removed, newest first, each with "Zurückholen". */
+function openMemoryTrash() {
+  const dialog = modal({ title: t('Aussortiert', 'Removed'), className: 'st-memory st-trash', body: '<div class="st-memory-body" data-trash-body></div>', foot: `<button type="button" class="btn primary" data-close>${t('Fertig', 'Done')}</button>` });
+  const box = dialog.card.querySelector('[data-trash-body]');
+  const show = ({ entries }) => {
+    const day = 24 * 60 * 60 * 1000;
+    const rows = (entries || []).map(entry => {
+      const days = Math.max(1, Math.ceil((entry.expiresAt - Date.now()) / day));
+      const whose = entry.bot ? entry.name || t('Orbi', 'Orbi') : t('Über dich', 'About you');
+      return listRow({
+        title: plainEntry(entry.text),
+        text: [
+          `${whose} · ${trashReason(entry.reason)} · ${days === 1 ? t('noch 1 Tag', '1 day left') : t(`noch ${days} Tage`, `${days} days left`)}`,
+          entry.replacement && entry.replacement !== entry.text ? t(`Dafür steht jetzt: ${plainEntry(entry.replacement)}`, `Now it says: ${plainEntry(entry.replacement)}`) : '',
+        ],
+        end: button(t('Zurückholen', 'Bring back'), `data-restore="${entry.id}"`, 'small')
+          + button(t('Löschen', 'Delete'), `data-forget="${entry.id}"`, 'small danger quiet'),
+      });
+    }).join('');
+    box.innerHTML = rows ? card(rows) : `<p class="st-hint-text" role="status">${t('Noch nichts aussortiert.', 'Nothing has been removed yet.')}</p>`;
+  };
+  const failed = error => toast(germanError(error, t('Das hat nicht geklappt. Versuch es noch einmal.', 'That did not work. Try again.')), true);
+  const load = async () => {
+    box.innerHTML = `<p class="st-load" role="status">${loadingRing()}${t('Wird geladen …', 'Loading …')}</p>`;
+    try { show(await ask('memory/trash')); }
+    catch (error) { box.innerHTML = `<p class="st-hint-text" role="alert">${esc(germanError(error, t('Die Liste konnte nicht geladen werden.', 'The list could not be loaded.')))}</p>`; }
+  };
+  dialog.card.addEventListener('click', async event => {
+    const forget = event.target.closest('[data-forget]');
+    if (forget && !forget.disabled) {
+      forget.disabled = true;
+      if (!await confirmDialog({ title: t('Endgültig löschen?', 'Delete for good?'), text: t('Dieser Eintrag lässt sich danach nicht mehr zurückholen.', 'You cannot bring this entry back afterwards.'), confirm: t('Löschen', 'Delete'), danger: true })) { forget.disabled = false; return; }
+      try { show(await ask(`memory/trash/${forget.dataset.forget}`, 'DELETE')); }
+      catch (error) { forget.disabled = false; failed(error); }
+      return;
+    }
+    const restore = event.target.closest('[data-restore]');
+    if (!restore || restore.disabled) return;
+    restore.disabled = true;
+    try {
+      show(await ask(`memory/trash/${restore.dataset.restore}/restore`, 'POST', {}));
+      toast(t('Zurückgeholt', 'Brought back'));
+    } catch (error) { restore.disabled = false; failed(error); if (error?.code === 'memory_entry_gone') await load(); }
+  });
+  load();
 }
 
 // ---------------------------------------------------------------- Wissen: one Orbi's memory, and a summary of all
@@ -978,7 +1044,7 @@ function thisMacSection() {
 
 function renderSkills() {
   if (!cache.skills) return `<p class="st-load" role="status">${loadingRing()}${t('Skills werden geladen …', 'Loading skills …')}</p>`;
-  const rows = cache.skills.map(skill => `<button type="button" class="st-row" data-skill="${esc(skill.name)}"><span class="st-text"><b>${esc(skillTitle(skill.name))}</b>${skill.description ? `<small>${esc(skill.description)}</small>` : ''}</span><span class="st-end">${svg('chevr', 16)}</span></button>`).join('');
+  const rows = cache.skills.map(skill => `<button type="button" class="st-row" data-skill="${esc(skill.name)}"><span class="st-text"><b>${esc(skillTitle(skill))}</b>${skill.description ? `<small>${esc(skill.description)}</small>` : ''}</span><span class="st-end">${svg('chevr', 16)}</span></button>`).join('');
   return section('', cache.skills.length ? card(rows)
       : card(listRow({ icon: 'list', title: t('Noch keine Skills', 'No skills yet'), text: t('Mit „Skill hinzufügen“ schreibst du eine Anleitung, die alle Orbis nutzen können.', 'With “Add skill” you write instructions that all Orbis can use.'), end: button(t('Skill hinzufügen', 'Add skill'), 'data-action="skill-add"', 'primary') })), 'skills');
 }
@@ -1194,8 +1260,11 @@ async function onClick(event) {
   const toggleButton = event.target.closest('[data-toggle]');
   if (toggleButton) {
     const value = toggleButton.matches('input[role="switch"]') ? toggleButton.checked : toggleButton.getAttribute('aria-checked') !== 'true';
-    toggleButton.disabled = true;
+    // Not `disabled`: that would drop the keyboard focus before the repaint can keep it.
+    if (toggleButton.dataset.saving) { event.preventDefault(); return; }
+    toggleButton.dataset.saving = 'true';
     try { await saveToggle(toggleButton.dataset.toggle, value); } catch (error) { if (root.classList.contains('open')) render(); throw error; }
+    finally { delete toggleButton.dataset.saving; }
     return;
   }
   const appIcon = event.target.closest('[data-app-icon]');
@@ -1221,6 +1290,7 @@ async function onClick(event) {
     area.dispatchEvent(new Event('input', { bubbles: true }));
     area.focus();
   } else if (action === 'memory-summary') await createSummary();
+  else if (action === 'memory-trash') openMemoryTrash();
   else if (action === 'memory-summary-last') { if (summaryState?.last) openSummaryResult(summaryState.last); }
   else if (action === 'open-vault') openVault();
   else if (action === 'open-providers') openSettings('programs');
@@ -1239,7 +1309,7 @@ async function onClick(event) {
     speechBusy = true;
     render();
     try {
-      await ask('speech/install', 'DELETE');
+      await ask('speech/install', 'DELETE').catch(speechFailed(t('Das Entfernen hat nicht geklappt. Versuch es gleich nochmal.', 'Removing it did not work. Try again in a moment.')));
       store.set({ serverState: { ...store.get().serverState, speech: false } });
     } finally {
       speechBusy = false;
@@ -1248,7 +1318,7 @@ async function onClick(event) {
   }
   else if (action === 'reset-settings') {
     if (!await confirmDialog({ title: t('Einstellungen zurücksetzen?', 'Reset settings?'), text: RESET_TEXT, confirm: t('Zurücksetzen', 'Reset'), danger: true })) return;
-    await updateSettings({ language: pickLanguage(null, navigator.language), replyLength: 'medium', theme: 'dark', accent: DEFAULT_ACCENT, avatarColor: null, avatarFont: null, reduceMotion: 'system', sound: false, notifications: { enabled: true, direct: true, group: true, routine: true, approval: true } }, t('Einstellungen zurückgesetzt', 'Settings reset'));
+    await updateSettings({ language: 'system', replyLength: 'medium', theme: 'dark', accent: DEFAULT_ACCENT, avatarColor: null, avatarFont: null, reduceMotion: 'system', sound: false, notifications: { enabled: true, direct: true, group: true, routine: true, approval: true } }, t('Einstellungen zurückgesetzt', 'Settings reset'));
   }
   else if (action === 'change-server') {
     await changeServer();
@@ -1300,6 +1370,11 @@ async function onClick(event) {
 }
 
 async function saveField(input, leaving = false) {
+  if (input.id === 'settingsLanguage') {
+    try { await updateSettings({ language: input.value }); }
+    catch (error) { input.value = languageChoice(); throw error; }
+    return;
+  }
   if (input.matches('[data-input-setting]')) {
     const key = input.dataset.inputSetting, selector = `[data-input-setting="${key}"]`;
     const value = input.value.trim(), sequence = loadSequence;
@@ -1349,12 +1424,15 @@ async function onSubmit(event) {
   }
 }
 
+/** The server's plain "bad request" says nothing here (there is no field to check): say what failed instead. */
+const speechFailed = sentence => error => { throw error?.code === 'bad_request' ? new Error(sentence) : error; };
+
 /** Dictation is installed on the server in the background; check every few seconds until it is there. */
 async function installSpeech() {
   speechBusy = true;
   render();
   try {
-    const { id } = await ask('speech/install', 'POST', {});
+    const { id } = await ask('speech/install', 'POST', {}).catch(speechFailed(t('Die Installation hat nicht geklappt. Versuch es gleich nochmal.', 'The installation did not work. Try again in a moment.')));
     for (let attempt = 0; attempt < 240; attempt++) {
       const job = await ask(`logins/${encodeURIComponent(id)}`);
       if (job.status === 'done') {
@@ -1554,7 +1632,7 @@ export function openVault(entry, startKind = 'login') {
       const $v = selector => layer.querySelector(selector);
       const hint = () => {
         const kept = edit && !VAULT_VISIBLE.includes(kind) ? ` ${t('Ein leeres Feld lässt den Wert, wie er ist.', 'An empty field keeps the value as it is.')}` : '';
-        const masked = edit && kind === 'payment_card' ? ` ${t('Kartennummer und Prüfnummer leer lassen behält sie.', 'Leave card number and security code empty to keep them.')}` : '';
+        const masked = edit && kind === 'payment_card' ? ` ${t('Lässt du die Kartennummer leer, bleibt sie erhalten.', 'Leave the card number empty to keep it.')}` : '';
         $v('#vaultHint').textContent = `${VAULT_KIND_HINTS[kind] || ''}${kept}${masked}`;
         $v('#vaultName').placeholder = t(`Zum Beispiel: ${VAULT_NAME_EXAMPLES[kind] || 'Schulportal'}`, `For example: ${VAULT_NAME_EXAMPLES[kind] || 'School portal'}`);
       };
@@ -1605,6 +1683,7 @@ export function openVault(entry, startKind = 'login') {
         $v('#vaultFields').replaceChildren(...items);
         $v('#vaultFields').dataset.kind = kind;
         $v('#vaultError').hidden = true;
+        vaultFieldMessage($v('[data-fld="label"]'), ''); // its example belonged to the old kind
         hint();
       };
       $v('#vaultName').value = entry?.name || '';
@@ -1626,7 +1705,9 @@ export function openVault(entry, startKind = 'login') {
         const values = {};
         for (const input of layer.querySelectorAll('#vaultFields [data-vf]')) {
           const key = input.dataset.vf, text = input.value.trim();
-          mark(input.closest('.fld'), vaultFieldError(kind, key, text, { keep: 'keep' in input.dataset }));
+          // A website or key saved before stays as it is: only what is new is checked.
+          const old = (key === 'url' || key === 'totp') && text === input.dataset.saved;
+          mark(input.closest('.fld'), old ? '' : vaultFieldError(kind, key, text, { keep: 'keep' in input.dataset }));
           if (text) values[key] = kind === 'note' ? input.value : text;
           else if ('saved' in input.dataset && input.dataset.saved) values[key] = null; // an emptied visible field is removed
         }

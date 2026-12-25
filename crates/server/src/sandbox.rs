@@ -26,6 +26,8 @@ pub struct Sandbox {
     pub memory: String,
     pub cpus: String,
     pub socket_dir: PathBuf,
+    /// `docker`, or a stand-in in tests.
+    pub program: String,
 }
 
 impl Default for Sandbox {
@@ -35,11 +37,16 @@ impl Default for Sandbox {
             memory: "2g".into(),
             cpus: "1".into(),
             socket_dir: PathBuf::new(),
+            program: "docker".into(),
         }
     }
 }
 
 impl Sandbox {
+    fn docker(&self) -> Command {
+        Command::new(&self.program)
+    }
+
     pub fn bot_dir(&self) -> &'static str {
         "/orbitbot"
     }
@@ -106,7 +113,7 @@ impl Sandbox {
                  rm -f /orbitbot/run.pid; trap - HUP TERM INT; exit \"$status\"",
             );
         }
-        let mut c = Command::new("docker");
+        let mut c = self.docker();
         c.arg("exec");
         if stdin {
             c.arg("-i");
@@ -138,7 +145,7 @@ impl Sandbox {
             return Ok(());
         }
         self.require_managed(bot_id)?;
-        let output = Command::new("docker")
+        let output = self.docker()
             .args(["exec", &container_name(bot_id), "sh", "-c"])
             .arg(
                 "if [ -r /orbitbot/run.pid ]; then read -r p < /orbitbot/run.pid; \
@@ -160,7 +167,7 @@ impl Sandbox {
     /// build that was cut off) is unpacked first, which takes minutes: hence `limit`.
     pub fn ask(&self, script: &str, limit: Duration) -> Result<String, String> {
         let name = query_name();
-        let mut command = Command::new("docker");
+        let mut command = self.docker();
         command
             .args(["run", "--rm", "--name", &name])
             .args(["--network", "none", "--entrypoint", "sh"])
@@ -182,7 +189,7 @@ impl Sandbox {
         name: &str,
     ) -> Result<Command, String> {
         let (uid, gid) = host_ids()?;
-        let mut command = Command::new("docker");
+        let mut command = self.docker();
         command
             .args([
                 "run",
@@ -308,8 +315,21 @@ impl Sandbox {
 
     /// `docker run` with every option of a throwaway container, up to the image.
     fn throwaway(&self, bin: &str, home: Option<&Path>, name: &str) -> Result<Command, String> {
-        let mut command = Command::new("docker");
+        let mut command = self.docker();
         command.args(["run", "--rm", "--name", name]);
+        // A login home that is gone (only the login folder was restored or copied) would leave the
+        // program as root without any right: it could not read its login and said "Not logged in".
+        // Anything that is there stays as it is, a link too.
+        if let Some(home) = home
+            && fs::symlink_metadata(home).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(home)
+                .map_err(|e| format!("program home: {e}"))?;
+        }
         // The program writes its caches to HOME; without a mounted home it needs the writable
         // image folders, so only a run with a home is read-only.
         let home = home.filter(|home| fs::symlink_metadata(home).is_ok_and(|m| m.is_dir()));
@@ -354,12 +374,13 @@ impl Sandbox {
 
     /// Removes a throwaway container by name (one that outlived its stopped client).
     pub fn remove_throwaway(&self, name: &str) {
-        let mut remove = Command::new("docker");
+        let mut remove = self.docker();
         remove.args(["rm", "--force", name]);
         let _ = crate::computer::limited_output(remove);
     }
 
-    /// `claude_login`: Claude Code's login folder, for an Orbi that uses Claude Code.
+    /// `claude_login`: Claude Code's login folder, for an Orbi that uses Claude Code. `keep`: how old
+    /// a running container may be to stay although there is a newer image (`computer_rest`).
     pub fn prepare(
         &self,
         bot_id: &str,
@@ -367,6 +388,7 @@ impl Sandbox {
         prompts: &Path,
         data_dir: &Path,
         claude_login: Option<&Path>,
+        keep: Duration,
     ) -> Result<(), String> {
         if bot_id.is_empty() || !bot_id.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err("Invalid Orbi id for sandbox".into());
@@ -387,14 +409,15 @@ impl Sandbox {
         remove_if_present(&bot_dir.join("run.stop"))
             .map_err(|e| format!("sandbox stop marker: {e}"))?;
         self.seed_auth(&home, harness)?;
-        self.ensure_container(bot_id, prompts, data_dir, claude_login)
+        self.ensure_container(bot_id, prompts, data_dir, claude_login, keep)
     }
 
     /// Deletes temporary files untouched for two days. Runs inside the container as the Orbi, so
     /// a link it placed there reaches nothing of the server. `-cmin`: unpacked files keep an old
     /// modification time. A stopped container is tidied on a later day.
     pub fn tidy(&self, bot_id: &str) {
-        let _ = Command::new("docker")
+        let _ = self
+            .docker()
             .args(["exec", &container_name(bot_id), "find", CONTAINER_TMP])
             .args(["-xdev", "-mindepth", "1", "-cmin", "+2880"])
             .args([
@@ -403,28 +426,48 @@ impl Sandbox {
             .output();
     }
 
+    /// Whether the Orbi's own container runs.
+    pub fn runs(&self, bot_id: &str) -> bool {
+        let mut look = self.docker();
+        look.args([
+            "inspect",
+            "--format",
+            "{{index .Config.Labels \"orbitbot.managed\"}}|{{.State.Running}}",
+        ])
+        .arg(container_name(bot_id));
+        crate::computer::limited_output(look)
+            .is_ok_and(|out| out.status.success() && out.stdout.trim_ascii() == b"orbitbot|true")
+    }
+
+    /// Lets commands run again in a container that a stop ended.
+    pub fn lift_stop_mark(&self, bot_id: &str, data_dir: &Path) -> std::io::Result<()> {
+        remove_if_present(&data_dir.join("bots").join(bot_id).join("run.stop"))
+    }
+
     /// Starts the Orbi's container again when it only stands still (a stopped turn, a restart of the
-    /// server's machine), so that its screen can be watched. A container that does not exist stays so.
-    pub fn wake(&self, bot_id: &str) -> Result<(), String> {
-        let state = Command::new("docker")
+    /// server's machine), so that its screen can be watched. False: there is no container.
+    pub fn wake(&self, bot_id: &str) -> Result<bool, String> {
+        let state = self
+            .docker()
             .args(["inspect", "--format", "{{.State.Running}}"])
             .arg(container_name(bot_id))
             .output()
             .map_err(|e| format!("docker inspect: {e}"))?;
         if !state.status.success() {
-            return Err("this Orbi has not used its computer yet".into());
+            return Ok(false);
         }
         if state.stdout.starts_with(b"true") {
-            return Ok(());
+            return Ok(true);
         }
         self.require_managed(bot_id)?;
-        let started = Command::new("docker")
+        let started = self
+            .docker()
             .arg("start")
             .arg(container_name(bot_id))
             .output()
             .map_err(|e| format!("docker start: {e}"))?;
         if started.status.success() {
-            Ok(())
+            Ok(true)
         } else {
             Err(stderr(&started))
         }
@@ -438,7 +481,8 @@ impl Sandbox {
             .map_err(|e| format!("sandbox stop marker: {e}"));
         if self.exists(bot_id) {
             self.require_managed(bot_id)?;
-            let output = Command::new("docker")
+            let output = self
+                .docker()
                 .args(["stop", "--time", "2"])
                 .arg(container_name(bot_id))
                 .output()
@@ -455,7 +499,8 @@ impl Sandbox {
             return Ok(());
         }
         self.require_managed(bot_id)?;
-        let output = Command::new("docker")
+        let output = self
+            .docker()
             .args(["rm", "--force"])
             .arg(container_name(bot_id))
             .output()
@@ -467,11 +512,25 @@ impl Sandbox {
         }
     }
 
+    /// Removes the Orbi's container if it was made from another image than `image_id`.
+    pub fn remove_outdated(&self, bot_id: &str, image_id: &str) -> Result<(), String> {
+        let output = Command::new("docker")
+            .args(["container", "inspect", "--format", "{{.Image}}"])
+            .arg(container_name(bot_id))
+            .output()
+            .map_err(|e| format!("docker inspect: {e}"))?;
+        // No container, or one that is up to date.
+        if !output.status.success() || output.stdout.trim_ascii() == image_id.as_bytes() {
+            return Ok(());
+        }
+        self.remove_container(bot_id)
+    }
+
     pub fn cleanup(&self, bot_id: &str, data_dir: &Path) -> Result<(), String> {
         self.remove_container(bot_id)?;
         let dir = data_dir.join("bots").join(bot_id);
         if dir.exists() {
-            fs::remove_dir_all(dir).map_err(|e| format!("sandbox data: {e}"))?;
+            crate::computer::remove_tree(&dir).map_err(|e| format!("sandbox data: {e}"))?;
         }
         let mounts = mount_dir(data_dir, bot_id);
         if mounts.exists() {
@@ -486,6 +545,7 @@ impl Sandbox {
         prompts: &Path,
         data_dir: &Path,
         claude_login: Option<&Path>,
+        keep: Duration,
     ) -> Result<(), String> {
         let socket = self.socket_dir.join("orbitbot.sock");
         let socket_meta = fs::metadata(&socket)
@@ -516,11 +576,11 @@ impl Sandbox {
         let (passwd, group) = prepare_mount_files(bot_id, data_dir, &uid, &gid)?;
 
         if self.exists(bot_id) {
-            let output = Command::new("docker")
+            let output = self.docker()
                 .args([
                     "inspect",
                     "--format",
-                    "{{index .Config.Labels \"orbitbot.managed\"}}|{{.Image}}|{{index .Config.Labels \"orbitbot.api-socket\"}}|{{index .Config.Labels \"orbitbot.run-config\"}}|{{.State.Running}}",
+                    "{{index .Config.Labels \"orbitbot.managed\"}}|{{.Image}}|{{index .Config.Labels \"orbitbot.api-socket\"}}|{{index .Config.Labels \"orbitbot.run-config\"}}|{{.State.Running}}|{{.Created}}",
                 ])
                 .arg(container_name(bot_id))
                 .output()
@@ -530,15 +590,17 @@ impl Sandbox {
             }
             let actual = String::from_utf8_lossy(&output.stdout);
             let actual = actual.trim_end();
-            let expected = format!("orbitbot|{image_id}|{socket_id}|{run_config}|");
-            if !actual.starts_with(&expected) {
-                if !actual.starts_with("orbitbot|") {
-                    return Err(format!(
-                        "Refusing to replace unmanaged container {}",
-                        container_name(bot_id)
-                    ));
-                }
-                let removed = Command::new("docker")
+            if !actual.starts_with("orbitbot|") {
+                return Err(format!(
+                    "Refusing to replace unmanaged container {}",
+                    container_name(bot_id)
+                ));
+            }
+            let wanted = [&*image_id, &*socket_id, &*run_config];
+            let found = what_to_do(actual, wanted, keep, chrono::Utc::now());
+            if found == Found::Replace {
+                let removed = self
+                    .docker()
                     .args(["rm", "--force"])
                     .arg(container_name(bot_id))
                     .output()
@@ -546,10 +608,11 @@ impl Sandbox {
                 if !removed.status.success() {
                     return Err(stderr(&removed));
                 }
-            } else if actual.ends_with("|true") {
+            } else if found == Found::Use {
                 return Ok(());
             } else {
-                let started = Command::new("docker")
+                let started = self
+                    .docker()
                     .arg("start")
                     .arg(container_name(bot_id))
                     .output()
@@ -574,7 +637,7 @@ impl Sandbox {
             }
         }
 
-        let mut c = Command::new("docker");
+        let mut c = self.docker();
         c.args([
             "run",
             "--detach",
@@ -661,8 +724,9 @@ impl Sandbox {
         }
     }
 
-    fn image_id(&self) -> Result<String, String> {
-        let output = Command::new("docker")
+    pub fn image_id(&self) -> Result<String, String> {
+        let output = self
+            .docker()
             .args(["image", "inspect", "--format", "{{.Id}}"])
             .arg(&self.image)
             .output()
@@ -679,7 +743,7 @@ impl Sandbox {
     }
 
     fn exists(&self, bot_id: &str) -> bool {
-        Command::new("docker")
+        self.docker()
             .args(["container", "inspect"])
             .arg(container_name(bot_id))
             .stdout(Stdio::null())
@@ -690,7 +754,8 @@ impl Sandbox {
 
     fn require_managed(&self, bot_id: &str) -> Result<(), String> {
         let name = container_name(bot_id);
-        let output = Command::new("docker")
+        let output = self
+            .docker()
             .args([
                 "inspect",
                 "--format",
@@ -735,6 +800,43 @@ impl Sandbox {
         }
         Ok(())
     }
+}
+
+/// What to do with the container an Orbi has.
+#[derive(Debug, PartialEq, Eq)]
+enum Found {
+    Use,
+    Start,
+    Replace,
+}
+
+/// `actual`: `orbitbot|image|socket|run-config|running|created`. Another socket or run-config means
+/// that the container cannot work with this server; an older image only brings older programs, so a
+/// running container younger than `keep` stays.
+fn what_to_do(
+    actual: &str,
+    [image, socket, run_config]: [&str; 3],
+    keep: Duration,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Found {
+    let mut parts = actual.split('|');
+    let mut next = || parts.next().unwrap_or_default();
+    let (_, its_image, its_socket, its_config) = (next(), next(), next(), next());
+    let running = next() == "true";
+    if (its_socket, its_config) != (socket, run_config) {
+        return Found::Replace;
+    }
+    if its_image != image {
+        let age = chrono::DateTime::parse_from_rfc3339(next())
+            .ok()
+            .and_then(|created| (now - created.to_utc()).to_std().ok());
+        return if running && age.is_some_and(|age| age < keep) {
+            Found::Use
+        } else {
+            Found::Replace
+        };
+    }
+    if running { Found::Use } else { Found::Start }
 }
 
 /// Whether `path` is a real folder, not a link to one (an Orbi may have swapped it).
@@ -1426,6 +1528,92 @@ mod tests {
     }
 
     #[test]
+    fn a_new_image_waits_while_the_container_is_in_use() {
+        let wanted = ["new", "1-2", "6;2g"];
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-23T12:00:00Z")
+            .unwrap()
+            .to_utc();
+        let (none, two_days) = (Duration::ZERO, Duration::from_secs(48 * 3600));
+        let day_old = "2026-12-22T12:00:00.123456789Z";
+        for (image, socket, config, running, created, keep, expected) in [
+            ("new", "1-2", "6;2g", true, day_old, none, Found::Use),
+            ("new", "1-2", "6;2g", false, day_old, none, Found::Start),
+            ("old", "1-2", "6;2g", true, day_old, none, Found::Replace),
+            ("old", "1-2", "6;2g", true, day_old, two_days, Found::Use),
+            (
+                "old",
+                "1-2",
+                "6;2g",
+                true,
+                day_old,
+                Duration::MAX,
+                Found::Use,
+            ),
+            (
+                "old",
+                "1-2",
+                "6;2g",
+                false,
+                day_old,
+                Duration::MAX,
+                Found::Replace,
+            ),
+            (
+                "old",
+                "1-2",
+                "6;2g",
+                true,
+                "2026-12-20T12:00:00Z",
+                two_days,
+                Found::Replace,
+            ),
+            (
+                "old",
+                "1-2",
+                "6;2g",
+                true,
+                "?",
+                Duration::MAX,
+                Found::Replace,
+            ),
+            (
+                "old",
+                "1-3",
+                "6;2g",
+                true,
+                day_old,
+                Duration::MAX,
+                Found::Replace,
+            ),
+            (
+                "new",
+                "1-3",
+                "6;2g",
+                true,
+                day_old,
+                two_days,
+                Found::Replace,
+            ),
+            (
+                "new",
+                "1-2",
+                "6;1g",
+                true,
+                day_old,
+                two_days,
+                Found::Replace,
+            ),
+        ] {
+            let actual = format!("orbitbot|{image}|{socket}|{config}|{running}|{created}");
+            assert_eq!(
+                what_to_do(&actual, wanted, keep, now),
+                expected,
+                "{actual} {keep:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_stdin_command_keeps_the_value_out_of_every_argument() {
         // P0-3: the value goes to the program's stdin; `docker exec -i` keeps that pipe open and
         // nothing of it is in the argument list `ps` shows.
@@ -1732,6 +1920,26 @@ mod tests {
         assert!(with.iter().any(|a| a == readonly), "{with:?}");
         assert!(!with.iter().any(|a| a == writable), "{with:?}");
         assert!(!oneshot(None).iter().any(|a| a.contains("/auth/claude")));
+        // Only the login folder came back from a copy: the home is made, and the run is the
+        // server's own user, who may read the login.
+        let data = std::env::temp_dir().join(format!("orbitbot-home-{}", crate::short_id()));
+        let home = data.join("auth/claude/home");
+        let restored = args(
+            sandbox
+                .oneshot_command(
+                    "claude",
+                    &["-p".into()],
+                    &env,
+                    Some(&home),
+                    Some(login),
+                    "q",
+                )
+                .unwrap(),
+        );
+        let made = fs::metadata(&home).expect("the home is made");
+        fs::remove_dir_all(&data).unwrap();
+        assert_eq!(made.mode() & 0o777, 0o700);
+        assert!(restored.iter().any(|a| a == "--user"), "{restored:?}");
         assert_eq!(claude_mount(login, false)[1], readonly);
     }
 

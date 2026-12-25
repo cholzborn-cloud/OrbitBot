@@ -386,6 +386,47 @@ describe('hotels and places on the map', () => {
   });
 });
 
+describe('narrow columns', () => {
+  const withCss = async run => {
+    const [{ default: tokens }, { default: css }] = await Promise.all([import('../../../crates/server/assets/core/tokens.css?raw'), import('../../../crates/server/assets/core/blocks.css?raw')]);
+    const sheet = document.createElement('style');
+    sheet.textContent = `${tokens}\n${css}`;
+    document.head.append(sheet);
+    // The app's own font: the system's is narrower and hides a line that breaks.
+    const font = new FontFace('Inter', `url(${new URL('../../../crates/server/assets/fonts/InterVariable.woff2', import.meta.url).href})`, { weight: '100 900' });
+    document.fonts.add(await font.load());
+    try { await run(); } finally { sheet.remove(); document.fonts.delete(font); }
+  };
+  const boxOf = el => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect(); };
+  const sized = (card, width) => { document.body.innerHTML = ''; const feed = mount(card); feed.style.width = `${width}px`; return feed; };
+
+  it('frost and heat keep the degree sign beside the number', () => withCss(() => {
+    const days = [[-18, -10], [-9, 45], [88, 113]].map(([lo, hi], i) => ({ day: `Tag ${i}`, icon: 'sun', pct: 0, lo, hi }));
+    for (const width of [300, 375, 560]) {
+      const feed = sized(block('weather', { city: 'Oslo', icon: 'sun', temp: -10, cond: 'Klar', hi: -9, lo: -18, hours: [['Jetzt', 'sun', -10]], days }), width);
+      expect(feed.querySelectorAll('.blk-wx__days li')).toHaveLength(3);
+      for (const row of feed.querySelectorAll('.blk-wx__days li')) for (const value of [row.querySelector('.blk-sub'), row.lastElementChild]) {
+        expect(boxOf(value).height, `${value.textContent} at ${width}`).toBeLessThan(25);
+        expect(boxOf(value).right).toBeLessThanOrEqual(feed.getBoundingClientRect().right);
+      }
+    }
+  }));
+
+  it('the times of a flight stay on one line and clear of the price', () => withCss(() => {
+    const row = (dep, arr, price) => ({ no: 'A1', airline: 'Lufthansa', code: 'LH', dep, arr, depAp: 'MUC', arrAp: 'JFK', price, dur: '8 h' });
+    for (const width of [320, 351, 375, 400, 430, 459, 470]) for (const [dep, arr, price] of [['10:55', '22:10', '1.234,56 €'], ['10:25 PM', '11:10 AM', '$12,345.67']]) {
+      const feed = sized(block('flights', { pax: '1', cls: 'Economy', total: price, legs: [{ route: 'A → B', date: '15. Jan.', rows: [row(dep, arr, price)] }] }), width);
+      const [from, to] = [...feed.querySelectorAll('.blk-flight__end > b')].map(boxOf), cost = boxOf(feed.querySelector('.blk-flight__row .blk-flight__price')), way = feed.querySelector('.blk-flight__row .blk-way').getBoundingClientRect(), all = feed.getBoundingClientRect();
+      const name = `${dep} ${width}`;
+      expect(Math.max(from.height, to.height), name).toBeLessThan(28);
+      expect(from.right, name).toBeLessThanOrEqual(way.left + 1);
+      expect(to.left, name).toBeGreaterThanOrEqual(way.right - 1);
+      expect(cost.right, name).toBeLessThanOrEqual(all.right);
+      expect(cost.left >= to.right || cost.top >= to.bottom, name).toBe(true);
+    }
+  }));
+});
+
 describe('weather source', () => {
   const day = { day: 'Heute', icon: 'sun', pct: 0, lo: 1, hi: 4 };
   const weather = extra => block('weather', { city: 'München', icon: 'sun', temp: 3, cond: 'Sonnig', hi: 4, lo: 1, at: '10:00', hours: [['Jetzt', 'sun', 3]], days: [day], ...extra });

@@ -81,6 +81,15 @@ function cardHtml(file, sentence, extra = '') {
 }
 const noPreviewCard = file => cardHtml(file, t('Für dieses Dateiformat gibt es hier keine Vorschau. Lade die Datei herunter und öffne sie auf deinem Gerät.', 'This file type has no preview here. Download it and open it on your device.'));
 
+/** The text of a file, also of one that is not UTF-8: Excel on Windows saves CSV as Windows-1252, other programs as UTF-16
+ *  with a mark at the start. `buffer` may be cut off in the middle of a letter. */
+export function decodeText(buffer) {
+  const bytes = new Uint8Array(buffer), mark = bytes[0] << 8 | bytes[1];
+  if (mark === 0xfffe || mark === 0xfeff) return new TextDecoder(mark === 0xfffe ? 'utf-16le' : 'utf-16be').decode(bytes, { stream: true });
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true }); }
+  catch { return new TextDecoder('windows-1252').decode(bytes); }
+}
+
 // Bound the read even if a proxy ignores Range.
 async function prefix(url, limit, signal) {
   const response = await fetch(url, { headers: { Range: `bytes=0-${limit - 1}` }, signal });
@@ -204,7 +213,7 @@ async function makeThumbnail(file, native, signal) {
   if (kind === 'none' || file.size === 0) return null;
   if (['text', 'markdown', 'html', 'json', 'csv', 'tsv', 'link'].includes(kind)) {
     const blob = await prefix(url, 4096, signal);
-    return textThumbnail(await blob.text(), kind, file);
+    return textThumbnail(decodeText(await blob.arrayBuffer()), kind, file);
   }
   if (!(file.size > 0 && file.size <= 8 * mb)) return null;
   if (kind === 'video') return videoFrame(url, signal);
@@ -327,7 +336,8 @@ export async function fillPreview(box, file, { thumbnail } = {}) {
     return;
   }
   if (kind === 'pdf') {
-    box.innerHTML = `<iframe class="fp-frame" src="${url}" title="${name}"></iframe><p class="chat-link fp-note">${t('Siehst du das PDF nicht?', 'Do you not see the PDF?')} <a href="${url}" target="_blank" rel="noopener">${t('In neuem Tab öffnen', 'Open in a new tab')}</a></p>`;
+    // Not in the Mac app: a new tab there is the browser, which is not signed in; "Öffnen mit" stands above.
+    box.innerHTML = `<iframe class="fp-frame" src="${url}" title="${name}"></iframe>${thumbnail ? '' : `<p class="chat-link fp-note">${t('Siehst du das PDF nicht?', 'Do you not see the PDF?')} <a href="${url}" target="_blank" rel="noopener">${t('In neuem Tab öffnen', 'Open in a new tab')}</a></p>`}`;
     return;
   }
   if (kind === 'office') {
@@ -352,7 +362,7 @@ export async function fillPreview(box, file, { thumbnail } = {}) {
   box.setAttribute('aria-busy', 'true');
   box.innerHTML = `<span class="chat-link">${t('Lädt …', 'Loading …')}</span>`;
   try {
-    const text = await (await prefix(url, TEXT_PREVIEW_BYTES)).text(), cutNote = file.size > TEXT_PREVIEW_BYTES ? note(t('Nur der Anfang (1 MB) ist zu sehen. Die ganze Datei lädst du herunter.', 'Only the first 1 MB is shown. Download the file to see all of it.')) : '';
+    const text = decodeText(await (await prefix(url, TEXT_PREVIEW_BYTES)).arrayBuffer()), cutNote = file.size > TEXT_PREVIEW_BYTES ? note(t('Nur der Anfang (1 MB) ist zu sehen. Die ganze Datei lädst du herunter.', 'Only the first 1 MB is shown. Download the file to see all of it.')) : '';
     if (kind === 'link') {
       const site = shortcut(text);
       box.innerHTML = site ? cardHtml(file, site.href, `<a class="btn" target="_blank" rel="noopener noreferrer" href="${esc(site.href)}">${t('Link öffnen', 'Open link')} ${svg('external', 14)}</a>`) : noPreviewCard(file);

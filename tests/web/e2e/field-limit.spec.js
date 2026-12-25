@@ -42,9 +42,14 @@ test('routine editor: a pasted text past 10,000 characters shows the note, and t
   await page.keyboard.press('Escape');
 });
 
+// The kind rows the vault tests start from show on an empty vault only; earlier files leave entries on the shared server.
+const emptyVault = (page, post) => page.route('**/api/secrets', route => {
+  if (route.request().method() === 'GET') return route.fulfill(json([]));
+  return post ? route.fulfill(post) : route.continue();
+});
+
 test('vault: a label past 100 characters shows the note; the hint stays, and a taken name lands in the hint line', async ({ page }) => {
-  await page.route('**/api/secrets', route => route.request().method() === 'POST'
-    ? route.fulfill(json({ error: 'name taken', code: 'name_taken' }, 409)) : route.continue());
+  await emptyVault(page, json({ error: 'name taken', code: 'name_taken' }, 409));
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'vault' }, cancelable: true })));
   await page.locator('#settingsContent [data-vault-new="note"]').click();
   const name = page.locator('#vaultName'), field = page.locator('#vault [data-fld="label"]');
@@ -68,6 +73,7 @@ test('vault: a label past 100 characters shows the note; the hint stays, and a t
 // Text that reaches the field without a paste (an input method, the emoji picker): a field that is full, and an emoji that needs
 // two slots with one left. WebKit drops both before beforeinput and sends no text with it (core/ui.js).
 test('vault: text that does not fit at all shows the note too, also without a paste', async ({ page }) => {
+  await emptyVault(page);
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'vault' }, cancelable: true })));
   await page.locator('#settingsContent [data-vault-new="note"]').click();
   const name = page.locator('#vaultName'), note = page.locator('#vault [data-fld="label"] > small.fld-limit');
@@ -87,7 +93,7 @@ test('vault: text that does not fit at all shows the note too, also without a pa
 
 test('the url field of an own MCP server also says when it cut a pasted address', async ({ page }) => {
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'providers', anchor: 'plugins' }, cancelable: true })));
-  await page.getByRole('button', { name: 'Eigenen MCP hinzufügen' }).click();
+  await page.getByRole('button', { name: 'Eigenen MCP-Server hinzufügen' }).click();
   const url = page.locator('#pvServerUrl');
   await url.focus();
   await pasteText(page, `https://example.com/${'a'.repeat(2100)}`);

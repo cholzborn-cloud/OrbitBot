@@ -48,10 +48,12 @@ Codes the web app and the Mac app map to German sentences:
 | `mission_not_found` | 404 | `GET /api/missions/:id` for an unknown id |
 | `chat_invalid` | 400 | `?chat=` is missing or not `bot:<id>` or `group:<id>` (`GET /api/missions`) |
 | `mission_invalid` / `step_invalid` / `action_invalid` / `reason_required` / `done_when_required` / `steps_required` / `proof_kind_invalid` / `unknown_orbi` | 400 | A mission body does not fit (store rule, step spec, action, missing reason, done-when or steps, a proof kind only the server may set, unknown `@Orbi`) |
+| `text_too_long` | 413 | A message of the user is longer than 100,000 characters; it is refused, not cut |
 | `name_required` / `text_required` / `routine_incomplete` / `version_required` | 400 | A required field is missing or empty (an empty `name` or `instruction` in a `PATCH` is refused, not ignored) |
 | `figure_invalid` / `effort_invalid` / `emoji_invalid` / `query_invalid` / `approval_mode_invalid` | 400 | A value is not one of the allowed ones |
 | `schedule_invalid` / `at_in_past` | 400 | A routine's `cron` or `at` is not valid or not in the future |
 | `mail_account_missing` / `mail_trigger_invalid` | 400 | A mail trigger names a mailbox that is not connected (or not active), or does not fit (toolkit not `gmail`/`outlook`, a group routine, a schedule together with a trigger, bad filters, a manual run of a mail routine) |
+| `routine_model_invalid` / `routine_check_invalid` / `routine_next_invalid` | 400 | A routine's own model, its check script or the Orbis after it are not possible |
 | `mail_trigger_unknown` / `mail_event_unknown` | 404 | The routine has no mail trigger; `botctl draft --reply-to` names a mail this Orbi's routines never got |
 | `mail_reply_unavailable` | 400 | A Gmail mail without a thread id cannot be answered in its thread |
 | `wrong_harness` / `answers_only` / `handoff_no_attachments` / `card_not_answerable` / `ask_self` / `question_needs_a_card` / `job_check` | 400 (`job_check` 409) | A request that does not fit the object |
@@ -72,20 +74,29 @@ Codes the web app and the Mac app map to German sentences:
 | `import_too_long` / `onepassword_invalid` | 400 | Memory import: more than 200 lines or a line over 300 characters; `PUT /api/onepassword`: no usable token |
 | `allow_rule_not_possible` | 400 | An `allow` rule for `geld`, `loeschen`, `nachricht`, `veroeffentlichen` or `system` |
 | `not_allowed` / `forbidden` / `cross_site` | 400 / 403 | The Orbi or the page may not do this |
-| `draft_not_found` / `draft_already_handled` / `no_sender` / `draft_field_fixed` | 404 / 409 / 502 / 400 | Draft routes: unknown draft; already sent, discarded or being sent; no plugin can send it; the plugin action has no argument the changed field could fill |
-| `draft_attachment_unknown` / `draft_attachments_unsupported` / `draft_attachment_missing` / `draft_attachment_upload_failed` | 400 / 400 / 404 / 502 | A draft's `attachments` id does not exist or belongs to another Orbi (or the list is longer than 10); the plugin action has no file argument (or takes one file and got several); a stored file is gone; the upload to Composio failed |
+| `draft_not_found` / `draft_already_handled` / `no_sender` / `send_refused` / `draft_field_fixed` | 404 / 409 / 502 / 502 / 400 | Draft routes: unknown draft; already sent, discarded or being sent; no plugin can send it; the service behind the plugin, or Composio itself, refused the message (nothing went out, it can be sent again); the plugin action has no argument the changed field could fill |
+| `draft_attachment_unknown` / `draft_attachments_unsupported` / `draft_attachment_missing` / `draft_attachment_changed` / `draft_attachment_upload_failed` | 400 / 400 / 404 / 409 / 502 | A draft's `attachments` id does not exist or belongs to another Orbi (or the list is longer than 10); the plugin action has no file argument (or takes one file and got several); a stored file is gone; a stored file is no longer the one that was attached (nothing is sent); the upload to Composio failed |
 | `folder_name_invalid` / `folder_path_invalid` / `folder_empty` / `attachment_is_folder` / `draft_attachment_folder` | 400 | Folder upload: the folder name or a file path is not plain, the folder holds no file that can be sent; a folder cannot be downloaded or sent in a draft |
 | `folder_too_many_files` / `folder_too_large` | 413 | A folder holds more than 1000 files or 500 MB |
-| `folder_path_exists` / `folder_busy` / `upload_unknown` | 409 / 429 / 404 | The path was sent twice or a file is in the way; 16 uploads are open, or 4 for this Orbi; the upload is unknown, finished or another Orbi's |
+| `folder_path_exists` / `folder_busy` / `upload_unknown` | 409 / 429 / 404 | The path was sent twice or a file is in the way; 16 uploads are open, or 2 for this Orbi; the upload is unknown, finished or another Orbi's |
 | `composio_key_missing` / `composio_key_invalid` / `composio_key_rejected` | 400 / 400 / 502 | The Composio key is missing, does not look like a key, or Composio refused it |
 | `composio_unreachable` / `composio_not_found` / `composio_refused` / `upstream_rate_limited` / `upstream_timeout` | 502 / 404 / 400 / 502 / 504 | Composio is down or slow, the toolkit is unknown, the request was refused, the quota is used up |
+| `send_unclear` | 504 | A draft, `POST /api/orbi/send` or a message or post through `POST /api/orbi/plugins/run`: the connection broke off (or timed out) after the message was handed over, so it may have been sent. Check the Sent folder; an Orbi must not send it again |
+| `run_unclear` | 504 | `POST /api/orbi/plugins/run`: a payment broke off the same way and may have gone through. Look first, do not run it again |
+| `not_saved` | 500 | `POST /api/orbi/say` or a card: the message could not be saved (a full disk) and is not in the chat. Send the same text again |
+| `turn_over` / `orbi_deleted` | 409 | `POST /api/orbi/ask`: the asking turn was just stopped, or the asked Orbi is being deleted. Nothing was asked |
 | `composio_wrapper_refused` | 400 | `COMPOSIO_*` tools and the toolkit `composio` run other tools by name and are refused |
+| `nudge_only_reads` | 403 | In a check-in, and in what it handed on, an Orbi may only look, ask and note a one-time reminder (ADR 40) |
 | `plugin_needs_own_app` / `no_sign_in_link` / `account_not_found` / `unknown_orbi` | 400 / 502 / 400 / 400 | A plugin needs its own provider app; Composio gave no sign-in link; the account is not this plugin's |
-| `mcp_name_invalid` / `https_required` / `command_required` / `header_invalid` / `name_taken` | 400 / 409 | An MCP server entry is not valid; `name_taken` also answers `POST`/`PATCH /api/secrets` when another vault entry has the name |
+| `mcp_name_invalid` / `https_required` / `command_required` / `header_invalid` / `name_taken` | 400 / 409 | An MCP server entry is not valid (a name has no `__`, no `_` at the end and is not `composio`); `name_taken` also answers `POST`/`PATCH /api/secrets` when another vault entry has the name |
+| `vault_url_invalid` / `vault_totp_invalid` | 400 | `POST`/`PATCH /api/secrets`: a new website address or authenticator key of a login is not usable |
 | `mcp_failed` / `mcp_tool_failed` | 502 | The MCP server or its tool failed |
 | `mac_full` | 507 | `POST /mac/push` with a file over 10 MB that would leave less than 5 GB free on the Mac |
 | `mac_busy` | 409 | `botctl mac ui` tool call while another Orbi called the Mac UI less than a minute ago |
 | `use_mac_steps` | 403 | `botctl mac ui call` of a tool that runs several actions at once (`run_steps`, `run_script`, `replay_trajectory`): the server judges every step by itself, so they go through `botctl mac steps`. `botctl mac ui tools` does not list them and refuses to describe them the same way |
+| `use_mac_run` | 403 | `botctl mac ui call` of an action in a terminal, where any key can run a command. No approval opens it; commands go through `botctl mac run` |
+| `name_mac_window` | 403 | `botctl mac ui call` that types or presses keys without a `pid` or `window_id` the Mac knows: it would go to whatever program is in front |
+| `mac_changed` | 409 | The user took a while to answer the card of a Mac action, and the element or the window it was about is no longer there, or another text stands in the field it would send. Nothing was clicked; look again first |
 | `relayed_private` | 403 | A turn that works for another Orbi called a private route (Mac, Brain folder, secrets, plugins, another chat's history) or wanted to save a routine, or to make or change an Orbi or a group. One approval card went to the worker's own chat; the Orbi answers its asker "blockiert" (ADR 16) |
 | `no_running_turn` | 403 | A private route (Mac, Brain folder, secrets, plugins, chat history, saving a routine, making or changing an Orbi or a group) was called while the Orbi has no running turn |
 | `speech_off` | 503 | Speech input is not set up |
@@ -96,6 +107,7 @@ Codes the web app and the Mac app map to German sentences:
 | `brain_too_large` | 413 | `read` of a folder note over 60 KB without `heading`, or a section that is still too long: the bridge passes at most 64 KB per read |
 | `brain_not_found` / `brain_heading_not_found` | 404 | `read` or `append` named a file that does not exist (in memory mode: anything but `MEMORY.md` and `USER.md`); `read` named a heading the file does not have |
 | `brain_exists` | 409 | `write` with `mode:"create"` for a file that already exists |
+| `brain_hidden_values` | 409 | `write` with `mode:"replace"` whose text holds a hidden value (`••••••`) in place of the real words of the note |
 | `brain_use_botctl` | 409 | `POST /mac/run` or `POST /mac/push` would write a Markdown note (`.md`) into the connected Brain folder (`settings.brain`): refused before any card; other files (a PDF, a picture) may still go there. Notes there change only through `POST /api/orbi/brain/write`, where `replace` keeps a backup. The Mac decides by the real path of each target's nearest existing folder; when it does not answer the check (a timeout, a shell error), the write is judged by its text as below. Reads and appends (`>>`, `tee -a`) are not checked. A glob (`*`, `?`, `[…]`) in a target is expanded by the Mac, so only the files a command writes count: `cp ~/Brain/*.md ~/Export/` reads the folder and runs, `cp ~/Downloads/*.pdf ~/Brain/` too, `cd ~ && sed -i '' s/a/b/ Brain/*.md` is refused. A write whose targets still cannot be read (a variable, a command substitution, `{` or `}` in a name) is refused when the command, its `cwd` or the pushed `.md` path names the folder (its last folder name after a `/`, or a relative word that starts with it and goes on with a `/`; quotes and case ignored). Not seen: writes by scripting languages (`perl -i`, `python`, `ed`, `osascript`) and folders copied in whole (`rsync`, `cp -R`); moving a note inside the folder is refused too |
 | `brain_memory_mode` | 409 | `write` without a Brain folder: the Orbi keeps knowledge in its memory (`MEMORY.md`) as before; also `GET /api/brain/notes` and `GET /api/brain/note` without a folder |
 | `brain_bad_path` | 400 | A Brain path is empty, absolute, starts with `~`, has a `..` segment, does not end in `.md`, or leaves the folder through a symlink |
@@ -149,13 +161,13 @@ Codes the web app and the Mac app map to German sentences:
 | Method and path | Body / query | Response |
 | --- | --- | --- |
 | `GET /` and `/assets/*` | | Embedded web UI (the old Orbit app's screens, step 4) that uses this API |
-| `GET /api/state` | | `{me:{name}, harnesses, defaultHarness, computer, can, browser, browserMissing, speech, tz, bots:[Bot]}`. `computer` is `local`, `ssh`, `docker` or `mac`; `can` says what that computer can do (below). `tz` is the server's `TZ` (empty when unset), the default for schedules without a zone. |
+| `GET /api/state` | | `{me:{name}, harnesses, defaultHarness, computer, can, browser, browserMissing, speech, updateWaits, tz, bots:[Bot]}`. `updateWaits` is `null`, or `{freeGb, needGb}` while the daily update of the programs waits for room on the disk. `computer` is `local`, `ssh`, `docker` or `mac`; `can` says what that computer can do (below). `tz` is the server's `TZ` (empty when unset), the default for schedules without a zone. |
 | `GET /api/events` | Optional header `Last-Event-ID` | SSE stream, see below |
 | `GET /api/harnesses/:name/models?botId=<id>` | Optional Orbi selects its harness login | `{harness, models:[{id,label,efforts,aliases?}], fast, error?}` |
 | `GET /api/bots` | | `[Bot]` |
 | `POST /api/bots` | `{name, job?, harness?, model?, effort?, primary?, confirm?, approvalMode?}` | `201` Bot and a `[first run]` wake (held until setup is done, see `setupDone`); without `approvalMode` it copies the setting |
 | `PATCH /api/bots/:id` | Any of `name, job, harness, model, effort, fast, primary, approvalMode`; optional `version`, transfer `confirm:true` | Bot; `409` for stale version, a name in use or unconfirmed role transfer; `400 approval_mode_invalid`. Another `harness` or `model` ends a usage-limit hold at once |
-| `DELETE /api/bots/:id` | | `{ok}`; any Orbi, including the primary, may be deleted. The memory summary goes with it (see `GET /api/memory/summary`) |
+| `DELETE /api/bots/:id` | | `{ok}`; any Orbi, including the primary, may be deleted. What the user sent to a group that stays goes to its next member (`botId` of the attachment); when the disk has no room for that, nothing is deleted (`500`). The memory summary goes with it (see `GET /api/memory/summary`) |
 
 `can` is `{liveScreen, teach, pay, speech, commandServers, browser}` ([ADR 38](adr/0038-straight-on-the-mac.md)). It says what
 the kind of computer allows, not whether it is set up: `browser` and `speech` next to it say that. `liveScreen`: the user can
@@ -163,7 +175,7 @@ watch and use its screen. `teach`: the user can show an Orbi a task there. `pay`
 the shop's checkout, `self` when the user pays there himself. `speech`: speech input can be installed. `commandServers`:
 plugins may start a program next to the server. `browser`: an Orbi can have a browser of its own; straight on a Mac that is
 true only while Google Chrome and its driver are there. `browserMissing` next to it says what is missing then: `chrome` (the
-user installs it), `loading` (the server loads the driver itself) or `null`. A server before 0.5.13
+user installs it), `loading` (the server loads the driver itself) or `null`. A server before 0.5.12
 sends no `can`.
 
 ### Straight on the Mac
@@ -239,11 +251,11 @@ Cursor model variants are normalized into their supported effort choices.
 | `GET /api/delegations?limit=<1..1000>` | | `[Delegation]`, newest first (default 100). Through `botctl app` only the calling Orbi's own delegations in both directions, like `botctl delegations` |
 | `GET /api/pairs/:a/:b` | | `{a,b,handoffs:[Handoff]}`: every handoff between the two Orbis in both directions, oldest first (at most the newest 300). A `Handoff` is the one the chat line carries (`id`, `rootId`, `fromBot`, `toBot`, `say`, `brief`, `reply`, `state`, `reason`, `createdAt`, `finishedAt`, `notes[{text,at,delivered}]`, `files`, `approval`): brief and answer are cleaned (no answer-format frame, no file list). The pair page (`#pair=a,b`) lays it out as one conversation: the brief is a bubble of `fromBot`, the answer one of `toBot`, corrections are further bubbles of `fromBot`. Same result whichever Orbi is named first; `404` for an unknown Orbi. Through `botctl app` only for one of the two Orbis (any other Orbi gets `403 app_forbidden`); like reading the own chat it needs a running turn (`403 no_running_turn`), and a relayed turn gets the relay card "… meine Nachrichten mit {Orbi} lese" (action `pair`, D20) |
 | `GET /api/turns/:turn/steps` | `:turn` is the id of the message that started the turn (`steps.turn`, `status.turn`) | `{turn, steps:[Step], summary}`; `Step` is `{position,label,kind,attachmentId,file,startedAt,endedAt,failed}`; `label` is the live line's plain sentence (masked, never a tool call), `kind` is `tool` or `image`; an `image` step is a check image (D8) and its `file` is `{id,name,mediaType,size}` once the picture has a file in the chat's attachments (`null` before), else `null`. `summary` is `{turn,count,ms}` (pictures are not counted) or `null` when the turn did no work. At most 500 steps per turn; the same sentence twice in a row is one step (D5) |
-| `GET /api/bots/:id/screen` | WebSocket upgrade with same-origin `Origin` | VNC byte stream for Docker or a dedicated SSH-Mac connection; a stopped container of the Orbi is started first |
+| `GET /api/bots/:id/screen` | WebSocket upgrade with same-origin `Origin` | VNC byte stream for Docker or a dedicated SSH-Mac connection; a stopped container of the Orbi is started first, and one that was cleared away is made anew (not for an Orbi that never worked) |
 | `POST /api/bots/:id/takeover` | `{on:boolean}` | `{ok,takeover}`; `true` pauses the Orbi and sets `takeover` on its Bot (every window sees it, also after a reload); `false` reuses a continuation or queues one `[event]` and settles an open handoff |
 | `GET,POST /api/orbi/task/note` | `{goal?,done?,next?,clear?}` | Current `TaskNote` or `null`; `botctl task note` |
-| `POST /api/bots/:id/reset` | | `{ok,wiped:false}`; `409` while working |
-| `POST /api/bots/:id/wipe` | | `{ok,wiped:true}`; `409` while working |
+| `POST /api/bots/:id/reset` | | `{ok,wiped:false}`; `409` while working; a pause and a usage limit stay, here and with `wipe` |
+| `POST /api/bots/:id/wipe` | | `{ok,wiped:true}`; `409` while working. `MEMORY.md` and the files of the chats (`attachments`) stay |
 
 **Sending and retrying user messages.** Both direct and group chats accept a file without
 a caption. Send `{"text":"","attachments":["<attachmentId>"]}`. Keep the `text` field.
@@ -266,6 +278,8 @@ complete direct history. A card answer must name a card in the same chat, a vali
 option index and text exactly equal to that option. A `multi` card takes
 `answer.options:[i,…]` instead (at least one valid, no duplicates; `text` is the chosen
 options joined by `, ` in that order) and stores the array in `picked`. A second answer returns `409`, also when two windows answer at the same moment (exactly one succeeds). `answers` takes no `attachments` or `replyTo`, and the answer to a handoff card takes no `attachments` (`400` instead of silently dropping them).
+An answer to a handoff card nobody waits for any more starts a turn and has the card as its `replyTo`.
+Approval and handoff cards made in a delegated task carry its id as `delegation`.
 `answers` answers several question cards in one message: the server checks all of them
 first, writes the text itself, and stores `picked`, `answer` or `skipped` plus
 `answeredBy` (the new message id) on each card; the app shows that message only inside
@@ -293,7 +307,7 @@ never from a name or size in a request. They are put into the tool's own file ar
 `file_uploadable` property of its Composio schema) only when the card is sent, after uploading
 each file to Composio; an Orbi can never fill that argument itself. A tool without such an
 argument fails with `400 draft_attachments_unsupported` (nothing is sent), a lost file with
-`404 draft_attachment_missing`, and a failed upload with `502 draft_attachment_upload_failed`. A
+`404 draft_attachment_missing`, one that was changed after it was attached with `409 draft_attachment_changed`, and a failed upload with `502 draft_attachment_upload_failed`. A
 send with files waits as a card for the user's click, unless the Orbi's approval mode allows it (see below). `POST /api/drafts/:id/send` answers `404` for an unknown draft, `409` for one that was already sent, discarded or is being sent, and `502` when the plugin failed. Its status is `draft`, `sending`, `sent`, `discarded`, `error` or `replaced` (a newer draft to the same real recipients through the same plugin action took its place, with the same subject or, without a subject, from the same turn; the user did not change it, it is hidden and answers `409` like a sent one). A send cut off by a restart becomes `error` with "Unklar, ob gesendet …"; it is never sent again by itself. An Orbi
 creates one with `POST /api/orbi/draft`. `POST /api/orbi/send` sends only when the user's
 current request explicitly covers that send and its recipients, or when the Orbi's
@@ -303,7 +317,8 @@ otherwise it creates the same draft. A reply to a mail stays a draft in every mo
 `POST /api/orbi/plugins/run` and a connector call in the hook (a mail tool with `reply` in its
 name or a thread or message id). So does a send no
 connected account can carry out, and an "Erst fragen" rule keeps the draft in every mode. Connector send
-hooks and `botctl approve --reason nachricht` follow the same rule. An unavailable plugin
+hooks follow the same rule. `botctl approve --reason nachricht` is for a message the Orbi sends itself (a click in
+the browser, such as WhatsApp Web): it gets a normal approval card, never a draft. An unavailable plugin
 leaves the card unsent and reports an error.
 An email draft without a plugin action (`delivery` null, channel containing "mail") is sent through the connected Outlook account, else Gmail (`OUTLOOK_SEND_EMAIL` / `GMAIL_SEND_EMAIL`), with arguments built only from the card's fields; with neither connected the send fails with `502 no_sender`.
 
@@ -317,12 +332,12 @@ container to recreate; wipe clears private Orbi state but never a shared workspa
 | Method and path | Body | Response |
 | --- | --- | --- |
 | `GET /api/bots/:id/routines` | | `[Routine]`, including user-only webhook keys |
-| `POST /api/bots/:id/routines` | `{name,instruction,cron}`, `{name,instruction,at}` or `{name,instruction,webhook:true}` (only a webhook starts it, `cron` is `""`); optional `enabled,catchUp,webhook,groupId` | `201` Routine; `400 routine_incomplete` without `cron`, `at` or `webhook` |
-| `PATCH /api/routines/:id` | Any of `name,cron,at,instruction,enabled,catchUp,webhook,groupId` | Routine; `400 routine_incomplete` when nothing would start it any more (no schedule, trigger or webhook); `400 at_in_past` for `enabled:true` on a one-time routine that ran or whose moment passed, unless a new `at` comes along (or it has a webhook). A new `cron` or `at` without `enabled` switches such a routine on again. `enabled:false` also ends runs of the clock that still wait for their turn |
+| `POST /api/bots/:id/routines` | `{name,instruction,cron}`, `{name,instruction,at}` or `{name,instruction,webhook:true}` (only a webhook starts it, `cron` is `""`); optional `enabled,catchUp,webhook,groupId,report,model,check,next` | `201` Routine; `400 routine_incomplete` without `cron`, `at` or `webhook` |
+| `PATCH /api/routines/:id` | Any of `name,cron,at,instruction,enabled,catchUp,webhook,groupId,report,model,check,next` | Routine; `400 routine_incomplete` when nothing would start it any more (no schedule, trigger or webhook); `400 at_in_past` for `enabled:true` on a one-time routine that ran or whose moment passed, unless a new `at` comes along (or it has a webhook). A new `cron` or `at` without `enabled` switches such a routine on again. `enabled:false` also ends runs of the clock that still wait for their turn |
 | `DELETE /api/routines/:id` | | `{ok}`; runs of the clock that still wait for their turn end too |
 | `POST /api/routines/:id/run` | | “Jetzt ausführen” returns `{ok,messageId}` and starts one background run (`manual`), including for a watch. It preserves `lastRunAt` and the schedule, including a one-time run. A purchase grant cannot apply. `409 routine_running` means a run is queued or running. `409 group_working` means the group is busy. Mail routines return `400 mail_trigger_invalid`. Use [mail polling](#mail-triggers) instead. Only `ORBITBOT_TEST_MODE=1` enables `?testTrigger=schedule` for testing, and never for an Orbi's call through `botctl app`. |
-| `GET /api/routines/:id/runs` | | Last 20 `[RoutineRun]`, newest first |
-| `GET /api/checkin` | | `{enabled,cron}`; `cron` is read-only (the fixed wake slots) |
+| `GET /api/routines/:id/runs` | | Last 20 `[RoutineRun]`, newest first, and the last one that worked when all of them failed |
+| `GET /api/checkin` | | `{enabled}`: the switch "Proaktiv" |
 | `PUT /api/checkin` | `{enabled}` | Updated check-in; a `cron` field is rejected with `400` |
 | `POST /hooks/routines/:id` | `Authorization: Bearer <webhookKey>`; optional JSON body | `202 {ok,messageId}`; `401` for a wrong key; `429` for a wrong key after 10 of them in a minute (the right key still works); `409` while the routine is paused or its group is working (`group_working`) |
 
@@ -340,13 +355,44 @@ second one (also while the Orbi is paused or at its usage limit) and records `bu
 is passed to the run inside `<untrusted_data_webhook>`, which the payload cannot close
 itself. Paused routines reject webhooks.
 
+`report` says when a run writes ([ADR 39](adr/0039-routines-that-look-first.md)): `"always"` (every run ends with a
+message; one that says nothing is asked once more, then the run is an `error` with a line in the chat), `"news"` (only
+when there is something new) or `"open"` (the Orbi decides; stored for a new routine without a choice). The server never
+reads it from the words of a routine. `null` is a routine from before 0.5.12 that nobody chose for: it reports as
+in 0.5.11. `reports` in the answer is what holds: `always`, `news` (also with a script), `open` or `null`. A run without news
+ends as `quiet`: its start line
+is hidden (`cardAnswer`, in groups the row too) and only the history shows it. After a run by hand the line stays with
+`card.quiet`. An error is never silent, also when the Orbi writes the word for silence next to it.
+
+`model` is the routine's own `{harness,model,effort}` or `null` for the one of the Orbi. In a request `harness` defaults
+to the Orbi's program, and `model` and `effort` to the program's own. The server checks it against the program's list
+(`400 routine_model_invalid`, also for a group routine). Such a routine runs in a session of its own.
+
+`check` is `{script,last}` or `null`: a shell script that looks before each run of the schedule. In a request it is the
+text of the script (at most 8 KB) or `null`. What it prints is the news and goes into the run as `<untrusted_data_check>`;
+without output the run ends as `quiet` and no model runs. `$STATE` names a file whose content the next look finds again.
+`last` is `{at,result,text}` with `result` `news`, `nothing` or `error`. A script that would need an approval, calls
+`botctl`, a model, another computer or `git push`, or belongs to a routine with a trigger, a single run (`at`) or
+`report:"always"` is refused (`400 routine_check_invalid`); a new `at` takes the script away. It runs with `-e` and
+`pipefail`: a command that fails, or an error text without any output, is a failed look. That starts the run anyway, after
+three such runs at most once in 20 hours, whatever the script found in between (a week without one or another script starts
+the count again). After three failures in a row the chat hears of it from the server, with the reason, at most once a week, and then once when
+it works again; a text of that run that only tells of the failure is not posted (`say` answers `sent:false`). `POST /api/orbi/routines/:id/check`
+(`botctl routine check`) tries it: `{news,state}` or `{error,hint}`, nothing is saved.
+
+`next` is a list of up to three `{botId,brief}` (`[]` or `null` in a request: none; `botId` may be a name). When a run has a
+result (all it wrote and sent to the user), the first of them gets it as a delegation, the next one gets that answer, and the last answer becomes a message in
+the chat of its Orbi. Until then the run is `queued`; `note` names who works. An Orbi that is gone or paused ends it as
+`error`; the chat says a reason once, not at every run. A group routine, an Orbi that does not exist
+or follows itself, and a missing `brief` are refused (`400 routine_next_invalid`).
+
 `groupId` is a group the Orbi belongs to (else `400`) or `null` for its own chat; Orbis cannot
 set it. A run then starts a group discussion as background work ([ADR 21](adr/0021-group-routines.md)),
 and its `messageId` is the GroupMessage. The run stays open through follow-up turns.
 When the group is busy, a recurring clock run records `busy` and a one-time run stays due
 for the next tick. Deleting the group or removing the Orbi from it sets `groupId` back to `null`.
 
-The check-in cron wakes only the current primary Orbi. The wake is invisible: its `checkin` message is never in `GET …/messages`, search or live events, and while a check-in run is the only turn the Orbi has `working:false` (no status). Only what the Orbi says or asks is shown; a user turn queued behind it shows the normal working state. Routine output that sends or
+A check-in wakes only the current primary Orbi, and only when the server found an occasion ([ADR 40](adr/0040-nudges-instead-of-check-ins.md)): an open question, stalled work, a failed routine, an order that is late, an appointment tomorrow, or calendar, mail, task and message apps that are connected (looked at twice a day at most). During it, and in the jobs and reminders that come from it, every `/api/orbi` route answers `403` (`nudge_only_reads`) except `GET`, `say`, `question`, `show`, `attachments`, `check-images`, `task/note`, `brain/search`, `brain/read`, `ask`, `plugins/run` for a tool that only reads, `routines` for a one-time reminder between 08:00 and 21:00, and `check-tool`, which allows only looking. The wake is invisible: its `checkin` message is never in `GET …/messages`, search or live events, and while a check-in run is the only turn the Orbi has `working:false` (no status). Only what the Orbi says or asks is shown; a user turn queued behind it shows the normal working state. Routine output that sends or
 publishes something still needs an approval.
 ## Groups and shared skills
 
@@ -363,9 +409,9 @@ publishes something still needs an approval.
 
 | Method and path | Body | Response |
 | --- | --- | --- |
-| `GET /api/skills` | | `[{name,description}]` |
-| `POST /api/skills` | `{name,description,body}` | `201`; adds or replaces that skill |
-| `GET /api/skills/:name` | | `{name,description,body}` |
+| `GET /api/skills` | | `[{name,title?,description}]` |
+| `POST /api/skills` | `{name,title?,description,body}` | `201`; adds or replaces that skill. `title` (up to 60 characters) is the name as the user typed it; without it an existing title stays |
+| `GET /api/skills/:name` | | `{name,title?,description,body}` |
 | `DELETE /api/skills/:name` | | `{ok}` |
 
 **Group discussions.** Mentions and replies address specific members. A plain message wakes
@@ -391,7 +437,7 @@ system prompt and loads a body with `botctl skill`.
 | Method and path | Body | Response |
 | --- | --- | --- |
 | `GET /api/harnesses/auth` | – | `{harnesses:[{id,state:"ok"\|"login"\|"missing"\|"unknown",reason?,verifyUrl?,expiresAt?,canLogin,account?,keyLabel,keySet,keyMasked?,via?,keyInvalid?,reasonText?,installing?,progress?}]}` (always lists claude, codex, cursor, antigravity); `installing:true` on a missing program that is being loaded right now, whoever started it, with `progress` (0–1) once known; both are live also with `?known=1`; `reason:"expired"` when a real run failed with an expired login or Claude Code gave up a login it had; `state:"unknown"` with `reason:"no_answer"` when the program could not be asked (Docker is down or did not answer in time), which says nothing about its login; `reason:"verify"` (Antigravity) when the sign-in worked but Google holds the account back until it is verified there, with `verifyUrl` (only a link on `https://accounts.google.com/`) when Google gave one; `account:{email?,plan?,organization?,method?}` holds plain facts of the stored login, read from the server's login home only and never a token, for Claude Code from its own `claude auth status` (`method`: `claude`, `token` for a long-lived Claude account token, stored by an older version or by the sign-in with `COMPUTER=mac`, `chatgpt`, `apikey`, `google`, `sso`); it is left out when another API key is in use; a program with its own API key counts as `ok` with `via:"key"`, unless a run was rejected: then it stays `login` with `keyInvalid:true` and `reasonText:"Schlüssel abgelehnt"` until a new key is saved; such an account token counts as `ok` with `via:"token"` and `keySet:false` until the next sign-in or sign-out (with `COMPUTER=mac` without e-mail, plan or organisation, with `expiresAt` in ms, and as `reason:"expired"` after that date); `keyMasked` shows only the first and last four characters. Through `botctl app` the answer has no `account`, `keyMasked` or `verifyUrl`: they are for the user's "Verwalten" panel, an Orbi only learns whether a program works. Query parameter `known=1` (optional): the answer comes at once and runs no check: the last checked list with `cached:true` and `checkedAt` (ms), the key fields (`keySet`, `keyMasked`, …) read live, or `{harnesses:[],cached:false}` before the first check since the server started and after a sign-in change (until the next check): a sign-out, a finished sign-in, a run that fails on its sign-in for the first time, a working run or a saved key that clears such a failure, or a renewal of the login by the server that fails on a refused login or clears such a failure. A check that started before a newer one or before such a sign-in change never replaces the known answer. Without `known` every call runs the programs' own sign-in checks live (several seconds). The settings page shows the known answer only until the live answer arrives. |
-| `PUT /api/harnesses/:name/key` | `{key}` | `{id,keySet:true,keyMasked}`: stores the program's own API key in the vault (a pasted `NAME="value"` line is accepted). `name` is claude (`ANTHROPIC_API_KEY`), codex (`OPENAI_API_KEY`, `CODEX_API_KEY`), antigravity (`GEMINI_API_KEY`), or cursor (`CURSOR_API_KEY`); every run of that program gets only its own variables. The key is never returned in full, is hidden from `GET /api/secrets` and `GET /api/orbi/secrets` and cannot be used with `secrets/run`. `400` for another name, a malformed key or a token of a Claude account (`sk-ant-oat…`) |
+| `PUT /api/harnesses/:name/key` | `{key}` | `{id,keySet:true,keyMasked}`: stores the program's own API key in the vault (a pasted `NAME="value"` line is accepted). `name` is claude (`ANTHROPIC_API_KEY`), codex (`OPENAI_API_KEY`, `CODEX_API_KEY`), antigravity (`GEMINI_API_KEY`; the app does not offer it, because the program ignores the key without a provider setting), or cursor (`CURSOR_API_KEY`); every run of that program gets only its own variables. The key is never returned in full, is hidden from `GET /api/secrets` and `GET /api/orbi/secrets` and cannot be used with `secrets/run`. `400` for another name, a malformed key or a token of a Claude account (`sk-ant-oat…`) |
 | `DELETE /api/harnesses/:name/key` | | `{id,keySet:false}` |
 | `POST /api/harnesses/:name/login` | | `{id}`: starts the program's login (Claude Code, Codex, Cursor, Antigravity) on the computer; with `COMPUTER=mac` Claude Code's is `claude setup-token` ([ADR 38](adr/0038-straight-on-the-mac.md)) |
 | `DELETE /api/harnesses/:name/login` | | `{ok:true,revokeUrl?}`: cancels that program's running logins (Claude Code also signs out itself; with `COMPUTER=mac` its token is only deleted here and `revokeUrl` names the page where the user ends it at Anthropic) and removes its stored credentials from every Orbi of that program, the service account and the server's home; `400` for an unknown program |
@@ -415,18 +461,18 @@ program's English error and marks the program until the next successful run or l
 | `DELETE /api/setup/composio` | | Removes the key; the store returns to setup |
 | `GET /api/plugins?q=&category=&connected=1&limit=&cursor=` | All optional; `q` searches Composio, `category` is one of the store categories (Nachrichten, Planung, Dateien, Wissen, Entwicklung, Design, Musik; plugins without a match have `category:null` and show only under "Alle"), `connected=1` lists only connected plugins | `{plugins,composioConfigured,categories,nextCursor}` |
 | `GET /api/plugins/suggestions` | | `{plugins}`: Gmail, Google Calendar, Notion, Slack, GitHub, Google Drive, Todoist (those Composio knows) |
-| `GET /api/plugins/:slug` | | Store entry plus `accounts` |
-| `GET /api/plugins/:slug/tools` | | Raw tool list from Composio or MCP |
+| `GET /api/plugins/:slug` | | Store entry plus `accounts`; an own MCP server also has `url`, `command` and `args`. Through `botctl app` an Orbi gets only scheme, host and port of `url` and empty `args`, because a key may stand in them |
+| `GET /api/plugins/:slug/tools` | | The tools from Composio or MCP. A Composio list of up to 20 tools comes as Composio sends it; a longer one is `[{slug,description,input}]` with a short description and all inputs in one line (`owner*: string (…); labels: array of string`, `*` marks a required one). A last entry `{note}` says that the list is cut off (after 10 pages) |
 | `GET /api/plugins/:slug/actions` | | `{actions:[{id,label,description,readOnly,access:"allowed"\|"ask"}]}` |
 | `POST /api/plugins/:slug/connect` | `{additional?}`, body optional | `{status:"connected"}` or `{status:"pending",url,accountId,expiresAt}` |
-| `GET /api/plugins/:slug/status?accountId=` | `accountId` optional | `{connectionStatus:"connected"\|"pending"\|"failed"\|"none",…}`; a finished sign-in also updates the connect card (the server checks open cards every 15 seconds too, so no window has to ask) |
+| `GET /api/plugins/:slug/status?accountId=` | `accountId` optional | `{connectionStatus:"connected"\|"pending"\|"failed"\|"none",…}`; with `accountId` always about the app's account, also when an own MCP server has its name; a finished sign-in also updates the connect card (the server checks open cards every 15 seconds too, so no window has to ask) |
 | `GET /api/plugins/:slug/accounts` | | `{accounts}` of this plugin |
 | `POST /api/bots/:id/connect-link` | `{messageId}` of a connect card whose sign-in failed | The message with a new `url` and `accountId`, status `pending` again. 409 `connect_card_not_failed` otherwise |
 | `DELETE /api/plugins/:slug/accounts` | `{accountIds?}`, body optional | `{ok,removed,failedIds}`; without ids all accounts of the plugin |
-| `GET /api/plugins/accounts` | | All accounts of this installation's random user id |
+| `GET /api/plugins/accounts` | | `[{id,status,alias,wordId,statusReason,createdAt,toolkit}]`: all accounts of this installation's random user id, without tokens or connection state |
 | `DELETE /api/plugins/accounts/:id` | | `{ok}` after ownership validation |
 | `POST /api/mcp` | `{name,kind:"https",url,headers}` or `{name,kind:"command",command,args}` | `201 McpServer`; headers are `[{name,secret,field?}]` vault references |
-| `GET /api/mcp` | | `[McpServer]` `{id,name,kind,url,command,args,headers,createdAt}` (header values are vault references) |
+| `GET /api/mcp` | | `[McpServer]` `{id,name,kind,url,command,args,headers,createdAt}` (header values are vault references). Through `botctl app` an Orbi gets only scheme, host and port of `url` and empty `args` |
 | `DELETE /api/mcp/:id` | | `{ok}` |
 
 The Orbi routes are `GET /api/orbi/plugins?q=`, `GET …/plugins/tools?plugin=`,
@@ -452,7 +498,7 @@ Accounts are `{id,status,alias,wordId,statusReason,createdAt}`; tokens never lea
    window focus, for up to 10 minutes. Stop at `connected` or `failed`.
 4. Store: `GET /api/plugins` (tabs "Plugins"/"Verbunden" with `connected=1`, category pills,
    search with `q`, "Mehr laden" with `nextCursor`). Detail: `GET /api/plugins/:slug`,
-   `…/actions`, `…/orbis`; "Weiteres Konto" sends `{additional:true}`; "Trennen" uses
+   `…/actions`; "Weiteres Konto" sends `{additional:true}`; "Trennen" uses
    `DELETE …/accounts`.
 
 ## Vault and secure forms
@@ -460,7 +506,7 @@ Accounts are `{id,status,alias,wordId,statusReason,createdAt}`; tokens never lea
 | Method and path | Body | Response |
 | --- | --- | --- |
 | `GET /api/secrets` | | `[Secret]`: metadata only |
-| `POST /api/secrets` | `{name,kind,values:{field:text}}` | `201 Secret`; values are encrypted and never returned; a name another entry has answers `409 name_taken` (also for `PATCH`); names starting with `programm-schluessel-` are reserved for program API keys and answer `400` (also for `PATCH`, secure forms, `secrets/run`, `totp` and `browser-login`) |
+| `POST /api/secrets` | `{name,kind,values:{field:text}}` | `201 Secret`; values are encrypted and never returned; a name another entry has answers `409 name_taken` (also for `PATCH`); a new `url` of a login that is no web address answers `400 vault_url_invalid`, a new `totp` that is no Base32 key `400 vault_totp_invalid` (values already saved are left as they are); names starting with `programm-schluessel-` are reserved for program API keys and answer `400` (also for `PATCH`, secure forms, `secrets/run`, `totp` and `browser-login`) |
 | `PATCH /api/secrets/:id` | `{name,kind,values}` | `Secret`; non-empty fields replace old values, empty fields stay unchanged, a field set to `null` is removed (the Tresor page clears an optional address field this way) |
 | `DELETE /api/secrets/:id` | | `{ok}` |
 | `POST /api/secrets/:id/sites` | `{site}` | `Secret`; adds a website to a login's allowed sites ("Immer erlauben") |
@@ -562,7 +608,7 @@ Ordinary approval cards have `expiresAt:null`, including background requests. A 
 reaches the Orbi as an `[event]` even after a server restart. A new direct request closes
 ordinary approvals. A status question leaves them open. Legacy `order:` approvals and `grant:`
 requests survive a new message and expire after 15 minutes. “Ask” wins over “allow”. “Allow” exists only for
-`geheimnis`, `dauerhaft`, `kalender` (reading the calendar through Composio) and `privat` (reading contacts, messages, mail, calendar, reminders, notes, photos, browser history or passwords with `botctl mac run` or `mac pull`; it asks by default unless the user's own request named that data): money (`geld`), permanent deletion (`loeschen`), sending in the
+`geheimnis`, `dauerhaft`, `kalender` (reading the calendar through Composio) and `privat` (reading contacts, messages, mail, calendar, reminders, notes, photos, browser history, passwords or login details with `botctl mac run` or `mac pull`; it asks by default unless the user's own request named that data): money (`geld`), permanent deletion (`loeschen`), sending in the
 user's name (`nachricht`), publishing (`veroeffentlichen`) and account or security settings
 (`system`) are always asked, ask rules stay possible for them, and an old allow rule for them is
 deleted by a one-time migration and ignored at runtime. Approvals and approval cards carry
@@ -658,20 +704,22 @@ same holds for a user's message in a group. While an Orbi is paused or held by a
     Cards without `allowCustom` (made before it existed) allow a typed answer
   - `{kind:"handoff",question,options:["Erledigt","Gerade nicht"],picked?}`
   - A `payCard` shows the order and accepts payment for that amount. See [Cart and orders](#cart-and-orders).
-  - `{kind:"approval",approvalId,reason,label,alwaysAllow,text,detail,status,origin,expiresAt}`
+  - `{kind:"approval",approvalId,reason,label,alwaysAllow,text,detail,status,origin,expiresAt,target?:[[label,value],…]}` (`target`: what the action hits, for a connected service its repository, file, id or recipient for a payment who gets it, how much with its currency and what for, and for a Mac command its folder when that is not the home folder; `label` is `owner`, `repo`, `file`, `folder`, `title`, `name`, `to`, `url`, `branch`, `table`, `channel`, `number`, `id`, `amount`, `purpose`, `more` (how many arguments are not shown) or the name of the argument itself. A list ends in `+N` when it goes on, a path with `..` says behind it where it leads, and login details are `•••`)
+    When a command sends or publishes a file, `detail` holds a block per file between the command and the list of steps: `Inhalt aus Datei x:` with the content set in by two blanks (`(gekürzt: In der Mitte fehlen N Zeichen)` behind the name when it is cut), or `Inhalt aus Datei x, hier nicht gezeigt`. The chat shows the last two lines without a click.
     A card for a relayed request (ADR 16, D20) also has `relay:true` and `asker` (the Orbi that asked); `label` is "Bitte eines anderen Orbis", `reason` `system`, `alwaysAllow` false.
     A card that replaces something (a Mac file, `mac_overwrite:loeschen`, or an existing skill) also has `overwrite:true`: `reason` stays `loeschen`, the chat titles it "will etwas überschreiben".
-  - `{kind:"error",fix,turn,retried?}` on a failed run's plain error line (`error:true`); `fix` is `login`, `model`, `computer` or `retry`, `turn` the message whose turn failed (`POST /api/bots/:id/retry` takes the id of the error line itself), `retried:true` once it ran again. The raw harness text is not in the chat, only in the work log (`GET /api/bots/:id/log`)
+  - `{kind:"error",fix,turn,retried?}` on a failed run's plain error line (`error:true`); `fix` is `login`, `model` or `retry` (empty for a failed job another Orbi asked for, which cannot run again; the app shows `retry` only on the newest error line and while the Orbi has nothing to do), `turn` the message whose turn failed (`POST /api/bots/:id/retry` takes the id of the error line itself), `retried:true` once it ran again. The raw harness text is not in the chat, only in the work log (`GET /api/bots/:id/log`)
   - `{continues:<message id>}` on an `event` message (hidden: the UI does not show event messages): the continuation queued after a provider usage limit (`hold_for_limit`) or a pause with a task note. A turn without an order to quote (a `[task done]`, an event, a first run) is queued again as it is instead. A routine's open run moves to the continuation and ends with it. `continues` is the id of the user or routine message whose order it carries on; a second limit hands the same id on, never the id of the first continuation. A background turn without an order of the user has no card
-  - `{kind:"draft",channel,recipients,subject?,body,delivery?,attachments?,status,options,error?}`;
-    options are `Senden`, `Bearbeiten`, `Verwerfen`; only user draft routes execute them
+  - `{kind:"draft",channel,recipients,subject?,body,delivery?,attachments?,status,options,error?,errorCode?}`;
+    `error` and `errorCode` say why the last send failed (the `code` of that answer); options are `Senden`, `Bearbeiten`, `Verwerfen`; only user draft routes execute them
 - **Routine**: `{id,botId,name,cron,onceAt,instruction,enabled,catchUp,groupId,lastRunAt,
-  createdAt,nextRunAt,webhook,webhookKey?,trigger?,grant?,pendingGrant?}`. Orbi responses omit `webhookKey`. `trigger` is
+  createdAt,nextRunAt,report,reports,model,check,next,webhook,webhookKey?,trigger?,grant?,pendingGrant?}`. Orbi responses omit `webhookKey`. `trigger` is
   `{kind:"watch"}` for a price or availability watch, or the mail trigger; `grant` and `pendingGrant` (user routes
   only, each `null` when there is none) are the permission to buy that may pay now and the one that waits for
   "Erlauben", see [Purchase grants](#purchase-grants).
-- **RoutineRun** `{id,routineId,messageId,trigger,status,at}`. Triggers include
-  `schedule`, `once`, `catch-up`, `webhook`, `mail` and `manual`.
+- **RoutineRun** `{id,routineId,messageId,trigger,status,at,note}`. Triggers include
+  `schedule`, `once`, `catch-up`, `webhook`, `mail` and `manual`. `status` is `queued`, `done`, `quiet` (nothing new, no
+  message), `error`, `stopped`, `skipped` (missed and not made up for) or `busy`. `note` is one line for the user or `null`.
 - **Group**: `{id,name,members,harness,model,effort,createdAt,lastMessageAt,unread}`; `harness`, `model` and `effort` are what every member runs with in this group; `lastMessageAt` is `null` without messages; `unread` counts the messages from Orbis since the user last called `POST /api/groups/:id/read` (the user's own messages never count). A `group` event is sent when it changes.
   Also `instruction` (the group's standing instruction in every `[group]` prompt, or `null`; vault values masked; it never waives an approval), `lead` (the member that coordinates the running discussion, or `null`) and `waiting` (ids of members whose turn for this group is queued and has not started). A `group` event also follows when a group turn is queued or ends.
 - **GroupMessage** `{id,groupId,sender,routine,text,replyTo,reactions,attachments,kind,msgKind,requestId,delegationId,steps,at}`.
@@ -742,7 +790,7 @@ token's Orbi.
 | `GET /app-guide?topic=` | `botctl app guide [TOPIC]`: plain text, what the Orbi may do with each user route, then this file's user-API sections (with a topic only those that name it) |
 | `ANY /app/{*path}` | `botctl app METHOD PATH [JSON]`: the user route `/api/PATH` as the user would call it, with its answer. The class in `app_bridge.rs` decides first: free; always after an approval card that shows the whole body (a body over 4000 characters is `400` with code `app_body_too_long`; the same call after the user allowed its card goes through once; `202 {status:"pending",message}` until decided, `403 {status:"denied",message}`); or never, `403` with code `app_forbidden` and the reason. An unknown route, or a path with `%`, `.`, `..` or an empty part, is `404` with code `app_route_unknown`; a `/bots/:id` path naming no Orbi is `404`. A body that sets `primary` on `/bots`, or names `approvalMode` on `/bots` or `/settings`, is never bridged. Every call is written to the Orbi's log. Hardening (2026-12-08): reading the own direct chat or a group chat is a relayed-turn card like `botctl history` (D20), and a group only for its members (`403 app_forbidden` otherwise); without a running turn of the Orbi these reads are `403 no_running_turn`; `PATCH /groups/:id` of a group the Orbi is not in is a card; `preview`, `task` and `status` of other Orbis (of every Orbi in a relayed turn) are emptied and `webhookKey` is never returned; `POST /skills` with an existing name is a card ("Bestehenden Skill überschreiben"; the name is trimmed and cut to 40 characters like the save does); `POST /mcp` with `headers` (vault values) or `kind:"command"` (a program on the server itself, outside every container) is never bridged; `POST /brain/pick` (the folder picker on the Mac) and the user's Brain view (`GET /brain/notes`, `GET /brain/note`) are never bridged; creating, changing, running or deleting another Orbi's routines (`POST /bots/:id/routines`, `PATCH/DELETE /routines/:id`, `POST /routines/:id/run`) is never bridged; `PATCH /bots/:id` is free for the Orbi itself and for other Orbis, like `botctl orbi update` (2026-12-16: cards only for money, sending, deleting for good and publishing; since 2026-12-22 a relayed turn needs the relay card); a card used up by a call at the same time makes this call `409` with code `card_used`. A card's use is stored in the database (`app-used`), so it survives a restart. Since 2026-12-16 (review): `GET /pairs/:a/:b` only for one of the two Orbis, with the relay card in a relayed turn; `GET /delegations` only the Orbi's own; `GET /missions` and `GET /missions/:id` only for the Orbi's own direct chat and its groups; `GET /harnesses/auth` without `account`, `keyMasked` and `verifyUrl`. ([ADR 24](adr/0024-orbis-use-the-app.md)) |
 | `POST /bots`, `PATCH/DELETE /bots/:id` | `botctl orbi add\|update\|remove`; every Orbi; never itself or the primary's deletion; stale versions fail. In a relayed turn a new Orbi and a new name, job or program are `403 relayed_private` with one card for the user, here and through `/app/bots`; the same goes for a new group and a new name, members or instruction of a group (`/app/groups`) |
-| `GET,POST /routines`, `PATCH,DELETE /routines/:id`, `GET …/runs` | `botctl routine list\|add\|update\|remove\|runs` (own routines only). In a relayed turn adding a routine, changing its name, instruction or start and switching it on is `403 relayed_private` with one card for the user; pausing and deleting are free |
+| `GET,POST /routines`, `PATCH,DELETE /routines/:id`, `GET …/runs` | `botctl routine list\|add\|update\|remove\|runs` (own routines only). `GET /routines?all=true` (`routine list --all`) answers `{text}`: one line per routine of every Orbi with its name and next run, without instructions or webhook keys; one-time routines that have run are left out. In a relayed turn adding a routine, changing its name, instruction or start and switching it on is `403 relayed_private` with one card for the user; pausing and deleting are free |
 | `GET /skills`, `GET /skills/:name` | `botctl skills`, `botctl skill <name>` |
 | `GET /mission` | `botctl plan`: `{mission: MissionWithSteps\|null, text}` for the open mission of the turn's chat (`text` is German, for the Orbi) |
 | `POST /mission/plan` `{goal,doneWhen?,title?,steps:[string],revise?,new?}` | `botctl plan "<goal>" --done-when … --step "<title>[ @Orbi][ #kind]" [--title] [--revise "<reason>" \| --new]`: creates the plan, or revises it with `revise`; a second plan without `revise` or `new` is `409 plan_exists`. An empty `goal` or `doneWhen` keeps the old value when revising. `{mission, text}` |
@@ -759,28 +807,28 @@ token's Orbi.
 | `POST /attachments?name=` (raw body, at most 25 MB) | `botctl say --file`: the Orbi uploads a file from its sandbox; returns the attachment (`id`, `name`, `mediaType`) |
 | `POST /question` `{title\|question,options?,recommended?,selectionMode?\|multi?,allowCustom?,allowSkip?}` or `{questions:[…]}` | `botctl question`; 2–9 options or none (yes/no); `questions` (1–10) stores one card per question, shown as one card to click through; options may be `{label,description?}` objects and `multiSelect` is accepted for `multi`; the answers arrive together in one user message |
 | `POST /handoff` `{text}` | `botctl handoff`; exit 0 = done, 1 = declined/pending |
-| `POST /approve` `{reason,text,said?}` | `botctl approve`; exit 0 only when allowed (also by the approval mode); a `nachricht` neither covered nor allowed by the mode returns a draft |
-| `POST /approve/batch` `{items:[{mac\|shell\|push\|plugin\|send\|approve, cwd?, why?, arguments?, account?}], questions?}` | `botctl approve --all`; 1 to 10 items (`send` is a `/send` body, `approve` is `{reason,text}`), up to 10 questions. The server judges each item like the route that will run it; free ones are named and left off. `{status: none\|allowed\|partly\|denied\|pending, message}`, exit 0 only for `none` and `allowed`. `400 batch_count`, `batch_money`, `batch_alone` (screen, login, unreadable command, mail reply, files, a shell item of Codex, Cursor or Antigravity, a plugin call whose target cannot be named, no account that could run it), `batch_not_exact`, `batch_hidden`, `batch_too_long`, `batch_duplicate`, `batch_why` (a deletion without a reason), `403 batch_relayed` for a turn that works for another Orbi, `403 own_app` for an item that reaches OrbitBot itself (ADR 35) |
+| `POST /approve` `{reason,text,said?}` | `botctl approve`; exit 0 only when allowed (by the user's words, the approval mode or the card) |
+| `POST /approve/batch` `{items:[{mac\|shell\|push\|plugin\|send\|approve, cwd?, why?, arguments?, account?}], questions?}` | `botctl approve --all`; 1 to 10 items (`send` is a `/send` body, `approve` is `{reason,text}`), up to 10 questions. The server judges each item like the route that will run it; free ones are named and left off. `{status: none\|allowed\|partly\|denied\|pending, message}`, exit 0 only for `none` and `allowed`. `400 batch_count`, `batch_money`, `batch_alone` (screen, login, unreadable command, mail reply, login details, a file the card cannot show, a shell item of Codex, Cursor or Antigravity, a plugin call whose target cannot be named, no account that could run it), `batch_not_exact`, `batch_hidden`, `batch_too_long`, `batch_duplicate`, `batch_why` (a deletion without a reason), `403 batch_relayed` for a turn that works for another Orbi, `403 own_app` for an item that reaches OrbitBot itself (ADR 35) |
 | `POST /draft` `{channel,recipients,subject?,body,delivery?,attachments?:[id]}` | `botctl draft --channel C --to R [--subject S] [--tool T] [--file PATH…] "…"` (each `--file` is uploaded first; ids must be this Orbi's attachments) |
 | `POST /send` same fields | `botctl send …`; direct after the user's explicit current request or when the approval mode allows it, otherwise a draft |
-| `POST /brain/search` `{query}` | `botctl brain search "<words>"`; `{source:"memory"\|"brain",hits:[{path,line,text}]}`, case-insensitive plain-text match, at most 50 hits (at most 10 file-name hits, the rest lines), `text` at most 300 characters, the whole line masked before it is cut; only the file name itself (not the folders above it) is matched; a file name that matches has `line:null,text:""`. Without a Brain folder it searches the Orbi's `MEMORY.md` and the shared `USER.md`, with a folder only that folder on the Mac (`.obsidian`, `.git`, `.trash` and non-`.md` files are skipped). Every text is masked like other Orbi output |
+| `POST /brain/search` `{query}` | `botctl brain search "<words>"`; `{source:"memory"\|"brain",hits:[{path,line,text}],more:bool}`, case-insensitive plain-text match (an accented letter matches however a file spells it), at most 50 hits (at most 10 file-name hits, the rest lines; `more` is `true` when there were more), `text` at most 300 characters, the whole line masked before it is cut; only the file name itself (not the folders above it) is matched; a file name that matches has `line:null,text:""`. Without a Brain folder it searches the Orbi's `MEMORY.md` and the shared `USER.md`, with a folder only that folder on the Mac (`.obsidian`, `.git`, `.trash`, the backups of `replace` in `Orbit-Sicherungen` and non-`.md` files are skipped). Every text is masked like other Orbi output |
 | `POST /brain/read` `{path,heading?}` | `botctl brain read <path> [--heading "<heading>"]`; `{source,path,text}`. In a folder one read is at most 64 KB (the Mac bridge cuts its output there; the server allows 60 KB of note): a larger note answers `413 brain_too_large` and must be read by `heading`. `heading` returns only that section (up to the next heading of the same or a higher level, code fences ignored, case-insensitive), cut on the Mac so only the section crosses; `404 brain_heading_not_found` if missing. Memory files read up to 200 KB. Without a folder only `MEMORY.md` and `USER.md` can be read (`404 brain_not_found`) |
-| `POST /brain/write` `{path,mode:"create"\|"append"\|"replace",text}` | `botctl brain write <path> --mode … [--text "…"]` (without `--text` from stdin); `{source:"brain",path,mode,backup}`, `text` at most 100 KB. Without a folder it writes nothing: `409 brain_memory_mode`. With a folder: `create` makes parent folders and fails with `409 brain_exists`; `append` needs an existing file; `replace` first copies the old file to `06 Archiv/Orbit-Sicherungen/<path with / as __, last 100 bytes>-<hash>-<YYYYMMDD-HHMMSS>.md`, writes a temporary file next to the note and moves it over the note (never half written), and returns the backup path in `backup` (else `null`). No approval card, see [ADR 28](adr/0028-brain-folder.md) |
+| `POST /brain/write` `{path,mode:"create"\|"append"\|"replace",text}` | `botctl brain write <path> --mode … [--text "…"]` (without `--text` from stdin); `{source:"brain",path,mode,backup}`, `text` at most 100 KB. Without a folder it writes nothing: `409 brain_memory_mode`. With a folder: `create` makes parent folders and fails with `409 brain_exists`; `append` needs an existing file; `replace` first copies the old file to `06 Archiv/Orbit-Sicherungen/<path with / as __, last 100 bytes>-<hash>-<YYYYMMDD-HHMMSS>.md`, writes a temporary file next to the note and moves it over the note (never half written), and returns the backup path in `backup` (else `null`); with more `••••••` in `text` than the note holds it changes nothing (`409 brain_hidden_values`). No approval card, see [ADR 28](adr/0028-brain-folder.md) |
 | `POST /mac/run` `{command,cwd?,timeout?,why?}` (seconds, 1–600, default 60) | `botctl mac run CMD [--cwd DIR] [--timeout S]`; answer `{exitCode,stdout,stderr,stdoutTruncated,stderrTruncated,timedOut}`; `409 brain_use_botctl` when the command writes a note into the Brain folder |
 | `POST /mac/pull` `{path}` | `botctl mac pull MAC_PATH [SANDBOX_PATH]`; the file as a stream (`application/octet-stream`, up to 200 MB) |
 | `POST /mac/push?path=&overwrite=0\|1&why=` raw bytes (`Content-Length` required) | `botctl mac push SANDBOX_PATH MAC_PATH [--overwrite]`; answer `{path,bytes}`, 409 if the file exists without `overwrite=1`, `409 brain_use_botctl` when `path` is a note (`.md`) in the Brain folder; with `overwrite=1` and an existing file it asks first (below) and answers `202 {status:"pending"}` until decided |
-| `POST /mac/ui` `{tool,args,purpose?}` or `{describe?}` | `botctl mac ui status\|tools [TOOL]\|call TOOL [JSON] [--purpose WHY]`; the driver's JSON unchanged. A tool call holds the Mac screen for that Orbi until 60 seconds after its last call; another Orbi gets `409 mac_busy` (`describe` and `status` are free). A click, key or value with an `element_token` or a point is judged by the element's real name too, as the Orbi's last looks at the window gave it, not only by `purpose` |
+| `POST /mac/ui` `{tool,args,purpose?}` or `{describe?}` | `botctl mac ui status\|tools [TOOL]\|call TOOL [JSON] [--purpose WHY]`; the driver's JSON unchanged. A tool call holds the Mac screen for that Orbi until 60 seconds after its last call; another Orbi gets `409 mac_busy` (`describe` and `status` are free). A click, key or value with an `element_token` or a point is judged by the element's real name too, as the Orbi's last looks at the window gave it, not only by `purpose`. Any action in a terminal answers `403 use_mac_run`; `type_text`, `press_key`, `hotkey` and `set_value` without a program the Mac knows answer `403 name_mac_window`. In a chat program Return, `action:"confirm"` and a text with a line break ask like its send button, in a mail program ⇧⌘D and ⌘Return. When the user takes longer than 3 seconds to answer the card, the server reads the window again: the action goes to the same element with its new token, or answers `409 mac_changed` when it is gone, there are several or the window has another title |
 | `POST /mac/steps` `{app,window?,steps:[…]}` | `botctl mac steps '<JSON>'` ([ADR 36](adr/0036-fast-computer-use.md)); 1 to 10 steps in one window, at most 60 seconds, see [below](#steps-on-the-mac) |
 | `POST /mac/steps` `{seen:id}` | `botctl` sends it once it has the answer of that batch; `{"ok":true}` |
 | `POST /mac/operate` `{goal,app,window?,values?:{name:text}}` | `botctl mac operate "GOAL" --app NAME [--window TITLE] [--value name=text]…`; a small model without tools proposes steps, the server runs them like `POST /mac/steps`, at most 8 rounds, 40 steps and 110 seconds. Answers `{status:"done"\|"handover",goal,done:[sentence],unclear:[sentence],open,reason,why,report,seen,screen:{app,window,elements:[line],cut},rounds,model}`; `seen` is the text the server itself found in the window as the proof (not there before the steps, there after them; `$name` for a value), `null` when only the model says that the goal is reached. Each batch runs only in the window the model saw; a dialog of the app is shown to it in the next round. Steps of earlier calls in the same order are known to the model, and unclear ones stay in `unclear`. On `handover` (exit 1) the Orbi goes on itself in the same turn. `reason`: the words of `/mac/steps` (`risky`, `private`, `window`, `busy`, `stopped`, `mac`) or `off`, `no_model`, `model_failed`, `invalid`, `unsure`, `repeated`, `unchanged`, `empty`, `limit`. The model sees the names of `values`, never their text; only these and texts in quotation marks in `goal` are typed. `report` and `screen` are data from the screen. An error of the Mac before anything ran comes as that error. `ORBITBOT_OPERATOR=off` in the server's environment switches it off (`handover`, `off`) |
-| `POST /screen/check` `{action:"key"\|"type"\|"click"\|"shot"\|"displays",arg?,mode?:"mac"\|"x11"}` | `botctl screen key\|type …` calls it before it acts, and in Mac mode every `screen` action does (`mode:"mac"`; in a relayed turn it asks the user, `403 relayed_private`; `mode:"x11"`, the sandbox's own screen, is never gated that way); `{"allowed":true}`, or the same pending (`202`) and denied (`403`) answers as `/mac/*`; `click` and `shot` are always allowed |
+| `POST /screen/check` `{action:"key"\|"type"\|"click"\|"shot"\|"displays",arg?,mode?:"mac"\|"x11"}` | `botctl screen key\|type …` calls it before it acts, and in Mac mode every `screen` action does (`mode:"mac"`; in a relayed turn it asks the user, `403 relayed_private`; `mode:"x11"`, the sandbox's own screen, is never gated that way); `{"allowed":true}`, or `403` when it was denied or nobody decided in time, as for `/mac/ui`; `click` and `shot` are always allowed |
 | `POST /check-tool` (hook JSON) | `botctl check-tool`; fail-closed pre-tool check; uncovered sends become drafts |
 
 Every Orbi route that waits for an approval card answers an open card with
 `{"status":"pending","message":"Noch keine Entscheidung. Beende deinen Turn; die Entscheidung kommt als [event]."}`
 and a refused one with `{"status":"denied","message":"Abgelehnt. Tu es nicht."}` (the login
 route's refusal text names the login). The JSON routes (`approve`, `plugins/run`,
-`secrets/browser-login`) answer both with `200`; the `/mac/*` routes use `202` and `403`
+`secrets/browser-login`) answer both with `200`; the `/mac/*` routes use `202` and `403` (a click or a key answers `403` when nobody decided in time: its card is `expired`, a later yes does nothing)
 instead, because `mac/pull` answers with file bytes and a non-2xx status is how `botctl`
 tells a refusal from a file.
 
@@ -818,8 +866,7 @@ arrives ([ADR 23](adr/0023-chat-as-messages.md)).
 In a direct chat, `final:true` marks a result. A second final of the same turn (or one the server asked
 for) replaces the previous final under the same id until the next user message; a final of a later
 turn with other content is a new message. A question at the end of a direct message can return
-`400 question_needs_a_card`. The server can also refuse a final once with `400` for missing headings
-(`answer_needs_headings`), an unmarked correction (`correction_needs_list`), unfinished work
+`400 question_needs_a_card`. The server can also refuse a final once with `400` for unfinished work
 (`answer_looks_unfinished`) or an outstanding delegation (`answer_waits_for_handoff`). A follow-up
 check can queue a hidden `event` with `continues` and `textCheck:true` up to twice per request.
 
@@ -904,7 +951,7 @@ are appended to every Orbi's system prompt as the last section, so on a contradi
 user's words win. Changing them sends an `instructions` event.
 
 - **Settings**: `{name,occupation,language,replyLength,theme,accent,reduceMotion,sound,
-  defaultHarness,approvalMode,notifications,pins,archived,sidebar,brain,setupDone}`. `approvalMode` (`ask`, `auto` or `all`, default `auto`) is what a new Orbi copies; changing it leaves existing Orbis alone. `language` is `de` or `en` (the app language: Orbis reply in the language of the user's latest message and fall back to it only when that is unclear); `replyLength` is `short`,
+  defaultHarness,approvalMode,notifications,pins,archived,sidebar,brain,memoryCare,setupDone}`. `memoryCare` (default `true`) is the nightly upkeep of `MEMORY.md` and `USER.md` (ADR 41). `approvalMode` (`ask`, `auto` or `all`, default `auto`) is what a new Orbi copies; changing it leaves existing Orbis alone. `language` is `de` or `en` (the app language: Orbis reply in the language of the user's latest message and fall back to it only when that is unclear); `replyLength` is `short`,
   `medium` or `long`; `theme` is `system`, `dark` or `light`; `accent` is `#rrggbb`;
   `reduceMotion` is `system`, `on` or `off`. `defaultHarness` is the program new Orbis start
   with (`claude`, `codex`, `cursor`, `antigravity`) or `null` for the server default;
@@ -934,6 +981,9 @@ user's words win. Changing them sends an `instructions` event.
 | Method and path | Body / query | Response |
 | --- | --- | --- |
 | `GET /api/bots/:id/memory` | | `{text,user}`: `text` is the Orbi's private `MEMORY.md`, `user` the shared `USER.md` (what every Orbi knows about the user; the memory page shows both). Plain files only, vault values masked, at most 200 000 characters each |
+| `GET /api/memory/trash` | | `{entries:[{id,bot,name,text,replacement,reason,removedAt,expiresAt}]}`: what the memory upkeep removed in the last 30 days, newest first (ADR 41). `bot` and `name` are `null` for an entry of the shared `USER.md`; `reason` is `duplicate` or `outdated` (a finished step of the work log); `replacement` is the line that stands for it; texts are masked. A deleted Orbi takes its entries with it. Bridge class: never |
+| `DELETE /api/memory/trash/:id` | | Removes that entry for good and answers like `GET`. Bridge class: never |
+| `POST /api/memory/trash/:id/restore` | | Puts that entry back under its heading and answers like `GET`; the upkeep leaves it alone from then on. `404 memory_entry_gone` when it is no longer kept, `409 memory_busy` while the Orbi of that file works (the event `memory_care` follows a change). Bridge class: never |
 | `GET /api/memory/summary` | | `{running,startedAt,error,last}`: the last finished summary and whether a new one runs. `last` is `{text,model,harness,at}` (`at` in ms) or `null` before the first one; it is kept in the `meta` table (key `memory_summary_last`), so it survives a restart, and only a finished run replaces it. Deleting an Orbi (`DELETE /api/bots/:id`, also through `botctl`) removes it, because it holds what that Orbi knew: `last` is `null` again and the event `memory_summary` is sent. `running` is `true` while a run started with `POST` works, `startedAt` is its start (ms) or `null`. `error` is `{code,error,at}` of the last failed run or start until the next start, else `null`: `summary_failed`, `summary_timeout`, `summary_no_model`, or `summary_interrupted` ("Die Zusammenfassung wurde unterbrochen. Starte sie neu.") for a run that ended without a result although nothing failed: the server restarted during the run (its start is kept in the `meta` table under `memory_summary_run` until it ends; a start left over at boot becomes this error, unless the summary in `last` is from that run), the start was dropped on the way, or an Orbi was deleted during the run (its text is not stored, it may hold what that Orbi knew). `summary_interrupted` is never the answer of a request. `error` is kept in memory only. A client that watched a run counts it as finished only when `last.at` is at least that run's `startedAt`. Bridge class: never |
 | `POST /api/memory/summary` | | `202 {running:true,startedAt}`: starts one combined summary in the background and answers at once; the run goes on, stores its text and ends even when the request, the page or the app is closed. Start and end each send the SSE event `memory_summary`, also a start that fails on the way (no model); the text is read with `GET`. Material: every Orbi's `MEMORY.md` and the shared `USER.md`, exactly as `GET /api/bots/:id/memory` reads them (vault values masked; each file cut so the prompt stays under 90 KiB). The text is one summary for all Orbis together, ordered by topic (for example "Über dich", "Vorlieben und Regeln", "Projekte und Arbeit"), not one section per Orbi; what several Orbis know appears once, and an Orbi is only named where it matters. With every file empty it is one line. German, English when the setting `language` is `en`. Written by one plain run of the program without tools, session, hook or write access, in an empty temporary folder (Docker: a throwaway container with the sandbox limits, read-only when a sign-in home is mounted), at most 120 s; answer cut at 16 000 characters. Model: the newest Sonnet of Claude Code when it is installed and signed in (or has its own key), else the newest model of Codex whose id contains `-sol`; otherwise `503 summary_no_model` and nothing starts. One at a time: `409 summary_busy`. A failed run (`summary_failed`, also an answer over 200 000 bytes, which stops the run) or a run over 120 s (`summary_timeout`) is reported in `GET`'s `error` and keeps the last summary. A restart of the server ends a running summary without a result; after the boot `GET` reports it as `summary_interrupted` and keeps the last summary. Bridge class: never (it shows every Orbi's memory) |
 
@@ -941,7 +991,7 @@ user's words win. Changing them sends an `instructions` event.
 
 | Method and path | Body / query | Response |
 | --- | --- | --- |
-| `DELETE /api/bots/:id/messages` | | `{ok}` clears that direct chat, closes pending approvals and resets the task note, unread count and direct AI session. `409 orbi_working` during active or queued work (even if paused), an open mission, Mac wait, takeover, reset or deletion. |
+| `DELETE /api/bots/:id/messages` | | `{ok,kept}` clears that direct chat; the order cards of orders still `approved`, `paying`, `waiting_3ds` or `unknown` stay (`kept`, also in the `messagesCleared` event). It also closes pending approvals and resets the task note, unread count and direct AI session. `409 orbi_working` during active or queued work (even if paused), an open mission, Mac wait, takeover, reset or deletion. |
 | `DELETE /api/groups/:id/messages` | | `{ok}` clears the group history and resets each member's session in that group. Active or queued group turns and an open group mission return `409 group_working`. |
 | `POST /api/messages/:id/reactions` | `{emoji}`; toggles the user's reaction | `{reactions:[Reaction]}` |
 | `GET /api/search` | `q=<1..200 chars>&limit=<1..100>` (default 30) | `{hits:[SearchHit]}`, best match first |
@@ -974,7 +1024,9 @@ Both timestamps are optional milliseconds since epoch.
   yet, so `limit` is currently always `null`.
 
 One record is written per harness run. Input tokens include cached prompt tokens. Claude
-Code reports tokens and cost, Codex tokens; other harnesses only count runs.
+Code reports tokens and cost, Codex tokens; other harnesses only count runs. Both count some
+figures for the whole session (the cost of Claude Code, the tokens of Codex); the server stores
+what the run added, and `null` for the first run of a session that is older than version 0.5.12.
 
 ### Attachments
 
@@ -1015,7 +1067,7 @@ messages of the group. What was shown before the user's latest message may be se
 owning Orbi and stored as `<id>.<ext>` in `attachments/` of its private folder (local:
 `DATA_DIR/bots/<id>`, Docker: `/orbitbot`). A direct message with attachments tells the Orbi
 each file's path. In a group, each member that takes the turn gets its own copy in its private
-folder and the path in its prompt. SSH computers do not receive the files yet. Downloads send
+folder and the path in its prompt. For an SSH computer each turn transfers a snapshot of the referenced files. Downloads send
 `X-Content-Type-Options: nosniff` and a sandbox CSP. Images render inline; HTML is served as
 `application/octet-stream` and as a download.
 
@@ -1030,6 +1082,7 @@ folder and the path in its prompt. SSH computers do not receive the files yet. D
 | `reaction` | `chatType,chatId,messageId,reactions` | Reactions changed |
 | `attachment` / `attachmentDeleted` | `attachment` / `attachmentId,botId` | Attachment added or deleted |
 | `usage` | `run` | A run's usage record is complete |
+| `memory_care` | | The memory upkeep changed a file, or an entry was brought back (`GET /api/memory/trash`) |
 | `memory_summary` | `running,startedAt,error,lastAt` | A memory summary started or ended (also a start that failed on the way), or the stored one was removed because an Orbi was deleted (`GET /api/memory/summary` has the text; the event carries none). `lastAt` is the `at` of the last finished summary or `null` |
 
 Existing `bot`, `message` and `groupMessage` events carry the new object fields.
@@ -1045,8 +1098,8 @@ Filled by the step 7 tracks ([ADR 29](adr/0029-step-7-scope.md), [ADR 30](adr/00
 "Bei neuer Mail" ([ADR 29](adr/0029-step-7-scope.md) D5-D7, D23). A routine can start from a new mail instead of a schedule.
 
 - `POST /api/bots/:id/routines` and `PATCH /api/routines/:id` take `trigger: {kind:"mail", toolkit:"gmail"|"outlook", accountId?, accountEmail?, from?:[glob], subject?:text, onlyIf?:text}` instead of `cron`/`at`; `trigger:null` in a `PATCH` goes back to a schedule (a `cron` or `at` is then needed). `subject` is one text (a list is `400 mail_trigger_invalid`). `from` globs match the whole address or a domain (`@firma.de`, `*@firma.de`). Without `accountId` the first active account of the toolkit is used; `accountEmail` is read from the account, not from the request. A routine with a trigger has no `nextRunAt`, is refused in a group (`mail_trigger_invalid`) and is never started by the clock; `enabled:false` pauses polling and resuming starts from "now" (no backlog). The Routine object carries `trigger` (`{kind,toolkit,accountId,accountEmail,from,subject,onlyIf,status,error}`; `error` is also "Postfach-Adresse unbekannt" while the own-address guard has no address; `status` is `active`, `paused`, `error_auth`, `error_quota` or `error_upstream`). `botctl routine add|update` never takes a trigger.
-- The server polls the account through Composio every 2 minutes from 07:00 to 22:00 server time and every 10 minutes otherwise (`MAIL_POLL_SECONDS` overrides, for tests). After an error the wait doubles from 2 to 30 minutes. A lost account (`error_auth`) posts one connect card (or, if no card can be made, one line), a used-up quota (`error_quota`) one line; both clear on the next good poll (an auth error also looks for a new active account of the same toolkit: the one with the same address first; another address only when it is the only active account, and one line names it. With several other accounts the trigger waits and nothing is read from a mailbox the user did not agree to). After an outage of the server itself (the poll was due more than three intervals ago) only the 5 newest mails are read, as after an error. A poll reads the 10 newest mails, and the 50 newest when more than 10 came; older ones than those are not read. The chat then says so (one line per hour), and after an outage the count reads "Mindestens N".
-- Each mail is recorded once (`mail_events`, unique per trigger and mail id; kept 30 days). Skipped before any run: mail from the connected address, auto mail (a header `Auto-Submitted` other than `no`, read from `headers`, `internetMessageHeaders`, `message_headers` or `payload.headers`), filters, more than 5 queued runs or 30 mails an hour (one quiet line per hour), and all but the 5 newest mails after an outage. A started run is a normal routine run (`trigger:"mail"`) whose text carries the mail as untrusted data (`<untrusted_data_webhook>` with `source`, `eventId`, `from`, `subject`, `receivedAt`, `body`, at most 20000 characters). The chat shows one line `Neue Mail` (`from · subject`). With `onlyIf` the Orbi is told to answer `STILL` when the condition does not hold: the line is hidden and the run is `skipped`, whether the Orbi ends its turn with `STILL` or says only `STILL` with `botctl say` (that text is not posted), but only when the run put nothing else into the chat (a text or a draft the user saw keeps the run `done` and the line).
+- The server polls the account through Composio every 2 minutes from 07:00 to 22:00 server time and every 10 minutes otherwise (`MAIL_POLL_SECONDS` overrides, for tests). After an error the wait doubles from 2 to 30 minutes. A lost account (`error_auth`) posts one connect card (or, if no card can be made, one line), a used-up quota (`error_quota`) one line; both clear on the next good poll (an auth error also looks for a new active account of the same toolkit: the one with the same address first; another address only when it is the only active account, and one line names it. With several other accounts the trigger waits and nothing is read from a mailbox the user did not agree to). After an outage of the server itself (the poll was due more than three intervals ago) only the 5 newest mails that would start a run (new, not skipped by a filter or as own or automatic mail) are read, as after an error. A poll reads the 10 newest mails, and the 50 newest when more than 10 came; older ones than those are not read. The chat then says so (one line per hour), and after an outage the count reads "Mindestens N".
+- Each mail is recorded once (`mail_events`, unique per trigger and mail id; kept 30 days, the newest ones a poll reads again for longer). Skipped before any run: mail from the connected address, auto mail (a header `Auto-Submitted` other than `no`, read from `headers`, `internetMessageHeaders`, `message_headers` or `payload.headers`), filters, more than 5 queued runs or 30 mails an hour (one quiet line per hour), and after an outage all but the 5 newest of the mails that are left after these rules. A started run is a normal routine run (`trigger:"mail"`) whose text carries the mail as untrusted data (`<untrusted_data_webhook>` with `source`, `eventId`, `from`, `subject`, `receivedAt`, `body`, at most 20000 characters). The chat shows one line `Neue Mail` (`from · subject`). With `onlyIf` the Orbi is told to answer `STILL` when the condition does not hold: the line is hidden and the run is `skipped`, whether the Orbi ends its turn with `STILL` or says only `STILL` with `botctl say` (that text is not posted), but only when the run put nothing else into the chat (a text or a draft the user saw keeps the run `done` and the line).
 - `GET /api/routines/:id/mail-events` answers `{trigger, events:[{id,from,subject,receivedAt,outcome}]}` (`outcome`: `run`, `still`, `duplicate`, `loop`, `auto`, `filtered`, `dropped_cap`, `dropped_backlog`); `404 mail_trigger_unknown`.
 - `POST /api/routines/:id/mail-poll` polls now: `{ok, seen, started, skipped, status}`. `seen` counts the mails this poll read for the first time (the newest mail of the last poll is read again and not counted), `started` the runs they started, and `skipped` says why the others started nothing: outcome word → count (`loop`, `auto`, `filtered`, `dropped_cap`, `dropped_backlog`; empty `{}` when nothing was skipped). A skipped mail from the account's own address that the filters would have let through also posts one quiet line per hour in the chat ("Eigene Mail übersprungen"), like `dropped_cap` ("Mails übersprungen"). User only; `botctl app` refuses it for every Orbi (a mail run steered by a mail must not use up the quota).
 - `POST /api/orbi/draft` takes `replyTo:<eventId>` (`botctl draft --reply-to <eventId> "<body>"`): the server sets the recipient (the sender of that mail), `Re: <subject>`, and the sending action (Gmail thread reply or Outlook message reply, through the trigger's account); the Orbi's own `--to`, `--tool` and cc are dropped. The draft carries `inReplyTo:{eventId,threadId,messageId,from,at,quote}` and a newer draft in the same thread replaces the older one. A reply is always a draft: `botctl send --reply-to` is refused, and `POST /api/orbi/send` with `replyTo` makes a draft card too (also in a turn of the user), never a sent mail. Errors: `mail_event_unknown`, `mail_reply_unavailable`.
@@ -1070,9 +1123,10 @@ treats an order as allowed without the card. Orbi routes (`botctl cart|order|par
   quantity (or `qty`). `GET /api/orbi/cart`
   reads it. Errors: `cart_full` (400, a cart holds at most 30 different positions, also from a product card), `cart_invalid`, `shop_origin_mismatch`, `shop_not_here` (403, not the direct chat),
   `card_image_not_attachment`.
-- `POST /api/orbi/orders` `{checkoutUrl, origin?, shop?, items:[{name, qty?, priceCents?}], totalCents, currency?,
+- `POST /api/orbi/orders` `{checkoutUrl, origin?, shop?, items:[{name, qty?, priceCents?, cartId?}], totalCents, currency?,
   paymentKind?:"screen", idemKey, addressEntry?, gift?:{recipient, message?, wrap?, deliverBy?}, expectedDelivery?}`
-  returns at once with `status:"pending"` and the order id. Any other top-level key (for example
+  returns at once with `status:"pending"` and the order id. `cartId` is the `id` of the cart row an article comes
+  from (`botctl cart list`); once paid, that row goes. Any other top-level key (for example
   `deliverBy`, `address`, `shopName`) is refused with `order_invalid`, so a misplaced deadline never
   skips the `gift_late` check. The Wunschdatum is `gift.deliverBy` (`YYYY-MM-DD`) and needs
   `expectedDelivery` (`YYYY-MM-DD`). `shop` is the shop's name for the card (default: the host);
@@ -1100,12 +1154,28 @@ treats an order as allowed without the card. Orbi routes (`botctl cart|order|par
   `waiting_3ds`, `price_changed` (needs the new `totalCents`; the old order never pays and a successor
   order with a new card is created), `shipped`, `out_for_delivery`, `delivered`, `problem`. Errors:
   `order_state` (409), `price_mismatch` (409), `shop_origin_mismatch`, `order_not_found`.
-- `POST /api/orbi/parcels` `{carrier, number, orderId?}` starts tracking. Error: `parcel_invalid`.
+- `POST /api/orbi/parcels` `{carrier, number, orderId?}` starts tracking. While there is no status of the carrier yet, the answer has a `message` for the Orbi
+  that nobody has looked and whether the server polls (DHL with the vault secret `dhl`). Error: `parcel_invalid`.
 
 Order states: `awaiting_approval`, `approved`, `paying`, `waiting_3ds`, `paid`, `shipped`,
 `out_for_delivery`, `delivered`, `problem`, `declined`, `failed`, `cancelled`, `expired`,
-`price_changed`, `unknown` (restart or 30 minutes while paying, or a paid total that differs; never retried). Every change is a compare-and-set
+`price_changed`, `unknown` (restart or 30 minutes while paying, or a paid total that differs; never retried; only the
+user can settle it as `paid`, see `confirm-paid`). Every change is a compare-and-set
 with a row in `order_events`.
+
+The step that makes an order paid (`paid`, or straight to `shipped`, `out_for_delivery` or `delivered`) takes what was
+bought out of the cart, once per order and in the same transaction, whoever reports it (pay recipe, the Orbi's own
+browser, the live screen, the user's browser with `COMPUTER=mac`, a grant, a successor order). Other end states leave
+the cart as it is. A wrong removal cannot be undone, so in doubt a row stays. A line with `cartId` takes its
+quantity from that row, when it is a row of the order's shop with the line's price or a word of its name. Every other
+line is matched by name among the rows that were in the cart when the order (or the one it replaces) was made and are
+of the order's shop: the row's shop name is the order's shop or domain, or the row's page is on the order's site and
+the name has a word of that domain. Name and variant must share a telling word (no number, unit or filler). The same
+words: that row. One side saying more ("Kaffeebohnen" for "Kaffeebohnen 1 kg"): only for the same price per piece
+(`priceCents`, or the total of a one-line order) and only when no other such row could be meant. Both sides saying
+something else (another colour, size or article): never. The `cart` event follows and a
+cart card in the chat is updated; no message is added. At the first start with this rule, orders already paid are
+applied once (`meta` key `cart_paid_backfill`), and then only rows with the same words and the same price.
 
 User routes (app and `botctl app`):
 
@@ -1156,6 +1226,11 @@ User routes (app and `botctl app`):
   2" …, country `DE` by default); either address becomes the default and the Orbi is woken to check out again with it and
   a new `idemKey`. The same address answers `{unchanged:true}`; an unknown entry, a missing field or no address at all
   `pay_invalid`. Answer `{status:"cancelled"}`. For an Orbi the bridge class is `Never`.
+- `POST /api/orders/{id}/confirm-paid` ("Ja, wurde bezahlt"): the user says an `unknown` order was paid. It becomes
+  `paid` (actor `user` in `order_events`, `confirmedByUser`), the order block and the pay card follow, what was bought
+  leaves the cart, and the Orbi is told. It pays and orders nothing. Every other state answers `order_state` 409, also a
+  second call; `order_not_found`. For an Orbi the bridge class is `Never`, also in batch approvals and routines. The order
+  block of an `unknown` order carries `orderId` and `total` (the approved amount) for the button.
 - `POST /api/orders/{id}/cancel` cancels an order before payment starts (`awaiting_approval`, `approved`).
   From `paying` it answers `order_state` 409: the user may have paid already; they answer the handoff card
   ("Gerade nicht"), or after 30 minutes the order becomes `unknown`. For an Orbi the bridge class is `Never`.
@@ -1168,10 +1243,16 @@ User routes (app and `botctl app`):
   routine with the trigger `{kind:"watch"}` (no schedule) plus a watch (`botctl watch add`). At most 20. The server reads the page every
   6 hours itself (https only; private, loopback and link-local addresses are refused after DNS and the
   checked address is the one used; no redirect to such an address; body at most 2 MB; 20 s) and reads the
-  schema.org `Offer` from JSON-LD. A model turn starts only on a hit, once per change. Errors:
-  `watch_invalid`, `watch_limit` (409), `watch_url_refused`, `shop_not_here`.
+  schema.org `Offer` from JSON-LD (of a `ProductGroup` the `hasVariant` that fits `variant`). `belowCents` counts in the currency
+  of the shop. What the page says when the watch is created is its first check, so nothing that holds already is a hit; a `belowCents` equal to the price of that moment means "cheaper than now". The chat line that confirms the watch is the server's and names article (the page's product name, else `name`, else the words of the address), shop, today's price and the limit; the command's answer repeats it. A model turn starts only on a hit: once per change, and again when the price within the limit falls further; its data name the `currency`. A page that does not name what the watch waits for
+  (the price, or for `wantAvailable` the stock) puts one line into the chat; a page that does not answer is tried again after 15 minutes, and a second failure puts one there too. Errors:
+  `watch_invalid`, `watch_limit` (409), `watch_url_refused`, `watch_page_unreadable`, `shop_not_here`.
+  The route reads the page once before it creates anything: a 4xx answer (other than 408 and 429) or a page without
+  what the watch waits for is `watch_page_unreadable`; if the page does not answer just then, the watch is
+  created and `message` says that nothing was checked yet. A shop's block is never worked around.
 - `GET /api/orbi/watches` lists them. `GET /api/bots/{id}/watches` lists them for the app;
-  `DELETE /api/watches/{id}` stops one (`watch_not_found`) and pauses its routine.
+  `DELETE /api/watches/{id}` stops one (`watch_not_found`) and pauses its routine; that routine cannot be switched on
+  again (`watch_over`, 409).
 - A watch is a routine whose `trigger` is `{kind:"watch"}` (ADR 29 D9): the clock never starts it, the watch tick does
   (after the parcel poll, one page at a time, every 6 hours; the model runs only on a hit). `POST /api/routines/{id}/run`
   on a watch only asks the Orbi to look at the page. A watch takes no `cron`, `at` or `trigger` in a `PATCH`
@@ -1186,7 +1267,7 @@ Travel and everyday track of step 7 (W1-TRAVEL). The public services are free an
 | Route | What it does |
 | --- | --- |
 | `GET /api/orbi/place?q=&limit=` | `botctl place search "<words>" [--limit N]`. Photon (photon.komoot.io) search, 1 to 10 places (default 5): `{places: [{name, kind, address, lat, lon, countrycode, osm?, url?, phone?, opening_hours?, cuisine?, features?}]}`. What is known beyond the address comes from a second lookup in OpenStreetMap (Nominatim, by the id in `osm`) and appears only when it is there; `features` are words of a fixed list (`outdoor`, `wheelchair`, `vegetarian`, …). Photon is asked at most once per second; a caller waits up to 5 seconds for its turn (`429 place_busy` after that). Photon may take up to 60 seconds to answer (it needed 35 to 50 seconds on 2026-12-09); the other services get 10 seconds. `502 place_unavailable` when Photon does not answer in time. An empty `q` is `400 query_invalid`. |
-| `GET /api/orbi/weather?place=&days=&day=` | `botctl weather "<place>" [--days N] [--day D]`. `day` (0 = today, default; else `400 query_invalid`, at most `days` minus 1) is the day the user asked for: for `day` above 0 the card carries `"focus": day`, so the client leads with and highlights that day. The place is looked up with Photon, then Bright Sky (DWD) answers for places in Germany and Open-Meteo for all others. `days` is 1 to 10 (default 7, a week: the card shows five and the rest behind "Mehr anzeigen"; else `400 query_invalid`). The answer is the `weather` block card of `POST /api/orbi/show` including `"type": "weather"`, so an Orbi saves it to a file and shows it with `botctl show`. The block names its data in `source` ("Deutscher Wetterdienst" or "Open-Meteo.com"; the card footer shows it; Open-Meteo's free tier is for non-commercial use). Answers are kept for 15 minutes per place and day count (at most 500 are held). `404 place_not_found`, `429 place_busy`, `502 weather_unavailable`. |
+| `GET /api/orbi/weather?place=&days=&day=` | `botctl weather "<place>" [--days N] [--day D]`. `day` (0 = today, default; else `400 query_invalid`, at most `days` minus 1) is the day the user asked for: for `day` above 0 the card carries `"focus": day`, so the client leads with and highlights that day. The place is looked up with Photon, then Bright Sky (DWD) answers for places in Germany and Open-Meteo for all others, and also where Bright Sky's current temperature comes from a station more than 300 m above or below the one of the same hour (mountains). `days` is 1 to 10 (default 7, a week: the card shows five and the rest behind "Mehr anzeigen"; else `400 query_invalid`). The answer is the `weather` block card of `POST /api/orbi/show` including `"type": "weather"`, so an Orbi saves it to a file and shows it with `botctl show`. The block names its data in `source` ("Deutscher Wetterdienst" or "Open-Meteo.com"; the card footer shows it; Open-Meteo's free tier is for non-commercial use). Answers are kept for 15 minutes per place and day count (at most 500 are held). `404 place_not_found`, `429 place_busy`, `502 weather_unavailable`. |
 | `GET /api/map?lat=&lon=&z=&w=&h=&theme=&lang=&covered=` | Free. The map behind the `places`, `hotels` and `map` cards as an `image/svg+xml` picture of `w` by `h` pixels (64 to 2400) around a point, drawn by the server (`map_render.rs`) in the app's light or dark look (`theme`) with German or English names (`lang`). `z` is 1 to 19, parts of a step are fine (the world is 256 · 2^z pixels wide); anything else is `400 map_out_of_range`. `covered` (`x,y,w,h;…`, at most 80) names the boxes the app puts pins and cards on: no name is written there. The answer may be kept for 7 days (`private`) and carries its own CSP (no scripts). The data are the vector tiles of OpenFreeMap (OpenStreetMap data, OpenMapTiles schema; free, no key, no limit); only the server asks for them, so the user's address stays hidden. Tiles are kept in `DATA_DIR/tiles/z/x/y.pbf` for 7 days and older ones still serve while the service does not answer; the daily tidy keeps the folder under 400 MB (oldest first). `502 map_unavailable` when a tile is missing. Not reachable for Orbis through `botctl app` (class Never). |
 | `GET /api/logos/{domain}` | Free. The favicon of a shop, airline or carrier that has no vendored mark (`core/brand-marks.js`, Simple Icons), for the logos in the block cards and the pay card. `domain` is a plain lower-case host name (`thomann.de`), else `400 logo_domain`. The server fetches only `https://{domain}/favicon.ico` itself, never through a third-party favicon service, with the guard of the price watch (https, public addresses only, redirects checked again, at most 64 KB), keeps only ICO, PNG, GIF, JPEG, WebP or AVIF (by their first bytes; never SVG) in `DATA_DIR/logos/` for 30 days and a miss for 1 day, the folder under 20 MB (oldest first), and asks at most 12 new sites at once, then one every 2 seconds. `404 logo_not_found` when there is none; the client then keeps the letter badge. With `?cached=1` (the icon in front of a chat link, `core/markdown.js`, and a card logo taken from the card's own `domain` or `url`, `core/brand-logos.js`) the server answers only from `DATA_DIR/logos/` and never asks the site: a link or a card may come from a page that slipped an Orbi words, and a fetch on display would tell that site the message was read and where the server is; a site with no kept favicon answers `404 logo_not_found` and the link shows a globe, the card its letter badge. Without it the client only asks for the airlines and parcel carriers it lists itself and for the shop of a pay card (the server fills that checkout anyway). Answers `Cache-Control: private, max-age=86400`. Not reachable for Orbis through `botctl app` (class Never). |
 
@@ -1221,10 +1302,10 @@ Memory import (ADR 29 D15, D22).
 | Route | What it does |
 | --- | --- |
 | `GET /api/memory/import/prompt` | `{prompt}`: the sentence the user sends to the other assistant (own wording, `share/import/gedaechtnis.md`). |
-| `POST /api/memory/import/parse` `{text}` | `{lines: [{text, known}], new, known}`: strips fences, headings, bullets and numbers; at most 200 lines of 300 characters (`400 import_too_long`); marks lines `USER.md` already has. Writes nothing. |
-| `POST /api/memory/import` `{text}` | Appends the new lines as bullets to the shared `USER.md` under its lock (temp file plus rename). Answer `{added, known}`. A value from the vault is masked before it is written. Bridge class: a card ("Gemeinsames Gedächtnis ändern"). |
+| `POST /api/memory/import/parse` `{text}` | `{lines: [{text, known}], new, known}`: strips fences, headings, bullets and the numbers of a list (not the day of a date); at most 200 lines of 300 characters (`400 import_too_long`); marks lines `USER.md` already has. Writes nothing. |
+| `POST /api/memory/import` `{text}` | Appends the new lines as bullets to the shared `USER.md` under its lock (temp file plus rename). Answer `{added, known}`. A value from the vault is masked before it is written. A `USER.md` that cannot be read is a `500` and stays as it is, here and in `parse`. Bridge class: a card ("Gemeinsames Gedächtnis ändern"). |
 
-Orbi routes: `POST /api/orbi/teach` `{task}` (`botctl teach "<task>"`, same as the user route for the calling Orbi), `POST /api/orbi/skills/draft` (`botctl skill draft --json F`; `{name, description, inputs?: [name], steps: [{intent, hint?, check}], recording?}` becomes numbered steps with a "Prüf:" line, an existing name needs the overwrite card, then the chat shows the line "Fähigkeit gelernt" and the recording is deleted), `POST /api/orbi/memory/import` `{text}` (`botctl memory import [FILE]`; answers `{added, known, knownLines, message}` and posts the line "Gedächtnis: N neue Einträge"), `GET /api/orbi/memory/import/prompt` (`botctl memory prompt`), `POST /api/orbi/onepassword/connect` (`botctl onepassword connect`).
+Orbi routes: `POST /api/orbi/teach` `{task}` (`botctl teach "<task>"`, same as the user route for the calling Orbi), `POST /api/orbi/skills/draft` (`botctl skill draft --json F`; `{name, title?, description, inputs?: [name], steps: [{intent, hint?, check}], recording?}`; without `title` the words of the user's last message that spell the short name are kept as the title; becomes numbered steps with a "Prüf:" line, an existing name needs the overwrite card, then the chat shows the line "Fähigkeit gelernt" and the recording is deleted), `POST /api/orbi/memory/import` `{text}` (`botctl memory import [FILE]`; answers `{added, known, knownLines, message}` and posts the line "Gedächtnis: N neue Einträge"), `GET /api/orbi/memory/import/prompt` (`botctl memory prompt`), `POST /api/orbi/onepassword/connect` (`botctl onepassword connect`).
 
 ### Purchase grants
 

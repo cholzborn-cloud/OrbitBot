@@ -226,6 +226,12 @@ html[data-motion="reduce"] .o-step-off { animation: none; }
    once it knows, orbitbot.js on an error); the timer is only a safety net for a slow server. */
 html:not(.ob-clear) body::after { content: ""; position: fixed; inset: 0; z-index: 899; background: var(--flaeche-hintergrund); pointer-events: none; animation: ob-curtain 1ms 15s forwards; }
 @keyframes ob-curtain { to { visibility: hidden; } }
+/* A server that takes its time shows a quiet ring on the curtain instead of an empty window. */
+html:not(.ob-clear) body::before { content: ""; position: fixed; top: calc(50% - 11px); left: calc(50% - 11px); z-index: 900; width: 22px; height: 22px; border-radius: 50%; color: var(--text-tertiaer); background: conic-gradient(from 90deg, transparent 10%, currentColor); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); pointer-events: none; animation: ob-curtain-ring 200ms 900ms both, loading-ring 900ms linear infinite, ob-curtain 1ms 15s forwards; }
+@keyframes ob-curtain-ring { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="allow"]):not(.ob-clear) body::before { animation: ob-curtain-ring 1ms 900ms both, ob-curtain 1ms 15s forwards; }
+}
 
 /* Programme and Plugins steps: the building blocks of Einstellungen → Programme and Plugins (providers.js). */
 .ob-providers, .ob-composio { width: min(560px, 100%); text-align: left; }

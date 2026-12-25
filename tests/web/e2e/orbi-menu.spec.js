@@ -118,6 +118,59 @@ test('deleting an Orbi names its group and the group left with one member', asyn
   expect((await (await request.get('/api/bots')).json()).length).toBe(bots.length);
 });
 
+test('deleting an Orbi warns only of an order that is still open or unclear', async ({ page, request }) => {
+  const nova = bots.find(bot => bot.name === 'Nova');
+  let status = 'delivered';
+  await page.route(`**/api/bots/${nova.id}/orders`, route => route.fulfill({ json: [{ id: 'o1', shop: 'Kaffeeshop', status }] }));
+  await start(page);
+  const dialog = page.getByRole('alertdialog');
+  const ask = async key => {
+    const menu = await botMenu(page, 'Nova');
+    await menu.locator('[data-key="destroy"]').click();
+    await page.locator(`#orbisSubmenu [data-key="${key}"]`).click();
+    await expect(dialog).toBeVisible();
+    await motionDone(page);
+  };
+  const cancel = async () => {
+    await dialog.getByRole('button', { name: 'Abbrechen' }).click();
+    await expect(dialog).toHaveCount(0);
+  };
+  await ask('delete');
+  await expect(dialog).not.toContainText('Bestellung');
+  await cancel();
+  for (status of ['approved', 'paying', 'waiting_3ds', 'unknown']) {
+    await ask('delete');
+    await expect(dialog).toContainText('Die Bestellung bei „Kaffeeshop“ ist noch offen oder unklar');
+    if (status === 'unknown') await page.screenshot({ path: `${SHOTS}/orbi-loeschen-bestellung-dunkel.png` });
+    await cancel();
+  }
+  await request.put('/api/settings', { data: { theme: 'light' } });
+  try {
+    await start(page);
+    await ask('delete');
+    await expect(dialog).toContainText('Prüf danach Bank oder Bestellmail');
+    await page.screenshot({ path: `${SHOTS}/orbi-loeschen-bestellung-hell.png` });
+    await cancel();
+    await ask('wipe');
+    await expect(dialog).toContainText('Dateien aus euren Chats bleiben');
+    await page.screenshot({ path: `${SHOTS}/orbi-rechner-loeschen-hell.png` });
+    await cancel();
+  } finally { await request.put('/api/settings', { data: { theme: 'dark' } }); }
+});
+
+test('"Chat leeren" shows what the server keeps: the card of an unclear order', async ({ page }) => {
+  const nova = bots.find(bot => bot.name === 'Nova');
+  const card = { kind: 'block', v: 1, rev: 1, type: 'order', shop: 'Kaffeeshop', domain: 'shop.example', color: '#43a561', status: 'Unklar', state: 'unknown', items: 'Kaffeebohnen 1 kg', problem: true, orderId: 'o1', total: '12,90 €' };
+  const message = { id: 900001, botId: nova.id, role: 'bot', text: '', card, createdAt: Date.now() };
+  await page.route(`**/api/bots/${nova.id}/messages`, route => route.request().method() === 'DELETE' ? route.fulfill({ json: { ok: true, kept: [message] } }) : route.continue());
+  await start(page);
+  await page.locator('#sidebar [aria-label^="Nova"]').first().click();
+  const menu = await botMenu(page, 'Nova');
+  await menu.locator('[data-key="clear"]').click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Leeren' }).click();
+  await expect(page.getByRole('button', { name: 'Ja, wurde bezahlt' })).toBeVisible();
+});
+
 test('group menu: "Chat leeren" and "Gruppe löschen" are direct red rows, no submenu', async ({ page }) => {
   await start(page);
   await page.locator('#sidebar [aria-label^="Team"]').first().click({ button: 'right' });

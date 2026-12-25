@@ -552,7 +552,7 @@ fn is_text_role(role: &str) -> bool {
 const HIDDEN: &str = "…";
 
 /// A text field that is called like what it holds: this name is content, not a label.
-fn is_content(el: &Element) -> bool {
+pub(super) fn is_content(el: &Element) -> bool {
     let (name, value) = (plain(&el.name), el.value.as_deref().map(plain));
     let start = name.trim_end_matches(['…', '.']);
     is_text_role(&el.role)
@@ -1195,7 +1195,7 @@ impl Run<'_> {
                 // It goes to the field that was just filled, wherever the focus is.
                 let field = typed;
                 self.judge_with(
-                    field.as_ref().map(for_key),
+                    field.as_ref().map(without_content),
                     field.as_ref(),
                     |real, app, title| (self.check.key)(key, real, app, title),
                 )?;
@@ -1389,7 +1389,11 @@ impl Run<'_> {
 
     fn judge(&self, act: UiAct, el: Option<&Element>) -> Result<(), Stop> {
         let real = el.map(|el| {
-            let mut real = real(el);
+            let mut real = if self.front.browser {
+                real(el)
+            } else {
+                without_content(el)
+            };
             // In an app a field without any label is the page of an editor or the like. On a web
             // page it may be one for a card or a code, so there it stays without a name.
             if real.names.is_empty() && is_text_role(&el.role) && !self.front.browser {
@@ -1704,9 +1708,9 @@ fn real(el: &Element) -> UiElement {
     }
 }
 
-/// The field a key goes to, without the name that is only its content: with "Suche" typed into it
-/// a chat field would pass for a search field.
-fn for_key(el: &Element) -> UiElement {
+/// The element without a name that is only its content: with "Suche" typed into it a chat field
+/// would pass for a search field, and a note about "Terminal 2" for a terminal.
+fn without_content(el: &Element) -> UiElement {
     let mut real = real(el);
     if is_content(el) {
         real.names.retain(|name| plain(name) != plain(&el.name));

@@ -137,7 +137,8 @@ pub fn with_escape(risk: Risk, escape: Option<Escape>, what: &str) -> Risk {
 
 /// `detail` with the whole action in front when the card text cuts it off: the user allows exactly this.
 fn whole(what: &str, detail: Option<String>) -> Option<String> {
-    if what.encode_utf16().count() <= 100 {
+    let there = |detail: &String| detail.starts_with(&super::bash::shown_whole(what));
+    if what.encode_utf16().count() <= 100 || detail.as_ref().is_some_and(there) {
         return detail;
     }
     // The parts behind are read back from this text, so the command cannot bring a heading of its own.
@@ -509,6 +510,11 @@ fn stands_for(part: &str, names: &[&str]) -> bool {
 /// `command` with every variable it sets itself put in, wherever it stands. It may put in too much:
 /// this decides only what asks, never what runs without asking.
 pub(super) fn spelled_out(command: &str) -> String {
+    spelled_in(command, command)
+}
+
+/// `text`, a part of `command`, with the variables `command` sets put in.
+pub(super) fn spelled_in(command: &str, text: &str) -> String {
     let mut names: Vec<(String, String)> = Vec::new();
     for segment in bash::segments(command) {
         for word in bash::tokenize(bash::strip_keywords(&segment)) {
@@ -522,7 +528,7 @@ pub(super) fn spelled_out(command: &str) -> String {
     names.truncate(50);
     // The longest name first: `$AB` is not `$A` with a "B" behind it.
     names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
-    let mut out = command.to_string();
+    let mut out = text.to_string();
     // A value may name another variable; a text that grows without end is cut off.
     for _ in 0..3 {
         for (name, value) in &names {
@@ -1020,7 +1026,7 @@ pub fn mac_escape_app(names: &[String]) -> Option<Escape> {
 }
 
 /// The name of an app as compared here: `/Applications/Notes.app` is `notes`.
-fn app_name(name: &str) -> String {
+pub(super) fn app_name(name: &str) -> String {
     let name = name.trim().to_lowercase();
     let base = name.rsplit('/').next().unwrap_or(&name);
     base.trim_end_matches(".app").to_string()

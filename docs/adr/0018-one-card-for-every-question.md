@@ -25,7 +25,8 @@ möglichen karten in nem browser fenster zum durchklicken".
   answer repeats the Orbi's own question, so it never counts as the user's own words when the
   server decides whether a card can be skipped.
 - **Gallery.** `tests/web/gallery/cards.html` shows every card, live, with the `botctl` call
-  that builds it and what the Orbi gets back (`node tests/web/gallery/server.mjs`, then `/gallery/`).
+  that builds it and what the Orbi gets back (`node tests/web/gallery/server.mjs`, then `/gallery/`). The gallery page and its server are not part of
+  the public repository.
 
 ## Consequences
 

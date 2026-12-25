@@ -309,6 +309,13 @@ pub(crate) fn is_early_final(interim: &str, final_text: &str) -> bool {
     shared as f64 / words.len() as f64 >= DUPLICATE_SHARE
 }
 
+/// The same sentence again, however short, also a warning or a price: nothing is lost when only
+/// one of the two stays.
+pub(crate) fn same_text(a: &str, b: &str) -> bool {
+    let norm = normalise(a);
+    a.trim() == b.trim() || !norm.is_empty() && norm == normalise(b)
+}
+
 /// The interim a final may take the place of: only the newest open one of the request
 /// (`open` newest first), and only when the final repeats it.
 pub(crate) fn early_twin<'a, T>(
@@ -316,7 +323,8 @@ pub(crate) fn early_twin<'a, T>(
     text: impl Fn(&T) -> &str,
     final_text: &str,
 ) -> Option<&'a T> {
-    open.first().filter(|m| is_early_final(text(m), final_text))
+    open.first()
+        .filter(|m| same_text(text(m), final_text) || is_early_final(text(m), final_text))
 }
 
 /// Words that turn a sentence around or count something: when one differs, the new text says
@@ -507,6 +515,15 @@ mod tests {
         let interim = "Grob so, wenn du die Klausurtage nicht nennst:\n\n- **Mo/Di:** Stoff für die erste Klausur wiederholen\n- **Mi:** Übungsaufgaben rechnen\n- **Do/Fr:** zweite Klausur lernen";
         let last = "Hier ist ein grober Plan für deine Woche:\n\n- **Mo/Di:** Stoff für die erste Klausur wiederholen\n- **Mi:** Übungsaufgaben rechnen\n- **Do/Fr:** zweite Klausur lernen";
         assert!(is_early_final(interim, last));
+    }
+
+    #[test]
+    fn the_very_same_sentence_is_one_bubble_however_short() {
+        for text in ["Ok, jetzt um 16:33 statt 16:32", "Das kostet 5 €.", "👍"] {
+            assert!(early_twin(&[text], |m| m, text).is_some(), "{text}");
+        }
+        assert!(early_twin(&["Ok, um 16:33"], |m| m, "Ok, um 16:34").is_none());
+        assert!(early_twin(&["Mach ich!"], |m| m, "Erledigt!").is_none());
     }
 
     #[test]

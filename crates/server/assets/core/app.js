@@ -1,4 +1,4 @@
-import { lang, languageReloading, t, useLanguage } from './i18n.js';
+import { lang, languageReloading, saveLanguage, t, useLanguage } from './i18n.js';
 import { germanError, layoutGlide } from './ui.js';
 import { svg } from './icons.js';
 import { archiveOf } from './archive.js';
@@ -373,8 +373,8 @@ export const router = {
 };
 
 export const RAIL = {
-  links: { std: 336, min: 260, max: 440 },
-  right: { std: 340, min: 300, max: 520 },  /* = the server's panelWidth limit 300..520 (settings.rs) */
+  links: { std: 335, min: 260, max: 440 },
+  right: { std: 300, min: 300, max: 520 },  /* = the server's panelWidth limit 300..520 (settings.rs) */
   small: 104,  /* = --raster-schiene */
 };
 
@@ -383,12 +383,18 @@ const clamp = (value, limits) => typeof value === 'number' && Number.isFinite(va
   ? Math.round(Math.min(limits.max, Math.max(limits.min, value)))
   : limits.std;
 
+// Older servers return the original default pair even before either divider was moved.
+// Preserve individually resized columns. Never write a migration on page load.
+function railWidths(left, right) {
+  if (left === 336 && right === 340) return { sidebarWidth: RAIL.links.std, panelWidth: RAIL.right.std };
+  return { sidebarWidth: clamp(left, RAIL.links), panelWidth: clamp(right, RAIL.right) };
+}
+
 function loadNav() {
   try {
     const saved = JSON.parse(localStorage.getItem(NAV_KEY) || '{}');
     return {
-      sidebarWidth: clamp(saved.links, RAIL.links),
-      panelWidth: clamp(saved.rechts, RAIL.right), // stored field names are a storage contract (German)
+      ...railWidths(saved.links, saved.rechts), // stored field names are a storage contract (German)
       sidebarCollapsed: saved.klein === true,
     };
   } catch {
@@ -509,15 +515,19 @@ export function applyAppSettings(value) {
   if (!sidebar) return;
   applyingServer = true;
   const state = nav.get();
-  if (typeof sidebar.width === 'number' && sidebar.width !== state.sidebarWidth) nav.setSidebarWidth(sidebar.width);
-  if (typeof sidebar.panelWidth === 'number' && sidebar.panelWidth !== state.panelWidth) nav.setPanelWidth(sidebar.panelWidth);
+  const { sidebarWidth, panelWidth } = railWidths(sidebar.width, sidebar.panelWidth);
+  if (typeof sidebar.width === 'number' && sidebarWidth !== state.sidebarWidth) nav.setSidebarWidth(sidebarWidth);
+  if (typeof sidebar.panelWidth === 'number' && panelWidth !== state.panelWidth) nav.setPanelWidth(panelWidth);
   if (typeof sidebar.collapsed === 'boolean' && sidebar.collapsed !== nav.get().sidebarCollapsed) nav.toggleSidebar();
   applyingServer = false;
 }
 
 /** Saves a settings patch and applies the answer. */
 export async function saveSettings(patch, quiet = false) {
-  const saved = await api('settings', 'PUT', patch, quiet);
+  const send = body => api('settings', 'PUT', body, quiet);
+  const saved = patch.language
+    ? await saveLanguage(patch.language, language => send({ ...patch, language }))
+    : await send(patch);
   applyAppSettings(saved);
   return saved;
 }

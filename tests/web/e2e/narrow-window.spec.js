@@ -85,3 +85,30 @@ test('a dialog title wraps to a second line instead of cutting off the question'
   expect(await h2.evaluate(element => element.scrollHeight <= element.clientHeight + 1 && element.scrollWidth <= element.clientWidth + 1)).toBe(true);
   expect(errors).toEqual([]);
 });
+
+test('420 wide: "Zurück" of the memory page and the main Orbi stand clear of the window bar', async ({ page }) => {
+  const errors = await start(page, 420, 780);
+  const bar = await page.locator('.window-bar').boundingBox();
+  await page.locator('.window-bar #toggleSide').click();
+  await motionDone(page);
+  expect((await page.locator('#sidebar .sb-tile .sb-fig').first().boundingBox()).y).toBeGreaterThanOrEqual(bar.y + bar.height);
+  await page.locator('#mobileScrim').click({ position: { x: 400, y: 400 } });
+  await motionDone(page);
+  await page.locator('#pill').click();
+  await page.locator('#orbNotesOpen').click();
+  await motionDone(page);
+  await page.locator('#orbNotesBack').click({ timeout: 3000 });
+  await expect(page.locator('.right')).not.toHaveClass(/page-opened/);
+  expect(errors).toEqual([]);
+});
+
+test('420 wide: the hint under the shared instructions has its own lines above the buttons', async ({ page }) => {
+  await start(page, 420, 780);
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'profile' }, cancelable: true })));
+  const footer = page.locator('.st-footer');
+  await footer.scrollIntoViewIfNeeded();
+  await motionDone(page);
+  const hint = await footer.locator('small').boundingBox(), button = await footer.locator('button').first().boundingBox();
+  expect(hint.width).toBeGreaterThan(200);
+  expect(hint.y + hint.height).toBeLessThanOrEqual(button.y);
+});

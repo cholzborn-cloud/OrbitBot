@@ -107,3 +107,17 @@ test('two windows keep each other\'s drafts, and a sent text does not come back'
     await request.delete(`/api/bots/${y.id}`);
   }
 });
+
+test('a deleted Orbi takes its unsent draft along', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  const { id } = await (await request.post('/api/bots', { data: { name: 'Entwurf weg' } })).json();
+  await page.goto(`/#bot=${id}`);
+  await expect(page.locator('#chatName')).toHaveText('Entwurf weg');
+  await page.locator('#chatInput').fill('Nur für diesen Chat');
+  const stored = () => page.evaluate(() => JSON.stringify(localStorage));
+  await expect.poll(stored).toContain('Nur für diesen Chat');
+  await request.delete(`/api/bots/${id}`);
+  await expect(page.locator('#chatName')).not.toHaveText('Entwurf weg');
+  await expect.poll(stored).not.toContain('Nur für diesen Chat');
+  await expect(page.locator('#chatInput')).not.toHaveValue('Nur für diesen Chat');
+});

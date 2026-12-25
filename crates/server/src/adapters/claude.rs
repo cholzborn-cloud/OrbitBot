@@ -1,5 +1,9 @@
 //! Claude Code CLI: `claude -p --output-format stream-json`.
-//! Resumes with `--resume <session id>`. The system prompt is applied fresh every run.
+//! Resumes with `--resume <session id>`. A resumed session keeps the system prompt it started with
+//! (*measured* with 2.1.347 and 2.1.358), so what changed since comes with the turn.
+//! That turn may be summarized away later without loss: once Claude Code compacts (by itself, also
+//! in the middle of a run, or by `/compact`), the next request carries the system prompt of the
+//! current run (*measured* with 2.1.347). Nothing has to be sent again.
 //! Approvals: a `PreToolUse` hook (`botctl check-tool`) installed through `--settings`.
 
 use super::{Adapter, AgentEvent, ModelOption, RunInput, describe, new_uuid, str_of};
@@ -36,11 +40,16 @@ impl Adapter for Claude {
         "claude"
     }
 
+    fn keeps_first_system_prompt(&self) -> bool {
+        true
+    }
+
     fn args(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Vec<String> {
         self.id = input.session_id.clone().unwrap_or_else(new_uuid);
         let (hook, timeout) = &input.hook;
         // Claude Code's own memory is off: it would carry topics from one chat into all others.
-        let mut settings = json!({ "autoMemoryEnabled": false, "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": hook, "timeout": timeout }] }] } });
+        // No "Co-Authored-By: Claude" in commits the Orbi makes in a repository of the user.
+        let mut settings = json!({ "autoMemoryEnabled": false, "attribution": { "commit": "", "pr": "" }, "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": hook, "timeout": timeout }] }] } });
         if input.fast {
             // Claude Code keeps `/fast` as this setting.
             settings["fastMode"] = json!(true);
@@ -69,8 +78,15 @@ impl Adapter for Claude {
             .into(),
             self.id.clone(),
         ]);
-        if let Some(m) = &input.model {
-            a.extend(["--model".into(), m.clone()]);
+        // A resumed session keeps the model of its last run (the small one of onboarding, or one
+        // the user took back): "no choice" has to be said (*measured* with 2.1.347 and 2.1.358).
+        // The effort is not kept.
+        match &input.model {
+            Some(m) => a.extend(["--model".into(), m.clone()]),
+            None if input.session_id.is_some() => {
+                a.extend(["--model".into(), "default".into()]);
+            }
+            None => {}
         }
         if let Some(e) = &input.effort {
             a.extend(["--effort".into(), e.clone()]);
@@ -150,6 +166,14 @@ impl Adapter for Claude {
                 });
             }
             _ => {}
+        }
+    }
+
+    /// `total_cost_usd` goes on counting with `--resume`, the tokens do not (2.1.347).
+    fn running_totals(&self) -> super::RunningTotals {
+        super::RunningTotals {
+            tokens: false,
+            cost: true,
         }
     }
 
@@ -270,6 +294,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_resumed_session_without_a_chosen_model_is_told_the_default() {
+        let args = |model: Option<&str>, session: Option<&str>| {
+            let i = RunInput {
+                model: model.map(String::from),
+                session_id: session.map(String::from),
+                ..input()
+            };
+            Claude::default().args(&i, &mut vec![])
+        };
+        let named = |a: &[String], m: &str| a.windows(2).any(|x| x == ["--model", m]);
+        assert!(named(&args(None, Some("s1")), "default"));
+        assert!(named(
+            &args(Some("claude-opus-5-6"), Some("s1")),
+            "claude-opus-5-6"
+        ));
+        assert!(!args(None, None).contains(&"--model".to_string()));
+    }
+
+    #[test]
     fn a_oneshot_names_an_effort_only_when_asked() {
         let c = Claude::default();
         let plain = c.oneshot_args("haiku", None, "hi").unwrap();
@@ -317,6 +360,7 @@ mod tests {
         let run = settings(&Claude::default().args(&run, &mut vec![]));
         assert_eq!(run["apiKeyHelper"], helper);
         assert!(run["hooks"]["PreToolUse"].is_array());
+        assert_eq!(run["attribution"], json!({ "commit": "", "pr": "" }));
 
         let mut c = Claude::default();
         let plain = c.oneshot_args("haiku", None, "hi").unwrap();

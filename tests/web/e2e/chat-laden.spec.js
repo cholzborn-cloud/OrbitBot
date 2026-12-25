@@ -34,6 +34,17 @@ test('a slow server shows "loading", not the first-start page, while its Orbis a
   await expect(page.getByText('Ersten Orbi anlegen')).toHaveCount(0);
 });
 
+test('a slow start shows a ring on the curtain, not an empty window, and it leaves with the curtain', async ({ page }) => {
+  const settings = gate();
+  await page.route(url => ['/api/settings', '/api/state'].includes(url.pathname), async route => { await settings.shut; await route.continue(); });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  const ring = () => page.evaluate(() => { const ring = getComputedStyle(document.body, '::before'); return ring.content === 'none' ? null : Number(ring.opacity); });
+  await expect.poll(ring, { timeout: 5000 }).toBe(1);
+  await page.screenshot({ path: test.info().outputPath('slow-start.png') });
+  settings.open();
+  await expect.poll(ring, { timeout: 10_000 }).toBe(null);
+});
+
 test('pictures that finish loading above the reading spot do not push it down (W7)', async ({ page }) => {
   const bot = await firstBot(page), now = Date.now();
   const message = (id, extra = {}) => ({ id, botId: bot.id, role: id % 2 ? 'bot' : 'user', status: 'done', at: now - (2000 - id) * 60000, text: `Nachricht ${id}: ein Satz, damit der Verlauf lang wird.`, ...extra });

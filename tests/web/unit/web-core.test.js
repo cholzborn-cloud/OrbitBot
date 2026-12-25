@@ -75,13 +75,13 @@ describe('serverText gaps', () => {
     const cases = {
       'Anderes Postfach': 'Other mailbox',
       'Die Routine liest jetzt name@example.com.': 'The routine now reads name@example.com.',
-      'Ältere Mails übersprungen': 'Older mails skipped',
-      '3 Mails aus der Zeit ohne Verbindung.': '3 mails from the time without a connection.',
+      'Ältere Mails übersprungen': 'Older emails skipped',
+      '3 Mails aus der Zeit ohne Verbindung.': '3 emails from the time without a connection.',
       'Postfach getrennt': 'Mailbox disconnected',
       'Verbinde dein Postfach in den Einstellungen neu, dann geht die Routine weiter.': 'Connect your mailbox again in Settings, then the routine continues.',
       'Neue Mail': 'New mail',
-      'Mails übersprungen': 'Mails skipped',
-      'Schul-Mails: zu viele Mails auf einmal, einige warten nicht.': 'Schul-Mails: too many mails at once, some do not wait.',
+      'Mails übersprungen': 'Emails skipped',
+      'Schul-Mails: Zu viele Mails auf einmal. Einige werden nicht bearbeitet.': 'Schul-Mails: Too many emails at once. Some will not be handled.',
       'Warenkorb': 'Cart',
       'Der Warenkorb ist leer.': 'The cart is empty.',
       // shop/watch.rs, shop/pay_b.rs, shop/pay_own.rs, shop/grant.rs
@@ -98,8 +98,17 @@ describe('serverText gaps', () => {
       'Kaufen widerrufen': 'Buying revoked',
       'Die Routine „Kaffee“ darf nicht mehr selbst kaufen.': 'The routine “Kaffee” may no longer buy on its own.',
       // shop/watch.rs: the goal of a watch after its name
+      'Kopfhörer: bei 12,90 oder weniger (Währung des Shops)': 'Kopfhörer: at 12,90 or less (currency of the shop)',
       'Kopfhörer: bei 12,90 € oder weniger': 'Kopfhörer: at 12,90 € or less',
+      'Seite nicht lesbar': 'Page not readable',
+      'Kopfhörer: Der Server kann auf der Seite nicht lesen, worauf die Beobachtung wartet (Preis oder Vorrat). So kommt kein Hinweis.': 'Kopfhörer: The server cannot read on the page what the watch waits for (price or stock). You will get no hint this way.',
       'Kopfhörer: wenn wieder da': 'Kopfhörer: when back in stock',
+      // The confirmation of a new watch: article, shop, today's price, limit.
+      'Kopfhörer bei shop.de: heute 51,77 GBP, Meldung bei 30,00 GBP oder weniger': 'Kopfhörer at shop.de: today 51,77 GBP, told at 30,00 GBP or less',
+      'Kopfhörer bei shop.de: heute 50,00 €, Meldung unter 50,00 €': 'Kopfhörer at shop.de: today 50,00 €, told below 50,00 €',
+      'Kopfhörer bei shop.de: heute 50,00 €, Grenze 60,00 € schon erreicht, Meldung erst, wenn es billiger wird': 'Kopfhörer at shop.de: today 50,00 €, limit 60,00 € already reached, told only when it gets cheaper',
+      'Kopfhörer bei shop.de: Preis heute unbekannt, Meldung bei 30,00 (Währung des Shops) oder weniger': 'Kopfhörer at shop.de: price today unknown, told at 30,00 (currency of the shop) or less',
+      'Kopfhörer bei shop.de: Preis heute unbekannt, Meldung, wenn wieder da': 'Kopfhörer at shop.de: price today unknown, told when back in stock',
     };
     for (const [german, text] of Object.entries(cases)) expect(english.serverText(german), german).toBe(text);
   });

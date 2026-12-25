@@ -33,7 +33,9 @@ fn risk(reason: RiskReason, kind: &str, text: &str) -> Risk {
 async fn card_for(app: &Arc<App>, id: &str, risk: &Risk) -> bool {
     let before = app.db.pending_approvals(Some(id)).len();
     let decision = app.approval(id, risk, Duration::ZERO).await;
-    let made = app.db.pending_approvals(Some(id)).len() > before;
+    // A card for a click ends with the wait for it.
+    let made = app.db.pending_approvals(Some(id)).len() > before
+        || app.db.newest_approval_status(id).as_deref() == Some("expired");
     assert_eq!(decision, (!made).then_some(true));
     made
 }
@@ -205,6 +207,17 @@ async fn a_reviewer_that_takes_too_long_makes_the_card() {
     );
     let id = orbi(&app, ApprovalMode::Auto);
     assert!(card_for(&app, &id, &risk(RiskReason::Delete, "approve", "Löschen")).await);
+    // The work log says why the card came, and nothing of the request.
+    let log = app.db.worklog(&id, 10);
+    let line = log
+        .iter()
+        .find_map(|entry| {
+            entry["text"]
+                .as_str()
+                .filter(|t| t.contains("Prüfer (Auto)"))
+        })
+        .expect("a line about the failed review");
+    assert!(!line.contains("Löschen"), "{line}");
 }
 
 #[tokio::test]
@@ -453,7 +466,7 @@ async fn the_reviewer_sees_the_subject_and_the_end_of_a_long_message() {
     app.request_send(&id, &draft).await.unwrap();
     let prompt = reviewer.prompts.lock().unwrap()[0].clone();
     assert!(prompt.contains("Zugang zum Konto"), "{prompt}");
-    assert!(prompt.contains("das Passwort ist hunter2"), "{prompt}");
+    assert!(prompt.contains("das Passwort ist •••"), "{prompt}");
 }
 
 #[tokio::test]

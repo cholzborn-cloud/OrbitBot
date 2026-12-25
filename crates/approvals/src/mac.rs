@@ -5,6 +5,10 @@ use super::{
 const BACKTICK: char = '\u{60}';
 
 pub(super) fn classify_shell(command: &str) -> Risk {
+    super::spelling::with_plain(shell_as_given(command), command, shell_as_given)
+}
+
+fn shell_as_given(command: &str) -> Risk {
     if command.len() > super::bash::MAX_INPUT {
         return with_kind(super::bash::unclear(command), "mac_shell");
     }
@@ -34,10 +38,19 @@ pub(super) fn classify_shell(command: &str) -> Risk {
         rewritten.push_str(&segment[name.len()..]);
     }
 
-    let mut risk = with_kind(
+    let mut risks = vec![with_kind(
         super::bash::classify_bash_in(&rewritten, super::bash::Place::Away),
         "mac_shell",
-    );
+    )];
+    for script in super::bash::started_scripts(command) {
+        let risk = match script.reader {
+            super::bash::Reader::Shell => classify_shell(&script.text),
+            super::bash::Reader::Code => script.risk(super::bash::Place::Away),
+            super::bash::Reader::AppleScript => classify_applescript(&script.text),
+        };
+        risks.push(with_kind(risk, "mac_shell"));
+    }
+    let mut risk = merge(risks);
     if let Risk::Ask { text, detail, .. } = &mut risk {
         *text = text.replace("orbit_papierkorb", "rm");
         if let Some(detail) = detail {
@@ -109,6 +122,9 @@ pub(super) fn script_delete(command: &str) -> Option<&'static str> {
     {
         return Some("Skript löscht endgültig (Python)");
     }
+    if python_import_deletes(command) {
+        return Some("Skript löscht endgültig (Python)");
+    }
     let methods = ["rm", "rmSync", "unlink", "unlinkSync", "rmdir", "rmdirSync"];
     if word_tails(command, "fs.").any(|tail| {
         let tail = tail.strip_prefix("promises.").unwrap_or(tail);
@@ -119,6 +135,7 @@ pub(super) fn script_delete(command: &str) -> Option<&'static str> {
     }) || ["rmSync", "unlinkSync", "rmdirSync"]
         .iter()
         .any(|name| call(command, name))
+        || node_fs_deletes(command)
     {
         return Some("Skript löscht endgültig (Node)");
     }
@@ -146,12 +163,139 @@ pub(super) fn script_delete(command: &str) -> Option<&'static str> {
     None
 }
 
+/// The names of a Python import after `import`: `name` or `name as alias`, up to its end.
+fn imports(tail: &str) -> Vec<(String, String)> {
+    let tail = tail.trim_start();
+    let list = match tail.strip_prefix('(') {
+        Some(list) => list.split(')').next(),
+        None => tail.split(['\n', ';', '"', '\'']).next(),
+    };
+    list.unwrap_or_default()
+        .split(',')
+        .map(|item| {
+            let mut words = item.split_whitespace();
+            let name = words.next().unwrap_or_default();
+            let alias = match (words.next(), words.next()) {
+                (Some("as"), Some(alias)) => alias,
+                _ => name,
+            };
+            (name.to_string(), alias.to_string())
+        })
+        .collect()
+}
+
+/// How the code calls the functions `names` of a Python `module` under the names its imports
+/// gave them: `sp.run(` after `import subprocess as sp`, and the bare names (`run(`) of
+/// `from subprocess import run`, which are no method of something else.
+pub(super) fn imported_calls(
+    command: &str,
+    module: &str,
+    names: &[&str],
+) -> (Vec<String>, Vec<String>) {
+    let mut dotted = Vec::new();
+    let mut bare = Vec::new();
+    for tail in word_tails(command, &format!("from {module} import")) {
+        for (name, alias) in imports(tail) {
+            if name == "*" {
+                bare.extend(names.iter().map(|name| format!("{name}(")));
+            } else if names.contains(&name.as_str()) {
+                bare.push(format!("{alias}("));
+            }
+        }
+    }
+    for tail in word_tails(command, "import") {
+        for (name, alias) in imports(tail) {
+            if name == module && alias != module {
+                dotted.extend(names.iter().map(|name| format!("{alias}.{name}(")));
+            }
+        }
+    }
+    for calls in [&mut dotted, &mut bare] {
+        calls.sort();
+        calls.dedup();
+    }
+    (dotted, bare)
+}
+
+/// `from shutil import rmtree`, `from os import remove as r`, `import shutil as s`: the same
+/// deletions under the name the import gave them.
+fn python_import_deletes(command: &str) -> bool {
+    if call(command, "rmtree") {
+        return true;
+    }
+    const OS: [&str; 4] = ["remove", "unlink", "rmdir", "removedirs"];
+    // A call of the bare name: `items.remove(x)` is a method of something else.
+    let free_call = |name: &str| {
+        command.match_indices(name).any(|(at, _)| {
+            !command[..at].ends_with(|ch: char| super::ascii_word(ch) || ch == '.')
+                && command[at + name.len()..].trim_start().starts_with('(')
+        })
+    };
+    for (module, names) in [("os", &OS[..]), ("shutil", &["rmtree"][..])] {
+        for tail in word_tails(command, &format!("from {module} import")) {
+            if imports(tail)
+                .iter()
+                .any(|(name, alias)| match name.as_str() {
+                    "*" => names.iter().any(|name| free_call(name)),
+                    name => names.contains(&name) && free_call(alias),
+                })
+            {
+                return true;
+            }
+        }
+        for tail in word_tails(command, "import") {
+            if imports(tail).iter().any(|(name, alias)| {
+                name == module
+                    && alias != module
+                    && names
+                        .iter()
+                        .any(|name| call(command, &format!("{alias}.{name}")))
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// `require('fs/promises').rm(…)`, `const {rm} = require('fs')`: in code that loads the file
+/// module every `rm(`, `unlink(` and `rmdir(` is a deletion.
+fn node_fs_deletes(command: &str) -> bool {
+    // Quotes inside a quoted script are escaped (`require(\"fs\")`).
+    let code = command.replace('\\', "").replace('"', "'");
+    ["require('fs", "node:fs", "from 'fs", "import('fs"]
+        .iter()
+        .any(|module| code.contains(module))
+        && ["rm", "unlink", "rmdir"]
+            .iter()
+            .any(|name| call(&code, name))
+}
+
 fn call(command: &str, name: &str) -> bool {
     word_tails(command, name).any(|tail| tail.trim_start().starts_with('('))
 }
 
 fn any_word(text: &str, words: &[&str]) -> bool {
     words.iter().any(|word| has_word(text, word))
+}
+
+/// Whether `diskutil` with these (lower case) words erases a disk or a volume for good.
+pub(super) fn diskutil_erases(words: &[&str]) -> bool {
+    match words {
+        [
+            "apfs" | "ap" | "corestorage" | "cs" | "appleraid" | "ar",
+            verb,
+            ..,
+        ] => verb.starts_with("delete") || verb.starts_with("erase"),
+        [verb, ..] => {
+            verb.starts_with("erase")
+                || matches!(
+                    *verb,
+                    "zerodisk" | "secureerase" | "partitiondisk" | "randomdisk" | "reformat"
+                )
+        }
+        [] => false,
+    }
 }
 
 fn mac_delete(command: &str) -> Option<&'static str> {
@@ -173,10 +317,12 @@ fn mac_delete(command: &str) -> Option<&'static str> {
         return Some("Leert den Papierkorb");
     }
     if word_tails(&lower, "diskutil").any(|tail| {
-        tail.starts_with(char::is_whitespace)
-            && ["erase", "zerodisk", "secureerase"]
-                .iter()
-                .any(|op| tail.trim_start().starts_with(op))
+        let words: Vec<&str> = tail
+            .split(|ch: char| ch.is_whitespace() || "\"'\\;&|".contains(ch))
+            .filter(|word| !word.is_empty())
+            .take(2)
+            .collect();
+        tail.starts_with(char::is_whitespace) && diskutil_erases(&words)
     }) {
         return Some("Löscht ein Laufwerk");
     }
@@ -191,18 +337,29 @@ pub(super) fn classify_applescript(script: &str) -> Risk {
     if let Some(text) = mac_delete(script) {
         risks.push(card("mac_applescript", Delete, text, script));
     }
-    for tail in word_tails(script, "do shell script") {
-        let Some(tail) = tail.strip_prefix(char::is_whitespace).map(str::trim_start) else {
+    // `do script` and `write text` type a command into Terminal and iTerm.
+    let commands = ["do shell script", "do script", "write text"]
+        .iter()
+        .flat_map(|word| word_tails(script, word))
+        .filter(|tail| tail.starts_with(|ch: char| ch.is_whitespace() || ch == '('))
+        .chain(
+            ["doShellScript", "doScript"]
+                .iter()
+                .flat_map(|word| word_tails(script, word))
+                .filter_map(|tail| tail.trim_start().strip_prefix('(')),
+        );
+    for tail in commands {
+        // `do script ("…")` is the same as `do script "…"`.
+        let tail = tail.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '(');
+        let Some(end) = tail.chars().next().filter(|ch| matches!(ch, '"' | '\'')) else {
             continue;
         };
-        let Some(tail) = tail.strip_prefix('"') else {
-            continue;
-        };
+        let tail = &tail[1..];
         let mut chars = tail.chars();
         let mut command = String::new();
         while let Some(ch) = chars.next() {
             match ch {
-                '"' => {
+                ch if ch == end => {
                     risks.push(with_kind(
                         super::classify_mac_run(&command),
                         "mac_applescript",
@@ -210,7 +367,7 @@ pub(super) fn classify_applescript(script: &str) -> Risk {
                     break;
                 }
                 '\\' => match chars.next() {
-                    Some('"') => command.push('"'),
+                    Some(ch) if ch == end => command.push(ch),
                     Some(ch) => {
                         command.push('\\');
                         command.push(ch);

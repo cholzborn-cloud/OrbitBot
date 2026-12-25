@@ -11,10 +11,15 @@ This protects you:
 - **Every Orbi has its own container** on a server and in the Mac's VM. Directly on the Mac, macOS locks each Orbi into its
   own folder instead.
 - **You choose how much an Orbi asks.** *Ask* shows a card before anything risky: sending, publishing, deleting,
-  logging in. *Auto* lets a second AI check decide and asks you when in doubt; the check runs on Claude Code or Codex, and
-  without either you are asked each time. *Allow everything* does not ask, not even before it deletes something for good;
-  only what you listed under “Ask first”, what you refused in the same request and commands OrbitBot cannot read still do.
-- **Money always asks,** in every mode. The one exception is a routine with a purchase limit you approved.
+  logging in. *Auto* lets a second AI check decide. It lets most steps through and asks you when one looks clearly
+  harmful and unwanted, or when the check fails or gives no clear answer. It runs on Claude Code or Codex; without either
+  you are asked each time. For sensitive work choose *Ask*. *Allow everything* does not ask, not even before it deletes
+  something for good.
+- **Some things always ask,** in every mode: money, what you listed under “Ask first”, what you refused in the same
+  request, commands OrbitBot cannot read and, directly on the Mac, commands that need to run outside the lock of macOS.
+  The one exception for money will be a routine with a purchase limit you approved; no shop is enabled for that yet.
+- **Follow-ups only look.** When your main Orbi follows up by itself (*Proactive*), it can read, ask you and note a
+  reminder, and nothing else, in every mode.
 - **Use the dedicated forms** for passwords and payment cards. The vault encrypts saved values.
   Saved cards keep only number, expiry and holder. Records and backups from before 0.5.12 may still
   contain verification codes.
@@ -25,6 +30,8 @@ And this is what you should know:
 - **Approvals lower the risk. They do not remove it.** The programs run with their own permission
   prompts switched off. OrbitBot's rules check tool calls before they run, but only where the
   program supports hooks, and a rule can miss a harmful action.
+- **A routine's check script runs without you.** It runs where the commands of its Orbi run, with no card and no AI
+  check; what OrbitBot's rules would ask about is refused. The rules read the script, not the files it calls.
 - **Use a separate server.** Do not install it on a computer that holds data you care about. In
   `local` mode the Orbis run as your own user and can read the server's environment. For real
   isolation use `COMPUTER=docker` (one container per Orbi, the default of the server install) or a
@@ -37,7 +44,9 @@ And this is what you should know:
   it. While a program uses a value from the vault, another program of yours on the Mac can read that value; another Orbi cannot. There is no hard limit for memory and
   processor. If that matters to you, use a separate server or the VM.
 - **The Mac app opens your Mac to them.** While it is connected, also to a separate server, every Orbi can run commands and
-  read and change files on that Mac as you; the approval mode decides what asks first. There is no switch per Orbi. Only
+  read and change files on that Mac as you; the approval mode decides what asks first. Reading your
+  private data or login details there (SSH keys, saved logins, `.env` files) counts as such a step, but OrbitBot recognises it by the text of the
+  command, so a command that hides what it does can get past it. There is no switch per Orbi. Only
   seeing the screen and clicking need an extra permission from macOS. **OrbitBot → Pause Mac access** stops all of it and
   stays off after a restart; in the browser alone Orbis cannot reach your Mac.
 - **A subscription login is shared.** If you sign in to a program with a subscription account, every
@@ -50,7 +59,8 @@ And this is what you should know:
   Check your provider's terms before you use a subscription login this way. A provider can limit or
   close an account.
 - **An API key is the safer choice.** It can be limited and revoked at the provider and it has no
-  refresh token. Choose **API key** or **Use API key** in **Settings → Programs**.
+  refresh token. Choose **API key** or **Use API key** in **Settings → Programs**
+  (Antigravity has no such choice in the app).
   Keys are stored in the encrypted vault.
 - **Keep the port closed.** The service listens on loopback. Reach it through an SSH tunnel, or put
   HTTPS and `AUTH_PASSWORD` in front of it ([Deploy](deploy.md)).

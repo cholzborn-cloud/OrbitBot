@@ -290,6 +290,10 @@ impl Vault {
             if text.is_empty() && id.is_some() {
                 continue;
             }
+            // Only what is new: an entry saved before stays usable and editable.
+            if kind == "login" && !text.is_empty() && object.get(key) != Some(&json!(text)) {
+                check_login_value(key, &text)?;
+            }
             object.insert(key.clone(), json!(text));
         }
         // Filter after merging so an old client or a partial edit cannot persist a code.
@@ -530,14 +534,18 @@ fn run_capped(
 }
 
 impl crate::runner::App {
-    /// Secrets only the server itself uses: program keys, the Composio key and those named in
-    /// MCP server headers. In an Orbi's hands they would go around every plugin approval.
+    /// Secrets only the server itself uses: program keys, the Composio key, those named in MCP
+    /// server headers and those the settings made for one ("MCP <name>", also after the server is
+    /// removed or renamed). In an Orbi's hands they would go around every plugin approval.
     /// Names compare like `vault_entry_by_name` (without case).
     pub fn is_server_secret(&self, name: &str) -> bool {
         let name = name.trim();
         is_program_key(name)
             || is_step7_reserved(name)
             || name.eq_ignore_ascii_case("composio")
+            || name
+                .get(..4)
+                .is_some_and(|start| start.eq_ignore_ascii_case("mcp "))
             || self.db.mcp_servers().iter().any(|server| {
                 server
                     .headers
@@ -785,7 +793,7 @@ impl crate::runner::App {
                 entry_id: entry.id.clone(),
                 site: site_of(&page).ok_or("Der Browser zeigt keine Webseite.")?,
             },
-            end => Login::Done(login_answer(&end, &entry.name)),
+            end => Login::Done(login_answer(&end, &entry.name, self.pc.has_live_screen())),
         })
     }
 
@@ -993,8 +1001,9 @@ fn without_query(url: &str) -> String {
     }
 }
 
-/// What the Orbi reads after a login that ended on a page it may sign in to.
-pub(crate) fn login_answer(end: &End, name: &str) -> Value {
+/// What the Orbi reads after a login that ended on a page it may sign in to. `live_screen`: the user
+/// can take over the Orbi's browser. Without one a handoff is plain text, so nobody could click there.
+pub(crate) fn login_answer(end: &End, name: &str, live_screen: bool) -> Value {
     let (status, message) = match end {
         End::Done { page, sure: true } => (
             "done",
@@ -1022,6 +1031,10 @@ pub(crate) fn login_answer(end: &End, name: &str) -> Value {
             format!(
                 "Auf dieser Seite steht kein Anmeldeformular, es wurde nichts eingetragen. Such mit `botctl browser snapshot` den Weg zur Anmeldung und ruf dann `botctl browser login {name} --url <Adresse der Anmeldeseite>` auf."
             ),
+        ),
+        End::NeedsUser { .. } if !live_screen => (
+            "needs_user",
+            "Die Seite verlangt ein Captcha oder einen Passkey, das kannst du nicht ausfüllen, und niemand kann deinen Browser hier übernehmen. Nimm eine andere Seite, wenn es eine gibt. Sonst nenn mit `botctl handoff \"<Adresse und was im eigenen Browser zu tun ist>\"`, was der Nutzer selbst tun kann. Dein Browser sieht davon nichts: Er ist danach nicht angemeldet.".into(),
         ),
         End::NeedsUser { filled: true } => (
             "needs_user",
@@ -1424,10 +1437,41 @@ pub const NAME_TAKEN: &str = "A secret with this name already exists";
 
 /// The HTTP error for a failed vault save: a taken name is `409 name_taken`, the rest `400`.
 pub fn save_error(error: String) -> crate::error::ApiError {
-    if error == NAME_TAKEN {
+    if error == URL_INVALID {
+        crate::error::ApiError::bad("vault_url_invalid", error)
+    } else if error == TOTP_INVALID {
+        crate::error::ApiError::bad("vault_totp_invalid", error)
+    } else if error == NAME_TAKEN {
         crate::error::ApiError::conflict("name_taken", error)
     } else {
         crate::error::ApiError::new(axum::http::StatusCode::BAD_REQUEST, error)
+    }
+}
+
+const URL_INVALID: &str = "The website address is not valid";
+const TOTP_INVALID: &str = "The authenticator key is not valid";
+
+/// A new website or authenticator key of a login has to be one a later sign-in can use.
+fn check_login_value(field: &str, text: &str) -> Result<(), String> {
+    match field {
+        "url" => {
+            let usable = !text.trim().contains(char::is_whitespace)
+                && parse_site(text).is_some_and(|(url, bare)| {
+                    // "nas" alone is a word; "http://nas" says it is an address.
+                    matches!(url.scheme(), "http" | "https")
+                        && url.host_str().is_some_and(|host| {
+                            !bare
+                                || host.contains('.')
+                                || host == "localhost"
+                                || host.starts_with('[')
+                        })
+                });
+            usable.then_some(()).ok_or_else(|| URL_INVALID.into())
+        }
+        "totp" => decode_base32(text)
+            .map(drop)
+            .map_err(|_| TOTP_INVALID.into()),
+        _ => Ok(()),
     }
 }
 
@@ -1692,6 +1736,23 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Directly on a Mac nobody can take over the Orbi's browser: no answer may promise it.
+    #[test]
+    fn a_captcha_hands_over_the_screen_only_where_there_is_one() {
+        for filled in [true, false] {
+            let text = |screen| {
+                let answer = login_answer(&End::NeedsUser { filled }, "Shop", screen);
+                assert_eq!(answer["status"], "needs_user");
+                answer["message"].as_str().unwrap().to_string()
+            };
+            assert!(text(true).contains("Übergib den Bildschirm"));
+            let without = text(false);
+            assert!(!without.contains("Bildschirm"), "{without}");
+            assert!(!without.contains("klick auf Anmelden"), "{without}");
+            assert!(without.contains("im eigenen Browser"), "{without}");
+        }
+    }
 
     #[test]
     fn overlapping_secrets_are_masked_together() {
@@ -2238,6 +2299,25 @@ mod tests {
                 assert!(error.unwrap().contains("nur OrbitBot selbst"), "{name}");
             }
         }
+        // The key the settings keep for an own MCP server stays closed after the server is removed.
+        app.vault
+            .save(&app.db, None, "MCP fern", "api_key", &values)
+            .unwrap();
+        let server = app
+            .add_mcp_server(&json!({
+                "name":"fern", "kind":"https", "url":"https://mcp.example.com",
+                "headers":[{"name":"Authorization", "secret":"MCP fern"}]
+            }))
+            .unwrap();
+        app.delete_mcp_server(&server.id).unwrap();
+        for name in ["MCP fern", " mcp Fern "] {
+            assert!(app.is_server_secret(name), "{name}");
+            let error = app.secret_run(&bot.id, name, "KEY", &command).unwrap_err();
+            assert!(error.contains("nur OrbitBot selbst"), "{name}");
+        }
+        for name in ["MCP", "mcpx", "mc–p"] {
+            assert!(!app.is_server_secret(name), "{name}");
+        }
         assert!(!app.is_server_secret("frei"));
         assert!(app.secret_run(&bot.id, "frei", "KEY", &command).is_ok());
         assert!(app.secret_totp("frei").is_ok());
@@ -2731,5 +2811,39 @@ mod tests {
             card["fields"],
             json!(["name", "street", "zip", "city", "country", "phone", "email"])
         );
+    }
+
+    #[test]
+    fn a_new_website_or_authenticator_key_must_be_usable() {
+        for good in [
+            "https://example.com/login",
+            "example.com",
+            "http://nas",
+            "localhost:8080",
+            "http://[::1]/",
+        ] {
+            assert!(check_login_value("url", good).is_ok(), "{good}");
+        }
+        for bad in [
+            "das ist keine adresse",
+            "beispiel",
+            "ftp://example.com",
+            "https://",
+            "http:/example",
+        ] {
+            assert_eq!(
+                check_login_value("url", bad),
+                Err(URL_INVALID.into()),
+                "{bad}"
+            );
+        }
+        assert!(check_login_value("totp", "JBSW Y3DP EHPK 3PXP").is_ok());
+        for bad in ["!!!abc", "a", "1890", "otpauth://totp/x?secret=JBSWY3DP"] {
+            assert_eq!(
+                check_login_value("totp", bad),
+                Err(TOTP_INVALID.into()),
+                "{bad}"
+            );
+        }
     }
 }

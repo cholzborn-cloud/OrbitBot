@@ -1,6 +1,6 @@
 # 38. The server straight on the Mac, one macOS sandbox per Orbi
 
-Date: 2026-12-22 · Status: accepted, being built in packages, amends [ADR 6](0006-docker-sandbox-per-orbi.md), [ADR 9](0009-orbi-controls-the-mac.md), [ADR 35](0035-orbitbot-is-the-users.md) and [ADR 37](0037-claude-code-keeps-its-login.md) · Decided by: the maintainer
+Date: 2026-12-22 · Status: accepted and built, amends [ADR 6](0006-docker-sandbox-per-orbi.md), [ADR 9](0009-orbi-controls-the-mac.md), [ADR 35](0035-orbitbot-is-the-users.md) and [ADR 37](0037-claude-code-keeps-its-login.md) · Decided by: the maintainer
 
 ## Context
 
@@ -122,7 +122,7 @@ Points marked *measured* were tried on macOS 27.4 on Apple silicon. Points marke
 | 5 | `botctl mac run` reads the vault key, the database or the login key, itself or through a program it starts | The sandbox of the bridge without ways out (*measured* with `open`, AppleScript, `launchctl` and more), path check for files | What the user runs himself later: a git hook, `~/.gitconfig`, a program in `~/.local/bin` or an app an Orbi changed. Programs with a sandbox of their own fail in it (*measured*), probably also `sudo` (*assumed*) |
 | 6 | An Orbi leaves a link, the unprotected server follows it | The server reads for an Orbi only inside its sandbox (`Computer::read_as`) | – |
 | 7 | An Orbi pretends to be another one | The token belongs to the run, plus 3 | – |
-| 8 | Processes live on after a stop | The server ends every process that may write the Orbi's folder (`sandbox_check`), also one that left its group | `sandbox_check` is not documented by Apple |
+| 8 | Processes live on after a stop | The server ends every process that may write the Orbi's folder (`sandbox_check`), also one that left its group. What a command left running stays after its run, as in a container, until the Orbi is paused, stopped or deleted or the server ends; the watcher of row 13 bounds it. A check script has a mark of its own and nothing of it stays | `sandbox_check` is not documented by Apple |
 | 9 | A sandbox in a sandbox does not start (*measured*) | Claude Code and Codex run without their own; ours is stricter | – |
 | 10 | AppleEvents, `open`, `launchd` start something outside | Denied (*measured*), again at the end of the profile | – |
 | 11 | The keychain | No access to its service or its files (*measured*: nothing readable) | – |

@@ -38,4 +38,4 @@ The maintainer reviewed the result and decided: "Es soll einfach 1:1 das aus Fig
 
 - The shimmer and glow styles are deleted from the stylesheets, not only left unused. The Mac
   connect window uses the server UI's colour and field tokens under the same names, and its step
-  pair uses the same moving slider as every tab bar. See [CHANGELOG](../CHANGELOG.md).
+  pair uses the same moving slider as every tab bar.

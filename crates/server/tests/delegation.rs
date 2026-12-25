@@ -283,6 +283,7 @@ fn queued_and_interrupted_delegations_continue_after_a_restart() {
     server.wait_control(&format!("{b}.hang"));
     server.send_text(&a, "job:ask:Bea:reply:later");
     wait_asks(&server, &a, 1);
+    server.wait_idle(&a); // a second message would cut the first turn, and its order would run twice
     // C is in the middle of A's second job when the server restarts.
     server.send_text(&a, "job:ask:Cem:hangonce");
     server.wait_control(&format!("{c}.hang"));
@@ -671,13 +672,22 @@ fn say_here_is_short_and_alone_only_as_the_sentence_of_a_delegation() {
 fn a_failure_reaches_the_asker_as_a_failure_not_as_an_answer() {
     let server = ready(&[("ASK_WAIT_SECS", "20")]);
     let a = id(&server.primary());
-    id(&server.create_bot("Bea"));
+    let bea = id(&server.create_bot("Bea"));
     server.send_text(&a, "job:ask:Bea:fail:kaputt");
     let asks = server.wait_control(&format!("{a}.asks"));
     assert!(asks.starts_with("1|"), "{asks}");
     assert!(asks.contains("fehlgeschlagen"), "{asks}");
     let all = wait_settled(&server, Duration::from_secs(10));
     assert_eq!(all[0]["status"], "failed");
+    // Bea's error line offers no "Nochmal versuchen": the server would refuse it, the asker knows.
+    let line = wait_for("Bea's error line", Duration::from_secs(10), || {
+        server
+            .messages(&bea)
+            .into_iter()
+            .find(|m| m["role"] == "bot" && m["error"] == true)
+    });
+    assert_eq!(line["card"]["kind"], "error", "{line}");
+    assert_eq!(line["card"]["fix"], "", "{line}");
 }
 
 #[test]
@@ -1490,4 +1500,138 @@ fn a_question_of_the_user_does_not_join_the_job_of_a_routine() {
             == 2)
             .then_some(())
     });
+}
+
+/// Bea works on a job of the main Orbi and hangs in the middle of it.
+fn working_for_another(server: &Server) -> (String, String) {
+    let a = id(&server.primary());
+    let b = id(&server.create_bot("Bea"));
+    server.send_text(&a, "job:ask:Bea:hangonce");
+    server.wait_control(&format!("{b}.hang"));
+    server.wait_idle(&a);
+    (a, b)
+}
+
+fn take_over(server: &Server, bot: &str, on: bool) {
+    let path = format!("/api/bots/{bot}/takeover");
+    assert_eq!(server.post(&path, json!({ "on": on })).status, 200);
+}
+
+#[test]
+fn a_takeover_keeps_the_job_of_another_orbi_and_it_goes_on_afterwards() {
+    // With and without a pause between the two taps.
+    for wait in [1500, 0] {
+        let server = ready(&[("ASK_WAIT_SECS", "1")]);
+        let (a, b) = working_for_another(&server);
+        take_over(&server, &b, true);
+        std::thread::sleep(Duration::from_millis(wait));
+        let status = delegations(&server)[0]["status"].clone();
+        assert!(status == "running" || status == "queued", "{status}");
+        take_over(&server, &b, false);
+        let all = wait_settled(&server, Duration::from_secs(20));
+        assert_eq!(all[0]["status"], "answered", "{all:#?}");
+        server.wait_idle(&a);
+        assert!(taskdone(&server, &a).contains("went-on-"));
+        // Only the job went on: no turn of the direct chat, no second one of the job.
+        assert_eq!(server.prompts(&b).matches("[agent]").count(), 2);
+        assert!(!server.prompts(&b).contains("[event]"));
+    }
+}
+
+#[test]
+fn a_stop_during_a_takeover_ends_the_job_of_another_orbi() {
+    let server = ready(&[("ASK_WAIT_SECS", "1")]);
+    let (_, b) = working_for_another(&server);
+    take_over(&server, &b, true);
+    std::thread::sleep(Duration::from_millis(1000));
+    let stopped = server.post(&format!("/api/bots/{b}/stop"), json!({}));
+    assert_eq!(stopped.status, 200, "{stopped:?}");
+    take_over(&server, &b, false);
+    let all = wait_settled(&server, Duration::from_secs(20));
+    assert_ne!(all[0]["status"], "answered", "{all:#?}");
+    assert!(!server.prompts(&b).contains("went-on-"));
+}
+
+#[test]
+fn a_restart_during_a_takeover_keeps_the_job_of_another_orbi() {
+    let mut server = ready(&[("ASK_WAIT_SECS", "1")]);
+    let (a, b) = working_for_another(&server);
+    take_over(&server, &b, true);
+    std::thread::sleep(Duration::from_millis(1000));
+    server.restart();
+    take_over(&server, &b, false);
+    let all = wait_settled(&server, Duration::from_secs(20));
+    assert_eq!(all[0]["status"], "answered", "{all:#?}");
+    server.wait_idle(&a);
+    assert!(taskdone(&server, &a).contains("went-on-"));
+}
+
+#[test]
+fn a_correction_heard_before_a_restart_is_told_again() {
+    let mut server = ready(&[("ASK_WAIT_SECS", "1")]);
+    let a = id(&server.primary());
+    let b = id(&server.create_bot("Bea"));
+    // Bea hears the correction with a tool call, then hangs.
+    server.send_text(&a, "job:asktwice:Bea:sleep:4:tool:hangonce");
+    server.wait_control(&format!("{b}.hang"));
+    server.wait_idle(&a);
+    let before = server.prompts(&b).len();
+    server.restart();
+    wait_settled(&server, Duration::from_secs(30));
+    let after = server.prompts(&b)[before..].to_string();
+    assert!(
+        after.contains("other-words"),
+        "the correction is gone: {after}"
+    );
+    assert!(after.contains("tool:hangonce"), "the job is gone: {after}");
+}
+
+#[test]
+fn codex_hears_changed_instructions_of_the_user_once_in_a_running_session() {
+    let server = ready(&[]);
+    let bin = server.root.join("bin/codex");
+    std::fs::write(&bin, include_str!("fixtures/fake_codex.sh")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let created = server.post(
+        "/api/bots",
+        json!({"name": "Cody", "job": "Harmless test worker", "harness": "codex"}),
+    );
+    let c = id(&created.body);
+    server.wait_control("codex.prompts");
+    server.wait_idle(&c);
+    let turn = |text: &str| {
+        let before = server.control("codex.prompts").len();
+        server.send_text(&c, text);
+        wait_for("the turn of Cody", Duration::from_secs(15), || {
+            let turn = server.control("codex.prompts")[before..].to_string();
+            turn.contains(text).then_some(turn)
+        })
+    };
+    let set = |text: &str| {
+        let saved = server.request("PUT", "/api/instructions", Some(json!({ "text": text })));
+        assert_eq!(saved.status, 200, "{saved:?}");
+    };
+    let done = || server.wait_idle(&c);
+    assert!(!turn("eins").contains("igene Anweisungen"));
+    done();
+    set("Antworte in Reimen.");
+    let changed = turn("zwei");
+    assert!(changed.contains("Antworte in Reimen."), "{changed}");
+    assert!(
+        changed.contains("ersetzt alle früher genannten"),
+        "{changed}"
+    );
+    done();
+    assert!(!turn("drei").contains("Reimen"), "told once is enough");
+    done();
+    set("");
+    let gone = turn("vier");
+    assert!(
+        gone.contains("gilt nicht mehr") && !gone.contains("Reimen"),
+        "{gone}"
+    );
 }

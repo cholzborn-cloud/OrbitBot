@@ -6,11 +6,11 @@
 // Shown while the server reports setupDone: false (a brand-new installation). The Mac app's
 // native side is reached only through the allowlisted commands of ADR 7.
 import { api, applySettings, saveSettings, botById, can, groupById, hasNative, nativeInvoke, nav, onServerEvent, putSavedBot, reloadState, selectChat, store } from './core/app.js';
-import { esc, reducedMotion, germanError, loadingRing, loadingBar, setBar, pillTabs, trapFocus, AVATAR_COLORS, AVATAR_FONTS, fieldLine } from './core/ui.js';
+import { composing, esc, reducedMotion, germanError, loadingRing, loadingBar, setBar, pillTabs, trapFocus, AVATAR_COLORS, AVATAR_FONTS, fieldLine } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { segmentHtml, hydrateSegment } from './core/segment.js';
 import { createCheckboxButtonGroup } from './core/checkbox-button-group.js';
-import { lang, serverText, t, useLanguage } from './core/i18n.js';
+import { serverText, t } from './core/i18n.js';
 import { bindFirstSignIn, mountComposio, mountPrograms } from './providers.js';
 import { O, mount, orb } from './core/orbi.js';
 import { onMissions } from './core/missions.js';
@@ -113,6 +113,7 @@ const PAGES = [
   [380, 170, 33], [1080, 180, 42], [230, 250, 29], [1230, 290, 46], [330, 350, 33], [1110, 400, 38], [180, 440, 29],
   [1260, 510, 42], [390, 520, 33], [1060, 600, 46], [250, 610, 29], [1220, 700, 38], [340, 710, 33], [1100, 790, 42], [200, 790, 31],
 ];
+const WELCOME_CLEAR = 130; // px from the middle that the words and the button take in a narrow window
 const DEPTH = [{ o: 0.6, parallax: 3, float: 2.5 }, { o: 0.95, parallax: 9, float: 4 }, { o: 1, parallax: 18, float: 5.5 }];
 const BASE = WELCOME.map(([, , w]) => Math.round(w));
 const EVENTS = ['blick', 'verschmelzen', 'nick', 'blick', 'nick'];
@@ -239,7 +240,12 @@ class Stage {
     if (this.key === 'welcome' && scale < 1) {
       const expand = Math.min(1 / scale, 1.48);
       x = 720 + (x - 720) * expand;
-      y = 450 + (y - 450) * expand;
+      if (innerWidth <= 760) {
+        // The words and the button fill the width: every figure stands above or below them, spread over the room there.
+        const side = WELCOME[i][1] < 450 ? -1 : 1, near = (WELCOME_CLEAR + SLOTS[i].size * s * scale / 2) / scale;
+        const far = Math.max(near, (innerHeight / 2 - 70) / scale);
+        y = 450 + side * (near + ((y - 450) * side / 240) * (far - near));
+      } else y = 450 + (y - 450) * expand;
     } else if (this.key === 'picker') {
       const clearance = (270 + SLOTS[i].size * s * scale / 2) / scale;
       x = x < 720 ? Math.min(x, 720 - clearance) : Math.max(x, 720 + clearance);
@@ -671,7 +677,7 @@ function stepPlugins() {
     // Empty field: the main button skips. Filled: it saves, and "Überspringen" stays reachable below it.
     const label = () => { const filled = !!input.value.trim(); go.textContent = filled ? t('Weiter', 'Continue') : t('Überspringen', 'Skip'); skip.hidden = !filled; };
     input.addEventListener('input', label);
-    input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); go.click(); } });
+    input.addEventListener('keydown', event => { if (event.key === 'Enter' && !composing(event)) { event.preventDefault(); go.click(); } });
     go.addEventListener('click', async () => {
       if (!input.value.trim()) { next(); return; }
       go.disabled = skip.disabled = true; go.textContent = t('Wird geprüft …', 'Checking …');
@@ -914,7 +920,9 @@ function stepMac() {
       errorEl.textContent = t(`${permission.name} ist noch nicht bestätigt. Prüfe den Schalter in den Systemeinstellungen oder starte OrbitBot neu.`, `${permission.name} is still unconfirmed. Check System Settings or restart OrbitBot.`);
     } finally { waitingFor = null; checkNow = null; }
   };
-  async function requests(id) {
+  const notYet = t('Benachrichtigungen sind noch nicht erlaubt.', 'Notifications are not allowed yet.');
+  /** `all`: one request of "Alle erlauben"; a no to notifications then opens no System Settings window over the next request. */
+  async function requests(id, all = false) {
     if (running !== null) return;
     if (allowed(id) && id !== 'login') return; // macOS permissions can only be revoked in System Settings
     revision++;
@@ -937,9 +945,9 @@ function stepMac() {
         if (!active(column)) return;
         permissions.notifications = answer === true;
         set({ notifications: answer === true });
-        if (!answer) errorEl.textContent = t('Benachrichtigungen sind noch nicht erlaubt.', 'Notifications are not allowed yet.');
+        if (!answer) errorEl.textContent = notYet;
         // Declined before: macOS asks only once, so its settings are the way back.
-        if (answer === false) await native('open_permission_settings', { kind: 'notifications' }).catch(() => {});
+        if (answer === false && !all) await native('open_permission_settings', { kind: 'notifications' }).catch(() => {});
       } else {
         const permission = PERMISSIONS.find(r => r.id === id);
         await native('request_permission', { kind: id });
@@ -957,9 +965,10 @@ function stepMac() {
   column.querySelector('[data-all]').addEventListener('click', async () => {
     for (const permission of PERMISSIONS) {
       if (!active(column)) break;
-      if (!allowed(permission.id)) await requests(permission.id);
-      if (!allowed(permission.id)) break;
+      if (!allowed(permission.id)) await requests(permission.id, true);
+      if (!allowed(permission.id) && permission.pane) break; // its list in System Settings is still open
     }
+    if (active(column) && !errorEl.textContent && !allowed('notifications')) errorEl.textContent = notYet;
   });
   column.querySelector('[data-next]').onclick = () => go('orbi');
   addEventListener('focus', read, { signal: ui.step.signal });
@@ -1254,7 +1263,7 @@ function keyLock(event) {
   event.stopImmediatePropagation();
   // Escape ends an IME composition first. In a text field it only leaves the field (a second
   // Escape ends the setup), so a stray key while typing does not throw the step away.
-  if (event.isComposing || event.keyCode === 229) return;
+  if (composing(event)) return;
   event.preventDefault();
   if (event.target.closest?.('input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, [contenteditable=""], [contenteditable="true"]')) {
     const card = event.target.closest('.ob') || ui.root;
@@ -1296,6 +1305,7 @@ function start({ repeat = false, bot } = {}) {
   if (!S.repeat) ui.cancel.setAttribute('aria-description', ui.cancel.title);
   root.append(ui.back, ui.dots, ui.cancel);
   document.body.append(root);
+  document.body.classList.add('ob-open'); // the window bar (orbitbot.css)
   root.focus({ preventScroll: true });
   addEventListener('keydown', keyLock, true);
   save();
@@ -1319,6 +1329,7 @@ function finish(botId) {
   ui = null;
   removeEventListener('keydown', keyLock, true);
   root?.remove();
+  document.body.classList.remove('ob-open');
   const app = document.querySelector('.app');
   if (app) app.inert = wasInert;
   if (previous?.isConnected && previous !== document.body) previous.focus({ preventScroll: true });
@@ -1349,18 +1360,8 @@ async function freshServer(state) {
   return Array.isArray(messages) && !messages.some(message => message.role === 'user') ? { bot: bots[0] } : null;
 }
 
-/** A new setup speaks the system's language (German for de-*, else English); Settings can change it later. */
-async function adoptSystemLanguage() {
-  const want = String(navigator.language || '').toLowerCase().startsWith('de') ? 'de' : 'en';
-  if (want === lang) return false;
-  try { await saveSettings({ language: want }); } catch { return false; }
-  useLanguage(want);
-  return true;
-}
-
 async function maybeStart(state) {
   const fresh = await freshServer(state).catch(() => null);
-  if (fresh && !ui && await adoptSystemLanguage()) return; // the page reloads in it
   if (fresh && !ui) start(fresh);
   // The setup covers the app on its own (and lifts the curtain when it ends): see onboarding.css.
   else if (!ui) document.documentElement.classList.add('ob-clear');

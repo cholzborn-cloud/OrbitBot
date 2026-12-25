@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { chooseOption } from './helpers.js';
 
 // Settings → Language: English switches the whole app, not only the Orbis' replies (maintainer, 2026-12-01).
 // German-only words that must not show in the English UI (UI wording, not names or server texts).
@@ -76,13 +77,13 @@ test('changing the language from General keeps Settings and the chat location op
   const chat = new URL(page.url()).hash;
   await page.evaluate(() => dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'general' } })));
   try {
-    await page.locator('[data-setting="language"][data-value="en"]').click();
+    await chooseOption(page, '#settingsLanguage', 'en');
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     await expect(page.locator('#settingsWindow.open [data-page="general"]')).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('#settingsContent').getByText('Language', { exact: true })).toBeVisible();
     expect(new URL(page.url()).hash).toBe(chat);
     await expect(page.locator('#connection')).toHaveText(/Live/);
-    await page.locator('[data-setting="language"][data-value="de"]').click();
+    await chooseOption(page, '#settingsLanguage', 'de');
     await expect(page.locator('html')).toHaveAttribute('lang', 'de');
     await expect(page.locator('#settingsWindow.open [data-page="general"]')).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('#settingsContent').getByText('Sprache', { exact: true })).toBeVisible();

@@ -49,6 +49,12 @@ esac
 
 prompt=
 for prompt; do :; done
+# Codex 0.177.4 without its file of the conversation ($control/codex.lost): no JSON at all.
+if [ "$2" = resume ] && [ -e "$control/codex.lost" ]; then
+  printf 'resume\n' >> "$control/codex.resumes"
+  echo 'Error: thread/resume: thread/resume failed: no rollout found for thread id 0199a213-0000-7000-8000-000000000000 (code -32600)' >&2
+  exit 1
+fi
 printf '%s\n---\n' "$prompt" >> "$control/codex.prompts"
 
 # Codex's usage-limit failure, word for word as `codex exec --json` printed it in the live

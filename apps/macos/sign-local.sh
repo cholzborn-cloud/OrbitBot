@@ -59,9 +59,14 @@ xattr -cr "$app" 2>/dev/null || true
 # The programs of the Mac server first, with the same certificate: the app's signature seals them.
 "${0:A:h}/sign-server.sh" "$app" --sign "$(cat "$dir/identity.sha1")" --keychain "$keychain"
 /usr/bin/codesign --force --sign "$(cat "$dir/identity.sha1")" --keychain "$keychain" \
-  --timestamp=none --identifier dev.orbitbot.Orbit \
+  --timestamp=none --identifier dev.orbitbot.Orbit --options runtime \
   --entitlements "${0:A:h}/Entitlements.plist" "$app"
 /usr/bin/codesign --verify --strict "$app"
+# Hardened runtime: no other program of the user can load its own code into the app and use the
+# app's permissions.
+info=$(/usr/bin/codesign -d --verbose=1 "$app" 2>&1)
+grep -qE '^CodeDirectory .*flags=0x[0-9a-f]+\(([a-z-]+,)*runtime(,[a-z-]+)*\)' <<< "$info" ||
+  { echo "The app is signed without the hardened runtime" >&2; exit 1; }
 "${0:A:h}/sign-server.sh" "$app" --check
 # The requirement macOS stores with each permission: it must name the certificate, never one build's hash.
 requirement=$(/usr/bin/codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p' | tr '[:upper:]' '[:lower:]')

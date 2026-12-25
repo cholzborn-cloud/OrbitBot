@@ -222,6 +222,129 @@ fn a_folder_is_copied_for_the_other_member_of_a_group() {
     server.wait_idle(&b);
 }
 
+/// The files of a group lie with its first member: deleting that Orbi left the group with broken
+/// pictures.
+#[test]
+fn what_the_user_sent_to_a_group_outlives_the_member_that_kept_it() {
+    let server = Server::start_ready(30);
+    let ben = server.primary()["id"].as_str().unwrap().to_string();
+    let anna = server.create_bot("Anna")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let upload = open(&server, &anna, "Bilder");
+    put(&server, &anna, &upload, "x/y.txt", b"tief");
+    let folder = done(&server, &anna, &upload)["id"].clone();
+    let sent = |name: &str| {
+        let url = format!("/api/bots/{anna}/attachments?name={name}");
+        let (status, _, body) = server.raw("POST", &url, "text/plain", name.as_bytes());
+        assert_eq!(status, 201);
+        serde_json::from_slice::<Value>(&body).unwrap()["id"].clone()
+    };
+    let (kept, lost) = (sent("bild.txt"), sent("weg.txt"));
+    let group = |members: Value| {
+        let made = server.post("/api/groups", json!({"name": "Reise", "members": members}));
+        made.body["id"].as_str().unwrap().to_string()
+    };
+    let shared = group(json!([anna, ben]));
+    let posted = server.post(
+        &format!("/api/groups/{shared}/messages"),
+        json!({"text": "Fotos", "attachments": [kept, folder, lost]}),
+    );
+    assert_eq!(posted.status, 202, "{posted:?}");
+    server.wait_idle(&anna);
+    server.wait_idle(&ben);
+    // One file is gone already: that is no reason to keep the Orbi.
+    let gone = std::fs::read_dir(tree(&server).join(format!("bots/{anna}/attachments")))
+        .unwrap()
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .contains(lost.as_str().unwrap())
+        })
+        .unwrap();
+    std::fs::remove_file(gone.path()).unwrap();
+    // Only the row counts, not the copy Ben already has for his turn.
+    let copies = tree(&server).join(format!("bots/{ben}/attachments"));
+    let _ = std::fs::remove_dir_all(&copies);
+
+    let deleted = server.delete(&format!("/api/bots/{anna}"));
+    assert_eq!(deleted.status, 200, "{deleted:?}");
+    let url = format!("/api/attachments/{}", kept.as_str().unwrap());
+    let (status, _, body) = server.raw("GET", &url, "text/plain", b"");
+    assert_eq!((status, body.as_slice()), (200, &b"bild.txt"[..]));
+    let rows = server.get(&format!("/api/groups/{shared}/messages")).body;
+    let files = rows.as_array().unwrap()[0]["attachments"].clone();
+    assert_eq!(
+        (&files[0]["botId"], &files[1]["botId"]),
+        (&json!(ben), &json!(ben))
+    );
+    let own = server.get(&format!("/api/bots/{ben}/attachments")).body;
+    assert_eq!(own.as_array().unwrap().len(), 2, "{own}");
+    let deep = copies.join(format!("{}/Bilder/x/y.txt", folder.as_str().unwrap()));
+    assert_eq!(std::fs::read(deep).unwrap(), b"tief");
+}
+
+/// The Orbi worked in the folder, and now it is too big for a copy: it went with the Orbi.
+#[test]
+fn a_group_folder_that_grew_outlives_the_member_that_kept_it() {
+    let server = Server::start_ready(30);
+    let ben = server.primary()["id"].as_str().unwrap().to_string();
+    let anna = server.create_bot("Anna")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let upload = open(&server, &anna, "Projekt");
+    put(&server, &anna, &upload, "vertrag.txt", b"wichtig");
+    let folder = done(&server, &anna, &upload)["id"].clone();
+    let url = format!("/api/bots/{anna}/attachments?name=film.txt");
+    let (status, _, body) = server.raw("POST", &url, "text/plain", b"klein");
+    assert_eq!(status, 201);
+    let film = serde_json::from_slice::<Value>(&body).unwrap()["id"].clone();
+    let made = server.post(
+        "/api/groups",
+        json!({"name": "Bau", "members": [anna, ben]}),
+    );
+    let group = made.body["id"].as_str().unwrap().to_string();
+    let posted = server.post(
+        &format!("/api/groups/{group}/messages"),
+        json!({"text": "Bitte bauen", "attachments": [folder, film]}),
+    );
+    assert_eq!(posted.status, 202, "{posted:?}");
+    server.wait_idle(&anna);
+    server.wait_idle(&ben);
+    let files = |bot: &str| tree(&server).join(format!("bots/{bot}/attachments"));
+    let _ = std::fs::remove_dir_all(files(&ben));
+    let project = format!("{}/Projekt", folder.as_str().unwrap());
+    let modules = files(&anna).join(&project).join("node_modules");
+    std::fs::create_dir(&modules).unwrap();
+    for n in 0..=1000 {
+        std::fs::write(modules.join(format!("{n}.js")), "x").unwrap();
+    }
+    let film_file = format!("{}.txt", film.as_str().unwrap());
+    let grown = std::fs::File::options()
+        .write(true)
+        .open(files(&anna).join(&film_file))
+        .unwrap();
+    grown.set_len(26 * 1024 * 1024).unwrap();
+
+    // 1,000 files and 26 MB are copied before the answer.
+    let deleted = server.delete_slow(&format!("/api/bots/{anna}"));
+    assert_eq!(deleted.status, 200, "{deleted:?}");
+    let kept = files(&ben).join(&project);
+    assert_eq!(std::fs::read(kept.join("vertrag.txt")).unwrap(), b"wichtig");
+    assert!(kept.join("node_modules/1000.js").is_file());
+    assert_eq!(
+        std::fs::metadata(files(&ben).join(&film_file))
+            .unwrap()
+            .len(),
+        26 * 1024 * 1024
+    );
+    let own = server.get(&format!("/api/bots/{ben}/attachments")).body;
+    assert_eq!(own.as_array().unwrap().len(), 2, "{own}");
+}
+
 #[test]
 fn a_folder_replaced_by_a_link_is_not_copied_into_another_orbis_folder() {
     let server = Server::start_ready(30);

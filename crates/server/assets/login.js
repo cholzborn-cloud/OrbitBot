@@ -40,10 +40,10 @@ function watchJob(id, interval, render, fail) {
 
 const byId = list => Object.fromEntries(list.map(entry => [entry.id, entry]));
 
-/** Sign-in state of all programs; never throws. */
+/** Sign-in state of all programs, or null when it could not be read: that is not "nothing installed". Never throws. */
 export async function loadAuth() {
   try { return byId((await api('harnesses/auth', 'GET', undefined, true)).harnesses); }
-  catch { return {}; }
+  catch { return null; }
 }
 
 /** The server's last checked sign-in state at once (the live check of the programs takes seconds), or null before its first

@@ -1,7 +1,7 @@
 // The pictures of the README and the tour: the real web UI (crates/server/assets) with a made-up team, shot in Chromium.
 //   node design/readme/shoot.mjs                 all pictures
 //   node design/readme/shoot.mjs team approval   only these
-//   ORBITBOT_URL=http://127.0.0.1:7420 node …    draws the map of places.png with a running orbitbotd (else a plain stand-in)
+//   ORBITBOT_URL=http://127.0.0.1:7420 ORBITBOT_KEY=… node …    draws the map of places.png with a running orbitbotd (else a plain stand-in)
 // Output: docs/assets/readme/<name>.png (team also as team-dark.png). The drawings come from graphics.py. No server is needed: every request of the page is answered here, from the
 // repository's assets and the demo data below, so nothing real can get into a picture. Needs `npm ci` and
 // `npx playwright install chromium`. Photos: photos/SOURCES.md (CC0). Nothing here ships with the app.
@@ -123,7 +123,8 @@ async function answer(url, demo) {
   if (path.startsWith('attachments/')) return file(`${PHOTOS}${decodeURIComponent(path.split('/')[1])}.jpg`, 'image/jpeg');
   if (path === 'map') {
     if (process.env.ORBITBOT_URL) {
-      const map = await fetch(new URL(url.pathname + url.search, process.env.ORBITBOT_URL));
+      // A server wants its login key (ADR 35): ORBITBOT_KEY is the content of its login.key.
+      const map = await fetch(new URL(url.pathname + url.search, process.env.ORBITBOT_URL), { headers: { cookie: `orbitbot_login=${process.env.ORBITBOT_KEY || ''}` } });
       if (map.ok) return { contentType: map.headers.get('content-type'), body: Buffer.from(await map.arrayBuffer()) };
       console.warn('The map could not be drawn, status', map.status);
     }
@@ -154,7 +155,8 @@ async function open(demo, { width, height, scale = 2, css = '', hash = '' }) {
 }
 const settle = async (page, ms = 2500) => {
   await page.waitForTimeout(ms);
-  await page.evaluate(() => Promise.all([...document.images].map(image => image.decode().catch(() => {}))));
+  // A lazy picture out of view never loads, and decoding it would wait for ever.
+  await page.evaluate(() => Promise.all([...document.images].map(image => { image.loading = 'eager'; return image.decode().catch(() => {}); })));
 };
 
 // ---------------------------------------------------------------- the pictures

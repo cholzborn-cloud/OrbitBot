@@ -48,6 +48,12 @@ export function setCart(chat, cart) {
   state.items = Array.isArray(cart?.items) ? cart.items : [];
   tell(chat, state);
 }
+/** Asks the server for the cart (`ask()` resolves to it) and takes the answer only if the server has said nothing meanwhile: its
+ *  news arrive on their own, in order, and an answer that comes late is older than what they said. */
+export async function askCart(chat, ask) {
+  const before = carts.get(chat)?.items, cart = await ask();
+  if (carts.get(chat)?.items === before) setCart(chat, cart);
+}
 /** Calls `listen(chat)` after every change; the answer ends that. */
 export const onCart = listen => { listeners.add(listen); return () => listeners.delete(listen); };
 /** The row of a product; with `shop` only from that shop. */

@@ -33,6 +33,12 @@ use serde_json::{Value, json};
 
 use crate::runner::App;
 
+const INSTALL_FAILED: &str = "Die Installation hat nicht geklappt. Versuche es noch einmal.";
+/// The meta entry while the update of the programs waits for room on the disk.
+const UPDATE_WAITS: &str = "update_waits";
+/// What the dictation image with its model takes, with some room to build it.
+const SPEECH_NEED: u64 = 4_000_000_000;
+
 /// One change of the `auth_failed` list at a time (`mark_auth_failed`, `clear_auth_failed`).
 static FAILED_LOGINS: Mutex<()> = Mutex::new(());
 
@@ -67,6 +73,8 @@ const LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 6
 /// before every run, it gets the chance to when nobody asked for this long (ms).
 const CLAUDE_CHECK_AGE: i64 = 180_000;
 const CLAUDE_CHECKED: &str = "auth_checked:claude";
+/// A check that failed (a slow or missing Docker) is not tried again by every run right away.
+const CLAUDE_CHECK_FAILED: &str = "auth_check_failed:claude";
 const CLAUDE_STATUS: &[&str] = &["auth", "status", "--json"];
 /// Shows the plan's usage. It needs a valid access token and no model, so Claude Code renews its login
 /// first when that is due; `claude auth status` does not do so reliably (2.1.347).
@@ -149,6 +157,10 @@ pub fn looks_like_auth_failure<'a>(texts: impl IntoIterator<Item = &'a str>) -> 
             "login required",
             "token has expired",
             "invalid_grant",
+            // Codex: a refused key or login, and a login it can no longer renew.
+            "401 unauthorized",
+            "incorrect api key",
+            "access token could not be refreshed",
         ]
         .iter()
         .any(|needle| text.contains(needle))
@@ -700,15 +712,20 @@ impl App {
         };
         let _turn = CLAUDE_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let now = crate::db::now();
-        let last = self.db.meta(CLAUDE_CHECKED).and_then(|v| v.parse().ok());
-        if last.is_some_and(|last: i64| (0..max_age).contains(&(now - last)))
-            || self.signing_in("claude")
-        {
+        let within = |key: &str| {
+            let last = self.db.meta(key).and_then(|v| v.parse::<i64>().ok());
+            last.is_some_and(|last| (0..max_age).contains(&(now - last)))
+        };
+        if within(CLAUDE_CHECKED) || within(CLAUDE_CHECK_FAILED) || self.signing_in("claude") {
             return;
         }
         let home = self.auth_home("claude");
         if let Err(e) = self.pc.claude_keeper(CLAUDE_RENEW, &home, &login) {
             warn!("auth", "claude: login check: {e}");
+            // From the end of the try: one that timed out took a while itself.
+            self.db
+                .set_meta(CLAUDE_CHECK_FAILED, &crate::db::now().to_string())
+                .report("remember the failed login check");
             return;
         }
         self.db
@@ -1759,7 +1776,76 @@ impl App {
             std::thread::spawn(move || app.load_programs(&programs));
             return Ok(json!({"id":"install"}));
         }
-        let command = if self.pc.uses_containers() {
+        if self.pc.uses_containers() {
+            sessions.insert(
+                "install".into(),
+                Session {
+                    harness: "install".into(),
+                    status: "running",
+                    ..Default::default()
+                },
+            );
+            drop(sessions);
+            let app = self.clone();
+            // Removing computers may start waiting turns, which needs the runtime.
+            let runtime = tokio::runtime::Handle::try_current().ok();
+            std::thread::spawn(move || {
+                let _runtime = runtime.as_ref().map(|r| r.enter());
+                if let Err(error) = app.build_sandbox_image()
+                    && let Some(session) = app.logins.lock().get_mut("install")
+                {
+                    session.status = "failed";
+                    session.error = Some(error);
+                    app.send(json!({"type":"resync"}));
+                }
+            });
+            return Ok(json!({"id":"install"}));
+        }
+        let mut script = String::from("set -e");
+        for (harness, line) in [
+            ("claude", "npm install --global @anthropic-ai/claude-code"),
+            ("codex", "npm install --global @openai/codex"),
+            ("cursor", "curl -fsSL https://cursor.com/install | bash"),
+            (
+                "antigravity",
+                "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            ),
+        ] {
+            if !self.harness_list().contains(&harness) {
+                script.push_str("; ");
+                script.push_str(line);
+            }
+        }
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", &script]);
+        self.run_job(
+            "install",
+            command,
+            |app, ok| {
+                app.refresh_harnesses();
+                (!ok).then(|| INSTALL_FAILED.into())
+            },
+            &mut sessions,
+        )
+    }
+
+    /// Builds the Orbi image under another name; it takes the name in use once it is built and
+    /// starts (`Sandbox::promote`). With too little room the build waits.
+    fn build_sandbox_image(self: &Arc<Self>) -> Result<(), String> {
+        // Containers of older images keep those; the resting ones go now.
+        self.drop_old_computers();
+        let sandbox = &self.pc.sandbox;
+        let need = sandbox.build_need();
+        if let Err(short) = sandbox.make_room(need) {
+            warn!(
+                "image",
+                "Update postponed: {} MB free, {} MB needed",
+                short.free / 1_000_000,
+                short.need / 1_000_000
+            );
+            return Err(self.postpone_update(Some(short.free), short.need));
+        }
+        let command = {
             let context = self.cfg.data_dir.join("sandbox-build");
             let _ = std::fs::remove_dir_all(&context);
             std::fs::create_dir_all(&context).map_err(|e| e.to_string())?;
@@ -1770,44 +1856,112 @@ impl App {
                 .map_err(|e| e.to_string())?
                 .with_file_name("botctl");
             std::fs::copy(&botctl, context.join("botctl")).map_err(|e| format!("botctl: {e}"))?;
-            let mut c = std::process::Command::new("docker");
+            let mut c = std::process::Command::new(&sandbox.program);
             c.args(["build", "--pull", "--progress", "plain", "--build-arg"])
                 .arg(format!(
                     "PROGRAM_REFRESH={}",
                     chrono::Utc::now().date_naive()
                 ))
                 .arg("--tag")
-                .arg(&self.pc.sandbox.image)
+                .arg(crate::image::tagged(&sandbox.image, "next"))
                 .arg(&context);
             c
-        } else {
-            let mut script = String::from("set -e");
-            for (harness, line) in [
-                ("claude", "npm install --global @anthropic-ai/claude-code"),
-                ("codex", "npm install --global @openai/codex"),
-                ("cursor", "curl -fsSL https://cursor.com/install | bash"),
-                (
-                    "antigravity",
-                    "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-                ),
-            ] {
-                if !self.harness_list().contains(&harness) {
-                    script.push_str("; ");
-                    script.push_str(line);
-                }
-            }
-            let mut c = std::process::Command::new("sh");
-            c.args(["-c", &script]);
-            c
         };
+        let mut sessions = self.logins.lock();
         self.run_job(
             "install",
             command,
-            |app| {
-                app.refresh_harnesses();
-            },
+            |app, ok| app.finish_sandbox_image(ok),
             &mut sessions,
         )
+        .map(|_| ())
+    }
+
+    /// The end of a build: the new image comes into use, or the old one stays. The answer is the
+    /// error to show.
+    fn finish_sandbox_image(self: &Arc<Self>, built: bool) -> Option<String> {
+        let sandbox = &self.pc.sandbox;
+        let next = crate::image::tagged(&sandbox.image, "next");
+        let problem = if built {
+            sandbox.promote(&next).err()
+        } else {
+            sandbox.discard(&next);
+            let output = self
+                .logins
+                .lock()
+                .get("install")
+                .map(|session| session.output.clone())
+                .unwrap_or_default();
+            Some(output)
+        };
+        if problem.is_none() {
+            self.drop_stopped_computers();
+        }
+        sandbox.after_build(problem.is_none());
+        let Some(problem) = problem else {
+            sandbox.keep_reserve();
+            self.db
+                .set_meta(UPDATE_WAITS, "")
+                .report("forget the waiting update");
+            self.refresh_harnesses();
+            return None;
+        };
+        if crate::image::says_disk_full(&problem) {
+            let free = sandbox.free_for_images();
+            // More than estimated: it did not fit although there was that much.
+            let need = sandbox.build_need().max(free.unwrap_or(0) + 1_000_000_000);
+            return Some(self.postpone_update(free, need));
+        }
+        warn!(
+            "image",
+            "The new sandbox image was not taken into use: {}",
+            crate::adapters::short(&problem)
+        );
+        Some(INSTALL_FAILED.into())
+    }
+
+    /// Remembers that the update waits for room, for the settings, and says it in words. `free` is
+    /// left out when it cannot be measured: no number is better than a wrong one.
+    fn postpone_update(&self, free: Option<u64>, need: u64) -> String {
+        let free = free.map(|free| free / 1_000_000_000);
+        let need = need.div_ceil(1_000_000_000);
+        self.db
+            .set_meta(
+                UPDATE_WAITS,
+                &json!({"freeGb":free,"needGb":need}).to_string(),
+            )
+            .report("remember the waiting update");
+        self.send(json!({"type":"resync"}));
+        let german = free.map_or(String::new(), |free| format!("{free} GB frei, "));
+        let english = free.map_or(String::new(), |free| format!("{free} GB free, "));
+        self.tr(
+            &format!("Für das Update ist nicht genug Platz: {german}gebraucht werden {need} GB. Deine Orbis arbeiten mit den bisherigen Programmen weiter."),
+            &format!("There is not enough room for the update: {english}{need} GB needed. Your Orbis go on with the programs they have."),
+        )
+        .to_string()
+    }
+
+    /// `{freeGb, needGb}` while the update of the programs waits for room.
+    pub fn update_waits(&self) -> Option<Value> {
+        self.note_installer_wait();
+        serde_json::from_str(&self.db.meta(UPDATE_WAITS)?).ok()
+    }
+
+    /// `install-server.sh` found no room for the new image and only wrote it into `setup.json`.
+    /// Taken over once per run of it, so that a later build of the server still ends the wait.
+    fn note_installer_wait(&self) {
+        const SEEN: &str = "installer_wait_seen";
+        let Some(progress) = self.background_setup() else {
+            return;
+        };
+        let at = progress["updatedAt"].to_string();
+        let waits = &progress["imageWaits"];
+        if waits.is_object() && self.db.meta(SEEN).as_deref() != Some(at.as_str()) {
+            self.db
+                .set_meta(UPDATE_WAITS, &waits.to_string())
+                .and_then(|()| self.db.set_meta(SEEN, &at))
+                .report("remember the waiting update of the installer");
+        }
     }
 
     /// OrbitBot's own copies of the programs, straight on a Mac.
@@ -1884,6 +2038,16 @@ impl App {
         if !self.pc.has_speech() {
             return Err("Diktieren geht direkt auf dem Mac noch nicht.".into());
         }
+        // The dictation image must not take the room the Orbis need.
+        if self.pc.uses_containers()
+            && self.cfg.transcribe_command.is_empty()
+            && let Err(short) = self.pc.sandbox.make_room(SPEECH_NEED)
+        {
+            let need = short.need / 1_000_000_000;
+            return Err(format!(
+                "Für Diktieren ist nicht genug Platz auf dem Server. Es braucht {need} GB."
+            ));
+        }
         let mut sessions = self.logins.lock();
         if sessions
             .get("speech")
@@ -1917,13 +2081,17 @@ impl App {
         self.run_job(
             "speech",
             command,
-            |app| {
+            |app, ok| {
+                if app.pc.uses_containers() {
+                    app.pc.sandbox.after_build(ok);
+                }
                 app.refresh_speech();
                 if app.speech_image.load(std::sync::atomic::Ordering::Relaxed) {
                     app.db
                         .set_meta("speech_disabled", "0")
                         .report("enable speech input");
                 }
+                (!ok).then(|| INSTALL_FAILED.into())
             },
             &mut sessions,
         )
@@ -1965,7 +2133,7 @@ impl App {
         self: &Arc<Self>,
         id: &'static str,
         mut command: std::process::Command,
-        done: fn(&App),
+        done: fn(&Arc<App>, bool) -> Option<String>,
         sessions: &mut HashMap<String, Session>,
     ) -> Result<Value, String> {
         let mut child = command
@@ -2026,16 +2194,14 @@ impl App {
             });
         }
         let app = self.clone();
+        let runtime = tokio::runtime::Handle::try_current().ok();
         std::thread::spawn(move || {
+            let _runtime = runtime.as_ref().map(|r| r.enter());
             let ok = child.wait().is_ok_and(|s| s.success());
-            done(&app);
+            let problem = done(&app, ok);
             if let Some(session) = app.logins.lock().get_mut(id) {
-                session.status = if ok { "done" } else { "failed" };
-                if !ok {
-                    session.error = Some(
-                        "Die Installation hat nicht geklappt. Versuche es noch einmal.".into(),
-                    );
-                }
+                session.status = if problem.is_none() { "done" } else { "failed" };
+                session.error = problem;
                 session.stop = None;
             }
             app.send(json!({"type":"resync"}));
@@ -2085,6 +2251,69 @@ impl KnownAuth {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_update_without_room_waits_and_builds_nothing_and_a_built_image_ends_the_wait() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::runner::test_dir();
+        let docker = dir.join("docker");
+        let at = dir.display();
+        std::fs::write(
+            &docker,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{at}/calls'\ncase \"$*\" in\n  \
+                 \"run \"*\"df -Pk /\") printf 'h\\no 1 1 1000 1%% /\\n' ;;\n  \
+                 \"image ls\"*|\"ps \"*) ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pc = crate::computer::Computer::parse("docker", "/w".into(), Default::default(), 0)
+            .unwrap()
+            .with_docker_program(&docker.display().to_string());
+        let app = crate::runner::test_app_on(dir.clone(), pc);
+        app.install_harnesses().unwrap();
+        let state = loop {
+            let state = app.login_state("install").unwrap();
+            if state["status"] != "running" {
+                break state;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(state["status"], "failed");
+        assert!(
+            state["error"]
+                .as_str()
+                .unwrap()
+                .contains("nicht genug Platz")
+        );
+        assert_eq!(app.update_waits().unwrap(), json!({"freeGb":0,"needGb":8}));
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        assert!(
+            !calls.lines().any(|line| line.starts_with("build ")),
+            "{calls}"
+        );
+
+        assert_eq!(app.finish_sandbox_image(true), None);
+        assert_eq!(app.update_waits(), None);
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        assert!(calls.contains("tag orbitbot-sandbox:next orbitbot-sandbox:latest"));
+    }
+
+    #[test]
+    fn a_wait_the_installer_noted_reaches_the_settings_once() {
+        let app = crate::runner::test_app();
+        let file = app.cfg.data_dir.join("setup.json");
+        std::fs::write(
+            &file,
+            r#"{"state":"done","updatedAt":7,"imageWaits":{"freeGb":5,"needGb":6}}"#,
+        )
+        .unwrap();
+        assert_eq!(app.update_waits().unwrap(), json!({"freeGb":5,"needGb":6}));
+        // The server built the image later: the old note does not come back.
+        app.db.set_meta(UPDATE_WAITS, "").unwrap();
+        assert_eq!(app.update_waits(), None);
+    }
+
     #[test]
     fn a_status_that_never_ran_says_nothing_about_the_login() {
         for error in [
@@ -2602,6 +2831,14 @@ printf '\033[52G{rest}\033[39m\r\n\r\nStore this token securely.\r\n'
         assert!(looks_like_auth_failure([
             "Not logged in · Please run /login"
         ]));
+        for text in [
+            "unexpected status 401 Unauthorized: ",
+            "Incorrect API key provided: sk-x.",
+            "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+        ] {
+            assert!(looks_like_auth_failure([text]), "{text}");
+        }
+        assert!(!looks_like_auth_failure(["503 Service Unavailable"]));
         assert!(!looks_like_auth_failure([
             "Fertig, ich habe die Datei geschrieben."
         ]));

@@ -124,7 +124,11 @@ if [[ ${ORBITBOT_SKIP_SIGNING:-0} != 1 ]]; then
     [[ -z ${ORBITBOT_SIGNING_KEYCHAIN:-} ]] || keychain=(--keychain "$ORBITBOT_SIGNING_KEYCHAIN")
     ./sign-server.sh "$app" --sign "$ORBITBOT_SIGNING_IDENTITY" ${keychain[@]+"${keychain[@]}"}
     codesign --force --sign "$ORBITBOT_SIGNING_IDENTITY" ${keychain[@]+"${keychain[@]}"} \
-      --timestamp=none --identifier dev.orbitbot.Orbit --entitlements "$dir/Entitlements.plist" "$app"
+      --timestamp=none --identifier dev.orbitbot.Orbit --options runtime \
+      --entitlements "$dir/Entitlements.plist" "$app"
+    info=$(codesign -d --verbose=1 "$app" 2>&1)
+    grep -qE '^CodeDirectory .*flags=0x[0-9a-f]+\(([a-z-]+,)*runtime(,[a-z-]+)*\)' <<< "$info" ||
+      { echo "The app is signed without the hardened runtime" >&2; exit 1; }
     # A certificate in the requirement keeps the permissions; a bare hash would change every build.
     requirement=$(codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p')
     [[ $requirement == *'identifier "dev.orbitbot.Orbit"'*'certificate leaf'* ]] ||

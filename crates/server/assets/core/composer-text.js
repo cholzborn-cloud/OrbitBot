@@ -10,6 +10,31 @@ export function joinDictation(typed, text) {
   return /\s$/.test(before) ? `${before}${added}` : `${before} ${added}`;
 }
 
+/**
+ * The files of a paste that are to be attached; none when its text is what was copied. Spreadsheets and word processors put a
+ * picture of the cells or words beside the text. A file copied in the Finder comes with its own name or path as the text.
+ */
+export function pastedFiles(clipboard) {
+  const files = [...(clipboard?.files || [])];
+  if (!files.length) return files;
+  const plain = value => { try { return decodeURIComponent(value).normalize('NFC'); } catch { return value.normalize('NFC'); } };
+  const names = new Set(files.map(file => file.name.normalize('NFC')));
+  const lines = (clipboard.getData('text/plain') || '').split(/[\r\n]+/).map(line => line.trim()).filter(Boolean);
+  return lines.every(line => [line.normalize('NFC'), plain(line)].some(text => names.has(text) || names.has(text.split('/').at(-1)))) ? files : [];
+}
+
+/**
+ * The addresses typed in a field of a mail draft. `known` is the list the field was filled from: untouched, it goes back as it
+ * is, and an address of it that is still there stays whole. A comma or semicolon inside "…" or <…> belongs to a name or an address.
+ * An entry of `known` with several addresses in it ("a@x, b@y" given as one) is split like typed text: a mail service takes one each.
+ */
+export function recipientsOf(value, known = []) {
+  const single = item => (item.match(/[^\s@]@[^\s@]/g) || []).length < 2;
+  if (value === (known || []).join(', ') && (known || []).every(single)) return known || [];
+  const kept = (known || []).filter(item => /[,;]/.test(item) && single(item)).map(item => `${item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|`).join('');
+  return (value.match(new RegExp(String.raw`(?:${kept}"(?:\\.|[^"\\])*"|<[^<>]*>|[^,;])+`, 'g')) || []).map(item => item.trim()).filter(Boolean);
+}
+
 export const DRAFTS_KEY = 'chat-entwuerfe';
 const MAX_DRAFTS = 50;
 

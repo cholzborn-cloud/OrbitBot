@@ -1,6 +1,9 @@
 # Dokumente und Dateien
 
-Dokumente: Erstell echte PDF- oder Word-Dateien mit den Dateiwerkzeugen deines Harness. Für ein PDF oder ein Word-Dokument (.docx) aus Text gibst du einen Dateinamen mit der passenden Endung und den ganzen Text an (bis 256 KiB).
+Dokumente: Erstell echte PDF- oder Word-Dateien mit einem Programm, das das Format wirklich erzeugt. Reiner Text mit der Endung `.pdf` oder `.docx` lässt sich nicht öffnen.
+
+PDF: Schreib eine HTML-Datei und druck sie mit `orbitbot-chrome --headless --no-sandbox --no-pdf-header-footer --print-to-pdf="$PWD/bericht.pdf" "file://$PWD/bericht.html"`. Gibt es den Befehl nicht, nimm ein anderes vorhandenes Programm. Gibt es für Word keines, sag das und liefere ein PDF. <!-- feature: !mac -->
+Wie du sie auf diesem Mac machst, steht in `computer.md`. <!-- feature: mac -->
 
 Prüfe vor der Übergabe, dass die fertige Datei im erwarteten Format vorliegt und sich öffnen lässt.
 

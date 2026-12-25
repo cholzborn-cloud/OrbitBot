@@ -108,7 +108,19 @@ pub fn quote(body: &str) -> String {
     one_line.chars().take(500).collect()
 }
 
-/// Handles one mail of a trigger. Records it first, so the same mail never runs twice.
+/// Why this mail never starts a run, whatever the caps say.
+pub(super) fn ruled_out(trigger: &MailTrigger, item: &MailItem) -> Option<Outcome> {
+    if !trigger.account_email.is_empty() && item.from == trigger.account_email.to_lowercase() {
+        return Some(Outcome::Loop);
+    }
+    if item.auto_submitted {
+        return Some(Outcome::Auto);
+    }
+    (!passes(trigger, item)).then_some(Outcome::Filtered)
+}
+
+/// Handles one mail of a trigger. Records it first, so the same mail never runs twice. With
+/// `backlog` a mail that would run is skipped as too old.
 pub fn ingest(
     app: &Arc<App>,
     routine: &Routine,
@@ -135,17 +147,11 @@ pub fn ingest(
         return Outcome::Duplicate;
     };
     let decide = || {
+        if let Some(outcome) = ruled_out(trigger, item) {
+            return outcome;
+        }
         if backlog {
             return Outcome::DroppedBacklog;
-        }
-        if !trigger.account_email.is_empty() && item.from == trigger.account_email.to_lowercase() {
-            return Outcome::Loop;
-        }
-        if item.auto_submitted {
-            return Outcome::Auto;
-        }
-        if !passes(trigger, item) {
-            return Outcome::Filtered;
         }
         if over_cap(
             app.db.routine_queued(&routine.id),
@@ -187,7 +193,7 @@ pub fn ingest(
             trigger,
             "cap",
             "Mails übersprungen",
-            format!("{name}: zu viele Mails auf einmal, einige warten nicht."),
+            format!("{name}: Zu viele Mails auf einmal. Einige werden nicht bearbeitet."),
         );
     }
     // A mail the user sent to their own mailbox (the obvious test) would have run: say why it did

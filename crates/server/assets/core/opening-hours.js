@@ -17,6 +17,17 @@ const CLOCKS = {
 const TOKEN = /(Mo|Tu|We|Th|Fr|Sa|Su|PH|SH)(?![a-z])|(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})\+?|(\d{1,2}:\d{2})\+|(off|closed)|([-–,])|\s+|"[^"]*"/y;
 const minutes = text => { const [h, m] = text.split(':').map(Number); return h * 60 + m; };
 
+/** The times of a day in order; those that overlap or touch become one ("10:00-20:00, Fr 10:00-22:00" is open until 22:00). */
+function joined(times) {
+  const day = [];
+  for (const [from, to] of [...times].sort((a, b) => a[0] - b[0])) {
+    const last = day.at(-1);
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+    else day.push([from, to]);
+  }
+  return day;
+}
+
 /** Seven lists (Monday first) of [from, to] in minutes, `to` past midnight above 1440; null when the text is not understood. */
 export function weekHours(text) {
   const source = String(text ?? '').trim();
@@ -28,8 +39,12 @@ export function weekHours(text) {
     // Single dates, weeks and "the first Sunday" change some days of the year only: the normal week stays.
     if (/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|week|easter|\d{4})\b|\[/.test(rule)) continue;
     let days = null, range = null, times = null;
+    const done = new Set(); // the days this rule has set: a comma adds hours to them, only the next rule (after a semicolon) replaces them
     const close = () => {
-      if (times) for (const day of days || DAYS.keys()) week[day] = times;
+      if (times) for (const day of new Set(days || DAYS.keys())) {
+        week[day] = joined(done.has(day) && times.length ? [...week[day], ...times] : times);
+        done.add(day);
+      }
       days = range = times = null;
     };
     TOKEN.lastIndex = 0;
@@ -64,18 +79,91 @@ export function clock(value) {
 }
 const NAMES = () => [t('Montag', 'Monday'), t('Dienstag', 'Tuesday'), t('Mittwoch', 'Wednesday'), t('Donnerstag', 'Thursday'), t('Freitag', 'Friday'), t('Samstag', 'Saturday'), t('Sonntag', 'Sunday')];
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const DATES = new RegExp(`^(${MONTHS.join('|')})\\s+\\d{1,2}(-\\d{1,2})?(\\s*,\\s*((${MONTHS.join('|')})\\s+)?\\d{1,2}(-\\d{1,2})?)*$`);
+
+/** Easter Sunday of a year, as days since 1970. */
+function easter(year) {
+  const a = year % 19, b = Math.floor(year / 100), c = year % 100;
+  const h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
+  const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - (c % 4)) % 7;
+  const n = h + l - 7 * Math.floor((a + 11 * h + 22 * l) / 451) + 114;
+  return Date.UTC(year, Math.floor(n / 31) - 1, (n % 31) + 1) / 864e5;
+}
+
+/** Whether today is a public holiday at the place: true and false where that is certain, else null. Only Germany's days are known here. */
+function holiday(country, { year, month, date, day }) {
+  if (country !== 'DE') return null;
+  const key = `${date}.${month}`, after = Date.UTC(year, month - 1, date) / 864e5 - easter(year);
+  if (['1.1', '1.5', '3.10', '25.12', '26.12'].includes(key) || [-2, 1, 39, 50].includes(after)) return true;
+  // Holidays of some states only, among them Repentance Day (a Wednesday).
+  const some = ['6.1', '8.3', '15.8', '20.9', '31.10', '1.11'].includes(key) || [0, 49, 60].includes(after) || (month === 11 && day === 2 && date >= 16 && date <= 22);
+  return some ? null : false;
+}
+
+/** Whether a rule with dates means today: true, false, or null when it may (month ranges and forms not read here). */
+function meansToday(head, { month, date }) {
+  if (DATES.test(head)) {
+    let at = 0;
+    return head.split(',').some(part => {
+      const [, name, from, to] = part.trim().match(/^(?:([A-Z][a-z]{2})\s+)?(\d+)(?:-(\d+))?$/);
+      if (name) at = MONTHS.indexOf(name) + 1;
+      return at === month && date >= Number(from) && date <= Number(to ?? from);
+    });
+  }
+  const named = [...head.matchAll(new RegExp(MONTHS.join('|'), 'g'))].map(m => MONTHS.indexOf(m[0]) + 1);
+  const [first, last] = [named[0], named.at(-1)];
+  const ranged = new RegExp(`-\\s*(${MONTHS.join('|')})`).test(head) && (first <= last ? month >= first && month <= last : month >= first || month <= last);
+  return ranged || named.includes(month) ? null : false;
+}
+
+/**
+ * What the holidays and dates of the source say about today: undefined when the normal week counts,
+ * `{ times }` for other times ([] is closed), null when it cannot be said.
+ */
+function special(hours, country, here, normal) {
+  let result;
+  for (const rule of String(hours ?? '').split(';').map(r => r.trim())) {
+    const dated = new RegExp(`\\b(${MONTHS.join('|')})\\b`).test(rule);
+    if (!dated && !/\b(PH|easter)\b/.test(rule)) continue;
+    const off = /\b(off|closed)\b/.test(rule);
+    const times = off ? [] : weekHours(`Mo ${(rule.match(/\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}\+?/g) || []).join(',')}`)?.[0];
+    const applies = dated ? meansToday(rule.replace(/\s*(\boff\b|\bclosed\b|\d{1,2}:\d{2}).*$/, ''), here) : holiday(country, here);
+    if (applies === false) continue;
+    // Not certain, but closed either way: nothing to doubt.
+    if (applies === null && off && !normal.length) continue;
+    // Dates with their own times ("Dec 24 10:00-14:00") are read as closed or open like any other day.
+    result = applies && times && !/\beaster\b/.test(rule) ? { times } : null;
+  }
+  return result;
+}
+
 /** Day (Monday 0) and minute at the place, or null without a known clock. */
 function localTime(country, now) {
   const timeZone = CLOCKS[String(country || '').toUpperCase()];
   if (!timeZone) return null;
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now).map(p => [p.type, p.value]));
-  return { day: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(parts.weekday), minute: Number(parts.hour) * 60 + Number(parts.minute) };
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone, weekday: 'short', year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now).map(p => [p.type, p.value]));
+  return {
+    year: Number(parts.year), month: Number(parts.month), date: Number(parts.day),
+    day: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(parts.weekday), minute: Number(parts.hour) * 60 + Number(parts.minute),
+  };
 }
 
-/** `{ open, text }` for now ("bis 18:00", "öffnet 8:00", "öffnet Montag 8:00"), or null when it cannot be known. */
-export function openNow(week, country, now = new Date()) {
+/**
+ * `{ open, text }` for now ("bis 18:00", "öffnet 8:00", "öffnet Montag 8:00"), or null when it cannot be known. `hours` is
+ * the source text of `week`: its holidays and dates count for today; `open: null` when they leave it open either way.
+ */
+export function openNow(week, country, now = new Date(), hours = '') {
   const here = week && localTime(country, now);
   if (!here) return null;
+  const today = special(hours, String(country).toUpperCase(), here, week[here.day]);
+  if (today !== undefined) {
+    const running = today && [...today.times, ...week[(here.day + 6) % 7].map(([a, b]) => [a - 1440, b - 1440])].find(([a, b]) => a <= here.minute && here.minute < b);
+    // Not to be said, or yesterday's late night into a closed day.
+    if (!today || (running && !today.times.length)) return { open: null, text: '' };
+    if (running) return { open: true, text: t(`bis ${clock(running[1] + 1440 * (running[1] < 0))}`, `until ${clock(running[1])}`) };
+    return { open: false, text: '' };
+  }
   if (week.every(day => day.length === 1 && day[0][0] === 0 && day[0][1] === 1440)) return { open: true, text: t('rund um die Uhr', '24 hours') };
   const running = [...week[here.day].map(([a, b]) => [a, b]), ...week[(here.day + 6) % 7].map(([a, b]) => [a - 1440, b - 1440])]
     .find(([a, b]) => a <= here.minute && here.minute < b);

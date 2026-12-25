@@ -77,6 +77,9 @@ const ORDER: Spec = Spec::Obj(&[
     opt("carrierColor", Spec::Color),
     opt("progress", Spec::Num(0.0, 1.0)),
     opt("problem", Spec::Bool),
+    // Only on an unclear order: what "Ja, wurde bezahlt" is about.
+    opt("orderId", Spec::Text(40)),
+    opt("total", Spec::Text(40)),
 ]);
 
 /// A parcel from any source (ADR 31 D6): the shipping mail, a shop page or the conversation. Unlike

@@ -29,9 +29,10 @@ THEMES = {
     "light": dict(ink="#17171b", muted="#6a6a73", line="#cfcfd6", top="#f6f6f8", tile="#ffffff", left="#e6e6eb",
                   right="#d9d9e0", edge="#dfdfe5", eye="#ffffff", pink="#de3a8e", blue="#3378ec", amber="#d98a1f",
                   green="#2f9a55", red="#d0443f", bubble="#e6e6eb", glass="#7f8aa3", on="#ffffff", pane="#f5f5f7", me="#3a3a3f"),
-    "dark": dict(ink="#f3f3f6", muted="#9b9ba6", line="#444a57", top="#212632", tile="#2e3441", left="#1b202b",
-                 right="#141821", edge="#3a414f", eye="#0f121a", pink="#e74897", blue="#4a8bf5", amber="#eaa23c",
-                 green="#4cb673", red="#ef6a64", bubble="#323846", glass="#a9b4cc", on="#ffffff", pane="#161a22", me="#454b59"),
+    # The neutral greys of the app's dark chat columns (core/tokens.css).
+    "dark": dict(ink="#f5f5f5", muted="#aaaaaa", line="#404040", top="#242424", tile="#1f1f1f", left="#1a1a1a",
+                 right="#151515", edge="#323232", eye="#0f121a", pink="#e74897", blue="#4a8bf5", amber="#eaa23c",
+                 green="#4cb673", red="#ef6a64", bubble="#303030", glass="#a8a8a8", on="#ffffff", pane="#121212", me="#3a3a3a"),
 }
 
 # ---------------------------------------------------------------- letters
