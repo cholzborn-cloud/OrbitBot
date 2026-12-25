@@ -501,7 +501,7 @@ mod tests {
         assert!(app.wait_for_mac(&ava.id));
         app.reconcile_mission_hold(&ava.id);
         assert_eq!(status(&app, id), WaitingMac);
-        lock(&app.mac_waiters).get_mut(&ava.id).unwrap().since -= 6 * 3_600_000 + 1;
+        lock(&app.mac_waiters).get_mut(&ava.id).unwrap().since -= 24 * 3_600_000 + 1;
         app.drop_stale_mac_waiters();
         assert!(!lock(&app.mac_waiters).contains_key(&ava.id));
         assert_eq!(status(&app, id), Running);
@@ -554,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn no_wake_up_after_a_message_of_the_user_or_after_six_hours() {
+    fn no_wake_up_after_a_message_of_the_user_or_after_a_day() {
         let (app, ava, id) = with_plan();
         assert!(app.wait_for_mac(&ava.id));
         app.reconcile_mission_hold(&ava.id);
@@ -574,7 +574,7 @@ mod tests {
 
         let (app, ava, _) = with_plan();
         assert!(app.wait_for_mac(&ava.id));
-        app.wake_mac_waiters(crate::db::now() + 6 * 3_600_000 + 1);
+        app.wake_mac_waiters(crate::db::now() + 24 * 3_600_000 + 1);
         assert_eq!(events(&app, &ava.id), 0, "the wait expired");
     }
 

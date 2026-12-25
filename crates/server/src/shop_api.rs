@@ -164,6 +164,9 @@ async fn orbi_parcel_add(
                 "Das Paket konnte nicht gespeichert werden.",
             )
         })?;
+    if let Some(order) = parcel.order_id.as_deref() {
+        parcel::name_on_order(&app, order);
+    }
     let mut reply = json!({ "ok": true, "parcel": parcel.view() });
     // "registered" is our own start value, not an answer of the carrier: say that nobody looked.
     if parcel.status == "registered" && parcel.last_event.is_none() {

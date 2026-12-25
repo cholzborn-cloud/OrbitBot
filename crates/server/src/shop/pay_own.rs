@@ -457,12 +457,59 @@ fn find_form(
     last
 }
 
+/// The Orbis whose checkout the server fills right now (an entry per payment).
+static FILLING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Marks an Orbi as one the server pays for, until this is dropped.
+pub(crate) struct Filling(String);
+
+impl Filling {
+    pub(crate) fn start(bot_id: &str) -> Self {
+        let mut all = FILLING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.push(bot_id.into());
+        Self(bot_id.into())
+    }
+}
+
+impl Drop for Filling {
+    fn drop(&mut self) {
+        let mut all = FILLING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = all.iter().position(|bot| *bot == self.0) {
+            all.swap_remove(at);
+        }
+    }
+}
+
+/// Whether the server fills or watches a checkout in this Orbi's browser right now. Its pause then
+/// has no takeover mark, and the order may still be `approved`.
+pub(crate) fn filling(bot_id: &str) -> bool {
+    FILLING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|bot| bot == bot_id)
+}
+
 /// One payment by path B. Runs on a blocking thread; `card` is dropped before the Orbi runs again.
 pub fn run(app: &Arc<App>, order: &Order, card: CardValues, browser: &mut dyn OwnBrowser) {
     let bot = order.bot_id.clone();
+    let _filling = Filling::start(&bot);
     // 1. The Orbi keeps its hands off the page while the server fills it.
     if !app.pause(&bot, true) {
         return super::pay_b::on_screen(app, order, "Der Orbi ließ sich nicht anhalten.");
+    }
+    // A stop (or "Abbrechen") that came before the pause: no card value is typed any more.
+    if app
+        .db
+        .order(&order.id)
+        .is_none_or(|o| o.status != "approved")
+    {
+        app.pause(&bot, false);
+        return;
     }
     // After a stop its computer stands still, and with it the browser.
     app.wake_after_stop(&bot);
@@ -474,7 +521,6 @@ pub fn run(app: &Arc<App>, order: &Order, card: CardValues, browser: &mut dyn Ow
     };
     let to_new_price = |cents: i64| {
         app.pause(&bot, false);
-        super::pay_b::close_pay_card(app, order, "price_changed");
         pay_c::fall_back(
             app,
             order,
@@ -1220,6 +1266,17 @@ mod tests {
         on: bool,
         /// The fields keep their values when they are emptied.
         sticks: bool,
+        /// The user presses "Stopp" during this step.
+        stop_at: &'static str,
+    }
+
+    impl Fake {
+        fn step(&mut self, name: &str) {
+            self.log.push(name.into());
+            if self.stop_at == name {
+                self.app.stop(&self.bot);
+            }
+        }
     }
 
     impl OwnBrowser for Fake {
@@ -1248,7 +1305,7 @@ mod tests {
                     .map(|o| o.status.as_str()),
                 Some("paying")
             );
-            self.log.push("fill".into());
+            self.step("fill");
             Ok(self.takes)
         }
         fn ready(&mut self, _: &Scan) -> Result<Option<Press>, String> {
@@ -1256,7 +1313,7 @@ mod tests {
         }
         fn click(&mut self, _: &Scan, _: Press) -> Result<bool, String> {
             self.clicks += 1;
-            self.log.push("click".into());
+            self.step("click");
             Ok(true)
         }
         fn clear(&mut self, _: &Scan) -> Result<(), String> {
@@ -1329,7 +1386,52 @@ mod tests {
             takes: true,
             on: true,
             sticks: false,
+            stop_at: "",
         }
+    }
+
+    fn chat(app: &App, bot: &str) -> String {
+        serde_json::to_string(&app.db.messages_page(bot, None, 80, None)).unwrap()
+    }
+
+    /// "Stopp" while the server fills the checkout: nothing is clicked, and the Orbi stays out until
+    /// the fields are empty.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stop_before_the_click_ends_the_payment() {
+        for takes in [true, false] {
+            let app = crate::runner::test_app();
+            let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+            let order = approved_order(&app, &bot).await;
+            let mut browser = fake(&app, &bot, vec![checkout(), checkout()]);
+            browser.stop_at = "fill";
+            browser.takes = takes;
+            let browser = drive(&app, &order, browser).await;
+            assert_eq!(browser.clicks, 0);
+            assert_eq!(browser.log, ["fill", "clear paused=true"]);
+            assert_eq!(app.db.order(&order.id).unwrap().status, "cancelled");
+            assert!(!app.is_paused(&bot), "the end of the payment frees it");
+            let all = chat(&app, &bot);
+            assert!(all.contains("nichts bezahlt"), "{all}");
+            assert!(!all.contains("selbst bezahlen"), "{all}");
+        }
+    }
+
+    /// After the click a stop cannot take the payment back: the user hears that, and the pause holds.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stop_after_the_click_keeps_the_orbi_out() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let order = approved_order(&app, &bot).await;
+        let mut stays = checkout();
+        stays.number_filled = true;
+        let mut browser = fake(&app, &bot, vec![checkout(), checkout(), stays]);
+        browser.stop_at = "click";
+        let browser = drive(&app, &order, browser).await;
+        assert_eq!(browser.log, ["fill", "click", "clear paused=true"]);
+        assert_eq!(app.db.order(&order.id).unwrap().status, "unknown");
+        assert!(!app.is_paused(&bot));
+        let all = chat(&app, &bot);
+        assert!(all.contains("schon auf Bezahlen geklickt"), "{all}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

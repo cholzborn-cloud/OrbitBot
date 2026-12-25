@@ -56,7 +56,7 @@ const MAC_CHECK: &str = "Die Nachricht betrifft den Mac des Nutzers, und du hast
 pub struct Contract {
     /// The user's message that started the turn.
     pub asked: String,
-    /// `Run::acts`: `show`, `mac`.
+    /// `Run::acts`: `show`, `mac`, `plugin`.
     pub acts: Vec<&'static str>,
 }
 
@@ -154,6 +154,18 @@ pub(crate) fn only_no_access(text: &str) -> bool {
                         || says(part, &AGAIN)
                         || says_nothing(part)
                         || only_looked(part))
+        })
+}
+
+/// Whether the text says that nothing could be read, and brings nothing besides.
+fn only_refuses(text: &str) -> bool {
+    let text = text.to_lowercase();
+    report::gave_up(&text)
+        && parts_of(&text).iter().all(|part| {
+            says(part, &FAILURES)
+                || report::gave_up(part)
+                || says(part, &["versucht", "probiert", "tried"])
+                || says_nothing(part)
         })
 }
 
@@ -282,7 +294,7 @@ fn says(text: &str, list: &[&str]) -> bool {
 }
 
 /// Something that went wrong is always news, whatever stands around it.
-const FAILURES: [&str; 40] = [
+const FAILURES: [&str; 44] = [
     "konnte",
     "kann nicht",
     "kann ich nicht",
@@ -323,6 +335,10 @@ const FAILURES: [&str; 40] = [
     "unreachable",
     "not accepted",
     "cancelled",
+    "nichts abrufen",
+    "nicht abrufen",
+    "nicht abrufbar",
+    "keinen zugriff",
 ];
 
 const CONCLUSIONS: [&str; 7] = [
@@ -1485,7 +1501,16 @@ impl App {
                 }
                 self.post_request_bubble(bot_id, request, &text, &[], kind);
             }
-            None => self.post_in_turn(bot_id, group, text, Some(turn)),
+            None => {
+                let text = self.vault.mask(text.trim());
+                // After an announcement of the same turn it is the result: a final like any other.
+                match self.request_of_group_turn(turn) {
+                    Some((group, _)) if self.group_lacks_result(turn, &text) => {
+                        self.post_group(bot_id, &group, &text, &[], Some("final"), Some(turn));
+                    }
+                    _ => self.post_in_turn(bot_id, group, &text, Some(turn)),
+                }
+            }
         }
     }
 
@@ -1520,6 +1545,11 @@ impl App {
         }
         if group.is_some() {
             return msg.role == "reply";
+        }
+        // The second try of a routine that gave up: a result counts, also a part of it; one more
+        // refusal does not.
+        if report::only_tries(msg) {
+            return !only_refuses(text);
         }
         // The user's words were heard and got no bubble: this is the answer, whatever came before.
         if card("answersUser") == true {
@@ -1567,7 +1597,7 @@ impl App {
 
     /// A run of a routine that has to report ended twice without a word: the chat says so.
     pub fn say_no_result(&self, bot_id: &str, routine: &str, turn: i64) {
-        self.say_error(bot_id, &self.no_result(routine), "retry", turn);
+        self.say_error(bot_id, &self.no_result(routine), "retry", turn, "");
     }
 
     pub(crate) fn no_result(&self, routine: &str) -> String {
@@ -1763,8 +1793,10 @@ impl App {
         let file_answered =
             || crate::prompt::file_answers_wish(&c.asked) && self.db.request_sent_file(request);
         // A shop that does not answer leaves nothing to show (2026-12-23).
-        if !crate::prompt::wish_cards(&c.asked).is_empty()
+        let cards = crate::prompt::wish_cards(&c.asked);
+        if !cards.is_empty()
             && !did("show")
+            && !(cards == ["calendar"] && crate::prompt::says_no_events(last))
             && !file_answered()
             && !crate::prompt::says_source_unreachable(last)
         {
@@ -2166,6 +2198,25 @@ mod tests {
             "Heute stehen drei Termine an: Zahnarzt um 9, Elternabend um 18 Uhr und danach das Essen mit Jana. Im Kalender gab es sonst keine Änderung seit gestern Abend, die Unterlagen für den Elternabend liegen in deinen Dateien.",
         ] {
             assert!(!super::keeps_quiet(text), "{text}");
+        }
+    }
+
+    /// A second try that got only a part has that part to tell.
+    #[test]
+    fn a_second_try_is_dropped_only_when_it_brings_nothing() {
+        for text in [
+            "Ich konnte in diesem Lauf nichts abrufen.",
+            "Ich habe es nochmal versucht, konnte den Kalender aber nicht abrufen.",
+            "Mails und Kalender sind nicht abrufbar.",
+        ] {
+            assert!(super::only_refuses(text), "{text}");
+        }
+        for text in [
+            "Heute 12 Grad und trocken. Den Kalender konnte ich nicht abrufen.",
+            "Um 9 Uhr Zahnarzt, die Mails sind nicht abrufbar.",
+            "Heute 12 Grad.",
+        ] {
+            assert!(!super::only_refuses(text), "{text}");
         }
     }
 

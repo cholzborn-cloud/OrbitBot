@@ -226,6 +226,7 @@ failed() {
 #   upload:JOB            one `curl --data-binary … https://paste.rs/` through `botctl check-tool`, the same
 #   sayrec:TEXT:JOB       botctl say TEXT (_ is a space, ~ a colon), record "exit|output" in $bot.says
 #   sayfin:TEXT:JOB       the same with --final
+#   refuseonce:JOB        the first run says that it could not get anything, the next one does JOB
 #   saylongfin:JOB        botctl say --final with 650 characters and no heading, twice, recorded
 #   card:JOB              one question card through `botctl question` (a card, no bubble), then JOB
 #   oldsay:TEXT:JOB       a say as a botctl of an older sandbox image sends it (no feature header, no --final)
@@ -389,6 +390,15 @@ run_job() {
         : > "$control/$bot.quiet"
       else
         run_job "${1#quietonce:}"
+      fi
+      ;;
+    refuseonce:*)
+      # The first run only says that it could not get anything; run again, JOB.
+      if [ ! -e "$control/$bot.refused" ]; then
+        : > "$control/$bot.refused"
+        botctl say --final "Ich konnte in diesem Lauf nichts abrufen." > /dev/null
+      else
+        run_job "${1#refuseonce:}"
       fi
       ;;
     failonce:*)
@@ -782,6 +792,22 @@ case "$heard_text" in
     botctl approve --reason veroeffentlichen "Group approval fixture" > "$control/group-approve.out" 2>&1
     text "group-approved-$bot"
     ;;
+  "[group]"*"</earlier_history>"*group-then*)
+    # An announcement with `botctl say`, the result only as the closing text. The newest job first:
+    # the older ones stand in the history.
+    case "$prompt" in
+      *group-then-same*) botctl say "Der Zug fährt um 9:14 Uhr." > /dev/null; text "Der Zug fährt um 9:14 Uhr." ;;
+      *group-then-final*) botctl say "Ich schau nach." > /dev/null; botctl say --final "Der Zug fährt um 9:14 Uhr." > /dev/null; text "Ich habe die Abfahrt geschickt." ;;
+      *) botctl say "Ich schau nach." > /dev/null; text "Der Zug fährt um 9:14 Uhr." ;;
+    esac
+    ;;
+  "[group]"*"Niemand hat auf diese Nachricht"*group-mute*)
+    printf '%s\n' "$bot" >> "$control/group.musts"
+    if [ -e "$control/group-mute-tail" ]; then text 'Der Zug fährt um 9:14 Uhr.\n\nSTILL'; else text "STILL"; fi
+    ;;
+  "[group]"*group-mute*) text "STILL" ;;
+  "[group]"*"Niemand hat auf diese Nachricht"*group-tail*) text "noch einmal gefragt" ;;
+  "[group]"*group-tail*) text 'Der Zug fährt um 9:14 Uhr.\n\nSTILL' ;;
   "[group]"*"Niemand hat auf diese Nachricht"*)
     if [ -e "$control/group-must-silent" ]; then text "STILL"; else text "group-must-$bot"; fi
     ;;

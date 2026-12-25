@@ -119,8 +119,13 @@ async function clearChat(type, id) {
   const target = type === 'group' ? groupById(id) : botById(id);
   closeMenus();
   if (!target) return;
+  // On a computer it shares with the user's own programs the server leaves their files alone (`own_root`).
+  const shared = ['ssh', 'local'].includes(store.get().serverState?.computer);
+  const gone = shared
+    ? t('Auch weg: das Arbeitsprotokoll dazu und erledigte Freigaben. Was die Programme der Orbis auf dem verbundenen Computer zu diesem Gespräch gespeichert haben, bleibt dort.', 'Also gone: its work log and decided approvals. What the programs of the Orbis saved about this conversation on the connected computer stays there.')
+    : t('Auch weg: was die Programme der Orbis zu diesem Gespräch gespeichert haben, das Arbeitsprotokoll dazu und erledigte Freigaben.', 'Also gone: what the programs of the Orbis saved about this conversation, its work log and decided approvals.');
   // Like every other permanent delete: ask first (the menu item is red, too).
-  if (!await question({ title: t(`Chat mit ${target.name} leeren?`, `Clear the chat with ${target.name}?`), text: t(`Alle Nachrichten in diesem Chat werden gelöscht. ${type === 'group' ? 'Die Gruppe und ihre Orbis bleiben.' : `${target.name} selbst, die Routinen und ${can('liveScreen') ? 'der Arbeitsrechner' : 'die Dateien'} bleiben.`} Das lässt sich nicht rückgängig machen.`, `All messages in this chat will be deleted. ${type === 'group' ? 'The group and its Orbis stay.' : `${target.name} itself, the routines and the ${can('liveScreen') ? 'work computer' : 'files'} stay.`} This can't be undone.`), confirm: t('Leeren', 'Clear') })) return;
+  if (!await question({ title: t(`Chat mit ${target.name} leeren?`, `Clear the chat with ${target.name}?`), text: t(`Alle Nachrichten in diesem Chat werden gelöscht. ${gone} Offene Freigaben und Bestellungen bleiben. ${type === 'group' ? 'Die Gruppe und ihre Orbis bleiben.' : `${target.name} selbst, die Routinen und ${can('liveScreen') ? 'der Arbeitsrechner' : 'die Dateien'} bleiben.`} Das lässt sich nicht rückgängig machen.`, `All messages in this chat will be deleted. ${gone} Open approvals and orders stay. ${type === 'group' ? 'The group and its Orbis stay.' : `${target.name} itself, the routines and the ${can('liveScreen') ? 'work computer' : 'files'} stay.`} This can't be undone.`), confirm: t('Leeren', 'Clear') })) return;
   const { kept } = await api(`${type === 'group' ? 'groups' : 'bots'}/${id}/messages`, 'DELETE');
   window.dispatchEvent(new CustomEvent('orbit:messages-cleared', { detail: { chatType: type, chatId: id, kept } }));
   toast(t('Chat geleert', 'Chat cleared'));
@@ -699,10 +704,11 @@ function renderMac() {
   const text = $('#orbisMacText');
   if (!text) return;
   const mac = macState;
-  text.textContent = mac.connected ? t('Mac-App ist verbunden', 'Mac app is connected') : t('Mac-App ist nicht verbunden', 'Mac app is not connected');
-  $('#orbisMacHelp').textContent = mac.connected ? '' : t(`Öffne OrbitBot auf deinem Mac, damit ${currentBot()?.name || 'der Orbi'} ihn bedienen kann.`, `Open OrbitBot on your Mac so ${currentBot()?.name || 'the Orbi'} can control it.`);
+  const paused = mac.connected && mac.paused;
+  text.textContent = paused ? t('Mac-Zugriff ist pausiert', 'Mac access is paused') : mac.connected ? t('Mac-App ist verbunden', 'Mac app is connected') : t('Mac-App ist nicht verbunden', 'Mac app is not connected');
+  $('#orbisMacHelp').textContent = paused ? t('Schalte ihn auf deinem Mac im OrbitBot-Menü wieder ein.', 'Switch it on again in the OrbitBot menu on your Mac.') : mac.connected ? '' : t(`Öffne OrbitBot auf deinem Mac, damit ${currentBot()?.name || 'der Orbi'} ihn bedienen kann.`, `Open OrbitBot on your Mac so ${currentBot()?.name || 'the Orbi'} can control it.`);
   $('#orbisMacRow').title = mac.connected && mac.name ? mac.name : '';
-  $('#orbisMacDot').className = `oo-dot ${mac.connected ? 'ok' : 'off'}`;
+  $('#orbisMacDot').className = `oo-dot ${mac.connected && !paused ? 'ok' : 'off'}`;
 }
 
 const computerName = () => COMPUTER.find(([id]) => id === store.get().serverState.computer)?.[1] || store.get().serverState.computer || t('Arbeitsrechner', 'Work computer');
@@ -791,7 +797,7 @@ function fileTile(file) {
   const folder = file.mediaType === 'inode/directory', name = esc(file.name), id = esc(file.id);
   const dot = file.name.lastIndexOf('.'), split = !folder && dot > 0 && file.name.length - dot <= 9 ? dot : file.name.length;
   const size = fileSizeLabel(file.size);
-  const info = [folder ? t(`${file.files ?? 0} Dateien`, `${file.files ?? 0} files`) : '', size, fileDate(file) ? relDay(file.createdAt) : ''].filter(Boolean).join(' · ');
+  const info = [folder ? t(`${file.files ?? 0} ${file.files === 1 ? 'Datei' : 'Dateien'}`, `${file.files ?? 0} ${file.files === 1 ? 'file' : 'files'}`) : '', size, fileDate(file) ? relDay(file.createdAt) : ''].filter(Boolean).join(' · ');
   const body = `<span class="oo-file-image">${fileThumbnailHtml(file)}</span><span class="oo-file-text"><b><span>${esc(file.name.slice(0, split))}</span>${esc(file.name.slice(split))}</b><small>${info}</small></span>`;
   const remove = t(`${name} löschen`, `Delete ${name}`);
   tile.innerHTML = (folder ? `<div class="oo-file-body" title="${name}">${body}</div>` : `<button class="oo-file-body" type="button" data-file-open="${id}" title="${name}" aria-label="${t(`${name} öffnen`, `Open ${name}`)}">${body}</button>`)

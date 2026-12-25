@@ -334,3 +334,174 @@ fn what_went_wrong_reaches_the_chat_with_the_word_for_silence_next_to_it() {
     let heard = server.control(&format!("{bot}.nurstill"));
     assert!(heard.contains("Nichts gesendet"), "{heard}");
 }
+
+/// A routine whose words name the weather or appointments gets the module along, like the same wish
+/// in the chat (a morning overview gave up without a try, 2026-12-25). What a webhook sent does not count.
+#[test]
+fn a_routine_brings_the_module_of_its_wish() {
+    let server = start();
+    let bot = primary(&server);
+    let modules = server.root.join("share/prompts/modules");
+    std::fs::create_dir_all(&modules).unwrap();
+    std::fs::write(modules.join("alltag.md"), "# Alltag\n").unwrap();
+    let id = make(
+        &server,
+        &bot,
+        "Morgens",
+        "Wetter und Termine heute job:reply:ok",
+        json!({}),
+    );
+    run(&server, &id);
+    server.wait_idle(&bot);
+    let prompts = server.prompts(&bot);
+    assert!(prompts.contains("Das Modul `alltag.md`"), "{prompts}");
+
+    // A reminder names a meeting, it does not ask for the calendar.
+    let words = "Erinnere Anna an den Termin mit Tom um 15 Uhr job:reply:erinnert";
+    let id = make(&server, &bot, "Tom", words, json!({}));
+    run(&server, &id);
+    server.wait_idle(&bot);
+    let prompts = server.prompts(&bot);
+    let turn = prompts
+        .split("\n---\n")
+        .find(|p| p.contains("[routine]") && p.contains("Termin mit Tom"));
+    assert!(
+        !turn
+            .expect("the turn of the reminder")
+            .contains("Das Modul `alltag.md`")
+    );
+
+    let fields = json!({"webhook": true});
+    let id = make(&server, &bot, "Haus", "job:reply:von-aussen", fields);
+    let list = server.get(&format!("/api/bots/{bot}/routines")).body;
+    let mut list = list.as_array().unwrap().iter();
+    let key = list.find(|r| r["id"] == id.as_str()).unwrap()["webhookKey"].clone();
+    let sent = server.post_with_bearer(
+        &format!("/hooks/routines/{id}"),
+        key.as_str(),
+        r#"{"text": "Wie wird das Wetter morgen?"}"#,
+    );
+    assert_eq!(sent.status, 202, "{sent:?}");
+    server.wait_message(&bot, "von-aussen", Duration::from_secs(20));
+    let prompts = server.prompts(&bot);
+    let turn = prompts
+        .split("\n---\n")
+        .find(|p| p.contains("[routine]") && p.contains("Wie wird das Wetter morgen?"));
+    assert!(
+        !turn
+            .expect("the turn of the webhook")
+            .contains("Das Modul `alltag.md`")
+    );
+}
+
+const GAVE_UP: &str = "job:saythen:Ich_konnte_in_diesem_Lauf_nichts_abrufen.:STILL";
+
+/// A run that only says that it could not get anything, and used nothing, is asked once to try.
+#[test]
+fn a_routine_that_gives_up_without_a_try_is_asked_once_to_try() {
+    let server = start();
+    let bot = primary(&server);
+    let before = newest(&server, &bot);
+    for how in ["always", "news", "open"] {
+        let id = make(&server, &bot, "Morgens", GAVE_UP, json!({"report": how}));
+        assert_eq!(run(&server, &id)["status"], "done", "{how}");
+        server.wait_idle(&bot);
+    }
+    let prompts = server.prompts(&bot);
+    let asked = prompts
+        .matches("Du hast gemeldet, dass etwas nicht abrufbar war")
+        .count();
+    assert_eq!(asked, 3, "once for each run: {prompts}");
+    // It tried again in vain: the chat says so once for each run.
+    let shown = shown(&server, &bot, before);
+    let told = shown.iter().filter(|t| t.starts_with("bot:")).count();
+    assert_eq!(told, 3, "{shown:?}");
+}
+
+/// A weather card is no try for the calendar and the mails (a morning overview on 2026-12-25).
+#[test]
+fn a_card_does_not_count_as_a_try_for_the_missing_parts() {
+    let server = start();
+    let bot = primary(&server);
+    server.write_control(
+        "karte.sh",
+        r#"printf '{"type":"weather","city":"Köln","icon":"cloud","temp":4,"cond":"Bewölkt"}' > wetter.json
+botctl show wetter.json --text "Das Wetter ist da."
+botctl say --final "Die Termine und Mails konnte ich nicht abrufen.""#,
+    );
+    let always = json!({"report": "always"});
+    let id = make(
+        &server,
+        &bot,
+        "Morgens",
+        "job:relayscript:karte:silent",
+        always,
+    );
+    assert_eq!(run(&server, &id)["status"], "done");
+    server.wait_idle(&bot);
+    let prompts = server.prompts(&bot);
+    let asked = prompts
+        .matches("Du hast gemeldet, dass etwas nicht abrufbar war")
+        .count();
+    assert_eq!(asked, 1, "{prompts}");
+
+    // Only the weather, without a word about the calendar: asked too, and the order stands again
+    // behind the module it brought.
+    let modules = server.root.join("share/prompts/modules");
+    std::fs::create_dir_all(&modules).unwrap();
+    std::fs::write(modules.join("alltag.md"), "# Alltag\n").unwrap();
+    let words = "Wetter und Termine aus meinem Kalender job:reply:Heute-12-Grad";
+    let id = make(&server, &bot, "Früh", words, json!({"report": "always"}));
+    assert_eq!(run(&server, &id)["status"], "done");
+    server.wait_idle(&bot);
+    let prompts = server.prompts(&bot);
+    let asked = prompts
+        .matches("Zum Auftrag dieser Routine gehören Termine oder Mails")
+        .count();
+    assert_eq!(asked, 1, "{prompts}");
+    let turn = prompts
+        .split("\n---\n")
+        .find(|p| p.contains("[routine]") && p.contains("aus meinem Kalender"))
+        .expect("the turn of the routine");
+    let (_, after) = turn
+        .split_once("Hier endet die Anleitung.")
+        .expect("the end");
+    assert!(after.contains(words), "{after}");
+}
+
+/// What the second try brings is the answer, also when it is only the closing text.
+#[test]
+fn the_second_try_of_a_routine_reaches_the_chat() {
+    for job in ["reply:Heute-12-Grad", "sayfin:Heute-12-Grad:silent"] {
+        let server = start();
+        let bot = primary(&server);
+        let always = json!({"report": "always"});
+        let id = make(
+            &server,
+            &bot,
+            "Morgens",
+            &format!("job:refuseonce:{job}"),
+            always,
+        );
+        assert_eq!(run(&server, &id)["status"], "done");
+        server.wait_message(&bot, "Heute-12-Grad", Duration::from_secs(20));
+    }
+}
+
+/// A result, and a page that is down, are no reason to ask.
+#[test]
+fn a_routine_with_a_result_is_not_asked_to_try() {
+    let server = start();
+    let bot = primary(&server);
+    for text in ["Heute_12_Grad.", "Die_Seite_war_nicht_erreichbar."] {
+        let job = format!("job:saythen:{text}:STILL");
+        let id = make(&server, &bot, "Morgens", &job, json!({"report": "always"}));
+        assert_eq!(run(&server, &id)["status"], "done");
+    }
+    server.wait_idle(&bot);
+    let prompts = server.prompts(&bot);
+    assert!(
+        !prompts.contains("Du hast gemeldet, dass etwas"),
+        "{prompts}"
+    );
+}

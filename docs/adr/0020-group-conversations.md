@@ -109,3 +109,6 @@ answer each other, and a group turn ran in the Orbi's direct session with its di
   posts a file to the group unless the user's request asks for one. Files stay on the Orbi's computer; prompts and
   commands go into the message as copyable code blocks.
 - Changed 2026-12-08 (later the same day): members speak in the group again and talk to each other directly with mentions; the lead opens with who does what and closes with one summary; one live line under the last message names all working Orbis and cannot be opened (step-6 chat plan, section 11).
+- Changed 2026-12-25: if the lead stays silent in the turn in which it must answer, one more member gets that turn, then
+  the group tells the user that it has no answer. The voice may stay silent instead of summing up when the whole result
+  already stands in one message.

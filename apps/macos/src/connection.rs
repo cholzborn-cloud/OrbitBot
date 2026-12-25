@@ -3,7 +3,7 @@ use crate::keychain::{Keychain, Keys};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -145,6 +145,12 @@ const QUIT_SSH: Duration = Duration::from_secs(2);
 
 /// The watcher checks the tunnel this often.
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
+/// This much more time on the wall than on the clock that stands still in sleep: the Mac slept.
+const NAP: Duration = Duration::from_secs(10);
+/// How long `/healthz` may take on this Mac.
+const NEAR: Duration = Duration::from_millis(500);
+/// And through `ssh`: each request takes the way to the server and back twice.
+const FAR: Duration = Duration::from_secs(3);
 /// Waits before each restart attempt; the last one repeats.
 const RESTART_BACKOFF: [Duration; 4] = [
     Duration::from_secs(2),
@@ -524,6 +530,38 @@ impl Shared {
         Ok(url)
     }
 
+    /// After a sleep `ssh` may hold a connection that is long dead and notices it only much later. Ends
+    /// it when nothing comes through any more, and the watcher starts it anew. A Mac that just woke up
+    /// gets a few tries: its network takes a moment.
+    fn end_if_silent(&self, wait: Duration) {
+        let current = || {
+            let tunnel = self.tunnel.lock().ok()?;
+            let tunnel = tunnel.as_ref()?;
+            matches!(tunnel.link, Link::Ssh { .. }).then(|| (tunnel.link.id(), tunnel.local_port))
+        };
+        let Some((id, port)) = current() else {
+            return;
+        };
+        for _ in 0..3 {
+            let still = || current() == Some((id, port));
+            if health(port, wait, &still).is_some() || !still() {
+                return;
+            }
+            // The server refused at once, which says nothing about the line: it may just start.
+            thread::sleep(wait / 2);
+        }
+        if let Ok(mut tunnel) = self.tunnel.lock()
+            && let Some(Tunnel {
+                link: Link::Ssh { child, .. },
+                ..
+            }) = tunnel.as_mut()
+            && child.id() == id
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
     /// Takes a tunnel whose `ssh` has exited and clears its port, so a dead port never
     /// stays authorized for app commands and navigation.
     fn take_dead(&self) -> Option<Lost> {
@@ -543,10 +581,22 @@ impl Shared {
     }
 }
 
+/// Whether the Mac slept meanwhile: `Instant` stands still then, the wall clock does not. A clock that
+/// was only set also counts, which costs one look at the server.
+fn slept(wall: Duration, awake: Duration) -> bool {
+    wall.saturating_sub(awake) >= NAP
+}
+
 fn supervise(shared: &Shared, interval: Duration, backoff: &[Duration], on_url: impl Fn(&str)) {
     let mut step = 0;
+    let mut last = (SystemTime::now(), Instant::now());
     loop {
         thread::sleep(interval);
+        let nap = slept(last.0.elapsed().unwrap_or_default(), last.1.elapsed());
+        last = (SystemTime::now(), Instant::now());
+        if nap {
+            shared.end_if_silent(FAR);
+        }
         let Some(lost) = shared.take_dead() else {
             continue;
         };
@@ -724,7 +774,7 @@ impl KeyCheck {
             .ok()?;
         let challenge: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let path = format!("/login?challenge={challenge}");
-        let body = get(port, &path, Duration::from_secs(10))?;
+        let body = get(port, &path, Duration::from_secs(10), &|| true)?;
         let answer: serde_json::Value = serde_json::from_str(&body).ok()?;
         Some(Self {
             file: answer["keyFile"].as_str()?.to_string(),
@@ -923,7 +973,7 @@ impl Tunnel {
                 };
                 return Err(not_started(&server.last_words()));
             }
-            if let Some(phase) = health(self.local_port)
+            if let Some(phase) = health(self.local_port, NEAR, &|| true)
                 && let Some(key) = host.login()
                 && KeyCheck::ask(self.local_port).is_some_and(|check| check.accepts(&key))
             {
@@ -983,7 +1033,8 @@ impl Tunnel {
                 "-o",
                 "ConnectTimeout=10",
                 "-o",
-                "ServerAliveInterval=30",
+                // Another Wi-Fi without a sleep in between: noticed after half a minute.
+                "ServerAliveInterval=10",
                 "-o",
                 "ServerAliveCountMax=3",
                 &settings.target,
@@ -1016,7 +1067,7 @@ impl Tunnel {
                     format!("SSH-Verbindung fehlgeschlagen: {message}")
                 });
             }
-            let status = health(local_port);
+            let status = health(local_port, FAR, &|| shared.is_current(generation));
             if status == Some(Phase::UpdateNeeded) {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -1057,7 +1108,11 @@ impl Tunnel {
     }
 
     fn healthy(&self) -> bool {
-        health(self.local_port) == Some(Phase::Ready)
+        let wait = match self.link {
+            Link::Ssh { .. } => FAR,
+            Link::Host(_) => NEAR,
+        };
+        health(self.local_port, wait, &|| true) == Some(Phase::Ready)
     }
 
     fn url(&self) -> String {
@@ -1089,22 +1144,36 @@ fn not_started(detail: &str) -> String {
     }
 }
 
-fn health(port: u16) -> Option<Phase> {
-    health_phase(&get(port, "/healthz", Duration::from_millis(500))?)
+fn health(port: u16, timeout: Duration, wanted: &dyn Fn() -> bool) -> Option<Phase> {
+    health_phase(&get(port, "/healthz", timeout, wanted)?)
 }
 
-/// The body of a small answer with status 200 through the tunnel.
-fn get(port: u16, path: &str, timeout: Duration) -> Option<String> {
+/// The body of a small answer with status 200 through the tunnel. It has `timeout` to come, as long as
+/// it is `wanted`: "Cancel" does not wait for a slow line.
+fn get(port: u16, path: &str, timeout: Duration, wanted: &dyn Fn() -> bool) -> Option<String> {
+    let deadline = Instant::now() + timeout;
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
     let _ = stream.set_write_timeout(Some(timeout));
     let request =
         format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).ok()?;
     let mut response = Vec::new();
-    stream.take(8193).read_to_end(&mut response).ok()?;
-    if response.len() > 8192 {
-        return None;
+    let mut piece = [0u8; 1024];
+    loop {
+        match stream.read(&mut piece) {
+            Ok(0) => break,
+            Ok(read) => response.extend_from_slice(&piece[..read]),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) => {}
+            Err(_) => return None,
+        }
+        if response.len() > 8192 || Instant::now() >= deadline || !wanted() {
+            return None;
+        }
     }
     let response = String::from_utf8_lossy(&response);
     let (headers, body) = response.split_once("\r\n\r\n")?;
@@ -1669,6 +1738,15 @@ mod tests {
     /// An app connected to a server that keeps `LOGIN` in `/srv/orbit two/login.key`. `ssh` stays up
     /// as the tunnel; every other call runs `body` with the remote command in `$*`.
     fn connected(name: &str, body: &str, keys: &Kept) -> Manager {
+        connected_to(name, body, keys, |port| serve_health(port, CURRENT_HEALTH))
+    }
+
+    fn connected_to(
+        name: &str,
+        body: &str,
+        keys: &Kept,
+        serve: impl FnOnce(u16) + Send + 'static,
+    ) -> Manager {
         let dir = std::env::temp_dir().join(format!("orbitbot-key-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -1700,7 +1778,7 @@ mod tests {
                 thread::sleep(Duration::from_millis(5));
             }
             let port = fs::read_to_string(port_file).unwrap();
-            serve_health(port.trim().parse().unwrap(), CURRENT_HEALTH);
+            serve(port.trim().parse().unwrap());
         });
         // `connect_with` saves the connection, so use `install` like it does.
         let tunnel = Tunnel::start(&manager.shared, 0, server("root@a", 22), 0).unwrap();
@@ -1794,6 +1872,64 @@ mod tests {
         assert_eq!(lost.local_port, 40004);
         assert_eq!(manager.port(), None);
         assert!(manager.shared.take_dead().is_none());
+    }
+
+    /// Answers every request on `port` after `wait` milliseconds; from 60000 on it never answers.
+    fn serve_after(port: u16, wait: Arc<AtomicU64>) {
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        thread::spawn(move || {
+            let mut silent = Vec::new();
+            for mut stream in listener.incoming().flatten() {
+                let wait = wait.load(Ordering::SeqCst);
+                if wait >= 60_000 {
+                    silent.push(stream);
+                    continue;
+                }
+                let _ = stream.read(&mut [0u8; 512]);
+                thread::sleep(Duration::from_millis(wait));
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\n\r\n{CURRENT_HEALTH}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_line_with_a_long_way_still_connects() {
+        let begin = Instant::now();
+        let manager = connected_to("slow", "exit 1", &Kept::default(), |port| {
+            serve_after(port, Arc::new(AtomicU64::new(900)));
+        });
+        assert!(manager.port().is_some());
+        assert!(begin.elapsed() < Duration::from_secs(15));
+        manager.close().unwrap();
+    }
+
+    #[test]
+    fn a_connection_that_died_while_the_mac_slept_starts_anew() {
+        let wait = Arc::new(AtomicU64::new(0));
+        let serve = wait.clone();
+        let manager = connected_to("nap", "exit 1", &Kept::default(), move |port| {
+            serve_after(port, serve);
+        });
+        let port = manager.port();
+        manager.shared.end_if_silent(Duration::from_millis(300));
+        assert!(manager.shared.take_dead().is_none(), "it answers");
+        assert_eq!(manager.port(), port);
+        // `ssh` still runs, and nothing comes through any more.
+        wait.store(60_000, Ordering::SeqCst);
+        assert!(manager.shared.take_dead().is_none());
+        manager.shared.end_if_silent(Duration::from_millis(300));
+        assert!(manager.shared.take_dead().is_some());
+        assert_eq!(manager.port(), None);
+    }
+
+    #[test]
+    fn only_a_gap_of_the_wall_clock_is_a_sleep() {
+        let second = Duration::from_secs(1);
+        assert!(!slept(second, second));
+        // The watcher waited for a server, or the Mac was busy: both clocks went on.
+        assert!(!slept(second * 90, second * 90));
+        assert!(!slept(second * 3, second));
+        assert!(slept(second * 60, second));
     }
 
     /// Answers `/healthz` and proves `LOGIN` on `port` like the server does.

@@ -3,6 +3,8 @@
 # Usage: bash tests/shell/release-scripts.test.sh
 set -euo pipefail
 
+# Numbers with a point, also on a computer set to German: the installer sets this itself.
+export LC_ALL=C
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -121,8 +123,8 @@ rm -f "$fake/daemon-down"
 
 # --- install-server.sh: the health check reads PORT the way systemd's EnvironmentFile does,
 # so PORT="7421" (quotes, spaces) is port 7421, not a port named '"7421"' that never answers.
-port_lines=$(grep -E '^port=|^env_port\(\)' -A6 "$repo/share/deploy/install-server.sh" |
-    awk '/^env_port\(\)/ { on = 1 } on { print } on && /^}$/ { on = 0 } /^port=/ { print; exit }')
+take() { sed -n "/^$1() {/,/^}/p" "$repo/share/deploy/install-server.sh"; }
+port_lines="$(take env_value)"$'\n'$(grep '^port=' "$repo/share/deploy/install-server.sh")
 for case in 'PORT=7421|7421' 'PORT="7421"|7421' "PORT='7421'|7421" 'PORT= 7421 |7421' 'HOST=x|7420' $'PORT=1\nPORT="7422"|7422'; do
     printf '%s\n' "${case%|*}" > "$work/env"
     got=$(env_file=$work/env bash -euo pipefail -c "$port_lines"$'\n''echo "${port:-7420}"' 2>&1 || true)
@@ -133,8 +135,19 @@ for case in 'PORT=7421|7421' 'PORT="7421"|7421' "PORT='7421'|7421" 'PORT= 7421 |
     fi
 done
 
+# The data folder is a setting, too: the progress of the setup and the copy of the database follow it.
+data_lines="$(take env_value)"$'\n'$(sed -n '/^data_dir=\$(env_value/,/^status_file=/p' "$repo/share/deploy/install-server.sh")
+for case in 'DATA_DIR=./data|/opt/orbitbot/data' 'X=1|/opt/orbitbot/data' 'DATA_DIR="/srv/orbit bot/"|/srv/orbit bot'; do
+    printf '%s\n' "${case%|*}" > "$work/env"
+    got=$(env_file=$work/env runtime=/opt/orbitbot bash -euo pipefail -c "$data_lines"$'\n''echo "$status_file"' 2>&1 || true)
+    if [[ $got == "${case##*|}/setup.json" ]]; then
+        pass "install-server: ${case%|*} gives the folder ${case##*|}"
+    else
+        fail "install-server: ${case%|*} must give the folder ${case##*|}, got '$got'"
+    fi
+done
+
 # --- install-server.sh: functions of the background part, taken from the script.
-take() { sed -n "/^$1() {/,/^}/p" "$repo/share/deploy/install-server.sh"; }
 
 # Docker pads the step ("[ 2/10]"); without that the progress stood still for minutes.
 share=$(take build_share)
@@ -270,8 +283,8 @@ got=$(PATH=$net/bin:$PATH log=$net/log bash -euo pipefail -c "$parts"$'\n'"$(tak
     report() { echo "$1 $2 $4"; }; reported() { echo 0.4; }
     follow_build() { cat; echo "follow $1 $2 $5"; }
     echo "no space left on device" > "$log"; step=4
-    build_image tag dir 4 T || echo over' 2>&1 || true)
-one=$'docker build --progress plain --tag tag dir\nfollow ready 4 0.4'
+    build_image tag dir 4 T DAY=1 || echo over' 2>&1 || true)
+one=$'docker build --progress plain --build-arg DAY=1 --tag tag dir\nfollow ready 4 0.4'
 check_step 'a build runs three times at most' "$one"$'\nready 4 0.4\n'"$one"$'\nready 4 0.4\n'"$one"$'\nover' "$got"
 
 # The image in use stays until the new one is built and starts, and too little room keeps it.
@@ -283,6 +296,7 @@ echo "$*" >> "$IMAGES/calls"
 case "$*" in
     "run "*"--entrypoint df"*) printf 'header\nfs 1 1 %s 1%% /\n' "$(($(cat "$IMAGES/free") * 1024))" ;;
     "run "*) [ ! -e "$IMAGES/broken" ] ;;
+    "image inspect orbitbot-speech") [ ! -e "$IMAGES/no-speech" ] ;;
     "image inspect --format {{.Size}}"*) echo 1241640253 ;;
     "image inspect --format {{.Id}}"*) echo sha256:new ;;
     "ps -aq "*) printf 'c1\nc2\n' ;;
@@ -303,7 +317,7 @@ image_run() { # free MB
     : > "$images/calls"
     echo "$1" > "$images/free"
     IMAGES=$images PATH=$images/bin:$PATH bash -euo pipefail -c "$image_part"$'\n''
-        mark() { echo m; }; build_image() { echo "build $1" >> "$IMAGES/calls"; }
+        mark() { echo m; }; build_image() { echo "build $1" >> "$IMAGES/calls"; echo "arg ${5:-}" >> "$IMAGES/calls"; }
         image_waits=0; set -o errtrace; trap "echo failed; exit 0" ERR
         sandbox_image dir 3 T
         echo "waits $image_waits"' 2>&1 || true
@@ -312,6 +326,8 @@ check_step 'the need comes from the size of the image' 8399 "$(IMAGES=$images PA
 check_step 'with room the image is built' 'waits 0' "$(image_run 9000)"
 check_step 'then a stopped computer of an older image goes; with little room the build cache too' \
     $'rm c1\nbuilder prune -af' "$(grep -E '^(rm |builder)' "$images/calls" || true)"
+# Without the day Docker would take the programs of an older build out of its cache.
+check_step 'and gets the programs of today' "arg PROGRAM_REFRESH=$(date -u +%F)" "$(grep '^arg' "$images/calls" || true)"
 if [[ $(grep -E '^(build|tag) ' "$images/calls") == $'build orbitbot-sandbox:setup-next\ntag orbitbot-sandbox:latest orbitbot-sandbox:previous\ntag orbitbot-sandbox:setup-next orbitbot-sandbox:latest' ]]; then
     pass 'install-server: the new image gets the name after it started, the old one stays to go back'
 else
@@ -328,6 +344,29 @@ check_step 'after the own cache and the old image are gone' $'builder prune -af\
 : > "$images/foreign"
 image_run 900 >/dev/null
 check_step 'a cache that others may use stays' 'image rm orbitbot-sandbox:previous' "$(grep -E '^(builder|image rm)' "$images/calls" || true)"
+# Speech input: the image in use stays when there is no room for a new one or its build fails, and nothing is
+# said to be missing then. The note that the programs wait for room never gets lost.
+speech_part="$image_part"$'\n'"$(take speech_image)"$'\n'"$(take speech_failed)"$'\n'"$(take report)"
+speech_run() { # image there (1 or 0), free MB, build works (1 or 0)
+    : > "$images/calls"
+    echo "$2" > "$images/free"
+    rm -f "$images/no-speech"
+    (( $1 )) || : > "$images/no-speech"
+    IMAGES=$images PATH=$images/bin:$PATH BUILDS=$3 bash -euo pipefail -c "$speech_part"$'\n''
+        mark() { echo m; }; build_image() { echo "build $1" >> "$IMAGES/calls"; (( BUILDS )); }
+        runuser() { sed -E "s/\"updatedAt.*\"unit\"/\"unit\"/"; }
+        service_user=svc status_file=x by_hand=0 pending=$IMAGES/pending
+        image_room=",\"imageWaits\":{\"freeGb\":1,\"needGb\":9}"
+        if speech_image dir 4 T; then echo goes on; else speech_failed; fi' 2>&1 || true
+}
+check_step 'without room the speech image in use stays' 'goes on' "$(speech_run 1 1000 1)"
+check_step 'and neither a build nor the image to go back to pays for it' '' "$(grep -E '^(build|image rm)' "$images/calls" || true)"
+check_step 'with room it is built again' 'goes on' "$(speech_run 1 9000 1)"
+check_step 'under its name' 'build orbitbot-speech' "$(grep '^build ' "$images/calls" || true)"
+check_step 'a build that fails leaves the one in use' 'goes on' "$(speech_run 1 9000 0)"
+speech_gone='{"state":"done","step":4,"total":4,"text":"Spracheingabe einrichten","share":1,"error":"Die Spracheingabe konnte nicht installiert werden. Du kannst sie in den Einstellungen erneut installieren.","unit":true,"imageWaits":{"freeGb":1,"needGb":9}}'
+check_step 'a first one without room is missing, and the programs still wait for room' "$speech_gone" "$(speech_run 0 1000 1)"
+check_step 'the same after a build that failed' "$speech_gone" "$(speech_run 0 9000 0)"
 cache_after() { # built, free MB
     : > "$images/calls"
     echo "$2" > "$images/free"
@@ -385,7 +424,7 @@ for case in 'success running running failed' 'exit-code running running failed' 
     printf '{"state":"%s","step":3,"total":4,"text":"Programme laden","share":0.4,"error":"","updatedAt":1}\n' "$state" > "$ended/setup.json"
     : > "$ended/pending"
     out=$(PATH=$ended/bin:$PATH SYSTEM=$system SERVICE_RESULT=$result service_user=svc status_file=$ended/setup.json \
-        pending=$ended/pending by_hand=0 held=$held bash -euo pipefail -c "$ends"$'\ntake_lock() { [[ -z $held ]]; }\nsetup_stopped' 2>&1) || out+=' (failed)'
+        image_room='' pending=$ended/pending by_hand=0 held=$held bash -euo pipefail -c "$ends"$'\ntake_lock() { [[ -z $held ]]; }\nsetup_stopped' 2>&1) || out+=' (failed)'
     got=$(sed -E 's/.*"state":"([a-z]*)".*/\1/' "$ended/setup.json")
     if [[ -z $out && $got == "$want" ]] && { [[ $got$state != failedrunning ]] ||
         grep -q '"step":3,"total":4,"text":"Programme laden".*abgebrochen.*,"unit":true}$' "$ended/setup.json"; }; then
@@ -395,6 +434,13 @@ for case in 'success running running failed' 'exit-code running running failed' 
     fi
 done
 
+# The note that the programs wait for room outlives a setup that was cut off.
+printf '%s\n' '{"state":"ready","step":4,"total":4,"text":"T","share":0.4,"error":"","updatedAt":1,"unit":true,"imageWaits":{"freeGb":1,"needGb":9}}' > "$ended/setup.json"
+PATH=$ended/bin:$PATH service_user=svc status_file=$ended/setup.json image_room='' pending=$ended/pending by_hand=0 \
+    bash -euo pipefail -c "$ends"$'\ngive_up' >/dev/null 2>&1 || true
+check_step 'a setup that was cut off keeps the note about the room' 'done,"imageWaits":{"freeGb":1,"needGb":9}}' \
+    "$(sed -E 's/.*"state":"([a-z]*)".*(,"imageWaits".*)/\1\2/' "$ended/setup.json")"
+
 # An installation by hand can be tried again from the app as well: its unit is there and pending before the
 # long part starts, and still after that failed.
 hand=$work/hand
@@ -403,8 +449,12 @@ printf '#!/bin/sh\necho "$*" >> "%s/calls"\n' "$hand" > "$hand/bin/systemctl"
 printf '#!/bin/sh\nshift 3\nexec "$@"\n' > "$hand/bin/runuser"
 chmod +x "$hand/bin/"*
 manual=$(sed -n '/^if (( ! start )); then$/,/^fi$/p' "$repo/share/deploy/install-server.sh")
-PATH=$hand/bin:$PATH repo=/src runtime=$hand units=$hand/units pending=$hand/pending service_user=svc start=0 \
-    env_file=x bash -euo pipefail -c "$(take plan_setup)"$'\n'"take_lock() { :; }; run_background() { echo by hand \$by_hand > '$hand/how'; ls '$hand' > '$hand/seen'; return 1; }"$'\n'"$manual" \
+# A new server: its service does not run yet, and there is nothing to keep.
+new_server='keep_version() { :; }; place_version() { :; }; drop_old_versions() { :; }; orbitbotd=x botctl=x prompts_source=x
+    systemctl() { command systemctl "$@"; [[ $1 != is-active ]]; }'
+PATH=$hand/bin:$PATH repo=/src data_dir=$hand/data status_file=$hand/data/setup.json staging=$hand \
+    units=$hand/units pending=$hand/pending service_user=svc start=0 \
+    env_file=x bash -euo pipefail -c "$(take plan_setup)"$'\n'"$new_server"$'\n'"take_lock() { :; }; run_background() { echo by hand \$by_hand > '$hand/how'; ls '$hand' > '$hand/seen'; return 1; }"$'\n'"$manual" \
     >/dev/null 2>&1 && fail 'install-server: a failed run by hand must fail'
 if grep -qx pending "$hand/seen" && grep -qx 'by hand 1' "$hand/how" && [[ -e $hand/pending && -e $hand/data/setup-retry ]] &&
     grep -qx "ConditionPathExists=$hand/pending" "$hand/units/orbitbot-setup.service" &&
@@ -420,7 +470,7 @@ fi
 
 rm -f "$hand/how"
 code=0
-out=$(PATH=$hand/bin:$PATH repo=/src runtime=$hand units=$hand/units pending=$hand/pending service_user=svc start=0 env_file=x \
+out=$(PATH=$hand/bin:$PATH repo=/src runtime=$hand data_dir=$hand/data status_file=$hand/data/setup.json staging=$hand units=$hand/units pending=$hand/pending service_user=svc start=0 env_file=x \
     bash -euo pipefail -c "$(take plan_setup)"$'\n''take_lock() { false; }; run_background() { : > "$runtime/how"; }'$'\n'"$manual" 2>&1) || code=$?
 if [[ $code == 1 && $out == 'Another setup of OrbitBot is running.'* && ! -e $hand/how ]]; then
     pass 'install-server: a second run by hand does not start next to the first'
@@ -441,7 +491,7 @@ printf '#!/bin/sh\nshift\nexec "$@"\n' > "$left/bin/timeout"
 printf '#!/bin/sh\necho "0123456789abcdef  -"\n' > "$left/bin/md5sum"
 printf '#!/bin/sh\necho "find $*" >> "$LOG"\n' > "$left/bin/find"
 chmod +x "$left/bin/"*
-LOG=$left/log PATH=$left/bin:$PATH runtime=/opt/orbitbot bash -euo pipefail -c "$(take mark)"$'\n'"$(take tidy_leftovers)"$'\n''tidy_leftovers'
+LOG=$left/log PATH=$left/bin:$PATH data_dir=/opt/orbitbot/data bash -euo pipefail -c "$(take mark)"$'\n'"$(take tidy_leftovers)"$'\n''tidy_leftovers'
 if grep -q '^ps -aq --filter name=^orbitbot-query-01234567- --filter status=created' "$left/log" &&
     grep -qx 'rm -f abc' "$left/log" &&
     grep -qx 'image prune -f --filter label=orbitbot.image' "$left/log" &&
@@ -455,7 +505,7 @@ fi
 # The sentences for the app keep their umlauts, or their translation is not found. LC_ALL=C makes the tr of
 # macOS count bytes, too, like the one of Ubuntu.
 PATH=$ended/bin:$PATH LC_ALL=C service_user=svc status_file=$ended/setup.json by_hand=0 \
-    bash -euo pipefail -c "$(take report)"$'\n''report failed 3 T 0 $'"'"'Prüfe es später "noch\\ein\nmal"'"'"
+    bash -euo pipefail -c "$(take report)"$'\n'"image_room=''"$'\n''report failed 3 T 0 $'"'"'Prüfe es später "noch\\ein\nmal"'"'"
 check_step 'an error keeps its umlauts and stays valid JSON' 'Prüfe es später nochein mal' \
     "$(sed -E 's/.*"error":"([^"]*)".*/\1/' "$ended/setup.json")"
 
@@ -533,7 +583,7 @@ check_step 'a service of root is not taken over' \
 # A full disk stops an update before it changes anything, in words; a new server has its own check.
 update_space=$(sed -n '/^if \[\[ -e \$env_file \]\]/,/^fi$/p' "$repo/share/deploy/install-server.sh")
 space_for_update() {
-    env_file=$1 FREE=$2 prebuilt=${3:-1} bash -euo pipefail -c "$(take fail)"$'\n''free_mb() { echo "$FREE"; }'$'\n'"$update_space"$'\n''echo on' 2>/dev/null || true
+    env_file=$1 FREE=$2 prebuilt=${3:-1} runtime=$work data_dir=$work/big backup=$work/no-copies bash -euo pipefail -c "$(take fail; take drop_old_versions; take room_for_update)"$'\n''free_mb() { echo "$FREE"; }'$'\n'"$update_space"$'\n''echo on' 2>/dev/null || true
 }
 touch "$work/settings"
 check_step 'an update on a full disk says so' \
@@ -542,16 +592,10 @@ check_step 'an update with some space goes on' on "$(space_for_update "$work/set
 check_step 'an update built from source needs more' \
     '::orbitbot-error Auf dem Server sind nur 1500 MB frei. OrbitBot braucht 4000 MB.' "$(space_for_update "$work/settings" 1500 0)"
 check_step 'without settings it is no update' on "$(space_for_update "$work/no-settings" 40)"
-
-# A program that did not fit is not left behind half copied, and the old one stays.
-copy_part=$(sed -n '/^staging=\$(mktemp/,/^trap .* EXIT$/p; /^for binary in /,/^done$/p' "$repo/share/deploy/install-server.sh")
-mkdir -p "$work/bin"
-echo old > "$work/bin/orbitbotd"
-orbitbotd=$work/new/orbitbotd botctl=$work/new/botctl bash -euo pipefail -c '
-    install() { echo half > "${!#}"; return 1; }
-    '"${copy_part//\/usr\/local\/bin/$work/bin}" >/dev/null 2>&1 || true
-check_step 'a copy that was cut off is removed' orbitbotd "$(ls -A "$work/bin")"
-check_step 'and the installed program stays' old "$(cat "$work/bin/orbitbotd")"
+mkdir -p "$work/big"
+dd if=/dev/zero of="$work/big/orbitbot.sqlite" bs=1048576 count=3 2>/dev/null
+check_step 'an update has room for two copies of the database' \
+    '::orbitbot-error Auf dem Server sind nur 1005 MB frei. OrbitBot braucht 1006 MB.' "$(space_for_update "$work/settings" 1005)"
 
 # An uninstall in the middle of the setup takes the build folders along, and only those of OrbitBot.
 mkdir -p "$work/tmp/orbitbot-sandbox.Ab12Cd" "$work/tmp/orbitbot-install.Ab12Cd" "$work/tmp/orbitbot-mine" "$work/tmp/other"

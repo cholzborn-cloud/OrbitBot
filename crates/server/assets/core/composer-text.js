@@ -64,6 +64,28 @@ export function saveDraft(key, text, storage = globalThis.localStorage) {
   } catch {}
 }
 
+/** The uploaded files of messages that are not sent yet, per chat, beside their text. Only what the server has (an id). */
+const FILES_KEY = 'chat-anhaenge';
+const uploaded = files => files.filter(file => file?.id && !file.error).map(({ id, name, size, mediaType, files }) => ({ id, name, size, mediaType, files }));
+export function loadFiles(storage = globalThis.localStorage) {
+  try {
+    const saved = Object.entries(JSON.parse(storage?.getItem(FILES_KEY) || '{}'));
+    return new Map(saved.filter(([, files]) => Array.isArray(files)).map(([key, files]) => [key, uploaded(files)]).filter(([, files]) => files.length));
+  } catch {
+    return new Map();
+  }
+}
+export function saveFiles(key, files, storage = globalThis.localStorage) {
+  try {
+    const all = loadFiles(storage), own = uploaded(files);
+    if (!own.length && !all.has(key)) return;
+    all.delete(key);
+    if (own.length) all.set(key, own);
+    if (all.size) storage?.setItem(FILES_KEY, JSON.stringify(Object.fromEntries([...all].slice(-MAX_DRAFTS))));
+    else storage?.removeItem(FILES_KEY);
+  } catch {}
+}
+
 // One entry per send so another window saving its own message cannot overwrite this one.
 // Only the request and display metadata go to disk, never File objects or preview URLs.
 export const OUTBOX = 'chat-outbox:';

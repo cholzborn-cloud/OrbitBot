@@ -871,6 +871,25 @@ fn contains_pattern(query: &str) -> String {
     }
 }
 
+/// What a group chat leaves outside its own rows: the hidden turns of its members with the user's
+/// words, texts the gate held back, and what `sessions::clear` takes. A turn that still waits for
+/// another Orbi stays: its answer looks it up.
+fn clear_group_traces(tx: &rusqlite::Transaction, group_id: &str) -> DbResult<()> {
+    tx.execute(
+        "DELETE FROM held_says WHERE released_message_id IS NOT NULL
+           AND bot_id IN (SELECT bot_id FROM group_members WHERE group_id = ?1)
+           AND request_id IN (SELECT id FROM group_messages WHERE group_id = ?1)",
+        [group_id],
+    )?;
+    tx.execute(
+        "DELETE FROM messages WHERE role = 'group' AND status = 'done'
+           AND json_extract(card, '$.groupId') = ?1
+           AND id NOT IN (SELECT turn_id FROM delegations WHERE delivered_at IS NULL)",
+        [group_id],
+    )?;
+    crate::sessions::clear(tx, &crate::sessions::group(group_id), None)
+}
+
 impl Db {
     pub fn open(path: &std::path::Path) -> rusqlite::Result<Db> {
         let c = Connection::open(path)?;
@@ -1108,6 +1127,9 @@ impl Db {
             ("approvals", "expires_at INTEGER"),
             // What the card asks about (`approval_batch::action_digest`); NULL: never taken up again.
             ("approvals", "fingerprint TEXT"),
+            // The chat it belongs to (`sessions::clear`); NULL: from before or without a turn.
+            ("approvals", "chat TEXT"),
+            ("worklog", "chat TEXT"),
             ("groups", "read_up_to INTEGER NOT NULL DEFAULT 0"),
             ("bots", "peer_session_id TEXT"),
             // ADR 33: Orbis that exist already become "auto".
@@ -1168,11 +1190,18 @@ impl Db {
             "CREATE UNIQUE INDEX IF NOT EXISTS approvals_one_open_relay ON approvals(bot_id, kind) WHERE status = 'pending' AND kind LIKE 'relay:%'",
             [],
         )?;
+        // Every 15 seconds the tidying asks for open cards: not through every decided one.
+        c.execute_batch(
+            "CREATE INDEX IF NOT EXISTS approvals_open ON approvals(expires_at) WHERE status = 'pending';
+             CREATE INDEX IF NOT EXISTS approvals_bot ON approvals(bot_id, id);",
+        )?;
         // Missions, their steps and events. After the loop: an index reads delegations.mission_id.
         c.execute_batch(crate::mission::store::SCHEMA)?;
         // How routines report, and what else they do besides starting a turn (ADR 39).
         // Before the runs a crash left open are ended: a chain goes on.
         crate::routine::store::migrate(&c)?;
+        // After the loop: old databases get the session columns there.
+        crate::sessions::create(&c)?;
         c.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS messages_client ON messages(bot_id,client_id) WHERE client_id IS NOT NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS group_messages_client ON group_messages(group_id,client_id) WHERE client_id IS NOT NULL;
             UPDATE routine_runs SET status='stopped' WHERE status='queued' AND message_id IS NOT NULL
@@ -2089,10 +2118,16 @@ impl Db {
             .is_ok()
     }
 
-    pub fn add_log(&self, bot_id: &str, text: &str) -> DbResult<()> {
+    /// `chat`: the chat the line is about, as `sessions` names it.
+    pub fn add_log(&self, bot_id: &str, chat: Option<&str>, text: &str) -> DbResult<()> {
         self.c().execute(
-            "INSERT INTO worklog (bot_id, text, at) VALUES (?, ?, ?)",
-            params![bot_id, text, now()],
+            // A turn that was stopped because its group was deleted ends after that: nothing is kept.
+            &format!(
+                "INSERT INTO worklog (bot_id, chat, text, at) SELECT ?1, ?2, ?3, ?4
+                 WHERE NOT {}",
+                crate::sessions::GROUP_GONE
+            ),
+            params![bot_id, chat, text, now()],
         )?;
         Ok(())
     }
@@ -2470,6 +2505,7 @@ impl Db {
         if tx.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE bot_id=? AND status IN ('queued','running'))",[bot_id],|r|r.get::<_,bool>(0))? {
             return Ok(false);
         }
+        // An open approval stays with its card (maintainer, 2026-12-25).
         // The cards of an order that is open or whose money may still move stay: the pay card is
         // the only place to pay or to decline, the order card the only one for "Ja, wurde
         // bezahlt". Once paid, declined or expired, the next clear takes them.
@@ -2478,6 +2514,8 @@ impl Db {
                AND status IN ('awaiting_approval','approved','paying','waiting_3ds','unknown'))
              DELETE FROM messages WHERE bot_id = ?1
                AND id NOT IN (SELECT message_id FROM open WHERE message_id IS NOT NULL)
+               AND id NOT IN (SELECT message_id FROM approvals
+                              WHERE bot_id = ?1 AND status = 'pending' AND message_id IS NOT NULL)
                AND coalesce(json_extract(card, '$.orderId'), '') NOT IN (SELECT id FROM open)",
             [bot_id],
         )?;
@@ -2485,6 +2523,12 @@ impl Db {
             "UPDATE bots SET unread=0, session_id=NULL, version=version+1 WHERE id=?",
             [bot_id],
         )?;
+        // What the gate held back is text of this chat too. The Orbi rests: none is still needed.
+        tx.execute(
+            "DELETE FROM held_says WHERE bot_id=? AND released_message_id IS NOT NULL",
+            [bot_id],
+        )?;
+        crate::sessions::clear(&tx, crate::sessions::DIRECT, Some(bot_id))?;
         tx.execute("DELETE FROM task_notes WHERE bot_id=?", [bot_id])?;
         tx.execute("DELETE FROM meta WHERE key=?", [note_order_key(bot_id)])?;
         tx.commit()?;
@@ -2533,6 +2577,21 @@ impl Db {
     pub fn prune_checkins(&self, before: i64) -> DbResult<usize> {
         Ok(self.c().execute(
             "DELETE FROM messages WHERE role = 'checkin' AND status = 'done' AND created_at < ?",
+            [before],
+        )?)
+    }
+
+    /// Deletes the turns of check scripts that are over, older than `before` (ms) and in no history of a
+    /// routine any more. No chat shows them.
+    pub fn prune_looks(&self, before: i64) -> DbResult<usize> {
+        // One that a card names stays: a link that leads nowhere counts as a check-in (`nudge_turn`).
+        Ok(self.c().execute(
+            "DELETE FROM messages WHERE role = 'event' AND card_answer = 1 AND status = 'done'
+               AND created_at < ?1 AND json_extract(card, '$.routineCheck') = 1
+               AND id NOT IN (SELECT message_id FROM routine_runs WHERE message_id IS NOT NULL)
+               AND id NOT IN (SELECT link.value FROM messages m
+                 JOIN json_each(json_array(json_extract(m.card, '$.continues'), json_extract(m.card, '$.macOrder'))) link
+                 WHERE m.card IS NOT NULL AND link.type = 'integer')",
             [before],
         )?)
     }
@@ -2602,18 +2661,18 @@ impl Db {
         Ok(())
     }
 
-    /// Ends the runs the clock queued for a routine whose turn has not started: switched off or
-    /// deleted, they do not run any more. Returns their messages.
-    pub fn end_queued_clock_runs(&self, routine_id: &str) -> DbResult<Vec<i64>> {
+    /// Ends the runs of a routine whose turn has not started: all of a deleted one, those the clock
+    /// queued (`clock_only`) of one that is switched off. Returns their messages.
+    pub fn end_queued_runs(&self, routine_id: &str, clock_only: bool) -> DbResult<Vec<i64>> {
         let mut c = self.c();
         let tx = c.transaction()?;
         let ids = tx
             .prepare(
                 "SELECT m.id FROM routine_runs r JOIN messages m ON m.id = r.message_id
-                 WHERE r.routine_id = ? AND r.status = 'queued' AND m.status = 'queued'
-                 AND r.trigger IN ('schedule', 'once', 'catch-up')",
+                 WHERE r.routine_id = ?1 AND r.status = 'queued' AND m.status = 'queued'
+                 AND (NOT ?2 OR r.trigger IN ('schedule', 'once', 'catch-up'))",
             )?
-            .query_map([routine_id], |row| row.get(0))?
+            .query_map(params![routine_id, clock_only], |row| row.get(0))?
             .collect::<Result<Vec<i64>, _>>()?;
         for id in &ids {
             tx.execute("UPDATE messages SET status='done' WHERE id=?", [id])?;
@@ -3321,7 +3380,11 @@ impl Db {
     }
 
     pub fn delete_group(&self, id: &str) -> DbResult<()> {
-        self.c().execute("DELETE FROM groups WHERE id = ?", [id])?;
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        clear_group_traces(&tx, id)?;
+        tx.execute("DELETE FROM groups WHERE id = ?", [id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -3440,6 +3503,7 @@ impl Db {
     pub fn clear_group_messages(&self, group_id: &str) -> DbResult<()> {
         let mut c = self.c();
         let tx = c.transaction()?;
+        clear_group_traces(&tx, group_id)?;
         tx.execute("DELETE FROM group_messages WHERE group_id = ?", [group_id])?;
         tx.execute(
             "UPDATE group_members SET session_id = NULL WHERE group_id = ?",
@@ -3771,52 +3835,15 @@ impl Db {
     }
 
     pub fn search(&self, query: &str, limit: i64) -> Vec<Value> {
-        let query = query.to_lowercase();
-        // Queries that are not ASCII scan (id, text) only and are ranked with Unicode case
-        // folding below.
-        let pattern = contains_pattern(&query);
-        let candidates = |sql: &str| -> Vec<(i64, String, i64)> {
-            let c = self.c();
-            let mut statement = c.prepare(sql).unwrap();
-            statement
-                .query_map([&pattern], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .unwrap()
-                .filter_map(Result::ok)
-                .collect()
+        // Every text is read: on a connection of its own, so nothing else waits for it meanwhile.
+        let hits = match self.reader() {
+            Some(own) => Self::best_hits(&own, query, limit),
+            None => Self::best_hits(&self.c(), query, limit),
         };
-        let direct = candidates(
-            "SELECT id, text, created_at FROM messages WHERE role NOT IN ('group', 'wake', 'event', 'checkin') AND card_answer = 0 AND text LIKE ?1 ESCAPE '\\'",
-        );
-        let groups = candidates(
-            "SELECT id, text, created_at FROM group_messages WHERE hidden = 0 AND routine IS NOT 'orbitbot:welcome' AND text LIKE ?1 ESCAPE '\\'",
-        );
-        let rank = |text: &str| {
-            let text = text.to_lowercase();
-            text.find(&query).map(|position| {
-                let kind = if position == 0 && text.len() == query.len() {
-                    0
-                } else if position == 0 {
-                    1
-                } else {
-                    2
-                };
-                (kind, position)
-            })
-        };
-        let mut hits: Vec<(usize, usize, i64, bool, i64)> = Vec::new();
-        for (group, list) in [(false, direct), (true, groups)] {
-            for (id, text, at) in list {
-                if let Some((kind, position)) = rank(&text) {
-                    hits.push((kind, position, at, group, id));
-                }
-            }
-        }
-        hits.sort_by(|a, b| {
-            (a.0, a.1, std::cmp::Reverse(a.2)).cmp(&(b.0, b.1, std::cmp::Reverse(b.2)))
-        });
-        hits.into_iter()
-            .take(limit as usize)
-            .filter_map(|(_, _, _, group, id)| {
+        hits.report("search the chats")
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(group, id)| {
                 if group {
                     let message = self.group_message(id)?;
                     Some(json!({"kind":"message","chatType":"group","chatId":message.group_id,"message":message}))
@@ -3826,6 +3853,65 @@ impl Db {
                 }
             })
             .collect()
+    }
+
+    /// A second connection to the same file that only reads (WAL: it waits for no writer and no
+    /// writer waits for it). `None` for a database in memory.
+    fn reader(&self) -> Option<Connection> {
+        let path = self.c().path().filter(|path| !path.is_empty())?.to_string();
+        let flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let own = Connection::open_with_flags(path, flags).ok()?;
+        own.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
+        Some(own)
+    }
+
+    /// The best `limit` messages for `query`, the best first: whether it is in a group, and its id.
+    /// No more than about twice as many are kept while reading, and never their texts.
+    fn best_hits(c: &Connection, query: &str, limit: i64) -> DbResult<Vec<(bool, i64)>> {
+        let query = query.to_lowercase();
+        let limit = usize::try_from(limit).unwrap_or(0);
+        // Queries that are not ASCII scan (id, text) only and are ranked with Unicode case
+        // folding below.
+        let pattern = contains_pattern(&query);
+        let rank = |text: &str| {
+            let text = text.to_lowercase();
+            text.contains(&query).then(|| usize::from(text != query))
+        };
+        let mut hits: Vec<(usize, i64, bool, i64)> = Vec::new();
+        let best = |hits: &mut Vec<(usize, i64, bool, i64)>| {
+            // Where the word stands in a text says nothing about how much it matters: a message that
+            // is the query itself, then the newest.
+            hits.sort_by_key(|hit| (hit.0, std::cmp::Reverse((hit.1, hit.3))));
+            hits.truncate(limit);
+        };
+        for (group, sql) in [
+            (
+                false,
+                "SELECT id, text, created_at FROM messages WHERE role NOT IN ('group', 'wake', 'event', 'checkin') AND card_answer = 0 AND text LIKE ?1 ESCAPE '\\'",
+            ),
+            (
+                true,
+                "SELECT id, text, created_at FROM group_messages WHERE hidden = 0 AND routine IS NOT 'orbitbot:welcome' AND text LIKE ?1 ESCAPE '\\'",
+            ),
+        ] {
+            let mut statement = c.prepare(sql)?;
+            let mut rows = statement.query([&pattern])?;
+            while let Some(row) = rows.next()? {
+                let found = row.get_ref(1)?.as_str().ok().and_then(rank);
+                if let Some(kind) = found {
+                    hits.push((kind, row.get(2)?, group, row.get(0)?));
+                }
+                if hits.len() >= 2 * limit + 64 {
+                    best(&mut hits);
+                }
+            }
+        }
+        best(&mut hits);
+        Ok(hits
+            .into_iter()
+            .map(|(_, _, group, id)| (group, id))
+            .collect())
     }
 
     // Approvals
@@ -4717,6 +4803,87 @@ mod tests {
         assert_eq!(found_texts(&db, "%", 10), ["Rabatt 50% heute"]);
     }
 
+    /// Reading every chat takes a while: the rest of the server must not wait for it.
+    #[test]
+    fn a_search_reads_on_a_connection_of_its_own_and_keeps_the_best() {
+        let path = crate::runner::test_dir().join("search.sqlite");
+        let db = Db::open(&path).unwrap();
+        let bot = db.create_bot("A", None, "claude", None, None, true);
+        for n in 0..300 {
+            db.add_message(
+                &bot.id,
+                "user",
+                &format!("nr {n} kuchen"),
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        }
+        db.add_message(&bot.id, "user", "kuchen", None, false, None)
+            .unwrap();
+        let own = db.reader().expect("a file has a second connection");
+        assert!(own.execute("DELETE FROM messages", []).is_err());
+        let held = db.c(); // somebody writes right now
+        let hits = Db::best_hits(&own, "Kuchen", 3).unwrap();
+        drop(held);
+        let texts: Vec<String> = hits
+            .iter()
+            .map(|(_, id)| db.message(*id).unwrap().text)
+            .collect();
+        assert_eq!(texts[0], "kuchen");
+        assert!(texts.len() == 3 && texts[1].starts_with("nr "), "{texts:?}");
+        assert_eq!(found_texts(&db, "kuchen", 1), ["kuchen"]);
+    }
+
+    /// The tidying looks for open cards every 15 seconds: not through every decided one.
+    #[test]
+    fn open_approvals_are_found_by_an_index() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        for (sql, index) in [
+            (
+                "SELECT * FROM approvals WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= 1 ORDER BY id",
+                "approvals_open",
+            ),
+            (
+                "SELECT status FROM approvals WHERE bot_id = 'b' ORDER BY id DESC LIMIT 1",
+                "approvals_bot",
+            ),
+        ] {
+            let plan: String = db
+                .c()
+                .query_row(&format!("EXPLAIN QUERY PLAN {sql}"), [], |r| r.get(3))
+                .unwrap();
+            assert!(plan.contains(index), "{plan}");
+        }
+    }
+
+    #[test]
+    fn search_puts_the_newest_first_wherever_the_word_stands() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let bot = db.create_bot("A", None, "claude", None, None, true);
+        for (at, text) in ["Rechnung", "Rechnung vom Mai", "Hier ist die Rechnung"]
+            .into_iter()
+            .enumerate()
+        {
+            let id = db
+                .add_message(&bot.id, "user", text, None, false, None)
+                .unwrap()
+                .id;
+            db.c()
+                .execute(
+                    "UPDATE messages SET created_at = ? WHERE id = ?",
+                    params![at as i64, id],
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            found_texts(&db, "rechnung", 10),
+            ["Rechnung", "Hier ist die Rechnung", "Rechnung vom Mai"]
+        );
+        assert_eq!(found_texts(&db, "rechnung", 2).len(), 2);
+    }
+
     #[test]
     fn search_ignores_case_for_umlauts_too() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();
@@ -4845,6 +5012,33 @@ mod tests {
             .map(|m| m.role)
             .collect();
         assert_eq!(roles, ["checkin", "user"]);
+    }
+
+    #[test]
+    fn looks_that_are_over_are_pruned_and_the_others_stay() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let bot = db.create_bot("A", None, "claude", None, None, true);
+        let look = json!({"routineCheck": true});
+        let add = |text: &str, card: &Value, status: &str| {
+            let m = db.add_message(&bot.id, "event", text, Some(card), false, Some(status));
+            let m = m.unwrap();
+            db.mark_card_answer(m.id).unwrap();
+            m.id
+        };
+        add("vorbei", &look, "done");
+        add("wartet", &look, "queued");
+        let named = add("genannt", &look, "done");
+        add("Verweis", &json!({"continues": named}), "done");
+        let r = db
+            .add_routine(&bot.id, "R", "Los", RoutinePatch::default())
+            .unwrap();
+        let listed = db.queue_look(&r, "schedule", &look).unwrap();
+        db.finish_routine_turn(listed, "quiet").unwrap();
+        assert_eq!(db.prune_looks(0).unwrap(), 0, "too young");
+        assert_eq!(db.prune_looks(i64::MAX).unwrap(), 1);
+        let left = db.messages_page(&bot.id, None, 10, None);
+        let left: Vec<&str> = left.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(left, ["wartet", "genannt", "Verweis", "R"]);
     }
 
     #[test]

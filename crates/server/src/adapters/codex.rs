@@ -8,7 +8,7 @@
 //! Approvals: Codex has Claude-compatible hooks (feature `hooks`); the PreToolUse hook is
 //! passed as a session config flag.
 
-use super::{Adapter, AgentEvent, ModelOption, RunInput, short, str_of};
+use super::{Adapter, AgentEvent, ModelOption, Name, Place, RunInput, short, str_of};
 use crate::computer::Computer;
 use serde_json::Value;
 
@@ -18,9 +18,33 @@ pub struct Codex {
     failed: Option<String>,
 }
 
+/// `rollout-<time>-<thread id>.jsonl` in a folder per day; older ones are packed.
+const SESSIONS: &[Place] = &[
+    Place {
+        folder: &[".codex", "sessions", "*", "*", "*"],
+        name: Name::Between("rollout-", ".jsonl"),
+    },
+    Place {
+        folder: &[".codex", "sessions", "*", "*", "*"],
+        name: Name::Between("rollout-", ".jsonl.zst"),
+    },
+    Place {
+        folder: &[".codex", "archived_sessions"],
+        name: Name::Between("rollout-", ".jsonl"),
+    },
+    Place {
+        folder: &[".codex", "archived_sessions"],
+        name: Name::Between("rollout-", ".jsonl.zst"),
+    },
+];
+
 impl Adapter for Codex {
     fn bin(&self) -> &'static str {
         "codex"
+    }
+
+    fn sessions(&self) -> &'static [Place] {
+        SESSIONS
     }
 
     fn keeps_first_system_prompt(&self) -> bool {

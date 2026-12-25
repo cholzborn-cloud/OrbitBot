@@ -48,6 +48,14 @@ fn tool(slug: &str) -> Option<Value> {
             "outlook",
             json!({"message_id": {"type": "string"}, "comment": {"type": "string"}}),
         ),
+        "GMAIL_SEND_EMAIL" => (
+            "gmail",
+            json!({"recipient_email": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}),
+        ),
+        "OUTLOOK_SEND_EMAIL" => (
+            "outlook",
+            json!({"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}),
+        ),
         _ => return None,
     };
     Some(
@@ -127,8 +135,15 @@ fn handle(fake: &Mutex<Fake>, method: &str, target: &str, key: &str, body: &Valu
                         json!({"successful": true, "data": data, "error": null}),
                     )
                 }
-                "GMAIL_REPLY_TO_THREAD" | "OUTLOOK_REPLY_EMAIL" => {
+                "GMAIL_REPLY_TO_THREAD"
+                | "OUTLOOK_REPLY_EMAIL"
+                | "GMAIL_SEND_EMAIL"
+                | "OUTLOOK_SEND_EMAIL" => {
                     fake.replied.push(json!({"slug": slug, "arguments": arguments, "account": body["connected_account_id"]}));
+                    // It went out, but the answer is an error of the service in between.
+                    if fake.mode == "sent_but_500" {
+                        return (500, json!({"error": {"message": "Internal error"}}));
+                    }
                     (
                         200,
                         json!({"successful": true, "data": {"id": "sent_1"}, "error": null}),
@@ -893,7 +908,7 @@ fn a_lost_mailbox_comes_back_on_the_same_address_never_on_another_one() {
         (now["accountId"].clone(), now["accountEmail"].clone()),
         (json!("ca_new"), json!("me@example.com"))
     );
-    // Lost again; now only another address is left: it is taken, and one line names it.
+    // Lost again; only another address is left: the routine never starts to read that one.
     fake.lock().unwrap().accounts =
         vec![account_as("ca_gmail", "gmail", "EXPIRED", "me@example.com")];
     assert_eq!(poll(&server, id)["status"], "error_auth");
@@ -903,21 +918,170 @@ fn a_lost_mailbox_comes_back_on_the_same_address_never_on_another_one() {
         "ACTIVE",
         "anders@example.com",
     )];
-    assert_eq!(poll(&server, id)["status"], "active");
+    assert_eq!(poll(&server, id)["status"], "error_auth");
     let now = state(&server);
     assert_eq!(
         (now["accountId"].clone(), now["accountEmail"].clone()),
-        (json!("ca_only"), json!("anders@example.com"))
+        (json!("ca_new"), json!("me@example.com"))
     );
-    assert!(server.messages(&bot).iter().any(|m| {
-        m["card"]["title"] == "Anderes Postfach"
-            && m["card"]["text"]
-                .as_str()
-                .is_some_and(|t| t.contains("anders@example.com"))
-    }));
-    // The routine's own copy of the trigger follows, so the label is right.
-    let listed = server.get(&format!("/api/bots/{bot}/routines")).body;
-    assert_eq!(listed[0]["trigger"]["accountEmail"], "anders@example.com");
+}
+
+/// The one draft card of a mail routine that answers `mail`.
+fn reply_card(server: &Server, fake: &Mutex<Fake>, bot: &str, mail: Value) -> Value {
+    server.write_control("draft.sh", "botctl draft --reply-to 1 \"Danke\"\n");
+    let routine = draft_routine(server, bot, "gmail");
+    fake.lock().unwrap().inbox.push(("gmail".into(), mail));
+    poll(server, routine["id"].as_str().unwrap());
+    let card = wait_for("the draft", Duration::from_secs(30), || {
+        draft_cards(server, bot).pop()
+    });
+    server.wait_idle(bot);
+    card
+}
+
+fn draft_cards(server: &Server, bot: &str) -> Vec<Value> {
+    server
+        .messages(bot)
+        .into_iter()
+        .filter(|m| m["card"]["kind"] == "draft")
+        .collect()
+}
+
+/// Runs `botctl` lines in a turn of the user and gives what they printed.
+fn run_script(server: &Server, bot: &str, lines: &str) -> String {
+    server.write_control("post.sh", lines);
+    server.send_text(bot, "job:relayscript:post:silent");
+    let name = format!("{bot}.post");
+    wait_for("the script", Duration::from_secs(30), || {
+        (!server.control(&name).trim().is_empty()).then_some(())
+    });
+    server.wait_idle(bot);
+    server.control(&name)
+}
+
+#[test]
+fn a_reply_goes_out_after_the_mailbox_was_connected_again() {
+    let (server, fake) = start();
+    let bot = server.primary()["id"].as_str().unwrap().to_string();
+    let own = |id: &str| account_as(id, "gmail", "ACTIVE", "me@example.com");
+    let other = || account_as("ca_b", "gmail", "ACTIVE", "chef@example.com");
+    fake.lock().unwrap().accounts = vec![own("ca_gmail")];
+    let mail = gmail_mail("m1", "t1", "anna@example.com", "Hallo", "Text");
+    let card = reply_card(&server, &fake, &bot, mail);
+    let send = || server.post(&format!("/api/drafts/{}/send", card["id"]), json!({}));
+    // Only another mailbox is left: never from that one.
+    fake.lock().unwrap().accounts = vec![other()];
+    assert_ne!(send().status, 200);
+    assert!(fake.lock().unwrap().replied.is_empty());
+    // The same mailbox is back under a new id.
+    fake.lock().unwrap().accounts = vec![other(), own("ca_new")];
+    let sent = send();
+    assert_eq!(sent.status, 200, "{:?}", sent.body);
+    let replied = fake.lock().unwrap().replied.clone();
+    assert_eq!(replied.len(), 1);
+    assert_eq!(replied[0]["account"], "ca_new");
+}
+
+#[test]
+fn a_reply_goes_to_the_one_reply_to_address() {
+    for (reply_to, want) in [
+        ("Kunde <Kunde@y.example>", "kunde@y.example"),
+        ("a@y.example, b@y.example", "noreply@x.example"),
+        ("me-gmail@example.com", "noreply@x.example"),
+        ("kaputt", "noreply@x.example"),
+    ] {
+        let (server, fake) = start();
+        let bot = server.primary()["id"].as_str().unwrap().to_string();
+        let mut mail = gmail_mail("m1", "t1", "noreply@x.example", "Anfrage", "Text");
+        mail["payload"] = json!({"headers": [{"name": "Reply-To", "value": reply_to}]});
+        let card = reply_card(&server, &fake, &bot, mail);
+        assert_eq!(card["card"]["recipients"], json!([want]), "{reply_to}");
+        assert_eq!(card["card"]["inReplyTo"]["from"], "noreply@x.example");
+        let sent = server.post(&format!("/api/drafts/{}/send", card["id"]), json!({}));
+        assert_eq!(sent.status, 200, "{:?}", sent.body);
+        let replied = fake.lock().unwrap().replied.clone();
+        assert_eq!(replied[0]["arguments"]["recipient_email"], want);
+    }
+}
+
+#[test]
+fn a_draft_names_its_mailbox_and_goes_out_from_that_one_only() {
+    let (server, fake) = start();
+    let bot = server.primary()["id"].as_str().unwrap().to_string();
+    let gmail = || account_as("ca_g", "gmail", "ACTIVE", "ich@post.example");
+    let outlook = || account_as("ca_o", "outlook", "ACTIVE", "ich@firma.example");
+    fake.lock().unwrap().accounts = vec![gmail(), outlook()];
+    let out = run_script(
+        &server,
+        &bot,
+        "botctl draft --to anna@example.com --subject Hallo \"Eins\"\n\
+         botctl draft --to bob@example.com --subject Hallo --account ca_g \"Zwei\"\n",
+    );
+    assert!(out.contains("ich@firma.example"), "{out}");
+    let cards = draft_cards(&server, &bot);
+    assert_eq!(cards.len(), 2, "{out}");
+    assert_eq!(cards[0]["card"]["sender"]["name"], "ich@firma.example");
+    assert_eq!(cards[1]["card"]["sender"]["name"], "ich@post.example");
+    // A changed text goes out, still from the mailbox of the card.
+    let id = cards[1]["id"].as_i64().unwrap();
+    let edited = server.patch(&format!("/api/drafts/{id}"), json!({"body": "Neu"}));
+    assert_eq!(edited.status, 200, "{:?}", edited.body);
+    assert_eq!(edited.body["card"]["sender"]["name"], "ich@post.example");
+    let sent = server.post(&format!("/api/drafts/{id}/send"), json!({}));
+    assert_eq!(sent.status, 200, "{:?}", sent.body);
+    let replied = fake.lock().unwrap().replied.clone();
+    assert_eq!(replied.len(), 1);
+    assert_eq!(replied[0]["slug"], "GMAIL_SEND_EMAIL");
+    assert_eq!(replied[0]["account"], "ca_g");
+    assert_eq!(replied[0]["arguments"]["body"], "Neu");
+    // The mailbox of the first card is gone: it never goes out from the other one.
+    fake.lock().unwrap().accounts = vec![gmail()];
+    let id = cards[0]["id"].as_i64().unwrap();
+    let sent = server.post(&format!("/api/drafts/{id}/send"), json!({}));
+    assert_eq!(sent.body["code"], "mailbox_gone", "{:?}", sent.body);
+    assert_eq!(fake.lock().unwrap().replied.len(), 1);
+}
+
+#[test]
+fn a_direct_send_with_several_mailboxes_and_none_named_does_not_guess() {
+    let (server, fake) = start();
+    let bot = server.primary()["id"].as_str().unwrap().to_string();
+    fake.lock().unwrap().accounts = vec![
+        account_as("ca_g", "gmail", "ACTIVE", "ich@post.example"),
+        account_as("ca_o", "outlook", "ACTIVE", "ich@firma.example"),
+        account_as("ca_h", "gmail", "ACTIVE", "zwei@post.example"),
+    ];
+    let mode = server.patch(&format!("/api/bots/{bot}"), json!({"approvalMode": "all"}));
+    assert_eq!(mode.status, 200, "{:?}", mode.body);
+    let out = run_script(
+        &server,
+        &bot,
+        "botctl send --to anna@example.com --subject Hallo \"Eins\"\n\
+         botctl plugin run GMAIL_SEND_EMAIL --json '{\"recipient_email\":\"anna@example.com\",\"subject\":\"Hallo\",\"body\":\"Eins\"}'\n\
+         botctl send --to anna@example.com --subject Hallo --account ca_h \"Zwei\"\n",
+    );
+    assert!(out.contains("ca_g") && out.contains("ca_o"), "{out}");
+    let replied = fake.lock().unwrap().replied.clone();
+    assert_eq!(replied.len(), 1, "{out}\n{replied:?}");
+    assert_eq!(replied[0]["account"], "ca_h");
+    assert_eq!(replied[0]["arguments"]["body"], "Zwei");
+}
+
+#[test]
+fn a_server_error_after_sending_is_unclear_and_stays_on_the_edited_card() {
+    let (server, fake) = start();
+    let bot = server.primary()["id"].as_str().unwrap().to_string();
+    let mail = gmail_mail("m1", "t1", "anna@example.com", "Hallo", "Text");
+    let card = reply_card(&server, &fake, &bot, mail);
+    fake.lock().unwrap().mode = "sent_but_500".into();
+    let id = card["id"].as_i64().unwrap();
+    let sent = server.post(&format!("/api/drafts/{id}/send"), json!({}));
+    assert_eq!(sent.body["code"], "send_unclear", "{:?}", sent.body);
+    assert_eq!(fake.lock().unwrap().replied.len(), 1);
+    let edited = server.patch(&format!("/api/drafts/{id}"), json!({"attachments": []}));
+    assert_eq!(edited.status, 200, "{:?}", edited.body);
+    assert_eq!(edited.body["card"]["status"], "error");
+    assert_eq!(edited.body["card"]["errorCode"], "send_unclear");
 }
 
 #[test]
@@ -1102,4 +1266,159 @@ fn after_an_outage_newsletters_do_not_push_out_the_mail_the_routine_waits_for() 
     let polled = poll(&server, id);
     assert_eq!(polled["started"], 1, "{polled}");
     assert_eq!(polled["skipped"], json!({"filtered": 8}), "{polled}");
+}
+
+#[test]
+fn two_routines_of_one_lost_mailbox_ask_for_one_sign_in() {
+    let (server, fake) = start();
+    let bot = server.primary()["id"].as_str().unwrap().to_string();
+    let bea = server.create_bot("Bea")["id"].as_str().unwrap().to_string();
+    let routines = [&bot, &bot, &bea].map(|orbi| {
+        let routine = make_routine(&server, orbi, gmail_trigger(), "job:silent");
+        routine["id"].as_str().unwrap().to_string()
+    });
+    fake.lock().unwrap().accounts = vec![account("ca_gmail", "gmail", "EXPIRED")];
+    for routine in &routines {
+        assert_eq!(poll(&server, routine)["status"], "error_auth");
+    }
+    let cards = |orbi: &str| {
+        let all = server.messages(orbi);
+        all.iter()
+            .filter(|m| m["card"]["kind"] == "connect")
+            .count()
+    };
+    assert_eq!((cards(&bot), cards(&bea)), (1, 0));
+    assert_eq!(fake.lock().unwrap().links, 1);
+    assert!(
+        server
+            .messages(&bea)
+            .iter()
+            .any(|m| m["card"]["title"] == "Postfach getrennt")
+    );
+    // One sign-in brings all three back.
+    fake.lock().unwrap().accounts = vec![account("ca_gmail_2", "gmail", "ACTIVE")];
+    for routine in &routines {
+        assert_eq!(poll(&server, routine)["status"], "active");
+    }
+}
+
+/// Signing in to the same mailbox twice gives two accounts of one address: nobody has to choose.
+#[test]
+fn one_mailbox_connected_twice_is_no_choice() {
+    let (server, fake) = start();
+    let bot = server.primary()["id"].as_str().unwrap().to_string();
+    fake.lock().unwrap().accounts = vec![
+        account_as("ca_1", "gmail", "ACTIVE", "ich@post.example"),
+        account_as("ca_2", "gmail", "ACTIVE", "Ich@post.example"),
+    ];
+    let mode = server.patch(&format!("/api/bots/{bot}"), json!({"approvalMode": "all"}));
+    assert_eq!(mode.status, 200, "{:?}", mode.body);
+    let out = run_script(
+        &server,
+        &bot,
+        "botctl send --to anna@example.com --subject Hallo \"Eins\"\n",
+    );
+    assert_eq!(fake.lock().unwrap().replied.len(), 1, "{out}");
+}
+
+/// Nobody reads along in a routine: a mail that names no mailbox must not end in an error only the
+/// Orbi sees. It waits as a card, once, and nothing goes out.
+#[test]
+fn a_routine_that_names_no_mailbox_leaves_a_card_for_the_user() {
+    let (server, fake) = start();
+    let bot = server.primary()["id"].as_str().unwrap().to_string();
+    fake.lock().unwrap().accounts = vec![
+        account_as("ca_gmail", "gmail", "ACTIVE", "ich@post.example"),
+        account_as("ca_h", "gmail", "ACTIVE", "zwei@post.example"),
+    ];
+    let mode = server.patch(&format!("/api/bots/{bot}"), json!({"approvalMode": "all"}));
+    assert_eq!(mode.status, 200, "{:?}", mode.body);
+    server.write_control(
+        "draft.sh",
+        "botctl send --to anna@example.com --subject Hallo \"Eins\" 2>&1\n\
+         botctl plugin run GMAIL_SEND_EMAIL --json '{\"recipient_email\":\"bob@example.com\",\"subject\":\"Hallo\",\"body\":\"Zwei\"}' 2>&1\n",
+    );
+    let routine = draft_routine(&server, &bot, "gmail");
+    let mail = gmail_mail("m1", "t1", "anna@example.com", "Hallo", "Text");
+    fake.lock().unwrap().inbox.push(("gmail".into(), mail));
+    poll(&server, routine["id"].as_str().unwrap());
+    let name = format!("{bot}.draft");
+    wait_for("the script", Duration::from_secs(30), || {
+        (!server.control(&name).trim().is_empty()).then_some(())
+    });
+    server.wait_idle(&bot);
+    let out = server.control(&name);
+    let cards = draft_cards(&server, &bot);
+    assert_eq!(cards.len(), 2, "{out}");
+    for card in &cards {
+        assert_eq!(card["card"]["sender"]["name"], "ich@post.example", "{out}");
+    }
+    assert!(out.contains("mehrere Postfächer"), "{out}");
+    assert!(fake.lock().unwrap().replied.is_empty(), "{out}");
+}
+
+/// The Orbi sends a mail by itself whose draft still waits: with "Senden" on the card it would go
+/// out twice, so the card is closed. A draft with another subject stays.
+#[test]
+fn a_mail_the_orbi_sent_closes_its_waiting_draft() {
+    let (server, fake) = start();
+    let bot = server.primary()["id"].as_str().unwrap().to_string();
+    fake.lock().unwrap().accounts = vec![account_as("ca_g", "gmail", "ACTIVE", "ich@post.example")];
+    let out = run_script(
+        &server,
+        &bot,
+        "botctl draft --to anna@example.com --subject Hallo \"Eins\"\n\
+         botctl draft --to anna@example.com --subject Rechnung \"Zwei\"\n",
+    );
+    assert_eq!(draft_cards(&server, &bot).len(), 2, "{out}");
+    let mode = server.patch(&format!("/api/bots/{bot}"), json!({"approvalMode": "all"}));
+    assert_eq!(mode.status, 200, "{:?}", mode.body);
+    let out = run_script(
+        &server,
+        &bot,
+        "botctl send --to anna@example.com --subject Hallo \"Eins\"\n",
+    );
+    assert_eq!(fake.lock().unwrap().replied.len(), 1, "{out}");
+    let cards = draft_cards(&server, &bot);
+    assert_eq!(cards[0]["card"]["status"], "replaced", "{out}");
+    assert_eq!(cards[1]["card"]["status"], "draft", "{out}");
+    let id = cards[0]["id"].as_i64().unwrap();
+    let again = server.post(&format!("/api/drafts/{id}/send"), json!({}));
+    assert_eq!(again.status, 409, "{:?}", again.body);
+    assert_eq!(fake.lock().unwrap().replied.len(), 1);
+}
+
+/// The sign-in is done, but with another address: the routine stays where it is and says why.
+#[test]
+fn a_sign_in_with_another_address_is_said_once() {
+    let (server, fake) = start();
+    let bot = server.primary()["id"].as_str().unwrap().to_string();
+    let routine = make_routine(&server, &bot, gmail_trigger(), "job:silent");
+    let id = routine["id"].as_str().unwrap();
+    let said = || {
+        let all = server.messages(&bot);
+        all.iter()
+            .filter(|m| {
+                let text = m["card"]["text"].as_str().unwrap_or_default();
+                m["card"]["title"] == "Anderes Postfach" && text.contains("me-gmail@example.com")
+            })
+            .count()
+    };
+    fake.lock().unwrap().accounts = vec![account("ca_gmail", "gmail", "EXPIRED")];
+    assert_eq!(poll(&server, id)["status"], "error_auth");
+    let other = |status| account_as("ca_new_1", "gmail", status, "anders@example.com");
+    fake.lock().unwrap().accounts = vec![other("ACTIVE")];
+    assert_eq!(poll(&server, id)["status"], "error_auth");
+    assert_eq!(said(), 0, "the card is still open");
+    let status = server.get("/api/plugins/gmail/status?accountId=ca_new_1");
+    assert_eq!(
+        status.body["connectionStatus"], "connected",
+        "{:?}",
+        status.body
+    );
+    server.wait_idle(&bot);
+    for _ in 0..2 {
+        assert_eq!(poll(&server, id)["status"], "error_auth");
+    }
+    assert_eq!(said(), 1);
 }

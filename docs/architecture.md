@@ -265,7 +265,9 @@ longer draws a live mission card or a separate report card.
   Orbi, request and start time in SQLite and `mac_waiters`. The mission goes `waiting_mac`. A watcher checks every 10 seconds
   while there are waiters; once the Mac is connected it queues one event ("Der Mac ist wieder
   verbunden …") and forgets the waiter. Each request can wake at most twice. Newer user messages
-  end the wait immediately. The wait expires after six hours. A restart restores pending waits and drops stale ones
+  end the wait immediately. The wait expires after a day, and the chat says so. A Mac that leaves while a card is open or
+  whose access is paused counts as away, too. When a request ends (Stop, a broken tunnel), the server closes its
+  connection and the bridge ends the command; `mac steps` finishes the step it is in and starts no other. A restart restores pending waits and drops stale ones
   ([ADR 9](adr/0009-orbi-controls-the-mac.md)).
 - **Mac UI lease.** Only `botctl mac ui` tool calls, `mac steps` and `mac operate` need the screen. `mac_ui_lease` holds the Orbi of the
   last call and its time. Another Orbi within 60 seconds gets `409 mac_busy`; the holder renews it.
@@ -278,7 +280,7 @@ longer draws a live mission card or a separate report card.
 - **Notices.** No "Braucht dich" strip and no "Aufträge" row in the sidebar: the maintainer did not
   want them (2026-12-07). In the Mac app `core/mission-notice.js` turns an event with `changed`
   into a notification with the existing preferences (done or failed: direct or group; a wait for the user announces nothing, the approval card that causes it already does),
-  once per `id:lastEventId`. Nothing is announced after a `resync`. The web shows no notice.
+  once per `id:lastEventId`. In a direct chat the notice waits for the end of the Orbi's turn and is dropped when its answer was announced, so one finished Auftrag is one notification. Nothing is announced after a `resync`. The web shows no notice.
 
 ## Provider limits
 
@@ -338,6 +340,9 @@ A finished answer is shown; only one that repeats what another member just answe
 once (`App::answered_already`). That text stays with its turn
 (`App::withhold`): the member's next turn is told that nobody saw it, and the server posts it when
 nobody else answers or another member asks for it.
+When nobody wrote anything, the lead has to answer; if it stays silent too, one more member is asked, then the
+group says that it has no answer (`group::NOBODY`). A discussion that ended like that over an hour ago is not taken up
+at a start.
 The limits are two reactions per member (`MAX_REACTIONS`), 24 successive rounds
 (`MAX_CHAIN`) and 48 individual turns (`MAX_TURNS`)
 ([ADR 20](adr/0020-group-conversations.md)). Members share the group's program, model and
@@ -514,7 +519,8 @@ body and the stored plugin delivery action. `botctl send` and connector hooks se
 when the user explicitly requested that exact send in the current user turn. Otherwise they
 create a draft; routine, peer and all other background turns always draft. “Always allow”
 never bypasses this rule. Only the authenticated user routes edit, discard or send a card.
-Edits also update the delivery arguments. `outbound.rs` owns the cards and the replaceable
+Edits also update the delivery arguments. A mail draft names its mailbox (`sender`,
+`mail/mailbox.rs`) and goes out from that one only. `outbound.rs` owns the cards and the replaceable
 sender used by plugins.
 
 ## Docker sandbox and computer lifecycle

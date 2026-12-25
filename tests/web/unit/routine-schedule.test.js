@@ -91,7 +91,7 @@ describe('only words that say so repeat', () => {
     ['wöchentlich am Dienstag um 9 Uhr', 'weekly 2 09:00'],
     ['wöchentlich um 9 Uhr', 'weekly ? 09:00'],
     ['einmal pro Woche um 9 Uhr', 'weekly ? 09:00'],
-    ['freitagabends um 7 Uhr', 'weekly 5 07:00'],
+    ['freitagabends um 7 Uhr', 'weekly 5 19:00'],
     ['Jeden Freitag um 17 Uhr ein kurzer Wochenrückblick.', 'weekly 5 17:00'],
     ['jeden Freitag die Termine für nächste Woche um 8 Uhr', 'weekly 5 08:00'],
     ['every Monday at 9 am', 'weekly 1 09:00'],
@@ -166,4 +166,27 @@ describe('numbers that are no date', () => {
     ['um 8 Uhr 1.5 Liter Wasser trinken', 'daily 08:00'],
     ['um 8 Uhr den 24/7 Dienst prüfen', 'daily 08:00'],
   ]);
+});
+
+describe('weekends and repetitions the form cannot show', () => {
+  it('reads every weekend as Saturday and Sunday', () => {
+    expect(planSchedule('jedes Wochenende um 10 Uhr Tipps', BASE)).toMatchObject({ kind: 'repeat', freq: 'weekly', days: [6, 0], time: '10:00' });
+    expect(planSchedule('every weekend at 10 am tips', BASE)).toMatchObject({ kind: 'repeat', freq: 'weekly', days: [6, 0], time: '10:00' });
+  });
+  it.each(['stündlich Mails prüfen', 'jedes zweite Wochenende um 10 Uhr', 'every other weekend at 10', 'jeden Monat am letzten Freitag um 9 Uhr', 'monatlich am 31. um 9 Uhr', 'jeden Tag außer Sonntag um 8 Uhr'])('says that it does not fit: %s', message => {
+    expect(planSchedule(message, BASE)).toMatchObject({ kind: 'once', date: '', unfit: true });
+  });
+  it.each(['werktags um 8 Uhr und jedes Wochenende um 10 Uhr', 'jedes Wochenende um 10 Uhr und jeden Montag um 8 Uhr'])('does not mix two schedules: %s', message => {
+    expect(planSchedule(message, BASE)).toMatchObject({ kind: 'once', date: '', unfit: true });
+  });
+  it('takes the midnight to come for tonight', () => {
+    const now = new Date('2026-12-25T10:00');
+    for (const text of ['heute um 12 Uhr nachts Backup', 'heute Nacht um 12 Uhr Backup', 'tonight at 12 backup']) {
+      expect(planSchedule(text, BASE, now)).toMatchObject({ kind: 'once', date: '2026-12-26', onceTime: '00:00' });
+    }
+    expect(planSchedule('heute um 12 Uhr Bericht', BASE, now)).toMatchObject({ kind: 'once', date: '2026-12-25', onceTime: '12:00' });
+  });
+  it.each(['am Wochenende um 10 Uhr', 'bald', 'täglich um 8 Uhr'])('leaves the hint out: %s', message => {
+    expect(planSchedule(message, BASE).unfit).toBeUndefined();
+  });
 });

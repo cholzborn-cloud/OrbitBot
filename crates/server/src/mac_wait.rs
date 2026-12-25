@@ -9,8 +9,9 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// A wait older than this is dropped: the user has moved on.
-const MAX_WAIT_MS: i64 = 6 * 60 * 60 * 1000;
+/// A wait older than this is dropped, and the chat says so. Long enough for a Mac that sleeps from
+/// one evening to the next.
+const MAX_WAIT_MS: i64 = 24 * 60 * 60 * 1000;
 /// How long after its last call an Orbi keeps the Mac UI to itself.
 const LEASE: Duration = Duration::from_secs(60);
 /// How often one order wakes an Orbi for the Mac, at most.
@@ -27,7 +28,9 @@ impl App {
                 return false;
             };
             let serves_user = user_origin(Some(&run.origin)) || run.continues.is_some();
-            if !serves_user || run.group.is_some() || run.serving.is_some() {
+            // A stopped or paused turn has forgotten its wait; what is still on its way brings none back.
+            let ended = run.abort.borrow().is_some();
+            if !serves_user || ended || run.group.is_some() || run.serving.is_some() {
                 return false;
             }
             (run.continues, run.turn)
@@ -36,6 +39,11 @@ impl App {
         let unseen = turn.as_ref().is_some_and(super::ends_unseen);
         // A card answer ("Erledigt", an option) is no order to quote.
         let order = continues.or_else(|| turn.filter(|m| !m.card_answer).map(|m| m.id));
+        // The wake-ups of this order are used up: promise nothing that will not come.
+        if self.mac_wakes(bot_id, order) >= MAX_WAKES {
+            self.forget_mac_wait(bot_id);
+            return false;
+        }
         // A new miss starts the wait anew: an older one may be stale after newer user words.
         let wait = MacWait {
             order,
@@ -110,15 +118,23 @@ impl App {
 
     /// Forgets the waiters that expired or that the user wrote to since; the missions are released.
     pub(super) fn drop_stale_mac_waiters(&self) {
-        let waiting: Vec<(String, i64)> = lock(&self.mac_waiters)
+        let waiting: Vec<(String, MacWait)> = lock(&self.mac_waiters)
             .iter()
-            .map(|(id, wait)| (id.clone(), wait.since))
+            .map(|(id, wait)| (id.clone(), *wait))
             .collect();
-        for (bot_id, since) in waiting {
-            if !self.stale_mac_wait(&bot_id, since) {
+        for (bot_id, wait) in waiting {
+            if !self.stale_mac_wait(&bot_id, wait.since) {
                 continue;
             }
-            self.forget_mac_wait_if(&bot_id, Some(since));
+            let dropped = self.forget_mac_wait_if(&bot_id, Some(wait.since));
+            // The Orbi said that it goes on by itself, and now nothing comes any more.
+            if dropped && !wait.unseen && !self.user_wrote_since(&bot_id, wait.since) {
+                let text = self.tr(
+                    "Dein Mac war einen Tag lang nicht erreichbar, deshalb warte ich nicht länger. Der Auftrag ist noch offen. Schreib mir, wenn der Mac wieder verbunden ist, dann mache ich weiter.",
+                    "Your Mac was out of reach for a day, so I no longer wait. The job is still open. Write to me when the Mac is connected again, and I will go on.",
+                );
+                self.say(&bot_id, text, false);
+            }
             // A newer wait keeps the mission held.
             if !self.waits_for_mac(&bot_id) {
                 self.reconcile_mission_hold(&bot_id);
@@ -249,6 +265,110 @@ mod tests {
                 .count();
             assert_eq!(wakes, round, "round {round}: the server promised a wake-up");
         }
+    }
+
+    fn told(app: &App, bot: &str) -> Vec<(String, String)> {
+        app.db
+            .messages_page(bot, None, 100, None)
+            .into_iter()
+            .filter(|m| m.role != "user")
+            .map(|m| (m.role, m.text))
+            .collect()
+    }
+
+    #[test]
+    fn an_order_that_used_its_wake_ups_is_promised_no_other() {
+        let app = super::super::test_app();
+        let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+        let order = app
+            .db
+            .add_message(&ava.id, "user", "Räum auf", None, false, Some("queued"))
+            .unwrap();
+        let mut run = super::super::tests::idle_run();
+        run.turn = order.id;
+        {
+            let mut all = app.state();
+            let state = all.entry(ava.id.clone()).or_default();
+            // As in a real turn: the queue is draining, so the wake-up only queues.
+            state.draining = true;
+            state.run = Some(run);
+        }
+        for round in 1..=MAX_WAKES {
+            assert!(app.wait_for_mac(&ava.id), "round {round}");
+            app.wake_mac_waiters(crate::db::now());
+        }
+        assert_eq!(told(&app, &ava.id).len(), MAX_WAKES);
+        assert!(!app.wait_for_mac(&ava.id), "nobody would wake it");
+        assert!(!app.waits_for_mac(&ava.id));
+    }
+
+    #[test]
+    fn a_stopped_turn_no_longer_waits_and_hears_no_promise() {
+        let app = super::super::test_app();
+        let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+        app.test_set_run(&ava.id, "user", 1);
+        let away = || crate::mac_failed(&app, &ava.id, crate::mac::MacError::NotConnected, true);
+        assert!(away().error.contains("Der Server weckt dich, sobald"));
+        // Stop: the wait is forgotten, and a request that is still on its way must not bring it back.
+        app.forget_mac_wait(&ava.id);
+        app.state()[&ava.id]
+            .run
+            .as_ref()
+            .unwrap()
+            .abort
+            .send_replace(Some("stopped"));
+        let told = away().error;
+        assert!(!app.waits_for_mac(&ava.id), "{told}");
+        // The rules of the Orbi promise a wake-up, so the answer has to take it back.
+        assert!(told.starts_with("Mac not connected. "), "{told}");
+        assert!(told.contains("weckt dich der Server nicht"), "{told}");
+    }
+
+    #[test]
+    fn a_command_cut_off_by_a_pause_may_have_worked() {
+        let app = super::super::test_app();
+        let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+        app.test_set_run(&ava.id, "user", 1);
+        let told = |text: &str, acts| {
+            let error = crate::mac::MacError::Bridge(403, text.into());
+            crate::mac_failed(&app, &ava.id, error, acts).error
+        };
+        // The texts of the bridge: ended while it ran, the app quit, and refused before it began.
+        let cut = told("Der Mac-Zugriff ist pausiert.", true);
+        assert!(cut.contains("Vielleicht schon geschehen"), "{cut}");
+        assert!(cut.contains("Der Server weckt dich, sobald"), "{cut}");
+        let quit = "OrbitBot wurde beendet, der Befehl ist abgebrochen.";
+        assert!(told(quit, true).contains("Vielleicht schon geschehen"));
+        let refused =
+            "Der Mac-Zugriff ist pausiert. Du kannst ihn im OrbitBot-Menü wieder einschalten.";
+        for (text, acts) in [(refused, true), ("Der Mac-Zugriff ist pausiert.", false)] {
+            assert!(!told(text, acts).contains("Vielleicht"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_mac_that_slept_the_night_still_wakes_and_later_the_chat_says_so() {
+        let app = super::super::test_app();
+        let since = |hours: i64| MacWait {
+            order: None,
+            since: crate::db::now() - hours * 3_600_000,
+            unseen: false,
+        };
+        let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+        app.hold_drain(&ava.id);
+        app.store_mac_wait(&ava.id, since(10));
+        app.drop_stale_mac_waiters();
+        app.wake_mac_waiters(crate::db::now());
+        assert_eq!(told(&app, &ava.id), [("event".into(), WAKE.into())]);
+
+        let ben = app.db.create_bot("Ben", None, "claude", None, None, true);
+        app.store_mac_wait(&ben.id, since(25));
+        app.drop_stale_mac_waiters();
+        app.drop_stale_mac_waiters();
+        let told = told(&app, &ben.id);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].0, "bot");
+        assert!(told[0].1.contains("Mac"), "{told:?}");
     }
 
     #[test]

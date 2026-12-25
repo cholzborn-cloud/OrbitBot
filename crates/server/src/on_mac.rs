@@ -236,25 +236,34 @@ const REFUSED: [&str; 4] = ["error -54", "(-600)", "(-1743)", "(-10004)"];
 
 const HOW_TO_ASK: &str = "\n[OrbitBot] Der Mac hat einen Teil davon nicht zugelassen. Programme oder Links öffnen (`open`), andere Programme steuern (`osascript`, `shortcuts`, `launchctl`) und Dateien ändern, die später von selbst laufen (etwa ~/.zshrc), geht nur mit dem Okay des Nutzers. Brauchst du das, schreib es direkt in den Befehl, nicht in ein Skript und nicht in eine Variable, z. B.: botctl mac run 'open -a Preview ~/Desktop/a.pdf'. Dann bekommt der Nutzer eine Karte. Stand es schon so da, schützt macOS die Datei selbst. Such keinen anderen Weg.\n";
 
+/// What macOS itself says when the user has not let OrbitBot control an app.
+const NOT_ALLOWED: [&str; 2] = ["(-1743)", "not authorized to send apple events"];
+
+const HOW_TO_ALLOW: &str = "\n[OrbitBot] macOS lässt OrbitBot diese App nicht steuern. Das ändert nur der Nutzer: in der OrbitBot-App auf dem Mac in den Einstellungen unter „Mac-Freigaben“ bei „Automation“ auf „Systemeinstellungen öffnen“, dort unter OrbitBot die App einschalten. Kalender, Kontakte und Erinnerungen haben daneben eigene Zeilen. Sag ihm diesen Weg in einem Satz und such keinen anderen.\n";
+
 /// Adds to the answer of a confined command (`confined`, set by the bridge) how the Orbi gets the user's
-/// card, when it was the sandbox that said no.
+/// card, when it was the sandbox that said no. When macOS itself said no to any other command: where the
+/// user allows it.
 pub fn explain_refusal(result: &mut serde_json::Value) {
     let confined = result
         .as_object_mut()
-        .and_then(|result| result.remove("confined"));
-    if confined != Some(true.into()) {
-        return;
-    }
+        .and_then(|result| result.remove("confined"))
+        == Some(true.into());
+    let (signs, hint): (&[&str], _) = if confined {
+        (&REFUSED, HOW_TO_ASK)
+    } else {
+        (&NOT_ALLOWED, HOW_TO_ALLOW)
+    };
     // `2>&1` puts the errors into the output. A command that went well may just print such a number.
     let failed = result["exitCode"] != 0;
     let said = |stream: &str| {
         let text = result[stream].as_str().unwrap_or_default().to_lowercase();
-        (failed || stream == "stderr") && REFUSED.iter().any(|code| text.contains(code))
-            || failed && text.contains("operation not permitted")
+        (failed || stream == "stderr") && signs.iter().any(|code| text.contains(code))
+            || confined && failed && text.contains("operation not permitted")
     };
     if said("stderr") || said("stdout") {
         let stderr = result["stderr"].as_str().unwrap_or_default();
-        result["stderr"] = format!("{stderr}{HOW_TO_ASK}").into();
+        result["stderr"] = format!("{stderr}{hint}").into();
     }
 }
 
@@ -891,6 +900,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Two shops, two pay cards. The link opens the shop before the server is asked, and the user's
+    /// browser keeps both pages: refusing the second one would only leave it without "Erledigt".
+    #[tokio::test(flavor = "multi_thread")]
+    async fn on_a_mac_two_shops_can_be_paid_side_by_side() {
+        use crate::shop::pay_b;
+        let (app, dir, _) = mac_app();
+        address(&app);
+        let (bot, first) = ordered(&app).await;
+        let wish = serde_json::json!({
+            "checkoutUrl": "https://other.example/tee",
+            "items": [{"name": "Tee", "qty": 1}],
+            "totalCents": 1290, "idemKey": "b"
+        });
+        let reply = crate::shop::order::create(&app, &bot, &wish).await.unwrap();
+        let click = serde_json::json!({"totalCents": 1290, "self": true});
+        for id in [&*first, reply["orderId"].as_str().unwrap()] {
+            pay_b::pay(&app, id, &click).await.unwrap();
+            assert_eq!(app.db.order(id).unwrap().status, "paying");
+            assert_eq!(card(&app, &bot, "handoff").unwrap()["orderId"], id);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn gerade_nicht_on_a_mac_ends_the_order() {
         use crate::shop::{pay_a, pay_b};
@@ -1364,6 +1396,30 @@ mod tests {
             assert_eq!(cards == 1, opens, "{path}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_app_macos_keeps_closed_is_explained_with_the_way_to_open_it() {
+        let after = |exit: i32, stderr: &str| {
+            let mut answer = serde_json::json!({"exitCode": exit, "stdout": "", "stderr": stderr});
+            explain_refusal(&mut answer);
+            answer["stderr"].as_str().unwrap().to_owned()
+        };
+        for refused in [
+            "execution error: Not authorized to send Apple events to Calendar. (-1743)",
+            "execution error: Keine Berechtigung, um Apple-Events an „Kalender“ zu senden. (-1743)",
+        ] {
+            let told = after(1, refused);
+            assert!(told.starts_with(refused), "{told}");
+            assert!(told.contains("Mac-Freigaben"), "{told}");
+            assert!(!told.contains("eine Karte"), "no card helps here: {told}");
+        }
+        for other in [
+            "zsh: operation not permitted: /x",
+            "HTTP 401 not authorized",
+        ] {
+            assert_eq!(after(1, other), other);
+        }
     }
 
     #[test]

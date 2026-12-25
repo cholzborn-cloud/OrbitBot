@@ -120,7 +120,7 @@ impl App {
                 "The computer I work on could not be set up. Click “Try again” to start the setup again. I answer you once it is ready.",
             )
         };
-        self.say_error(&msg.bot_id, text, "retry", msg.id);
+        self.say_error(&msg.bot_id, text, "retry", msg.id, "");
         if group.is_some() {
             let text = self.tr(crate::group::FAILED, crate::group::FAILED_EN);
             self.post(&msg.bot_id, group, text);

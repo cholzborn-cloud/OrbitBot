@@ -1,4 +1,4 @@
-import { api, botById, can, groupById, hasNative, nav, onThisMac, selectChat, store } from './core/app.js';
+import { api, botById, can, groupById, hasNative, nav, onThisMac, selectChat, store, toast } from './core/app.js';
 import { esc, reducedMotion, ms } from './core/ui.js';
 import { svg } from './core/icons.js';
 import { serverText, t } from './core/i18n.js';
@@ -34,7 +34,7 @@ const SETTINGS = [
   ['Composio', 'providers', 'composio', 'plug', 'Schlüssel API Plugins Apps'],
   [t('Nutzung und Kosten', 'Usage and costs'), 'usage', 'usage', 'gauge', 'Verbrauch Token Usage cost'],
   [t('Pro Programm', 'Per program'), 'usage', 'limits', 'chart', 'Limits Anbieter Kontingent Grenzen'],
-  ...(hasNative() ? [[t('Mac-Freigaben', 'Mac permissions'), 'workspace', 'mac-access', 'lock', 'Bildschirm Bedienungshilfen Mikrofon Mitteilungen Festplattenvollzugriff permissions']] : []),
+  ...(hasNative() ? [[t('Mac-Freigaben', 'Mac permissions'), 'workspace', 'mac-access', 'lock', 'Bildschirm Bedienungshilfen Mikrofon Mitteilungen Festplattenvollzugriff Kalender Kontakte Erinnerung Automation permissions calendar contacts reminders']] : []),
   [t('Diktieren', 'Dictation'), 'workspace', 'speech', 'mic', 'Spracheingabe Mikrofon Sprechen Transkription Voice input'],
   [t('Freigaben', 'Approvals'), 'security', 'mode', 'shield', 'Nachfragen Auto Alles erlauben Standard Modus Stufe Erlaubnisse Security ask allow everything default mode'],
   [t('Ausnahmen: hier immer fragen', 'Exceptions: always ask here'), 'security', 'rules', 'shield', 'Regeln Vorher fragen bei Freigaben rules ask first approvals'],
@@ -59,6 +59,9 @@ let messageHits = null;
 let searchError = false;
 let searchSequence = 0;
 let searchTimer;
+// How many messages are asked for: "Mehr anzeigen" raises it, up to what the server gives.
+const FIRST_HITS = 12, MORE_HITS = 40, MOST_HITS = 100;
+let hitLimit = FIRST_HITS, moreHits = false;
 let routines = [];
 let librarySequence = 0;
 
@@ -104,7 +107,10 @@ function buildRows() {
     const matches = candidates().filter(candidate => candidate.type === type && (hasQuery || type === 'orbi' || type === 'group')).map(candidate => ({ candidate, result: score(candidate, query) })).filter(item => item.result).sort((a, b) => b.result.points - a.result.points || (type === 'area' ? 0 : a.candidate.title.localeCompare(b.candidate.title))).slice(0, hasQuery ? LIMIT[type] : undefined);
     if (matches.length) grouped.push({ type, items: matches.map(item => ({ ...item.candidate, marks: item.result.marks, line: item.result.line })) });
   }
-  if (hasQuery && messageHits?.length) grouped.push({ type: 'message', items: messageHits });
+  if (hasQuery && messageHits?.length) {
+    const more = moreHits && hitLimit < MOST_HITS ? [{ id: 'more-messages', type: 'message', more: true, icon: 'chevd', title: t('Mehr Nachrichten anzeigen', 'Show more messages'), subtitle: '', hit: {}, action: { type: 'more' } }] : [];
+    grouped.push({ type: 'message', items: [...messageHits, ...more] });
+  }
   return grouped;
 }
 
@@ -113,7 +119,7 @@ function figure(item) {
   if (item.bot && item.type === 'orbi') return `<span class="search-symbol search-orbi">${orbOf(item.bot, 54)}</span>`;
   if (item.bot) return `<span class="search-symbol">${orbOf(item.bot, 40)}</span>`;
   if (item.group) return stack(item.group);
-  if (item.type === 'message') {
+  if (item.type === 'message' && !item.more) {
     const bot = item.hit.chatType === 'bot' ? botById(item.hit.chatId) : null;
     const group = item.hit.chatType === 'group' ? groupById(item.hit.chatId) : null;
     return bot ? `<span class="search-symbol">${orbOf(bot, 48)}</span>` : group ? `<span class="search-symbol">${groupFigure(48, group)}</span>` : `<span class="search-symbol icon">${svg('users', 20)}</span>`;
@@ -130,26 +136,27 @@ function render() {
   const grouped = buildRows();
   rows = grouped.flatMap(group => group.items);
   command.setGroups(grouped.map(group => ({
-    id: group.type, heading: GROUPS[group.type],
+    id: group.type, heading: group.type === 'message' && moreHits && hitLimit >= MOST_HITS ? t(`Nachrichten (die neuesten ${MOST_HITS})`, `Messages (the newest ${MOST_HITS})`) : GROUPS[group.type],
     items: group.items.map(item => {
       const title = item.type === 'message' ? esc(item.title) : marked(item.title, item.marks || []);
       const line = item.line || { text: item.subtitle || '', marks: [] };
       const number = shortcutOf(item), unread = item.bot && item.type === 'orbi' && item.bot.unread;
       const tail = `${unread ? `<span class="search-dot" role="img" aria-label="${t('Ungelesen', 'Unread')}"></span>` : ''}${number >= 0 ? `<kbd class="search-key">${MOD}${number + 1}</kbd>` : ''}<span class="search-enter" aria-hidden="true">↵</span>`;
-      return { id: item.id, candidate: item, textValue: `${item.title} ${line.text}`, html: `<span class="search-hit">${figure(item)}<span class="search-hit-copy"><b>${title}</b>${line.text ? `<small>${marked(line.text, line.marks)}</small>` : ''}</span>${tail}</span>` };
+      return { id: item.id, candidate: item, keepOpen: !!item.more, textValue: `${item.title} ${line.text}`, html: `<span class="search-hit">${figure(item)}<span class="search-hit-copy"><b>${title}</b>${line.text ? `<small>${marked(line.text, line.marks)}</small>` : ''}</span>${tail}</span>` };
     }),
   })));
   mountAll(results);
 }
 
-async function searchMessages(text) {
+async function searchMessages(text, limit = FIRST_HITS) {
   const sequence = ++searchSequence;
-  messageHits = null;
+  if (limit === FIRST_HITS) messageHits = null; // more of the same words: the shown ones stay until the longer list is here
   searchError = false;
   if (text.trim().length < 2) { render(); return; }
   try {
-    const response = await api(`search?q=${encodeURIComponent(text.trim())}&limit=12`, 'GET', undefined, true);
+    const response = await api(`search?q=${encodeURIComponent(text.trim())}&limit=${limit}`, 'GET', undefined, true);
     if (sequence !== searchSequence || query !== text) return;
+    hitLimit = limit; moreHits = response.hits.length >= limit;
     messageHits = response.hits.filter(hit => hit.message && !HIDDEN_ROLES.has(hit.message.role) && !hit.message.cardAnswer).map(hit => {
       const chat = hit.chatType === 'bot' ? botById(hit.chatId) : groupById(hit.chatId);
       const message = hit.message;
@@ -163,19 +170,21 @@ async function searchMessages(text) {
       return { id: `message:${message.id}`, type: 'message', title: chat?.name || t('Nachricht', 'Message'), subtitle: line.text, line, hit, action: { type: 'message', hit } };
     });
   } catch {
-    if (sequence === searchSequence) { messageHits = []; searchError = true; }
+    if (sequence !== searchSequence) return;
+    if (messageHits?.length) toast(t('Die Suche ist gerade nicht erreichbar.', 'Search is not available right now.'), true); // the shown ones stay
+    else { messageHits = []; searchError = true; }
   }
   render();
 }
 
 async function loadLibrary() {
   const sequence = ++librarySequence;
-  try {
-    const lists = await Promise.all(store.get().bots.map(bot => api(`bots/${bot.id}/routines`, 'GET', undefined, true)));
-    if (sequence !== librarySequence) return;
-    routines = lists.flat();
-    if (root?.classList.contains('open')) render();
-  } catch {}
+  const bots = store.get().bots;
+  const lists = await Promise.allSettled(bots.map(bot => api(`bots/${bot.id}/routines`, 'GET', undefined, true)));
+  if (sequence !== librarySequence) return;
+  // One Orbi whose list fails keeps what was known of it; the others show theirs.
+  routines = lists.flatMap((list, index) => list.status === 'fulfilled' ? list.value : routines.filter(routine => routine.botId === bots[index].id));
+  if (root?.classList.contains('open')) render();
 }
 
 export function openSearch() {
@@ -215,10 +224,14 @@ async function pickModelOfChat() {
   requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector('#chatModel')?.click()));
 }
 
+/** The settings cover the whole window: a chat chosen here would open unseen behind them. */
+const uncoverChat = () => window.dispatchEvent(new CustomEvent('orbit:close-settings'));
+
 async function choose(item) {
   if (!item) return;
   const action = item.action;
   closeSearch(async () => {
+    if (['chat', 'message', 'panel', 'model', 'new-bot', 'new-group', 'sidebar'].includes(action.type)) uncoverChat();
     if (action.type === 'chat') await selectChat(action.chatType, action.id);
     else if (action.type === 'message') await focusMessage(action.hit);
     else if (action.type === 'panel') { await selectChat('bot', action.id); nav.setPanel(action.panel); }
@@ -244,7 +257,7 @@ function build() {
     placeholder: t('Orbis, Chats, Einstellungen …', 'Search Orbis, chats, settings …'),
     footer: `<span><kbd>↑</kbd><kbd>↓</kbd> ${t('Navigieren', 'Navigate')}</span><span><kbd>↵</kbd> ${t('Öffnen', 'Open')}</span><span><kbd>Esc</kbd> ${t('Schließen', 'Close')}</span>`,
     empty: () => searchError ? t('Die Suche ist gerade nicht erreichbar.', 'Search is not available right now.') : query.trim().length >= 2 && messageHits === null ? t('Suche läuft …', 'Searching …') : t('Keine Treffer. Versuche einen anderen Suchbegriff.', 'No results. Try a different search term.'),
-    onAction: (_id, item) => choose(item?.candidate),
+    onAction: (_id, item) => item?.candidate?.more ? searchMessages(query, Math.min(MOST_HITS, hitLimit + MORE_HITS)) : choose(item?.candidate),
     onOpenChange: open => { root?.classList.toggle('open', open); root?.setAttribute('aria-hidden', String(!open)); },
     onInputChange: value => {
       query = value;
@@ -273,7 +286,9 @@ document.addEventListener('click', event => {
 
 async function openChatNumber(number) {
   const target = shortcuts()[number - 1];
-  if (target) await selectChat(target.type, target.id);
+  if (!target) return;
+  uncoverChat();
+  await selectChat(target.type, target.id);
 }
 
 document.addEventListener('keydown', event => {

@@ -9,7 +9,8 @@ This page says what stays with you, what leaves your machine, and who gets it.
 
 Everything OrbitBot stores is in one folder, `/opt/orbitbot/data` on a server set up by the installer. With **On this Mac** the
 same folder is inside the private VM on your Mac. When OrbitBot runs directly on the Mac, everything is in `.orbitbot-mac`
-in your home folder: the data in `data`, copies of the database in `backup` and the log in `server.log`.
+in your home folder: the data in `data`, copies of the database in `backup` and the log in `server.log`. On a server and in the
+VM these copies are in `/opt/orbitbot/backup`.
 
 - **Chats and work:** messages, groups, routines, approvals and orders.
 - **Mails that can start a routine:** the list of mails a routine has seen (sender, subject and a short excerpt) is deleted
@@ -27,6 +28,9 @@ in your home folder: the data in `data`, copies of the database in `backup` and 
   to you is a normal chat message.
 - **Your Orbis:** their memory, files and browser profiles, and your own notes about yourself.
 - **Files** you attach or they send.
+- **What you show an Orbi on the live screen** ("Teach"): page addresses and screenshots, until you decide about the skill, at
+  most 7 days.
+- **Session files** in which the AI programs keep a conversation to go on with it, and a **work log** of what an Orbi did.
 - **Sign-ins** of your AI programs.
 - **The vault:** passwords, API keys, cards and addresses, encrypted. The key lies next to it on the same server. So the vault
   protects a copied database, not a server that someone else controls.
@@ -35,8 +39,17 @@ Chats and files are not encrypted by OrbitBot. Whoever is administrator of the s
 the Mac, that is you, every administrator of the Mac and every program that runs in your account. The Orbis cannot open
 each other's files.
 
-**Clear chat** removes the messages of one chat; the Orbi's memory and files stay. Deleting an Orbi removes its own chat,
-memory and files. Files you sent to a group lie in the folder of one member: when that Orbi is deleted, the next member
+**Clear chat** removes from one chat: its messages, the session files in which the AI programs keep this conversation, its
+work log and its decided approvals. What stays: the Orbi's memory and files, open approvals and all orders and purchase
+permissions with their cards while they are open, what routines with a model of their own and work for other Orbis keep in
+sessions of their own, work log entries and approvals from before version 0.5.12 or without a chat, and session files the
+chat had stopped using before version 0.5.12. Clearing a group
+leaves the approval cards its members showed in their own chats. A program may still name the conversation in an index of
+its own. If your Orbis work on a computer over SSH, the session files there stay: the programs share them with your own.
+Deleting a group removes the same as clearing it.
+
+Deleting an Orbi removes its own chat, memory, files, session files, work log and approvals, and what you showed it on the
+live screen. Files you sent to a group lie in the folder of one member: when that Orbi is deleted, the next member
 takes them over, and deleting only the group does not remove them. What stays in the database: the titles, steps and closing
 report of its bigger tasks, and what it and another Orbi handed over to each other. The same goes for the tasks of a deleted
 group. The [uninstaller](docs/install.md#uninstall) removes the whole folder. Backups you made stay.
@@ -45,9 +58,15 @@ Directly on the Mac, OrbitBot copies its database before a new version starts fo
 copies in `.orbitbot-mac/backup`. What you delete stays in them until newer copies replace them; you can delete these files
 yourself. **Remove OrbitBot** deletes them too.
 
+On a server and in the VM, every update does the same: the newest three copies are in `/opt/orbitbot/backup`, which only the
+administrator can read. After an update that failed, the database of the new version also stays as `failed-update.sqlite` in the
+data folder until an update works. The uninstaller deletes all of them.
+
 ## What stays on your Mac
 
-The Mac app keeps its settings, its SSH key and copies of files you opened (for 7 days). It reads the login key of your server
+The Mac app keeps its settings, its SSH key and copies of files you opened (for 7 days; a copy you changed stays until you
+delete it or remove OrbitBot). The app and your browser keep drafts and messages that could not be sent, until you send or
+clear them. It reads the login key of your server
 each time; only a key you typed in yourself is kept, in the macOS keychain.
 
 While the app is connected, your Orbis can run commands and use files on that Mac. What they read there goes the same way as

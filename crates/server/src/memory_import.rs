@@ -183,17 +183,31 @@ pub fn split_known(lines: Vec<String>, user_md: &str) -> (Vec<String>, Vec<Strin
         .partition(|line| !have.contains(&normal(line)))
 }
 
-/// `USER.md` with the new facts appended as bullets.
+/// The section for imported facts in a `USER.md` that has sections of its own.
+const IMPORTED: &str = "## Importiert";
+
+/// `USER.md` with the new facts appended as bullets. Below the title it may have sections
+/// ("## Allergien"): then the facts get their own one, so none stands under a foreign heading.
 fn appended(user_md: &str, added: &[String]) -> String {
-    let mut text = user_md.to_string();
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+    let mut lines: Vec<String> = user_md.lines().map(String::from).collect();
+    let heading = |line: &String| line.starts_with('#');
+    let mut at = lines.len();
+    if let Some(section) = lines.iter().position(|line| line.trim_end() == IMPORTED) {
+        let end = lines[section + 1..].iter().position(heading);
+        at = end.map_or(lines.len(), |end| section + 1 + end);
+        while at > section + 1 && lines[at - 1].trim().is_empty() {
+            at -= 1;
+        }
+    } else if lines.iter().any(|line| line.starts_with("##")) {
+        if lines.last().is_some_and(|line| !line.trim().is_empty()) {
+            lines.push(String::new());
+        }
+        lines.push(IMPORTED.into());
+        at = lines.len();
     }
-    for line in added {
-        text.push_str("- ");
-        text.push_str(line);
-        text.push('\n');
-    }
+    lines.splice(at..at, added.iter().map(|line| format!("- {line}")));
+    let mut text = lines.join("\n");
+    text.push('\n');
     text
 }
 
@@ -307,6 +321,25 @@ mod tests {
         assert_eq!(
             appended("# A\n- x", &new),
             "# A\n- x\n- Fliegt lieber früh\n"
+        );
+    }
+
+    #[test]
+    fn imported_facts_never_land_under_a_foreign_heading() {
+        let new = ["Trinkt Tee".to_string()];
+        let sections = "# A\n\n## Allergien\n- Erdnüsse\n";
+        let once = appended(sections, &new);
+        assert_eq!(
+            once,
+            "# A\n\n## Allergien\n- Erdnüsse\n\n## Importiert\n- Trinkt Tee\n"
+        );
+        // The next import goes into the same section, also when others came behind it.
+        assert_eq!(
+            appended(&format!("{once}\n## Mag\n- Eis\n"), &["Mag Fado".into()]),
+            format!(
+                "{}- Mag Fado\n\n## Mag\n- Eis\n",
+                "# A\n\n## Allergien\n- Erdnüsse\n\n## Importiert\n- Trinkt Tee\n"
+            )
         );
     }
 

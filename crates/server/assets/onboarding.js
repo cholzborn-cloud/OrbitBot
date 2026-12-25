@@ -14,7 +14,8 @@ import { serverText, t } from './core/i18n.js';
 import { bindFirstSignIn, mountComposio, mountPrograms } from './providers.js';
 import { O, mount, orb } from './core/orbi.js';
 import { onMissions } from './core/missions.js';
-import { cardNoticeBody, noticeFor } from './core/mission-notice.js';
+import { cardNoticeBody, waitsForUser, noticeFor } from './core/mission-notice.js';
+import { plainPreview } from './core/markdown.js';
 
 const NATIVE = hasNative(); // the Mac app
 const native = nativeInvoke;
@@ -1371,37 +1372,68 @@ async function maybeStart(state) {
 
 function initNotifications() {
   if (!NATIVE) return;
-  let prefs = null;
+  // Read from the store every time: it follows a change on another device, also one made while the stream was down.
+  const settings = () => store.get().appSettings?.notifications;
+  // A message from well before this page was opened is here again because something on it changed (its steps, an
+  // answered card), not because it is new. What came while the Mac slept is younger than the page. The margin covers
+  // a Mac clock that differs from the server's, and an answer that was still being written when the page opened.
+  const since = Date.now() - 10 * 60_000;
   const reported = new Set();
-  api('settings', 'GET', undefined, true).then(settings => { prefs = settings.notifications; }).catch(() => {});
   const name = id => botById(id)?.name || 'OrbitBot';
-  const short = text => String(text || '').replace(/\s+/g, ' ').trim();
-  onServerEvent(event => {
-    if (event.type === 'settings') { prefs = event.settings?.notifications || prefs; return; }
-    if (!prefs?.enabled || (document.hasFocus() && !document.hidden)) return;
-    let notification = null;
-    if (event.type === 'message' && event.message?.role === 'bot' && !reported.has(event.message.id)) {
-      const message = event.message, card = message.card;
-      const openTile = card && ['question', 'handoff', 'approval', 'batch', 'draft', 'secureForm'].includes(card.kind) && card.picked == null && card.answer == null && !card.skipped && !card.confirmed && (!card.status || ['pending', 'draft'].includes(card.status));
-      if (openTile ? prefs.approval : prefs.direct) {
-        notification = { title: name(message.botId), body: openTile ? cardNoticeBody(card) : short(serverText(message.text)) };
-        reported.add(message.id);
-        if (reported.size > 500) reported.delete(reported.values().next().value);
-      }
-    } else if (event.type === 'groupMessage' && event.message?.sender && prefs.group && !reported.has(event.message.id)) {
-      const group = groupById(event.message.groupId);
-      notification = { title: group ? `${name(event.message.sender)} in ${group.name}` : name(event.message.sender), body: short(serverText(event.message.text)) };
-      reported.add(event.message.id);
-      if (reported.size > 500) reported.delete(reported.values().next().value);
+  const plain = text => plainPreview(serverText(text));
+  // Direct and group messages are numbered apart; a card that waits is noted apart from the words.
+  const note = key => {
+    reported.add(key);
+    if (reported.size > 500) reported.delete(reported.values().next().value);
+  };
+  // A finished Auftrag and the Orbi's answer about it are one piece of news. While the owner of a direct chat still
+  // works, the Auftrag notice waits for the end of its turn and is dropped when the Orbi said it in words.
+  const spoke = new Set(), held = new Map(), busy = new Set();
+  store.subscribe(state => queueMicrotask(() => { // after the listeners below saw the event that changed the state
+    for (const bot of state.bots || []) {
+      if (bot.working) { busy.add(bot.id); continue; }
+      if (!busy.delete(bot.id)) continue;
+      // The turn is over: what it said counts for this turn only.
+      const notice = held.get(bot.id), said = spoke.delete(bot.id);
+      held.delete(bot.id);
+      if (notice && !said && settings()?.enabled && !(document.hasFocus() && !document.hidden)) native('notify', notice).catch(() => {});
     }
-    if (notification?.body) native('notify', notification).catch(() => {});
+  }));
+  onServerEvent(event => {
+    const group = event.type === 'groupMessage', message = event.message;
+    if ((!group && event.type !== 'message') || !message || message.at < since) return;
+    if (message.msgKind === 'interim') return; // still at work; the answer it may become has the same number and is announced then
+    // Not how a group shares out its work (as the sound does), and nothing the user wrote.
+    if (group ? !message.sender || message.kind || ['route', 'member'].includes(message.msgKind) : message.role !== 'bot') return;
+    const waits = !group && waitsForUser(message.card);
+    const id = `${group ? 'group' : 'bot'}:${message.id}`, key = waits ? `ask:${id}` : id;
+    if (reported.has(key) || reported.has(`ask:${id}`) && !waits) return;
+    const body = waits ? plainPreview(cardNoticeBody(message.card)) : plain(message.text) || (message.attachments || []).map(file => file.name).join(', ');
+    if (body && !group && !waits) spoke.add(message.botId); // said, whether it is announced or read right here
+    // Read right here (window in front) or switched off: the same message sent again is no news later either.
+    if (body) note(key);
+    const prefs = settings();
+    if (!body || !prefs?.enabled || (document.hasFocus() && !document.hidden) || !(group ? prefs.group : waits ? prefs.approval : prefs.direct)) return;
+    const chat = group && groupById(message.groupId);
+    const title = !group ? name(message.botId) : chat ? `${name(message.sender)} in ${chat.name}` : name(message.sender);
+    native('notify', { title, body, chat: group ? `group:${message.groupId}` : `bot:${message.botId}` }).catch(() => {});
+  });
+  // A click on a notification: its chat, in front of settings and pages.
+  window.addEventListener('orbit:open-chat', event => {
+    const [, type, id] = String(event.detail?.chat || '').match(/^(bot|group):(.+)$/) || [];
+    if (!type || document.querySelector('.ob, .modal.open, dialog[open]')) return; // setup or another dialog is in front
+    window.dispatchEvent(new CustomEvent('orbit:close-settings'));
+    selectChat(type, id);
   });
   // Missions: only live events with a status change count (a fetch or a replay carries none).
   const announced = new Set();
   onMissions((view, changed, eventId) => {
     if (document.hasFocus() && !document.hidden) return;
-    const notification = noticeFor({ mission: view, changed, eventId }, prefs, announced, name);
-    if (notification) native('notify', notification).catch(() => {});
+    const notification = noticeFor({ mission: view, changed, eventId }, settings(), announced, name);
+    if (!notification) return;
+    const [kind, owner] = String(view.chatKey || '').split(':');
+    if (kind === 'bot' && botById(owner)?.working) held.set(owner, { ...notification, chat: view.chatKey });
+    else native('notify', { ...notification, chat: view.chatKey }).catch(() => {});
   });
 }
 

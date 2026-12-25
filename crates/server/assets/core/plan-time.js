@@ -17,6 +17,16 @@ function spokenTime(message) {
 // "abends", "am Abend", "heute Abend": the time is in the evening. A bare "Abend" is only what the task is about
 // ("die Mails von gestern Abend"), so the noun counts only bound to the time words "am", "heute", "jeden", "diesen", "morgen".
 const EVENING = /\b(abends|nachmittags|(?:am|heute|jeden|diesen|morgen)\s+(?:abend|nachmittag)|in the\s+(?:evening|afternoon)|this\s+(?:evening|afternoon)|tonight)\b/i;
+// "Jeden Freitagabend", "Sonntagnachmittag um", "every Friday evening": a day with its part counts after "jeden" or right
+// beside the time, never as what the task is about ("um 8 Uhr die Mails von Freitagabend", "was am Freitagabend lief").
+const DAY = '(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonnabend|sonntag)';
+const DAY_EN = '(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)';
+const DAY_EVENING = new RegExp(`\\b(?:jeden\\s+${DAY}(?:abend|nachmittag)|uhr\\s+(?:am|diesen)\\s+${DAY}(?:abend|nachmittag)|${DAY}(?:abend|nachmittag)s?(?=,?\\s+(?:um|gegen|ab|\\d))|(?:every|each)\\s+(?:${DAY_EN}\\s+)?(?:evening|afternoon)|at\\s+[\\d:]+\\s+on\\s+${DAY_EN}\\s+(?:evening|afternoon)|${DAY_EN}\\s+(?:evening|afternoon)s?(?=,?\\s+at\\b))\\b`, 'i');
+// "every night at 2" stays 02:00, "jede Nacht um 6 Uhr" 06:00
+const lateNight = (message, hour) => (hour >= 6 && /\b(?:every|each)\s+night\b/i.test(message)) || (hour >= 9 && /\bjede\s+nacht\b/i.test(message));
+/** "12 Uhr nachts", "nachts um 12", "jede Nacht um 12 Uhr": midnight, not noon. */
+const midnight = (message, clock) => /\b(?:jede nacht|heute nacht|(?:every|each) night|tonight)\b/i.test(message)
+  || /\bnachts\s+(?:um|gegen|ab)\s+$/i.test(message.slice(0, clock.index)) || /^\s*(?:uhr\s+)?(?:nachts|in der nacht|at night)\b/i.test(message.slice(clock.index + clock[0].length));
 
 /** "08:00" for "um 8 Uhr", "7 pm", "7:45", "8.30 Uhr", "halb 8"; "abends", "am Abend" or "in the evening" moves an hour under 12 to the afternoon. */
 export function planTime(message) {
@@ -29,6 +39,7 @@ export function planTime(message) {
   let hour = spoken ? spoken.hour : meridiem ? Number(clock[1]) % 12 + (/pm/i.test(meridiem) ? 12 : 0) : Number(clock[1]);
   // "halb 1" / "viertel vor 1" mean 12:30 / 12:45 at noon, unless the words say night.
   if (spoken && hour === 0 && !/\b(nachts|at night)\b/i.test(message)) hour = 12;
-  if (!meridiem && hour < 12 && EVENING.test(message)) hour += 12;
+  if (!spoken && !meridiem && hour === 12 && midnight(message, clock)) hour = 0;
+  else if (!meridiem && hour < 12 && (EVENING.test(message) || DAY_EVENING.test(message) || lateNight(message, hour))) hour += 12;
   return `${pad(hour)}:${spoken ? pad(spoken.minute) : clock[2] || '00'}`;
 }

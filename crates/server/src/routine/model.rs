@@ -91,9 +91,14 @@ impl Db {
     }
 }
 
-/// `model` of a request: `Some(None)` is the model of the Orbi. Without a program it is the one of
-/// the Orbi (`harness`).
-pub fn from_request(v: &Value, harness: &str) -> Result<Option<Option<OwnModel>>, String> {
+/// `model` of a request: `Some(None)` is the model of the Orbi. Without a program it is that of
+/// `old`, what the routine has so far, else of the Orbi (`harness`). For the same program `old` also
+/// fills in a model that is not named, and for the same model the effort.
+pub fn from_request(
+    v: &Value,
+    harness: &str,
+    old: Option<&OwnModel>,
+) -> Result<Option<Option<OwnModel>>, String> {
     let own = match v.get("model") {
         None => return Ok(None),
         Some(Value::Null) => return Ok(Some(None)),
@@ -107,11 +112,20 @@ pub fn from_request(v: &Value, harness: &str) -> Result<Option<Option<OwnModel>>
         }
         _ => Err(format!("model.{key} is not valid")),
     };
-    let harness = word("harness", 40)?.unwrap_or_else(|| harness.to_string());
+    let harness =
+        word("harness", 40)?.unwrap_or_else(|| old.map_or(harness, |old| &old.harness).to_string());
     if adapters::get(&harness).is_none() {
         return Err(format!("Unbekannter Harness \"{harness}\"."));
     }
-    let effort = word("effort", 20)?;
+    let old = old.filter(|old| old.harness == harness);
+    let model = match old {
+        Some(old) if own.get("model").is_none() => old.model.clone(),
+        _ => word("model", 100)?,
+    };
+    let effort = match old {
+        Some(old) if own.get("effort").is_none() && old.model == model => old.effort.clone(),
+        _ => word("effort", 20)?,
+    };
     if effort
         .as_ref()
         .is_some_and(|e| !e.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
@@ -120,7 +134,7 @@ pub fn from_request(v: &Value, harness: &str) -> Result<Option<Option<OwnModel>>
     }
     Ok(Some(Some(OwnModel {
         harness,
-        model: word("model", 100)?,
+        model,
         effort,
     })))
 }
@@ -352,7 +366,7 @@ mod tests {
 
     #[test]
     fn a_model_of_a_request_names_a_known_program() {
-        let own = |v: Value| from_request(&v, "claude");
+        let own = |v: Value| from_request(&v, "claude", None);
         assert_eq!(own(json!({})), Ok(None));
         assert_eq!(own(json!({"model": null})), Ok(Some(None)));
         let some = own(json!({"model": {"model": "haiku"}})).unwrap().unwrap();

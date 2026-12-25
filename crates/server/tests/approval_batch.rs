@@ -401,7 +401,7 @@ fn a_new_message_stop_and_clearing_leave_nothing_usable() {
     server.write_control("never", "");
     server.wait_idle(&a);
 
-    // "Chat leeren" takes the open card with it.
+    // "Chat leeren" takes the decided card, its items, the work log and the session with it.
     start(
         &server,
         &a,
@@ -411,11 +411,27 @@ fn a_new_message_stop_and_clearing_leave_nothing_usable() {
     let fourth = batch(&server, &a);
     allow(&server, fourth, &[1]);
     finish(&server, &a, "cleared", 1);
+    assert_eq!(item_status(&server, fourth), "allowed");
     server.wait_idle(&a);
     let r = server.delete(&format!("/api/bots/{a}/messages"));
     assert_eq!(r.status, 200, "{r:?}");
     // Right away: the next message would end the item on its own.
-    assert_eq!(item_status(&server, fourth), "ended");
+    let db = rusqlite::Connection::open(server.root.join("data/orbitbot.sqlite")).unwrap();
+    let count = |sql: &str| db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+    for table in ["approvals", "approval_items", "worklog"] {
+        assert_eq!(
+            count(&format!("SELECT count(*) FROM {table}")),
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(
+        count("SELECT count(*) FROM chat_sessions WHERE cleared = 0"),
+        0
+    );
+    // The stand-in shares this computer's home, so the files are not touched and the session waits.
+    assert!(count("SELECT count(*) FROM chat_sessions WHERE chat = 'direct'") > 0);
+    drop(db);
     start(&server, &a, "after", &[hook("rm -rf old/c")]);
     let (out, cards) = finish(&server, &a, "after", 1);
     assert_eq!((exits(&out), cards), (vec!["2"], 1), "{out:?}");

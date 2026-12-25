@@ -342,6 +342,9 @@ button.vt-kind { border: 0; background: transparent; font: inherit; cursor: var(
 .vt-kind > .st-text > b { font: var(--t-text-betont); }
 .vt-kinds { display: flex; width: 100%; box-sizing: border-box; }
 .vt-kinds > .segment__item { flex: 1 1 0; min-width: 0; padding-inline: 6px; }
+/* "Entfernen" beside the label of an optional field whose saved value is not shown. */
+.fld:has(> .vt-remove) { position: relative; }
+.fld > .vt-remove { position: absolute; top: -6px; inset-inline-end: -6px; }
 .vt-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
 .vt-pair-zip { grid-template-columns: 2fr 3fr; }
 @media (max-width: 560px) {

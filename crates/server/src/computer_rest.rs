@@ -173,7 +173,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::computer::Computer;
     use crate::runner::{test_app_on, test_dir};
@@ -182,7 +182,7 @@ mod tests {
 
     /// An app on a stand-in for Docker that writes down its calls. The container runs while the
     /// file `running` is there.
-    fn app() -> (Arc<App>, String, PathBuf) {
+    pub(crate) fn app() -> (Arc<App>, String, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let dir = test_dir();
         let docker = dir.join("docker");

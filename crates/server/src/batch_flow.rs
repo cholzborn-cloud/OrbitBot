@@ -322,7 +322,11 @@ impl App {
                 Risk::Free => String::new(),
             };
             self.db
-                .add_log(bot_id, &format!("Aus der Sammelkarte ausgeführt: {text}"))
+                .add_log(
+                    bot_id,
+                    self.chat_of_run(bot_id).as_deref(),
+                    &format!("Aus der Sammelkarte ausgeführt: {text}"),
+                )
                 .report("write a used batch item to the work log");
             self.refresh_batches(&[approval_id]);
         }
@@ -665,7 +669,7 @@ mod tests {
         // A new message ends items and keeps the refusal of its request.
         app.close_open_cards(&bot.id);
         assert!(app.must_ask(&bot.id, &risk));
-        app.close_all_cards(&bot.id);
+        app.end_batches_of_cleared(&bot.id);
         assert!(!app.must_ask(&bot.id, &risk));
     }
 

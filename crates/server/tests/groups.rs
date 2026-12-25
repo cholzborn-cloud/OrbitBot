@@ -730,3 +730,83 @@ fn a_failure_of_a_turn_with_several_messages_is_said_once() {
     t.settle();
     assert_eq!(texts(&t).len(), 1, "{:#?}", t.all());
 }
+
+/// The result written only as the closing text, after an announcement with `botctl say`, reaches
+/// the group; after a final or as the same sentence it is no second bubble.
+#[test]
+fn a_result_after_an_announcement_is_not_lost() {
+    let t = team();
+    let texts = |after: usize| -> Vec<String> {
+        let all = t.all();
+        let shown = bubbles(&all).into_iter().skip(after);
+        shown
+            .map(|m| m["text"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let result = "Der Zug fährt um 9:14 Uhr.";
+    let mut before = 0;
+    for (job, expected) in [
+        ("group-then", vec!["Ich schau nach.", result]),
+        ("group-then-final", vec!["Ich schau nach.", result]),
+        ("group-then-same", vec![result]),
+    ] {
+        t.say(&format!("@Worker {job}"));
+        wait_for("the answer", Duration::from_secs(20), || {
+            texts(before)
+                .iter()
+                .any(|text| text == result)
+                .then_some(())
+        });
+        t.settle();
+        let said = texts(before);
+        assert_eq!(said, expected, "{job}: {:#?}", t.all());
+        before += said.len();
+    }
+}
+
+/// Nobody answers, the one that must stays silent too: the next member is asked, then the user
+/// hears that there is no answer. An answer with the word for silence below it is an answer.
+#[test]
+fn a_silent_group_says_that_it_has_no_answer() {
+    let t = team();
+    t.say("@Worker group-mute");
+    let notice = |m: &Value| {
+        m["text"]
+            .as_str()
+            .unwrap()
+            .contains("niemand von uns eine Antwort")
+    };
+    wait_for("the notice", Duration::from_secs(20), || {
+        t.all().iter().any(notice).then_some(())
+    });
+    t.settle();
+    let all = t.all();
+    assert_eq!(bubbles(&all).len(), 1, "{all:#?}");
+    t.say("Was sagt ihr zu group-mute?");
+    wait_for("the second notice", Duration::from_secs(20), || {
+        (t.all().iter().filter(|m| notice(m)).count() == 2).then_some(())
+    });
+    t.settle();
+    assert_eq!(bubbles(&t.all()).len(), 2, "{:#?}", t.all());
+    let asked = t.server.control("group.musts");
+    let asked: Vec<&str> = asked.lines().collect();
+    assert_eq!(asked.len(), 3, "one by name, then two of three: {asked:?}");
+    assert_ne!(asked[1], asked[2], "{asked:?}");
+    t.server.write_control("group-mute-tail", "");
+    t.say("Und was sagt ihr jetzt zu group-mute?");
+    wait_row(&t.server, &t.g, "Der Zug fährt um 9:14 Uhr.");
+}
+
+/// Asked by name, the answer above the word for silence is the answer: nobody is asked again.
+#[test]
+fn an_answer_asked_by_name_survives_the_word_for_silence_below_it() {
+    let t = team();
+    t.say("@Worker group-tail");
+    wait_for("an answer", Duration::from_secs(20), || {
+        (!bubbles(&t.all()).is_empty()).then_some(())
+    });
+    t.settle();
+    let all = t.all();
+    let said: Vec<&Value> = bubbles(&all).iter().map(|m| &m["text"]).collect();
+    assert_eq!(said, ["Der Zug fährt um 9:14 Uhr."], "{all:#?}");
+}

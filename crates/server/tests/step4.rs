@@ -424,6 +424,10 @@ fn usage_records_each_run_and_sums_providers() {
     assert!(claude["costUsd"].as_f64().unwrap() > 0.0);
     assert!(claude["limit"].is_null());
 
+    // Only the sums, for the menu that shows one number.
+    let sums = server.get("/api/usage?runs=false").body;
+    assert!(sums.get("runs").is_none(), "{sums}");
+    assert_eq!(sums["providers"], usage["providers"]);
     let future = server.get("/api/usage?from=99999999999999").body;
     assert!(future["runs"].as_array().unwrap().is_empty());
 }

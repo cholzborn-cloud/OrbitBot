@@ -85,6 +85,13 @@ pub fn allowed(caller: Option<Caller>, command: &str) -> bool {
     }
 }
 
+/// Whether the page at `url` may run `command`. `last_port` is the one of the newest connection, also
+/// after it ended: the page that is still open may then leave for the setup page, and nothing else.
+pub fn may(url: &Url, tunnel_port: Option<u16>, last_port: Option<u16>, command: &str) -> bool {
+    allowed(caller(url, tunnel_port), command)
+        || (command == "change_server" && is_tunnel(url, last_port))
+}
+
 /// What the main window does with a requested navigation.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Navigation {
@@ -103,11 +110,15 @@ pub fn opens_outside(scheme: &str) -> bool {
         || crate::files::MAP_SCHEMES.contains(&scheme)
 }
 
-pub fn navigation(url: &Url, tunnel_port: Option<u16>) -> Navigation {
+/// `last_port` as in [`may`]: a reload while the connection is down stays on the page that is open,
+/// which tries again by itself.
+pub fn navigation(url: &Url, tunnel_port: Option<u16>, last_port: Option<u16>) -> Navigation {
     // Only about:blank among the special schemes: data:, blob: and other about: pages get no
     // app commands anyway, but must not replace the app's top-level page either.
     if caller(url, tunnel_port).is_some() || url.as_str() == "about:blank" {
         Navigation::Allow
+    } else if is_tunnel(url, last_port) {
+        Navigation::Deny
     } else if opens_outside(url.scheme()) {
         Navigation::Browser
     } else {
@@ -171,8 +182,30 @@ mod tests {
     }
 
     #[test]
+    fn the_page_of_a_lost_connection_stays_and_may_only_leave() {
+        let page = url("http://127.0.0.1:7420/#bot=1");
+        // The connection is gone, or came back on another port.
+        for now in [None, Some(7421)] {
+            assert!(may(&page, now, Some(7420), "change_server"));
+            for command in SERVER_COMMANDS.iter().chain(&LOCAL_ONLY_COMMANDS) {
+                if *command != "change_server" {
+                    assert!(!may(&page, now, Some(7420), command), "{command}");
+                }
+            }
+            // Neither a dead page in the browser nor a stranger on that port in the window.
+            assert_eq!(navigation(&page, now, Some(7420)), Navigation::Deny);
+        }
+        assert!(may(&page, Some(7420), Some(7420), "notify"));
+        assert_eq!(navigation(&page, Some(7420), Some(7420)), Navigation::Allow);
+        let other = url("http://127.0.0.1:8080/");
+        assert!(!may(&other, None, Some(7420), "change_server"));
+        assert_eq!(navigation(&other, None, Some(7420)), Navigation::Browser);
+    }
+
+    #[test]
     fn foreign_pages_open_in_the_browser() {
         let port = Some(7420);
+        let navigation = |url: &Url, port| navigation(url, port, port);
         assert_eq!(
             navigation(&url("http://127.0.0.1:7420/"), port),
             Navigation::Allow

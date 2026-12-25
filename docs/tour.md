@@ -50,7 +50,8 @@ The pictures above come from one session. The examples below show the interface 
 ## More ways to use Orbis
 
 - **Work as a team.** Chat with one Orbi or with a group of up to six. They ask each other for help and hand over work.
-- **Get things done.** They research, write code and files, and use a browser on their own Linux computer.
+- **Get things done.** They research, write code and files, and use a browser. On a server and in the VM each has its
+  own Linux computer.
 - **Use your apps.** Gmail, calendars and many more connect through [Composio](https://composio.dev), with an API key of
   your own there, or through your own MCP servers.
 - **Work without you.** Routines run on a schedule, from a webhook or when a mail arrives.

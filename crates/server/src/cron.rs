@@ -580,16 +580,25 @@ fn drop_stray_answers(tmp: &std::path::Path, age: std::time::Duration) {
 const TIDY_TMP: &str =
     "find \"$1\" -xdev -mindepth 1 -cmin +2880 '(' -type f -o -type d -empty ')' -delete";
 
-/// Once a day: copies of files that only passed through go after a week.
+/// Once a day: copies of files that only passed through go after a week, and rows nobody reads any more.
 fn drop_old_copies(app: &Arc<App>) {
     const KEY: &str = "old_copies_day";
     let today = chrono::Utc::now().date_naive().to_string();
     if app.db.meta(KEY).as_deref() != Some(&today) {
-        app.drop_old_copies();
-        // Walking the tile folder is file work: keep it off the async workers.
-        let data_dir = app.cfg.data_dir.clone();
-        tokio::task::spawn_blocking(move || crate::tiles::prune(&data_dir));
-        crate::teach::tidy(&app.cfg.data_dir, crate::teach::KEEP);
+        // Rows that otherwise only go at a start, which can be months away.
+        app.db.prune_steps(30);
+        app.db.prune_ui_steps().report("prune the steps on the Mac");
+        app.db
+            .prune_looks(crate::db::now() - 24 * 60 * 60 * 1000)
+            .report("prune old looks of routines");
+        // Walking through folders is file work: keep it off the async workers.
+        let files = app.clone();
+        tokio::task::spawn_blocking(move || {
+            files.drop_old_copies();
+            crate::tiles::prune(&files.cfg.data_dir);
+            crate::teach::tidy(&files.cfg.data_dir, crate::teach::KEEP);
+            files.delete_cleared_sessions_now();
+        });
         if app.pc.uses_containers() {
             let app = app.clone();
             tokio::task::spawn_blocking(move || {
@@ -698,7 +707,8 @@ fn refresh_programs(app: &Arc<App>) {
     }
     let now = crate::db::now();
     let pause = if missing { 5 } else { 60 };
-    if now - started < pause * 60_000 {
+    // Right after an update the installer still builds the same image. The hour does not start then.
+    if now - started < pause * 60_000 || app.setup_builds() {
         return;
     }
     STARTED.store(now, std::sync::atomic::Ordering::Relaxed);
@@ -794,6 +804,52 @@ mod tests {
         let app = crate::runner::test_app();
         assert!(!guarded(&app, |_| panic!("a database write failed")));
         assert!(guarded(&app, |_| {}), "the next tick runs normally");
+    }
+
+    /// Right after an update the installer still builds the same image: two builds at once load everything
+    /// twice, and the room may be enough for only one.
+    #[tokio::test]
+    async fn the_daily_refresh_waits_for_the_setup_of_the_server() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::runner::test_dir();
+        let docker = dir.join("docker");
+        std::fs::write(&docker, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pc = crate::computer::Computer::parse("docker", "/w".into(), Default::default(), 0)
+            .unwrap()
+            .with_docker_program(&docker.display().to_string());
+        let app = crate::runner::test_app_on(dir, pc);
+        app.db
+            .set_meta("settings", r#"{"setupDone":true}"#)
+            .unwrap();
+        assert!(app.setup_done());
+        app.db
+            .set_meta("program_refresh_day", "2000-01-01")
+            .unwrap();
+        let setup = |state: &str| {
+            let now = crate::db::now() / 1000;
+            let progress = serde_json::json!({"state":state,"updatedAt":now,"unit":true});
+            std::fs::write(app.cfg.data_dir.join("setup.json"), progress.to_string()).unwrap();
+        };
+        let started = || app.login_state("install").is_ok();
+        for state in ["running", "ready"] {
+            setup(state);
+            refresh_programs(&app);
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert!(!started(), "{state}");
+            assert!(app.install_harnesses().is_err(), "{state}: by hand");
+            assert!(app.install_speech().is_err(), "{state}: speech input");
+        }
+        // The hour until the next try does not count for one that never began.
+        setup("done");
+        refresh_programs(&app);
+        for _ in 0..100 {
+            if started() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("no refresh after the setup");
     }
 
     #[test]
@@ -1329,6 +1385,57 @@ mod tests {
         assert!(crate::change_routine(&app, &r.id, crate::By::User, Some(&off)).is_ok());
         assert_eq!(app.db.routine_runs(&r.id)[2].status, "stopped");
         assert!(!app.db.still_queued(message));
+    }
+
+    /// A server that runs for months must not wait for a restart to forget old steps and looks.
+    #[tokio::test]
+    async fn old_rows_go_every_day() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let look = serde_json::json!({"routineCheck": true});
+        app.db
+            .add_message(&bot.id, "event", "R", Some(&look), false, Some("done"))
+            .unwrap();
+        let count = |table: &str| -> i64 {
+            let sql = format!("SELECT COUNT(*) FROM {table}");
+            app.db.conn().query_row(&sql, [], |r| r.get(0)).unwrap()
+        };
+        let old = format!(
+            "UPDATE messages SET created_at = 1, card_answer = 1;
+             INSERT INTO turn_steps (bot_id, turn_id, position, label, started_at) VALUES ('{0}', 1, 1, 'x', 1);
+             INSERT INTO ui_batches (id, bot_id, turn_id, order_id, hash, steps, created_at) VALUES ('u', '{0}', 1, 1, 'h', 1, 1);
+             INSERT INTO ui_steps (batch_id, bot_id, turn_id, order_id, n, kind, state, started_at)
+               VALUES ('u', '{0}', 1, 1, 1, 'click', 'done', 1);",
+            bot.id
+        );
+        app.db.conn().execute_batch(&old).unwrap();
+        drop_old_copies(&app);
+        for table in ["messages", "turn_steps", "ui_batches", "ui_steps"] {
+            assert_eq!(count(table), 0, "{table}");
+        }
+    }
+
+    /// "Die Routine läuft danach nicht mehr": also not the run by hand or of a webhook that waits.
+    #[test]
+    fn a_deleted_routine_leaves_no_waiting_run() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        app.pause(&bot.id, true);
+        for trigger in ["manual", "webhook", "schedule"] {
+            let patch = crate::db::RoutinePatch {
+                cron: Some("0 8 * * *".into()),
+                ..Default::default()
+            };
+            let r = app.db.add_routine(&bot.id, "Post", "Los", patch).unwrap();
+            let run = fire(&app, &r, trigger, None).unwrap().unwrap();
+            // Switched off, only the clock's run ends: somebody asked for the others.
+            let off = serde_json::json!({"enabled": false});
+            assert!(crate::change_routine(&app, &r.id, crate::By::User, Some(&off)).is_ok());
+            assert_eq!(app.db.still_queued(run), trigger != "schedule", "{trigger}");
+            assert!(crate::change_routine(&app, &r.id, crate::By::User, None).is_ok());
+            assert!(!app.db.still_queued(run), "{trigger}");
+        }
     }
 
     #[test]

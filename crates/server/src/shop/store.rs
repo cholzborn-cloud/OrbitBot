@@ -414,6 +414,23 @@ impl Db {
             .unwrap_or_default()
     }
 
+    /// The chat cards of this kind (`payCard`, `handoff`) that belong to an order, however old they are.
+    pub fn order_cards(&self, order: &Order, kind: &str) -> Vec<crate::db::Message> {
+        let ids: Vec<i64> = {
+            let c = self.conn();
+            let Ok(mut s) = c.prepare(
+                "SELECT id FROM messages WHERE bot_id = ? AND json_extract(card, '$.kind') = ?
+                   AND json_extract(card, '$.orderId') = ? ORDER BY id",
+            ) else {
+                return Vec::new();
+            };
+            s.query_map(params![order.bot_id, kind, order.id], |r| r.get(0))
+                .map(|rows| rows.filter_map(Result::ok).collect())
+                .unwrap_or_default()
+        };
+        ids.into_iter().filter_map(|id| self.message(id)).collect()
+    }
+
     /// Orders in these states, any Orbi (the startup sweep and the expiry tick).
     pub fn orders_in(&self, states: &[&str]) -> Vec<Order> {
         let c = self.conn();
@@ -429,30 +446,55 @@ impl Db {
 
     /// The order of this Orbi the user is paying right now, unless `idem_key` is an order already there:
     /// asking again for that one only tells how it stands.
-    pub fn order_in_payment(&self, bot_id: &str, idem_key: &str) -> Option<Order> {
-        self.conn()
+    pub fn order_in_payment(&self, bot_id: &str, idem_key: &str) -> DbResult<Option<Order>> {
+        Ok(self
+            .conn()
             .query_row(
                 "SELECT * FROM orders WHERE bot_id = ?1 AND status IN ('paying', 'waiting_3ds')
                    AND NOT EXISTS (SELECT 1 FROM orders WHERE idem_key = ?2)",
                 params![bot_id, idem_key],
                 order_row,
             )
-            .optional()
-            .ok()
-            .flatten()
+            .optional()?)
     }
 
-    /// Orders still paying (or waiting for 3-D Secure) whose last event is older than `before`.
-    pub fn orders_paying_idle(&self, before: i64) -> Vec<Order> {
+    /// The order made with this idemKey. An error is not "none": a second purchase hangs on it.
+    pub fn order_by_key(&self, idem_key: &str) -> DbResult<Option<Order>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT * FROM orders WHERE idem_key = ?",
+                [idem_key],
+                order_row,
+            )
+            .optional()?)
+    }
+
+    /// Every order of this Orbi that waits for its pay card or is being paid. All of them share the
+    /// Orbi's one browser. An error is not "none": money hangs on it.
+    pub fn orders_open(&self, bot_id: &str) -> DbResult<Vec<Order>> {
+        let c = self.conn();
+        let mut s = c.prepare(
+            "SELECT * FROM orders WHERE bot_id = ?
+               AND status IN ('awaiting_approval', 'approved', 'paying', 'waiting_3ds') ORDER BY created_at",
+        )?;
+        let orders = s
+            .query_map([bot_id], order_row)?
+            .collect::<Result<_, _>>()?;
+        Ok(orders)
+    }
+
+    /// Orders in these states whose last event is older than `before`.
+    pub fn orders_idle(&self, states: &[&str], before: i64) -> Vec<Order> {
         let c = self.conn();
         let Ok(mut s) = c.prepare(
-            "SELECT * FROM orders o WHERE status IN ('paying', 'waiting_3ds')
+            "SELECT * FROM orders o WHERE status IN (SELECT value FROM json_each(?))
                AND COALESCE((SELECT MAX(at) FROM order_events e WHERE e.order_id = o.id), created_at) < ?
              ORDER BY created_at",
         ) else {
             return Vec::new();
         };
-        s.query_map([before], order_row)
+        s.query_map(params![json!(states).to_string(), before], order_row)
             .map(|rows| rows.filter_map(Result::ok).collect())
             .unwrap_or_default()
     }
@@ -545,6 +587,15 @@ impl Db {
             .is_ok_and(|rows| rows == 1)
     }
 
+    /// Names a parcel on its order. `true` when the order showed another one, or none.
+    pub fn order_tracking(&self, id: &str, carrier: &str, number: &str) -> DbResult<bool> {
+        Ok(self.conn().execute(
+            "UPDATE orders SET carrier = ?2, tracking = ?3
+             WHERE id = ?1 AND (carrier IS NOT ?2 OR tracking IS NOT ?3)",
+            params![id, carrier, number],
+        )? == 1)
+    }
+
     /// The user tapped "Fertig": a flag, no state change. `true` when the order is paying or waits for 3-D Secure.
     pub fn order_confirm(&self, id: &str) -> DbResult<bool> {
         let guard = self.conn();
@@ -561,6 +612,15 @@ impl Db {
         }
         tx.commit()?;
         Ok(rows == 1)
+    }
+
+    /// The bank still waits although the user tapped "Fertig": that tap no longer counts. `true` when
+    /// there was one.
+    pub fn order_unconfirm(&self, id: &str) -> DbResult<bool> {
+        Ok(self.conn().execute(
+            "UPDATE orders SET confirmed_by_user = 0 WHERE id = ? AND status = 'waiting_3ds' AND confirmed_by_user = 1",
+            [id],
+        )? == 1)
     }
 
     /// Records the Orbi's claim without moving the order (it only counts with the user's Fertig).

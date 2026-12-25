@@ -581,8 +581,24 @@ fn work_that_stands_still_is_an_occasion_until_it_moves() {
     let second = t.only(&at(4, 15, 0));
     assert_ne!(first.key, second.key);
     // Its open question is the occasion, not the job behind it.
-    t.question("Welcher Termin?", at(4, 9, 0).ms);
+    let asked = t.question("Welcher Termin?", at(4, 9, 0).ms);
     assert!(t.only(&at(4, 15, 0)).key.starts_with("card:"));
+    // An open approval is the occasion as well, not the job that waits for it.
+    t.sql("UPDATE messages SET card = NULL WHERE id = ?", [asked]);
+    t.app
+        .db
+        .add_approval(
+            &t.orbi.id,
+            "loeschen",
+            "x",
+            "Löscht alt",
+            None,
+            "user",
+            None,
+        )
+        .unwrap();
+    t.sql("UPDATE approvals SET created_at = ?", [at(4, 8, 0).ms]);
+    assert!(t.only(&at(4, 15, 0)).key.starts_with("approval:"));
 }
 
 #[test]
@@ -604,8 +620,9 @@ fn unfinished_notes_count_unless_the_user_went_on_or_stopped_it() {
     assert!(t.only(&at(3, 15, 0)).text.contains("„Belege vom Mai“"));
     t.app
         .db
-        .set_meta(&format!("stopped:{}", t.orbi.id), "1")
+        .set_meta(&format!("stopped:{}", t.orbi.id), "812,815")
         .unwrap();
+    assert!(t.app.was_stopped(&t.orbi.id));
     assert_eq!(
         t.app.was_stopped(&t.orbi.id),
         t.found(&at(3, 15, 0)).is_empty()

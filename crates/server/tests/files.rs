@@ -87,3 +87,48 @@ fn a_text_preview_can_ask_for_its_first_bytes() {
     assert_eq!(status, 206, "{head}");
     assert!(head.contains("content-range: bytes 0-99/5000"), "{head}");
 }
+
+/// "Nenn sie Rechnung-Mai.pdf und schick sie mir": the same content as the upload, so the server
+/// left the file out and posted "Hier ist sie" without it.
+#[test]
+fn a_renamed_upload_is_never_announced_without_the_file() {
+    let server = Server::start_ready(30);
+    let id = server.primary()["id"].as_str().unwrap().to_string();
+    let (status, _, made) = server.raw(
+        "POST",
+        &format!("/api/bots/{id}/attachments?name=scan.pdf"),
+        "application/pdf",
+        b"%PDF-1.4 Rechnung",
+    );
+    assert_eq!(status, 201);
+    let file: serde_json::Value = serde_json::from_slice(&made).unwrap();
+    server.write_control(
+        "rename.sh",
+        "printf '%s' '%PDF-1.4 Rechnung' > /tmp/orbitbot-$$-Rechnung-Mai.pdf\n\
+         botctl say --file /tmp/orbitbot-$$-Rechnung-Mai.pdf 'Hier ist sie'; echo \"exit $?\"\n\
+         botctl say --show --file /tmp/orbitbot-$$-Rechnung-Mai.pdf 'Hier ist sie wirklich'; echo \"exit $?\"\n\
+         rm -f /tmp/orbitbot-$$-Rechnung-Mai.pdf\n",
+    );
+    let sent = server.post(
+        &format!("/api/bots/{id}/messages"),
+        serde_json::json!({"text": "job:relayscript:rename:silent", "attachments": [file["id"]]}),
+    );
+    assert!(sent.status < 300, "{:?}", sent.body);
+    let out = server.wait_control(&format!("{id}.rename"));
+    server.wait_idle(&id);
+    assert!(out.contains("--show"), "{out}");
+    let said: Vec<_> = server
+        .messages(&id)
+        .into_iter()
+        .filter(|m| m["role"] == "bot" && m["text"].as_str().unwrap().starts_with("Hier ist sie"))
+        .collect();
+    assert_eq!(said.len(), 1, "{out}\n{said:?}");
+    let files = said[0]["attachments"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert!(
+        files[0]["name"]
+            .as_str()
+            .unwrap()
+            .ends_with("Rechnung-Mai.pdf")
+    );
+}

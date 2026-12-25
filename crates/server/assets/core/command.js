@@ -57,7 +57,7 @@ export function commandListHtml(groups, { query = '', filter = containsFilter, e
  * the caller filters in onInputChange and calls setGroups), inputValue (the query on every open),
  * defaultInputValue (the query on the first open only), empty (text or
  * (query) => html), label, hotkey ('mod+k' | null), closeOnAction (true), inline (render the
- * dialog in place, always open), onAction(id, item), onInputChange(value), onOpenChange(open),
+ * dialog in place, always open), onAction(id, item) (an item with `keepOpen` leaves it open), onInputChange(value), onOpenChange(open),
  * onFocusChange(item).
  * Returns { el, dialog, input, list, open(), close(), toggle(), isOpen(), setGroups(groups),
  * setInputValue(value), focusItem(id), destroy() }.
@@ -136,7 +136,7 @@ export function createCommand(options = {}) {
     if (!row || row.dataset.disabled === 'true') return;
     const item = itemOf(row);
     options.onAction?.(item?.id ?? row.dataset.key, item, event);
-    if (closeOnAction && !inline) close();
+    if (closeOnAction && !inline && !item?.keepOpen) close();
   }
 
   const onKey = event => {

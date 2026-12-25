@@ -191,9 +191,11 @@ const EXACT = {
   'Diese Anmeldung gibt es nicht mehr.': 'This sign-in no longer exists.',
   'Diese Anmeldung läuft nicht mehr.': 'This sign-in is no longer running.',
   'Der Code ist ungültig.': 'The code is not valid.',
+  'Diese Anmeldung nimmt keine Eingabe an.': 'This sign-in does not accept any input.',
   'Warte, bis Diktieren fertig installiert ist.': 'Wait until Dictation has finished installing.',
   'Diktieren wird gerade verwendet oder konnte nicht entfernt werden.': 'Dictation is in use right now or could not be removed.',
   'Die Installation hat nicht geklappt. Versuche es noch einmal.': 'The installation did not work. Please try again.',
+  'Die Einrichtung des Servers läuft noch und lädt das gerade. Versuche es danach noch einmal.': 'The setup of the server is still running and loads this right now. Try again when it is through.',
   'Dieses Geheimnis benutzt nur OrbitBot selbst. Nutze das Plugin statt des Schlüssels.': 'Only OrbitBot itself uses this secret. Use the plugin instead of the key.',
   'Dieser Name ist für Programm-Schlüssel reserviert und nicht für Befehle oder Geheimnisse gedacht': 'This name is reserved for program keys and is not meant for commands or secrets.',
   'Dieses Programm nimmt keinen Schlüssel an.': 'This program does not accept a key.',
@@ -301,6 +303,13 @@ const EXACT = {
   'Nicht bezahlt': 'Not paid',
   'Unklar, ob bezahlt': 'Unclear whether paid',
   'Der Orbi wartet noch': 'The Orbi is still waiting',
+  'Aufnahme abgebrochen': 'Recording lost',
+  'OrbitBot ist neu gestartet, die Aufnahme ist weg. Mach es bitte nochmal vor.': 'OrbitBot restarted and the recording is gone. Please show it once more.',
+  'Die Kasse ist noch offen': 'The checkout is still open',
+  'Stopp beendet nur die Arbeit, nicht das Bezahlen. Tippe auf der Karte im Chat auf Erledigt oder Gerade nicht, dann kann der Orbi weitermachen.': 'Stop ends only the work, not the payment. Tap Done or Not now on the card in the chat, then the Orbi can go on.',
+  'Das Bezahlen läuft noch': 'The payment is still running',
+  'Der Server hat schon auf Bezahlen geklickt, das lässt sich nicht mehr stoppen. Das Ergebnis steht gleich hier.': 'The server has already clicked Pay, that can no longer be stopped. The result shows here in a moment.',
+  'Du hast vor dem Bezahlen gestoppt. Es ist nichts bestellt und nichts bezahlt.': 'You stopped before the payment. Nothing was ordered and nothing was paid.',
   'In der Kasse steht vielleicht noch deine Karte. Tippe auf der Karte im Chat auf Erledigt oder Gerade nicht, dann macht er weiter.': 'Your card may still be in the checkout. Tap Done or Not now on the card in the chat, then the Orbi goes on.',
   'Die Bank oder der Shop will eine Bestätigung, oder die Seite war unklar. Bitte Bank oder Bestellmail prüfen. Es wird nichts noch einmal bestellt.': 'The bank or the shop wants a confirmation, or the page was unclear. Please check your bank or the order mail. Nothing is ordered again.',
   'Die Kasse blieb nach dem Klick stehen. Bitte Bank oder Bestellmail prüfen. Es wird nichts noch einmal bestellt.': 'The checkout stopped after the click. Please check your bank or the order mail. Nothing is ordered again.',
@@ -376,6 +385,7 @@ const SERVER_LINES = [
   [/^Das Programm „(.+)“ kenne ich nicht\. Wähl in den Einstellungen ein anderes\.$/, (_, name) => `I do not know the program “${name}”. Choose another one in Settings.`],
   [/^Die Anmeldung hat nicht geklappt \(([^\n]+)\)\. Versuch es gleich nochmal\.$/, (_, why) => `The sign-in did not work (${why}). Please try again in a moment.`],
   [/^Die Installation hat nicht geklappt \(([^\n]+)\)\. Versuch es gleich nochmal\.$/, (_, why) => `The installation did not work (${why}). Please try again in a moment.`],
+  [/^Für Diktieren ist nicht genug Platz auf dem Server\. Es braucht (\d+) GB\.$/, (_, gb) => `There is not enough space on the server for dictation. It needs ${gb} GB.`],
   [/^(.+?) ist noch nicht installiert\.$/, (_, name) => `${name} is not installed yet.`],
   [/^Okay, ich hab gestoppt\. (1|[1-9]\d*) wartende(?: Nachricht| Nachrichten) verworfen\.?$/, (_, n) => `Okay, I stopped. ${dropped(n)}.`],
   [/^Das hat länger als (\d+) Minuten gedauert, deshalb hab ich aufgehört\. Sag Bescheid, wenn ich weitermachen soll\.$/, (_, minutes) => `That took longer than ${minutes} minutes, so I stopped. Tell me if I should go on.`],
@@ -391,6 +401,8 @@ const SERVER_LINES = [
   [/^Eintrag „(.+)“ in 1Password$/, (_, title) => `Item “${title}” in 1Password`],
   [/^Skill „(.+)“\. Die alte Fassung geht verloren\.$/, (_, name) => `Skill “${name}”. The old version is lost.`], // learn_api.rs
   [/^Die Routine liest jetzt (\S+)\.$/, (_, email) => `The routine now reads ${email}.`],
+  [/^Verbunden ist eine andere Adresse\. Die Routine wartet, bis (\S+) wieder verbunden ist\.$/, (_, email) => `Another address is connected. The routine waits until ${email} is connected again.`],
+  [/^Im Chat von (.+) liegt eine Karte zum Verbinden\. Danach geht die Routine von selbst weiter\.$/, (_, name) => `The card to connect it is in the chat of ${name}. After that the routine goes on by itself.`],
   [/^(\S+) hat die Karte abgelehnt\. Nimm eine andere Karte in der neuen Bezahlkarte\.$/, (_, domain) => `${domain} declined the card. Use another card in the new pay card.`],
   [/^(\S+) hat die Zahlung abgelehnt\.$/, (_, domain) => `${domain} declined the payment.`],
   [/^(\S+) will eine Bestätigung \(zum Beispiel 3-D Secure\)\. Der Server kann das nicht; prüf die Bestellung selbst\.$/, (_, domain) => `${domain} wants a confirmation (for example 3-D Secure). The server cannot do that; please check the order yourself.`],
@@ -401,6 +413,7 @@ const SERVER_LINES = [
   [/^Die Routine „(.+)“ darf nicht mehr selbst kaufen\.$/, (_, name) => `The routine “${name}” may no longer buy on its own.`],
   [/^(.+): bei (-?\d+,\d\d) oder weniger \(Währung des Shops\)$/, (_, name, price) => `${name}: at ${price} or less (currency of the shop)`], // shop/watch.rs: a watch's goal
   [/^(.+): bei (-?\d+,\d\d \S+) oder weniger$/, (_, name, price) => `${name}: at ${price} or less`], // the same line of older versions
+  [/^Deine Bank wartet noch auf dich: Bestätige die Zahlung (?:bei (\S+) im Browser|(auf dem Live-Bildschirm)) oder in deiner Banking-App\. Gesamt (.+) bei (\S+)\. Tipp danach auf Erledigt\.$/, (_, site, _screen, total, domain) => `Your bank is still waiting for you: confirm the payment ${site ? `at ${site} in your browser` : 'on the live screen'} or in your banking app. Total ${total} at ${domain}. Then tap Done.`],
   [/^Bezahl (?:bei (\S+) im Browser|(auf dem Live-Bildschirm))\. Prüf: Gesamt (.+) bei (\S+)\. Tipp danach auf Erledigt\.$/, (_, site, _screen, total, domain) => `Pay ${site ? `at ${site} in your browser` : 'on the live screen'}. Check: total ${total} at ${domain}. Then tap Done.`], // shop/pay_a.rs show_handoff
   [/^(.+): wenn wieder da$/, (_, name) => `${name}: when back in stock`],
   [/^(.+): (?:Jetzt (-?\d+,\d\d \S+)|Wieder da)$/, (_, name, price) => `${name}: ${price ? `now ${price}` : 'back in stock'}`], // shop/watch.rs: a hit
@@ -441,6 +454,11 @@ const SERVER_LINES = [
   [/^([^.:]+) ist fehlgeschlagen\.$/, (_, name) => `${name} failed.`],
   [/^([^.:]+) hat nicht rechtzeitig geantwortet\.$/, (_, name) => `${name} did not answer in time.`],
 ];
+/** True when `text` is one of the server's fixed lines (whatever the language of the page). */
+export function knownServerLine(text) {
+  const line = String(text ?? '').trim();
+  return Object.hasOwn(EXACT, line) || SERVER_LINES.some(([pattern]) => pattern.test(line));
+}
 export function serverText(text) {
   if (lang !== 'en' || !text) return text;
   const line = String(text).trim();

@@ -8,7 +8,9 @@ describe('retired words', () => {
   for (const [file, text] of Object.entries(sources)) {
     if (/orbicore|novnc/.test(file)) continue;
     it(`${file.split('/').pop()} uses only the canonical words`, () => {
-      for (const word of RETIRED) expect(text, word).not.toContain(word);
+      // "Erinnerungen" is retired for what an Orbi remembers; here it is the name macOS gives its app and its switch.
+      const ours = text.replace("t('Erinnerungen', 'Reminders')", '');
+      for (const word of RETIRED) expect(ours, word).not.toContain(word);
     });
   }
 });

@@ -76,11 +76,12 @@ body.mini .side .sb-sep::after { opacity: 1; }
 .side .sb-mini-dot { position: absolute; top: -4px; right: -4px; }
 
 /* The foot: the person at the left on the same columns as a chat row (its menu opens above), the plugins as one round
-   button at the right. No line: the list fades out above it. */
-.side .sb-foot { position: relative; display: flex; align-items: center; gap: 6px; flex: none; padding: 8px 0 4px; }
+   button at the right. No line: the list fades out above it. With the card's own padding the buttons keep 16 px below and
+   12 px at the sides (the column of the figures above), so they stand clear of the round corners. */
+.side .sb-foot { position: relative; display: flex; align-items: center; gap: 6px; flex: none; padding: var(--abstand-8) 0 var(--abstand-12); }
 .side .sb-foot::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 28px; background: linear-gradient(to top, var(--flaeche-seitenleiste), transparent); pointer-events: none; }
 .side .sb-profile {
-  display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; height: 36px; margin: 0 auto 0 0; padding: 0 var(--spacing);
+  display: flex; align-items: center; gap: calc(2.5 * var(--spacing)); flex: 0 1 auto; min-width: 0; height: 36px; margin: 0 auto 0 0; padding: 0 var(--spacing);
   border: 0; border-radius: var(--radius-voll); background: transparent; color: var(--text-sekundaer); text-align: left; cursor: default;
 }
 .side .sb-profile-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--t-text); }

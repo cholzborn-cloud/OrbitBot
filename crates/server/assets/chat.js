@@ -6,7 +6,7 @@ import { approvalCardHtml, clickAction, createState, focusQuestion, isConfirmati
 import { detectLanguage, lang, serverText, speak, t } from './core/i18n.js';
 import { mountAll, orb, O } from './core/orbi.js';
 import { HARNESS_LABELS, approvalMode, approvalModeItems, canAlwaysAllow, groupModels } from './core/models.js';
-import { openLogin } from './login.js';
+import { loadAuth, openLogin } from './login.js';
 import { EFFORT, PROGRAM, closeModelPicker, loadProgramModels, modelCache, modelLabel, modelLogo, mountModelPicker, saveEffort, startEffort } from './core/model-picker.js';
 import { namesAsMentions, pillify } from './core/mentions.js';
 import { bindMarkdown, inlineMarkdown, markdownHtml, plainPreview } from './core/markdown.js';
@@ -22,8 +22,8 @@ import { loadChatMissions } from './core/missions.js';
 import { drawRows, redrawRow } from './core/feed-rows.js';
 import { createUnreadPill, handoffLineOf, NEAR_BOTTOM } from './core/unread-pill.js';
 import { approvalLabel, cutNote, deletionTitle, fileNotes, readableDetail } from './core/approval-text.js';
-import { COUNTRIES, SECRET_FIELDS, readableSiteName } from './core/secret-fields.js';
-import { forgetSend, joinDictation, pastedFiles, recipientsOf, DRAFTS_KEY, OUTBOX, loadDrafts, loadSends, saveDraft, saveSend } from './core/composer-text.js';
+import { COUNTRIES, SECRET_FIELDS, readableSiteName, vaultFieldError } from './core/secret-fields.js';
+import { forgetSend, joinDictation, pastedFiles, recipientsOf, DRAFTS_KEY, OUTBOX, loadDrafts, loadFiles, loadSends, saveDraft, saveFiles, saveSend } from './core/composer-text.js';
 import { blockHtml, blockParts, hydrate as hydrateBlocks, wire as wireBlocks, SHOP_KINDS } from './core/blocks.js';
 import { askCart, cartOf, setCart } from './core/cart.js';
 import { createCartPill, openCart } from './core/cart-window.js';
@@ -58,6 +58,7 @@ const PAY_STATES = {
   screen: () => t('Bitte selbst auf dem Bildschirm bezahlen', 'Please pay on the screen yourself'), expired: () => t('Abgelaufen, nichts bezahlt', 'Expired, nothing paid'),
   cancelled: () => t('Abgebrochen', 'Cancelled'), readdress: () => t('Andere Adresse – der Orbi stellt den Kauf neu zusammen', 'Another address – the Orbi prepares the purchase again'),
   price_changed: () => t('Preis geändert, neue Karte unten', 'Price changed, new card below'),
+  replaced: () => t('Ersetzt, neue Karte unten', 'Replaced, new card below'),
   unknown: () => t('Unklar, ob bezahlt. Prüf Bank oder Bestellmail.', 'Unclear whether paid. Check your bank or order mail.'), failed: () => t('Nicht abgeschickt, nichts bezahlt', 'Not sent, nothing paid'),
 };
 // payChoice: the card picked in a pay card (entry id or 'new'); payNoSave: new cards the user does not want kept.
@@ -161,6 +162,7 @@ const oldestId = list => list.reduce((id, message) => Math.min(id, message.id), 
 const messagesPath = chat => `${chat.type === 'group' ? 'groups' : 'bots'}/${chat.chat.id}/messages`;
 const loadErrors = new Map(), olderErrors = new Set(), outbox = loadSends(), connectOpened = new Map(), pluginInfo = new Map();
 const editingSend = key => outbox.get(key)?.find(item => item.editing);
+for (const [key, files] of loadFiles()) attachments.set(key, files.map(file => ({ ...file, localId: crypto.randomUUID() }))); // uploaded before a reload, not sent yet
 for (const [key, items] of outbox) {
   const item = items.find(entry => entry.editing);
   if (!item) continue;
@@ -330,6 +332,13 @@ function build() {
   $('#chatMic').onclick = () => toggleRecording();
   mountChatModelPicker();
   $('#chatForm').querySelector('[data-dictation-ok]').onclick = () => toggleRecording();
+  $('#chatError').onclick = event => {
+    if (event.target.closest('[data-dictation-drop]')) { dropUnheard(); $('#chatInput').focus(); }
+    else if (event.target.closest('[data-dictation-again]') && unheard && !dictation && !micStarting) {
+      dictation = { rec: { state: 'inactive' } }; // the microphone stays blocked meanwhile
+      transcribe(unheard.blob, unheard.key);
+    }
+  };
   $('#chatForm').querySelector('[data-dictation-discard]').onclick = () => { if (dictation?.rec.state === 'recording') { dictation.discard = true; dictation.rec.stop(); } };
   $('#chatInput').oninput = event => { setDraft(activeKey, event.target.value); resizeInput(); renderComposer(); renderMentions(); };
   $('#chatInput').onkeydown = inputKeydown;
@@ -470,6 +479,7 @@ function fitFeed(moves = false) {
 /** Other screens (e.g. "Neue Routine") pre-fill the message field: detail { text, botId? }. */
 async function composeText(event) {
   const { text = '', botId } = event.detail || {};
+  window.dispatchEvent(new CustomEvent('orbit:close-settings')); // the text would wait unseen behind them
   const state = store.get();
   if (botId && !(state.currentType === 'bot' && state.current?.id === botId) && !(await selectChat('bot', botId))) return;
   await new Promise(resolve => requestAnimationFrame(resolve));
@@ -948,6 +958,7 @@ const LONG_APPROVAL = 240;
 function tile(icon, extra = '') { return `<span class="chat-tile ${extra}">${svg(icon, 16)}</span>`; }
 /** The program a sign-in error of the server is about (errors.rs `Kind::Auth`, older rows auth.rs `login_hint`), else ''. */
 const loginNeeded = message => {
+  if (message.card?.fix === 'login' && HARNESS_LABELS[message.card.harness]) return message.card.harness; // the run that failed says it itself
   const text = message.text || '', name = /^(.+?) ist nicht mehr angemeldet\./.exec(text)?.[1], named = Object.keys(HARNESS_LABELS).find(id => HARNESS_LABELS[id] === name);
   if (named) return named;
   // The plain line names no program: it is the one of this chat. The card's `fix` tells it in every language, the words only in rows without a card.
@@ -1252,9 +1263,10 @@ function cardHtml(message, chat) {
     const row = (label, key, value, placeholder) => `<div><span>${label}</span><input class="chat-field" data-df="${key}" data-keep="draft:${id}:${key}" value="${esc(value)}" placeholder="${placeholder}" aria-label="${label}" autocomplete="off" spellcheck="false"></div>`;
     const shown = (label, value) => value ? `<div><span>${label}</span><b>${esc(value)}</b></div>` : '';
     // An answer to a mail: recipient, subject and thread are the server's, so only the text can change.
-    const rows = open && !reply
+    const from = shown(t('Von', 'From'), card.sender?.name); // the mailbox it goes out from, set by the server for every mail, also one through a plugin
+    const rows = from + (open && !reply
       ? `${row(t('An', 'To'), 'recipients', card.recipients.join(', '), mail ? 'name@example.com' : '')}${ccShownOf(message) ? row('Cc', 'cc', (card.cc || []).join(', '), 'name@example.com') : ''}${bccShownOf(message) ? row('Bcc', 'bcc', (card.bcc || []).join(', '), 'name@example.com') : ''}`
-      : `${shown(t('An', 'To'), card.recipients.join(', '))}${shown('Cc', (card.cc || []).join(', '))}${shown('Bcc', (card.bcc || []).join(', '))}`;
+      : `${shown(t('An', 'To'), card.recipients.join(', '))}${shown('Cc', (card.cc || []).join(', '))}${shown('Bcc', (card.bcc || []).join(', '))}`);
     // Everything else the plugin gets with it (more addresses, a thread), never hidden.
     const extra = reply ? '' : (card.extraArguments || []).map(item => shown(esc(item.name), item.value)).join('');
     const body = open
@@ -1263,10 +1275,13 @@ function cardHtml(message, chat) {
     // The files that go out with it, as the same chips the composer shows; an open card can drop them or add more.
     const files = card.attachments?.length ? chatAttachmentGroupHtml(card.attachments.map(file => ({
       name: file.name, size: file.size, mimeType: file.mediaType,
-      ...(open ? { removable: true, removeLabel: t('Anhang entfernen', 'Remove attachment'), removeAttrs: { 'data-draft-file-remove': file.id } } : { href: `/api/attachments/${encodeURIComponent(file.id)}`, download: true }),
+      // What goes out can be looked at before "Senden".
+      ...(open ? { removable: true, nameAttrs: { 'data-preview': file.id, 'aria-label': t(`${file.name} ansehen`, `View ${file.name}`) }, removeLabel: t('Anhang entfernen', 'Remove attachment'), removeAttrs: { 'data-draft-file-remove': file.id } } : { href: `/api/attachments/${encodeURIComponent(file.id)}`, download: true }),
     })), { label: t('Anhänge', 'Attachments') }) : '';
     // An answer to a mail a routine got: the line it answers (the server wrote it, ADR 29 D6).
-    const answers = card.inReplyTo?.quote ? `<p class="chat-reply-quote">${t('Antwort auf', 'Answers')} ${esc(card.inReplyTo.from || '')}: ${esc(card.inReplyTo.quote)}</p>` : '';
+    // A stranger may set where answers go: another address than the sender's is said in words.
+    const elsewhere = reply && card.inReplyTo.from && card.recipients[0] && card.recipients[0].toLowerCase() !== card.inReplyTo.from.toLowerCase();
+    const answers = (elsewhere ? `<p class="chat-reply-quote">${esc(t(`Die Antwort geht an ${card.recipients[0]}, nicht an ${card.inReplyTo.from}. So wünscht es der Absender.`, `The answer goes to ${card.recipients[0]}, not to ${card.inReplyTo.from}. The sender asks for that.`))}</p>` : '') + (card.inReplyTo?.quote ? `<p class="chat-reply-quote">${t('Antwort auf', 'Answers')} ${esc(card.inReplyTo.from || '')}: ${esc(card.inReplyTo.quote)}</p>` : '');
     const letter = `<div class="chat-letter">${rows || extra ? `<div class="chat-fields">${rows}${extra}</div>` : ''}${body}${files}</div>`;
     // Only a mail has a subject; a message is headed by its app.
     const subject = open && !reply && (mail || card.subject)
@@ -1275,7 +1290,7 @@ function cardHtml(message, chat) {
     const header = end => `<div class="chat-card-header">${logo}<div class="chat-letter-head">${subject}<span class="chat-channel${subject ? '' : ' alone'}">${channel}</span></div>${end}</div>`;
     if (!open) {
       // Decided: one line that says what went where; the letter itself is one tap away.
-      const word = { sent: t('Gesendet', 'Sent'), discarded: t('Verworfen', 'Discarded'), sending: t('Wird gesendet …', 'Sending …') }[card.status] || esc(card.status), sent = card.status === 'sent';
+      const word = { sent: t('Gesendet', 'Sent'), discarded: card.errorCode === 'send_unclear' ? t('Verworfen, unklar, ob gesendet', 'Discarded, unclear whether sent') : t('Verworfen', 'Discarded'), sending: t('Wird gesendet …', 'Sending …') }[card.status] || esc(card.status), sent = card.status === 'sent';
       const busy = card.status === 'sending';
       return `<div class="chat-card draft done" data-message-id="${id}">${header(`<span class="chat-result ${sent ? '' : 'off'}"${busy ? ' data-busy' : ''}>${sent ? svg('check', 16) : ''}${word}</span>`)}<details class="chat-details"${busy ? ' open' : ''}><summary>${esc(card.recipients.join(', ')) || t('Nachricht', 'Message')}${svg('chevd', 14)}</summary>${letter}</details></div>`;
     }
@@ -1491,7 +1506,9 @@ function blocksFor(list, cur) {
       }
       if (card.kind === 'error') {
         const fix = card.retried || card.fix === 'retry' && retryRefused(message) ? null : ERROR_FIXES[card.fix]; // the server runs an order again only once
-        push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${noticeHtml(message.id, inlineMarkdown(serverText(message.text || '')), fix ? `<button class="btn" type="button" data-error-fix="${esc(card.fix)}"${busyCards.has(message.id) ? ' disabled' : ''}>${fix()}</button>` : '')}</div>`);
+        // Another model alone does not run the failed order again: the second button does.
+        const again = card.fix === 'model' && card.turn && !card.retried && !card.delegated && !retryRefused(message);
+        push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${noticeHtml(message.id, inlineMarkdown(serverText(message.text || '')), fix ? `<button class="btn" type="button" data-error-fix="${esc(card.fix)}"${busyCards.has(message.id) ? ' disabled' : ''}>${fix()}</button>${again ? `<button class="btn" type="button" data-error-fix="retry"${busyCards.has(message.id) ? ' disabled' : ''}>${ERROR_FIXES.retry()}</button>` : ''}` : '')}</div>`);
         continue;
       }
       if (message.text && card.kind !== 'approval' && card.kind !== 'batch') push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(message.text)}</div>${hoverBarHtml()}</article></div>`);
@@ -1509,10 +1526,12 @@ function blocksFor(list, cur) {
     }
     if (type === 'bot' && message.role === 'bot' && message.error) {
       if (/^(?:Gestoppt|Okay, ich hab gestoppt)\b/.test(message.text || '')) continue; // old rows: the stop button already showed it
-      if (closedCards.has(String(message.id))) continue;
+      if (closedCards.has(String(message.id)) || message.card?.retried) continue; // signed in, and its order runs again
       const signIn = loginNeeded(message), raw = String(message.text || '').trim(), plain = serverText(raw) !== raw ? serverText(raw) : germanError(raw, '');
       const close = `<button class="btn quiet" type="button" data-close-card>${t('Schließen', 'Close')}</button>`;
-      push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${signIn
+      push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${signIn && heldAccounts.has(signIn)
+        ? noticeHtml(message.id, t('Die Anmeldung hat geklappt, aber Google gibt dieses Konto erst frei, wenn du es bei Google bestätigst.', 'Sign-in worked, but Google only allows this account once you verify it at Google.'), `${close}${heldAccounts.get(signIn) ? `<a class="btn" href="${esc(heldAccounts.get(signIn))}" target="_blank" rel="noopener noreferrer">${t('Bestätigen', 'Verify')}${svg('external', 14)}</a>` : ''}<button class="btn" type="button" data-sign-in-check="${signIn}">${t('Erneut prüfen', 'Check again')}</button>`)
+        : signIn
         ? noticeHtml(message.id, t(`${esc(HARNESS_LABELS[signIn])} ist nicht angemeldet`, `${esc(HARNESS_LABELS[signIn])} is not signed in`), `${close}<button class="btn" type="button" data-sign-in="${signIn}">${t('Jetzt anmelden', 'Sign in now')}</button>`)
         : noticeHtml(message.id, esc(plain) || t('Das hat nicht geklappt', 'That did not work'), close, plain ? '' : raw.slice(0, 300))}</div>`);
       continue;
@@ -1653,7 +1672,7 @@ function renderPaused(cur) {
 /** The first questions a new user can tap: in an empty chat, and under the Orbi's greeting until the user writes. */
 function suggestionsHtml(cur) {
   const first = cur.type === 'group' && botById(liveMembers(cur.chat)[0]);
-  const suggestions = emptyGroup(cur) ? [] : first ? [t(`@${first.name} stell dich kurz vor`, `@${first.name} introduce yourself briefly`), t('Was könnt ihr gemeinsam für mich tun?', 'What can you do for me together?')] : [t('Was kannst du?', 'What can you do?'), t('Stell dich kurz vor', 'Introduce yourself briefly')];
+  const suggestions = emptyGroup(cur) ? [] : first ? [t(`@${first.name} stell dich kurz vor`, `@${first.name} introduce yourself briefly`), t('Was könnt ihr gemeinsam für mich tun?', 'What can you do for me together?')] : [t('Was kannst du?', 'What can you do?'), t('Wie wird morgen das Wetter?', 'What will the weather be tomorrow?')];
   return suggestions.map(text => `<button type="button" class="suggestion" data-suggestion="${esc(text)}">${esc(text)}</button>`).join('');
 }
 /** A new Orbi greets at once, so its chat is never empty: the suggestions stay under the greeting until the user writes
@@ -2189,7 +2208,7 @@ async function pagesBackTo(cur, before, id) {
   }
   return { rows, more };
 }
-async function loadOlder() {
+async function loadOlder(tries = 3) {
   const cur = current(); if (!cur || loadingOlder || !hasMore.get(cur.key)) return;
   const first = listFor(cur.key)[0], map = mapFor(cur.key); if (!first) return;
   loadingOlder = true; olderErrors.delete(cur.key);
@@ -2203,15 +2222,17 @@ async function loadOlder() {
   const done = () => { if (cur.key !== activeKey) return; if (keyboard) { seen.set(cur.key, false); reading = null; render({ atTop: true }); } else render({ preserveOlder: true }); };
   try {
     const list = await api(`${messagesPath(cur)}?before=${encodeURIComponent(first.id)}&limit=${PAGE}`, 'GET', undefined, true);
-    if (map !== mapFor(cur.key)) return;
+    if (map !== mapFor(cur.key)) return olderAgain(cur, tries);
     list.forEach(message => map.set(message.id, message));
     hasMore.set(cur.key, list.length === PAGE); done();
   } catch {
-    if (map !== mapFor(cur.key)) return;
+    if (map !== mapFor(cur.key)) return olderAgain(cur, tries);
     // One request per click: the button says so and waits for the next click, scrolling no longer retries.
     olderErrors.add(cur.key); done();
   } finally { loadingOlder = false; $('#chatFeed')?.removeAttribute('aria-busy'); }
 }
+/** A reload after a lost connection replaced the list while older messages were on their way: they are read once more for the new list. */
+const olderAgain = (cur, tries) => { if (tries > 0 && activeKey === cur.key) setTimeout(() => { if (activeKey === cur.key) loadOlder(tries - 1); }, 0); };
 function upsert(message, type, animate = false) {
   const id = type === 'group' ? message.groupId : message.botId, key = keyOf(type, id), map = mapFor(key, key === activeKey);
   if (!map) return;
@@ -2235,10 +2256,10 @@ function clearMessages(type, id, kept = []) {
   for (const item of outbox.get(key) || []) forgetSend(item.body.clientId);
   outbox.delete(key);
   for (const file of attachments.get(key) || []) file.controller?.abort();
-  attachments.delete(key); replies.delete(key); setDraft(key, '');
+  attachments.delete(key); saveFiles(key, []); replies.delete(key); setDraft(key, '');
   if (key === activeKey) {
     ++loadSequence; // invalidate a still-pending first page, including its error path
-    closeMessageMenu(); hideMentions(); $('#chatError').hidden = true;
+    closeMessageMenu(); hideMentions(); hideChatError();
     $('#chatInput').value = ''; resizeInput(); render({ bottom: true });
   }
 }
@@ -2256,23 +2277,28 @@ function rowOf(column, id, handoffId) {
   return [...column.querySelectorAll('[data-question-group]')].find(el => el.dataset.questionGroup.split(',').includes(String(id)))
     || handoffLineOf(column, handoffId);
 }
-/** Loads chat `key` back to message `id`, so the history stays without a hole. False when a read failed. */
-async function loadBackTo(cur, id) {
+/** Loads chat `key` back to message `id`, so the history stays without a hole. False when a read failed. A reload
+ *  after a lost connection may replace the list meanwhile: then the new list is loaded back the same way. */
+async function loadBackTo(cur, id, tries = 3) {
   while (loadingOlder) await new Promise(resolve => setTimeout(resolve, 50));
   const map = mapFor(cur.key);
   if (activeKey !== cur.key || !map || map.has(id) || !hasMore.get(cur.key)) return true;
   loadingOlder = true; olderErrors.delete(cur.key);
   try {
     const { rows, more } = await pagesBackTo(cur, oldestId([...map.values()]), id);
-    if (map !== mapFor(cur.key)) return true;
-    rows.forEach(message => map.set(message.id, message));
-    hasMore.set(cur.key, more);
-    if (activeKey === cur.key) render({ preserveOlder: true });
-    return true;
+    if (map === mapFor(cur.key)) {
+      rows.forEach(message => map.set(message.id, message));
+      hasMore.set(cur.key, more);
+      if (activeKey === cur.key) render({ preserveOlder: true });
+      return true;
+    }
   } catch {
-    olderErrors.add(cur.key); if (activeKey === cur.key) render({ preserveOlder: true }); // "Nicht geladen · Erneut versuchen"
-    return false;
+    if (map === mapFor(cur.key)) {
+      olderErrors.add(cur.key); if (activeKey === cur.key) render({ preserveOlder: true }); // "Nicht geladen · Erneut versuchen"
+      return false;
+    }
   } finally { loadingOlder = false; }
+  return tries > 0 && loadBackTo(cur, id, tries - 1);
 }
 /** Lights a message up for a moment. */
 function flash(el) { el?.classList.add('flash'); setTimeout(() => el?.classList.remove('flash'), 1300); }
@@ -2280,8 +2306,11 @@ function flash(el) { el?.classList.add('flash'); setTimeout(() => el?.classList.
 async function focusMessage(message) {
   if (!message) return;
   const type = message.groupId ? 'group' : 'bot', id = message.groupId || message.botId, key = keyOf(type, id);
-  for (let attempt = 0; attempt < 40 && !(activeKey === key && loaded.has(key)); attempt++) await new Promise(resolve => setTimeout(resolve, 50));
-  if (activeKey !== key) return;
+  const pause = () => new Promise(resolve => setTimeout(resolve, 50));
+  for (let attempt = 0; attempt < 40 && activeKey !== key; attempt++) await pause();
+  // However slow the first page is: a message of a chat that is not loaded yet is not "gone". A failed read says so in the chat.
+  while (activeKey === key && !loaded.has(key) && !loadErrors.has(key)) await pause();
+  if (activeKey !== key || !loaded.has(key)) return;
   jumping = true;
   if (!await loadBackTo(current(), message.id)) { jumping = false; return; }
   requestAnimationFrame(() => {
@@ -2306,13 +2335,16 @@ async function addFiles(fileList, cur = current()) {
   const list = attachments.get(cur.key) || [];
   if (list.length + files.length > MAX_FILES) return toast(t(`Höchstens ${MAX_FILES} Dateien pro Nachricht.`, `At most ${MAX_FILES} files per message.`), true);
   attachments.set(cur.key, list);
-  for (const file of files) {
+  // All of them stand in the list at once: files added while the first one uploads count against the limit.
+  const waiting = files.map(file => ({ file, item: { localId: crypto.randomUUID(), name: file.name, mediaType: file.type || 'application/octet-stream', size: file.size, uploading: true } }));
+  list.push(...waiting.map(({ item }) => item));
+  for (const { file, item } of waiting) {
     if (attachments.get(cur.key) !== list) return;
-    const item = { localId: crypto.randomUUID(), name: file.name, mediaType: file.type || 'application/octet-stream', size: file.size, uploading: true };
+    if (!list.includes(item)) continue; // removed before its turn
     if (/^(image|video)\//.test(file.type) && file.size <= MAX_FILE) previews.set(item.localId, URL.createObjectURL(file)); // the HeroUI thumbnail
     const refused = file.size > MAX_FILE ? t('Die Datei ist größer als 25 MB.', 'The file is larger than 25 MB.') : !file.size ? t('Die Datei ist leer.', 'The file is empty.') : '';
-    if (refused) { item.uploading = false; item.error = refused; list.push(item); renderAttachments(); continue; }
-    const controller = new AbortController(); item.controller = controller; list.push(item); renderAttachments(); renderComposer();
+    if (refused) { item.uploading = false; item.error = refused; renderAttachments(); renderComposer(); continue; }
+    const controller = new AbortController(); item.controller = controller; renderAttachments(); renderComposer();
     try {
       const response = await fetch(`/api/bots/${owner}/attachments?name=${encodeURIComponent(file.name)}`, {
         method: 'POST', headers: { 'content-type': item.mediaType }, body: file, signal: controller.signal,
@@ -2364,7 +2396,7 @@ async function addFolder(folder, cur = current()) {
         await call(`folders/${item.uploadId}/files?path=${encodeURIComponent(next.path)}`, 'PUT', next.file);
         const size = document.querySelector(`#chatAttachments [data-local-id="${item.localId}"] .chat-attachment__size`);
         sent += 1;
-        if (size) size.textContent = t(`${sent} von ${item.files} Dateien`, `${sent} of ${item.files} files`); // in place: a new chip every file would restart the spinner
+        if (size) size.textContent = t(`${sent} von ${item.files} ${item.files === 1 ? 'Datei' : 'Dateien'}`, `${sent} of ${item.files} ${item.files === 1 ? 'file' : 'files'}`); // in place: a new chip every file would restart the spinner
       }
     };
     await Promise.all(Array.from({ length: 4 }, worker));
@@ -2405,7 +2437,9 @@ async function removeAttachment(localId) {
   const list = attachments.get(activeKey) || [], item = list.find(file => file.localId === localId); if (!item) return;
   item.controller?.abort();
   if (item.uploadId && !item.id) fetch(`/api/bots/${item.owner}/folders/${item.uploadId}`, { method: 'DELETE' }).catch(() => {});
-  if (item.id) api(`attachments/${item.id}`, 'DELETE', undefined, true).catch(() => {});
+  // A send that got no answer may be in the chat all the same: its message still shows this file.
+  const maybeSent = editingSend(activeKey)?.posted?.attachments?.includes(item.id);
+  if (item.id && !maybeSent) api(`attachments/${item.id}`, 'DELETE', undefined, true).catch(() => {});
   list.splice(list.indexOf(item), 1); // in place: files that are still uploading keep pushing into this same array
   syncEdit(activeKey);
   renderAttachments(); renderComposer();
@@ -2414,8 +2448,9 @@ async function removeAttachment(localId) {
 function chatError(text) {
   const element = $('#chatError'); if (!element) return;
   element.textContent = text; element.hidden = false;
-  clearTimeout(element._timer); element._timer = setTimeout(() => { element.hidden = true; }, 6000);
+  clearTimeout(element._timer); element._timer = setTimeout(() => { if (unheard) dictationFailed(); else element.hidden = true; }, 6000);
 }
+function hideChatError() { const element = $('#chatError'); clearTimeout(element._timer); element.hidden = true; if (unheard) dictationFailed(); }
 /** Runs an action quietly and shows a short German message if it fails. */
 async function act(promise, text = t('Das hat nicht geklappt. Versuch es noch einmal.', 'That did not work. Try again.')) {
   try { return await promise; } catch (error) { toast(germanError(error, text), true); throw error; }
@@ -2442,7 +2477,9 @@ function removeSend(key, item) {
 }
 // Draft text is saved on input. Keep the edited reply and uploaded file references across reloads too.
 function syncEdit(key) {
-  const item = editingSend(key); if (!item) return;
+  const item = editingSend(key);
+  saveFiles(key, item ? [] : attachments.get(key) || []); // an edited message keeps its own files (saveSend)
+  if (!item) return;
   const files = (attachments.get(key) || []).filter(file => file.id && !file.error), reply = replies.get(key);
   if (!drafts.get(key) && !reply && !attachments.get(key)?.length) return removeSend(key, item);
   const previous = item.body.clientId, next = sendBody(drafts.get(key)?.trim() || '', files, reply);
@@ -2505,8 +2542,8 @@ async function sendCurrent(event) {
   outbox.set(cur.key, [...(outbox.get(cur.key) || []).filter(entry => entry !== edit), item]);
   const sent = deliver(cur, item); // store before clearing the composer, even if the page is reloaded mid-request
   if (edit && edit.body.clientId !== body.clientId) forgetSend(edit.body.clientId);
-  $('#chatSend').disabled = true; $('#chatError').hidden = true;
-  input.value = ''; setDraft(cur.key, ''); replies.delete(cur.key); attachments.delete(cur.key);
+  $('#chatSend').disabled = true; hideChatError();
+  input.value = ''; setDraft(cur.key, ''); replies.delete(cur.key); attachments.delete(cur.key); saveFiles(cur.key, []);
   resizeInput(); renderComposer(); input.focus();
   return sent;
 }
@@ -2591,6 +2628,7 @@ function inputKeydown(event) {
 /** Dictation: the input bar turns into a voice bubble (live level, time, discard, done), then a
  *  ring while the server transcribes, then the text fades into the input. */
 let dictation = null; // { stream, rec, chunks, ctx, analyser, frame, start, tick, verwerfen }
+let unheard = null; // { blob, key, reason }: a recording that could not be turned into text, kept until it could or is thrown away
 let micStarting = false; // the microphone is being asked for: a second press must not start a second recording
 function dictationMode(mode) {
   const bar = $('#chatForm');
@@ -2602,6 +2640,43 @@ function dictationMode(mode) {
   const status = bar.querySelector('.chat-dictation-status');
   if (mode === 'working') status.innerHTML = `${loadingRing(14)}<span>${t('Wird umgewandelt …', 'Converting …')}</span>`;
   else if (mode === 'aufnahme') status.innerHTML = '<span class="chat-dictation-dot"></span><span class="chat-dictation-time">0:00</span>';
+}
+/** What was spoken is not lost with a failed request: the line stays, with a second try, until it works or is thrown away. */
+function dictationFailed() {
+  const element = $('#chatError');
+  clearTimeout(element._timer);
+  element.innerHTML = `<span>${esc(unheard.reason)} ${t('Deine Aufnahme ist noch da.', 'Your recording is still here.')}</span> <button type="button" class="btn small" data-dictation-again>${t('Nochmal versuchen', 'Try again')}</button><button type="button" class="btn small quiet" data-dictation-drop>${t('Verwerfen', 'Discard')}</button>`;
+  element.hidden = false;
+}
+function dropUnheard() { if (!unheard) return; unheard = null; hideChatError(); }
+/** The recording as text at the end of the draft of chat `key`. */
+async function transcribe(blob, key) {
+  dictationMode('working');
+  try {
+    const response = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm' }, body: blob });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw failure(response, result);
+    dropUnheard();
+    const input = $('#chatInput'), text = String(result.text || '').trim();
+    if (text && key !== activeKey) setDraft(key, joinDictation(drafts.get(key), text));
+    else if (text) {
+      input.value = joinDictation(input.value, text); setDraft(activeKey, input.value);
+      input.classList.remove('chat-new'); void input.offsetWidth; input.classList.add('chat-new');
+    } else chatError(t('Ich habe nichts verstanden. Versuch es noch einmal.', 'I did not catch that. Try again.'));
+    dictation = null; dictationMode(null);
+    resizeInput(); renderComposer();
+    input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+  } catch (error) {
+    dictation = null; dictationMode(null);
+    unheard = { blob, key, reason: germanError(error, t('Das Diktat hat nicht geklappt.', 'Dictation did not work.')) };
+    dictationFailed();
+  }
+}
+/** Why the microphone gave nothing: only a refusal is a matter of the settings. */
+function micProblem(error) {
+  if (['NotFoundError', 'DevicesNotFoundError', 'OverconstrainedError'].includes(error?.name)) return t('Es ist kein Mikrofon da. Schließ eins an und versuch es noch einmal.', 'There is no microphone. Connect one and try again.');
+  if (['NotReadableError', 'TrackStartError', 'AbortError'].includes(error?.name)) return t('Das Mikrofon lässt sich gerade nicht nutzen. Vielleicht verwendet es eine andere App.', 'The microphone cannot be used right now. Another app may be using it.');
+  return t('OrbitBot darf das Mikrofon nicht nutzen. Erlaube es in den Systemeinstellungen unter Mikrofon.', 'OrbitBot is not allowed to use the microphone. Allow it in System Settings under Microphone.');
 }
 function dictationEnd() {
   if (!dictation) return;
@@ -2618,7 +2693,7 @@ async function toggleRecording() {
   let stream;
   micStarting = true;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch { return toast(t('OrbitBot darf das Mikrofon nicht nutzen. Erlaube es in den Systemeinstellungen unter Mikrofon.', 'OrbitBot is not allowed to use the microphone. Allow it in System Settings under Microphone.'), true); }
+  catch (error) { return toast(micProblem(error), true); }
   finally { micStarting = false; } // no await between here and `dictation = …`
   let rec;
   try { rec = new MediaRecorder(stream); }
@@ -2651,27 +2726,10 @@ async function toggleRecording() {
     const { discard } = dictation;
     dictationEnd();
     if (discard || !chunks.length) { dictation = null; dictationMode(null); $('#chatInput').focus(); return; }
-    dictationMode('working');
-    try {
-      const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
-      const response = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm' }, body: blob });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw failure(response, result);
-      const input = $('#chatInput'), text = String(result.text || '').trim();
-      if (text && key !== activeKey) setDraft(key, joinDictation(drafts.get(key), text));
-      else if (text) {
-        input.value = joinDictation(input.value, text); setDraft(activeKey, input.value);
-        input.classList.remove('chat-new'); void input.offsetWidth; input.classList.add('chat-new');
-      } else chatError(t('Ich habe nichts verstanden. Versuch es noch einmal.', 'I did not catch that. Try again.'));
-      dictation = null; dictationMode(null);
-      resizeInput(); renderComposer();
-      input.focus(); input.setSelectionRange(input.value.length, input.value.length);
-    } catch (error) {
-      dictation = null; dictationMode(null);
-      chatError(germanError(error, t('Das Diktat hat nicht geklappt.', 'Dictation did not work.')));
-    }
+    await transcribe(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }), key);
   };
   rec.start();
+  dropUnheard(); // spoken anew
   dictationMode('aufnahme');
 }
 
@@ -2810,6 +2868,18 @@ async function saveSecure(form, message, ctl) {
   const values = {};
   form.querySelectorAll('[data-secret]').forEach(input => { if (input.value) values[input.dataset.secret] = input.value; });
   if (!Object.keys(values).length) return;
+  // The same fields as in the vault: half a login would be saved, the card would close and the Orbi would go on without the rest.
+  const kind = message.card.secretKind;
+  for (const input of form.querySelectorAll('[data-secret]')) {
+    const field = input.dataset.secret, empty = !String(input.value ?? '').trim();
+    let wrong = vaultFieldError(kind, field, input.value);
+    if (!wrong) continue;
+    const label = input.closest('.chat-secure-field')?.querySelector('span')?.textContent;
+    if (empty && label) wrong = t(`Fülle „${label}“ aus.`, `Fill in “${label}”.`);
+    const line = form.querySelector('.dialog-error');
+    line.textContent = wrong; line.hidden = false; input.focus();
+    return;
+  }
   const button = form.querySelector('[data-secure-save]'); setBusy(button); // no double save
   try {
     const updated = await api(`secure-forms/${message.id}`, 'POST', { values }, true);
@@ -2824,13 +2894,13 @@ async function saveSecure(form, message, ctl) {
 /** A file of this chat by id: an attachment of a bubble or a file in a handoff line. */
 function fileById(id) {
   for (const message of listFor(activeKey)) {
-    const own = message.attachments?.find(item => String(item.id) === String(id)) || message.handoff?.files?.find(item => String(item.id) === String(id));
+    const own = filesOfMessage(message).find(item => String(item.id) === String(id));
     if (own) return own;
   }
   return null;
 }
 /** Every file of a message (its attachments and the files of a handoff line): what the preview window leafs through. */
-function filesOfMessage(message) { return [...message?.attachments || [], ...message?.handoff?.files || []].filter(file => file.mediaType !== FOLDER_TYPE); } // a folder has no preview (ADR 27)
+function filesOfMessage(message) { return [...message?.attachments || [], ...message?.handoff?.files || [], ...message?.card?.kind === 'draft' && message.card.attachments || []].filter(file => file.mediaType !== FOLDER_TYPE); } // a folder has no preview (ADR 27)
 /** The preview window for a file of this chat. Left and right arrow keys leaf through the files of the same message. */
 function openPreview(id) {
   const file = fileById(id); if (!file) return;
@@ -2927,7 +2997,9 @@ async function feedClick(event) {
   if (entry.dataset.questionGroup) { questionGroupClick(event, entry, message); return; }
   if (event.target.closest('[data-close-card]')) { closeCard(message.id); render(); return; }
   const signIn = event.target.closest('[data-sign-in]')?.dataset.signIn;
-  if (signIn) { speak(null); if (await openLogin(signIn)) { toast(t(`${HARNESS_LABELS[signIn]} ist angemeldet`, `${HARNESS_LABELS[signIn]} is signed in`)); closeCard(message.id); render(); } return; }
+  if (signIn) { speak(null); if (await openLogin(signIn)) await signedIn(message, signIn); return; }
+  const recheck = event.target.closest('[data-sign-in-check]');
+  if (recheck) { speak(null); recheck.disabled = true; await signedIn(message, recheck.dataset.signInCheck, true); return; }
   const connect = event.target.closest('[data-connect]');
   if (connect) {
     if (connect.dataset.connect === 'later') { closeCard(message.id); render(); }
@@ -2977,8 +3049,10 @@ async function feedClick(event) {
   if (more) { openDraftMenu(more, message); return; }
   const draft = event.target.closest('[data-draft]');
   if (draft) {
-    const action = draft.dataset.draft;
+    const action = draft.dataset.draft, unclear = message.card.errorCode === 'send_unclear';
+    const maybeOut = t('Die Nachricht ist vielleicht schon raus. Schau erst in deinen Gesendet-Ordner.', 'The message may be out already. Check your Sent folder first.');
     if (action === 'send') {
+      if (unclear && !await confirmDialog({ title: t('Noch einmal senden?', 'Send again?'), text: maybeOut, confirm: t('Noch einmal senden', 'Send again'), danger: true })) return;
       // An answer to a mail has only its text to edit; the rest goes back as the server wrote it.
       const reply = !!message.card.inReplyTo;
       // A hidden (empty) Bcc row keeps the card's own list.
@@ -2989,7 +3063,7 @@ async function feedClick(event) {
         upsert(await act(api(`drafts/${message.id}`, 'PATCH', fields, true)), 'bot');
         upsert(await act(api(`drafts/${message.id}/send`, 'POST', {}, true)), 'bot');
       });
-    } else if (action === 'discard' && await confirmDialog({ title: t('Entwurf verwerfen?', 'Discard draft?'), text: t('Der Entwurf wird nicht gesendet.', 'The draft will not be sent.'), confirm: t('Verwerfen', 'Discard'), danger: true })) {
+    } else if (action === 'discard' && await confirmDialog({ title: t('Entwurf verwerfen?', 'Discard draft?'), text: unclear ? maybeOut : t('Der Entwurf wird nicht gesendet.', 'The draft will not be sent.'), confirm: t('Verwerfen', 'Discard'), danger: true })) {
       await draftRequest(message, entry, async () => upsert(await act(api(`drafts/${message.id}`, 'DELETE', undefined, true)), 'bot'));
     }
   }
@@ -3000,7 +3074,26 @@ async function draftRequest(message, entry, run) {
   if (busyCards.has(message.id)) return;
   const { spot } = disableCard(entry, '[data-draft], [data-draft-menu]');
   busyCards.add(message.id);
-  try { await run(); } catch {} finally { busyCards.delete(message.id); render(); focusBack(spot); }
+  const saving = draftSaves.get(message.id); // an older text must not arrive behind the one that is sent
+  if (saving) { clearTimeout(saving.timer); draftSaves.delete(message.id); }
+  try { await saving?.running; await run(); } catch {} finally { busyCards.delete(message.id); render(); focusBack(spot); }
+}
+/** Text typed into an open draft is saved by itself: a new version of the Orbi then leaves this card in the chat. Addresses wait
+ *  for "Senden" (half of one is none). */
+const draftSaves = new Map();
+function saveTyped(field) {
+  const id = Number(field.closest('[data-message-id]')?.dataset.messageId), key = field.dataset.df;
+  if (!id || busyCards.has(id)) return;
+  const own = draftSaves.get(id) || { fields: {}, running: null };
+  draftSaves.set(id, own);
+  own.fields[key] = field.value.trim();
+  clearTimeout(own.timer);
+  own.timer = setTimeout(() => {
+    const fields = own.fields; own.fields = {};
+    if (!fields.body) delete fields.body; // the server takes no empty text
+    if (!Object.keys(fields).length) return;
+    own.running = Promise.resolve(own.running).then(() => api(`drafts/${id}`, 'PATCH', fields, true)).catch(() => {});
+  }, 600);
 }
 /** A failed sign-in: the server puts a new link on the same card. */
 async function renewConnectLink(message, entry) {
@@ -3014,6 +3107,30 @@ async function renewConnectLink(message, entry) {
   } catch {} finally { busyCards.delete(message.id); render(); }
 }
 /** "Nochmal versuchen" on an error card: the server runs the failed order again (only the newest failed one, and only once). */
+/** Programs whose sign-in worked while Google still holds the account back: program → link to verify it, or ''. */
+const heldAccounts = new Map();
+/** After a sign-in from a card: the program may still be held back (as in Settings → Programs); else the order that failed for
+ *  want of it runs again. The server decides whether it can; when not, the card says to send it again. */
+async function signedIn(message, harness, again = false) {
+  const state = (await loadAuth())?.[harness];
+  if (state?.state === 'login' && state.reason === 'verify') {
+    heldAccounts.set(harness, state.verifyUrl || '');
+    if (again) toast(t('Google hält das Konto noch zurück.', 'Google is still holding the account back.'), true);
+    render(); return;
+  }
+  heldAccounts.delete(harness);
+  toast(t(`${HARNESS_LABELS[harness]} ist angemeldet`, `${HARNESS_LABELS[harness]} is signed in`));
+  if (message.card?.turn && !message.card.delegated) {
+    try { await api(`bots/${message.botId}/retry`, 'POST', { messageId: message.id }, true); }
+    catch (error) {
+      if (error.status !== 409) { toast(germanError(error, t('Das hat nicht geklappt. Versuch es noch einmal.', 'That did not work. Try again.')), true); render(); return; }
+      // Something else runs or waits already (a first greeting starts by itself): only an order of the user has to be sent again.
+      const order = mapFor(keyOf('bot', message.botId))?.get(message.card.turn);
+      if (order?.role === 'user') toast(t('Angemeldet. Schick den Auftrag bitte noch einmal.', 'Signed in. Please send the task again.'), true);
+    }
+  }
+  closeCard(message.id); render();
+}
 async function retryFailed(message, entry) {
   if (current()?.type !== 'bot' || busyCards.has(message.id)) return;
   const { spot } = disableCard(entry, '[data-error-fix]');
@@ -3146,7 +3263,8 @@ function feedInput(event) {
     return;
   }
   if (event.target.matches?.('textarea.chat-mailtext')) fitMailText([event.target]);
-  if (event.target.matches?.('[data-pay="number"], [data-pay="expiry"]')) formatPayInput(event.target, event.inputType?.startsWith('delete'));
+  if (event.target.matches?.('[data-df="body"], [data-df="subject"]')) saveTyped(event.target);
+  if (event.target.matches?.('[data-pay="number"],[data-pay="expiry"]')) formatPayInput(event.target, event.inputType?.startsWith('delete'));
   if (event.target.matches?.('[data-pay="number"]')) updatePayScheme(event.target);
 }
 async function feedSubmit(event) {

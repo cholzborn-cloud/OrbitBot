@@ -172,6 +172,10 @@ pub fn open_permission_settings(kind: &str) -> Result<(), String> {
         "microphone" => "com.apple.preference.security?Privacy_Microphone",
         // Older server pages send "full-disk".
         "fullDisk" | "full-disk" => "com.apple.preference.security?Privacy_AllFiles",
+        "calendar" => "com.apple.preference.security?Privacy_Calendars",
+        "reminders" => "com.apple.preference.security?Privacy_Reminders",
+        "contacts" => "com.apple.preference.security?Privacy_Contacts",
+        "automation" => "com.apple.preference.security?Privacy_Automation",
         _ => return Err("Unbekannte Berechtigung".into()),
     };
     Command::new("open")

@@ -192,7 +192,7 @@ function reduce(value) {
   else if (value.type === 'settings' && value.settings) applyAppSettings(value.settings);
 }
 
-let source = null, resyncing = null;
+let source = null, resyncing = null, lastEventId = '';
 /** A stream the browser closed for good is opened again after REOPEN_MIN_MS, doubling up to REOPEN_MAX_MS. */
 export const REOPEN_MIN_MS = 1_000, REOPEN_MAX_MS = 30_000;
 let reopenTimer = 0, reopenDelay = REOPEN_MIN_MS;
@@ -222,7 +222,9 @@ export function resync() {
 export function startEvents() {
   if (source) return source;
   clearInterval(hiddenPoll);
-  source = new EventSource('/api/events');
+  // A new stream asks for what the old one missed: the browser sends `Last-Event-ID` only on its own reconnects, not after a
+  // stream this page closed (a silent one after sleep, one the browser gave up).
+  source = new EventSource(lastEventId ? `/api/events?after=${encodeURIComponent(lastEventId)}` : '/api/events');
   // The first open follows the snapshot boot() loaded, so events in between may be missing: one soft resync.
   // After a drop the browser reconnects with `Last-Event-ID`; the server replays what was missed, or sends
   // a `resync` event when it cannot (see onmessage), so a reconnect needs no reload of its own.
@@ -256,7 +258,7 @@ export function startEvents() {
   };
   source.onmessage = event => {
     alive();
-    if (event.lastEventId) seen = true;
+    if (event.lastEventId) { seen = true; lastEventId = event.lastEventId; }
     let value;
     try { value = JSON.parse(event.data); } catch { return; }
     if (value.type === 'resync') { resync(); return; }

@@ -28,14 +28,16 @@ struct Daemon {
 static DAEMON: Mutex<Option<Daemon>> = Mutex::new(None);
 
 /// `{tool, args}` runs a tool; `{describe: TOOL|null}` returns its schema or the tool list.
-pub fn request(request: &Value) -> Result<Value, String> {
+/// `gone`: nobody waits for the answer any more, so the call ends like at a pause.
+pub fn request(request: &Value, gone: &dyn Fn() -> bool) -> Result<Value, String> {
+    let ended = || paused() || gone();
     if let Some(describe) = request.get("describe") {
         let mut command = Command::new(binary()?);
         match describe.as_str().filter(|tool| !tool.trim().is_empty()) {
             Some(tool) => command.args(["describe", tool]),
             None => command.arg("list-tools"),
         };
-        let output = run(&mut command, &paused)?;
+        let output = run(&mut command, &ended)?;
         return Ok(json!({ "text": output }));
     }
     let tool = request["tool"]
@@ -60,13 +62,22 @@ pub fn request(request: &Value) -> Result<Value, String> {
         _ => {}
     }
     let socket = socket()?;
+    // Starting the driver can take seconds: do not act for someone who left meanwhile.
+    if ended() {
+        return Err(crate::bridge::PAUSED_TEXT.into());
+    }
     let mut command = Command::new(binary()?);
     command
         .args(["call", "--socket"])
         .arg(&socket)
         .arg(tool)
         .arg(args.to_string());
-    let output = run(&mut command, &paused);
+    let output = run(&mut command, &ended);
+    let looks = tool.starts_with("get_") || tool.starts_with("list_");
+    if output.is_err() && !looks && gone() {
+        // Only the client of the driver ended; the driver itself would go on typing.
+        stop();
+    }
     touch();
     let output = output?;
     serde_json::from_str(&output).or_else(|_| Ok(json!({ "text": output })))
@@ -549,16 +560,34 @@ mod tests {
             std::env::set_var("ORBITBOT_CUA_DRIVER", &fake);
             std::env::set_var("ORBITBOT_CUA_SOCKET", "/tmp/fake-cua.sock");
         }
-        let result = request(&json!({"tool":"list_apps","args":{}})).unwrap();
+        let result = request(&json!({"tool":"list_apps","args":{}}), &|| false).unwrap();
         assert_eq!(
             result["argv"],
             "call --socket /tmp/fake-cua.sock list_apps {}"
         );
         assert_eq!(result["telemetry"], "false");
-        let tools = request(&json!({"describe":null})).unwrap();
+        let tools = request(&json!({"describe":null}), &|| false).unwrap();
         assert_eq!(tools["text"], "list_apps: List apps\n");
-        assert!(request(&json!({"tool":"--help"})).is_err());
-        assert!(request(&json!({"tool":"click","args":[1]})).is_err());
+        assert!(request(&json!({"tool":"--help"}), &|| false).is_err());
+        assert!(request(&json!({"tool":"click","args":[1]}), &|| false).is_err());
+        // Stop in the chat: the server hangs up, and the call does not go on.
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\ntouch {0}/started; sleep 3; touch {0}/late\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        let begin = Instant::now();
+        let started = dir.join("started");
+        let gone = || started.exists();
+        assert!(request(&json!({"tool":"list_apps"}), &gone).is_err());
+        assert!(begin.elapsed() < Duration::from_secs(2));
+        // Gone before the driver was ready: nothing starts.
+        std::fs::remove_file(&started).unwrap();
+        assert!(request(&json!({"tool":"list_apps"}), &|| true).is_err());
+        assert!(!started.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

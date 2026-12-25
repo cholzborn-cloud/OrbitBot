@@ -133,7 +133,7 @@ impl App {
             return Err(ApiError::coded(
                 StatusCode::FORBIDDEN,
                 "no_running_turn",
-                "Nicht ausgeführt: Gerade läuft kein Auftrag für dich. Mac, Brain-Ordner, Routinen, neue Orbis und Gruppen, Geheimnisse, Plugins und andere Chats gehen nur innerhalb einer laufenden Aufgabe.",
+                "Nicht ausgeführt: Gerade läuft kein Auftrag für dich. Mac, Brain-Ordner, Routinen, neue Skills, Orbis und Gruppen, Geheimnisse, Plugins und andere Chats gehen nur innerhalb einer laufenden Aufgabe.",
             ));
         }
         match self.relayed_turn(bot_id) {
@@ -351,6 +351,10 @@ impl App {
             "orbi_create" => (
                 format!("diesen Orbi anlege: {target}"),
                 format!("create this Orbi: {target}"),
+            ),
+            "skill_create" => (
+                format!("diesen Skill für alle Orbis anlege: {target}"),
+                format!("create this skill for all Orbis: {target}"),
             ),
             "orbi_change" => (
                 format!("diesen Orbi ändere: {target}"),

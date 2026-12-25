@@ -28,6 +28,11 @@ fn invalid(text: &str) -> ApiError {
     ApiError::bad("pay_invalid", text.to_string())
 }
 
+/// The address of the pay card is not one to deliver to: said apart from the card's own mistakes.
+fn bad_address(text: &str) -> ApiError {
+    ApiError::bad("pay_address_invalid", text.to_string())
+}
+
 /// The Luhn check of a card number (digits only).
 pub fn luhn(digits: &str) -> bool {
     if !(12..=19).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -110,12 +115,13 @@ fn card_of(app: &App, v: &Value) -> Result<(CardValues, Keep), ApiError> {
         return Err(invalid("Die Prüfnummer hat 3 oder 4 Ziffern."));
     }
     if let Some(entry) = v["savedCard"].as_str() {
-        let stored = CardValues::from_vault(app, entry).map_err(|e| invalid(&e))?;
+        let stored =
+            CardValues::from_vault(app, entry).map_err(|e| ApiError::bad("pay_card_gone", e))?;
         let card = stored.with_cvc(&cvc);
         // A saved card that has run out would only be declined after the one approval.
         let (_, stored_expiry, _, _) = card.parts();
         if run_out(stored_expiry, this_month()) {
-            return Err(invalid(EXPIRED));
+            return Err(ApiError::bad("pay_card_expired", EXPIRED));
         }
         if card.lacks_cvc() {
             return Err(invalid("Die Prüfnummer fehlt."));
@@ -135,7 +141,7 @@ fn card_of(app: &App, v: &Value) -> Result<(CardValues, Keep), ApiError> {
     }
     // Checked before the one approval: an expired card would spend it and only then be declined.
     if !expiry_ok(&expiry, this_month()) {
-        return Err(invalid(EXPIRED));
+        return Err(ApiError::bad("pay_card_expired", EXPIRED));
     }
     if cvc.is_empty() {
         return Err(invalid("Die Prüfnummer fehlt."));
@@ -150,6 +156,42 @@ fn card_of(app: &App, v: &Value) -> Result<(CardValues, Keep), ApiError> {
         Keep::Nothing
     };
     Ok((CardValues::new(&number, &expiry, &cvc, &holder), keep))
+}
+
+/// Refuses to pay `order` while another one of its Orbi is being paid: both would use the same
+/// browser, and the second would take the shop's or the bank's page away from the first. Nothing of
+/// `order` is used up. Call it with `card_ops` held. Not for a Mac: the user's own browser keeps both
+/// pages, and the link on the card has opened the shop before the server is asked.
+fn alone(app: &App, order: &Order) -> Result<(), ApiError> {
+    // The lesson photographs this browser every few seconds: a card would be in the pictures.
+    if crate::teach::recording_of(&order.bot_id).is_some() {
+        return Err(conflict(
+            "recording_active",
+            "Du zeigst dem Orbi gerade etwas. Tipp erst auf „Erledigt“, dann bezahl.",
+        ));
+    }
+    // An order that was stopped is over at once, but its form is still being emptied.
+    if super::pay_own::filling(&order.bot_id) {
+        return Err(conflict(
+            "payment_busy",
+            "Die Kasse einer anderen Bestellung ist noch offen. Versuch es gleich noch einmal.",
+        ));
+    }
+    let busy = app
+        .db
+        .orders_open(&order.bot_id)?
+        .into_iter()
+        .find(|o| o.id != order.id && o.status != "awaiting_approval");
+    match busy {
+        None => Ok(()),
+        Some(open) => Err(conflict(
+            "payment_busy",
+            &format!(
+                "Die Bestellung bei {} wird gerade bezahlt. Schließ sie erst ab, dann bezahl diese.",
+                open.shop_name
+            ),
+        )),
+    }
 }
 
 /// `POST /api/orders/{id}/pay`: the user submitted the pay card. Only the app calls it (`app_bridge`: never).
@@ -198,6 +240,7 @@ pub async fn pay(app: &Arc<App>, id: &str, v: &Value) -> Result<Value, ApiError>
             .card_ops
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        alone(app, &order)?;
         app.db.order_move(
             id,
             &Move {
@@ -223,9 +266,21 @@ pub async fn pay(app: &Arc<App>, id: &str, v: &Value) -> Result<Value, ApiError>
     let sending = app.sending(); // the shutdown waits for the payment
     tokio::task::spawn_blocking(move || {
         let _sending = sending;
+        let _ended = Ended(&app2, &id2);
         run(&app2, &id2, card);
     });
     Ok(json!({ "status": "paying", "last4": last4 }))
+}
+
+/// The end of a server payment, also of one that broke off: an order still `approved` was never sent.
+struct Ended<'a>(&'a Arc<App>, &'a str);
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        if let Some(order) = self.0.db.order(self.1) {
+            super::pay_a::never_sent(self.0, &order, "the payment broke off before the click");
+        }
+    }
 }
 
 /// The user opened the shop to pay there. From now on only their "Erledigt" or "Gerade nicht" says
@@ -278,7 +333,13 @@ pub(super) fn finish_keep(app: &App, order_id: &str, to: &str) {
     };
     if !matches!(
         to,
-        "declined" | "failed" | "price_changed" | "cancelled" | "expired" | "readdress"
+        "declined"
+            | "failed"
+            | "price_changed"
+            | "cancelled"
+            | "expired"
+            | "readdress"
+            | "replaced"
     ) {
         keep_card(app, keep, &last4);
     }
@@ -362,18 +423,22 @@ pub fn change_address(app: &Arc<App>, id: &str, v: &Value) -> Result<Value, ApiE
             app.db
                 .vault_entry(entry)
                 .filter(|e| e.kind == "address")
-                .ok_or_else(|| invalid("Diese Adresse gibt es nicht mehr."))?,
+                .ok_or_else(|| {
+                    ApiError::bad("pay_address_gone", "Diese Adresse gibt es nicht mehr.")
+                })?,
         ),
         None if v["address"].is_object() => {
             if ["name", "street", "zip", "city"]
                 .iter()
                 .any(|k| typed(k).is_empty())
             {
-                return Err(invalid("Name, Straße, Postleitzahl und Ort fehlen noch."));
+                return Err(bad_address(
+                    "Name, Straße, Postleitzahl und Ort fehlen noch.",
+                ));
             }
             None
         }
-        None => return Err(invalid("Wähl eine Adresse oder gib eine neue ein.")),
+        None => return Err(bad_address("Wähl eine Adresse oder gib eine neue ein.")),
     };
     if wanted.as_ref().map(|e| e.id.as_str()) == order.address_entry.as_deref() {
         return Ok(json!({ "status": order.status, "unchanged": true }));
@@ -447,18 +512,16 @@ pub fn change_address(app: &Arc<App>, id: &str, v: &Value) -> Result<Value, ApiE
     let _ = app.db.set_meta(crate::vault::DEFAULT_ADDRESS, &entry.id);
     // The closed card names the address the purchase goes to now.
     let text = super::order::address_text(app, &entry.id);
-    for mut message in app.db.messages_page(&order.bot_id, None, 80, None) {
+    for mut message in app.db.order_cards(&order, "payCard") {
         let Some(card) = message.card.as_mut() else {
             continue;
         };
-        if card["kind"] == "payCard" && card["orderId"] == order.id {
-            card["address"] = json!(text);
-            card["addressEntry"] = json!(entry.id);
-            app.db
-                .set_card(message.id, card)
-                .report("update a pay card");
-            app.push_message(&message);
-        }
+        card["address"] = json!(text);
+        card["addressEntry"] = json!(entry.id);
+        app.db
+            .set_card(message.id, card)
+            .report("update a pay card");
+        app.push_message(&message);
     }
     super::pay_a::wake(
         app,
@@ -473,20 +536,18 @@ pub fn change_address(app: &Arc<App>, id: &str, v: &Value) -> Result<Value, ApiE
 
 /// The pay card of an order gets a new state (no card value, at most the last four digits).
 pub fn set_pay_card(app: &App, order: &Order, status: &str, last4: Option<&str>) {
-    for mut message in app.db.messages_page(&order.bot_id, None, 80, None) {
+    for mut message in app.db.order_cards(order, "payCard") {
         let Some(card) = message.card.as_mut() else {
             continue;
         };
-        if card["kind"] == "payCard" && card["orderId"] == order.id {
-            card["status"] = json!(status);
-            if let Some(last4) = last4 {
-                card["last4"] = json!(last4);
-            }
-            app.db
-                .set_card(message.id, card)
-                .report("update a pay card");
-            app.push_message(&message);
+        card["status"] = json!(status);
+        if let Some(last4) = last4 {
+            card["last4"] = json!(last4);
         }
+        app.db
+            .set_card(message.id, card)
+            .report("update a pay card");
+        app.push_message(&message);
     }
 }
 
@@ -536,6 +597,10 @@ pub fn expire_cards(app: &Arc<App>) {
 
 /// Path A: the server cannot fill this checkout, so the user pays on the live screen.
 pub(super) fn on_screen(app: &Arc<App>, order: &Order, why: &str) {
+    // Stopped or cancelled meanwhile: there is nothing left to pay.
+    if !super::pay_a::start_on_screen(app, order) {
+        return;
+    }
     // The user pays on the screen with the card they typed: it is kept (a decline there is theirs to see).
     close_pay_card(app, order, "screen");
     pay_c::line(
@@ -545,7 +610,7 @@ pub(super) fn on_screen(app: &Arc<App>, order: &Order, why: &str) {
         "Bitte selbst bezahlen",
         &format!("{why} Bezahl bitte selbst auf dem Bildschirm."),
     );
-    super::pay_a::hand_off(app, order);
+    super::pay_a::show_handoff(app, order, true);
 }
 
 /// One payment from the pay card. Runs on a blocking thread; `card` is dropped at the end.
@@ -585,7 +650,6 @@ pub fn run(app: &Arc<App>, order_id: &str, card: CardValues) {
     match session.read_total().map(|t| parse_price(&t)) {
         Ok(Some(cents)) if cents == order.total_cents => {}
         Ok(Some(cents)) => {
-            close_pay_card(app, &order, "price_changed");
             return pay_c::fall_back(
                 app,
                 &order,
@@ -769,7 +833,10 @@ mod tests {
         let address = json!({"name": "Anna", "street": "Weg 1", "zip": "80331", "city": "München"});
         app.fill_secure_form(form, &address).unwrap();
         assert_eq!(events(&app, &bot), 1, "one wake-up after saving");
-        assert!(app.fill_secure_form(form, &address).is_err());
+        assert_eq!(
+            app.fill_secure_form(form, &address).unwrap_err().code,
+            "form_already_filled"
+        );
         assert_eq!(events(&app, &bot), 1);
         // A form that is not from a purchase (settings, a login) wakes nobody.
         let other = app.secret_form(&bot, "Büro", "address").unwrap();
@@ -854,7 +921,7 @@ mod tests {
         let id = reply["orderId"].as_str().unwrap().to_string();
         let typed = json!({"totalCents": 1290, "card": {"number": "4242424242424242", "expiry": "01/20", "cvc": "123", "holder": "Anna"}});
         let err = pay(&app, &id, &typed).await.unwrap_err();
-        assert_eq!(err.code, "pay_invalid");
+        assert_eq!(err.code, "pay_card_expired");
         assert!(err.error.contains("abgelaufen"), "{}", err.error);
         assert!(!err.error.contains("01/20"), "{}", err.error);
         assert_eq!(app.db.order(&id).unwrap().status, "awaiting_approval");
@@ -871,8 +938,13 @@ mod tests {
             .unwrap();
         let saved = json!({"totalCents": 1290, "savedCard": old.id, "card": {"cvc": ""}});
         let err = pay(&app, &id, &saved).await.unwrap_err();
-        assert_eq!(err.code, "pay_invalid");
+        assert_eq!(err.code, "pay_card_expired");
         assert!(err.error.contains("abgelaufen"), "{}", err.error);
+        assert_eq!(app.db.order(&id).unwrap().status, "awaiting_approval");
+        // One that was deleted in another window says so, instead of blaming the typed code.
+        let gone = json!({"totalCents": 1290, "savedCard": "nope", "card": {"cvc": "123"}});
+        let err = pay(&app, &id, &gone).await.unwrap_err();
+        assert_eq!(err.code, "pay_card_gone");
         assert_eq!(app.db.order(&id).unwrap().status, "awaiting_approval");
         // The same order still pays with a valid card.
         let good = json!({"totalCents": 1290, "card": {"number": "4242424242424242", "expiry": "12/99", "cvc": "123", "holder": "Anna"}});
@@ -910,6 +982,7 @@ mod tests {
             app.db.meta(crate::vault::DEFAULT_CARD).as_deref(),
             Some(entry.id.as_str())
         );
+        super::super::pay_a::handoff_answered(&app, &bot, id, false);
         // An older card without a CVC is listed too, but the default stays first.
         app.vault
             .save(
@@ -945,6 +1018,163 @@ mod tests {
         );
         saved["card"]["cvc"] = json!("123");
         assert_eq!(pay(&app, &order.id, &saved).await.unwrap()["last4"], "4444");
+    }
+
+    fn step(app: &App, id: &str, from: &str, to: &str) {
+        let m = Move {
+            from: &[from],
+            to,
+            actor: "test",
+            ..Default::default()
+        };
+        assert!(app.db.order_move(id, &m).unwrap(), "{from} -> {to}");
+    }
+
+    async fn ordered(app: &Arc<App>, bot: &str, v: &Value) -> String {
+        let reply = super::super::order::create(app, bot, v).await.unwrap();
+        reply["orderId"].as_str().unwrap().to_string()
+    }
+
+    fn typed(total: i64) -> Value {
+        json!({"totalCents": total, "card": {"number": "4242424242424242", "expiry": "12/99", "cvc": "123", "holder": "Anna"}})
+    }
+
+    /// Two shops, two pay cards, one browser: the second card waits for the first payment.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_pay_card_waits_for_the_first_payment() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        with_address(&app);
+        let a = ordered(&app, &bot, &body("a1")).await;
+        let mut other = body("b1");
+        other["items"] = json!([{"name": "Tee", "qty": 1}]);
+        let b = ordered(&app, &bot, &other).await;
+        let mut from = "awaiting_approval";
+        for to in ["approved", "paying", "waiting_3ds"] {
+            step(&app, &a, from, to);
+            from = to;
+            let err = pay(&app, &b, &typed(1290)).await.unwrap_err();
+            assert_eq!(err.code, "payment_busy", "{to}");
+            assert_eq!(app.db.order(&b).unwrap().status, "awaiting_approval");
+        }
+        // The payment of another Orbi uses another browser.
+        let bot2 = app.db.create_bot("Zwei", None, "none", None, None, true).id;
+        let c = ordered(&app, &bot2, &body("c1")).await;
+        assert_eq!(
+            pay(&app, &c, &typed(1290)).await.unwrap()["status"],
+            "paying"
+        );
+        step(&app, &a, "waiting_3ds", "failed");
+        assert_eq!(
+            pay(&app, &b, &typed(1290)).await.unwrap()["status"],
+            "paying"
+        );
+    }
+
+    /// A stopped payment still empties the form in the Orbi's browser: the next card waits for that,
+    /// although no order is being paid any more. And while the user shows the Orbi something, that
+    /// browser is photographed every few seconds.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_card_goes_into_a_browser_that_is_still_in_use() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        with_address(&app);
+        let order = ordered(&app, &bot, &body("a1")).await;
+        let filling = super::super::pay_own::Filling::start(&bot);
+        let err = pay(&app, &order, &typed(1290)).await.unwrap_err();
+        assert_eq!(err.code, "payment_busy");
+        drop(filling);
+        let lesson = crate::teach::tests::begin(&app, &bot);
+        let err = pay(&app, &order, &typed(1290)).await.unwrap_err();
+        assert_eq!(err.code, "recording_active");
+        assert_eq!(app.db.order(&order).unwrap().status, "awaiting_approval");
+        crate::teach::stopped(&app, &bot);
+        assert!(!lesson.exists());
+        assert!(pay(&app, &order, &typed(1290)).await.is_ok());
+    }
+
+    /// "Mach zwei draus": the Orbi orders again with a new key. Only the new card can be paid.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_changed_order_closes_the_older_pay_card() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        with_address(&app);
+        let old = ordered(&app, &bot, &body("k1")).await;
+        let mut two = body("k2");
+        two["items"][0]["qty"] = json!(2);
+        two["totalCents"] = json!(2580);
+        let new = ordered(&app, &bot, &two).await;
+        assert_eq!(app.db.order(&old).unwrap().status, "cancelled");
+        assert_eq!(
+            pay(&app, &old, &typed(1290)).await.unwrap_err().code,
+            "order_state"
+        );
+        assert_eq!(app.db.order(&new).unwrap().status, "awaiting_approval");
+        let card = |id: &str| {
+            app.db
+                .messages_page(&bot, None, 80, None)
+                .into_iter()
+                .filter_map(|m| m.card)
+                .find(|c| c["kind"] == "payCard" && c["orderId"] == id)
+                .unwrap()["status"]
+                .clone()
+        };
+        assert_eq!(
+            (card(&old), card(&new)),
+            (json!("replaced"), json!("pending"))
+        );
+        // The first request repeated (a lost answer) closes nothing.
+        let again = super::super::order::create(&app, &bot, &body("k1"))
+            .await
+            .unwrap();
+        assert_eq!(again["existing"], true);
+        assert_eq!(app.db.order(&new).unwrap().status, "awaiting_approval");
+        // While it is being paid, the same purchase gets no second card.
+        step(&app, &new, "awaiting_approval", "approved");
+        step(&app, &new, "approved", "paying");
+        let err = super::super::order::create(&app, &bot, &body("k3"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "order_state");
+        assert_eq!(app.db.orders_of(&bot, 9).len(), 2, "nothing is left behind");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn another_purchase_leaves_the_open_pay_card_alone() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let home = with_address(&app);
+        let values =
+            json!({"name": "Anna", "street": "Platz 2", "zip": "80331", "city": "München"});
+        app.vault
+            .save(&app.db, None, "Büro", "address", &values)
+            .unwrap();
+        let _ = app.db.set_meta(crate::vault::DEFAULT_ADDRESS, &home);
+        let mut first = body("k1");
+        first["items"][0]["cartId"] = json!(7);
+        let first = ordered(&app, &bot, &first).await;
+        let mut item = body("k2");
+        item["items"] = json!([{"name": "Tee", "qty": 1}]);
+        let mut shop = body("k3");
+        shop["checkoutUrl"] = json!("https://other.example/checkout");
+        let mut office = body("k4");
+        office["addressEntry"] = json!("Büro");
+        let mut gift = body("k5");
+        gift["gift"] = json!({"recipient": "Oma"});
+        for v in [item, shop, office, gift] {
+            ordered(&app, &bot, &v).await;
+            assert_eq!(
+                app.db.order(&first).unwrap().status,
+                "awaiting_approval",
+                "{v}"
+            );
+        }
+        // The same row of the cart is the same purchase, also under another name and address.
+        let mut row = body("k6");
+        row["items"] = json!([{"name": "Bohnen", "qty": 2, "cartId": 7}]);
+        row["addressEntry"] = json!("Büro");
+        ordered(&app, &bot, &row).await;
+        assert_eq!(app.db.order(&first).unwrap().status, "cancelled");
     }
 
     #[test]
@@ -1062,7 +1292,7 @@ mod tests {
             change_address(&app, id, &json!({"addressEntry": "nope"}))
                 .unwrap_err()
                 .code,
-            "pay_invalid"
+            "pay_address_gone"
         );
         let before = events(&app, &bot);
         change_address(&app, id, &json!({"addressEntry": office})).unwrap();
@@ -1080,12 +1310,12 @@ mod tests {
         let next = next["orderId"].as_str().unwrap();
         assert_eq!(
             change_address(&app, next, &json!({})).unwrap_err().code,
-            "pay_invalid"
+            "pay_address_invalid"
         );
         let half = json!({"address": {"name": "Anna", "street": "Neuweg 3"}});
         assert_eq!(
             change_address(&app, next, &half).unwrap_err().code,
-            "pay_invalid"
+            "pay_address_invalid"
         );
         assert_eq!(app.db.order(next).unwrap().status, "awaiting_approval");
         let new = json!({"address": {"name": "Anna", "street": "Neuweg 3", "zip": "10115", "city": "Berlin"}});

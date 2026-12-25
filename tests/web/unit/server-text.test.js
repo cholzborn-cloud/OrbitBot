@@ -59,6 +59,12 @@ describe('serverText in English', () => {
     for (const line of lines()) expect(german.serverText(line)).toBe(line);
   });
 
+  it('translates the wait for the setup of the server', () => {
+    const [, line] = /const SETUP_BUILDS: &str =\s*"([^"]+)"/.exec(rust('auth'));
+    expect(english.serverText(line)).toBe('The setup of the server is still running and loads this right now. Try again when it is through.');
+  });
+
+
   it('translates the lines with a number, a time or a name', () => {
     expect(english.serverText('Gestoppt. 1 wartende Nachricht verworfen.')).toBe('Stopped. 1 waiting message dropped.');
     expect(english.serverText('Gestoppt: 3 wartende Nachrichten verworfen.')).toBe('Stopped. 3 waiting messages dropped.');

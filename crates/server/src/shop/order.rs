@@ -366,6 +366,68 @@ fn resolve_address(app: &App, wanted: Option<&str>) -> Result<Option<String>, Ap
     }
 }
 
+/// The same purchase asked again ("mach zwei draus"): the same row of the cart, or the same shop,
+/// address and gift with an article of the same name. Two presents to two addresses stay two.
+fn same_purchase(old: &Order, new: &NewOrder) -> bool {
+    let row = |i: &Value| i["cartId"].as_i64();
+    let name = |i: &Value| i["name"].as_str().unwrap_or_default().trim().to_lowercase();
+    let same_place = old.address_entry == new.address_entry && old.gift == new.gift;
+    let (Some(before), Some(now)) = (old.items.as_array(), new.items.as_array()) else {
+        return false;
+    };
+    old.bot_id == new.bot_id
+        && old.shop_origin == new.shop_origin
+        && before.iter().any(|a| {
+            now.iter().any(|b| match (row(a), row(b)) {
+                (Some(a), Some(b)) => a == b,
+                _ => same_place && name(a) == name(b),
+            })
+        })
+}
+
+/// Saves a new order. Older pay cards for the same purchase close with it, so only one can be paid;
+/// while the same purchase is being paid there is no second order. An idemKey that is known already
+/// only gives its order back. (The order, whether it is new, the replaced ones.)
+fn insert_alone(app: &App, new: &NewOrder) -> Result<(Order, bool, Vec<Order>), ApiError> {
+    // The lock of the pay card's approval: a "bezahlen" on the older card comes before or after this.
+    let _ops = app
+        .card_ops
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(order) = app.db.order_by_key(&new.idem_key)? {
+        return Ok((order, false, Vec::new()));
+    }
+    let mut same = app.db.orders_open(&new.bot_id)?;
+    same.retain(|o| same_purchase(o, new));
+    if same.iter().any(|o| o.status != "awaiting_approval") {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "order_state",
+            "Genau dieser Einkauf wird gerade bezahlt. Bestell nichts Neues, sonst bezahlt der Nutzer doppelt. Beende deinen Turn; das Ergebnis kommt als [event].",
+        ));
+    }
+    let (order, created) = app.db.order_insert(new)?;
+    let mut replaced = Vec::new();
+    // One with an approval card from before ADR 31 ends with that card.
+    for old in same.into_iter().filter(|o| o.approval_id.is_none()) {
+        let closed = app.db.order_move(
+            &old.id,
+            &super::store::Move {
+                from: &["awaiting_approval"],
+                to: "cancelled",
+                actor: "server",
+                detail: format!("replaced by {}", order.id),
+                finished: true,
+                ..Default::default()
+            },
+        )?;
+        if closed {
+            replaced.push(old);
+        }
+    }
+    Ok((order, created, replaced))
+}
+
 /// `POST /api/orbi/orders`: makes the order and its two cards and returns without waiting.
 pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Value, ApiError> {
     if app.in_other_chat(me) {
@@ -379,7 +441,7 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
     let key = format!("{me}:{}", req.idem_key);
     // Straight on a Mac the user pays in their own browser, where no server sees a second purchase.
     if app.on_mac()
-        && let Some(open) = app.db.order_in_payment(me, &key)
+        && let Some(open) = app.db.order_in_payment(me, &key)?
     {
         return Err(ApiError::coded(
             StatusCode::CONFLICT,
@@ -442,7 +504,11 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
         deliver_by: req.deliver_by.clone(),
         expires_at: crate::db::now() + ttl().as_millis() as i64,
     };
-    let (order, created) = app.db.order_insert(&new)?;
+    let (order, created, replaced) = insert_alone(app, &new)?;
+    for old in &replaced {
+        super::pay_b::close_pay_card(app, old, "replaced");
+        refreshed(app, &old.id);
+    }
     if !created {
         if order.items_hash != new.items_hash {
             return Err(ApiError::coded(

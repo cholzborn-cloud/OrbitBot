@@ -34,6 +34,9 @@ use serde_json::{Value, json};
 use crate::runner::App;
 
 const INSTALL_FAILED: &str = "Die Installation hat nicht geklappt. Versuche es noch einmal.";
+/// The installer builds the same images at the moment (`App::setup_builds`).
+const SETUP_BUILDS: &str =
+    "Die Einrichtung des Servers läuft noch und lädt das gerade. Versuche es danach noch einmal.";
 /// The meta entry while the update of the programs waits for room on the disk.
 const UPDATE_WAITS: &str = "update_waits";
 /// What the dictation image with its model takes, with some room to build it.
@@ -1200,7 +1203,7 @@ impl App {
         let session_id = id.clone();
         let harness = harness.to_string();
         // The sign-in ends on a thread of its own, and a greeting that waited for it starts a run
-        // there (`greet_after_login`): that needs the server's runtime.
+        // there (`after_login`): that needs the server's runtime.
         let runtime = tokio::runtime::Handle::try_current().ok();
         if harness == "antigravity" {
             // Antigravity stays open after signing in: finish once its credentials are new. Those
@@ -1231,7 +1234,7 @@ impl App {
                     if seen >= 2 {
                         let error = app.finish_login(&harness, &session_id).err();
                         if error.is_none() {
-                            app.greet_after_login(&harness);
+                            app.after_login(&harness);
                         }
                         let stop = app.logins.lock().get_mut(&session_id).and_then(|session| {
                             session.status = if error.is_none() { "done" } else { "failed" };
@@ -1269,7 +1272,7 @@ impl App {
             let error = if ok {
                 let error = app.finish_login(&harness, &session_id).err();
                 if error.is_none() {
-                    app.greet_after_login(&harness);
+                    app.after_login(&harness);
                 }
                 error
             } else {
@@ -1754,6 +1757,9 @@ impl App {
         if self.pc.is_ssh() {
             return Err("Auf einem eigenen Rechner installierst du die Programme dort.".into());
         }
+        if self.setup_builds() {
+            return Err(SETUP_BUILDS.into());
+        }
         let mut sessions = self.logins.lock();
         if sessions
             .get("install")
@@ -2037,6 +2043,9 @@ impl App {
     pub fn install_speech(self: &Arc<Self>) -> Result<Value, String> {
         if !self.pc.has_speech() {
             return Err("Diktieren geht direkt auf dem Mac noch nicht.".into());
+        }
+        if self.cfg.transcribe_command.is_empty() && self.setup_builds() {
+            return Err(SETUP_BUILDS.into());
         }
         // The dictation image must not take the room the Orbis need.
         if self.pc.uses_containers()

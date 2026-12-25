@@ -226,6 +226,61 @@ fn connector_name_rules() {
     assert_eq!(classify_tool("mcp__send_message", &json!({})), Risk::Free);
 }
 
+/// A GitHub plugin asks where `gh` asks, and stays quiet where `gh` does.
+#[test]
+fn a_github_plugin_asks_like_gh() {
+    for (tool, command) in [
+        ("GITHUB_CREATE_AN_ISSUE", "gh issue create -t x -b y"),
+        (
+            "GITHUB_CREATE_A_REVIEW_FOR_A_PULL_REQUEST",
+            "gh api repos/a/b/pulls/1/reviews -f body=x",
+        ),
+        (
+            "GITHUB_ADD_A_REPOSITORY_COLLABORATOR",
+            "gh api -X PUT repos/a/b/collaborators/eva",
+        ),
+        (
+            "GITHUB_CREATE_A_DISCUSSION",
+            "gh api repos/a/b/discussions -f title=x",
+        ),
+        ("GITHUB_LIST_REPOSITORY_ISSUES", "gh issue list"),
+        ("GITHUB_GET_AN_ISSUE", "gh issue view 1"),
+        (
+            "GITHUB_ADD_LABELS_TO_AN_ISSUE",
+            "gh issue edit 1 --add-label x",
+        ),
+        ("GITHUB_UPDATE_AN_ISSUE", "gh issue edit 1 --title x"),
+        ("GITHUB_CREATE_A_PULL_REQUEST", "gh pr create -t x -b y"),
+    ] {
+        let plugin = classify_tool(&format!("mcp__composio__{tool}"), &json!({"title": "x"}));
+        assert_eq!(reason(plugin), reason(classify_bash(command)), "{tool}");
+    }
+    // The own planner is no message to somebody else.
+    let own = classify_tool("mcp__composio__LINEAR_CREATE_LINEAR_ISSUE", &json!({}));
+    assert_eq!(own, Risk::Free);
+    let share = "mcp__composio__LINKEDIN_CREATE_ARTICLE_OR_URL_SHARE";
+    assert_eq!(reason(classify_tool(share, &json!({}))), Some(Publish));
+}
+
+#[test]
+fn a_read_is_a_read_whatever_the_app_is_called() {
+    for (tool, expected) in [
+        ("MICROSOFT_TEAMS_GET_CHAT_MESSAGE", None),
+        ("MICROSOFT_TEAMS_CHATS_GET_ALL_MESSAGES", None),
+        ("ONE_DRIVE_GET_ITEM_COMMENTS", None),
+        ("TWITTER_POST_LOOKUP_BY_POST_ID", None),
+        ("MICROSOFT_TEAMS_TEAMS_POST_CHAT_MESSAGE", Some(Message)),
+        ("MICROSOFT_TEAMS_GET_AND_SEND_MESSAGE", Some(Message)),
+        ("TWITTER_CREATION_OF_A_POST", Some(Publish)),
+        ("TWITTER_POST_DELETE_BY_POST_ID", Some(Delete)),
+        ("ONE_DRIVE_DELETE_ITEM", Some(Delete)),
+        ("GMAIL_SEND_LOOKUP", Some(Message)),
+    ] {
+        let risk = classify_tool(&format!("mcp__composio__{tool}"), &json!({}));
+        assert_eq!(reason(risk), expected, "{tool}");
+    }
+}
+
 #[test]
 fn explicit_confirmation_and_local_cards() {
     let input = json!({"reason": "geld", "summary": "Kauft das Buch für 12 €"});

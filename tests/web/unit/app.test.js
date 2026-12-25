@@ -258,9 +258,9 @@ describe('live stream of a background tab (W14: six tabs fill the browser\'s con
     expect(streams[0].close).toHaveBeenCalledTimes(1);
     hide(false);
     expect(streams).toHaveLength(2);
-    expect(streams[1].url).toBe('/api/events');
+    expect(streams[1].url).toMatch(/^\/api\/events(\?after=\d+)?$/); // asks for what it missed once an event id was seen
     vi.useRealTimers();
-    streams[1].onopen(); // the new stream has no Last-Event-ID: what the tab missed comes with one soft resync
+    streams[1].onopen(); // what the tab missed also comes with one soft resync
     await resync();
     expect(calls.sort()).toEqual(['/api/groups', '/api/settings', '/api/state']);
   });

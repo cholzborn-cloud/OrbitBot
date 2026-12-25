@@ -25,6 +25,7 @@ describe('cardNoticeBody', () => {
       for (const label of labels) expect(cardNoticeBody({ kind: 'approval', reason: 'x', label })).not.toContain(label);
       expect(cardNoticeBody({ kind: 'approval', reason: 'geld', label: 'Geld ausgeben' })).toBe('Spend money');
       expect(cardNoticeBody({ kind: 'handoff', question: 'Bezahl auf dem Live-Bildschirm. Prüf: Gesamt 12,90 € bei shop.example. Tipp danach auf Erledigt.' })).toBe('Pay on the live screen. Check: total 12,90 € at shop.example. Then tap Done.');
+      expect(cardNoticeBody({ kind: 'handoff', question: 'Deine Bank wartet noch auf dich: Bestätige die Zahlung auf dem Live-Bildschirm oder in deiner Banking-App. Gesamt 12,90 € bei shop.example. Tipp danach auf Erledigt.' })).toBe('Your bank is still waiting for you: confirm the payment on the live screen or in your banking app. Total 12,90 € at shop.example. Then tap Done.');
     } finally { speak(null); }
   });
 });

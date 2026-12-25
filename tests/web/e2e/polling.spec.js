@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-test('Mac permission reads only run while the workspace page is open', async ({ page, request }) => {
+test('Mac permission reads repeat only on the Mac page; General reads once when opened and on focus', async ({ page, request }) => {
   await request.put('/api/settings', { data: { setupDone: true } });
   await page.addInitScript(() => {
     window.permissionReads = 0;
@@ -27,11 +27,11 @@ test('Mac permission reads only run while the workspace page is open', async ({ 
   expect(await reads()).toBe(2);
   await open('general');
   await focusAndWait();
-  expect(await reads()).toBe(2);
+  expect(await reads()).toBe(4);
   await open('workspace');
-  await expect.poll(reads).toBe(3);
+  await expect.poll(reads).toBe(5);
   await page.keyboard.press('Escape');
   await expect(page.locator('#settingsWindow')).toHaveAttribute('aria-hidden', 'true');
   await focusAndWait();
-  expect(await reads()).toBe(3);
+  expect(await reads()).toBe(5);
 });

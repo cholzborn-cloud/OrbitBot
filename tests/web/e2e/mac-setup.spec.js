@@ -396,3 +396,44 @@ test('a double click goes one step: a screen that just came in takes no click', 
   await page.locator('#late').click();
   expect(await page.evaluate(() => window.lateClicked)).toBe(true);
 });
+
+const SAVED = { settings: { target: 'name@203.0.113.10', remotePort: 7420, kind: 'own' } };
+const NO_NETWORK = 'SSH-Verbindung fehlgeschlagen: ssh: Could not resolve hostname server: nodename nor servname provided, or not known';
+const connects = page => page.evaluate(() => window.calls.filter(([command]) => command === 'connect').length);
+
+async function withoutNetwork(page, fail = NO_NETWORK) {
+  await page.addInitScript(() => { window.calls = []; });
+  await macSetup(page, { fail, status: SAVED, start: '#offline' });
+}
+
+test('a Mac that starts without a network connects by itself once the server is there', async ({ page }) => {
+  await withoutNetwork(page);
+  await expect(page.locator('#offlineReason')).toContainText('von selbst');
+  expect(await connects(page)).toBe(1);
+  await page.evaluate(url => { window.answers = { connect: async () => url }; }, `${base}/mac/i18n.js`);
+  await page.waitForURL('**/i18n.js', { timeout: 6000 });
+});
+
+test('the network comes back: the app does not wait for its next try', async ({ page }) => {
+  await withoutNetwork(page);
+  // Later tries have longer waits.
+  await expect.poll(() => connects(page), { timeout: 6000 }).toBe(2);
+  await expect(page.locator('#offline')).toBeVisible();
+  await page.evaluate(url => { window.answers = { connect: async () => url }; window.dispatchEvent(new Event('online')); }, `${base}/mac/i18n.js`);
+  await page.waitForURL('**/i18n.js', { timeout: 2000 });
+});
+
+test('a server that refuses the app is not asked again and again', async ({ page }) => {
+  await withoutNetwork(page, 'SSH-Verbindung fehlgeschlagen: name@203.0.113.10: Permission denied (publickey).');
+  await expect(page.locator('#offlineReason')).not.toContainText('von selbst');
+  await page.waitForTimeout(2600);
+  expect(await connects(page)).toBe(1);
+});
+
+test('who chooses another way is not connected behind their back', async ({ page }) => {
+  await withoutNetwork(page);
+  await page.locator('#other').click();
+  await expect(page.locator('#choose')).toBeVisible();
+  await page.waitForTimeout(2600);
+  expect(await connects(page)).toBe(1);
+});

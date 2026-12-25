@@ -28,6 +28,36 @@ pub struct Draft {
     /// (`botctl draft --reply-to`): the Orbi never names the thread, the quote or the sender.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_reply_to: Option<InReplyTo>,
+    /// The mailbox a mail goes out from, as the card shows it. Only the server fills this; what
+    /// the user saw is what sends, never another connected mailbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<Mailbox>,
+}
+
+/// A connected mail account of the user.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mailbox {
+    pub account_id: String,
+    pub toolkit: String,
+    /// What the card shows: the address, else the name of the account.
+    pub name: String,
+    /// The address; empty when it is unknown. An account connected again has a new id, but the
+    /// same address.
+    #[serde(default)]
+    pub email: String,
+}
+
+impl Mailbox {
+    /// Only the id is known (the Orbi named it): the rest is looked up before the card is made.
+    fn named(account_id: &str) -> Self {
+        Self {
+            account_id: account_id.into(),
+            toolkit: String::new(),
+            name: String::new(),
+            email: String::new(),
+        }
+    }
 }
 
 /// The mail a draft answers, as the card shows it.
@@ -156,6 +186,7 @@ impl Draft {
             // Ids from the request are resolved by `App::draft_from_request`, never here.
             attachments: Vec::new(),
             in_reply_to: None,
+            sender: None,
         };
         draft.sync_delivery();
         Ok(draft)
@@ -245,12 +276,14 @@ impl Draft {
             })),
             attachments: Vec::new(),
             in_reply_to: None,
+            sender: None,
         }
     }
 
     /// The same message to the same people with the same subject through the same plugin action,
     /// so a new version. Another subject is another message: both cards stay. Without a subject
     /// only a card of the same turn counts as older version; the placeholder recipient never does.
+    /// Two cards that share no file bring different files, so both stay, too.
     fn replaced_by(&self, newer: &Draft, same_turn: bool) -> bool {
         let subject = |draft: &Draft| draft.subject.as_deref().unwrap_or("").trim().to_lowercase();
         let people = |draft: &Draft| {
@@ -263,7 +296,12 @@ impl Draft {
             list
         };
         let placeholder = |draft: &Draft| draft.recipients.iter().any(|name| name == NO_RECIPIENT);
+        let named = |draft: &Draft, name: &str| draft.attachments.iter().any(|f| f.name == name);
+        let other_files = !self.attachments.is_empty()
+            && !newer.attachments.is_empty()
+            && !self.attachments.iter().any(|old| named(newer, &old.name));
         self.channel == newer.channel
+            && !other_files
             && !placeholder(self)
             && !placeholder(newer)
             && (same_turn || !subject(self).is_empty())
@@ -332,6 +370,7 @@ impl Draft {
         self.attachments = before.attachments.clone();
         // The mail this answers is the server's fact, not a card field.
         self.in_reply_to = before.in_reply_to.clone();
+        self.sender = before.sender.clone();
         self.sync_delivery();
         // A changed field that fills no argument would look sent while the old value goes out.
         let changed = [
@@ -618,6 +657,12 @@ pub trait Sender: Send + Sync {
     fn pin(&self, draft: &Draft) -> Result<(Draft, Option<String>), ApiError> {
         Ok((draft.clone(), None))
     }
+
+    /// The mailbox a mail draft goes out from, for its card. `None`: it is no mail of a connected
+    /// mailbox. An error: a named mailbox is not connected, or nobody can say it now.
+    fn mailbox(&self, draft: &Draft) -> Result<Option<Mailbox>, ApiError> {
+        Ok(draft.sender.clone())
+    }
 }
 
 pub struct Unavailable;
@@ -653,6 +698,9 @@ pub fn forced_draft(origin: Option<&str>) -> bool {
 /// A send that broke off after it was out: it may have gone through.
 pub(crate) const UNCLEAR: &str =
     "Unklar, ob gesendet. Schau erst in deinen Gesendet-Ordner, bevor du es noch einmal sendest.";
+
+/// What the Orbi reads when its new draft took the place of an older card.
+const REPLACED_NOTE: &str = " Er ersetzt den älteren, noch nicht gesendeten Entwurf an dieselben Empfänger: Dessen Karte ist weg. Sollten beide rausgehen, gib ihnen verschiedene Betreffe.";
 
 impl crate::runner::App {
     /// The files behind attachment ids: each must exist and belong to this Orbi's chat. Name,
@@ -722,6 +770,11 @@ impl crate::runner::App {
         if let Some(ids) = ids {
             draft.attachments = self.draft_files(bot_id, &ids)?;
         }
+        // The mailbox the Orbi names (`--account` without a tool); an answer has its own.
+        let account = v["account"].as_str().map(str::trim).unwrap_or("");
+        if !account.is_empty() && reply.is_none() && draft.delivery.is_none() {
+            draft.sender = Some(Mailbox::named(account));
+        }
         Ok(draft)
     }
 
@@ -730,19 +783,64 @@ impl crate::runner::App {
         bot_id: &str,
         draft: &Draft,
     ) -> crate::db::DbResult<crate::db::Message> {
+        self.place_draft(bot_id, draft, None).map(|(card, _)| card)
+    }
+
+    /// The card of a draft with the mailbox it goes out from. The network is asked before the
+    /// card is there: nothing writes over a card the user may already be sending.
+    pub fn open_draft(&self, bot_id: &str, draft: &Draft) -> Result<crate::db::Message, ApiError> {
+        let mut draft = draft.clone();
+        draft.sender = self.mailbox_of(&draft)?;
+        Ok(self.create_draft(bot_id, &draft)?)
+    }
+
+    /// The mailbox for the card. A mailbox the Orbi named has to be there; else the card comes
+    /// without one, and the check before sending asks again.
+    fn mailbox_of(&self, draft: &Draft) -> Result<Option<Mailbox>, ApiError> {
+        let sender = self
+            .outbound
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .mailbox(draft);
+        match sender {
+            Err(error) if draft.sender.is_some() => Err(error),
+            sender => Ok(sender.ok().flatten()),
+        }
+    }
+
+    /// The new card (with `error`, when it cannot be sent as things are) and how many older
+    /// cards it replaced.
+    fn place_draft(
+        &self,
+        bot_id: &str,
+        draft: &Draft,
+        error: Option<&ApiError>,
+    ) -> crate::db::DbResult<(crate::db::Message, usize)> {
         self.mark_card(bot_id);
         let turn = self.current_turn(bot_id);
         let mut card = draft.card("draft");
         card["turn"] = json!(turn);
+        if let Some(error) = error {
+            card["error"] = json!(error.error);
+            card["errorCode"] = json!(error.code);
+        }
         let message = self.add_card(bot_id, card)?;
-        self.replace_older_drafts(bot_id, message.id, draft, turn);
-        Ok(message)
+        let replaced = self.replace_older_drafts(bot_id, message.id, draft, turn);
+        Ok((message, replaced))
     }
 
     /// A new version of a draft (same Orbi, same chat, same kind of message to the same
     /// recipients) makes the unsent older card obsolete: its status becomes `replaced`, so it
-    /// can no longer be sent. A card the user already changed stays as it is.
-    fn replace_older_drafts(&self, bot_id: &str, new_id: i64, draft: &Draft, turn: Option<i64>) {
+    /// can no longer be sent. A card the user already changed stays as it is. Gives the number
+    /// of replaced cards.
+    fn replace_older_drafts(
+        &self,
+        bot_id: &str,
+        new_id: i64,
+        draft: &Draft,
+        turn: Option<i64>,
+    ) -> usize {
+        let mut replaced = 0;
         let _guard = self
             .draft_ops
             .lock()
@@ -764,9 +862,18 @@ impl crate::runner::App {
             let card = message.card.as_mut().expect("draft card checked");
             card["status"] = json!("replaced");
             if self.db.set_card(message.id, card).is_ok() {
+                replaced += 1;
                 self.push_message(&message);
             }
         }
+        replaced
+    }
+
+    /// A message the Orbi sent by itself makes its unsent card obsolete: with "Senden" on it the
+    /// same message would go out twice.
+    pub(crate) fn close_sent_drafts(&self, bot_id: &str, sent: &Draft) {
+        let turn = self.current_turn(bot_id);
+        self.replace_older_drafts(bot_id, i64::MAX, sent, turn);
     }
 
     /// `botctl send`: out at once on the user's words or when the approval mode allows it
@@ -836,13 +943,20 @@ impl crate::runner::App {
             self.mode_allows_showing(bot_id, &full, &content).await
         };
         let going = if used { exact } else { draft }.clone();
+        let background = forced_draft(origin.as_deref());
         let (app, bot_id, draft) = (self.clone(), bot_id.to_string(), going);
         tokio::task::spawn_blocking(move || {
+            let mut unnamed = false;
             if used || !reply && (said || by_mode) {
                 match app.deliver(&bot_id, &draft) {
-                    Ok(()) => return Ok(json!({"status":"sent", "message":"Gesendet."})),
+                    Ok(()) => {
+                        app.close_sent_drafts(&bot_id, &draft);
+                        return Ok(json!({"status":"sent", "message":"Gesendet."}));
+                    }
                     // No account can send it: without the user's words it stays a draft.
                     Err(error) if (by_mode || used) && error.code == "no_sender" => {}
+                    // Nobody reads along: the user gets the card, not only the Orbi an error.
+                    Err(error) if background && error.code == "mailbox_unclear" => unnamed = true,
                     // The Orbi would try again by itself.
                     Err(error) if error.code == "send_unclear" => {
                         return Err(ApiError::timeout("send_unclear", app.unclear_send()));
@@ -850,30 +964,37 @@ impl crate::runner::App {
                     Err(error) => return Err(error),
                 }
             }
-            let mut message = app.create_draft(&bot_id, &draft)?;
             // Nobody can send it yet: the card and the Orbi say so now, not only after "Senden".
+            // Asked before the card is there, so nothing writes over a card that is being sent.
             let missing = app
                 .pin_send(&draft)
                 .err()
                 .filter(|error| error.code == "no_sender");
-            let note = match missing {
-                Some(error) => {
-                    let card = message.card.as_mut().expect("draft card");
-                    card["error"] = json!(error.error);
-                    card["errorCode"] = json!(error.code);
-                    app.db
-                        .set_card(message.id, message.card.as_ref().expect("draft card"))?;
-                    app.push_message(&message);
-                    format!(
-                        "Entwurf erstellt, aber gerade kann ihn nichts senden: Es ist kein passendes Konto oder Plugin verbunden. Sag {} genau das: Ein Mailkonto (Gmail oder Outlook) wird unter Einstellungen → Plugins verbunden, erst danach geht „Senden“. Versprich nicht, dass die Nachricht rausgeht.",
-                        app.user().dat()
-                    )
-                }
-                None => format!(
+            let mut draft = draft;
+            if missing.is_none() {
+                draft.sender = app.mailbox_of(&draft)?;
+            }
+            let (message, replaced) = app.place_draft(&bot_id, &draft, missing.as_ref())?;
+            let mut note = if missing.is_some() {
+                format!(
+                    "Entwurf erstellt, aber gerade kann ihn nichts senden: Es ist kein passendes Konto oder Plugin verbunden. Sag {} genau das: Ein Mailkonto (Gmail oder Outlook) wird unter Einstellungen → Plugins verbunden, erst danach geht „Senden“. Versprich nicht, dass die Nachricht rausgeht.",
+                    app.user().dat()
+                )
+            } else {
+                format!(
                     "Entwurf erstellt. {} kann ihn bearbeiten, senden oder verwerfen.",
                     crate::prompt::capitalize(&app.user().nom())
-                ),
+                )
             };
+            if let Some(sender) = &draft.sender {
+                note.push_str(&format!(" Er geht von {} raus.", sender.name));
+            }
+            if unnamed {
+                note.push_str(&app.unnamed_mailbox());
+            }
+            if replaced > 0 {
+                note.push_str(REPLACED_NOTE);
+            }
             Ok(json!({"status": "draft", "messageId": message.id, "message": note}))
         })
         .await
@@ -884,6 +1005,15 @@ impl crate::runner::App {
     pub(crate) fn unclear_send(&self) -> String {
         format!(
             "Unklar, ob gesendet. Sende es nicht noch einmal: Sag {}, dass du nicht weißt, ob die Nachricht raus ist, und dass ein Blick in den Gesendet-Ordner es zeigt.",
+            self.user().dat()
+        )
+    }
+
+    /// What the Orbi reads when a background turn sent a mail without naming one of several
+    /// mailboxes: it became a card.
+    pub(crate) fn unnamed_mailbox(&self) -> String {
+        format!(
+            " Direkt ging er nicht raus: Es sind mehrere Postfächer verbunden und keins war genannt. Sende ihn nicht noch einmal. Sag {} kurz, dass der Entwurf wartet, und frag, aus welchem Postfach du künftig senden sollst.",
             self.user().dat()
         )
     }
@@ -983,6 +1113,13 @@ impl crate::runner::App {
                 card["error"] = json!(error.error);
                 // The app words the reason by this code, as it does for the answer of the route.
                 card["errorCode"] = json!(error.code);
+                // An older card names no mailbox and there are several: now it does, and the
+                // user sends it once more knowing it.
+                if error.code == "mailbox_unclear"
+                    && let Ok(Some(sender)) = self.mailbox_of(&draft)
+                {
+                    card["sender"] = json!(sender);
+                }
                 self.db
                     .set_card(message.id, message.card.as_ref().expect("draft card"))?;
                 self.push_message(&message);
@@ -1006,6 +1143,7 @@ impl crate::runner::App {
             card["error"] = json!(
                 "Unklar, ob gesendet: Der Server wurde dabei neu gestartet. Schau erst in deinen Gesendet-Ordner."
             );
+            card["errorCode"] = json!("send_unclear");
             if self
                 .db
                 .set_card(id, card)
@@ -1053,6 +1191,13 @@ impl crate::runner::App {
         let status = card["status"].as_str().unwrap_or("draft").to_string();
         let edited = card["edited"] == true || json!(draft) != before;
         let mut next = draft.card(&status);
+        // Why the last try failed stays in sight ("Unklar, ob gesendet"): a change of the card
+        // must not make a second send look like the first one.
+        for key in ["error", "errorCode"] {
+            if !card[key].is_null() {
+                next[key] = card[key].clone();
+            }
+        }
         if edited {
             next["edited"] = json!(true);
         }
@@ -1129,6 +1274,7 @@ mod tests {
             delivery: None,
             attachments: Vec::new(),
             in_reply_to: None,
+            sender: None,
         }
     }
 
@@ -1144,6 +1290,28 @@ mod tests {
         // The placeholder recipient is no address: it never replaces and is never replaced.
         let none = [NO_RECIPIENT];
         assert!(!draft(&none, Some("Hallo")).replaced_by(&draft(&none, Some("Hallo")), true));
+    }
+
+    #[test]
+    fn drafts_with_other_files_do_not_replace_each_other() {
+        let with = |names: &[&str]| {
+            let mut d = draft(&["anna@example.org"], None);
+            d.attachments = names
+                .iter()
+                .map(|name| DraftFile {
+                    id: format!("id-{name}"),
+                    name: name.to_string(),
+                    media_type: "application/pdf".into(),
+                    size: 1,
+                })
+                .collect();
+            d
+        };
+        assert!(!with(&["a.pdf"]).replaced_by(&with(&["b.pdf"]), true));
+        // The same file again, one more file, or a file that was missing: a new version.
+        assert!(with(&["a.pdf"]).replaced_by(&with(&["a.pdf"]), true));
+        assert!(with(&["a.pdf"]).replaced_by(&with(&["a.pdf", "b.pdf"]), true));
+        assert!(with(&[]).replaced_by(&with(&["a.pdf"]), true));
     }
 
     #[test]
@@ -1508,6 +1676,7 @@ mod tests {
                 .unwrap()
                 .starts_with("Unklar, ob gesendet")
         );
+        assert_eq!(after["errorCode"], "send_unclear");
         assert_eq!(
             app.db.message(sent).unwrap().card.unwrap()["status"],
             "sent"

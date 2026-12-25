@@ -132,7 +132,7 @@ test('English: deny with the keyboard, the second window shows it', async ({ pag
   ] }));
   await open(page);
   const card = lastCard(page);
-  await expect(card.locator('[data-bc="allow"]')).toHaveText('Allow all', { timeout: 25000 });
+  await expect(card.locator('[data-bc="allow"]')).toHaveText('Allow all 2', { timeout: 25000 });
   await expect(card.locator('.approval-card__title')).toContainText('needs your okay for 2 things');
   expect(await fits(page)).toBe(true);
   await shot(page, info, 'open-en');

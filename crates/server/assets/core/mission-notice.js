@@ -30,10 +30,16 @@ export function noticeFor(event, prefs, seen, _names) {
   return notice;
 }
 
+/** A card in a chat that waits for the user's answer. */
+export const waitsForUser = card => !!card && ['question', 'handoff', 'approval', 'batch', 'draft', 'secureForm', 'payCard', 'connect'].includes(card.kind)
+  && card.picked == null && card.answer == null && !card.skipped && !card.confirmed && (!card.status || ['pending', 'draft'].includes(card.status));
+
 /** The body of the notification for an open card in a chat (a question, handoff or approval).
  *  An overwrite card (`card.overwrite`) keeps the reason `loeschen` and its label "Endgültig
  *  löschen", but replaces something: it says what it overwrites, as the chat title does. */
 export function cardNoticeBody(card) {
   if (card?.kind === 'approval' && card.overwrite) return short(serverText(card.text)) || t('Will etwas überschreiben', 'Wants to overwrite something');
+  if (card?.kind === 'payCard') return short(t(`Bezahlen bei ${card.shop}: ${card.total}`, `Pay at ${card.shop}: ${card.total}`));
+  if (card?.kind === 'connect') return t('Ein Konto muss verbunden werden', 'An account needs to be connected');
   return short(serverText(card?.question) || approvalLabel(card?.label) || card?.reason || t('Braucht deine Antwort', 'Needs your answer'));
 }

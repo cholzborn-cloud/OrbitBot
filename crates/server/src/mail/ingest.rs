@@ -137,6 +137,11 @@ pub fn ingest(
         subject: &subject,
         received_at: item.received_at,
         quote: &quote(&item.body),
+        // An answer to the user's own mailbox would reach nobody.
+        reply_to: item
+            .reply_to
+            .as_deref()
+            .filter(|to| *to != item.from && !to.eq_ignore_ascii_case(&trigger.account_email)),
     };
     let Some(id) = app
         .db
@@ -265,6 +270,7 @@ mod tests {
             body: String::new(),
             received_at: 1,
             auto_submitted: false,
+            reply_to: None,
         }
     }
 
@@ -355,6 +361,7 @@ mod tests {
                         subject: "x",
                         received_at: 1,
                         quote: "",
+                        reply_to: None,
                     },
                 )
                 .unwrap()

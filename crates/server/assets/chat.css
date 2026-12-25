@@ -465,6 +465,7 @@ input.chat-subject:not(:focus) { text-overflow: ellipsis; } /* a long subject en
 .chat-reply-copy { display: flex; flex: 1; gap: 6px; min-width: 0; font: var(--t-mini); letter-spacing: var(--ls); }
 .chat-reply-copy b { flex: none; max-width: 45%; font-weight: 500; color: var(--text-primaer); }
 .chat-reply-copy b, .chat-reply-copy span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-error .btn { margin: 6px 6px 0 0; }
 .chat-error { padding: 0 12px; color: var(--status-gefahr-text); font: var(--t-klein); }
 /* The input bar, calm: a pill only a touch lighter than the chat, a faint hairline instead of a border,
    quiet + and mic (no discs until hover) and a soft accent send button that fills once there is something to send. */

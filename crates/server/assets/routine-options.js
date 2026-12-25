@@ -27,13 +27,14 @@ export function modelOptions(owner, own, programs, cache = modelCache) {
   return options;
 }
 
-/** "Welches Modell?" The chat keeps its own model, whatever is chosen here. */
-export function modelField(routine, owner) {
+/** "Welches Modell?" The chat keeps its own model, whatever is chosen here. `draft`: what a new routine's draft already
+ *  chose; nothing of it is saved yet, so `patch` sends it. */
+export function modelField(routine, owner, draft = null) {
   const el = document.createElement('div');
   el.className = 'fld';
   el.id = 'rtModelField';
-  const own = routine?.model || null, before = keyOf(own), label = t('Welches Modell?', 'Which model?');
-  let bot = owner, programs = [...new Set([owner.harness, own?.harness].filter(Boolean))], value = before, run = 0;
+  const own = routine?.model || draft?.model || null, before = keyOf(routine?.model), label = t('Welches Modell?', 'Which model?');
+  let bot = owner, programs = [...new Set([owner.harness, own?.harness].filter(Boolean))], value = keyOf(own), run = 0;
   const draw = () => {
     if (el.contains(document.activeElement)) return; // never under the user's hand
     el.innerHTML = `<span>${label}</span>`;
@@ -100,13 +101,13 @@ const nameOf = id => store.get().bots.find(bot => bot.id === id)?.name || t('Gel
 /** "Danach macht weiter: Bea, dann Carl", for the row of a routine. */
 export const nextLine = routine => (routine.next?.length ? t(`Danach macht weiter: ${routine.next.map(item => nameOf(item.botId)).join(', dann ')}`, `Then continues with: ${routine.next.map(item => nameOf(item.botId)).join(', then ')}`) : '');
 
-/** "Danach macht weiter": the Orbis that work on with the result, each with its job, in order. */
-export function nextField(routine, owner) {
+/** "Danach macht weiter": the Orbis that work on with the result, each with its job, in order; `draft` as in `modelField`. */
+export function nextField(routine, owner, draft = null) {
   const el = document.createElement('div');
   el.className = 'fld rt-next-field';
   el.id = 'rtNextField';
-  let bot = owner, list = (routine?.next || []).map(item => ({ ...item })), wrong = -1;
-  const before = JSON.stringify(list), title = t('Danach macht weiter', 'Then continues with');
+  let bot = owner, list = (routine?.next || draft?.next || []).map(item => ({ ...item })), wrong = -1;
+  const before = JSON.stringify(routine?.next || []), title = t('Danach macht weiter', 'Then continues with');
   /** Nobody hands on to itself: the Orbi before is no choice. */
   const choices = index => {
     const previous = index ? list[index - 1].botId : bot.id, now = list[index]?.botId;

@@ -131,6 +131,10 @@ eh gesagt hab garnicht verankere das tief ins projekt".
   `POST /groups` (`group_create`) and `PATCH /groups/{id}` when the name, the members or the instruction change
   (`group_change`). The target holds the whole job or instruction. Look, model and effort stay free. A price watch needs no
   gate: it exists only in the user's own chat.
+- Added 2026-12-25: a new skill passes `relay_gate` too (action `skill_create`, target title, name, description and
+  whole text), through `botctl skill draft` and the bridged `POST /skills`: its description stands in the system text
+  of every Orbi, also in turns that are not relayed. Replacing a skill keeps its own card. The bridged
+  `PUT /settings` with `brain` is refused like `POST /brain/pick`: only the user chooses the Brain folder.
 - Not gated in a relayed turn: `botctl delegations` and the bridged `GET /delegations` (the worker's own
   rows with the raw brief and reply). Open for the maintainer.
 

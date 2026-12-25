@@ -679,8 +679,38 @@ async function connect(known = false, resumeLocalUpdate = false) {
     loadingStop();
     if (String(error) === NEEDS_UPDATE) startError(NEEDS_UPDATE);
     else (known ? startError : setupError)(onThisMac() ? String(error) : plain(String(error)));
+    if (known && !onThisMac() && NO_NETWORK.test(error)) {
+      $('offlineReason').textContent += ` ${t('OrbitBot versucht es von selbst weiter.', 'OrbitBot keeps trying by itself.')}`;
+      tryLater(0);
+    }
   }
 }
+
+// A saved server that does not answer: often the Mac just started and has no network yet. The page stays
+// and the app tries again behind it, with the waits of a lost connection (RESTART_BACKOFF in connection.rs).
+const NO_NETWORK = /timed out|antwortet nicht|No route|Could not resolve|Network is|Host is down|Undefined error|Connection (refused|reset|closed)|fehlgeschlagen \(/i;
+const AGAIN = [2, 5, 15, 30];
+let again = null;
+function tryLater(step) {
+  const mine = { ticket: attempt, step };
+  again = mine;
+  setTimeout(() => { if (again === mine) tryAgain(); }, AGAIN[Math.min(step, AGAIN.length - 1)] * 1000);
+}
+async function tryAgain() {
+  // Every other attempt and every way off this page counts `attempt` up.
+  if (again?.ticket !== attempt || current !== 'offline') return;
+  const ticket = ++attempt, { step } = again;
+  again = { ticket, step };
+  try {
+    const url = await invoke('connect', address);
+    if (ticket === attempt) window.location.replace(url);
+  } catch (error) {
+    if (ticket !== attempt) return;
+    if (NO_NETWORK.test(error)) tryLater(step + 1);
+    else startError(String(error) === NEEDS_UPDATE ? NEEDS_UPDATE : plain(String(error)));
+  }
+}
+window.addEventListener('online', tryAgain);
 
 function plain(message) {
   if (/timed out|antwortet nicht|No route/i.test(message)) return t('Der Server antwortet nicht. Prüfe die Adresse und deine Internetverbindung.', 'The server does not answer. Check the address and your internet connection.');
@@ -844,7 +874,7 @@ $('updateServer').addEventListener('click', async () => {
   catch (error) { installing = false; startError(String(error)); }
 });
 $('retry').addEventListener('click', () => retryStart());
-$('other').addEventListener('click', () => show('choose'));
+$('other').addEventListener('click', () => { cancelConnect(); show('choose'); });
 $('form').addEventListener('submit', event => { event.preventDefault(); connect(); });
 $('provisionForm').addEventListener('submit', event => { event.preventDefault(); provision(); });
 const hints = { host: $('hostHint').textContent, password: $('passwordHint').textContent };

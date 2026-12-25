@@ -189,3 +189,38 @@ test('a routine may have a model of its own', async ({ page, request }) => {
   expect((await routinesOf(request))[0].model?.model).toBeTruthy();
   await expect(await open(page)).toContainText('Modell:');
 });
+
+test('a draft keeps what was chosen under "Mehr" on the way back, and says when it cannot repeat like that', async ({ page, request }) => {
+  const draft = async text => {
+    await page.locator('#rtView [data-new]').click();
+    await page.locator('#rtMessage').fill(text);
+    await page.locator('#rtPreview').click();
+    await expect(page.locator('#rtWhat')).toBeVisible();
+    await page.locator('#rtMore summary').first().click();
+    await chooseOption(page, '#rtReport', 'news');
+    await page.locator('#rtNextField [data-add]').click();
+    await chooseOption(page, '#rtNext0', otherId);
+    await page.locator('#rtNextField textarea').fill('Schreib daraus einen Text.');
+    await page.locator('#rtChat').click();
+    await expect(page.locator('#rtMessage')).toHaveValue(text);
+    await page.locator('#rtPreview').click();
+    await expect(page.locator('#rtMore')).toHaveAttribute('open', '');
+    await expect(page.locator('#rtNextField textarea')).toHaveValue('Schreib daraus einen Text.');
+    await expect.poll(() => page.locator('#rtReport').evaluate(el => el.value)).toBe('news');
+  };
+  await draft('Jeden Freitagabend um 8 Uhr ein Rückblick');
+  await expect(page.locator('#rtUnfit')).toHaveCount(0);
+  await expect(page.locator('#rtSentence')).toHaveText('Läuft jeden Freitag um 20 Uhr.');
+  await page.locator('#rtSave').click();
+  await expect.poll(async () => (await routinesOf(request)).length).toBe(1);
+  const [saved] = await routinesOf(request);
+  expect([saved.cron, saved.report]).toEqual(['0 20 * * 5', 'news']);
+  expect(saved.next).toEqual([{ botId: otherId, brief: 'Schreib daraus einen Text.' }]);
+
+  await draft('Prüf stündlich meine Mails');
+  await expect(page.locator('#rtUnfit')).toBeVisible();
+  await shots(page, page.locator('.rt-form'), 'routine-unfit');
+  await page.locator('#rtUnfit').click();
+  await expect(page.locator('#chatInput')).toHaveValue(/^Erstelle eine Routine: Prüf stündlich meine Mails/);
+  await expect(page.locator('#chatInput')).toHaveValue(/Nur wenn es etwas Neues gibt[\s\S]*Danach macht weiter: Texterin: Schreib daraus einen Text\./);
+});

@@ -80,7 +80,7 @@ test('the greeting of a new Orbi keeps the first suggestions under it until the 
   await page.goto(`/#bot=${bot.id}`);
   await expect(page.locator('.chat-bubble', { hasText: 'Schick mir einfach' })).toBeVisible();
   const steps = page.locator('#chatColumn .chat-first-steps [data-suggestion]');
-  await expect(steps).toHaveText(['Was kannst du?', 'Stell dich kurz vor']);
+  await expect(steps).toHaveText(['Was kannst du?', 'Wie wird morgen das Wetter?']);
   await page.screenshot({ path: test.info().outputPath('greeting-suggestions.png') });
 
   shown = [greeting, { id: 2, botId: bot.id, role: 'user', status: 'done', at: at + 1000, text: 'Hallo' }];

@@ -32,6 +32,8 @@ const HOST_COMMAND: Access = Never(
 const BRAIN_READS: Access = Never(
     "Das ist die Brain-Ansicht des Nutzers. Notizen suchst und liest du mit `botctl brain search` und `botctl brain read`.",
 );
+const BRAIN_PICK_REFUSED: &str =
+    "Den Brain-Ordner wählt nur der Nutzer am Mac. Nutz `botctl brain`.";
 const STREAM: Access = Never("Ein Live-Stream, nichts für `botctl app`.");
 
 /// Every user route (method, path under `/api`, access). Kept in the order of the router.
@@ -56,11 +58,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
         "/migrations/browser",
         Never("Nur für die App selbst."),
     ),
-    (
-        "POST",
-        "/brain/pick",
-        Never("Den Brain-Ordner wählt nur der Nutzer am Mac. Nutz `botctl brain`."),
-    ),
+    ("POST", "/brain/pick", Never(BRAIN_PICK_REFUSED)),
     ("GET", "/brain/notes", BRAIN_READS),
     ("GET", "/brain/note", BRAIN_READS),
     (
@@ -776,6 +774,10 @@ pub fn for_body(
         {
             Never(MODE_REFUSED)
         }
+        // The folder is what `botctl brain` reads and writes on the Mac: also not to unset it.
+        ("PUT", "/settings") if json().is_some_and(|v| v.get("brain").is_some()) => {
+            Never(BRAIN_PICK_REFUSED)
+        }
         ("POST", "/skills") if access == Free => {
             let name = json()
                 .and_then(|v| v["name"].as_str().map(String::from))
@@ -1283,6 +1285,20 @@ mod tests {
             bot_of("/bots/{id}/messages", "/bots/b2/messages"),
             Some("b2".into())
         );
+    }
+
+    #[test]
+    fn an_orbi_cannot_move_the_brain_folder_through_settings() {
+        let put = classify("PUT", "/settings").unwrap();
+        let access = |body: &str| for_body("PUT", put.0, put.1, body.as_bytes(), |_| false);
+        for body in [
+            r#"{"brain":"~/.claude"}"#,
+            r#"{"brain":null}"#,
+            r#"{"theme":"dark","brain":"/Users/x"}"#,
+        ] {
+            assert!(matches!(access(body), Never(_)), "{body}");
+        }
+        assert!(matches!(access(r#"{"theme":"dark"}"#), Card(System, _)));
     }
 
     #[test]

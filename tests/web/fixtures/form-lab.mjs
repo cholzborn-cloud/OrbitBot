@@ -127,7 +127,7 @@ export async function startLab(port = 0) {
     const url = new URL(req.url, 'http://lab'), q = url.searchParams, [, area, shape] = url.pathname.split('/');
     const html = (text, status = 200) => { res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); res.end(text); };
     const json = body => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-    const go = to => (req.headers['x-spa'] ? json({ to }) : (res.writeHead(303, { location: to }), res.end()));
+    const go = to => (req.headers['x-spa'] ? json({ to }) : res.writeHead(303, { location: to }).end());
     if (area === '__got') return json(got);
     if (area === '__reset') { got.logins = []; got.payments = []; got.cookies = []; passed.clear(); return json({ ok: true }); }
     if (area === '__cookie') { got.cookies.push(url.search.slice(1)); return json({}); }

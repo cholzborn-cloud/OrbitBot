@@ -84,6 +84,7 @@ fn shape(first: &[&str]) -> Option<Shape> {
             &[
                 "--name",
                 "--cron",
+                "--at",
                 "--instruction",
                 "--model",
                 "--program",
@@ -94,6 +95,7 @@ fn shape(first: &[&str]) -> Option<Shape> {
             &[
                 "--pause",
                 "--resume",
+                "--no-catch-up",
                 "--only-news",
                 "--always",
                 "--if-needed",

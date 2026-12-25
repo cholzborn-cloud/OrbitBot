@@ -75,7 +75,7 @@ export function allowButton(card, state) {
   if (open) return { label: open === 1 ? t('Noch 1 Frage offen', '1 question open') : t(`Noch ${open} Fragen offen`, `${open} questions open`), danger: false, disabled: true };
   const label = !on.length ? t('Nichts erlauben', 'Allow nothing')
     : on.length < all ? t(`${on.length} von ${all} erlauben`, `Allow ${on.length} of ${all}`)
-      : all === 1 ? t('Erlauben', 'Allow') : t('Alles erlauben', 'Allow all');
+      : all === 1 ? t('Erlauben', 'Allow') : t(`Alle ${all} erlauben`, `Allow all ${all}`);
   return { label, danger: on.some(isLoss), disabled: state.sending };
 }
 

@@ -51,6 +51,8 @@ pub struct MailItem {
     /// When the mail was received (ms).
     pub received_at: i64,
     pub auto_submitted: bool,
+    /// Where answers go when the sender names one other address, lower case.
+    pub reply_to: Option<String>,
 }
 
 /// Why a poll failed; the trigger's status follows from it.
@@ -283,16 +285,16 @@ pub fn parse_time(value: &Value) -> Option<i64> {
     }
 }
 
-fn auto_submitted(item: &Value) -> bool {
-    let auto = |value: &str| {
-        let value = value.trim().to_lowercase();
-        !value.is_empty() && value != "no"
-    };
-    let mut found = false;
+/// Every value of a mail header (any case) that the list tool gives.
+fn header_values(item: &Value, name: &str) -> Vec<String> {
+    let mut found = Vec::new();
     if let Some(headers) = item["headers"].as_object() {
-        found |= headers
-            .iter()
-            .any(|(k, v)| k.eq_ignore_ascii_case("auto-submitted") && v.as_str().is_some_and(auto));
+        found.extend(
+            headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                .filter_map(|(_, v)| v.as_str().map(String::from)),
+        );
     }
     // Gmail's list tool keeps the headers under `payload.headers`.
     let lists = [
@@ -302,12 +304,51 @@ fn auto_submitted(item: &Value) -> bool {
         &item["payload"]["headers"],
     ];
     for list in lists {
-        found |= list.as_array().into_iter().flatten().any(|h| {
-            text_of(h, &["name", "Name"]).is_some_and(|n| n.eq_ignore_ascii_case("auto-submitted"))
-                && text_of(h, &["value", "Value"]).is_some_and(|v| auto(&v))
-        });
+        found.extend(
+            list.as_array()
+                .into_iter()
+                .flatten()
+                .filter(|h| {
+                    text_of(h, &["name", "Name"]).is_some_and(|n| n.eq_ignore_ascii_case(name))
+                })
+                .filter_map(|h| text_of(h, &["value", "Value"])),
+        );
     }
     found
+}
+
+fn auto_submitted(item: &Value) -> bool {
+    header_values(item, "auto-submitted").iter().any(|value| {
+        let value = value.trim().to_lowercase();
+        !value.is_empty() && value != "no"
+    })
+}
+
+/// The one address the sender wants answers at (`Reply-To`). None: there is no such header, or
+/// it names several addresses or none that is valid.
+fn reply_to(item: &Value) -> Option<String> {
+    let mut values = header_values(item, "reply-to");
+    values.dedup();
+    let [value] = values.as_slice() else {
+        return None;
+    };
+    // A comma in a quoted name ("Muster, Max") separates nothing.
+    let mut quoted = false;
+    let several = value.chars().any(|c| {
+        quoted ^= c == '"';
+        !quoted && matches!(c, ',' | ';')
+    });
+    let address = address_of(value);
+    let valid = address.split_once('@').is_some_and(|(name, domain)| {
+        !name.is_empty()
+            && domain.contains('.')
+            && !domain.starts_with('.')
+            && !domain.ends_with('.')
+            && !domain.contains('@')
+    }) && !address
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"'));
+    (valid && !several && address.len() <= 300).then_some(address)
 }
 
 /// Mails in the shape of Gmail's or Outlook's list tool. Items without an id are skipped.
@@ -368,6 +409,7 @@ pub fn parse_items(toolkit: &str, data: &Value) -> Vec<MailItem> {
                 body,
                 received_at: received.unwrap_or_else(crate::db::now),
                 auto_submitted: auto_submitted(item),
+                reply_to: reply_to(item),
             })
         })
         .collect()

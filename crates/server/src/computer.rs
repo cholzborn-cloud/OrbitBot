@@ -1637,19 +1637,20 @@ fn save_memory(target: &Path, bot_id: &str, text: &[u8]) -> std::io::Result<()> 
 /// not come a second time: the same changes may have been fetched before.
 pub(crate) fn merge_again(base: &str, mine: &str, current: &str) -> String {
     let known: Vec<&str> = current.lines().collect();
-    let mut old: Vec<&str> = base.lines().collect();
+    let own = crate::runner::under_headings(mine);
+    let mut old = crate::runner::under_headings(base);
     let mut left = old.clone();
-    for line in mine.lines() {
-        if let Some(i) = left.iter().position(|l| *l == line) {
+    for line in &own {
+        if let Some(i) = left.iter().position(|l| l == line) {
             left.remove(i);
-        } else if known.contains(&line) {
-            old.push(line);
+        } else if known.contains(&line.1) {
+            old.push(*line);
         }
     }
-    if old.join("\n") == mine.trim_end_matches('\n') {
+    if old == own {
         return current.into();
     }
-    crate::runner::merge_lines(&old.join("\n"), mine, current)
+    crate::runner::merge_under_headings(&old, &own, crate::runner::under_headings(current))
 }
 
 #[cfg(test)]

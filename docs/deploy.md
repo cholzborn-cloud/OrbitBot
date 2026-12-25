@@ -58,7 +58,10 @@ provision ARM64 servers.
 Replace values in angle brackets. Use a dedicated VPS and dedicated Linux accounts
 without sudo access for OrbitBot and its harnesses.
 
-1. **Prepare the VPS.** Choose plain Ubuntu 24.04 or newer on x86-64. Add your SSH
+The usual values of an installation: `<orbitbot-port>` is `7420`, `<data-dir>` is `/opt/orbitbot/data` and `<service-user>` is
+`orbitbot`.
+
+1. **Prepare the VPS.** Choose plain Ubuntu 24.04 or newer on x86-64 or arm64. Add your SSH
    public key during setup. Allow SSH through the VPS firewall and keep the OrbitBot
    port closed to the internet.
 
@@ -107,8 +110,16 @@ without sudo access for OrbitBot and its harnesses.
    install only trusted commands and keep their secrets in the vault or their own protected
    configuration, never in plugin arguments.
 
-4. **Sign in to the harnesses from the app.** Start OrbitBot
-   (`sudo systemctl start orbitbotd.service`) and open **Settings →
+4. **Sign in to the harnesses from the app.** Start OrbitBot and check health:
+
+   ```sh
+   sudo systemctl start orbitbotd.service
+   curl -fsS 'http://localhost:<orbitbot-port>/healthz'
+   ```
+
+   With `--start` (the Mac app uses it) the installer starts the service and runs the same check itself.
+
+   Open OrbitBot in the browser as in step 5, then come back here and open **Settings →
    Programs** (setup shows the same list). Each program has one main button:
    **Sign in** starts the program's own sign-in on the server and shows its link or
    device code; finish it in the browser. The server then copies the credentials to
@@ -139,15 +150,6 @@ without sudo access for OrbitBot and its harnesses.
    sandbox. A provider account used by several Orbis must allow concurrent sessions; follow
    that provider's account limits. Never paste tokens into the Orbi chat or commit credential
    directories.
-
-   Start OrbitBot and check health:
-
-   ```sh
-   sudo systemctl start orbitbotd.service
-   curl -fsS 'http://localhost:<orbitbot-port>/healthz'
-   ```
-
-   With `--start` (the Mac app uses it) the installer starts the service and runs the same check itself.
 
 5. **Open OrbitBot.** For private access, run this on your Mac and leave the terminal
    open. Open `http://localhost:<local-port>`. The browser asks for a password: any user name, and as the password the
@@ -224,7 +226,7 @@ without sudo access for OrbitBot and its harnesses.
    ```sh
    git pull --ff-only
    sudo ./share/deploy/install-server.sh '<service-user>'
-   sudo systemctl restart orbitbotd.service
+   sudo systemctl start orbitbotd.service   # does nothing when the installer has started it
    sudo journalctl -u orbitbotd.service -n 100
    ```
 
@@ -235,7 +237,7 @@ without sudo access for OrbitBot and its harnesses.
 
 A second Linux account on the same VPS is enough to test SSH; a second VPS works the
 same way. This mode is separate from the recommended per-Orbi Docker sandbox and
-uses the computer account's shared workspace.
+uses the computer account's shared workspace. The computer needs Ubuntu 24.04 on x86-64.
 
 1. On the server, create a dedicated Ed25519 key as the server service account. Then copy
    the installer and only the public key to `/tmp` on the computer. Run these in the
@@ -244,7 +246,7 @@ uses the computer account's shared workspace.
    ```sh
    sudo -iu '<service-user>'
    install -d -m 0700 ~/.ssh
-   ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519
+   ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519   # no passphrase: the server cannot type one
    exit
    sudo cp "$(getent passwd '<service-user>' | cut -d: -f6)/.ssh/id_ed25519.pub" /tmp/orbitbot-server.pub
    cp share/deploy/install-computer.sh /tmp/orbitbot-install-computer.sh
@@ -308,14 +310,18 @@ The installer builds the `orbitbot-speech` image in the background and picks the
 the server's size: Parakeet TDT 0.6B v3 in int8 on a normal VPS (about 1 s for 8 s of speech
 on 2 cores, plus about 3 s container start), full precision from 8 cores and 16 GB, and
 Whisper base in int8 below 3 GB of memory. Set the build argument `SPEECH_MODEL`
-(for example `nemo-parakeet-tdt-0.6b-v3:int8`) to override it. The manual alternative:
+(for example `nemo-parakeet-tdt-0.6b-v3:int8`) to override it, and again after every update, which builds the automatic choice:
+
+```sh
+sudo docker build --build-arg SPEECH_MODEL='<model>' -t orbitbot-speech share/deploy/speech
+```
 
 `POST /api/transcribe` turns a recording into text on the server. Without that image it stays off (503)
 until `TRANSCRIBE_COMMAND` names a local command that prints the text of the audio
 file it receives. `share/deploy/transcribe-parakeet.sh` uses NVIDIA Parakeet TDT 0.6B v3
 (German and English) with ONNX Runtime on the CPU. These are runtime dependencies
 outside the Rust build: ffmpeg, Python 3 with the `onnx-asr` package and about
-2.4 GB of model cache. No cloud transcription service is used.
+2.4 GB of model cache. No cloud transcription service is used. The manual alternative:
 
 1. Install the runtime once, as the admin account:
 
@@ -327,11 +333,14 @@ outside the Rust build: ffmpeg, Python 3 with the `onnx-asr` package and about
    ```
 
 2. Download the model as the service account and check both languages with a short
-   recording each (the first call downloads the model):
+   recording each (the first call downloads the model). The service account cannot read your home folder, so the
+   recordings go to `/tmp` first:
 
    ```sh
-   sudo -iu '<service-user>' /usr/local/bin/orbitbot-transcribe '<german-sample.wav>'
-   sudo -iu '<service-user>' /usr/local/bin/orbitbot-transcribe '<english-sample.wav>'
+   sudo install -m 0644 '<german-sample.wav>' /tmp/german.wav
+   sudo install -m 0644 '<english-sample.wav>' /tmp/english.wav
+   sudo -iu '<service-user>' /usr/local/bin/orbitbot-transcribe /tmp/german.wav
+   sudo -iu '<service-user>' /usr/local/bin/orbitbot-transcribe /tmp/english.wav
    ```
 
 3. Set `TRANSCRIBE_COMMAND=/usr/local/bin/orbitbot-transcribe` in

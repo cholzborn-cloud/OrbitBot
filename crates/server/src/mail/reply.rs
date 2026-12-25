@@ -5,7 +5,7 @@
 use super::source::{GMAIL_REPLY, GMAIL_REPLY_ARGS, OUTLOOK_REPLY, OUTLOOK_REPLY_ARGS};
 use super::store::{MailEvent, MailTrigger};
 use crate::error::ApiError;
-use crate::outbound::{Draft, InReplyTo};
+use crate::outbound::{Draft, InReplyTo, Mailbox};
 use crate::runner::App;
 use serde_json::{Value, json};
 
@@ -37,6 +37,12 @@ pub fn event_of(
 /// Makes the draft an answer to the mail. Recipient, subject, delivery and the quote are the server's.
 pub fn apply(draft: &mut Draft, event: &MailEvent, trigger: &MailTrigger) -> Result<(), ApiError> {
     let unavailable = |text: &str| ApiError::bad("mail_reply_unavailable", text);
+    // Outlook picks the recipient itself; Gmail's tool is told, so it gets the address the sender
+    // wants answers at (a contact form writes from noreply@).
+    let to = match (trigger.toolkit.as_str(), &event.reply_to) {
+        ("gmail", Some(reply_to)) => reply_to,
+        _ => &event.from_addr,
+    };
     let delivery = match trigger.toolkit.as_str() {
         "gmail" => {
             let thread = event.thread_id.as_deref().ok_or_else(|| {
@@ -45,7 +51,7 @@ pub fn apply(draft: &mut Draft, event: &MailEvent, trigger: &MailTrigger) -> Res
             let [thread_arg, body_arg, to_arg] = GMAIL_REPLY_ARGS;
             json!({
                 "plugin": "composio", "tool": GMAIL_REPLY, "connectedAccountId": trigger.account_id,
-                "arguments": {thread_arg: thread, body_arg: draft.body, to_arg: event.from_addr},
+                "arguments": {thread_arg: thread, body_arg: draft.body, to_arg: to},
                 "argumentMap": {"recipients": to_arg, "body": body_arg},
             })
         }
@@ -64,7 +70,7 @@ pub fn apply(draft: &mut Draft, event: &MailEvent, trigger: &MailTrigger) -> Res
         }
     };
     draft.channel = "email".into();
-    draft.recipients = vec![event.from_addr.clone()];
+    draft.recipients = vec![to.clone()];
     draft.cc.clear();
     draft.bcc.clear();
     let subject = event.subject.trim();
@@ -81,6 +87,18 @@ pub fn apply(draft: &mut Draft, event: &MailEvent, trigger: &MailTrigger) -> Res
         from: event.from_addr.clone(),
         at: event.received_at,
         quote: event.quote.chars().take(500).collect(),
+    });
+    // The mailbox that got the mail answers it, also after it was connected again.
+    let email = trigger.account_email.trim();
+    draft.sender = Some(Mailbox {
+        account_id: trigger.account_id.clone(),
+        toolkit: trigger.toolkit.clone(),
+        name: if email.is_empty() {
+            trigger.account_id.clone()
+        } else {
+            email.to_string()
+        },
+        email: email.to_string(),
     });
     Ok(())
 }
@@ -103,6 +121,7 @@ mod tests {
             outcome: "run".into(),
             message_id: Some(3),
             created_at: 0,
+            reply_to: None,
         }
     }
 

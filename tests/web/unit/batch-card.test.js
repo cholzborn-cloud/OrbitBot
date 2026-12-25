@@ -27,7 +27,7 @@ describe('the batch approval card', () => {
     mount(card());
     expect($('.approval-card__title').textContent).toBe('Toni braucht dein Okay für 3 Dinge');
     expect(ticks().map(box => box.checked)).toEqual([true, true, true]);
-    expect([allow().textContent, allow().className]).toEqual(['Alles erlauben', 'btn danger']);
+    expect([allow().textContent, allow().className]).toEqual(['Alle 3 erlauben', 'btn danger']);
     await userEvent.click(ticks()[0]);
     expect([allow().textContent, allow().className]).toEqual(['2 von 3 erlauben', 'btn primary']);
     expect(ticks()[0].closest('li').hasAttribute('data-off')).toBe(true);

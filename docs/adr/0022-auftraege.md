@@ -49,7 +49,8 @@ needs `chat`.
   is not empty; otherwise it fails and the step stays open. It runs in `botctl` before the API call.
 - **Mac wait.** If `need_mac` fails in a turn for the user, the server remembers the Orbi, the
   Auftrag becomes `waiting_mac`, and a watcher wakes the Orbi once with an event when the Mac is
-  connected ([ADR 9](0009-orbi-controls-the-mac.md)). Not after newer words of the user, not after 6 hours.
+  connected ([ADR 9](0009-orbi-controls-the-mac.md)). Not after newer words of the user, not after a day
+  (6 hours before 0.5.12).
 - **Mac UI lock.** One Orbi at a time drives `mac ui` tool calls; the lease ends 60 seconds after
   its last call. Others get `409 mac_busy`. `describe`, `run`, `pull` and `push` are free.
 - **One card per draft.** A new draft of the same Orbi to the same recipients with the same subject,
@@ -85,8 +86,8 @@ per draft. Change them if you disagree.
 ## Consequences
 
 - A reminder is one more turn, at most two per Auftrag. A restart allows two more.
-- Mac waiters live in memory; after a restart the user's next message works as before. A wake can
-  come up to 6 hours after the miss. A crashed holder blocks `mac ui` for others for up to 60 seconds.
+- Mac waiters survive a restart (since 0.5.9). A wake can
+  come up to a day after the miss. A crashed holder blocks `mac ui` for others for up to 60 seconds.
 - `botctl` refuses Mac paths for proofs; the error points to `mac pull` or `--command`.
 - Every cut is code-only: stored values stay readable, no migration, no dropped column.
 - Commits stay local until the maintainer allows a push and a deploy.

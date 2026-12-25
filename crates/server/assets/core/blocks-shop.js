@@ -10,7 +10,7 @@ import { fare } from './blocks-flights.js';
 import { picturesOf } from './gallery.js';
 import { dressPhotos, photo } from './product-photo.js';
 import { openProducts } from './product-window.js';
-import { centsOf, lineOf, onCart, orderText, piecesText, putIn, qtyOf, sells, setQty, shopsOf, sumOf } from './cart.js';
+import { cartOf, centsOf, lineOf, onCart, orderText, piecesText, putIn, qtyOf, sells, setQty, shopsOf, sumOf } from './cart.js';
 import { flyToCart, openCart } from './cart-window.js';
 import { logoHtml } from './brand-logos.js';
 
@@ -179,10 +179,13 @@ function cart(card) {
     <ul class="cart-shops">${shopsOf(items).map(shop => shop.html).join('')}</ul>
     <div class="blk-total"><div><span class="blk-label">${t('Summe, ohne Versand', 'Total, without shipping')}</span><b class="blk-money">${sumOf(items)}</b></div><button type="button" class="btn primary" data-say="${orderText()}">${t('Zur Kasse', 'Check out')}</button></div></div>`;
 }
-function cartAct({ card, d, onAction }) {
+function cartAct({ card, d, host, onAction }) {
   if (!d?.q) return;
-  const [i, by] = d.q.split(':').map(Number), item = card.items[i];
-  if (item) onAction?.({ type: 'cartQty', item: item.id ?? i, qty: Math.max(0, qtyOf(item) + by) }); // 0 removes the item (the app deletes it)
+  const [i, by] = d.q.split(':').map(Number), item = card.items[i], chat = chatOf(host);
+  // The card is drawn anew only once the server answered: a quick second tap counts on from the first one (setQty), not from the card.
+  const line = item?.id != null && cartOf(chat)?.items.find(one => String(one.id) === String(item.id));
+  if (line) setQty(chat, line, line.qty + by, async action => onAction?.(action));
+  else if (item) onAction?.({ type: 'cartQty', item: item.id ?? i, qty: Math.max(0, qtyOf(item) + by) }); // 0 removes the item (the app deletes it)
 }
 
 // ---------------------------------------------------------------- data table

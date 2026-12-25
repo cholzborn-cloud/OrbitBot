@@ -33,6 +33,9 @@
 }
 .chat-attachment[data-variant="media"]:is(:hover, :focus-within, [data-hovered="true"]) > .chat-attachment__info { opacity: 1; }
 .chat-attachment__name { display: block; min-width: 0; overflow: hidden; font-size: var(--text-sm); line-height: var(--text-sm--line-height); text-overflow: ellipsis; white-space: nowrap; }
+button.chat-attachment__name { max-width: 100%; padding: 0; border: 0; background: none; font-family: inherit; text-align: start; cursor: pointer; }
+button.chat-attachment__name:hover { text-decoration: underline; }
+button.chat-attachment__name:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 .chat-attachment[data-variant="file"] .chat-attachment__name { color: var(--foreground); font-weight: var(--font-weight-medium); }
 .chat-attachment[data-variant="media"] .chat-attachment__name { color: var(--white); font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: var(--font-weight-medium); }
 .chat-attachment__size { display: block; overflow: hidden; color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }

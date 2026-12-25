@@ -165,6 +165,8 @@ const CALLS: &[Call] = &[
     (&["routine", "runs", "r1"], "GET /api/orbi/routines/r1/runs", &[]),
     (&["routine", "update", "r1", "--name", "Nn", "--cron", "0 8 * * *", "--instruction", "Ii", "--pause"],
         "PATCH /api/orbi/routines/r1", &["Nn", "0 8 * * *", "Ii", r#""enabled":false"#]),
+    (&["routine", "update", "r1", "--at", "2027-01-01 18:00", "--no-catch-up"], "PATCH /api/orbi/routines/r1",
+        &[r#""at":"2027-01-01 18:00""#, r#""catchUp":false"#]),
     (&["routine", "update", "r1", "--resume"], "PATCH /api/orbi/routines/r1", &[r#""enabled":true"#]),
     (&["routine", "remove", "r1"], "DELETE /api/orbi/routines/r1", &[]),
     (&["delegations"], "GET /api/orbi/delegations", &[]),
@@ -181,6 +183,7 @@ const CALLS: &[Call] = &[
     (&["place", "search", "Cafe", "--limit", "3"], "GET /api/orbi/place?q=Cafe&limit=3", &[]),
     (&["draft", "--channel", "email", "--to", "a@b.test", "--subject", "Ss", "--tool", "T", "--account", "ac1", "--file", "p.png", "Body"],
         "POST /api/orbi/draft", &["a@b.test", "Ss", r#""T""#, "ac1", "Body", r#""attachments":["x"]"#]),
+    (&["draft", "--to", "a@b.test", "--account", "ac1", "Body"], "POST /api/orbi/draft", &[r#""account":"ac1""#]),
     (&["draft", "--reply-to", "9", "Body"], "POST /api/orbi/draft", &[r#""replyTo":9"#]),
     (&["send", "--to", "a@b.test", "Body"], "POST /api/orbi/send", &["a@b.test", "Body"]),
     (&["send", "--channel", "email", "--to", "a@b.test", "--subject", "Ss", "--tool", "T", "--file", "p.png", "Body"],
@@ -313,7 +316,17 @@ fn a_word_too_many_is_an_error_where_it_would_be_dropped() {
         &["routine", "update", "r1", "--then", "Bea: x", "--no-then"],
         &["cart", "list", "x"],
         &["order", "status", "o1", "paid", "x"],
-        &["draft", "--to", "a@b.test", "--account", "ac1", "Body"],
+        &[
+            "draft",
+            "--channel",
+            "slack",
+            "--to",
+            "x",
+            "--account",
+            "ac1",
+            "Body",
+        ],
+        &["draft", "--reply-to", "9", "--account", "ac1", "Body"],
     ] {
         let run = botctl(&dir, &url, &seen, args);
         if run.code == 0 || !run.sent.is_empty() {

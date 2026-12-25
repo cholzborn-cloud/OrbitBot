@@ -69,6 +69,7 @@ in your own browser. The [install guide](docs/install.md#directly-on-this-mac) l
 **On a fresh Ubuntu 24.04 server** with 4 GB of memory and 20 GB of free disk space, as a user with `sudo`:
 
 ```sh
+sudo apt-get update && sudo apt-get install -y git
 git clone https://github.com/cholzborn-cloud/OrbitBot.git orbitbot && cd orbitbot
 sudo ./share/deploy/install-server.sh orbitbot
 sudo systemctl start orbitbotd.service

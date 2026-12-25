@@ -234,6 +234,21 @@ async fn begin_lesson(
     let dir = recordings_dir(&app.cfg.data_dir, bot_id).join(&id);
     let stop = Arc::new(AtomicBool::new(false));
     {
+        // The lock of the pay card: either the payment or the lesson comes first.
+        let _ops = app
+            .card_ops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The lesson opens a page in the same browser: the shop's or the bank's page would be gone.
+        let approved = app.db.orders_in(&["approved"]);
+        if approved.iter().any(|o| o.bot_id == bot_id)
+            || crate::shop::pay_a::holds_the_screen(app, bot_id)
+        {
+            return Err(ApiError::conflict(
+                "payment_running",
+                "Gerade wird eine Bestellung bezahlt. Versuch es danach noch einmal.",
+            ));
+        }
         let mut sessions = lock();
         if sessions.contains_key(bot_id) {
             return Err(ApiError::conflict(
@@ -304,6 +319,11 @@ async fn take_over(
         forget(&bot.id, true);
         return false;
     }
+    // "Stopp" while the browser was opening: there is no lesson to pause for any more.
+    if recording_of(&bot.id).as_deref() != Some(&id) {
+        app.pause(&bot.id, false);
+        return false;
+    }
     app.start_takeover(&bot.id);
     app.check_groups_of(&bot.id);
     tokio::spawn(sampler(app.clone(), bot.id.clone(), stop));
@@ -325,14 +345,16 @@ pub fn sample_once(app: &App, driver: &dyn Driver, bot_id: &str) -> bool {
     }
     let url = driver.url(app, bot_id).map(|url| plain_url(&url));
     let shot = driver.shot(app, bot_id);
+    // Written under the lock: the recording may have ended while the picture was taken, and a
+    // deleted folder must not come back.
+    let mut sessions = lock();
+    let Some(session) = sessions.get_mut(bot_id).filter(|s| s.dir == dir) else {
+        return false;
+    };
     if let Some(bytes) = shot {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join(format!("{:03}.png", number + 1)), bytes);
     }
-    let mut sessions = lock();
-    let Some(session) = sessions.get_mut(bot_id) else {
-        return false;
-    };
     session.shots += 1;
     if let Some(url) = url
         && session.urls.last() != Some(&url)
@@ -383,28 +405,56 @@ async fn wait_for_done(app: Arc<App>, bot: crate::db::Bot, id: String, screen: b
     finish(&app, &bot.id, &id, declined);
 }
 
-/// After a restart no session is left in memory: its handoff card would stay open for good. This
-/// settles those cards as "Gerade nicht". The recordings go with the 7-day tidy.
-pub fn settle_orphans(app: &App) -> usize {
+/// Closes the open lesson cards of a chat, without an answer of the user: nobody tapped one.
+fn close_cards(app: &App, bot_id: &str) -> usize {
     let mut settled = 0;
-    for bot in app.db.bots() {
-        for mut message in app.db.messages_page(&bot.id, None, 500, None) {
-            let open = message.card.as_ref().is_some_and(|card| {
-                card["kind"] == "handoff"
-                    && card["picked"].is_null()
-                    && card["question"] == CARD_TEXT
-            });
-            if !open {
-                continue;
-            }
-            let card = message.card.as_mut().expect("card checked");
-            card["picked"] = json!(1);
-            if app.db.set_card(message.id, card).is_ok() {
-                settled += 1;
-            }
+    for mut message in app.db.messages_page(bot_id, None, 500, None) {
+        let open = message.card.as_ref().is_some_and(|card| {
+            card["kind"] == "handoff" && card["picked"].is_null() && card["question"] == CARD_TEXT
+        });
+        if !open {
+            continue;
+        }
+        let card = message.card.as_mut().expect("card checked");
+        card["picked"] = json!(crate::shop::pay_a::CLOSED_BY_SERVER);
+        if app.db.set_card(message.id, card).is_ok() {
+            app.push_message(&message);
+            drop(app.take_handoff(message.id));
+            settled += 1;
         }
     }
     settled
+}
+
+/// After a restart no session is left in memory: its handoff card would stay open for good. This
+/// closes those cards and says so in the chat. The recordings go with the 7-day tidy.
+pub fn settle_orphans(app: &App) -> usize {
+    use crate::db::Report;
+    let mut settled = 0;
+    for bot in app.db.bots() {
+        let closed = close_cards(app, &bot.id);
+        if closed > 0 {
+            app.add_card(
+                &bot.id,
+                json!({ "kind": "line", "icon": "alert", "title": "Aufnahme abgebrochen",
+                        "text": "OrbitBot ist neu gestartet, die Aufnahme ist weg. Mach es bitte nochmal vor." }),
+            )
+            .report("say that a lesson is lost");
+        }
+        settled += closed;
+    }
+    settled
+}
+
+/// "Stopp" during a lesson: nothing of it is kept and no `[teach]` turn follows. The stop itself
+/// ends the pause.
+pub fn stopped(app: &App, bot_id: &str) {
+    let Some(session) = lock().remove(bot_id) else {
+        return;
+    };
+    session.stop.store(true, Ordering::Relaxed);
+    close_cards(app, bot_id);
+    let _ = std::fs::remove_dir_all(&session.dir);
 }
 
 /// Ends the session of `bot_id` (if `recording` is still the one running): the takeover ends and,
@@ -440,7 +490,7 @@ pub fn finish(app: &Arc<App>, bot_id: &str, recording: &str, declined: bool) {
     }
 }
 
-fn forget(bot_id: &str, remove_files: bool) {
+pub(crate) fn forget(bot_id: &str, remove_files: bool) {
     if let Some(session) = lock().remove(bot_id) {
         session.stop.store(true, Ordering::Relaxed);
         if remove_files {
@@ -502,7 +552,7 @@ pub fn delete_recording(data_dir: &Path, bot_id: &str, recording: &str) -> bool 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     struct Fake {
@@ -526,7 +576,7 @@ mod tests {
         }
     }
 
-    fn begin(app: &Arc<App>, bot: &str) -> PathBuf {
+    pub(crate) fn begin(app: &Arc<App>, bot: &str) -> PathBuf {
         let dir = recordings_dir(&app.cfg.data_dir, bot).join("rec1");
         lock().insert(
             bot.to_string(),
@@ -565,6 +615,25 @@ mod tests {
             ["https://a.example/seite-1", "https://a.example/seite-2"]
         );
         forget(&bot.id, true);
+        assert!(!dir.exists());
+    }
+
+    /// A deleted Orbi leaves no pictures of the screen, also when it was being shown something.
+    #[test]
+    fn deleting_an_orbi_removes_its_recordings() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let dir = begin(&app, &bot.id);
+        let fake = Fake {
+            calls: Mutex::new(0),
+        };
+        assert!(sample_once(&app, &fake, &bot.id));
+        let earlier = dir.parent().unwrap().join("earlier");
+        std::fs::create_dir_all(&earlier).unwrap();
+        assert!(app.delete_bot(&bot.id).unwrap());
+        assert!(!dir.parent().unwrap().exists());
+        assert!(!lock().contains_key(&bot.id));
+        assert!(!sample_once(&app, &fake, &bot.id));
         assert!(!dir.exists());
     }
 
@@ -724,8 +793,72 @@ mod tests {
             .unwrap()
             .id;
         assert_eq!(settle_orphans(&app), 1);
-        assert_eq!(app.db.message(teach).unwrap().card.unwrap()["picked"], 1);
+        // Nobody tapped "Gerade nicht", and the chat says what happened.
+        assert_eq!(app.db.message(teach).unwrap().card.unwrap()["picked"], -1);
         assert!(app.db.message(other).unwrap().card.unwrap()["picked"].is_null());
+        let last = app.db.messages_page(&bot.id, None, 1, None).pop().unwrap();
+        let line = last.card.unwrap();
+        assert_eq!(line["kind"], "line");
+        assert!(line["text"].as_str().unwrap().contains("nochmal vor"));
+        assert_eq!(settle_orphans(&app), 0, "said once");
+    }
+
+    /// "Stopp" during a lesson ends it like "Gerade nicht": no more screenshots, no `[teach]` turn
+    /// minutes later, and a new lesson can start.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stop_drops_the_lesson() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+        let dir = begin(&app, &bot.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let running = lock()[&bot.id].stop.clone();
+        app.pause_for_takeover(&bot.id, true);
+        let card = post_card(&app, &bot.id);
+        let waiting = app
+            .db
+            .add_message(&bot.id, "user", "Und dann?", None, false, Some("queued"));
+        app.enqueue(waiting.unwrap());
+        // What else a stop saves comes before the computer runs end.
+        let mut lesson_over = false;
+        let stopped = app.stop_then(&bot.id, || {
+            lesson_over = !active(&bot.id);
+            assert_eq!(app.stopping(&bot.id), 1, "no run has been ended yet");
+        });
+        assert!(lesson_over);
+        assert_eq!(stopped.1, 1);
+        assert!(!active(&bot.id) && running.load(Ordering::Relaxed));
+        assert!(!dir.exists() && !app.is_paused(&bot.id));
+        assert_eq!(app.db.message(card).unwrap().card.unwrap()["picked"], -1);
+        finish(&app, &bot.id, "rec1", false);
+        assert!(events(&app, &bot.id).is_empty());
+    }
+
+    /// A lesson would take the shop's page away from a payment in the same browser.
+    #[tokio::test]
+    async fn no_lesson_starts_in_the_middle_of_a_payment() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+        let _filling = crate::shop::pay_own::Filling::start(&bot.id);
+        let opener = Arc::new(Fake {
+            calls: Mutex::new(0),
+        });
+        let begun = begin_lesson(&app, bot.clone(), "Rezept", opener, true).await;
+        assert_eq!(begun.unwrap_err().code, "payment_running");
+        assert!(!active(&bot.id));
+    }
+
+    /// The text of the delete dialog promises "alle Dateien": the screenshots go at once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deleted_orbi_leaves_no_screenshots() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+        let old = recordings_dir(&app.cfg.data_dir, &bot.id).join("alt");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("001.png"), b"x").unwrap();
+        let (app2, id) = (app.clone(), bot.id.clone());
+        let gone = tokio::task::spawn_blocking(move || app2.delete_bot(&id)).await;
+        assert_eq!(gone.unwrap(), Ok(true));
+        assert!(!recordings_dir(&app.cfg.data_dir, &bot.id).exists());
     }
 
     /// `botctl teach` runs inside the Orbi's own run: the pause ends that run with its `botctl`,

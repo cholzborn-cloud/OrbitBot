@@ -258,7 +258,9 @@ impl Uploads {
                 .and_then(|at| at.elapsed().ok())
                 .is_some_and(|age| age > STALE);
             if old && !open.contains(&*entry.file_name().to_string_lossy()) {
-                let _ = std::fs::remove_dir_all(entry.path());
+                // Also a single file: a restart in the middle of `sessions::delete`.
+                let _ = std::fs::remove_dir_all(entry.path())
+                    .or_else(|_| std::fs::remove_file(entry.path()));
             }
         }
     }
@@ -371,8 +373,17 @@ mod tests {
             .unwrap()
             .set_modified(old_at)
             .unwrap();
+        let file = data.join("uploads").join("gone-file");
+        std::fs::write(&file, "Gespräch").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old_at)
+            .unwrap();
         uploads.sweep(&data);
         assert!(!old.exists() && fresh.exists());
+        assert!(!file.exists());
         assert!(staging(&data, &open).exists());
         std::fs::remove_dir_all(&data).unwrap();
     }

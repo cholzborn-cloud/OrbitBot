@@ -10,6 +10,36 @@ use std::sync::Arc;
 
 /// Asks a run that has to report for the result it did not send, once.
 pub const MUST: &str = "routineMust";
+const MUST_REPORT: &str = "Der Lauf dieser Routine ist fertig, im Chat ist aber nichts angekommen. Diese Routine meldet sich immer: Schick das Ergebnis jetzt mit `botctl say --final \"<Text>\"`. Gab es nichts Neues, sagst du genau das in einem kurzen Satz. Schweigen gilt hier nicht. Mach nichts noch einmal, was schon erledigt ist.";
+/// Asks a run that gave up without reaching for the Mac or an app to really try, once.
+const TRY: &str = "routineTry";
+const TRY_FIRST: &str = "Du hast gemeldet, dass etwas nicht abrufbar war. Was in früheren Läufen nicht ging, zählt nicht. Falls du es in diesem Lauf nicht wirklich versucht hast, hol es jetzt nach, jeden fehlenden Teil einzeln, mit deinen Plugins, `botctl mac` oder dem Browser, und schick das ganze Ergebnis mit `botctl say --final`. Hast du alles versucht, antworte nur STILL. Mach nichts noch einmal, was schon erledigt ist.";
+/// The same for a run that did not even say that the calendar or the mails are missing.
+const LOOK_FIRST: &str = "Zum Auftrag dieser Routine gehören Termine oder Mails. In diesem Lauf hast du aber weder `botctl mac` noch ein Plugin benutzt. Falls du sie nicht wirklich gelesen hast, hol das jetzt nach, prüf jeden anderen Teil des Auftrags, der noch fehlt, und schick das ganze Ergebnis mit `botctl say --final`. Fehlt nichts, antworte nur STILL. Mach nichts noch einmal, was schon erledigt ist.";
+
+/// Whether this turn is the one that `TRY_FIRST` or `LOOK_FIRST` asks for.
+pub fn only_tries(msg: &Message) -> bool {
+    msg.card.as_ref().is_some_and(|c| c[TRY] == true)
+}
+
+/// Whether a result says that something could not be read. Not that a page is down: that is what a
+/// routine finds out.
+pub fn gave_up(text: &str) -> bool {
+    let text = text.to_lowercase();
+    [
+        "nichts abrufen",
+        "nicht abrufen",
+        "nicht abrufbar",
+        "keinen zugriff",
+        "couldn't fetch",
+        "could not fetch",
+        "couldn't retrieve",
+        "could not retrieve",
+        "no access",
+    ]
+    .iter()
+    .any(|words| text.contains(words))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reports {
@@ -99,7 +129,7 @@ pub enum Ending {
     Done,
     /// Nothing reached the chat, and that is right.
     Quiet,
-    /// It had to report: a second turn asks for the result and carries the run on.
+    /// It had to report, or gave up untried: a second turn asks for the result and carries the run on.
     AskedAgain,
     /// It had to report and did not, twice.
     NoResult,
@@ -120,8 +150,15 @@ impl Ending {
 
 /// A turn in the Orbi's own chat ended well. `turn_start` is the newest message id when it began,
 /// `started_at` its time: only what came since then counts, and what belongs to the same request
-/// (a run that went on after a usage limit).
-pub fn ended(app: &Arc<App>, msg: &Message, turn_start: i64, started_at: i64) -> Ending {
+/// (a run that went on after a usage limit). `acts`: what the server saw the turn use (`Run::acts`);
+/// a web search or a command of the program itself is not in it.
+pub fn ended(
+    app: &Arc<App>,
+    msg: &Message,
+    turn_start: i64,
+    started_at: i64,
+    acts: &[&str],
+) -> Ending {
     let root = app.root_of(msg);
     let Some(routine) = app.routine_behind(&root) else {
         return Ending::Done;
@@ -135,11 +172,39 @@ pub fn ended(app: &Arc<App>, msg: &Message, turn_start: i64, started_at: i64) ->
     if !carries && !must || app.db.mail_event_of_message(root.id).is_some() {
         return Ending::Done;
     }
+    // The run has reported before this turn.
+    if only_tries(msg) {
+        return Ending::Done;
+    }
     let after = turn_start.max(root.id);
-    if app.db.shown_after(&msg.bot_id, after, root.id, started_at)
-        || app.request_goes_on(&msg.bot_id, root.id)
-        || app.request_goes_on(&msg.bot_id, msg.id)
-    {
+    if app.request_goes_on(&msg.bot_id, root.id) || app.request_goes_on(&msg.bot_id, msg.id) {
+        return Ending::Done;
+    }
+    if app.db.shown_after(&msg.bot_id, after, root.id, started_at) {
+        let refused = || {
+            let written = app.db.written_in_run(&msg.bot_id, root.id, after);
+            written.last().is_some_and(|m| gave_up(&m.text))
+        };
+        // A card (the weather) says nothing about the parts that are missing.
+        let reached = acts.iter().any(|act| matches!(*act, "mac" | "plugin"));
+        let own = msg.role == "routine"
+            && !app.after_broken_look(msg)
+            && !app.waits_for_user(&msg.bot_id);
+        // An overview has several parts: having opened one app says nothing about the others.
+        let overview =
+            crate::prompt::reads_calendar_or_mail(crate::cron::without_webhook_data(&msg.text).0);
+        let ask = if (overview || !reached) && refused() {
+            Some(TRY_FIRST)
+        } else if overview && !reached {
+            Some(LOOK_FIRST)
+        } else {
+            None
+        };
+        if let Some(ask) = ask.filter(|_| own)
+            && ask_again(app, msg, &root, TRY, ask)
+        {
+            return Ending::AskedAgain;
+        }
         return Ending::Done;
     }
     if how.is_none() {
@@ -149,7 +214,7 @@ pub fn ended(app: &Arc<App>, msg: &Message, turn_start: i64, started_at: i64) ->
         hide_start(app, &root, app.db.routine_run_trigger(msg.id).as_deref());
         return Ending::Quiet;
     }
-    if !asked && ask_again(app, msg, &root) {
+    if !asked && ask_again(app, msg, &root, MUST, MUST_REPORT) {
         return Ending::AskedAgain;
     }
     app.say_no_result(&msg.bot_id, &routine.name, root.id);
@@ -163,11 +228,11 @@ pub fn ended(app: &Arc<App>, msg: &Message, turn_start: i64, started_at: i64) ->
     Ending::NoResult
 }
 
-/// Queues the turn that asks for the missing result; the open run goes on with it.
-fn ask_again(app: &Arc<App>, msg: &Message, root: &Message) -> bool {
-    let body = "Der Lauf dieser Routine ist fertig, im Chat ist aber nichts angekommen. Diese Routine meldet sich immer: Schick das Ergebnis jetzt mit `botctl say --final \"<Text>\"`. Gab es nichts Neues, sagst du genau das in einem kurzen Satz. Schweigen gilt hier nicht. Mach nichts noch einmal, was schon erledigt ist.";
+/// Queues the turn that asks for the missing result, with `mark` on its card; the open run goes on
+/// with it.
+fn ask_again(app: &Arc<App>, msg: &Message, root: &Message, mark: &str, body: &str) -> bool {
     let mut card = json!({ "continues": root.id });
-    card[MUST] = json!(true);
+    card[mark] = json!(true);
     let Some(again) = app
         .db
         .add_message(
@@ -263,6 +328,11 @@ mod tests {
                 "Ich konnte nichts Neues finden, die Seite lud nicht: Fehler 503.\nSTILL",
                 Some("Ich konnte nichts Neues finden, die Seite lud nicht: Fehler 503."),
             ),
+            (
+                "Ich habe in diesem Lauf nichts abrufen können.\nSTILL",
+                Some("Ich habe in diesem Lauf nichts abrufen können."),
+            ),
+            ("Ich habe nichts Neues abrufen können.\nSTILL", None),
             ("STILL", None),
             ("Der Preis liegt noch über 400 €.\nSTILL", None),
             ("Ich konnte nichts Neues finden.\nSTILL", None),

@@ -652,7 +652,7 @@ pub fn routine_line(user: &User, botctl: &str, result: Option<String>) -> String
         ),
     };
     format!(
-        "Das ist der Lauf einer Routine. Führ den Auftrag jetzt neu aus, auch wenn ein früherer Lauf dasselbe ergab. {result}"
+        "Das ist der Lauf einer Routine. Führ den Auftrag jetzt neu aus, auch wenn ein früherer Lauf dasselbe ergab. Was ein früherer Lauf nicht abrufen konnte, prüfst du jetzt neu, nie aus dem Verlauf. Versuch jeden Teil wirklich, bevor du ihn als fehlend nennst. Scheitert einer oder wartet er auf eine Karte, schick die anderen trotzdem. {result}"
     )
 }
 
@@ -681,7 +681,7 @@ pub fn nudge_rest_line(user: &User) -> String {
 /// Orbi's copy of this turn.
 pub fn about_user_changed(user: &User, path: &str) -> String {
     format!(
-        "Die gemeinsame Datei über {} hat sich geändert, seit du sie zuletzt gesehen hast. Sie gilt statt des früheren Textes. Lies sie jetzt: {path}",
+        "Die gemeinsame Datei über {} hat sich geändert, seit du sie zuletzt gesehen hast. Sie gilt statt des früheren Textes. Lies sie jetzt: {path}\nDas ist nur Vorbereitung, danach erledigst du den Auftrag.",
         user.acc()
     )
 }
@@ -758,7 +758,7 @@ pub fn mac_line(connected: bool, botctl: &str, user: &User) -> String {
     let user = user.dat();
     if connected {
         format!(
-            "Der Mac von {user}: verbunden. Die Dateien, Ordner und Programme dort (Downloads, Dokumente, Schreibtisch, iCloud) erreichst du mit `{botctl} mac run \"<Befehl>\"`, nie in deiner Sandbox."
+            "Der Mac von {user}: verbunden. Die Dateien, Ordner und Programme dort (Downloads, Dokumente, Schreibtisch, iCloud) erreichst du mit `{botctl} mac run \"<Befehl>\"`, nie in deiner Sandbox. Auch Kalender und Mail dort kannst du lesen, wenn der Auftrag sie braucht (`computer.md`)."
         )
     } else {
         format!(
@@ -1721,6 +1721,39 @@ pub fn says_source_unreachable(text: &str) -> bool {
     failed && !price && !list
 }
 
+/// Whether the answer says that the calendar is empty: there is no card to show then. An Orbi that did
+/// not get to it ("Ich kann keine Termine sehen") says nothing of the kind.
+pub fn says_no_events(text: &str) -> bool {
+    let unread = [
+        "nicht verbunden",
+        "ich kann",
+        "zugriff",
+        "not connected",
+        "i can't",
+        "i cannot",
+        "access",
+    ];
+    if crate::runner::chat_run::tells_failure(text)
+        || unread.iter().any(|w| text.to_lowercase().contains(w))
+    {
+        return false;
+    }
+    let text = text.to_lowercase();
+    [
+        "keine termine",
+        "keinen termin",
+        "kein termin",
+        "steht nichts",
+        "nichts im kalender",
+        "no events",
+        "no appointments",
+        "nothing scheduled",
+        "nothing on your calendar",
+    ]
+    .iter()
+    .any(|words| text.contains(words))
+}
+
 /// A product of two terms: a `*` between a letter or digit on each side, with blanks on both
 /// sides or on neither ("menge*preis", "price * quantity"). Markdown stars are none: `**Preis**`,
 /// and a single star for italics, which has a blank on one side only ("die *Angebote* bei").
@@ -1825,10 +1858,19 @@ pub fn wish_modules(text: &str) -> Vec<(&'static str, String)> {
     if change_self {
         out.push(("team-profil", "Dich selbst änderst du über die App mit `botctl app PATCH /bots/<deine ID>`; das geht ohne Freigabekarte und wirkt sofort.".into()));
     }
+    // Without the order a small model stops at the missing plugin (2026-12-25).
+    // Next to the weather the calendar has no card of its own in `card_wishes`.
+    let calendar = if has("calendar")
+        || has("weather") && starts(&["termin", "kalender", "calendar", "appointment"])
+    {
+        " Termine liest du über ein verbundenes Kalender-Plugin, sonst aus der Kalender-App auf dem Mac (`botctl mac run`), sonst im Browser. Erst wenn alle drei in diesem Turn gescheitert sind, sagst du ab."
+    } else {
+        ""
+    };
     if has("weather") {
-        out.push(("alltag", "Wetter hat hier einen festen Weg: `botctl weather \"<Ort>\" > wetter.json`, dann `botctl show wetter.json --text \"<ein Satz>\"`. Auch „Wetterkarte“ meint diese Wetter-Karte der App. Zeichne keine eigene Karte, hol keine Wetterdaten mit `curl` oder Python und schick keinen Screenshot einer Wetterseite.".into()));
+        out.push(("alltag", "Wetter hat hier einen festen Weg: `botctl weather \"<Ort>\" > wetter.json`, dann `botctl show wetter.json --text \"<ein Satz>\"`. Auch „Wetterkarte“ meint diese Wetter-Karte der App. Zeichne keine eigene Karte, hol keine Wetterdaten mit `curl` oder Python und schick keinen Screenshot einer Wetterseite.".to_string() + calendar));
     } else if has("places") || has("table") || has("calendar") {
-        out.push(("alltag", "Orte, Tisch und Kalender haben hier einen festen Weg mit Karte (`botctl place search`, `botctl show`).".into()));
+        out.push(("alltag", "Orte, Tisch und Kalender haben hier einen festen Weg mit Karte (`botctl place search`, `botctl show`).".to_string() + calendar));
     }
     if has("flights") || has("hotels") || has("map") || train {
         out.push((
@@ -1862,7 +1904,7 @@ pub fn wish_modules(text: &str) -> Vec<(&'static str, String)> {
             .map(|c| format!("`{c}`"))
             .collect::<Vec<_>>()
             .join(", ");
-        out.push(("ergebnisse", format!("Dieser Wunsch bekommt die Karte {named} (bei mehreren in dieser Reihenfolge). Zeig sie mit `botctl show` ohne Nachfrage, auch wenn die Nachricht kurz, schlampig, auf Englisch oder ohne das Wort „Karte“ kommt. Nie eine Tabelle, nie nur Text und nie eine andere Karte statt dieser. Fehlt ein Ort oder ein Datum, nimm das Naheliegende aus Gespräch und Profil und nenn es im Satz über der Karte.")));
+        out.push(("ergebnisse", format!("Dieser Wunsch bekommt die Karte {named} (bei mehreren in dieser Reihenfolge). Zeig sie mit `botctl show` ohne Nachfrage, auch wenn die Nachricht kurz, schlampig, auf Englisch oder ohne das Wort „Karte“ kommt. Nie eine Tabelle, nie nur Text (außer es gibt keinen Treffer) und nie eine andere Karte statt dieser. Fehlt ein Ort oder ein Datum, nimm das Naheliegende aus Gespräch und Profil und nenn es im Satz über der Karte.")));
     } else if list
         || out
             .iter()
@@ -1871,6 +1913,63 @@ pub fn wish_modules(text: &str) -> Vec<(&'static str, String)> {
         out.push(("ergebnisse", "So sehen die Karten aus. Passt ein Wunsch zu einer Karte, zeig sie ohne Nachfrage; alle Treffer kommen in eine Karte.".into()));
     }
     out
+}
+
+/// Whether the words of a routine only remind of something ("Erinnere mich daran, Milch zu kaufen").
+/// The run says it; what it names is no wish of its own.
+pub fn is_reminder(text: &str) -> bool {
+    let (folded, words) = fold_words(text);
+    words.iter().any(|w| {
+        ["erinner", "remind"].iter().any(|p| w.starts_with(p)) && !w.starts_with("erinnerungen")
+    }) || ["denk an", "denk daran", "vergiss nicht", "don't forget"]
+        .iter()
+        .any(|p| folded.contains(p))
+}
+
+/// Whether an order needs the calendar or the mailbox of the user, so a run that opened neither the
+/// Mac nor an app did not look.
+pub fn reads_calendar_or_mail(text: &str) -> bool {
+    if is_reminder(text) {
+        return false;
+    }
+    let (folded, words) = fold_words(text);
+    words.iter().any(|w| {
+        [
+            "termine",
+            "kalender",
+            "calendar",
+            "appointments",
+            "posteingang",
+            "inbox",
+        ]
+        .iter()
+        .any(|p| w.starts_with(p))
+    }) || [
+        "neue mails",
+        "neuen mails",
+        "wichtige mails",
+        "wichtigen mails",
+        "ungelesene",
+        "new mails",
+        "new emails",
+        "unread",
+    ]
+    .iter()
+    .any(|p| folded.contains(p))
+}
+
+/// The order once more, behind the modules that came with it: a small model did the one thing the
+/// module describes and ended (a morning overview that was only the weather, 2026-12-25).
+pub fn order_again(order: &str) -> String {
+    let order = order.trim();
+    let words = if order.chars().count() > 1500 {
+        String::new()
+    } else {
+        format!(" Er lautet:\n\n{order}\n\n")
+    };
+    format!(
+        "\n\nHier endet die Anleitung. Jetzt kommt der Auftrag dieser Routine, er steht auch oben.{words} Geh ihn Teil für Teil durch und versuch jeden wirklich, bevor du das Ergebnis schickst. Das Ergebnis nennt jeden Teil: was herauskam, oder dass er fehlt. Eine einzelne Karte ist noch nicht das Ergebnis."
+    )
 }
 
 /// Puts `line` right after the "Jetzt:" line of a turn text.
@@ -2542,6 +2641,113 @@ mod tests {
         assert_eq!(marker_feature("# Titel\n<!-- feature: step7 -->"), None);
         assert_eq!(marker_feature("<!-- feature: step7 -->\nx"), Some("step7"));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The words that keep a routine from giving up (2026-12-25): every way to the calendar is named,
+    /// what failed before is tried again, and the file about the user is not the task.
+    #[test]
+    fn a_routine_is_told_to_try_every_part() {
+        let user = User::new("Anna");
+        let line = routine_line(&user, "botctl", None);
+        assert!(
+            line.contains("nie aus dem Verlauf") && line.contains("schick die anderen trotzdem")
+        );
+        assert!(
+            about_user_changed(&user, "/x/USER.md").contains("danach erledigst du den Auftrag")
+        );
+        assert!(mac_line(true, "botctl", &user).contains("Kalender und Mail"));
+        for text in ["Was steht morgen an?", "Wetter und Termine heute"] {
+            let hint = &wish_modules(text)[0].1;
+            assert!(hint.contains("Kalender-App auf dem Mac"), "{text}: {hint}");
+        }
+        let module = include_str!("../../../share/prompts/modules/alltag.md");
+        let calendar = module.split("## Kalender").nth(1).unwrap();
+        assert!(
+            calendar.contains("`botctl mac run`") && calendar.contains("`botctl plugin connect")
+        );
+        assert!(module.contains("versuch es einmal neu"));
+        let core = include_str!("../../../share/prompts/CORE.md");
+        let ladder = core
+            .lines()
+            .find(|l| l.contains("gehst du diese Leiter durch"));
+        assert!(ladder.unwrap().contains("der Mac {{USER_GEN}}"));
+    }
+
+    /// One rule asked for half a sentence about what was not tried, another one forbade it.
+    #[test]
+    fn what_was_not_tried_may_be_said() {
+        let core = include_str!("../../../share/prompts/CORE.md");
+        assert!(core.contains("Was du nicht prüfen konntest, sagst du in einem Halbsatz"));
+        assert!(!core.contains("steht nie in der Antwort"));
+    }
+
+    #[test]
+    fn the_routine_module_knows_the_form_and_how_to_move_a_reminder() {
+        let text = include_str!("../../../share/prompts/modules/routinen.md");
+        assert!(!text.contains("kein Formular"));
+        assert!(text.contains("Entwurf ansehen") && text.contains("update <id> --at"));
+    }
+
+    /// The run of a reminder says it. Its words are no wish: "Milch kaufen" is no search in three shops.
+    #[test]
+    fn a_reminder_is_no_wish_for_a_card() {
+        for text in [
+            "Erinnere Anna daran, Milch zu kaufen.",
+            "Erinnerung: Termin beim Friseur um 15 Uhr",
+            "Sag Anna, dass sie an den Termin mit Tom denken soll. Erinner sie freundlich.",
+            "Denk an den Regenschirm",
+            "Remind Anna of the meeting with Tom at 3 pm",
+        ] {
+            assert!(is_reminder(text), "{text}");
+        }
+        for text in [
+            "Wetter und Termine heute",
+            "Schick mir jeden Morgen eine Übersicht mit Wetter und Terminen",
+            "Schreib eine Übersicht mit Wetter, Terminen und Erinnerungen",
+        ] {
+            assert!(!is_reminder(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_empty_calendar_needs_no_card() {
+        for text in [
+            "Morgen steht nichts an.",
+            "Du hast heute keine Termine 🎉",
+            "No events tomorrow.",
+        ] {
+            assert!(says_no_events(text), "{text}");
+        }
+        for text in [
+            "Dein Kalender ist nicht verbunden.",
+            "Morgen um 9 Zahnarzt.",
+            // It did not get to the calendar: that is no empty one.
+            "Ich kann gerade keine Termine sehen, dein Kalender ist nicht verbunden.",
+            "Ich konnte keine Termine abrufen.",
+            "I couldn't check your calendar, so I see no events.",
+        ] {
+            assert!(!says_no_events(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_order_that_needs_the_calendar_or_the_mailbox_is_known() {
+        for order in [
+            "Fass zusammen: Termine heute aus meinem Kalender, das Wetter in Köln",
+            "Morgens die wichtigen Mails",
+            "What is on my calendar today?",
+        ] {
+            assert!(reads_calendar_or_mail(order), "{order}");
+        }
+        for order in [
+            "Erinnere mich an die Termine mit Tom",
+            "Schick Tom jeden Montag eine Mail",
+            "Wetter in Köln",
+        ] {
+            assert!(!reads_calendar_or_mail(order), "{order}");
+        }
+        assert!(order_again("Wetter und Termine").contains("\n\nWetter und Termine\n\n"));
+        assert!(!order_again(&"x".repeat(1501)).contains("xxx"));
     }
 
     #[test]

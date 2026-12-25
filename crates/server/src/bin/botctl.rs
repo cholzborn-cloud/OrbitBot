@@ -55,7 +55,8 @@ const HELP: &str = r#"botctl: tools for Orbis.
                                                     task, without --file and --final)
   botctl say --file PATH [--file PATH] ["<text>"]   Show files in the chat (images, videos and audio
                                                     play there; up to 25 MB each, 10 per message)
-  botctl say --show --file PATH                     Also show a picture you took to check your work
+  botctl say --show --file PATH                     Also show a picture you took to check your work,
+                                                    or a file the chat has already (renamed, once more)
   botctl show FILE.json [FILE.json…] --text "<1-2 sentences>" [--text-after "<text>"]
                                                     Show cards (products, flights, hotels, weather, places,
                                                     map, table, grid, calendar or a status line) as your result;
@@ -77,7 +78,9 @@ const HELP: &str = r#"botctl: tools for Orbis.
                                                     mail data); the server sets sender, subject and
                                                     thread; always a draft, never sent by you
   botctl send --channel C --to R [--to R…] [--subject S] [--tool T] [--file PATH…] "<body>"
-                                                    Send only on the user's explicit request; otherwise draft
+                                                    Send only on the user's explicit request; otherwise draft.
+                                                    --account ID (also for draft) names the mailbox when
+                                                    several are connected
   botctl question '{"title":"…","options":["A","B"],"recommended":0}'
                                                     Ask with a card, then end your turn. 2 to 9 options;
                                                     "selectionMode":"multiple" ticks several; a typed
@@ -178,7 +181,8 @@ const HELP: &str = r#"botctl: tools for Orbis.
                                                     result; up to 3 times, in order
   botctl routine check <id>                         Try the script once; nothing is saved
   botctl routine runs <id>                          Last 20 runs with status
-  botctl routine update <id> [--name N] [--cron C] [--instruction I] [--pause | --resume]
+  botctl routine update <id> [--name N] [--cron C | --at "YYYY-MM-DD HH:MM"] [--instruction I]
+                        [--pause | --resume] [--no-catch-up]
                         [--only-news | --always | --if-needed] [--model ID | --model orbi]
                         [--check-file FILE | --no-check] [--then "NAME: WHAT" | --no-then]
   botctl routine remove <id>
@@ -546,7 +550,7 @@ fn upload(path: &str) -> Result<String, String> {
     }
     if meta.len() > MAX {
         return Err(format!(
-            "{path}: {} MB is larger than 25 MB. Make it smaller (for a video: ffmpeg with a lower resolution or bitrate) or name its path instead.",
+            "{path}: {} MB is larger than 25 MB. Make it smaller (for a video: ffmpeg with a lower resolution or bitrate) or split it. If the user's Mac is connected, `botctl mac push` puts the original there (up to 200 MB). A path on the server is of no use to the user.",
             meta.len() / 1024 / 1024
         ));
     }
@@ -969,10 +973,13 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
         ["routine", "update"] if args.len() >= 3 => {
             let id = args.remove(2);
             let mut body = json!({});
-            for key in ["name", "cron", "instruction"] {
+            for key in ["name", "cron", "at", "instruction"] {
                 if let Some(v) = flag(&mut args, &format!("--{key}")) {
                     body[key] = json!(v);
                 }
+            }
+            if take_switch(&mut args, "--no-catch-up") {
+                body["catchUp"] = json!(false);
             }
             let pause = take_switch(&mut args, "--pause");
             let resume = take_switch(&mut args, "--resume");
@@ -985,7 +992,7 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             routine::fields(&mut args, &mut body)?;
             if body.as_object().is_none_or(|fields| fields.is_empty()) {
                 return Err(
-                    "Nothing to change: give --name, --cron, --instruction, --only-news, --always, --if-needed, --model, --check-file, --no-check, --then, --no-then, --pause or --resume."
+                    "Nothing to change: give --name, --cron, --at, --instruction, --no-catch-up, --only-news, --always, --if-needed, --model, --check-file, --no-check, --then, --no-then, --pause or --resume."
                         .into(),
                 );
             }
@@ -1167,9 +1174,17 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
                     "An answer to a mail is always a draft: use `botctl draft --reply-to`.".into(),
                 );
             }
-            // Only a tool sends from an account; without one the account would be dropped.
+            // Without a tool `--account` names the mailbox a mail goes out from.
             if account.is_some() && tool.is_none() {
-                return Err("--account needs --tool.".into());
+                if reply_to.is_some() {
+                    return Err(
+                        "An answer goes out from the mailbox that got the mail: leave --account out."
+                            .into(),
+                    );
+                }
+                if !channel.to_lowercase().contains("mail") {
+                    return Err("--account needs --tool for this channel.".into());
+                }
             }
             let mut recipients = Vec::new();
             while let Some(recipient) = flag(&mut args, "--to") {
@@ -1187,6 +1202,11 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             for path in &paths {
                 attachments.push(upload(path)?);
             }
+            let mailbox = if tool.is_none() {
+                account.clone()
+            } else {
+                None
+            };
             let delivery = tool.map(|tool| {
                 json!({
                     "plugin": "composio",
@@ -1205,6 +1225,7 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
                     "subject": subject,
                     "body": body,
                     "delivery": delivery,
+                    "account": mailbox,
                     "attachments": attachments,
                     "replyTo": reply_to
                 })),
@@ -1213,6 +1234,12 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             // `send` that only made a draft card has sent nothing.
             if !draft_only && response["status"] == "draft" {
                 return Ok((format!("Noch nichts gesendet. {message}"), 1));
+            }
+            // The answer to `draft` is the card itself: say which mailbox it names.
+            if let Some(name) = response["card"]["sender"]["name"].as_str() {
+                return ok(format!(
+                    "Entwurf erstellt. Er geht von {name} raus. Ein anderes Postfach nennst du mit --account ID."
+                ));
             }
             ok(message.into())
         }

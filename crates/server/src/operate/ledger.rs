@@ -53,6 +53,17 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
         "UPDATE ui_steps SET state = 'unclear' WHERE state = 'begun'",
         [],
     )?;
+    prune(c)
+}
+
+impl Db {
+    pub fn prune_ui_steps(&self) -> DbResult<()> {
+        Ok(prune(&self.conn())?)
+    }
+}
+
+/// Rows nobody needs any more go: at every start and once a day.
+fn prune(c: &Connection) -> rusqlite::Result<()> {
     let before = now() - KEEP_MS;
     c.execute("DELETE FROM ui_steps WHERE started_at < ?", [before])?;
     c.execute("DELETE FROM ui_batches WHERE created_at < ?", [before])?;

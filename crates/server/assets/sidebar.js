@@ -469,7 +469,7 @@ let weekRuns = null; // the tasks of the last seven days, as last heard from the
 const weekText = () => (weekRuns == null ? '' : t(`${weekRuns} ${weekRuns === 1 ? 'Aufgabe' : 'Aufgaben'}`, `${weekRuns} ${weekRuns === 1 ? 'task' : 'tasks'}`));
 /** Asks for the number while the menu is already open: it comes in at the end of its row. */
 async function loadWeek() {
-  try { weekRuns = ((await api(`usage?from=${Date.now() - WEEK_MS}&to=${Date.now()}`, 'GET', undefined, true)).runs || []).length; } catch { return; }
+  try { weekRuns = ((await api(`usage?runs=false&from=${Date.now() - WEEK_MS}&to=${Date.now()}`, 'GET', undefined, true)).providers || []).reduce((sum, provider) => sum + provider.runs, 0); } catch { return; }
   const end = document.querySelector('#sbProfileMenu [data-key="usage"] [data-slot="value"]');
   if (end) end.textContent = weekText();
 }

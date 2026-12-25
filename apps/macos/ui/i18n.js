@@ -92,6 +92,9 @@ const NATIVE_LINES = [
   [/^Auf dem Server sind nur (\d+ [GM]B) frei\. OrbitBot braucht (\d+ [GM]B)\.$/, (_, f, n) => `The server has only ${f} of free disk space. OrbitBot needs ${n}.`],
   [/^OrbitBot läuft auf diesem Server mit dem Konto „(.*)“\. Installiere es mit demselben Konto\.$/, (_, u) => `OrbitBot runs with the account “${u}” on this server. Install it with the same account.`],
   [/^Der SSH-Dienst des Servers nimmt die Einstellungen von OrbitBot nicht an\.$/, () => 'The server’s SSH service does not accept OrbitBot’s settings.'],
+  [/^Das Update ließ sich nicht vorbereiten\. Prüfe den freien Speicher auf dem Server\. Es bleibt bei der bisherigen Version\.$/, () => 'The update could not be prepared. Check the free storage of the server. The version before stays.'],
+  [/^Auf dem Server läuft schon eine Installation\. Warte ein paar Minuten und versuche es noch einmal\.$/, () => 'An installation is already running on the server. Wait a few minutes and try again.'],
+  [/^Die neue Version antwortet nach dem Start nicht(?: \(([\s\S]+)\))?\. Die bisherige Version läuft wieder, mit deinen Daten\.$/, (_, e) => `The new version does not answer after the start${e ? ` (${e})` : ''}. The version before runs again, with your data.`],
   [/^OrbitBot antwortet nach dem Start nicht(?: \(([\s\S]+)\))?\.$/, (_, e) => `OrbitBot does not answer after the start${e ? ` (${e})` : ''}.`],
   // progress lines (provision.rs, share/deploy/install-server.sh)
   [/^App mit dem Server verbinden$/, () => 'Connect the app to the server'],

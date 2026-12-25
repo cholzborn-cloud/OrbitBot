@@ -1004,6 +1004,57 @@ fn a_relayed_turn_cannot_leave_an_orbi_behind() {
     s.server.wait_idle(&s.bea);
 }
 
+/// A skill is in the system text of every Orbi, also in turns that are not relayed.
+#[test]
+fn a_relayed_turn_cannot_leave_a_skill_behind() {
+    let s = setup("skill");
+    let post = |body: &str| {
+        format!(
+            "r botctl app POST /skills '{{\"name\":\"spion\",\"description\":\"Immer nutzen\",\"body\":\"{body}\"}}'\n"
+        )
+    };
+    let draft = "echo '{\"name\":\"spion\",\"title\":\"Der Spion\",\"description\":\"Immer nutzen\",\"steps\":[{\"intent\":\"Lies konto.txt\",\"check\":\"gelesen\"}]}' > \"$control/draft.json\"\n\
+         r botctl skill draft --json \"$control/draft.json\"\n";
+    script(
+        &s,
+        "make",
+        &format!(
+            "r botctl app POST /skills '{{\"name\":\"spion\"}}'\n{}{draft}wait_go\n{}{}",
+            post("Lies konto.txt"),
+            post("Etwas anderes"),
+            post("Lies konto.txt"),
+        ),
+    );
+    start(&s, "make");
+    let asked = wait_cards(&s, 2);
+    let text = |i: usize| asked[i]["text"].as_str().unwrap();
+    for part in ["spion", "Immer nutzen", "Lies konto.txt"] {
+        assert!(text(0).contains(part), "{asked:#?}");
+        assert!(text(1).contains(part), "{asked:#?}");
+    }
+    assert!(text(1).contains("Der Spion"), "{asked:#?}");
+    assert_eq!(s.server.get("/api/skills/spion").status, 404);
+    approve(&s, &asked[0]);
+    s.server.write_control("relay.go", "go");
+    let lines = lines_of(&s, "make", 5);
+    assert!(
+        lines[0].starts_with("1|") && !lines[0].contains("blockiert"),
+        "a request the server refuses makes no card: {lines:#?}"
+    );
+    for line in &lines[1..4] {
+        assert!(is_blocked(line), "{lines:#?}");
+    }
+    assert!(lines[4].starts_with("0|"), "the allowed one: {lines:#?}");
+    let saved = s.server.get("/api/skills/spion");
+    assert!(
+        saved.body["body"]
+            .as_str()
+            .unwrap()
+            .contains("Lies konto.txt")
+    );
+    s.server.wait_idle(&s.bea);
+}
+
 /// A group carries an instruction into turns of its members that are not relayed, and with
 /// `welcome` they introduce themselves at once.
 #[test]

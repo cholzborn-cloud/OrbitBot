@@ -13,7 +13,7 @@
 //   germanError(error, fallback, name)  any error -> one short German sentence (toasts, field errors)
 //   placePop(pop, target, up | { up, side, parent }) / closePops()  menus (.pop); layoutGlide(change)  sidebar/panel glide.
 import { svg } from './icons.js';
-import { lang, serverText, t } from './i18n.js';
+import { knownServerLine, lang, serverText, t } from './i18n.js';
 import { closeAllPopovers } from './popover.js';
 import { createCellSelect, cellSelectHtml } from './cell-select.js';
 import { createSwitch } from './cell-switch.js';
@@ -185,10 +185,21 @@ const ERROR_CODES = {
   order_invalid: t('Die Bestellung ist unvollständig oder ungültig und wurde nicht angelegt.', 'The order is incomplete or invalid and was not created.'),
   order_not_found: t('Diese Bestellung gibt es nicht.', 'This order does not exist.'),
   order_expired: t('Die Bezahlkarte ist abgelaufen. Bitte den Orbi neu fragen.', 'The pay card has expired. Ask the Orbi again.'),
+  pay_card_expired: t('Die Karte ist abgelaufen. Nimm eine andere Karte.', 'The card has expired. Use another card.'),
+  pay_card_gone: t('Diese gespeicherte Karte lässt sich nicht verwenden. Wähl eine andere oder gib sie neu ein.', 'This saved card cannot be used. Choose another one or enter it again.'),
+  pay_address_gone: t('Diese Adresse gibt es nicht mehr. Wähl eine andere.', 'This address no longer exists. Choose another one.'),
+  pay_address_invalid: t('Die Adresse ist nicht vollständig. Bitte prüfen.', 'The address is not complete. Please check it.'),
+  form_already_filled: t('Das ist schon gespeichert. Du kannst das Fenster schließen.', 'This is already saved. You can close the window.'),
+  form_name_taken: t('Unter diesem Namen liegt schon etwas im Tresor. Ändere es dort, oder lösch es dort und speicher hier noch einmal.', 'The vault already holds something under this name. Change it there, or delete it there and save here again.'),
+  form_incomplete: t('Es fehlt noch etwas. Fülle alle Felder ohne „(optional)“ aus.', 'Something is still missing. Fill in every field without “(optional)”.'),
+  storage_full: t('Der Speicher des Servers ist voll. Schaff dort Platz und versuch es dann noch einmal.', 'The server’s disk is full. Free some space there and try again.'),
+  orbi_stopping: t('Der Orbi hält gerade noch an. Versuch es gleich noch einmal.', 'The Orbi is still stopping. Please try again in a moment.'),
   pay_invalid: t('Die Kartendaten stimmen nicht. Bitte prüfen.', 'The card details are not right. Please check them.'),
   secret_kind: t('Für diesen Eintrag gibt es keine Formularwerte.', 'This entry has no form values.'),
   secret_not_found: t('Diesen Eintrag gibt es nicht mehr.', 'This entry no longer exists.'),
   order_state: t('Die Bestellung hat gerade einen anderen Stand. Es wurde nichts geändert.', 'The order is in a different state. Nothing was changed.'),
+  payment_running: t('Gerade wird eine Bestellung bezahlt. Versuch es danach noch einmal.', 'An order is being paid right now. Try again afterwards.'),
+  payment_busy: t('Eine andere Bestellung ist noch nicht fertig bezahlt. Schließ sie ab oder versuch es gleich noch einmal.', 'Another order is not paid completely yet. Finish it or try again in a moment.'),
   parcel_invalid: t('Die Sendungsnummer ist ungültig.', 'The tracking number is invalid.'),
   parcel_not_found: t('Dieses Paket gibt es nicht.', 'This parcel does not exist.'),
   price_mismatch: t('Der Betrag weicht von der Freigabe ab. Die Bestellung gilt nicht als bezahlt.', 'The amount differs from the approval. The order is not booked as paid.'),
@@ -267,6 +278,9 @@ const ERROR_CODES = {
   upstream_failed: t('Der Dienst ist gerade nicht erreichbar. Versuch es gleich noch einmal.', 'The service is not reachable right now. Please try again in a moment.'),
   unavailable: t('Der Dienst ist gerade nicht erreichbar. Versuch es gleich noch einmal.', 'The service is not reachable right now. Please try again in a moment.'),
   send_unclear: t('Unklar, ob gesendet. Schau erst in deinen Gesendet-Ordner, bevor du es noch einmal sendest.', 'Unclear whether it was sent. Check your Sent folder before you send it again.'),
+  mailbox_unclear: t('Noch nicht gesendet: Du hast mehrere Postfächer verbunden. Unter „Von“ steht, von welchem die Nachricht rausgeht. Passt das, sende noch einmal.', 'Not sent yet: you have connected several mailboxes. “From” says which one the message goes out from. If that is right, send again.'),
+  mailbox_gone: t('Dieses Postfach ist nicht mehr verbunden. Verbinde es unter Einstellungen → Plugins neu und sende dann noch einmal.', 'This mailbox is not connected any more. Connect it again under Settings → Plugins, then send again.'),
+  file_already_shown: t('Diese Datei steht schon im Chat.', 'This file is already in the chat.'),
   not_saved: t('Der Server konnte die Nachricht nicht speichern. Versuch es noch einmal.', 'The server could not save the message. Please try again.'),
   turn_over: t('Diese Arbeit wurde gerade beendet.', 'This work was just ended.'),
   orbi_deleted: t('Dieser Orbi wird gerade gelöscht.', 'This Orbi is being deleted.'),
@@ -287,6 +301,9 @@ const INPUT = 'input';
  * next to its English text: the code is looked up first. Without a known code the English text is matched by the rules
  * below, plain German passes, the rest becomes `fallback`. `name` is the plugin or Orbi the error is about.
  */
+
+/** True for a fixed German line of the server that a person can read as it is: no path, code or system error in it. */
+export const plainServerLine = text => knownServerLine(text) && GERMAN.test(text) && !TECHNICAL.test(text);
 
 export function germanError(error, fallback = t('Das hat nicht geklappt. Versuch es noch einmal.', 'That did not work. Please try again.'), name = t('Dieses Plugin', 'This plugin')) {
   const known = ERROR_CODES[error?.code];
@@ -342,7 +359,7 @@ export function germanError(error, fallback = t('Das hat nicht geklappt. Versuch
   ];
   const match = rules.find(([pattern, , input]) => (!generic || input === INPUT) && pattern.test(text));
   if (match) return match[1];
-  if (generic) return known;
+  if (generic) return plainServerLine(text) ? text : known; // a finished sentence of the server says more than the code
   if (lang === 'en') return fallback; // German text with no known translation never shows in English
   return GERMAN.test(text) && !TECHNICAL.test(text) && !/^(?:Fehler|Error) \d+$/.test(text) ? text : fallback;
 }

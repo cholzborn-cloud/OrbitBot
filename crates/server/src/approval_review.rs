@@ -407,7 +407,7 @@ impl App {
             );
             warn!("approvals", "{line}");
             self.db
-                .add_log(&bot.id, line)
+                .add_log(&bot.id, self.chat_of_run(&bot.id).as_deref(), line)
                 .report("write a failed review to the work log");
         }
         decision == Some(true)
@@ -460,6 +460,7 @@ impl App {
         self.db
             .add_log(
                 &bot.id,
+                self.chat_of_run(&bot.id).as_deref(),
                 &format!(
                     "Ohne Karte erlaubt ({mode}), {}: {}",
                     reason.label_de(),

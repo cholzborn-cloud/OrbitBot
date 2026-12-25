@@ -409,13 +409,25 @@ async function removeServer() {
   } catch (error) { S.rowErrors[entry.slug] = germanError(error, undefined, entry.name); paint(); }
 }
 
+/** The names of the mail routines that read these accounts (without ids: any account of the plugin). */
+async function mailRoutines(slug, accountIds) {
+  if (!['gmail', 'outlook'].includes(slug)) return [];
+  try {
+    const bots = await api('bots', 'GET', undefined, true);
+    const lists = await Promise.all(bots.map(bot => api(`bots/${enc(bot.id)}/routines`, 'GET', undefined, true)));
+    return lists.flat().filter(({ enabled, trigger }) => enabled && trigger?.kind === 'mail' && trigger.toolkit === slug && (!accountIds || accountIds.includes(trigger.accountId))).map(routine => routine.name);
+  } catch { return []; } // the question itself is asked anyway
+}
+
 /** Disconnects all accounts of a plugin (detail head, connected list) or the given accounts. */
 async function disconnect(slug, accountIds) {
   const name = nameOf(slug);
   const single = accountIds?.length === 1;
+  const readers = await mailRoutines(slug, accountIds);
+  const stops = readers.length ? t(` Diese Routinen lesen dort Mails und warten dann, bis du dasselbe Postfach wieder verbindest: ${readers.join(', ')}.`, ` These routines read mail there and then wait until you connect the same mailbox again: ${readers.join(', ')}.`) : '';
   const ok = await confirmDialog({
     title: single ? t('Konto trennen?', 'Disconnect account?') : t(`${name} trennen?`, `Disconnect ${name}?`),
-    text: single ? t(`Dieses ${name}-Konto wird getrennt. Berechtigungen beim Anbieter entziehst du dort selbst.`, `This ${name} account will be disconnected. You revoke permissions with the provider yourself.`) : t(`Alle verbundenen Konten werden getrennt. Berechtigungen beim Anbieter entziehst du dort selbst.`, `All connected accounts will be disconnected. You revoke permissions with the provider yourself.`),
+    text: (single ? t(`Dieses ${name}-Konto wird getrennt. Berechtigungen beim Anbieter entziehst du dort selbst.`, `This ${name} account will be disconnected. You revoke permissions with the provider yourself.`) : t(`Alle verbundenen Konten werden getrennt. Berechtigungen beim Anbieter entziehst du dort selbst.`, `All connected accounts will be disconnected. You revoke permissions with the provider yourself.`)) + stops,
     confirm: t('Trennen', 'Disconnect'), danger: true,
   });
   if (!ok) return;

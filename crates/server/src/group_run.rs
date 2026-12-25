@@ -409,8 +409,36 @@ impl App {
                 .or(turns.first());
             let had_its_turn =
                 |t: &Message| is(t, "why", json!("must")) || lists(t, "collect", root);
-            if let Some(lead) = lead.filter(|_| !turns.iter().any(had_its_turn)) {
+            let Some(lead) = lead else {
+                return;
+            };
+            if !turns.iter().any(had_its_turn) {
                 follow(&lead.bot_id, "must", false);
+                return;
+            }
+            // It stayed silent although it had to answer: one more member is asked, then the user
+            // hears that there is no answer. A turn that was cut off or failed is no silence.
+            let musts: Vec<&Message> = turns.iter().filter(|t| had_its_turn(t)).collect();
+            // Nor is one that rests since long before a start or a pause that looks at every group.
+            let rests = !ended && crate::db::now() - asked.created_at > 60 * 60_000;
+            if asked.routine.is_some()
+                || rests
+                || musts.iter().any(|t| flag(t, "cut") || flag(t, "failed"))
+            {
+                return;
+            }
+            let next = g.members.iter().find(|id| {
+                musts.len() < 2
+                    && !musts.iter().any(|t| t.bot_id == **id)
+                    && !self.state().get(*id).is_some_and(BotState::held)
+            });
+            match next {
+                Some(id) => follow(id, "must", false),
+                None => self.post(
+                    &lead.bot_id,
+                    Some(group),
+                    self.tr(crate::group::NOBODY, crate::group::NOBODY_EN),
+                ),
             }
             return;
         }
@@ -1320,9 +1348,20 @@ impl App {
     /// What the others answered to `root` by now.
     fn answers_of_others(&self, bot_id: &str, root: &GroupMessage) -> Vec<(String, String)> {
         let said = self.db.group_dialogue(&root.group_id, i64::MAX, 30);
+        let turns = self.db.group_turns(root.id);
+        // "Ich schaue nach …" of a member that still works is no answer yet.
+        let announced = |x: &GroupMessage| {
+            x.msg_kind.as_deref() == Some("interim")
+                && x.attachments.is_empty()
+                && turns.iter().any(|t| {
+                    Some(t.bot_id.as_str()) == x.sender.as_deref()
+                        && t.status.as_deref() == Some("running")
+                })
+        };
         self.replies_in_group(&said, root.id, None)
             .into_iter()
             .map(|(x, _)| x)
+            .filter(|x| !announced(x))
             .filter(|x| x.sender.as_deref() != Some(bot_id) && !x.text.trim().is_empty())
             .filter_map(|x| {
                 let name = self.db.bot(x.sender.as_deref()?)?.name;
@@ -1556,7 +1595,7 @@ impl App {
                     error.kind(),
                     ErrorKind::StorageFull | ErrorKind::QuotaExceeded
                 ) {
-                    return Err("Der Speicher des Servers ist voll.".into());
+                    return Err(crate::runner::STORAGE_FULL.into());
                 }
                 let entry = crate::attachments::stored_entry(&file);
                 let folder = crate::attachments::is_folder(&file.media_type);
@@ -2287,6 +2326,86 @@ mod tests {
         }
         // Its own answer holds nothing back.
         assert_eq!(app.answered_already(&turns[0], "Samstag"), None);
+    }
+
+    /// "Ich schaue nach …" is no answer while its Orbi still works: nobody stays silent for it.
+    #[tokio::test]
+    async fn an_announcement_of_a_running_turn_is_no_answer() {
+        let app = test_app();
+        let (group, bots) = team(&app, &["Pino", "Zora"]);
+        let root = app
+            .post_to_group(&group, None, "Wann ist der Termin?", None, &[])
+            .unwrap()
+            .id;
+        app.state().clear();
+        let turns = app.db.group_turns(root);
+        let (pino, zora) = (&turns[0], &turns[1]);
+        let post = |text: &str, kind: &str| {
+            app.post_group(&bots[0].id, &group, text, &[], Some(kind), Some(pino));
+        };
+        app.db.set_status(pino.id, "running").unwrap();
+        post("Ich schaue nach dem Termin.", "interim");
+        let same = "Der Termin ist Samstag um 9.";
+        assert_eq!(app.answered_already(zora, same), None);
+        // Its result is one, also when it still works.
+        post("Der Termin ist Samstag um 9 Uhr.", "final");
+        assert!(app.answered_already(zora, same).is_some());
+        // Without a result the text of a turn that is over is all there is.
+        let root = app
+            .post_to_group(&group, None, "Und wann ist der Umzug?", None, &[])
+            .unwrap()
+            .id;
+        app.state().clear();
+        let turns = app.db.group_turns(root);
+        app.post_group(
+            &bots[0].id,
+            &group,
+            "Der Umzug ist Sonntag.",
+            &[],
+            Some("interim"),
+            Some(&turns[0]),
+        );
+        app.db.set_status(turns[0].id, "done").unwrap();
+        assert!(
+            app.answered_already(&turns[1], "Der Umzug ist Sonntag.")
+                .is_some()
+        );
+    }
+
+    /// Every start and every pause looks at the newest discussion of each group: one that ended in
+    /// silence long ago is not taken up again, neither with a turn nor with the notice.
+    #[tokio::test]
+    async fn an_old_silent_discussion_rests() {
+        let app = test_app();
+        let (group, _) = team(&app, &["Pino", "Zora", "Mio"]);
+        let root = app
+            .post_to_group(&group, None, "Wann ist der Termin?", None, &[])
+            .unwrap()
+            .id;
+        let silent = || {
+            app.state().values_mut().for_each(|s| s.queue.clear());
+            for turn in app.db.group_turns(root) {
+                app.db.set_status(turn.id, "done").unwrap();
+            }
+        };
+        silent();
+        app.check_group_round(&group); // the one that must answer
+        silent();
+        let before = app.db.group_turns(root).len();
+        let age = |ms: i64| {
+            let at = crate::db::now() - ms;
+            let c = app.db.conn();
+            c.execute("UPDATE group_messages SET created_at = ?", [at])
+                .unwrap();
+        };
+        age(2 * 60 * 60_000);
+        app.check_group_round(&group);
+        assert_eq!(app.db.group_turns(root).len(), before);
+        assert_eq!(app.db.group_messages(&group, i64::MAX, 10).len(), 1);
+        // A restart in the middle of it: the next one is asked.
+        age(60_000);
+        app.check_group_round(&group);
+        assert_eq!(app.db.group_turns(root).len(), before + 1);
     }
 
     /// 2026-12-25: after a stop the next question brought the stopped recipes to an end.

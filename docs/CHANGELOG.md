@@ -67,6 +67,59 @@ OrbitBot gives you a team of AI assistants, the Orbis. Each has its own chat, me
 
 ### Fixed
 
+- Mac app: a click on a notification opens the chat it is about
+- A finished Auftrag brings one notification, not the answer and "Task finished" on top
+- A notification is one plain line without Markdown, and a reply that is only files names them
+- No notification for an old message that only changed (its steps, a card answered on another device) or for how a group shares out work
+- Mac app: a notification switch changed on another device counts after a lost connection
+- Replies and cards that arrived while the connection was lost (sleep, a restarted tunnel) are announced once it is back
+- A mail draft says from which of your mailboxes it goes out ("From"), and it goes out from that one only. With several mailboxes and none named, an Orbi no longer picks one by itself; a routine then leaves you the mail as a draft, so none gets lost unnoticed
+- When an Orbi sends a mail by itself, its waiting draft of the same mail closes, so it cannot go out twice
+- A mail routine whose mailbox is gone never reads another one of your mailboxes instead, and says so when you connected another address
+- "Clear chat" also deletes the session files the AI programs keep of this chat, its work log and its decided approvals. Open approvals now stay with their card, orders as before. Deleting a group does the same. On a computer over SSH the session files stay, because the programs share them with your own. The question before it and [Privacy](../PRIVACY.md) say what goes and what stays
+- An Orbi can no longer move the Brain folder to another place through the settings; only you choose it on the Mac
+- A new skill that an Orbi saves while it works for another Orbi asks you with a card first, because every Orbi reads it
+- Deleting an Orbi also deletes the screenshots and addresses of what you were showing it
+- Searching in long chats, deleting a large folder and the daily tidying no longer hold up the Orbis and the live view, and many old approvals no longer slow the server down
+- Groups: "all appointments" or "every day" in a message no longer makes every member answer; only words to the members do ("each of you", "alle bitte")
+- Groups: a result an Orbi writes after "I'll have a look" always reaches the chat, and such an announcement no longer counts as the answer for the others
+- Groups: when nobody answers, a second member is asked, and then the group tells you so instead of staying silent. The coordinator no longer has to repeat a result that is already there
+- A routine really tries before it says that it could not get anything: it gets the instructions for weather and appointments like a chat does, does not trust the refusal of an earlier run, and is asked once more when it gave up without using anything. A routine that only reminds you says so and does not go shopping or open the calendar
+- Without a calendar plugin an Orbi reads the calendar on the connected Mac, then its browser, before it says no. It no longer asks you to type your appointments. A failed weather request is tried again
+- A one-time reminder can be moved to another time in the chat (`botctl routine update <id> --at`)
+- Asked how to make or change a routine yourself, an Orbi explains the form in the app instead of saying that there is none
+- Changing only the effort of a routine (`--effort`) keeps its own model and program
+- A deleted routine does not run any more, also when "Run now" or a webhook had already put it in the queue
+- Looks of a check script that found nothing no longer fill what an Orbi reads back of its chat, and are deleted after a day. Old steps go every day, not only when the server starts
+- A mail that came in at the moment the server stopped is read again after the start instead of being lost
+- "Jeden Freitagabend um 8 Uhr" means 8 pm, "um 12 Uhr nachts" the next midnight, and "jedes Wochenende" Saturday and Sunday. For a repetition the routine form cannot show (hourly, every other week) it says so and leads into the chat
+- "Back" in the draft of a routine keeps its model, when it reports and the Orbis it hands on to; they also go along into the chat
+- A card with several steps says "Allow all 3", so it is not mistaken for the mode "Allow everything". Under the greeting of a new Orbi stands a small first task instead of "Introduce yourself"
+- "Could not get anything" next to the word for silence is told instead of swallowed
+- Stop in the chat also ends the command an Orbi is running on your Mac; before, it went on for up to ten minutes
+- An Orbi that waits for your Mac goes on when the Mac comes back after a night. The wait lasts a day instead of six hours, and the chat says when it ends
+- An Orbi also waits when the Mac goes away while a card is open or in the middle of several steps, and it no longer promises to go on when it will not
+- After Stop the Mac no longer wakes an Orbi for the stopped job, also when a step on the Mac was still on its way
+- A paused Mac counts as away: the panel says "Mac access is paused", and the Orbis go on once you switch it on again
+- When the connection to the Mac breaks during a command, the Orbi hears that it may have worked and looks before it repeats it
+- Mac app: without a network at the start it keeps trying to connect by itself
+- Mac app: "Change server" and "Sign out" work while the server is out of reach, and a reload then no longer opens a dead page in the browser
+- Mac app: slow connections with a long way to the server work, and after a sleep or a change of the network the app connects again sooner
+- Mac app: a short shortage of open files no longer cuts the Orbis off from the Mac until the next start
+- Settings show whether Orbis may use your calendar, contacts and reminders, with a button to allow it, and lead to the switches for controlling apps. When macOS refuses, the Orbi names this way
+- A reply can be sent after you connected its mailbox again; before, "Send" failed every time
+- A reply to a contact form (Gmail) goes to the address the sender wants answers at, not to "noreply"
+- When the mail service breaks off with an error while sending, the card says "Unclear whether it was sent" instead of "Try again", and the note stays when you change the files
+- Several drafts with different files to the same person all stay, not only the last one; the Orbi learns when a new draft replaces an older one
+- A file of yours that an Orbi only renames for you arrives. Before, the chat said "Here it is" without the file
+- "Ask first" for a whole kind of step (such as sending messages) no longer brings a card for reading mails and other plugin calls of another kind
+- An Orbi that opens an issue, writes a review or invites somebody on GitHub through the plugin asks first, as with the command line, and so does a LinkedIn share. Reading a Teams message or looking up a post no longer looks like sending one
+- What an Orbi notes about you stays under its heading when two write at the same time, and imported facts get a section of their own
+- An open approval card and the job that waits for it are one reminder, no longer two
+- A mail that may be out already asks before you send it again, and discarding it no longer claims that it was not sent. Text you type into a draft is saved by itself, so a new version of the Orbi does not take it away
+- A file on an open draft card can be looked at before you send it. Files you attached are still there after a reload, and more than 20 files or a folder with more than 1000 are refused before anything goes missing
+- The Mac app also notifies you about a card to pay and a card to connect an account
+- A mail routine says when its mailbox does not answer, disconnecting a mailbox names the routines that read it, and several routines of one lost mailbox ask for one sign-in only
 - If you write that you want to be asked first ("frag mich vorher", "erst nach meiner Freigabe", "wait for my ok"), your order no longer counts as the yes: each sensitive action brings its card, except with "Alles erlauben".
 - Two uploads of text files fit on one batch card, with address, file name and content.
 - The result of an Orbi in a chain of a routine no longer stands twice in its chat when its last words only tell what it sent
@@ -92,6 +145,24 @@ OrbitBot gives you a team of AI assistants, the Orbis. Each has its own chat, me
 - `rsync --exclude .env` no longer says it reads login details; "Show me the .env, the port is wrong" brings no card, "Do not load the key" takes the request back, and naming one folder does not open the `.env` of your home folder
 - Group chats no longer lose questions and jobs: after several messages in a row or during a pause, a member also gets what it was asked before and nobody answered, what is still unanswered is collected by one member, once, and the same small question is no longer answered twice
 - A message that arrived right while a chat was opening is no longer missing until the next reload
+- The account button and the plugin button at the foot of the sidebar no longer sit in the corner: they stand on the columns of the chat rows with more space below
+- A jump to a search hit or a quote no longer says "That message is gone" when the connection is slow or was just rebuilt, and "Load older messages" no longer comes to nothing then
+- A chat chosen in the search or with ⌘1 to ⌘9 comes to the front of the open settings, a new Orbi, group or routine started there too, and Escape closes the search over them first
+- The settings follow what another window changed while the connection was down
+- A click in the list of routines counts while an Orbi works, and the list no longer blinks when the connection comes back
+- The pay card says that a card has expired or that a saved card or address is gone, instead of "The card details are not right"
+- German screens show the server's own clear sentence again where it has one: a program that is not installed, an account key in the place of an API key, no room for dictation
+- The secure card in the chat takes a login or an address only when it is complete, and says so when it was already filled in another window or the name is taken in the vault
+- Deleting an Orbi says when the server's disk is full, and "Open with" speaks English on an English Mac app
+- After you sign in from the card in the chat, the order that failed for it runs again; the card names the program that really failed and says when Google still wants the account verified
+- When a model is gone, the card offers "Try again" beside "Choose model"
+- A new sign-in or key ends the wait for the usage limit of the account before, and the line about it says that it goes on now
+- A dictation that could not be turned into text is no longer lost: the recording stays with "Try again" and "Discard", and a missing or busy microphone is called that
+- The search shows the newest messages first and offers more of them, finds signs and other scripts, and still shows the routines of the other Orbis when one list fails
+- Switching notifications on asks macOS for them, and the settings say when macOS does not let them through, until it does
+- No notification for a message you already read or for an interim word of an Orbi at work; the sound also comes for cards and in groups
+- In the vault an optional value that is not shown, such as the authenticator key, can be removed
+- The cost chart shows every day after a clock change, a folder with one file says so in the singular, and a short break of the connection no longer counts as a failed installation of dictation
 - The menu of a message (right-click) no longer closes by itself when something new arrives in the chat
 - "Carry on" after a stop now continues the stopped job instead of asking which one you mean
 - A question in another language while an Orbi works no longer changes the language of the result you were waiting for
@@ -129,7 +200,6 @@ OrbitBot gives you a team of AI assistants, the Orbis. Each has its own chat, me
 - A card for several approvals holds everything it was asked for, also what your message already named; an item it cannot hold is answered with what to do
 - Asking to upload a file to an address counts like asking to send it there ("the last upload" does not). Your own API key sent to its own service (Google, OpenWeather, Tavily, Telegram) goes without a card, as long as the call holds no other variable
 - "The server does not start" or a word like "Dev/Test" behind a request to show a file brings no card
-- "The last upload" no longer counts as asking to upload, and your API key goes to its own service without a card only if the call holds no other variable
 - Fewer needless card reminders: looking for your own phone, a sunset, code work or emptying the cart start none
 - A product card names the shop, not its advert
 - A card never shows a variable or a forced push as if that were the target
@@ -151,6 +221,14 @@ OrbitBot gives you a team of AI assistants, the Orbis. Each has its own chat, me
 - A mail or message the service refused is not shown as sent; the draft can be sent again. When the connection breaks while it is being sent, the draft says that it is unclear whether it went out
 - A draft that did not go out says on its card what helps, for example to connect Gmail or Outlook first
 - "Needs you" stays in the sidebar while a card is open, and "Stop" stays while the Orbi goes on working
+- Two pay cards on a server: the second waits until the first payment is finished, so it no longer takes the shop's or the bank's page away from it. It also waits while you show the Orbi something on the live screen, so your card is never in those pictures. An order whose payment broke off before the click closes by itself
+- When an Orbi prepares the same purchase again (two packs instead of one), the older pay card closes, so nothing is paid twice
+- "Stop" or "Resume" in the middle of a payment no longer lets the Orbi onto the checkout with your card. A stop before the server clicks ends the payment, and otherwise the chat says that the checkout is still open
+- When the bank still waits after you tapped "Done", you get the buttons again instead of an order that ends as unclear
+- After "Stop" an Orbi no longer reminds you of the work you stopped
+- "Stop" also closes the open approval cards of the stopped work and ends a lesson on the live screen, so nothing starts it again later. A restart in the middle of a lesson says that the recording is gone, and deleting an Orbi deletes its screenshots at once
+- An order that comes in several parcels counts as delivered only when all of them are there, and a shipping mail read late does not open it again. Its card names the carrier also when the Orbi entered the number later, and after 30 days without a delivery the Orbi says that it no longer follows the parcel
+- Quick taps on + and − of the cart card in the chat all count, and "Yes, it was paid" also changes a pay card far up in the chat
 - Pay card: after you pick a card or an address with the keyboard, the next Enter no longer cancels the order
 - An open approval card is no success any more: the Orbi hears that nothing happened yet
 - After a restart an open card is not asked twice, and nothing under it tells you to send your request again
@@ -201,3 +279,10 @@ OrbitBot gives you a team of AI assistants, the Orbis. Each has its own chat, me
 - Keyboard: in a low window the focused control of a dialog no longer hides behind its buttons
 - A skill shows its name as you typed it, with umlauts and punctuation
 - On a narrow screen "Reset settings" has room and the window bar no longer covers the settings
+- An update of the server with little room no longer builds speech input anew and fills the disk with it: the one in use stays. The settings always learn that the programs wait for room, also when speech input fails or the setup is cut off
+- After two updates in a short time the Orbis no longer fall back to older versions of their programs
+- An update of a server or of the VM copies the database, the programs and the prompts first and keeps the newest three copies. When the new version does not start, the version before comes back with its database by itself. It stops before it changes anything when there is no room for that ([Update](install.md#update))
+- "Try again" works also when a server went down right in the middle of an update
+- A second installation waits until the one that runs on the server is through. When the disk fills up during an update, the version before runs on and the message says so; older copies make room for the next update
+- The installer reads `DATA_DIR` and `HOST` from the settings, and the prepared Caddy file has the port of `PORT`
+- Right after an update the daily program refresh waits for the setup of the server instead of building the same image next to it. **Install missing programs** and the dictation install say so meanwhile

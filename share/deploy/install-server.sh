@@ -58,17 +58,31 @@ fi
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 runtime=/opt/orbitbot
 env_file=/etc/orbitbot/orbitbot.env
-status_file=$runtime/data/setup.json
+# The last line of a setting, read like systemd's EnvironmentFile: spaces and one pair of quotes go.
+env_value() {
+    { sed -n "s/^[[:space:]]*$1[[:space:]]*=//p" "$env_file" 2>/dev/null || true; } | tail -n 1 |
+        sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
+data_dir=$(env_value DATA_DIR)
+data_dir=${data_dir:-data}
+data_dir=${data_dir%/}
+[[ $data_dir == /* ]] || data_dir=$runtime/${data_dir#./}
+status_file=$data_dir/setup.json
+# The versions before the last updates, each with its database: the newest three.
+backup=$runtime/backup
+programs=/usr/local/bin
 # There until the background part is through.
 pending=/etc/orbitbot/setup-pending
 units=/etc/systemd/system
 prebuilt=0
 [[ -x $repo/bin/orbitbotd && -x $repo/bin/botctl ]] && prebuilt=1
 export DEBIAN_FRONTEND=noninteractive
+# Numbers with a point: with a German locale awk writes "0,15", which is no JSON for the app.
+export LC_ALL=C.UTF-8
 # The sandbox image, its build and speech input take 9.5 GB; Orbis' files come on top.
 need_mb=10000
 
-free_mb() { df -Pm /var/lib | awk 'NR == 2 { print $4 }'; }
+free_mb() { df -Pm "${1:-/var/lib}" | awk 'NR == 2 { print $4 }'; }
 # A server that was just created still runs its own updates, and they lock apt: wait for them.
 apt_install() {
     apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=5 -o Acquire::http::Timeout=30 \
@@ -108,6 +122,10 @@ online() {
 
 # ---------------------------------------------------------------- background part
 
+# For the settings of the app (`update_waits` of the server): the room there is and the room needed, in GB,
+# when the new image of the Orbis waits for room. From then on every report has it, however the setup ends.
+image_room=''
+
 # Writes the background progress for the app: state running|ready|done|failed.
 report() {
     local state=$1 step=$2 text=$3 share=${4:-0} error=${5:-} unit=true
@@ -120,7 +138,7 @@ report() {
     # as that account, so a link can never make root overwrite another file.
     # shellcheck disable=SC2016 # $1 is for the inner shell, not this one
     printf '{"state":"%s","step":%s,"total":4,"text":"%s","share":%s,"error":"%s","updatedAt":%s,"unit":%s%s}\n' \
-        "$state" "$step" "$text" "$share" "$error" "$(date +%s)" "$unit" "${6:-}" |
+        "$state" "$step" "$text" "$share" "$error" "$(date +%s)" "$unit" "${6:-$image_room}" |
         runuser -u "$service_user" -- sh -c \
             'cat > "$1.tmp" && chmod 0644 "$1.tmp" && mv -f "$1.tmp" "$1"' _ "$status_file"
 }
@@ -214,13 +232,13 @@ follow_build() {
 state_of() { (( $1 < 4 )) && echo running || echo ready; }
 
 # Builds one image and reports its progress. A build that fails starts again by itself; the finished layers
-# are still there.
+# are still there. The fifth value is a build argument.
 build_image() {
     local tag=$1 context=$2 step=$3 text=$4 state
     state=$(state_of "$step")
     log_from=$(log_size)
     # In this terminal and without the lock: a build that outlives a closed terminal for a moment is no setup.
-    until timeout --foreground 4h docker build --progress plain --tag "$tag" "$context" 2>&1 9>&- |
+    until timeout --foreground 4h docker build --progress plain ${5:+--build-arg "$5"} --tag "$tag" "$context" 2>&1 9>&- |
         follow_build "$state" "$step" "$text" 15 "$(reported share)"; do
         another_try || return 1
         log_from=$(log_size)
@@ -262,7 +280,7 @@ another_try() {
 
 # This server's mark in the names of its throwaway containers (sandbox.rs `query_name`).
 mark() {
-    printf %s "$runtime/data" | md5sum | cut -c1-8
+    printf %s "$data_dir" | md5sum | cut -c1-8
 }
 
 # Whether every image and container of this Docker is OrbitBot's. Only then is the build cache OrbitBot's own:
@@ -356,8 +374,6 @@ drop_old_computers() {
 # Builds the Orbis' image under another name. It takes the name in use once it is built and starts; the one
 # before stays to go back to. Without room for it the old one stays (image_waits).
 image_waits=0
-# For the settings of the app (`update_waits` of the server): the room there is and the room needed, in GB.
-image_room=''
 sandbox_image() {
     local context=$1 step=$2 text=$3 next=orbitbot-sandbox:setup-next
     local need
@@ -367,7 +383,9 @@ sandbox_image() {
         image_room=",\"imageWaits\":{\"freeGb\":$(($(docker_free_mb) / 1000)),\"needGb\":$(((need + 999) / 1000))}"
         return 0
     fi
-    build_image "$next" "$context" "$step" "$text" || return 1
+    # The day keeps Docker from taking older programs out of its cache, like the daily update (auth.rs
+    # `build_sandbox_image`).
+    build_image "$next" "$context" "$step" "$text" "PROGRAM_REFRESH=$(date -u +%F)" || return 1
     # Also unpacks it: a full disk shows here and not at the next message.
     # shellcheck disable=SC2016 # the shell in the container expands it
     timeout 1200 docker run --rm --name "orbitbot-query-$(mark)-probe" --network none --entrypoint sh "$next" -c \
@@ -432,9 +450,25 @@ setup_failed() {
     report failed "$step" "$text" 0 "$error"
 }
 
-# The Orbis can work; only speech input is missing.
+# Builds speech input. The image in use stays when a new one has no room or fails: only a server that has none
+# goes without (false). The room of the Orbis, also their image to go back to, is not given up for an update.
+speech_image() {
+    if docker image inspect orbitbot-speech >/dev/null 2>&1; then
+        (( $(docker_free_mb) >= 4000 )) || return 0
+        build_image orbitbot-speech "$1" "$2" "$3" || prune_cache
+        return 0
+    fi
+    make_room 4000 || return 1
+    build_image orbitbot-speech "$1" "$2" "$3" || { prune_cache; return 1; }
+}
+
+# The Orbis can work; only speech input is missing. After an update that was cut off the older one is there.
 speech_failed() {
     rm -f "$pending"
+    if docker image inspect orbitbot-speech >/dev/null 2>&1; then
+        report 'done' 4 'Fertig' 1
+        return
+    fi
     report 'done' 4 'Spracheingabe einrichten' 1 'Die Spracheingabe konnte nicht installiert werden. Du kannst sie in den Einstellungen erneut installieren.'
 }
 
@@ -442,6 +476,9 @@ speech_failed() {
 give_up() {
     local step text
     if [[ $(reported state) == ready ]]; then
+        # The note of the run that was cut off.
+        image_room=$({ runuser -u "$service_user" -- cat "$status_file" 2>/dev/null || true; } |
+            sed -nE 's/.*(,"imageWaits":\{[^{}]*\}).*/\1/p' | head -n 1)
         speech_failed
         return
     fi
@@ -508,17 +545,9 @@ run_background() {
     tries=0
     step=4; text='Spracheingabe einrichten'
     report ready "$step" "$text"
-    # A first dictation image needs room the Orbis must not lose.
     if [[ -f $repo/share/deploy/speech/Dockerfile ]] &&
-        { ! docker image inspect orbitbot-speech >/dev/null 2>&1 && ! make_room 4000; }; then
+        ! speech_image "$repo/share/deploy/speech" "$step" "$text"; then
         trap - ERR
-        speech_failed
-        return 0
-    fi
-    if [[ -f $repo/share/deploy/speech/Dockerfile ]] &&
-        ! build_image orbitbot-speech "$repo/share/deploy/speech" "$step" "$text"; then
-        trap - ERR
-        prune_cache
         speech_failed
         return 0
     fi
@@ -553,12 +582,6 @@ fi
 
 # ---------------------------------------------------------------- foreground part
 
-# The last PORT line, read like systemd's EnvironmentFile: spaces and one pair of quotes go.
-env_port() {
-    { sed -n 's/^[[:space:]]*PORT[[:space:]]*=//p' "$env_file" 2>/dev/null || true; } | tail -n 1 |
-        sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
-}
-
 # Ends the installation. The Mac app shows the first text (German; `apps/macos/ui/i18n.js` has the
 # English one), the second is for a terminal.
 fail() {
@@ -567,8 +590,34 @@ fail() {
     exit 1
 }
 
+# One installation at a time. A connection that drops does not end the one that runs: the next try would stop
+# OrbitBot under it, and the first would take that for a broken version and put its older database back.
+install_lock=/run/orbitbot-install.lock
+only_one() {
+    exec 8>>"$install_lock"
+    flock --exclusive --wait 600 8 ||
+        fail 'Auf dem Server läuft schon eine Installation. Warte ein paar Minuten und versuche es noch einmal.' \
+            'Another installation of OrbitBot is running on this server. Wait a few minutes and try again.'
+}
+
+# The newest three stay, or as many as asked for.
+drop_old_versions() {
+    local all=("$backup"/20??-??-??_??-??-??)
+    while (( ${#all[@]} > ${1:-3} )); do
+        rm -rf -- "${all[0]}"
+        all=("${all[@]:1}")
+    done
+}
+
+room_for_update() {
+    room_mb=$(free_mb)
+    if [[ -d $runtime ]] && (( $(free_mb "$runtime") < room_mb )); then room_mb=$(free_mb "$runtime"); fi
+    (( room_mb >= update_mb ))
+}
+
+only_one
 # Things no second try can fix are checked before anything changes on the server.
-own_port=$(env_port)
+own_port=$(env_value PORT)
 own_port=${own_port:-7420}
 port_owner=$(ss -ltnpH "sport = :$own_port" | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -n 1)
 if [[ -n $port_owner && $port_owner != orbitbotd ]]; then
@@ -582,10 +631,14 @@ if [[ ! -e $env_file ]] && (( $(free_mb) < need_mb )); then
 fi
 # An update writes the new programs, built from source a few GB; its image is checked on its own
 # (`make_room`). On a full disk it would stop halfway with an error nobody understands.
-if [[ -e $env_file ]] && (( $(free_mb) < (prebuilt ? 1000 : 4000) )); then
-    update_mb=$((prebuilt ? 1000 : 4000))
-    fail "Auf dem Server sind nur $(free_mb) MB frei. OrbitBot braucht $update_mb MB." \
-        "The server has $(free_mb) MB of free disk space. OrbitBot needs $update_mb MB."
+# The database is copied before the change, and once more when the version before has to come back.
+if [[ -e $env_file ]]; then
+    database_mb=$({ du -cm "$data_dir"/orbitbot.sqlite* 2>/dev/null || true; } | awk 'END { print $1 + 0 }')
+    update_mb=$(((prebuilt ? 1000 : 4000) + 2 * database_mb))
+    # The older copies of the last updates must not be what stands in the way of every next one.
+    room_for_update || { drop_old_versions 1; room_for_update; } ||
+        fail "Auf dem Server sind nur $room_mb MB frei. OrbitBot braucht $update_mb MB." \
+            "The server has $room_mb MB of free disk space. OrbitBot needs $update_mb MB."
 fi
 # The data belongs to the account the installed service runs as, and only that one can read it. The app
 # always names its own default account: an update keeps the one that is there.
@@ -633,7 +686,7 @@ usermod -a -G docker "$service_user"
 
 staging=$(mktemp -d /tmp/orbitbot-install.XXXXXX)
 # A copy that was cut off (a full disk) goes, too.
-trap 'rm -rf -- "$staging" "${build_dir:-}" /usr/local/bin/.orbitbotd.new /usr/local/bin/.botctl.new' EXIT
+trap 'rm -rf -- "$staging" "${build_dir:-}" "$programs/.orbitbotd.new" "$programs/.botctl.new" "$runtime/prompts.new" "$units/orbitbotd.service.new"' EXIT
 if (( prebuilt )); then
     orbitbotd=$repo/bin/orbitbotd
     botctl=$repo/bin/botctl
@@ -660,16 +713,9 @@ else
     botctl=$build_dir/target/$musl_target/release/botctl
     prompts_source=$staging/share/prompts
 fi
-# Replace running binaries by renaming, so an update never hits "text file busy".
-for binary in "$orbitbotd" "$botctl"; do
-    install -m 0755 "$binary" "/usr/local/bin/.$(basename "$binary").new"
-    mv -f "/usr/local/bin/.$(basename "$binary").new" "/usr/local/bin/$(basename "$binary")"
-done
 install -d -m 0755 "$runtime"
 install -d -m 0700 -o "$service_user" "$runtime/data" "$runtime/workspace"
-rm -rf -- "$runtime/prompts"
-cp -r "$prompts_source" "$runtime/prompts"
-chmod -R u=rwX,go=rX "$runtime/prompts"
+[[ -d $data_dir ]] || install -d -m 0700 -o "$service_user" "$data_dir"
 
 # The name this server knows for the time zone $1. A Mac may still use an old one (Asia/Calcutta), which
 # Ubuntu 24.04 only lists as a link in tzdata.zi. Fails for a zone it does not know at all.
@@ -701,9 +747,6 @@ chmod 0600 "$env_file"
 
 sed -e "s|@SERVICE_USER@|$service_user|g" -e "s|@SERVICE_HOME@|$service_home|g" \
     "$repo/share/deploy/orbitbotd.service" > "$staging/orbitbotd.service"
-install -m 0644 "$staging/orbitbotd.service" /etc/systemd/system/orbitbotd.service
-systemctl daemon-reload
-systemctl enable orbitbotd.service
 
 # The Mac app forwards its bridge socket to /run/orbitbot/mac/<mac-id>.sock (ADR 9). Only
 # the service account may enter the folder (0700). The app connects as root, so sshd must
@@ -792,7 +835,7 @@ fi
 
 if [[ -n $domain ]]; then
     apt_install caddy
-    sed "s|<domain>|$domain|g" "$repo/share/deploy/Caddyfile.example" > "$staging/Caddyfile"
+    sed -e "s|<domain>|$domain|g" -e "s|localhost:7420|localhost:$own_port|g" "$repo/share/deploy/Caddyfile.example" > "$staging/Caddyfile"
     caddy validate --config "$staging/Caddyfile" --adapter caddyfile
     install -m 0644 "$staging/Caddyfile" /etc/caddy/orbitbot.Caddyfile
     echo 'Caddy config staged at /etc/caddy/orbitbot.Caddyfile. Set AUTH_PASSWORD before activating it.'
@@ -801,6 +844,12 @@ fi
 # The background part as a unit that goes on until it is through: it is still pending after a failure, and
 # "Try again" in the app starts it. An installation by hand needs it, too, before its long part can fail.
 plan_setup() {
+    # For the way back (`unplan_setup`).
+    had_pending=0
+    [[ ! -e $pending ]] || had_pending=1
+    runuser -u "$service_user" -- cat "$status_file" > "$staging/setup.json" 2>/dev/null || true
+    # Cut off from here on, an unfinished setup would never go on.
+    trap '' HUP INT PIPE TERM
     # Stopped for the new one: that is no end the app should hear of.
     rm -f "$pending"
     systemctl stop orbitbot-setup.path orbitbot-setup.service 2>/dev/null || true
@@ -832,39 +881,109 @@ EOF
 Description=OrbitBot setup, asked for again in the app
 
 [Path]
-PathChanged=$runtime/data/setup-retry
+PathChanged=${data_dir//%/%%}/setup-retry
 
 [Install]
 WantedBy=multi-user.target
 EOF
-    runuser -u "$service_user" -- touch "$runtime/data/setup-retry"
+    runuser -u "$service_user" -- touch "$data_dir/setup-retry"
     : > "$pending"
     systemctl daemon-reload
     systemctl enable --quiet orbitbot-setup.service orbitbot-setup.path
+    trap - HUP INT PIPE TERM
 }
 
-if (( ! start )); then
-    # Manual installation: the long part runs here, then the operator starts the service.
-    by_hand=1
-    plan_setup
-    if ! take_lock; then
-        echo 'Another setup of OrbitBot is running. Wait for it, then run this again.' >&2
-        exit 1
+# The version before stays, and with it the state its setup was in.
+unplan_setup() {
+    if [[ -s $staging/setup.json ]]; then
+        # shellcheck disable=SC2016 # $1 is for the inner shell, not this one
+        runuser -u "$service_user" -- sh -c 'cat > "$1.tmp" && chmod 0644 "$1.tmp" && mv -f "$1.tmp" "$1"' _ \
+            "$status_file" < "$staging/setup.json" ||
+            had_pending=1 # A full disk: "running" stays in the file, so the setup has to run and end it.
+    else
+        runuser -u "$service_user" -- rm -f "$status_file"
     fi
-    systemctl start orbitbot-setup.path
-    run_background
-    echo "Set options in $env_file, then start or restart orbitbotd.service."
-    exit 0
-fi
+    if (( had_pending )); then
+        systemctl start --no-block orbitbot-setup.service
+    else
+        rm -f "$pending"
+    fi
+}
 
-step 3 'OrbitBot starten'
-report running 0 'Einrichtung startet'
-systemctl restart orbitbotd.service
-# Not earlier: harden_server uses the same name for the SSH ports.
-port=$(env_port)
+# ---------------------------------------------------------------- the change to the new version
+
+# Keeps what an update replaces, and the database as this version leaves it, in the folder $kept. OrbitBot is
+# stopped, so the parts of the database belong together. A new server has nothing to keep.
+kept=''
+keep_version() {
+    local file name part
+    [[ -f $units/orbitbotd.service || -e $data_dir/orbitbot.sqlite ]] || return 0
+    name=$backup/$(date +%Y-%m-%d_%H-%M-%S)
+    part=$name.part
+    rm -rf -- "$backup"/*.part
+    install -d -m 0700 "$backup" "$part" || return 1
+    for file in "$programs/orbitbotd" "$programs/botctl" "$runtime/prompts" "$units/orbitbotd.service"; do
+        [[ ! -e $file ]] || cp -Rp -- "$file" "$part/" || return 1
+    done
+    # Read as the service account: it could plant a link in its folder.
+    for file in orbitbot.sqlite orbitbot.sqlite-wal; do
+        [[ ! -e $data_dir/$file ]] ||
+            runuser -u "$service_user" -- cat "$data_dir/$file" > "$part/$file" || return 1
+    done
+    sync || true
+    mv -- "$part" "$name" || return 1
+    kept=$name
+}
+
+# Puts a version in its place: orbitbotd, botctl, prompts and unit. Everything is copied first and then
+# renamed, so a full disk changes nothing (`placed` stays 0) and a running program is never "busy".
+place_version() {
+    placed=0
+    rm -rf -- "$runtime/prompts.new"
+    install -m 0755 "$1" "$programs/.orbitbotd.new" &&
+        install -m 0755 "$2" "$programs/.botctl.new" &&
+        cp -R -- "$3" "$runtime/prompts.new" &&
+        chmod -R u=rwX,go=rX "$runtime/prompts.new" &&
+        install -m 0644 "$4" "$units/orbitbotd.service.new" &&
+        placed=1 &&
+        mv -f "$programs/.orbitbotd.new" "$programs/orbitbotd" &&
+        mv -f "$programs/.botctl.new" "$programs/botctl" &&
+        rm -rf -- "$runtime/prompts" &&
+        mv -f "$runtime/prompts.new" "$runtime/prompts" &&
+        mv -f "$units/orbitbotd.service.new" "$units/orbitbotd.service" &&
+        systemctl daemon-reload &&
+        systemctl enable --quiet orbitbotd.service
+}
+
+# The database of $kept comes back. What the new version made of it is not deleted: it stays beside it as
+# failed-update.sqlite until an update works.
+restore_database() {
+    local file
+    [[ -f $kept/orbitbot.sqlite ]] || return 0
+    for file in orbitbot.sqlite orbitbot.sqlite-wal; do
+        [[ -f $kept/$file ]] || continue
+        # shellcheck disable=SC2016 # $1 is for the inner shell, not this one
+        runuser -u "$service_user" -- sh -c 'umask 077 && cat > "$1"' _ "$data_dir/$file.back" < "$kept/$file" || {
+            runuser -u "$service_user" -- rm -f "$data_dir/orbitbot.sqlite.back" "$data_dir/orbitbot.sqlite-wal.back"
+            return 1
+        }
+    done
+    # shellcheck disable=SC2016 # $1 is for the inner shell, not this one
+    runuser -u "$service_user" -- sh -c '
+        cd "$1" || exit 1
+        rm -f orbitbot.sqlite-shm failed-update.sqlite failed-update.sqlite-wal failed-update.sqlite-shm
+        [ ! -e orbitbot.sqlite-wal ] || mv -f orbitbot.sqlite-wal failed-update.sqlite-wal || exit 1
+        # A second name and then one rename: without a database, even for a moment, a server that goes down
+        # right then would come back with an empty one.
+        [ ! -e orbitbot.sqlite ] || ln orbitbot.sqlite failed-update.sqlite ||
+            mv -f orbitbot.sqlite failed-update.sqlite || exit 1
+        mv -f orbitbot.sqlite.back orbitbot.sqlite || exit 1
+        [ ! -e orbitbot.sqlite-wal.back ] || mv -f orbitbot.sqlite-wal.back orbitbot.sqlite-wal' _ "$data_dir"
+}
+
 healthy() {
     # Bash's own TCP client: a fresh server may not have curl yet.
-    exec 3<>"/dev/tcp/127.0.0.1/${port:-7420}" || return 1
+    exec 3<>"/dev/tcp/$host/${port:-7420}" || return 1
     printf 'GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3
     # A server that accepts the connection but never answers must not hang the installer.
     timeout 5 grep -q '"ok":true' <&3
@@ -872,15 +991,125 @@ healthy() {
     exec 3>&-
     return $found
 }
-for _ in $(seq 1 60); do
-    if healthy 2>/dev/null; then
-        plan_setup
-        systemctl start orbitbot-setup.service orbitbot-setup.path
-        echo '::orbitbot-done'
-        exit 0
+
+# Waits until OrbitBot answers. With a text it also reports that, so nobody takes the waiting setup for dead.
+wait_for_server() {
+    local _
+    for _ in $(seq 1 60); do
+        [[ -z ${1:-} ]] || report running 0 "$1" || true
+        if healthy 2>/dev/null; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
+
+# The version before runs again, with its database. False when it does not.
+go_back() {
+    local restored=1
+    [[ -n $kept && -f $kept/orbitbotd && -f $kept/botctl && -d $kept/prompts && -f $kept/orbitbotd.service ]] || return 1
+    systemctl stop orbitbotd.service || true
+    # Without it the version before starts with the database as it is now.
+    restore_database || restored=0
+    place_version "$kept/orbitbotd" "$kept/botctl" "$kept/prompts" "$kept/orbitbotd.service" || restored=0
+    unplan_setup || true
+    systemctl reset-failed orbitbotd.service 2>/dev/null || true
+    systemctl start orbitbotd.service || true
+    wait_for_server || return 1
+    (( restored )) || return 1
+    # The same as what runs now. The copies of older versions stay.
+    rm -rf -- "$kept"
+}
+
+no_backup='Das Update ließ sich nicht vorbereiten. Prüfe den freien Speicher auf dem Server. Es bleibt bei der bisherigen Version.'
+no_backup_detail="The new version or the copy of the one before (in $backup) could not be written. Check the free disk space. The version before stays."
+
+# Nothing has changed yet: OrbitBot goes on as it was.
+stay() {
+    rm -rf -- "$backup"/*.part ${kept:+"$kept"}
+    unplan_setup || true
+    systemctl start orbitbotd.service || true
+    problem=$no_backup detail=$no_backup_detail
+}
+
+# Changes to the new version. When that does not answer, the one before comes back. Its caller asks for the
+# result, so no error ends it halfway: `problem` and `detail` say what went wrong.
+change_version() {
+    local reason since placed=0
+    report running 0 'Einrichtung startet' || true
+    systemctl stop orbitbotd.service 2>/dev/null || true
+    if ! keep_version; then
+        stay
+        return 1
     fi
-    sleep 1
-done
-journalctl -u orbitbotd.service -n 30 --no-pager >&2 || true
-reason=$(journalctl -u orbitbotd.service -n 30 --no-pager -o cat | grep '^ERROR ' | tail -n 1 | cut -c1-300) || true
-fail "OrbitBot antwortet nach dem Start nicht${reason:+ ($reason)}." "OrbitBot did not answer after the start. $reason"
+    # Only what this start says: an older try can be a few lines above.
+    since="@$(date +%s)"
+    if place_version "$orbitbotd" "$botctl" "$prompts_source" "$staging/orbitbotd.service" &&
+        systemctl start orbitbotd.service && wait_for_server 'Einrichtung startet'; then
+        drop_old_versions
+        runuser -u "$service_user" -- rm -f "$data_dir"/failed-update.sqlite* || true
+        return 0
+    fi
+    if (( ! placed )) && [[ -n $kept ]]; then
+        stay
+        return 1
+    fi
+    journalctl -u orbitbotd.service --since "$since" -n 30 --no-pager >&2 || true
+    reason=$(journalctl -u orbitbotd.service --since "$since" -n 30 --no-pager -o cat | grep '^ERROR ' | tail -n 1 | cut -c1-300) || true
+    if go_back; then
+        problem="Die neue Version antwortet nach dem Start nicht${reason:+ ($reason)}. Die bisherige Version läuft wieder, mit deinen Daten."
+        detail="The new version did not answer after the start. The version before runs again, with your data. $reason"
+    else
+        # Whatever is there now: stopped for good would be worse.
+        systemctl start orbitbotd.service || true
+        problem="OrbitBot antwortet nach dem Start nicht${reason:+ ($reason)}."
+        detail="OrbitBot did not answer after the start. ${kept:+The version before and its database are in $kept. }$reason"
+    fi
+    drop_old_versions
+    return 1
+}
+
+start_new_version() {
+    local problem='' detail='' works=1
+    # OrbitBot stands still for a moment: a connection that drops now must not leave it like that.
+    trap '' HUP INT PIPE TERM
+    change_version || works=0
+    trap - HUP INT PIPE TERM
+    (( works )) || fail "$problem" "$detail"
+}
+
+# Not earlier: harden_server uses the same name for the SSH ports.
+port=$(env_value PORT)
+host=$(env_value HOST)
+case $host in '' | localhost | 0.0.0.0 | ::) host=127.0.0.1 ;; esac
+
+if (( ! start )); then
+    # Manual installation: the long part runs here, then the operator starts the service. An update of a
+    # service that runs starts the new version at once.
+    by_hand=1
+    plan_setup
+    if ! take_lock; then
+        echo 'Another setup of OrbitBot is running. Wait for it, then run this again.' >&2
+        exit 1
+    fi
+    systemctl start orbitbot-setup.path
+    if systemctl is-active --quiet orbitbotd.service; then
+        start_new_version
+    else
+        keep_version || fail "$no_backup" "$no_backup_detail"
+        place_version "$orbitbotd" "$botctl" "$prompts_source" "$staging/orbitbotd.service"
+        drop_old_versions
+    fi
+    exec 8>&- # The long part has its own lock.
+    run_background
+    echo "Set options in $env_file, then start or restart orbitbotd.service."
+    exit 0
+fi
+
+step 3 'OrbitBot starten'
+# Before the start: a server that goes down in between then finishes the setup at the next boot, and "Try
+# again" works from the first moment.
+plan_setup
+systemctl start orbitbot-setup.path
+start_new_version
+systemctl start orbitbot-setup.service
+echo '::orbitbot-done'

@@ -42,7 +42,8 @@ struct AppState {
 /// setup window or the server UI on the current tunnel port (see `access.rs`).
 fn guard(webview: &tauri::Webview, state: &AppState, command: &str) -> Result<(), String> {
     let url = webview.url().map_err(|error| error.to_string())?;
-    if access::allowed(access::caller(&url, state.connections.port()), command) {
+    let last = connection::current_port(&bridge::PORT);
+    if access::may(&url, state.connections.port(), last, command) {
         Ok(())
     } else {
         Err(format!(
@@ -321,7 +322,10 @@ fn permission_status(
         "input": input,
         "notifications": system::notification_answer(),
         "microphone": system::microphone_answer(),
-        "fullDisk": native::full_disk_access()
+        "fullDisk": native::full_disk_access(),
+        "calendar": system::Personal::Calendar.answer(),
+        "contacts": system::Personal::Contacts.answer(),
+        "reminders": system::Personal::Reminders.answer()
     }))
 }
 
@@ -349,7 +353,16 @@ fn request_permission(
             system::request_notifications()?;
             return Ok(json!({"granted":null,"asked":true}));
         }
-        _ => return Err("Unbekannte Berechtigung".into()),
+        // macOS asks by itself, once for each app an Orbi controls; the switches are in System Settings.
+        "automation" => false,
+        kind => {
+            let personal = system::Personal::named(kind).ok_or("Unbekannte Berechtigung")?;
+            if let Some(granted) = personal.answer() {
+                return Ok(json!({"granted":granted}));
+            }
+            personal.request()?;
+            return Ok(json!({"granted":null,"asked":true}));
+        }
     };
     Ok(json!({"granted":granted}))
 }
@@ -629,13 +642,14 @@ fn notify(
     state: tauri::State<'_, AppState>,
     title: String,
     body: String,
+    chat: Option<String>,
 ) -> Result<(), String> {
     guard(&webview, &state, "notify")?;
     let title = clip(&title, 80);
     if title.is_empty() {
         return Err("Eine Mitteilung braucht einen Titel".into());
     }
-    system::notify(&title, &clip(&body, 240))
+    system::notify(&title, &clip(&body, 240), chat.as_deref())
 }
 
 /// The file of an attachment: the copy already in the cache folder (it may have been edited with "Open with", so it is never
@@ -725,10 +739,14 @@ fn file_open_with_apps(
     id: String,
 ) -> Result<Value, String> {
     guard(&webview, &state, "file_open_with_apps")?;
-    if !files::valid_id(&id) {
+    open_with_apps(&state, &id).map_err(|error| files::reason(&error, lang::english()))
+}
+
+fn open_with_apps(state: &AppState, id: &str) -> Result<Value, String> {
+    if !files::valid_id(id) {
         return Err("Ungültige Datei-ID".into());
     }
-    let file = fetch_file(&state, &id)?;
+    let file = fetch_file(state, id)?;
     let name = file
         .file_name()
         .and_then(|n| n.to_str())
@@ -741,7 +759,7 @@ fn file_open_with_apps(
     };
     state
         .files
-        .remember(&server_key_of(&state)?, &id, file, apps.clone(), blocked);
+        .remember(&server_key_of(state)?, id, file, apps.clone(), blocked);
     Ok(json!({ "apps": apps, "blocked": blocked }))
 }
 
@@ -754,9 +772,12 @@ fn file_open_with(
     app: String,
 ) -> Result<(), String> {
     guard(&webview, &state, "file_open_with")?;
-    let choice = state.files.choose(&server_key_of(&state)?, &id, &app)?;
-    files::touch_file(choice.file()); // used again: the copy counts as new for the sweep
-    files::perform(&choice)
+    let open = || {
+        let choice = state.files.choose(&server_key_of(&state)?, &id, &app)?;
+        files::touch_file(choice.file()); // used again: the copy counts as new for the sweep
+        files::perform(&choice)
+    };
+    open().map_err(|error| files::reason(&error, lang::english()))
 }
 
 /// The map apps of this Mac with their icons, for "Karten ▾" on the page of a place. The page opens them by link.
@@ -1312,6 +1333,15 @@ fn main() {
                 .unwrap_or_default();
             lang::set(lang::pick(&stored, &lang::system()));
             build_menu(app.handle())?;
+            let clicks = app.handle().clone();
+            // A bare binary has no notifications: nothing to watch there.
+            let _ = system::watch_notification_clicks(move |chat| {
+                let app = clicks.clone();
+                let _ = clicks.run_on_main_thread(move || match chat {
+                    Some(chat) => page_event(&app, "orbit:open-chat", json!({"chat": chat})),
+                    None => show_main(&app),
+                });
+            });
             let events = app.handle().clone();
             app.state::<AppState>().connections.observe(move |phase| {
                 let app = events.clone();
@@ -1361,7 +1391,9 @@ fn main() {
                 // without it the page gets the normal `drop` event with files and folders.
                 .disable_drag_drop_handler()
                 .on_navigation(move |url| {
-                    match access::navigation(url, connection::current_port(&navigation_port)) {
+                    let last = connection::current_port(&bridge::PORT);
+                    match access::navigation(url, connection::current_port(&navigation_port), last)
+                    {
                         access::Navigation::Allow => true,
                         access::Navigation::Browser => {
                             open_link(url);
@@ -1372,7 +1404,8 @@ fn main() {
                 })
                 .on_new_window(move |url, _features| {
                     let current: &AtomicU16 = &window_port;
-                    if access::navigation(&url, connection::current_port(current))
+                    let last = connection::current_port(&bridge::PORT);
+                    if access::navigation(&url, connection::current_port(current), last)
                         != access::Navigation::Deny
                     {
                         open_link(&url);

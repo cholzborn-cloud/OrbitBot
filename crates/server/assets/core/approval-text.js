@@ -117,7 +117,7 @@ function nameOf(target, full = false) {
 export function deletionTitle(text, detail) {
   if (!SAID.test(String(text || ''))) return null;
   const found = partsOf(detail);
-  if (!found || !found.parts.every(part => part.label === DELETE)) return null;
+  if (!found?.parts.every(part => part.label === DELETE)) return null;
   const targets = [...new Set(found.parts.flatMap(part => part.targets))];
   let names = targets.map(target => nameOf(target));
   if (new Set(names).size < names.length) names = targets.map(target => nameOf(target, true)); // two of the same name: say where

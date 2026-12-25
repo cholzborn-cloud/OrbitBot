@@ -3,13 +3,14 @@
 // Sicherheit and Tresor. Programme and Plugins (every connection, ADR 15) are providers.js. Everything is read
 // from and saved to the server API.
 import { api, applyAppSettings, bindResize, can, CHROME_URL, hasNative, copyButton, macBrowser, nativeInvoke, nav, onServerEvent, onThisMac, paysSelf, saveSettings, selectChat, store, toast, readCurrent } from './core/app.js';
-import { dropdownHtml, esc, avatar, AVATAR_COLORS, AVATAR_FONTS, closePops, confirmDialog, curve, copyText, field, fieldLine, glideHeight, modal, ms, reducedMotion, germanError, loadingRing, searchField, trapFocus, setBusy, watchRows } from './core/ui.js';
+import { dropdownHtml, esc, avatar, AVATAR_COLORS, AVATAR_FONTS, closePops, confirmDialog, curve, copyText, field, fieldLine, glideHeight, modal, ms, reducedMotion, germanError, plainServerLine, loadingRing, searchField, trapFocus, setBusy, watchRows } from './core/ui.js';
 import { switchHtml } from './core/cell-switch.js';
 import { hydrateSegment, segmentHtml } from './core/segment.js';
 import { formatNumber } from './core/number-value.js';
 import { brandLogo, svg } from './core/icons.js';
 import { lang, languageChoice, languageReloading, t } from './core/i18n.js';
-import { COUNTRIES, SECRET_FIELDS, SECRET_PLACEHOLDERS, VAULT_KIND_FIELDS, cardExpired, countryCode, secretLabel, vaultFieldError, vaultSummary } from './core/secret-fields.js';
+import { waitsForUser } from './core/mission-notice.js';
+import { COUNTRIES, SECRET_FIELDS, SECRET_PLACEHOLDERS, VAULT_KIND_FIELDS, VAULT_REQUIRED, cardExpired, countryCode, secretLabel, vaultFieldError, vaultSummary } from './core/secret-fields.js';
 import { logoHtml as brandLogoHtml } from './core/brand-logos.js';
 import { mountAll } from './core/orbi.js';
 import { HARNESS_ORDER, harnessName, modelName, APPROVAL_MODES, approvalMode } from './core/models.js';
@@ -123,8 +124,26 @@ function applyServerSettings(value) {
   applyAppSettings(value);
 }
 
+let savingOwn = 0; // changes on their way from this page: whoever saves them draws the answer
+async function saveOwn(patch) {
+  savingOwn++;
+  try { return await saveSettings(patch, true); } finally { savingOwn--; }
+}
+
+/** The settings changed, here or in another window: the open page shows the new values. While someone types in it or has a
+ *  list open only the profile line follows, so nothing is taken away under their hands. */
+function adoptSettings(value) {
+  const same = JSON.stringify(value) === JSON.stringify(currentSettings);
+  currentSettings = value;
+  if (same || languageReloading() || !root?.classList.contains('open')) return;
+  const active = document.activeElement;
+  // An open list hangs on the page's body, not in the content.
+  const busy = document.querySelector('.popover:not([data-exiting])') || (content.contains(active) && active.matches('textarea, [contenteditable="true"], input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"])'));
+  if (savingOwn || busy) paintProfile(); else render();
+}
+
 async function updateSettings(patch, message = t('Gespeichert', 'Saved')) {
-  const saved = await saveSettings(patch, true); // a failure shows as the band under the page title
+  const saved = await saveOwn(patch); // a failure shows as the band under the page title
   currentSettings = saved;
   if (languageReloading()) return saved; // the page reloads in the new language: no repaint, no toast in the old one
   if (root?.classList.contains('open')) render();
@@ -164,7 +183,7 @@ function build() {
   root.addEventListener('keydown', event => { if (event.key === 'Tab') trapFocus(event, root); });
   // Escape closes settings even when focus is on the page body; dialogs and menus close first.
   window.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !root.classList.contains('open') || document.querySelector('.modal.open, .pop.open, .popover:not([data-exiting])')) return;
+    if (event.key !== 'Escape' || !root.classList.contains('open') || document.querySelector('.modal.open, .pop.open, .popover:not([data-exiting]), .command__backdrop')) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     // In a text field Escape leaves only that field: an inline form with "Abbrechen" closes, any
@@ -271,6 +290,7 @@ export async function openSettings(page = 'general', anchor = null) {
   });
 }
 
+window.addEventListener('orbit:close-settings', () => closeSettings()); // a chat was chosen in the search or by its number
 export function closeSettings() {
   if (!root?.classList.contains('open')) return;
   scrollPositions.set(currentPage, scroller().scrollTop);
@@ -420,8 +440,8 @@ async function loadAppIcon(valid) {
 // Until this window's first read only an "allowed" from before counts: an old "not allowed" may be stale.
 const PERMISSION_KEY = 'orbit.mac-permissions';
 try { cache.permissions = JSON.parse(localStorage.getItem(PERMISSION_KEY) || 'null'); } catch {}
-let permissionRead, permissionTimer, permissionsFresh = false;
-const showingPermissions = () => hasNative() && !document.hidden && currentPage === 'workspace' && root?.classList.contains('open');
+let permissionRead, permissionTimer, silenceTimer, permissionsFresh = false;
+const showingPermissions = () => hasNative() && !document.hidden && ['workspace', 'general'].includes(currentPage) && root?.classList.contains('open');
 function loadPermissions() {
   if (!showingPermissions()) return;
   permissionRead ||= nativeInvoke('permission_status').then(permissions => {
@@ -432,15 +452,25 @@ function loadPermissions() {
     cache.permissions = permissions;
     try { localStorage.setItem(PERMISSION_KEY, JSON.stringify(permissions)); } catch {}
     if (showingPermissions()) render();
-  }).catch(() => {}).finally(() => { permissionRead = null; });
+  }).catch(() => {}).finally(() => {
+    permissionRead = null;
+    // "Allow" in macOS's own prompt moves no focus: while General says that nothing comes through, it asks again.
+    clearTimeout(silenceTimer);
+    if (currentPage === 'general' && silenced()) silenceTimer = setTimeout(loadPermissions, 4000);
+  });
   return permissionRead;
+}
+/** Notifications are on here, but macOS lets nothing through: never asked (null) or refused (false). An older Mac app does not say. */
+function silenced() {
+  const n = currentSettings?.notifications || {};
+  return hasNative() && permissionsFresh && [null, false].includes(cache.permissions?.notifications) && !!n.enabled && !!((n.direct && n.group && n.routine) || n.approval);
 }
 
 function syncPermissionPolling() {
   clearInterval(permissionTimer);
   if (!showingPermissions()) return;
   loadPermissions();
-  permissionTimer = setInterval(loadPermissions, 4000);
+  if (currentPage === 'workspace') permissionTimer = setInterval(loadPermissions, 4000);
 }
 if (hasNative()) {
   document.addEventListener('visibilitychange', syncPermissionPolling);
@@ -517,6 +547,7 @@ function renderGeneral() {
     + section(t('Benachrichtigungen', 'Notifications'), card(
       listRow({ title: t('Wenn ein Orbi fertig ist', 'When an Orbi is done'), end: toggleSwitch('notify.done', done, t('Wenn ein Orbi fertig ist', 'When an Orbi is done')) })
       + listRow({ title: t('Wenn ein Orbi dich braucht', 'When an Orbi needs you'), text: t('Bei Rückfragen und Freigaben.', 'For questions and approvals.'), end: toggleSwitch('notify.needs', n.enabled && n.approval, t('Wenn ein Orbi dich braucht', 'When an Orbi needs you')) })
+      + (silenced() ? listRow({ icon: 'alert', title: t('In macOS nicht erlaubt', 'Not allowed in macOS'), text: t('Solange macOS Mitteilungen von OrbitBot nicht erlaubt, kommt keine an.', 'As long as macOS does not allow notifications from OrbitBot, none arrive.'), end: button(t('Erlauben', 'Allow'), 'data-permission="notifications"') }) : '')
       + listRow({ title: t('Proaktiv', 'Proactive'), text: t('Dein Koordinator erinnert dich, wenn etwas offen ist oder bald ansteht. Dafür schaut er auch in verbundene Apps wie Kalender und Mail, ändert dort aber nichts. Höchstens viermal am Tag, zwischen 8 und 21 Uhr. Jedes Mal kostet etwas von deinem Limit.', 'Your coordinator reminds you when something is open or coming up. For that it also looks into connected apps like calendar and mail, but changes nothing there. Four times a day at most, between 8 am and 9 pm. Each time uses a little of your limit.'), end: toggleSwitch('checkin.enabled', checkin?.enabled, t('Proaktiv', 'Proactive'), !checkin) })
       + listRow({ title: t('Ton', 'Sound'), text: t('Wenn ein Orbi dir schreibt.', 'When an Orbi writes to you.'), end: toggleSwitch('sound', currentSettings.sound, t('Ton', 'Sound')) }),
     ), 'notifications')
@@ -838,7 +869,13 @@ function usageDays() {
   const count = usageRange === 'week' ? 7 : 30;
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  return Array.from({ length: count }, (_, index) => new Date(today.getTime() - (count - 1 - index) * 86400000));
+  return Array.from({ length: count }, (_, index) => dayFrom(today, index - count + 1));
+}
+/** Midnight `days` calendar days from `day`: a day with a clock change has 23 or 25 hours. */
+function dayFrom(day, days) {
+  const next = new Date(day);
+  next.setDate(next.getDate() + days);
+  return next;
 }
 
 /** Takes the Mac app off this server, after a question; `signOut`: asked from the menu at the foot of the sidebar. */
@@ -906,7 +943,7 @@ const listed = names => new Intl.ListFormat(locale, { type: 'conjunction' }).for
 function renderChart(days, runs) {
   const harnesses = [...new Set(runs.filter(run => run.costUsd).map(run => run.harness))].sort(byOrder);
   const columns = days.map(day => {
-    const end = day.getTime() + 86400000;
+    const end = dayFrom(day, 1).getTime();
     const inDay = runs.filter(run => run.startedAt >= day.getTime() && run.startedAt < end);
     return { day, parts: harnesses.map(id => [id, inDay.filter(run => run.harness === id).reduce((sum, run) => sum + (run.costUsd || 0), 0)]) };
   });
@@ -993,13 +1030,17 @@ function renderWorkspace() {
       : permissionsFresh ? button(t('Erlauben', 'Allow'), `data-permission="${kind}"`)
         : `<span class="st-value small">${t('Wird geprüft …', 'Checking …')}</span>`,
   });
+  const inSystemSettings = (kind, title, text, icon) => listRow({ icon, title, text, end: button(t('Systemeinstellungen öffnen', 'Open System Settings'), `data-permission="${kind}"`, 'small') });
   // No yes or no (a Mac app before this check, or no protected file to try): only System Settings knows.
   const fullDisk = !permissionsFresh || typeof cache.permissions?.fullDisk === 'boolean'
     ? permission('fullDisk', t('Festplattenvollzugriff', 'Full Disk Access'), t('Damit Orbis deine Dateien lesen können, auch den Brain-Ordner.', 'So Orbis can read your files, including the brain folder.'), 'folder')
-    : listRow({ icon: 'folder', title: t('Festplattenvollzugriff', 'Full Disk Access'),
-      text: t('Den aktuellen Status zeigt macOS in den Systemeinstellungen.', 'macOS shows the current status in System Settings.'),
-      end: button(t('Systemeinstellungen öffnen', 'Open System Settings'), 'data-permission="fullDisk"', 'small'),
-    });
+    : inSystemSettings('fullDisk', t('Festplattenvollzugriff', 'Full Disk Access'), t('Den aktuellen Status zeigt macOS in den Systemeinstellungen.', 'macOS shows the current status in System Settings.'), 'folder');
+  // A Mac app before 0.5.12 does not know these four.
+  const personal = !cache.permissions || !('calendar' in cache.permissions) ? ''
+    : permission('calendar', t('Kalender', 'Calendar'), t('Damit Orbis Termine lesen und eintragen können.', 'So Orbis can read and add events.'), 'calendar')
+      + permission('contacts', t('Kontakte', 'Contacts'), t('Damit Orbis Adressen und Nummern finden.', 'So Orbis can find addresses and numbers.'), 'users')
+      + permission('reminders', t('Erinnerungen', 'Reminders'), t('Damit Orbis deine Listen lesen und ergänzen können.', 'So Orbis can read and add to your lists.'), 'list')
+      + inSystemSettings('automation', 'Automation', t('Welche Apps Orbis steuern dürfen, zum Beispiel Kalender oder Notizen. Du findest sie dort unter OrbitBot.', 'Which apps Orbis may control, for example Calendar or Notes. You find them there under OrbitBot.'), 'gear');
   const speech = state.speech
     ? allowed(t('Bereit', 'Ready')) + button(t('Entfernen', 'Remove'), `data-action="remove-speech" ${speechBusy ? 'disabled' : ''}`, 'small danger quiet')
     : button(speechBusy ? t('Wird installiert …', 'Installing …') : t('Installieren', 'Install'), `data-action="install-speech" ${speechBusy ? 'disabled' : ''}`);
@@ -1009,6 +1050,7 @@ function renderWorkspace() {
     + (can('speech') ? permission('microphone', t('Mikrofon', 'Microphone'), t('Für Diktieren im Chat.', 'For dictation in chat.'), 'mic') : '')
     + permission('notifications', t('Mitteilungen', 'Notifications'), t('Für Hinweise vom Mac.', 'For Mac notifications.'), 'bell')
     + fullDisk
+    + personal
   ), 'mac-access') : '';
   return native + (onThisMac() ? thisMacSection() : '') + (!can('speech') ? '' : section(t('Spracheingabe', 'Voice input'), card(listRow({
     icon: 'mic', title: t('Diktieren', 'Dictation'), end: speech,
@@ -1125,7 +1167,7 @@ async function chooseMode(mode, focus = false) {
   show(mode);
   modeSave = modeSave.catch(() => {}).then(async () => {
     if (modeWish !== mode) return; // chosen again meanwhile: only the last wish is saved
-    try { currentSettings = await saveSettings({ approvalMode: mode }, true); }
+    try { currentSettings = await saveOwn({ approvalMode: mode }); }
     catch (error) {
       if (modeWish === mode && currentPage === 'security') show(approvalMode(currentSettings.approvalMode).id);
       // The page line only shows on the page that asked: elsewhere the failure is a toast.
@@ -1201,6 +1243,14 @@ async function nativePreference(key, value) {
   if (currentPage === 'general') render();
 }
 
+/** Notifications were switched on: macOS asks once. After a refusal the page itself leads to the system settings. */
+async function askForNotifications() {
+  if (!hasNative()) return;
+  const now = await nativeInvoke('permission_status').catch(() => null);
+  if (now?.notifications === null) await nativeInvoke('request_permission', { kind: 'notifications' }).catch(() => {});
+  await loadPermissions();
+}
+
 async function saveToggle(key, value) {
   if (key === 'sound' && value) audioContext(); // still inside the click
   if (key.startsWith('native.')) await nativePreference(key.slice(7), value);
@@ -1212,6 +1262,7 @@ async function saveToggle(key, value) {
     cache.checkin = await ask('checkin', 'PUT', { enabled: value });
     render();
   } else await updateSettings({ [key]: value });
+  if (key.startsWith('notify.') && value) await askForNotifications(); // only once the switch itself is saved
 }
 
 let brainBusy = false, brainPicking = false;
@@ -1425,7 +1476,7 @@ async function onSubmit(event) {
 }
 
 /** The server's plain "bad request" says nothing here (there is no field to check): say what failed instead. */
-const speechFailed = sentence => error => { throw error?.code === 'bad_request' ? new Error(sentence) : error; };
+const speechFailed = sentence => error => { throw error?.code === 'bad_request' && !plainServerLine(error.message) ? new Error(sentence) : error; };
 
 /** Dictation is installed on the server in the background; check every few seconds until it is there. */
 async function installSpeech() {
@@ -1433,8 +1484,12 @@ async function installSpeech() {
   render();
   try {
     const { id } = await ask('speech/install', 'POST', {}).catch(speechFailed(t('Die Installation hat nicht geklappt. Versuch es gleich nochmal.', 'The installation did not work. Try again in a moment.')));
+    let missed = 0;
     for (let attempt = 0; attempt < 240; attempt++) {
-      const job = await ask(`logins/${encodeURIComponent(id)}`);
+      // The server installs on by itself: a short break of the connection (no answer at all) is no failure of it.
+      const job = await ask(`logins/${encodeURIComponent(id)}`).catch(error => { if (error.status || ++missed > 12) throw error; return null; });
+      if (!job) { await new Promise(resolve => setTimeout(resolve, 5000)); continue; }
+      missed = 0;
       if (job.status === 'done') {
         store.set({ serverState: await ask('state') });
         return;
@@ -1487,24 +1542,22 @@ window.addEventListener('orbit:open-settings', event => {
 /** Only a new Orbi message chimes: not an update of an old one, and not in the chat you are looking at. */
 const chimed = new Set();
 function chimeFor(message) {
-  if (message?.role !== 'bot' || !message.text || !currentSettings?.sound || chimed.has(message.id)) return;
-  chimed.add(message.id);
+  const group = message?.groupId, id = `${group ? 'group' : 'bot'}:${message?.id}`; // numbered apart
+  // An Orbi's words, or a card that waits for an answer; not how a group shares out the work.
+  const speaks = group ? message.sender && message.text && !message.kind && !['route', 'member'].includes(message.msgKind) : message?.role === 'bot' && (message.text || waitsForUser(message.card));
+  if (!speaks || !currentSettings?.sound || chimed.has(id)) return;
+  chimed.add(id);
   if (chimed.size > 500) chimed.delete(chimed.values().next().value);
   if (message.at && Date.now() - message.at > 30000) return;
   const state = store.get();
-  const watching = state.currentType === 'bot' && state.current?.id === message.botId && document.hasFocus() && !document.hidden;
+  const watching = state.currentType === (group ? 'group' : 'bot') && state.current?.id === (group || message.botId) && document.hasFocus() && !document.hidden;
   if (!watching) chime();
 }
 
 onServerEvent(value => {
   const open = root?.classList.contains('open');
-  if (value.type === 'message') chimeFor(value.message);
-  if (value.type === 'settings' && value.settings) {
-    currentSettings = value.settings;
-    if (languageReloading()) return;
-    if (open && !content.contains(document.activeElement)) render();
-    else if (open) paintProfile();
-  } else if (value.type === 'instructions' && open && currentPage === 'profile' && !content.querySelector('[data-instructions]:focus')) {
+  if (value.type === 'message' || value.type === 'groupMessage') chimeFor(value.message);
+  if (value.type === 'instructions' && open && currentPage === 'profile' && !content.querySelector('[data-instructions]:focus')) {
     cache.instructions = value.text;
     render();
   } else if (value.type === 'usage' && open && currentPage === 'usage') refreshUsage();
@@ -1514,7 +1567,7 @@ onServerEvent(value => {
 window.addEventListener('orbit:resync', () => { if (root?.classList.contains('open') && currentPage === 'security') loadPage('security').catch(() => {}); }); // a failed reload keeps the page as it was
 
 store.subscribe((state, previous) => {
-  if (state.appSettings && !currentSettings) currentSettings = state.appSettings;
+  if (state.appSettings && state.appSettings !== previous.appSettings) adoptSettings(state.appSettings); // a change event or the reload after a lost connection
   if (state.serverState?.speech !== previous.serverState?.speech && currentPage === 'workspace' && root?.classList.contains('open')) render();
   if (JSON.stringify([state.serverState?.computer, state.serverState?.can]) !== JSON.stringify([previous.serverState?.computer, previous.serverState?.can])) showAbilities();
   // Wissen and Nutzung list every Orbi: a page restored before the first state (or open while an Orbi comes or goes) follows the list.
@@ -1661,6 +1714,23 @@ export function openVault(entry, startKind = 'login') {
         if (shown !== null) input.dataset.saved = shown;
         input.value = typed[`${kind}:${key}`] ?? shown ?? '';
         input.autocomplete = ['address', 'payment_card'].includes(kind) && auto && key !== 'number' ? auto : 'off';
+        if (keep && !(VAULT_REQUIRED[kind] || []).includes(key)) {
+          // An empty field keeps the hidden value, so taking it away needs a button of its own.
+          const remove = document.createElement('button');
+          remove.type = 'button'; remove.className = 'btn small quiet vt-remove'; remove.dataset.vaultRemove = key;
+          const show = () => {
+            const gone = 'remove' in input.dataset;
+            remove.textContent = gone ? t('Doch behalten', 'Keep after all') : t('Entfernen', 'Remove');
+            remove.setAttribute('aria-label', `${secretLabel(key, kind).replace(/ \(optional\)$/, '')}: ${remove.textContent}`);
+            input.disabled = gone; input.placeholder = gone ? t('Wird beim Speichern entfernt', 'Removed when you save') : placeholder;
+          };
+          remove.onclick = event => {
+            event.preventDefault();
+            if ('remove' in input.dataset) delete input.dataset.remove; else { input.dataset.remove = ''; input.value = ''; vaultFieldMessage(item, ''); }
+            show();
+          };
+          item.append(remove); show();
+        }
         if (key === 'number') input.inputMode = 'numeric';
         if (key === 'expiry') input.maxLength = 7;
         return item;
@@ -1708,7 +1778,8 @@ export function openVault(entry, startKind = 'login') {
           // A website or key saved before stays as it is: only what is new is checked.
           const old = (key === 'url' || key === 'totp') && text === input.dataset.saved;
           mark(input.closest('.fld'), old ? '' : vaultFieldError(kind, key, text, { keep: 'keep' in input.dataset }));
-          if (text) values[key] = kind === 'note' ? input.value : text;
+          if ('remove' in input.dataset) values[key] = null;
+          else if (text) values[key] = kind === 'note' ? input.value : text;
           else if ('saved' in input.dataset && input.dataset.saved) values[key] = null; // an emptied visible field is removed
         }
         // The country only when it says something: an address whose facts could not be read keeps its own instead of a default.

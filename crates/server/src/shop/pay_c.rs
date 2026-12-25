@@ -400,6 +400,9 @@ pub(super) fn fall_back(app: &Arc<App>, old: &Order, new_total: Option<i64>, why
     if moved.report("fall back to a card") != Some(true) {
         return;
     }
+    if new_total.is_some() {
+        super::pay_b::close_pay_card(app, old, "price_changed");
+    }
     refreshed(app, &old.id);
     successor_card(app, old, new_total);
     line(

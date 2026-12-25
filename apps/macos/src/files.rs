@@ -269,6 +269,28 @@ pub fn reason(error: &str, english: bool) -> String {
             "The transfer of the file was interrupted"
         }
         "Ungültige Datei-ID" => "The file ID is not valid",
+        "Der Server ist nicht bekannt" => "The server is not known",
+        "Interner Fehler" => "Internal error",
+        "Der Ordner für die Datei ist kein normaler Ordner" => {
+            "The folder for the file is not a normal folder"
+        }
+        "Die Datei konnte nicht als heruntergeladen markiert werden" => {
+            "The file could not be marked as downloaded"
+        }
+        "Die App-Liste von macOS ist nicht lesbar" => "The app list of macOS cannot be read",
+        "macOS gibt keine App-Liste" => "macOS gives no app list",
+        "Der Pfad der Datei ist nicht eindeutig" => "The path of the file is ambiguous",
+        "Zu dieser Datei gibt es noch keine App-Liste" => "There is no app list for this file yet",
+        "Diese App steht nicht in der Liste für die Datei" => {
+            "This app is not in the list for the file"
+        }
+        "Die Datei konnte nicht geöffnet werden" => "The file could not be opened",
+        _ if error.starts_with("Der Ordner für die Datei fehlt: ") => {
+            "The folder for the file is missing"
+        }
+        _ if error.starts_with("Die Datei konnte nicht gespeichert werden: ") => {
+            "The file could not be saved. Check whether your Mac has free storage"
+        }
         _ if error == LOGIN_NEEDED => {
             "The server asks for a login. Restart OrbitBot. If it then asks for the server’s key, paste it."
         }
@@ -1148,6 +1170,19 @@ mod tests {
             "Die Datei konnte nicht geladen werden".to_string(),
             fetch(1, "0a1b2c3d", None).unwrap_err(),
             fetch(1, "../x", None).unwrap_err(),
+            // "Open with" (fetch_file, store, apps_for, choose, perform)
+            "Der Server ist nicht bekannt".into(),
+            "Interner Fehler".into(),
+            "Die App-Liste von macOS ist nicht lesbar".into(),
+            "macOS gibt keine App-Liste".into(),
+            "Der Pfad der Datei ist nicht eindeutig".into(),
+            "Zu dieser Datei gibt es noch keine App-Liste".into(),
+            "Diese App steht nicht in der Liste für die Datei".into(),
+            "Die Datei konnte nicht geöffnet werden".into(),
+            "Die Datei konnte nicht als heruntergeladen markiert werden".into(),
+            "Der Ordner für die Datei ist kein normaler Ordner".into(),
+            "Der Ordner für die Datei fehlt: No such file or directory".into(),
+            "Die Datei konnte nicht gespeichert werden: No space left on device".into(),
         ];
         for answer in [
             &b"HTTP/1.0 404 Not Found\r\n\r\n"[..],

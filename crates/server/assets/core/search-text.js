@@ -10,7 +10,7 @@ const normal = value => {
   }
   return output;
 };
-const words = value => value.split(/[^a-z0-9]+/).filter(Boolean);
+const words = value => value.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 /** Compares "strasse" and "Straße" as one word: ß is written as ss. Only ß and ss are equal; "dass" stays apart from "das" and "muss" from "Musik". Only for comparing; marks map back through foldWithMap(). */
 const fold = value => value.replace(/ß/g, 'ss');
 /** `text` with ß as ss, and for each folded position the position in `text`, so a hit in the folded text marks the right letters of `text`. */
@@ -73,13 +73,13 @@ export function markings(title, tokens, fuzzy = true) {
   for (const token of tokens) {
     const needle = fold(token);
     if (!needle) continue;
-    const start = new RegExp(`(?:^|[^a-z0-9])${needle}`).exec(folded);
+    const start = new RegExp(`(?:^|[^\\p{L}\\p{N}])${needle}`, 'u').exec(folded);
     let at = start ? start.index + start[0].length - needle.length : -1;
     if (at < 0 && needle.length >= 3) at = folded.indexOf(needle);
     if (at >= 0) { found.push(back(map, at, at + needle.length)); continue; }
     if (!fuzzy || needle.length < 4) continue;
     // The same typo rules as wordScore(): the start of a word, else the whole word.
-    const regex = /[a-z0-9]+/g;
+    const regex = /[\p{L}\p{N}]+/gu;
     for (let match = regex.exec(folded); match; match = regex.exec(folded)) {
       const word = match[0];
       const length = nearStart(needle, word) || (near(needle, word) ? word.length : 0);
@@ -97,7 +97,11 @@ export function markings(title, tokens, fuzzy = true) {
 
 export function score(candidate, text) {
   const tokens = words(fold(normal(text)));
-  if (!tokens.length) return { points: candidate.priority || 0, marks: [] };
+  if (!tokens.length) {
+    if (!String(text || '').trim()) return { points: candidate.priority || 0, marks: [] };
+    const marks = phraseMarks(candidate.title, text); // only signs ("🙂", "???"): a name that holds them, not everything
+    return marks.length ? { points: 80 + (candidate.priority || 0) * .5, marks } : null;
+  }
   const title = fold(normal(candidate.title));
   const titleWords = words(title), keywords = (candidate.keywords || []).flatMap(item => words(fold(normal(item)))), subtitle = words(fold(normal(candidate.subtitle)));
   const detail = words(fold(normal(candidate.detail)));

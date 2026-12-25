@@ -79,6 +79,7 @@ mod runner;
 mod sandbox;
 mod screen;
 mod seatbelt;
+mod sessions;
 mod settings;
 mod setup_token;
 mod shop;
@@ -1728,10 +1729,22 @@ async fn web(method: axum::http::Method, uri: axum::http::Uri) -> Response {
 
 // Live updates: one Server-Sent Events stream with everything.
 
-async fn events(State(app): State<AppState>, headers: axum::http::HeaderMap) -> impl IntoResponse {
+#[derive(serde::Deserialize)]
+struct EventsQuery {
+    after: Option<String>,
+}
+
+async fn events(
+    State(app): State<AppState>,
+    Query(query): Query<EventsQuery>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    // `?after=` is the same for a stream the page opens anew; the header of the browser's own
+    // reconnect is newer and wins.
     let last = headers
         .get("last-event-id")
         .and_then(|value| value.to_str().ok())
+        .or(query.after.as_deref())
         .and_then(|value| value.trim().parse::<u64>().ok());
     let (rx, missed, gap) = app.subscribe_events(last);
     let event = |(id, text): (u64, String)| {
@@ -1999,7 +2012,7 @@ async fn put_program_key(
     let key = text_field(&v, "key", 4096)?;
     blocking(move || {
         let saved = app.set_program_key(&name, &key)?;
-        app.greet_after_login(&name);
+        app.after_login(&name);
         Ok::<_, String>(saved)
     })
     .await
@@ -2290,7 +2303,14 @@ async fn remove_bot(app: AppState, id: String) -> Res {
     let deleted = tokio::task::spawn_blocking(move || app.delete_bot(&id))
         .await
         .map_err(internal)?
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| match e.as_str() {
+            // Trying again right away helps with neither: the person has to know why.
+            runner::STORAGE_FULL => {
+                ApiError::coded(StatusCode::INSUFFICIENT_STORAGE, "storage_full", e)
+            }
+            runner::STILL_STOPPING => ApiError::conflict("orbi_stopping", e),
+            _ => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e),
+        })?;
     if !deleted {
         return Err(ApiError::coded(
             StatusCode::CONFLICT,
@@ -2338,11 +2358,14 @@ async fn stop_bot(State(app): State<AppState>, Path(id): Path<String>) -> Res {
     // Stopping a run waits for docker or ssh: keep it off the async threads.
     let (stopped, dropped) = {
         let (app, id) = (app.clone(), id.clone());
-        tokio::task::spawn_blocking(move || app.stop(&id))
-            .await
-            .map_err(internal)?
+        tokio::task::spawn_blocking(move || {
+            app.stop_then(&id, || {
+                app.stop_plan(&mission::ChatRef::Direct(id.clone()));
+            })
+        })
+        .await
+        .map_err(internal)?
     };
-    app.stop_plan(&mission::ChatRef::Direct(id.clone()));
     Ok(Json(
         json!({ "ok": true, "stopped": stopped, "droppedQueued": dropped }),
     ))
@@ -2380,6 +2403,14 @@ async fn pause_bot(
 ) -> Res {
     need_bot(&app, &id)?;
     let paused = v["paused"].as_bool().unwrap_or(true);
+    // The server fills a checkout with the user's card: the Orbi stays out until that is over.
+    if !paused && shop::pay_own::filling(&id) {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "payment_running",
+            "Gerade wird eine Bestellung bezahlt. Versuch es danach noch einmal.",
+        ));
+    }
     let found = {
         let (app, id) = (app.clone(), id.clone());
         tokio::task::spawn_blocking(move || app.pause(&id, paused))
@@ -2459,7 +2490,7 @@ async fn takeover(
         app.start_takeover(&id);
         app.check_groups_of(&id);
     } else {
-        app.finish_takeover(&id);
+        app.give_screen_back(&id);
     }
     Ok(Json(json!({"ok":true,"takeover":taking_over})))
 }
@@ -2524,11 +2555,12 @@ struct HistoryQuery {
 fn history(app: &App, bot_id: &str, h: &HistoryQuery, default: i64, for_user: bool) -> Value {
     let q = h.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
     let limit = h.limit.unwrap_or(default).clamp(1, 500);
-    // The check-in wake is invisible: it is never part of the history. The server's status answers
+    // The check-in wake and the look of a check script are invisible: never part of the history. The server's status answers
     // and the questions behind them are the user's view only: the Orbi never hears them, so it
     // cannot answer twice. They are dropped before the page is full, so its page is not shorter.
     let shown = |message: &db::Message| {
         message.role != "checkin"
+            && !routine::check::is_look(message)
             && !(for_user && message.card_answer)
             && (for_user || !(message.role == "status" || message.status_ask))
     };
@@ -3139,6 +3171,7 @@ async fn clear_messages(State(app): State<AppState>, Path(id): Path<String>) -> 
             "The Orbi is working. Stop it or wait, then try again.",
         ));
     }
+    app.delete_cleared_sessions().await;
     Ok(Json(json!({ "ok": true, "kept": app.kept_messages(&id) })))
 }
 
@@ -3195,6 +3228,8 @@ async fn search_messages(State(app): State<AppState>, Query(sq): Query<SearchQue
 
 #[derive(serde::Deserialize)]
 struct UsageQuery {
+    /// `false`: only the sums, without the list of runs.
+    runs: Option<bool>,
     from: Option<i64>,
     to: Option<i64>,
 }
@@ -3225,6 +3260,9 @@ async fn get_usage(State(app): State<AppState>, Query(uq): Query<UsageQuery>) ->
         if let Some(cost) = run.cost_usd {
             p["costUsd"] = json!(p["costUsd"].as_f64().unwrap_or(0.0) + cost);
         }
+    }
+    if uq.runs == Some(false) {
+        return Json(json!({ "providers": providers }));
     }
     Json(json!({ "runs": runs, "providers": providers }))
 }
@@ -3459,17 +3497,25 @@ async fn delete_attachment(State(app): State<AppState>, Path(id): Path<String>) 
         .ok_or_else(|| not_found("Attachment"))?;
     let dir = app.attachment_dir(&a.bot_id);
     // Never through a link, not even one swapped in meanwhile; a missing file is fine.
-    let removal = attachments::ensure_dir(&dir).and_then(|()| {
-        let entry = attachments::stored_entry(&a);
-        if attachments::is_folder(&a.media_type) {
+    // A folder can hold 1,000 files: off the async workers.
+    let (entry, folder) = (
+        attachments::stored_entry(&a),
+        attachments::is_folder(&a.media_type),
+    );
+    let scratch = app.cfg.data_dir.join("uploads");
+    let remove = move || {
+        attachments::ensure_dir(&dir)?;
+        if folder {
             // The folder was made by the upload, but the Orbi may have changed it: it is moved
             // out through opened folders (never a link) and deleted where no Orbi reaches.
-            let scratch = app.cfg.data_dir.join("uploads");
             attachments::remove_dir_plain(&dir, &entry, &scratch)
         } else {
             attachments::remove_plain(&dir, &entry)
         }
-    });
+    };
+    let removal = tokio::task::spawn_blocking(remove)
+        .await
+        .map_err(internal)?;
     if let Err(e) = removal
         && e.kind() != std::io::ErrorKind::NotFound
     {
@@ -3555,7 +3601,7 @@ fn routine_model(
         .clone()
         .unwrap_or_else(|| old.and_then(|r| r.group_id.clone()));
     let harness = need_bot(app, bot_id)?.harness;
-    p.own_model = routine::model::from_request(v, &harness)
+    p.own_model = routine::model::from_request(v, &harness, old.and_then(|r| r.own_model.as_ref()))
         .map_err(|e| ApiError::bad("routine_model_invalid", e))?;
     if group.is_none() {
         return Ok(());
@@ -3643,7 +3689,12 @@ fn routine_next(
 
 /// What a routine request holds that takes a moment to check, off the async threads: whether the
 /// program offers the chosen model, and whether the check script may run without a card.
-async fn check_routine_fields(app: &AppState, bot_id: &str, v: &Value) -> Res<()> {
+async fn check_routine_fields(
+    app: &AppState,
+    bot_id: &str,
+    v: &Value,
+    old: Option<&db::Routine>,
+) -> Res<()> {
     let check = routine::check::from_request(v);
     if let Some(Some(script)) = check.map_err(|e| ApiError::bad("routine_check_invalid", e))? {
         routine::check::allowed(app, bot_id, &script)
@@ -3651,7 +3702,7 @@ async fn check_routine_fields(app: &AppState, bot_id: &str, v: &Value) -> Res<()
             .map_err(|e| ApiError::bad("routine_check_invalid", e))?;
     }
     let harness = need_bot(app, bot_id)?.harness;
-    let own = routine::model::from_request(v, &harness)
+    let own = routine::model::from_request(v, &harness, old.and_then(|r| r.own_model.as_ref()))
         .map_err(|e| ApiError::bad("routine_model_invalid", e))?;
     let Some(Some(own)) = own else {
         return Ok(());
@@ -3789,9 +3840,10 @@ fn one_time_over(r: &db::Routine) -> bool {
         .is_some_and(|at| r.last_run_at.is_some() || at <= db::now())
 }
 
-/// Ends the runs the clock queued for this routine and shows their messages as done.
-fn end_clock_runs(app: &App, routine_id: &str) -> db::DbResult<()> {
-    for id in app.db.end_queued_clock_runs(routine_id)? {
+/// Ends the runs of this routine that still wait (`clock_only`: those the clock queued) and shows their
+/// messages as done.
+fn end_waiting_runs(app: &App, routine_id: &str, clock_only: bool) -> db::DbResult<()> {
+    for id in app.db.end_queued_runs(routine_id, clock_only)? {
         if let Some(message) = app.db.message(id) {
             app.push_message(&message);
         }
@@ -3907,7 +3959,7 @@ fn change_routine(app: &App, id: &str, by: By, v: Option<&Value>) -> Res {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let r = find_routine(app, id, owner)?;
     let Some(v) = v else {
-        end_clock_runs(app, &r.id)?;
+        end_waiting_runs(app, &r.id, false)?;
         app.db.delete_routine(&r.id)?; // its mail trigger goes with it
         app.send(json!({"type":"routinesChanged", "botId":r.bot_id}));
         return Ok(Json(json!({ "ok": true })));
@@ -3928,7 +3980,7 @@ fn change_routine(app: &App, id: &str, by: By, v: Option<&Value>) -> Res {
     let name = p.name.clone().unwrap_or_else(|| r.name.clone());
     app.db.update_routine(id, p)?;
     if switched_off {
-        end_clock_runs(app, id)?;
+        end_waiting_runs(app, id, true)?;
     }
     if ended {
         app.add_card(&r.bot_id, grant_ended_by_orbi(app.language(), &name))
@@ -4070,7 +4122,7 @@ async fn create_routine(
     Json(v): Json<Value>,
 ) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &id)?;
-    check_routine_fields(&app, &id, &v).await?;
+    check_routine_fields(&app, &id, &v, None).await?;
     if v["trigger"].is_null() {
         return add_routine(&app, &id, &v, true);
     }
@@ -4091,7 +4143,8 @@ async fn update_routine(
     } else {
         By::User
     };
-    check_routine_fields(&app, &find_routine(&app, &id, None)?.bot_id, &v).await?;
+    let old = find_routine(&app, &id, None)?;
+    check_routine_fields(&app, &old.bot_id, &v, Some(&old)).await?;
     if v["trigger"].is_null() {
         return change_routine(&app, &id, by, Some(&v));
     }
@@ -4453,6 +4506,7 @@ async fn delete_group(State(app): State<AppState>, Path(id): Path<String>) -> Re
     // Last, once no member works on it any more: an open plan would stay "running" for good.
     app.stop_plan(&mission::ChatRef::Group(id.clone()));
     app.db.delete_group(&id)?;
+    app.delete_cleared_sessions().await;
     app.forget_chat(&format!("group:{id}"));
     app.send(json!({ "type": "groupDeleted", "groupId": id }));
     Ok(Json(json!({ "ok": true })))
@@ -4536,17 +4590,23 @@ async fn send_group_message(
 }
 
 async fn clear_group_messages(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+    clear_group(&app, &id)?;
+    app.delete_cleared_sessions().await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn clear_group(app: &Arc<App>, id: &str) -> Res<()> {
     let _operation = app
         .chat_ops
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _round = app.lock_group_rounds();
-    need_group(&app, &id)?;
+    need_group(app, id)?;
     // Like a direct chat: a running or queued group turn would point at deleted messages.
-    if app.group_busy(&id)
-        || app.db.group_turn_open(&id)
+    if app.group_busy(id)
+        || app.db.group_turn_open(id)
         || app
-            .current_mission(&mission::ChatRef::Group(id.clone()))
+            .current_mission(&mission::ChatRef::Group(id.to_owned()))
             .is_some()
     {
         return Err(ApiError::coded(
@@ -4558,10 +4618,10 @@ async fn clear_group_messages(State(app): State<AppState>, Path(id): Path<String
     // Like a direct chat: an archive mark the group outgrew must not archive the empty group again.
     let key = format!("group:{id}");
     let newest = app.newest_shown(&key);
-    app.db.clear_group_messages(&id)?;
+    app.db.clear_group_messages(id)?;
     app.drop_stale_archive(&key, newest);
     app.send(json!({ "type": "messagesCleared", "chatType": "group", "chatId": id }));
-    Ok(Json(json!({ "ok": true })))
+    Ok(())
 }
 
 // The shared skill library
@@ -4587,27 +4647,47 @@ async fn get_skill(State(app): State<AppState>, Path(name): Path<String>) -> Res
     Ok(Json(skill_json(&s, true)))
 }
 
-/// `{name, title?, description, body}`: adds a skill or replaces the one with that name.
-async fn save_skill(
-    State(app): State<AppState>,
-    Json(v): Json<Value>,
-) -> Res<(StatusCode, Json<Value>)> {
-    let name = text_field(&v, "name", 40)?;
+/// The skill in `{name, title?, description, body}`, exactly as it is stored.
+fn skill_from(v: &Value) -> Res<skills::Skill> {
+    let name = text_field(v, "name", 40)?;
     if !skills::valid_name(&name) {
         return Err(bad(
             "A skill name has 1-40 lowercase letters, digits or dashes",
         ));
     }
     let title = match v["title"].as_str() {
-        Some(_) => Some(text_field(&v, "title", 60)?),
+        Some(_) => Some(text_field(v, "title", 60)?),
         None => None,
     };
-    let skill = skills::Skill {
+    Ok(skills::Skill {
         name,
         title,
-        description: text_field(&v, "description", 300)?,
-        body: text_field(&v, "body", 100_000)?,
+        description: text_field(v, "description", 300)?,
+        body: text_field(v, "body", 100_000)?,
+    })
+}
+
+/// A new skill is in the system text of every Orbi, also in turns where every private route is
+/// open. So in a relayed turn (ADR 16, D20) it needs the user's card. Replacing one has its own
+/// card. Called on both ways an Orbi has (`botctl skill draft`, `botctl app`).
+async fn skill_gate(app: &Arc<App>, me: &str, skill: &skills::Skill) -> Res<()> {
+    if skills::load(&app.skills_dir(), &skill.name).is_some() {
+        return Ok(());
+    }
+    let name = match &skill.title {
+        Some(title) => format!("„{title}“ ({})", skill.name),
+        None => format!("„{}“", skill.name),
     };
+    let target = format!("{name}: {}\n{}", skill.description, skill.body);
+    app.relay_gate(me, "skill_create", &target).await
+}
+
+/// `{name, title?, description, body}`: adds a skill or replaces the one with that name.
+async fn save_skill(
+    State(app): State<AppState>,
+    Json(v): Json<Value>,
+) -> Res<(StatusCode, Json<Value>)> {
+    let skill = skill_from(&v)?;
     skills::save(&app.skills_dir(), &skill)
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("skill: {e}")))?;
     let stored = skills::load(&app.skills_dir(), &skill.name).unwrap_or(skill);
@@ -5126,7 +5206,7 @@ async fn orbi_create_routine(
             ));
         }
     } else {
-        check_routine_fields(&app, &me, &v).await?;
+        check_routine_fields(&app, &me, &v, None).await?;
         routine_gate(&app, &me, None, &v, false).await?;
     }
     add_routine(&app, &me, &v, false)
@@ -5138,7 +5218,8 @@ async fn orbi_update_routine(
     Path(id): Path<String>,
     Json(v): Json<Value>,
 ) -> Res {
-    check_routine_fields(&app, &me, &v).await?;
+    let old = find_routine(&app, &id, Some(&me))?;
+    check_routine_fields(&app, &me, &v, Some(&old)).await?;
     routine_gate(&app, &me, Some(&id), &v, false).await?;
     change_routine(&app, &id, By::Orbi(&me), Some(&v))
 }
@@ -5534,6 +5615,7 @@ async fn orbi_plugin_run(
         whole: json!({ "account": account, "arguments": arguments }),
     };
     app.relay_gate_for(&me, "plugin_run", asked).await?;
+    app.mark_act(&me, "plugin");
     let mut account = v["connectedAccountId"]
         .as_str()
         .or_else(|| v["connected_account_id"].as_str())
@@ -5586,12 +5668,31 @@ async fn orbi_plugin_run(
     if message_risk && !allowed && !mail_reply {
         allowed = app.mode_allows_showing(&me, &risk, &content).await;
     }
+    // Nobody reads along in a background turn: a mail that names none of several mailboxes becomes
+    // a card for the user, not only an error for the Orbi.
+    let mut unnamed = false;
+    if message_risk && allowed && outbound::forced_draft(app.run_origin(&me).as_deref()) {
+        let (app, tool, named, risk) = (app.clone(), tool.clone(), account.clone(), risk.clone());
+        let clear = tokio::task::spawn_blocking(move || {
+            app.mailbox_is_clear(&tool, named.as_deref(), &risk)
+        });
+        unnamed =
+            matches!(clear.await.map_err(internal)?, Err(error) if error.code == "mailbox_unclear");
+        allowed = !unnamed;
+    }
     if message_risk && !allowed {
         let draft = app.plugin_draft(&tool, &arguments, account.as_deref(), &risk);
-        let message = app.create_draft(&me, &draft)?;
+        let (server, bot) = (app.clone(), me.clone());
+        let message = tokio::task::spawn_blocking(move || server.open_draft(&bot, &draft))
+            .await
+            .map_err(internal)??;
         return Ok(Json(json!({
             "status":"draft", "messageId":message.id,
-            "message": format!("Nicht gesendet. {} bekommt einen Entwurf zum Bearbeiten.", prompt::capitalize(&app.user().nom()))
+            "message": format!(
+                "Nicht gesendet. {} bekommt einen Entwurf zum Bearbeiten.{}",
+                prompt::capitalize(&app.user().nom()),
+                if unnamed { app.unnamed_mailbox() } else { String::new() }
+            )
         })));
     }
     let allowed = match (&risk, allowed) {
@@ -5619,11 +5720,15 @@ async fn orbi_plugin_run(
         ));
     }
     tokio::task::spawn_blocking(move || {
-        app.run_plugin(&tool, &arguments, account.as_deref(), &risk)
+        let result = app.run_plugin(&tool, &arguments, account.as_deref(), &risk)?;
+        if message_risk {
+            let sent = app.plugin_draft(&tool, &arguments, account.as_deref(), &risk);
+            app.close_sent_drafts(&me, &sent);
+        }
+        Ok(Json(json!({"status":"done", "result":result})))
     })
     .await
     .map_err(internal)?
-    .map(|result| Json(json!({"status":"done", "result":result})))
 }
 
 async fn list_secrets(State(app): State<AppState>) -> Json<Value> {
@@ -5723,9 +5828,7 @@ async fn fill_secure_form(
     Path(id): Path<i64>,
     Json(v): Json<Value>,
 ) -> Res {
-    app.fill_secure_form(id, &v["values"])
-        .map(Json)
-        .map_err(bad)
+    app.fill_secure_form(id, &v["values"]).map(Json)
 }
 
 async fn orbi_secrets(State(app): State<AppState>) -> Json<Value> {
@@ -6031,7 +6134,10 @@ async fn say(
         ));
     }
     // A file the chat already shows (same content, last 15 minutes) is not sent again (D26).
-    let (files, left_out) = {
+    // `--show` sends it on purpose: under a new name, or once more.
+    let (files, left_out) = if v["show"].as_bool() == Some(true) {
+        (files, 0)
+    } else {
         let app = app.clone();
         let me = me.clone();
         tokio::task::spawn_blocking(move || app.without_shown_files(&me, files))
@@ -6042,6 +6148,15 @@ async fn say(
         // Nothing goes to the chat, but the check images that came along are still filed.
         app.record_kept_check_images(&me, &kept);
         return Ok(Json(posted(&kept, left_out, false)));
+    }
+    if left_out > 0 && files.is_empty() {
+        // "Hier ist sie" without the file would be untrue: the Orbi decides, nothing is posted.
+        app.record_kept_check_images(&me, &kept);
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "file_already_shown",
+            FILE_NOT_SENT,
+        ));
     }
     let text = app.said_failure(&me, &text).unwrap_or(text);
     if files.is_empty() && app.announces_silence(&me, &text) {
@@ -6114,6 +6229,9 @@ pub(crate) fn chat_run_failed() -> ApiError {
 
 /// What the Orbi hears when a file it sent is already in the chat (D26).
 const FILE_ALREADY_SHOWN: &str = "Gesendet, aber ohne Datei: Diese Datei ist schon im Chat (gleicher Inhalt, seit der letzten Nachricht des Nutzers).";
+
+/// What the Orbi hears when its text came with nothing but such a file.
+const FILE_NOT_SENT: &str = "Nicht gesendet: Die Datei steht mit gleichem Inhalt schon im Chat. Soll sie unter dem neuen Namen oder noch einmal hin, sende dasselbe mit `--show`. Sonst schick den Text ohne `--file`.";
 
 /// What the Orbi hears when its picture stays out of the chat.
 const CHECK_IMAGE_KEPT: &str =
@@ -6199,7 +6317,9 @@ async fn create_outbound_draft(
 ) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &me)?;
     let draft = app.draft_from_request(&me, &v)?;
-    let message = app.create_draft(&me, &draft)?;
+    let message = tokio::task::spawn_blocking(move || app.open_draft(&me, &draft))
+        .await
+        .map_err(internal)??;
     Ok((StatusCode::CREATED, Json(json!(message))))
 }
 
@@ -6878,6 +6998,10 @@ async fn orbi_app(
             "/bots/{id}" => orbi_gate(&app, &me, Some(id), &v).await,
             "/groups" => group_gate(&app, &me, None, &v).await,
             "/groups/{id}" => group_gate(&app, &me, Some(id), &v).await,
+            "/skills" => match skill_from(&v) {
+                Ok(skill) => skill_gate(&app, &me, &skill).await,
+                Err(e) => Err(e),
+            },
             _ => Ok(()),
         };
         if let Err(refused) = gate {
@@ -6928,7 +7052,11 @@ async fn orbi_app(
     // The user route knows the request is this Orbi's (`run_now_trigger`, `delegations`).
     parts.extensions.insert(Bridged(me.clone()));
     app.db
-        .add_log(&me, &app.vault.mask(&format!("App: {method} {path}")))
+        .add_log(
+            &me,
+            app.chat_of_run(&me).as_deref(),
+            &app.vault.mask(&format!("App: {method} {path}")),
+        )
         .report("write the work log");
     use tower::ServiceExt;
     let response = match router
@@ -6972,11 +7100,44 @@ fn mac_error(error: mac::MacError) -> ApiError {
     )
 }
 
+/// A failed request to the Mac in a turn. When the Mac is away, the Orbi waits for it as after
+/// `need_mac`; when only the answer is missing, a request that `acts` may have worked.
+fn mac_failed(app: &App, me: &str, error: mac::MacError, acts: bool) -> ApiError {
+    let (away, unclear) = match &error {
+        mac::MacError::NotConnected => (true, false),
+        mac::MacError::Bridge(_, message) => (mac::is_pause(message), mac::was_cut(message)),
+        mac::MacError::Timeout | mac::MacError::Io(_) => (false, true),
+        mac::MacError::TooLarge => (false, false),
+    };
+    let mut error = mac_error(error);
+    let mut add = |more: &str| {
+        error.error = format!("{}. {more}", error.error.trim_end_matches('.'));
+    };
+    if unclear && acts {
+        add("Vielleicht schon geschehen: erst nachsehen, nicht einfach wiederholen.");
+    }
+    if away {
+        add(mac_wake(app, me));
+    }
+    error
+}
+
+/// Lets the Orbi wait for the Mac and tells it whether it will be woken. Its rules promise that, so
+/// it has to hear it when nothing comes: a routine, a job of another Orbi, all wake-ups used.
+fn mac_wake(app: &App, me: &str) -> &'static str {
+    if app.wait_for_mac(me) {
+        "Der Server weckt dich, sobald der Mac wieder verbunden ist."
+    } else {
+        "Diesmal weckt dich der Server nicht: Versprich kein Weitermachen und sag, was offen bleibt."
+    }
+}
+
 /// `GET /api/mac`: whether the Mac app is connected, its name and since when.
 async fn api_mac(State(app): State<AppState>) -> Json<Value> {
     Json(match mac::status(&app.cfg.mac_socket_dir).await {
         Some(mac) => json!({
             "connected": true,
+            "paused": mac.paused,
             "name": mac.name,
             "version": mac.version,
             "since": chrono::DateTime::<chrono::Utc>::from(mac.since)
@@ -6995,21 +7156,24 @@ async fn need_mac(app: &App, me: &str) -> Res<()> {
     // back, so wait a moment instead of telling the Orbi the Mac is gone.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if mac::connected(&app.cfg.mac_socket_dir).await {
-            // The Mac is there: the wait is over, a held mission goes on.
-            if app.forget_mac_wait(me) {
-                app.reconcile_mission_hold(me);
+        match mac::presence(&app.cfg.mac_socket_dir).await {
+            mac::Presence::Ready => {
+                // The Mac is there: the wait is over, a held mission goes on.
+                if app.forget_mac_wait(me) {
+                    app.reconcile_mission_hold(me);
+                }
+                return Ok(());
             }
-            return Ok(());
+            // Only the user ends that, so there is nothing to wait for here.
+            mac::Presence::Paused => {
+                let text = "Der Mac-Zugriff ist pausiert. Nur der Nutzer schaltet ihn im OrbitBot-Menü auf dem Mac wieder ein.";
+                let paused = mac::MacError::Bridge(403, text.into());
+                return Err(mac_failed(app, me, paused, false));
+            }
+            mac::Presence::Gone => {}
         }
         if !mac::reconnecting(&app.cfg.mac_socket_dir) || tokio::time::Instant::now() >= deadline {
-            let mut error = mac_error(mac::MacError::NotConnected);
-            if app.wait_for_mac(me) {
-                error
-                    .error
-                    .push_str(". Der Server weckt dich, sobald der Mac wieder verbunden ist.");
-            }
-            return Err(error);
+            return Err(mac_failed(app, me, mac::MacError::NotConnected, false));
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -7328,7 +7492,7 @@ async fn orbi_mac_run(
     if let (Some((approval_id, item_id)), Err(mac::MacError::NotConnected)) = (used, &result) {
         app.give_back(approval_id, item_id);
     }
-    let mut result = result.map_err(mac_error)?;
+    let mut result = result.map_err(|error| mac_failed(&app, &me, error, true))?;
     on_mac::explain_refusal(&mut result);
     Ok(Json(result).into_response())
 }
@@ -7403,7 +7567,7 @@ async fn orbi_mac_pull(
     }
     let file = mac::read(&app.cfg.mac_socket_dir, &path)
         .await
-        .map_err(mac_error)?;
+        .map_err(|error| mac_failed(&app, &me, error, false))?;
     let mut response = Response::new(axum::body::Body::from_stream(file.body));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -7461,10 +7625,15 @@ fn brain_mac_error(error: mac::MacError, folder: &str) -> ApiError {
 async fn need_brain_mac(app: &App) -> Res<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if mac::connected(&app.cfg.mac_socket_dir).await {
+        let now = mac::presence(&app.cfg.mac_socket_dir).await;
+        if now == mac::Presence::Ready {
             return Ok(());
         }
-        if !mac::reconnecting(&app.cfg.mac_socket_dir) || tokio::time::Instant::now() >= deadline {
+        // A pause ends only when the user ends it.
+        if now == mac::Presence::Paused
+            || !mac::reconnecting(&app.cfg.mac_socket_dir)
+            || tokio::time::Instant::now() >= deadline
+        {
             return Err(brain_offline());
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -7520,8 +7689,12 @@ fn script_out(result: &Value) -> Res<ScriptOut> {
 async fn brain_run(app: &App, folder: &str, script: &str) -> Res<ScriptOut> {
     need_brain_mac(app).await?;
     let request = json!({ "command": script, "timeout": 30, "cwd": folder });
-    let result = mac::run(&app.cfg.mac_socket_dir, &request, 30)
+    // In a task of its own: the Mac ends a command when the server hangs up, and a request that is
+    // dropped (Stop, a reload) must not cut off a note between its backup and its new text.
+    let dir = app.cfg.mac_socket_dir.clone();
+    let result = tokio::spawn(async move { mac::run(&dir, &request, 30).await })
         .await
+        .unwrap_or_else(|error| Err(mac::MacError::Io(error.to_string())))
         .map_err(|error| brain_mac_error(error, folder))?;
     script_out(&result)
 }
@@ -8057,7 +8230,7 @@ async fn push_to_mac(
     }
     result
         .map(|result| Json(result).into_response())
-        .map_err(mac_error)
+        .map_err(|error| mac_failed(app, me, error, true))
 }
 
 /// The apps behind the process and window numbers of a screen call. A Mac that does not answer
@@ -8250,7 +8423,9 @@ async fn aim_mac_again(
                     .filter(|name| !name.trim().is_empty())
                     .map_or_else(|| format!("ui-{me}"), String::from);
                 read["session"] = json!(session);
-                let look = read_mac_window(app, &read).await.map_err(mac_error)?;
+                let look = read_mac_window(app, &read)
+                    .await
+                    .map_err(|error| mac_failed(app, me, error, false))?;
                 runner::lock(&app.mac_seen).remember(me, &read, &look);
                 args["session"] = json!(session);
                 target.again(&look, args)
@@ -8270,7 +8445,9 @@ async fn aim_mac_again(
             operate::seen::same_windows(before, &mac_windows(app, args).await)
                 && match (draft, aim.read()) {
                     (Some(text), Some(read)) => {
-                        let look = read_mac_window(app, &read).await.map_err(mac_error)?;
+                        let look = read_mac_window(app, &read)
+                            .await
+                            .map_err(|error| mac_failed(app, me, error, false))?;
                         operate::seen::has_draft(&look, text)
                     }
                     _ => true,
@@ -8406,7 +8583,12 @@ async fn orbi_mac_ui(
         None,
     )
     .await
-    .map_err(mac_error)?;
+    .map_err(|error| {
+        let acts = request["tool"]
+            .as_str()
+            .is_some_and(|tool| !approvals::is_mac_ui_discovery(tool));
+        mac_failed(&app, &me, error, acts)
+    })?;
     runner::lock(&app.mac_seen).remember(&me, &request["args"], &result);
     if widened {
         operate::seen::narrow(&mut result);
@@ -10704,6 +10886,38 @@ mod tests {
     }
 
     #[test]
+    fn looks_without_news_do_not_push_the_chat_out_of_the_history() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let add = |role: &str, text: &str, card: Option<&Value>| {
+            app.db
+                .add_message(&bot.id, role, text, card, false, Some("done"))
+                .unwrap()
+        };
+        add("user", "Mach das", None);
+        add("event", "Ein Ereignis", None);
+        let look = json!({"routineCheck": true});
+        for _ in 0..25 {
+            let look = add("event", "Preis", Some(&look));
+            app.db.mark_card_answer(look.id).unwrap();
+        }
+        let query = HistoryQuery {
+            before: None,
+            limit: None,
+            q: None,
+            chat: None,
+        };
+        let page = history(&app, &bot.id, &query, 20, false);
+        let texts: Vec<&str> = page
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["text"].as_str())
+            .collect();
+        assert_eq!(texts, ["Mach das", "Ein Ereignis"]);
+    }
+
+    #[test]
     fn bundled_page_uses_the_live_api() {
         let html = include_str!("../assets/index.html");
         let js = include_str!("../assets/orbitbot.js");
@@ -10816,6 +11030,7 @@ mod tests {
                     delivery: None,
                     attachments: Vec::new(),
                     in_reply_to: None,
+                    sender: None,
                 },
             )
             .unwrap();
@@ -10836,6 +11051,7 @@ mod tests {
                     delivery: None,
                     attachments: Vec::new(),
                     in_reply_to: None,
+                    sender: None,
                 },
             )
             .unwrap();
@@ -11672,6 +11888,34 @@ mod tests {
         }
         waiting.abort();
         assert_eq!(cards, 1, "an unrelated request must not pass the Mac gate");
+    }
+
+    /// "Fortsetzen" and "Zurückgeben" while the server types the user's card into a checkout: the
+    /// Orbi stays out until the payment is over.
+    #[tokio::test]
+    async fn nothing_wakes_an_orbi_while_the_server_fills_the_checkout() {
+        let app = runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let resume = || {
+            pause_bot(
+                State(app.clone()),
+                Path(bot.clone()),
+                Json(json!({"paused": false})),
+            )
+        };
+        app.pause(&bot, true);
+        let filling = shop::pay_own::Filling::start(&bot);
+        assert_eq!(resume().await.unwrap_err().code, "payment_running");
+        assert!(app.is_paused(&bot));
+        app.pause_for_takeover(&bot, false);
+        let back = Json(json!({"on": false}));
+        let _ = takeover(State(app.clone()), Path(bot.clone()), back)
+            .await
+            .unwrap();
+        assert!(app.is_paused(&bot), "the screen is back, the pause stays");
+        drop(filling);
+        let _ = resume().await.unwrap();
+        assert!(!app.is_paused(&bot));
     }
 
     /// Setup without a sign-in: the first Orbi's greeting fails on its program and waits for that

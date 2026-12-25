@@ -21,6 +21,41 @@ impl App {
         self.request_of_group_turn(&self.db.message(turn)?)
     }
 
+    /// The direct chat's `request_lacks_result` for a group: the turn only announced something
+    /// (`botctl say` without `--final`, no file) and ends with `text`, which says more than that.
+    /// Not while work it handed on still runs, and not when a held-back text goes out instead.
+    pub(super) fn group_lacks_result(&self, turn: &Message, text: &str) -> bool {
+        let Some((group, root)) = self.request_of_group_turn(turn) else {
+            return false;
+        };
+        let since = turn.card.as_ref().and_then(|c| c["upto"].as_i64());
+        let own: Vec<GroupMessage> = self
+            .db
+            .group_dialogue(&group, i64::MAX, 100)
+            .into_iter()
+            .filter(|m| {
+                m.id > since.unwrap_or(root)
+                    && m.request_id == Some(root)
+                    && m.sender.as_deref() == Some(turn.bot_id.as_str())
+            })
+            .collect();
+        let announced = |m: &GroupMessage| {
+            m.msg_kind.as_deref() == Some("interim") && m.attachments.is_empty() && m.card.is_none()
+        };
+        let said: Vec<&str> = own.iter().map(|m| m.text.as_str()).collect();
+        let asked = self.db.group_message(root).map(|m| m.text);
+        !own.is_empty()
+            && own.iter().all(announced)
+            && !self.request_goes_on(&turn.bot_id, turn.id)
+            && !self
+                .db
+                .held_says(root)
+                .iter()
+                .any(|h| h.bot_id == turn.bot_id && h.reason == "budget")
+            && !said.iter().any(|one| narration::same_text(one, text))
+            && !crate::group::says_nothing_new(text, &said, &asked.unwrap_or_default())
+    }
+
     /// Same for a turn message.
     pub(super) fn request_of_group_turn(&self, turn: &Message) -> Option<(String, i64)> {
         if turn.role != "group" {

@@ -32,6 +32,8 @@ test('create a daily routine, then change it to werktags', async ({ page, reques
   await expect(page.getByRole('dialog', { name: 'Neue Routine' })).toBeVisible();
   await expect(page.locator('#rtPreview')).toBeDisabled();
   await expect(page.locator('#rtSave')).toHaveCount(0);
+  // The example works without a connected mailbox.
+  await expect(page.locator('#rtMessage')).toHaveAttribute('placeholder', /wie das Wetter wird/);
   await page.locator('#rtMessage').fill('Fasse mir jeden Morgen meine neuen Mails zusammen.');
   await page.locator('.rt-planner').screenshot({ path: test.info().outputPath('routine-chat.png') });
   await page.locator('#rtPreview').click();
@@ -294,7 +296,7 @@ test('a new routine opened in a group chat is aimed at that group', async ({ pag
     await expect.poll(() => page.locator('#rtTarget').evaluate(el => el.value)).toBe(group.id);
     await page.waitForTimeout(400); // the dialog has faded in
     await page.screenshot({ path: test.info().outputPath('routine-from-group.png') });
-    // "Zurück zum Chat" keeps the user's own choice of the direct chat.
+    // "Zurück" keeps the user's own choice of the direct chat.
     await chooseOption(page, '#rtTarget', '');
     await page.locator('#rtChat').click();
     await page.locator('#rtPreview').click();

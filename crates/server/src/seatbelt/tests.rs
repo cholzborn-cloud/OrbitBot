@@ -1511,7 +1511,9 @@ fn a_pause_ends_the_run_and_leaves_the_browser() {
     mac.jail.pause(ME, false).unwrap();
     assert!(run.try_wait().unwrap().is_none());
     mac.jail.pause(ME, true).unwrap();
-    assert!(run.try_wait().unwrap().is_some());
+    until("the paused run to end", || {
+        run.try_wait().unwrap().is_some()
+    });
     assert!(alive(browser.pid()));
     mac.jail.stop(ME).unwrap();
     assert!(!alive(browser.pid()));

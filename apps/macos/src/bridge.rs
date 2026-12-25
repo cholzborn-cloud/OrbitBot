@@ -20,6 +20,7 @@
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -52,6 +53,7 @@ unsafe extern "C" {
         length: *mut u32,
     ) -> i32;
     fn localtime_r(seconds: *const i64, out: *mut Tm) -> *mut Tm;
+    fn recv(socket: i32, buffer: *mut std::ffi::c_void, length: usize, flags: i32) -> isize;
 }
 
 /// `struct tm` of macOS.
@@ -473,7 +475,6 @@ pub static PORT: AtomicU16 = AtomicU16::new(0);
 
 /// The process at the other end of the socket (`LOCAL_PEERPID`), `None` if macOS cannot tell.
 fn peer_pid(stream: &UnixStream) -> Option<u32> {
-    use std::os::fd::AsRawFd;
     const SOL_LOCAL: i32 = 0;
     const LOCAL_PEERPID: i32 = 2;
     let mut pid: i32 = 0;
@@ -495,6 +496,26 @@ fn peer_pid(stream: &UnixStream) -> Option<u32> {
 pub static PAUSED: AtomicBool = AtomicBool::new(false);
 pub const PAUSED_TEXT: &str = "Der Mac-Zugriff ist pausiert.";
 const QUIT_TEXT: &str = "OrbitBot wurde beendet, der Befehl ist abgebrochen.";
+
+/// Whether the caller closed its end. The server never closes only half of a connection, so the end
+/// of its data means that it gave up: a Stop in the chat, or the tunnel is gone.
+fn gone(stream: &UnixStream) -> bool {
+    const MSG_PEEK: i32 = 0x2;
+    const MSG_DONTWAIT: i32 = 0x80;
+    let mut byte = 0u8;
+    // SAFETY: the socket is open as long as `stream` is borrowed, and one byte fits into `byte`.
+    let read = unsafe {
+        recv(
+            stream.as_raw_fd(),
+            (&raw mut byte).cast(),
+            1,
+            MSG_PEEK | MSG_DONTWAIT,
+        )
+    };
+    read == 0
+        || (read < 0
+            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::ConnectionReset)
+}
 
 fn paused() -> bool {
     PAUSED.load(Ordering::SeqCst)
@@ -634,8 +655,10 @@ pub fn serve(listener: &UnixListener, log: &Path) {
                 });
             }
             Err(error) => {
+                // Often too many open files, and some close again in a moment. Giving up here would
+                // leave the Orbis without the Mac until the app starts anew.
                 eprintln!("Mac control bridge listener: {error}");
-                break;
+                thread::sleep(Duration::from_millis(100));
             }
         }
     }
@@ -767,11 +790,13 @@ fn route(
             {
                 return Err(closed());
             }
+            // The server closes its end when the user presses Stop or its request ends.
+            let left = || gone(stream);
             match head.path.as_str() {
                 "/screen" => screen(&request),
-                "/mac/run" => run(&request, own, access.native).map(Response::Json),
+                "/mac/run" => run(&request, own, access.native, &left).map(Response::Json),
                 "/mac/read" => read_file(&request, own),
-                _ => crate::cua::request(&request)
+                _ => crate::cua::request(&request, &left)
                     .map(Response::Json)
                     .map_err(|error| {
                         let status = if paused() { 403 } else { 400 };
@@ -976,7 +1001,13 @@ fn explain_lists(result: &mut Value) {
 
 /// `native`: the server is on this Mac. Then a command only gets past `CONFINED` with `"escape": true`,
 /// which the server sets once the user allowed that on a card.
-fn run(request: &Value, own: Option<&Path>, native: bool) -> Result<Value, Failure> {
+/// `gone`: nobody waits for the answer any more, so the command ends like at a pause.
+fn run(
+    request: &Value,
+    own: Option<&Path>,
+    native: bool,
+    gone: &dyn Fn() -> bool,
+) -> Result<Value, Failure> {
     let command = request["command"]
         .as_str()
         .filter(|command| !command.trim().is_empty())
@@ -1008,7 +1039,7 @@ fn run(request: &Value, own: Option<&Path>, native: bool) -> Result<Value, Failu
         &mut listed.unwrap_or_else(|| shell(command, own, native, starts.as_ref())),
         &cwd,
         Duration::from_secs(timeout),
-        &paused,
+        &|| paused() || gone(),
     )?;
     if native {
         explain_lists(&mut result);
@@ -1600,6 +1631,75 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Starts `body` at `path` and hangs up after `wait`; how long the bridge went on after that.
+    fn hang_up(dir: &Path, path: &str, body: &Value, wait: Duration) -> Duration {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let body = body.to_string();
+        write!(
+            client,
+            "POST {path} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let access = Access {
+            peer: std::process::id(),
+            ..Access::default()
+        };
+        thread::scope(|scope| {
+            let bridge = scope.spawn(|| {
+                let _ = handle(server, &access, dir);
+            });
+            thread::sleep(wait);
+            drop(client);
+            let left = Instant::now();
+            bridge.join().unwrap();
+            left.elapsed()
+        })
+    }
+
+    #[test]
+    fn a_failed_accept_does_not_end_the_bridge() {
+        let dir = temp_dir("accept");
+        let socket = dir.join("b.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        // Now every `accept` without a caller fails, as it does when the files run out.
+        listener.set_nonblocking(true).unwrap();
+        let log = dir.clone();
+        thread::spawn(move || serve(&listener, &log));
+        thread::sleep(Duration::from_millis(300));
+        let mut client = UnixStream::connect(&socket).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let _ = client.write_all(b"GET /mac/info HTTP/1.1\r\n\r\n");
+        let mut answer = [0u8; 5];
+        client.read_exact(&mut answer).unwrap();
+        assert_eq!(&answer, b"HTTP/");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_command_ends_when_the_server_hangs_up() {
+        let dir = temp_dir("hang-up");
+        let late = dir.join("late");
+        let command = format!("touch started; sleep 4; touch '{}'", late.display());
+        let body = json!({"command": command, "cwd": dir});
+        let after = hang_up(&dir, "/mac/run", &body, Duration::from_secs(1));
+        assert!(dir.join("started").exists());
+        assert!(after < Duration::from_secs(3), "{after:?}");
+        thread::sleep(Duration::from_secs(4).saturating_sub(after));
+        assert!(!late.exists());
+        // Who stays on the line gets the answer.
+        let access = Access {
+            peer: std::process::id(),
+            ..Access::default()
+        };
+        let stay = json!({"command": "sleep 0.3; echo done"});
+        let (status, answer) = ask(&access, &dir, "/mac/run", &stay);
+        assert_eq!((status, &answer["stdout"]), (200, &json!("done\n")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "orbitbot-bridge-{name}-{}-{}",
@@ -1668,7 +1768,13 @@ mod tests {
         assert_eq!(result["stderrTruncated"], false);
         assert_eq!(result["timedOut"], false);
         assert!(
-            run(&json!({"command":"true","timeout":601}), None, false).is_err(),
+            run(
+                &json!({"command":"true","timeout":601}),
+                None,
+                false,
+                &|| false
+            )
+            .is_err(),
             "timeouts stop at 600 s"
         );
         fs::remove_dir_all(dir).unwrap();
@@ -2049,7 +2155,7 @@ mod tests {
         let run = |command: &str| {
             let request =
                 json!({"command": command, "cwd": dir.join("free").display().to_string()});
-            run(&request, Some(&own), false).unwrap()
+            run(&request, Some(&own), false, &|| false).unwrap()
         };
         for path in aliases(&dir, &own) {
             let result = run(&format!("cat '{path}'"));
@@ -2072,7 +2178,12 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(&key).unwrap(), "GEHEIM");
         let inside = json!({"command": "true", "cwd": own.display().to_string()});
-        assert_eq!(super::run(&inside, Some(&own), false).unwrap_err().0, 403);
+        assert_eq!(
+            super::run(&inside, Some(&own), false, &|| false)
+                .unwrap_err()
+                .0,
+            403
+        );
         // Everything else works, `ps` included.
         let result = run("echo hi > new && cat new && ps -o pid= -p 1");
         assert_eq!(
@@ -2083,7 +2194,10 @@ mod tests {
         // With a server elsewhere nothing changes: no sandbox.
         assert_eq!(shell("x", None, false, None).get_program(), "/bin/zsh");
         let free = json!({"command": format!("cat '{}'", key.display())});
-        assert_eq!(super::run(&free, None, false).unwrap()["stdout"], "GEHEIM");
+        assert_eq!(
+            super::run(&free, None, false, &|| false).unwrap()["stdout"],
+            "GEHEIM"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

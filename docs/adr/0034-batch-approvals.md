@@ -36,7 +36,7 @@ between them. The existing card opens the whole reason until their next message
   waives a card any more, and nothing a mode had waived for it runs.
 - **Answers are never approvals.** They come back with the decision and do not count as the user's
   words.
-- **A new user message ends unused items.** So do stop and "Chat leeren".
+- **A new user message ends unused items.** So do stop and "Chat leeren" (since 2026-12-25 a card that still waits stays).
 - **A ticked send item sends directly, also in routines**, because its full text is on the card.
   This replaces the draft card of [ADR 16](0016-one-approval-per-request.md) and
   [ADR 29](0029-step-7-scope.md) for that item.

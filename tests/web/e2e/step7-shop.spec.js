@@ -225,6 +225,8 @@ for (const theme of ['light', 'dark']) {
       order = await lastOrder(request);
       await decide(request, await approval(request, order.id), 'allow');
       await expect.poll(() => status(request, order.id)).toBe('paying');
+      // The order is paying a moment before the Orbi waits for the user; "Fortsetzen" is there only then.
+      await expect.poll(async () => (await (await request.get('/api/bots')).json()).find(b => b.id === bot.id).paused).toBe(true);
       // The user saw another price on the screen and pressed "Fortsetzen" (no Fertig): the Orbi runs again and reports it.
       await request.post(`/api/bots/${bot.id}/pause`, { data: { paused: false } });
       const changed = await claim(request, order.id, { status: 'price_changed', totalCents: 1490 });

@@ -88,6 +88,11 @@ impl crate::outbound::Sender for PluginSender {
         let app = self.0.upgrade().ok_or("OrbitBot is stopping")?;
         app.pin_delivery(draft)
     }
+
+    fn mailbox(&self, draft: &Draft) -> Result<Option<crate::outbound::Mailbox>, ApiError> {
+        let app = self.0.upgrade().ok_or("OrbitBot is stopping")?;
+        app.mailbox_for(draft)
+    }
 }
 
 impl App {
@@ -182,7 +187,8 @@ impl App {
             Ok(self.vault.mask_json(&value))
         } else {
             Err(CallFailed {
-                unclear: matches!(status.as_u16(), 408 | 504),
+                // A server error may come after the message went out.
+                unclear: status.is_server_error() || status.as_u16() == 408,
                 error: composio_failure(
                     status,
                     self.vault.mask(&format!("Composio HTTP {status}: {value}")),
@@ -622,6 +628,21 @@ impl App {
         Ok((url, account_id, link))
     }
 
+    /// The newest connect card of a plugin that still waits for the sign-in, in any chat.
+    pub(crate) fn open_connect_card(&self, plugin: &str) -> Option<Message> {
+        self.db
+            .meta_with_prefix("composio_card_")
+            .into_iter()
+            .filter_map(|(_, value)| self.db.message(read_open_card(&value)?.0))
+            .filter(|message| {
+                message
+                    .card
+                    .as_ref()
+                    .is_some_and(|card| card["plugin"] == plugin && card["status"] == "pending")
+            })
+            .max_by_key(|message| message.id)
+    }
+
     /// Finishes the connect cards whose sign-in ended, also when no window is there to ask
     /// (a reload, a closed app, a sign-in that took long).
     pub fn watch_connect_cards(self: &Arc<Self>) {
@@ -970,6 +991,23 @@ impl App {
             })
     }
 
+    /// Never from a mailbox nobody named: an error, when this call sends a mail, names no account
+    /// and several mailboxes could send it. The Orbi says which one, or asks.
+    pub(crate) fn mailbox_is_clear(
+        &self,
+        tool: &str,
+        account: Option<&str>,
+        risk: &Risk,
+    ) -> Result<(), ApiError> {
+        if let (None, Risk::Ask { reason, .. }, ("composio", bare)) =
+            (account, risk, split_tool(tool))
+            && *reason == crate::approvals::RiskReason::Message
+        {
+            self.one_mailbox_for_tool(bare)?;
+        }
+        Ok(())
+    }
+
     /// The plugin call of an Orbi. After a message, a post or a payment broke off, "try again"
     /// would do it twice: the Orbi learns that it may have gone through.
     pub fn run_plugin(
@@ -980,6 +1018,7 @@ impl App {
         risk: &Risk,
     ) -> Result<Value, ApiError> {
         use crate::approvals::RiskReason::{Message, Money, Publish};
+        self.mailbox_is_clear(tool, account, risk)?;
         self.call_plugin(tool, arguments, account)
             .map_err(|failed| {
                 let (code, text) = match risk {
@@ -1147,7 +1186,7 @@ impl App {
 
     /// The tool a delivery really calls: an own MCP server's, else Composio's, however its
     /// plugin and tool are spelled. What is pinned and what is sent both ask here.
-    fn delivery_call(&self, delivery: &Value) -> Result<String, ApiError> {
+    pub(crate) fn delivery_call(&self, delivery: &Value) -> Result<String, ApiError> {
         let plugin = text(delivery, &["plugin"]).unwrap_or_else(|| "composio".into());
         let tool = text(delivery, &["tool"])
             .ok_or_else(|| ApiError::upstream("no_sender", "Draft has no tool"))?;
@@ -1172,8 +1211,11 @@ impl App {
 
     /// The draft with the way it will go out written into it: the send tool and the account.
     fn pin_delivery(&self, draft: &Draft) -> Result<(Draft, Option<String>), ApiError> {
-        let mut pinned = draft.clone();
-        let mut delivery = match &draft.delivery {
+        let mut pinned = match &draft.sender {
+            Some(_) => self.with_mailbox(draft)?,
+            None => draft.clone(),
+        };
+        let mut delivery = match &pinned.delivery {
             Some(delivery) => delivery.clone(),
             None => self.mail_delivery(draft)?,
         };
@@ -1193,6 +1235,7 @@ impl App {
     }
 
     fn execute_delivery(&self, bot_id: &str, draft: &Draft) -> Result<Value, ApiError> {
+        let draft = &self.with_mailbox(draft)?;
         // An email draft without a named plugin action goes out through the connected mail
         // account, built only from the fields the card shows.
         let fallback;
@@ -1575,7 +1618,8 @@ impl App {
         })?;
         if !status.is_success() {
             return Err(CallFailed {
-                unclear: matches!(status.as_u16(), 408 | 504),
+                // A server error may come after the message went out.
+                unclear: status.is_server_error() || status.as_u16() == 408,
                 error: ApiError::upstream(
                     "mcp_failed",
                     self.vault.mask(&format!("MCP HTTP {status}: {text}")),
@@ -1939,15 +1983,19 @@ fn tighten_risk(
     if crate::approvals::asks_by_default(&risk) {
         return risk;
     }
+    let own = crate::approvals::risk_reasons(&risk);
     // Only what holds for this Orbi: "Immer erlauben" for another one lifts nothing here.
     let mut rules = rules.to_vec();
     rules.retain(|rule| rule.bot_id.as_deref().is_none_or(|bot| bot == bot_id));
     let Some(rule) = rules.iter().find(|rule| {
         rule.mode == "ask"
             && !crate::runner::lifted(rule, &rules)
-            && rule.contains.as_deref().is_none_or(|contains| {
-                contains.is_empty() || card.to_lowercase().contains(&contains.to_lowercase())
-            })
+            && match rule.contains.as_deref().filter(|text| !text.is_empty()) {
+                Some(text) => card.to_lowercase().contains(&text.to_lowercase()),
+                // A rule for a whole reason ("Nachrichten senden") says nothing about a call
+                // that has not got that reason, such as a plain read.
+                None => RiskReason::parse(&rule.reason).is_some_and(|r| own.contains(&r)),
+            }
     }) else {
         return risk;
     };
@@ -1989,7 +2037,7 @@ fn mcp_reply(line: &str, id: u64) -> Option<Result<Value, ApiError>> {
 }
 
 /// The Composio send action of a mail toolkit, its arguments filled from the card.
-fn mail_delivery_for(toolkit: &str, draft: &Draft) -> Value {
+pub(crate) fn mail_delivery_for(toolkit: &str, draft: &Draft) -> Value {
     let subject = draft.subject.clone().unwrap_or_default();
     let (tool, mut arguments) = if toolkit == "gmail" {
         (
@@ -3296,6 +3344,27 @@ mod tests {
         assert_eq!(risk, Risk::Free);
     }
 
+    #[test]
+    fn an_ask_rule_without_a_text_holds_for_its_own_reason_only() {
+        let app = crate::runner::test_app();
+        let risk = |tool: &str| app.plugin_risk("bot", tool, &json!({"query": "x"}));
+        for reason in ["nachricht", "loeschen", "system", "kalender"] {
+            app.db.add_approval_rule(reason, "ask", None, None).unwrap();
+        }
+        assert_eq!(risk("GMAIL_FETCH_EMAILS"), Risk::Free);
+        assert_eq!(risk("NOTION_CREATE_PAGE"), Risk::Free);
+        assert!(
+            crate::approvals::risk_reasons(&risk("GOOGLECALENDAR_EVENTS_LIST"))
+                .contains(&crate::approvals::RiskReason::Calendar)
+        );
+        // A rule that names the tool asks as before.
+        app.db
+            .add_approval_rule("system", "ask", None, Some("NOTION_CREATE_PAGE"))
+            .unwrap();
+        assert_ne!(risk("NOTION_CREATE_PAGE"), Risk::Free);
+        assert_eq!(risk("GMAIL_FETCH_EMAILS"), Risk::Free);
+    }
+
     /// The Kalender prompt relies on this: a calendar read through `botctl plugin run` asks by
     /// itself (reason `kalender`), so the Orbi must not call `botctl approve` first. After
     /// "Immer erlauben" the same read runs without a card.
@@ -3453,6 +3522,7 @@ mod tests {
             delivery: None,
             attachments: Vec::new(),
             in_reply_to: None,
+            sender: None,
         };
         let outlook = mail_delivery_for("outlook", &draft);
         assert_eq!(outlook["tool"], "OUTLOOK_SEND_EMAIL");

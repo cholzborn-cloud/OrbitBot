@@ -198,6 +198,27 @@ test('chat: "Chat leeren" asks first and Abbrechen keeps everything (CUI-02)', a
   expect(deletes).toBe(0);
 });
 
+test('chat: "Chat leeren" says whether the files of the AI programs go, too', async ({ page }) => {
+  for (const [computer, sentence, other] of [
+    ['docker', 'was die Programme der Orbis zu diesem Gespräch gespeichert haben, das Arbeitsprotokoll', 'bleibt dort'],
+    ['ssh', 'auf dem verbundenen Computer zu diesem Gespräch gespeichert haben, bleibt dort', 'Auch weg: was die Programme der Orbis'],
+  ]) {
+    await page.route('**/api/state', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), computer } });
+    });
+    await start(page);
+    await page.locator('#sidebar .sb-row, #sidebar .sb-tile').first().click({ button: 'right' });
+    await page.locator('#orbisMenu [data-key="clear"]').click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText(sentence);
+    await expect(dialog).not.toContainText(other);
+    await expect(dialog).toContainText('Offene Freigaben und Bestellungen bleiben.');
+    await dialog.getByRole('button', { name: 'Abbrechen' }).click();
+    await page.unroute('**/api/state');
+  }
+});
+
 test('group editor: a double click on "Gruppe anlegen" creates one group (WJ-08)', async ({ page, request }) => {
   await start(page);
   const posts = [];
@@ -408,6 +429,41 @@ for (const [name, answer] of [['without the Full Disk Access check', {}], ['with
     await expect.poll(() => page.evaluate(() => window.__calls)).toContainEqual(['open_permission_settings', { kind: 'full-disk' }]);
   });
 }
+
+test('Mac permissions: calendar, contacts, reminders and automation have a way to allow them', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__calls = [];
+    // Never asked, refused, allowed.
+    window.permissions = { screen: true, input: true, microphone: true, notifications: true, fullDisk: true, calendar: null, contacts: false, reminders: true };
+    window.__TAURI__ = { core: { invoke: async (command, args) => {
+      window.__calls.push([command, args]);
+      if (command === 'permission_status') return { ...window.permissions };
+      if (command === 'request_permission') return args.kind === 'calendar' ? { granted: null, asked: true } : { granted: false };
+      return null;
+    } } };
+  });
+  await start(page);
+  await settings(page, 'workspace');
+  const row = name => page.locator('.st-row').filter({ has: page.getByText(name, { exact: true }) });
+  await expect(row('Erinnerungen').getByText('Erlaubt')).toBeVisible();
+  await row('Kalender').getByRole('button', { name: 'Erlauben', exact: true }).click();
+  await row('Kontakte').getByRole('button', { name: 'Erlauben', exact: true }).click();
+  await row('Automation').getByRole('button', { name: 'Systemeinstellungen öffnen' }).click();
+  const opened = () => page.evaluate(() => window.__calls.filter(([command]) => command === 'open_permission_settings').map(([, args]) => args.kind));
+  await expect.poll(opened).toEqual(['contacts', 'automation']); // macOS itself asks for the calendar
+  await row('Automation').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: test.info().outputPath('mac-permissions-personal.png'), animations: 'disabled' });
+});
+
+test('a Mac app that does not know the calendar permission shows no row for it', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__TAURI__ = { core: { invoke: async command => command === 'permission_status' ? { screen: true, input: true, microphone: true, notifications: true, fullDisk: true } : null } };
+  });
+  await start(page);
+  await settings(page, 'workspace');
+  await expect(page.locator('.st-row').filter({ hasText: 'Festplattenvollzugriff' })).toBeVisible();
+  await expect(page.locator('.st-row').filter({ hasText: 'Automation' })).toHaveCount(0);
+});
 
 test('search: the number shortcuts follow the order of the sidebar (WJ-17)', async ({ page, request }) => {
   const all = await (await request.get('/api/bots')).json();

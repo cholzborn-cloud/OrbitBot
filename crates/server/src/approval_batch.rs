@@ -959,16 +959,26 @@ impl Db {
         Ok(())
     }
 
-    /// Stop, a new message, "Chat leeren": nothing unused of this Orbi stays. Returns the cards
-    /// that changed.
+    /// Stop or a new message: nothing unused of this Orbi stays. Returns the cards that changed.
     pub fn end_batch_items(&self, bot_id: &str) -> DbResult<Vec<i64>> {
+        self.end_items_of(
+            bot_id,
+            "approval_id IN (SELECT id FROM approvals WHERE bot_id = ?1)",
+        )
+    }
+
+    /// "Chat leeren": the same without the cards that still wait for the user.
+    pub fn end_decided_batch_items(&self, bot_id: &str) -> DbResult<Vec<i64>> {
+        self.end_items_of(
+            bot_id,
+            "approval_id IN (SELECT id FROM approvals WHERE bot_id = ?1 AND status != 'pending')",
+        )
+    }
+
+    fn end_items_of(&self, bot_id: &str, which: &str) -> DbResult<Vec<i64>> {
         let mut c = self.conn();
         let tx = c.transaction()?;
-        let ids = end_where(
-            &tx,
-            "approval_id IN (SELECT id FROM approvals WHERE bot_id = ?1)",
-            [bot_id],
-        )?;
+        let ids = end_where(&tx, which, [bot_id])?;
         // One that runs right now must not come back through `give_back_batch_item`.
         tx.execute(
             "UPDATE approval_items SET decided_at = NULL WHERE status = 'used'

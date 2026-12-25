@@ -400,7 +400,19 @@ fn occasions(app: &App, primary: &Bot, clock: &Clock, looks: bool) -> Vec<Occasi
         clock,
     };
     let cards = find.open_cards();
-    let waiting: HashSet<&str> = cards.iter().map(|card| card.bot.as_str()).collect();
+    // An open approval is an occasion of its own as well (`Finder::approvals`).
+    let approvals: Vec<String> = app
+        .db
+        .pending_approvals(None)
+        .into_iter()
+        .filter(|a| find.aged(a.created_at, 0, 7 * DAY))
+        .map(|a| a.bot_id)
+        .collect();
+    let waiting: HashSet<&str> = cards
+        .iter()
+        .map(|card| card.bot.as_str())
+        .chain(approvals.iter().map(String::as_str))
+        .collect();
     let mut found = find.approvals();
     found.extend(find.orders());
     found.extend(find.cards(&cards));
@@ -1142,7 +1154,8 @@ impl Db {
     }
 
     pub(crate) fn nudge_turn(c: &Connection, id: i64) -> rusqlite::Result<bool> {
-        // A link that leads nowhere led to a wake: only those are deleted (`prune_checkins`). The
+        // A link that leads nowhere led to a wake: only those are deleted (`prune_checkins`;
+        // `prune_looks` keeps what a card names). The
         // columns of a message stay when its delegation or run moves on to the next turn.
         c.prepare_cached(
             "WITH RECURSIVE turns(id) AS (

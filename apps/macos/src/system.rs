@@ -18,6 +18,14 @@ unsafe extern "C" {
     fn objc_getClass(name: *const c_char) -> Id;
     fn sel_registerName(name: *const c_char) -> Sel;
     fn objc_msgSend();
+    fn objc_allocateClassPair(superclass: Id, name: *const c_char, extra: usize) -> Id;
+    fn objc_registerClassPair(class: Id);
+    fn class_addMethod(
+        class: Id,
+        name: Sel,
+        method: unsafe extern "C" fn(Id, Sel, Id, Id, *const c_void),
+        types: *const c_char,
+    ) -> i8;
 }
 
 #[link(name = "Foundation", kind = "framework")]
@@ -30,6 +38,10 @@ unsafe extern "C" {}
 unsafe extern "C" {
     static AVMediaTypeAudio: Id;
 }
+#[link(name = "EventKit", kind = "framework")]
+unsafe extern "C" {}
+#[link(name = "Contacts", kind = "framework")]
+unsafe extern "C" {}
 #[link(name = "UserNotifications", kind = "framework")]
 unsafe extern "C" {
     static _NSConcreteGlobalBlock: c_void;
@@ -498,7 +510,90 @@ pub fn request_notifications() -> Result<(), String> {
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-pub fn notify(title: &str, body: &str) -> Result<(), String> {
+/// Between the number of a notification and the chat it is about. In the identifier, so a click
+/// still finds the chat after OrbitBot was started again.
+const CHAT_MARK: char = '|';
+
+/// Whether this is a chat as the page names it (`bot:<id>`, `group:<id>`).
+fn is_chat(chat: &str) -> bool {
+    chat.split_once(':').is_some_and(|(kind, id)| {
+        matches!(kind, "bot" | "group")
+            && (1..=64).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    })
+}
+
+fn notification_id(number: u64, chat: Option<&str>) -> String {
+    match chat.filter(|chat| is_chat(chat)) {
+        Some(chat) => format!("orbitbot-{number}{CHAT_MARK}{chat}"),
+        None => format!("orbitbot-{number}"),
+    }
+}
+
+fn chat_of(notification_id: &str) -> Option<&str> {
+    let (_, chat) = notification_id.split_once(CHAT_MARK)?;
+    is_chat(chat).then_some(chat)
+}
+
+type OnClick = Box<dyn Fn(Option<String>) + Send + Sync>;
+static ON_CLICK: OnceLock<OnClick> = OnceLock::new();
+
+/// `userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:`
+unsafe extern "C" fn notification_clicked(
+    _this: Id,
+    _selector: Sel,
+    _center: Id,
+    response: Id,
+    done: *const c_void,
+) {
+    let request = send(send(response, c"notification"), c"request");
+    let id = text(send(request, c"identifier")).unwrap_or_default();
+    if let Some(on_click) = ON_CLICK.get() {
+        on_click(chat_of(&id).map(String::from));
+    }
+    if !done.is_null() {
+        // SAFETY: macOS hands over a block without arguments and waits for this call.
+        unsafe {
+            let block = done.cast::<Block<unsafe extern "C" fn(*const c_void)>>();
+            ((*block).invoke)(done);
+        }
+    }
+}
+
+/// Calls `on_click` with the chat of a clicked notification. Once, before the app has finished
+/// starting, so the click that opened OrbitBot counts, too.
+pub fn watch_notification_clicks(
+    on_click: impl Fn(Option<String>) + Send + Sync + 'static,
+) -> Result<(), String> {
+    let center = notification_center()?;
+    if ON_CLICK.set(Box::new(on_click)).is_err() {
+        return Ok(());
+    }
+    let parent = class(c"NSObject")?;
+    // SAFETY: a new class with one method whose signature matches the type string (three objects,
+    // the last one a block, no result).
+    let delegate = unsafe {
+        let own = objc_allocateClassPair(parent, c"OrbitBotNotificationClicks".as_ptr(), 0);
+        if own.is_null() {
+            return Err("Klicks auf Mitteilungen sind nicht verfügbar".into());
+        }
+        class_addMethod(
+            own,
+            sel(c"userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:"),
+            notification_clicked,
+            c"v@:@@@?".as_ptr(),
+        );
+        objc_registerClassPair(own);
+        send(send(own, c"alloc"), c"init")
+    };
+    // The center does not keep it: this one object lives as long as the app.
+    send_with(center, c"setDelegate:", delegate);
+    Ok(())
+}
+
+pub fn notify(title: &str, body: &str, chat: Option<&str>) -> Result<(), String> {
     let center = notification_center()?;
     let content = send(
         send(class(c"UNMutableNotificationContent")?, c"alloc"),
@@ -508,7 +603,7 @@ pub fn notify(title: &str, body: &str) -> Result<(), String> {
         return Err("Die Mitteilung konnte nicht erstellt werden".into());
     }
     let content = Released(content);
-    let id = format!("orbitbot-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
+    let id = notification_id(NEXT_ID.fetch_add(1, Ordering::Relaxed), chat);
     let (title, body, id): (Owned, Owned, Owned) =
         unsafe { (cf_string(title)?, cf_string(body)?, cf_string(&id)?) };
     send_with(content.0, c"setTitle:", title.0);
@@ -532,9 +627,143 @@ pub fn notify(title: &str, body: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The personal data macOS guards by kind. A command of an Orbi counts as OrbitBot there.
+#[derive(Clone, Copy)]
+pub enum Personal {
+    Calendar,
+    Reminders,
+    Contacts,
+}
+
+impl Personal {
+    pub fn named(kind: &str) -> Option<Self> {
+        match kind {
+            "calendar" => Some(Self::Calendar),
+            "reminders" => Some(Self::Reminders),
+            "contacts" => Some(Self::Contacts),
+            _ => None,
+        }
+    }
+
+    /// The class to ask, and its number for this kind (`EKEntityType`, `CNEntityType`).
+    fn store(self) -> (&'static CStr, usize) {
+        match self {
+            Self::Calendar => (c"EKEventStore", 0),
+            Self::Reminders => (c"EKEventStore", 1),
+            Self::Contacts => (c"CNContactStore", 0),
+        }
+    }
+
+    /// What the user answered; `None` as long as macOS has not asked. Only reads.
+    pub fn answer(self) -> Option<bool> {
+        let (store, entity) = self.store();
+        let store = class(store).ok()?;
+        // SAFETY: a class method that takes and returns an integer.
+        let status = unsafe {
+            let call = std::mem::transmute::<
+                unsafe extern "C" fn(),
+                unsafe extern "C" fn(Id, Sel, usize) -> isize,
+            >(objc_msgSend);
+            call(store, sel(c"authorizationStatusForEntityType:"), entity)
+        };
+        personal_answer(status)
+    }
+
+    /// Shows the question of macOS, once; the answer comes with a later `answer`.
+    pub fn request(self) -> Result<(), String> {
+        require_bundle()?;
+        unsafe extern "C" fn done(_block: *const c_void, _granted: i8, _error: Id) {}
+        static COMPLETION: AuthorizationBlock = Block {
+            isa: &raw const _NSConcreteGlobalBlock,
+            flags: 1 << 28,
+            reserved: 0,
+            invoke: done,
+            descriptor: &DESCRIPTOR,
+        };
+        let block = (&raw const COMPLETION).cast();
+        let (name, entity) = self.store();
+        // Never released: it has to outlive the question, and a run has a few of them at most.
+        let store = send(send(class(name)?, c"alloc"), c"init");
+        if store.is_null() {
+            return Err("macOS kann gerade nicht fragen".into());
+        }
+        let full = match self {
+            Self::Calendar => c"requestFullAccessToEventsWithCompletion:",
+            Self::Reminders => c"requestFullAccessToRemindersWithCompletion:",
+            Self::Contacts => {
+                let ask = c"requestAccessForEntityType:completionHandler:";
+                send_options(store, ask, entity, block);
+                return Ok(());
+            }
+        };
+        // From macOS 14 on the older call no longer asks for reading.
+        if responds(store, full) {
+            send_with(store, full, block);
+        } else {
+            let ask = c"requestAccessToEntityType:completion:";
+            send_options(store, ask, entity, block);
+        }
+        Ok(())
+    }
+}
+
+/// `EKAuthorizationStatus` and `CNAuthorizationStatus`: 0 not asked, 1 restricted, 2 denied, 3 full
+/// access, 4 only a part (adding events), which is not enough to read.
+fn personal_answer(status: isize) -> Option<bool> {
+    match status {
+        1 | 2 | 4 => Some(false),
+        3 => Some(true),
+        _ => None,
+    }
+}
+
+fn responds(receiver: Id, selector: &CStr) -> bool {
+    // SAFETY: every object takes `respondsToSelector:` and answers with a BOOL.
+    unsafe {
+        let call = std::mem::transmute::<
+            unsafe extern "C" fn(),
+            unsafe extern "C" fn(Id, Sel, Sel) -> i8,
+        >(objc_msgSend);
+        call(receiver, sel(c"respondsToSelector:"), sel(selector)) != 0
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{try_lock, wait_for_lock};
+    use super::{
+        Personal, chat_of, class, notification_id, personal_answer, responds, try_lock,
+        wait_for_lock,
+    };
+
+    #[test]
+    fn a_notification_keeps_its_chat_in_its_identifier() {
+        for chat in ["bot:ce02d909", "group:g_1-a"] {
+            assert_eq!(chat_of(&notification_id(7, Some(chat))), Some(chat));
+        }
+        for other in ["pair:a", "bot:", "bot:a'b", "bot:a|b", "bot:ä", "x"] {
+            assert_eq!(notification_id(7, Some(other)), "orbitbot-7", "{other}");
+        }
+        assert_eq!(notification_id(7, None), "orbitbot-7");
+        assert_eq!(chat_of("orbitbot-7"), None);
+        assert_eq!(chat_of("orbitbot-7|javascript:1"), None);
+    }
+
+    #[test]
+    fn only_full_access_to_personal_data_counts_as_allowed() {
+        let answers = [0, 1, 2, 3, 4].map(personal_answer);
+        assert_eq!(
+            answers,
+            [None, Some(false), Some(false), Some(true), Some(false)]
+        );
+        for kind in ["calendar", "reminders", "contacts"] {
+            let personal = Personal::named(kind).unwrap();
+            let store = class(personal.store().0).unwrap();
+            assert!(responds(store, c"authorizationStatusForEntityType:"));
+            // Only looks: a test must not make macOS ask.
+            let _ = personal.answer();
+        }
+        assert!(Personal::named("screen").is_none());
+    }
 
     #[test]
     fn an_app_opened_while_the_old_one_quits_gets_its_turn() {

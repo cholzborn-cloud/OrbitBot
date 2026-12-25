@@ -245,3 +245,52 @@ fn only_a_model_that_exists_is_taken_and_never_for_a_group() {
     assert_eq!(moved.status, 200, "{}", moved.body);
     assert_eq!(moved.body["model"], Value::Null);
 }
+
+/// A change that names only one field keeps the others: `--effort high` made a routine with a model
+/// of its own run on the default of its Orbi's program.
+#[test]
+fn a_change_of_one_field_keeps_the_rest_of_the_model() {
+    let server = start();
+    let bot = primary(&server);
+    let own = json!({"harness": "claude", "model": "haiku", "effort": "low"});
+    let id = make(&server, &bot, "reply:x", own);
+    let change = |model: Value| {
+        let done = server.patch(&format!("/api/routines/{id}"), json!({"model": model}));
+        assert_eq!(done.status, 200, "{}", done.body);
+        done.body["model"].clone()
+    };
+    let after = change(json!({"effort": "high"}));
+    assert_eq!(after["model"], "haiku", "{after}");
+    assert_eq!(after["effort"], "high", "{after}");
+    // The effort belongs to the model it was chosen for.
+    let after = change(json!({"model": "opus"}));
+    assert_eq!(
+        (&after["model"], &after["effort"]),
+        (&json!("opus"), &Value::Null)
+    );
+}
+
+/// "Chat leeren" looks for the files of a session where its program keeps them: a routine that fell
+/// back from Codex to the Orbi's Claude leaves a session of Claude in the chat.
+#[test]
+fn a_session_is_noted_with_the_program_that_made_it() {
+    let mut server = start();
+    install_codex(&server);
+    server.restart();
+    let bot = primary(&server);
+    // The chat starts a new conversation with this run.
+    let cleared = server.delete(&format!("/api/bots/{bot}/messages"));
+    assert_eq!(cleared.status, 200, "{}", cleared.body);
+    server.write_control("codex.limit", "");
+    let own = json!({"harness": "codex", "model": "fake-codex"});
+    let id = make(&server, &bot, "reply:trotzdem", own);
+    assert_eq!(run(&server, &bot, &id)["status"], "done");
+    server.wait_message(&bot, "trotzdem", Duration::from_secs(5));
+    let db = rusqlite::Connection::open(server.root.join("data/orbitbot.sqlite")).unwrap();
+    let program = |chat: &str| -> String {
+        let sql = "SELECT harness FROM chat_sessions WHERE chat = ? AND cleared = 0";
+        db.query_row(sql, [chat], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(program("direct"), "claude");
+    assert_eq!(program(&format!("routine:{id}")), "codex");
+}

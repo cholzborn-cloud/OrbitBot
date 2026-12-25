@@ -147,6 +147,20 @@ describe('product card: cart and window', () => {
     expect(usd).toContain('25,98 $');
   });
 
+  it('two quick taps on the card in the chat add up, although it is drawn anew only after the answer', async () => {
+    const row = { id: 7, name: 'Tasse', shop: 'Shop', url: 'https://shop.example/tasse', unitCents: 500, qty: 1 };
+    const answers = [], action = vi.fn(() => new Promise(resolve => { answers.push(resolve); }));
+    setCart('', { items: [row] });
+    document.body.innerHTML = `<div id="feed">${blockHtml(message(cart([{ ...item(1), id: '7' }])))}</div>`;
+    const feed = document.querySelector('#feed');
+    wire(feed, () => cart([{ ...item(1), id: '7' }]), action);
+    const more = feed.querySelector('[data-q="0:1"]');
+    more.click(); more.click();
+    expect(action.mock.calls).toEqual([[{ type: 'cartQty', chat: '', item: 7, qty: 2 }]]);
+    setCart('', { items: [{ ...row, qty: 2 }] }); answers[0](true);
+    await vi.waitFor(() => expect(action).toHaveBeenLastCalledWith({ type: 'cartQty', chat: '', item: 7, qty: 3 }));
+  });
+
   it('two currencies are never added up', () => {
     openWith([three[0], { ...three[2], currency: 'USD' }]);
     expect(cartPage().querySelector('[data-total]').textContent).toBe('61,00 € + 79,00 $');

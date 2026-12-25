@@ -6,7 +6,7 @@
 //! current run (*measured* with 2.1.347). Nothing has to be sent again.
 //! Approvals: a `PreToolUse` hook (`botctl check-tool`) installed through `--settings`.
 
-use super::{Adapter, AgentEvent, ModelOption, RunInput, describe, new_uuid, str_of};
+use super::{Adapter, AgentEvent, ModelOption, Name, Place, RunInput, describe, new_uuid, str_of};
 use crate::computer::Computer;
 use serde_json::{Value, json};
 
@@ -35,9 +35,42 @@ impl Claude {
     }
 }
 
+/// The transcript, with a folder of the same name for long tool results and subagents; and what
+/// Claude Code keeps per session beside it.
+const SESSIONS: &[Place] = &[
+    Place {
+        folder: &[".claude", "projects", "*"],
+        name: Name::With(".jsonl"),
+    },
+    Place {
+        folder: &[".claude", "projects", "*"],
+        name: Name::Id,
+    },
+    Place {
+        folder: &[".claude", "file-history"],
+        name: Name::Id,
+    },
+    Place {
+        folder: &[".claude", "session-env"],
+        name: Name::Id,
+    },
+    Place {
+        folder: &[".claude", "tasks"],
+        name: Name::Id,
+    },
+    Place {
+        folder: &[".claude", "debug"],
+        name: Name::With(".txt"),
+    },
+];
+
 impl Adapter for Claude {
     fn bin(&self) -> &'static str {
         "claude"
+    }
+
+    fn sessions(&self) -> &'static [Place] {
+        SESSIONS
     }
 
     fn keeps_first_system_prompt(&self) -> bool {

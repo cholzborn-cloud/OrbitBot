@@ -6,6 +6,7 @@
 //! routine run reads the mail as untrusted data; replies are drafts (`botctl draft --reply-to`).
 
 pub mod ingest;
+mod mailbox;
 pub mod reply;
 pub mod source;
 pub mod store;
@@ -131,30 +132,37 @@ pub fn poll_with(app: &Arc<App>, trigger: &MailTrigger, source: &dyn MailSource)
         || after_outage(trigger.next_poll_at, stamp, interval_secs(&Local::now()));
     let mut trigger = trigger.clone();
     if trigger.status == "error_auth" {
-        // The user connected the mailbox again: it is a new account with a new id. The same
-        // address is taken first; another address only when it is the one active account.
+        // The user connected the mailbox again: it is a new account with a new id, but the same
+        // address. Another mailbox is never read instead.
         match rebind_account(app, &trigger) {
             Ok(account) => {
                 if account.id != trigger.account_id {
-                    let moved = !account.email.is_empty() && account.email != trigger.account_email;
                     app.db
                         .set_mail_account(trigger.id, &account.id, &account.email)
                         .report("use the new mail account");
-                    if moved && !trigger.account_email.is_empty() {
-                        app.add_card(
-                            &routine.bot_id,
-                            json!({
-                                "kind": "line", "icon": "mail", "title": "Anderes Postfach",
-                                "text": format!("Die Routine liest jetzt {}.", account.email),
-                            }),
-                        )
-                        .report("name the new mailbox");
-                    }
                     trigger.account_id = account.id;
                     trigger.account_email = account.email;
                 }
             }
             Err(error) if error.code == "mail_account_missing" => {
+                // The sign-in is done, but with another address. Said once: the routine waits on.
+                if error.error == OTHER_ADDRESS
+                    && trigger.error.as_deref() != Some(OTHER_ADDRESS)
+                    && app.open_connect_card(&trigger.toolkit).is_none()
+                {
+                    app.add_card(
+                        &routine.bot_id,
+                        json!({
+                            "kind": "line", "icon": "alert", "title": "Anderes Postfach",
+                            "text": format!(
+                                "Verbunden ist eine andere Adresse. Die Routine wartet, bis {} wieder verbunden ist.",
+                                trigger.account_email
+                            ),
+                        }),
+                    )
+                    .report("say that another mailbox was connected");
+                    trigger.error = Some(OTHER_ADDRESS.into());
+                }
                 app.db
                     .set_mail_status(
                         trigger.id,
@@ -341,8 +349,28 @@ fn fail(
     }
 }
 
-/// The connect card of the lost mailbox, once, in the Orbi's chat.
+/// The connect card of the lost mailbox, once, in the Orbi's chat. One sign-in brings every routine
+/// of that mailbox back, so a second card would only connect it twice.
 fn ask_to_connect(app: &Arc<App>, routine: &Routine, trigger: &MailTrigger) {
+    if app.db.mailbox_missed_elsewhere(trigger)
+        && let Some(card) = app.open_connect_card(&trigger.toolkit)
+    {
+        if card.bot_id != routine.bot_id {
+            let name = app.db.bot(&card.bot_id).map(|bot| bot.name);
+            app.add_card(
+                &routine.bot_id,
+                json!({
+                    "kind": "line", "icon": "alert", "title": "Postfach getrennt",
+                    "text": format!(
+                        "Im Chat von {} liegt eine Karte zum Verbinden. Danach geht die Routine von selbst weiter.",
+                        name.unwrap_or_else(|| "einem anderen Orbi".into())
+                    ),
+                }),
+            )
+            .report("point to the connect card");
+        }
+        return;
+    }
     if let Err(error) = app.connect_plugin(Some(&routine.bot_id), &trigger.toolkit, true) {
         warn!(
             "mail",
@@ -366,6 +394,9 @@ pub struct Account {
     pub toolkit: String,
     pub email: String,
 }
+
+/// Why a routine still waits though a mailbox of its service is connected.
+const OTHER_ADDRESS: &str = "Das verbundene Postfach hat eine andere Adresse als die Routine.";
 
 fn missing(text: &str) -> ApiError {
     ApiError::bad("mail_account_missing", text)
@@ -445,17 +476,27 @@ pub fn active_account(
     Ok(account_of(app, toolkit, &found[0]))
 }
 
-/// The account a trigger with a lost mailbox moves to: the active one with the same address; else
-/// the only active account of the toolkit. With several others the user must choose: missing.
+/// The account a trigger with a lost mailbox moves to: the active one with the same address. When
+/// the trigger never knew its address: the only active account of the toolkit. Else missing.
 fn rebind_account(app: &App, trigger: &MailTrigger) -> Result<Account, ApiError> {
     let found = active_accounts(app, &trigger.toolkit, None)?;
     let wanted = trigger.account_email.to_lowercase();
     if !wanted.is_empty() {
         // The alias is free; the provider's profile is asked only for accounts without one.
-        let mut accounts = found.iter().map(|a| account_of(app, &trigger.toolkit, a));
-        if let Some(same) = accounts.find(|a| a.email == wanted) {
-            return Ok(same);
+        let mut unknown = false;
+        for account in &found {
+            let account = account_of(app, &trigger.toolkit, account);
+            if account.email == wanted {
+                return Ok(account);
+            }
+            unknown |= account.email.is_empty();
         }
+        // An address nobody could tell just now is no other address: the next poll asks again.
+        return Err(if unknown {
+            ApiError::upstream("composio_unreachable", "The mailbox address is unknown now")
+        } else {
+            missing(OTHER_ADDRESS)
+        });
     }
     match found.as_slice() {
         [only] => Ok(account_of(app, &trigger.toolkit, only)),
@@ -748,6 +789,7 @@ mod tests {
             body: "Bitte zahlen".into(),
             received_at,
             auto_submitted: false,
+            reply_to: None,
         }
     }
 

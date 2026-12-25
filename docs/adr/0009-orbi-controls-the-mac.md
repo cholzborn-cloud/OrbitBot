@@ -46,7 +46,7 @@ This ADR supersedes the "native Mac tools belong to the Orbit app" line in
   every rebuild.
 - Added 2026-12-07 (night plan of step 6): if `Mac not connected` stops a turn that serves the user,
   the server remembers the Orbi and wakes it once with an event when the Mac is connected again
-  (a check every 10 seconds). It does not wake after newer words of the user or after 6 hours; the
-  wait is held in memory only. The Auftrag shows `waiting_mac` meanwhile. Only `botctl mac ui` tool
+  (a check every 10 seconds). It does not wake after newer words of the user or after a day (6 hours
+  before 0.5.12), and then the chat says so. The wait survives a restart. A paused Mac counts as away. The Auftrag shows `waiting_mac` meanwhile. Only `botctl mac ui` tool
   calls need the screen: one Orbi holds it until 60 seconds after its last call, and another gets
   `409 mac_busy`. `describe`, `run`, `pull` and `push` need no lock. See [ADR 22](0022-auftraege.md).

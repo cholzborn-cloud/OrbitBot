@@ -9,6 +9,7 @@ mod codex;
 mod cursor;
 
 use crate::computer::{Computer, quote};
+use crate::sessions::{Name, Place};
 use serde_json::Value;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -95,6 +96,11 @@ pub trait Adapter: Send {
     /// Which figures of `AgentEvent::Usage` go on counting when a session is resumed.
     fn running_totals(&self) -> RunningTotals {
         RunningTotals::default()
+    }
+    /// Where the program keeps the files of a session, below the home of an Orbi: "Chat leeren"
+    /// deletes them (`sessions::delete`). Only names that hold the whole session id.
+    fn sessions(&self) -> &'static [Place] {
+        &[]
     }
     /// Whether the harness has a fast mode that `RunInput::fast` switches on.
     fn fast(&self) -> bool {

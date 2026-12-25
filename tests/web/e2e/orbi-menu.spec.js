@@ -97,6 +97,9 @@ test('"Chat leeren" asks and names what is lost; Abbrechen keeps everything', as
   await menu.locator('[data-key="clear"]').click();
   const dialog = page.getByRole('alertdialog');
   await expect(dialog).toContainText('Alle Nachrichten in diesem Chat werden gelöscht');
+  // The test server works right on this computer: the files of the programs stay there (the other sentence: settings-and-errors.spec.js).
+  await expect(dialog).toContainText('Auch weg: das Arbeitsprotokoll dazu und erledigte Freigaben. Was die Programme der Orbis auf dem verbundenen Computer zu diesem Gespräch gespeichert haben, bleibt dort.');
+  await expect(dialog).toContainText('Offene Freigaben und Bestellungen bleiben');
   await expect(dialog).toContainText('Nova selbst, die Routinen und der Arbeitsrechner bleiben');
   await expect(dialog.locator('.btn.danger')).toBeVisible(); // the confirm button is red
   await dialog.getByRole('button', { name: 'Abbrechen' }).click();

@@ -119,6 +119,13 @@ test('a dictation install that fails says so', async ({ page }) => {
   await expect(page.getByText('Schau kurz drüber')).toHaveCount(0);
 });
 
+test('a dictation install without room on the server says how much it needs', async ({ page }) => {
+  await page.route('**/api/speech/install', route => route.fulfill({ status: 400, json: { error: 'Für Diktieren ist nicht genug Platz auf dem Server. Es braucht 6 GB.', code: 'bad_request' } }));
+  await settings(page, 'workspace');
+  await page.locator('[data-action="install-speech"]').click();
+  await expect(page.getByText('Für Diktieren ist nicht genug Platz auf dem Server. Es braucht 6 GB.')).toBeVisible();
+});
+
 test('390 px: the reset sentence has room and the window bar covers no setting', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await settings(page, 'general');

@@ -69,6 +69,8 @@ pub struct Status {
     /// The version of the Mac app.
     pub version: Option<String>,
     pub since: SystemTime,
+    /// The user switched the access off in the menu of the app.
+    pub paused: bool,
 }
 
 /// How long a Mac has to answer `GET /mac/info` before it counts as gone.
@@ -102,12 +104,14 @@ struct Live {
     since: SystemTime,
     name: Option<String>,
     version: Option<String>,
+    paused: bool,
 }
 
 /// The newest socket whose Mac answers `GET /mac/info`. A sleeping or offline Mac keeps its
 /// socket accepting until sshd drops the session, so accepting proves nothing: only an answer
-/// does (any HTTP status, also "paused").
+/// does (any HTTP status). A paused Mac counts only when no other one works.
 async fn live(dir: &Path) -> Option<Live> {
+    let mut resting = None;
     for (since, path) in sockets(dir) {
         let Some(mut stream) = open(&path).await else {
             continue;
@@ -132,15 +136,32 @@ async fn live(dir: &Path) -> Option<Live> {
                 });
             }
             let text = |key: &str| info[key].as_str().map(String::from);
-            return Some(Live {
+            let paused = !ok && is_pause(&text("error").unwrap_or_default());
+            let mac = Live {
                 path,
                 since,
                 name: text("name"),
                 version: text("version"),
-            });
+                paused,
+            };
+            if !paused {
+                return Some(mac);
+            }
+            resting.get_or_insert(mac);
         }
     }
-    None
+    resting
+}
+
+/// Whether the bridge refused because the user paused the access (the texts are in the Mac app).
+pub fn is_pause(message: &str) -> bool {
+    message.starts_with("Der Mac-Zugriff ist pausiert")
+}
+
+/// Whether the bridge ended the request while it ran: at a pause, or because the app quit. A pause that
+/// began before says more ("Du kannst ihn …"), and then nothing ran.
+pub fn was_cut(message: &str) -> bool {
+    message == "Der Mac-Zugriff ist pausiert." || message.starts_with("OrbitBot wurde beendet")
 }
 
 fn port_of(info: &Value) -> Option<u16> {
@@ -316,9 +337,26 @@ pub async fn run(dir: &Path, request: &Value, timeout_secs: u64) -> Result<Value
     .await
 }
 
-/// Whether a Mac bridge answers.
+/// Whether a Mac can work for an Orbi now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    Ready,
+    /// The app is connected, but the user paused the access.
+    Paused,
+    Gone,
+}
+
+pub async fn presence(dir: &Path) -> Presence {
+    match live(dir).await {
+        Some(mac) if mac.paused => Presence::Paused,
+        Some(_) => Presence::Ready,
+        None => Presence::Gone,
+    }
+}
+
+/// Whether a Mac bridge answers and is not paused.
 pub async fn connected(dir: &Path) -> bool {
-    live(dir).await.is_some()
+    presence(dir).await == Presence::Ready
 }
 
 /// A socket file exists, live or not: the app was connected and may be reconnecting.
@@ -336,6 +374,7 @@ pub async fn status(dir: &Path) -> Option<Status> {
         name: mac.name,
         version: mac.version,
         since: mac.since,
+        paused: mac.paused,
     })
 }
 
@@ -599,7 +638,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ob-mac-two-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // "paused" is still a Mac.
+        // A refusal is an answer, too.
         let awake = tokio::spawn(answering(dir.join("awake.sock"), "403 Forbidden", "Awake"));
         tokio::time::sleep(Duration::from_millis(50)).await;
         // Bound later, so it is the newer file; it accepts and never answers.

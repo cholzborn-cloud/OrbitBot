@@ -41,7 +41,7 @@ sudo systemctl start orbitbotd.service
 ```
 
 The installer builds the checked-out commit, installs Docker and the sandbox image and enables
-the service. On a small server this takes a good 20 minutes. Add `--caddy '<domain>'` for HTTPS. OrbitBot listens only on the server itself:
+the service. On a small server this takes a good 20 minutes. Add `--caddy '<domain>'` to prepare HTTPS; [Deploy](deploy.md), step 5, switches it on. OrbitBot listens only on the server itself:
 
 1. Show the login key on the server and copy it.
 
@@ -190,13 +190,48 @@ moment is not in it.
 5. Open OrbitBot. If it asks where to run, choose **On this Mac → Directly on this Mac** again. Versions before 0.5.12 do
    not know this way at all.
 
-For a manual source installation, run these commands in your server checkout.
+For a manual source installation, run these commands in your server checkout. The installer starts the new version itself
+when OrbitBot runs; the last line starts it when it did not.
 
 ```sh
 git pull --ff-only
 sudo ./share/deploy/install-server.sh orbitbot
-sudo systemctl restart orbitbotd.service
+sudo systemctl start orbitbotd.service
 ```
+
+**When the new version does not start, on a server or in the VM.** Before every update the installer stops OrbitBot for a moment
+and copies the database, the programs and the prompts to `/opt/orbitbot/backup/<date>_<time>`. The newest three copies stay, with too little room for an update only the newest. If
+the new version does not answer, the installer brings the version before and its database back by itself and says so. What the new
+version had made of the database then lies in `/opt/orbitbot/data/failed-update.sqlite` until an update works.
+
+**Back to the version before, on a server.** If the new version runs but you want the old one again, do this on the server. What
+you did after the update is not in the copy.
+
+1. Back up what is there now ([Deploy](deploy.md), step 6).
+2. Become root with `sudo -i` and look for the copy you want:
+
+   ```sh
+   cd /opt/orbitbot
+   ls backup
+   ```
+
+3. Put it back, with its name in the first line and your account instead of `orbitbot` if you chose another one. A line that
+   fails keeps the next ones from running:
+
+   ```sh
+   copy='backup/<date>_<time>'
+   ls "$copy/orbitbotd" "$copy/orbitbot.sqlite" &&
+     systemctl stop orbitbotd.service &&
+     install -m 0755 "$copy/orbitbotd" "$copy/botctl" /usr/local/bin/ &&
+     cp -R "$copy/prompts/." prompts/ &&
+     install -m 0644 "$copy/orbitbotd.service" /etc/systemd/system/ &&
+     rm -f data/orbitbot.sqlite-wal data/orbitbot.sqlite-shm &&
+     install -m 0600 -o orbitbot -g orbitbot "$copy"/orbitbot.sqlite* data/ &&
+     systemctl daemon-reload &&
+     systemctl start orbitbotd.service
+   ```
+
+A newer Mac app offers the update again when it connects.
 
 Use the account of the first installation instead of `orbitbot` if you chose another one. The Mac app updates a server
 only as root: if you connect with another user and cannot sign in as root, update it with these commands.

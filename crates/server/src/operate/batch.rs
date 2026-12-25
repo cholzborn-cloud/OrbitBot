@@ -1086,6 +1086,15 @@ async fn run(
         report.reason = Some(stop.reason.into());
         report.why = Some(app.vault.mask(&stop.why));
     }
+    // The Mac went away in the middle: the Orbi waits for it as after `need_mac`.
+    if matches!(report.reason.as_deref(), Some("unclear" | "mac" | "window"))
+        && !mac::connected(&app.cfg.mac_socket_dir).await
+        // The next turn does not wait for the steps of this one.
+        && app.current_turn(me) == Some(run.batch.turn)
+        && let Some(why) = &mut report.why
+    {
+        why.push_str(&format!(" Mac not connected. {}", crate::mac_wake(app, me)));
+    }
     // Without the window: it shows what was typed.
     if let Ok(text) = serde_json::to_string(&report) {
         ledger::close(&app.db, &report.id, &text);

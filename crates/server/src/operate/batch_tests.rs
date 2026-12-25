@@ -734,6 +734,48 @@ async fn the_same_batch_twice_at_once_runs_once() {
 }
 
 #[tokio::test]
+async fn a_mac_that_leaves_in_the_middle_is_waited_for() {
+    let app = test_app();
+    let ava = orbi(&app, "Ava", 1);
+    let socket = app.cfg.mac_socket_dir.join("m.sock");
+    let _mac = Mac::start(
+        &app,
+        vec![el("AXButton", "Weiter")],
+        Box::new(move |_, _, _| {
+            let _ = std::fs::remove_file(&socket);
+            Act::Ok
+        }),
+    );
+    let report = send(&app, &ava.id, json!([click("Weiter"), click("Weiter")]))
+        .await
+        .unwrap();
+    assert_eq!(report["done"], false, "{report}");
+    let why = report["why"].as_str().unwrap();
+    assert!(why.contains("weckt dich"), "{why}");
+    assert!(app.waits_for_mac(&ava.id));
+}
+
+#[tokio::test]
+async fn a_batch_of_an_ended_turn_never_makes_the_next_one_wait() {
+    let app = test_app();
+    let ava = orbi(&app, "Ava", 1);
+    let socket = app.cfg.mac_socket_dir.join("m.sock");
+    let (later, me) = (app.clone(), ava.id.clone());
+    let _mac = Mac::start(
+        &app,
+        vec![el("AXButton", "Weiter")],
+        Box::new(move |_, _, _| {
+            // The user stopped it and wrote something else; then the Mac goes away.
+            later.test_set_run(&me, "user", 2);
+            let _ = std::fs::remove_file(&socket);
+            Act::Cut
+        }),
+    );
+    let _ = send(&app, &ava.id, json!([click("Weiter"), click("Weiter")])).await;
+    assert!(!app.waits_for_mac(&ava.id));
+}
+
+#[tokio::test]
 async fn a_batch_goes_on_to_the_ledger_when_its_caller_is_gone() {
     let (app, ava, mac) = setup(
         vec![el("AXButton", "Weiter")],

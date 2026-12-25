@@ -114,6 +114,7 @@ async fn skill_draft(
     {
         skill.title = skills::title_in(&message.text, &skill.name);
     }
+    crate::skill_gate(&app, &me, &skill).await?;
     // The same card an overwrite through `botctl app POST /skills` needs (app_bridge `for_body`).
     if skills::load(&dir, &skill.name).is_some() {
         let risk = Risk::Ask {
@@ -523,6 +524,7 @@ mod tests {
     async fn a_skill_saved_from_the_chat_keeps_the_name_the_user_typed() {
         let app = crate::runner::test_app();
         let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.run_for_test(&bot.id);
         let draft = async |asked: &str, v: Value| {
             app.db
                 .add_message(&bot.id, "user", asked, None, false, None)

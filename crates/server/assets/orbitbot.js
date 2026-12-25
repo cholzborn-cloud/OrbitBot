@@ -36,7 +36,9 @@ boot().then(() => {
   const line = column.querySelector('[data-boot-wait]');
   const tick = () => {
     line.textContent = t(`Ich verbinde neu in ${wait} s …`, `Reconnecting in ${wait} s …`);
-    if (wait-- <= 0) location.reload(); else setTimeout(tick, 1000);
+    // The Mac app refuses the reload while its connection is down, and then this page stays: count on.
+    if (wait-- <= 0) { location.reload(); wait = 10; }
+    setTimeout(tick, 1000);
   };
   tick();
 });

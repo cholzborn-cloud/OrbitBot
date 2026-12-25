@@ -18,7 +18,7 @@ test('routine summary: weekly starts with no day, saving says so, the link leads
   await page.locator('#rtView [data-new]').click();
   await page.locator('#rtMessage').fill('Gieße die Blumen um 8 Uhr.');
   await page.locator('#rtPreview').click();
-  await expect(page.locator('#rtChat')).toHaveText('Zurück zum Chat');
+  await expect(page.locator('#rtChat')).toHaveText('Zurück');
   await chooseOption(page, '#rtFreq', 'weekly');
   await expect(page.locator('#rtDays [aria-checked="true"]')).toHaveCount(0);
   await page.locator('#rtSave').click();

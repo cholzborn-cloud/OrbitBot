@@ -45,6 +45,16 @@ describe('germanError maps every server error code', () => {
     expect(germanError({ message: '', code: 'unprocessable' }, FALLBACK)).toMatch(/Da stimmt noch etwas nicht/);
   });
 
+  it('a finished German sentence of the server passes a generic code, an unknown or technical one does not', () => {
+    for (const message of ['Claude Code ist noch nicht installiert.', 'Diese Anmeldung läuft nicht mehr.', 'Diese Anmeldung nimmt keine Eingabe an.', 'Der Code ist ungültig.',
+      'Das gehört zu einem Claude-Konto und ist kein API-Schlüssel. Wähl „Konto“, um dich damit anzumelden.', 'Für Diktieren ist nicht genug Platz auf dem Server. Es braucht 6 GB.', 'Warte, bis Diktieren fertig installiert ist.']) {
+      expect(germanError({ message, code: 'bad_request' }, FALLBACK)).toBe(message);
+    }
+    for (const message of ['Das steht in keiner Liste der App.', 'Die Installation hat nicht geklappt (os error 2). Versuch es gleich nochmal.']) {
+      expect(germanError({ message, code: 'bad_request' }, FALLBACK)).toMatch(/Da stimmt noch etwas nicht/);
+    }
+  });
+
   it('a generic code reads only input texts; a broad word in a 400 still reads as an input problem', () => {
     expect(germanError({ message: 'Name is required', code: 'bad_request' }, FALLBACK)).toBe('Bitte gib einen Namen ein.');
     expect(germanError({ message: 'text is required', code: 'bad_request' }, FALLBACK)).toBe('Bitte schreib einen Text.');

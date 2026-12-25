@@ -4,7 +4,9 @@
 //! The headless CLI ignores hooks from `--plugin-dir` plugins (verified live, 2026-11-24).
 //! References: https://cursor.com/docs/cli/reference/output-format and https://cursor.com/docs/hooks.
 
-use super::{Adapter, AgentEvent, ModelOption, RunInput, describe, short, str_of, write_hooks};
+use super::{
+    Adapter, AgentEvent, ModelOption, Name, Place, RunInput, describe, short, str_of, write_hooks,
+};
 use crate::computer::Computer;
 use serde_json::{Value, json};
 
@@ -22,9 +24,29 @@ impl Cursor {
     }
 }
 
+/// The database of a chat below a folder per project, and its transcript.
+const SESSIONS: &[Place] = &[
+    Place {
+        folder: &[".cursor", "chats", "*"],
+        name: Name::Id,
+    },
+    Place {
+        folder: &[".cursor", "projects", "*", "agent-transcripts"],
+        name: Name::Id,
+    },
+    Place {
+        folder: &[".cursor", "projects", "*", "agent-transcripts"],
+        name: Name::AnyEnding,
+    },
+];
+
 impl Adapter for Cursor {
     fn bin(&self) -> &'static str {
         "cursor-agent"
+    }
+
+    fn sessions(&self) -> &'static [Place] {
+        SESSIONS
     }
 
     fn prepare(&self, input: &RunInput, pc: &Computer, bot_id: &str) -> Result<(), String> {

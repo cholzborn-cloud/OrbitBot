@@ -898,7 +898,8 @@ impl crate::runner::App {
         self: &std::sync::Arc<Self>,
         message_id: i64,
         values: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, crate::error::ApiError> {
+        use crate::error::ApiError;
         let mut message = self
             .db
             .message(message_id)
@@ -911,14 +912,29 @@ impl crate::runner::App {
             .ok_or_else(|| "Secure form not found".to_string())?;
         let card = message.card.as_mut().expect("secure form checked");
         if card["status"] != "pending" {
-            return Err("This secure form was already filled".into());
+            return Err(ApiError::conflict(
+                "form_already_filled",
+                "This secure form was already filled",
+            ));
         }
         let name = card["secretName"].as_str().unwrap_or_default().to_string();
         let name = name.as_str();
         let kind = card["secretKind"].as_str().unwrap_or("api_key").to_string();
         let kind = kind.as_str();
-        self.refuse_card_data(kind).map_err(|e| e.error)?;
+        self.refuse_card_data(kind)?;
         reject_reserved(name)?;
+        // Half an entry would close the card for good and wake the Orbi without the rest.
+        let asked = card["fields"].as_array();
+        let missing = required_fields(kind).iter().any(|field| {
+            asked.is_some_and(|fields| fields.iter().any(|f| f == field))
+                && values[*field].as_str().is_none_or(|v| v.trim().is_empty())
+        });
+        if missing {
+            return Err(ApiError::bad(
+                "form_incomplete",
+                "A required field of the secure form is empty",
+            ));
+        }
         // The 1Password token is saved over the old one (a revoked or expired token is replaced
         // from the chat); other names stay unique.
         let existing = name
@@ -935,7 +951,15 @@ impl crate::runner::App {
         }
         let saved = self
             .vault
-            .save(&self.db, existing.as_deref(), name, kind, &values)?;
+            .save(&self.db, existing.as_deref(), name, kind, &values)
+            .map_err(|error| {
+                // The form has no field for the name: the person has to look into the vault.
+                if error == NAME_TAKEN {
+                    ApiError::conflict("form_name_taken", error)
+                } else {
+                    save_error(error)
+                }
+            })?;
         card["status"] = json!("saved");
         // The app reads the saved values for its summary over `form-values`; none are in the card.
         card["entryId"] = json!(saved.id);
@@ -1434,6 +1458,18 @@ pub fn is_program_key(name: &str) -> bool {
 /// The text `store` answers when another entry already has the name; the routes turn it into
 /// the `name_taken` code, so the app can point at the name field without reading English.
 pub const NAME_TAKEN: &str = "A secret with this name already exists";
+
+/// The fields a secure form cannot do without (the app's VAULT_REQUIRED in core/secret-fields.js). The country of an
+/// address is not among them: without one it is Germany.
+fn required_fields(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "login" => &["username", "password"],
+        "api_key" | "note" => &["value"],
+        "payment_card" => &["number", "holder", "expiry"],
+        "address" => &["name", "street", "zip", "city"],
+        _ => &[],
+    }
+}
 
 /// The HTTP error for a failed vault save: a taken name is `409 name_taken`, the rest `400`.
 pub fn save_error(error: String) -> crate::error::ApiError {
@@ -2206,6 +2242,41 @@ mod tests {
             .unwrap();
         app.delete_claude_token().unwrap();
         assert_eq!(app.program_key_env("claude").len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_secure_form_wants_every_field_and_says_why_it_cannot_save() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+        // Half a login neither closes the card nor saves anything.
+        let form = app.secret_form(&bot.id, "Forum", "login").unwrap();
+        let id = form["messageId"].as_i64().unwrap();
+        let half = json!({"username": "anna", "password": " "});
+        assert_eq!(
+            app.fill_secure_form(id, &half).unwrap_err().code,
+            "form_incomplete"
+        );
+        assert!(app.db.vault_entry_by_name("Forum").is_none());
+        assert_eq!(
+            app.db.message(id).unwrap().card.unwrap()["status"],
+            "pending"
+        );
+        let whole = json!({"username": "anna", "password": "pw-123456"});
+        // The name was taken in the meantime: the form has no name field, so it has its own code.
+        let other = app
+            .vault
+            .save(&app.db, None, "Forum", "login", &whole)
+            .unwrap();
+        assert_eq!(
+            app.fill_secure_form(id, &whole).unwrap_err().code,
+            "form_name_taken"
+        );
+        app.db.delete_vault_entry(&other.id).unwrap();
+        app.fill_secure_form(id, &whole).unwrap();
+        assert_eq!(
+            app.fill_secure_form(id, &whole).unwrap_err().code,
+            "form_already_filled"
+        );
     }
 
     #[test]

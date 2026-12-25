@@ -79,7 +79,7 @@ const attrsHtml = attrs => Object.entries(attrs || {}).filter(([, v]) => v != nu
  * (e.g. { 'data-remove-file': localId }).
  */
 export function chatAttachmentHtml(file = {}) {
-  const { name = '', size, mimeType = '', src = '', href = '', download, open = false, removable = false, pending = false, error = '', meta = '', attrs, removeAttrs, removeLabel } = file;
+  const { name = '', size, mimeType = '', src = '', href = '', download, open = false, removable = false, pending = false, error = '', meta = '', attrs, removeAttrs, removeLabel, nameAttrs } = file;
   const mediaType = file.mediaType || inferChatAttachmentMediaType(mimeType, name);
   const kind = inferChatAttachmentFileKind(mimeType, name);
   const variant = src && (mediaType === 'image' || mediaType === 'video') && !error ? 'media' : 'file';
@@ -100,7 +100,7 @@ export function chatAttachmentHtml(file = {}) {
     ` aria-label="${esc(label)}"`, ` title="${esc(error || name)}"`, attrsHtml(attrs),
   ].join('');
   const remove = removable ? closeButton({ label: removeLabel || `${name} ${t('entfernen', 'remove')}`, className: 'chat-attachment__remove', attrs: `data-slot="chat-attachment-remove"${attrsHtml(removeAttrs)}`, small: true }) : '';
-  return `<${tag}${root}><span class="chat-attachment__preview" data-slot="chat-attachment-preview">${pending && variant === 'file' ? SPINNER : preview}${pending && variant === 'media' ? SPINNER : ''}</span><span class="chat-attachment__info" data-slot="chat-attachment-info"><span class="chat-attachment__name" data-slot="chat-attachment-name">${esc(name)}</span>${sizeText ? `<span class="chat-attachment__size" data-slot="chat-attachment-size">${esc(sizeText)}</span>` : ''}</span>${remove}</${tag}>`;
+  return `<${tag}${root}><span class="chat-attachment__preview" data-slot="chat-attachment-preview">${pending && variant === 'file' ? SPINNER : preview}${pending && variant === 'media' ? SPINNER : ''}</span><span class="chat-attachment__info" data-slot="chat-attachment-info">${nameAttrs ? `<button type="button" class="chat-attachment__name" data-slot="chat-attachment-name"${attrsHtml(nameAttrs)}>${esc(name)}</button>` : `<span class="chat-attachment__name" data-slot="chat-attachment-name">${esc(name)}</span>`}${sizeText ? `<span class="chat-attachment__size" data-slot="chat-attachment-size">${esc(sizeText)}</span>` : ''}</span>${remove}</${tag}>`;
 }
 
 const fromHtml = markup => { const tpl = document.createElement('template'); tpl.innerHTML = markup; return tpl.content.firstElementChild; };
@@ -250,7 +250,7 @@ async function walk(directory, prefix, into, left) {
   const reader = directory.createReader(), next = () => readBatch(reader).catch(() => { left.count += 1; return []; });
   for (let batch = await next(); batch.length; batch = await next()) {
     for (const entry of batch) {
-      if (into.length > FOLDER_LIMITS.files) return;
+      if (into.length > FOLDER_LIMITS.files) { left.stopped = true; return; }
       if (skippedSegment(entry.name)) { left.count += 1; continue; }
       if (entry.isDirectory) await walk(entry, `${prefix}${entry.name}/`, into, left);
       else if (entry.isFile) {
@@ -275,7 +275,7 @@ export async function readDroppedItems(dataTransfer) {
     if (entry?.isDirectory) {
       const found = [], left = { count: 0 };
       await walk(entry, '', found, left);
-      folders.push({ name: entry.name, entries: found, skipped: left.count });
+      folders.push({ name: entry.name, entries: found, skipped: left.count, stopped: left.stopped });
     } else if (file) files.push(file);
   }
   return { files, folders };
@@ -293,8 +293,8 @@ export function prepareFolder(folder) {
   const entries = kept.filter(({ file }) => file.size <= FOLDER_LIMITS.file);
   const size = entries.reduce((sum, { file }) => sum + file.size, 0);
   let error = '';
-  if (!entries.length) error = t(`Im Ordner „${name}“ ist keine Datei, die gesendet werden kann.`, `The folder “${name}” has no file that can be sent.`);
-  else if (entries.length > FOLDER_LIMITS.files) error = t(`Der Ordner „${name}“ hat mehr als ${FOLDER_LIMITS.files} Dateien. Wähle einen kleineren Ordner.`, `The folder “${name}” has more than ${FOLDER_LIMITS.files} files. Choose a smaller folder.`);
+  if (!entries.length && !folder.stopped) error = t(`Im Ordner „${name}“ ist keine Datei, die gesendet werden kann.`, `The folder “${name}” has no file that can be sent.`);
+  else if (folder.stopped || entries.length > FOLDER_LIMITS.files) error = t(`Der Ordner „${name}“ hat mehr als ${FOLDER_LIMITS.files} Dateien. Wähle einen kleineren Ordner.`, `The folder “${name}” has more than ${FOLDER_LIMITS.files} files. Choose a smaller folder.`);
   else if (size > FOLDER_LIMITS.bytes) error = t(`Der Ordner „${name}“ ist größer als 500 MB. Wähle einen kleineren Ordner.`, `The folder “${name}” is larger than 500 MB. Choose a smaller folder.`);
   return { name, entries, size, skipped: all.length - kept.length + (folder.skipped || 0), tooBig: big.length, error };
 }

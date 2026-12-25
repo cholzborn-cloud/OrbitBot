@@ -632,6 +632,7 @@ impl App {
         // out the whole time for a decision already made. The same goes for a card that is still
         // open: read as pending under this lock, its decision has not looked for a waiter yet.
         let (tx, mut rx) = oneshot::channel();
+        let chat = self.chat_of_run(bot_id);
         let (saved, open) = {
             let mut waiters = lock(&self.approval_waiters);
             let open = self
@@ -660,6 +661,11 @@ impl App {
                     self.db
                         .set_approval_fingerprint(a.id, fingerprint)
                         .report("save what a card asks about");
+                }
+                if !again {
+                    self.db
+                        .set_approval_chat(a.id, chat.as_deref())
+                        .report("save the chat of an approval");
                 }
                 waiters.insert(a.id, tx);
             }
@@ -802,28 +808,25 @@ impl App {
     /// Order and grant cards (D20) stay: the user may write something else while they decide,
     /// and they expire on their own after 15 minutes.
     pub fn close_open_cards(self: &Arc<Self>, bot_id: &str) {
-        self.close_cards(bot_id, true);
-    }
-
-    /// Closes every open card, order and grant cards too: the chat they belong to is gone
-    /// ("Chat leeren"), so nobody could answer them there any more.
-    pub fn close_all_cards(self: &Arc<Self>, bot_id: &str) {
-        self.close_cards(bot_id, false);
-    }
-
-    fn close_cards(self: &Arc<Self>, bot_id: &str, keep_orders: bool) {
         for a in self.db.pending_approvals(Some(bot_id)) {
-            if keep_orders && survives_user_message(&a.kind) {
+            if survives_user_message(&a.kind) {
                 continue;
             }
             self.decide(a.id, "closed").report("close an approval card");
         }
         self.end_batches(bot_id);
-        if !keep_orders {
-            self.db
-                .forget_batch_denials(bot_id)
-                .report("forget batch denials");
+    }
+
+    /// "Chat leeren": the open cards stay with their bubble (maintainer, 2026-12-25), but what a
+    /// batch card allowed or refused before counts no more.
+    pub fn end_batches_of_cleared(self: &Arc<Self>, bot_id: &str) {
+        let ended = self.db.end_decided_batch_items(bot_id);
+        if let Some(ids) = ended.report("end batch items") {
+            self.refresh_batches(&ids);
         }
+        self.db
+            .forget_batch_denials(bot_id)
+            .report("forget batch denials");
     }
 
     /// Whether the Orbi's newest card was closed because the user wrote something new. That
@@ -2369,6 +2372,26 @@ mod tests {
         task
     }
 
+    /// "Stopp" ends the work a card belongs to: a later tap must not start it again.
+    #[tokio::test]
+    async fn a_stop_closes_the_open_cards_and_a_late_yes_wakes_nobody() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+        for kind in ["geld", "order:o1"] {
+            app.db
+                .add_approval(&bot.id, "geld", kind, "Etwas", None, "user", None)
+                .unwrap();
+        }
+        app.stop(&bot.id);
+        let open = app.db.pending_approvals(Some(&bot.id));
+        assert_eq!(open.len(), 1, "a purchase has its own way to end");
+        assert_eq!(open[0].kind, "order:o1");
+        let closed = app.db.approval_by_kind("geld").unwrap();
+        assert_eq!(closed.status, "closed");
+        assert!(app.decide(closed.id, "allowed").unwrap().is_none());
+        assert!(app.db.messages_page(&bot.id, None, 9, None).is_empty());
+    }
+
     /// Live test round 2: a card closed by the user's next message is no refusal.
     #[tokio::test]
     async fn a_card_closed_by_a_new_message_is_no_refusal() {
@@ -2471,8 +2494,7 @@ mod tests {
             (14 * 60_000..=15 * 60_000).contains(&left),
             "{left} ms are left"
         );
-        // "Chat leeren" closes it: its bubble is gone.
-        app.close_all_cards(&bot.id);
+        app.decide(pending[0].id, "denied").unwrap();
         assert_eq!(default.await.unwrap(), Some(false));
         assert!(app.db.pending_approvals(Some(&bot.id)).is_empty());
         // A card past its time is expired by the sweep and counts as denied.
@@ -2511,9 +2533,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_order_card_without_an_expiry_gets_one_and_chat_leeren_closes_it() {
+    async fn an_order_card_without_an_expiry_gets_one_and_stays_when_the_chat_is_cleared() {
         // D20: a W1 route that asks through `approval` (no `expires_in`) from the user's own turn
-        // still gets the 15 minutes, and "Chat leeren" closes the card with its bubble.
+        // still gets the 15 minutes, and "Chat leeren" keeps the card with its bubble.
         let app = test_app();
         let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
         app.state().entry(bot.id.clone()).or_default().run = Some(idle_run());
@@ -2534,13 +2556,22 @@ mod tests {
             (14 * 60_000..=15 * 60_000).contains(&left),
             "{left} ms are left"
         );
-        // A user message keeps it; "Chat leeren" (the Orbi is idle again) closes it.
+        // A user message keeps it, and so does "Chat leeren" (the Orbi is idle again): with its
+        // bubble, so it can still be answered.
         app.close_open_cards(&bot.id);
         assert_eq!(app.db.pending_approvals(Some(&bot.id)).len(), 1);
+        app.db
+            .add_message(&bot.id, "bot", "Hallo", None, false, None)
+            .unwrap();
         app.state().get_mut(&bot.id).unwrap().run = None;
         assert!(app.clear_chat(&bot.id).unwrap());
-        assert_eq!(order.await.unwrap(), Some(false));
-        assert!(app.db.pending_approvals(Some(&bot.id)).is_empty());
+        let open = app.db.pending_approvals(Some(&bot.id));
+        assert_eq!(open.len(), 1);
+        let left = app.db.messages_page(&bot.id, None, 80, None);
+        let left: Vec<_> = left.iter().map(|m| Some(m.id)).collect();
+        assert_eq!(left, [open[0].message_id]);
+        app.decide(open[0].id, "allowed").unwrap();
+        assert_eq!(order.await.unwrap(), Some(true));
     }
 
     #[test]

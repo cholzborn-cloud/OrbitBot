@@ -4,8 +4,8 @@
 //! References: https://antigravity.google/docs/cli/headless and https://antigravity.google/docs/hooks?tab=cli.
 
 use super::{
-    Adapter, AgentEvent, ModelOption, RunInput, describe, short, str_of, write_computer_files,
-    write_hooks,
+    Adapter, AgentEvent, ModelOption, Name, Place, RunInput, describe, short, str_of,
+    write_computer_files, write_hooks,
 };
 use crate::computer::{Computer, quote};
 use serde_json::{Value, json};
@@ -67,9 +67,33 @@ impl Antigravity {
     }
 }
 
+/// `<conversation id>.db` or `.pb` with its side files, and a folder with what it noted.
+const SESSIONS: &[Place] = &[
+    Place {
+        folder: &[".gemini", "antigravity-cli", "conversations"],
+        name: Name::AnyEnding,
+    },
+    Place {
+        folder: &[".gemini", "antigravity-cli", "implicit"],
+        name: Name::AnyEnding,
+    },
+    Place {
+        folder: &[".gemini", "antigravity-cli", "annotations"],
+        name: Name::AnyEnding,
+    },
+    Place {
+        folder: &[".gemini", "antigravity-cli", "brain"],
+        name: Name::Id,
+    },
+];
+
 impl Adapter for Antigravity {
     fn bin(&self) -> &'static str {
         "agy"
+    }
+
+    fn sessions(&self) -> &'static [Place] {
+        SESSIONS
     }
 
     fn prepare(&self, input: &RunInput, pc: &Computer, bot_id: &str) -> Result<(), String> {

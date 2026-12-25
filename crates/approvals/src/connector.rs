@@ -86,6 +86,18 @@ const READ_VERBS: &[&str] = &[
     "get", "list", "search", "read", "fetch", "find", "query", "view", "lookup", "describe",
     "count", "retrieve", "show",
 ];
+/// Things a lookup tool names in front of its verb (`post_lookup`), though alone they are actions.
+const LOOKED_UP: &[&str] = &[
+    "post", "posts", "tweet", "tweets", "message", "order", "comment",
+];
+/// What writes to other people on GitHub or GitLab in the user's name, as `gh issue create` does.
+const CODE_TALK: &[&str] = &[
+    "issue",
+    "review",
+    "collaborator",
+    "collaborators",
+    "discussion",
+];
 /// Calls that only work with an amount and move nothing.
 const CALCULATE_VERBS: &[&str] = &[
     "calculate",
@@ -212,6 +224,24 @@ fn name_words(name: &str) -> Vec<String> {
         .collect()
 }
 
+/// Apps whose name is two words of a Composio tool name (`MICROSOFT_TEAMS_GET_CHAT_MESSAGE`).
+const TWO_WORD_APPS: &[[&str; 2]] = &[
+    ["microsoft", "teams"],
+    ["one", "drive"],
+    ["share", "point"],
+    ["google", "maps"],
+    ["google", "analytics"],
+    ["google", "photos"],
+    ["google", "calendar"],
+    ["google", "drive"],
+    ["google", "docs"],
+    ["google", "sheets"],
+    ["google", "slides"],
+    ["google", "tasks"],
+    ["google", "meet"],
+    ["google", "chat"],
+];
+
 /// Whether the name says that the tool only reads.
 fn only_reads(parts: &[&str]) -> bool {
     // Composio names start with the toolkit (`OUTLOOK_GET_MESSAGE`), so a read verb may
@@ -221,11 +251,29 @@ fn only_reads(parts: &[&str]) -> bool {
             .get(index)
             .is_some_and(|verb| READ_VERBS.contains(verb))
     };
-    let action_first = parts.first().is_some_and(|first| {
+    let acts = |word: &str| {
         NAME_RULES
             .iter()
-            .any(|(_, patterns)| patterns.contains(first))
-    });
+            .any(|(_, patterns)| patterns.contains(&word))
+    };
+    // Behind an app of two words the verb is one further.
+    if let [first, second, rest @ ..] = parts
+        && TWO_WORD_APPS.contains(&[*first, *second])
+    {
+        let thing_first = rest.first().is_some_and(|word| {
+            !acts(word) && !CHANGE_WORDS.contains(word) && !CALENDAR_WRITE_WORDS.contains(word)
+        });
+        if read_at(2) || thing_first && read_at(3) {
+            return true;
+        }
+    }
+    // `TWITTER_POST_LOOKUP_BY_POST_ID`: here the post is a thing, not an action.
+    if let [_, thing, "lookup", ..] | [thing, "lookup", ..] = parts
+        && LOOKED_UP.contains(thing)
+    {
+        return true;
+    }
+    let action_first = parts.first().is_some_and(|first| acts(first));
     let noun_first = parts
         .first()
         .is_some_and(|first| MONEY_NOUNS.contains(first));
@@ -683,6 +731,33 @@ fn classify(tool: &str, server: &str, name: &str, input: &Value) -> Risk {
             named.sort_by_key(|reason| reason.rank());
         }
     };
+    // The same in the user's name as with `gh`: an issue, a review, an invitation. Labels and the
+    // like stay everyday work there, too.
+    let app = |names: &[&str]| {
+        name_words(server)
+            .iter()
+            .chain(&words)
+            .any(|word| names.contains(&word.as_str()))
+    };
+    if !read
+        && app(&["github", "gitlab"])
+        && has(CODE_TALK)
+        && has(&["create", "add", "submit", "open", "invite"])
+        && !has(&[
+            "label",
+            "labels",
+            "assignee",
+            "assignees",
+            "milestone",
+            "sub",
+            "reaction",
+        ])
+    {
+        add(Message);
+    }
+    if !read && app(&["linkedin"]) && has(&["share"]) {
+        add(Publish);
+    }
     let database = names_database(server, &words);
     // What the search tool of a known service takes as `query` is what to look for, never run.
     let searches = read

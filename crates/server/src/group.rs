@@ -32,8 +32,13 @@ pub const INTERRUPTED_EN: &str = "OrbitBot restarted for a moment and interrupte
 /// A new server still builds the computer (`setup_wait.rs`); the direct chat says the same.
 pub const SETUP: &str = "Der Computer, auf dem ich arbeite, wird noch eingerichtet. Das dauert meist 15 Minuten, bei langsamem Internet bis zu einer Stunde. Danach antworte ich dir hier von selbst.";
 pub const SETUP_EN: &str = "The computer I work on is still being set up. This usually takes 15 minutes, up to an hour on slow internet. After that I answer you here by myself.";
+/// Whoever had to answer wrote nothing: the user hears that instead of silence.
+pub const NOBODY: &str = "Darauf hat gerade niemand von uns eine Antwort. Schreib es bitte noch einmal mit anderen Worten oder frag einen von uns mit @Name.";
+pub const NOBODY_EN: &str = "None of us has an answer to that right now. Please say it again in other words or ask one of us with @Name.";
 /// Every notice the server posts for a member, in both languages.
-pub const NOTICES: [&str; 10] = [
+pub const NOTICES: [&str; 12] = [
+    NOBODY,
+    NOBODY_EN,
     FAILED,
     LIMIT,
     INTERRUPTED,
@@ -65,23 +70,109 @@ pub fn silent(text: &str) -> bool {
     lines.next().is_some_and(word) || lines.next_back().is_some_and(word)
 }
 
-/// The user wants to hear every member, not only the one in charge.
+/// The answer of a turn that has to give one, without the word for silence below it. `None`: there
+/// is nothing else, or no such word.
+pub fn answer_above_silence(text: &str) -> Option<&str> {
+    let (answer, last) = text.trim().rsplit_once('\n')?;
+    let answer = answer.trim();
+    (silent(last) && !answer.is_empty() && !silent(answer)).then_some(answer)
+}
+
+/// Words behind "alle" or "jeder" that speak to the members: "jeder eine Idee", "alle kurz".
+const EACH_DOES: &[&str] = &[
+    "bitte",
+    "mal",
+    "kurz",
+    "nur",
+    "einzeln",
+    "jetzt",
+    "schon",
+    "noch",
+    "gerade",
+    "zusammen",
+    "eine",
+    "einen",
+    "ein",
+    "etwas",
+    "was",
+    "seine",
+    "seinen",
+    "sein",
+    "ihre",
+    "ihren",
+    "nennt",
+    "nennen",
+    "sagt",
+    "sagen",
+    "antwortet",
+    "antworten",
+    "schreibt",
+    "schreiben",
+    "macht",
+    "machen",
+    "gibt",
+    "geben",
+    "schickt",
+    "schicken",
+    "stellt",
+    "stellen",
+    "soll",
+    "sollen",
+    "darf",
+    "dürfen",
+    "kann",
+    "können",
+    "hat",
+    "haben",
+    "ist",
+    "sind",
+    "please",
+    "one",
+    "give",
+    "gives",
+    "say",
+    "write",
+    "name",
+];
+
+/// The user wants to hear every member, not only the one in charge: "alle" and "jeder" as the
+/// members spoken to ("ihr alle", "jeder von euch", "alle bitte"), not in front of a thing ("alle
+/// Termine", "jeden Tag") and not as somebody the work is for ("etwas für alle").
 pub fn asks_everyone(text: &str) -> bool {
     let text = text.to_lowercase();
-    text.split(|c: char| !c.is_alphanumeric()).any(|word| {
-        [
-            "alle",
-            "allen",
-            "jeder",
-            "jede",
-            "jeden",
-            "einigt",
-            "everyone",
-            "everybody",
-            "each",
-        ]
-        .contains(&word)
-    })
+    text.split(['.', '!', '?', ',', ':', ';', '\n'])
+        .any(|part| {
+            let words: Vec<&str> = part
+                .split(|c: char| !c.is_alphanumeric() && c != '@')
+                .filter(|word| !word.is_empty())
+                .collect();
+            words.iter().enumerate().any(|(i, word)| {
+                let at = |i: usize| words.get(i).copied().unwrap_or_default();
+                let before = i.checked_sub(1).map_or("", at);
+                let (next, after) = (at(i + 1), at(i + 2));
+                // "Für alle: …" speaks to them, "Koch etwas für alle" does not.
+                let not_them = words.len() > 2
+                    && [
+                        "für", "mit", "über", "bei", "sie", "die", "diese", "es", "wir", "uns",
+                        "for", "with", "about", "to", "them",
+                    ]
+                    .contains(&before);
+                // "Zeig mir alle", "Sind das alle?": things named before.
+                let things =
+                    ["mir", "das", "zeig", "zeige", "lösch", "lösche", "nimm"].contains(&before);
+                match *word {
+                    "@alle" | "@all" | "@everyone" | "einigt" => true,
+                    "everyone" | "everybody" => !not_them,
+                    "alle" | "allen" | "jeder" | "jede" | "jeden" | "jedem" | "each" => {
+                        ["ihr", "euch"].contains(&before)
+                            || ["von", "of"].contains(&next) && ["euch", "you"].contains(&after)
+                            || !not_them
+                                && (next.is_empty() && !things || EACH_DOES.contains(&next))
+                    }
+                    _ => false,
+                }
+            })
+        })
 }
 
 /// `@name` as a whole word, ignoring upper and lower case. Like the app (`core/mentions.js`), a
@@ -914,7 +1005,7 @@ pub fn prompt(
             "Die Nachricht geht an alle, aber nur Zuständige antworten. Entscheide zuerst mit der Jobliste: Passt der Job eines anderen besser zur neuesten Nachricht, ist deine ganze Antwort das eine Wort STILL, ohne `botctl say` und ohne jeden weiteren Satz. Du antwortest, wenn dein Job passt, ausdrücklich alle gefragt sind oder niemand klar zuständig ist (Grüße, Organisatorisches). Du koordinierst: Ist es ein Arbeitsauftrag, sag in einem Satz, dass du ihn aufteilst, und verteil nach der ersten Runde die Teile mit @Name."
         }
         Why::Close => {
-            "Alle sind fertig. Fass als Koordinator das Ergebnis kurz zusammen: was erledigt ist, wo es liegt, was offen ist. Fehlt noch ein Teil, gib ihn mit @Name weiter."
+            "Alle sind fertig. Fass als Koordinator das Ergebnis kurz zusammen: was erledigt ist, wo es liegt, was offen ist. Fehlt noch ein Teil, gib ihn mit @Name weiter. Nur wenn das ganze Ergebnis schon in einer einzigen Nachricht steht und du nichts ergänzen kannst, ist deine ganze Antwort das eine Wort STILL."
         }
         Why::Finish => {
             "Der Auftrag dieser Gruppe ist noch offen und niemand arbeitet gerade daran. Du hast ihn geplant: mach den nächsten Schritt oder beende ihn, wie unten steht. Gib Teile mit @Name weiter, wenn jemand anderes zuständig ist."
@@ -1256,6 +1347,46 @@ mod tests {
     #[test]
     fn a_message_for_every_member_is_seen() {
         assert!(asks_everyone("Hat jeder eine Idee? Alle bitte."));
+        for everyone in [
+            "Jeder von euch: nennt je ein Spiel.",
+            "Jeder: schreibt vier Rezepte.",
+            "Jeder nennt ein Spiel",
+            "Alle antworten kurz",
+            "Was meint ihr alle?",
+            "Ich will von euch allen einen Vorschlag",
+            "Ich brauche von jedem eine Idee, alle!",
+            "Könnt ihr bitte alle kurz sagen, was ihr macht?",
+            "Hallo an alle!",
+            "Für alle: stellt euch vor",
+            "@alle wie wird das Wetter?",
+            "Hat jeder schon gegessen?",
+            "Einigt euch auf einen Film",
+            "Each of you: one idea.",
+            "Two ideas each, please",
+            "Everyone say hi",
+            "What does everybody think?",
+        ] {
+            assert!(asks_everyone(everyone), "{everyone}");
+        }
+        for one in [
+            "Zeig mir alle Termine morgen",
+            "zeig mir alle termine morgen",
+            "Was steht jeden Tag an?",
+            "Erinnere mich jede Woche daran",
+            "Jeder Termin zählt",
+            "Lösch alle alten Mails",
+            "Lösch sie alle",
+            "Koch etwas für alle",
+            "Schreib eine Einladung for everyone",
+            "Sag allen Bescheid",
+            "List each file",
+            "Was kostet das? Alle Preise bitte.",
+            "Zeig mir alle",
+            "Lösch alle",
+            "Sind das alle?",
+        ] {
+            assert!(!asks_everyone(one), "{one}");
+        }
         assert!(!asks_everyone(
             "Wie geht ein runder Knopf? Das ist aber allerhand."
         ));
@@ -1292,6 +1423,23 @@ mod tests {
             "Hallo\nWelt\nmehr",
         ] {
             assert!(!silent(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn an_answer_above_the_word_for_silence_is_found() {
+        assert_eq!(
+            answer_above_silence("Um 9 Uhr.\nGleis 4.\n\n**STILL**\n"),
+            Some("Um 9 Uhr.\nGleis 4.")
+        );
+        for none in [
+            "STILL",
+            "STILL\nsorry",
+            "\nSTILL",
+            "STILL\nSTILL",
+            "Um 9 Uhr.",
+        ] {
+            assert_eq!(answer_above_silence(none), None, "{none:?}");
         }
     }
 

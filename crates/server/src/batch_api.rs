@@ -3,7 +3,7 @@
 
 use crate::approval_batch::{Action, BatchError, Files, NewBatch, NewItem};
 use crate::approvals::{self, Risk, RiskReason};
-use crate::db::Approval;
+use crate::db::{Approval, Report};
 use crate::error::ApiError;
 use crate::{
     AppState, BOTCTL_WAIT, Caller, DENIED, PENDING, Res, apply_answer, classify_call, mac,
@@ -476,6 +476,9 @@ pub(crate) async fn create(
             .db
             .create_batch(&new, &move |text| vault.on_card(text))
             .map_err(|error| batch_error(0, &error))?;
+        app.db
+            .set_approval_chat(created.approval_id, app.chat_of_run(&me).as_deref())
+            .report("save the chat of an approval");
         for old in &created.superseded {
             app.close_batch(*old);
         }

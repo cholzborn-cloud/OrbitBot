@@ -6,7 +6,10 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
 /// Columns added to old tables. Adding one that exists is skipped.
-const COLUMNS: [(&str, &str, &str); 1] = [("routines", "\"trigger\"", "TEXT")];
+const COLUMNS: [(&str, &str, &str); 2] = [
+    ("routines", "\"trigger\"", "TEXT"),
+    ("mail_events", "reply_to", "TEXT"),
+];
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS mail_triggers (
@@ -24,7 +27,7 @@ CREATE TABLE IF NOT EXISTS mail_events (
   message_key TEXT NOT NULL, thread_id TEXT, header_message_id TEXT,
   from_addr TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '',
   received_at INTEGER NOT NULL DEFAULT 0, quote TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL DEFAULT 'new',
-  message_id INTEGER, created_at INTEGER NOT NULL,
+  message_id INTEGER, created_at INTEGER NOT NULL, reply_to TEXT,
   UNIQUE(trigger_id, message_key));
 CREATE INDEX IF NOT EXISTS mail_events_age ON mail_events(trigger_id, created_at);
 ";
@@ -91,6 +94,8 @@ pub struct MailEvent {
     pub outcome: String,
     pub message_id: Option<i64>,
     pub created_at: i64,
+    /// The one address the sender wants answers at, when it is another one than `from_addr`.
+    pub reply_to: Option<String>,
 }
 
 impl MailEvent {
@@ -143,6 +148,7 @@ fn event_row(r: &Row) -> rusqlite::Result<MailEvent> {
         outcome: r.get("outcome")?,
         message_id: r.get("message_id")?,
         created_at: r.get("created_at")?,
+        reply_to: r.get("reply_to")?,
     })
 }
 
@@ -155,6 +161,7 @@ pub struct NewEvent<'a> {
     pub subject: &'a str,
     pub received_at: i64,
     pub quote: &'a str,
+    pub reply_to: Option<&'a str>,
 }
 
 impl Db {
@@ -303,6 +310,17 @@ impl Db {
         Ok(())
     }
 
+    /// Whether another routine already waits for the same lost mailbox.
+    pub fn mailbox_missed_elsewhere(&self, trigger: &MailTrigger) -> bool {
+        self.conn()
+            .query_row(
+                "SELECT COUNT(*) FROM mail_triggers WHERE account_id = ?1 AND id != ?2 AND status = 'error_auth'",
+                params![trigger.account_id, trigger.id],
+                |r| r.get::<_, i64>(0),
+            )
+            .is_ok_and(|others| others > 0)
+    }
+
     /// An account the user connected again replaces the lost one.
     /// The mailbox address goes with it: the loop guard and the routine label read it.
     pub fn set_mail_account(&self, id: i64, account_id: &str, email: &str) -> DbResult<()> {
@@ -338,8 +356,8 @@ impl Db {
     pub fn insert_mail_event(&self, trigger_id: i64, e: &NewEvent) -> DbResult<Option<i64>> {
         let c = self.conn();
         let rows = c.execute(
-            "INSERT INTO mail_events (trigger_id, message_key, thread_id, header_message_id, from_addr, subject, received_at, quote, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(trigger_id, message_key) DO NOTHING",
+            "INSERT INTO mail_events (trigger_id, message_key, thread_id, header_message_id, from_addr, subject, received_at, quote, created_at, reply_to)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(trigger_id, message_key) DO NOTHING",
             params![
                 trigger_id,
                 e.key,
@@ -349,7 +367,8 @@ impl Db {
                 e.subject,
                 e.received_at,
                 e.quote,
-                now()
+                now(),
+                e.reply_to
             ],
         )?;
         Ok((rows == 1).then(|| c.last_insert_rowid()))
@@ -451,6 +470,28 @@ impl Db {
             .unwrap_or(false)
     }
 
+    /// After a start: a mail that was recorded when the server ended, but whose run was not, is
+    /// forgotten, so the next poll reads it again.
+    pub fn forget_cut_mails(&self) -> DbResult<usize> {
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        // The run was saved and only its note is missing: the data of the run names the event.
+        tx.execute(
+            "UPDATE mail_events SET outcome = 'run', message_id = started.message
+             FROM (SELECT e.id AS event, m.id AS message FROM mail_events e
+                   JOIN mail_triggers t ON t.id = e.trigger_id
+                   JOIN routine_runs r ON r.routine_id = t.routine_id AND r.trigger = 'mail'
+                   JOIN messages m ON m.id = r.message_id
+                   WHERE e.outcome = 'new'
+                     AND instr(m.text, char(10) || '  \"eventId\": ' || e.id || ',') > 0) AS started
+             WHERE mail_events.id = started.event",
+            [],
+        )?;
+        let cut = tx.execute("DELETE FROM mail_events WHERE outcome = 'new'", [])?;
+        tx.commit()?;
+        Ok(cut)
+    }
+
     /// Mail events older than `before` (ms) go. Not those a poll reads again (from the cursor on):
     /// in a quiet mailbox the newest mail would look new after 30 days and run once more.
     pub fn prune_mail_events(&self, before: i64) -> DbResult<usize> {
@@ -493,6 +534,7 @@ pub mod tests {
             subject: "Hallo",
             received_at: 5,
             quote: "Hallo Welt",
+            reply_to: None,
         }
     }
 
@@ -544,6 +586,40 @@ pub mod tests {
                 .is_some()
         );
         assert_eq!(app.db.mail_events(&r.id, 10).len(), 2);
+    }
+
+    /// The server ended between "mail recorded" and "run started": the mail was never handled.
+    #[test]
+    fn a_mail_without_its_run_is_read_again_after_a_start() {
+        let app = crate::runner::test_app();
+        let r = routine(&app);
+        app.hold_drain(&r.bot_id);
+        app.db.save_mail_trigger(&r.id, &trigger()).unwrap();
+        let t = app.db.mail_trigger(&r.id).unwrap();
+        let add = |key: &str| {
+            app.db
+                .insert_mail_event(t.id, &event(key))
+                .unwrap()
+                .unwrap()
+        };
+        add("cut");
+        // Here the run was started and only its note is missing: it must not run twice.
+        let started = add("started");
+        let data =
+            serde_json::to_string_pretty(&json!({"body": "x", "eventId": started, "from": "a"}));
+        let run = crate::cron::fire(&app, &r, "mail", Some(&data.unwrap())).unwrap();
+        let skipped = add("skipped");
+        app.db.set_mail_outcome(skipped, "filtered", None).unwrap();
+        assert_eq!(app.db.forget_cut_mails().unwrap(), 1);
+        assert!(!app.db.mail_event_known(t.id, "cut"));
+        assert!(
+            app.db.mail_event_known(t.id, "started") && app.db.mail_event_known(t.id, "skipped")
+        );
+        assert_eq!(
+            app.db.mail_event_of_message(run.unwrap()).unwrap().outcome,
+            "run"
+        );
+        assert_eq!(app.db.forget_cut_mails().unwrap(), 0);
     }
 
     #[test]

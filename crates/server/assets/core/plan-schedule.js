@@ -144,7 +144,7 @@ const UNSUPPORTED = [
   'jährlich|jedes jahr|alle jahre|yearly|annually|every year|each year',
   'stündlich|jede stunde|jede minute|hourly|every hour|every minute',
   `(?:alle|every)\\s+(?!(?:eine?|one)\\s)(?:${NUMBER}|paar|few|couple of)\\s+(?:minuten|stunden|tage|wochen|monate|minutes|hours|days|weeks|months)`,
-  `(?:jede[nsr]?|every|each)\\s+(?:\\d+\\.|zweite[nsr]?|dritte[nsr]?|vierte[nsr]?|erste[nsr]?|letzte[nsr]?|other|second|third|first|last|\\d+(?:nd|rd))\\s+(?:${ANY_DAY}|tag|woche|monat|day|week)`,
+  `(?:jede[nsr]?|every|each)\\s+(?:\\d+\\.|zweite[nsr]?|dritte[nsr]?|vierte[nsr]?|erste[nsr]?|letzte[nsr]?|other|second|third|first|last|\\d+(?:nd|rd))\\s+(?:${ANY_DAY}|tag|woche|wochenende|monat|day|week|weekend)`,
   `(?:zweimal|dreimal|mehrmals|twice|\\d+\\s*mal|\\d+x|three times)\\s+(?:am|pro|die|in der|im|a|per|every)\\s+(?:tag|woche|monat|jahr|day|week|month|year)`,
   'alle zwei wochen|zweiwöchentlich|vierzehntägig|biweekly|fortnightly|quartalsweise|vierteljährlich|quarterly|halbjährlich',
 ];
@@ -185,20 +185,26 @@ export function planSchedule(message, base, now = new Date()) {
   if (has(message, 'UTC|GMT|EST|EDT|PST|PDT|CST|CDT|JST')) choice.time = '';
   choice.onceTime = choice.time;
   const repeat = freq => Object.assign(choice, { kind: 'repeat', freq });
-  const open = () => Object.assign(choice, { kind: 'once', date: '' });
+  // `unfit`: the words ask for a repetition the form has no field for, so it says that it cannot (routines.js).
+  const open = (unfit = false) => Object.assign(choice, { kind: 'once', date: '' }, unfit && { unfit });
   const once = date => Object.assign(choice, { kind: 'once', date: dateValue(date) });
 
-  if (UNSUPPORTED.some(source => has(message, source))) return open();
+  if (UNSUPPORTED.some(source => has(message, source))) return open(true);
   const workdays = 'montags? bis freitags?|(?:from )?monday (?:to|through|until) friday';
   const rest = message.replace(words(workdays), ' ');
   const repeats = has(message, `täglich|wöchentlich|monatlich|werktags|daily|weekly|monthly|jede[nsr]?|every|each|${DAYS.slice(1, 6).join('s|')}s|samstags|saturdays`);
-  if (repeats && LIMITED.some(source => has(rest, source))) return open();
+  if (repeats && LIMITED.some(source => has(rest, source))) return open(true);
+  if (has(message, '(?:jedes|every|each) (?:wochenende|weekend)')) {
+    // "Werktags um 8 Uhr und jedes Wochenende um 10 Uhr" are two routines.
+    if (weeklyDays(message) || has(message, `täglich|daily|werktags|wochentags|an werktagen|weekdays|(?:jeden|every|each) (?:werktag|weekday|tag|day)|${workdays}`)) return open(true);
+    return Object.assign(repeat('weekly'), { days: [6, 0] });
+  }
   if (has(message, `werktags|wochentags|an werktagen|jeden werktag|weekdays|every weekday|${workdays}`)) return repeat('weekdays');
   const monthly = has(message, 'monatlich|jeden monat|jedes monats|jeden monats|im monat|pro monat|monthly|every month|each month|of the month|(?:once )?(?:a|per) month')
     || has(message, '(?:jeden|every|each)\\s+\\d{1,2}(?:\\.|st|nd|rd|th)');
   if (monthly) {
     const day = monthDay(message);
-    return day ? Object.assign(repeat('monthly'), { day }) : open();
+    return day ? Object.assign(repeat('monthly'), { day }) : open(true);
   }
   const days = weeklyDays(message);
   if (days) return Object.assign(repeat('weekly'), { days });
@@ -215,7 +221,10 @@ export function planSchedule(message, base, now = new Date()) {
   const dates = datesIn(message, now);
   if (dates.length) {
     const values = new Set(dates.map(date => date && dateValue(date)));
-    return values.size === 1 && dates[0] ? once(dates[0]) : open();
+    if (values.size !== 1 || !dates[0]) return open();
+    // "Heute um 12 Uhr nachts" is the midnight to come, not the one that is over.
+    const tonight = /^00:/.test(choice.onceTime) && dateValue(dates[0]) === dateValue(now);
+    return once(tonight ? inDays(now, 1) : dates[0]);
   }
   if (VAGUE.some(source => has(message, source))) return open();
   return choice; // only a time, or nothing: the form's daily default
