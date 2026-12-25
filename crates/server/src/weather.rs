@@ -492,12 +492,17 @@ pub fn open_meteo_block(city: &str, body: &Value, days: usize) -> Option<Value> 
 /// The day a user asked about ("morgen", "übermorgen", "am Freitag", "tomorrow") as an index into
 /// the card's `days` (0 = today or no day named). Only used when the Orbi forgot `--day`.
 pub fn focus_from_request(request: &str, days: &[Value]) -> usize {
-    let lower = request.to_lowercase();
+    // "Morgen-Überblick" is a name, not a day.
+    let lower = request.to_lowercase().replace("morgen-", " ");
     let words: Vec<&str> = lower
         .split(|c: char| !c.is_alphabetic())
         .filter(|w| !w.is_empty())
         .collect();
     let has = |word: &str| words.contains(&word);
+    // Today and another day ("Termine heute und morgen, das Wetter"): the card leads with today.
+    if has("heute") || has("heut") || has("today") {
+        return 0;
+    }
     // "morgen" is the day word, unless it is the morning: "heute Morgen", "am Morgen", "Guten Morgen".
     let morgen_day = words.iter().enumerate().any(|(i, w)| {
         *w == "morgen"
@@ -571,6 +576,9 @@ mod tests {
         assert_eq!(focus("Wetter morgen früh"), 1);
         assert_eq!(focus("weather tomorrow"), 1);
         assert_eq!(focus("Wetter am Montag"), 0);
+        // A morning overview led with tomorrow (2026-12-25).
+        assert_eq!(focus("Morgen-Überblick: Aufgaben, das Wetter in Köln"), 0);
+        assert_eq!(focus("Termine heute (und morgen kurz), das Wetter"), 0);
     }
 
     fn bright_fixture() -> (Value, Value) {

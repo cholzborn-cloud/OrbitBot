@@ -11,13 +11,53 @@ use std::sync::Arc;
 /// Asks a run that has to report for the result it did not send, once.
 pub const MUST: &str = "routineMust";
 const MUST_REPORT: &str = "Der Lauf dieser Routine ist fertig, im Chat ist aber nichts angekommen. Diese Routine meldet sich immer: Schick das Ergebnis jetzt mit `botctl say --final \"<Text>\"`. Gab es nichts Neues, sagst du genau das in einem kurzen Satz. Schweigen gilt hier nicht. Mach nichts noch einmal, was schon erledigt ist.";
-/// Asks a run that gave up without reaching for the Mac or an app to really try, once.
+/// Asks a run that left something out to really try, once.
 const TRY: &str = "routineTry";
-const TRY_FIRST: &str = "Du hast gemeldet, dass etwas nicht abrufbar war. Was in früheren Läufen nicht ging, zählt nicht. Falls du es in diesem Lauf nicht wirklich versucht hast, hol es jetzt nach, jeden fehlenden Teil einzeln, mit deinen Plugins, `botctl mac` oder dem Browser, und schick das ganze Ergebnis mit `botctl say --final`. Hast du alles versucht, antworte nur STILL. Mach nichts noch einmal, was schon erledigt ist.";
-/// The same for a run that did not even say that the calendar or the mails are missing.
-const LOOK_FIRST: &str = "Zum Auftrag dieser Routine gehören Termine oder Mails. In diesem Lauf hast du aber weder `botctl mac` noch ein Plugin benutzt. Falls du sie nicht wirklich gelesen hast, hol das jetzt nach, prüf jeden anderen Teil des Auftrags, der noch fehlt, und schick das ganze Ergebnis mit `botctl say --final`. Fehlt nichts, antworte nur STILL. Mach nichts noch einmal, was schon erledigt ist.";
+const TRY_NOW: &str = "Was in früheren Läufen nicht ging, zählt nicht. Falls du es in diesem Lauf nicht wirklich versucht hast, hol es jetzt nach, jeden fehlenden Teil einzeln, mit deinen Plugins, `botctl mac` oder dem Browser, und schick das ganze Ergebnis mit `botctl say --final`. Schreib nur, was du in diesem Lauf wirklich gelesen oder gezeigt hast. Stimmt das Ergebnis schon und hast du alles versucht, antworte nur STILL. Mach nichts noch einmal, was schon erledigt ist.";
 
-/// Whether this turn is the one that `TRY_FIRST` or `LOOK_FIRST` asks for.
+/// More words of an overview for a part it did not get. Not every failure: "Der Versand ist
+/// fehlgeschlagen" is the news of a mail.
+fn says_unread(text: &str) -> bool {
+    let text = text.to_lowercase();
+    [
+        "konnte ich",
+        "ich konnte",
+        "nicht lesen",
+        "nicht erreichbar",
+        "nicht verfügbar",
+        "i couldn't",
+        "i could not",
+        "unable to",
+        "not reachable",
+        "not available",
+    ]
+    .iter()
+    .any(|words| text.contains(words))
+}
+
+/// What to ask a run whose result was `text`: what the server saw it leave out. `acts`: what it used
+/// (`Run::acts`). On 2026-12-25 a small model wrote "Die Wetterkarte ist da" without showing one, and
+/// that nothing could be read without a look.
+fn left_out(order: &str, text: &str, acts: &[&str]) -> Option<String> {
+    let did = |act: &str| acts.contains(&act);
+    let reached = did("mac") || did("plugin");
+    // An overview has several parts: having opened one app says nothing about the others.
+    let overview = crate::prompt::reads_calendar_or_mail(order);
+    let mut seen = Vec::new();
+    if gave_up(text) && !reached || overview && (gave_up(text) || says_unread(text)) {
+        seen.push("Du hast gemeldet, dass etwas nicht abrufbar war.");
+    } else if overview && !reached {
+        seen.push("Zum Auftrag dieser Routine gehören Termine oder Mails, in diesem Lauf hast du aber weder `botctl mac` noch ein Plugin benutzt.");
+    }
+    let lower = text.to_lowercase();
+    let told = ["°", "grad", "degrees"].iter().any(|w| lower.contains(w));
+    if overview && crate::prompt::wants_weather(order) && !did("show") && !told {
+        seen.push("Zum Auftrag gehört das Wetter, in diesem Lauf hast du aber keine Wetterkarte gezeigt (`botctl show`).");
+    }
+    (!seen.is_empty()).then(|| format!("{} {TRY_NOW}", seen.join(" ")))
+}
+
+/// Whether this turn is the one that `left_out` asks for.
 pub fn only_tries(msg: &Message) -> bool {
     msg.card.as_ref().is_some_and(|c| c[TRY] == true)
 }
@@ -181,27 +221,16 @@ pub fn ended(
         return Ending::Done;
     }
     if app.db.shown_after(&msg.bot_id, after, root.id, started_at) {
-        let refused = || {
-            let written = app.db.written_in_run(&msg.bot_id, root.id, after);
-            written.last().is_some_and(|m| gave_up(&m.text))
-        };
-        // A card (the weather) says nothing about the parts that are missing.
-        let reached = acts.iter().any(|act| matches!(*act, "mac" | "plugin"));
         let own = msg.role == "routine"
             && !app.after_broken_look(msg)
             && !app.waits_for_user(&msg.bot_id);
-        // An overview has several parts: having opened one app says nothing about the others.
-        let overview =
-            crate::prompt::reads_calendar_or_mail(crate::cron::without_webhook_data(&msg.text).0);
-        let ask = if (overview || !reached) && refused() {
-            Some(TRY_FIRST)
-        } else if overview && !reached {
-            Some(LOOK_FIRST)
-        } else {
-            None
-        };
-        if let Some(ask) = ask.filter(|_| own)
-            && ask_again(app, msg, &root, TRY, ask)
+        let ask = own.then(|| {
+            let written = app.db.written_in_run(&msg.bot_id, root.id, after);
+            let order = crate::cron::without_webhook_data(&msg.text).0;
+            left_out(order, &written.last()?.text, acts)
+        });
+        if let Some(ask) = ask.flatten()
+            && ask_again(app, msg, &root, TRY, &ask)
         {
             return Ending::AskedAgain;
         }
@@ -341,5 +370,42 @@ mod tests {
         ] {
             assert_eq!(failure_beside_silence(text).as_deref(), kept, "{text}");
         }
+    }
+
+    const ORDER: &str = "Morgen-Überblick: Fass zusammen: Termine heute (und morgen kurz) aus meinem Kalender, wichtige neue Mails, offene Aufgaben, das Wetter in Köln.";
+
+    /// The words of real runs of 2026-12-25.
+    #[test]
+    fn an_overview_that_left_a_part_out_is_told_which() {
+        let ask = |text: &str, acts: &[&str]| left_out(ORDER, text, acts).unwrap_or_default();
+        let card = "keine Wetterkarte gezeigt";
+        let missing = "nicht abrufbar war";
+        let unread = "weder `botctl mac` noch ein Plugin";
+
+        let one = "Für Köln ist die Wetterkarte da. Outlook lieferte keine brauchbaren Termine für heute oder morgen. Neue wichtige Mails und offene Aufgaben konnte ich hier nicht abrufen; offene Punkte sind daher unklar.";
+        let two = "Für Köln ist die Wetterkarte da. Outlooks Kalenderabruf lieferte keine passenden Termine. Aufgaben konnte ich wegen fehlender Aufgabenlisten-ID nicht lesen; Mebis ist nicht erreichbar.";
+        for text in [one, two] {
+            assert!(ask(text, &["plugin"]).contains(card), "{text}");
+            assert!(ask(text, &["plugin"]).contains(missing), "{text}");
+            assert!(!ask(text, &["plugin", "show"]).contains(card), "{text}");
+        }
+        let three = ask("Für Köln ist die aktuelle Wetterkarte da.", &["show"]);
+        assert!(three.contains(unread) && !three.contains(card), "{three}");
+    }
+
+    #[test]
+    fn a_whole_result_and_other_routines_are_not_asked() {
+        for whole in [
+            "Heute um 9 Uhr Zahnarzt, zwei neue Mails, 4 bis 7 °C.",
+            "**Mails:** Ein Versand ist fehlgeschlagen, bei Vinted kannst du ein Problem melden. Heute 8 °C.",
+        ] {
+            assert_eq!(left_out(ORDER, whole, &["plugin"]), None, "{whole}");
+        }
+        for text in ["Heute 12 Grad.", "Die Seite war nicht erreichbar."] {
+            assert_eq!(left_out("Schau nach dem Preis", text, &[]), None);
+        }
+        let refused = "Den Preis konnte ich nicht abrufen.";
+        assert!(left_out("Schau nach dem Preis", refused, &[]).is_some());
+        assert_eq!(left_out("Schau nach dem Preis", refused, &["plugin"]), None);
     }
 }

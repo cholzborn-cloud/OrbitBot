@@ -1958,6 +1958,11 @@ pub fn reads_calendar_or_mail(text: &str) -> bool {
     .any(|p| folded.contains(p))
 }
 
+/// Whether an order asks for the weather.
+pub fn wants_weather(text: &str) -> bool {
+    card_wishes(text).cards.contains(&"weather")
+}
+
 /// The order once more, behind the modules that came with it: a small model did the one thing the
 /// module describes and ended (a morning overview that was only the weather, 2026-12-25).
 pub fn order_again(order: &str) -> String {
