@@ -4251,6 +4251,23 @@ impl App {
                 continue;
             }
 
+            // The user wrote and hears only the word for silence: asked once more, in the same session.
+            let mute = msg.role == "user"
+                && !shown
+                && !job_checked
+                && errors.is_empty()
+                && abort_rx.borrow().is_none()
+                && last_text
+                    .as_ref()
+                    .is_some_and(|t| crate::group::silence_for_the_user(msg, t));
+            if mute && let Some(session) = self.db.bot(&id).and_then(|b| b.session_id) {
+                bot.session_id = Some(session);
+                job_checked = true;
+                prompt = crate::group::ANSWER_THE_USER.to_string();
+                attempt += 1;
+                continue;
+            }
+
             // An expired or missing login: say so in plain German and mark the program, so
             // Settings → Arbeitsumgebung offers a new sign-in.
             // What the chat says follows the raw texts; the raw texts go into the work log.
@@ -4403,11 +4420,17 @@ impl App {
                     if let Some(t) = last_text
                         .as_ref()
                         .map(|t| match crate::group::answer_above_silence(t) {
-                            Some(answer) if must_answer(msg) => answer.to_string(),
+                            Some(answer)
+                                if must_answer(msg)
+                                    || !group_turn && !msg.text.contains(crate::group::SILENT) =>
+                            {
+                                answer.to_string()
+                            }
                             _ => t.clone(),
                         })
                         .filter(|t| !chat_run::non_answer(t))
                         .filter(|t| !group_turn || !crate::group::silent(t))
+                        .filter(|t| !crate::group::silence_for_the_user(msg, t))
                         .filter(|t| !may_be_silent(msg) || !nothing_to_say(t))
                         .filter(|t| !(shown && self.only_says_it_is_handed_on(&id, t)))
                         .or_else(|| self.owed_text(msg).filter(|_| !shown))
@@ -5376,6 +5399,12 @@ impl App {
                 })
                 || crate::group::silent(text) && self.routine_behind(&self.root_of(&m)).is_some()
         })
+    }
+
+    /// `botctl say` answers the user's own message only with the word for silence.
+    pub fn silences_the_user(&self, bot_id: &str, text: &str) -> bool {
+        let turn = self.db.message(self.with_run(bot_id, |run| run.turn));
+        turn.is_some_and(|turn| crate::group::silence_for_the_user(&turn, text))
     }
 
     /// Whether a notice of this kind may go into the chat now: the first one does, the same

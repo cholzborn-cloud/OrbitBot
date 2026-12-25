@@ -149,6 +149,7 @@ OrbitBot gives you a team of AI assistants, the Orbis. Each has its own chat, me
 - A jump to a search hit or a quote no longer says "That message is gone" when the connection is slow or was just rebuilt, and "Load older messages" no longer comes to nothing then
 - A chat chosen in the search or with ⌘1 to ⌘9 comes to the front of the open settings, a new Orbi, group or routine started there too, and Escape closes the search over them first
 - The settings follow what another window changed while the connection was down
+- An Orbi no longer answers your own message with the bare word "STILL", which it only uses inside when a routine has nothing to report: it is asked once more and answers in its own words
 - A click in the list of routines counts while an Orbi works, and the list no longer blinks when the connection comes back
 - The pay card says that a card has expired or that a saved card or address is gone, instead of "The card details are not right"
 - German screens show the server's own clear sentence again where it has one: a program that is not installed, an account key in the place of an API key, no room for dictation

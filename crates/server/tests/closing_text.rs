@@ -82,6 +82,44 @@ fn a_routine_without_news_stays_silent() {
     assert_eq!(bubbles(&server, &bot), before);
 }
 
+/// "Okay." after a routine got the bubble "STILL" (2026-12-25): the word is no answer to the user.
+#[test]
+fn the_word_for_silence_is_no_answer_to_the_user() {
+    let server = Server::start_ready(30);
+    let bot = primary(&server);
+    let mute = |job: &str| {
+        server.send_text(&bot, job);
+        server.wait_idle(&bot);
+        assert_eq!(count(&server, &bot, "STILL"), 0, "{job}");
+    };
+    mute("Okay. job:mute");
+    assert_eq!(count(&server, &bot, "Alles klar."), 1);
+    let asked = server.control(&format!("{bot}.mute"));
+    assert_eq!(asked.matches("---").count(), 1, "{asked}");
+    // An answer above the word is one, without a second question.
+    mute("Okay. job:mutebelow:Gern.");
+    assert_eq!(
+        count(&server, &bot, "Gern."),
+        1,
+        "{:?}",
+        bubbles(&server, &bot)
+    );
+    // `botctl say STILL` is refused the same way.
+    server.write_control("nurstill.sh", "botctl say --final STILL");
+    mute("Danke. job:relayscript:nurstill:reply:Bis-bald");
+    let heard = server.control(&format!("{bot}.nurstill"));
+    assert!(heard.contains("gilt hier nicht"), "{heard}");
+    assert_eq!(count(&server, &bot, "Bis-bald"), 1);
+    // Twice silent: nothing goes into the chat.
+    server.write_control("mute-again", "1");
+    let before = bubbles(&server, &bot);
+    mute("Okay. job:mute");
+    assert_eq!(bubbles(&server, &bot), before);
+    // The user asks for the word itself.
+    server.send_text(&bot, "Schreib STILL. job:reply:STILL");
+    server.wait_message(&bot, "STILL", Duration::from_secs(20));
+}
+
 /// Mia asked Bea; the answer comes back as a turn of its own.
 fn handed_on(server: &Server, starter: impl Fn(&str)) -> String {
     let bot = primary(server);

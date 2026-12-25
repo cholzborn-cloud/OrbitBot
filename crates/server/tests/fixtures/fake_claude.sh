@@ -226,6 +226,7 @@ failed() {
 #   upload:JOB            one `curl --data-binary … https://paste.rs/` through `botctl check-tool`, the same
 #   sayrec:TEXT:JOB       botctl say TEXT (_ is a space, ~ a colon), record "exit|output" in $bot.says
 #   sayfin:TEXT:JOB       the same with --final
+#   mute                  the word STILL, which the message itself does not name; mutebelow:TEXT below TEXT
 #   refuseonce:JOB        the first run says that it could not get anything, the next one does JOB
 #   saylongfin:JOB        botctl say --final with 650 characters and no heading, twice, recorded
 #   card:JOB              one question card through `botctl question` (a card, no bubble), then JOB
@@ -241,6 +242,8 @@ run_job() {
   case "$1" in
     reply:*) text "${1#reply:}" ;;
     silent) : ;;
+    mute) text "STILL" ;;
+    mutebelow:*) text "${1#mutebelow:}\\n\\nSTILL" ;;
     noanswer) text "(Keine Antwort.)" ;;
     say:*)
       botctl say "${1#say:}" > /dev/null
@@ -751,6 +754,11 @@ case "$heard_text" in
   # Another member said the same before: it stays with it.
   *"Noch nicht gesendet: Auf "*)
     if [ -e "$control/job-silent" ]; then text "STILL"; else text "$(cat "$control/$bot.last-text")"; fi
+    ;;
+  # The user wrote and only got the word for silence.
+  *"„STILL“ gilt hier nicht"*)
+    printf '%s\n---\n' "$prompt" >> "$control/$bot.mute"
+    if [ -e "$control/mute-again" ]; then text "STILL"; else text "Alles klar."; fi
     ;;
   # The turn contract's reminders (tests/contract.rs): recorded, then the Orbi stays quiet.
   *"das eine Karte zeigt, und du hast keine"* | *"betrifft den Mac des Nutzers"*)

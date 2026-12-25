@@ -6165,6 +6165,13 @@ async fn say(
             json!({ "ok": true, "sent": false, "message": SAY_SILENT }),
         ));
     }
+    if files.is_empty() && app.silences_the_user(&me, &text) {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "answer_the_user",
+            group::ANSWER_THE_USER,
+        ));
+    }
     if files.is_empty() && app.says_only_broken_look(&me, &text) {
         return Ok(Json(
             json!({ "ok": true, "sent": false, "message": routine::broken::SAY_LEFT_OUT }),

@@ -78,6 +78,19 @@ pub fn answer_above_silence(text: &str) -> Option<&str> {
     (silent(last) && !answer.is_empty() && !silent(answer)).then_some(answer)
 }
 
+/// Whether `text` answers the user's own message in the direct chat only with the word for silence.
+/// Models know it from routines and check-ins of the same conversation (2026-12-25: "Okay." got
+/// the bubble "STILL"). Not when the user wrote the word: then it may be the answer.
+pub fn silence_for_the_user(msg: &crate::db::Message, text: &str) -> bool {
+    matches!(msg.role.as_str(), "user" | "wake")
+        && !msg.text.contains(SILENT)
+        && silent(text)
+        && answer_above_silence(text).is_none()
+}
+
+/// What the Orbi hears then, once per turn and for every `botctl say`.
+pub const ANSWER_THE_USER: &str = "Nicht gesendet: Der Nutzer hat dir gerade selbst geschrieben, „STILL“ gilt hier nicht. Antworte ihm jetzt in deinen Worten. Bei einem Dank oder „Okay“ reicht ein kurzer Satz.";
+
 /// Words behind "alle" or "jeder" that speak to the members: "jeder eine Idee", "alle kurz".
 const EACH_DOES: &[&str] = &[
     "bitte",
