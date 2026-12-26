@@ -21,6 +21,7 @@ The first public version. What OrbitBot is and what came with 0.5.12 is in the n
 - The figures of the Orbis stand in the middle of their circles, pills and cards everywhere
 - An Orbi no longer answers your own message with the word that is only meant for a routine without news
 - A morning overview says which part it left out
+- Adding a folder to a message says how many files were left out, and why
 
 ## [0.5.12] - 2026-12-25
 

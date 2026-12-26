@@ -4,7 +4,7 @@
 import { hasNative, nativeInvoke, toast } from './app.js';
 import { confirmDialog, esc, modal } from './ui.js';
 import { t } from './i18n.js';
-import { notesList } from './whats-new.js';
+import { notesList, RELEASE } from './whats-new.js';
 
 const CALM_MS = 60_000, BUSY_MS = 1000;
 let known = null; // { state, version, percent, notes, error }
@@ -22,14 +22,15 @@ function learn(next) {
   for (const listener of listeners) listener(known);
 }
 
+/** Learns what the app answered; true once when it had to put the version from before back. */
+function learnStatus({ cameBack, ...state }) { learn(state); return !!cameBack; }
+
 async function read() {
   clearTimeout(timer);
   let status = null;
   try { status = await nativeInvoke('app_update_status'); } catch { /* an older app does not know the command */ }
   if (status?.state) {
-    const { cameBack, ...state } = status;
-    learn(state);
-    if (cameBack) sayFailed(t('Du nutzt weiter die Version von vorher, es ist nichts verloren. Versuch es später nochmal.', 'You keep using the version from before, nothing is lost. Please try again later.'));
+    if (learnStatus(status)) sayFailed(t('Du nutzt weiter die Version von vorher, es ist nichts verloren. Versuch es später nochmal.', 'You keep using the version from before, nothing is lost. Please try again later.'));
   } else if (!known) return; // else only the connection is gone for a moment: keep what is known and ask again
   clearTimeout(timer);
   timer = setTimeout(read, looking || ['downloading', 'preparing'].includes(status?.state) ? BUSY_MS : CALM_MS);
@@ -44,19 +45,21 @@ export function startAppUpdates() {
   window.addEventListener('orbit:check-updates', () => lookForUpdate(true)); // the menu of the Mac app
 }
 
-/** Looks now. `tell` says how it went; in the settings the row says it. Returns whether the look worked. */
+/** Looks now. `tell` answers in a window (the menu of the Mac app); in the settings the row says it. Returns whether the look worked. */
 export async function lookForUpdate(tell = false) {
   if (looking) return false;
   looking = true;
   for (const listener of listeners) listener(known);
-  if (tell) toast(t('Suche nach Updates …', 'Looking for updates …'));
   read(); // a found version loads at once: show how far it is
   try {
-    learn(await nativeInvoke('app_update_check'));
+    learnStatus(await nativeInvoke('app_update_check'));
     if (tell) {
       if (known?.state === 'error') toast(known.error, true);
       else if (known?.state === 'ready' || known?.state === 'move') openUpdate();
-      else if (known?.state === 'none') toast(t('OrbitBot ist auf dem neuesten Stand.', 'OrbitBot is up to date.'));
+      else if (known?.state === 'none') modal({
+        title: t('OrbitBot ist auf dem neuesten Stand', 'OrbitBot is up to date'), text: t(`Du nutzt Version ${RELEASE.version}.`, `You are using version ${RELEASE.version}.`),
+        foot: '<button type="button" class="btn primary" data-close>OK</button>', start: '.dialog-footer [data-close]',
+      });
     }
     return true;
   } catch (error) {

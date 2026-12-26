@@ -2373,7 +2373,7 @@ async function addFolder(folder, cur = current()) {
   const checked = prepareFolder(folder);
   if (checked.error) return toast(checked.error, true);
   const left = checked.skipped + checked.tooBig;
-  if (left) toast(t(`${left} ${left === 1 ? 'Eintrag wurde' : 'Einträge wurden'} nicht mitgeschickt (Dateien oder ganze Ordner: versteckt, ein Build-Ordner, nicht lesbar oder über 25 MB).`, `${left} ${left === 1 ? 'item was' : 'items were'} not sent (files or whole folders: hidden, a build folder, not readable or over 25 MB).`));
+  if (left) toast(t(`${left} ${left === 1 ? 'Eintrag wurde' : 'Einträge wurden'} nicht mitgeschickt (Dateien oder ganze Ordner: versteckt, ein Build-Ordner, nicht lesbar oder über 25 MB).`, `${left} ${left === 1 ? 'item was' : 'items were'} not sent (files or whole folders: hidden, a build folder, not readable or over 25 MB).`), true);
   attachments.set(cur.key, list);
   const controller = new AbortController(), { signal } = controller;
   const item = { localId: crypto.randomUUID(), name: folder.name, mediaType: FOLDER_TYPE, size: checked.size, files: checked.entries.length, uploading: true, controller, owner };

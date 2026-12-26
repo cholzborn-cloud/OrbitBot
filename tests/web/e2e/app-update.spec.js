@@ -130,3 +130,16 @@ test('an app from before 0.5.13 shows nothing of it', async ({ page }) => {
   await expect(page.getByText('Beim Anmelden öffnen')).toBeVisible();
   await expect(page.locator('.st-update')).toHaveCount(0);
 });
+
+test('"Nach Updates suchen" in the menu of the app always gets an answer', async ({ page }) => {
+  await start(page, { state: 'none' });
+  await page.evaluate(() => { dispatchEvent(new CustomEvent('orbit:check-updates')); });
+  const answer = page.getByRole('dialog', { name: 'OrbitBot ist auf dem neuesten Stand' });
+  await expect(answer).toContainText(/Du nutzt Version \d+\.\d+\.\d+\./);
+  await motionDone(page);
+  await shot(page, 'update-aktuell');
+  await answer.getByRole('button', { name: 'OK' }).click();
+  await expect(answer).toBeHidden();
+  await page.evaluate(status => { window.update = status; dispatchEvent(new CustomEvent('orbit:check-updates')); }, ready);
+  await expect(page.getByRole('alertdialog', { name: 'Update bereit' })).toBeVisible();
+});
