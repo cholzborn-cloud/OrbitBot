@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { openPanel, pasteText } from './helpers.js';
+import { openRoutines, pasteText } from './helpers.js';
 
 // Nutzertest step 8: a field with maxlength never cuts text without a word (core/ui.js limitNote). Here the fields that
 // already have their own hint or error line: the note stands beside that line, and neither takes the other's text.
@@ -20,10 +20,11 @@ test('routine editor: a pasted text past 10,000 characters shows the note, and t
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const bot = (await (await page.request.get('/api/bots')).json())[0];
   for (const routine of await (await page.request.get(`/api/bots/${bot.id}/routines`)).json()) await page.request.delete(`/api/routines/${routine.id}`);
-  await openPanel(page);
-  await page.locator('#rtView [data-new]').click();
-  await page.locator('#rtMessage').fill('Zähne putzen um 8 Uhr.');
-  await page.locator('#rtPreview').click();
+  const made = await (await page.request.post(`/api/bots/${bot.id}/routines`, { data: { name: 'Zähne', instruction: 'Zähne putzen.', cron: '0 8 * * *' } })).json();
+  await openRoutines(page);
+  const row = page.locator(`#rtAll [data-routine="${made.id}"]`);
+  await row.locator('.rt-row-text').click();
+  await row.getByRole('button', { name: 'Ändern' }).click();
   const what = page.locator('#rtWhat'), field = page.locator('#rtWhatField');
   await what.clear();
   await page.locator('#rtSave').click();
@@ -40,6 +41,7 @@ test('routine editor: a pasted text past 10,000 characters shows the note, and t
   await expect(field).not.toHaveClass(/\berror\b/);
   await page.screenshot({ path: test.info().outputPath('routine-what-limit.png') });
   await page.keyboard.press('Escape');
+  await page.request.delete(`/api/routines/${made.id}`);
 });
 
 // The kind rows the vault tests start from show on an empty vault only; earlier files leave entries on the shared server.
@@ -61,7 +63,7 @@ test('vault: a label past 100 characters shows the note; the hint stays, and a t
   await expect(note).toHaveText(NOTE(100));
   await expect(hint).toHaveText(hintText);
   await page.locator('#vault [data-vf]').first().fill('Etwas Geheimes');
-  await page.locator('#vault').getByRole('button', { name: 'Speichern' }).click();
+  await page.locator('#vault').getByRole('button', { name: 'Speichern', exact: true }).click(); // the kind's picker also says "speichern"
   await expect(field).toHaveClass(/\berror\b/);
   await expect(hint).not.toHaveText(hintText); // the reason sits in the hint line
   await expect(hint).not.toHaveText('');

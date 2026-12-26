@@ -38,7 +38,7 @@ test('no native select anywhere: settings pages, vault dialog, Orbi editor, emoj
     expect(await page.locator('select').count(), name).toBe(0);
   }
   await page.locator('[data-action="open-vault"]').click();
-  await page.locator('#vaultKind [data-key="address"]').click(); // an address has the "Land" choice (the kind was once a fully native select)
+  await chooseOption(page, '#vaultKind', 'address'); // an address has the "Land" choice (the kind was once a fully native select)
   await expect(page.locator('#vaultCountry')).toHaveJSProperty('tagName', 'ORBIT-CELL-SELECT');
   expect(await page.locator('select').count()).toBe(0);
   await chooseOption(page, '#vaultCountry', await page.locator('#vaultCountry').evaluate(element => element.options[1].value)); // opens above the dialog (z-index)
@@ -57,7 +57,7 @@ test('the dropdown opens the one menu look and is fully keyboard-operable', asyn
   const errors = await start(page);
   await settings(page, 'vault');
   await page.locator('[data-action="open-vault"]').click();
-  await page.locator('#vaultKind [data-key="address"]').click();
+  await chooseOption(page, '#vaultKind', 'address');
   const trigger = page.locator('#vaultCountry .select__trigger');
   await expect(trigger).toBeVisible();
   expect(await trigger.evaluate(element => element.offsetHeight)).toBe(40); // as high as every field; the layout height, not the one while the dialog still scales in
@@ -120,82 +120,24 @@ test('the HeroUI settings switch thumb slides and keeps its saved state', async 
   expect(errors).toEqual([]);
 });
 
-test('a HeroUI settings segment glides after its page is rebuilt', async ({ page }) => {
+test('a choice in the settings shows at once and stays through the slow answer that redraws the page', async ({ page, request }) => {
   const errors = await start(page);
-  await settings(page, 'appearance');
-  const group = '#settingsContent .segment.st-pills';
-  await expect(page.locator(`${group} .segment__indicator`).first()).toBeAttached();
-  await motionDone(page);
-  const current = await page.locator(`${group} button[data-selected="true"]`).first().textContent();
-  const other = page.locator(`${group} button:not([data-selected="true"])`).first();
-  const value = await other.getAttribute('data-value');
-  const samples = await sampleMotion(page, { click: `${group} button:not([data-selected="true"])`, watch: group, slider: true });
-  const { distinct, animated } = glided(samples);
-  expect(animated, JSON.stringify(samples.slice(0, 8))).toBe(true);
-  expect(distinct).toBeGreaterThan(2);
-  // put the setting back
-  await page.locator(`${group} button`, { hasText: current.trim() }).first().click();
-  expect(value).toBeTruthy();
-  expect(errors).toEqual([]);
-});
-
-/**
- * Clicks a settings pill (`setting` = `value`) and records its indicator every frame into sessionStorage, so a reload
- * keeps the record: when (ms after the click), where (left edge), how many animations run on it, and whether the
- * segment has been rebuilt (the server's answer repaints the page) or the page is going away.
- */
-const recordPill = (page, setting, value) => page.evaluate(({ setting, value }) => {
-  const find = () => document.querySelector(`#settingsContent .segment:has([data-setting="${setting}"])`);
-  const first = find();
-  const start = performance.now();
-  const samples = [];
-  let leaving = false;
-  window.addEventListener('orbit:language-reload', () => { leaving = true; });
-  const read = () => {
-    const seg = find(), indicator = seg?.querySelector('.segment__indicator');
-    if (!indicator) return;
-    samples.push({ at: performance.now() - start, left: indicator.getBoundingClientRect().left, animations: indicator.getAnimations().length, rebuilt: seg !== first, leaving });
-    sessionStorage.setItem('pill-record', JSON.stringify(samples));
-  };
-  read();
-  first.querySelector(`[data-value="${value}"]`).click();
-  const loop = () => { read(); if (performance.now() - start < 1500) requestAnimationFrame(loop); };
-  requestAnimationFrame(loop);
-  const target = first.querySelector(`[data-value="${value}"]`).getBoundingClientRect().left;
-  return { target, from: samples[0].left };
-}, { setting, value });
-
-/** One glide: it starts at `from`, moves only toward `target` (never back), and ends on it (within `near` px: the last
- *  frame before a reload can fall into the glide's slow tail). */
-function expectOneGlide(samples, { from, target }, label, near = 1) {
-  const lefts = samples.map(sample => sample.left);
-  const direction = Math.sign(target - from);
-  for (let index = 1; index < lefts.length; index++) expect((lefts[index] - lefts[index - 1]) * direction, `${label}: no step back ${JSON.stringify(lefts)}`).toBeGreaterThan(-0.5);
-  expect(new Set(lefts.map(Math.round)).size, `${label}: in between places ${JSON.stringify(lefts)}`).toBeGreaterThan(2);
-  expect(Math.abs(lefts.at(-1) - target), `${label}: ends on the choice`).toBeLessThan(near);
-}
-
-test('a settings pill glides on the click, before the server answers, and on through the rebuild without a jump back', async ({ page, request }) => {
-  const errors = await start(page);
-  let delay = 0;
   await page.route(url => url.pathname === '/api/settings', async route => {
-    if (route.request().method() === 'PUT') await new Promise(resolve => setTimeout(resolve, delay));
+    if (route.request().method() === 'PUT') await new Promise(resolve => setTimeout(resolve, 400));
     return route.continue();
   });
-  await openSettingsPage(page, 'profile');
-  for (const [wait, value] of [[0, 'long'], [200, 'short'], [700, 'long']]) {
-    delay = wait;
-    await motionDone(page);
-    const ends = await recordPill(page, 'replyLength', value);
-    await expect(page.locator(`#settingsContent [data-setting="replyLength"][data-value="${value}"]`)).toHaveAttribute('data-selected', 'true');
-    await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem('pill-record')).at(-1).at), { timeout: 5000 }).toBeGreaterThan(Math.max(900, wait + 400));
-    const samples = await page.evaluate(() => JSON.parse(sessionStorage.getItem('pill-record')));
-    const label = `server answer after ${wait} ms`;
-    expect(samples.some(sample => sample.rebuilt), label).toBe(true); // the answer repainted the page
-    if (wait) expect(samples.filter(sample => !sample.rebuilt).some(sample => Math.abs(sample.left - ends.from) > 1), `${label}: moves before the answer`).toBe(true);
-    expectOneGlide(samples, ends, label);
-  }
-  await request.put('/api/settings', { data: { replyLength: 'medium' } });
+  try {
+    await openSettingsPage(page, 'profile');
+    const choice = page.locator('#setting-replyLength'), word = choice.locator('.cell-select__value');
+    await expect(word).toHaveText('Standard');
+    const saved = page.waitForResponse(response => response.url().endsWith('/api/settings') && response.request().method() === 'PUT');
+    await chooseOption(page, '#setting-replyLength', 'long');
+    await expect(word).toHaveText('Länger');
+    await saved;
+    await expect(word).toHaveText('Länger');
+    await expect(choice.locator('.select__trigger')).toBeFocused(); // the redraw keeps the focus on the choice
+    expect(await page.locator('#settingsWindow .segment').count()).toBe(0);
+  } finally { await request.put('/api/settings', { data: { replyLength: 'medium' } }); }
   expect(errors).toEqual([]);
 });
 
@@ -283,7 +225,7 @@ test('a tall dialog in a small window keeps its title and buttons in view while 
   const errors = await start(page);
   await settings(page, 'vault');
   await page.locator('[data-action="open-vault"]').click();
-  await page.locator('#vaultKind [data-key="address"]').click(); // the longest form
+  await chooseOption(page, '#vaultKind', 'address'); // the longest form
   const card = page.locator('.dialog');
   await expect(card).toBeVisible();
   await motionDone(page); // the card scales in: measure when it has settled

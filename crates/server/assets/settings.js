@@ -2,10 +2,9 @@
 // the pages Profil, Allgemein, Darstellung, Personalisierung, Programme, Plugins, Nutzung, Arbeitsumgebung,
 // Sicherheit and Tresor. Programme and Plugins (every connection, ADR 15) are providers.js. Everything is read
 // from and saved to the server API.
-import { api, applyAppSettings, bindResize, can, CHROME_URL, hasNative, copyButton, macBrowser, nativeInvoke, nav, onServerEvent, onThisMac, paysSelf, saveSettings, selectChat, store, toast, readCurrent } from './core/app.js';
+import { api, applyAppSettings, bindResize, can, CHROME_URL, hasNative, copyButton, macBrowser, nativeInvoke, onServerEvent, onThisMac, paysSelf, saveSettings, store, toast, readCurrent } from './core/app.js';
 import { dropdownHtml, esc, avatar, AVATAR_COLORS, AVATAR_FONTS, closePops, confirmDialog, curve, copyText, field, fieldLine, glideHeight, modal, ms, reducedMotion, germanError, plainServerLine, loadingRing, searchField, trapFocus, setBusy, watchRows } from './core/ui.js';
 import { switchHtml } from './core/cell-switch.js';
-import { hydrateSegment, segmentHtml } from './core/segment.js';
 import { formatNumber } from './core/number-value.js';
 import { brandLogo, svg } from './core/icons.js';
 import { lang, languageChoice, languageReloading, t } from './core/i18n.js';
@@ -84,11 +83,8 @@ const card = (body, extra = '') => `<div class="card"${extra}>${body}</div>`;
 /** `text` is one line or a list of lines (each its own line under the title). */
 const listRow = ({ title, text = '', end = '', icon = '', cls = '', lead = '', under = '' }) => `<div class="st-row ${cls}">${lead || (icon ? svg(icon, 16) : '')}<span class="st-text"><b>${esc(title)}</b>${[text].flat().filter(Boolean).map(line => `<small>${esc(line)}</small>`).join('')}${under}</span>${end ? `<span class="st-end">${end}</span>` : ''}</div>`;
 const toggleSwitch = (key, checked, label, disabled = false) => switchHtml({ selected: !!checked, disabled, ariaLabel: label, inputAttrs: { 'data-toggle': key }, className: 'st-switch' });
-/** `name` is what a screen reader says for the group (the row's title): a bare radiogroup reads only "Shorter, Standard, Longer". */
-const pills = (setting, choices, current, width, name) => segmentHtml({
-  items: choices.map(([id, label]) => ({ id, label, attrs: { 'data-setting': setting, 'data-value': id } })),
-  selectedKey: current, size: 'sm', label: name, className: 'st-pills', attrs: { 'data-css': `--w:${width}px` },
-});
+/** A setting with a few fixed values: a list button at the end of the row. `name` is what a screen reader says for it (the row's title). */
+const choice = (setting, choices, current, name) => dropdownHtml({ id: `setting-${setting}`, className: 'st-choice', options: choices, value: current, label: name });
 const button = (text, attributes = '', kind = '') => `<button type="button" class="btn ${kind}" ${attributes}>${esc(text)}</button>`;
 const value = (text, small = false) => `<span class="st-value${small ? ' small' : ''}">${esc(text)}</span>`;
 
@@ -286,7 +282,8 @@ export async function openSettings(page = 'general', anchor = null) {
   }
   requestAnimationFrame(() => {
     if (sequence !== loadSequence) return;
-    if (!whatOpen && !root.contains(document.activeElement)) root.focus({ preventScroll: true }); // the dialog itself, unless a field was chosen while the page loaded: no focus ring on the first row; Tab goes on from here
+    const at = document.activeElement, above = at?.closest('[role="dialog"], [role="alertdialog"]') && !at.closest('[data-exiting]'); // the search opened while the page loaded keeps its field
+    if (!whatOpen && !root.contains(at) && !above) root.focus({ preventScroll: true }); // the dialog itself, unless a field was chosen while the page loaded: no focus ring on the first row; Tab goes on from here
     restoreScroll();
   });
 }
@@ -508,10 +505,7 @@ const nameFields = () => listRow({ title: 'Name', text: t('So sprechen dich dein
 function renderProfile() {
   const name = (currentSettings.name || '').trim();
   const colors = AVATAR_COLORS.map(([id, label]) => `<button type="button" class="st-color" data-setting="avatarColor" data-value="${id}" aria-label="${label}" aria-pressed="${currentSettings.avatarColor === id}" title="${label}"><i></i></button>`).join('');
-  const fonts = segmentHtml({
-    items: AVATAR_FONTS.map(([id, label]) => ({ id, label, attrs: { 'data-setting': 'avatarFont', 'data-value': id, 'data-font': id } })),
-    selectedKey: currentSettings.avatarFont || 'schlicht', size: 'sm', className: 'st-fonts', label: t('Schrift', 'Font'),
-  });
+  const fonts = choice('avatarFont', AVATAR_FONTS, currentSettings.avatarFont || 'schlicht', t('Schrift', 'Font'));
   return section('', card(`<div class="st-profile-header" data-anchor="avatar">${avatar(name || '?', true, currentSettings)}
     <div class="st-profile-intro"><b>${esc(name || t('Dein Name', 'Your name'))}</b><small>${esc(currentSettings.occupation || t('Dein Profil', 'Your profile'))}</small></div>
     <div class="st-profile-look"><span class="st-avatar-choice" role="group" aria-label="${t('Farbe', 'Color')}">${colors}</span>${fonts}</div></div>${nameFields()}`), 'about-you-profile')
@@ -535,7 +529,7 @@ function renderGeneral() {
     : '';
   return section('OrbitBot', card(
     mac + listRow({ title: t('Sprache', 'Language'), text: t('Deine Orbis antworten in der Sprache, in der du schreibst.', 'Your Orbis reply in the language you write in.'), end: dropdownHtml({
-      id: 'settingsLanguage', label: t('Sprache', 'Language'), search: t('Sprache suchen', 'Search languages'),
+      id: 'settingsLanguage', className: 'st-choice', label: t('Sprache', 'Language'), search: t('Sprache suchen', 'Search languages'),
       options: [
         ['system', t('System befolgen', 'Follow system')],
         { value: 'de', label: t('Deutsch', 'German'), search: t('German', 'Deutsch') },
@@ -557,7 +551,7 @@ function renderGeneral() {
 
 function renderAppearance() {
   return section(t('Aussehen', 'Look'), card(
-    listRow({ title: t('Hell oder dunkel', 'Light or dark'), text: t('System folgt der Einstellung deines Geräts.', 'System follows your device setting.'), end: pills('theme', [['light', t('Hell', 'Light')], ['dark', t('Dunkel', 'Dark')], ['system', 'System']], currentSettings.theme, 110, t('Hell oder dunkel', 'Light or dark')) })
+    listRow({ title: t('Hell oder dunkel', 'Light or dark'), text: t('System folgt der Einstellung deines Geräts.', 'System follows your device setting.'), end: choice('theme', [['light', t('Hell', 'Light')], ['dark', t('Dunkel', 'Dark')], ['system', 'System']], currentSettings.theme, t('Hell oder dunkel', 'Light or dark')) })
     + listRow({ title: t('Bewegung reduzieren', 'Reduce motion'), end: toggleSwitch('reduceMotion', currentSettings.reduceMotion === 'on', t('Bewegung reduzieren', 'Reduce motion')) }),
   ), 'look')
     + (hasNative() ? section(t('App-Symbol', 'App icon'), appIconTiles(), 'app-icon') : '');
@@ -652,16 +646,11 @@ function openMemoryTrash() {
 
 const entriesHtml = entries => card(`<div class="oo-list oo-entries">${entries.map(entry => `<div class="oo-entry"><b>${esc(entry.title)}</b>${entry.sub ? `<small>${esc(entry.sub)}</small>` : ''}</div>`).join('')}</div>`);
 
-/** The Orbi's memory in a window over the settings (what the chat panel shows under "Gedächtnis"). */
+/** The Orbi's memory in a window, over the settings or (from the search) over the chat. The chat panel does not show it. */
 async function openMemory(botId) {
   const name = botName(botId);
-  const dialog = modal({ title: t(`Gedächtnis von ${name}`, `${name}'s memory`), className: 'st-memory', body: `<div class="st-memory-body" data-memory-body><p class="st-load" role="status">${loadingRing()}${t('Wird geladen …', 'Loading …')}</p></div>`, foot: `<button type="button" class="btn" data-memory-chat>${t('Im Chat öffnen', 'Open in chat')}</button><button type="button" class="btn primary" data-close>${t('Fertig', 'Done')}</button>` });
+  const dialog = modal({ title: t(`Gedächtnis von ${name}`, `${name}'s memory`), className: 'st-memory', body: `<div class="st-memory-body" data-memory-body><p class="st-load" role="status">${loadingRing()}${t('Wird geladen …', 'Loading …')}</p></div>`, foot: `<button type="button" class="btn primary" data-close>${t('Fertig', 'Done')}</button>` });
   const box = dialog.card.querySelector('[data-memory-body]');
-  dialog.card.querySelector('[data-memory-chat]').addEventListener('click', async () => {
-    dialog.close(); closeSettings();
-    await selectChat('bot', botId);
-    nav.setPanel('memory');
-  });
   try {
     const result = await ask(`bots/${botId}/memory`);
     const own = memoryEntries(result.text);
@@ -856,7 +845,7 @@ window.addEventListener('orbit:resync', () => { if (summaryState?.running || (ro
 function renderPersonal() {
   const instructions = cache.instructions;
   return section(t('Antworten', 'Replies'), card(
-    listRow({ title: t('Länge der Antworten', 'Length of replies'), text: t('Wie ausführlich deine Orbis antworten.', 'How detailed your Orbis reply.'), end: pills('replyLength', [['short', t('Kürzer', 'Shorter')], ['medium', 'Standard'], ['long', t('Länger', 'Longer')]], currentSettings.replyLength, 98, t('Länge der Antworten', 'Length of replies')) }),
+    listRow({ title: t('Länge der Antworten', 'Length of replies'), text: t('Wie ausführlich deine Orbis antworten.', 'How detailed your Orbis reply.'), end: choice('replyLength', [['short', t('Kürzer', 'Shorter')], ['medium', 'Standard'], ['long', t('Länger', 'Longer')]], currentSettings.replyLength, t('Länge der Antworten', 'Length of replies')) }),
   ), 'about-you')
     + section(t('Gemeinsame Anweisungen', 'Shared instructions'), instructions === null && instructionsError ? errorBand(instructionsError, 'reload-page') : card(`<div class="st-instructions"><textarea data-instructions${instructions === null ? ' disabled' : ''} maxlength="${INSTRUCTIONS_MAX}" aria-label="${t('Gemeinsame Anweisungen', 'Shared instructions')}" placeholder="${t('Was sollen alle Orbis über dich und deine Arbeit wissen?', 'What should all Orbis know about you and your work?')}">${esc(instructions ?? '')}</textarea><div class="st-footer"><small id="settingsInstructionCount">${instructionCount(instructions || '')}</small><button type="button" class="btn quiet" data-action="clear-instructions" ${instructions ? '' : 'disabled'}>${t('Feld leeren', 'Clear field')}</button><button type="button" class="btn primary" data-action="save-instructions" disabled>${t('Speichern', 'Save')}</button></div></div>`), 'instructions')
     ;
@@ -1024,7 +1013,7 @@ function renderUsage() {
       `${listed(unpriced)} ${unpriced.length === 1 ? 'reports' : 'report'} no costs, so those tasks are only counted${missing ? `, as ${missing === 1 ? 'is one more' : `are ${number(missing)} more`} without a reported cost` : ''}.`) : '',
     missing && !unpriced.length ? t(missing === 1 ? 'Eine Aufgabe ohne Kostenangabe ist nur gezählt.' : `${number(missing)} Aufgaben ohne Kostenangabe sind nur gezählt.`, missing === 1 ? 'One task without a reported cost is only counted.' : `${number(missing)} tasks without a reported cost are only counted.`) : '',
   ].filter(Boolean);
-  const overview = `<div class="card st-usage"><div class="st-usage-header">${pills('usageRange', [['week', t('Woche', 'Week')], ['month', t('Monat', 'Month')]], usageRange, 82, t('Zeitraum', 'Period'))}<span>${esc(range(days))}</span></div>
+  const overview = `<div class="card st-usage"><div class="st-usage-header">${choice('usageRange', [['week', t('Woche', 'Week')], ['month', t('Monat', 'Month')]], usageRange, t('Zeitraum', 'Period'))}<span>${esc(range(days))}</span></div>
     <div class="st-numbers"><div data-metric="cost"><small>${t('Geschätzte Kosten', 'Estimated cost')}</small><b>${money(cost)}</b></div><div data-metric="tasks"><small>${t('Aufgaben', 'Tasks')}</small><b>${number(runs.length)}</b></div></div>
     ${cost ? renderChart(days, runs) : ''}
     <p class="st-hint-text">${esc(notes.join(' '))}</p></div>`;
@@ -1149,7 +1138,11 @@ function modeRows() {
 
 function renderSecurity() {
   const { rules } = cache;
-  const standard = section(t('Standard für neue Orbis', 'Default for new Orbis'), `${modeRows()}<p class="st-hint-text">${t('Orbis, die du schon hast, stellst du im Chat unter „+“ um.', 'Change the Orbis you already have in their chat, under “+”.')}</p>`, 'mode');
+  const standard = section(t('Standard für neue Orbis', 'Default for new Orbis'), modeRows(), 'mode')
+    + (bots().length ? section(t('Deine Orbis', 'Your Orbis'), card(bots().map(bot => listRow({
+      title: bot.name, lead: orbOf(bot, 24),
+      end: dropdownHtml({ id: `approval-${bot.id}`, className: 'st-choice', options: APPROVAL_MODES.map(mode => [mode.id, mode.label]), value: approvalMode(bot.approvalMode).id, label: t(`Freigaben von ${bot.name}`, `Approvals of ${bot.name}`) }),
+    })).join('')), 'orbis') : '');
   if (!rules) return `${standard}<p class="st-load" role="status">${loadingRing()}${t('Ausnahmen werden geladen …', 'Loading exceptions …')}</p>`;
   const ruleRow = rule => {
     const app = toolApp(rule.contains), known = !rule.contains && EXCEPTIONS.find(([reason]) => reason === rule.reason);
@@ -1329,16 +1322,8 @@ async function onClick(event) {
   const setting = event.target.closest('[data-setting]');
   if (setting) {
     const key = setting.dataset.setting, value = setting.dataset.value;
-    if (key === 'usageRange') {
-      // The pill has already glided (core/slider.js); the numbers of the other range replace the shown ones when they come.
-      usageRange = value; await refreshUsage({ drop: true });
-    } else if (key === 'avatarColor' && currentSettings.avatarColor === value) {
-      await updateSettings({ avatarColor: null }); // A second click on the chosen colour returns to the default.
-    } else {
-      // The font is a segment: one is always chosen ("Schlicht" when none is saved), and a click on it changes nothing.
-      const saved = key === 'avatarFont' ? currentSettings.avatarFont || 'schlicht' : currentSettings[key];
-      if (saved !== value) await updateSettings({ [key]: value });
-    }
+    // A second click on the chosen colour returns to the default.
+    await updateSettings({ [key]: key === 'avatarColor' && currentSettings.avatarColor === value ? null : value });
     return;
   }
   const toggleButton = event.target.closest('[data-toggle]');
@@ -1461,6 +1446,18 @@ async function saveField(input, leaving = false) {
     catch (error) { input.value = languageChoice(); throw error; }
     return;
   }
+  if (input.id.startsWith('approval-')) { // chat.js shows, saves and puts back an Orbi's mode; the row follows the store
+    window.dispatchEvent(new CustomEvent('orbit:approval-mode', { detail: { id: input.id.slice(9), mode: input.value } }));
+    return;
+  }
+  if (input.matches('.st-choice')) {
+    const key = input.id.replace('setting-', ''), saved = key === 'avatarFont' ? currentSettings.avatarFont || 'schlicht' : currentSettings[key];
+    // The numbers of the other range replace the shown ones when they come.
+    if (key === 'usageRange') { usageRange = input.value; await refreshUsage({ drop: true }); return; }
+    try { await updateSettings({ [key]: input.value }); }
+    catch (error) { input.value = saved; throw error; }
+    return;
+  }
   if (input.matches('[data-input-setting]')) {
     const key = input.dataset.inputSetting, selector = `[data-input-setting="${key}"]`;
     const value = input.value.trim(), sequence = loadSequence;
@@ -1569,6 +1566,7 @@ function chime() {
 
 window.addEventListener('orbit:skills-changed', () => { if (root?.classList.contains('open') && currentPage === 'skills') openSettings('skills'); });
 window.addEventListener('orbit:change-server', event => { changeServer(event.detail); });
+window.addEventListener('orbit:open-memory', event => openMemory(event.detail.botId));
 window.addEventListener('orbit:open-settings', event => {
   event.preventDefault();
   openSettings(event.detail?.page || 'general', event.detail?.anchor || null);
@@ -1605,9 +1603,13 @@ store.subscribe((state, previous) => {
   if (state.appSettings && state.appSettings !== previous.appSettings) adoptSettings(state.appSettings); // a change event or the reload after a lost connection
   if (state.serverState?.speech !== previous.serverState?.speech && currentPage === 'workspace' && root?.classList.contains('open')) render();
   if (JSON.stringify([state.serverState?.computer, state.serverState?.can]) !== JSON.stringify([previous.serverState?.computer, previous.serverState?.can])) showAbilities();
-  // Wissen and Nutzung list every Orbi: a page restored before the first state (or open while an Orbi comes or goes) follows the list.
+  if (state.bots !== previous.bots && currentPage === 'security') for (const bot of state.bots) {
+    const field = content?.querySelector(`#${CSS.escape(`approval-${bot.id}`)}`), mode = approvalMode(bot.approvalMode).id;
+    if (field && field.value !== mode) field.value = mode;
+  }
+  // Wissen, Nutzung and Freigaben list every Orbi: a page restored before the first state (or open while an Orbi comes or goes) follows the list.
   const roster = list => (list || []).map(bot => `${bot.id}:${bot.name}`).join('|'); // not every status change of a working Orbi
-  if (roster(state.bots) !== roster(previous.bots) && ['knowledge', 'usage'].includes(currentPage) && root?.classList.contains('open') && !content.contains(document.activeElement)) render();
+  if (roster(state.bots) !== roster(previous.bots) && ['knowledge', 'usage', 'security'].includes(currentPage) && root?.classList.contains('open') && !content.contains(document.activeElement)) render();
 });
 
 // ---------------------------------------------------------------- Tresor (OrbitBot only, not in Figma 05)
@@ -1617,7 +1619,6 @@ const VAULT_KINDS = { login: t('Passwort für eine Website', 'Password for a web
 const VAULT_KIND_WORDS = { login: [t('Passwort', 'Password'), t('Passwörter', 'Passwords')], api_key: [t('Schlüssel', 'key'), t('Schlüssel', 'keys')], payment_card: [t('Zahlungskarte', 'payment card'), t('Karten', 'cards')], note: [t('Notiz', 'note'), t('Notizen', 'notes')], address: [t('Lieferadresse', 'delivery address'), t('Lieferadressen', 'delivery addresses')] };
 const VAULT_ICONS = { login: 'lock', api_key: 'key', payment_card: 'card', note: 'note', address: 'mappin' };
 /** The kind choice of the form: one short word each, so all five fit in one row. */
-const VAULT_SHORT = { login: t('Passwort', 'Password'), api_key: t('Schlüssel', 'Key'), payment_card: t('Karte', 'Card'), note: t('Notiz', 'Note'), address: t('Adresse', 'Address') };
 /** What each kind is for: the empty page and the form say it in the same words. */
 const VAULT_KIND_HINTS = {
   login: t('Damit sich ein Orbi für dich anmelden kann.', 'So an Orbi can sign in for you.'),
@@ -1704,9 +1705,9 @@ export function openVault(entry, startKind = 'login') {
   let kind = edit ? entry.kind : (VAULT_KIND_FIELDS[startKind] ? startKind : 'login');
   const facts = edit ? factsOf(entry) || null : null;
   const typed = {}; // what was typed per kind and field ("login:password"), kept when the kind changes and back; a key never lands in a note's plain field
-  const kindChoice = edit ? '' : `<div class="fld vt-kind-field"><span>${t('Was möchtest du speichern?', 'What do you want to save?')}</span>${segmentHtml({
-    id: 'vaultKind', size: 'sm', className: 'vt-kinds', selectedKey: kind, label: t('Was möchtest du speichern?', 'What do you want to save?'),
-    items: Object.keys(VAULT_KINDS).map(key => ({ id: key, label: VAULT_SHORT[key], icon: svg(VAULT_ICONS[key], 14) })),
+  const kindChoice = edit ? '' : `<div class="fld vt-kind-field"><span>${t('Was möchtest du speichern?', 'What do you want to save?')}</span>${dropdownHtml({
+    id: 'vaultKind', value: kind, label: t('Was möchtest du speichern?', 'What do you want to save?'),
+    options: Object.keys(VAULT_KINDS).map(key => [key, VAULT_KINDS[key]]),
   })}</div>`;
   modal({
     title: edit ? t(`„${entry.name}“ bearbeiten`, `Edit “${entry.name}”`) : t('Neuer Eintrag', 'New entry'), form: true, className: 'medium', start: '#vaultName',
@@ -1794,7 +1795,7 @@ export function openVault(entry, startKind = 'login') {
       $v('#vaultName').value = entry?.name || '';
       fields();
       // Another kind has other fields: the dialog keeps its top and its bottom edge glides to the new height.
-      if (!edit) hydrateSegment($v('#vaultKind'), { onSelectionChange: next => glideHeight(ctl.card, () => { kind = next; fields(); }) });
+      if (!edit) $v('#vaultKind').addEventListener('change', event => { const next = event.target.value; glideHeight(ctl.card, () => { kind = next; fields(); }); });
       // A fixed field loses its red mark and reason as soon as it is changed.
       layer.addEventListener('input', event => { vaultFieldMessage(event.target.closest?.('.fld.error'), ''); });
       layer.addEventListener('change', event => { vaultFieldMessage(event.target.closest?.('.fld.error'), ''); });

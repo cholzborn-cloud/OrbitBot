@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { PAY_CARD, showCards } from './helpers/on-mac.js';
-import { openPanel } from './helpers.js';
+import { openRoutines } from './helpers.js';
 
 // The keyboard focus stays where the work goes on: after a choice on a pay card, a switch in the settings or of a routine,
 // in the @ list, after closing the panel, and never below the fixed buttons of a dialog.
@@ -77,8 +77,8 @@ test('the switch of a routine keeps the focus', async ({ page, request }) => {
   const routine = await (await request.post(`/api/bots/${bot.id}/routines`, { data: { name: 'Fokus', instruction: 'Gieße die Blumen.', cron: '0 8 * * *' } })).json();
   try {
     await page.goto(`/#bot=${bot.id}`);
-    await openPanel(page);
-    const toggle = page.locator(`#rtView [data-toggle="${routine.id}"]`);
+    await openRoutines(page);
+    const toggle = page.locator(`#rtAll [data-toggle="${routine.id}"]`);
     await toggle.focus();
     for (const on of [false, true]) {
       await page.keyboard.press('Space');

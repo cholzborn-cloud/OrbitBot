@@ -209,7 +209,7 @@ test('group chat: opening a group with unread messages tells the server it was r
   }
 });
 
-test('every segmented control carries the one moving slider (panel tabs, file filter, editor tabs, settings pills)', async ({ page }) => {
+test('every segmented control carries the one moving slider (panel tabs, file filter)', async ({ page }) => {
   const errors = await start(page);
   const indicator = locator => locator.locator('.segment__indicator');
   await openPanel(page); // the panel opens
@@ -221,11 +221,8 @@ test('every segmented control carries the one moving slider (panel tabs, file fi
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-orbi-editor')));
   await expect(page.locator('#orbiEditor .oo-columns')).toHaveCount(1);
   await page.keyboard.press('Escape');
-  await settings(page, 'appearance');
-  const pills = page.locator('#settingsContent .segment.st-pills');
-  expect(await pills.count()).toBeGreaterThan(0);
-  for (let index = 0; index < await pills.count(); index++) await expect(indicator(pills.nth(index))).toHaveCount(1);
-  await page.locator('#settingsContent [data-close-settings], .st-back').first().click().catch(() => {});
+  // No box around the group: only the chosen one stands on a pill.
+  for (const group of ['#tabs', '.oo-file-filter']) await expect(page.locator(group)).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   expect(await page.locator('.segment:not(:has(.segment__indicator)), [role="tablist"]:not(.segment):not(:has(> .tab-slider))').count()).toBe(0);
   expect(errors).toEqual([]);
 });

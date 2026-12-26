@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { motionDone } from './helpers.js';
+import { chooseOption, motionDone } from './helpers.js';
 
 // The Tresor page (Einstellungen → Tresor) against the real orbitbotd: every kind is created through the form, the rows
 // say what an entry is (an address in full, a card as scheme and last four digits, never a secret), an entry keeps its
@@ -44,7 +44,7 @@ test('Tresor: the empty page offers each kind, and a kind opens its own form', a
   expect(arrow.x + arrow.width).toBeLessThanOrEqual(box.x + box.width);
   await page.locator('[data-vault-new="payment_card"]').click();
   await expect(page.locator('#vault')).toBeVisible();
-  await expect(page.locator('#vaultKind [aria-checked="true"]')).toHaveAttribute('data-key', 'payment_card');
+  expect(await page.locator('#vaultKind').evaluate(element => element.value)).toBe('payment_card');
   await expect(page.locator('#vaultFields [data-vf]')).toHaveCount(3);
   await expect(page.locator('#vaultName')).toBeFocused();
   await page.keyboard.press('Escape');
@@ -57,7 +57,7 @@ test('Tresor: a delivery address is saved through the form, shown in full, fille
   const errors = await start(page);
   const name = `${PREFIX} Zuhause`;
   await page.locator('[data-action="open-vault"]').click();
-  await page.locator('#vaultKind [data-key="address"]').click();
+  await chooseOption(page, '#vaultKind', 'address');
   // Labelled fields in the order of a letter; nothing but shapes as placeholders.
   expect(await page.locator('#vault .fld[data-fld] > span').allTextContents()).toEqual(['Bezeichnung', 'Vor- und Nachname', 'Straße und Hausnummer', 'Postleitzahl', 'Ort', 'Land', 'Telefon (optional)', 'E-Mail (optional)']);
   expect(await page.locator('#vaultFields [data-vf="street"]').getAttribute('placeholder')).toBe('');
@@ -111,7 +111,7 @@ test('Tresor: a card is checked like the pay card, shows scheme, last four digit
   const errors = await start(page);
   const name = `${PREFIX} Visa`;
   await page.locator('[data-action="open-vault"]').click();
-  await page.locator('#vaultKind [data-key="payment_card"]').click();
+  await chooseOption(page, '#vaultKind', 'payment_card');
   await page.locator('#vaultName').fill(name);
   await page.locator('#vaultFields [data-vf="number"]').fill('4242 4242 4242 4241');
   await page.locator('#vaultFields [data-vf="expiry"]').fill('13/29');
@@ -166,9 +166,9 @@ test('Tresor: logins, keys and notes never show a value; a note keeps its lines;
   await page.locator('[data-action="open-vault"]').click();
   // The kind choice keeps typed values when switching away and back.
   await page.locator('#vaultFields [data-vf="password"]').fill('geheim-login');
-  await page.locator('#vaultKind [data-key="note"]').click();
+  await chooseOption(page, '#vaultKind', 'note');
   await expect(page.locator('#vaultFields textarea[data-vf="value"]')).toBeVisible();
-  await page.locator('#vaultKind [data-key="login"]').click();
+  await chooseOption(page, '#vaultKind', 'login');
   await expect(page.locator('#vaultFields [data-vf="password"]')).toHaveValue('geheim-login');
   await page.locator('#vaultName').fill(`${PREFIX} Portal`);
   await page.locator('#vaultFields [data-vf="username"]').fill('berta');
@@ -176,20 +176,20 @@ test('Tresor: logins, keys and notes never show a value; a note keeps its lines;
   await expect(page.locator('#vault')).toHaveCount(0);
 
   await page.locator('[data-action="open-vault"]').click();
-  await page.locator('#vaultKind [data-key="api_key"]').click();
+  await chooseOption(page, '#vaultKind', 'api_key');
   await expect(page.locator('#vault [data-fld="value"] > span')).toHaveText('Schlüssel');
   await page.locator('#vaultName').fill(`${PREFIX} Wetter`);
   await page.locator('#vaultFields [data-vf="value"]').fill('sk-geheim-123');
   // A key never moves into the plain text field of a note, but comes back with its own kind.
-  await page.locator('#vaultKind [data-key="note"]').click();
+  await chooseOption(page, '#vaultKind', 'note');
   await expect(page.locator('#vaultFields textarea[data-vf="value"]')).toHaveValue('');
-  await page.locator('#vaultKind [data-key="api_key"]').click();
+  await chooseOption(page, '#vaultKind', 'api_key');
   await expect(page.locator('#vaultFields [data-vf="value"]')).toHaveValue('sk-geheim-123');
   await page.locator('#vaultSave').click();
   await expect(page.locator('#vault')).toHaveCount(0);
 
   await page.locator('[data-action="open-vault"]').click();
-  await page.locator('#vaultKind [data-key="note"]').click();
+  await chooseOption(page, '#vaultKind', 'note');
   await page.locator('#vaultName').fill(`${PREFIX} WLAN`);
   await page.locator('#vaultFields [data-vf="value"]').fill('Zeile eins\nZeile zwei');
   const sent = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/api/secrets'));

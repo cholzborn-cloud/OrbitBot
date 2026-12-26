@@ -100,15 +100,16 @@ button.st-row:disabled { opacity: var(--deckkraft-deaktiviert); }
 .st-value.small { font: var(--t-text); }
 
 /* Controls */
-/* --w is the pills' width when there is room; in a narrow window they shrink together instead of running out of the card. */
-.segment.st-pills { min-width: 0; max-width: 100%; }
-.segment.st-pills > .segment__item { width: var(--w, auto); min-width: 0; padding-inline: 0; }
 /* MAINT-10: every single-line field and select at the right end of a row has one width, one height (36) and
    right-aligned text. Whole-form fields (rule form, key fields, textareas, search) are not row fields. */
 .st-window { --st-field-width: 232px; }
 .st-end > .field { width: var(--st-field-width); }
-#settingsLanguage { width: calc(44 * var(--spacing)); max-width: 100%; }
-#settingsLanguage .cell-select__value { color: var(--text-primaer); text-align: start; }
+/* A choice in a row is a small list button: as wide as its word, a hairline, one arrow. */
+.st-choice { flex: none; max-width: 100%; }
+.st-choice .cell-select__trigger { width: auto; max-width: 100%; height: calc(8 * var(--spacing)); gap: calc(1.5 * var(--spacing)); padding: 0 calc(2.5 * var(--spacing)); border-radius: var(--radius-klein); background: transparent; box-shadow: none; }
+@media (hover: hover) { .st-choice .cell-select__trigger:hover { background: var(--zustand-hover); } }
+.st-choice .cell-select__trigger[data-open="true"] { background: var(--zustand-hover); }
+.st-choice .cell-select__value { flex: 0 1 auto; color: var(--text-primaer); font: var(--t-klein-mittel); }
 .st-end > .field { height: 36px; text-align: right; text-overflow: ellipsis; }
 .st-end > .field::placeholder { text-align: right; }
 .st-allowed { display: inline-flex; align-items: center; gap: 6px; color: var(--status-erfolg); font: var(--t-text-betont); letter-spacing: var(--ls); }
@@ -266,23 +267,14 @@ button.st-row:disabled { opacity: var(--deckkraft-deaktiviert); }
 .st-icon:hover > .st-icon-image { transform: scale(1.04); }
 .st-icon[aria-pressed="true"] > .st-icon-image { box-shadow: 0 0 0 2px var(--flaeche-erhoeht), 0 0 0 4px var(--fokus-ring); }
 
-/* Profil → Avatar (Figma 05.01): five 24 px swatches and the three font names, each in its own font, on the right.
+/* Profil → Avatar (Figma 05.01): five 24 px swatches and the list of the fonts on the right.
    The header is tinted with the avatar colour, so nothing here may depend on a fixed background colour: the ring of the chosen
-   swatch sits just outside its 28 px button (the 2 px between swatch and ring is the header itself), the font track is a see-through layer of the
-   text colour. Nothing moves on hover: render() replaces the swatches after every choice, and a hover scale would replay then. */
+   swatch sits just outside its 28 px button (the 2 px between swatch and ring is the header itself). Nothing moves on hover: render() replaces the swatches after every choice, and a hover scale would replay then. */
 .st-avatar-choice { display: flex; align-items: center; gap: 12px; }
 .st-color { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text-primaer); cursor: var(--cursor-interactive); transition: box-shadow var(--orbit-dur) var(--orbit-ease); }
 .st-color i { display: block; width: 24px; height: 24px; border-radius: 50%; box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 14%, transparent); } /* pastels keep an edge on the light header */
 @media (hover: hover) { .st-color:not([aria-pressed="true"]):hover { box-shadow: 0 0 0 2px color-mix(in oklab, var(--text-primaer) 35%, transparent); } }
 .st-color[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--text-primaer); }
-.st-profile-header .segment.st-fonts { background-color: color-mix(in oklab, var(--background) 50%, transparent); } /* dark: a sunken track, the lighter pill stands on it */
-:root[data-theme="light"] .st-profile-header .segment.st-fonts { background-color: color-mix(in oklab, var(--foreground) 10%, transparent); }
-.st-fonts .segment__item { width: auto; padding-inline: 10px; font: var(--t-klein); color: var(--text-sekundaer); }
-.st-fonts .segment__item[data-selected="true"] { color: var(--text-primaer); }
-@media (hover: hover) { .st-fonts .segment__item:not([data-selected="true"]):not([data-disabled="true"]):hover { opacity: 1; color: var(--text-primaer); } }
-.st-fonts .segment__item[data-hovered="true"]:not([data-selected="true"]):not([data-disabled="true"]) { opacity: 1; color: var(--text-primaer); }
-.st-fonts [data-font="serifen"] { font-family: var(--font-serif); }
-.st-fonts [data-font="mono"] { font-family: var(--font-mono); }
 .st-profile-header .avatar-circle { transition: background-color var(--orbit-dur-slow) var(--orbit-ease), color var(--orbit-dur-slow) var(--orbit-ease); }
 /* Programme: a program that must sign in again stands out; the sign-in button sits on the right. */
 .st-program.warns .row small { color: var(--status-braucht-dich); }
@@ -340,8 +332,6 @@ button.st-row[data-skill]:focus-visible { outline: 2px solid var(--fokus-ring); 
 .vt-row .st-text > small.vt-expired { color: var(--danger-soft-foreground); }
 button.vt-kind { border: 0; background: transparent; font: inherit; cursor: var(--cursor-interactive); } /* the card (flex column) stretches it */
 .vt-kind > .st-text > b { font: var(--t-text-betont); }
-.vt-kinds { display: flex; width: 100%; box-sizing: border-box; }
-.vt-kinds > .segment__item { flex: 1 1 0; min-width: 0; padding-inline: 6px; }
 /* "Entfernen" beside the label of an optional field whose saved value is not shown. */
 .fld:has(> .vt-remove) { position: relative; }
 .fld > .vt-remove { position: absolute; top: -6px; inset-inline-end: -6px; }
@@ -349,8 +339,6 @@ button.vt-kind { border: 0; background: transparent; font: inherit; cursor: var(
 .vt-pair-zip { grid-template-columns: 2fr 3fr; }
 @media (max-width: 560px) {
     .vt-pair, .vt-pair-zip { grid-template-columns: 1fr; }
-  .vt-kinds > .segment__item { padding-inline: 2px; }
-  .vt-kinds > .segment__item > svg { display: none; } /* five words fit where five icons and words do not */
 }
 
 /* What is new in this version (core/whats-new.js): one point per line, its name and a sentence. */

@@ -41,7 +41,7 @@ const SETTINGS = [
   [t('Ausnahmen: hier immer fragen', 'Exceptions: always ask here'), 'security', 'rules', 'shield', 'Regeln Vorher fragen bei Freigaben rules ask first approvals'],
   [t('Tresor', 'Vault'), 'vault', 'vault', 'lock', 'Geheimnisse Zugangsdaten Passwörter Vault öffnen open'],
 ];
-const PANELS = [['activity', t('Übersicht', 'Overview'), 'clock', 'Details'], ['bibliothek', t('Dateien', 'Files'), 'image', 'Bibliothek Library Dokumente Bilder Links'], ['routines', t('Routinen', 'Routines'), 'clock'], ['memory', t('Gedächtnis', 'Memory'), 'note'], ['computer', t('Arbeitsrechner', 'Work computer'), 'screen']];
+const PANELS = [['activity', t('Übersicht', 'Overview'), 'clock', 'Details'], ['bibliothek', t('Dateien', 'Files'), 'image', 'Bibliothek Library Dokumente Bilder Links'], ['memory', t('Gedächtnis', 'Memory'), 'note'], ['computer', t('Arbeitsrechner', 'Work computer'), 'screen']];
 /** What this server has: without its own computer, without dictation, the entries for them are gone (`can`, GET /api/state). */
 const panels = () => PANELS.filter(([panel]) => panel !== 'computer' || can('liveScreen'));
 const settingsEntries = () => [
@@ -84,7 +84,7 @@ function candidates() {
     list.push({ id: `edit:${bot.id}`, type: 'area', title: `${bot.name} · ${t('Bearbeiten', 'Edit')}`, subtitle: '', icon: 'pen', bot, priority: -30, action: { type: 'edit', id: bot.id } });
   });
   groups.forEach((group, index) => list.push({ id: `chat:group:${group.id}`, type: 'group', title: group.name, subtitle: group.members.map(id => botById(id)?.name).filter(Boolean).join(', '), keywords: group.members.map(id => botById(id)?.name || ''), priority: 950 - index * 3, group, action: { type: 'chat', chatType: 'group', id: group.id } }));
-  routines.forEach((routine, index) => list.push({ id: `routine:${routine.id}`, type: 'routine', title: routine.name, subtitle: `${botById(routine.botId)?.name || 'Orbi'} · ${scheduleLabel(routine)}`, owner: botById(routine.botId)?.name || 'Orbi', detail: routine.instruction || '', keywords: [scheduleLabel(routine)], icon: 'clock', priority: 100 - index, action: { type: 'panel', id: routine.botId, panel: 'routines' } }));
+  routines.forEach((routine, index) => list.push({ id: `routine:${routine.id}`, type: 'routine', title: routine.name, subtitle: `${botById(routine.botId)?.name || 'Orbi'} · ${scheduleLabel(routine)}`, owner: botById(routine.botId)?.name || 'Orbi', detail: routine.instruction || '', keywords: [scheduleLabel(routine)], icon: 'clock', priority: 100 - index, action: { type: 'all-routines', routineId: routine.id } }));
   settingsEntries().forEach(([title, page, anchor, icon, keywords]) => list.push({ id: `settings:${page}:${anchor}`, type: 'setting', title, subtitle: t('Einstellungen', 'Settings'), icon, keywords: [keywords], action: { type: 'settings', page, anchor } }));
   [
     [t('Neuer Orbi', 'New Orbi'), 'plus', 'new-bot', 'Orbi erstellen Bot anlegen add create'],
@@ -235,6 +235,7 @@ async function choose(item) {
     if (['chat', 'message', 'panel', 'model', 'new-bot', 'new-group', 'sidebar'].includes(action.type)) uncoverChat();
     if (action.type === 'chat') await selectChat(action.chatType, action.id);
     else if (action.type === 'message') await focusMessage(action.hit);
+    else if (action.panel === 'memory') window.dispatchEvent(new CustomEvent('orbit:open-memory', { detail: { botId: action.id } }));
     else if (action.type === 'panel') { await selectChat('bot', action.id); nav.setPanel(action.panel); }
     else if (action.type === 'edit') window.dispatchEvent(new CustomEvent('orbit:open-orbi-editor', { detail: { botId: action.id } }));
     else if (action.type === 'settings') window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: action.page, anchor: action.anchor }, cancelable: true }));
@@ -244,7 +245,7 @@ async function choose(item) {
     else if (action.type === 'settings-home') window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: {}, cancelable: true }));
     else if (action.type === 'new-routine') window.dispatchEvent(new CustomEvent('orbit:new', { detail: { kind: 'routine' }, cancelable: true }));
     else if (action.type === 'new-skill') window.dispatchEvent(new CustomEvent('orbit:new', { detail: { kind: 'skill' }, cancelable: true }));
-    else if (action.type === 'all-routines') window.dispatchEvent(new CustomEvent('orbit:all-routines'));
+    else if (action.type === 'all-routines') window.dispatchEvent(new CustomEvent('orbit:all-routines', { detail: { routineId: action.routineId } }));
     else if (action.type === 'setup') window.dispatchEvent(new CustomEvent('orbit:open-setup', { cancelable: true }));
     else if (action.type === 'sidebar') nav.toggleSidebar();
     else if (action.type === 'model') await pickModelOfChat();

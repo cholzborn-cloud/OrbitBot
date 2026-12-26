@@ -41,18 +41,16 @@ for (const [width, height] of [[420, 780], [600, 700]]) {
   });
 }
 
-test('420 wide: Light / Dark / System stay inside their settings card', async ({ page }) => {
+test('420 wide: the choice of light or dark stays inside its settings card', async ({ page }) => {
   const errors = await start(page, 420, 780);
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'appearance' }, cancelable: true })));
-  const pills = page.locator('.segment.st-pills').filter({ has: page.locator('[data-setting="theme"]') });
+  const pills = page.locator('#setting-theme');
   await expect(pills).toBeVisible();
   await motionDone(page);
   const box = await pills.boundingBox();
   const cardBox = await pills.locator('xpath=ancestor::*[contains(concat(" ", @class, " "), " card ")][1]').boundingBox();
   expect(box.x + box.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1);
-  for (const item of await pills.locator('.segment__item').all()) {
-    expect(await item.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true); // "System" is not cut
-  }
+  expect(await pills.locator('.cell-select__value').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true); // "System" is not cut
   expect(errors).toEqual([]);
 });
 
@@ -86,19 +84,12 @@ test('a dialog title wraps to a second line instead of cutting off the question'
   expect(errors).toEqual([]);
 });
 
-test('420 wide: "Zurück" of the memory page and the main Orbi stand clear of the window bar', async ({ page }) => {
+test('420 wide: the main Orbi stands clear of the window bar', async ({ page }) => {
   const errors = await start(page, 420, 780);
   const bar = await page.locator('.window-bar').boundingBox();
   await page.locator('.window-bar #toggleSide').click();
   await motionDone(page);
   expect((await page.locator('#sidebar .sb-tile .sb-fig').first().boundingBox()).y).toBeGreaterThanOrEqual(bar.y + bar.height);
-  await page.locator('#mobileScrim').click({ position: { x: 400, y: 400 } });
-  await motionDone(page);
-  await page.locator('#pill').click();
-  await page.locator('#orbNotesOpen').click();
-  await motionDone(page);
-  await page.locator('#orbNotesBack').click({ timeout: 3000 });
-  await expect(page.locator('.right')).not.toHaveClass(/page-opened/);
   expect(errors).toEqual([]);
 });
 

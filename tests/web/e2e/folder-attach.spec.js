@@ -42,19 +42,19 @@ test('the plus menu offers Dateien and Ordner with mouse and keyboard', async ({
   await expect(plus).toHaveAttribute('aria-haspopup', 'menu');
   await plus.click();
   const menu = page.locator('.popover [role="menu"], [role="menu"]').first();
-  await expect(menu.getByRole('menuitem', { name: 'Dateien' })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: 'Ordner' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Dateien hinzufügen' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Ordner hinzufügen' })).toBeVisible();
   await expect(plus).toHaveAttribute('aria-expanded', 'true');
   await expect.poll(() => page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running').length)).toBe(0); // not mid-fade
   await page.screenshot({ path: `${SHOTS}/menu-dark.png` });
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('menuitem', { name: 'Ordner' })).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: 'Ordner hinzufügen' })).toHaveCount(0);
   await expect(plus).toHaveAttribute('aria-expanded', 'false');
   // Keyboard: open, arrow down, Enter on "Ordner" opens the folder picker.
   await plus.focus();
   const chooser = page.waitForEvent('filechooser');
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('menuitem', { name: 'Dateien' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Dateien hinzufügen' })).toBeVisible();
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   expect((await chooser).isMultiple()).toBe(true);
@@ -65,7 +65,7 @@ test('Ordner: one chip, one attachment, the real tree on the server', async ({ p
   const errors = await start(page);
   await page.locator('#chatAttach').click();
   const chooser = page.waitForEvent('filechooser');
-  await page.getByRole('menuitem', { name: 'Ordner' }).click();
+  await page.getByRole('menuitem', { name: 'Ordner hinzufügen' }).click();
   await (await chooser).setFiles(makeFolder());
   const chips = page.locator('#chatAttachments .chat-attachment');
   await expect(chips).toHaveCount(1);
@@ -95,7 +95,7 @@ test('Ordner: removing the chip while it uploads cancels it; Dateien still works
   await page.route('**/api/bots/*/folders/*', async route => { if (route.request().method() === 'DELETE') cancelled += 1; await route.continue(); });
   await page.locator('#chatAttach').click();
   const chooser = page.waitForEvent('filechooser');
-  await page.getByRole('menuitem', { name: 'Ordner' }).click();
+  await page.getByRole('menuitem', { name: 'Ordner hinzufügen' }).click();
   await (await chooser).setFiles(makeFolder());
   await expect(page.locator('#chatAttachments .chat-attachment[data-pending]')).toHaveCount(1);
   await page.locator('#chatAttachments [data-remove-file]').click();
@@ -116,7 +116,7 @@ test('Ordner: a folder with nothing to send shows a clear German message', async
   symlinkSync('/etc/hosts', join(root, 'link'));
   await page.locator('#chatAttach').click();
   const chooser = page.waitForEvent('filechooser');
-  await page.getByRole('menuitem', { name: 'Ordner' }).click();
+  await page.getByRole('menuitem', { name: 'Ordner hinzufügen' }).click();
   await (await chooser).setFiles(root);
   await expect(page.getByText('Im Ordner „Nur-Muell“ ist keine Datei, die gesendet werden kann.')).toBeVisible();
   await expect(page.locator('#chatAttachments .chat-attachment')).toHaveCount(0);
@@ -129,7 +129,7 @@ test('Ordner: removing the chip while the upload is still opening still cancels 
   await page.route('**/api/bots/*/folders/*', async route => { if (route.request().method() === 'DELETE') cancelled += 1; await route.continue(); });
   await page.locator('#chatAttach').click();
   const chooser = page.waitForEvent('filechooser');
-  await page.getByRole('menuitem', { name: 'Ordner' }).click();
+  await page.getByRole('menuitem', { name: 'Ordner hinzufügen' }).click();
   await (await chooser).setFiles(makeFolder());
   await expect.poll(() => opened).toBe(1);
   await page.locator('#chatAttachments [data-remove-file]').click(); // the answer of the server is not there yet
@@ -148,7 +148,7 @@ test('Ordner: removing the chip while the server finishes the folder deletes the
   await page.route('**/api/attachments/*', async route => { if (route.request().method() === 'DELETE') deleted = route.request().url().split('/').pop(); await route.continue(); });
   await page.locator('#chatAttach').click();
   const chooser = page.waitForEvent('filechooser');
-  await page.getByRole('menuitem', { name: 'Ordner' }).click();
+  await page.getByRole('menuitem', { name: 'Ordner hinzufügen' }).click();
   await (await chooser).setFiles(makeFolder());
   await expect(page.locator('#chatAttachments .chat-attachment__size')).toContainText(/\d+ von 3 Dateien|3 von 3/, { timeout: 10_000 });
   await page.screenshot({ path: `${SHOTS}/progress-dark.png` });
@@ -165,7 +165,7 @@ test('a picked picture shows as a thumbnail in the composer (blob: pictures pass
   const errors = await start(page);
   await page.locator('#chatAttach').click();
   const chooser = page.waitForEvent('filechooser');
-  await page.getByRole('menuitem', { name: 'Dateien' }).click();
+  await page.getByRole('menuitem', { name: 'Dateien hinzufügen' }).click();
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   await (await chooser).setFiles({ name: 'bild.png', mimeType: 'image/png', buffer: png });
   const image = page.locator('#chatAttachments img').first();
@@ -179,12 +179,12 @@ test('the preview window leafs through files only: a folder in the same message 
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   await page.locator('#chatAttach').click();
   let chooser = page.waitForEvent('filechooser');
-  await page.getByRole('menuitem', { name: 'Dateien' }).click();
+  await page.getByRole('menuitem', { name: 'Dateien hinzufügen' }).click();
   await (await chooser).setFiles({ name: 'nur-bild.png', mimeType: 'image/png', buffer: png });
-  await expect(page.getByRole('menuitem', { name: 'Ordner' })).toHaveCount(0); // the first menu has finished fading out
+  await expect(page.getByRole('menuitem', { name: 'Ordner hinzufügen' })).toHaveCount(0); // the first menu has finished fading out
   await page.locator('#chatAttach').click();
   chooser = page.waitForEvent('filechooser');
-  await page.getByRole('menuitem', { name: 'Ordner' }).click();
+  await page.getByRole('menuitem', { name: 'Ordner hinzufügen' }).click();
   await (await chooser).setFiles(makeFolder());
   await expect(page.locator('#chatAttachments .chat-attachment[data-pending]')).toHaveCount(0, { timeout: 20_000 });
   await page.locator('#chatInput').fill('Bild und Ordner');

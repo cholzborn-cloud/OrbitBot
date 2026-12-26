@@ -258,6 +258,7 @@ function build() {
     showContextMenu(cur.type, cur.chat.id, { x: event.clientX, y: event.clientY });
   }, true);
   window.addEventListener('orbit:compose', composeText);
+  window.addEventListener('orbit:approval-mode', event => saveApprovalMode(event.detail.id, event.detail.mode)); // Settings > Freigaben
   window.addEventListener('orbit:card-send', event => {
     const cur = current(), text = event.detail?.text?.trim();
     if (!cur || cur.key !== activeKey || !text) return;
@@ -282,18 +283,24 @@ function build() {
     event.detail.sent = item.delivery = deliver(cur, item).then(() => ({ sent: !outbox.get(cur.key)?.includes(item), clientId: item.body.clientId }));
   });
   $('#chatReplyX').onclick = () => setReply(null);
-  // HeroUI Chat Attachment input: the plus button opens a small menu ("Dateien", "Ordner") that opens the hidden pickers; files and
-  // folders dragged onto the feed or the composer land in the composer too (drop-zone, ADR 27).
+  // HeroUI Chat Attachment input: the plus button opens a small menu that opens the hidden pickers; files and folders dragged onto the
+  // feed or the composer land in the composer too (drop-zone, ADR 27). In the Mac app one system dialog takes files and folders at
+  // once (WebKit allows both for `webkitdirectory`: a plain file then has no relative path). A browser's folder dialog takes only
+  // folders, so there the two stay two rows.
   const picker = createChatAttachmentInput({ onFilesSelected: addFiles });
   picker.input.id = 'chatFile';
   const folderPicker = createChatAttachmentInput({
-    directory: true, onFilesSelected: files => groupPickedFolder(files).forEach(folder => addFolder(folder)),
+    directory: true,
+    onFilesSelected: files => {
+      const single = files.filter(file => !file.webkitRelativePath);
+      if (single.length) addFiles(single);
+      groupPickedFolder(files).forEach(folder => addFolder(folder));
+    },
     onEmpty: () => toast(t('Im Ordner ist keine Datei, die gesendet werden kann.', 'The folder holds no file that can be sent.'), true),
   });
   folderPicker.input.id = 'chatFolder';
   $('#chatForm').prepend(picker.input, folderPicker.input);
   pressStates($('#chatAttach'));
-  // "+" also holds the open Orbi's approval mode (ADR 33) with the three modes beside it; a group has none of its own.
   pressStates($('#chatMode'));
   let barMenu = null;
   const openBarMenu = (event, items, label) => {
@@ -308,6 +315,7 @@ function build() {
       label, placement: 'top start', offset: 8, items: items(bot), focus: event.detail === 0 ? 'first' : undefined,
       onAction: key => {
         if (key.startsWith('mode:')) saveApprovalMode(bot.id, key.slice(5));
+        else if (key === 'mention' || key === 'plugin') startMention(key === 'plugin');
         else (key === 'folder' ? folderPicker : picker).open();
       },
       onClose: () => { button.setAttribute('aria-expanded', 'false'); if (barMenu === menu) barMenu = null; },
@@ -315,10 +323,12 @@ function build() {
     barMenu = Object.assign(menu, { anchor: button });
   };
   const modeItems = bot => approvalModeItems(bot.approvalMode, store.get().appSettings?.approvalMode);
-  $('#chatAttach').addEventListener('click', event => openBarMenu(event, bot => [
-    { id: 'files', icon: 'file', label: t('Dateien', 'Files') }, { id: 'folder', icon: 'folder', label: t('Ordner', 'Folder') },
-    ...(bot ? [{ type: 'separator' }, { id: 'approvals', icon: approvalMode(bot.approvalMode).icon, label: t('Freigaben', 'Approvals'), value: approvalMode(bot.approvalMode).label, items: modeItems(bot) }] : []),
-  ], t('Hinzufügen und Freigaben', 'Add and approvals')));
+  $('#chatAttach').addEventListener('click', event => openBarMenu(event, () => [
+    ...(hasNative() ? [{ id: 'folder', icon: 'paperclip', label: t('Dateien oder Ordner hinzufügen', 'Add files or folders') }]
+      : [{ id: 'files', icon: 'paperclip', label: t('Dateien hinzufügen', 'Add files') }, { id: 'folder', icon: 'folder', label: t('Ordner hinzufügen', 'Add folder') }]),
+    { id: 'mention', icon: 'at', label: t('Erwähnen', 'Mention') },
+    { id: 'plugin', icon: 'plug', label: 'Plugins' },
+  ], t('Hinzufügen', 'Add')));
   $('#chatMode').addEventListener('click', event => openBarMenu(event, modeItems, t('Freigaben', 'Approvals')));
   const dropped = (ok, rejected, event) => handleDrop(event.dataTransfer, [...ok, ...rejected]);
   bindFileDrop($('#chatFeed'), { onDrop: dropped });
@@ -476,15 +486,16 @@ function fitFeed(moves = false) {
   if (moves && by && !reducedMotion()) $('#chatColumn').animate({ translate: [`0 ${by}px`, '0 0'] }, { duration: ms(280), easing: curve('orbit-ease-out') });
 }
 
-/** Other screens (e.g. "Neue Routine") pre-fill the message field: detail { text, botId? }. */
+/** "Neue Routine" starts a sentence in the message field: detail { prefix, botId? }. What was typed stays behind it. */
 async function composeText(event) {
-  const { text = '', botId } = event.detail || {};
+  const { prefix = '', botId } = event.detail || {};
   window.dispatchEvent(new CustomEvent('orbit:close-settings')); // the text would wait unseen behind them
   const state = store.get();
   if (botId && !(state.currentType === 'bot' && state.current?.id === botId) && !(await selectChat('bot', botId))) return;
   await new Promise(resolve => requestAnimationFrame(resolve));
   const input = $('#chatInput'); if (!input || input.disabled) return;
-  input.value = String(text); setDraft(activeKey, input.value);
+  if (!input.value.startsWith(prefix.trim())) input.value = prefix + input.value;
+  setDraft(activeKey, input.value);
   resizeInput(); renderComposer(); input.focus();
   input.setSelectionRange(input.value.length, input.value.length);
 }
@@ -2581,7 +2592,18 @@ function mentionState() {
   if (!match) return null;
   return { start: before.length - match[2].length - 1, query: match[2].toLowerCase() };
 }
-function hideMentions() { $('#chatMentions').hidden = true; $('#chatInput').removeAttribute('aria-activedescendant'); }
+let pluginsFirst = false; // the list was asked for with "+" > Plugins
+/** "+" > Erwähnen or Plugins: writes the "@" at the caret, and the list opens as if it was typed. */
+function startMention(plugins) {
+  const input = $('#chatInput'), before = input.value.slice(0, input.selectionStart), gap = before && !/\s$/.test(before) ? ' ' : '';
+  if (plugins) connectedPlugins.at = 0; // one connected a moment ago is there too
+  input.value = `${before}${gap}@${input.value.slice(input.selectionEnd)}`;
+  const position = before.length + gap.length + 1;
+  input.focus(); input.setSelectionRange(position, position);
+  pluginsFirst = plugins; // only now: the focus itself draws the list, in WebKit still without the caret, which resets this
+  setDraft(activeKey, input.value); resizeInput(); renderComposer(); renderMentions();
+}
+function hideMentions() { pluginsFirst = false; $('#chatMentions').hidden = true; $('#chatInput').removeAttribute('aria-activedescendant'); }
 /** The row Enter takes: marked, in sight, and named to a screen reader (the focus itself stays in the message box). */
 function markMention(row) {
   for (const other of $('#chatMentions').querySelectorAll('[data-mention]')) { other.classList.toggle('on', other === row); other.setAttribute('aria-selected', String(other === row)); }
@@ -2596,9 +2618,9 @@ function renderMentions() {
   const bots = pool.filter(bot => bot?.name.toLowerCase().includes(at.query)).slice(0, 12);
   const plugins = connectedPlugins.list.filter(plugin => plugin.name.toLowerCase().includes(at.query)).slice(0, 6);
   const logo = plugin => brandLogo(plugin.slug, 16) || (plugin.logoUrl && /^https:\/\//i.test(plugin.logoUrl) ? `<img src="${esc(plugin.logoUrl)}" alt="" referrerpolicy="no-referrer">` : svg('plug', 16));
-  box.innerHTML = (bots.length ? `<small role="presentation">Orbis</small>${bots.map(bot => `<button type="button" role="option" data-mention="${esc(bot.name)}">${orbOf(bot, 18)}<span>${esc(bot.name)}</span></button>`).join('')}` : '')
-    + (plugins.length ? `<small role="presentation">Plugins</small>${plugins.map(plugin => `<button type="button" role="option" data-mention="${esc(plugin.name)}">${logo(plugin)}<span>${esc(plugin.name)}</span></button>`).join('')}` : '')
-    || `<span>${t('Kein Orbi gefunden.', 'No Orbi found.')}</span>`;
+  const orbis = bots.length ? `<small role="presentation">Orbis</small>${bots.map(bot => `<button type="button" role="option" data-mention="${esc(bot.name)}">${orbOf(bot, 18)}<span>${esc(bot.name)}</span></button>`).join('')}` : '';
+  const apps = plugins.length ? `<small role="presentation">Plugins</small>${plugins.map(plugin => `<button type="button" role="option" data-mention="${esc(plugin.name)}">${logo(plugin)}<span>${esc(plugin.name)}</span></button>`).join('')}` : pluginsFirst && !at.query ? `<small role="presentation">Plugins</small><span>${t('Noch kein Plugin verbunden.', 'No plugin connected yet.')}</span>` : '';
+  box.innerHTML = (pluginsFirst ? apps + orbis : orbis + apps) || `<span>${t('Kein Orbi gefunden.', 'No Orbi found.')}</span>`;
   box.querySelectorAll('[data-mention]').forEach((row, index) => { row.id = `chatMention${index}`; });
   box.hidden = false;
   markMention(box.querySelector('[data-mention]'));

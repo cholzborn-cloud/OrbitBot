@@ -41,14 +41,11 @@ test('every choice row in the settings tells a screen reader what it is about', 
   for (const target of ['general', 'appearance', 'profile', 'usage']) {
     await page.evaluate(name => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: name, anchor: null }, cancelable: true })), target);
     await expect(page.locator('#settingsWindow')).toHaveAttribute('data-page', target);
-    // General has no pills since the language became a menu; its choice is checked below.
-    await expect(page.locator(target === 'general' ? '#settingsLanguage' : '#settingsWindow .st-pills').first()).toBeVisible();
-    if (target === 'general') await expect(page.locator('#settingsLanguage').getByRole('button', { name: /Sprache/ })).toBeVisible();
+    const name = { general: /Sprache/, appearance: /Hell oder dunkel/, profile: /Länge der Antworten/, usage: /Zeitraum/ }[target];
+    await expect(page.locator('#settingsWindow .st-choice').getByRole('button', { name })).toBeVisible();
     names[target] = await page.locator('#settingsWindow [role="radiogroup"]').evaluateAll(groups => groups.filter(group => group.checkVisibility()).map(group => group.getAttribute('aria-label') || (group.getAttribute('aria-labelledby') && document.getElementById(group.getAttribute('aria-labelledby'))?.textContent) || ''));
   }
   for (const [target, list] of Object.entries(names)) expect(list.filter(name => !name.trim()), `${target}: ${JSON.stringify(list)}`).toEqual([]);
-  expect(names.profile).toContain('Länge der Antworten');
-  expect(names.appearance).toContain('Hell oder dunkel');
 });
 
 test('answering a question card with the keyboard leaves the focus in the message box', async ({ page, browserName }) => {

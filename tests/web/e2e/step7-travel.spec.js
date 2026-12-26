@@ -367,7 +367,8 @@ test('map: das Bild vom Server, Pins im Bild, Karten-Link @step7', async ({ requ
 });
 
 test('map picture: an SVG without scripts, the data from the disk the second time, the user hidden @step7', async ({ request }) => {
-  const at = (extra = '') => `/api/map?lat=38.71&lon=${(-9.13 - (Date.now() % 1000) / 100).toFixed(2)}&z=15&w=560&h=360${extra}`;
+  // Well away from the Alfama of the test above: its data is on the disk already.
+  const at = (extra = '') => `/api/map?lat=38.71&lon=${(-10 - (Date.now() % 1000) / 100).toFixed(2)}&z=15&w=560&h=360${extra}`;
   const url = at('&covered=10,10,140,132');
   const before = LOCAL ? (await hits(request)).tiles : 0;
   const map = await request.get(url);

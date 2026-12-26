@@ -608,9 +608,9 @@ and Gravity UI Icons 2.24.0 vendored in `core/icons.js`.
   (older servers kept the Orbi look there; it is migrated and removed).
 - Screens: `sidebar.js` (pins, chat list, archived chats, Neu and profile menus), `chat.js` (header, messages,
   cards, composer), `orbis.js` (right-click menus, Orbi and group editors, right panel with
-  Übersicht, Aktivität, Dateien, Gedächtnis, Routinen and Computer/live screen), `settings.js`
-  (seven settings pages plus the Tresor), `search.js` (⌘K), `routines.js` (routine editor,
-  run history), `skills.js` (skill editor; the list is the Skills page in the settings) and
+  Übersicht, which begins with the job of the Orbi, Dateien and Computer/live screen), `settings.js`
+  (seven settings pages plus the Tresor), `search.js` (⌘K), `routines.js` (overview of all routines,
+  change form, run history), `skills.js` (skill editor; the list is the Skills page in the settings) and
   `onboarding.js` (first-run setup). `orbitbot.js` only starts the app.
 - `chat.js` works out the HTML of every row of the chat; `core/feed-rows.js` keeps the elements of the rows whose HTML
   did not change and builds only the others. Code that changes a row by hand calls `redrawRow()` for it. An open chat

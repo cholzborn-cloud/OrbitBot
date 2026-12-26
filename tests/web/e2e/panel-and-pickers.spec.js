@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
-import { chooseOption, motionDone, openPanel } from './helpers.js';
+import { chooseOption, motionDone, openPanel, openRoutines } from './helpers.js';
 
 // Orbi panel, sidebar, routine form, groups and the model picker: visible words, routine switch and weekday, no "Automatisch",
-// the chat hand-over of the routine form, member counts and model chips.
+// member counts and model chips.
 test.describe.configure({ mode: 'serial' });
 
 test.beforeEach(async ({ request, page }) => {
@@ -13,12 +13,18 @@ test.beforeEach(async ({ request, page }) => {
   await expect(page.locator('#connection')).toHaveText(/Live/);
 });
 
-test('routine summary: weekly starts with no day, saving says so, the link leads back to chat', async ({ page }) => {
-  await openPanel(page);
-  await page.locator('#rtView [data-new]').click();
-  await page.locator('#rtMessage').fill('Gieße die Blumen um 8 Uhr.');
-  await page.locator('#rtPreview').click();
-  await expect(page.locator('#rtChat')).toHaveText('Zurück');
+/** A routine as the chat would have made it, opened in the change form. */
+async function changeRoutine(page, request) {
+  const bot = (await (await request.get('/api/bots')).json())[0];
+  const made = await (await request.post(`/api/bots/${bot.id}/routines`, { data: { name: 'Blumen', instruction: 'Gieße die Blumen.', cron: '0 8 * * *' } })).json();
+  await openRoutines(page);
+  const row = page.locator(`#rtAll [data-routine="${made.id}"]`);
+  await row.locator('.rt-row-text').click();
+  await row.getByRole('button', { name: 'Ändern' }).click();
+}
+
+test('routine form: weekly starts with no day, saving says so', async ({ page, request }) => {
+  await changeRoutine(page, request);
   await chooseOption(page, '#rtFreq', 'weekly');
   await expect(page.locator('#rtDays [aria-checked="true"]')).toHaveCount(0);
   await page.locator('#rtSave').click();
@@ -27,12 +33,13 @@ test('routine summary: weekly starts with no day, saving says so, the link leads
 
 test('a paused routine says "Pausiert"; one that is on needs no word beside its switch', async ({ page, request }) => {
   const bot = (await (await request.get('/api/bots')).json())[0];
-  await request.post(`/api/bots/${bot.id}/routines`, { data: { name: 'Blumen', instruction: 'Gieße die Blumen.', cron: '0 8 * * *' } });
-  await openPanel(page);
-  await expect(page.locator('#rtView .rt-switch input')).toBeChecked();
-  await expect(page.locator('#rtView .rt-pause')).toHaveCount(0);
-  await page.locator('#rtView [data-toggle]').click();
-  await expect(page.locator('#rtView .rt-pause')).toHaveText('Pausiert');
+  const made = await (await request.post(`/api/bots/${bot.id}/routines`, { data: { name: 'Blumen', instruction: 'Gieße die Blumen.', cron: '0 8 * * *' } })).json();
+  await openRoutines(page);
+  const row = page.locator(`#rtAll [data-routine="${made.id}"]`);
+  await expect(row.locator('.rt-switch input')).toBeChecked();
+  await expect(row.locator('.rt-pause')).toHaveCount(0);
+  await row.locator('[data-toggle]').click();
+  await expect(row.locator('.rt-pause')).toHaveText('Pausiert');
 });
 
 test('sidebar: no Skills button, only Plugins; Skills stays in the settings and the search', async ({ page, request }) => {
@@ -53,7 +60,7 @@ test('sidebar: no Skills button, only Plugins; Skills stays in the settings and 
   await expect.poll(async () => (await (await request.get('/api/settings')).json()).sidebar?.collapsed).toBe(false);
 });
 
-test('sidebar: Plugins opens the plugin settings, routines live in the panel, the main Orbi star has a name', async ({ page }) => {
+test('sidebar: Plugins opens the plugin settings, the main Orbi star has a name', async ({ page }) => {
   await expect(page.locator('#sbRoutines')).toHaveCount(0);
   await expect(page.locator('#sbPlugins')).toHaveAttribute('aria-label', 'Plugins verbinden');
   await expect(page.locator('#sidebar .sb-star').first()).toHaveAttribute('aria-label', 'Koordinator');
@@ -196,43 +203,19 @@ for (const theme of ['dunkel', 'hell']) {
       await page.waitForTimeout(600);
       await page.screenshot({ path: `test-results/screens/modellauswahl-${theme}.png` });
       await page.keyboard.press('Escape');
-      await openPanel(page);
-      await expect(page.locator('#rtView .rt-row').first()).toBeVisible(); // a routine that runs needs no word
+      await openRoutines(page);
+      await expect(page.locator('#rtAll .rt-row').first()).toBeVisible(); // a routine that runs needs no word
       await page.waitForTimeout(600);
       await page.screenshot({ path: `test-results/screens/routinen-${theme}.png` });
     } finally { await request.put('/api/settings', { data: { theme: 'dark' } }); }
   });
 }
 
-test('routine chat: reviewing and returning keeps both drafts separate', async ({ page }) => {
-  await openPanel(page);
-  await page.locator('#chatInput').fill('Das möchte ich später senden.');
-  await page.locator('#rtView [data-new]').click();
-  await page.locator('#rtMessage').fill('Gieße die Blumen.');
-  await page.locator('#rtMessage').press('Enter');
-  await expect(page.locator('#rtWhat')).toHaveValue('Gieße die Blumen.');
-  await page.locator('#rtWhat').fill('Gieße die Blumen am Fenster.');
-  await page.locator('#rtChat').click();
-  await expect(page.locator('#rtMessage')).toHaveValue('Gieße die Blumen am Fenster.');
-  await page.keyboard.press('Escape');
-  await expect(page.locator('#chatInput')).toHaveValue('Das möchte ich später senden.');
-});
-
-test('routine form: the typed text travels to the chat; the control is a quiet text link; the name says optional', async ({ page }) => {
-  await openPanel(page);
-  await page.evaluate(async () => { (await import('/assets/routines.js')).openRoutineEditor(); });
+test('routine form: the preset of a one-time run is said; the name says optional', async ({ page, request }) => {
+  await changeRoutine(page, request);
   await expect(page.locator('.rt-form .fld', { hasText: 'Name (optional)' })).toBeVisible();
-  const link = page.locator('#rtChat');
-  expect(await link.evaluate(el => getComputedStyle(el).textDecorationLine)).toContain('underline');
-  expect(await link.evaluate(el => el.classList.contains('btn'))).toBe(false);
-  await page.locator('#rtWhat').fill('Gieße die Blumen');
   await page.locator('.rt-when [role="tab"]', { hasText: 'Einmal' }).click();
   await expect(page.locator('#rtSentence')).toHaveText(/^Läuft einmal (heute|morgen) um 9 Uhr\.$/); // the preset is spoken, not silent
-  await link.click();
-  await expect(page.locator('#rtMessage')).toHaveValue('Gieße die Blumen');
-  await page.locator('#rtPreview').click();
-  await expect(page.locator('#rtSentence')).toHaveText(/^Läuft einmal (heute|morgen) um 9 Uhr\.$/);
-  await expect(page.locator('#chatInput')).toHaveValue('');
 });
 
 test('a group counts only members that still exist, and the one-member hint follows', async ({ page, request }) => {
@@ -311,22 +294,28 @@ test('a new Orbi gets a figure and a colour of its own, then still no look twice
   expect(new Set(looks.slice(0, 15).map(look => look[0])).size).toBe(15);
 });
 
-test('the open panel reads the memory when its Orbi has finished, not with every change', async ({ page, request }) => {
+test('the panel begins with the job of the Orbi: five lines, the rest behind "Mehr anzeigen"; no memory in it', async ({ page, request }) => {
   const [bot] = await (await request.get('/api/bots')).json();
-  let reads = 0;
-  await page.route(url => url.pathname === `/api/bots/${bot.id}/memory`, route => { reads++; return route.fulfill({ json: { text: '- Mag Tee', user: '' } }); });
-  await page.goto(`/#bot=${bot.id}`);
-  await expect(page.locator('#connection')).toHaveText(/Live/);
-  await openPanel(page);
-  await expect.poll(() => reads).toBeGreaterThan(0);
-  await page.waitForTimeout(300);
-  const put = patch => page.evaluate(async patch => (await import('/assets/core/app.js')).putBot(patch), { id: bot.id, ...patch });
-  const before = reads;
-  for (let i = 0; i < 10; i++) await put({ working: true, status: `Schritt ${i}` });
-  await page.waitForTimeout(200);
-  expect(reads).toBe(before);
-  await put({ working: false, status: '' });
-  await expect.poll(() => reads).toBe(before + 1);
+  const patch = job => request.patch(`/api/bots/${bot.id}`, { data: { job } });
+  try {
+    await patch('Hilft bei der Schule.');
+    await page.reload();
+    await openPanel(page);
+    const text = page.locator('#orbAboutText'), more = page.locator('#orbAboutMore');
+    await expect(text).toHaveText('Hilft bei der Schule.');
+    await expect(more).toBeHidden(); // it fits
+    await expect(page.locator('.right')).not.toContainText('Gedächtnis');
+    await patch(Array.from({ length: 14 }, (_, n) => `Regel ${n + 1}: Antworte kurz und auf Deutsch.`).join('\n'));
+    await expect(more).toHaveText('Mehr anzeigen');
+    const height = () => text.evaluate(el => el.clientHeight), cut = await height();
+    await more.click();
+    await expect(more).toHaveText('Weniger anzeigen');
+    expect(await height()).toBeGreaterThan(cut * 2);
+    await more.click();
+    expect(await height()).toBe(cut);
+    await patch(null);
+    await expect(page.locator('#orbAbout')).toBeHidden();
+  } finally { await patch(bot.job ?? null); }
 });
 
 test('Cmd+N keeps what is typed in an open Orbi window', async ({ page }) => {

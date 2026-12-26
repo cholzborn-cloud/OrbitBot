@@ -80,8 +80,6 @@
 }
 
 /* Eigene Server */
-.pv-server-form .pv-kind .segment { display: flex; width: 100%; }
-.pv-server-form .pv-kind .segment__item { flex: 1; }
 .pv-optional { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 16px 0 0; padding: 14px 0 0; border: 0; border-top: 1px solid var(--linie-fein); }
 .pv-optional > legend { padding: 0 8px 0 0; font: var(--t-klein-betont); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 .pv-header-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; }

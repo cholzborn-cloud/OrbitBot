@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { motionDone, openPanel } from './helpers.js';
+import { chooseOption, motionDone, openPanel, openRoutines } from './helpers.js';
 
 // Clicks and jumps that came to nothing: while the list is replaced after a lost connection, behind the open settings,
 // or while a working Orbi draws the routines anew.
@@ -130,8 +130,8 @@ test('a new Orbi and a text for the message field are not hidden behind the sett
   await settings(page, 'general');
   await expect(page.locator('.st-window.open')).toBeVisible();
   // "Neue Routine" ends with a text in the message field.
-  await page.evaluate(botId => window.dispatchEvent(new CustomEvent('orbit:compose', { detail: { botId, text: 'Erstelle eine Routine: Post' } })), bot.id);
-  await expect(page.locator('#chatInput')).toHaveValue('Erstelle eine Routine: Post');
+  await page.evaluate(botId => window.dispatchEvent(new CustomEvent('orbit:compose', { detail: { botId, prefix: 'Neue Routine: ' } })), bot.id);
+  await expect(page.locator('#chatInput')).toHaveValue('Neue Routine: ');
   await expect(page.locator('.st-window.open')).toHaveCount(0);
   await expect(page.locator('#chatInput')).toBeFocused();
   await page.locator('#chatInput').fill('');
@@ -141,20 +141,20 @@ test('the settings show what the reload after a lost connection brings, and the 
   await request.put('/api/settings', { data: { theme: 'dark' } });
   await page.goto('/'); await live(page);
   await settings(page, 'appearance');
-  const choice = value => page.locator(`[data-setting="theme"][data-value="${value}"]`);
-  await expect(choice('dark')).toHaveAttribute('aria-checked', 'true');
-  await choice('dark').focus();
+  const theme = () => page.locator('#setting-theme').evaluate(element => element.value);
+  await expect.poll(theme).toBe('dark');
+  await page.locator('#setting-theme .select__trigger').focus();
   // Another window chose "light" while this one heard nothing: only the reload after the reconnect brings it.
   await page.evaluate(async () => {
     const { applyAppSettings, store } = await import('/assets/core/app.js');
     applyAppSettings({ ...store.get().appSettings, theme: 'light' });
   });
-  await expect(choice('light')).toHaveAttribute('aria-checked', 'true');
-  await expect(choice('dark')).toBeFocused();
+  await expect.poll(theme).toBe('light');
+  await expect(page.locator('#setting-theme .select__trigger')).toBeFocused();
   const saved = page.waitForRequest(sent => sent.method() === 'PUT' && sent.url().endsWith('/api/settings') && sent.postData().includes('"dark"'));
-  await choice('dark').click();
+  await chooseOption(page, '#setting-theme', 'dark');
   await saved;
-  await expect(choice('dark')).toHaveAttribute('aria-checked', 'true');
+  await expect.poll(theme).toBe('dark');
   await request.put('/api/settings', { data: { theme: 'light' } });
 });
 
@@ -179,11 +179,17 @@ test('routines: a click counts although a working Orbi redraws in between; a rel
   const made = await (await request.post(`/api/bots/${bot.id}/routines`, { data: { name: 'Morgenblick', instruction: 'Fasse den Tag zusammen', cron: '0 8 1 1 *' } })).json();
   try {
     await page.goto(`/#bot=${bot.id}`); await live(page);
-    await openPanel(page);
-    const row = page.locator(`#rtView [data-routine="${made.id}"]`), opener = row.locator('.rt-row-text');
+    await openRoutines(page);
+    const row = page.locator(`#rtAll [data-routine="${made.id}"]`), opener = row.locator('.rt-row-text');
     await expect(opener).toBeVisible();
     await motionDone(page);
-    const step = () => page.evaluate(async () => { const { store } = await import('/assets/core/app.js'); store.set({ bots: store.get().bots.map(item => ({ ...item })) }); });
+    // Asking again reads the list and draws it anew; it is over once the answer is here and painted.
+    const step = async () => {
+      const answer = page.waitForResponse(response => response.url().endsWith(`/api/bots/${bot.id}/routines`));
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:all-routines')));
+      await (await answer).finished();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
     await opener.hover();
     await page.mouse.down();
     await step();

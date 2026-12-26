@@ -67,19 +67,20 @@ test('memory mode: search finds MEMORY.md and USER.md, write is refused and chan
   expect([readFileSync(memory, 'utf8'), readFileSync(user, 'utf8')]).toEqual(before);
 });
 
-test('the memory page shows what every Orbi knows about the user (USER.md), marked "Über dich"', async ({ request, page }) => {
+test('the memory window of the search shows what every Orbi knows about the user (USER.md), marked "Über dich"', async ({ request, page }) => {
   const memory = await (await request.get(`/api/bots/${bot.id}/memory`)).json();
   expect(memory.text).toContain('Zander');
   expect(memory.user).toContain('Holunderschorle');
   await page.goto(`/#bot=${bot.id}`);
   await expect(page.locator('#connection')).toHaveText(/Live/);
-  await page.locator('#pill').click();
-  await page.locator('#orbNotesOpen').click();
-  const entries = page.locator('#orbMemory .oo-entry');
+  await page.keyboard.press('ControlOrMeta+k');
+  await page.keyboard.type(`${bot.name} Gedächtnis`);
+  await page.locator('.search-hit', { hasText: `${bot.name} · Gedächtnis` }).click();
+  const box = page.getByRole('dialog', { name: `Gedächtnis von ${bot.name}` }), entries = box.locator('.oo-entry');
   await expect(entries.filter({ hasText: 'Der Lieblingsfisch ist der Zander.' })).toHaveCount(1);
-  await expect(entries.filter({ hasText: 'Lieblingsgetränk: Holunderschorle.' }).locator('small')).toHaveText('Über dich · Nutzer');
-  await expect(page.locator('#orbMemoryNote')).toContainText('Was „Über dich“ steht, wissen alle deine Orbis.');
-  await page.waitForTimeout(600); // the page finishes sliding in
+  await expect(entries.filter({ hasText: 'Lieblingsgetränk: Holunderschorle.' })).toHaveCount(1);
+  await expect(box.getByText('Über dich (wissen alle Orbis)')).toBeVisible();
+  await page.waitForTimeout(600); // the window has faded in
   await page.screenshot({ path: process.env.BRAIN_SHOTS ? `${process.env.BRAIN_SHOTS}/memory-about-you.png` : test.info().outputPath('memory-about-you.png') });
 });
 

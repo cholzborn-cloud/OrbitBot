@@ -1179,11 +1179,6 @@ static WEB_ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/core/plan-time.js"),
     ),
     (
-        "/assets/core/plan-schedule.js",
-        "text/javascript; charset=utf-8",
-        include_bytes!("../assets/core/plan-schedule.js"),
-    ),
-    (
         "/assets/core/mail-poll.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../assets/core/mail-poll.js"),

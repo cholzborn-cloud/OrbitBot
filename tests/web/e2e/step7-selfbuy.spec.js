@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { orbiCall, runAsOrbi, runAsRoutine } from './helpers/orbi.js';
-import { openPanel } from './helpers.js';
+import { openRoutines } from './helpers.js';
 import { shot } from './helpers/shots.js';
 import { ADDRESS, CARD, ensureEntry } from './helpers/step7.js';
 
@@ -172,14 +172,14 @@ for (const theme of ['light', 'dark']) {
       await decide(request, await pending(request, 'grant:'), 'allow');
       await settled(request);
       await open(page);
-      await openPanel(page);
-      const row = page.locator(`#rtView [data-routine="${routineId}"]`);
+      await openRoutines(page);
+      const row = page.locator(`#rtAll [data-routine="${routineId}"]`);
       await expect(row).toBeVisible();
       await row.locator('[data-expand]').first().click();
       await expect(row.locator('.rt-grant')).toContainText('Darf kaufen: bis 15,00 € pro Kauf, 45,00 € im Monat');
       await row.getByRole('button', { name: 'Widerrufen' }).click();
       await shot(page, 'selbst-kaufen-liste');
-      await page.locator('dialog, .modal, [role="dialog"]').getByRole('button', { name: 'Widerrufen' }).click();
+      await page.getByRole('alertdialog').getByRole('button', { name: 'Widerrufen' }).click();
       await expect.poll(async () => (await (await request.get(`/api/routines/${routineId}/grant`)).json()).grant).toBeNull();
       await request.delete(`/api/routines/${routineId}`);
     });

@@ -1,7 +1,7 @@
 [package]
 name = "orbitbot-mac"
 description = "OrbitBot's native macOS app and local computer-control bridge"
-version = "0.5.13"
+version = "0.5.14"
 edition = "2024"
 rust-version = "1.90"
 license = "Apache-2.0"

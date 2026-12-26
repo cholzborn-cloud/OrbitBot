@@ -361,7 +361,7 @@
 .chat-field::placeholder { color: var(--text-tertiaer); }
 .chat-field:focus-visible { outline: 0; }
 .chat-field:focus { box-shadow: inset 0 0 0 1px var(--fokus-eingabe); }
-textarea.chat-field { height: auto; min-height: 96px; padding: 10px 12px; line-height: 20px; resize: vertical; }
+textarea.chat-field { height: auto; min-height: 96px; padding: 10px 12px; line-height: 20px; }
 
 /* Plugin-Verbindung (02.04) */
 .chat-logo { display: grid; place-items: center; width: 48px; height: 48px; flex: none; overflow: hidden; border-radius: 14px; background: var(--flaeche-glas); color: var(--text-primaer); font: var(--t-titel); }

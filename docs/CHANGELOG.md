@@ -1,8 +1,24 @@
 # Changelog
 
-## [0.5.13] - 2026-12-27
+## [0.5.14] - 2026-12-27
 
-The first public version. What OrbitBot is and what came with 0.5.12 is in the next section.
+The first public version. What OrbitBot is and what came before is in the sections below.
+
+### Changed
+
+- Tabs and small choices have no box around them any more: only the chosen one stands on a pill, and all are a little smaller
+- The settings and the vault use lists instead of rows of pills; the plugins keep their pills
+- The chat is wider, and the sidebar is as bright as the one in the settings
+- Text fields can no longer be dragged larger
+- Routines are made by writing to an Orbi in the chat; the right panel no longer shows routines or the Mac line, the overview is in the search (Cmd K) under "All routines"
+- The right panel begins with "About": the job of the Orbi in five lines, the rest behind "Show more". The memory moved out of the panel; it is under **Settings → Knowledge** and in the search
+- The plus in the chat holds only four things: files, folders (one entry in the Mac app), "Mention" and "Plugins". What an Orbi may do without asking is now under **Settings → Approvals**, one row per Orbi
+
+### Fixed
+
+- The search opened right after the settings keeps the cursor in its field
+
+## [0.5.13] - 2026-12-26
 
 ### Added
 

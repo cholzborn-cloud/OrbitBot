@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { chooseOption } from './helpers.js';
 
 // Small findings around the settings and deleting an Orbi (Chromium and WebKit, against the real orbitbotd).
 
@@ -84,7 +85,7 @@ test('the vault form: the label message leaves with its kind, a card hint names 
   await page.locator('[data-action="open-vault"]').first().click();
   await page.locator('#vaultSave').click();
   await expect(page.locator('#vault [data-fld="label"]')).toContainText('Schulportal');
-  await page.locator('#vaultKind .segment__item', { hasText: 'Karte' }).click();
+  await chooseOption(page, '#vaultKind', 'payment_card');
   await expect(page.locator('#vault [data-fld="label"]')).not.toContainText('Schulportal');
   await expect(page.locator('#vaultName')).toHaveAttribute('aria-invalid', 'false');
   await page.keyboard.press('Escape');

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
+import { chooseOption } from './helpers.js';
 
-// The three approval modes (ADR 33) in the message bar and in the settings: menu, submenu, badge, saving, failure,
-// group chat, keyboard, narrow window. The mode itself is mocked, so the spec holds with and without the server's half.
+// The three approval modes (ADR 33) in the settings and beside the plus, and the plus menu itself. The mode itself is mocked, so the spec holds with and without the server's half.
 
 test.describe.configure({ mode: 'serial' });
 
@@ -62,134 +62,87 @@ async function start(page, { mode, standard = 'auto', fail = false, hash = `#bot
   await expect(page.locator('#chatInput')).toBeEnabled();
   return state;
 }
-const root = page => page.locator('.context-menu__popover:not(.context-menu__popover--sub):not([data-exiting])');
-const sub = page => page.locator('.context-menu__popover--sub:not([data-exiting])');
-const row = (page, mode) => sub(page).locator(`[data-key="mode:${mode}"]`);
+const root = page => page.locator('.context-menu__popover:not([data-exiting])');
 const settings = page => page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'security' }, cancelable: true })));
 
-test('plus menu: files, folder and the approvals with the current mode; hovering opens the three modes beside it', async ({ page }) => {
-  const state = await start(page); // no mode in the answer: the Orbi is on Auto
+/** The row of the Orbi in Settings > Freigaben. */
+const own = page => page.locator(`#approval-${bot.id}`);
+
+test('plus menu: files, folder, mention and plugins; both of the last write an "@" at the caret', async ({ page }) => {
+  const state = await start(page);
+  await page.route('**/api/plugins?connected=1**', route => route.fulfill(json({ plugins: [{ name: 'Notion', slug: 'notion' }] })));
+  await page.locator('#chatInput').fill('Frag Abend');
+  await page.locator('#chatInput').evaluate(input => input.setSelectionRange(4, 4));
   await page.locator('#chatAttach').click();
-  await expect(root(page).locator('.menu-item [data-slot="label"]')).toHaveText(['Dateien', 'Ordner', 'Freigaben']);
-  await expect(root(page).locator('[data-key="approvals"] [data-slot="value"]')).toHaveText('Auto');
-  await root(page).locator('[data-key="approvals"]').hover();
-  await expect(sub(page)).toBeVisible();
-  await expect(sub(page).locator('[role="menuitemradio"] [data-slot="label"]')).toHaveText(['Nachfragen', 'Auto', 'Alles erlauben']);
-  await expect(sub(page).locator('[data-slot="description"]')).toHaveText(['Fragt vor jedem riskanten Schritt', 'Prüft selbst, fragt selten', 'Fragt nur bei Geld, nicht bei Logins']);
-  await expect(sub(page).locator('[aria-checked="true"]')).toHaveAttribute('data-key', 'mode:auto');
-  await expect(sub(page).locator('[data-slot="badge"]')).toHaveText(['Standard']);
-  await expect(row(page, 'auto').locator('[data-slot="badge"]')).toBeVisible();
-  const [menu, beside] = [await root(page).boundingBox(), await sub(page).boundingBox()];
-  expect(Math.round(beside.x - menu.x - menu.width)).toBe(8);
-  expect(Math.abs(beside.y + beside.height - menu.y - menu.height)).toBeLessThan(2); // grows upwards, like its menu
-  expect(await sub(page).locator('[data-slot="description"]').evaluateAll(lines => lines.map(line => line.scrollWidth <= line.clientWidth && line.clientHeight < 20))).toEqual([true, true, true]);
+  await expect(root(page).locator('.menu-item [data-slot="label"]')).toHaveText(['Dateien hinzufügen', 'Ordner hinzufügen', 'Erwähnen', 'Plugins']); // no approvals
+  await root(page).locator('[data-key="mention"]').click();
+  await expect(page.locator('#chatInput')).toHaveValue('Frag @ Abend');
+  await expect(page.locator('#chatInput')).toBeFocused();
+  await expect(page.locator('#chatMentions small').first()).toHaveText('Orbis');
+  await page.locator('#chatMentions [data-mention]').first().click();
+  await expect(page.locator('#chatInput')).toHaveValue(/^Frag @\S+ {2}Abend$/);
+  await page.locator('#chatInput').fill('');
+  await page.locator('#chatAttach').click();
+  await root(page).locator('[data-key="plugin"]').click();
+  await expect(page.locator('#chatInput')).toHaveValue('@');
+  await expect(page.locator('#chatMentions small').first()).toHaveText('Plugins');
+  await page.locator('#chatMentions [data-mention="Notion"]').click();
+  await expect(page.locator('#chatInput')).toHaveValue('@Notion ');
   expect(state.errors).toEqual([]);
 });
 
-test('the badge follows the default of the settings, the check the Orbi', async ({ page }) => {
-  await start(page, { mode: 'ask', standard: 'all' });
+test('Mac app: one row takes files and folders, and what comes without a path is a file', async ({ page }) => {
+  await page.addInitScript(() => { window.__TAURI__ = { core: { invoke: async () => null }, event: { listen: async () => () => {} } }; });
+  await start(page);
   await page.locator('#chatAttach').click();
-  await root(page).locator('[data-key="approvals"]').hover();
-  await expect(row(page, 'all').locator('[data-slot="badge"]')).toHaveText('Standard');
-  await expect(sub(page).locator('[data-slot="badge"]')).toHaveCount(1);
-  await expect(row(page, 'ask')).toHaveAttribute('aria-checked', 'true');
+  await expect(root(page).locator('.menu-item [data-slot="label"]')).toHaveText(['Dateien oder Ordner hinzufügen', 'Erwähnen', 'Plugins']);
+  await page.keyboard.press('Escape');
+  await page.locator('#chatFolder').evaluate(input => {
+    const transfer = new DataTransfer(), inside = new File(['b'], 'b.txt');
+    Object.defineProperty(inside, 'webkitRelativePath', { value: 'Mappe/b.txt' });
+    Object.defineProperty(input, 'files', { value: [new File(['a'], 'einzeln.txt'), inside], configurable: true });
+    input.dispatchEvent(new Event('change'));
+    return transfer;
+  });
+  await expect(page.locator('#chatAttachments .chat-attachment')).toHaveCount(2);
+  await expect(page.locator('#chatAttachments')).toContainText('einzeln.txt');
+  await expect(page.locator('#chatAttachments')).toContainText('Mappe');
 });
 
-test('choosing saves at once: the sign beside the plus shows before the server answered', async ({ page }) => {
+test('settings: every Orbi has its own mode; the sign beside the plus follows before the server answered', async ({ page }) => {
   const state = await start(page, { mode: 'auto', wait: 800 });
   await expect(page.locator('#chatMode')).toBeHidden();
-  await page.locator('#chatAttach').click();
-  await root(page).locator('[data-key="approvals"]').click();
-  await row(page, 'all').click();
-  await expect(page.locator('#chatMode')).toBeVisible({ timeout: 500 });
+  await settings(page);
+  await expect.poll(() => own(page).evaluate(el => el.value)).toBe('auto');
+  await chooseOption(page, `#approval-${bot.id}`, 'all');
+  await expect(page.locator('#chatMode')).not.toHaveAttribute('hidden', '', { timeout: 500 });
+  await expect.poll(() => state.sent).toEqual([{ approvalMode: 'all' }]);
+  await page.locator('[data-close-settings]').click();
   await expect(page.locator('#chatMode')).toHaveAccessibleName(/Alles erlauben, fragt nur bei Geld/);
-  await expect(root(page)).toHaveCount(0);
-  await expect(page.locator('#chatAnnounce')).toHaveText('Freigaben: Alles erlauben');
-  expect(state.sent).toEqual([{ approvalMode: 'all' }]);
   // The sign opens the three modes directly.
   await page.locator('#chatMode').click();
-  await expect(root(page).locator('[role="menuitemradio"]')).toHaveCount(3);
+  await expect(root(page).locator('[role="menuitemradio"] [data-slot="label"]')).toHaveText(['Nachfragen', 'Auto', 'Alles erlauben']);
+  const saved = page.waitForResponse(response => response.request().method() === 'PATCH' && response.request().postDataJSON()?.approvalMode === 'ask');
   await root(page).locator('[data-key="mode:ask"]').click();
   await expect(page.locator('#chatMode')).toBeHidden();
-  await expect.poll(() => state.sent.length).toBe(2);
+  await saved; // a page closed while the answer is still held back lets the save through to the server, and the next specs find an Orbi that asks
+  expect(state.sent).toHaveLength(2);
   expect(state.errors).toEqual([]);
 });
 
 test('a failed save puts the old mode back and says so', async ({ page }) => {
   const state = await start(page, { mode: 'auto', fail: true });
-  await page.locator('#chatAttach').click();
-  await root(page).locator('[data-key="approvals"]').click();
-  await row(page, 'all').click();
+  await settings(page);
+  await chooseOption(page, `#approval-${bot.id}`, 'all');
   await expect(page.locator('#toast')).toContainText('Freigaben nicht geändert');
-  await expect(page.locator('#chatMode')).toBeHidden();
-  await page.locator('#chatAttach').click();
-  await expect(root(page).locator('[data-slot="value"]')).toHaveText('Auto');
+  await expect.poll(() => own(page).evaluate(el => el.value)).toBe('auto');
+  await expect(page.locator('#chatMode')).toHaveAttribute('hidden', '');
   expect(state.errors).toEqual([]);
 });
 
-test('a group chat has no approvals row and no sign', async ({ page }) => {
+test('a group chat has no sign', async ({ page }) => {
   await start(page, { mode: 'all', hash: `#group=${group.id}` });
-  await page.locator('#chatAttach').click();
-  await expect(root(page).locator('.menu-item')).toHaveCount(2);
   await expect(page.locator('#chatMode')).toBeHidden();
-});
-
-test('the diagonal way to the submenu crosses the rows between without closing it', async ({ page }) => {
-  await page.clock.install();
-  await start(page, { mode: 'auto' });
-  await page.locator('#chatAttach').click();
-  const opener = await root(page).locator('[data-key="approvals"]').boundingBox();
-  await page.mouse.move(opener.x + opener.width / 2, opener.y + opener.height / 2);
-  await expect(sub(page)).toBeVisible();
-  const target = await row(page, 'ask').boundingBox();
-  // From here the page's time moves only as the test says: the way is that of a hand also on a busy machine, where a step of
-  // the test takes longer than the menu waits for a resting pointer.
-  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000);
-  const from = { x: opener.x + opener.width / 2, y: opener.y + opener.height / 2 }, to = { x: target.x + 30, y: target.y + target.height / 2 };
-  for (let step = 1; step <= 25; step++) { // at the speed of a slow hand, over "Ordner": longer than the delay that opens and closes
-    await page.mouse.move(from.x + (to.x - from.x) * step / 25, from.y + (to.y - from.y) * step / 25);
-    await page.clock.runFor(40);
-  }
-  await expect(row(page, 'ask')).toBeVisible();
-  await page.clock.runFor(500);
-  await expect(row(page, 'ask')).toBeVisible();
-  // A pointer that rests on another row of the menu means that row.
-  const files = await root(page).locator('[data-key="files"]').boundingBox();
-  await page.mouse.move(files.x + 20, files.y + files.height / 2, { steps: 10 });
-  await page.clock.runFor(500);
-  await expect(sub(page)).toHaveCount(0);
-});
-
-test('keyboard only: open, go in, choose, and Escape steps back to the button', async ({ page }) => {
-  const state = await start(page, { mode: 'auto' });
-  await page.locator('#chatAttach').focus();
-  await page.keyboard.press('Enter');
-  await expect(root(page).locator('[data-key="files"]')).toBeFocused();
-  await page.keyboard.press('End');
-  await page.keyboard.press('ArrowRight');
-  await expect(row(page, 'auto')).toBeFocused(); // the chosen one
-  await page.keyboard.press('Escape');
-  await expect(root(page).locator('[data-key="approvals"]')).toBeFocused();
-  await page.keyboard.press('ArrowRight');
-  await page.keyboard.press('ArrowUp');
-  await page.keyboard.press('Enter');
-  await expect.poll(() => state.sent).toEqual([{ approvalMode: 'ask' }]);
-  await expect(page.locator('#chatAttach')).toBeFocused();
-  await expect(page.locator('#chatAttach')).toHaveAttribute('aria-expanded', 'false');
-});
-
-test('narrow window: the modes cover the menu with a row back on top', async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 720 });
-  await start(page, { mode: 'all' });
-  await page.locator('#chatAttach').click();
-  await root(page).locator('[data-key="approvals"]').click();
-  await expect(sub(page)).toHaveAttribute('data-placement', 'over');
-  const box = await sub(page).boundingBox();
-  expect(box.x).toBeGreaterThanOrEqual(8);
-  expect(box.x + box.width).toBeLessThanOrEqual(367);
-  await sub(page).locator('[data-back]').click();
-  await expect(sub(page)).toHaveCount(0);
-  await expect(root(page)).toBeVisible();
 });
 
 test('settings: the default is chosen from three rows, saved at once and put back when it fails', async ({ page }) => {
@@ -236,7 +189,7 @@ test('settings: an exception is one click in and one click out', async ({ page, 
   expect(state.errors).toEqual([]);
 });
 
-test('the Orbi editor leaves the mode to the chat', async ({ page }) => {
+test('the Orbi editor leaves the mode to the settings', async ({ page }) => {
   await start(page, { mode: 'ask' });
   await page.locator('#chatMore').click();
   await page.getByRole('menuitem', { name: 'Bearbeiten' }).click();

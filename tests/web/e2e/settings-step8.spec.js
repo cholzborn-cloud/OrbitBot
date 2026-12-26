@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { chooseOption } from './helpers.js';
 
 // Settings findings of the step 8 user test (bundle "einstellungen"). Against the real orbitbotd with throwaway data.
 
@@ -75,7 +76,7 @@ test('Nutzung shows one measure, the costs: a program without reported costs is 
   await expect(content.getByText('Textmenge')).toHaveCount(0);
   await expect(content.locator('[data-setting="usageMetric"]')).toHaveCount(0);
   body = { runs: [run('claude', 0.5), run('codex', null)], providers: [] };
-  await page.locator('[data-setting="usageRange"][data-value="month"]').click();
+  await chooseOption(page, '#setting-usageRange', 'month');
   await expect(content.locator('[data-metric="cost"] b')).toHaveText('0,50 $');
   // The amounts are the programs' own estimate (also for a subscription login): never shown as a bill.
   await expect(content.locator('[data-metric="cost"] small')).toHaveText('Geschätzte Kosten');
@@ -83,12 +84,12 @@ test('Nutzung shows one measure, the costs: a program without reported costs is 
   await expect(content.locator('.st-chart')).toHaveCount(1);
   // Claude Code reports costs: one of its tasks without a cost (stopped early) is counted, Claude Code is not named.
   body = { runs: [run('claude', 0.5), run('claude', null), run('claude', null)], providers: [] };
-  await page.locator('[data-setting="usageRange"][data-value="week"]').click();
+  await chooseOption(page, '#setting-usageRange', 'week');
   await expect(content.locator('[data-metric="tasks"] b')).toHaveText('3');
   await expect(content.locator('.st-usage .st-hint-text')).toHaveText('Geschätzte Beträge in US-Dollar, so wie die Programme sie melden. Mit einem Abo sind das nur Richtwerte, bezahlt wird das Abo. 2 Aufgaben ohne Kostenangabe sind nur gezählt.');
   // Both kinds at once: one sentence, "nur gezählt" once.
   body = { runs: [run('claude', 0.5), run('claude', null), run('codex', null)], providers: [] };
-  await page.locator('[data-setting="usageRange"][data-value="month"]').click();
+  await chooseOption(page, '#setting-usageRange', 'month');
   await expect(content.locator('[data-metric="tasks"] b')).toHaveText('3');
   await expect(content.locator('.st-usage .st-hint-text')).toHaveText('Geschätzte Beträge in US-Dollar, so wie die Programme sie melden. Mit einem Abo sind das nur Richtwerte, bezahlt wird das Abo. Codex meldet keine Kosten, diese Aufgaben sind nur gezählt, ebenso eine weitere ohne Kostenangabe.');
 });

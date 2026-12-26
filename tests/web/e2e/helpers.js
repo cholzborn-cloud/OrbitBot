@@ -69,6 +69,14 @@ export async function openPanel(page) {
   await page.locator('#pill').click();
 }
 
+/** Opens "Alle Routinen", where routines are seen and changed (the event the search sends). */
+export async function openRoutines(page) {
+  await expect(async () => { // the event is heard only once the app has started
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:all-routines')));
+    await expect(page.locator('#rtAll')).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 15000 });
+}
+
 /** Waits until no finite animation or transition is running any more (endless ones, like a spinner, do not count). */
 export async function motionDone(page) {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))); // a move started by the last click has begun

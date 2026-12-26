@@ -8,34 +8,7 @@ test.beforeEach(async ({ page, request }) => {
   await expect(page.locator('#connection')).toHaveText(/Live/);
 });
 
-test('New menu and search both start a local planning chat without sending anything', async ({ page }) => {
-  const writes = [];
-  page.on('request', request => {
-    if (request.method() === 'POST' && /\/(messages|routines|chat)(\?|$)/.test(request.url())) writes.push(request.url());
-  });
-  await page.locator('#chatInput').fill('Mein anderer Entwurf');
-  await page.locator('#sbNew').click();
-  await page.locator('#sbNewMenu [data-key="routine"]').click();
-  await expect(page.locator('#rtMessage')).toBeFocused();
-  await page.locator('#rtMessage').fill('Morgen um 16:30 die Pflanzen gießen.');
-  await page.locator('#rtMessage').press('Enter');
-  await expect(page.locator('#rtSentence')).toHaveText('Läuft einmal morgen um 16:30 Uhr.');
-  await page.keyboard.press('Escape');
-  await motionDone(page);
-  await page.keyboard.press('ControlOrMeta+k');
-  await page.locator('#globalSearchInput').fill('Neue Routine');
-  await page.locator('.search-hit', { hasText: 'Neue Routine' }).click();
-  await expect(page.locator('#rtMessage')).toBeFocused();
-  await page.locator('#rtMessage').fill('Montags und freitags um 7:45 meine Termine zusammenfassen.');
-  await page.locator('#rtPreview').click();
-  await expect(page.locator('#rtSentence')).toHaveText('Läuft montags und freitags um 7:45 Uhr.');
-  await page.locator('.rt-summary').screenshot({ path: test.info().outputPath('routine-summary.png') });
-  await page.keyboard.press('Escape');
-  await expect(page.locator('#chatInput')).toHaveValue('Mein anderer Entwurf');
-  expect(writes).toEqual([]);
-});
-
-test('all routines from search: inspect, pause, edit and create across Orbis without switching chat', async ({ page, request }) => {
+test('all routines from search: inspect, pause and edit across Orbis without switching chat', async ({ page, request }) => {
   const [first] = await (await request.get('/api/bots')).json();
   const other = await (await request.post('/api/bots', { data: { name: 'Wochenplaner', harness: 'claude' } })).json();
   const make = async (bot, name) => (await request.post(`/api/bots/${bot.id}/routines`, { data: { name, instruction: 'Fasse alle offenen Aufgaben zusammen.', cron: '15 9 * * 1-5' } })).json();
@@ -72,20 +45,8 @@ test('all routines from search: inspect, pause, edit and create across Orbis wit
     await page.locator('#rtSave').click();
     expect((await patch).postDataJSON()).toEqual({ name: 'Neue Woche' }); // resending an unchanged schedule would revoke a grant
     await expect(row).toContainText('Neue Woche');
-    await view.locator('[data-new]').click();
-    await page.locator('#rtMessage').fill('Werktags um 6 Uhr den Wetterbericht holen.');
-    await page.locator('#rtPreview').click();
-    await expect(page.locator('#rtSentence')).toHaveText('Läuft werktags um 6 Uhr.');
-    await page.locator('#rtName').fill('Wetterbericht');
-    const creation = page.waitForResponse(res => res.request().method() === 'POST' && res.url().endsWith(`/bots/${first.id}/routines`));
-    await page.locator('#rtSave').click();
-    const saved = await (await creation).json();
-    try {
-      expect(saved.cron).toBe('0 6 * * 1-5');
-      await expect(view.locator(`[data-routine="${saved.id}"]`)).toContainText('Wetterbericht');
-      await expect(page.locator('#chatInput')).toHaveValue('Später senden');
-      await expect(page.locator('#chatName')).toHaveText(first.name);
-    } finally { await request.delete(`/api/routines/${saved.id}`); }
+    await expect(page.locator('#chatInput')).toHaveValue('Später senden');
+    await expect(page.locator('#chatName')).toHaveText(first.name);
   } finally {
     await request.delete(`/api/routines/${own.id}`);
     await request.delete(`/api/bots/${other.id}`);

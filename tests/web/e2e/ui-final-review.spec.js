@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { chooseOption } from './helpers.js';
 
 // Findings of the final review of 0.5.9: the approval level while it saves, failures of a closed dialog or page,
 // the ring of a busy button with reduced motion, and the focus over a repaint.
@@ -113,7 +114,7 @@ test('a wrong field of a vault entry is announced', async ({ page }) => {
   await start(page);
   await openSettings(page, 'vault');
   await page.locator('[data-action="open-vault"]').click();
-  await page.locator('#vaultKind [data-key="address"]').click();
+  await chooseOption(page, '#vaultKind', 'address');
   await page.locator('#vaultSave').click();
   await expect(page.locator('#vault [aria-invalid="true"]').first()).toBeAttached();
 });

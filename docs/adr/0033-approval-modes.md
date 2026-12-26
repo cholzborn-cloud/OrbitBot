@@ -53,4 +53,7 @@ everything "except buying and so on", computer use and permanent deletion includ
   so where the mode is chosen.
 - A reviewer call costs a few seconds and a little of the user's plan.
 
+- Where the mode is chosen (2026-12-26): in Settings, Approvals, one row per Orbi. The plus menu of the chat holds only files, folders,
+  mentions and plugins; the sign for `all` stays beside the plus and opens the three modes.
+
 Several actions can be asked on one card: [ADR 34](0034-batch-approvals.md).

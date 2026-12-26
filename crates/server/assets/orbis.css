@@ -19,7 +19,6 @@
 
 /* HeroUI Segments; only their place in the editor or panel is set here. */
 .oo-tabs { flex: none; }
-.oo-tabs:not(.large) { display: flex; width: 100%; }
 .oo-tabs.large, .oo-file-filter { align-self: center; width: fit-content; }
 
 /* The new pane slides in a little from the side its tab lies on. */
@@ -158,7 +157,7 @@ body.panel .right > * { opacity: 1; transition: opacity var(--orbit-dur-slow) va
 
 .oo-section { display: flex; flex-direction: column; gap: 8px; }
 .oo-section[hidden] { display: none; }
-.oo-section-header, .rt-section-header { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 4px; font: var(--t-klein-mittel); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.oo-section-header { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 4px; font: var(--t-klein-mittel); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 
 .oo-empty { padding: 0 8px; font: var(--t-text); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 
@@ -177,7 +176,16 @@ body.panel .right > * { opacity: 1; transition: opacity var(--orbit-dur-slow) va
 .oo-dot.off { background: var(--text-tertiaer); }
 .oo-dot.needs { background: var(--status-braucht-dich); }
 
-/* What belongs to the Orbi, one line each: its computer, your Mac, its memory. Same tiles and lines as in the settings. */
+/* "Über": the Orbi's job. Five lines that fade out, the rest behind the button. */
+.oo-about { display: flex; flex-direction: column; padding: 12px; border: 1px solid var(--linie-fein); border-radius: var(--radius-karte); background: var(--flaeche-erhoeht); }
+#orbAboutText { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-primaer); white-space: pre-line; overflow-wrap: anywhere; user-select: text; }
+#orbAboutText.is-cut { max-height: 5lh; overflow: hidden; mask-image: linear-gradient(#000 60%, transparent); }
+#orbAboutMore { align-self: center; margin: 4px 0 -4px; padding: 4px 8px; border-radius: var(--radius-klein); font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+#orbAboutMore[hidden] { display: none; }
+#orbAboutMore:hover { color: var(--text-primaer); }
+#orbAboutMore:focus-visible { outline: 2px solid var(--fokus-ring); }
+
+/* What belongs to the Orbi, one line each: its computer, its browser. Same tiles and lines as in the settings. */
 .oo-lines { position: relative; overflow: hidden; border-radius: var(--radius-karte); background: var(--flaeche-erhoeht); }
 .oo-lines::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--linie-fein); border-radius: inherit; pointer-events: none; }
 .oo-line { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 12px; color: var(--text-primaer); text-align: left; }
@@ -187,14 +195,10 @@ button.oo-line:focus-visible { outline: 2px solid var(--fokus-ring); outline-off
 .oo-tile { display: grid; place-items: center; width: var(--karte-kachel); height: var(--karte-kachel); flex: none; border-radius: var(--radius-kachel-klein); box-shadow: inset 0 0 0 1px var(--linie-bedienelement-weich); color: var(--text-sekundaer); }
 .oo-line .oo-row-text { gap: 2px; }
 .oo-line .oo-row-text small { display: flex; align-items: center; gap: 6px; white-space: normal; }
-.oo-line .oo-row-text small.oo-mac-help { display: block; overflow-wrap: anywhere; } /* a long Orbi name wraps, it is not cut in the middle of the sentence */
-.oo-mac-help:empty { display: none; }
 .oo-line-end { flex: none; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 .oo-line > svg { flex: none; margin-left: -6px; color: var(--text-tertiaer); }
 
 /* Files: two columns at 300px, three when the panel is pulled wider. */
-.oo-file-filter.segment { width: 100%; }
-.oo-file-filter .segment__item { flex: 1 0 auto; width: auto; padding-inline: 6px; }
 .oo-file-tools { display: flex; align-items: center; gap: 2px; }
 .oo-file-tools > button, .oo-file-delete { display: inline-flex; gap: 5px; justify-content: center; align-items: center; height: 30px; min-width: 30px; border-radius: var(--radius-klein); color: var(--text-sekundaer); font: var(--t-klein); }
 #orbFileSort { padding-inline: 8px; font-weight: 550; color: var(--text-primaer); }
@@ -225,24 +229,6 @@ button.oo-file-body:hover .oo-file-image::after { box-shadow: inset 0 0 0 2px va
 .oo-files[data-view="list"] .oo-file-text { flex: 1; padding: 0; }
 .oo-files[data-view="list"] .oo-file-delete { top: calc(50% - 15px); box-shadow: none; background: transparent; }
 
-.right.page-opened { overflow: hidden; }
-/* Erinnerungen page: lies over the whole panel and slides in from the right; the Übersicht behind it
-   moves a little to the left and dims, like a pushed page in a Mac sidebar. */
-.oo-page {
-  position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; padding: 0 16px 30px;
-  background: var(--flaeche-seitenleiste); transform: translateX(100%); visibility: hidden;
-  transition: transform var(--orbit-dur-gleiten) var(--orbit-ease-out), visibility 0s linear var(--orbit-dur-gleiten);
-}
-/* Narrow window: the panel lies under the window bar, so the page begins below it (its header sticks to the top of the page). */
-@media (max-width: 760px) { .right > .oo-page { top: 56px; } }
-.right.page-opened .oo-page { transform: none; visibility: visible; transition: transform var(--orbit-dur-gleiten) var(--orbit-ease-out), visibility 0s; }
-.right > .oo-page { width: auto; }
-.right.page-anim > :not(.oo-page) { transition: transform var(--orbit-dur-gleiten) var(--orbit-ease-out), opacity var(--orbit-dur-gleiten) var(--orbit-ease-out); }
-.right.page-opened > :not(.oo-page) { transform: translateX(-24%); opacity: 0; }
-.oo-page-header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; height: 52px; flex: none; margin: 0 -16px; padding: 0 16px; background: var(--flaeche-seitenleiste); }
-.oo-page-header > .round { margin-left: -6px; }
-.oo-page-header h4 { font: var(--t-chat-betont); letter-spacing: var(--ls); color: var(--text-primaer); }
-:root[data-motion="reduce"] .oo-page, :root[data-motion="reduce"] .right.page-anim > :not(.oo-page) { transition: none; }
 .oo-entry { display: flex; flex-direction: column; gap: 1px; padding: 10px 16px; }
 .oo-entry b { font: var(--t-text); letter-spacing: var(--ls); color: var(--text-primaer); overflow-wrap: anywhere; }
 .oo-entry small { font: var(--t-mini); letter-spacing: var(--ls); color: var(--text-sekundaer); }

@@ -9,7 +9,7 @@ Folders were not possible. The Orbi should see the real folder with its subfolde
 
 ## Decision
 
-- The paperclip becomes a plus button with a small menu: "Dateien" and "Ordner". A folder can also be dropped on
+- The paperclip becomes a plus button with a small menu: "Dateien oder Ordner hinzufügen" in the Mac app, where one system dialog takes both (2026-12-26), and two rows in a browser, whose folder dialog takes only folders. A folder can also be dropped on
   the feed or the composer (`webkitGetAsEntry`).
 - A folder is **one attachment** of the type `inode/directory` (column `attachments.files`, additive
   migration). It shows as one chip "Name · N Dateien · Größe", in the composer and in the message, and counts

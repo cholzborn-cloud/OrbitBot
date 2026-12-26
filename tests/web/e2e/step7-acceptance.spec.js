@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
-import { openPanel } from './helpers.js';
+import { openRoutines } from './helpers.js';
 import { orbiCall, runAsOrbi, runAsRoutine } from './helpers/orbi.js';
 import { existsSync, rmSync, writeFileSync } from './helpers/remote.js';
 import { applyTheme } from './helpers/shots.js';
@@ -98,12 +98,12 @@ test('1 mail-routine: without a mailbox the Orbi asks to connect, with one the r
   await page.goto('/');
   await expect(page.locator('#connection')).toHaveText(/Live/);
   await expect(page.locator('.chat-system', { hasText: 'Routine erstellt' }).last()).toContainText('Post lesen');
-  await openPanel(page);
-  const row = page.locator('#rtView .rt-row').first();
+  await openRoutines(page);
+  const row = page.locator('#rtAll .rt-row', { hasText: 'Post lesen' }).first();
   await expect(row).toContainText('Bei neuer Mail · test-gmail@example.com');
   await row.locator('.rt-row-text').click();
   await expect(row.getByRole('button', { name: 'Löschen' })).toBeVisible();
-  await both(page, 'accept-mail-routine', page.locator('#rtView'));
+  await both(page, 'accept-mail-routine', page.locator('#rtAll'));
 });
 
 // ---------------------------------------------------------------- 2. mail-neu

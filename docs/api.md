@@ -562,8 +562,8 @@ container). Connected means a `*.sock` there, newest first, answers `GET /mac/in
 count); `since` is that socket's mtime and `name` and `version` (of the Mac app) come from the answer, together with `uiPort`, the
 local port of the tunnel, which is only used to refuse commands that go there
 ([ADR 35](adr/0035-orbitbot-is-the-users.md)). `paused` is true while the user has paused the access in the
-app's menu: for the Orbis that Mac counts as away until it is switched on again. The web UI shows it in the
-right panel's "Computer" section and asks every 30 seconds. See [ADR 9](adr/0009-orbi-controls-the-mac.md).
+app's menu: for the Orbis that Mac counts as away until it is switched on again. The web UI reads it in the
+settings (the version of the Mac app). See [ADR 9](adr/0009-orbi-controls-the-mac.md).
 
 ## Brain
 

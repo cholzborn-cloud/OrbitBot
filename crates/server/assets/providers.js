@@ -820,8 +820,6 @@ export function mountProviders(container, tab = 'plugins') {
     return mountServers(own);
   };
   const tabs = pillTabs({ items: TABS.map(([value, label]) => ({ value, label })), value: tab, label: t('Bereich', 'Section'), onChange: show });
-  tabs.classList.add('st-pills');
-  tabs.style.setProperty('--w', '128px');
   const add = document.createElement('button');
   Object.assign(add, { type: 'button', className: 'btn', innerHTML: `${svg('plus', 16)}${t('Eigenen MCP-Server hinzufügen', 'Add your own MCP server')}` });
   add.addEventListener('click', async () => {

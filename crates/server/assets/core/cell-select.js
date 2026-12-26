@@ -13,12 +13,6 @@ import { svg } from './icons.js';
 import { isKeyboardModality, listNavigation, openPopover, pressStates } from './popover.js';
 import { esc, searchField } from './ui.js';
 
-/** HeroUI's default indicator, ChevronsExpandVertical (Gravity UI icons, MIT): two chevrons at the top and bottom edge. */
-export const chevronsUpDown = (size = 12, className = '') => {
-  const icon = svg('chevronsExpandVertical', size);
-  return className ? icon.replace('<svg ', `<svg class="${className}" `) : icon;
-};
-
 /** One option: `[value, label]`, `'text'` or `{ value, label, description, disabled, ...extra }` (extra fields reach renderItem / renderValue). */
 export const normalizeOption = option => {
   if (Array.isArray(option)) return { value: String(option[0]), label: String(option[1] ?? option[0]) };
@@ -136,7 +130,7 @@ export class SelectElement extends HTMLElement {
     const custom = this.#config.indicator;
     if (custom === false) { this.#indicator = null; return; }
     const holder = document.createElement('template');
-    holder.innerHTML = (custom ?? chevronsUpDown(12)).trim();
+    holder.innerHTML = (custom ?? svg('chevd', 12)).trim();
     this.#indicator = holder.content.firstElementChild;
     if (!this.#indicator) return;
     this.#indicator.classList.add('select__indicator', `${this.kind}__indicator`);

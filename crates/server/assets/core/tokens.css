@@ -261,7 +261,6 @@
   --overlay: #202020;
   --default: #303030;
   --field-border: #404040;
-  --flaeche-seitenleiste: #0e0e0e;
   --flaeche-hintergrund: var(--background);
   --flaeche-erhoeht: var(--surface);
   --flaeche-orbi-blase: var(--surface);
@@ -433,10 +432,10 @@
   /* Layout (core/app.js sets --sw and --rw). */
   --sw: 335px;
   --rw: 300px;
-  --chat-column: calc(188 * var(--spacing));
-  --chat-bubble: calc(140 * var(--spacing));
+  --chat-column: calc(220 * var(--spacing));
+  --chat-bubble: calc(164 * var(--spacing));
   --chat-control: calc(7 * var(--spacing));
-  --chat-product: calc(39 * var(--spacing));
+  --chat-product: calc(46 * var(--spacing));
   --col: 960px;
 
   /* Motion (motion.css): ONE scale. Durations 150 / 220 / 280 ms, one ease-out for everything that

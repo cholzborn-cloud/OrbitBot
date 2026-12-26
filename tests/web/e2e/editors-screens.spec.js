@@ -100,10 +100,6 @@ for (const theme of ['dunkel', 'hell']) {
     await expect(page.locator('.right .oo-overview')).toBeVisible();
     await expect(page.locator('.right .oo-overview').getByText('Arbeitsrechner', { exact: true })).toHaveCount(1); // its row says it; no heading repeats it
     await shot('rechtes-panel');
-    await expect(page.locator('#orbisMacHelp')).toContainText('Öffne OrbitBot auf deinem Mac', { timeout: 10000 });
-    await page.locator('#orbNotesOpen').click();
-    await expect(page.locator('#orbMemoryNote')).toHaveText('Mira2 hat sich noch nichts gemerkt. Sag zum Beispiel: Merk dir, dass ich vegetarisch esse.');
-    await page.locator('#orbNotesBack').click();
     await page.locator('#orbisComputerCard').click();
     const computer = page.locator('#orbisComputer');
     await expect(computer).toBeVisible();

@@ -27,32 +27,30 @@ export function modelOptions(owner, own, programs, cache = modelCache) {
   return options;
 }
 
-/** "Welches Modell?" The chat keeps its own model, whatever is chosen here. `draft`: what a new routine's draft already
- *  chose; nothing of it is saved yet, so `patch` sends it. */
-export function modelField(routine, owner, draft = null) {
+/** "Welches Modell?" The chat keeps its own model, whatever is chosen here. */
+export function modelField(routine, owner) {
   const el = document.createElement('div');
   el.className = 'fld';
   el.id = 'rtModelField';
-  const own = routine?.model || draft?.model || null, before = keyOf(routine?.model), label = t('Welches Modell?', 'Which model?');
-  let bot = owner, programs = [...new Set([owner.harness, own?.harness].filter(Boolean))], value = keyOf(own), run = 0;
+  const own = routine?.model || null, before = keyOf(routine?.model), label = t('Welches Modell?', 'Which model?');
+  let programs = [...new Set([owner.harness, own?.harness].filter(Boolean))], value = keyOf(own), run = 0;
   const draw = () => {
     if (el.contains(document.activeElement)) return; // never under the user's hand
     el.innerHTML = `<span>${label}</span>`;
-    el.append(dropdown({ id: 'rtModel', options: modelOptions(bot, own, programs), value, label, onChange: next => { value = next; } }));
+    el.append(dropdown({ id: 'rtModel', options: modelOptions(owner, own, programs), value, label, onChange: next => { value = next; } }));
   };
   const load = () => {
     const mine = ++run, again = () => { if (mine === run && el.isConnected) draw(); };
     draw();
-    for (const program of programs) loadProgramModels(program, bot, again).then(again);
+    for (const program of programs) loadProgramModels(program, owner, again).then(again);
     api('harnesses/auth', 'GET', undefined, true).then(result => {
       if (mine !== run) return;
       programs = [...new Set([...programs, ...(result.harnesses || []).filter(item => item.state === 'ok' && PROGRAM[item.id]).map(item => item.id)])];
-      for (const program of programs) loadProgramModels(program, bot, again).then(again);
+      for (const program of programs) loadProgramModels(program, owner, again).then(again);
     }).catch(() => {});
   };
   return {
     el, load,
-    setBot(id) { bot = store.get().bots.find(item => item.id === id) || bot; programs = [...new Set([bot.harness, ...programs])]; load(); },
     /** `model` for the server when it changed. */
     patch() {
       if (value === before) return {};
@@ -101,16 +99,16 @@ const nameOf = id => store.get().bots.find(bot => bot.id === id)?.name || t('Gel
 /** "Danach macht weiter: Bea, dann Carl", for the row of a routine. */
 export const nextLine = routine => (routine.next?.length ? t(`Danach macht weiter: ${routine.next.map(item => nameOf(item.botId)).join(', dann ')}`, `Then continues with: ${routine.next.map(item => nameOf(item.botId)).join(', then ')}`) : '');
 
-/** "Danach macht weiter": the Orbis that work on with the result, each with its job, in order; `draft` as in `modelField`. */
-export function nextField(routine, owner, draft = null) {
+/** "Danach macht weiter": the Orbis that work on with the result, each with its job, in order. */
+export function nextField(routine, owner) {
   const el = document.createElement('div');
   el.className = 'fld rt-next-field';
   el.id = 'rtNextField';
-  let bot = owner, list = (routine?.next || draft?.next || []).map(item => ({ ...item })), wrong = -1;
+  let list = (routine?.next || []).map(item => ({ ...item })), wrong = -1;
   const before = JSON.stringify(routine?.next || []), title = t('Danach macht weiter', 'Then continues with');
   /** Nobody hands on to itself: the Orbi before is no choice. */
   const choices = index => {
-    const previous = index ? list[index - 1].botId : bot.id, now = list[index]?.botId;
+    const previous = index ? list[index - 1].botId : owner.id, now = list[index]?.botId;
     const options = store.get().bots.filter(item => item.id !== previous).map(item => [item.id, item.name]);
     if (now && !options.some(([id]) => id === now)) options.push([now, nameOf(now)]);
     return options;
@@ -147,7 +145,6 @@ export function nextField(routine, owner, draft = null) {
   draw();
   return {
     el,
-    setBot(id) { bot = store.get().bots.find(item => item.id === id) || bot; draw(); },
     /** The first Orbi without a job gets the cursor and a line; `show` opens the part the field stands in. */
     check(show) {
       wrong = list.findIndex(item => !item.brief.trim());

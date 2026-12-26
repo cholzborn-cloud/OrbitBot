@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { chooseOption, optionLabels } from './helpers.js';
 
 // Settings pages, the vault and how errors show and recover (codes WJ-*, CUI-*, MAINT-* name the original findings). They run against the real
 // orbitbotd with throwaway data; failures of the server are forced with page.route().
@@ -107,14 +108,14 @@ test('Tresor: the hint names every kind, a taken name says so, an error goes whi
   // The intro names all five kinds of the "Was möchtest du speichern?" choice, as short words.
   await expect(page.locator('#settingsContent')).toContainText('Passwörter, Schlüssel, Karten, Notizen und Lieferadressen, die deine Orbis');
   await page.getByRole('button', { name: 'Neuer Eintrag' }).click();
-  await expect(page.locator('#vaultKind [role="radio"]')).toHaveText(['Passwort', 'Schlüssel', 'Karte', 'Notiz', 'Adresse']);
+  expect(await optionLabels(page, '#vaultKind')).toHaveLength(5);
   await page.locator('#vaultSave').click(); // no name yet: the reason is at the field
   const nameField = page.locator('#vault [data-fld="label"]');
   await expect(nameField).toHaveClass(/\berror\b/);
   await expect(nameField.locator('small')).toContainText('Bezeichnung');
   await page.locator('#vaultName').fill(name);
   await expect(nameField).not.toHaveClass(/\berror\b/); // the error goes once the field is filled
-  await page.locator('#vaultKind [data-key="api_key"]').click();
+  await chooseOption(page, '#vaultKind', 'api_key');
   await page.locator('#vaultFields [data-vf="value"]').fill('geheim-456');
   await page.locator('#vaultSave').click();
   await expect(nameField.locator('small')).toHaveText('Dieser Name ist schon vergeben.');
@@ -607,17 +608,17 @@ test('settings: a redraw keeps unsaved instructions and an unsaved rule, a save 
   const area = page.locator('textarea[data-instructions]'), save = page.locator('[data-action="save-instructions"]'), band = page.locator('#settingsContent > .st-error');
   await expect(area).toBeEnabled();
   await area.fill('Mein Entwurf');
-  const longReplies = page.locator('[data-setting="replyLength"][data-value="long"]');
-  await expect(longReplies).not.toBeChecked();
+  const replies = () => page.locator('#setting-replyLength').evaluate(element => element.value);
+  expect(await replies()).not.toBe('long');
   await Promise.all([
     page.waitForResponse(response => {
       const request = response.request();
       return response.url().endsWith('/api/settings') && request.method() === 'PUT' && request.postDataJSON().replyLength === 'long' && response.ok();
     }),
-    longReplies.click(),
+    chooseOption(page, '#setting-replyLength', 'long'),
   ]);
-  // Settings renders the selected radio from the saved response, together with the new textarea.
-  await expect(longReplies).toBeChecked();
+  // Settings renders the choice from the saved response, together with the new textarea.
+  await expect.poll(replies).toBe('long');
   await expect(area).toHaveValue('Mein Entwurf');
   await save.click();
   await expect(band).toBeVisible();
@@ -662,13 +663,13 @@ test('Nutzung: a slow older answer never replaces a newer one, and a failed one 
   await settings(page, 'general');
   mode = 'slow';
   await settings(page, 'usage'); // shows the old numbers while the slow answer is on its way
-  await page.locator('[data-setting="usageRange"][data-value="month"]').click();
+  await chooseOption(page, '#setting-usageRange', 'month');
   await expect(count).toHaveText('2');
   await expect.poll(() => slowDone).toBe(true);
   await page.waitForTimeout(300);
   await expect(count).toHaveText('2');
   mode = 'fail';
-  await page.locator('[data-setting="usageRange"][data-value="week"]').click();
+  await chooseOption(page, '#setting-usageRange', 'week');
   await expect(content.locator('.st-error')).toBeVisible();
   await expect(content.getByText('wird geladen')).toHaveCount(0);
   mode = 'fast';

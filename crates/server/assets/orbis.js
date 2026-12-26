@@ -33,7 +33,7 @@ const FORMS = O.SHAPES?.length ? O.SHAPES : ['strobi'];
 const PANEL_TABS = [['activity', t('Übersicht', 'Overview')], ['bibliothek', t('Dateien', 'Files')]];
 const PANES = PANEL_TABS.map(([id]) => id);
 // Older callers still open the former panels; they land on the tab that now holds that content.
-const PANEL_ALIAS = { overview: ['activity'], routines: ['activity', '#rtView'], memory: ['activity', '#orbNotes'] };
+const PANEL_ALIAS = { overview: 'activity' };
 const COMPUTER = [
   // Plain words instead of Docker/SSH (maintainer rule 2026-11-26, overrides Figma).
   ['docker', t('Geschützter Bereich', 'Protected area')], ['local', t('Dieser Computer', 'This computer')], ['ssh', t('Eigener Computer', 'Your own computer')],
@@ -549,7 +549,7 @@ const dayOf = value => { const date = new Date(value); date.setHours(0, 0, 0, 0)
 const daysAgo = value => Math.round((dayOf(Date.now()) - dayOf(value)) / 864e5);
 const shortDate = value => { const date = new Date(value); return lang === 'en' ? date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : `${date.getDate()}.${date.getMonth() + 1}.`; };
 const relDay = value => { const ago = daysAgo(value); return ago === 0 ? t('heute', 'today') : ago === 1 ? t('gestern', 'yesterday') : shortDate(value); };
-let panelBotId = null, panelFilter = 'all', scrollTarget = null;
+let panelBotId = null, panelFilter = 'all';
 const FILE_PREFS = 'orbit.files.v1';
 const SORTS = { date: t('Datum', 'Date'), name: t('Name', 'Name'), type: t('Typ', 'Type'), size: t('Größe', 'Size') };
 const filePrefs = { view: 'grid', grid: { key: 'date', desc: true }, list: { key: 'date', desc: true } };
@@ -613,12 +613,11 @@ function buildPanel() {
     ${segmentHtml({ id: 'tabs', className: 'oo-tabs large', role: 'tablist', size: 'sm', label: t('Bereiche', 'Sections'), items: PANEL_TABS.map(([id, label]) => ({ id, label, attrs: { 'data-t': id } })), selectedKey: 'activity' })}
     <div class="oo-content">
       <div class="pane oo-overview" data-p="activity">
-        <section class="oo-section" id="rtView"></section>
+        <section class="oo-section" id="orbAbout" hidden><div class="oo-section-header"><span>${t('Über', 'About')}</span></div>
+          <div class="oo-about"><p id="orbAboutText"></p><button type="button" id="orbAboutMore" aria-controls="orbAboutText" aria-expanded="false"></button></div></section>
         <section class="oo-section"><div class="oo-lines">
           <button type="button" class="oo-line" id="orbisComputerCard"><i class="oo-tile">${svg('screen', 18)}</i><span class="oo-row-text"><b>${t('Arbeitsrechner', 'Work computer')}</b><small><i class="oo-dot" id="orbisComputerDot"></i><span id="orbisComputerSummary"></span></small></span><span class="oo-line-end" id="orbisComputerTile">${t('Bildschirm', 'Screen')}</span>${svg('chevr', 16)}</button>
           <div class="oo-line" id="orbisBrowserRow" hidden><i class="oo-tile">${svg('globe', 18)}</i><span class="oo-row-text"><b>Browser</b><small><i class="oo-dot off" id="orbisBrowserDot"></i><span id="orbisBrowserText"></span></small></span></div>
-          <div class="oo-line" id="orbisMacRow"><i class="oo-tile">${svg('cmd', 18)}</i><span class="oo-row-text"><b>${t('Dein Mac', 'Your Mac')}</b><small><i class="oo-dot off" id="orbisMacDot"></i><span id="orbisMacText">${t('Mac-App ist nicht verbunden', 'Mac app is not connected')}</span></small><small class="oo-mac-help" id="orbisMacHelp"></small></span></div>
-          <div id="orbNotes"><button type="button" class="oo-line" id="orbNotesOpen" aria-haspopup="true" aria-controls="orbNotesPage"><i class="oo-tile">${svg('note', 18)}</i><span class="oo-row-text"><b>${t('Gedächtnis', 'Memory')}</b></span><span class="oo-line-end" id="orbMemoryCount"></span>${svg('chevr', 16)}</button></div>
         </div></section>
       </div>
       <div class="pane oo-group" data-p="group" hidden>
@@ -628,8 +627,7 @@ function buildPanel() {
       <div class="pane" data-p="bibliothek" hidden>
         <section class="oo-section">${segmentHtml({ className: 'oo-file-filter', size: 'sm', label: t('Filter', 'Filter'), items: [['all', t('Alle', 'All')], ['dokumente', t('Dokumente', 'Documents')], ['bilder', t('Bilder', 'Images')], ['links', t('Links', 'Links')]].map(([id, label]) => ({ id, label, attrs: { 'data-file-filter': id } })), selectedKey: 'all' })}${fileToolbar()}<div class="oo-files" id="orbFiles"></div></section>
       </div>
-    </div>
-    <div class="oo-page" id="orbNotesPage" role="region" aria-label="${t('Gedächtnis', 'Memory')}" inert><div class="oo-page-header"><button type="button" class="round" id="orbNotesBack" title="${t('Zurück', 'Back')}" aria-label="${t('Zurück', 'Back')}">${svg('chevl', 16)}</button><h4>${t('Gedächtnis', 'Memory')}</h4></div><div id="orbMemory"></div><p class="oo-footnote" id="orbMemoryNote"></p></div>`;
+    </div>`;
   $('#tabs')._segment = hydrateSegment($('#tabs'), { onSelectionChange: tab => nav.setPanel(tab) });
   hydrateSegment($('.oo-file-filter'), { onSelectionChange: filter => { panelFilter = filter; renderFiles(); } });
   hydrateSegment($('#orbFileView'), { onSelectionChange: view => { filePrefs.view = view; changeFileView(); } });
@@ -647,33 +645,34 @@ function buildPanel() {
     }
   };
   $('#orbisComputerCard').onclick = () => openComputer(currentBot()?.id);
-  $('#orbNotesOpen').onclick = () => setNotesOpen(true);
-  $('#orbNotesBack').onclick = () => setNotesOpen(false);
-  $('#orbNotesPage').addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); setNotesOpen(false); } });
+  $('#orbAboutMore').onclick = () => { aboutOpen = !aboutOpen; fitAbout(); };
+  new ResizeObserver(fitAbout).observe($('#orbAboutText'));
 }
 
-/** The Gedächtnis is its own page inside the panel: it slides in over the Übersicht and back out. */
-function setNotesOpen(open) {
-  const right = $('.right'), page = $('#orbNotesPage');
-  if (!page || right.classList.contains('page-opened') === open) return;
-  if (open) { right.scrollTop = 0; page.scrollTop = 0; }
-  right.classList.add('page-anim'); // the page change animates; the panel's own fade keeps its timing
-  clearTimeout(setNotesOpen.timer);
-  setNotesOpen.timer = setTimeout(() => right.classList.remove('page-anim'), 400);
-  right.classList.toggle('page-opened', open);
-  page.inert = !open;
-  (open ? $('#orbNotesBack') : $('#orbNotesOpen'))?.focus({ preventScroll: true });
+// "Über": what the user wrote as the Orbi's job. Five lines, the rest behind "Mehr anzeigen". The memory is not in the panel; it
+// stands in Settings > Wissen and in the search.
+let aboutOpen = false;
+function fitAbout() {
+  const text = $('#orbAboutText'), more = $('#orbAboutMore');
+  if (!text.clientHeight) return; // the panel is closed
+  text.classList.add('is-cut');
+  const long = text.scrollHeight > text.clientHeight + 1;
+  text.classList.toggle('is-cut', long && !aboutOpen);
+  more.hidden = !long;
+  more.textContent = aboutOpen ? t('Weniger anzeigen', 'Show less') : t('Mehr anzeigen', 'Show more');
+  more.setAttribute('aria-expanded', String(aboutOpen));
+}
+function renderAbout(bot) {
+  const job = (bot.job || '').trim();
+  $('#orbAbout').hidden = !job;
+  if ($('#orbAboutText').textContent !== job) { aboutOpen = false; $('#orbAboutText').textContent = job; }
+  if (job) fitAbout();
 }
 
-// The memory is read when it comes into view and when its Orbi has finished working (then it may have noted something), not
-// with every change of the store.
-let memoryOf = null, memoryWorked = false;
-/** `redraw`: the panel is only drawn again, nobody opened or changed a tab. */
-function selectPanelTab(tab, redraw = false) {
+function selectPanelTab(tab) {
   if ($('.right').classList.contains('group-panel')) { $$('.right .pane').forEach(pane => { pane.hidden = pane.dataset.p !== 'group'; }); return; }
-  const [target, anchor] = PANEL_ALIAS[tab] || [tab];
+  const target = PANEL_ALIAS[tab] || tab;
   const valid = PANES.includes(target) ? target : 'activity';
-  if (anchor) scrollTarget = anchor;
   const before = PANES.indexOf($('#tabs [data-t][data-selected="true"]')?.dataset.t);
   $('#tabs')._segment?.setSelectedKey(valid);
   if (before >= 0 && before !== PANES.indexOf(valid)) $('.right').dataset.direction = PANES.indexOf(valid) > before ? 'forward' : 'back';
@@ -681,34 +680,7 @@ function selectPanelTab(tab, redraw = false) {
   const bot = currentBot();
   if (!bot) return;
   if (valid === 'bibliothek') { if (filePanel?.id !== bot.id) loadFiles(bot.id); }
-  else {
-    closeFiles();
-    if (!redraw || memoryOf !== bot.id || memoryWorked && !bot.working) loadMemory(bot.id);
-    memoryOf = bot.id; memoryWorked = !!bot.working;
-    if (scrollTarget === '#orbNotes') { scrollTarget = null; setNotesOpen(true); }
-    if (scrollTarget) { const el = $(scrollTarget); scrollTarget = null; requestAnimationFrame(() => el?.scrollIntoView({ block: 'start' })); }
-  }
-}
-
-/** "Mac-App ist verbunden" in the Arbeitsrechner section; the Mac app connects to the server over SSH (ADR 9). */
-let macTimerStarted = false;
-async function refreshMac() {
-  const text = $('#orbisMacText');
-  if (!text) return;
-  try { macState = await api('mac', 'GET', undefined, true); } catch { return; }
-  renderMac();
-}
-/** Drawn from the last answer AND from every panel render, so the help text always names the Orbi that is selected now. */
-let macState = { connected: false };
-function renderMac() {
-  const text = $('#orbisMacText');
-  if (!text) return;
-  const mac = macState;
-  const paused = mac.connected && mac.paused;
-  text.textContent = paused ? t('Mac-Zugriff ist pausiert', 'Mac access is paused') : mac.connected ? t('Mac-App ist verbunden', 'Mac app is connected') : t('Mac-App ist nicht verbunden', 'Mac app is not connected');
-  $('#orbisMacHelp').textContent = paused ? t('Schalte ihn auf deinem Mac im OrbitBot-Menü wieder ein.', 'Switch it on again in the OrbitBot menu on your Mac.') : mac.connected ? '' : t(`Öffne OrbitBot auf deinem Mac, damit ${currentBot()?.name || 'der Orbi'} ihn bedienen kann.`, `Open OrbitBot on your Mac so ${currentBot()?.name || 'the Orbi'} can control it.`);
-  $('#orbisMacRow').title = mac.connected && mac.name ? mac.name : '';
-  $('#orbisMacDot').className = `oo-dot ${mac.connected && !paused ? 'ok' : 'off'}`;
+  else { closeFiles(); renderAbout(bot); }
 }
 
 const computerName = () => COMPUTER.find(([id]) => id === store.get().serverState.computer)?.[1] || store.get().serverState.computer || t('Arbeitsrechner', 'Work computer');
@@ -720,7 +692,7 @@ function renderGroupPanel(group) {
   closeFiles();
   const right = $('.right');
   right.classList.add('group-panel');
-  panelBotId = memoryOf = null;
+  panelBotId = null;
   const avatar = $('#orbisPanelAvatar'), members = group.members.map(botById).filter(Boolean);
   const look = `${group.id}|${members.map(bot => JSON.stringify(lookOf(bot))).join()}|${dark()}`;
   if (avatar.dataset.look !== look) { avatar.dataset.look = look; avatar.innerHTML = groupFigure(72, group); mountAll(avatar); }
@@ -738,18 +710,16 @@ function renderPanel() {
   $('#editAv')?.setAttribute('aria-label', t('Orbi bearbeiten', 'Edit Orbi'));
   $('#editAv').title = t('Orbi bearbeiten', 'Edit Orbi');
   if (!bot) { closeFiles(); if (nav.get().panel) nav.setPanel(null); panelBotId = null; return; }
-  if (!nav.get().panel) setNotesOpen(false);
-  if (panelBotId !== bot.id) { panelBotId = bot.id; setNotesOpen(false); }
+  if (panelBotId !== bot.id) { panelBotId = bot.id; aboutOpen = false; }
   const avatar = $('#orbisPanelAvatar'), look = `${JSON.stringify(lookOf(bot))}|${dark()}`;
   if (avatar.dataset.look !== look) { avatar.dataset.look = look; avatar.innerHTML = orbOf(bot, 72, 'data-state="blick" data-follow'); mountAll(avatar); }
   $$('.right [data-curname]').forEach(el => { el.textContent = bot.name; });
-  renderMac();
   renderBrowser();
   $('#orbisComputerCard').hidden = !can('liveScreen');
   $('#orbisComputerSummary').textContent = bot.working ? t('Arbeitet', 'Working') : t('Bereit', 'Ready');
   $('#orbisComputerCard').title = t(`${computerName()}: Bildschirm ansehen`, `${computerName()}: view screen`);
   $('#orbisComputerDot').className = `oo-dot ${bot.working ? 'ok' : 'off'}`;
-  if (nav.get().panel) selectPanelTab(nav.get().panel, true); else memoryOf = null;
+  if (nav.get().panel) selectPanelTab(nav.get().panel);
 }
 
 /** Straight on the Mac the Orbi has a browser but no screen: one line says whether it is there. */
@@ -857,28 +827,6 @@ export function memoryEntries(text) {
     if (!/^(noch offen|todo|tbd|-)\.?$/i.test(title)) entries.push({ title, sub: section });
   }
   return entries;
-}
-
-let memorySequence = 0;
-async function loadMemory(id) {
-  const seq = ++memorySequence;
-  const name = botById(id)?.name || t('Dein Orbi', 'Your Orbi');
-  try {
-    const result = await api(`bots/${id}/memory`, 'GET', undefined, true);
-    if (seq !== memorySequence || id !== panelBotId) return;
-    // What the Orbis know about the user lives in the shared USER.md: it shows here too, marked "Über dich".
-    const about = memoryEntries(result.user).map(entry => ({ ...entry, sub: entry.sub && !/^(Über|About)\s/i.test(entry.sub) ? `${t('Über dich', 'About you')} · ${entry.sub}` : t('Über dich', 'About you') }));
-    const entries = [...memoryEntries(result.text), ...about];
-    $('#orbMemoryCount').textContent = entries.length ? String(entries.length) : '';
-    $('#orbMemory').innerHTML = entries.length ? `<div class="oo-list oo-entries">${entries.map(entry => `<div class="oo-entry"><b>${esc(entry.title)}</b>${entry.sub ? `<small>${esc(entry.sub)}</small>` : ''}</div>`).join('')}</div>` : '';
-    const shared = about.length ? t(' Was „Über dich“ steht, wissen alle deine Orbis.', ' What is marked “About you” is known to all your Orbis.') : '';
-    $('#orbMemoryNote').textContent = entries.length ? t(`Das hat sich ${name} gemerkt.${shared} ${name} pflegt dieses Gedächtnis selbst.`, `This is what ${name} remembers.${shared} ${name} looks after this memory itself.`) : t(`${name} hat sich noch nichts gemerkt. Sag zum Beispiel: Merk dir, dass ich vegetarisch esse.`, `${name} has not remembered anything yet. Say, for example: Remember that I eat vegetarian.`);
-  } catch {
-    if (seq !== memorySequence) return;
-    memoryOf = null; // read again with the next change
-    $('#orbMemory').innerHTML = '';
-    $('#orbMemoryNote').textContent = t('Das Gedächtnis konnte nicht geladen werden.', 'The memory could not be loaded.');
-  }
 }
 
 /* ------------------------------------------------------------------ computer dialog (04.06, 04.08) */
@@ -1088,7 +1036,6 @@ export function initOrbis() {
       queueMicrotask(() => nav.setPanel(back));
       return;
     }
-    if (state.panel && !previous.panel) refreshMac();
     if (state.panel !== previous.panel && state.panel) {
       selectPanelTab(state.panel);
       // A former panel name is replaced by the tab that now shows it.
@@ -1113,7 +1060,7 @@ export function initOrbis() {
   window.addEventListener('orbit:open-orbi-editor', event => openEditor(event.detail?.botId ? botById(event.detail.botId) : null, event.detail?.tab));
   window.addEventListener('orbit:open-group-editor', event => openGroupEditor(event.detail?.groupId ? groupById(event.detail.groupId) : null, event.detail?.botId));
   window.addEventListener('orbit:theme', () => renderPanel());
-  window.addEventListener('orbit:resync', () => { memoryOf = null; loadFiles(panelBotId); if (nav.get().panel) renderPanel(); wakeScreen(); });
+  window.addEventListener('orbit:resync', () => { loadFiles(panelBotId); if (nav.get().panel) renderPanel(); wakeScreen(); });
   window.addEventListener('online', () => wakeScreen());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeScreen(); });
   // After a sleep the old line may look alive for minutes and show a still picture.
@@ -1126,8 +1073,6 @@ export function initOrbis() {
     if (botId && botId === panelBotId) loadFiles(panelBotId);
   });
   renderPanel();
-  if (nav.get().panel) refreshMac();
-  if (!macTimerStarted) { macTimerStarted = true; setInterval(() => { if (nav.get().panel && !document.hidden) refreshMac(); }, 30000); }
 }
 
 initOrbis();

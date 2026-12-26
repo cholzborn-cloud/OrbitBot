@@ -1,25 +1,21 @@
-/* Segment (HeroUI Pro, ADR 19), core/segment.js. Values measured on the live HeroUI docs, drawn with
-   the theme variables of tokens.css. One indicator sits behind the chosen item and glides to the next
+/* Segment (HeroUI Pro, ADR 19), core/segment.js, without a track: only the chosen item stands on a quiet pill,
+   the others are plain words (28 high, 13 px). One indicator sits behind the chosen item and glides to the next
    (translate, width, height). States follow React Aria data attributes so the gallery can force them. */
 .segment {
-  position: relative; display: inline-flex; align-items: center; padding: var(--spacing);
-  border-radius: var(--segment-radius, var(--radius-bedien)); background-color: var(--default);
+  position: relative; display: inline-flex; align-items: center; gap: calc(var(--spacing) * .5);
 }
-.segment--sm { --segment-radius: var(--radius-bedien); padding: calc(var(--spacing) * .5); }
-.segment--ghost { padding: 0; background-color: transparent; }
 
 .segment__item {
   position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; gap: calc(var(--spacing) * 1.5);
-  width: 100%; height: calc(var(--spacing) * 8); margin: 0; padding: 0 calc(var(--spacing) * 4); border: 0; border-radius: calc(var(--segment-radius, var(--radius-bedien)) - 4px);
+  height: calc(var(--spacing) * 8); margin: 0; padding: 0 calc(var(--spacing) * 3); border: 0; border-radius: var(--radius-bedien);
   background: transparent; color: var(--muted); font: var(--font-weight-medium) var(--text-sm)/var(--text-sm--line-height) var(--font);
   text-align: center; white-space: nowrap; cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent; user-select: none;
   transition: color .15s var(--ease-smooth), background-color .15s var(--ease-smooth), box-shadow .15s var(--ease-out), opacity .15s var(--ease-smooth);
 }
-.segment__item--sm { height: calc(var(--spacing) * 7); padding-inline: calc(var(--spacing) * 2.5); font-size: var(--text-xs); line-height: var(--text-xs--line-height); }
-.segment__item--md { height: calc(var(--spacing) * 8); padding-inline: calc(var(--spacing) * 4); }
-.segment__item--lg { height: calc(var(--spacing) * 10); padding-inline: calc(var(--spacing) * 5); }
+.segment__item--sm { height: calc(var(--spacing) * 7); padding-inline: calc(var(--spacing) * 2.25); font: var(--t-klein-mittel); }
+.segment__item--lg { height: calc(var(--spacing) * 10); padding-inline: calc(var(--spacing) * 4); }
 .segment__item svg { width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); flex-shrink: 0; }
-.segment__item[data-selected="true"] { color: var(--segment-foreground); }
+.segment__item[data-selected="true"] { color: var(--foreground); }
 .segment__item--ghost[data-selected="true"] { color: var(--accent-foreground); }
 @media (hover: hover) {
   .segment__item:not([data-selected="true"]):not([data-disabled="true"]):hover { opacity: .7; }
@@ -30,10 +26,10 @@
 
 .segment__indicator {
   position: absolute; top: 0; left: 0; z-index: -1; display: block; width: 100%; height: 100%;
-  border-radius: calc(var(--segment-radius, var(--radius-bedien)) - 4px); background-color: var(--segment); box-shadow: var(--surface-shadow);
+  border-radius: var(--radius-bedien); background-color: var(--zustand-ausgewaehlt);
   transition: translate .25s var(--ease-out-fluid), width .25s var(--ease-out-fluid), height .25s var(--ease-out-fluid);
 }
-.segment__indicator--ghost { background-color: var(--accent); box-shadow: none; }
+.segment__indicator--ghost { background-color: var(--accent); }
 
 /* Optional divider at the start of an item; hidden on the first item and next to the chosen one. */
 .segment__separator {

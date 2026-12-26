@@ -2687,10 +2687,14 @@ mod tests {
     }
 
     #[test]
-    fn the_routine_module_knows_the_form_and_how_to_move_a_reminder() {
+    fn the_routine_module_knows_where_routines_are_made_and_how_to_move_a_reminder() {
         let text = include_str!("../../../share/prompts/modules/routinen.md");
         assert!(!text.contains("kein Formular"));
-        assert!(text.contains("Entwurf ansehen") && text.contains("update <id> --at"));
+        assert!(
+            text.contains("„Neue Routine: …“")
+                && text.contains("Alle Routinen")
+                && text.contains("update <id> --at")
+        );
     }
 
     /// The run of a reminder says it. Its words are no wish: "Milch kaufen" is no search in three shops.

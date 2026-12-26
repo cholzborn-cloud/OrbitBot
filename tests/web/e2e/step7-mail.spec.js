@@ -1,7 +1,7 @@
 import { rmSync, writeFileSync } from './helpers/remote.js';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
-import { motionDone, openPanel } from './helpers.js';
+import { motionDone, openRoutines } from './helpers.js';
 import { shot } from './helpers/shots.js';
 import { COMPOSIO as FAKE, endRun, fake, home, idle, messages, nextRun, pollMail, runOutput, useBot, waitForFile } from './helpers/step7.js';
 
@@ -97,16 +97,16 @@ test('mail-routine: set up shows status line @step7', async ({ page, request }) 
   await mailRoutine(request);
   await page.goto('/');
   await expect(page.locator('#connection')).toHaveText(/Live/);
-  await openPanel(page);
-  const row = page.locator('#rtView .rt-row').first();
+  await openRoutines(page);
+  const row = page.locator('#rtAll .rt-row', { hasText: 'Post lesen' }).first();
   await expect(row).toContainText('Bei neuer Mail · test-gmail@example.com');
   await row.locator('.rt-row-text').click();
   await expect(row.getByRole('button', { name: 'Ändern' })).toBeVisible(); // the form changes task and name; the trigger stays as it is
   await expect(row.getByRole('button', { name: 'Löschen' })).toBeVisible();
   await expect(row.getByRole('switch')).toBeChecked();
-  await shots(page, request, 'mail-routine-row', p => p.locator('#rtView .rt-row'), async p => {
-    await openPanel(p);
-    const open = p.locator('#rtView .rt-row').first();
+  await shots(page, request, 'mail-routine-row', p => p.locator('#rtAll .rt-row'), async p => {
+    await openRoutines(p);
+    const open = p.locator('#rtAll .rt-row', { hasText: 'Post lesen' }).first();
     await expect(open).toContainText('Bei neuer Mail · test-gmail@example.com');
     await open.locator('.rt-row-text').click();
     await expect(open.getByRole('button', { name: 'Löschen' })).toBeVisible();
@@ -224,8 +224,8 @@ test('error: mailbox key rejected → connect card once @step7', async ({ page, 
   await expect(page.locator('.chat-card.narrow:has(a[href*="fake.invalid"])').last()).toBeVisible();
   await shots(page, request, 'mail-routine-auth', p => p.locator('.chat-card.narrow:has(a[href*="fake.invalid"])'));
   // "Jetzt prüfen" again posts nothing new in the chat: the card itself says the mailbox must be connected again.
-  await openPanel(page);
-  const row = page.locator('#rtView .rt-row').first();
+  await openRoutines(page);
+  const row = page.locator('#rtAll .rt-row', { hasText: 'Post lesen' }).first();
   await row.locator('.rt-row-text').click();
   await row.getByRole('button', { name: 'Jetzt prüfen' }).click();
   await expect(row.locator('.rt-polled')).toContainText('Das Postfach ist nicht mehr verbunden. Verbinde es in den Einstellungen neu.');
@@ -239,31 +239,21 @@ test('own mail: "Jetzt prüfen" says why it did not run, the chat says it once @
   await fake('/__inbox', { id: 'm_self', from: 'Ich <Test-Gmail@example.com>', subject: 'Probe', body: 'Hallo', date: later() });
   await page.goto(`/#bot=${bot.id}`);
   await expect(page.locator('#connection')).toHaveText(/Live/);
-  await openPanel(page);
-  const row = page.locator('#rtView .rt-row').first();
+  await openRoutines(page);
+  const row = page.locator('#rtAll .rt-row', { hasText: 'Post lesen' }).first();
   await row.locator('.rt-row-text').click();
   await row.getByRole('button', { name: 'Jetzt prüfen' }).click();
   // The result carries the time of the check, so an old one never looks new; screen readers hear it from one lasting region.
   await expect(row.locator('.rt-polled')).toHaveText(/^Heute \d{1,2}:\d{2} · Geprüft: 1 neue Mail, übersprungen: von deiner eigenen Adresse$/);
-  await expect(page.locator('body > .rt-announce')).toHaveText('Geprüft: 1 neue Mail, übersprungen: von deiner eigenen Adresse');
+  // "Alle Routinen" is an aria-modal dialog: the region stands inside it, or a screen reader hears nothing.
+  await expect(page.locator('.rt-overview > .rt-announce')).toHaveText('Geprüft: 1 neue Mail, übersprungen: von deiner eigenen Adresse');
+  await expect(page.locator('.rt-overview > .rt-announce')).toHaveAttribute('role', 'status');
   await expect(page.locator('#chatFeed')).toContainText('Post lesen: Mails von dir selbst zählen nicht, teste von einer anderen Adresse.');
   await motionDone(page);
   await page.screenshot({ path: test.info().outputPath('mail-own-skipped.png') });
   // The same mail again is not new; the chat line comes once.
   await row.getByRole('button', { name: 'Jetzt prüfen' }).click();
   await expect(row.locator('.rt-polled')).toHaveText(/^Heute \d{1,2}:\d{2} · Geprüft: keine neue Mail$/);
-  // In "Alle Routinen" (an aria-modal dialog) screen readers hear the result from a region inside that dialog.
-  await page.keyboard.press('ControlOrMeta+k');
-  await page.locator('#globalSearchInput').fill('Alle Routinen');
-  await page.locator('.search-hit', { hasText: 'Alle Routinen' }).click();
-  const view = page.getByRole('dialog', { name: 'Alle Routinen' });
-  const all = view.locator('.rt-row').first();
-  await all.locator('.rt-row-text').click();
-  await all.getByRole('button', { name: 'Jetzt prüfen' }).click();
-  await expect(page.locator('.rt-overview > .rt-announce')).toHaveText('Geprüft: keine neue Mail');
-  await expect(page.locator('.rt-overview > .rt-announce')).toHaveAttribute('role', 'status');
-  await page.keyboard.press('Escape');
-  await expect(view).toHaveCount(0);
   // Paused, the card no longer shows the result of a check from before.
   await row.locator('[data-toggle]').click();
   await expect(row.locator('.rt-pause')).toHaveText('Pausiert');
