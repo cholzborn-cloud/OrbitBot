@@ -91,6 +91,7 @@ const ERROR_CODES = {
   routine_model_invalid: t('Dieses Modell passt nicht zu der Routine. Wähle ein anderes.', 'This model does not fit the routine. Choose another one.'),
   routine_next_invalid: t('So kann die Routine nicht weitergeben. Jeder Orbi in der Liste braucht einen Auftrag, und keiner kommt zweimal hintereinander.', 'The routine cannot hand on like that. Every Orbi in the list needs a job, and none comes twice in a row.'),
   ask_self: t('Ein Orbi kann sich nicht selbst fragen.', 'An Orbi cannot ask itself.'),
+  answer_the_user: t('Schweigen ist hier keine Antwort.', 'Silence is no answer here.'),
   job_check: t('Erst prüfen, wer zuständig ist.', 'First check who is in charge.'),
   question_needs_a_card: t('Eine Frage geht nur als Karte.', 'A question has to be a card.'),
   no_running_turn: t('Dafür läuft gerade nichts.', 'Nothing is running for that right now.'),

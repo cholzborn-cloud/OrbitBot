@@ -154,7 +154,8 @@ test('a notification names its chat, and a click on it opens that chat in front 
     const send = await start(page);
     await send({ type: 'message', message: { id: 920901, botId: other.id, role: 'bot', text: 'Fertig', at: Date.now(), status: 'done' } });
     await send(grouped(920902, 'Aus der Gruppe'));
-    await expect.poll(async () => (await notified(page)).map(call => call.chat)).toEqual([`bot:${other.id}`, 'group:g1']);
+    // The new Orbi greets by itself, sometimes only now: its greeting is announced, too.
+    await expect.poll(async () => (await notified(page)).filter(call => ['Fertig', 'Aus der Gruppe'].includes(call.body)).map(call => call.chat)).toEqual([`bot:${other.id}`, 'group:g1']);
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'general' }, cancelable: true })));
     await expect(page.locator('#settingsWindow')).toBeVisible();
     await page.evaluate(chat => window.dispatchEvent(new CustomEvent('orbit:open-chat', { detail: { chat } })), `bot:${other.id}`);
