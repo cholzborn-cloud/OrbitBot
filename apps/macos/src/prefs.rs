@@ -25,6 +25,10 @@ pub struct Prefs {
     /// "de" or "en": the language the server UI shows, for the menu bar and dialogs;
     /// empty = the Mac's language.
     pub language: String,
+    /// The user looks for new versions of the app themselves (ADR 42).
+    pub updates_by_hand: bool,
+    /// "<version> <server>" of the click on "Update": the new app updates that server without asking again.
+    pub update_server: String,
 }
 
 /// The icon in the app bundle (`icons/icon.png`) is the light one.

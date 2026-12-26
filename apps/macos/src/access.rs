@@ -10,13 +10,17 @@ use tauri::Url;
 
 /// Commands the server-hosted UI may call. Nothing else: no SSH target, no free file access. The three
 /// `file_*` commands (ADR 25) take only an attachment id and an app of the list the app handed out before (`files.rs`).
-pub const SERVER_COMMANDS: [&str; 17] = [
+pub const SERVER_COMMANDS: [&str; 21] = [
     "app_status",
     "permission_status",
     "request_permission",
     "open_permission_settings",
     "set_open_at_login",
     "set_background_work",
+    "app_update_status",
+    "app_update_check",
+    "app_update_auto",
+    "app_update_install",
     "get_app_icon",
     "set_app_icon",
     "get_app_theme",

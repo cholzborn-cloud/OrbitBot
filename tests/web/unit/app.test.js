@@ -19,8 +19,8 @@ function fakeServer(bots = [{ id: 'b1', name: 'Nova' }]) {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('panel width limits', () => {
-  it('the panel limits stay inside what the server accepts (sidebar.width 260..440, panelWidth 300..520)', () => {
-    expect([RAIL.links.min, RAIL.links.max]).toEqual([260, 440]);
+  it('the panel limits stay inside what the server accepts (sidebar.width 260..440, the sidebar itself from 280; panelWidth 300..520)', () => {
+    expect([RAIL.links.min, RAIL.links.max]).toEqual([280, 440]);
     expect([RAIL.right.min, RAIL.right.max]).toEqual([300, 520]);
   });
 });

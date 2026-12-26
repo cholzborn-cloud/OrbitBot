@@ -375,7 +375,7 @@ export const router = {
 };
 
 export const RAIL = {
-  links: { std: 335, min: 260, max: 440 },
+  links: { std: 335, min: 280, max: 440 }, /* the server takes 260 (older builds saved it); clamped here */
   right: { std: 300, min: 300, max: 520 },  /* = the server's panelWidth limit 300..520 (settings.rs) */
   small: 104,  /* = --raster-schiene */
 };

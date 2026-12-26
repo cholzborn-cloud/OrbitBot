@@ -1539,6 +1539,11 @@ static WEB_ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/core/unread-pill.js"),
     ),
     (
+        "/assets/core/app-update.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/core/app-update.js"),
+    ),
+    (
         "/assets/core/whats-new.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../assets/core/whats-new.js"),

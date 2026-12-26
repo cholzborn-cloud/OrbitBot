@@ -14,6 +14,7 @@ import { COUNTRIES, SECRET_FIELDS, SECRET_PLACEHOLDERS, VAULT_KIND_FIELDS, VAULT
 import { logoHtml as brandLogoHtml } from './core/brand-logos.js';
 import { mountAll } from './core/orbi.js';
 import { HARNESS_ORDER, harnessName, modelName, APPROVAL_MODES, approvalMode } from './core/models.js';
+import { appUpdates, isLooking, lookForUpdate, onAppUpdates, openUpdate, updateLabel } from './core/app-update.js';
 import { openWhatsNew, RELEASE, releaseDate } from './core/whats-new.js';
 import { mountProviders, providersMounted, showProvidersTab } from './providers.js';
 import { memoryEntries, orbOf, tintOf } from './orbis.js';
@@ -422,7 +423,7 @@ async function loadNative(valid) {
   try {
     const status = await nativeInvoke('app_status');
     if (!valid()) return;
-    cache.native = { openAtLogin: !!status?.openAtLogin, backgroundWork: !!status?.backgroundWork, bridgeError: status?.bridgeError || '', server: status?.server };
+    cache.native = { openAtLogin: !!status?.openAtLogin, backgroundWork: !!status?.backgroundWork, bridgeError: status?.bridgeError || '', server: status?.server, autoUpdates: status?.updates?.auto };
   } catch {}
 }
 
@@ -542,7 +543,7 @@ function renderGeneral() {
       ],
       value: languageChoice(),
     }) })
-    + server + versionRow(),
+    + server + versionRow() + updateRows(),
   ), 'app')
     + section(t('Benachrichtigungen', 'Notifications'), card(
       listRow({ title: t('Wenn ein Orbi fertig ist', 'When an Orbi is done'), end: toggleSwitch('notify.done', done, t('Wenn ein Orbi fertig ist', 'When an Orbi is done')) })
@@ -898,6 +899,38 @@ function versionRow() {
   });
 }
 
+let lookedAt = 0; // when a look by hand last ended well: only then "up to date" is known for sure
+/** The newer version of the Mac app (core/app-update.js); nothing in a browser and in an app that cannot update itself. */
+function updateRow() {
+  const update = appUpdates();
+  if (!update) return '';
+  const ready = update.state === 'ready' || update.state === 'move', loading = update.state === 'downloading' || update.state === 'preparing';
+  const text = update.state === 'move' ? t(`Version ${update.version} ist da.`, `Version ${update.version} is here.`) : ready ? t(`Version ${update.version} ist bereit.`, `Version ${update.version} is ready.`)
+    : loading ? updateLabel(update)
+    : isLooking() ? t('Suche nach Updates …', 'Looking for updates …')
+    : update.state === 'error' ? update.error
+    : lookedAt ? t('OrbitBot ist auf dem neuesten Stand.', 'OrbitBot is up to date.')
+    : t('Neue Versionen kommen von GitHub.', 'New versions come from GitHub.');
+  const end = ready ? button(t('Aktualisieren', 'Update'), 'data-action="update-open"', 'primary')
+    : button(t('Nach Updates suchen', 'Check for updates'), `data-action="update-look"${loading || isLooking() ? ' disabled' : ''}`);
+  return listRow({ title: 'Updates', text, end, cls: 'st-update' });
+}
+const updateRows = () => {
+  const row = updateRow();
+  return row && row + (typeof cache.native.autoUpdates === 'boolean'
+    ? listRow({ title: t('Updates automatisch laden', 'Load updates automatically'), text: t('OrbitBot sieht alle paar Stunden bei GitHub nach. Installiert wird erst, wenn du es sagst.', 'OrbitBot looks at GitHub every few hours. It installs only when you say so.'), end: toggleSwitch('native.autoUpdates', cache.native.autoUpdates, t('Updates automatisch laden', 'Load updates automatically')) }) : '');
+};
+/** Only this row changes while a version loads; the rest of the page stays as it is. */
+onAppUpdates(() => {
+  if (!root?.classList.contains('open') || currentPage !== 'general') return;
+  const row = content.querySelector('.st-update');
+  if (!row !== !appUpdates()) { render(); return; }
+  if (!row) return;
+  const focused = row.contains(document.activeElement);
+  row.outerHTML = updateRow();
+  if (focused) content.querySelector('.st-update .btn')?.focus({ preventScroll: true });
+});
+
 async function loadUsage() {
   const days = usageDays(), sequence = ++usageSequence;
   try {
@@ -1237,7 +1270,7 @@ function renderVault() {
 
 async function nativePreference(key, value) {
   if (!hasNative()) return;
-  const command = key === 'openAtLogin' ? 'set_open_at_login' : 'set_background_work';
+  const command = { openAtLogin: 'set_open_at_login', backgroundWork: 'set_background_work', autoUpdates: 'app_update_auto' }[key];
   await nativeInvoke(command, { enabled: value });
   cache.native[key] = value;
   if (currentPage === 'general') render();
@@ -1347,6 +1380,8 @@ async function onClick(event) {
   else if (action === 'open-providers') openSettings('programs');
   else if (action === 'open-profile') openSettings('profile');
   else if (action === 'whats-new') openWhatsNew();
+  else if (action === 'update-open') await openUpdate();
+  else if (action === 'update-look') { lookedAt = 0; if (await lookForUpdate()) { lookedAt = Date.now(); if (currentPage === 'general') render(); } }
   else if (action === 'copy-server') copyButton(event.target.closest('[data-action]'), await copyText(location.origin));
   else if (action === 'brain-pick') await pickBrain();
   else if (action === 'brain-view') openBrainNotes();

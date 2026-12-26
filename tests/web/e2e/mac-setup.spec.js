@@ -437,3 +437,34 @@ test('who chooses another way is not connected behind their back', async ({ page
   await page.waitForTimeout(2600);
   expect(await connects(page)).toBe(1);
 });
+
+test('a newer version of the app can be installed without a server, and every answer is told', async ({ page }) => {
+  await macSetup(page);
+  const bar = page.locator('#updateBar');
+  await expect(bar).toBeHidden();
+  await page.evaluate(() => {
+    window.answers = { app_update_check: () => ({ state: 'none' }), app_update_status: () => window.known, app_update_install: () => { window.installed = true; throw 'Das Update ist noch nicht bereit.'; } };
+    dispatchEvent(new CustomEvent('orbit:check-updates'));
+  });
+  await expect(bar).toContainText('OrbitBot ist auf dem neuesten Stand.');
+  await expect(page.locator('#updateApp')).toBeHidden();
+  await page.evaluate(() => { window.known = { state: 'ready', version: '0.5.99' }; });
+  await expect(bar).toContainText('Version 0.5.99 ist bereit.', { timeout: 8000 });
+  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/update-startseite.png` });
+  await page.locator('#updateApp').click();
+  await expect(bar).toContainText('Das Update ist noch nicht bereit.');
+  await page.waitForTimeout(5500); // the next look does not wipe the reason away
+  await expect(bar).toContainText('Das Update ist noch nicht bereit.');
+  await expect(page.locator('#updateApp')).toBeVisible();
+  expect(await page.evaluate(() => window.installed)).toBe(true);
+});
+
+test('an update of the server that begins behind "no connection" is shown', async ({ page }) => {
+  await macSetup(page, { fail: 'Der Server antwortet nicht', status: { settings: { target: 'root@203.0.113.10', remotePort: 7420, kind: 'own' } }, start: '#offline' });
+  await page.evaluate(() => { window.connectHangs = true; });
+  await page.waitForFunction(() => window.connectedTo); // the app tries again by itself
+  await page.waitForTimeout(2500);
+  await page.evaluate(() => window.setupProgress({ payload: { phase: 'install', step: 1, total: 3, text: 'OrbitBot installieren', final: true } }));
+  await expect(page.locator('#connecting')).toBeVisible();
+  await expect(page.locator('#connectingTarget')).toContainText('Das Update läuft jetzt bis zum Ende');
+});

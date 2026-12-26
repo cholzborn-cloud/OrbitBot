@@ -11,6 +11,7 @@ mod native;
 mod prefs;
 mod provision;
 mod system;
+mod update;
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,7 @@ struct AppState {
     connections: connection::Manager,
     prefs: Mutex<prefs::Prefs>,
     files: files::Known,
+    updates: update::Updater,
     bridge_error: Option<String>,
     _bridge: Mutex<Option<bridge::Bridge>>,
 }
@@ -155,14 +157,34 @@ fn connect(
     if result
         .as_ref()
         .is_err_and(|reason| reason == connection::NEEDS_UPDATE)
-        && state
-            .connections
-            .pending_update()
-            .is_some_and(|s| s.kind == connection::Kind::Local)
+        && let Some(server) = state.connections.pending_update()
+        && (server.kind == connection::Kind::Local || clicked_for(&state, &server.target))
     {
         return perform_update(&app, &webview, &state);
     }
-    result.inspect(|url| sign_in(&webview, &state.connections, url))
+    result.inspect(|url| {
+        // The click on "Update" has done its part, also when the server was up to date already.
+        if state
+            .prefs
+            .lock()
+            .is_ok_and(|prefs| !prefs.update_server.is_empty())
+            && let Err(error) = update_prefs(&state, |prefs| prefs.update_server.clear())
+        {
+            eprintln!("The note about the server stays: {error}");
+        }
+        update::settle(APP_ID);
+        sign_in(&webview, &state.connections, url);
+    })
+}
+
+/// Whether the click that brought this version meant this server, too (`app_update_install`). It counts
+/// once: an update that fails shows its error and waits for the next click.
+fn clicked_for(state: &AppState, target: &str) -> bool {
+    let mut marker = String::new();
+    let taken = update_prefs(state, |prefs| {
+        marker = std::mem::take(&mut prefs.update_server)
+    });
+    taken.is_ok() && marker == update::server_marker(env!("CARGO_PKG_VERSION"), target)
 }
 
 fn perform_update(
@@ -189,7 +211,10 @@ fn perform_update(
     state
         .connections
         .connect_after_update(settings, ticket)
-        .inspect(|url| sign_in(webview, &state.connections, url))
+        .inspect(|url| {
+            update::settle(APP_ID);
+            sign_in(webview, &state.connections, url);
+        })
 }
 
 #[tauri::command(async)]
@@ -303,6 +328,7 @@ fn app_status(webview: tauri::Webview, state: tauri::State<'_, AppState>) -> Res
         "overridePane": override_pane(),
         "openAtLogin": system::open_at_login(),
         "backgroundWork": background_work,
+        "updates": {"version": env!("CARGO_PKG_VERSION"), "auto": auto_update(&state)},
         "screen": screen,
         "input": input
     }))
@@ -501,6 +527,95 @@ fn set_background_work(
     guard(&webview, &state, "set_background_work")?;
     update_prefs(&state, |prefs| prefs.background_work = enabled)?;
     Ok(json!({"enabled": enabled}))
+}
+
+fn auto_update(state: &AppState) -> bool {
+    state.prefs.lock().is_ok_and(|prefs| !prefs.updates_by_hand)
+}
+
+/// What is known about a newer version (ADR 42). The page asks again and again: an event would bring the
+/// window to the front.
+#[tauri::command]
+fn app_update_status(
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+) -> Result<Value, String> {
+    guard(&webview, &state, "app_update_status")?;
+    Ok(state.updates.status())
+}
+
+/// "Nach Updates suchen": also loads what it finds. Answers when that is done.
+#[tauri::command(async)]
+fn app_update_check(
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+) -> Result<Value, String> {
+    guard(&webview, &state, "app_update_check")?;
+    state.updates.check(APP_ID, true)?;
+    Ok(state.updates.status())
+}
+
+#[tauri::command]
+fn app_update_auto(
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<Value, String> {
+    guard(&webview, &state, "app_update_auto")?;
+    update_prefs(&state, |prefs| prefs.updates_by_hand = !enabled)?;
+    Ok(json!({"enabled": enabled}))
+}
+
+/// Swaps the app for the loaded version and starts it again. The new app then updates the server, too.
+#[tauri::command(async)]
+fn app_update_install(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    guard(&webview, &state, "app_update_install")?;
+    let _operation = state.setup_work.try_lock().map_err(|_| {
+        lang::t(
+            "Eine Server-Aktion läuft. Versuche es danach erneut.",
+            "A server action is running. Try again afterwards.",
+        )
+    })?;
+    let server = state.connections.settings().ok().flatten();
+    let mut marker = String::new();
+    if let Some(server) = &server {
+        marker = server.target.clone();
+    }
+    state.updates.install(APP_ID, &|version, staged| {
+        let Some(server) = &server else {
+            return Ok(());
+        };
+        // A newer app does not open an older server: one that cannot be updated from here keeps both.
+        if !matches!(server.kind, connection::Kind::New | connection::Kind::Own)
+            || (state.connections.server_version())
+                .is_some_and(|running| !update::newer(version, &running))
+        {
+            return Ok(());
+        }
+        provision::can_update(server, &staged.join("Contents/Resources")).map_err(|reason| {
+            let what = lang::t(
+                "Es wurde nichts installiert, weil sich dein Server von hier nicht aktualisieren lässt.",
+                "Nothing was installed, because your server cannot be updated from here. Update it on the server itself first.",
+            );
+            if lang::t("de", "en") == "de" {
+                format!("{what} {reason}")
+            } else {
+                what.into()
+            }
+        })
+    })?;
+    if let Some(version) = state.updates.status()["version"].as_str() {
+        let marker = update::server_marker(version, &marker);
+        if let Err(error) = update_prefs(&state, |prefs| prefs.update_server = marker) {
+            eprintln!("The server will ask for its update: {error}");
+        }
+    }
+    app.exit(0);
+    Ok(())
 }
 
 const ICON_LIGHT: &[u8] = include_bytes!("../icons/icon.png");
@@ -904,6 +1019,10 @@ fn build_menu(app: &AppHandle) -> tauri::Result<()> {
     }
     let orbit = SubmenuBuilder::new(app, "OrbitBot")
         .about_with_text(t("Über OrbitBot", "About OrbitBot"), None)
+        .text(
+            "check-updates",
+            t("Nach Updates suchen …", "Check for Updates …"),
+        )
         .separator()
         .item(&settings)
         .item(&paused)
@@ -1135,6 +1254,7 @@ fn remove_orbitbot(app: &AppHandle) -> Result<(), String> {
         );
         kept = Some(keep_key(&key, &home.join(".ssh"))?);
     }
+    update::let_go(APP_ID);
     if let Some(cache) = files::cache_dir(APP_ID)?.parent() {
         match std::fs::remove_dir_all(cache) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
@@ -1214,6 +1334,7 @@ fn on_menu(app: &AppHandle, id: &str) {
             }
         }
         "settings" => page_event(app, "orbit:open-settings", json!({"page":"general"})),
+        "check-updates" => page_event(app, "orbit:check-updates", json!({})),
         "new-orbi" => page_event(app, "orbit:open-orbi-editor", json!({})),
         "new-group" => page_event(app, "orbit:open-group-editor", json!({})),
         "new-routine" => page_event(app, "orbit:new", json!({"kind":"routine"})),
@@ -1295,6 +1416,7 @@ fn main() {
             connections,
             prefs: Mutex::new(prefs::load()),
             files: files::Known::default(),
+            updates: update::Updater::default(),
             bridge_error,
             _bridge: Mutex::new(bridge),
         })
@@ -1311,6 +1433,10 @@ fn main() {
             open_permission_settings,
             set_open_at_login,
             set_background_work,
+            app_update_status,
+            app_update_check,
+            app_update_auto,
+            app_update_install,
             get_app_icon,
             set_app_icon,
             get_app_theme,
@@ -1333,6 +1459,17 @@ fn main() {
                 .unwrap_or_default();
             lang::set(lang::pick(&stored, &lang::system()));
             build_menu(app.handle())?;
+            app.state::<AppState>().updates.look_back(APP_ID);
+            let updates = app.handle().clone();
+            update::watch(move || {
+                let state = updates.state::<AppState>();
+                // No network or an own build: nobody asked, so nobody hears about it.
+                if auto_update(&state)
+                    && let Err(error) = state.updates.check(APP_ID, false)
+                {
+                    eprintln!("No look for updates: {error}");
+                }
+            });
             let clicks = app.handle().clone();
             // A bare binary has no notifications: nothing to watch there.
             let _ = system::watch_notification_clicks(move |chat| {
@@ -1458,6 +1595,7 @@ fn main() {
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Finished {
                 let _ = webview.eval("document.documentElement.dataset.native='mac';");
+                update::started(APP_ID);
                 let port = webview.state::<AppState>().connections.port();
                 if access::caller(payload.url(), port) == Some(access::Caller::Server) {
                     let webview = webview.clone();

@@ -660,7 +660,9 @@ The server-hosted UI may call a fixed allowlist of app commands (ADR 7), guarded
 layers. First, Tauri capabilities: `capabilities/local.json` gives the bundled setup window
 its connection commands plus the native ones; `capabilities/server.json` lets only
 `http://127.0.0.1:*` call `app_status`, permission status/request/settings,
-`set_open_at_login`, `set_background_work`, `notify`, `change_server`, `map_apps` (the map apps of this Mac with their icons, for "In Karten öffnen"), `file_open_with_apps`/`file_open_with`/`file_thumbnail` ("Öffnen mit" and the macOS thumbnail of an attachment, [ADR 25](adr/0025-open-files-on-the-mac.md): they take only an attachment id and an app of the list handed out before, `src/files.rs`), `get_app_icon`/`set_app_icon`
+`set_open_at_login`, `set_background_work`, `app_update_status`/`app_update_check`/`app_update_auto`/`app_update_install`
+(a newer version of the app, `src/update.rs`, [ADR 42](adr/0042-the-app-updates-itself.md): none of them takes a version, an
+address or a path), `notify`, `change_server`, `map_apps` (the map apps of this Mac with their icons, for "In Karten öffnen"), `file_open_with_apps`/`file_open_with`/`file_thumbnail` ("Öffnen mit" and the macOS thumbnail of an attachment, [ADR 25](adr/0025-open-files-on-the-mac.md): they take only an attachment id and an app of the list handed out before, `src/files.rs`), `get_app_icon`/`set_app_icon`
 (the Dock icon, dark or light) and `get_app_theme`/`set_app_theme` (dark, light or system, mirrored
 from OrbitBot's settings for the setup window and the permission helper), `set_app_language`
 (German or English for the menu bar and the app's own dialogs; every input is checked against a

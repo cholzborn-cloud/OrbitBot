@@ -1,0 +1,132 @@
+import { join } from 'node:path';
+import { expect, test } from '@playwright/test';
+import { motionDone } from './helpers.js';
+
+// The Mac app found a newer version (ADR 42): the button at the foot of the sidebar, the question, the menu and the settings.
+// The app itself is played by the page. With SHOTS_DIR set the spec also saves screenshots.
+
+const NOTES = [['Neue Karten', 'Sie sind breiter und besser zu lesen.'], ['Schneller', 'Lange Chats öffnen sich sofort.']];
+const shot = async (page, name) => { if (process.env.SHOTS_DIR) await page.screenshot({ path: join(process.env.SHOTS_DIR, `${name}.png`) }); };
+
+test.beforeAll(async ({ request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  const bots = await (await request.get('/api/bots')).json();
+  if (!bots.length) await request.post('/api/bots', { data: { name: 'Orbi' } });
+});
+test.afterAll(async ({ request }) => { await request.put('/api/settings', { data: { theme: 'light', sidebar: { width: 335, collapsed: false } } }); });
+
+/** `update` is what the app knows; `null` is an app from before 0.5.13. */
+async function start(page, update, { theme = 'light', mini = false, install = '' } = {}) {
+  await page.request.put('/api/settings', { data: { theme, sidebar: { width: 335, collapsed: mini } } });
+  await page.addInitScript(([status, error]) => {
+    window.calls = []; window.update = status; window.auto = true;
+    window.__TAURI__ = { core: { invoke: async (command, args) => {
+      window.calls.push([command, args]);
+      if (command === 'app_status') return { openAtLogin: false, backgroundWork: true, server: 'root@example', ...(window.update && { updates: { version: '0.5.13', auto: window.auto } }) };
+      if (command.startsWith('app_update') && !window.update) throw new Error(`Command ${command} not found`);
+      if (command === 'app_update_status') return window.update;
+      if (command === 'app_update_check') { await new Promise(done => { setTimeout(done, 300); }); return window.update; }
+      if (command === 'app_update_auto') { window.auto = args.enabled; return { enabled: args.enabled }; }
+      if (command === 'app_update_install' && error) throw error;
+      return null;
+    } } };
+  }, [update, install]);
+  await page.goto('/');
+  await expect(page.locator('#connection')).toHaveText(/Live/);
+  await motionDone(page);
+}
+const ready = { state: 'ready', version: '0.5.99', date: '2027-01-02', notes: NOTES };
+const calls = page => page.evaluate(() => window.calls.map(([command]) => command));
+
+for (const theme of ['light', 'dark']) for (const mini of [false, true]) {
+  test(`${theme}, ${mini ? 'narrow' : 'full'}: a round blue button stands in the foot when a version is ready`, async ({ page }) => {
+    await start(page, ready, { theme, mini });
+    const button = page.locator('#sbUpdate');
+    await expect(button).toBeVisible();
+    await expect(button).toHaveAccessibleName('Update: Eine neue Version ist verfügbar');
+    await expect(button).toHaveAttribute('title', 'Zum Aktualisieren neu starten');
+    const place = await page.evaluate(() => {
+      const box = selector => document.querySelector(selector).getBoundingClientRect(), a = box('#sbUpdate'), b = box('#sbPlugins'), side = box('.side');
+      return { size: [a.width, a.height], beside: b.left - a.right, above: b.top - a.bottom, level: a.top - b.top, middle: a.left + a.width / 2 - b.left - b.width / 2, inside: a.left > side.left && a.right < side.right,
+        colour: getComputedStyle(document.querySelector('#sbUpdate')).backgroundColor, app: getComputedStyle(document.querySelector('.sb-dot, #sbUpdate')).getPropertyValue('--accent-app') };
+    });
+    expect(place.size).toEqual([36, 36]);
+    expect(place.inside).toBe(true);
+    if (mini) expect(Math.abs(place.middle)).toBeLessThan(.6);
+    else { expect(Math.abs(Math.abs(place.level))).toBeLessThan(.6); expect(place.beside > 0 ? place.beside : -place.beside - 72).toBeCloseTo(8, 0); }
+    await shot(page, `update-knopf-${mini ? 'mini' : 'voll'}-${theme}`);
+  });
+}
+
+test('the click asks first, "not now" keeps the button, "update" hands over to the app', async ({ page }) => {
+  await start(page, ready);
+  await page.locator('#sbUpdate').click();
+  const dialog = page.getByRole('alertdialog', { name: 'Update bereit' });
+  await expect(dialog).toContainText('Version 0.5.99');
+  await expect(dialog.locator('.wn-list li')).toHaveCount(2);
+  await motionDone(page);
+  await shot(page, 'update-frage');
+  await dialog.getByRole('button', { name: 'Nicht jetzt' }).click();
+  await expect(dialog).toBeHidden();
+  expect(await calls(page)).not.toContain('app_update_install');
+  await page.locator('#sbUpdate').click();
+  await dialog.getByRole('button', { name: 'Aktualisieren' }).click();
+  await expect.poll(() => calls(page)).toContain('app_update_install');
+});
+
+test('when the app refuses, the page says why and the button stays', async ({ page }) => {
+  await start(page, ready, { install: 'Es wurde nichts installiert, weil sich dein Server von hier nicht aktualisieren lässt.' });
+  await page.locator('#sbUpdate').click();
+  await page.getByRole('alertdialog', { name: 'Update bereit' }).getByRole('button', { name: 'Aktualisieren' }).click();
+  const failed = page.getByRole('alertdialog', { name: 'Das Update hat nicht geklappt' });
+  await expect(failed).toContainText('weil sich dein Server von hier nicht aktualisieren lässt');
+  await failed.getByRole('button', { name: 'OK' }).click();
+  await expect(failed).toBeHidden();
+  await expect(page.locator('#sbUpdate')).toBeVisible();
+});
+
+test('a ring shows how far the download is; it is no button to press', async ({ page }) => {
+  await start(page, { state: 'downloading', version: '0.5.99', percent: 45 });
+  const ring = page.locator('#sbUpdate');
+  await expect(ring).toHaveAttribute('title', 'Update wird heruntergeladen … 45 %');
+  await shot(page, 'update-laedt');
+  await ring.click({ force: true }); // it says aria-disabled
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  await page.evaluate(() => { window.update = { state: 'preparing', version: '0.5.99' }; });
+  await expect(ring).toHaveAttribute('title', 'Update wird vorbereitet …');
+});
+
+test('the profile menu names the new version and opens the question', async ({ page }) => {
+  await start(page, ready);
+  await page.locator('#sbProfile').click();
+  await motionDone(page);
+  await shot(page, 'update-menue');
+  await page.getByRole('menuitem', { name: 'Neues Update verfügbar' }).click();
+  await expect(page.getByRole('alertdialog', { name: 'Update bereit' })).toBeVisible();
+});
+
+test('the settings look by hand and switch the look by itself off', async ({ page }) => {
+  await start(page, { state: 'none' });
+  await expect(page.locator('#sbUpdate')).toBeHidden();
+  await page.evaluate(() => dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'general', anchor: 'app' } })));
+  const row = page.locator('.st-update');
+  await row.getByRole('button', { name: 'Nach Updates suchen' }).click();
+  await expect(row).toContainText('Suche nach Updates');
+  await expect(row).toContainText('OrbitBot ist auf dem neuesten Stand.');
+  await page.getByRole('switch', { name: 'Updates automatisch laden' }).click({ force: true });
+  await expect.poll(() => page.evaluate(() => window.auto)).toBe(false);
+  await motionDone(page);
+  await shot(page, 'update-einstellungen');
+  await page.evaluate(status => { window.update = status; }, ready);
+  await row.getByRole('button', { name: 'Nach Updates suchen' }).click();
+  await row.getByRole('button', { name: 'Aktualisieren' }).click();
+  await expect(page.getByRole('alertdialog', { name: 'Update bereit' })).toBeVisible();
+});
+
+test('an app from before 0.5.13 shows nothing of it', async ({ page }) => {
+  await start(page, null);
+  await expect(page.locator('#sbUpdate')).toBeHidden();
+  await page.evaluate(() => dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'general' } })));
+  await expect(page.getByText('Beim Anmelden öffnen')).toBeVisible();
+  await expect(page.locator('.st-update')).toHaveCount(0);
+});

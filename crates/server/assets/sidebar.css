@@ -2,7 +2,7 @@
    Neu-Menü (03_14) and Profilmenü (01_05). The card itself (.side) and the window bar are the base's. */
 .side {
   --sb-done: var(--status-fertig); --sb-needs: var(--status-braucht-dich); --sb-star: var(--orbi-gelborange-figur);
-  isolation: isolate; padding: 0 var(--abstand-8) var(--spacing); gap: 0;
+  isolation: isolate; padding: 0 var(--abstand-4) var(--spacing); gap: 0;
 }
 @media (max-width: 760px) { .side { padding-top: 60px; } } /* it floats under the window bar there (orbitbot.css) */
 .side .sb-bg { position: absolute; inset: 0; z-index: -1; background: var(--flaeche-seitenleiste); transform-origin: top left; pointer-events: none; }
@@ -27,7 +27,8 @@ body.mini .side .sb-sep::after { opacity: 1; }
 .side .sb-tile .sb-fig { width: calc(16 * var(--spacing)); height: calc(16 * var(--spacing)); }
 .side .sb-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--t-mini); letter-spacing: var(--ls); }
 
-/* "Chatliste": rows 62 high, gap 4, padding 9/12, figure 36, gap 12. */
+/* "Chatliste": rows 54 high, gap 4, padding 8, figure 36, gap 10. With the card's 4 px at the sides a row runs from
+   x 12 to 323 at the standard width, and the words start at x 66. */
 .side .sb-scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 .side .sb-list { position: relative; display: flex; flex-direction: column; gap: 4px; }
 .side .sb-select { /* the ONE selection highlight (sidebar.js placeSelect): under tiles and rows, moved by transform */
@@ -40,7 +41,7 @@ body.mini .side .sb-sep::after { opacity: 1; }
 /* The "Archiviert" row looks like a chat row but is no chat: its own class keeps it out of every `.sb-row` query. */
 .side .sb-row, .side .sb-archive {
   position: relative; display: flex; align-items: center; gap: calc(2.5 * var(--spacing)); width: 100%; height: calc(13.5 * var(--spacing)); flex: none;
-  padding: var(--abstand-8) var(--spacing); border: 0; border-radius: var(--radius-zeile); background: transparent; color: var(--text-primaer); text-align: left; cursor: default;
+  padding: var(--abstand-8); border: 0; border-radius: var(--radius-zeile); background: transparent; color: var(--text-primaer); text-align: left; cursor: default;
   transition: background-color var(--orbit-dur) var(--orbit-ease);
 }
 .side .sb-row:not([aria-current="true"]):hover, .side .sb-archive:hover { background: var(--seitenleiste-hover); }
@@ -48,7 +49,7 @@ body.mini .side .sb-sep::after { opacity: 1; }
 .side .sb-txt { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .side .sb-txt b, .side .sb-txt small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: var(--ls); }
 .side .sb-txt b { font: var(--t-text); color: var(--text-primaer); }
-.side .sb-txt small { font: var(--t-klein); color: var(--text-sekundaer); }
+.side .sb-txt small { font: var(--t-klein); line-height: calc(5 * var(--spacing)); color: var(--text-sekundaer); }
 .side .sb-end:empty { display: none; }
 /* "Archiviert" (settings `archived`): one quiet row under the list while chats are archived; it opens their list. */
 .side .sb-archive { height: 48px; margin-top: 4px; padding-block: 6px; color: var(--text-sekundaer); }
@@ -75,10 +76,11 @@ body.mini .side .sb-sep::after { opacity: 1; }
 .side .sb-dot.ring.count { min-width: 18px; height: 18px; padding: 0 3px; line-height: 14px; }
 .side .sb-mini-dot { position: absolute; top: -4px; right: -4px; }
 
-/* The foot: the person at the left on the same columns as a chat row (its menu opens above), the plugins as one round
-   button at the right. No line: the list fades out above it. With the card's own padding the buttons keep 16 px below and
-   12 px at the sides (the column of the figures above), so they stand clear of the round corners. */
-.side .sb-foot { position: relative; display: flex; align-items: center; gap: 6px; flex: none; padding: var(--abstand-8) 0 var(--abstand-12); }
+/* The foot: the person at the left on the same columns as a chat row (its menu opens above), round buttons at the right,
+   8 px apart. No line: the list fades out above it. With the card's own padding the buttons keep 16 px below and 12 px at
+   the sides (the columns of the figures and the words above), so they stand clear of the round corners. The inset sits on
+   the foot, so any button that ends the row keeps it. */
+.side .sb-foot { position: relative; display: flex; align-items: center; gap: var(--abstand-8); flex: none; padding: var(--abstand-8) var(--abstand-8) var(--abstand-12) var(--abstand-4); }
 .side .sb-foot::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 28px; background: linear-gradient(to top, var(--flaeche-seitenleiste), transparent); pointer-events: none; }
 .side .sb-profile {
   display: flex; align-items: center; gap: calc(2.5 * var(--spacing)); flex: 0 1 auto; min-width: 0; height: 36px; margin: 0 auto 0 0; padding: 0 var(--spacing);
@@ -88,12 +90,23 @@ body.mini .side .sb-sep::after { opacity: 1; }
 .side .sb-avatar { display: block; width: 36px; height: 36px; flex: none; border-radius: 50%; overflow: hidden; }
 .side .sb-avatar .avatar-circle { width: 100%; height: 100%; font: var(--t-mini-betont, var(--t-mini)); letter-spacing: 0; }
 .side .sb-plugins {
-  display: grid; place-items: center; flex: none; width: 36px; height: 36px; margin-right: var(--spacing); padding: 0; border: 0; border-radius: 50%;
+  display: grid; place-items: center; flex: none; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%;
   background: var(--overlay); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text-primaer) 7%, transparent); color: var(--text-primaer); cursor: default;
   transition: background-color var(--orbit-dur) var(--orbit-ease), scale var(--orbit-dur) var(--orbit-ease-out);
 }
 @media (hover: hover) { .side .sb-plugins:hover { background: color-mix(in oklab, var(--text-primaer) 11%, transparent); } }
 .side .sb-plugins:active { scale: .95; }
+/* A newer version of the Mac app, right of the plugins: a ring while it loads, then a filled blue button. */
+.side .sb-update { display: grid; place-items: center; flex: none; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text-sekundaer); cursor: default; }
+.side .sb-update[hidden] { display: none; }
+.side .sb-update.ready { background: var(--accent-app); color: var(--white); transition: filter var(--orbit-dur) var(--orbit-ease), scale var(--orbit-dur) var(--orbit-ease-out); animation: sb-content-in var(--orbit-dur) var(--orbit-ease) both; }
+@media (hover: hover) { .side .sb-update.ready:hover { filter: brightness(1.08); } }
+.side .sb-update.ready:active { scale: .95; }
+.side .sb-update circle { fill: none; stroke: color-mix(in oklab, var(--text-primaer) 14%, transparent); stroke-width: 2.5; }
+.side .sb-update circle.done { stroke: var(--accent-app); stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; transition: stroke-dasharray var(--orbit-dur) linear; }
+.side .sb-update:not(.ready) svg { width: 30px; height: 30px; }
+.side .sb-update.turning svg { animation: sb-turn 1s linear infinite; }
+@keyframes sb-turn { to { transform: rotate(360deg); } }
 /* Only the profile menu has a fixed width. Menu rows and spacing live in heroui.css. */
 .popover.sb-me.sb-me { width: var(--menu-width); min-width: 0; }
 .popover.sb-me.context-menu__popover--sub { width: calc(45 * var(--spacing)); }
@@ -105,11 +118,10 @@ body.mini .side .sb-pins { flex-direction: column; align-items: center; gap: 4px
 body.mini .side .sb-tile { width: 52px; height: 52px; min-width: 0; padding: 0; }
 body.mini .side .sb-tile .sb-fig { width: 36px; height: 36px; }
 body.mini .side .sb-name, body.mini .side .sb-txt, body.mini .side .sb-profile-name { display: none; }
-body.mini .side .sb-plugins { margin: 0; }
 body.mini .side .sb-scroll { width: 56px; }
 body.mini .side .sb-row, body.mini .side .sb-archive { justify-content: center; padding: 0; }
 body.mini .side .sb-empty { display: none; }
-body.mini .side .sb-foot { flex-direction: column-reverse; gap: 6px; }
+body.mini .side .sb-foot { flex-direction: column-reverse; gap: 6px; padding-inline: 0; }
 body.mini .side .sb-profile { flex: none; width: 44px; height: 44px; justify-content: center; margin: 0; padding: 0; }
 
 
@@ -122,7 +134,7 @@ body.mini .side .sb-profile { flex: none; width: 44px; height: 44px; justify-con
    While it runs the content keeps the width of the target state (set by sidebar.js as --sb-target) and
    is clipped by the card, so nothing re-wraps or re-centres mid-animation; it only fades in. */
 @keyframes sb-content-in { 0%, 30% { opacity: 0; } 100% { opacity: 1; } }
-body.sb-anim .side > :not(.sb-bg, .sb-sep) { width: calc(var(--sb-target) - var(--abstand-16)); flex-shrink: 0; animation: sb-content-in var(--orbit-dur-leiste) var(--orbit-ease) both; }
+body.sb-anim .side > :not(.sb-bg, .sb-sep) { width: calc(var(--sb-target) - var(--abstand-8)); flex-shrink: 0; animation: sb-content-in var(--orbit-dur-leiste) var(--orbit-ease) both; }
 body.sb-anim:not(.rail-dragging) .sidebar-resize { display: none; }
 
 /* Menus opened from the pill while settings cover the window (z 44) */

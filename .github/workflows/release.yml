@@ -71,6 +71,23 @@ jobs:
             codesign --force --timestamp=none --keychain "$ORBITBOT_SIGNING_KEYCHAIN" --sign "$ORBITBOT_SIGNING_IDENTITY" "${dmg[0]}"
             codesign --verify --strict "${dmg[0]}"
           fi
+      # The file the Mac app reads to find this version (ADR 42). An app signed with another certificate
+      # than the installed ones would be loaded and refused by all of them: such a release goes without.
+      - name: Write update.json
+        shell: bash
+        run: |
+          dmg=(apps/macos/target/OrbitBot-*.dmg)
+          requirement=$(sed -n 's/^const REQUIREMENT: &str = "\(.*\)";$/\1/p' apps/macos/src/update.rs | sed 's/\\"/"/g')
+          [[ -n "$requirement" ]] || { echo "::error::No requirement found in update.rs."; exit 1; }
+          mkdir "$RUNNER_TEMP/dmg"
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "${dmg[0]}"
+          if codesign --verify --strict --deep "-R=$requirement" "$RUNNER_TEMP/dmg/OrbitBot.app"; then
+            python3 -I share/release/update-json.py "${dmg[0]}" > "$RUNNER_TEMP/update.json"
+            mv "$RUNNER_TEMP/update.json" apps/macos/target/
+          else
+            echo "::warning::Not signed with the release certificate: no update.json, installed apps do not hear of this version."
+          fi
+          hdiutil detach -quiet "$RUNNER_TEMP/dmg"
       - name: Remove temporary signing keychain
         if: always()
         run: |
@@ -79,7 +96,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: orbitbot-dmg
-          path: apps/macos/target/OrbitBot-*.dmg
+          path: |
+            apps/macos/target/OrbitBot-*.dmg
+            apps/macos/target/update.json
           if-no-files-found: error
 
   draft:
@@ -97,12 +116,10 @@ jobs:
           path: dist
       - name: Generate checksums
         working-directory: dist
-        run: sha256sum OrbitBot-*.dmg orbitbot-server-linux-{aarch64,x86_64}.tar.gz > SHA256SUMS
+        run: sha256sum OrbitBot-*.dmg orbitbot-server-linux-{aarch64,x86_64}.tar.gz $([[ ! -e update.json ]] || echo update.json) > SHA256SUMS
       - uses: actions/attest-build-provenance@v3
         with:
           subject-path: dist/*
-      # Tauri updater: generate a signed update archive and latest.json here once
-      # the app has an updater public key and a published update endpoint.
       - name: Upload to draft
         env:
           GH_TOKEN: ${{ github.token }}

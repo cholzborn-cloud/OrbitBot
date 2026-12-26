@@ -412,6 +412,13 @@ impl Manager {
         self.shared.host()?.remove()
     }
 
+    /// The version the connected server says it has.
+    pub fn server_version(&self) -> Option<String> {
+        let body = get(self.port()?, "/healthz", FAR, &|| true)?;
+        let health: serde_json::Value = serde_json::from_str(&body).ok()?;
+        health["version"].as_str().map(str::to_owned)
+    }
+
     pub fn pending_update(&self) -> Option<Settings> {
         self.shared.pending_update.lock().unwrap().clone()
     }
@@ -1201,7 +1208,7 @@ fn health_phase(body: &str) -> Option<Phase> {
 }
 
 // The health contract uses three numeric release components (x.y.z).
-fn version(text: &str) -> Option<[u64; 3]> {
+pub fn version(text: &str) -> Option<[u64; 3]> {
     let mut parts = text.split('.');
     let result = [
         parts.next()?.parse().ok()?,

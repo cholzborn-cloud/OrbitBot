@@ -102,9 +102,11 @@ deleted afterwards.
 
 ## Downloads and updates
 
-OrbitBot does not look for new versions and does not call home. The Mac app only compares the server with the package it
-brings along. Downloads come from the usual places, which see the address of your server or Mac:
+OrbitBot does not call home. Downloads come from the usual places, which see the address of your server or Mac:
 
+- the Mac app asks GitHub for a newer version shortly after it starts and every six hours, and loads it from there. It sends
+  nothing about you or your installation. Switch it off under **Settings → General → Load updates automatically**; an app you built
+  yourself never asks,
 - once a day the current versions of the AI programs: on a server and in the VM from npm, Cursor and Google, directly on
   the Mac from Anthropic (Claude Code) and GitHub (Codex). On a server and in the VM this builds a new image for the
   Orbis, so Docker Hub is asked for its base image, and if that changed, the Debian packages and the browser are loaded

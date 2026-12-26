@@ -6,8 +6,9 @@ import { lang, t } from './i18n.js';
 import { svg } from './icons.js';
 
 export const RELEASE = {
-  version: '0.5.12', date: '2026-12-25',
+  version: '0.5.13', date: '2026-12-27',
   notes: [
+    [t('Updates mit einem Klick', 'Updates with one click'), t('OrbitBot findet neue Versionen selbst und lädt sie. Ein Klick auf den blauen Knopf unten links bringt App und Server auf den neuen Stand.', 'OrbitBot finds and loads new versions by itself. One click on the blue button at the bottom left updates the app and the server.')],
     [t('Direkt auf deinem Mac', 'Directly on your Mac'), t('OrbitBot läuft auch ohne Server und ohne 30 GB Speicher. Jeder Orbi bleibt in seinem eigenen Bereich.', 'OrbitBot also runs without a server and without 30 GB of storage. Each Orbi stays in its own area.')],
     [t('Routinen nur, wenn es etwas Neues gibt', 'Routines only when there is news'), t('Sag „nur wenn sich etwas ändert“, dann bleibt der Chat sonst still. Dein Orbi kann auch erst kurz nachsehen, ob es etwas gibt.', 'Say “only when something changes” and the chat stays quiet otherwise. Your Orbi can also take a quick look first.')],
     [t('Nachhaken statt Check-ins', 'Follow-ups instead of check-ins'), t('Statt alle zwei Stunden meldet sich dein Haupt-Orbi nur, wenn etwas offen ist oder bald ansteht. Höchstens viermal am Tag, nie nachts.', 'Instead of every two hours, your main Orbi writes only when something is open or coming up. Four times a day at most, never at night.')],
@@ -18,9 +19,11 @@ export const RELEASE = {
 /** "22. Dezember 2026" */
 export const releaseDate = () => new Date(`${RELEASE.date}T12:00:00`).toLocaleDateString(lang === 'en' ? 'en-GB' : 'de-DE', { day: 'numeric', month: 'long', year: 'numeric' });
 
+export const notesList = notes => `<ul class="wn-list">${notes.map(([title, text]) => `<li>${svg('check', 14)}<span><b>${esc(title)}</b><small>${esc(text)}</small></span></li>`).join('')}</ul>`;
+
 export function openWhatsNew() {
   return modal({
     title: t(`Neu in OrbitBot ${RELEASE.version}`, `New in OrbitBot ${RELEASE.version}`), className: 'medium wn',
-    body: `<ul class="wn-list">${RELEASE.notes.map(([title, text]) => `<li>${svg('check', 14)}<span><b>${esc(title)}</b><small>${esc(text)}</small></span></li>`).join('')}</ul>`,
+    body: notesList(RELEASE.notes),
   });
 }

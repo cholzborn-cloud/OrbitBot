@@ -54,7 +54,7 @@ const shot = async (page, name) => {
   await page.screenshot({ path: join(process.env.SHOTS_DIR, `${name}.png`), clip: { x: 0, y: side.y + side.height - height, width: side.x + side.width + 40, height: height + (page.viewportSize().height - side.y - side.height) } });
 };
 
-for (const theme of ['light', 'dark']) for (const mac of [false, true]) for (const width of [260, 335, 440]) {
+for (const theme of ['light', 'dark']) for (const mac of [false, true]) for (const width of [280, 335, 440]) {
   test(`${theme}, ${mac ? 'Mac app' : 'web'}, sidebar ${width}: the foot stands on the columns of the rows, clear of the corners`, async ({ page }) => {
     await start(page, { theme, width, mac });
     const foot = await measure(page);
@@ -89,7 +89,7 @@ test('narrow window: the foot of the drawer keeps the same space', async ({ page
 });
 
 for (const theme of ['light', 'dark']) test(`${theme}: a long name stays short of the plugin button, and the open menu stands over the account button`, async ({ page }) => {
-  await start(page, { theme, width: 260, mac: true, userName: 'Maximiliane Mustermann-Beispielhausen' });
+  await start(page, { theme, width: 280, mac: true, userName: 'Maximiliane Mustermann-Beispielhausen' });
   const name = await page.locator('#sbProfile').boundingBox(), plugins = await page.locator('#sbPlugins').boundingBox();
   expect(name.x + name.width).toBeLessThanOrEqual(plugins.x);
   await page.locator('#sbProfile').click();
@@ -100,4 +100,20 @@ for (const theme of ['light', 'dark']) test(`${theme}: a long name stays short o
   const box = await menu.boundingBox();
   expect(box.y + box.height).toBeLessThanOrEqual(name.y);
   expect(box.x).toBeGreaterThanOrEqual((await page.locator('.side').boundingBox()).x);
+});
+
+test('standard width: a row runs from x 12 to 323, the words start at 66, the foot ends at 315', async ({ page }) => {
+  await start(page, { mac: true });
+  const at = await page.evaluate(() => {
+    const box = selector => document.querySelector(selector).getBoundingClientRect();
+    const row = box('.sb-row'), words = box('.sb-row .sb-txt');
+    return { left: row.left, right: row.right, figure: box('.sb-row .sb-fig').left, words: words.left, wordsEnd: row.right - parseFloat(getComputedStyle(document.querySelector('.sb-row')).paddingRight),
+      preview: getComputedStyle(document.querySelector('.sb-row small')).lineHeight, avatar: box('#sbProfileAvatar').left, plugins: box('#sbPlugins').right };
+  });
+  expect(at).toEqual({ left: 12, right: 323, figure: 20, words: 66, wordsEnd: 315, preview: '20px', avatar: 20, plugins: 315 });
+});
+
+test('a saved width of 260, which the server still takes, is shown at 280', async ({ page }) => {
+  await start(page, { width: 260 });
+  expect((await page.locator('.side').boundingBox()).width).toBeCloseTo(280 - 16, 0);
 });

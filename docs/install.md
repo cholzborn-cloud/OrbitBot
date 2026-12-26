@@ -166,10 +166,18 @@ Orbis' working folder is `./workspace`.
 
 ## Update
 
-Back up first ([Deploy](deploy.md), step 6). When connecting with a newer Mac app, the app
-updates the server in its private VM automatically. Directly on this Mac the server is part of the app: a new app brings
-the new server. For a remote installation, choose
-**Update server** when offered.
+The Mac app finds new versions itself. When one is ready, a blue button stands at the foot of the sidebar: click it, then
+**Update**. The app opens again and brings the server along, in its private VM, directly on this Mac or on your own server.
+**Settings → General → Check for updates** looks at once. This works from version 0.5.13 on, with an app from the releases
+page that lies in Applications; an app you built yourself is updated by building it again.
+
+To be safe, back up first ([Deploy](deploy.md), step 6). If you swap the app by hand, a server in the VM or on this Mac
+follows by itself; for a remote installation choose **Update server** when offered.
+
+**When the update does not come up.** If the new app does not start, the old one comes back by itself. Should OrbitBot be missing
+from Applications, for example after a power cut in that second, the old app is `before.app` in
+`~/Library/Caches/dev.orbitbot.Orbit/update`: move it back and name it `OrbitBot`. If only the server could
+not be updated, the app says why and offers **Update server** again.
 
 **Back to the version before, directly on this Mac.** Before a new version starts for the first time, OrbitBot copies the
 database to `~/.orbitbot-mac/backup/<old version>_<date>_<time>.sqlite` and keeps the newest three copies. What you did after that

@@ -608,7 +608,7 @@ html[data-motion="reduce"] .toast { transform: translate(-50%, 0); transition: o
 .clipboard-fallback{position:fixed;left:-9999px;top:0;opacity:0;pointer-events:none}
 
 /* ---------------------------------------------------------------- smaller windows */
-@media (max-width: 1200px) { :root { --sw: 260px; } }
+@media (max-width: 1200px) { :root { --sw: 280px; } } /* = RAIL.links.min; applyNav sets the person's own width */
 @media (max-width: 760px) {
   /* One column, one row: the chat fills the window. The sidebar and the details panel float above it (below),
      so neither gets a grid row of its own that would push the composer up to the middle of the window. */

@@ -10,6 +10,24 @@ const CENTRE = {
   sunee: [16.4, 11.9, .85], kirby: [11.7, 0, .91], cloudee: [7.5, -.2, 1], cubee: [-4.3, -7.1, 1], onee: [1.1, 4.9, 1],
   rauti: [4.7, 7.5, 1], trixi: [1.4, 16.4, 1], tropi: [-.2, 14.3, 1], mopsi: [11.8, -10.4, 1], dosi: [1.4, -9, .88],
 };
+// The same point for the two poses that turn or slump the body, so that CENTRE (the idle look) is not off there:
+// FRONT while the head looks straight ahead (working, waiting, done, following the pointer), picked so that the rest
+// pose and the mean of each loop all stay close; SLEEP for the slumped sleeping pose.
+const FRONT = {
+  strobi: [-.3, .7], freddy: [-.7, -13], citrus: [0, 5.1], nova: [-.4, 1], rundi: [-.3, .7], sunee: [-.5, 3.5], kirby: [-2.3, .8],
+  cloudee: [-3.7, .2], cubee: [0, -1.2], onee: [0, 4.3], rauti: [-.3, 1.8], trixi: [1.8, 11], tropi: [1.2, 7], mopsi: [-.8, -10.6], dosi: [0, -1],
+};
+// Three tall forms reach further down once the head turns away from straight ahead: their middle moves with it.
+const TURN = { citrus: 5.5, trixi: 8, tropi: 5.7 };
+const SLEEP = {
+  strobi: [7.5, 15.7], freddy: [23.5, 1.5], citrus: [7.7, 21.8], nova: [7.7, 16.3], rundi: [7.5, 15.7], sunee: [28.2, 19.7], kirby: [17.8, 16.4],
+  cloudee: [14, 14.8], cubee: [2.5, 16], onee: [7.8, 18.6], rauti: [13, 16.9], trixi: [2.5, 28.6], tropi: [2.9, 23.6], mopsi: [25, 4.1], dosi: [9, 16.3],
+};
+// Half the width and height of each resting form as a share of its size: a group stack is centred by what is seen of it.
+const HALF = {
+  strobi: [.426, .426], freddy: [.382, .334], citrus: [.36, .468], nova: [.371, .473], rundi: [.428, .428], sunee: [.465, .475], kirby: [.48, .398],
+  cloudee: [.377, .282], cubee: [.391, .4], onee: [.359, .328], rauti: [.392, .432], trixi: [.406, .457], tropi: [.316, .449], mopsi: [.405, .403], dosi: [.391, .466],
+};
 const figures = new Set();
 let uid = 0;
 const r2 = value => Math.round(value * 100) / 100;
@@ -170,8 +188,26 @@ export const orb = (shape, size, extra = '') => `<span class="orbi" data-orbi="$
 
 export function mountAll(root = document) {
   // A group stack's size comes as data-stack: an inline style attribute would break the page's CSP.
-  root.querySelectorAll('.stack[data-stack]').forEach(stack => stack.style.setProperty('--stack', `${stack.dataset.stack}px`));
+  root.querySelectorAll('.stack[data-stack]').forEach(stack => { stack.style.setProperty('--stack', `${stack.dataset.stack}px`); centreStack(stack); });
   root.querySelectorAll('.orbi[data-orbi]').forEach(mount);
+}
+
+/** The boxes of the members fill the stack evenly, the forms in them do not (a flat cloud below a tall one): move the
+    whole stack so that the forms together stand in its middle. The places are those of .stack in orbitbot.css. */
+function centreStack(stack) {
+  const size = +stack.dataset.stack, members = [...stack.querySelectorAll(':scope > .orbi')];
+  if (members.length < 2) return;
+  const shift = [0, 1].map(axis => {
+    let from = Infinity, to = -Infinity;
+    members.slice(0, 3).forEach((member, i) => {
+      const box = +member.dataset.size, end = size - box;
+      const place = [[0, 0], [end, members.length === 2 ? end : size * .06], [size * .18, end]][i][axis];
+      const middle = place + box / 2, half = (HALF[O.shapeOf(member.dataset.orbi)]?.[axis] ?? .45) * box;
+      from = Math.min(from, middle - half); to = Math.max(to, middle + half);
+    });
+    return r2(size / 2 - (from + to) / 2);
+  });
+  stack.style.translate = `${shift[0]}px ${shift[1]}px`;
 }
 
 export function mount(element) {
@@ -263,7 +299,12 @@ function draw(figure, pose) {
     }
   }
   const centre = CENTRE[figure.shape] || [0, 0, 1];
-  const transform = `translate(${r2(50 + pose.x * PS)} ${r2(FOOT + pose.y * PS)}) rotate(${r2(pose.tilt)}) scale(${r2(pose.sx)} ${r2(pose.sy)}) translate(-50 -${FOOT}) rotate(${r2(-pose.lx * 26)} 50 50)`;
+  const front = 1 - calm, sleep = pose.sleep || 0;
+  const at = [0, 1].map(i => centre[i] * (1 - front - sleep) + (FRONT[figure.shape]?.[i] ?? centre[i]) * front + (SLEEP[figure.shape]?.[i] ?? centre[i]) * sleep);
+  at[1] += (TURN[figure.shape] || 0) * front * Math.min(1, Math.abs(pose.lx) / .6);
+  // The lean back of `done` turns the body about its foot, which would carry it sideways: keep its middle in place.
+  const lean = figure.state === 'done' ? -(FOOT - 50) * Math.sin(pose.tilt * Math.PI / 180) : 0;
+  const transform = `translate(${r2(50 + pose.x * PS + lean)} ${r2(FOOT + pose.y * PS)}) rotate(${r2(pose.tilt)}) scale(${r2(pose.sx)} ${r2(pose.sy)}) translate(-50 -${FOOT}) rotate(${r2(-pose.lx * 26)} 50 50)`;
   const inner = figure.morph
     ? morphHtml(figure)
     : `<g fill="${body}">${geometry.back.map(path => `<path d="${path}"/>`).join('')}<path d="${geometry.head}"/><g clip-path="url(#${figure.id})" fill="${eyeOf(body)}">${eyesHtml(geometry, pose.happy ?? 0, eyeOf(body))}</g>${geometry.front.map(path => `<path d="${path}"/>`).join('')}</g>`;
@@ -271,7 +312,7 @@ function draw(figure, pose) {
     const progress = ((figure.clock / O.SLEEP_PERIOD + offset) % 1 + 1) % 1;
     return `<text x="${x}" y="${r2(y + 6 - 10 * progress)}" font-size="${size}" font-weight="600" fill="#aab4c4" fill-opacity="${r2(.75 * Math.sin(Math.PI * progress))}">z</text>`;
   }).join('');
-  const html = `<svg width="${figure.size}" height="${figure.size}" viewBox="10 10 80 80"><defs><clipPath id="${figure.id}"><path d="${figure.morph?.d || geometry.head}"/></clipPath></defs><g transform="${transform}"><g transform="translate(50 50) scale(${r2(ES * centre[2])}) translate(${-centre[0]} ${-centre[1]})">${inner}</g></g>${sleeping}</svg>`;
+  const html = `<svg width="${figure.size}" height="${figure.size}" viewBox="10 10 80 80"><defs><clipPath id="${figure.id}"><path d="${figure.morph?.d || geometry.head}"/></clipPath></defs><g transform="${transform}"><g transform="translate(50 50) scale(${r2(ES * centre[2])}) translate(${r2(-at[0])} ${r2(-at[1])})">${inner}</g></g>${sleeping}</svg>`;
   // A figure that follows the pointer is drawn on every frame. While nothing moves the picture is the same, and
   // replacing it anyway kept a whole processor core busy for as long as the app was open.
   if (html === figure.html) return;

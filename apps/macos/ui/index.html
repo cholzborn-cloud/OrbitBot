@@ -172,6 +172,9 @@ body.loading .orbis{transition:opacity 300ms var(--ease)}
   .pick-mac,.chips button,.load-text,body.loading .orbis{transition:none}
   .pick-mac:active,.pick button:active{transform:none}
 }
+.update-bar{position:fixed;left:50%;bottom:20px;z-index:5;display:flex;align-items:center;gap:12px;max-width:calc(100% - 40px);padding:8px 8px 8px 16px;border-radius:24px;background:var(--surface);box-shadow:0 0 0 1px color-mix(in oklab,currentColor 10%,transparent),0 6px 24px rgb(0 0 0/.12);transform:translateX(-50%)}
+.update-bar[hidden],.update-bar [hidden]{display:none}
+.update-bar:has(> [hidden]){padding-right:16px}
 </style>
 </head>
 <body>
@@ -327,6 +330,7 @@ body.loading .orbis{transition:opacity 300ms var(--ease)}
   <button class="button button--primary button--lg button--full-width" type="button" id="retry" data-en="Try again">Erneut versuchen<span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
   <button class="button button--tertiary button--sm small" type="button" id="other" data-en="Choose another way">Anderen Weg wählen<span class="pressable-feedback__highlight" aria-hidden="true"></span></button>
 </div></section>
+<div class="update-bar" id="updateBar" role="status" hidden><span id="updateText"></span><button class="button button--primary button--sm" type="button" id="updateApp" data-en="Update">Aktualisieren<span class="pressable-feedback__highlight" aria-hidden="true"></span></button></div>
 <script src="orbicore.js"></script>
 <script src="i18n.js"></script>
 <script>
@@ -837,6 +841,8 @@ function updateProgress(run, payload) {
   $('connectingTarget').classList.add('shown');
 }
 function setupProgress({ payload }) {
+  // The server came back behind "Keine Verbindung" and is being updated: that takes minutes and is shown.
+  if (current === 'offline' && again) { show('connecting'); loadingStart(); }
   if (current === 'connecting' && loadRun) return updateProgress(loadRun, payload);
   if (!installing) return;
   if (payload.phase === 'install') {
@@ -854,6 +860,47 @@ function setupProgress({ payload }) {
     $('installText').textContent = onThisMac() ? t('OrbitBot startet auf deinem Mac.', 'Starting OrbitBot on your Mac.') : native(payload.text);
   } else markStep(payload.phase, onThisMac() ? t('OrbitBot wird kopiert.', 'Copying OrbitBot.') : payload.text);
 }
+
+// ---------------------------------------------------------------- a newer version of the app
+// Normally the page of the server offers it (core/app-update.js). Here it helps an app that does not get there.
+
+let updateSaid = false; // the user asked: the answer stays until something new is known
+let updateRefused = ''; // the version that could not be installed: why stays to be read, with the button to try again
+function showUpdate(status, asked = false) {
+  if (status?.cameBack) return sayUpdate(t('Das Update hat nicht geklappt. Du nutzt weiter die Version von vorher.', 'The update did not work. You keep using the version from before.'));
+  if (status?.state === 'ready' && status.version === updateRefused && !asked) return;
+  if (status?.state === 'ready') return sayUpdate(t(`Version ${status.version} ist bereit.`, `Version ${status.version} is ready.`), true);
+  if (!asked) { if (!updateSaid) $('updateBar').hidden = true; return; }
+  sayUpdate(status?.state === 'error' ? status.error
+    : status?.state === 'move' ? t(`Version ${status.version} ist da. Zieh OrbitBot in den Ordner „Programme“, damit es sich aktualisieren kann.`, `Version ${status.version} is here. Drag OrbitBot into the “Applications” folder so it can update itself.`)
+    : t('OrbitBot ist auf dem neuesten Stand.', 'OrbitBot is up to date.'));
+}
+function sayUpdate(text, ready = false) {
+  updateSaid = !ready;
+  $('updateText').textContent = text;
+  $('updateApp').hidden = !ready;
+  $('updateBar').hidden = false;
+}
+async function watchUpdate() {
+  // While something is set up or connected nothing may restart the app.
+  if (['connecting', 'installing'].includes(current)) $('updateBar').hidden = true;
+  else await invoke('app_update_status').then(status => showUpdate(status), () => {});
+  setTimeout(watchUpdate, 5000);
+}
+window.addEventListener('orbit:check-updates', async () => {
+  updateRefused = '';
+  sayUpdate(t('Suche nach Updates …', 'Looking for updates …'));
+  try { showUpdate(await invoke('app_update_check'), true); }
+  catch (error) { sayUpdate(String(error)); }
+});
+$('updateApp').addEventListener('click', async () => {
+  sayUpdate(t('OrbitBot wird aktualisiert und startet gleich neu …', 'OrbitBot is updating and restarts in a moment …'));
+  try { await invoke('app_update_install'); }
+  catch (error) {
+    updateRefused = await invoke('app_update_status').then(status => status?.version || '', () => '');
+    sayUpdate(String(error), true);
+  }
+});
 
 // ---------------------------------------------------------------- wiring
 
@@ -1000,6 +1047,7 @@ $('cancelConnect').addEventListener('click', () => {
 (async () => {
   await tauri.event.listen('connection-state', ({payload}) => renderPhase(payload.state));
   await tauri.event.listen('server-setup', setupProgress);
+  setTimeout(watchUpdate, 1000);
   const status = await invoke('connection_status');
   nativeAvailable = status.nativeAvailable !== false;
   const changing = location.hash === '#change-server';

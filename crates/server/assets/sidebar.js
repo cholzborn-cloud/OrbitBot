@@ -9,6 +9,7 @@ import { plainPreview } from './core/markdown.js';
 import { mountAll, setState } from './core/orbi.js';
 import { groupFigure, lookOf, openEditor, openGroupEditor, orbOf, showContextMenu } from './orbis.js';
 import { openContextMenu } from './core/context-menu.js';
+import { appUpdates, onAppUpdates, openUpdate, startAppUpdates, updateLabel } from './core/app-update.js';
 import { openWhatsNew, RELEASE } from './core/whats-new.js';
 import { badgeText, titleWith, unreadLabel, unreadOf } from './core/unread.js';
 
@@ -473,8 +474,29 @@ async function loadWeek() {
   const end = document.querySelector('#sbProfileMenu [data-key="usage"] [data-slot="value"]');
   if (end) end.textContent = weekText();
 }
+const updateWaits = () => ['ready', 'move'].includes(appUpdates()?.state);
+/** A newer version of the Mac app: a ring while it loads, then the blue button that asks before the restart. */
+function paintUpdate() {
+  const button = $('#sbUpdate'), update = appUpdates(), waits = updateWaits();
+  const loads = ['downloading', 'preparing'].includes(update?.state);
+  button.hidden = !waits && !loads;
+  if (button.hidden) return;
+  button.classList.toggle('ready', waits);
+  button.classList.toggle('turning', update.state === 'preparing');
+  if (loads) button.setAttribute('aria-disabled', 'true'); else button.removeAttribute('aria-disabled');
+  button.title = updateLabel(update);
+  button.setAttribute('aria-label', waits ? t('Update: Eine neue Version ist verfügbar', 'Update: a new version is available') : button.title);
+  const look = waits ? 'ready' : 'ring';
+  if (button.dataset.look !== look) {
+    button.dataset.look = look;
+    button.innerHTML = waits ? svg('cloudDownload', 18) : '<svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13"/><circle class="done" cx="15" cy="15" r="13" pathLength="100"/></svg>';
+  }
+  button.querySelector('.done')?.setAttribute('stroke-dasharray', `${update.state === 'preparing' ? 25 : Math.max(2, update.percent)} 100`);
+}
+
 function openProfileMenu(anchor) {
   openMenu('sbProfileMenu', anchor, [
+    ...(updateWaits() ? [{ id: 'update', icon: 'cloudDownload', label: t('Neues Update verfügbar', 'New update available') }, { type: 'separator' }] : []),
     { id: 'usage', icon: 'dial', label: t('Nutzung', 'Usage'), value: weekText() || '\u2007', description: t('Aufgaben der letzten 7 Tage', 'Tasks of the last 7 days') },
     { id: 'new', icon: 'upCircle', label: t(`Neu in ${RELEASE.version}`, `New in ${RELEASE.version}`) },
     { type: 'separator' },
@@ -484,7 +506,7 @@ function openProfileMenu(anchor) {
     { id: 'profile', icon: 'person', label: t('Profil bearbeiten', 'Edit profile') },
     ...(hasNative() ? [{ id: 'leave', icon: 'leave', label: t('Abmelden', 'Sign out') }] : []), // a browser keeps its login itself
   ], t('Profil und Einstellungen', 'Profile and settings'), key => {
-    if (key === 'leave') hand('orbit:change-server', { signOut: true }); else if (key === 'new') openWhatsNew(); else openSettings(key);
+    if (key === 'update') openUpdate(); else if (key === 'leave') hand('orbit:change-server', { signOut: true }); else if (key === 'new') openWhatsNew(); else openSettings(key);
   }, { placement: 'top start', className: 'sb-menu sb-me', offset: 4 });
   if (sideMenu?.id === 'sbProfileMenu') loadWeek();
 }
@@ -531,6 +553,7 @@ function build() {
     <div class="sb-foot">
       <button type="button" class="sb-profile" id="sbProfile" aria-label="${t('Profil und Einstellungen', 'Profile and settings')}" aria-haspopup="menu" aria-expanded="false"><span class="sb-avatar" id="sbProfileAvatar" data-flip="profile" aria-hidden="true">${avatar('?', false, {})}</span><span class="sb-profile-name" id="sbProfileName"></span></button>
       <button type="button" class="sb-plugins" id="sbPlugins" data-flip="plugins" title="${t('Plugins verbinden', 'Connect plugins')}" aria-label="${t('Plugins verbinden', 'Connect plugins')}">${svg('pluginsAdd', 16)}</button>
+      <button type="button" class="sb-update" id="sbUpdate" hidden></button>
     </div>`;
   buildWindowBar();
   // The opener clicks stop propagation so the global outside-click handler keeps the menu open.
@@ -539,6 +562,9 @@ function build() {
   $('#sbProfile').addEventListener('click', event => { event.stopPropagation(); openProfileMenu(event.currentTarget); });
   $('#sbArchive').addEventListener('click', event => { event.stopPropagation(); openArchiveMenu(event.currentTarget); });
   $('#sbPlugins').addEventListener('click', () => openSettings('providers', 'plugins'));
+  $('#sbUpdate').addEventListener('click', openUpdate); // does nothing while the version is still on its way
+  onAppUpdates(paintUpdate);
+  startAppUpdates();
 }
 
 function init() {

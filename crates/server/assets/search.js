@@ -27,6 +27,7 @@ const SETTINGS = [
   [t('Wissen', 'Knowledge'), 'knowledge', '', 'book', 'Gedächtnis Memory'],
   ['Brain', 'knowledge', 'brain', 'folder', 'Notizen Ordner notes folder'],
   ['Version', 'general', 'app', 'settings', 'Update Aktualisierung Neuigkeiten Was ist neu release about'],
+  ...(hasNative() ? [['Updates', 'general', 'app', 'cloudDownload', 'Aktualisieren neue Version herunterladen automatisch update download automatically']] : []),
   ['Server', 'general', 'app', 'desktop', 'Adresse Verbindung wechseln address'],
   [t('Programme anmelden', 'Sign in to programs'), 'programs', '', 'cpu', 'Claude Code Codex Cursor Antigravity Anmelden Abmelden Schlüssel Installieren'],
   [t('Plugins', 'Plugins'), 'providers', 'plugins', 'store', 'Composio Apps Gmail Notion Verbindungen Anbieter'],

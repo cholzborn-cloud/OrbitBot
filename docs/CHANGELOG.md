@@ -1,8 +1,28 @@
 # Changelog
 
-## [0.5.12] - 2026-12-25
+## [0.5.13] - 2026-12-27
 
-The first public version.
+The first public version. What OrbitBot is and what came with 0.5.12 is in the next section.
+
+### Added
+
+- The Mac app updates itself: it looks at the releases on GitHub, loads a newer version in the background, checks its signature and
+  shows a blue button at the foot of the sidebar. One click shows what is new, swaps the app and updates the server.
+  You can also look yourself (**Settings → General** or the OrbitBot menu) and switch the automatic look off
+  ([ADR 42](adr/0042-the-app-updates-itself.md))
+
+### Changed
+
+- The sidebar has more room: the names and previews start and end where the eye expects them, and it can no longer be
+  drawn too narrow
+
+### Fixed
+
+- The figures of the Orbis stand in the middle of their circles, pills and cards everywhere
+- An Orbi no longer answers your own message with the word that is only meant for a routine without news
+- A morning overview says which part it left out
+
+## [0.5.12] - 2026-12-25
 
 OrbitBot gives you a team of AI assistants, the Orbis. Each has its own chat, memory and files and, on a server or in the private VM on your Mac, its own computer; directly on the Mac each works in a locked folder of its own instead. They work in groups, hand work to each other, run routines and use your apps, and you choose how much they ask. The [tour](tour.md) shows it, [Install](install.md) sets it up, and the [security notes](legal.md) say what you should know first.
 

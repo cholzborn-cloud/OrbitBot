@@ -19,6 +19,8 @@ These parts work against test fixtures. A check with real accounts is missing or
 
 - [ ] Directly on the Mac: a fresh Mac without developer tools or Chrome, sleep, a second user, an update of the app, and every
   macOS version before 27.
+- [ ] An update of the app from the public releases page, on another Mac
+  ([ADR 42](adr/0042-the-app-updates-itself.md)).
 - [ ] Signing in to Claude with an account, its renewal and the sign-out with a real account
   ([ADR 37](adr/0037-claude-code-keeps-its-login.md)).
 - [ ] Codex, Cursor and Antigravity through every feature. Claude Code is the best tested program.

@@ -596,6 +596,51 @@ pub fn update(
     if cancelled() {
         return Err(CANCELLED.into());
     }
+    reach(settings)?;
+    deploy(
+        &settings.target,
+        settings.ssh_port.unwrap_or(22),
+        resources,
+        false,
+        report,
+        cancelled,
+    )
+    .map_err(update_error)
+}
+
+/// Whether the app with these `resources` could update the server: asked before the app itself is swapped, because
+/// the new one does not open an older server.
+pub fn can_update(settings: &Settings, resources: &Path) -> Result<(), String> {
+    reach(settings)?;
+    let port = settings.ssh_port.unwrap_or(22);
+    let arch = check_server(&settings.target, port).map_err(update_error)?;
+    bundle_path(resources.to_path_buf(), &arch)?;
+    let mut command = ssh(&settings.target, port, true)?;
+    command.args(["-o", "BatchMode=yes", &in_sh(ROOM)]);
+    enough_room(&run(command).map_err(|error| friendly(&error))?)
+}
+
+/// In MB: free, all copies of earlier updates (the installer lets old ones go when it needs the room), the database.
+const ROOM: &str = "df -Pm /opt | awk 'NR==2 {print $4}'; for p in backup 'data/orbitbot.sqlite*'; do \
+    du -cm /opt/orbitbot/$p 2>/dev/null | awk 'END {print $1+0}'; done";
+
+/// The rule of `install-server.sh` for an update with finished programs. An answer nobody understands stops nothing:
+/// the installer asks again.
+fn enough_room(answer: &str) -> Result<(), String> {
+    let sizes: Vec<u64> = answer
+        .lines()
+        .filter_map(|n| n.trim().parse().ok())
+        .collect();
+    match sizes[..] {
+        [free, copies, database] if free + copies < 1000 + 2 * database => Err(format!(
+            "Auf dem Server sind nur {free} MB frei. OrbitBot braucht {} MB.",
+            1000 + 2 * database
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn reach(settings: &Settings) -> Result<(), String> {
     // install-server.sh replaces the one default service; another instance is not its to restart.
     if settings.remote_port != 7420 {
         return Err("Dieser Server läuft nicht auf dem Standardanschluss 7420. Aktualisiere ihn direkt auf dem Server.".into());
@@ -611,15 +656,7 @@ pub fn update(
         };
         authorize(&settings.target, &request)?;
     }
-    deploy(
-        &settings.target,
-        settings.ssh_port.unwrap_or(22),
-        resources,
-        false,
-        report,
-        cancelled,
-    )
-    .map_err(update_error)
+    Ok(())
 }
 
 /// A server the user set up by hand is often reached with an admin account, and root may be locked
@@ -675,6 +712,19 @@ pub fn run_setup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_server_is_found_out_before_the_app_is_swapped() {
+        assert!(enough_room("5000\n0\n100\n").is_ok());
+        assert!(enough_room("900\n400\n100\n").is_ok(), "old copies go");
+        let full = enough_room("900\n0\n100\n").unwrap_err();
+        assert!(
+            full.contains("900 MB") && full.contains("1200 MB"),
+            "{full}"
+        );
+        assert!(enough_room("").is_ok());
+        assert!(enough_room("what?\n").is_ok());
+    }
     use std::os::unix::fs::PermissionsExt as _;
 
     fn request(host: &str, user: &str) -> Request {

@@ -50,6 +50,7 @@
 :root[data-motion="reduce"] .chat-top .identity:before, :root[data-motion="reduce"] .chat-top .identity-arrow { transition: none; }
 .chat-top .identity:active { transform: translateX(-50%) scale(.98); }
 .chat-top .identity .orbi { flex: none; }
+.chat-top #chatAvatarNew { display: flex; flex: none; } /* exactly as high as the figure or the group stack */
 .chat-top .identity-copy { display: flex; align-items: center; height: 28px; }
 .chat-top .identity-copy b { font: var(--t-text); letter-spacing: var(--ls); color: var(--text-primaer); line-height: 28px; }
 

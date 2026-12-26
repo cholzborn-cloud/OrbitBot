@@ -481,8 +481,9 @@ textarea { resize: none; }
 a { color: inherit; text-decoration: none; }
 svg { flex: none; display: block; }
 code, pre, kbd, samp { font-family: var(--font-mono); }
-.orbi { display: inline-grid; place-items: center; }
-.orbi svg { overflow: visible; pointer-events: none; } /* hover belongs to the stable .orbi span: the SVG is replaced every frame */
+/* A figure never sits on a text baseline: in a plain wrapper the room for descenders pushed it up (the chat header pill). */
+.orbi { display: inline-grid; place-items: center; vertical-align: middle; }
+.orbi svg { display: block; overflow: visible; pointer-events: none; } /* hover belongs to the stable .orbi span: the SVG is replaced every frame */
 [data-i] { display: inline-flex; align-items: center; justify-content: center; flex: none; }
 ::selection { background: color-mix(in srgb, var(--fokus-ring) 30%, transparent); color: inherit; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
