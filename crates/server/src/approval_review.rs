@@ -8,8 +8,8 @@ use crate::db::{Bot, Report};
 use crate::runner::App;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
 use std::sync::Arc;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
 
@@ -198,7 +198,10 @@ impl App {
             return risk;
         };
         let asked = self.db.last_message(bot_id, "user");
-        let said = asked.as_ref().map_or("", |m| m.text.as_str()).to_lowercase();
+        let said = asked
+            .as_ref()
+            .map_or("", |m| m.text.as_str())
+            .to_lowercase();
         if asked.as_ref().is_some_and(|m| m.created_at > read)
             || crate::approvals::sends_logins(&risk)
             || crate::approvals::risk_reasons(&risk).contains(&RiskReason::Message)

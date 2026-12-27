@@ -1381,7 +1381,10 @@ fn card_codes(text: &str) -> Vec<(usize, usize)> {
     let bytes = lower.as_bytes();
     // The digit group at `from`, and its end.
     let digits = |from: usize| {
-        let len = bytes[from..].iter().take_while(|b| b.is_ascii_digit()).count();
+        let len = bytes[from..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
         (len, from + len)
     };
     let mut out = Vec::new();
@@ -1401,7 +1404,10 @@ fn card_codes(text: &str) -> Vec<(usize, usize)> {
             let limit = at + 20;
             while at < bytes.len() && at <= limit && !bytes[at].is_ascii_digit() {
                 if bytes[at].is_ascii_alphabetic() {
-                    let word = bytes[at..].iter().take_while(|b| b.is_ascii_alphabetic()).count();
+                    let word = bytes[at..]
+                        .iter()
+                        .take_while(|b| b.is_ascii_alphabetic())
+                        .count();
                     if !BETWEEN.contains(&&lower[at..at + word]) {
                         break;
                     }
@@ -1437,7 +1443,8 @@ fn card_codes(text: &str) -> Vec<(usize, usize)> {
         // The number, in one piece or in blocks.
         let mut last = i;
         let mut count = len(groups[i]);
-        while count < 19 && last + 1 < groups.len() && joined(groups[last], groups[last + 1], " -") {
+        while count < 19 && last + 1 < groups.len() && joined(groups[last], groups[last + 1], " -")
+        {
             last += 1;
             count += len(groups[last]);
         }
@@ -1887,7 +1894,10 @@ mod tests {
             ("CVC: 123", "CVC: ••••••"),
             ("cvv2 = 9876", "cvv2 = ••••••"),
             (r#"{"cvc":"123"}"#, r#"{"cvc":"••••••"}"#),
-            (r#"<input name="cvc" value="123">"#, r#"<input name="cvc" value="••••••">"#),
+            (
+                r#"<input name="cvc" value="123">"#,
+                r#"<input name="cvc" value="••••••">"#,
+            ),
             ("Die Prüfziffer ist 321.", "Die Prüfziffer ist ••••••."),
             (
                 "4242 4242 4242 4242, 12/30, 123",
@@ -2645,10 +2655,7 @@ mod tests {
         );
         // The site the user allowed once is fine, any other one is not.
         assert_eq!(
-            login(
-                vec![user(own), pass(evil), home(evil)],
-                Some(&foreign)
-            ),
+            login(vec![user(own), pass(evil), home(evil)], Some(&foreign)),
             ("done".into(), true, true)
         );
         assert_eq!(

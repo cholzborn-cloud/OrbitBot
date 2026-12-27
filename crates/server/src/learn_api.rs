@@ -352,7 +352,11 @@ pub async fn onepassword_login(
         // A website the entry does not name: a card in every mode, like a foreign vault login.
         kind: match crate::onepassword::site_matches(&found.site, &found.hosts) {
             true => format!("1password:{}", found.title),
-            false => format!("{}1password:{}", crate::approvals::FOREIGN_LOGIN_KIND, found.title),
+            false => format!(
+                "{}1password:{}",
+                crate::approvals::FOREIGN_LOGIN_KIND,
+                found.title
+            ),
         },
         text: found.card_text(),
         detail: Some(format!("Eintrag „{}“ in 1Password", found.title)),

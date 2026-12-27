@@ -499,18 +499,39 @@ mod applescript_delete_tests {
     #[test]
     fn deleting_and_emptying_in_any_app_counts_as_deleting() {
         for (script, deletes) in [
-            (r#"tell application "Mail" to delete message 1 of inbox"#, true),
+            (
+                r#"tell application "Mail" to delete message 1 of inbox"#,
+                true,
+            ),
             (r#"tell application "Photos" to delete album "Alt""#, true),
             (r#"tell application "Things3" to delete to do 1"#, true),
-            (r#"tell application "Notes" to set body of note "Plan" to """#, true),
+            (
+                r#"tell application "Notes" to set body of note "Plan" to """#,
+                true,
+            ),
             (r#"Application("Notes").notes[0].body = """#, true),
-            (r#"tell application "Music" to remove track 1 of playlist "A""#, true),
+            (
+                r#"tell application "Music" to remove track 1 of playlist "A""#,
+                true,
+            ),
             // A word in a text is no order.
-            (r#"tell application "Notes" to make new note with properties {body:"delete later"}"#, false),
-            (r#"tell application "Notes" to set body of note "Plan" to "neu""#, false),
-            (r#"tell application "Mail" to get subject of message "remove" of inbox"#, false),
+            (
+                r#"tell application "Notes" to make new note with properties {body:"delete later"}"#,
+                false,
+            ),
+            (
+                r#"tell application "Notes" to set body of note "Plan" to "neu""#,
+                false,
+            ),
+            (
+                r#"tell application "Mail" to get subject of message "remove" of inbox"#,
+                false,
+            ),
             // Into the Trash.
-            (r#"tell application "Finder" to delete file "a.txt" of desktop"#, false),
+            (
+                r#"tell application "Finder" to delete file "a.txt" of desktop"#,
+                false,
+            ),
         ] {
             let command = format!("osascript -e '{script}'");
             let risk = classify_mac_run(&command);
