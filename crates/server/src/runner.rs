@@ -139,6 +139,8 @@ struct Run {
     /// What the Orbi did through `botctl` in this run that the turn contract checks:
     /// `show` (a block card) and `mac` (any call to the Mac).
     acts: Vec<&'static str>,
+    /// The second try for an answer after the first one did something (`owed.rs`).
+    only_answer: bool,
 }
 
 /// The abort reason of a turn that a new message of the user cut off: that message runs at once.
@@ -2757,18 +2759,18 @@ impl App {
                 // limit goes on with the same request: its texts stay.
                 match end.abort {
                     None if ended_well => {
-                        self.release_held(&bot_id, request, chat_run::Release::Post);
+                        self.release_held(&bot_id, request, chat_run::Release::Post, before);
                     }
                     // A check-in does not go on after a limit.
                     Some("limit") if self.db.in_nudge(msg.id) => {
-                        self.release_held(&bot_id, request, chat_run::Release::Drop);
+                        self.release_held(&bot_id, request, chat_run::Release::Drop, before);
                     }
                     Some("shutdown" | "limit") => {}
                     Some("stopped") => {
-                        self.release_held(&bot_id, request, chat_run::Release::Drop);
+                        self.release_held(&bot_id, request, chat_run::Release::Drop, before);
                     }
                     _ => {
-                        self.release_held(&bot_id, request, chat_run::Release::Close);
+                        self.release_held(&bot_id, request, chat_run::Release::Close, before);
                     }
                 }
                 let contract = (msg.role == "user").then(|| chat_run::Contract {
@@ -2780,11 +2782,17 @@ impl App {
                     self.settle_heard_words(&bot_id, request);
                 }
             }
+            // Last, after held texts and heard words: still nothing below the user's message.
+            if end.abort.is_none() && end.errors.is_empty() && msg.role != "group" {
+                let harness = self.db.bot(&bot_id).map(|b| b.harness).unwrap_or_default();
+                self.say_unanswered(&msg, serving, end.request, &harness);
+            }
             if msg.role == "group" {
                 self.release_group_held(
                     &bot_id,
                     &msg,
                     end.abort.is_none() && end.errors.is_empty(),
+                    before,
                 );
             }
             self.finish_steps(&bot_id, msg.id, started_at);
@@ -3103,6 +3111,8 @@ impl App {
         serving: Option<i64>,
     ) -> RunEnd {
         let group_turn = msg.role == "group";
+        // The newest message before this turn (`release_held`).
+        let before = self.db.last_id();
         let gone = |c: &Value| {
             let group = c["groupId"].as_str().unwrap_or_default();
             self.db.group_member(group, &bot.id).is_none()
@@ -3582,6 +3592,10 @@ impl App {
         let mut job_checked = false;
         let mut attempt = 0;
         let mut fell_back = 0;
+        // The second try for an answer (`owed.rs`): asked at most once a turn.
+        let mut asked = false;
+        let mut worked = false;
+        let mut only_answer = false;
         let mut said_all: Vec<String> = Vec::new();
         let mut acts_all: Vec<&'static str> = Vec::new();
         // The checks of the say gate that refused once: kept over retries of this turn, so a
@@ -3645,6 +3659,7 @@ impl App {
                     request_id,
                     refused: refused_all.clone(),
                     acts: Vec::new(),
+                    only_answer,
                 });
             }
             self.init_bot_files(&bot);
@@ -4426,7 +4441,15 @@ impl App {
                 Some(STEERED) => "von einer neuen Nachricht unterbrochen",
                 Some("timeout") => "Zeitlimit erreicht",
                 _ if !errors.is_empty() => "mit Fehler beendet",
-                _ if shown || closing_news || (user_turn && last_text.is_some()) => "geantwortet",
+                _ if shown
+                    || closing_news
+                    || user_turn
+                        && last_text.as_ref().is_some_and(|t| {
+                            !chat_run::non_answer(t) && !crate::group::silent(t)
+                        }) =>
+                {
+                    "geantwortet"
+                }
                 _ => "still beendet",
             };
             self.log_run(&bot, msg, outcome, &tools);
@@ -4443,7 +4466,7 @@ impl App {
             // Evaluated first: a bubble that went out earlier must not skip the release.
             let released = release
                 .zip(request_id.filter(|_| group.is_none()))
-                .is_some_and(|(how, request)| self.release_held(&id, request, how));
+                .is_some_and(|(how, request)| self.release_held(&id, request, how, before));
             let shown = shown || released;
             // No text and no error is fine: Orbis end a background turn silently when there is nothing new.
             match *abort_rx.borrow() {
@@ -4472,6 +4495,7 @@ impl App {
                     if user_turn
                         && !shown
                         && let Some(t) = &last_text
+                        && !crate::group::silence_for_the_user(msg, t)
                     {
                         self.post_closing(&id, group.as_deref(), request_id, t, msg);
                     }
@@ -4544,12 +4568,55 @@ impl App {
                         self.post_closing(&id, group.as_deref(), request_id, &t, msg);
                     }
                 }
+                // The second try for an answer of a turn that goes on: its closing text is it.
+                _ if asked && !user_turn && !shown => {
+                    if let Some(t) = last_text
+                        .as_ref()
+                        .filter(|t| !chat_run::non_answer(t) && !crate::group::silent(t))
+                    {
+                        self.post_closing(&id, group.as_deref(), request_id, t, msg);
+                    }
+                }
                 _ if closing_news => {
                     if let Some(t) = &last_text {
                         self.post_closing(&id, group.as_deref(), request_id, t, msg);
                     }
                 }
                 _ => {}
+            }
+            // The user wrote and nothing stands below it: the Orbi is asked for its answer, once.
+            // Not after the word for silence (asked already) or in the check for heard words.
+            worked |= !tools.is_empty() || !acts_all.is_empty();
+            let checked = msg.card.as_ref().is_some_and(|c| c["answersUser"] == true);
+            if !asked
+                && !job_checked
+                && !checked
+                && !group_turn
+                && errors.is_empty()
+                && abort_rx.borrow().is_none()
+                && let Some(owed) = self.owed_answer(msg, serving, request_id)
+            {
+                only_answer = worked
+                    || msg.role != "user"
+                    || msg.status.as_deref() == Some("running")
+                    || !cut.is_empty();
+                warn!(
+                    "chat",
+                    "Unanswered, asked once more: bot {id}, message {}, turn {} ({}), tools {}",
+                    owed.id,
+                    msg.id,
+                    msg.role,
+                    tools.len()
+                );
+                // It may have done something already: nothing waives a card again.
+                self.db
+                    .mark_cut(owed.id)
+                    .report("note an unanswered message");
+                bot.session_id = self.db.bot(&id).and_then(|b| b.session_id);
+                prompt = self.ask_for_answer(&owed, only_answer);
+                asked = true;
+                attempt += 1;
+                continue;
             }
             return RunEnd {
                 text: last_text,
@@ -5341,6 +5408,31 @@ impl App {
             .map(|run| run.mac_order.unwrap_or(run.turn))
     }
 
+    pub(crate) fn direct_turn(&self, bot_id: &str) -> Option<Message> {
+        let turn = self
+            .state()
+            .get(bot_id)
+            .and_then(|state| state.run.as_ref())
+            .filter(|run| run.group.is_none() && run.serving.is_none())
+            .map(|run| run.turn)?;
+        self.db.message(turn)
+    }
+
+    /// The running turn only owes the user its answer (`owed.rs`): nothing is done again.
+    pub(crate) fn answers_only(&self, bot_id: &str) -> bool {
+        self.state()
+            .get(bot_id)
+            .and_then(|state| state.run.as_ref())
+            .is_some_and(|run| run.only_answer)
+    }
+
+    /// The Orbi is held, or a message of the user still waits for its turn.
+    pub(crate) fn rests_or_has_words(&self, bot_id: &str) -> bool {
+        self.state()
+            .get(bot_id)
+            .is_some_and(|s| s.held() || s.queue.iter().any(|m| m.role == "user"))
+    }
+
     pub fn current_request(&self, bot_id: &str) -> Option<String> {
         self.state()
             .get(bot_id)
@@ -5549,7 +5641,8 @@ impl App {
 
     /// `botctl say` answers the user's own message only with the word for silence.
     pub fn silences_the_user(&self, bot_id: &str, text: &str) -> bool {
-        let turn = self.db.message(self.with_run(bot_id, |run| run.turn));
+        // Also a turn that goes on with the user's message or brings an answer back.
+        let turn = self.user_behind_run(bot_id);
         turn.is_some_and(|turn| crate::group::silence_for_the_user(&turn, text))
     }
 
@@ -6041,7 +6134,7 @@ impl App {
     /// An error line with the card that offers its fix (`fix`: login, model, computer or retry).
     /// `harness`: the program of the run that failed, empty when it was none. In a group it can be another one than the
     /// Orbi's own, and the Orbi may have changed it since: the card names the one that failed.
-    fn say_error(&self, bot_id: &str, text: &str, fix: &str, turn: i64, harness: &str) {
+    pub(crate) fn say_error(&self, bot_id: &str, text: &str, fix: &str, turn: i64, harness: &str) {
         if self.db.bot(bot_id).is_none() {
             return;
         }
@@ -8019,6 +8112,7 @@ impl App {
             request_id: None,
             refused: Vec::new(),
             acts: Vec::new(),
+            only_answer: false,
         });
     }
 
@@ -8394,6 +8488,7 @@ mod tests {
             request_id: None,
             refused: Vec::new(),
             acts: Vec::new(),
+            only_answer: false,
         });
         (app, bot, sender)
     }
@@ -8540,6 +8635,7 @@ mod tests {
             request_id: None,
             refused: Vec::new(),
             acts: Vec::new(),
+            only_answer: false,
         }
     }
 
@@ -10645,7 +10741,7 @@ mod tests {
         app.drop_answered_words(&bot.id, true);
         assert_eq!(app.state()[&bot.id].queue.len(), 1, "{}", words.id);
         // The end of the turn posts the held text as the final answer: now they are answered.
-        app.release_held(&bot.id, 7, chat_run::Release::Post);
+        app.release_held(&bot.id, 7, chat_run::Release::Post, 0);
         app.settle_heard_words(&bot.id, 7);
         assert!(app.state()[&bot.id].queue.is_empty());
         assert_eq!(app.db.text_check_count(&bot.id, 7), 0);

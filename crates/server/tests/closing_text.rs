@@ -110,11 +110,13 @@ fn the_word_for_silence_is_no_answer_to_the_user() {
     let heard = server.control(&format!("{bot}.nurstill"));
     assert!(heard.contains("gilt hier nicht"), "{heard}");
     assert_eq!(count(&server, &bot, "Bis-bald"), 1);
-    // Twice silent: nothing goes into the chat.
+    // Twice silent: the word stays away, and one honest line stands there instead.
     server.write_control("mute-again", "1");
-    let before = bubbles(&server, &bot);
+    let before = bubbles(&server, &bot).len();
     mute("Okay. job:mute");
-    assert_eq!(bubbles(&server, &bot), before);
+    let after = bubbles(&server, &bot);
+    assert_eq!(after.len(), before + 1, "{after:?}");
+    assert!(after[before].contains("keine Antwort"), "{after:?}");
     // The user asks for the word itself.
     server.send_text(&bot, "Schreib STILL. job:reply:STILL");
     server.wait_message(&bot, "STILL", Duration::from_secs(20));
