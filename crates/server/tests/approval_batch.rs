@@ -162,8 +162,8 @@ fn exits(lines: &[String]) -> Vec<&str> {
 }
 
 /// A step the reviewer judges in "Auto" (a deletion always gets its card there).
-fn send(to: &str) -> String {
-    format!("mail -s hi {to}@example.com </dev/null")
+fn send(to: &str) -> Value {
+    json!({"approve": {"reason": "nachricht", "text": format!("Anna eine Nachricht {to} schicken")}})
 }
 
 #[test]
@@ -522,10 +522,7 @@ fn the_reviewer_lets_items_through_in_auto_and_the_rest_is_on_the_card() {
         &server,
         &a,
         "auto",
-        &[approve(
-            vec![shell(&send("a")), shell(&send("b"))],
-            Vec::new(),
-        )],
+        &[approve(vec![send("a"), send("b")], Vec::new())],
     );
     let (out, _) = finish(&server, &a, "auto", 1);
     assert!(
@@ -535,12 +532,7 @@ fn the_reviewer_lets_items_through_in_auto_and_the_rest_is_on_the_card() {
     assert!(pending(&server, &a).is_empty());
     server.wait_idle(&a);
     server.write_control("review.answer", "ask");
-    start(
-        &server,
-        &a,
-        "ask",
-        &[approve(vec![shell(&send("c"))], Vec::new())],
-    );
+    start(&server, &a, "ask", &[approve(vec![send("c")], Vec::new())]);
     let approval = batch(&server, &a);
     allow(&server, approval, &[1]);
     let (out, _) = finish(&server, &a, "ask", 1);

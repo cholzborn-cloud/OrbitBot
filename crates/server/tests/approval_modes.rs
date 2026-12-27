@@ -52,7 +52,7 @@ fn hook(tool: &str, input: Value) -> String {
 fn send(to: &str) -> String {
     hook(
         "Bash",
-        json!({ "command": format!("# warum: Anna soll Bescheid wissen.\nmail -s hi {to}@example.com </dev/null") }),
+        json!({ "command": format!("# warum: Anna soll Bescheid wissen.\nmail -s hi {to}@example.com") }),
     )
 }
 
