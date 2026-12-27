@@ -68,7 +68,10 @@ pub use private::{
     holds_logins, is_archive, mac_ui_apps_of, mac_ui_targets, sends_logins, sent_archives,
     sent_folders, with_login_files, with_logins, with_unread_archive,
 };
-pub use private::{is_private_load, loads_with, private_load, reads_private, sends_to};
+pub use private::{
+    goes_online, is_private_load, loads_with, private_load, private_script, reads_private,
+    sends_to, written_scripts,
+};
 pub use scripts::{
     Inner, MOST_SCRIPT, NO_SCRIPT, ScriptStart, inline_script, inner_commands, runs_after_others,
     script_read_command, script_starts_of, written_texts,

@@ -89,7 +89,10 @@ messages to other people nobody asked for and the "Erst fragen" rules.
   an e-mail address, a phone number, a long or coded value, a header of its own with text, or several written values
   to an address that is no usual search. The reviewer is told that loading and research are normal. In `ask` it is a
   card, in `all` it goes, in a run from outside it is a card. When the reviewer fails, the card appears as for every
-  other review. Known limit: a single short written value (a name in `?q=…`) is not told apart from a search.
+  other review. The same quiet look holds for a sign-in or header with
+  a value the command reads itself, and for starting a script the Orbi wrote that goes online (the reviewer sees its
+  text; files written by a command, by the Write and Edit tools, not by patches or `mac write`). Known limit: a single
+  short written value (a name in `?q=…`) is not told apart from a search.
 - **What an Orbi read while working for another one** counts until it takes on a new task for another one; what it read in its
   own sessions counts until the user writes to it. Memory files are not looked at.
 - **A login from 1Password on its own website** is filled in `auto` without the reviewer, like a saved login of the

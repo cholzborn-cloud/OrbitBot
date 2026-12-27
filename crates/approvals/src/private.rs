@@ -352,6 +352,31 @@ pub fn loads_with(command: &str) -> Vec<(String, &'static str)> {
     logins::sends::takes_along(command)
 }
 
+/// The files `command` writes with a text that can be read, with that text.
+pub fn written_scripts(command: &str) -> Vec<(String, String)> {
+    super::bash::written_files(command)
+}
+
+/// Whether the text of a script goes to another computer.
+pub fn goes_online(text: &str) -> bool {
+    logins::sends::online(text)
+}
+
+/// The risk of starting a script the Orbi wrote, which goes online, after private data was read.
+/// The reviewer of "Auto" looks at it, with the script in `detail`.
+pub fn private_script(path: &str, detail: String) -> Risk {
+    ask(
+        RiskReason::Private,
+        LOADED,
+        format!("Startet nach dem Lesen privater Daten das Skript {path}, das ins Netz geht"),
+        Some(detail),
+        vec![ActionPart::new(
+            RiskReason::Private,
+            vec![vec![LOADED.into()]],
+        )],
+    )
+}
+
 /// Marks a `privat` risk about a load that takes something along.
 const LOADED: &str = "after_private_load";
 

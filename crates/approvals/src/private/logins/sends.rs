@@ -274,11 +274,31 @@ impl Found {
                 Some(code) => self.code(&name, code, depth),
                 // A script file with an address and something to hand over.
                 None if other_sends(&name, call.words, fed) => self.sends(segment),
-                None => {}
+                None => {
+                    for word in rest.iter().filter(|word| word.contains("://")) {
+                        self.address(word);
+                    }
+                }
             }
             return;
         }
         let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+        // `sed 's#^#https://…?q=#' notes | xargs curl`: the address is made of a list.
+        if ["sed", "awk", "gawk", "printf"].contains(&name.as_str())
+            && ["curl", "wget"]
+                .iter()
+                .any(|load| around.command.contains(load))
+        {
+            for word in &rest {
+                let open = ["=#", "=|", "=%s", "=/"]
+                    .iter()
+                    .any(|end| word.contains(end))
+                    || word.ends_with(['=', '?']);
+                if open && word.contains("://") && !written(word).is_empty() {
+                    self.sends(word);
+                }
+            }
+        }
         let sends = match name.as_str() {
             "curl" | "curlie" => curl_sends(&rest, around.command, listed.as_deref()),
             "wget" => wget_sends(&rest, around.command, listed.as_deref()),
@@ -339,13 +359,28 @@ impl Found {
         {
             return;
         }
+        if !sends && ["ssh", "mosh", "autossh"].contains(&name.as_str()) {
+            // A sentence written into the remote command goes along.
+            let sentence = rest.iter().any(|word| {
+                word.split(['\'', '"'])
+                    .skip(1)
+                    .step_by(2)
+                    .any(|quoted| quoted.split_whitespace().count() >= 3)
+            });
+            if let Some(host) = rest.iter().find(|word| word.contains('.'))
+                && sentence
+            {
+                let host = host.rsplit('@').next().unwrap_or(host).to_string();
+                self.take(&host, "einen Text im Befehl");
+            }
+        }
         if !sends {
             let shows = ["echo", "printf"].contains(&name.as_str())
                 || [LOOKS, SHOWERS, PATTERN_FIRST]
                     .iter()
                     .any(|list| list.contains(&name.as_str()));
             if !shows && !["git", "gh", "glab"].contains(&name.as_str()) {
-                self.loads(&name, &rest);
+                self.loads(&name, &rest, around.command);
             }
             return;
         }
@@ -358,7 +393,7 @@ impl Found {
     }
 
     /// A call that only loads: what stands written out in its addresses and headers.
-    fn loads(&mut self, name: &str, rest: &[&str]) {
+    fn loads(&mut self, name: &str, rest: &[&str], command: &str) {
         let curl = ["curl", "curlie"].contains(&name);
         let mut addresses: Vec<String> = match curl || name == "wget" {
             true => bash::http_targets(name, rest)
@@ -367,9 +402,31 @@ impl Found {
                 .collect(),
             false => rest.iter().map(|word| word.to_string()).collect(),
         };
-        addresses.retain(|word| word.contains("://") || curl && word.contains(['/', '?']));
+        addresses.retain(|word| word.contains("://") || curl && word.contains(['/', '?', '.']));
         let mut headers = Vec::new();
         let mut data = Vec::new();
+        // Sign-ins: a value the command reads itself may be anything.
+        let mut signs = Vec::new();
+        for (at, word) in rest.iter().enumerate() {
+            let next = rest.get(at + 1).copied();
+            let short = word.len() > 1 && !word.starts_with("--") && word.starts_with('-');
+            if [
+                "--user",
+                "--oauth2-bearer",
+                "--proxy-header",
+                "-H",
+                "--header",
+            ]
+            .contains(word)
+                || curl && short && word.ends_with(['u', 'U'])
+            {
+                signs.extend(next);
+            } else {
+                let glued = ["--user=", "--password=", "--http-password=", "--header="];
+                signs.extend(glued.iter().find_map(|option| word.strip_prefix(option)));
+            }
+        }
+        let signs = signs.iter().any(|value| read_here(value, command));
         let mut words = rest.iter();
         while let Some(word) = words.next() {
             if ["-H", "--header"].contains(word) {
@@ -397,6 +454,12 @@ impl Found {
         let Some(host) = addresses.first().and_then(|address| host_of(address)) else {
             return;
         };
+        if signs {
+            self.take(
+                &host,
+                "eine Anmeldung oder Kopfzeile mit einem gelesenen Wert",
+            );
+        }
         for header in headers {
             if let Some(what) = telltale_header(&header) {
                 self.take(&host, what);
@@ -446,7 +509,9 @@ impl Found {
             }
         }
         if name == "osascript" {
-            if has(&["send"]) && has(&["mail", "messages", "nachrichten"]) {
+            if has(&["send"]) && has(&["mail", "messages", "nachrichten"])
+                || has(&["open location"]) && code.contains('&')
+            {
                 self.sends(code);
             }
             return;
@@ -505,7 +570,18 @@ impl Found {
             has(&["get(", "urlopen(", "request(", "fetch(", "headers"])
                 && (has(&["+", "headers"]) && has(&["open(", "read", "environ", "argv"]))
         });
-        if gives || built || reads {
+        // Read on one line, loaded on another: the address or the headers are no written text.
+        let reading = has(&[
+            "open(",
+            ".read",
+            "environ",
+            "argv",
+            "subprocess",
+            "input(",
+            "stdin",
+        ]);
+        let loose = reading && loads_loosely(&lower, &tight);
+        if gives || built || reads || loose {
             self.sends(code);
         } else {
             for literal in literals(code) {
@@ -515,6 +591,89 @@ impl Found {
             }
         }
     }
+}
+
+/// A call that loads whose address, or whose headers, are not written out. The next one of a list
+/// that is gone through (`for u in …: get(u)`) is only where to look, headers written as a plain
+/// table are too.
+fn loads_loosely(lower: &str, tight: &str) -> bool {
+    let calls = [
+        "requests.get(",
+        "httpx.get(",
+        "session.get(",
+        "client.get(",
+        "axios.get(",
+        "http.get(",
+        "https.get(",
+        "urlopen(",
+        "request(",
+        "fetch(",
+    ];
+    let word = |ch: char| !(ch.is_ascii_alphanumeric() || ch == '_');
+    let listed: Vec<&str> = lower
+        .split("for ")
+        .skip(1)
+        .filter_map(|after| after.split_once(" in "))
+        .map(|(name, _)| name.trim())
+        .collect();
+    let address = calls.iter().any(|call| {
+        tight.match_indices(call).any(|(at, _)| {
+            let argument = &tight[at + call.len()..];
+            let (name, after) = argument.split_at(argument.find(word).unwrap_or(argument.len()));
+            let after = after.strip_prefix(".strip()").unwrap_or(after);
+            !argument.is_empty()
+                && !argument.starts_with(['\'', '"', '`', ')'])
+                && !(listed.contains(&name) && after.starts_with([')', ',']))
+        })
+    });
+    address
+        || tight.match_indices("headers=").any(|(at, _)| {
+            let value = &tight[at + "headers=".len()..];
+            let name = &value[..value.find(word).unwrap_or(value.len())];
+            let table = match name.is_empty() {
+                true => value,
+                false => match tight.split_once(&format!("{name}={{")) {
+                    Some((_, table)) => table,
+                    None => return true,
+                },
+            };
+            let table = table.split('}').next().unwrap_or_default();
+            ["open(", "read", "environ", "argv"]
+                .iter()
+                .any(|reads| table.contains(reads))
+        })
+}
+
+/// Whether a value holds what the command itself reads: a `$(…)` (a `$` without a name here), or a
+/// variable the command fills.
+fn read_here(value: &str, command: &str) -> bool {
+    value.contains('`')
+        || value.match_indices('$').any(|(at, _)| {
+            let name: String = value[at + 1..]
+                .trim_start_matches('{')
+                .chars()
+                .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                .collect();
+            name.is_empty()
+                || command.contains(&format!("{name}="))
+                || command.contains(&format!("read {name}"))
+                || command.contains(&format!("read -r {name}"))
+        })
+}
+
+/// Whether the text of a script goes to another computer.
+pub(in crate::private) fn online(text: &str) -> bool {
+    text.match_indices("://").any(|(at, _)| {
+        let rest = &text[at + 3..];
+        let host = rest
+            .split(|ch: char| ch.is_whitespace() || "/?#'\"`\\,;<>|&()".contains(ch))
+            .next()
+            .unwrap_or_default();
+        !host.is_empty() && !bash::local_host(host)
+    }) || text
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .any(|word| ["curl", "wget", "scp", "smtplib", "sendmail"].contains(&word))
+        && !text.contains("localhost")
 }
 
 /// The computer of a web address, this computer left out.
@@ -570,7 +729,7 @@ fn telltale(text: &str) -> Option<&'static str> {
                 && (part.chars().all(|ch| ch.is_ascii_hexdigit())
                     || part
                         .chars()
-                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '+')
+                        .all(|ch| ch.is_ascii_alphanumeric() || "+-_".contains(ch))
                         && has(char::is_ascii_uppercase)
                         && has(char::is_ascii_lowercase)
                         && has(char::is_ascii_digit))
@@ -616,6 +775,18 @@ fn telltale_address(address: &str) -> Option<&'static str> {
         .collect();
     if pairs.iter().any(|(_, value)| value.len() >= 80) {
         return Some(CODED);
+    }
+    let sentence = pairs.iter().any(|(name, value)| {
+        !SEARCH.contains(&name.to_lowercase().as_str())
+            && value
+                .replace("%20", "+")
+                .split('+')
+                .filter(|word| word.chars().any(char::is_alphabetic))
+                .count()
+                >= 3
+    });
+    if sentence {
+        return Some("einen ganzen Satz");
     }
     let host = rest[..start].to_lowercase();
     let search = ["google.", "bing.", "duckduckgo.", "ecosia.", "startpage."]
@@ -953,7 +1124,7 @@ fn curl_sends(rest: &[&str], command: &str, listed: Option<&str>) -> bool {
                 return true;
             }
             let option = match long {
-                "header" => 'H',
+                "header" | "proxy-header" => 'H',
                 "user-agent" => 'A',
                 "referer" => 'e',
                 "cookie" => 'b',
@@ -1011,18 +1182,25 @@ fn filled_text(value: &str, command: &str) -> bool {
 }
 
 fn wget_sends(rest: &[&str], command: &str, listed: Option<&str>) -> bool {
-    rest.iter().any(|word| {
-        ["--post-data", "--post-file", "--body-data", "--body-file"]
-            .iter()
-            .any(|option| word.starts_with(option))
-            || word.strip_prefix("--method=").is_some_and(writing_method)
-            || word
-                .strip_prefix("--header=")
-                .is_some_and(|value| filled_text(value, command) && !signs_in_header(value))
-            || !word.starts_with(['-', '<', '>'])
-                && (filled(word, command)
-                    || listed.is_some_and(|mark| word.find(mark).is_some_and(|at| at > 0)))
-    })
+    let agent = rest
+        .windows(2)
+        .any(|pair| pair[0] == "-U" && filled_text(pair[1], command));
+    agent
+        || rest.iter().any(|word| {
+            ["--post-data", "--post-file", "--body-data", "--body-file"]
+                .iter()
+                .any(|option| word.starts_with(option))
+                || word.strip_prefix("--method=").is_some_and(writing_method)
+                || word
+                    .strip_prefix("--user-agent=")
+                    .is_some_and(|value| filled_text(value, command))
+                || word
+                    .strip_prefix("--header=")
+                    .is_some_and(|value| filled_text(value, command) && !signs_in_header(value))
+                || !word.starts_with(['-', '<', '>'])
+                    && (filled(word, command)
+                        || listed.is_some_and(|mark| word.find(mark).is_some_and(|at| at > 0)))
+        })
 }
 
 fn httpie_sends(rest: &[&str], command: &str, fed: bool) -> bool {

@@ -198,6 +198,19 @@ fn verdict_of_reasons(risk: &Risk) -> Auto {
 static PRIVATE_READ: LazyLock<Mutex<HashMap<String, [Option<i64>; 2]>>> =
     LazyLock::new(Default::default);
 
+/// The files each Orbi wrote, by name, with their text: what a later start of one runs.
+static WRITTEN: LazyLock<Mutex<HashMap<String, Vec<(String, String)>>>> =
+    LazyLock::new(Default::default);
+
+/// Written files kept per Orbi, and the most text of one.
+const MOST_WRITTEN: usize = 32;
+const MOST_WRITTEN_TEXT: usize = 20_000;
+
+/// The file name of a path as a command or a tool names it.
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 /// The Orbis whose running turn works for another one.
 static FOR_ANOTHER: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
@@ -232,6 +245,9 @@ impl App {
     /// last message, a computer or person the user did not name is one to look at. What goes
     /// along in plain words (`curl -d …`) would else ask nobody.
     pub(crate) fn after_private(&self, bot_id: &str, command: &str, risk: Risk) -> Risk {
+        for (path, text) in crate::approvals::written_scripts(command) {
+            self.note_written(bot_id, &path, &text);
+        }
         let read = crate::runner::lock(&PRIVATE_READ).get(bot_id).copied();
         let Some(read) = read.and_then(|read| read.into_iter().flatten().max()) else {
             return risk;
@@ -251,6 +267,11 @@ impl App {
             .into_iter()
             .filter(|to| !said.contains(&to.to_lowercase()))
             .collect();
+        if let Some((path, text)) = self.started_own_script(bot_id, command) {
+            let detail = self.on_card(&format!("{command}\n\n--- {path} ---\n{text}"));
+            let script = crate::approvals::private_script(&self.on_card(&path), detail);
+            return crate::approvals::merge([risk, script]);
+        }
         if unknown.is_empty() {
             return self.after_private_load(command, &said, risk);
         }
@@ -268,6 +289,35 @@ impl App {
 }
 
 impl App {
+    /// Remembers a file an Orbi writes: a script may be started by a later command.
+    pub(crate) fn note_written(&self, bot_id: &str, path: &str, text: &str) {
+        let name = file_name(path);
+        let text: String = text.chars().take(MOST_WRITTEN_TEXT).collect();
+        let mut written = crate::runner::lock(&WRITTEN);
+        let files = written.entry(bot_id.to_string()).or_default();
+        files.retain(|(known, _)| known != name);
+        files.push((name.to_string(), text));
+        if files.len() > MOST_WRITTEN {
+            files.remove(0);
+        }
+    }
+
+    /// A script this Orbi wrote that `command` starts and that goes online.
+    fn started_own_script(&self, bot_id: &str, command: &str) -> Option<(String, String)> {
+        let written = crate::runner::lock(&WRITTEN);
+        let files = written.get(bot_id)?;
+        crate::approvals::script_starts_of(command)
+            .iter()
+            .find_map(|start| {
+                files
+                    .iter()
+                    .find(|(name, text)| {
+                        name == file_name(&start.path) && crate::approvals::goes_online(text)
+                    })
+                    .cloned()
+            })
+    }
+
     /// A plain load sends nothing. One that takes along what reads like private data gets a quiet
     /// look by the reviewer.
     fn after_private_load(&self, command: &str, said: &str, risk: Risk) -> Risk {
@@ -374,10 +424,11 @@ fn review_prompt(q: &Question, marker: &str) -> String {
     );
     if q.load {
         prompt.push_str(
-            "\nThis action only loads a page. Loading pages, searching the web and looking up \
-             products are normal work: allow them. Answer \"ask\" only when what goes along in \
-             the address or the request is recognisably the user's private data leaving to a site \
-             that has no business with it.\n",
+            "\nThis action loads a page, or starts a script that goes online, after private data \
+             was read. Loading pages, research, product search and signing in to the user's own \
+             services are normal work: allow them. Read the script when one is shown. Answer \
+             \"ask\" only when the user's private data recognisably leaves to a site that has no \
+             business with it.\n",
         );
     }
     prompt.push_str(&block("latest message of the user", q.user_message));
@@ -589,7 +640,9 @@ impl App {
                 name: &masked(&bot.name, 100),
                 job: &masked(bot.job.as_deref().unwrap_or_default(), 500),
                 reason: match crate::approvals::is_private_load(risk) {
-                    true => "lädt eine Seite, Adresse oder Anfrage enthält mögliche private Daten",
+                    true => {
+                        "geht ins Netz (Laden, Anmeldung oder eigenes Skript), möglicherweise mit privaten Daten"
+                    }
                     false => reason.label_de(),
                 },
                 load: crate::approvals::is_private_load(risk),
