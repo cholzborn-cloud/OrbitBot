@@ -42,6 +42,26 @@ fn memory(arm: bool, bytes: u64, free: u64) -> Result<u64, String> {
     })
 }
 
+/// Lima is built for macOS 26. An older one may still start it, so only a failure names the version.
+/// A download that broke off is no matter of the version.
+fn explain(error: String, macos: &str) -> String {
+    match macos.split('.').next().and_then(|v| v.parse::<u32>().ok()) {
+        Some(major) if major < 26 && !error.contains("konnte nicht heruntergeladen werden") => {
+            eprintln!("lima: {error}");
+            format!(
+                "Der eigene Computer für deine Orbis startet auf macOS {major} nicht. Er ist für macOS 26 oder neuer gebaut. Aktualisiere deinen Mac oder nimm „Direkt auf diesem Mac“."
+            )
+        }
+        _ => error,
+    }
+}
+
+/// `explain` with the version of this Mac.
+fn on_this_macos(error: String) -> String {
+    let version = output(Command::new("/usr/bin/sw_vers").arg("-productVersion"));
+    explain(error, &version.unwrap_or_default())
+}
+
 fn runtime(dir: &Path, report: &dyn Fn(Value)) -> Result<(), String> {
     if dir.join(RUNTIME).join("bin/limactl").is_file() {
         return Ok(());
@@ -293,9 +313,11 @@ fn first_start(
 
 pub fn setup(report: &dyn Fn(Value)) -> Result<u16, String> {
     let dir = app_dir()?;
-    // Also for a VM that is already there: somebody may have deleted the app folder with `limactl`.
-    runtime(&dir, report)?;
-    if !vm_home()?.join(VM).join("lima.yaml").is_file() {
+    let exists = vm_home()?.join(VM).join("lima.yaml").is_file();
+    // Before anything is downloaded.
+    let size = if exists {
+        None
+    } else {
         let ram = output(Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]))?
             .parse()
             .map_err(|_| "RAM unbekannt")?;
@@ -309,16 +331,20 @@ pub fn setup(report: &dyn Fn(Value)) -> Result<u16, String> {
             .and_then(|l| l.split_whitespace().nth(3))
             .and_then(|n| n.parse().ok())
             .ok_or("Freier Speicher unbekannt")?;
-        let size = memory(arm, ram, free.saturating_mul(1024))?;
+        Some(memory(arm, ram, free.saturating_mul(1024))?)
+    };
+    // Also for a VM that is already there: somebody may have deleted the app folder with `limactl`.
+    runtime(&dir, report)?;
+    if let Some(size) = size {
         let port = std::net::TcpListener::bind(("127.0.0.1", 0))
             .and_then(|l| l.local_addr())
             .map_err(|e| e.to_string())?
             .port();
         let config = dir.join("orbitbot.yaml");
         fs::write(&config, machine_yaml(size, port)).map_err(|e| e.to_string())?;
-        output(ctl(&dir)?.args(["create", "--name", VM]).arg(config))?;
+        output(ctl(&dir)?.args(["create", "--name", VM]).arg(config)).map_err(on_this_macos)?;
     }
-    first_start(&dir, report, &start, Duration::from_secs(5))?;
+    first_start(&dir, report, &start, Duration::from_secs(5)).map_err(on_this_macos)?;
     let instance: Value = serde_json::from_str(&output(ctl(&dir)?.args(["list", "--json", VM]))?)
         .map_err(|e| e.to_string())?;
     let port = instance["sshLocalPort"]
@@ -384,6 +410,18 @@ mod tests {
         assert_eq!(run(99, "no vz"), Err("no vz".into()));
         assert_eq!(tries.get(), 1);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_old_macos_is_named_when_the_vm_does_not_start() {
+        let old = explain("dyld: missing symbol".into(), "15.7.1");
+        assert!(old.contains("startet auf macOS 15 nicht"), "{old}");
+        // The setup window would turn these words into "not responding".
+        assert!(!old.contains("Server") && !old.contains("SSH"));
+        assert_eq!(explain("no vz".into(), "26.0"), "no vz");
+        assert_eq!(explain("no vz".into(), ""), "no vz");
+        let download = "Ubuntu konnte nicht heruntergeladen werden.";
+        assert_eq!(explain(download.into(), "14.2"), download);
     }
 
     /// A VM of its own in a temporary folder and a `limactl` that only writes down what it is asked.

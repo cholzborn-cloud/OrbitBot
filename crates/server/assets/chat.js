@@ -41,7 +41,7 @@ const HIDDEN = new Set(['wake', 'event', 'group', 'checkin']);
 const onlyQuiet = card => card.quiet === true && !card.kind;
 const isHidden = message => HIDDEN.has(message.role) || message.card?.kind === 'moved' || message.cardAnswer === true || isReplacedDraft(message); // a card answer shows inside its card only
 /** The one button of an error message (card {kind:'error', fix}): its label per fix id; the click is in the feed handler. */
-const ERROR_FIXES = { login: () => t('Anmelden', 'Sign in'), model: () => t('Modell wählen', 'Choose model'), retry: () => t('Nochmal versuchen', 'Try again') };
+const ERROR_FIXES = { login: () => t('Anmelden', 'Sign in'), key: () => t('Schlüssel ändern', 'Change key'), model: () => t('Modell wählen', 'Choose model'), retry: () => t('Nochmal versuchen', 'Try again') };
 const SYSTEM_ROLES = new Set(['routine', 'peer', 'reply', 'sent']);
 const QUICK = ['👍', '❤️', '😂', '🎉', '🙏', '👀'];
 /** Saved address and card facts for the forms (`secrets/{id}/form-values`), loaded once per entry. */
@@ -1593,8 +1593,8 @@ function blocksFor(list, cur) {
       }
       if (card.kind === 'error') {
         const fix = card.retried || card.fix === 'retry' && retryRefused(message) ? null : ERROR_FIXES[card.fix]; // the server runs an order again only once
-        // Another model alone does not run the failed order again: the second button does.
-        const again = card.fix === 'model' && card.turn && !card.retried && !card.delegated && !retryRefused(message);
+        // Another model or key alone does not run the failed order again: the second button does.
+        const again = (card.fix === 'model' || card.fix === 'key') && card.turn && !card.retried && !card.delegated && !retryRefused(message);
         push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${noticeHtml(message.id, inlineMarkdown(serverText(message.text || '')), fix ? `<button class="btn" type="button" data-error-fix="${esc(card.fix)}"${busyCards.has(message.id) ? ' disabled' : ''}>${fix()}</button>${again ? `<button class="btn" type="button" data-error-fix="retry"${busyCards.has(message.id) ? ' disabled' : ''}>${ERROR_FIXES.retry()}</button>` : ''}` : '')}</div>`);
         continue;
       }
@@ -3159,7 +3159,7 @@ async function feedClick(event) {
   const errorFix = event.target.closest('[data-error-fix]')?.dataset.errorFix;
   if (errorFix) {
     const open = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail, cancelable: true }));
-    if (errorFix === 'login') { speak(null); open('orbit:open-settings', { page: 'programs' }); }
+    if (errorFix === 'login' || errorFix === 'key') { speak(null); open('orbit:open-settings', { page: 'programs' }); }
     else if (errorFix === 'model') setTimeout(() => $('#chatModel')?.click()); // the model is chosen in the chat bar's picker; one tick later so the picker's outside-click close does not take this same click
     else if (errorFix === 'retry' && message) await retryFailed(message, entry);
     return;

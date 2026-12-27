@@ -274,6 +274,21 @@ pub fn shown(kind: Kind, harness: &str, english: bool) -> (String, &'static str)
     (if english { en } else { german }, fix)
 }
 
+/// `Kind::Auth` for a program that runs with the user's own API key: signing in again would not help.
+pub fn key_rejected(harness: &str, english: bool) -> (String, &'static str) {
+    let name = auth::display_name(harness);
+    let line = if english {
+        format!(
+            "The API key for {name} was rejected. Enter a new one under Settings → Programs, then try again."
+        )
+    } else {
+        format!(
+            "Der API-Schlüssel für {name} wurde abgelehnt. Trag unter Einstellungen → Programme einen neuen ein und versuch es dann noch einmal."
+        )
+    };
+    (line, "key")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4493,11 +4493,12 @@ impl App {
                     {
                         self.post_closing(&id, group.as_deref(), request_id, t, msg);
                     }
-                    let (mut line, fix) = crate::errors::shown(
-                        failure_kind,
-                        &bot.harness,
-                        self.language() == "Englisch",
-                    );
+                    let english = self.language() == "Englisch";
+                    let (mut line, fix) = if auth_failed && self.has_own_key(&bot.harness) {
+                        crate::errors::key_rejected(&bot.harness, english)
+                    } else {
+                        crate::errors::shown(failure_kind, &bot.harness, english)
+                    };
                     if failure_kind == crate::errors::Kind::DiskFull && !self.pc.uses_containers() {
                         line = line
                             .replace("Auf dem Server", "Auf dem Computer")

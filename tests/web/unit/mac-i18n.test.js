@@ -44,6 +44,14 @@ describe('Mac setup: local errors (i18n.localError)', () => {
     expect(native(second)).toBe(t(second, 'The installation was stopped. An installation is already running on the server. Wait a few minutes and try again.'));
   });
 
+  it('names too little memory and an old macOS', () => {
+    const { localError, native, t } = window.i18n;
+    const memory = 'Die Installation ist abgebrochen. Der Server hat nur 960 MB Arbeitsspeicher. OrbitBot braucht mindestens 2 GB, besser 4 GB.';
+    expect(native(memory)).toBe(t(memory, 'The installation was stopped. The server has only 960 MB of memory. OrbitBot needs at least 2 GB, better 4 GB.'));
+    const old = 'Der eigene Computer für deine Orbis startet auf macOS 15 nicht. Er ist für macOS 26 oder neuer gebaut. Aktualisiere deinen Mac oder nimm „Direkt auf diesem Mac“.'; // lima.rs
+    expect(localError(old)).toBe(t(old, 'The computer for your Orbis does not start on macOS 15. It is built for macOS 26 or newer. Update your Mac or choose “Directly on this Mac”.'));
+  });
+
   it('still says "not responding" for connection failures and keeps Mac requirements', () => {
     const { localError, t } = window.i18n;
     expect(localError('Der Server antwortet nicht auf dem angegebenen Port')).toBe(notResponding());

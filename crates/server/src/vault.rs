@@ -1697,6 +1697,12 @@ impl crate::runner::App {
             .ok()
     }
 
+    /// This program runs with a key of the user, not with a sign-in.
+    pub fn has_own_key(&self, program: &str) -> bool {
+        self.program_key(program)
+            .is_some_and(|key| !is_account_token(program, &key))
+    }
+
     /// Environment for a run of this program: its own key, else for Claude Code its login folder.
     pub fn program_env(&self, program: &str) -> Vec<(String, String)> {
         if self.pc.has_own_programs() {
@@ -2284,6 +2290,7 @@ mod tests {
         assert_eq!(entry["state"], "ok");
         assert_eq!(entry["via"], "key");
         assert!(entry["keyInvalid"].is_null());
+        assert!(app.has_own_key("claude") && !app.has_own_key("codex"));
 
         // The program rejected the key: the same run marks the program as failed.
         app.mark_auth_failed("claude");

@@ -109,6 +109,21 @@ left in the background keeps running. The first time an Orbi reaches into an app
 macOS asks whether OrbitBot may. If the connection fails, choose **Try again** or
 **Choose another way** to return to setup.
 
+#### A server without root sign-in
+
+**New server** signs in as `root`. Some providers, such as AWS and Oracle Cloud, only let in a user like `ubuntu`. Then:
+
+1. Open the app **Terminal** on your Mac and connect the way your provider describes, for example `ssh -i <key file> ubuntu@<server>`.
+2. Install OrbitBot there with the commands under [Install on a server](#install-on-a-server). They use `sudo` and build
+   the server from source, so this takes a good 20 minutes. OrbitBot does not change the firewall or the sign-in of the server this way.
+3. In the OrbitBot app choose **My server**, open **Advanced** and enter the user, for example `ubuntu`. Leave the password empty.
+
+Chats work this way. Control of your Mac and updates from the app need root: update such a server [on the server itself](#update).
+
+**Your SSH key has a passphrase or a file name of its own?** The app cannot ask for a passphrase. Load the key first, then connect
+in the app: enter `ssh-add <key file>` in Terminal and type the passphrase. After a restart of the Mac you do not need this again:
+the app has its own key on the server by then.
+
 #### Directly on this Mac
 
 What is different from a server or the VM:
@@ -253,6 +268,58 @@ only as root: if you connect with another user and cannot sign in as root, updat
 
 Existing sandboxes use the new image on their next run and keep their data. The daily update of the programs waits
 while an Orbi works or a handoff is open.
+
+## Move to another computer
+
+Let OrbitBot run in one place only: two copies would run the same routines twice. Delete the old one when the new one works.
+These steps are not tested on two real computers yet, so keep the old one until you have checked your chats.
+
+**A new Mac, the server stays.** The app's SSH key may be the only way in. On the old Mac, in Terminal:
+
+```sh
+cp "$HOME/Library/Application Support/OrbitBot/ssh/id_ed25519" ~/Desktop/orbitbot_ed25519
+```
+
+Bring that file to the new Mac, for example with AirDrop into Downloads, and put it in its place there:
+
+```sh
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+mv -n ~/Downloads/orbitbot_ed25519 ~/.ssh/ && chmod 600 ~/.ssh/orbitbot_ed25519
+```
+
+Install the app, choose **My server** and enter the address without a password. The app finds the key by itself. Then delete the
+copy on the desktop of the old Mac: whoever has this file gets into your server.
+
+**A new server.** Set it up with **New server** first. Then back up the old one and restore on the new one: [Deploy](deploy.md), step 6.
+
+**Directly on this Mac.** Quit OrbitBot on both Macs. Pack the folder on the old one:
+
+```sh
+tar -C ~ --exclude='*.sock' -czf ~/Desktop/orbitbot-mac.tgz .orbitbot-mac
+```
+
+Unpack it on the new Mac before you set up OrbitBot there, then choose **Directly on this Mac**. The archive holds your chats, sign-ins and
+keys: delete it afterwards. Use the same user name on both Macs. You may have to sign in to websites again.
+
+```sh
+tar -C ~ -xzf ~/Downloads/orbitbot-mac.tgz
+```
+
+**The VM on your Mac** (with a computer of their own). Leave OrbitBot open, so that the VM runs, and wait until no Orbi works.
+This also is the way to back up the VM:
+
+```sh
+export LIMA_HOME="$HOME/.orbitbot-lima"
+lima="$HOME/Library/Application Support/OrbitBot/lima-2.3.1/bin/limactl"
+umask 077
+"$lima" shell --workdir=/ orbitbot sudo systemctl stop orbitbotd.service
+"$lima" shell --workdir=/ orbitbot sudo tar -C /opt/orbitbot/data --exclude='./api/orbitbot.sock' -czf - . > ~/Desktop/orbitbot-data.tgz
+"$lima" shell --workdir=/ orbitbot sudo tar -C /etc/orbitbot -czf - . > ~/Desktop/orbitbot-config.tgz
+"$lima" shell --workdir=/ orbitbot sudo systemctl start orbitbotd.service
+```
+
+The two files hold your chats and keys. They also fit a server: that is the way from the Mac to a server of your own. Set that one up
+first, then restore both files as in [Deploy](deploy.md), step 6.
 
 ## Uninstall
 
