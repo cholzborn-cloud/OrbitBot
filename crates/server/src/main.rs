@@ -5862,14 +5862,17 @@ async fn orbi_plugin_run(
     // Nobody reads along in a background turn: a mail that names none of several mailboxes becomes
     // a card for the user, not only an error for the Orbi.
     let mut unnamed = false;
-    if message_risk && allowed && outbound::forced_draft(app.run_origin(&me).as_deref()) {
+    if message_risk
+        && (allowed || !mail_reply)
+        && outbound::forced_draft(app.run_origin(&me).as_deref())
+    {
         let (app, tool, named, risk) = (app.clone(), tool.clone(), account.clone(), risk.clone());
         let clear = tokio::task::spawn_blocking(move || {
             app.mailbox_is_clear(&tool, named.as_deref(), &risk)
         });
         unnamed =
             matches!(clear.await.map_err(internal)?, Err(error) if error.code == "mailbox_unclear");
-        allowed = !unnamed;
+        allowed = allowed && !unnamed;
     }
     if message_risk && !allowed {
         let draft = app.plugin_draft(&tool, &arguments, account.as_deref(), &risk);
