@@ -170,3 +170,10 @@ Points marked *measured* were tried on macOS 27.4 on Apple silicon. Points marke
 | Loading a browser ourselves | Hundreds of megabytes that need updates of their own; most Macs have Chrome |
 | Paying in the Orbi's browser | ADR 31 needs the pay container or a screen to take over; neither is here |
 | Mac commands without a wall around OrbitBot's data | One disguised read would give away the vault key |
+
+## Change for 0.5.15 (maintainer, 2026-12-27)
+
+A way out of the sandbox follows the approval mode. `ask` cards every one, as before. `auto` runs the ones on a known
+app without a card and asks the reviewer about `mac_escape:` ones; `all` asks nothing. Money, commands nobody can read,
+"Erst fragen" rules, deleting for good and publishing keep their cards as in [ADR 33](0033-approval-modes.md). The
+sandbox itself is unchanged: it opens only for the one command that passed the gate. This ends "no mode waives it".

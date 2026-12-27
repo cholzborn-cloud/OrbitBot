@@ -182,3 +182,15 @@ describe('the batch approval card', () => {
     expect([...document.querySelectorAll('details')].map(details => details.open)).toEqual([true, false]);
   });
 });
+
+describe('a batch item with the server sentence', () => {
+  it('is titled by it and still names the deleted files; the command is under Details', () => {
+    const said = { de: 'Toni möchte auf deinem Mac etwas endgültig löschen', en: 'Toni wants to delete something on your Mac for good' };
+    const detail = 'Teilaktionen:\nEndgültig löschen: [["~/alt.txt"]]';
+    document.body.innerHTML = batchCardHtml(card({ items: [item(1, 'loeschen', { sentence: said, text: 'Löscht endgültig: rm ~/alt.txt', detail })] }), createBatchState(), { name: 'Toni' });
+    const title = document.querySelector('.batch-card__text').textContent;
+    expect(title).toContain('Toni möchte auf deinem Mac etwas endgültig löschen');
+    expect(document.querySelector('.batch-card__texts').textContent).toContain('alt.txt');
+    expect(document.querySelector('.batch-card__code').textContent).toContain('rm ~/alt.txt');
+  });
+});

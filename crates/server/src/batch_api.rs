@@ -158,9 +158,11 @@ async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
         ))?;
         // The row names the real folder and counts for that one, like the call itself.
         let (risk, cwd) = Box::pin(mac_run_risk_in(app, &command, cwd.as_deref())).await?;
-        free = app.allowed_without_card(me, &risk, NO_QUOTE).is_some();
         let sent = app.sent_files(me, &risk, &command, None).await;
         let risk = sent.judged(risk, &command);
+        let apps = crate::app_rules::apps_in(&command);
+        let risk = app.named_app_risk(me, &apps, risk, &command, false);
+        free = app.allowed_without_card(me, &risk, NO_QUOTE).is_some();
         if !free && !sent.is_empty() && !approvals::sends_logins(&risk) {
             return Err(batch_error(n, &BatchError::Alone));
         }
@@ -188,6 +190,8 @@ async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
         let folder = cwd.as_deref().unwrap_or(&folder);
         let sent = app.sent_files(me, &risk, &command, Some(folder)).await;
         let risk = sent.judged(risk, &command);
+        let apps = crate::app_rules::apps_in(&command);
+        let risk = app.named_app_risk(me, &apps, risk, &command, false);
         content = format!("{input}{}", sent.for_review());
         why = why.or_else(|| approvals::shell_why(&input));
         let own = match &folders {

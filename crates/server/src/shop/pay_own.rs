@@ -27,6 +27,8 @@ use std::time::Duration;
 const WAIT_ROUNDS: usize = 25;
 /// How often it looks for the card form before it gives up: payment fields load late.
 const FORM_ROUNDS: usize = 12;
+/// How often a form without a code field is read again before it is filled without one.
+const LATE_ROUNDS: usize = 4;
 /// A page that left the form is looked at again: the bank's page often comes a moment later.
 const LEFT_ROUNDS: usize = 3;
 
@@ -412,7 +414,7 @@ fn find_form(
 ) -> Result<(Scan, Before), String> {
     let (mut opened, mut chosen) = (false, false);
     let mut last = Err("Der Browser des Orbis antwortet nicht.".to_string());
-    let mut dearer = 0;
+    let (mut dearer, mut without_cvc) = (0, 0);
     for round in 0..FORM_ROUNDS {
         if round > 0 {
             browser.wait();
@@ -447,8 +449,13 @@ fn find_form(
             Before::PriceChanged(_) => dearer + 1,
             _ => 0,
         };
-        // An amount may still be counting up while the page loads.
-        let sure = decision == Before::Fill || dearer >= 3;
+        // An amount may still be counting up while the page loads. The same holds for the code
+        // field in a frame of its own, which often arrives after number and date.
+        if decision == Before::Fill && !scan.has("cvc") {
+            without_cvc += 1;
+        }
+        let sure = (decision == Before::Fill && (scan.has("cvc") || without_cvc >= LATE_ROUNDS))
+            || dearer >= 3;
         last = Ok((scan, decision));
         if sure {
             break;
@@ -789,13 +796,15 @@ fn value_for(field: &Field, card: &CardValues, address: &Address) -> Option<(Str
         }
         "month" => Some((month, Want::Digits(vec![1, 2]))),
         "year" if field.format.as_deref() == Some("YYYY") => digits(long),
-        "year" => digits(short.to_string()),
-        "expiry" => digits(match field.format.as_deref() {
-            Some("MMYY") => format!("{month}{short}"),
-            Some("MMYYYY") => format!("{month}{long}"),
-            Some("MM/YYYY") => format!("{month}/{long}"),
-            Some("month") => format!("{long}-{month}"),
-            _ => format!("{month}/{short}"),
+        // A field may write the year out ("30" becomes "2030"); the other way round would be a
+        // cut-off value and counts as not taken.
+        "year" => Some((short.to_string(), Want::Digits(vec![2, 4]))),
+        "expiry" => Some(match field.format.as_deref() {
+            Some("MMYY") => (format!("{month}{short}"), Want::Digits(vec![4, 6])),
+            Some("MMYYYY") => (format!("{month}{long}"), Want::Digits(vec![6])),
+            Some("MM/YYYY") => (format!("{month}/{long}"), Want::Digits(vec![6])),
+            Some("month") => (format!("{long}-{month}"), Want::Digits(vec![6])),
+            _ => (format!("{month}/{short}"), Want::Digits(vec![4, 6])),
         }),
         "cvc" => digits(cvc.to_string()),
         "holder" => Some((holder.to_string(), Want::text(holder))),
@@ -1165,6 +1174,21 @@ mod tests {
         };
         assert_eq!(value("number", None), "4242424242424242");
         assert_eq!(value("number3", None), "4242");
+        // A field may write the expiry or the year out (4 or 6 digits, 2 or 4); never cut off.
+        let taken = |key: &str, format: Option<&str>| {
+            let field: Field = serde_json::from_value(json!({
+                "key": key, "path": [], "origin": "https://shop.example", "format": format
+            }))
+            .unwrap();
+            match value_for(&field, &card(), &address).unwrap().1 {
+                Want::Digits(counts) => counts,
+                _ => Vec::new(),
+            }
+        };
+        assert_eq!(taken("expiry", None), [4, 6]);
+        assert_eq!(taken("expiry", Some("MM/YYYY")), [6]);
+        assert_eq!(taken("year", None), [2, 4]);
+        assert_eq!(taken("year", Some("YYYY")), [4]);
         assert_eq!(value("expiry", None), "12/30");
         assert_eq!(value("expiry", Some("MMYY")), "1230");
         assert_eq!(value("expiry", Some("MMYYYY")), "122030");
@@ -1454,6 +1478,23 @@ mod tests {
             !all.contains("4242424242424242") && !all.contains("Test User"),
             "{all}"
         );
+    }
+
+    /// The code field sits in a frame that loads late: the form is read again until it is there.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_code_field_is_waited_for() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let order = approved_order(&app, &bot).await;
+        let mut early = checkout();
+        early.fields.retain(|field| field.key != "cvc");
+        let mut done = checkout();
+        done.url = format!("{SHOP}/confirm/A-1");
+        done.fields.clear();
+        let scans = vec![early.clone(), early, checkout(), checkout(), done];
+        let browser = drive(&app, &order, fake(&app, &bot, scans)).await;
+        assert_eq!(browser.clicks, 1);
+        assert!(browser.scans.len() == 1, "every scan was read");
     }
 
     #[tokio::test(flavor = "multi_thread")]

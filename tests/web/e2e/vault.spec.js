@@ -45,7 +45,8 @@ test('Tresor: the empty page offers each kind, and a kind opens its own form', a
   await page.locator('[data-vault-new="payment_card"]').click();
   await expect(page.locator('#vault')).toBeVisible();
   expect(await page.locator('#vaultKind').evaluate(element => element.value)).toBe('payment_card');
-  await expect(page.locator('#vaultFields [data-vf]')).toHaveCount(3);
+  await expect(page.locator('#vaultFields [data-vf]')).toHaveCount(4);
+  await expect(page.locator('#vaultFields')).toContainText('Prüfnummer, wird gespeichert (optional)');
   await expect(page.locator('#vaultName')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.locator('#vault')).toHaveCount(0);
@@ -115,7 +116,7 @@ test('Tresor: a card is checked like the pay card, shows scheme, last four digit
   await page.locator('#vaultName').fill(name);
   await page.locator('#vaultFields [data-vf="number"]').fill('4242 4242 4242 4241');
   await page.locator('#vaultFields [data-vf="expiry"]').fill('13/29');
-  await expect(page.locator('#vaultFields [data-vf="cvc"]')).toHaveCount(0);
+  await expect(page.locator('#vaultFields [data-vf="cvc"]')).toHaveCount(1); // optional (0.5.15)
   let posts = 0;
   page.on('request', req => { if (req.method() === 'POST' && req.url().endsWith('/api/secrets')) posts++; });
   await page.locator('#vaultSave').click();
@@ -127,6 +128,7 @@ test('Tresor: a card is checked like the pay card, shows scheme, last four digit
   await expect(page.locator('#vault [data-fld="number"]')).not.toHaveClass(/\berror\b/);
   await page.locator('#vaultFields [data-vf="holder"]').fill('Berta Beispiel');
   await page.locator('#vaultFields [data-vf="expiry"]').fill('08/29');
+  await page.locator('#vaultFields [data-vf="cvc"]').fill('987');
   // A slow server: the button waits, a double click sends once. The answer comes when the test has looked.
   let answer;
   const looked = new Promise(done => { answer = done; });
@@ -143,6 +145,8 @@ test('Tresor: a card is checked like the pay card, shows scheme, last four digit
   await expect(row(page, entry.id)).toContainText('Berta Beispiel');
   await expect(row(page, entry.id).locator('.vt-brand')).toHaveAttribute('aria-label', 'Visa');
   await expect(page.locator('#settingsContent')).not.toContainText('4242 4242');
+  // The saved code is never given back.
+  expect(await (await request.get(`/api/secrets/${entry.id}/form-values`)).text()).not.toContain('987');
 
   // Edit: holder and expiry filled in, number and security code empty and kept.
   await page.locator(`[data-vault-edit="${entry.id}"]`).click();

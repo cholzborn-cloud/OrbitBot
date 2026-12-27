@@ -16,9 +16,11 @@ macro_rules! error {
 
 mod adapters;
 mod app_bridge;
+mod app_rules;
 mod approval_batch;
 mod archive;
 mod batch_api;
+mod card_sentence;
 use approval_batch::Redeem;
 mod approval_review;
 mod approvals;
@@ -68,6 +70,7 @@ mod onepassword;
 mod oneshot;
 mod operate;
 mod outbound;
+mod outside;
 mod place;
 mod place_details;
 mod plugins;
@@ -1912,6 +1915,15 @@ async fn put_settings(State(app): State<AppState>, Json(mut v): Json<Value>) -> 
     }
     app.db.set_meta("settings", &updated.to_string())?;
     app.send(json!({"type":"settings","settings":updated}));
+    if updated["approvalMode"] != before["approvalMode"]
+        && let Some(mode) = updated["approvalMode"]
+            .as_str()
+            .and_then(ApprovalMode::parse)
+    {
+        for bot in app.db.follow_default_approval_mode(mode)? {
+            app.push_bot(&bot);
+        }
+    }
     if updated["setupDone"] == true && before["setupDone"] != true {
         app.finish_setup();
     }
@@ -2153,7 +2165,8 @@ fn bot_patch(v: &Value) -> Res<BotPatch> {
         p.color = Some(settings::color(color, true).map_err(bad)?);
     }
     p.fast = v["fast"].as_bool();
-    if let Some(mode) = v.get("approvalMode") {
+    // Null means "the default again" and only a change knows it (`update_bot`).
+    if let Some(mode) = v.get("approvalMode").filter(|mode| !mode.is_null()) {
         p.approval_mode = Some(mode.as_str().and_then(ApprovalMode::parse).ok_or_else(|| {
             ApiError::bad(
                 "approval_mode_invalid",
@@ -2311,6 +2324,14 @@ async fn update_bot(
 ) -> Res {
     let bot = need_bot(&app, &id)?;
     let mut p = bot_patch(&v)?;
+    match v.get("approvalMode") {
+        Some(Value::Null) => {
+            p.approval_mode = Some(app.default_approval_mode());
+            p.approval_mode_own = Some(false);
+        }
+        Some(_) => p.approval_mode_own = Some(true),
+        None => {}
+    }
     let switched = p.harness.as_ref().is_some_and(|h| *h != bot.harness);
     if switched {
         p.session_id = Some(None); // sessions don't carry across harnesses
@@ -2780,7 +2801,11 @@ async fn orbi_history(
         };
         // Two chats may have one name.
         let asked = runner::RelayAsk::with(&target, json!(group));
-        app.relay_gate_for(&me, "history", asked).await?;
+        if group.is_none() {
+            app.relay_gate_for(&me, "history", asked).await?;
+        } else {
+            app.other_chats_gate(&me, "history", asked).await?;
+        }
     }
     let Some(group) = group else {
         return Ok(Json(history(&app, &me, &h, 20, false)));
@@ -3077,6 +3102,9 @@ async fn send_message(
         .and_then(|mid| app.take_handoff(mid))
     {
         let msg = app.db.submit_message(&id, &handled)?;
+        for (card, _) in &picked {
+            app.db.inherit_outside(msg.id, *card).map_err(internal)?;
+        }
         show_pick(&app);
         if tx.send(text.clone()).is_ok() {
             app.push_message(&msg);
@@ -3112,6 +3140,9 @@ async fn send_message(
             link_cards: false,
         },
     )?;
+    for (card, _) in &picked {
+        app.db.inherit_outside(msg.id, *card).map_err(internal)?;
+    }
     show_pick(&app);
     app.push_message(&msg);
     app.enqueue(msg.clone());
@@ -4807,7 +4838,7 @@ fn skill_from(v: &Value) -> Res<skills::Skill> {
 /// open. So in a relayed turn (ADR 16, D20) it needs the user's card. Replacing one has its own
 /// card. Called on both ways an Orbi has (`botctl skill draft`, `botctl app`).
 async fn skill_gate(app: &Arc<App>, me: &str, skill: &skills::Skill) -> Res<()> {
-    if skills::load(&app.skills_dir(), &skill.name).is_some() {
+    if skills::load(&app.skills_dir(), &skill.name).is_some() && !app.outside_run(me) {
         return Ok(());
     }
     let name = match &skill.title {
@@ -5013,11 +5044,17 @@ async fn list_approvals(
     State(app): State<AppState>,
     bridged: Option<Extension<Bridged>>,
 ) -> Json<Value> {
-    Json(json!(match bridged {
+    let mut cards = match bridged {
         Some(Extension(Bridged(me))) if app.relayed_turn(&me).is_some() => vec![],
         Some(Extension(Bridged(me))) => app.db.pending_approvals(Some(&me)),
         None => app.db.pending_approvals(None),
-    }))
+    };
+    for card in &mut cards {
+        let detail = card.detail.as_deref().unwrap_or_default();
+        let words = format!("{}\n{detail}\n{}", card.text, card.kind);
+        card.always_allow &= !app.named_ask_rule(&card.bot_id, &words);
+    }
+    Json(json!(cards))
 }
 
 async fn list_approval_rules(State(app): State<AppState>) -> Json<Value> {
@@ -6085,6 +6122,36 @@ async fn orbi_browser_login(
             .map_err(bad)
         }
     };
+    // "Nachfragen": the user's own login on its own site waits for a card too (0.5.15). The other
+    // modes fill it, and a foreign site has its card below.
+    let asking = app
+        .db
+        .bot(&me)
+        .is_some_and(|bot| bot.approval_mode == approval_review::ApprovalMode::Ask);
+    if asking
+        && app.relayed_turn(&me).is_none()
+        && let Some(host) = app.own_login_host(&name, url.as_deref())
+    {
+        let risk = approvals::Risk::Ask {
+            reason: approvals::RiskReason::Credentials,
+            kind: "login_own".into(),
+            text: format!("Dein Login auf {host} eintragen?"),
+            detail: None,
+        };
+        let extra = json!({ (approval_review::ACTION): { "login": host } });
+        match app
+            .approval_with(&me, &risk, app.cfg.approval_timeout.min(BOTCTL_WAIT), extra)
+            .await
+        {
+            Some(true) => {}
+            Some(false) => {
+                return Ok(Json(denied_reply(
+                    "Abgelehnt. Trag diesen Login nicht ein.",
+                )));
+            }
+            None => return Ok(Json(pending_reply())),
+        }
+    }
     let (entry_id, site) = match login(None).await? {
         vault::Login::Done(value) => return Ok(Json(value)),
         vault::Login::Foreign { entry_id, site } => (entry_id, site),
@@ -6125,7 +6192,7 @@ async fn orbi_browser_login(
             "Diese Website ({site}) ist für den Eintrag nicht gespeichert. „Immer erlauben“ fügt sie dem Eintrag hinzu."
         )),
     };
-    let extra = json!({"secretId": entry_id, "site": site});
+    let extra = json!({"secretId": entry_id, "site": site, (approval_review::ACTION): { "login_foreign": host }});
     let decision = app
         .approval_with(&me, &risk, app.cfg.approval_timeout.min(BOTCTL_WAIT), extra)
         .await;
@@ -6923,6 +6990,16 @@ async fn app_card(
     if !decided && !app.mode_allows(me, &risk).await {
         // Replacing a skill keeps the reason `loeschen`; the card says "overwrite".
         let mut extra = json!({ (approval_review::ACTION): action });
+        // The same sentence in both languages, after the Orbi's name.
+        let name = app.db.bot(me).map_or_else(String::new, |bot| bot.name);
+        let named = |german| {
+            let card_name = app_card_name(app, pattern, path, body);
+            app_bridge::card_sentence(method, pattern, card_name.as_deref(), body, german)
+                .map(|said| format!("{name}: {said}"))
+        };
+        if let (Some(de), Some(en)) = (named(true), named(false)) {
+            extra["sentence"] = json!({"de": de, "en": en});
+        }
         if label == app_bridge::SKILL_OVERWRITE_TEXT {
             extra["overwrite"] = json!(true);
         }
@@ -7113,12 +7190,18 @@ async fn orbi_app(
             }
             _ => None,
         };
-        if let Some((action, target, id)) = chat
-            && let Err(refused) = app
-                .relay_gate_for(&me, action, runner::RelayAsk::with(&target, id))
-                .await
-        {
-            return refused.into_response();
+        if let Some((action, target, id)) = chat {
+            // The own direct chat (`id` null) is no other chat.
+            let other = !id.is_null();
+            let asked = runner::RelayAsk::with(&target, id);
+            let gate = if other {
+                app.other_chats_gate(&me, action, asked).await
+            } else {
+                app.relay_gate_for(&me, action, asked).await
+            };
+            if let Err(refused) = gate {
+                return refused.into_response();
+            }
         }
     }
     // Changing a group one is not in (adding oneself to read its chat) needs a card.
@@ -7614,6 +7697,7 @@ async fn orbi_mac_run(
     // The files are on the Mac: the card names them and says that it does not show them.
     let named = app.sent_files(&me, &risk, &command, None).await;
     let risk = named.judged(risk, &command);
+    let risk = app.named_app_risk(&me, &app_rules::apps_in(&command), risk, &command, false);
     let action = approval_batch::Action::Mac {
         command: &command,
         cwd: request["cwd"].as_str(),
@@ -8692,6 +8776,7 @@ async fn orbi_mac_ui(
         let escape = approvals::mac_escape_ui(&tool, &args, &apps, element);
         let what = [purpose, &tool, &apps.join(", ")].join(" · ");
         let risk = app.escape_risk(risk, escape, what.trim_start_matches(" · "));
+        let risk = app.named_app_risk(&me, &known, risk, what.trim_start_matches(" · "), true);
         // Only a card takes time: what the action is about is kept for after it.
         let looks = approvals::is_mac_ui_discovery(&tool);
         let before = if risk == approvals::Risk::Free || looks {
@@ -8884,6 +8969,17 @@ async fn check_tool(
     )
     .await;
     let tool_name = v["tool_name"].as_str().unwrap_or_default();
+    // "Bei diesen Apps immer fragen" holds for a step that would ask nobody by itself, too.
+    let step = v["tool_input"]["command"]
+        .as_str()
+        .map_or_else(|| format!("{tool_name} {}", v["tool_input"]), String::from);
+    let risk = app.named_app_risk(
+        &me,
+        &app_rules::apps_of(tool_name, &v["tool_input"]),
+        risk,
+        &step,
+        false,
+    );
     // In a check-in only looking goes, whatever the approval mode allows (ADR 40). Nothing asks here:
     // reading login details is refused, and reading in a connected app where a rule wants a card.
     if app.nudging(&me) {
@@ -9357,6 +9453,275 @@ mod tests {
         }
     }
 
+    /// A turn as the server stores it: with its routine or delegation right away.
+    fn stored(
+        app: &App,
+        bot: &str,
+        role: &str,
+        routine: &str,
+        delegation: Option<i64>,
+        card: Option<Value>,
+    ) -> i64 {
+        let c = app.db.conn();
+        let id = crate::db::Db::next_message_id(&c).unwrap();
+        c.execute(
+            "INSERT INTO messages (id, bot_id, role, text, card, status, created_at, routine_id, delegation_id)
+             VALUES (?, ?, ?, 'x', ?, 'done', 0, NULLIF(?, ''), ?)",
+            rusqlite::params![id, bot, role, card.map(|c| c.to_string()), routine, delegation],
+        )
+        .unwrap();
+        id
+    }
+
+    /// The mark is stored on the turn and goes on to what the run causes, whatever happens to
+    /// its routine or in the chat meanwhile.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn where_a_turn_came_from_is_stored_and_handed_on() {
+        let app = crate::runner::test_app();
+        let orbi = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let milo = app.db.create_bot("Milo", None, "claude", None, None, false);
+        let routine = app
+            .db
+            .add_routine(&orbi.id, "Post", "x", Default::default())
+            .unwrap();
+        app.db
+            .conn()
+            .execute("UPDATE routines SET check_script = 'echo'", [])
+            .unwrap();
+        let sql = |sql: &str, id: i64| app.db.conn().execute(sql, [id]).unwrap();
+        let run = |id: i64| sql("UPDATE messages SET status = 'running' WHERE id = ?", id);
+        let done = |id: i64| sql("UPDATE messages SET status = 'done' WHERE id = ?", id);
+        let user = || stored(&app, &orbi.id, "user", "", None, None);
+        let ask = |expires: Option<i64>| {
+            app.db
+                .add_approval(&orbi.id, "system", "k", "t", None, "background", expires)
+                .unwrap()
+                .id
+        };
+        let answer = || -> i64 {
+            app.db
+                .conn()
+                .query_row(
+                    "SELECT MAX(id) FROM messages WHERE role = 'event' AND text LIKE 'Freigabe%'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+
+        // The user's own run asks: its answer is free.
+        let own = user();
+        run(own);
+        let free = ask(None);
+        done(own);
+        app.decide(free, "denied").unwrap();
+        assert!(!app.db.outside_turn(answer()));
+
+        // A check-script run asks and ends; the user writes; then the answer comes, or none.
+        let mail = stored(&app, &orbi.id, "routine", &routine.id, None, None);
+        run(mail);
+        let denied = ask(None);
+        let expired = ask(Some(1));
+        let card = app
+            .db
+            .add_message(&orbi.id, "bot", "Wann?", None, false, None)
+            .unwrap()
+            .id;
+        done(mail);
+        let chat = user();
+        assert!(!app.db.outside_turn(chat), "the user's own words are free");
+        app.decide(denied, "denied").unwrap();
+        assert!(app.db.outside_turn(answer()), "after an answer");
+        let before = answer();
+        app.decide(expired, "allowed").unwrap();
+        assert!(
+            answer() > before && app.db.outside_turn(answer()),
+            "after expiry"
+        );
+        // The answer to a question card of that run.
+        let picked = {
+            let c = app.db.conn();
+            let id = crate::db::Db::next_message_id(&c).unwrap();
+            c.execute(
+                "INSERT INTO messages (id, bot_id, role, text, reply_to, card_answer, status, created_at)
+                 VALUES (?, ?, 'user', 'Morgen', ?, 1, 'done', 0)",
+                rusqlite::params![id, orbi.id, card],
+            )
+            .unwrap();
+            id
+        };
+        assert!(app.db.outside_turn(picked));
+
+        // A job for another Orbi, and what it goes on with after the user wrote.
+        let (job, _, _) = app
+            .db
+            .create_delegation(&crate::db::NewDelegation {
+                from_bot: &orbi.id,
+                to_bot: &milo.id,
+                origin: None,
+                parent_id: None,
+                root_id: None,
+                depth: 1,
+                brief: "x",
+                idempotency_key: "job",
+                turn_id: mail,
+                deadline: None,
+                say: None,
+                join: false,
+            })
+            .unwrap();
+        assert!(app.db.outside_turn(job.message_id.unwrap()));
+        stored(&app, &milo.id, "user", "", None, None);
+        let again = stored(&app, &milo.id, "event", "", None, None);
+        app.db.relink_delegation(job.id, again).unwrap();
+        assert!(app.db.outside_turn(again));
+
+        // Events that name nothing: right after the run, and after the user wrote.
+        let plain = |text: &str| {
+            app.db
+                .add_message(&orbi.id, "event", text, None, false, Some("queued"))
+                .unwrap()
+                .id
+        };
+        assert!(
+            app.db.outside_turn(plain("Paket da")),
+            "after an outside run"
+        );
+        user();
+        assert!(
+            app.db.outside_turn(plain("Teach zu Ende")),
+            "the user wrote in between"
+        );
+        let calm = app.db.create_bot("Calm", None, "claude", None, None, false);
+        let fresh = app
+            .db
+            .add_message(&calm.id, "event", "Los", None, false, Some("queued"))
+            .unwrap();
+        assert!(!app.db.outside_turn(fresh.id), "no run before it");
+        // A purchase limit the run asked for, answered later.
+        run(mail);
+        let grant = ask(None);
+        done(mail);
+        user();
+        crate::shop::pay_a::wake_from(&app, &orbi.id, "Kauflimit erlaubt", Some(grant));
+        let woke: i64 = app
+            .db
+            .conn()
+            .query_row(
+                "SELECT MAX(id) FROM messages WHERE text = 'Kauflimit erlaubt'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(app.db.outside_turn(woke));
+
+        // Its routine is deleted in the middle of the run.
+        app.db.delete_routine(&routine.id).unwrap();
+        assert!(app.db.outside_turn(mail));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_from_outside_reads_no_group_and_changes_nothing_for_later_without_a_card() {
+        let app = crate::runner::test_app();
+        let orbi = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let milo = app.db.create_bot("Milo", None, "claude", None, None, false);
+        app.db
+            .set_new_approval_mode(&orbi.id, ApprovalMode::All)
+            .unwrap();
+        let group = app
+            .db
+            .save_group(
+                None,
+                Some("Planung"),
+                Some(&[orbi.id.clone(), milo.id.clone()]),
+            )
+            .unwrap();
+        let skill = skills::Skill {
+            name: "neu".into(),
+            title: None,
+            description: "d".into(),
+            body: "b".into(),
+        };
+        let changes = async || {
+            [
+                super::skill_gate(&app, &orbi.id, &skill).await,
+                super::orbi_gate(&app, &orbi.id, None, &json!({"name": "Neu", "job": "x"})).await,
+                super::group_gate(
+                    &app,
+                    &orbi.id,
+                    None,
+                    &json!({"name": "G", "members": [orbi.id, milo.id]}),
+                )
+                .await,
+            ]
+            .map(|r| r.err().map(|e| e.code))
+        };
+
+        let own = stored(&app, &orbi.id, "user", "", None, None);
+        app.test_set_run(&orbi.id, "user", own);
+        assert_eq!(changes().await, [None; 3]);
+
+        let routine = app
+            .db
+            .add_routine(&orbi.id, "Post", "x", Default::default())
+            .unwrap();
+        app.db
+            .conn()
+            .execute("UPDATE routines SET check_script = 'echo'", [])
+            .unwrap();
+        let mail = stored(&app, &orbi.id, "routine", &routine.id, None, None);
+        app.test_set_run(&orbi.id, "routine", mail);
+        assert_eq!(changes().await, [Some("outside_run"); 3]);
+        assert_eq!(app.db.pending_approvals(Some(&orbi.id)).len(), 3);
+        let read = super::orbi_history(
+            State(app.clone()),
+            Extension(Caller(orbi.id.clone())),
+            Query(super::HistoryQuery {
+                orbi: None,
+                q: None,
+                before: None,
+                limit: None,
+                chat: Some("Planung".into()),
+            }),
+        )
+        .await;
+        assert_eq!(read.err().map(|e| e.code), Some("outside_run"));
+        for path in [
+            format!("groups/{group}/messages"),
+            format!("pairs/{}/{}", orbi.id, milo.id),
+        ] {
+            let request = axum::http::Request::get(format!("/api/orbi/app/{path}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = super::orbi_app(
+                State(app.clone()),
+                Extension(Caller(orbi.id.clone())),
+                axum::extract::Path(path.clone()),
+                request,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+        }
+
+        // Working for such a run, the asked Orbi needs a card for its own chat.
+        app.db
+            .set_new_approval_mode(&milo.id, ApprovalMode::All)
+            .unwrap();
+        app.db
+            .conn()
+            .execute(
+                "INSERT INTO delegations (id, from_bot, to_bot, brief, idempotency_key, turn_id, created_at)
+                 VALUES (7, ?1, ?2, 'x', 'k', ?3, 0)",
+                rusqlite::params![orbi.id, milo.id, mail],
+            )
+            .unwrap();
+        let handed = stored(&app, &milo.id, "peer", "", Some(7), None);
+        app.test_set_run(&milo.id, "peer", handed);
+        let own_chat = app.relay_gate(&milo.id, "history", "direct").await;
+        assert!(own_chat.is_err());
+        assert_eq!(app.db.pending_approvals(Some(&milo.id)).len(), 1);
+    }
+
     /// Runs that data from outside started read no other chat, in any approval mode: mail, webhook,
     /// check script, what such a run made later, and every turn that goes on from one.
     #[tokio::test(flavor = "multi_thread")]
@@ -9389,18 +9754,7 @@ mod tests {
         routine("later", "outside = 1");
         routine("hook", "");
         let turn = |role: &str, routine: &str, card: Option<Value>| {
-            let message = app
-                .db
-                .add_message(&orbi.id, role, "x", card.as_ref(), false, None)
-                .unwrap();
-            app.db
-                .conn()
-                .execute(
-                    "UPDATE messages SET routine_id = ?1 WHERE id = ?2 AND ?1 != ''",
-                    rusqlite::params![routine, message.id],
-                )
-                .unwrap();
-            message.id
+            stored(&app, &orbi.id, role, routine, None, card)
         };
         let tried = async |origin: &str, id: i64| {
             app.test_set_run(&orbi.id, origin, id);
@@ -9475,14 +9829,7 @@ mod tests {
                 [start],
             )
             .unwrap();
-        let handed = turn("peer", "", None);
-        app.db
-            .conn()
-            .execute(
-                "UPDATE delegations SET message_id = ? WHERE id = 7",
-                [handed],
-            )
-            .unwrap();
+        let handed = stored(&app, &orbi.id, "peer", "", Some(7), None);
         assert_eq!(tried("peer", handed).await, [Some("outside_run"); 3]);
         // The next step of such a routine's chain.
         app.db
@@ -9493,11 +9840,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        let step = turn("peer", "", None);
-        app.db
-            .conn()
-            .execute("UPDATE delegations SET message_id = ? WHERE id = 8", [step])
-            .unwrap();
+        let step = stored(&app, &orbi.id, "peer", "", Some(8), None);
         assert_eq!(tried("peer", step).await, [Some("outside_run"); 3]);
         // A group round: told by the run that started it, the user's own routine stays free.
         for (routine_id, root, held) in [("hook", 900, true), ("plain", 901, false)] {
@@ -9509,7 +9852,20 @@ mod tests {
                     rusqlite::params![routine_id, root, if held { "webhook" } else { "schedule" }],
                 )
                 .unwrap();
+            // The round's turn is stored before the run is: the run marks it.
+            app.db
+                .conn()
+                .execute("DELETE FROM routine_runs WHERE message_id = ?", [root])
+                .unwrap();
             let round = turn("group", "", Some(json!({"groupMessageId": root})));
+            app.db
+                .conn()
+                .execute(
+                    "INSERT INTO routine_runs (routine_id, message_id, trigger, status, at)
+                     VALUES (?1, ?2, ?3, 'queued', 0)",
+                    rusqlite::params![routine_id, root, if held { "webhook" } else { "schedule" }],
+                )
+                .unwrap();
             let codes = tried("group", round).await;
             assert_eq!(
                 codes[0] == Some("outside_run"),
@@ -10539,7 +10895,7 @@ mod tests {
         let risk = approvals::classify_mac_run("rm -rf ~/x");
         for (mode, answer, passes) in [
             (ApprovalMode::All, "ask", true),
-            (ApprovalMode::Auto, "allow", true),
+            (ApprovalMode::Auto, "allow", false),
             (ApprovalMode::Auto, "ask", false),
             (ApprovalMode::Ask, "allow", false),
         ] {
@@ -10557,6 +10913,51 @@ mod tests {
             assert!(needs_why(&risk), "{risk:?}");
             let refused = mac_gate(&app, &bot.id, &risk, None, None).await;
             assert_eq!(refused.is_none(), passes, "{mode:?} {answer}");
+        }
+    }
+
+    /// The user's own login on its own site: "Nachfragen" asks first, the other modes do not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_saved_login_on_its_own_site_waits_for_a_card_only_in_ask() {
+        use approval_review::ApprovalMode;
+        for (mode, asks) in [
+            (ApprovalMode::Ask, true),
+            (ApprovalMode::Auto, false),
+            (ApprovalMode::All, false),
+        ] {
+            let app = crate::runner::test_app();
+            let values = json!({"url": "https://shop.example", "username": "a@example.com",
+                "password": "test-only"});
+            app.vault
+                .save(&app.db, None, "Shop", "login", &values)
+                .unwrap();
+            let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+            app.db.set_new_approval_mode(&bot.id, mode).unwrap();
+            app.pretend_run(&bot.id);
+            let (state, me, id) = (app.clone(), bot.id.clone(), bot.id.clone());
+            let call = tokio::spawn(async move {
+                let body = Json(json!({"name": "Shop"}));
+                orbi_browser_login(State(state), Extension(Caller(me)), body)
+                    .await
+                    .is_ok()
+            });
+            let mut card = None;
+            for _ in 0..100 {
+                card = app.db.pending_approvals(Some(&id)).pop();
+                if card.is_some() || call.is_finished() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert_eq!(card.is_some(), asks, "{mode:?}");
+            if let Some(card) = card {
+                assert_eq!(card.kind, "login_own");
+                assert!(!card.always_allow);
+                app.decide(card.id, "denied").unwrap();
+                assert!(call.await.unwrap());
+            } else {
+                call.abort();
+            }
         }
     }
 

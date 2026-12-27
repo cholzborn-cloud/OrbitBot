@@ -276,7 +276,7 @@ const orbitForms = (() => {
     const take = (key, e, format) => { used.add(e); mark(e, key); fields.push({ key, format: format || null, select: e.localName === 'select', empty: !String(e.value || '').trim() }); };
     const has = key => fields.some(f => f.key === key);
     // A number in four fields: four neighbours of four characters.
-    const fours = inputs.filter(e => e.maxLength === 4 && isText(e) && !/cvc|cvv|prüf|jahr|year|plz|zip/.test(words(e)));
+    const fours = inputs.filter(e => e.maxLength === 4 && isText(e) && !/cvc|cvv|prüf|jahr|year|plz|zip|exp|ablauf|gültig|valid|mm ?[/.-]|monat|month/.test(words(e)));
     const group = fours.length === 4 && /kart|card|cc/.test(fours.map(words).join(' ') + textOf(scopeOf(fours[0])).toLowerCase()) ? fours : [];
     group.forEach((e, i) => take(`number${i}`, e));
     for (const pass of [0, 1]) {
@@ -284,7 +284,7 @@ const orbitForms = (() => {
         if (has(key) || (key === 'number' && group.length)) continue;
         if (key === 'expiry' && has('month') && has('year')) continue;
         const hit = inputs.find(e => !used.has(e) && (pass === 0 ? auto(e).some(a => names.includes(a)) : re.test(words(e)) && !(['month', 'year'].includes(key) && e.localName !== 'select' && BOTH.test(words(e)))));
-        if (hit && !(hit.localName === 'select' && !['month', 'year'].includes(key))) take(key, hit, key === 'expiry' ? expiryForm(hit) : key === 'year' && hit.maxLength === 4 ? 'YYYY' : null);
+        if (hit && !(hit.localName === 'select' && !['month', 'year'].includes(key))) take(key, hit, key === 'expiry' ? expiryForm(hit) : key === 'year' && (hit.maxLength === 4 || /\b(jjjj|yyyy)\b/i.test(hit.getAttribute('placeholder') || '')) ? 'YYYY' : null);
       }
     }
     // Lists and short fields without a telling name: "Januar … Dezember", "2026 … 2036", "MM", "JJ".

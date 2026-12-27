@@ -172,7 +172,7 @@ Codes the web app and the Mac app map to German sentences:
 | `GET /api/harnesses/:name/models?botId=<id>` | Optional Orbi selects its harness login | `{harness, models:[{id,label,efforts,aliases?}], fast, error?}` |
 | `GET /api/bots` | | `[Bot]` |
 | `POST /api/bots` | `{name, job?, harness?, model?, effort?, primary?, confirm?, approvalMode?}` | `201` Bot and a `[first run]` wake (held until setup is done, see `setupDone`); without `approvalMode` it copies the setting |
-| `PATCH /api/bots/:id` | Any of `name, job, harness, model, effort, fast, primary, approvalMode`; optional `version`, transfer `confirm:true` | Bot; `409` for stale version, a name in use or unconfirmed role transfer; `400 approval_mode_invalid`. Another `harness` or `model` ends a usage-limit hold at once |
+| `PATCH /api/bots/:id` | Any of `name, job, harness, model, effort, fast, primary, approvalMode` (`approvalMode` sets `approvalModeOwn`; `null` takes the Orbi back to the default); optional `version`, transfer `confirm:true` | Bot; `409` for stale version, a name in use or unconfirmed role transfer; `400 approval_mode_invalid`. Another `harness` or `model` ends a usage-limit hold at once |
 | `DELETE /api/bots/:id` | | `{ok}`; any Orbi, including the primary, may be deleted. What the user sent to a group that stays goes to its next member (`botId` of the attachment); when the disk has no room for that, nothing is deleted (`500`). The memory summary goes with it (see `GET /api/memory/summary`) |
 
 `can` is `{liveScreen, teach, pay, speech, commandServers, browser}` ([ADR 38](adr/0038-straight-on-the-mac.md)). It says what
@@ -203,12 +203,12 @@ nothing of this applies.
 - **Token of a run**: `ORBITBOT_TOKEN_FILE` names a file in the Orbi's own folder (`run/<random>.token`, mode 0600). It is
   removed after the run, and at the next start after a crash.
 - **Ways out of the sandbox**: the Mac app runs `POST /api/orbi/mac/run` and `push` in a sandbox that starts no other program,
-  sends no script to one and changes no file that runs later. What needs more gets a card that says so, in every approval mode:
+  sends no script to one and changes no file that runs later. What needs more gets a card in `ask`; `auto` and `all` decide as [ADR 38](adr/0038-straight-on-the-mac.md) says:
   - `mac_escape:<reason>`, the strict card: `osascript`, `automator`, `shortcuts` and `open` with a target nobody can judge
     from the text (a script, a document, a folder, a variable), start items, timers and login items
     (`~/Library/LaunchAgents`, `launchctl`, `crontab`, `at`), files a new Terminal window runs (`.zshrc` and its like, `~/.ssh`),
     an open terminal (`tmux send-keys`, `ssh localhost`), and windows of the Terminal, the Finder, Shortcuts, Automator,
-    Spotlight, System Settings or a code editor. No rule, no earlier card and no words of the user waive it, `alwaysAllow`
+    Spotlight, System Settings or a code editor. No rule, no earlier card and no words of the user waive it (only the mode), `alwaysAllow`
     is false, and it is asked alone (never on a batch card).
   - `mac_app:<name>:<reason>`, a normal card: a plain `osascript` whose only targets are known apps without a way to run
     code (Notes, Calendar, Reminders, Mail, Music and the like), `open` with a web address, or a document in a named
@@ -225,12 +225,15 @@ nothing of this applies.
   every program of the user could read. With `ORBITBOT_EXIT_WITH_STDIN=1` it ends its runs, the programs of the Orbis and
   itself when its standard input ends, so it never outlives the Mac app.
 
+Every Bot carries `approvalModeOwn` (read only): `true` when the user chose its mode by hand (`PATCH`), or a new Orbi got another mode than the default or was made by such an Orbi. A change of the default leaves it alone.
+
 Every Bot carries `approvalMode`: `ask` (every risky action makes a card, all nine reasons),
-`auto` (what would make a card goes to a small reviewer model first; it asks only when the
-action is clearly harmful and clearly unwanted, and also when it takes over 12 seconds, fails
-or answers anything unreadable) or `all` (no card, no reviewer). Money, `order:` and `grant:`
-cards, "Erst fragen" rules, commands the server cannot read (`bash:unklar`, `mac_run:unklar`) and
-[ways out of the sandbox](#straight-on-the-mac) on a Mac (`mac_escape:`) get the card in every mode. An Orbi created by another Orbi gets the stricter of its creator's
+`auto` (everyday work runs; deleting for good, publishing, money and logins that leave the computer make a card; a small
+reviewer model looks at messages, ways out of the sandbox and relayed work and refuses only what is clearly harmful and
+unwanted, and the card also comes when it takes over 12 seconds, fails or answers anything unreadable, see
+[ADR 33](adr/0033-approval-modes.md)) or `all` (no card, no reviewer). Money, `order:` and `grant:`
+cards, "Erst fragen" rules and commands the server cannot read (`bash:unklar`, `mac_run:unklar`) get the card in every
+mode; [ways out of the sandbox](#straight-on-the-mac) on a Mac (`mac_escape:`) only in `ask`. An Orbi created by another Orbi gets the stricter of its creator's
 mode and the setting. A change is a profile change (the
 `version` goes up, a `bot` event follows) and only the user makes it: `POST /api/orbi/bots`,
 `PATCH /api/orbi/bots/:id` and `botctl app` answer `403 app_forbidden` to any body naming
@@ -522,7 +525,7 @@ Accounts are `{id,status,alias,wordId,statusReason,createdAt}`; tokens never lea
 | `POST /api/secure-forms/:id` | `{values}` | Updated card with `status:"saved"` and `entryId`; no values enter chat history. A form from a purchase carries `shop`, `prefillId` (an address the app fills in from `form-values`) and `wake:{idemKey}`: after saving, an address becomes the default address (meta `vault.defaultAddress`) and the Orbi is woken with an `[event]` to order again with the same `idemKey` |
 
 Kinds are `login` (`url,username,password,totp`), `api_key` (`value`),
-`payment_card` (only `number,holder,expiry`, including saves from the [pay card](#cart-and-orders)),
+`payment_card` (`number,holder,expiry` and an optional `cvc`, 3 or 4 digits, encrypted; `null` removes it; including saves from the [pay card](#cart-and-orders)),
 `address` (`name,street,zip,city,country,phone,email`, all visible and readable by the Orbi, ADR 31 D4) and `note` (`value`). A **Secret** is only
 `{id,name,kind,updatedAt}`. `ORBITBOT_VAULT_KEY` accepts 32 bytes as hex/base64; otherwise
 `DATA_DIR/vault.key` is generated with mode 0600. Back up that key with the data directory.
@@ -533,7 +536,7 @@ the program keys; `run`, `totp` and `browser-login` refuse these with `400`);
 `POST /api/orbi/secrets/run` `{name,env,command:[argv]}` injects the value into that
 subprocess on the Orbi's computer and masks output; `POST /api/orbi/secrets/totp` `{name}`
 returns only the current six-digit code; `POST /api/orbi/secrets/browser-login`
-`{name,url?,fields?}` signs in: it fills the user name and password, submits, goes through two-step pages and answers `{status,message}` (`done`, `needs_code`, `needs_user` for captcha or passkey, `no_form` when the page shows no login form, `failed`, or `form`); the `message` is German text for the Orbi. A missing entry creates a `secureForm` card for the user with `fields:["username","password"]` (`fields:["totp"]` adds `totp`) and the read-only `site` (`https://host` of `url`, shown before the user types); saving binds `site` as the entry's website. A sign-in host reached only by https redirects of opening that website is added to the entry's allowed sites; any other host is foreign and asks with a login approval card. An entry without a website asks the same card once for `url`'s site and keeps it after the user allows it. Exit code of `botctl browser login`: 0 only for `done`. A login card wakes the Orbi with an `[event]` once saved (api_key forms too).
+`{name,url?,fields?}` signs in (an Orbi in `ask` gets a login approval card first, also on the saved site, without "Immer erlauben"; `auto` and `all` fill the saved site without one): it fills the user name and password, submits, goes through two-step pages and answers `{status,message}` (`done`, `needs_code`, `needs_user` for captcha or passkey, `no_form` when the page shows no login form, `failed`, or `form`); the `message` is German text for the Orbi. A missing entry creates a `secureForm` card for the user with `fields:["username","password"]` (`fields:["totp"]` adds `totp`) and the read-only `site` (`https://host` of `url`, shown before the user types); saving binds `site` as the entry's website. A sign-in host reached only by https redirects of opening that website is added to the entry's allowed sites; any other host is foreign and asks with a login approval card. An entry without a website asks the same card once for `url`'s site and keeps it after the user allows it. Exit code of `botctl browser login`: 0 only for `done`. A login card wakes the Orbi with an `[event]` once saved (api_key forms too).
 The corresponding commands are `botctl secret list`, `secret run NAME --env VAR -- CMD`,
 `secret totp NAME` and `browser login NAME [--url URL]` (a URL outside the saved website and the entry's `sites`, also one reached by a redirect, opens an approval card; only a redirect of exactly the saved address itself is taken as the site's sign-on host, not one of another address given with `--url`; "Immer erlauben" adds the site).
 
@@ -607,7 +610,7 @@ Parakeet runtime and its VPS language check are documented in [Deploy](deploy.md
 
 | Method and path | Body | Response |
 | --- | --- | --- |
-| `GET /api/approvals` | | Pending `[Approval]` of all Orbis. Through `botctl app` only the cards of the calling Orbi's own chat, and none in a relayed turn |
+| `GET /api/approvals` | | Pending `[Approval]` of all Orbis; each says in `chatType` (`bot` or `group`) and `chatId` which chat shows its card (work in a group: the group). Through `botctl app` only the cards of the calling Orbi's own chat, and none in a relayed turn |
 | `POST /api/approvals/:id` | `{decision:"allow"\|"deny"}`; a batch card (`kind:"batch"`) takes `{decision:"allow",items:[n],answers?:[{question:i,option\|options\|text\|confirm\|skip}]}` or `{decision:"deny"}` | Approval; `409` after a final decision; `400 batch_items_required` for a batch `allow` without `items`, `400 batch_item_unknown` for a number that is not on the card |
 | `GET /api/approval-rules` | | `[ApprovalRule]` |
 | `POST /api/approval-rules` | `{reason,mode:"allow"\|"ask",botId?,contains?}` | `201` ApprovalRule (an identical rule, same reason, mode, Orbi and `contains` with case ignored, is not added twice: the existing one comes back); `400 allow_rule_not_possible` for an `allow` rule with reason `geld`, `loeschen`, `nachricht`, `veroeffentlichen` or `system` |
@@ -621,7 +624,7 @@ requests survive a new message and expire after 15 minutes. “Ask” wins over 
 user's name (`nachricht`), publishing (`veroeffentlichen`) and account or security settings
 (`system`) are always asked, ask rules stay possible for them, and an old allow rule for them is
 deleted by a one-time migration and ignored at runtime. Approvals and approval cards carry
-`alwaysAllow`, which tells the client whether to offer “Immer erlauben”. An allowed card covers later
+`sentence` (`{de,en}`: what happens, as a sentence read off the checked action, never the Orbi's words; batch items carry it too), `command` (the masked command, shown under "Details") and `alwaysAllow`, which tells the client whether to offer “Immer erlauben”. An allowed card covers later
 actions for the same reason within a user request, except money, `mac_ui:` and `mac_escape:` actions
 ([ADR 16](adr/0016-one-approval-per-request.md)). Chat text never approves spending. Submitting
 the [pay card](#cart-and-orders) approves one purchase and its amount. Eligible scheduled routines
@@ -807,7 +810,7 @@ token's Orbi.
 | `POST /mission/steps/:position` `{action:"start"\|"done"\|"fail"\|"skip", proof?:{kind,value}, reason?}` | `botctl step start\|done\|fail\|skip N`; `proof` only with `done` (kinds `file url text command screenshot`; the server alone sets `delegation` and `user_confirmed`), `reason` is required for `fail` and `skip`. `botctl step done --file|--screenshot` checks the local path first (it exists, is a file, is not empty) and sends nothing otherwise. `{mission, step, text}` |
 | `POST /mission/finish` `{outcome?:"done"\|"failed"\|"cancelled", reason?}` | `botctl finish [--failed "<reason>" \| --cancel "<reason>"]`; `done` only passes when every step has its proof, else `409 mission_open` lists what is missing. `{mission, text}` |
 | `GET /history?before=&limit=&q=&chat=&orbi=` | `botctl history [--search TEXT] [--before ID] [--limit N] [--chat direct\|GROUP] [--orbi NAME]`; default is the chat of the turn, `404` for a group the Orbi is not in. `orbi` (name or id) reads that Orbi's direct chat (one user, [ADR 24](adr/0024-orbis-use-the-app.md)); the gates of `find` below apply, an unknown name is `404`. In a group turn `task/note` stays empty |
-| `GET /find?q=&limit=1..30` | `botctl find "<words>" [--limit N]`: searches orders (with their pictures), result cards and messages of all direct chats and groups, the names of files sent in them and the work logs of every Orbi. `{hits:[{kind,orbi,group,at,text,pictures:[attachment id],links:[picture URL],message}]}`, best first: orders weigh more than messages, then with a picture, then newest; default 8. Short and filler words only count when there is nothing else. The running turn of the caller is left out; what "Chat leeren" removed is not found, orders stay. Vault values are masked; memory files and the vault are not searched. An empty `q` is `400 query_invalid`. **Gates** (also `find/copy` and `history?orbi=`): a check-in is refused (`nudge_only_reads`); a run that mail, a webhook or a check script started, a routine such a run made or changed (also over the app bridge, until the user writes a new instruction) and every turn that goes on from one is refused in every approval mode (`403 outside_run`); a relayed turn needs the user's card |
+| `GET /find?q=&limit=1..30` | `botctl find "<words>" [--limit N]`: searches orders (with their pictures), result cards and messages of all direct chats and groups, the names of files sent in them and the work logs of every Orbi. `{hits:[{kind,orbi,group,at,text,pictures:[attachment id],links:[picture URL],message}]}`, best first: orders weigh more than messages, then with a picture, then newest; default 8. Short and filler words only count when there is nothing else. The running turn of the caller is left out; what "Chat leeren" removed is not found, orders stay. Vault values are masked; memory files and the vault are not searched. An empty `q` is `400 query_invalid`. **Gates** (also `find/copy` and `history?orbi=`): a check-in is refused (`nudge_only_reads`); a run that mail, a webhook or a check script started, a routine such a run made or changed (also over the app bridge, until the user writes a new instruction) and every turn that goes on from one is refused in every approval mode (`403 outside_run`); a relayed turn needs the user's card. **Outside runs:** the mark is stored on the turn when it starts and goes on to everything it causes (approval answers and expiry, question and connect cards, jobs for other Orbis, group rounds, routines, order events, continuations after a limit or restart), also after its routine is deleted. Such a run also reads no other group or pair (`history --chat`, `/groups/{id}/messages`, `/pairs/…`, group missions; only the group of the run itself), and new skills, Orbi and group changes, and the asked Orbi's own chat need a card in every approval mode |
 | `POST /find/copy` `{attachment}` | `botctl find show ID ["sentence"]`: copies another Orbi's file into the caller's files and returns the Attachment (then `say` shows it). Same gates as `find`; a folder or an unknown id is refused |
 | `GET /log?limit=` | `botctl log [--limit N]` |
 | `POST /ask` `{to,text,new?,step?,say?,wait?}` | `botctl ask`; `Delegation` plus `message` (the text botctl prints). Waits up to `ASK_WAIT_SECS` (default 90, at most 110) only while the other Orbi is free; `wait: false` (`botctl ask --no-wait`) never waits, so an Orbi can ask several Orbis at the same time; a busy Orbi, a loop in the chain or a longer job returns the open delegation at once and the answer comes later as one `[task done]` turn. The same call in the same turn returns the same delegation. Without `new: true`, an ask while the same Orbi still works on an open delegation of the caller's task joins that one at once without waiting (`joined: true`, the message names it; the answer still arrives only once); `botctl ask --new` sets `new` for a genuinely different job. `say` is one sentence for the user's handoff line (cut to 200 characters, secrets masked); it is no part of the idempotency key, and a joined ask keeps the sentence of the first. `409 delegation_limit` past the chain limits `step` (a number from 1) ties the delegation to that step of the chat's open mission and appends the answer format to the text; without it the server picks the one fitting step of a plan mission, or links a plain ask quietly to step 1 of a minimal mission (no answer format, same text and join as before; step 6 phase 2) |
@@ -962,7 +965,7 @@ are appended to every Orbi's system prompt as the last section, so on a contradi
 user's words win. Changing them sends an `instructions` event.
 
 - **Settings**: `{name,occupation,language,replyLength,theme,accent,reduceMotion,sound,
-  defaultHarness,approvalMode,notifications,pins,archived,orbiCategories,sidebar,brain,dictationOn,setupDone}`. `dictationOn` (`server`, `mac` or `null`: not chosen yet) says where the chat recognises dictation; with `mac` a recording is never sent to the server. `approvalMode` (`ask`, `auto` or `all`, default `auto`) is what a new Orbi copies; changing it leaves existing Orbis alone. `language` is `de` or `en` (the app language: Orbis reply in the language of the user's latest message and fall back to it only when that is unclear); `replyLength` is `short`,
+  defaultHarness,approvalMode,notifications,pins,archived,orbiCategories,sidebar,brain,memoryCare,dictationOn,setupDone}`. `dictationOn` (`server`, `mac` or `null`: not chosen yet) says where the chat recognises dictation; with `mac` a recording is never sent to the server. `memoryCare` (default `true`) is the nightly upkeep of `MEMORY.md` and `USER.md` (ADR 41). `approvalMode` (`ask`, `auto` or `all`, default `auto`) is what a new Orbi copies; changing it moves every Orbi whose `approvalModeOwn` is `false` (each is pushed again). `language` is `de` or `en` (the app language: Orbis reply in the language of the user's latest message and fall back to it only when that is unclear); `replyLength` is `short`,
   `medium` or `long`; `theme` is `system`, `dark` or `light`; `accent` is `#rrggbb`;
   `reduceMotion` is `system`, `on` or `off`. `defaultHarness` is the program new Orbis start
   with (`claude`, `codex`, `cursor`, `antigravity`) or `null` for the server default;
@@ -1230,16 +1233,15 @@ User routes (app and `botctl app`):
   order; "Gerade nicht" ends the order as `cancelled`. A restart leaves the order `paying`; after 30 minutes without an
   answer it is `unknown`. Without `self:true`, or with `card` or `savedCard`: `mac_pay_yourself` (409), nothing changes.
   On every other computer `self` means nothing.
-- `POST /api/orders/{id}/pay` `{totalCents, card:{number?, expiry?, cvc, holder?}, savedCard?, save?}`: the user
+- `POST /api/orders/{id}/pay` `{totalCents, card:{number?, expiry?, cvc?, holder?}, savedCard?, save?}`: the user
   submitted the pay card; this is the one approval of the order and amount (ADR 31). Checks: the order is
   `awaiting_approval`, has no old `order:` card, is not expired (`order_expired` 409, the order becomes `expired`),
   `totalCents` equals the order (`price_mismatch` 409), the card passes Luhn, `MM/JJ` and a 3 or 4 digit CVC
   (`pay_invalid` 400, the text never repeats a value; an expired card `pay_card_expired`). `savedCard` names a
   `payment_card` entry; one that is gone or unreadable answers `pay_card_gone`.
-  Every submission needs a fresh `card.cvc`, including a saved card. A missing code returns
-  `pay_invalid`. The compatibility flag `hasCvc` on new pay cards is always false. The server
-  ignores codes from legacy records. With `save:true` only number, expiry and holder are eligible
-  for storage. Declined, failed and price-changed orders save nothing. Matching numbers update
+  `card.cvc` is needed for a new card, and for a saved card whose entry holds no code (`hasCvc` false); otherwise the
+  stored code is used and a typed one replaces it. With `save:true` number, expiry, holder and code are stored
+  (encrypted). Declined, failed and price-changed orders save nothing, also not a typed code. Matching numbers update
   the same entry. The last four digits alone cannot identify a card.
   The card paid with or saved becomes the default (`vault.defaultCard`), offered first on the next pay card. One compare-and-set `awaiting_approval → approved`; a
   second submit answers `order_state` 409. While another order of the same Orbi is `approved`, `paying` or `waiting_3ds`

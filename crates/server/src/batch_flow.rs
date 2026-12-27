@@ -232,6 +232,9 @@ impl App {
             .add_message(&a.bot_id, "event", &text, None, false, Some("queued"));
         if let Some(m) = m.report("queue an approval answer") {
             self.db
+                .outside_of_approval(m.id, a.id)
+                .report("keep where an approval came from");
+            self.db
                 .set_batch_event(a.id, m.id)
                 .report("link a batch to its event");
             self.push_message(&m);

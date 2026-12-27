@@ -88,7 +88,7 @@ test('pay card: 4242 pays once, no card value is kept @step8', async ({ page, re
   expect((await shopOrders(request)).filter(o => o.status === 'paid')).toHaveLength(1);
 });
 
-test('pay card: the kept card is picked already but requires a fresh security code @step8', async ({ page, request }) => {
+test('pay card: the kept card is picked already and pays with its saved security code @step8', async ({ page, request }) => {
   test.setTimeout(120000);
   await idle(request);
   const out = await runAsOrbi(request, [orbiCall('orders', orderBody(`pay-kept-${Date.now()}`)), 'echo END'].join('\n'));
@@ -97,14 +97,9 @@ test('pay card: the kept card is picked already but requires a fresh security co
   await page.goto(`/#bot=${bot.id}`);
   const card = page.locator('form.chat-pay[data-status="pending"]').last();
   await expect(card.locator('[data-pay-pick="card"]')).toContainText('4242');
-  await expect(card.locator('[data-pay]')).toHaveCount(1);
-  const code = card.locator('[data-pay="cvc"]');
-  await expect(code).toHaveValue('');
-  await expect(code).toHaveAttribute('type', 'password');
+  // The code is stored with the card (0.5.15): nothing is typed.
+  await expect(card.locator('[data-pay]')).toHaveCount(0);
   const pay = card.getByRole('button', { name: /bezahlen/ });
-  await pay.click();
-  await expect(card).toContainText('Die Prüfnummer hat 3 oder 4 Ziffern.');
-  expect(await status(request, order.id)).toBe('awaiting_approval');
   await card.locator('[data-pay-pick="card"]').click();
   // The list unfolds inside the card; a second press folds it again (maintainer, 2026-12-11).
   // Open, the row is the list itself: the picked card once, on top, then the others and "Neue Karte".
@@ -118,12 +113,12 @@ test('pay card: the kept card is picked already but requires a fresh security co
   await card.locator('[data-pay-pick="card"]').click();
   await page.keyboard.press('Escape');
   await expect(open).toHaveCount(0);
-  await code.fill('123');
   await pay.click();
   await expect.poll(() => status(request, order.id), { timeout: 30000 }).toBe('paid');
   const secrets = await (await request.get('/api/secrets')).json();
-  // The public response must contain no code. The Rust vault test checks the stored payload.
+  // No public response and no message carries the code. The Rust vault test checks the stored payload.
   expect(JSON.stringify(secrets)).not.toMatch(/"123"|cvc/i);
+  expect(JSON.stringify(await messages(request))).not.toMatch(/"cvc":\s*"123"/);
 });
 
 // Maintainer, 2026-12-11: "neue adresse funktioniert nirgends". It is typed right in the pay card now.

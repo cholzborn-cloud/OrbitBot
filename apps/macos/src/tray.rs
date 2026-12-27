@@ -62,6 +62,16 @@ pub fn current() -> Snapshot {
         .unwrap_or_default()
 }
 
+/// The chat that shows a card. A server before 0.5.15 only names the Orbi.
+fn chat_of(card: &Value) -> Option<String> {
+    let (kind, id) = match card["chatType"].as_str() {
+        Some("group") => ("group", &card["chatId"]),
+        Some(_) => ("bot", &card["chatId"]),
+        None => ("bot", &card["botId"]),
+    };
+    id_of(id).map(|id| format!("{kind}:{id}"))
+}
+
 fn id_of(value: &Value) -> Option<String> {
     let id = value.as_str()?;
     // It goes into a menu id and into a script for the page.
@@ -105,7 +115,7 @@ pub fn read(bots: &Value, approvals: &Value) -> Snapshot {
             .map(|(_, _, orbi, _)| orbi.clone())
             .collect(),
         approvals: pending.len(),
-        approval_of: pending.first().and_then(|card| id_of(&card["botId"])),
+        approval_of: pending.first().and_then(chat_of),
     }
 }
 
@@ -224,7 +234,11 @@ mod tests {
             ["b", "a"]
         );
         assert_eq!(found.approvals, 2);
-        assert_eq!(found.approval_of.as_deref(), Some("a"));
+        assert_eq!(found.approval_of.as_deref(), Some("bot:a"));
+        let group = json!([{"botId":"a","chatType":"group","chatId":"g1"}]);
+        assert_eq!(read(&bots, &group).approval_of.as_deref(), Some("group:g1"));
+        let bad = json!([{"botId":"a","chatType":"group","chatId":"g');x("}]);
+        assert_eq!(read(&bots, &bad).approval_of, None);
         assert_eq!(read(&json!({}), &json!([])), Snapshot::default());
         assert_eq!(label("Bea & Co"), "Bea && Co");
         let lost = offline(&found.figure);

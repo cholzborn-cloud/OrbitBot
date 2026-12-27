@@ -1386,7 +1386,7 @@ async fn the_route_takes_the_word_that_the_answer_arrived() {
     assert!(mac.acts().is_empty());
 }
 
-/// Straight on a Mac, in the mode "allow everything": what leaves the sandbox reaches the Mac only
+/// Straight on a Mac, in the mode "Nachfragen": what leaves the sandbox reaches the Mac only
 /// after the user's own yes, on each of the three routes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_way_out_of_the_sandbox_waits_for_the_user_on_every_route() {
@@ -1395,7 +1395,7 @@ async fn a_way_out_of_the_sandbox_waits_for_the_user_on_every_route() {
     let (app, dir, _) = crate::on_mac::test_jail::mac_app();
     let ava = orbi(&app, "Ava", 1);
     app.db
-        .set_new_approval_mode(&ava.id, crate::approval_review::ApprovalMode::All)
+        .set_new_approval_mode(&ava.id, crate::approval_review::ApprovalMode::Ask)
         .unwrap();
     let mac = Mac::start(&app, vec![el("AXButton", "Weiter")], typist());
     mac.set(|s| (s.app, s.bundle) = ("Finder", "com.apple.finder"));

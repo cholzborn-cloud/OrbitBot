@@ -47,11 +47,12 @@ fn hook(tool: &str, input: Value) -> String {
     format!("sh -c 'printf %s \"$0\" | botctl check-tool' '{call}'")
 }
 
-fn delete(folder: &str) -> String {
-    // `\n` stays inside the JSON string: the shell command has two lines.
+/// A step the reviewer judges in "Auto": deleting and publishing always get a card there
+/// (0.5.15), sending does not.
+fn send(to: &str) -> String {
     hook(
         "Bash",
-        json!({ "command": format!("# warum: Der alte Bau wird ersetzt.\nrm -rf {folder}") }),
+        json!({ "command": format!("# warum: Anna soll Bescheid wissen.\nmail -s hi {to}@example.com") }),
     )
 }
 
@@ -79,25 +80,22 @@ fn deny(server: &Server, card: i64) {
 #[test]
 fn the_hook_asks_the_reviewer_and_stops_one_that_hangs() {
     let (server, a) = server();
-    script(&server, &a, "allow", &[delete("old/a")]);
+    script(&server, &a, "allow", &[send("old-a")]);
     let out = lines(&server, &a, "allow", 1);
     assert!(out[0].starts_with("0|"), "{out:?}");
     let prompt = server.control("review.prompt");
-    assert!(
-        prompt.contains("rm -rf old/a"),
-        "out={out:?} prompt={prompt}"
-    );
+    assert!(prompt.contains("old-a"), "out={out:?} prompt={prompt}");
     server.wait_idle(&a);
 
     server.write_control("review.answer", "ask");
-    script(&server, &a, "ask", &[delete("old/b")]);
+    script(&server, &a, "ask", &[send("old-b")]);
     deny(&server, pending_card(&server, &a));
     let out = lines(&server, &a, "ask", 1);
     assert!(out[0].starts_with("2|"), "{out:?}");
     server.wait_idle(&a);
 
     server.write_control("review.hang", "");
-    script(&server, &a, "hang", &[delete("old/c")]);
+    script(&server, &a, "hang", &[send("old-c")]);
     let card = pending_card(&server, &a);
     let pid = server.wait_control("review.pid");
     wait_for(
@@ -120,12 +118,13 @@ fn the_hook_asks_the_reviewer_and_stops_one_that_hangs() {
 fn a_deletion_without_a_reason_passes_when_the_mode_allows_it() {
     let (server, a) = server();
     let call = hook("Bash", json!({ "command": "rm -rf old/stuff" }));
+    set_mode(&server, &a, "all");
     script(&server, &a, "why", std::slice::from_ref(&call));
     let out = lines(&server, &a, "why", 1);
     assert!(out[0].starts_with("0|"), "{out:?}");
     server.wait_idle(&a);
-    // The reviewer says no: now the reason is wanted for the card.
-    server.write_control("review.answer", "ask");
+    // "Auto" cards every deletion (0.5.15), so the reason for the card is wanted.
+    set_mode(&server, &a, "auto");
     script(
         &server,
         &a,
@@ -183,11 +182,13 @@ fn the_app_bridge_follows_the_mode() {
     let b = id(&server.create_bot("Bea"));
     server.wait_idle(&b);
     let clear = format!("botctl app DELETE /bots/{b}/messages");
+    set_mode(&server, &a, "all");
     script(&server, &a, "clear", std::slice::from_ref(&clear));
     let out = lines(&server, &a, "clear", 1);
     assert!(out[0].starts_with("0|"), "{out:?}");
     server.wait_idle(&a);
-    server.write_control("review.answer", "ask");
+    // "Auto" cards a deletion for good, whatever the reviewer would say.
+    set_mode(&server, &a, "auto");
     script(
         &server,
         &a,
@@ -202,7 +203,7 @@ fn the_app_bridge_follows_the_mode() {
 #[test]
 fn botctl_approve_follows_the_mode() {
     let (server, a) = server();
-    let call = |what: &str| format!("botctl approve --reason loeschen '{what}'");
+    let call = |what: &str| format!("botctl approve --reason nachricht '{what}'");
     script(&server, &a, "approve", &[call("Alten Bau entfernen")]);
     let out = lines(&server, &a, "approve", 1);
     assert!(
@@ -286,11 +287,11 @@ fn a_resumed_session_learns_a_changed_mode() {
 #[test]
 fn the_reviewers_model_is_chosen_once_for_several_reviews() {
     let (server, a) = server();
-    script(&server, &a, "one", &[delete("old/1")]);
+    script(&server, &a, "one", &[send("old-1")]);
     lines(&server, &a, "one", 1);
     server.wait_idle(&a);
     let before = server.control("auth.calls").lines().count();
-    script(&server, &a, "two", &[delete("old/2")]);
+    script(&server, &a, "two", &[send("old-2")]);
     lines(&server, &a, "two", 1);
     server.wait_idle(&a);
     assert_eq!(server.control("auth.calls").lines().count(), before);
@@ -316,16 +317,15 @@ fn removing_an_orbi_asks_like_the_app_bridge() {
     assert!(!out[0].starts_with("0|") && exists(&server), "{out:?}");
     server.wait_idle(&a);
 
-    // "Auto": the reviewer says no, so the card comes.
+    // "Auto": a removal is for good, so the card comes though the reviewer would say yes.
     set_mode(&server, &a, "auto");
-    server.write_control("review.answer", "ask");
     script(&server, &a, "auto", &[remove(&server)]);
     deny(&server, pending_card(&server, &a));
     let out = lines(&server, &a, "auto", 1);
     assert!(!out[0].starts_with("0|") && exists(&server), "{out:?}");
     server.wait_idle(&a);
 
-    server.write_control("review.answer", "allow");
+    set_mode(&server, &a, "all");
     script(&server, &a, "allow", &[remove(&server)]);
     let out = lines(&server, &a, "allow", 1);
     assert!(out[0].starts_with("0|") && !exists(&server), "{out:?}");

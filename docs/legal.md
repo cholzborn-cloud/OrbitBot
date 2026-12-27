@@ -11,18 +11,21 @@ This protects you:
 - **Every Orbi has its own container** on a server and in the Mac's VM. Directly on the Mac, macOS locks each Orbi into its
   own folder instead.
 - **You choose how much an Orbi asks.** *Ask* shows a card before anything risky: sending, publishing, deleting,
-  logging in. *Auto* lets a second AI check decide. It lets most steps through and asks you when one looks clearly
-  harmful and unwanted, or when the check fails or gives no clear answer. It runs on Claude Code or Codex; without either
-  you are asked each time. For sensitive work choose *Ask*. *Allow everything* does not ask, not even before it deletes
+  logging in. *Auto* lets everyday work run without asking,
+  also reading private data, changing your files and steering apps; it still asks before deleting for good, publishing,
+  spending money or letting login details leave the computer. A second AI check looks at messages to others and at what
+  steps out of the Mac's lock; it runs on Claude Code or Codex, and without either you are asked. For sensitive work choose *Ask*. *Allow everything* does not ask, not even before it deletes
   something for good.
 - **Some things always ask,** in every mode: money, what you listed under “Ask first”, what you refused in the same
-  request, commands OrbitBot cannot read and, directly on the Mac, commands that need to run outside the lock of macOS.
+  request, commands OrbitBot cannot read. Directly on the Mac, *Ask* also asks before anything runs outside the lock of macOS.
   The one exception for money will be a routine with a purchase limit you approved; no shop is enabled for that yet.
 - **Follow-ups only look.** When your main Orbi follows up by itself (*Proactive*), it can read, ask you and note a
   reminder, and nothing else, in every mode.
 - **Use the dedicated forms** for passwords and payment cards. The vault encrypts saved values.
-  Saved cards keep only number, expiry and holder. Records and backups from before 0.5.12 may still
-  contain verification codes.
+  A saved card keeps number, expiry, holder and, if you want, the security code, encrypted like the rest.
+  You can leave the code empty or remove it under Settings, Vault. Card rules of banks and card schemes
+  generally forbid merchants to store it; you store it on your own server for yourself. Records and
+  backups from before 0.5.12 may also contain codes.
   Keep real payment data out of this beta.
 
 And this is what you should know:

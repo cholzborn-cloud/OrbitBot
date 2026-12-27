@@ -16,11 +16,14 @@ type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + 
 /// How long an `order:` or `grant:` card waits for the user (D20).
 pub const ORDER_CARD_MINUTES: u64 = 15;
 
-/// A login read from 1Password (D14): the user decides every time. No rule, no earlier card and
-/// no word of the user waives it, and the card has no "Immer erlauben". The same holds for a way
-/// out of the sandbox on a Mac (`mac_escape:`), which no approval mode waives either.
+/// A login read from 1Password (D14): no rule, no earlier card and no word of the user waives it,
+/// and the card has no "Immer erlauben". The same holds for a way out of the sandbox on a Mac
+/// (`mac_escape:`). The approval mode decides whether there is a card at all (ADR 33).
 pub fn always_asks(kind: &str) -> bool {
-    kind.starts_with("1password:") || kind.starts_with(crate::approvals::ESCAPE_KIND)
+    kind.starts_with("1password:")
+        || kind.starts_with(crate::approvals::ESCAPE_KIND)
+        // No rule is read for the user's own login in "Nachfragen": the button would do nothing.
+        || kind == "login_own"
 }
 
 /// A click, a key or a script that does the same: the call says how, the screen says what. A yes
@@ -46,11 +49,14 @@ pub(crate) fn lifted(ask: &ApprovalRule, rules: &[ApprovalRule]) -> bool {
         r.mode == "allow"
             && r.reason == ask.reason
             && r.id > ask.id
-            && r.contains.as_deref().is_none_or(|text| {
-                ask.contains
-                    .as_deref()
-                    .is_some_and(|other| other.eq_ignore_ascii_case(text))
-            })
+            && match (r.contains.as_deref(), ask.contains.as_deref()) {
+                // A rule for one app is only lifted by an allow for that very app: "Immer
+                // erlauben" on a card names none and leaves it.
+                (text, Some(other)) => text.is_some_and(|text| {
+                    crate::app_rules::key(text) == crate::app_rules::key(other)
+                }),
+                (text, None) => text.is_none(),
+            }
     })
 }
 
@@ -361,6 +367,11 @@ impl App {
             .filter(|r| r.mode == "ask" && !lifted(r, &rules))
             .filter_map(|r| {
                 let name = RiskReason::parse(&r.reason)?.label_de();
+                // With a text of its own the rule holds for every step that names it.
+                let name = match r.contains {
+                    Some(_) => "Jeder Schritt",
+                    None => name,
+                };
                 let only = r.contains.as_deref().map_or(String::new(), |text| {
                     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                     format!(", nur bei „{text}“")
@@ -416,8 +427,10 @@ impl App {
             .approval_rules()
             .into_iter()
             .filter(|r| {
+                let named = r.contains.as_deref().is_some_and(|c| !c.trim().is_empty());
                 (if r.mode == "ask" {
-                    found.iter().any(|found| found.as_str() == r.reason)
+                    // A rule that names an app or a person holds whatever the step's reason is.
+                    named || found.iter().any(|found| found.as_str() == r.reason)
                 } else {
                     // An old "allow" rule for money, deletion, sending, publishing or account
                     // settings is ignored, whatever is stored.
@@ -425,7 +438,7 @@ impl App {
                 }) && r.bot_id.as_deref().is_none_or(|b| b == bot_id)
                     && r.contains
                         .as_deref()
-                        .is_none_or(|c| card.contains(&c.to_lowercase()))
+                        .is_none_or(|c| crate::app_rules::names_app(&card, c))
             })
             .collect();
         let asking = rules
@@ -445,8 +458,14 @@ impl App {
             return false;
         };
         // A command that could not be read may spend money or hit a rule: nothing rules it out.
+        // A way out of the Mac sandbox follows the mode (ADR 38, amended 0.5.15): only "Nachfragen"
+        // cards every one.
         kind.ends_with(":unklar")
             || crate::approvals::leaves_sandbox(risk)
+                && self
+                    .db
+                    .bot(bot_id)
+                    .is_none_or(|bot| bot.approval_mode == ApprovalMode::Ask)
             || crate::approvals::has_money_part(risk)
             || survives_user_message(kind)
             || self.rule_match(bot_id, risk).ask
@@ -605,7 +624,12 @@ impl App {
         let expires_at = expires_in.map(|limit| crate::db::now() + limit.as_millis() as i64);
         let mut card = json!({
             "kind": "approval", "reason": reason.as_str(), "label": reason.label_de(),
-            "alwaysAllow": reason.can_be_always_allowed() && !always_asks(kind) && !kind.starts_with("relay:"), "text": text, "detail": detail, "status": "pending", "origin": origin, "expiresAt": expires_at,
+            "alwaysAllow": reason.can_be_always_allowed() && !always_asks(kind) && !kind.starts_with("relay:")
+                // An app's rule outlives the button, so it is not offered.
+                && !self.named_ask_rule(
+                    bot_id,
+                    &format!("{text}\n{}\n{kind}", detail.as_deref().unwrap_or_default()),
+                ), "text": text, "detail": detail, "status": "pending", "origin": origin, "expiresAt": expires_at,
         });
         // What the action hits, in the card's own lines: two cards that read the same are told
         // apart by it.
@@ -957,6 +981,9 @@ impl App {
                 .db
                 .add_message(&a.bot_id, "event", &text, None, false, Some("queued"));
             if let Some(m) = m.report("queue an approval answer") {
+                self.db
+                    .outside_of_approval(m.id, a.id)
+                    .report("keep where an approval came from");
                 // The Orbi may ask the same again before it hears of this.
                 if status == "allowed"
                     && can_be_taken_up(&a)
@@ -1156,7 +1183,7 @@ mod tests {
         assert_eq!(
             app.ask_first(&bot.id),
             [
-                "Nachricht in deinem Namen (`nachricht`, nur bei „Chef“)",
+                "Jeder Schritt (`nachricht`, nur bei „Chef“)",
                 "Veröffentlichen (`veroeffentlichen`)"
             ]
         );
@@ -1382,6 +1409,25 @@ mod tests {
         }
     }
 
+    /// "Bei diesen Apps immer fragen" holds in a routine's turn too, also with "Alles erlauben".
+    #[tokio::test]
+    async fn an_app_rule_holds_in_a_background_turn() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.db
+            .set_new_approval_mode(&bot.id, ApprovalMode::All)
+            .unwrap();
+        app.db
+            .add_approval_rule("dauerhaft", "ask", None, Some("Gmail"))
+            .unwrap();
+        let mut run = idle_run();
+        run.origin = "routine".into();
+        app.state().entry(bot.id.clone()).or_default().run = Some(run);
+        let send = app.plugin_risk(&bot.id, "GMAIL_SEND_EMAIL", &json!({"to": "a@example.com"}));
+        assert!(app.allowed_without_card(&bot.id, &send, "").is_none());
+        assert!(!app.mode_allows_showing(&bot.id, &send, "").await);
+    }
+
     #[test]
     fn always_allow_lifts_only_the_ask_rules_of_its_own_text() {
         let app = test_app();
@@ -1405,9 +1451,10 @@ mod tests {
         let slack =
             crate::approvals::classify_tool("create_orbi", &json!({"name": "Slack Helfer"}));
         assert!(app.allowed_without_card(&bot.id, &slack, "").is_none());
-        // One without a text lifts every ask rule that matches the card.
+        // One without a text, what "Immer erlauben" on a card stores, leaves a named rule
+        // (0.5.15: "Bei diesen Apps immer fragen" means every step).
         rule("allow", None);
-        assert!(app.allowed_without_card(&bot.id, &slack, "").is_some());
+        assert!(app.allowed_without_card(&bot.id, &slack, "").is_none());
     }
 
     #[test]

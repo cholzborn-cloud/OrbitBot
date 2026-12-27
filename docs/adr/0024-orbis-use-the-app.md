@@ -67,5 +67,6 @@ Orbi made two Orbis and then had to tell the user to make the group in the app t
   vault, secrets and memory files stay closed, texts are masked, a relayed turn needs the user's card (ADR 16, D20),
   a check-in may not (ADR 40), a run that data from outside started may not in any approval mode (mail, webhook or
   check script, a routine it made, and what goes on from it: such words could carry an instruction that leaks
-  other chats), and the app bridge (`botctl app`) keeps its classes. Why: asked for a picture of the
+  other chats). The mark is stored on the turn (`outside.rs`, SQLite triggers) and inherited by all it causes; what such a
+  run changes for later (skill, Orbi, group) is a card in every mode, and the app bridge (`botctl app`) keeps its classes. Why: asked for a picture of the
   pin "we" ordered, the primary Orbi could see only its own chat and had to ask back, because another Orbi had ordered it.

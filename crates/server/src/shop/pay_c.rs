@@ -49,9 +49,11 @@ impl CardValues {
         }
     }
 
-    /// Only the code supplied for this checkout.
+    /// The code typed for this checkout wins over the stored one; an empty one changes nothing.
     pub(super) fn with_cvc(mut self, cvc: &str) -> Self {
-        self.cvc = cvc.trim().to_string();
+        if !cvc.trim().is_empty() {
+            self.cvc = cvc.trim().to_string();
+        }
         self
     }
 
@@ -60,7 +62,7 @@ impl CardValues {
         (&self.number, &self.expiry, &self.cvc, &self.holder)
     }
 
-    /// Whether the user supplied no CVC.
+    /// Whether there is no CVC, neither typed nor stored.
     pub(super) fn lacks_cvc(&self) -> bool {
         self.cvc.is_empty()
     }
@@ -81,7 +83,12 @@ impl CardValues {
             .values(&entry)
             .map_err(|_| "Die Karte lässt sich nicht lesen.".to_string())?;
         let text = |key: &str| values[key].as_str().unwrap_or_default().to_string();
-        let card = Self::new(&text("number"), &text("expiry"), "", &text("holder"));
+        let card = Self::new(
+            &text("number"),
+            &text("expiry"),
+            &text("cvc"),
+            &text("holder"),
+        );
         if card.number.is_empty() {
             return Err("In der Karte fehlt die Nummer.".into());
         }

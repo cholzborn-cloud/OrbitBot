@@ -159,3 +159,16 @@ test('card values and a shown password are covered on the screen before they are
   await ask(page.mainFrame(), `orbitForms.focus("password", "${lab.site}")`);
   expect(await covered('password')).toBe(true);
 });
+
+test('a year field saying JJJJ wants four digits, and an expiry box is no number box', async ({ page }) => {
+  await page.goto(`${lab.site}/kasse/plain`);
+  await page.setContent(`<form>
+    <div><input aria-label="Kartennummer 1" maxlength="4"><input aria-label="Kartennummer 2" maxlength="4"><input aria-label="Kartennummer 3" maxlength="4"><input aria-label="Kartennummer 4" maxlength="4"></div>
+    <input aria-label="Gültig bis" placeholder="MM/JJ" maxlength="4">
+    <button>Jetzt bezahlen</button></form>`);
+  const boxes = await ask(page.mainFrame(), 'orbitForms.pay()');
+  expect(boxes.fields.map(field => field.key)).toEqual(['number0', 'number1', 'number2', 'number3', 'expiry']);
+  await page.setContent(`<form><input autocomplete="cc-number"><input autocomplete="cc-exp-month"><input autocomplete="cc-exp-year" placeholder="JJJJ"><input autocomplete="cc-csc"><button>Jetzt bezahlen</button></form>`);
+  const year = (await ask(page.mainFrame(), 'orbitForms.pay()')).fields.find(field => field.key === 'year');
+  expect(year.format).toBe('YYYY');
+});

@@ -14,7 +14,8 @@ use crate::db::{Db, VaultEntry};
 
 const KINDS: [&str; 5] = ["login", "api_key", "payment_card", "note", "address"];
 
-const CARD_FIELDS: &[&str] = &["number", "holder", "expiry"];
+/// What a card entry keeps. The security code is optional and stays encrypted like the rest (ADR 31, 0.5.15).
+const CARD_FIELDS: &[&str] = &["number", "holder", "expiry", "cvc"];
 
 /// The meta key of the address used for purchases without asking (ADR 31 D4).
 pub const DEFAULT_ADDRESS: &str = "vault.defaultAddress";
@@ -63,7 +64,7 @@ impl Vault {
 
     fn decrypt(&self, entry: &VaultEntry) -> Result<Value, String> {
         let mut values = self.decrypt_payload(entry)?;
-        // Ignore legacy codes even before an operator updates the old entry.
+        // Other card values of an old entry (a `cvv` copy) are never read.
         if entry.kind == "payment_card"
             && let Some(fields) = values.as_object_mut()
         {
@@ -290,13 +291,21 @@ impl Vault {
             if text.is_empty() && id.is_some() {
                 continue;
             }
+            // Never repeats the value.
+            if kind == "payment_card"
+                && key == "cvc"
+                && !text.is_empty()
+                && !((3..=4).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return Err("The security code has 3 or 4 digits".into());
+            }
             // Only what is new: an entry saved before stays usable and editable.
             if kind == "login" && !text.is_empty() && object.get(key) != Some(&json!(text)) {
                 check_login_value(key, &text)?;
             }
             object.insert(key.clone(), json!(text));
         }
-        // Filter after merging so an old client or a partial edit cannot persist a code.
+        // Filter after merging so an old client or a partial edit cannot persist anything else.
         if kind == "payment_card" {
             object.retain(|key, _| CARD_FIELDS.contains(&key.as_str()));
         }
@@ -364,7 +373,7 @@ impl Vault {
 
     /// What may be shown about an entry without opening it: an address's name, zip, city and country
     /// (never street, phone or email); a card's holder, last four digits, scheme (`brand`, from the
-    /// first digits) and a compatibility flag (hasCvc is always false), never the number, expiry or CVC. `None` for
+    /// first digits) and whether a security code is stored (`hasCvc`), never the number, expiry or CVC. `None` for
     /// anything else, or an entry that does not exist.
     pub fn public_facts(&self, db: &Db, id: &str) -> Option<Value> {
         let entry = db.vault_entry(id)?;
@@ -385,7 +394,7 @@ impl Vault {
                     .skip(digits.chars().count().saturating_sub(4))
                     .collect::<String>();
                 Some(
-                    json!({ "kind": "payment_card", "label": entry.name, "holder": text("holder"), "last4": last4, "brand": card_scheme(&digits), "hasCvc": false }),
+                    json!({ "kind": "payment_card", "label": entry.name, "holder": text("holder"), "last4": last4, "brand": card_scheme(&digits), "hasCvc": !text("cvc").is_empty() }),
                 )
             }
             _ => None,
@@ -744,6 +753,21 @@ impl crate::runner::App {
             (saved, sites),
             &url,
         )
+    }
+
+    /// The host of a saved login that would be filled on its own site: `None` for another entry,
+    /// an unsaved site or a foreign page (those have their own way).
+    pub fn own_login_host(&self, name: &str, url: Option<&str>) -> Option<String> {
+        let entry = self.db.vault_entry_by_name(name)?;
+        if entry.kind != "login" {
+            return None;
+        }
+        let values = self.vault.values(&entry).ok()?;
+        let saved = values["url"].as_str().filter(|url| !url.is_empty())?;
+        match login_url(saved, values["sites"].as_str().unwrap_or(""), url).ok()? {
+            LoginSite::Allowed(url) => Some(host_of(&url)),
+            LoginSite::Foreign { .. } => None,
+        }
     }
 
     /// Opens `url`, fills the login of `entry` and sends it (`browser_form::login`).
@@ -1363,7 +1387,9 @@ fn collect_entry_values(kind: &str, value: &Value, output: &mut Vec<String>) {
     if kind == "payment_card" {
         if let Value::Object(fields) = value {
             for (key, field) in fields {
-                if key != "holder" {
+                // Not the security code: 3 or 4 digits would blank out prices and years everywhere. It is
+                // never put into a text in the first place (ADR 31).
+                if key != "holder" && key != "cvc" {
                     collect_values(field, output);
                 }
             }
@@ -2773,41 +2799,40 @@ mod tests {
     }
 
     #[test]
-    fn new_and_edited_cards_discard_codes_and_legacy_codes_are_ignored_after_reopen() {
+    fn a_card_keeps_its_code_encrypted_and_only_says_that_it_has_one() {
         let db = Db::open(Path::new(":memory:")).unwrap();
         let open = || Vault::open(Path::new("."), &"07".repeat(32), &db).unwrap();
         let vault = open();
         let card = json!({"number":"4242424242424242","expiry":"12/99","holder":"Demo","cvc":"123","cvv":"999"});
         let new = vault.save(&db, None, "New", "payment_card", &card).unwrap();
-        let old = vault.save_card_with_old_cvc(&db, "Old", &card).unwrap();
         drop(vault);
         let vault = open();
-        let payload = |id| vault.decrypt_payload(&db.vault_entry(id).unwrap()).unwrap();
-        assert_eq!(payload(&old.id)["cvc"], "123");
+        let payload = |id: &str| vault.decrypt_payload(&db.vault_entry(id).unwrap()).unwrap();
         assert_eq!(
             payload(&new.id),
-            json!({"number":"4242424242424242","expiry":"12/99","holder":"Demo"})
+            json!({"number":"4242424242424242","expiry":"12/99","holder":"Demo","cvc":"123"})
         );
-        assert_eq!(vault.values(&old).unwrap(), payload(&new.id));
-        assert_eq!(vault.public_facts(&db, &old.id).unwrap()["hasCvc"], false);
+        assert!(
+            !db.vault_entry(&new.id)
+                .unwrap()
+                .ciphertext
+                .windows(3)
+                .any(|w| w == b"123")
+        );
+        let facts = vault.public_facts(&db, &new.id).unwrap();
+        assert_eq!(facts["hasCvc"], true);
+        assert!(!facts.to_string().contains("\"123\""), "{facts}");
         vault
             .save(
                 &db,
-                Some(&old.id),
-                "Old",
+                Some(&new.id),
+                "New",
                 "payment_card",
-                &json!({"expiry":"11/99","cvc":"987"}),
+                &json!({"cvc":null}),
             )
             .unwrap();
-        assert_eq!(
-            payload(&old.id),
-            json!({"number":"4242424242424242","expiry":"11/99","holder":"Demo"})
-        );
-        assert!(
-            vault
-                .save(&db, None, "Code", "payment_card", &json!({"cvc":"123"}))
-                .is_err()
-        );
+        assert!(payload(&new.id).get("cvc").is_none());
+        assert_eq!(vault.public_facts(&db, &new.id).unwrap()["hasCvc"], false);
     }
 
     #[test]
@@ -2822,7 +2847,9 @@ mod tests {
             .vault
             .values(&app.db.vault_entry(&entry.id).unwrap())
             .unwrap();
-        assert!(stored.get("cvc").is_none());
+        assert_eq!(stored["cvc"], "123");
+        // Not masked: 3 digits would blank out prices and years.
+        assert_eq!(app.vault.mask("123 Euro"), "123 Euro");
         let masked = app.vault.mask("4242 4242 4242 4242 für Anna Musterfrau");
         assert!(!masked.contains("4242 4242"), "{masked}");
         assert!(

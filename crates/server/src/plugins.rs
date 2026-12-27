@@ -1183,7 +1183,10 @@ impl App {
                 let wake = self
                     .db
                     .add_message(&message.bot_id, "event", &text, None, false, Some("queued"))
-                    .and_then(|wake| self.db.mark_card_answer(wake.id));
+                    .and_then(|wake| {
+                        self.db.inherit_outside(wake.id, message.id)?;
+                        self.db.mark_card_answer(wake.id)
+                    });
                 if let Some(wake) = wake.report("queue the connect continuation") {
                     self.enqueue(wake);
                 }
@@ -2349,7 +2352,7 @@ fn tighten_risk(
         rule.mode == "ask"
             && !crate::runner::lifted(rule, &rules)
             && match rule.contains.as_deref().filter(|text| !text.is_empty()) {
-                Some(text) => card.to_lowercase().contains(&text.to_lowercase()),
+                Some(text) => crate::app_rules::names_app(card, text),
                 // A rule for a whole reason ("Nachrichten senden") says nothing about a call
                 // that has not got that reason, such as a plain read.
                 None => RiskReason::parse(&rule.reason).is_some_and(|r| own.contains(&r)),

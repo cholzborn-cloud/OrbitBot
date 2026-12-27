@@ -1002,15 +1002,25 @@ impl Finder<'_> {
     /// wakes through that one, so it is not said twice.
     fn has_reminder(&self, start: i64, title: &str) -> bool {
         let title = title.to_lowercase();
-        let words: Vec<&str> = title
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| w.chars().count() > 3)
-            .collect();
+        let parts = |text: &str| -> Vec<String> {
+            text.split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .map(String::from)
+                .collect()
+        };
+        let all = parts(&title);
+        let words: Vec<&String> = all.iter().filter(|w| w.chars().count() > 3).collect();
         self.app.db.routines(None).iter().any(|r| {
             let text = format!("{} {}", r.name, r.instruction).to_lowercase();
             r.once_at
                 .is_some_and(|at| (start - HOUR..=start).contains(&at))
-                && (words.is_empty() || words.iter().any(|w| text.contains(w)))
+                && if words.is_empty() {
+                    // "OP": as whole words, or it would be found inside "Kopie".
+                    let text = parts(&text);
+                    all.is_empty() || text.windows(all.len()).any(|w| w == all.as_slice())
+                } else {
+                    words.iter().any(|w| text.contains(w.as_str()))
+                }
         })
     }
 

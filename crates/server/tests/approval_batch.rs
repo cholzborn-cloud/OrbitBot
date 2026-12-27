@@ -161,6 +161,11 @@ fn exits(lines: &[String]) -> Vec<&str> {
     lines.iter().map(|l| &l[..1]).collect()
 }
 
+/// A step the reviewer judges in "Auto" (a deletion always gets its card there).
+fn send(to: &str) -> Value {
+    json!({"approve": {"reason": "nachricht", "text": format!("Anna eine Nachricht {to} schicken")}})
+}
+
 #[test]
 fn an_item_covers_exactly_its_own_action_once() {
     let (server, a) = server("ask");
@@ -517,10 +522,7 @@ fn the_reviewer_lets_items_through_in_auto_and_the_rest_is_on_the_card() {
         &server,
         &a,
         "auto",
-        &[approve(
-            vec![shell("rm -rf old/a"), shell("rm -rf old/b")],
-            Vec::new(),
-        )],
+        &[approve(vec![send("a"), send("b")], Vec::new())],
     );
     let (out, _) = finish(&server, &a, "auto", 1);
     assert!(
@@ -530,12 +532,7 @@ fn the_reviewer_lets_items_through_in_auto_and_the_rest_is_on_the_card() {
     assert!(pending(&server, &a).is_empty());
     server.wait_idle(&a);
     server.write_control("review.answer", "ask");
-    start(
-        &server,
-        &a,
-        "ask",
-        &[approve(vec![shell("rm -rf old/c")], Vec::new())],
-    );
+    start(&server, &a, "ask", &[approve(vec![send("c")], Vec::new())]);
     let approval = batch(&server, &a);
     allow(&server, approval, &[1]);
     let (out, _) = finish(&server, &a, "ask", 1);
@@ -1107,4 +1104,25 @@ fn an_address_in_the_message_takes_no_item_off_the_card() {
         .unwrap()
         .len();
     assert_eq!(items, 2);
+}
+
+/// "Bei diesen Apps immer fragen" holds for a row of a batch card too, also with "Alles erlauben".
+#[test]
+fn an_app_rule_puts_its_row_on_the_card_in_every_mode() {
+    let (server, a) = server("all");
+    let rule = server.post(
+        "/api/approval-rules",
+        json!({"reason": "dauerhaft", "mode": "ask", "contains": "Notizen"}),
+    );
+    assert!(rule.status < 300, "{rule:?}");
+    start(
+        &server,
+        &a,
+        "app",
+        &[approve(vec![shell("open -a Notes")], Vec::new())],
+    );
+    let approval = batch(&server, &a);
+    allow(&server, approval, &[1]);
+    let (out, _) = finish(&server, &a, "app", 1);
+    assert!(out[0].starts_with("0|"), "{out:?}");
 }

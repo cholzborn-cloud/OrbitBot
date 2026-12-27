@@ -50,6 +50,9 @@ pub struct Bot {
     /// What happens to an action that would get a card (ADR 33). Only the user changes it.
     #[serde(rename = "approvalMode")]
     pub approval_mode: ApprovalMode,
+    /// The user chose the mode of this Orbi by hand: a change of the default leaves it alone.
+    #[serde(rename = "approvalModeOwn")]
+    pub approval_mode_own: bool,
 }
 
 #[derive(Clone, Serialize, serde::Deserialize)]
@@ -343,6 +346,12 @@ pub struct Approval {
     pub bot_id: String,
     #[serde(rename = "messageId")]
     pub message_id: Option<i64>,
+    /// The chat that shows the card, like in a `message` event: a group's id for work in a group,
+    /// else the Orbi's own.
+    #[serde(rename = "chatType")]
+    pub chat_type: &'static str,
+    #[serde(rename = "chatId")]
+    pub chat_id: String,
     pub reason: String,
     pub kind: String,
     pub text: String,
@@ -530,6 +539,7 @@ pub struct BotPatch {
     pub color: Option<Option<String>>,
     pub fast: Option<bool>,
     pub approval_mode: Option<ApprovalMode>,
+    pub approval_mode_own: Option<bool>,
     /// `Some(None)` resets both harness sessions (main and delegated work).
     pub session_id: Option<Option<String>>,
     pub peer_session_id: Option<Option<String>>,
@@ -684,6 +694,7 @@ fn bot_row(r: &Row) -> rusqlite::Result<Bot> {
         // A value nobody wrote asks, the safe side.
         approval_mode: ApprovalMode::parse(&r.get::<_, String>("approval_mode")?)
             .unwrap_or(ApprovalMode::Ask),
+        approval_mode_own: r.get("approval_mode_own")?,
     })
 }
 
@@ -806,9 +817,14 @@ fn delegation_row(r: &Row) -> rusqlite::Result<Delegation> {
 fn approval_row(r: &Row) -> rusqlite::Result<Approval> {
     let reason: String = r.get("reason")?;
     let kind: String = r.get("kind")?;
+    let bot_id: String = r.get("bot_id")?;
+    let chat: Option<String> = r.get("chat")?;
+    let group = chat.as_deref().and_then(|chat| chat.strip_prefix("group:"));
     Ok(Approval {
         id: r.get("id")?,
-        bot_id: r.get("bot_id")?,
+        chat_type: if group.is_some() { "group" } else { "bot" },
+        chat_id: group.map_or_else(|| bot_id.clone(), String::from),
+        bot_id,
         message_id: r.get("message_id")?,
         // A login from 1Password is asked every time (D14).
         // A card a worker shows for another Orbi's request (relay) has no rule either.
@@ -1136,6 +1152,7 @@ impl Db {
             ("bots", "peer_session_id TEXT"),
             // ADR 33: Orbis that exist already become "auto".
             ("bots", "approval_mode TEXT NOT NULL DEFAULT 'auto'"),
+            ("bots", "approval_mode_own INTEGER NOT NULL DEFAULT 0"),
             ("usage_runs", "status TEXT"),
             ("groups", "harness TEXT"),
             ("groups", "model TEXT"),
@@ -1162,6 +1179,14 @@ impl Db {
                 // Groups that exist already start with everything read.
                 c.execute(
                     "UPDATE groups SET read_up_to = COALESCE((SELECT MAX(id) FROM group_messages WHERE group_id = groups.id), 0)",
+                    [],
+                )?;
+            }
+            if added.is_ok() && column.starts_with("approval_mode_own") {
+                // Orbis that exist already count as chosen by hand only where they differ from the default.
+                c.execute(
+                    "UPDATE bots SET approval_mode_own = approval_mode != COALESCE(
+                       (SELECT json_extract(value, '$.approvalMode') FROM meta WHERE key = 'settings'), 'auto')",
                     [],
                 )?;
             }
@@ -1233,6 +1258,8 @@ impl Db {
         crate::operate::ledger::migrate(&c)?;
         // The occasions the server already reminded of (ADR 40).
         crate::nudge::migrate(&c)?;
+        // Where a turn comes from: after every table it marks.
+        crate::outside::migrate(&c)?;
         let db = Db(Mutex::new(c));
         db.migrate_looks();
         db.migrate_unknown_figures();
@@ -1944,6 +1971,27 @@ impl Db {
         Ok(())
     }
 
+    /// Every Orbi whose mode the user did not choose by hand takes the new default. Returns the changed ones.
+    pub fn follow_default_approval_mode(&self, mode: ApprovalMode) -> DbResult<Vec<String>> {
+        let c = self.c();
+        let mut rows = c.prepare(
+            "UPDATE bots SET approval_mode = ?1, version = version + 1
+             WHERE approval_mode_own = 0 AND approval_mode != ?1 RETURNING id",
+        )?;
+        let ids = rows
+            .query_map(params![mode.as_str()], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(ids)
+    }
+
+    pub fn set_approval_mode_own(&self, id: &str, own: bool) -> DbResult<()> {
+        self.c().execute(
+            "UPDATE bots SET approval_mode_own = ?1 WHERE id = ?2",
+            params![own, id],
+        )?;
+        Ok(())
+    }
+
     pub fn update_bot(&self, id: &str, p: BotPatch) -> DbResult<()> {
         self.update_bot_if(id, p, None).map(|_| ())
     }
@@ -2002,6 +2050,9 @@ impl Db {
         }
         if let Some(v) = p.approval_mode {
             set("approval_mode", &v.as_str())?;
+        }
+        if let Some(v) = p.approval_mode_own {
+            set("approval_mode_own", &v)?;
         }
         if let Some(v) = p.session_id {
             if v.is_none() {
@@ -4702,6 +4753,11 @@ impl Db {
     pub fn relink_delegation(&self, id: i64, message_id: i64) -> DbResult<()> {
         self.c().execute(
             "UPDATE delegations SET message_id = ?1, status = 'queued' WHERE id = ?2 AND status IN ('queued', 'running')",
+            params![message_id, id],
+        )?;
+        self.c().execute(
+            "UPDATE messages SET outside = 1 WHERE id = ?1 AND EXISTS (SELECT 1 FROM delegations d
+               JOIN outside_ids o ON o.id = d.turn_id WHERE d.id = ?2)",
             params![message_id, id],
         )?;
         Ok(())
