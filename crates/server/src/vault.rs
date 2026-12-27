@@ -148,6 +148,7 @@ impl Vault {
                 }
             }
         }
+        hits.extend(card_codes(text));
         if hits.is_empty() {
             return text.to_string();
         }
@@ -1361,6 +1362,103 @@ fn decode_base32(text: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Where `text` prints a card's security code. Three digits alone say nothing (a price, a room),
+/// so only next to a card: behind its label, or behind a card number and its expiry date.
+fn card_codes(text: &str) -> Vec<(usize, usize)> {
+    const LABELS: [&str; 8] = [
+        "cvc",
+        "cvv",
+        "cv2",
+        "csc",
+        "prüfziffer",
+        "prüfnummer",
+        "sicherheitscode",
+        "security code",
+    ];
+    // Words that may stand between the label and the code.
+    const BETWEEN: [&str; 7] = ["ist", "is", "lautet", "code", "nummer", "number", "value"];
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    // The digit group at `from`, and its end.
+    let digits = |from: usize| {
+        let len = bytes[from..].iter().take_while(|b| b.is_ascii_digit()).count();
+        (len, from + len)
+    };
+    let mut out = Vec::new();
+    let mut code_at = |from: usize| {
+        let (len, end) = digits(from);
+        let goes_on = bytes.get(end).is_some_and(|b| b.is_ascii_alphanumeric());
+        if (3..=4).contains(&len) && !goes_on {
+            out.push((from, end));
+        }
+    };
+    for label in LABELS {
+        for (start, _) in lower.match_indices(label) {
+            let mut at = start + label.len();
+            if label.len() == 3 && bytes.get(at) == Some(&b'2') {
+                at += 1;
+            }
+            let limit = at + 20;
+            while at < bytes.len() && at <= limit && !bytes[at].is_ascii_digit() {
+                if bytes[at].is_ascii_alphabetic() {
+                    let word = bytes[at..].iter().take_while(|b| b.is_ascii_alphabetic()).count();
+                    if !BETWEEN.contains(&&lower[at..at + word]) {
+                        break;
+                    }
+                    at += word;
+                } else if bytes[at].is_ascii() {
+                    at += 1;
+                } else {
+                    break;
+                }
+            }
+            if bytes.get(at).is_some_and(u8::is_ascii_digit) && at <= limit + 8 {
+                code_at(at);
+            }
+        }
+    }
+    // "4242 4242 4242 4242 12/30 123": the digit groups of each line, with where they stand.
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at].is_ascii_digit() {
+            let (_, end) = digits(at);
+            groups.push((at, end));
+            at = end;
+        } else {
+            at += 1;
+        }
+    }
+    let joined = |a: (usize, usize), b: (usize, usize), by: &str| {
+        bytes[a.1..b.0].iter().all(|c| by.as_bytes().contains(c)) && b.0 - a.1 <= 3
+    };
+    for i in 0..groups.len() {
+        let len = |g: (usize, usize)| g.1 - g.0;
+        // The number, in one piece or in blocks.
+        let mut last = i;
+        let mut count = len(groups[i]);
+        while count < 19 && last + 1 < groups.len() && joined(groups[last], groups[last + 1], " -") {
+            last += 1;
+            count += len(groups[last]);
+        }
+        let [Some(&month), Some(&year), Some(&code)] =
+            [1, 2, 3].map(|step| groups.get(last + step))
+        else {
+            continue;
+        };
+        if (13..=19).contains(&count)
+            && len(month) == 2
+            && matches!(len(year), 2 | 4)
+            && joined(groups[last], month, " ,;|\t")
+            && joined(month, year, " /|,;-")
+            && joined(year, code, " ,;|\t")
+        {
+            code_at(code.0);
+        }
+    }
+    out
+}
+
 /// The values of one vault entry that must never appear in text. Every value of a login, key, card
 /// or note. An address and its contact data are visible (ADR 31 D4): the Orbi types them into the shop.
 fn collect_entry_values(kind: &str, value: &Value, output: &mut Vec<String>) {
@@ -1782,6 +1880,33 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_security_code_is_covered_only_next_to_a_card() {
+        for (text, shown) in [
+            ("CVC: 123", "CVC: ••••••"),
+            ("cvv2 = 9876", "cvv2 = ••••••"),
+            (r#"{"cvc":"123"}"#, r#"{"cvc":"••••••"}"#),
+            (r#"<input name="cvc" value="123">"#, r#"<input name="cvc" value="••••••">"#),
+            ("Die Prüfziffer ist 321.", "Die Prüfziffer ist ••••••."),
+            (
+                "4242 4242 4242 4242, 12/30, 123",
+                "4242 4242 4242 4242, 12/30, ••••••",
+            ),
+            // Ordinary numbers stay.
+            ("Das kostet 123 € seit 2026.", ""),
+            ("Raum 123, Beginn 14:30", ""),
+            ("Fragen zum CVC? Ruf 0800 an.", ""),
+            ("Die Karte 4242 4242 4242 4242: 100 € Limit", ""),
+        ] {
+            let shown = if shown.is_empty() { text } else { shown };
+            let mut covered = text.to_string();
+            for (start, end) in card_codes(text).into_iter().rev() {
+                covered.replace_range(start..end, "••••••");
+            }
+            assert_eq!(covered, shown, "{text}");
+        }
+    }
 
     /// Directly on a Mac nobody can take over the Orbi's browser: no answer may promise it.
     #[test]

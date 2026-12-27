@@ -33,8 +33,11 @@ eh gesagt hab garnicht verankere das tief ins projekt".
 
 ## Consequences
 
-- One click covers the rest of the request for that reason. An Orbi could add a deletion the
-  user did not see in the card; the next user message ends that.
+- One click covers the rest of the request for that reason. Changed in 0.5.15 (security
+  review): a deletion is covered only when an allowed card of this request showed exactly the
+  same text and command, so a yes never reaches another target. What the user's own words name
+  (above) still needs no card, and several deletions go on one card with `botctl approve --all`
+  ([ADR 34](0034-batch-approvals.md)).
 - The whole reply before the user's message counts, not only the point they picked: "alles aus
   1" also covers paths listed under point 3. Narrow this if Orbis start listing paths they were
   not asked to remove.
