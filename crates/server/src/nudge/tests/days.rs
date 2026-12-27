@@ -55,6 +55,39 @@ fn google_events_become_calendar_items() {
 }
 
 #[test]
+fn apple_and_google_appointments_are_said_once() {
+    let t = Test::new();
+    let start = |hour, minute| at(4, hour, minute).ms / 1000;
+    let printed = json!({"items": [
+        {"title": "Zahnarzt", "start": start(15, 0), "end": start(16, 0), "allDay": false},
+        {"title": "Nachhilfe", "start": start(15, 30), "end": start(17, 0), "allDay": false},
+    ]});
+    let items = apps::mac_items(&printed.to_string()).unwrap();
+    assert_eq!(items[0]["from"], "15:00");
+    assert_eq!(apps::mac_items(r#"{"denied":true}"#), Some(Vec::new()));
+    assert_eq!(apps::mac_items("osascript: error"), None);
+    let saved = json!({"at": at(3, 8, 0).ms, "items": items});
+    t.app
+        .db
+        .set_meta(apps::MAC_EVENTS_KEY, &saved.to_string())
+        .unwrap();
+    calendar(
+        &t,
+        &[event("Zahnarzt", (4, 15, 0), (4, 16, 0))],
+        at(3, 8, 0).ms,
+    );
+    let due = json!({"at": at(3, 8, 0).ms, "items": [{"date": "2030-06-04", "title": "Buch zurückgeben"}]});
+    t.app
+        .db
+        .set_meta(apps::MAC_DUE_KEY, &due.to_string())
+        .unwrap();
+    let texts: Vec<String> = t.found(&at(3, 8, 0)).into_iter().map(|o| o.text).collect();
+    assert_eq!(texts.len(), 2, "{texts:#?}");
+    assert!(texts[0].contains("Nachhilfe"), "{texts:#?}");
+    assert!(texts[1].contains("Buch zurückgeben"), "{texts:#?}");
+}
+
+#[test]
 fn only_a_mail_of_a_person_that_asks_and_waits_is_an_occasion() {
     let now = at(3, 8, 0).ms;
     let ago = |hours: i64| now - hours * HOUR;
@@ -142,6 +175,37 @@ fn a_finished_job_nobody_answered_is_followed_up_once_a_day_later() {
     assert!(t.only(&at(3, 9, 0)).text.contains("Ferienjobs suchen"));
     t.message(&t.orbi, "user", "Danke!", None, at(2, 11, 0).ms);
     assert_eq!(t.found(&at(3, 9, 0)), []);
+}
+
+#[tokio::test]
+async fn silent_appointment_runs_have_their_cap_with_room_in_the_day() {
+    let t = Test::new();
+    let times: Vec<Value> = (10..16)
+        .map(|h| json!({"date": "2030-06-03", "from": format!("{h}:00"), "title": format!("Termin {h}")}))
+        .collect();
+    let card = json!({"kind": "block", "type": "calendar", "rev": 1, "items": times});
+    t.message(&t.orbi, "bot", "", Some(card), at(1, 9, 0).ms);
+    for hour in 10..16 {
+        let said = t.look(&at(3, hour - 1, 30)).await;
+        assert_eq!(said, hour < 14, "{hour}");
+        if said {
+            t.went_well();
+        }
+    }
+}
+
+#[test]
+fn what_repeats_is_no_news() {
+    let t = Test::new();
+    let weekly = |title: &str, from: &str, to: &str| json!({"date": "2030-06-04", "from": from, "to": to, "title": title, "repeats": true});
+    let saved = json!({"at": at(3, 8, 0).ms,
+        "items": [weekly("Sport", "15:00", "16:00"), weekly("Chor", "15:30", "17:00")]});
+    t.app
+        .db
+        .set_meta(apps::MAC_EVENTS_KEY, &saved.to_string())
+        .unwrap();
+    assert_eq!(t.found(&at(3, 16, 0)), []);
+    assert_eq!(t.found(&at(4, 14, 30)), []);
 }
 
 /// The Orbi's answer to the last check-in, as `botctl say` leaves it.

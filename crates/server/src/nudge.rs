@@ -70,8 +70,10 @@ const GAP: i64 = 45 * MINUTE;
 /// Somebody wrote less than this ago: the user is in the middle of something.
 const TALKING: i64 = 15 * MINUTE;
 /// An appointment with a fixed time is said this long before it (the look comes every five
-/// minutes). It does not wait for the gap or for a quiet chat: later it would be useless.
+/// minutes). It does not wait for the gap: later it would be useless.
 const AHEAD: std::ops::RangeInclusive<i64> = 1..=35;
+/// While the user is writing only an appointment this close interrupts.
+const PRESSING: i64 = 15;
 /// A run that could not start for this long is about what was, not about now.
 const STALE: i64 = HOUR;
 /// How many occasions one run gets; the rest waits for the next one.
@@ -293,6 +295,7 @@ pub fn tick(app: &Arc<App>, at: &DateTime<Local>) {
             None => Vec::new(),
         };
         let looking = !services.is_empty();
+        read_mac(&app, &clock);
         let seen = apps::read(&app, &clock, services);
         if looking && seen.rest.is_empty() {
             // The server read it all: the Orbi only wakes for an occasion, the next read is at
@@ -326,7 +329,7 @@ fn may_write(app: &App, clock: &Clock) -> Option<Bot> {
     let (_, last) = app.db.nudge_runs(clock.day);
     // A clock that was set back does not hold it up for ever.
     let midnight = clock.ms - i64::from(clock.minute) * MINUTE;
-    let calm = app.db.nudge_texts(midnight).len() < SAID_A_DAY
+    let calm = app.db.said_since(midnight) < SAID_A_DAY
         && !(0..GAP).contains(&(clock.ms - last))
         && !app.db.talked_since(&primary.id, clock.ms - TALKING);
     calm.then_some(primary)
@@ -365,6 +368,23 @@ fn services(app: &App, clock: &Clock) -> Vec<Service> {
     }
 }
 
+/// Apple Calendar of the Mac, every two hours while the Orbi may write: it costs no model.
+fn read_mac(app: &App, clock: &Clock) {
+    // Off for the test servers: a made-up Mac there runs commands on the real one.
+    if std::env::var_os("ORBITBOT_MAC_LOOK").is_some_and(|value| value == "0") {
+        return;
+    }
+    let key = format!("mac-look:{}:{}", clock.day, clock.hour / 2);
+    let Some(primary) = app.db.bots().into_iter().find(|bot| bot.primary) else {
+        return;
+    };
+    if !app.db.nudged(&key) && apps::mac(app, clock, &primary.id) {
+        app.db
+            .nudge_settled(&key, clock.ms)
+            .report("remember the look at the Mac");
+    }
+}
+
 fn settle_look(app: &App, clock: &Clock) {
     if let Some(key) = clock.look() {
         app.db
@@ -395,10 +415,21 @@ fn run_seen(app: &Arc<App>, clock: &Clock, seen: apps::Seen) {
     };
     if may_write(app, clock).is_none() {
         // Only what has a time and cannot wait.
-        if app.db.nudge_appointments(clock.day) >= APPOINTMENTS_A_DAY {
+        if app.db.nudge_appointments(clock.day) >= APPOINTMENTS_A_DAY || owes(app, &primary) {
             return;
         }
         let mut due = soon(app, &primary, clock);
+        let writing = app.db.last_message(&primary.id, "user");
+        if writing.is_some_and(|m| m.created_at >= clock.ms - TALKING) {
+            let pressing = format!("soon:{}:", clock.day);
+            due.retain(|occasion| {
+                occasion
+                    .key
+                    .strip_prefix(&pressing)
+                    .and_then(|rest| minutes(rest.get(..5)?))
+                    .is_some_and(|start| start - i64::from(clock.minute) <= PRESSING)
+            });
+        }
         due.retain(|occasion| !app.db.nudged(&occasion.key) && !investing(&occasion.text));
         due.truncate(MOST);
         if !due.is_empty() {
@@ -412,6 +443,9 @@ fn run_seen(app: &Arc<App>, clock: &Clock, seen: apps::Seen) {
     let mut found = seen.found;
     found.extend(occasions(app, &primary, clock, look.is_some()));
     // A shop may be called "Depot": orders and parcels are never money put into something.
+    // Appointments have their cap here too, and never come between the parts of an answer.
+    let no_soon = app.db.nudge_appointments(clock.day) >= APPOINTMENTS_A_DAY || owes(app, &primary);
+    found.retain(|occasion| !(no_soon && occasion.key.starts_with("soon:")));
     found.retain(|occasion| {
         let goods = occasion.key.starts_with("order:") || occasion.key.starts_with("parcel:");
         !app.db.nudged(&occasion.key) && (goods || !investing(&occasion.text))
@@ -427,6 +461,12 @@ fn run_seen(app: &Arc<App>, clock: &Clock, seen: apps::Seen) {
         return;
     }
     wake(app, &primary, clock, &found);
+}
+
+/// Another Orbi still works for an answer of this one.
+fn owes(app: &App, primary: &Bot) -> bool {
+    let open = app.db.open_delegations();
+    open.iter().any(|d| d.from_bot == primary.id)
 }
 
 /// Queues the run for these occasions.
@@ -1052,7 +1092,7 @@ impl Finder<'_> {
 
     /// The entries of `day` in the newest calendar card of the primary Orbi that names it, or in
     /// what the server read later, with when that was.
-    fn calendar(&self, day: NaiveDate, server: bool) -> Option<(Vec<Event>, i64)> {
+    fn calendar(&self, day: NaiveDate) -> Option<(Vec<Event>, i64)> {
         let date = day.format("%Y-%m-%d").to_string();
         let of_day = |items: Vec<&Value>| -> Vec<Event> {
             items
@@ -1062,21 +1102,13 @@ impl Finder<'_> {
                     from: clip(item["from"].as_str().unwrap_or("ganztägig"), 12),
                     to: item["to"].as_str().and_then(minutes),
                     title: clip(item["title"].as_str().unwrap_or_default(), 80),
+                    repeats: item["repeats"] == true,
                 })
-                .take(8)
+                .take(16)
                 .collect()
         };
-        let read: Value = self
-            .app
-            .db
-            .meta(apps::EVENTS_KEY)
-            .filter(|_| server)
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        let read_at = read["at"]
-            .as_i64()
-            .filter(|at| self.aged(*at, 0, DAY))
-            .unwrap_or(i64::MIN);
+        // What the server read itself: Google and the Mac, each at most a day old.
+        let (read, read_at) = self.read(&[apps::EVENTS_KEY, apps::MAC_EVENTS_KEY]);
         let cards = self.app.db.cards_since(self.clock.ms - 14 * DAY);
         let own = cards.iter().rev().filter(|(_, bot, _, _)| self.own(bot));
         for (_, _, card, at) in own {
@@ -1094,8 +1126,31 @@ impl Finder<'_> {
                 return Some((items, *at));
             }
         }
-        let items = of_day(read["items"].as_array().into_iter().flatten().collect());
-        (read_at > i64::MIN && !items.is_empty()).then_some((items, read_at))
+        let mut items = of_day(read.iter().collect());
+        // The same appointment in both calendars is one.
+        let mut seen = HashSet::new();
+        items.retain(|e| seen.insert((e.from.clone(), e.title.trim().to_lowercase())));
+        (!items.is_empty()).then_some((items, read_at))
+    }
+
+    /// The fresh items the server kept under `keys`, and when the newest was read.
+    fn read(&self, keys: &[&str]) -> (Vec<Value>, i64) {
+        let mut items = Vec::new();
+        let mut newest = i64::MIN;
+        for key in keys {
+            let saved: Value = self
+                .app
+                .db
+                .meta(key)
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default();
+            let Some(at) = saved["at"].as_i64().filter(|at| self.aged(*at, 0, DAY)) else {
+                continue;
+            };
+            newest = newest.max(at);
+            items.extend(saved["items"].as_array().into_iter().flatten().cloned());
+        }
+        (items, newest)
     }
 
     /// Two appointments of today or tomorrow that overlap.
@@ -1106,7 +1161,7 @@ impl Finder<'_> {
             (self.clock.day.succ_opt(), "Morgen"),
         ] {
             let Some(day) = day else { continue };
-            let Some((items, _)) = self.calendar(day, true) else {
+            let Some((items, _)) = self.calendar(day) else {
                 continue;
             };
             let spans: Vec<(i64, i64, &Event)> = items
@@ -1115,9 +1170,16 @@ impl Finder<'_> {
                 .collect();
             for (at, (from, to, one)) in spans.iter().enumerate() {
                 for (other_from, other_to, other) in &spans[at + 1..] {
+                    // Two weekly ones overlap every week: the user knows.
+                    let known = one.repeats && other.repeats;
                     let over =
                         day == self.clock.day && *to.min(other_to) <= i64::from(self.clock.minute);
-                    if from >= other_to || other_from >= to || one.title == other.title || over {
+                    if from >= other_to
+                        || other_from >= to
+                        || one.title == other.title
+                        || over
+                        || known
+                    {
                         continue;
                     }
                     found.push(Occasion {
@@ -1138,19 +1200,33 @@ impl Finder<'_> {
         let Some(day) = self.clock.day.succ_opt() else {
             return Vec::new();
         };
-        let Some((items, _)) = self.calendar(day, true) else {
-            return Vec::new();
-        };
-        items
+        let date = day.format("%Y-%m-%d").to_string();
+        let (due, _) = self.read(&[apps::MAC_DUE_KEY]);
+        let reminders = due
+            .iter()
+            .filter(|item| item["date"] == date.as_str())
+            .map(|item| Event {
+                from: clip(item["from"].as_str().unwrap_or("ganztägig"), 12),
+                to: None,
+                title: clip(item["title"].as_str().unwrap_or_default(), 80),
+                repeats: false,
+            });
+        let mut said = HashSet::new();
+        self.calendar(day)
+            .map(|(items, _)| items)
+            .unwrap_or_default()
             .into_iter()
             .filter(|e| {
                 let title = e.title.to_lowercase();
                 RUNS_OUT.iter().any(|word| title.contains(word))
             })
+            // Every reminder with a due date runs out, whatever it says.
+            .chain(reminders)
+            .filter(|e| said.insert(e.title.to_lowercase()))
             .map(|e| Occasion {
                 key: format!("due:{day}:{}", e.title),
                 text: format!(
-                    "Morgen läuft laut Kalender etwas ab: „{}“ ({}).",
+                    "Morgen läuft laut Kalender oder Erinnerungen etwas ab: „{}“ ({}).",
                     e.title, e.from
                 ),
             })
@@ -1205,11 +1281,13 @@ impl Finder<'_> {
 
     /// An appointment that starts in about half an hour.
     fn soon(&self) -> Vec<Occasion> {
-        let Some((items, at)) = self.calendar(self.clock.day, false) else {
+        let Some((items, at)) = self.calendar(self.clock.day) else {
             return Vec::new();
         };
         items
             .into_iter()
+            // The weekly lesson is no news half an hour before.
+            .filter(|e| !e.repeats)
             .filter_map(|Event { from, title, .. }| {
                 let start = minutes(&from)?;
                 let away = start - i64::from(self.clock.minute);
@@ -1218,7 +1296,7 @@ impl Finder<'_> {
                     .then(|| Occasion {
                         key: format!("soon:{}:{from}:{title}", self.clock.day),
                         text: format!(
-                            "Gleich, um {from} Uhr: „{title}“ (laut deiner Kalenderkarte von {}). Sag, was man dafür jetzt braucht.",
+                            "Gleich, um {from} Uhr: „{title}“ (laut deinem Kalender, Stand {}). Sag, was man dafür jetzt braucht.",
                             when(at)
                         ),
                     })
@@ -1231,9 +1309,13 @@ impl Finder<'_> {
         let Some(day) = self.clock.day.succ_opt().filter(|_| self.clock.hour >= 16) else {
             return Vec::new();
         };
-        let Some((items, at)) = self.calendar(day, true) else {
+        let Some((items, at)) = self.calendar(day) else {
             return Vec::new();
         };
+        // A day with only what repeats needs no word the afternoon before.
+        if items.iter().all(|e| e.repeats) {
+            return Vec::new();
+        }
         let items: Vec<String> = items
             .into_iter()
             .map(|Event { from, title, .. }| format!("{from} „{title}“"))
@@ -1242,7 +1324,7 @@ impl Finder<'_> {
         vec![Occasion {
             key: format!("tomorrow:{date}:{}", items.join("|")),
             text: format!(
-                "Morgen ({:02}.{:02}.) laut deiner Kalenderkarte von {}: {}. Das kann sich geändert haben.",
+                "Morgen ({:02}.{:02}.) laut deinem Kalender, Stand {}: {}. Das kann sich geändert haben.",
                 day.day(),
                 day.month(),
                 when(at),
@@ -1257,6 +1339,8 @@ struct Event {
     from: String,
     to: Option<i64>,
     title: String,
+    /// Weekly lessons and the like.
+    repeats: bool,
 }
 
 /// "14:05" as minutes since midnight.
@@ -1613,6 +1697,20 @@ impl Db {
             .collect()
         };
         read().unwrap_or_default()
+    }
+
+    /// How many check-ins since `since` said something that was more than an appointment.
+    fn said_since(&self, since: i64) -> usize {
+        self.conn()
+            .query_row(
+                "SELECT COUNT(DISTINCT n.message_id) FROM nudges n
+                 WHERE n.at >= ? AND n.message_id > 0 AND n.key NOT LIKE 'soon:%'
+                   AND EXISTS (SELECT 1 FROM messages m WHERE m.request_id = n.message_id
+                     AND m.id > n.message_id AND m.role = 'bot' AND m.text != '')",
+                [since],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_or(0, |count| count as usize)
     }
 
     /// What the check-ins since `since` said to the user.

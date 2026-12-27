@@ -690,8 +690,8 @@ fn tomorrow_comes_from_the_newest_calendar_card_and_only_in_the_afternoon() {
     assert_eq!(occasions(&t.app, &t.orbi, &at(3, 16, 0), true), []);
 }
 
-/// An interview at 16:00 is said at 15:30, also right after another run and while the user
-/// chats, and once.
+/// An interview at 16:00 is said before it, also right after another run; while the user chats
+/// only when it presses; and once.
 #[tokio::test]
 async fn an_appointment_is_said_about_half_an_hour_before() {
     let t = Test::new();
@@ -703,8 +703,11 @@ async fn an_appointment_is_said_about_half_an_hour_before() {
     assert!(t.look(&at(3, 14, 0)).await);
     t.went_well();
     assert!(!t.look(&at(3, 15, 15)).await, "too early");
+    // While the user writes it waits until it presses.
     t.message(&t.orbi, "user", "Kurz was", None, at(3, 15, 28).ms);
-    assert!(t.look(&at(3, 15, 30)).await, "at once, gap or not");
+    assert!(!t.look(&at(3, 15, 30)).await, "not yet pressing");
+    t.message(&t.orbi, "user", "Und noch was", None, at(3, 15, 44).ms);
+    assert!(t.look(&at(3, 15, 45)).await, "pressing, gap or not");
     let text = t.wakes().last().unwrap().clone();
     assert!(text.contains("Vorstellungsgespräch"), "{text}");
     t.went_well();

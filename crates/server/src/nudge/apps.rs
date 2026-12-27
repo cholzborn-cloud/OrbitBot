@@ -1,5 +1,6 @@
-//! What the server reads itself, without a model, from a connected Google Calendar and Gmail: only
-//! listing calls. Every other app, and any answer it cannot read, stays with the Orbi's look.
+//! What the server reads itself, without a model: a connected Google Calendar and Gmail, and Apple
+//! Calendar and Reminders of a connected Mac. Only listing and reading. Every other app, and any
+//! answer it cannot read, stays with the Orbi's look.
 
 use super::{Clock, DAY, HOUR, Occasion, clip, when};
 use crate::db::Report;
@@ -12,6 +13,11 @@ use serde_json::{Value, json};
 pub(super) const EVENTS: &str = "GOOGLECALENDAR_EVENTS_LIST";
 /// Where the last read appointments are kept, for the occasions that come from them.
 pub(super) const EVENTS_KEY: &str = "nudge_events";
+/// The same from Apple Calendar, and the reminders with a due date.
+pub(super) const MAC_EVENTS_KEY: &str = "nudge_mac_events";
+pub(super) const MAC_DUE_KEY: &str = "nudge_mac_due";
+/// Runs on the Mac. It never asks for a permission.
+const MAC_SCRIPT: &str = include_str!("mac_calendar.js");
 /// How many mails without an answer one run names.
 const MAILS: usize = 3;
 
@@ -36,6 +42,90 @@ pub(super) fn read(app: &App, clock: &Clock, services: Vec<Service>) -> Seen {
         }
     }
     seen
+}
+
+/// Keeps the next days of Apple Calendar and Reminders. `false`: the Mac did not answer (asleep,
+/// paused), so it is tried again later. Without the permission there is nothing to keep, and the
+/// server never asks for one.
+pub(super) fn mac(app: &App, clock: &Clock, primary: &str) -> bool {
+    // An "ask first" rule for the calendar holds here as well, by the app's name and by what
+    // a command of this kind would be judged.
+    let reading = crate::approvals::classify_mac_run(
+        "osascript -e 'tell application \"Calendar\" to get events'",
+    );
+    if !app.reads_without_card(primary, "calendar")
+        || app.allowed_without_card(primary, &reading, "").is_none()
+    {
+        return true;
+    }
+    let dir = &app.cfg.mac_socket_dir;
+    let runtime = tokio::runtime::Handle::current();
+    if runtime.block_on(crate::mac::presence(dir)) != crate::mac::Presence::Ready {
+        return false;
+    }
+    let read = |kind: &str| -> Option<Vec<Value>> {
+        let command =
+            format!("/usr/bin/osascript -l JavaScript - {kind} <<'OB_LOOK'\n{MAC_SCRIPT}\nOB_LOOK");
+        let request = json!({"command": command, "timeout": 20});
+        let result = runtime.block_on(crate::mac::run(dir, &request, 20)).ok()?;
+        (result["exitCode"] == 0)
+            .then(|| mac_items(result["stdout"].as_str().unwrap_or_default()))?
+    };
+    let keep = |key: &str, items: Vec<Value>| {
+        let saved = json!({"at": clock.ms, "items": items});
+        app.db
+            .set_meta(key, &saved.to_string())
+            .report("remember the appointments of the Mac");
+    };
+    let events = read("events");
+    let due = read("reminders");
+    let answered = events.is_some() || due.is_some();
+    if let Some(items) = events {
+        keep(MAC_EVENTS_KEY, items);
+    }
+    if let Some(items) = due {
+        keep(MAC_DUE_KEY, items);
+    }
+    answered
+}
+
+/// What the script printed, as the items of a calendar card: none without the permission, `None`
+/// when it is no answer of the script.
+pub(super) fn mac_items(printed: &str) -> Option<Vec<Value>> {
+    let data: Value = serde_json::from_str(printed.trim()).ok()?;
+    if data["denied"] == true {
+        return Some(Vec::new());
+    }
+    let local = |seconds: &Value| {
+        let ms = (seconds.as_f64()? * 1000.0) as i64;
+        let at = Local.timestamp_millis_opt(ms).single()?;
+        Some((
+            at.format("%Y-%m-%d").to_string(),
+            at.format("%H:%M").to_string(),
+        ))
+    };
+    let items = data["items"].as_array()?;
+    Some(
+        items
+            .iter()
+            .filter_map(|item| {
+                let (date, from) = local(&item["start"])?;
+                let mut out = json!({"date": date, "title": item["title"].as_str()?});
+                if item["allDay"] != true {
+                    out["from"] = json!(from);
+                    if let Some((end, to)) = local(&item["end"])
+                        && out["date"] == end.as_str()
+                    {
+                        out["to"] = json!(to);
+                    }
+                }
+                if item["repeats"] == true {
+                    out["repeats"] = json!(true);
+                }
+                Some(out)
+            })
+            .collect(),
+    )
 }
 
 /// The data of one listing call, `None` when it failed or holds no list.
@@ -102,6 +192,9 @@ pub(super) fn events(data: &Value) -> Vec<Value> {
                 && item["date"] == date.as_str()
             {
                 item["to"] = json!(to);
+            }
+            if event["recurringEventId"].is_string() {
+                item["repeats"] = json!(true);
             }
             Some(item)
         })
