@@ -935,7 +935,7 @@ function init() {
   });
   $('#mobileScrim')?.addEventListener('click', () => document.body.classList.remove('nav-open'));
   onServerEvent(onEvent);
-  window.addEventListener('orbit:run-stopped', event => { if (event.detail?.botId) stopped.add(event.detail.botId); });
+  window.addEventListener('orbit:run-stopped', event => { if (event.detail?.botId) stopped[event.detail.failed ? 'delete' : 'add'](event.detail.botId); });
   // How the last thing was chosen: a chat picked by keyboard (⌘1–9, the search) takes the highlight there at once.
   addEventListener('keydown', () => { typed = true; }, true);
   addEventListener('pointerdown', () => { typed = false; }, true);

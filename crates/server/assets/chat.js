@@ -4,7 +4,7 @@ import { brandLogo, svg } from './core/icons.js';
 import { batchCardHtml, batchEvent, createBatchState, syncBatchCard } from './core/batch-card.js';
 import { approvalCardHtml, clickAction, createState, focusQuestion, isConfirmation, keyAction, normalizeQuestions, optionOf, reduce, syncCard } from './core/approval-card.js';
 import { detectLanguage, lang, serverText, speak, t } from './core/i18n.js';
-import { mountAll, orb, O } from './core/orbi.js';
+import { mountAll, orb, O, setState } from './core/orbi.js';
 import { HARNESS_LABELS, approvalMode, approvalModeItems, canAlwaysAllow, groupModels } from './core/models.js';
 import { loadAuth, openLogin } from './login.js';
 import { dictationSource, refreshMacDictation, macDictationProblem, transcribeOnMac } from './core/dictation.js';
@@ -766,6 +766,15 @@ async function writeEffort(id, group, value) {
     putSavedBot(await patch(fresh.version));
   }
 }
+/** The open Orbi is glad with the one in the sidebar (orbit:orbi-joy, after a run that answered). */
+let joyTimer = 0;
+window.addEventListener('orbit:orbi-joy', ({ detail }) => {
+  const cur = current(), figure = cur?.type === 'bot' && cur.chat.id === detail.botId ? $('#chatAvatarNew .orbi')?._orbi : null;
+  if (!figure) return;
+  clearTimeout(joyTimer);
+  setState(figure, 'done');
+  joyTimer = setTimeout(() => { if (figure.el.isConnected) setState(figure, 'normal'); }, 2200); // as DONE_MS in sidebar.js
+});
 function renderHeader() {
   const cur = current(), pill = $('#pill'), view = $('#chatView');
   pill.hidden = !cur;
@@ -2559,7 +2568,12 @@ async function sendCurrent(event) {
   if (!text && !files.length) {
     // Only the round button stops the Orbi; Enter on an empty field does nothing.
     // An event can get lost: once the run had time to end, ask how things stand.
-    if (event?.submitter?.id === 'chatSend' && stoppable(cur)) await act(api(`${cur.type === 'group' ? 'groups' : 'bots'}/${cur.chat.id}/stop`, 'POST', {}, true)).then(() => setTimeout(resync, STOP_CHECK_MS), () => {});
+    if (event?.submitter?.id === 'chatSend' && stoppable(cur)) {
+      // A stopped run is no success: the sidebar must know before anything the server still sends for it.
+      const stopping = failed => { for (const botId of cur.type === 'group' ? cur.chat.members : [cur.chat.id]) window.dispatchEvent(new CustomEvent('orbit:run-stopped', { detail: { botId, failed } })); };
+      stopping(false);
+      await act(api(`${cur.type === 'group' ? 'groups' : 'bots'}/${cur.chat.id}/stop`, 'POST', {}, true)).then(() => setTimeout(resync, STOP_CHECK_MS), () => stopping(true));
+    }
     return;
   }
   const reply = replies.get(cur.key), edit = editingSend(cur.key);

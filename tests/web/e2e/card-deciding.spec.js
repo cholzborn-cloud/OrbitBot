@@ -99,3 +99,20 @@ test('a card for several actions shows the choice, and shrinks once the server h
     await expect.poll(async () => (await box.boundingBox()).height).toBeLessThan(before);
   } finally { await request.delete(`/api/bots/${bot.id}`); }
 });
+
+test('the open Orbi in the header is glad too, and a stop says so to the sidebar', async ({ page, request }) => {
+  const { bot, send } = await open(page, request, 'Kopfka', { ...base, approvalId: 504, status: 'allowed' });
+  try {
+    const figure = page.locator('#chatAvatarNew .orbi');
+    await expect(figure).toBeVisible();
+    const state = () => figure.evaluate(el => el._orbi.state);
+    await page.evaluate(botId => window.dispatchEvent(new CustomEvent('orbit:orbi-joy', { detail: { botId } })), bot.id);
+    expect(await state()).toBe('done');
+    await expect.poll(state, { timeout: 4000 }).toBe('normal');
+    await page.evaluate(() => { window.__stops = []; window.addEventListener('orbit:run-stopped', event => window.__stops.push(event.detail)); });
+    await page.route('**/api/bots/*/stop', route => route.fulfill({ status: 500, json: { error: 'x' } }));
+    await send({ type: 'status', botId: bot.id, working: true });
+    await page.locator('#chatSend').click();
+    await expect.poll(() => page.evaluate(() => window.__stops)).toEqual([{ botId: bot.id, failed: false }, { botId: bot.id, failed: true }]);
+  } finally { await request.delete(`/api/bots/${bot.id}`); }
+});
