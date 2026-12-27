@@ -17,7 +17,7 @@ import { emojiReactionButtonHtml, reactionLabel } from './core/emoji-reaction-bu
 import { FOLDER_TYPE, chatAttachmentGroupHtml, createChatAttachmentGroup, createChatAttachmentInput, folderMeta, groupPickedFolder, prepareFolder, readDroppedItems } from './core/chat-attachment.js';
 import { closeMenuAt, contextMenuHtml, moveMenuAnchor, openContextMenu, openMenuAnchor } from './core/context-menu.js';
 import { openEmojiPicker } from './core/emoji-picker.js';
-import { closeAllPopovers, isKeyboardModality, listNavigation, openPopover, pressStates } from './core/popover.js';
+import { closeAllPopovers, foldPanel, isKeyboardModality, listNavigation, openPopover, pressStates } from './core/popover.js';
 import { bindFileDrop } from './core/drop-zone.js';
 import { loadChatMissions } from './core/missions.js';
 import { drawRows, redrawRow } from './core/feed-rows.js';
@@ -221,7 +221,7 @@ function build() {
     <div class="chat-composer" id="chatComposer"><div class="chat-composer-inner">
       <p class="chat-error" id="chatError" role="alert" hidden></p>
       <div class="chat-paused" id="chatPaused" role="status"></div>
-      <form class="chat-bar" id="chatForm"><div class="chat-mentions" id="chatMentions" role="listbox" aria-label="${t('Erwähnen', 'Mention')}" hidden></div>
+      <form class="chat-bar" id="chatForm"><div class="chat-mentions popover-in-place" id="chatMentions" role="listbox" aria-label="${t('Erwähnen', 'Mention')}" hidden></div>
         <div class="chat-reply" id="chatReply">${svg('reply', 14)}<span class="chat-reply-copy" id="chatReplyText"></span>${closeButton({ label: t('Antwortbezug entfernen', 'Remove reply'), attrs: `id="chatReplyX" title="${t('Antwortbezug entfernen', 'Remove reply')}"`, small: true })}</div>
         <div class="chat-attachment-list" id="chatAttachments" aria-label="${t('Anhänge', 'Attachments')}"></div>
         <div class="chat-bar-row" id="chatRow">
@@ -2714,7 +2714,7 @@ function startMention(plugins) {
   pluginsFirst = plugins; // only now: the focus itself draws the list, in WebKit still without the caret, which resets this
   setDraft(activeKey, input.value); resizeInput(); renderComposer(); renderMentions();
 }
-function hideMentions() { pluginsFirst = false; $('#chatMentions').hidden = true; $('#chatInput').removeAttribute('aria-activedescendant'); }
+function hideMentions() { pluginsFirst = false; foldPanel($('#chatMentions'), false); $('#chatInput').removeAttribute('aria-activedescendant'); }
 /** The row Enter takes: marked, in sight, and named to a screen reader (the focus itself stays in the message box). */
 function markMention(row) {
   for (const other of $('#chatMentions').querySelectorAll('[data-mention]')) { other.classList.toggle('on', other === row); other.setAttribute('aria-selected', String(other === row)); }
@@ -2733,7 +2733,7 @@ function renderMentions() {
   const apps = plugins.length ? `<small role="presentation">Plugins</small>${plugins.map(plugin => `<button type="button" role="option" data-mention="${esc(plugin.name)}">${logo(plugin)}<span>${esc(plugin.name)}</span></button>`).join('')}` : pluginsFirst && !at.query ? `<small role="presentation">Plugins</small><span>${t('Noch kein Plugin verbunden.', 'No plugin connected yet.')}</span>` : '';
   box.innerHTML = (pluginsFirst ? apps + orbis : orbis + apps) || `<span>${t('Kein Orbi gefunden.', 'No Orbi found.')}</span>`;
   box.querySelectorAll('[data-mention]').forEach((row, index) => { row.id = `chatMention${index}`; });
-  box.hidden = false;
+  foldPanel(box, true);
   markMention(box.querySelector('[data-mention]'));
   mountAll(box);
   box.querySelectorAll('[data-mention]').forEach(button => { button.onmousedown = event => { event.preventDefault(); chooseMention(button.dataset.mention); }; });
@@ -2746,7 +2746,7 @@ function chooseMention(name) {
 }
 function inputKeydown(event) {
   const box = $('#chatMentions');
-  if (!box.hidden && box.querySelector('[data-mention]')) {
+  if (!box.hidden && !box.dataset.exiting && box.querySelector('[data-mention]')) {
     const buttons = [...box.querySelectorAll('[data-mention]')], active = box.querySelector('.on') || buttons[0], index = buttons.indexOf(active);
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();

@@ -102,6 +102,16 @@ export function hydrateCellSwitch(el, { onChange, controlled = false } = {}) {
   };
 }
 
+// A switch from switchHtml() that nobody hydrated still moves with its checkbox: its data-selected would else keep the look
+// it was drawn with until the next redraw. After the element's own listeners, so a controlled one is already put back.
+document.addEventListener('change', event => {
+  const box = event.target;
+  if (!box.matches?.('.switch input[role="switch"]')) return;
+  for (const node of [box.closest('.switch'), box.closest('.switch__content')]) {
+    if (box.checked) node?.setAttribute('data-selected', 'true'); else node?.removeAttribute('data-selected');
+  }
+});
+
 const build = html => { const t = document.createElement('template'); t.innerHTML = html; return t.content.firstElementChild; };
 /** Builds and wires a cell switch. Same options as cellSwitchHtml plus those of hydrateCellSwitch. */
 export const createCellSwitch = (options = {}) => hydrateCellSwitch(build(cellSwitchHtml(options)), options);
