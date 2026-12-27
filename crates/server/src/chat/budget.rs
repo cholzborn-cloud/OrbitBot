@@ -1,9 +1,9 @@
 //! How many in-between bubbles one request may post, and where a final answer goes.
 //! Pure decision, no database: the caller counts and acts on the result.
 
-/// Interim bubbles (not final, not files) one request may post before the next is held: the announcement and one
-/// interim (CORE rule 1); the third is held.
-pub const MAX_INTERIMS: u32 = 2;
+/// Interim bubbles (not final, not files) one request may post before the next is held: the announcement and up to
+/// three interims with something new (CORE rule 1); the fifth is held. Four, not more, so the chat stays calm.
+pub const MAX_INTERIMS: u32 = 4;
 
 /// Why a bubble was not posted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,23 +73,23 @@ mod tests {
     }
 
     #[test]
-    fn the_next_interim_after_two_is_held() {
+    fn the_next_interim_after_four_is_held() {
         let held = Decision::Hold(HoldReason::BudgetSpent);
-        assert_eq!(decide(2, false, false, None, false, false), held);
-        assert_eq!(decide(3, false, false, None, false, false), held);
+        assert_eq!(MAX_INTERIMS, 4);
         assert_eq!(decide(4, false, false, None, false, false), held);
+        assert_eq!(decide(5, false, false, None, false, false), held);
         assert_eq!(decide(99, false, false, None, false, false), held);
     }
 
     #[test]
     fn files_are_never_held() {
-        assert_eq!(decide(2, false, true, None, false, false), Decision::Post);
+        assert_eq!(decide(4, false, true, None, false, false), Decision::Post);
         assert_eq!(decide(50, false, true, None, false, false), Decision::Post);
     }
 
     #[test]
     fn a_final_is_never_held() {
-        assert_eq!(decide(2, true, false, None, false, false), Decision::Post);
+        assert_eq!(decide(4, true, false, None, false, false), Decision::Post);
         assert_eq!(decide(50, true, true, None, false, false), Decision::Post);
     }
 

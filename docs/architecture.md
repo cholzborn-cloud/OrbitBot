@@ -147,7 +147,7 @@ is used once as a fallback. A routine, an event or a delegation's answer should 
 posted once. Background turns can end silently: without a text, or with one that only says that
 there is nothing new. A check-in never posts its final text.
 
-The server allows at most two ordinary interim messages per request, including
+The server allows at most four ordinary interim messages per request, including
 continuations. Group requests count each member separately. Files and direct-chat
 failure notices can still get through. `botctl say --final` marks a result. A text
 correction can replace that Orbi's final message until the user writes again.

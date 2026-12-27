@@ -63,22 +63,22 @@ fn a_new_message_cuts_the_running_turn_and_is_answered_at_once() {
 }
 
 #[test]
-fn an_answer_in_between_goes_out_after_two_interim_messages() {
+fn an_answer_in_between_goes_out_after_a_spent_budget() {
     let server = Server::start_ready(30);
     let a = id(&server.primary());
-    // The order has used both of its interim messages before the user asks.
+    // The order has used all four of its interim messages before the user asks.
     server.send_text(
         &a,
-        "job:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sleep:20:reply:zu-spaet",
+        "job:sayrec:Plan_steht_fest:sayrec:Quelle_liegt_vor:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sleep:20:reply:zu-spaet",
     );
     server.wait_message(&a, "Zweiter Stand", Duration::from_secs(15));
     server.send_text(&a, "Wie läuft's?");
     // The new turn runs the quoted job again: its first `say` is the answer and has its own budget.
     let says = wait_for("the answer in between", Duration::from_secs(15), || {
         let says = server.control(&format!("{a}.says"));
-        (says.lines().count() >= 3).then_some(says)
+        (says.lines().count() >= 5).then_some(says)
     });
-    assert_eq!(says.lines().nth(2), Some("0|Gesendet."), "{says}");
+    assert_eq!(says.lines().nth(4), Some("0|Gesendet."), "{says}");
 }
 
 #[test]

@@ -38,7 +38,7 @@ pub enum Gate {
     Refused { code: &'static str, message: String },
 }
 
-pub(super) const BUDGET_SPENT: &str = "Nicht gesendet: Zu dieser Anfrage hast du schon zwei Zwischenmeldungen geschickt. Dein Text ist gespeichert und geht am Ende raus, falls du kein Ergebnis schickst. Schick das Ergebnis mit `botctl say --final`.";
+pub(super) const BUDGET_SPENT: &str = "Nicht gesendet: Zu dieser Anfrage hast du schon genug Zwischenmeldungen geschickt. Dein Text ist gespeichert und geht am Ende raus, falls du kein Ergebnis schickst. Schick das Ergebnis mit `botctl say --final`.";
 const NARRATION: &str = "Nicht gesendet: Das war nur eine Ankündigung oder eine Wiederholung. Melde dich, wenn es etwas Neues gibt, und schick das Ergebnis mit `botctl say --final`.";
 const LOOKS_UNFINISHED: &str = "Nicht gesendet: Der Text klingt, als wäre die Arbeit noch offen. Mach sie fertig und schick dann das Ergebnis mit `--final`. Ist sie wirklich fertig, schick denselben Text noch einmal.";
 const WAITS_FOR_HANDOFF: &str = "Nicht als Endantwort gesendet: Ein Orbi, den du für diesen Auftrag gefragt hast, arbeitet noch. Seine Antwort kommt von selbst als `[task done]`. Schick jetzt höchstens einen kurzen Zwischenstand ohne `--final` und die Endantwort mit `--final`, wenn alle Antworten da sind. Willst du wirklich nicht warten, schick denselben Text noch einmal.";
@@ -1218,7 +1218,7 @@ impl App {
             }
         }
         // Files and problem reports are never held by the cap: the user must hear that something
-        // went wrong, also after the second interim.
+        // went wrong, also after the last allowed interim.
         let exempt = !files.is_empty() || narration::has_failure_words(&text);
         // The whole answer said first as an interim and again as the final: one bubble. The final
         // takes the interim's place (same row, kind 'final'); a short status line stays.

@@ -431,7 +431,7 @@ as fallback. Reactions run in sequence, up to two per member. The discussion lim
 successive rounds and 48 individual turns ([ADR 20](adr/0020-group-conversations.md)).
 Questions, human handoffs and approvals stay in direct chats.
 
-Each member may post two ordinary `interim` messages per user request. Further interims return
+Each member may post four ordinary `interim` messages per user request. Further interims return
 `200 {ok,held:true,reason:"budget",message}`. Files and `final` replies can still go through.
 A second text-only final of the same turn replaces that member's previous final until the user writes again;
 one of a later turn with other content is a new message.
@@ -869,7 +869,7 @@ single fallback on a turn the user started with no visible output.
 
 ### Reply limits and files
 
-`POST /api/orbi/say` allows two ordinary interim messages per direct request, including its
+`POST /api/orbi/say` allows four ordinary interim messages per direct request, including its
 continuations. A user message, routine or check-in can start a request. Delegated `[agent]`
 turns have no such budget. A group request counts each member separately. Files and direct
 failure notices can pass the cap. A held text returns `200 {ok,held:true,reason,message}` with
