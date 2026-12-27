@@ -1,5 +1,51 @@
 # Changelog
 
+## [0.5.16] - 2026-12-27
+
+### Added
+
+- Each Orbi keeps to its job: the main Orbi hands work out. Ask the wrong Orbi and it says who is responsible and passes
+  the job on with one click, or does it itself if you want
+- **Settings → General → Working at once**: choose how many Orbis work at the same time. OrbitBot recommends a number for the
+  computer they run on and warns when yours is very high
+- Finished files come as a card in the chat and stand on the right with its files. If the file lies on your Mac, a
+  click in the Mac app opens the original
+- Products: choose color, size and more when the shop's page offers it. Exactly that variant goes into the cart
+- After a larger result a card can offer two or three next steps. Just write on and it goes away
+- An Orbi can move large finished files, up to 20 GB, to your Mac, also when the Mac comes back later. Its own copy goes
+  only after the check
+
+### Changed
+
+- **Plugins → Mac** lists only eight apps by Apple: Calendar, Reminders, Contacts, Mail, Notes, Messages, Photos and Music.
+  Orbis can still use other apps, macOS then asks
+- With **Proactive** on, the main Orbi also speaks up when appointments overlap, something runs out tomorrow or a mail
+  with a question waits for an answer. **Reached out on its own** stands above such a message. After three a day only
+  appointments still come. The server itself reads only Gmail and the main Google calendar
+- The live line speaks in the first person, is there at once and changes less often
+- The right side has two tabs, **Activity** and **Library**. Files can be searched, sorted and filtered
+- Messages, pictures, videos and files in the chat have a new look, and the preview fills the window
+- Text and cards of one answer stand close together and have one width. New cards no longer push down what is already in
+  the chat
+- When buying, one sentence comes with the pay card and no text after it
+- Product cards have no heading any more
+- Orbis ask when a request is really unclear. Small things they still decide themselves
+- Orbis answer more naturally: first what matters to you, with one clear recommendation
+- Temporary files are only tidied when space runs short
+- In *Auto*, a 1Password login on its own website goes through without a check
+- All menus open and close with the same movement
+
+### Fixed
+
+- After private data was read, loading pages and writing files no longer show a card in *Auto*. A command that sends data
+  or a file is still checked
+- Switches in the settings flip at once, also while saving takes time
+- Every message gets an answer, or a note with **Try again**
+- When even a second try stays silent, the chat says so again
+- A pause or taking over the screen just before an Orbi starts now holds, and no message is lost while it prepares
+- An address for a gift no longer becomes the default address, and a new address reaches the pay card
+- Sending a message no longer makes the chat jump
+
 ## [0.5.15] - 2026-12-27
 
 The first public version. What OrbitBot is and what came before is in the sections below.
