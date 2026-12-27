@@ -5401,6 +5401,7 @@ impl App {
             card["cancel"] = json!(true);
         }
         self.note_task(&bot.id, &mut card);
+        self.retire_next_cards(&bot.id);
         let m = self
             .db
             .add_message(&bot.id, "bot", "", Some(&card), false, None)?;
@@ -5717,7 +5718,7 @@ impl App {
         }
     }
 
-    /// A real question or hand-off takes the place of an open "how do we go on" card.
+    /// A real question, a hand-off or a card with buttons of its own takes the place of an open "how do we go on" card.
     pub(crate) fn retire_next_cards(&self, bot_id: &str) {
         for mut message in self.since_user(bot_id) {
             let Some(card) = message.card.as_mut() else {
@@ -6497,7 +6498,10 @@ impl App {
             card["nudge"] = json!(true);
         }
         let next = card["next"] == true;
-        if !next && matches!(card["kind"].as_str(), Some("question" | "handoff")) {
+        if !next
+            && (matches!(card["kind"].as_str(), Some("question" | "handoff"))
+                || has_own_buttons(Some(&card)))
+        {
             self.retire_next_cards(bot_id);
         }
         // The request the card belongs to, so the app keeps it with that answer. A status line says

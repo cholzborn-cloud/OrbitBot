@@ -13289,6 +13289,27 @@ mod tests {
             true
         );
         assert!(offer().is_err(), "a question waits");
+        // So does a card with buttons of its own that comes later; a quiet line does not.
+        for (kind, goes) in [
+            ("approval", true),
+            ("batch", true),
+            ("draft", true),
+            ("payCard", true),
+            ("handoff", true),
+            ("line", false),
+        ] {
+            turn("user");
+            result(&long);
+            assert_eq!(offer(), Ok(()), "{kind}");
+            let open = last().id;
+            app.add_card(
+                &bot,
+                json!({"kind": kind, "status": "pending", "title": "x"}),
+            )
+            .unwrap();
+            let card = app.db.message(open).unwrap().card.unwrap();
+            assert_eq!(card["skipped"] == true, goes, "{kind}");
+        }
     }
 
     #[test]
