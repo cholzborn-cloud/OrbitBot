@@ -279,6 +279,34 @@ fn any_word(text: &str, words: &[&str]) -> bool {
     words.iter().any(|word| has_word(text, word))
 }
 
+/// `script` with every text in double quotes shortened to `"x"`; an empty one stays `""`.
+fn without_texts(script: &str) -> String {
+    let mut out = String::new();
+    let mut chars = script.chars();
+    while let Some(ch) = chars.next() {
+        out.push(ch);
+        if ch != '"' {
+            continue;
+        }
+        let mut full = false;
+        while let Some(ch) = chars.next() {
+            match ch {
+                '"' => break,
+                '\\' => {
+                    chars.next();
+                    full = true;
+                }
+                _ => full = true,
+            }
+        }
+        if full {
+            out.push('x');
+        }
+        out.push('"');
+    }
+    out
+}
+
 /// Whether `diskutil` with these (lower case) words erases a disk or a volume for good.
 pub(super) fn diskutil_erases(words: &[&str]) -> bool {
     match words {
@@ -432,17 +460,26 @@ pub(super) fn classify_applescript(script: &str) -> Risk {
             script,
         ));
     }
-    let apps = &[
-        "Calendar",
-        "Kalender",
-        "Reminders",
-        "Erinnerungen",
-        "Contacts",
-        "Kontakte",
-        "Notes",
-        "Notizen",
-    ];
-    if any_word(&lower, &["delete", "remove"]) && any_word(script, apps) {
+    // `delete` in whatever app, and a text set to nothing: the old one is gone. What Finder
+    // deletes goes into the Trash.
+    let code = without_texts(&lower);
+    let finder_alone = lower.contains("\"finder\"") && code.matches("tell").count() == 1;
+    let deletes = tells_app && !finder_alone && any_word(&code, &["delete", "remove"])
+        || code.contains(".delete(");
+    let empties = code.lines().any(|line| {
+        has_word(line, "set")
+            && any_word(line, &["body", "content", "plaintext", "text"])
+            && (line.contains("to \"\"") || line.contains("to missing value"))
+    }) || [".body", ".content", ".plaintext"].iter().any(|field| {
+        word_tails(&code, field).any(|tail| {
+            let tail = tail.trim_start();
+            tail.strip_prefix('=').is_some_and(|value| {
+                let value = value.trim_start();
+                value.starts_with("\"\"") || value.starts_with("''")
+            })
+        })
+    });
+    if deletes || empties {
         risks.push(card(
             "mac_applescript",
             Delete,
