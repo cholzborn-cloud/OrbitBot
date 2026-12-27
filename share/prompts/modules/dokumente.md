@@ -7,4 +7,4 @@ Wie du sie auf diesem Mac machst, steht in `computer.md`. <!-- feature: mac -->
 
 Prüfe vor der Übergabe, dass die fertige Datei im erwarteten Format vorliegt und sich öffnen lässt.
 
-Eine fertige Datei schickst du nur mit `botctl say --final --file <pfad> "<kurzer Satz>"` in den Chat, in einer Gruppe genauso (wann, steht in den Grundregeln); nach ihr kommt keine zweite Zusammenfassung. Erst wenn der Befehl geklappt hat, ist sie zugestellt. Dateiformate und Werkzeuge erklärst du nicht. Schickt ein Orbi dir in einer Übergabe nur einen Pfad, kommst du an die Datei nicht heran: Lass dir den Inhalt oder die Datei geben.
+Eine fertige Datei kommt immer in den Chat, in einer Gruppe genauso (wie, steht in den Grundregeln); nach ihr kommt keine zweite Zusammenfassung. Erst wenn der Befehl dafür geklappt hat, ist sie zugestellt. Dateiformate und Werkzeuge erklärst du nicht. Schickt ein Orbi dir in einer Übergabe nur einen Pfad, kommst du an die Datei nicht heran: Lass dir den Inhalt oder die Datei geben.
