@@ -453,6 +453,12 @@ const watchGoal = goal => {
   const hit = WATCH_GOALS.find(([pattern]) => pattern.test(goal));
   return hit ? goal.replace(hit[0], hit[1]) : goal;
 };
+// What a page load takes along (crates/approvals, sends.rs).
+const SENT_ALONG = {
+  'einen Text im Befehl': 'a text in the command', 'eine Anmeldung oder Kopfzeile mit einem gelesenen Wert': 'a sign-in or header with a value it read',
+  'eine E-Mail-Adresse': 'an email address', 'eine Telefonnummer': 'a phone number', 'einen langen oder kodierten Wert': 'a long or encoded value',
+  'einen ganzen Satz': 'a whole sentence', 'eine eigene Kopfzeile mit Text': 'a header of its own with text',
+};
 const SERVER_LINES = [
   [/^(.+) bei (\S+): (heute [^,]*,\d\d [^,]+|Preis heute unbekannt), (.+)$/, (_, article, shop, today, goal) => `${article} at ${shop}: ${today.startsWith('heute ') ? `today ${today.slice(6)}` : 'price today unknown'}, ${watchGoal(goal)}`],
   [/^(.+): Der Server kann auf der Seite nicht lesen, worauf die Beobachtung wartet \(Preis oder Vorrat\)\. So kommt kein Hinweis\.$/, (_, name) => `${name}: The server cannot read on the page what the watch waits for (price or stock). You will get no hint this way.`],
@@ -530,7 +536,7 @@ const SERVER_LINES = [
   [/^([\s\S]+) Was es genau tut, zeigt sich erst beim Ausführen\.$/, (_, card) => `${serverText(card)} What exactly it does shows only when it runs.`], // lib.rs unsure
   // approvals: private.rs
   [/^Startet nach dem Lesen privater Daten das Skript ([\s\S]+), das ins Netz geht$/, (_, path) => `Starts the script ${path}, which goes online, after reading private data`],
-  [/^Lädt nach dem Lesen privater Daten eine Seite bei (\S+), mitgeschickt: ([\s\S]+)$/, (_, host, what) => `Loads a page from ${host} after reading private data, sent along: ${what}`],
+  [/^Lädt nach dem Lesen privater Daten eine Seite bei (\S+), mitgeschickt: ([\s\S]+)$/, (_, host, what) => `Loads a page from ${host} after reading private data, sent along: ${SENT_ALONG[what] || what}`],
   [/^Schickt nach dem Lesen privater Daten etwas an ([\s\S]+)$/, (_, to) => `Sends something to ${to} after reading private data`], // server: approval_review.rs
   [/^Kurzbefehl „(.+)“ (kann Geld ausgeben|veröffentlicht|sendet in deinem Namen|löscht)$/, (_, name, does) => `Shortcut “${name}” ${SHORTCUTS[does]}`], // mac.rs
   [/^Legt Orbi „(.+)“ an$/, (_, name) => `Creates the Orbi “${name}”`],

@@ -14,7 +14,7 @@ const CENTRE = {
 // FRONT while the head looks straight ahead (working, waiting, done, following the pointer), picked so that the rest
 // pose and the mean of each loop all stay close; SLEEP for the slumped sleeping pose.
 const FRONT = {
-  strobi: [-.3, .7], freddy: [-.7, -13], citrus: [0, 5.1], nova: [-.4, 1], rundi: [-.3, .7], sunee: [-.5, 3.5], kirby: [-.1, -.6],
+  strobi: [-.3, .7], freddy: [-.7, -13], citrus: [0, 5.1], nova: [-.4, 1], rundi: [-.3, .7], sunee: [-.5, 3.5], kirby: [-.1, 0],
   cloudee: [-3.7, .2], cubee: [0, -1.2], onee: [0, 4.3], rauti: [-.3, 1.8], trixi: [1.8, 11], tropi: [1.2, 7], mopsi: [-.8, -10.6], dosi: [0, -1],
 };
 // Three tall forms reach further down once the head turns away from straight ahead: their middle moves with it.

@@ -128,7 +128,8 @@ test('a row of products has the width of the other cards, shows that it goes on,
   const wide = await strip();
   expect(wide.whole).toBe(2);
   expect(wide.peek).toBeGreaterThan(40);
-  expect((await box('.blk-head')).width, 'the title is there for screen readers only').toBeLessThanOrEqual(1);
+  await expect(prod.locator('.blk-head'), 'no heading over products').toHaveCount(0);
+  await expect(prod.getByRole('list'), 'the title is only read out').toHaveAttribute('aria-label', /Kabellose Kopfhörer/);
   await expect(prod.locator('.prod-ph.is-dressed').first(), 'a product stands on white').toHaveCSS('background-color', /^(?:rgb\(255, 255, 255\)|lab\(100 0 0\))$/);
   // One long name does not push the price of its tile below the others.
   const tops = await prod.locator('.blk-prod__cost').evaluateAll(all => all.map(el => Math.round(el.getBoundingClientRect().top)));
