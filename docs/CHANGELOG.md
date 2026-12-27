@@ -32,7 +32,11 @@ The first public version. What OrbitBot is and what came before is in the sectio
   also switches the nightly memory tidying
 - Orbis use your connected plugins before the browser or the Mac
 - Approval cards say in one sentence what would happen, where OrbitBot can read the step; the command is under Details.
-  *Always ask* rules now hold whatever the reason for the card; a step hidden in a script file is not recognised
+  *Always ask* rules now hold whatever the reason for the card
+- On your Mac, scripts are read before they run and judged like a command. What cannot be read asks, also in *Allow everything*
+- Before an Orbi replaces a file on your Mac, OrbitBot keeps the old version for up to 30 days in its own folder
+  (`~/Library/Application Support/OrbitBot/Sicherungen`). When that is not possible, *Auto* asks
+- Movement in the app is calmer and livelier: Orbis blink and look around, messages glide in, categories fold
 - Settings are shorter: Appearance is part of General, one switch for all notifications, the approval modes are a dropdown
   and a change of the default moves every Orbi you did not set by hand
 - Plugins are there at once, all of them, sorted into categories. Programs and signing in look new
@@ -45,6 +49,7 @@ The first public version. What OrbitBot is and what came before is in the sectio
 ### Fixed
 
 - A second right-click closes every context menu
+- What you opened on the Approvals page stays open after a reload
 - Mac: a permission for Automation is shown as allowed
 - Saved card details are filled more reliably when a field appears late or reformats the date (checked on test forms)
 

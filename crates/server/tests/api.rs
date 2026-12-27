@@ -1003,6 +1003,10 @@ impl FakeBridge {
                         if code == 1 && text.contains("_groot") {
                             code = 3;
                         }
+                        // The script that makes the copies ends with 0 when there was nothing to keep.
+                        if code == 1 && text.contains("exit 7") {
+                            code = 0;
+                        }
                         let (code, late) = if code < 0 { ("null".to_string(), true) } else { (code.to_string(), false) };
                         if code == "null" && exists_here.load(std::sync::atomic::Ordering::SeqCst) == -2 {
                             (500, "application/json", br#"{"error":"the Mac app stopped"}"#.to_vec())
