@@ -19,7 +19,8 @@ test.beforeAll(async ({ request }) => {
   await ensureEntry(request, ADDRESS); // the order path needs an address in the vault; a fresh data folder has none
 });
 test.beforeEach(async ({ request }) => {
-  await request.delete(`/api/bots/${ctx.bot.id}/messages`);
+  // Refused (409) while the Orbi still works on the test before: its cards would then stand in this one.
+  await expect.poll(async () => (await request.delete(`/api/bots/${ctx.bot.id}/messages`)).status()).toBe(200);
   await request.post(`${SHOP}/__reset`).catch(() => {});
 });
 test.afterAll(async ({ request }) => { await request.put('/api/settings', { data: { theme: 'system' } }); });
@@ -148,7 +149,7 @@ test('geschenk: die Bezahlkarte nennt Empfänger und Kartentext, zu späte Liefe
   const body = { ...orderBody(`live-gift-${theme}-${Date.now()}`), gift: { recipient: 'Oma', message: 'Alles Gute zum Geburtstag', wrap: true, deliverBy: '2026-12-20' }, expectedDelivery: '2026-12-28' };
   const late = await runAsOrbi(request, [orbiCall('orders', body), 'echo END'].join('\n'));
   expect(late).toMatch(/"code":"gift_late".* HTTP=409/);
-  expect(await page.locator('.chat-pay:not(.done)').count()).toBe(0); // the closed card of the test before may still arrive; nothing to pay for a gift that comes too late
+  expect(await page.locator('.chat-pay').count()).toBe(0); // nothing to pay for a gift that comes too late
   const ok = await runAsOrbi(request, [orbiCall('orders', { ...body, idemKey: `${body.idemKey}-ok`, expectedDelivery: '2026-12-18' }), 'echo END'].join('\n'));
   expect(ok).toContain('"status":"pending"');
   const order = await lastOrder(request);

@@ -233,12 +233,14 @@ test('“What is new” plays once per page, the arrow keys turn at once, and hu
   await expect(window_).toBeVisible();
   await motionDone(page);
   const next = window_.locator('.wn-next');
-  for (let i = 0; i < 3; i += 1) await next.click();
-  await expect(window_.locator('.wn-dots button').nth(3)).toHaveAttribute('aria-current', 'step');
+  const dots = window_.locator('.wn-dots button'), last = await dots.count() - 1; // one page per note of the release
+  expect(last).toBeGreaterThanOrEqual(2);
+  for (let i = 0; i < last - 1; i += 1) await next.click(); // hurried, up to the page before the last
+  await expect(dots.nth(last - 1)).toHaveAttribute('aria-current', 'step');
   await expect(next).toBeFocused();
-  await expect(window_.locator('.wn-words .wn-pane.past')).toHaveCount(3);
+  await expect(window_.locator('.wn-words .wn-pane.past')).toHaveCount(last - 1);
   await motionDone(page);
   await page.keyboard.press('ArrowRight');
   expect(await page.evaluate(() => document.getAnimations().filter(animation => animation.effect.getComputedTiming().duration > 0 && animation.effect.target?.closest('.wn-stage, .wn-words')).length)).toBe(0);
-  await expect(window_.locator('.wn-dots button').nth(4)).toHaveAttribute('aria-current', 'step');
+  await expect(dots.nth(last)).toHaveAttribute('aria-current', 'step');
 });
