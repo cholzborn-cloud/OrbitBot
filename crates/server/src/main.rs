@@ -5256,8 +5256,12 @@ async fn orbi_update_bot(
     }
     check_rename(&app, &target, &p)?;
     let engine = changes_engine(&target, &p);
+    let line = lasting_change(&app, &me, "/bots/{id}", &id, &v);
     if !app.db.update_bot_if(&id, p, Some(version))? {
         return Err(stale());
+    }
+    if let Some(line) = line {
+        app.add_card(&me, line).report("say what changed for good");
     }
     if switched {
         app.greet_after_switch(&id);
@@ -5267,6 +5271,41 @@ async fn orbi_update_bot(
     }
     app.push_bot(&id);
     Ok(Json(json!(need_bot(&app, &id)?)))
+}
+
+/// What an Orbi changed for good without a card: a skill is in the system text of every Orbi, a job in
+/// that of another one. A quiet line in its chat says so.
+fn lasting_change(app: &App, me: &str, pattern: &str, id: &str, v: &Value) -> Option<Value> {
+    let (icon, title, text) = match pattern {
+        "/skills" => {
+            let skill = skill_from(v).ok()?;
+            let title = match skills::load(&app.skills_dir(), &skill.name) {
+                Some(_) => app.tr(
+                    "Skill geändert, gilt für alle Orbis",
+                    "Changed a skill, for all Orbis",
+                ),
+                None => app.tr(
+                    "Neuer Skill, gilt für alle Orbis",
+                    "New skill, for all Orbis",
+                ),
+            };
+            ("book", title, skill.title.unwrap_or(skill.name))
+        }
+        "/bots/{id}" if id != me => {
+            let other = app.db.bot(id)?;
+            let job = v["job"].as_str()?.trim();
+            if job == other.job.as_deref().unwrap_or_default().trim() {
+                return None;
+            }
+            (
+                "pencil",
+                app.tr("Aufgabe eines Orbis geändert", "Changed the job of an Orbi"),
+                other.name,
+            )
+        }
+        _ => return None,
+    };
+    Some(json!({ "kind": "line", "icon": icon, "title": title, "text": text }))
 }
 
 async fn orbi_delete_bot(
@@ -7292,6 +7331,13 @@ async fn orbi_app(
         },
         _ => body,
     };
+    let line = matches!(method.as_str(), "POST" | "PATCH")
+        .then(|| serde_json::from_slice::<Value>(&body).ok())
+        .flatten()
+        .and_then(|v| {
+            let id = path.trim_matches('/').split('/').nth(1).unwrap_or_default();
+            lasting_change(&app, &me, pattern, id, &v)
+        });
     parts.uri = uri;
     parts.headers.remove(header::AUTHORIZATION);
     // The path parameters of this route (`path`) must not pile up with those of the user route:
@@ -7314,6 +7360,11 @@ async fn orbi_app(
         Ok(response) => response,
         Err(never) => match never {},
     };
+    if response.status().is_success()
+        && let Some(line) = line
+    {
+        app.add_card(&me, line).report("say what changed for good");
+    }
     // JSON answers lose what an Orbi must not read (webhook keys, other Orbis' chat previews,
     // the program accounts of the user's "Verwalten" panel).
     let is_json = response
