@@ -131,6 +131,19 @@ async fn after_three_messages_of_its_own_only_appointments_come() {
     assert!(!t.look(&at(3, 16, 0)).await);
 }
 
+#[test]
+fn a_finished_job_nobody_answered_is_followed_up_once_a_day_later() {
+    let t = Test::new();
+    t.sql(
+        "INSERT INTO missions (chat_kind, chat_id, owner_bot, title, status, created_at, updated_at, finished_at)
+         VALUES ('direct', ?1, ?1, 'Ferienjobs suchen', 'done', ?2, ?2, ?2)",
+        (&t.orbi.id, at(2, 10, 0).ms),
+    );
+    assert!(t.only(&at(3, 9, 0)).text.contains("Ferienjobs suchen"));
+    t.message(&t.orbi, "user", "Danke!", None, at(2, 11, 0).ms);
+    assert_eq!(t.found(&at(3, 9, 0)), []);
+}
+
 /// The Orbi's answer to the last check-in, as `botctl say` leaves it.
 fn speak(t: &Test, text: &str, at: i64) {
     let wake: i64 = t

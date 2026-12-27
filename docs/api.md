@@ -692,6 +692,7 @@ same holds for a user's message in a group. While an Orbi is paused or held by a
   ("Auftrag von Bea", "Antwort von Bea", "Nachricht gesendet an Bea"). Previews and work-log
   entries omit a routine's untrusted webhook payload.
 - **Message** `{id,botId,role,text,card,error,fromBot,replyTo,reactions,attachments,cardAnswer,statusAsk,delegationId,requestId,msgKind,correctedAt,steps,heardAt,waitReason,at}`.
+  A message of a check-in that nobody asked for carries `byItself: true` (absent otherwise).
   Direct replies carry `requestId` and `msgKind` (`interim` or `final`). Both are `null` on old rows,
   handoff lines and server texts. The asked Orbi's one `botctl say --here` sentence of a delegation
   is a `bot` row with `msgKind: "here"`, its `delegationId` and no `requestId`; clients draw it as a
