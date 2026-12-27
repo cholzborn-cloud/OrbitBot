@@ -388,6 +388,87 @@ async fn a_failed_file_is_told_put_back_and_tried_again_and_never_deleted() {
     assert!(said()[1].contains("jetzt auf deinem Mac"));
 }
 
+const ON_MAC: &str = "/Users/test/OrbitBot/Jörg/Film.mp4";
+
+fn cards(app: &App, bot: &str) -> Vec<(i64, String, String)> {
+    let mut found = Vec::new();
+    for m in app.db.messages_page(bot, None, 100, None) {
+        for f in m.attachments {
+            found.push((m.id, m.text.clone(), f.mac_path.unwrap_or_default()));
+        }
+    }
+    found
+}
+
+/// A file that arrives after the Orbi's answer gets one card at the bottom; nothing above changes.
+#[tokio::test]
+async fn a_file_that_arrives_later_gets_exactly_one_card_at_the_bottom() {
+    let rig = rig();
+    let bot = rig
+        .app
+        .db
+        .create_bot("Jörg", None, "none", None, None, true)
+        .id;
+    let file = rig.file("Film.mp4", 100);
+    let job = create(&rig.app, &bot, file.to_str().unwrap(), ON_MAC).unwrap();
+    let answer = rig
+        .app
+        .db
+        .add_bot_message_with(&bot, &format!("Kommt nach `{ON_MAC}`."), &[])
+        .unwrap();
+    // No Mac yet: no card. While the Orbi works on something else, none comes in between.
+    rig.pass().await;
+    assert!(cards(&rig.app, &bot).is_empty());
+    rig.app.run_for_test(&bot);
+    let _mac = connect(&rig.app, &rig.mac);
+    rig.pass().await;
+    assert_eq!(rig.now(&job).state, State::Verified);
+    assert!(cards(&rig.app, &bot).is_empty());
+    // The server starts again and the Orbi rests: one card, below the answer, which stays as it was.
+    let again = test_app_in_same(&rig);
+    let _mac = connect(&again, &rig.mac);
+    for _ in 0..3 {
+        run_due(&again).await;
+    }
+    let shown = cards(&again, &bot);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].2, ON_MAC);
+    assert!(shown[0].0 > answer.id);
+    let kept = again.db.message(answer.id).unwrap();
+    assert_eq!((kept.text, kept.attachments.len()), (answer.text, 0));
+    // Delivered a second time (the job is looked at from the start): still one.
+    let mut twice = rig.now(&job);
+    twice.carded = false;
+    save(&rig.app.cfg.data_dir, &twice).unwrap();
+    run_due(&again).await;
+    assert_eq!(cards(&again, &bot).len(), 1);
+}
+
+/// The answer came with the card of the file already, its umlaut spelled the other way: no second.
+#[tokio::test]
+async fn a_moved_file_whose_card_is_there_gets_no_second_one() {
+    let rig = rig();
+    let bot = rig
+        .app
+        .db
+        .create_bot("Jörg", None, "none", None, None, true)
+        .id;
+    let file = rig.file("Film.mp4", 100);
+    let job = create(&rig.app, &bot, file.to_str().unwrap(), ON_MAC).unwrap();
+    let other = ON_MAC.replace('ö', "o\u{308}");
+    let card = result_files::register_on_mac(&rig.app, &bot, &other, 100).unwrap();
+    rig.app
+        .db
+        .add_bot_message_with(&bot, "Fertig.", &[card])
+        .unwrap();
+    let _mac = connect(&rig.app, &rig.mac);
+    rig.pass().await;
+    assert!(rig.now(&job).carded);
+    assert_eq!(cards(&rig.app, &bot).len(), 1);
+    assert!(brought(&rig.app, &bot, &other, 0));
+    assert!(!brought(&rig.app, &bot, "/Users/test/anderes.mp4", 0));
+}
+
 #[test]
 fn every_computer_names_its_work_folder_and_tmp_its_own_way() {
     let dir = crate::runner::test_dir().canonicalize().unwrap();

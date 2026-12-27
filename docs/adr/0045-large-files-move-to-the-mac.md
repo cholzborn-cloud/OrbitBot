@@ -21,6 +21,9 @@ two days, also with plenty of room.
   for it.
 - **The Mac keeps 5 GB free.** A full, asleep or older Mac leaves the job waiting.
 - **Tidying by free space, not by age alone**: below the room the next image build needs, or 10 GB straight on a Mac.
+- **One card per file** ([ADR 43](0043-result-files-as-cards.md)). Once the file is on the Mac and the Orbi rests, the
+  chat gets its file card as a new block at the bottom, also hours after the answer. A card the answer already has
+  counts, so there is never a second one. Kinds the Mac app does not open (archives, `webm`, `mkv`, `avi`) get none.
 - SHA-1 guards against broken transfers, not against an attacker; it is in the server already, so nothing new is added.
 
 ## Consequences

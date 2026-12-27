@@ -169,6 +169,32 @@ fn place_allowed(path: &str) -> bool {
             .all(|(i, p)| !p.eq_ignore_ascii_case("Library") || cloud(i))
 }
 
+/// Whether two paths name the same place: an umlaut can be spelled as one character or as two.
+pub fn same_place(a: &str, b: &str) -> bool {
+    fn plain(path: &str) -> impl Iterator<Item = char> + '_ {
+        path.chars()
+            .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+            .map(|c| match c {
+                'à'..='å' => 'a',
+                'ç' => 'c',
+                'è'..='ë' => 'e',
+                'ì'..='ï' => 'i',
+                'ñ' => 'n',
+                'ò'..='ö' => 'o',
+                'ù'..='ü' => 'u',
+                'À'..='Å' => 'A',
+                'Ç' => 'C',
+                'È'..='Ë' => 'E',
+                'Ì'..='Ï' => 'I',
+                'Ñ' => 'N',
+                'Ò'..='Ö' => 'O',
+                'Ù'..='Ü' => 'U',
+                c => c,
+            })
+    }
+    a == b || plain(a).eq(plain(b))
+}
+
 /// What the Mac said about a file.
 struct MacFile {
     path: String,
@@ -287,7 +313,6 @@ fn read_own(app: &App, bot_id: &str, path: &str, since: i64) -> Option<Vec<u8>> 
 
 /// A card for a file that lies only on the Mac, of any size. Also the door for a file that was
 /// moved to the Mac because it is large (the storage rule): `path` is absolute, `size` in bytes.
-#[allow(dead_code)] // called by package "speicher" once it has moved a large file
 pub fn register_on_mac(app: &App, bot_id: &str, path: &str, size: i64) -> Option<Attachment> {
     add_mac_card(app, bot_id, path, size, None)
 }
@@ -393,9 +418,11 @@ async fn add_named(
         let name = file_name(&path).to_string();
         let of_mac = path.starts_with("~/") || path.starts_with("/Users/");
         let on_mac = if of_mac && !copy_only(&name) {
-            look_on_mac(app, &path)
-                .await
-                .filter(|f| during_mac_use(&app.cfg.mac_socket_dir, f.changed, since))
+            look_on_mac(app, &path).await.filter(|f| {
+                during_mac_use(&app.cfg.mac_socket_dir, f.changed, since)
+                        // Moved there by the server, which keeps the time of the file.
+                        || crate::mac_move::brought(app, bot_id, &f.path, since - SLACK_MS)
+            })
         } else {
             None
         };
@@ -411,7 +438,10 @@ async fn add_named(
                     return false;
                 }
                 let known = sha1_of(app, f);
-                let here = f.mac_path.as_deref() == Some(found.path.as_str());
+                let here = f
+                    .mac_path
+                    .as_deref()
+                    .is_some_and(|p| same_place(p, &found.path));
                 known.as_deref() == Some(found.mark.as_str())
                     // A card of `register_on_mac` has no mark.
                     || (known.is_none() && f.only_on_mac && here)
@@ -543,8 +573,7 @@ pub async fn after_turn(app: Arc<App>, bot_id: String, before: i64, started: i64
 }
 
 /// Gives the answer `m` its new set of cards `files` (its own first). With something below it,
-/// the new ones become their own block at the bottom, so nothing the user reads moves. Also the way
-/// in for a file that arrives late (a large one moved to the Mac): see [`register_on_mac`].
+/// the new ones become their own block at the bottom, so nothing the user reads moves.
 pub fn place(app: &Arc<App>, m: Message, mut files: Vec<Attachment>) {
     let grew = files.len() > m.attachments.len();
     if grew && app.db.last_message_of(&m.bot_id) != Some(m.id) {
@@ -560,11 +589,67 @@ pub fn place(app: &Arc<App>, m: Message, mut files: Vec<Attachment>) {
     }
 }
 
+/// The chats (data folder, Orbi) whose last messages are being looked through right now.
+static LOOKING: Mutex<Vec<(std::path::PathBuf, String)>> = Mutex::new(Vec::new());
+
+/// Leaves [`LOOKING`] also when the look ends early.
+struct Looking((std::path::PathBuf, String));
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        let mut all = crate::runner::lock(&LOOKING);
+        if let Some(at) = all.iter().position(|one| *one == self.0) {
+            all.swap_remove(at);
+        }
+    }
+}
+
+/// A file that `mac move` brought to the Mac gets its one card (ADR 45): a new block at the bottom
+/// of the Orbi's chat, so nothing above it moves. `words` stand above the card. `None`: the Orbi
+/// still works or its last messages are being looked through, so their own card may still come.
+pub fn show_moved(
+    app: &Arc<App>,
+    bot_id: &str,
+    path: &str,
+    size: i64,
+    since: i64,
+    words: &str,
+) -> Option<()> {
+    let chat = (app.cfg.data_dir.clone(), bot_id.to_string());
+    if app.is_held_or_busy(bot_id) || crate::runner::lock(&LOOKING).contains(&chat) {
+        return None;
+    }
+    let there = shown_since(app, bot_id, since)
+        .iter()
+        .any(|f| f.mac_path.as_deref().is_some_and(|p| same_place(p, path)));
+    let name = file_name(path);
+    let card = (!there && result_kind(name) && !copy_only(name))
+        .then(|| register_on_mac(app, bot_id, path, size))
+        .flatten();
+    if card.is_none() && words.is_empty() {
+        return Some(());
+    }
+    let files: Vec<Attachment> = card.into_iter().collect();
+    if let Ok(late) = app.db.add_bot_message_with(bot_id, words, &files) {
+        let unread = crate::db::BotPatch {
+            unread: Some(true),
+            ..Default::default()
+        };
+        let _ = app.db.update_bot(bot_id, unread);
+        app.push_message(&late);
+    }
+    Some(())
+}
+
 /// Runs [`after_turn`] beside the queue: the next turn does not wait for the Mac.
 pub fn spawn_after_turn(app: &Arc<App>, bot_id: &str, before: i64, started: i64, msg: &Message) {
     let since = app.root_of(msg).created_at.min(started);
+    let chat = (app.cfg.data_dir.clone(), bot_id.to_string());
+    crate::runner::lock(&LOOKING).push(chat.clone());
+    let looking = Looking(chat);
     let work = after_turn(app.clone(), bot_id.to_string(), before, started, since);
     tokio::spawn(async move {
+        let _looking = looking;
         // A Mac that stopped answering must not keep this alive.
         let _ = tokio::time::timeout(Duration::from_secs(120), work).await;
     });

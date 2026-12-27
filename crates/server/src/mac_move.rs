@@ -14,7 +14,7 @@ use crate::db::Report;
 use crate::error::ApiError;
 use crate::runner::{App, lock};
 use crate::sandbox::at;
-use crate::{mac, short_id};
+use crate::{mac, result_files, short_id};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -96,10 +96,13 @@ pub struct Job {
     /// Why it has not arrived, in words for the Orbi.
     pub note: String,
     failures: u32,
-    /// The arrival was told already (`delivered`): a job can be verified more than once.
+    /// The arrival was logged already: a job can be verified more than once.
     told: bool,
     /// The user was told in the chat that it has not arrived.
     warned: bool,
+    /// The chat has its card, or needs none.
+    #[serde(default)]
+    carded: bool,
     retry_at: i64,
     created: i64,
 }
@@ -301,6 +304,7 @@ pub fn create(app: &App, bot: &str, shown: &str, target: &str) -> Result<Job, Ap
         failures: 0,
         told: false,
         warned: false,
+        carded: false,
         retry_at: 0,
         created: now(),
     };
@@ -347,6 +351,7 @@ pub async fn run_due(app: &Arc<App>) {
                 keep(&data, &job);
             }
         }
+        show_card(app, &data, &mut job);
         if job.retry_at > now() {
             continue;
         }
@@ -361,10 +366,14 @@ pub async fn run_due(app: &Arc<App>) {
                 keep(&data, &job);
                 if job.state == State::Verified {
                     if !job.told {
-                        delivered(app, &job);
+                        info!(
+                            "mac_move",
+                            "Orbi {}: {} bytes are on the Mac", job.bot, job.size
+                        );
                         job.told = true;
                         keep(&data, &job);
                     }
+                    show_card(app, &data, &mut job);
                     job = release(app, job).await;
                     keep(&data, &job);
                 }
@@ -389,24 +398,45 @@ fn keep(data: &Path, job: &Job) {
     }
 }
 
-/// The one place where "the file is on the Mac now" happens: what a file card in the chat hangs on.
-fn delivered(app: &App, job: &Job) {
-    // Who was told that it is missing hears that it arrived.
-    if job.warned {
-        let (name, path) = (name_of(job), job.path.clone().unwrap_or_default());
-        tell(
-            app,
-            &job.bot,
-            app.tr(
-                &format!("„{name}“ ist jetzt auf deinem Mac: [{name}](datei:{path})"),
-                &format!("“{name}” is on your Mac now: [{name}](datei:{path})"),
-            ),
-        );
+/// Once the file is on the Mac the chat gets exactly one card of it (`result_files::show_moved`),
+/// also when that was hours after the Orbi's answer. A card the answer already has counts. Who was
+/// told that the file is missing reads above the card that it arrived.
+fn show_card(app: &Arc<App>, data: &Path, job: &mut Job) {
+    let (false, State::Verified | State::Done, Some(path)) = (job.carded, job.state, &job.path)
+    else {
+        return;
+    };
+    let words = if job.warned {
+        let name = name_of(job);
+        app.tr(
+            &format!("„{name}“ ist jetzt auf deinem Mac: [{name}](datei:{path})"),
+            &format!("“{name}” is on your Mac now: [{name}](datei:{path})"),
+        )
+        .to_string()
+    } else {
+        String::new()
+    };
+    let size = i64::try_from(job.size).unwrap_or(i64::MAX);
+    let gone = app.db.bot(&job.bot).is_none();
+    if gone
+        || result_files::show_moved(app, &job.bot, path, size, job.created * 1000, &words).is_some()
+    {
+        job.carded = true;
+        keep(data, job);
     }
-    info!(
-        "mac_move",
-        "Orbi {}: {} bytes are on the Mac", job.bot, job.size
-    );
+}
+
+/// Whether the server moved a file of this Orbi to `path` on the Mac since `since` (milliseconds).
+pub fn brought(app: &App, bot: &str, path: &str, since: i64) -> bool {
+    jobs(&app.cfg.data_dir).iter().any(|job| {
+        job.bot == bot
+            && (job.created + 1) * 1000 > since
+            && matches!(job.state, State::Verified | State::Done)
+            && job
+                .path
+                .as_deref()
+                .is_some_and(|p| result_files::same_place(p, path))
+    })
 }
 
 fn give_up(mut job: Job, why: &str) -> Job {
