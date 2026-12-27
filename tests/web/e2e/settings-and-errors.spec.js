@@ -316,7 +316,7 @@ test('Allgemein: no app icon choice; "Orbis dürfen diesen Mac nutzen" pauses th
       window.__paused ??= true; // a pause stored earlier
       if (command === 'mac_access_paused') return { paused: window.__paused };
       if (command === 'set_mac_access_paused') {
-        if (window.__refuse) throw new Error('refused');
+        if (window.__refuse) return { paused: true, declined: true };
         window.__paused = args.paused;
         return { paused: window.__paused };
       }
@@ -448,29 +448,24 @@ for (const [name, answer] of [['without the Full Disk Access check', {}], ['with
   });
 }
 
-test('Mac permissions: calendar, contacts, reminders and automation have a way to allow them', async ({ page }) => {
+test('Mac permissions: only system-wide rights here, app rights lead to Plugins', async ({ page }) => {
   await page.addInitScript(() => {
     window.__calls = [];
-    // Never asked, refused, allowed.
-    window.permissions = { screen: true, input: true, microphone: true, notifications: true, fullDisk: true, calendar: null, contacts: false, reminders: true };
     window.__TAURI__ = { core: { invoke: async (command, args) => {
       window.__calls.push([command, args]);
-      if (command === 'permission_status') return { ...window.permissions };
-      if (command === 'request_permission') return args.kind === 'calendar' ? { granted: null, asked: true } : { granted: false };
+      if (command === 'permission_status') return { screen: true, input: true, microphone: true, notifications: true, fullDisk: true, automation: null, calendar: null, contacts: false, reminders: true };
       return null;
     } } };
   });
   await start(page);
   await settings(page, 'workspace');
   const row = name => page.locator('.st-row').filter({ has: page.getByText(name, { exact: true }) });
-  await expect(row('Erinnerungen').getByText('Erlaubt')).toBeVisible();
-  await row('Kalender').getByRole('button', { name: 'Erlauben', exact: true }).click();
-  await row('Kontakte').getByRole('button', { name: 'Erlauben', exact: true }).click();
   await row('Automation').getByRole('button', { name: 'Systemeinstellungen öffnen' }).click();
-  const opened = () => page.evaluate(() => window.__calls.filter(([command]) => command === 'open_permission_settings').map(([, args]) => args.kind));
-  await expect.poll(opened).toEqual(['contacts', 'automation']); // macOS itself asks for the calendar
-  await row('Automation').scrollIntoViewIfNeeded();
-  await page.screenshot({ path: test.info().outputPath('mac-permissions-personal.png'), animations: 'disabled' });
+  await expect.poll(() => page.evaluate(() => window.__calls.filter(([command]) => command === 'open_permission_settings').map(([, args]) => args.kind))).toEqual(['automation']);
+  for (const name of ['Kalender', 'Kontakte', 'Erinnerungen']) await expect(row(name)).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath('mac-permissions-system.png'), animations: 'disabled' });
+  await page.locator('[data-action="open-mac-plugins"]').click();
+  await expect(page.locator('#settingsWindow')).toHaveAttribute('data-page', 'providers');
 });
 
 test('a Mac app that does not know the calendar permission shows no row for it', async ({ page }) => {

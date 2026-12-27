@@ -346,7 +346,7 @@ function build() {
   mountChatModelPicker();
   $('#chatForm').querySelector('[data-dictation-ok]').onclick = () => toggleRecording();
   $('#chatError').onclick = event => {
-    if (event.target.closest('[data-dictation-settings]')) open('orbit:open-settings', { page: 'workspace', anchor: 'speech' });
+    if (event.target.closest('[data-dictation-settings]')) window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'workspace', anchor: 'speech' }, cancelable: true }));
     else if (event.target.closest('[data-dictation-drop]')) { dropUnheard(); $('#chatInput').focus(); }
     else if (event.target.closest('[data-dictation-again]') && unheard && !dictation && !micStarting) {
       dictation = { rec: { state: 'inactive' } }; // the microphone stays blocked meanwhile
@@ -2679,12 +2679,15 @@ function dictationFailed() {
 function dropUnheard() { if (!unheard) return; unheard = null; hideChatError(); }
 /** The recording as text at the end of the draft of chat `key`. */
 async function transcribe(blob, key) {
+  // A second try after a partial answer replaces the part that is already in the field.
+  const earlier = unheard?.blob === blob ? unheard.partial : '';
+  const without = value => earlier && value?.endsWith(earlier) ? value.slice(0, -earlier.length).trimEnd() : value;
   dictationMode('working');
   try {
     // Without the settings a chosen "mac" is unknown, and the recording must not go to the server by mistake.
     if (!store.get().appSettings) applyAppSettings(await api('settings', 'GET', undefined, true));
     let result;
-    if (dictationSource(serverSpeech()) === 'mac') result = { text: await transcribeOnMac(blob, lang) };
+    if (dictationSource(serverSpeech()) === 'mac') result = await transcribeOnMac(blob, lang);
     else {
       const response = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm' }, body: blob });
       result = await response.json().catch(() => ({}));
@@ -2692,12 +2695,16 @@ async function transcribe(blob, key) {
     }
     dropUnheard();
     const input = $('#chatInput'), text = String(result.text || '').trim();
-    if (text && key !== activeKey) setDraft(key, joinDictation(drafts.get(key), text));
+    if (text && key !== activeKey) setDraft(key, joinDictation(without(drafts.get(key)), text));
     else if (text) {
-      input.value = joinDictation(input.value, text); setDraft(activeKey, input.value);
+      input.value = joinDictation(without(input.value), text); setDraft(activeKey, input.value);
       input.classList.remove('chat-new'); void input.offsetWidth; input.classList.add('chat-new');
-    } else chatError(t('Ich habe nichts verstanden. Versuch es noch einmal.', 'I did not catch that. Try again.'));
+    } else if (!result.partial) chatError(t('Ich habe nichts verstanden. Versuch es noch einmal.', 'I did not catch that. Try again.'));
     dictation = null; dictationMode(null);
+    if (result.partial) {
+      unheard = { blob, key, partial: text || earlier, reason: result.notice || t('Nur ein Teil wurde erkannt.', 'Only a part was recognised.') };
+      dictationFailed();
+    }
     resizeInput(); renderComposer();
     input.focus(); input.setSelectionRange(input.value.length, input.value.length);
   } catch (error) {

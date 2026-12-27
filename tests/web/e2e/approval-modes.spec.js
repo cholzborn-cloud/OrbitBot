@@ -39,7 +39,7 @@ async function start(page, { mode, standard = 'auto', fail = false, hash = `#bot
   });
   await page.route(url => url.pathname === `/api/bots/${bot.id}`, async route => {
     const body = route.request().method() === 'PATCH' ? route.request().postDataJSON() : {};
-    if (!body.approvalMode) return route.continue();
+    if (!('approvalMode' in body)) return route.continue();
     state.sent.push(body);
     if (wait) await new Promise(resolve => setTimeout(resolve, wait));
     if (state.fail) return route.fulfill(json({ error: 'boom' }, 500));

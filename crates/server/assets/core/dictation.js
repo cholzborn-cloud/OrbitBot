@@ -36,12 +36,12 @@ const base64 = blob => new Promise((resolve, reject) => {
   reader.onerror = () => reject(reader.error);
   reader.readAsDataURL(blob);
 });
-/** The words of a recording, recognised on this Mac. Waits for the Mac's state; throws if it cannot do it. */
+/** `{text, partial?, notice?}` of a recording, recognised on this Mac (partial: only a part came through). Waits for the Mac's state; throws if it cannot do it. */
 export async function transcribeOnMac(blob, lang) {
   await refreshMacDictation();
   if (!macReady()) {
     throw Object.assign(new Error(mac?.error || t('Diktieren auf diesem Mac ist gerade nicht bereit.', 'Dictation on this Mac is not ready right now.')), { dictationSettings: true });
   }
   const answer = await nativeInvoke('dictation_transcribe', { audio: await base64(blob), mime: blob.type || 'audio/webm', lang });
-  return String(answer?.text || '');
+  return { ...answer, text: String(answer?.text || '') };
 }

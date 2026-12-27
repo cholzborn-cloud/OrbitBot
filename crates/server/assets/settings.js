@@ -1114,7 +1114,8 @@ function renderWorkspace() {
     : inSystemSettings('fullDisk', t('Festplattenvollzugriff', 'Full Disk Access'), t('Den aktuellen Status zeigt macOS in den Systemeinstellungen.', 'macOS shows the current status in System Settings.'), 'folder');
   // Per app, and macOS only tells for running ones: without a clear yes there is nothing to call refused.
   const automationText = t('Damit Orbis andere Apps steuern können. macOS fragt je App.', 'So Orbis can control other apps. macOS asks for each app.');
-  const automation = permissionsFresh && cache.permissions?.automation !== true
+  // A Mac app that says nothing about automation gets no row for it.
+  const automation = !('automation' in (cache.permissions || {})) ? '' : cache.permissions.automation !== true
     ? inSystemSettings('automation', t('Automation', 'Automation'), automationText, 'desktop')
     : permission('automation', t('Automation', 'Automation'), automationText, 'desktop');
   const native = hasNative() ? section(t('Mac-Freigaben', 'Mac permissions'), card(

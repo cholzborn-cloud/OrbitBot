@@ -67,7 +67,7 @@ test('Skills: each one is a card that opens', async ({ page }) => {
 });
 
 // Chosen "this Mac": the recording never goes to the server, whatever the Mac says about itself.
-for (const [name, state] of [['ready', { supported: true, state: 'ready' }], ['not loaded yet', 'late'], ['error', { supported: true, state: 'error', error: 'Kein Sprachmodell' }]]) {
+for (const [name, state] of [['ready', { supported: true, state: 'ready' }], ['partial', { supported: true, state: 'ready', partial: true }], ['not loaded yet', 'late'], ['error', { supported: true, state: 'error', error: 'Kein Sprachmodell' }]]) {
   test(`Diktieren auf dem Mac (${name}): nothing goes to the server`, async ({ page }) => {
     await page.addInitScript(state => {
       window.__TAURI__ = { core: { invoke: async command => {
@@ -76,7 +76,11 @@ for (const [name, state] of [['ready', { supported: true, state: 'ready' }], ['n
           await new Promise(resolve => setTimeout(resolve, 2500)); // still unknown while the recording ends
           return { supported: true, state: 'ready' };
         }
-        if (command === 'dictation_transcribe') return { text: 'Hallo vom Mac' };
+        if (command === 'dictation_transcribe') {
+          if (!state.partial || window.__again) return { text: 'Hallo vom Mac' };
+          window.__again = true;
+          return { text: 'Hallo', partial: true, notice: 'Nur der Anfang wurde erkannt.' };
+        }
         return null;
       } } };
       Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } });
@@ -103,6 +107,13 @@ for (const [name, state] of [['ready', { supported: true, state: 'ready' }], ['n
       await expect(page.locator('#chatError [data-dictation-again]')).toBeVisible();
       await page.locator('#chatError [data-dictation-settings]').click();
       await expect(page.locator('#settingsWindow.open')).toBeVisible();
+    } else if (state.partial) {
+      // The part is in the field, the notice says so, and the recording is still there; the retry replaces the part.
+      await expect(page.locator('#chatInput')).toHaveValue('Hallo');
+      await expect(page.locator('#chatError')).toContainText('Nur der Anfang wurde erkannt.');
+      await page.locator('#chatError [data-dictation-again]').click();
+      await expect(page.locator('#chatInput')).toHaveValue('Hallo vom Mac');
+      await expect(page.locator('#chatError')).toBeHidden();
     } else await expect(page.locator('#chatInput')).toHaveValue('Hallo vom Mac');
     expect(uploads).toBe(0);
     await page.request.put('/api/settings', { data: { dictationOn: 'server' } });

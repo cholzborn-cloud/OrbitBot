@@ -101,6 +101,7 @@ test('the focus stays on an exception when the page repaints', async ({ page }) 
   await openSettings(page, 'security');
   await page.locator('#settingsRuleContains').fill('Gmail');
   await page.locator('#settingsRule button[type="submit"]').click();
+  await expect(page.getByRole('button', { name: 'Gmail entfernen' })).toBeVisible(); // saved and drawn
   const chip = page.locator('input[data-toggle="except.loeschen"]');
   await chip.focus();
   await page.evaluate(() => { document.activeElement.dataset.old = '1'; window.dispatchEvent(new Event('orbit:resync')); });
