@@ -845,6 +845,11 @@ pub fn retry(app: &Arc<App>, id: &str) -> Result<(), ApiError> {
             job.state = State::Waiting;
         }
         (job.failures, job.retry_at, job.note) = (0, 0, String::new());
+        // The Mac that was asked first may be gone for good: the one connected now takes it. Before
+        // a deletion the pin stays, the check there depends on it.
+        if job.state != State::Verified {
+            (job.mac, job.path) = (None, None);
+        }
         save(data, &job).map_err(failed)?;
     }
     kick(app);
@@ -862,7 +867,8 @@ pub fn cancel(app: &App, id: &str) -> Result<String, ApiError> {
             "Diesen Orbi gibt es nicht mehr.",
         ));
     }
-    let kept = hand_back(data, &job).map_err(failed)?;
+    let (base, rel) = keep_place(app, &job);
+    let kept = hand_back(data, &job, &base, &rel).map_err(failed)?;
     drop_job(data, &job.id).map_err(failed)?;
     Ok(kept)
 }
@@ -881,9 +887,32 @@ pub fn discard(app: &App, id: &str) -> Result<(), ApiError> {
     drop_job(data, &job.id).map_err(failed)
 }
 
+/// Where a cancelled file stays. `$TMPDIR` is tidied when the disk is short, so a file from there
+/// goes into the work folder.
+fn keep_place(app: &App, job: &Job) -> (PathBuf, String) {
+    let rel = Path::new(&job.rel);
+    let from_tmp = if app.pc.uses_containers() {
+        rel.strip_prefix("tmp")
+            .ok()
+            .map(|rest| (job.base.clone(), rest))
+    } else if app.pc.has_own_programs() && job.base == app.pc.mac.tmp {
+        let rest = rel.strip_prefix(&job.bot).ok();
+        rest.map(|rest| (app.bot_dir(&job.bot), rest))
+    } else {
+        None
+    };
+    from_tmp.map_or_else(
+        || (job.base.clone(), job.rel.clone()),
+        |(base, rest)| {
+            let rel = Path::new("workspace").join(rest);
+            (base, rel.to_string_lossy().into_owned())
+        },
+    )
+}
+
 /// Makes sure the Orbi's folder holds the file the server holds, without replacing anything:
-/// at its old place, or beside it under a numbered name.
-fn hand_back(data: &Path, job: &Job) -> io::Result<String> {
+/// at `rel` below `base`, or beside it under a numbered name.
+fn hand_back(data: &Path, job: &Job, base: &Path, rel: &str) -> io::Result<String> {
     let link = link_of(data, &job.id);
     let ino = match open_plain(&link) {
         Ok(kept) => kept.metadata()?.ino(),
@@ -893,25 +922,25 @@ fn hand_back(data: &Path, job: &Job) -> io::Result<String> {
     };
     // Walked without following links: a folder swapped for one does not count.
     let there = |rel: &str| {
-        open_source(&job.base, rel)
-            .is_ok_and(|(file, ..)| file.metadata().is_ok_and(|m| m.ino() == ino))
+        open_source(base, rel).is_ok_and(|(file, ..)| file.metadata().is_ok_and(|m| m.ino() == ino))
     };
-    at::parent(&job.base, &job.rel, true)?;
-    let rel = Path::new(&job.rel);
-    let stem = rel.file_stem().unwrap_or_default().to_string_lossy();
-    let ext = rel
+    at::parent(base, rel, true)?;
+    let wanted = Path::new(rel);
+    let stem = wanted.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = wanted
         .extension()
         .map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
     for n in 1..100 {
         let candidate = if n == 1 {
-            job.rel.clone()
+            rel.to_string()
         } else {
-            rel.with_file_name(format!("{stem} {n}{ext}"))
+            wanted
+                .with_file_name(format!("{stem} {n}{ext}"))
                 .to_string_lossy()
                 .into_owned()
         };
         let linked = there(&candidate)
-            || match fs::hard_link(&link, job.base.join(&candidate)) {
+            || match fs::hard_link(&link, base.join(&candidate)) {
                 Ok(()) if there(&candidate) => true,
                 Ok(()) => return Err(io::Error::other("the folder changed")),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,

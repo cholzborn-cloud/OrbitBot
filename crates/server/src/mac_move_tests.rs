@@ -427,6 +427,43 @@ async fn cancel_leaves_the_file_with_the_orbi_and_replaces_nothing() {
 }
 
 #[tokio::test]
+async fn a_file_from_tmp_goes_back_into_the_work_folder() {
+    let rig = rig();
+    let file = rig.file("t.mp4", 100);
+    let content = fs::read(&file).unwrap();
+    let job = rig.job(&file);
+    // The local rig has no `$TMPDIR` of its own: the other place is given directly.
+    let _one = lock(&JOBS);
+    let data = &rig.app.cfg.data_dir;
+    assert_eq!(
+        hand_back(data, &job, &rig.work, "workspace/t.mp4").unwrap(),
+        "t.mp4"
+    );
+    drop_job(data, &job.id).unwrap();
+    assert_eq!(fs::read(rig.work.join("workspace/t.mp4")).unwrap(), content);
+}
+
+#[tokio::test]
+async fn trying_again_takes_the_mac_that_is_there_now() {
+    let rig = rig();
+    let file = rig.file("m.mp4", 100);
+    let _mac = connect(&rig.app, &rig.mac);
+    let job = rig.job(&file);
+    let mut pinned = rig.now(&job);
+    pinned.mac = Some("gone.sock".into());
+    save(&rig.app.cfg.data_dir, &pinned).unwrap();
+    retry(&rig.app, &job.id).unwrap();
+    for _ in 0..200 {
+        if rig.now(&job).state == State::Done {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(rig.now(&job).state, State::Done);
+    assert!(rig.arrived().is_some());
+}
+
+#[tokio::test]
 async fn only_a_file_of_a_deleted_orbi_can_be_discarded() {
     let rig = rig();
     let bot = rig
