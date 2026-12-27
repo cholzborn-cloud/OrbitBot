@@ -79,6 +79,8 @@ The pictures above come from one session. The examples below show the interface 
 - **Storage.** What is yours on the Mac stays there. An Orbi can move a large finished file, up to 20 GB, to
   `OrbitBot/<name of the Orbi>` in your home folder. Its own copy goes only after the Mac has confirmed the file, and a Mac
   that is off gets it later. Temporary files stay until space runs short.
+- **The right side.** **Activity** shows the Orbi's job, its computer and its browser. **Library** holds the files of the chat, by day, with
+  a search. The button beside the tabs sorts by date, name, kind or size and filters by time and kind.
 
 ## Routines that only speak up when it matters
 
