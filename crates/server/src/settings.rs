@@ -64,6 +64,9 @@ pub fn defaults(name: &str) -> Value {
         // The person's own groups of Orbis in the sidebar, in their order: `{id, name, collapsed, botIds}`.
         "orbiCategories": [],
         "brain": null,
+        // How many Orbis may work at once; null: what the server was started with (`run_limit.rs`).
+        // Never a number here: the start writes the settings back and would override the server's.
+        "maxConcurrentRuns": null,
         "sidebar": {"collapsed": false, "width": 336, "panelWidth": 340},
         "setupDone": false
     })
@@ -309,6 +312,13 @@ pub fn patch(current: &Value, patch: &Value) -> Result<Value, String> {
                 .ok_or("defaultHarness must be a known program or null")?;
             out["defaultHarness"] = json!(program);
         }
+    }
+    // No upper bound: the app only warns (`run_limit.rs`).
+    if let Some(value) = patch.get("maxConcurrentRuns") {
+        if !value.is_null() && value.as_u64().is_none_or(|n| n == 0) {
+            return Err("maxConcurrentRuns must be a whole number from 1, or null".into());
+        }
+        out["maxConcurrentRuns"] = value.clone();
     }
     if let Some(value) = patch.get("accent") {
         out["accent"] = json!(color(value, false)?.expect("non-null colour"));

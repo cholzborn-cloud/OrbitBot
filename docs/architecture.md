@@ -114,7 +114,10 @@ An adapter file is not enough. Besides `adapters/<name>.rs` and its entry in `NA
 Each run gets a fresh token (`ORBITBOT_TOKEN`) and `ORBITBOT_URL`. The token only
 opens `/api/orbi/*`; it cannot call user routes or decide approvals through another
 API. Each Orbi runs its queue in order. Direct, group and delegated turns all count
-towards `MAX_CONCURRENT_RUNS`. Each group member needs its own slot. A worker waiting
+towards one limit on runs at once: the number chosen under **Settings → General**, else
+`MAX_CONCURRENT_RUNS` (`run_limit.rs`). Raising it starts waiting turns at once; lowering it
+stops nothing and starts nothing until fewer turns run than the new number (a turn on a lent
+slot still starts, its place is counted already). Each group member needs its own slot. A worker waiting
 for an answer to `botctl ask`, a handoff or an approval can release its slot so other
 work can start even with a limit of one. An ask to a free Orbi lends the slot straight to
 that Orbi's turns, ahead of the line. Before resuming the worker gets a slot back ahead of

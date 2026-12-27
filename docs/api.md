@@ -424,7 +424,7 @@ publishes something still needs an approval.
 | `DELETE /api/skills/:name` | | `{ok}` |
 
 **Group discussions.** Mentions and replies address specific members. A plain message wakes
-everyone. Group turns share `MAX_CONCURRENT_RUNS` with direct and delegated work. Members may
+everyone. Group turns share the limit on runs at once (`GET /api/run-limit`) with direct and delegated work. Members may
 stay silent. Each speaker's messages appear in chronological order. A single addressed member
 is the voice, otherwise the first speaker claims it. The voice can sum up once, with the lead
 as fallback. Reactions run in sequence, up to two per member. The discussion limits are 24
@@ -679,7 +679,7 @@ same holds for a user's message in a group. While an Orbi is paused or held by a
 ## Objects
 
 - **Bot**: `{id,name,job,harness,model,effort,fast,figure,color,primary,version,
-  unread,preview,lastMessageAt,working,waiting,paused,takeover,task,status?}`. `status` and `groupId` (the group it answers in, or null) exist while working. A turn that waits for a free run slot (`MAX_CONCURRENT_RUNS`, another Orbi works) also shows `working:true` with the status "Wartet, bis ein anderer Orbi fertig ist"; a check-in nobody waits for shows nothing.
+  unread,preview,lastMessageAt,working,waiting,paused,takeover,task,status?}`. `status` and `groupId` (the group it answers in, or null) exist while working. A turn that waits for a free run slot (`GET /api/run-limit`, another Orbi works) also shows `working:true` with the status "Wartet, bis ein anderer Orbi fertig ist"; a check-in nobody waits for shows nothing.
   `waiting:true` means a pause or a usage limit holds work that would run later:
   nothing works, but the stop button and a typed "Stopp" cancel it.
   `paused` is true while the Orbi is paused (pause menu or screen takeover); `takeover` is true
@@ -956,8 +956,20 @@ with `"repeated":true` and a fresh `screen`.
 | --- | --- | --- |
 | `GET /api/settings` | | `Settings` |
 | `PUT /api/settings` | Any subset of `Settings`; omitted fields stay unchanged. An Orbi (`botctl app`) never sends `brain` or `approvalMode` | Updated `Settings` |
+| `GET /api/run-limit` | | `{limit,chosen,serverDefault,recommended,warnAbove,cores,memoryGb}`: how many turns run at once, see below |
 | `GET /api/instructions` | | `{text}`: the user's own instructions (Settings → Personalisierung); `""` until set |
 | `PUT /api/instructions` | `{text}` (at most 8000 characters, else `400`) | `{text}` after the atomic write |
+
+**Orbis at once.** `maxConcurrentRuns` in the settings is a whole number from 1 (no upper
+bound) or `null`. `PUT /api/settings` applies it at once: waiting turns start, running ones are
+never stopped. `null` (the default, also after "reset settings") means the server's
+`MAX_CONCURRENT_RUNS`; a number wins over that variable, also after a restart.
+`GET /api/run-limit` reports `limit` (the number that counts), `chosen` (the setting),
+`serverDefault` (the variable, default 2) and, from the computer the Orbis run on (`docker info`,
+over SSH or this machine), `cores`, `memoryGb` and `recommended`: the smaller of cores /
+`SANDBOX_CPUS` and (memory − 1 GiB, on a Mac without Docker 4 GiB) / `SANDBOX_MEMORY`, at least 1.
+`warnAbove` is twice that; the app warns above it and saves all the same. The last four are
+`null` when the computer does not answer within 5 seconds.
 
 The instructions are stored in `INSTRUCTIONS.md` in the data directory, never in an
 Orbi's folder, and are separate from the shared `USER.md` that the Orbis write to. They
@@ -965,7 +977,7 @@ are appended to every Orbi's system prompt as the last section, so on a contradi
 user's words win. Changing them sends an `instructions` event.
 
 - **Settings**: `{name,occupation,language,replyLength,theme,accent,reduceMotion,sound,
-  defaultHarness,approvalMode,notifications,pins,archived,orbiCategories,sidebar,brain,dictationOn,setupDone}`. `dictationOn` (`server`, `mac` or `null`: not chosen yet) says where the chat recognises dictation; with `mac` a recording is never sent to the server. The nightly upkeep of `MEMORY.md` and `USER.md` (ADR 41) follows the check-in switch. `approvalMode` (`ask`, `auto` or `all`, default `auto`) is what a new Orbi copies; changing it moves every Orbi whose `approvalModeOwn` is `false` (each is pushed again). `language` is `de` or `en` (the app language: Orbis reply in the language of the user's latest message and fall back to it only when that is unclear); `replyLength` is `short`,
+  defaultHarness,approvalMode,notifications,pins,archived,orbiCategories,sidebar,brain,dictationOn,maxConcurrentRuns,setupDone}`. `dictationOn` (`server`, `mac` or `null`: not chosen yet) says where the chat recognises dictation; with `mac` a recording is never sent to the server. The nightly upkeep of `MEMORY.md` and `USER.md` (ADR 41) follows the check-in switch. `approvalMode` (`ask`, `auto` or `all`, default `auto`) is what a new Orbi copies; changing it moves every Orbi whose `approvalModeOwn` is `false` (each is pushed again). `language` is `de` or `en` (the app language: Orbis reply in the language of the user's latest message and fall back to it only when that is unclear); `replyLength` is `short`,
   `medium` or `long`; `theme` is `system`, `dark` or `light`; `accent` is `#rrggbb`;
   `reduceMotion` is `system`, `on` or `off`. `defaultHarness` is the program new Orbis start
   with (`claude`, `codex`, `cursor`, `antigravity`) or `null` for the server default;

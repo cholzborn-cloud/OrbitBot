@@ -305,7 +305,7 @@ struct BotState {
     limited_by: String,
     /// Limits in a row without a time, for the backoff (15, 30, 60 minutes).
     limit_hits: u32,
-    /// Its drain waits for a free run slot (`MAX_CONCURRENT_RUNS`); `shows_slot_wait` decides
+    /// Its drain waits for a free run slot (`run_slots.rs`); `shows_slot_wait` decides
     /// whether the app sees that.
     slot_wait: bool,
     /// Its drain waits for the computer of a new server (`wait_for_setup`), shown like `slot_wait`.
@@ -1083,7 +1083,12 @@ const LATE_ALLOWANCE: std::time::Duration = std::time::Duration::from_secs(30 * 
 
 impl App {
     pub fn new(db: Db, cfg: Config, pc: Computer) -> Result<Arc<App>, String> {
-        let run_slots = RunSlots::new(cfg.max_concurrent_runs);
+        let saved = crate::settings::merged(
+            &cfg.user_name,
+            db.meta("settings")
+                .and_then(|text| serde_json::from_str(&text).ok()),
+        );
+        let run_slots = RunSlots::new(crate::run_limit::effective(&saved, cfg.max_concurrent_runs));
         // Docker and SSH are asked after the start (`check_programs`): this must never wait for them.
         let programs_asked = std::sync::OnceLock::new();
         let (harnesses, has_browser) = if pc.answers_slowly() {
@@ -1232,6 +1237,14 @@ impl App {
                 .meta("settings")
                 .and_then(|text| serde_json::from_str(&text).ok()),
         )
+    }
+
+    /// Takes over the number of turns that may run at once from the settings, while turns run.
+    pub fn apply_run_limit(&self, settings: &Value) {
+        self.run_slots.set_limit(crate::run_limit::effective(
+            settings,
+            self.cfg.max_concurrent_runs,
+        ));
     }
 
     pub fn setup_done(&self) -> bool {

@@ -1,12 +1,14 @@
-//! The run slots (`MAX_CONCURRENT_RUNS`): how many turns run at once, server-wide. A child
-//! module of `runner`.
+//! The run slots: how many turns run at once, server-wide. A child module of `runner`. The limit
+//! is chosen in the app, else `MAX_CONCURRENT_RUNS` (`run_limit.rs`), and can change while
+//! turns run.
 //!
 //! An Orbi that waits for an answer (`botctl ask`, a handoff, an approval card) does nothing
 //! while it waits, so it lends its slot. Asking an Orbi that is free, it lends the slot straight
 //! to that Orbi's turns, ahead of every turn waiting in line; otherwise the next turn in line
 //! gets it. When the wait is over the Orbi takes a slot back before anybody in line. If none
 //! frees up within `SLOT_RETURN`, it goes on above the limit, and the next freed slot then goes
-//! to nobody: the only time more turns run than the limit allows, and only until one ends.
+//! to nobody. Besides a just lowered limit this is the only time more turns run than the limit
+//! allows, and only until one ends.
 //!
 //! The lender's turn can end before its wait does (a stop, a pause, the run time limit while a
 //! card or `botctl ask` still waits). Whichever of the two ends second settles the slot, under
@@ -120,6 +122,15 @@ impl RunSlots {
     fn disarm(pool: &mut Pool, mut slot: RunSlot) {
         pool.alive.remove(&slot.id);
         slot.armed = false;
+    }
+
+    /// A new limit, at once. Raising it starts who waits. Lowering it takes no slot away: running
+    /// turns end as they would, and nothing new starts until fewer run than the limit. (A turn on a
+    /// lent slot still starts: its slot is counted already and the lender waits for it.)
+    pub(super) fn set_limit(self: &Arc<Self>, limit: usize) {
+        let mut pool = self.lock();
+        pool.limit = limit;
+        self.grant(&mut pool);
     }
 
     /// A slot lent to this Orbi, else a free one nobody waits for.
@@ -390,6 +401,81 @@ mod tests {
         for _ in 0..20 {
             tokio::task::yield_now().await;
         }
+    }
+
+    #[tokio::test]
+    async fn a_raised_limit_starts_who_waits_at_once() {
+        let slots = RunSlots::new(1);
+        let a = slots.try_acquire("a").unwrap();
+        let b = wait_for(&slots, "b");
+        let c = wait_for(&slots, "c");
+        settle().await;
+        slots.set_limit(2);
+        let b = b.await.unwrap();
+        settle().await;
+        assert!(!c.is_finished(), "two slots, two turns");
+        slots.set_limit(1000);
+        let c = c.await.unwrap();
+        assert_eq!(slots.available(), 997);
+        drop((a, b, c));
+        assert_eq!(slots.available(), 1000);
+    }
+
+    #[tokio::test]
+    async fn a_lowered_limit_stops_nothing_and_starts_nothing_above_it() {
+        let slots = RunSlots::new(3);
+        let a = slots.try_acquire("a").unwrap();
+        let b = slots.try_acquire("b").unwrap();
+        let c = slots.try_acquire("c").unwrap();
+        slots.set_limit(1);
+        let d = wait_for(&slots, "d");
+        settle().await;
+        drop(a);
+        drop(b);
+        settle().await;
+        assert!(!d.is_finished(), "C still fills the one slot");
+        assert!(slots.try_acquire("e").is_none());
+        drop(c);
+        drop(d.await.unwrap());
+        assert_eq!(slots.available(), 1);
+    }
+
+    #[tokio::test]
+    async fn lent_slots_survive_a_lowered_limit() {
+        // Lent to another Orbi, then the limit drops.
+        let slots = RunSlots::new(2);
+        let a = slots.try_acquire("a").unwrap();
+        let x = slots.try_acquire("x").unwrap();
+        let parked = slots.park(a.id(), Some("b")).unwrap();
+        slots.set_limit(1);
+        let b = slots.try_acquire("b").expect("the lender waits for it");
+        drop(b);
+        parked.finish().await;
+        let c = wait_for(&slots, "c");
+        settle().await;
+        drop(a);
+        settle().await;
+        assert!(!c.is_finished(), "X fills the one slot");
+        drop(x);
+        drop(c.await.unwrap());
+        assert_eq!(slots.available(), 1);
+        // Lent to the line (an approval card), then the limit drops.
+        slots.set_limit(2);
+        let a = slots.try_acquire("a").unwrap();
+        let parked = slots.park(a.id(), None).unwrap();
+        let c = slots.try_acquire("c").unwrap();
+        let d = slots.try_acquire("d").unwrap();
+        slots.set_limit(1);
+        let back = tokio::spawn(parked.finish());
+        settle().await;
+        assert!(!back.is_finished());
+        drop(c);
+        settle().await;
+        assert!(!back.is_finished(), "D still fills the one slot");
+        drop(d);
+        back.await.unwrap();
+        drop(a);
+        assert_eq!(slots.available(), 1);
     }
 
     fn wait_for(slots: &Arc<RunSlots>, bot: &'static str) -> tokio::task::JoinHandle<RunSlot> {

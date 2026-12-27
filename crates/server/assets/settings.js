@@ -5,6 +5,7 @@
 import { api, applyAppSettings, bindResize, can, CHROME_URL, hasNative, copyButton, macBrowser, nativeInvoke, onServerEvent, onThisMac, paysSelf, saveSettings, store, toast, readCurrent } from './core/app.js';
 import { dropdownHtml, esc, avatar, AVATAR_COLORS, AVATAR_FONTS, closePops, confirmDialog, curve, copyText, field, fieldLine, glideHeight, modal, ms, reducedMotion, germanError, plainServerLine, loadingRing, searchField, trapFocus, setBusy, watchRows } from './core/ui.js';
 import { switchHtml } from './core/cell-switch.js';
+import { hydrateNumberStepper, numberStepperHtml } from './core/number-stepper.js';
 import { formatNumber } from './core/number-value.js';
 import { brandLogo, svg } from './core/icons.js';
 import { lang, languageChoice, languageReloading, t } from './core/i18n.js';
@@ -353,9 +354,12 @@ function render() {
   const renderers = { profile: renderProfile, general: renderGeneral, knowledge: renderKnowledge, skills: renderSkills, usage: renderUsage, workspace: renderWorkspace, security: renderSecurity, vault: renderVault };
   const keep = keepFocus();
   painting = true; // the old field loses the focus here: that is no leaving
+  runStepper?.destroy(); // ends a held button before its stepper goes
+  runStepper = null;
   try { content.innerHTML = `${pageTitle(currentPage)}${pageError ? errorBand(pageError) : ''}${renderers[currentPage]()}`; } finally { painting = false; }
   applyCss(content);
   mountAll(content);
+  hydrateRuns();
   for (const [selector, text] of [...drafts]) {
     const draftField = content.querySelector(selector);
     if (!draftField || draftField.disabled) continue;
@@ -391,6 +395,7 @@ async function loadPage(page, sequence = loadSequence) {
     if (valid() && cache[key] === before) cache[key] = key === 'instructions' ? value.text : value;
   };
   if (page === 'general') {
+    loadRuns(valid);
     await Promise.all([read('checkin', 'checkin'), read('mac', 'mac').catch(() => {}), loadNative(valid)]);
   } else if (page === 'profile') {
     // Name, job and picture need no server read: a failure only affects "Gemeinsame Anweisungen".
@@ -546,6 +551,7 @@ function renderGeneral() {
     }) })
     + listRow({ title: t('Bewegung reduzieren', 'Reduce motion'), end: toggleSwitch('reduceMotion', currentSettings.reduceMotion === 'on', t('Bewegung reduzieren', 'Reduce motion')) }),
   ), 'look')
+    + runSection()
     + section(t('Melden', 'Notifications'), card(
       listRow({ title: t('Benachrichtigungen', 'Notifications'), text: t('Wenn ein Orbi fertig ist oder dich braucht, mit Ton.', 'When an Orbi is done or needs you, with sound.'), end: toggleSwitch('notify', notify, t('Benachrichtigungen', 'Notifications')) })
       + (silenced() ? listRow({ icon: 'alert', title: t('In macOS nicht erlaubt', 'Not allowed in macOS'), text: t('Solange macOS Mitteilungen von OrbitBot nicht erlaubt, kommt keine an.', 'As long as macOS does not allow notifications from OrbitBot, none arrive.'), end: button(t('Erlauben', 'Allow'), 'data-permission="notifications"') }) : '')
@@ -553,6 +559,91 @@ function renderGeneral() {
     ), 'notifications')
     + section(t('App', 'App'), card(mac + server + versionRow() + updateRows()), 'app')
     + section('', card(listRow({ title: t('Einstellungen zurücksetzen', 'Reset settings'), text: RESET_TEXT, end: button(t('Zurücksetzen', 'Reset'), 'data-action="reset-settings"', 'danger quiet') })), 'reset');
+}
+
+// How many Orbis work at once (server: run_limit.rs). The number typed or stepped to counts on the screen right
+// away and is saved after a short pause, so that holding a button sends one request. Nothing here repaints the
+// page meanwhile: a button being held would be swapped under the pointer.
+let runStepper = null, runDraft = null, runTimer = 0, runFailed = false;
+const runValue = info => runDraft ?? currentSettings.maxConcurrentRuns ?? info.serverDefault;
+const runWarning = (info, value) => (info.warnAbove && value > info.warnAbove
+  ? `<div class="st-hint">${svg('alert', 16)}<span class="st-text"><b>${t('Das ist viel für den Computer deiner Orbis', 'That is a lot for the computer your Orbis run on')}</b><small>${t('Er kann dann langsam werden und Aufgaben können abbrechen. Du kannst die Zahl trotzdem so lassen.', 'It may get slow and tasks may fail. You can keep the number anyway.')}</small></span></div>`
+  : '');
+const runAdvice = (info, value) => (!info.recommended ? ''
+  : value === info.recommended
+    ? `<small class="st-run-mark">${t('Das ist die empfohlene Zahl', 'This is the recommended number')}</small>`
+    : `<button type="button" class="btn small" data-action="run-recommended">${t(`Empfohlen: ${info.recommended}`, `Recommended: ${info.recommended}`)}</button>`);
+
+// The section stands from the start at its full height: the answer only fills it, so nothing below moves.
+const runRow = (text, end, advice = '') => `<div class="st-row st-run"><span class="st-text"><b>${t('Gleichzeitig arbeiten', 'Working at once')}</b><small>${text}</small><span class="st-run-advice">${advice}</span></span><span class="st-end">${end}</span></div>`;
+const RUN_TEXT = t('So viele Orbis arbeiten höchstens zur selben Zeit, die anderen warten.', 'At most this many Orbis work at the same time, the others wait.');
+
+function runSection() {
+  const info = cache.runLimit;
+  if (!info) {
+    const row = runFailed
+      ? runRow(t('Die Zahl konnte nicht geladen werden.', 'The number could not be loaded.'), button(t('Erneut versuchen', 'Try again'), 'data-action="run-retry"', 'small'))
+      : runRow(`${RUN_TEXT} ${t('Der Computer deiner Orbis wird gerade geprüft …', 'Checking the computer your Orbis run on …')}`, loadingRing());
+    return section('Orbis', `${card(row)}<div class="st-run-note" role="status"></div>`, 'runs');
+  }
+  const value = runValue(info);
+  const machine = info.cores ? t(` Der Computer deiner Orbis hat ${info.cores} ${info.cores === 1 ? 'Kern' : 'Kerne'} und ${info.memoryGb} GB Arbeitsspeicher.`, ` The computer your Orbis run on has ${info.cores} ${info.cores === 1 ? 'core' : 'cores'} and ${info.memoryGb} GB of memory.`) : '';
+  const stepper = numberStepperHtml({ id: 'settingsRunLimit', value, minValue: 1, locale, ariaLabel: t('Orbis, die gleichzeitig arbeiten', 'Orbis working at once') });
+  return section('Orbis', `${card(runRow(`${RUN_TEXT}${machine}`, stepper, runAdvice(info, value)))}<div class="st-run-note" role="status">${runWarning(info, value)}</div>`, 'runs');
+}
+
+function hydrateRuns() {
+  const el = content.querySelector('.st-run .number-stepper');
+  runStepper = el ? hydrateNumberStepper(el, { onChange: chooseRuns }) : null;
+}
+
+/** Fills only this section: the rest of the page stays where it is. */
+function paintRuns() {
+  const old = content.querySelector('[data-anchor="runs"]');
+  if (!old) return;
+  const focused = old.contains(document.activeElement);
+  runStepper?.destroy();
+  old.outerHTML = runSection();
+  hydrateRuns();
+  if (focused) content.querySelector('#settingsRunLimit, [data-action="run-retry"]')?.focus({ preventScroll: true });
+}
+
+/** Asked next to the page, not before it: the server asks the computer of the Orbis, which can be slow. */
+async function loadRuns(valid) {
+  runFailed = false;
+  try {
+    const info = await api('run-limit', 'GET', undefined, true);
+    if (!valid()) return;
+    cache.runLimit = info;
+  } catch {
+    if (!valid()) return;
+    runFailed = true; // a number read before stays; without one the section offers to try again
+  }
+  paintRuns();
+}
+
+/** A new number: shown at once, saved shortly after. */
+function chooseRuns(value) {
+  runDraft = value;
+  const info = cache.runLimit, advice = content.querySelector('.st-run-advice'), note = content.querySelector('.st-run-note');
+  if (advice) advice.innerHTML = runAdvice(info, value);
+  if (note) note.innerHTML = runWarning(info, value);
+  clearTimeout(runTimer);
+  runTimer = setTimeout(saveRuns, 600);
+}
+
+async function saveRuns() {
+  const value = runDraft;
+  try {
+    currentSettings = await saveOwn({ maxConcurrentRuns: value });
+    toast(t('Gespeichert', 'Saved'));
+  } catch (error) {
+    if (runDraft !== value) return; // a newer number is on its way
+    pageError = germanError(error);
+  }
+  if (runDraft !== value) return;
+  runDraft = null;
+  if (pageError && currentPage === 'general' && root?.classList.contains('open')) render();
 }
 
 function brainSection() {
@@ -1594,7 +1685,20 @@ async function onClick(event) {
   }
   else if (action === 'reset-settings') {
     if (!await confirmDialog({ title: t('Einstellungen zurücksetzen?', 'Reset settings?'), text: RESET_TEXT, confirm: t('Zurücksetzen', 'Reset'), danger: true })) return;
-    await updateSettings({ language: 'system', replyLength: 'medium', theme: 'dark', accent: DEFAULT_ACCENT, avatarColor: null, avatarFont: null, reduceMotion: 'system', sound: true, notifications: { enabled: true, direct: true, group: true, routine: true, approval: true } }, t('Einstellungen zurückgesetzt', 'Settings reset'));
+    clearTimeout(runTimer);
+    runDraft = null;
+    await updateSettings({ maxConcurrentRuns: null, language: 'system', replyLength: 'medium', theme: 'dark', accent: DEFAULT_ACCENT, avatarColor: null, avatarFont: null, reduceMotion: 'system', sound: true, notifications: { enabled: true, direct: true, group: true, routine: true, approval: true } }, t('Einstellungen zurückgesetzt', 'Settings reset'));
+  }
+  else if (action === 'run-retry') {
+    const loading = loadRuns(() => currentPage === 'general');
+    paintRuns(); // the ring while it asks
+    await loading;
+  }
+  else if (action === 'run-recommended') {
+    const value = cache.runLimit.recommended;
+    runStepper?.setValue(value);
+    chooseRuns(value);
+    runStepper?.input.focus({ preventScroll: true });
   }
   else if (action === 'change-server') {
     await changeServer();

@@ -98,7 +98,9 @@ The usual values of an installation: `<orbitbot-port>` is `7420`, `<data-dir>` i
 
    `MAX_CONCURRENT_RUNS=2`, `SANDBOX_CPUS=1` and `SANDBOX_MEMORY=2g` fit the test
    VPS. Two harnesses can run while additional Orbis stay queued. Adjust all three
-   together for different capacity. `SANDBOX_IMAGE` defaults to the image built by
+   together for different capacity. `MAX_CONCURRENT_RUNS` is only the start value: a number
+   chosen in the app (**Settings → General**, with a recommendation for this computer) wins
+   over it, and later changes to the variable have no effect until the settings are reset. `SANDBOX_IMAGE` defaults to the image built by
    the installer.
 
    Optional plugins need no environment variable or dashboard-specific user id. Open
