@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "Use: mac run CMD [--cwd DIR] [--timeout S] [--why TEXT] | mac pull MAC_PATH [SANDBOX_PATH] | mac push SANDBOX_PATH MAC_PATH [--overwrite] [--why TEXT] | mac steps JSON | mac ui status | tools [TOOL] | call TOOL [JSON] [--purpose WHY] | mac operate \"GOAL\" --app NAME [--window TITLE] [--value name=text]…";
+const USAGE: &str = "Use: mac run CMD [--cwd DIR] [--timeout S] [--why TEXT] | mac pull MAC_PATH [SANDBOX_PATH] | mac push SANDBOX_PATH MAC_PATH [--overwrite] [--why TEXT] | mac move SANDBOX_PATH [MAC_PATH] | mac steps JSON | mac ui status | tools [TOOL] | call TOOL [JSON] [--purpose WHY] | mac operate \"GOAL\" --app NAME [--window TITLE] [--value name=text]…";
 
 const STEPS_USAGE: &str = r#"Use: mac steps '{"app":"NAME","window":"PART OF THE TITLE","steps":[{"do":"click","role":"AXButton","name":"WHOLE NAME"},{"do":"type","role":"AXTextField","name":"WHOLE NAME","text":"TEXT","replace":true},{"do":"key","key":"tab"},{"do":"scroll","direction":"down"},{"do":"wait","text":"TEXT","seconds":5}]}' (1 to 10 steps; window, replace, amount and seconds are optional)"#;
 
@@ -25,6 +25,10 @@ enum Command {
     Pull {
         mac_path: String,
         sandbox_path: Option<String>,
+    },
+    Move {
+        sandbox_path: String,
+        mac_path: Option<String>,
     },
     Push {
         sandbox_path: String,
@@ -110,6 +114,17 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 sandbox_path: Some(sandbox_path.into()),
             }),
             _ => Err(format!("mac pull needs MAC_PATH [SANDBOX_PATH]. {USAGE}")),
+        },
+        Some("move") => match split(rest, &[], &[])?.0[..] {
+            [sandbox_path] => Ok(Command::Move {
+                sandbox_path: sandbox_path.into(),
+                mac_path: None,
+            }),
+            [sandbox_path, mac_path] => Ok(Command::Move {
+                sandbox_path: sandbox_path.into(),
+                mac_path: Some(mac_path.into()),
+            }),
+            _ => Err(format!("mac move needs SANDBOX_PATH [MAC_PATH]. {USAGE}")),
         },
         Some("push") => {
             let (pos, flags) = split(rest, &["--why"], &["--overwrite"])?;
@@ -227,6 +242,10 @@ pub fn run(args: &[String]) -> Result<(String, u8), String> {
             overwrite,
             why,
         } => push(&sandbox_path, &mac_path, overwrite, why.as_deref()),
+        Command::Move {
+            sandbox_path,
+            mac_path,
+        } => move_to_mac(&sandbox_path, mac_path.as_deref()),
         Command::Steps(body) => steps(body),
         Command::UiStatus => ui(json!({"tool":"check_permissions","args":{}})),
         Command::UiTools(tool) => ui(match tool {
@@ -548,6 +567,33 @@ fn push(
     ))
 }
 
+/// The file's full path. Its folder is taken as it truly is; the file itself stays as named, so
+/// the server still sees when it is a link.
+fn full_path(path: &str) -> Result<String, String> {
+    let path = std::path::absolute(path).map_err(|e| format!("{path}: {e}"))?;
+    let real = match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) => folder.canonicalize().map(|folder| folder.join(name)),
+        _ => Ok(path.clone()),
+    };
+    // A file that is gone already may have arrived: the server knows.
+    let path = real.unwrap_or(path);
+    path.to_str()
+        .map(String::from)
+        .ok_or_else(|| "The path is not readable text".into())
+}
+
+fn move_to_mac(sandbox_path: &str, mac_path: Option<&str>) -> Result<(String, u8), String> {
+    let mut body = json!({ "path": full_path(sandbox_path)? });
+    if let Some(to) = mac_path {
+        body["to"] = json!(to);
+    }
+    let reply = api("POST", "/mac/move", Some(body))?;
+    let message = reply["message"]
+        .as_str()
+        .unwrap_or("Keine Antwort vom Server.");
+    Ok((message.into(), u8::from(reply["state"] == "failed")))
+}
+
 /// Where pictures of the Mac are saved for the Orbi. An Orbi straight on the Mac may not write to
 /// `/tmp`, it has its own temporary folder.
 fn picture_dir(screen_mode: Option<String>) -> std::path::PathBuf {
@@ -723,6 +769,11 @@ mod tests {
                 ..
             }
         ));
+        assert!(matches!(
+            parse_args(&["move", "film.mp4"]).unwrap(),
+            Command::Move { mac_path: None, .. }
+        ));
+        assert!(parse_args(&["move"]).is_err());
         for bad in [
             &["pull"][..],
             &["pull", "a", "b", "c"],

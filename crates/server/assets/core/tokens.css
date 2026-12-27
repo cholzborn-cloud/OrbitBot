@@ -186,7 +186,7 @@
   --zustand-spur: var(--default);
   --zustand-schieber: var(--segment);
   --status-gefahr: var(--danger);              /* icons and fills */
-  --status-gefahr-text: var(--danger-soft-foreground); /* words: the red above is too weak for small text (WCAG AA) */
+  --status-gefahr-text: var(--danger-soft-foreground); /* words: the red above is too weak for small text (WCAG AA); see "RED WORDS" below */
   --status-gefahr-weich: var(--danger-soft);
   --status-braucht-dich: var(--warning);
   --status-braucht-dich-text: var(--warning-soft-foreground);
@@ -531,4 +531,13 @@ time, kbd, .t-metric, .chat-time, .st-usage, .st-chart, .st-text > small, .rt-ru
   --wetter-regen: #1f6fe0;
   --prod-stern: lab(72% 22 74);
   --wetter-balken: linear-gradient(90deg, #2f7cf0, #2fb59a);
+}
+
+/* RED WORDS. The HeroUI parts write their red words with --danger, which is made for fills and icons: 3.6:1 on white and
+   3.7:1 on a dark card. Inside these words the name stands for the readable red, so no part needs a rule of its own. */
+.menu-item--danger, .list-box-item--danger, .pop button.danger, .connection, .field-error,
+.chat-attachment[data-invalid="true"] .chat-attachment__size, .drop-zone__file-meta[data-status="failed"], .drop-zone__file-retry-trigger:not(.button),
+.inline-select[data-invalid="true"] .inline-select__trigger {
+  --danger: var(--status-gefahr-text);
+  --status-gefahr: var(--status-gefahr-text);
 }

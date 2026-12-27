@@ -99,16 +99,16 @@ describe('a check that does not get through', () => {
     expect(host.textContent).not.toContain('Fehlende Programme');
     expect(host.querySelector('[role="alert"]').textContent).toContain('nicht prüfen');
     expect(onChange).toHaveBeenCalledTimes(1);
-    host.querySelector('[data-check-again]').click();
+    host.querySelector('[data-action="check-again"]').click();
     await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(2));
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('a first check that fails offers another try instead of a ring that never ends', async () => {
     const { host } = setup([null, both]);
-    await vi.waitFor(() => expect(host.querySelector('[data-check-again]')).not.toBeNull());
+    await vi.waitFor(() => expect(host.querySelector('[data-action="check-again"]')).not.toBeNull());
     expect(host.querySelector('.st-programs').hidden).toBe(true);
-    host.querySelector('[data-check-again]').click();
+    host.querySelector('[data-action="check-again"]').click();
     await vi.waitFor(() => expect(host.querySelector('[data-program-row="codex"]')?.textContent).toContain('Angemeldet'));
   });
 });

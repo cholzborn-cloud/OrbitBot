@@ -20,7 +20,7 @@ import { openEmojiPicker } from './core/emoji-picker.js';
 import { closeAllPopovers, isKeyboardModality, listNavigation, openPopover, pressStates } from './core/popover.js';
 import { bindFileDrop } from './core/drop-zone.js';
 import { loadChatMissions } from './core/missions.js';
-import { drawRows, redrawRow } from './core/feed-rows.js';
+import { answerOf, drawRows, redrawRow, sameRequest } from './core/feed-rows.js';
 import { createUnreadPill, handoffLineOf, NEAR_BOTTOM } from './core/unread-pill.js';
 import { approvalLabel, cutNote, deletionTitle, fileNotes, readableDetail } from './core/approval-text.js';
 import { COUNTRIES, SECRET_FIELDS, readableSiteName, vaultFieldError } from './core/secret-fields.js';
@@ -41,7 +41,7 @@ const HIDDEN = new Set(['wake', 'event', 'group', 'checkin']);
 const onlyQuiet = card => card.quiet === true && !card.kind;
 const isHidden = message => HIDDEN.has(message.role) || message.card?.kind === 'moved' || message.cardAnswer === true || isReplacedDraft(message); // a card answer shows inside its card only
 /** The one button of an error message (card {kind:'error', fix}): its label per fix id; the click is in the feed handler. */
-const ERROR_FIXES = { login: () => t('Anmelden', 'Sign in'), model: () => t('Modell wählen', 'Choose model'), retry: () => t('Nochmal versuchen', 'Try again') };
+const ERROR_FIXES = { login: () => t('Anmelden', 'Sign in'), key: () => t('Schlüssel ändern', 'Change key'), model: () => t('Modell wählen', 'Choose model'), retry: () => t('Nochmal versuchen', 'Try again') };
 const SYSTEM_ROLES = new Set(['routine', 'peer', 'reply', 'sent']);
 const QUICK = ['👍', '❤️', '😂', '🎉', '🙏', '👀'];
 /** Saved address and card facts for the forms (`secrets/{id}/form-values`), loaded once per entry. */
@@ -419,7 +419,7 @@ function build() {
       if (action.type === 'cartQty') await askCart(key, () => api(`bots/${bot}/cart/${action.item}`, 'PATCH', { qty: action.qty }, true));
       else if (action.type === 'cartClear') await askCart(key, () => api(`bots/${bot}/cart`, 'DELETE', undefined, true));
       else if (action.type === 'orderPaid') await api(`orders/${action.order}/confirm-paid`, 'POST', {}, true).catch(error => { if (error.status !== 409) throw error; }); // said already, in another window
-      else if (action.type === 'cartAdd') await askCart(key, () => api(`bots/${bot}/cart`, 'POST', { message: action.message, card: action.card, item: action.item, offer: action.offer ?? undefined, url: action.url, price: action.price }, true));
+      else if (action.type === 'cartAdd') await askCart(key, () => api(`bots/${bot}/cart`, 'POST', { message: action.message, card: action.card, item: action.item, offer: action.offer ?? undefined, variant: action.variant, label: action.label, url: action.url, price: action.price }, true));
       return true;
     } catch (error) {
       // The Orbi may have changed the cart meanwhile: what is really in it is asked for anew.
@@ -1475,10 +1475,15 @@ function questionGroupHtml(group, closedBefore) {
 function blocksFor(list, cur) {
   const blocks = [], type = cur.type, chat = cur.chat;
   let shownDay = '', day = null, run = null;
+  let answer = null, above = null; // whose answer this message is part of, and the block above it (core/feed-rows.js answerOf)
   // One small chip per day, right before the first thing drawn that day: a quiet system line too, so it never stands under
   // the line of its own day. A message that draws nothing brings no chip.
-  const dayMark = () => { if (!day) return; blocks.push(`<div class="chat-time">${day.label}</div>`); shownDay = day.key; day = null; run = null; };
-  const push = html => { if (html) dayMark(); blocks.push(html); run = null; };
+  const dayMark = () => { if (!day) return; blocks.push(`<div class="chat-time">${day.label}</div>`); shownDay = day.key; day = null; run = null; above = null; };
+  const push = html => {
+    if (html) dayMark();
+    blocks.push(sameRequest(html, answer !== null && answer === above)); run = null;
+    if (html) above = html.startsWith('<div class="chat-run from-bot') ? answer : null;
+  };
   // A picked option shows inside its answered card, not again as a chat message.
   const picks = new Map();
   for (const message of list) {
@@ -1534,6 +1539,7 @@ function blocksFor(list, cur) {
     speak(null); // only the cards themselves speak the user's language
     const spoken = said ? ` data-lang="${said}"` : '';
     if (type === 'bot' && isHidden(message)) continue;
+    answer = type === 'bot' ? (message.role === 'bot' ? answerOf(message, 'bot') : null) : fromOrbi(message) ? answerOf(message, message.sender) : null;
     if (type === 'bot' && supersededSignIn(message)) continue;
     if (type === 'bot' && message.role === 'user' && message.replyTo != null && picks.get(String(message.replyTo)) === message.text) continue;
     if (type === 'bot' && message.role === 'user' && answerMessages.has(String(message.id))) continue;
@@ -1587,8 +1593,8 @@ function blocksFor(list, cur) {
       }
       if (card.kind === 'error') {
         const fix = card.retried || card.fix === 'retry' && retryRefused(message) ? null : ERROR_FIXES[card.fix]; // the server runs an order again only once
-        // Another model alone does not run the failed order again: the second button does.
-        const again = card.fix === 'model' && card.turn && !card.retried && !card.delegated && !retryRefused(message);
+        // Another model or key alone does not run the failed order again: the second button does.
+        const again = (card.fix === 'model' || card.fix === 'key') && card.turn && !card.retried && !card.delegated && !retryRefused(message);
         push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${noticeHtml(message.id, inlineMarkdown(serverText(message.text || '')), fix ? `<button class="btn" type="button" data-error-fix="${esc(card.fix)}"${busyCards.has(message.id) ? ' disabled' : ''}>${fix()}</button>${again ? `<button class="btn" type="button" data-error-fix="retry"${busyCards.has(message.id) ? ' disabled' : ''}>${ERROR_FIXES.retry()}</button>` : ''}` : '')}</div>`);
         continue;
       }
@@ -1639,9 +1645,10 @@ function blocksFor(list, cur) {
       dayMark();
       // Nobody asked for it (ADR 40): one quiet word above, no badge.
       if (message.byItself) push(`<div class="chat-time" data-by-itself>${t('Von selbst gemeldet', 'Reached out on its own')}</div>`);
-      run = { who, shell: `chat-run ${user ? 'from-user' : 'from-bot'}`, items: [...(type === 'group' && !user && sender ? [senderHtml(sender)] : []), entry] };
+      run = { who, same: answer !== null && answer === above, shell: `chat-run ${user ? 'from-user' : 'from-bot'}`, items: [...(type === 'group' && !user && sender ? [senderHtml(sender)] : []), entry] };
       blocks.push(run);
     }
+    above = answer;
     if (groupCards) {
       blockParts(message).forEach(part => {
         push(`<div class="chat-run from-bot${animate}"${delay} data-card-run>${part.html}</div>`);
@@ -3152,7 +3159,7 @@ async function feedClick(event) {
   const errorFix = event.target.closest('[data-error-fix]')?.dataset.errorFix;
   if (errorFix) {
     const open = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail, cancelable: true }));
-    if (errorFix === 'login') { speak(null); open('orbit:open-settings', { page: 'programs' }); }
+    if (errorFix === 'login' || errorFix === 'key') { speak(null); open('orbit:open-settings', { page: 'programs' }); }
     else if (errorFix === 'model') setTimeout(() => $('#chatModel')?.click()); // the model is chosen in the chat bar's picker; one tick later so the picker's outside-click close does not take this same click
     else if (errorFix === 'retry' && message) await retryFailed(message, entry);
     return;

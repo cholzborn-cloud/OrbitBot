@@ -109,7 +109,7 @@ test('weather, place and product cards draw and their controls work @step8', asy
   expect(violations).toEqual([]);
 });
 
-test('a row of products fills the chat column, shows that it goes on, and needs no title below the words of the Orbi', async ({ request, page }) => {
+test('a row of products has the width of the other cards, shows that it goes on, and needs no title below the words of the Orbi', async ({ request, page }) => {
   const items = Array.from({ length: 6 }, (_, i) => ({ name: i === 2 ? 'Nothing CMF Headphone Pro' : `Kopfhörer ${i + 1}`, shop: 'Radhaus', price: `${59 + i},00 €`, rating: 4.4, features: ['Noise-Cancelling', '50 h Akku', 'faltbar'], image: `attachment:${image}` }));
   const out = await runAsOrbi(request, [orbiCall('show', { card: { type: 'products', title: 'Kabellose Kopfhörer', items }, text: 'Sechs Kopfhörer, mein Tipp ist der erste.' }), 'echo END'].join('\n'));
   expect(out).toContain('HTTP=200');
@@ -118,7 +118,7 @@ test('a row of products fills the chat column, shows that it goes on, and needs 
   const prod = page.locator('.blk--products').last(), box = selector => prod.locator(selector).first().boundingBox();
   await expect(prod.locator('.blk-prod')).toHaveCount(6);
   const row = await box('.prod-strip');
-  expect(row.width, 'as wide as the chat column').toBe((await page.locator('#chatColumn').boundingBox()).width);
+  expect(row.width, 'as wide as the other cards').toBe(560);
   // Whole tiles, and how much of the next one shows: more than the 28 px fade, or the row would not read as going on.
   const strip = () => prod.locator('.prod-strip').evaluate(el => {
     const end = el.getBoundingClientRect().right, tiles = [...el.querySelectorAll('.blk-prod')].map(tile => tile.getBoundingClientRect());
@@ -126,7 +126,7 @@ test('a row of products fills the chat column, shows that it goes on, and needs 
     return { whole: tiles.filter(tile => tile.right <= end + .5).length, peek: next ? Math.round(end - next.left) : 0 };
   });
   const wide = await strip();
-  expect(wide.whole).toBe(4);
+  expect(wide.whole).toBe(2);
   expect(wide.peek).toBeGreaterThan(40);
   expect((await box('.blk-head')).width, 'the title is there for screen readers only').toBeLessThanOrEqual(1);
   await expect(prod.locator('.prod-ph.is-dressed').first(), 'a product stands on white').toHaveCSS('background-color', /^(?:rgb\(255, 255, 255\)|lab\(100 0 0\))$/);

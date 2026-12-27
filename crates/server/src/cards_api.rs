@@ -231,8 +231,18 @@ async fn show(
         .map(|t| t.chars().take(2_000).collect());
     let replace = v["replace"].as_bool().unwrap_or(false);
     let count = list.len();
-    // The Orbi can still find a page with photos for a place that has none; a fix is not asked again.
-    let hint = (!replace).then(|| without_photo(&list)).flatten();
+    // The Orbi can still find a page with photos for a place that has none. Said once, before the
+    // card is in the chat: a card the user already sees is not built anew.
+    if !replace
+        && let Some(why) = without_photo(&list)
+        && app.first_without_photo(&me)
+    {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "card_without_photo",
+            why,
+        ));
+    }
     // A further card of the request joins its final bubble: one message, any number of cards
     // (flights, hotel and weather of a trip). `replace` fixes the last card of the same type.
     // `--replace` must not take the place of a card from an earlier turn's result.
@@ -241,7 +251,7 @@ async fn show(
         .filter(|id| !replace || app.may_replace_final(&me, *id));
     if let Some(id) = target {
         let (ids, lost) = app.add_shown_cards(&me, id, list, text.as_deref(), replace);
-        return Ok(Json(shown(&ids, count, lost, hint)));
+        return Ok(Json(shown(&ids, count, lost)));
     }
     // In a group the cards go on the Orbi's bubble of this turn. Products stay out: their cart
     // belongs to one Orbi's own chat.
@@ -255,7 +265,7 @@ async fn show(
         && app.db.group_bubble_since(group, &me, turn).is_some()
     {
         let id = app.add_group_cards(&me, group, turn, list, replace);
-        return Ok(Json(shown(&Vec::from_iter(id), count, 0, hint)));
+        return Ok(Json(shown(&Vec::from_iter(id), count, 0)));
     }
     let text = text.ok_or_else(|| {
         ApiError::bad(
@@ -288,7 +298,7 @@ async fn show(
     if let Some(group) = group.as_deref()
         && let Some(id) = app.add_group_cards(&me, group, turn, list.clone(), replace)
     {
-        return Ok(Json(shown(&[id], count, 0, hint)));
+        return Ok(Json(shown(&[id], count, 0)));
     }
     // A group run posts into the group, not into the direct chat: no new message there.
     let id = known.or_else(|| {
@@ -312,7 +322,7 @@ async fn show(
     };
     // The text is already in the bubble (posted or a corrected final): only the cards go on it.
     let (ids, lost) = app.add_shown_cards(&me, id, list, None, replace || replaced);
-    Ok(Json(shown(&ids, count, lost, hint)))
+    Ok(Json(shown(&ids, count, lost)))
 }
 
 /// A text under a card (`afterText` of the body for `botctl show --text-after`, or of one card):
@@ -338,20 +348,17 @@ fn without_photo(list: &[Value]) -> Option<String> {
         .collect();
     (!names.is_empty()).then(|| {
         format!(
-            "Die Karte ist im Chat, aber ohne Foto für: {}. Such für jeden dieser Orte eine Seite mit Fotos von ihm (seine Webseite, sonst ein Artikel über ihn), trag sie als `url` ein und zeig die Karte einmal mit `--replace` neu. Findest du nichts, lass sie so.",
+            "Karte noch nicht gezeigt, ohne Foto für: {}. Such für jeden dieser Orte eine Seite mit Fotos von ihm (seine Webseite, sonst ein Artikel über ihn), trag sie als `url` ein und zeig die Karte dann. Findest du nichts, schick denselben Befehl noch einmal; dann kommt sie so in den Chat.",
             names.join(", ")
         )
     })
 }
 
 /// The answer of a show: the message the cards are on (the first, when they needed several).
-fn shown(ids: &[i64], count: usize, lost: usize, hint: Option<String>) -> Value {
+fn shown(ids: &[i64], count: usize, lost: usize) -> Value {
     let mut answer = json!({ "ok": true, "shown": lost < count, "messageId": ids.first(), "cards": count - lost });
     if ids.len() > 1 {
         answer["messageIds"] = json!(ids);
-    }
-    if let Some(hint) = hint {
-        answer["message"] = json!(hint);
     }
     if lost > 0 {
         answer["message"] = json!(format!(
@@ -413,7 +420,7 @@ mod tests {
         ];
         let hint = without_photo(&cards).unwrap();
         assert!(hint.contains("für: B."), "{hint}");
-        assert!(hint.contains("--replace"), "{hint}");
+        assert!(hint.contains("noch einmal"), "{hint}");
         assert_eq!(without_photo(&cards[..1]), None);
     }
 

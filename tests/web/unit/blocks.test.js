@@ -44,13 +44,23 @@ describe('block cards: drawing', () => {
     expect(inert(parts[0].html).querySelector('.blk-stack')).toBeNull();
   });
 
+  it('marks a card of the same kind as the one above it, so the two join into a group', () => {
+    const grid = { kind: 'block', v: 1, rev: 1, type: 'grid', columns: ['a'], rows: [['x']] };
+    const table = { kind: 'block', v: 1, rev: 1, type: 'table', place: 'Sal', people: 2, when: 'Mi., 19:00' };
+    const marks = cards => [...inert(blockHtml(message({ kind: 'stack', v: 1, rev: 1, cards }))).querySelectorAll('.blk[data-block]')].map(el => el.classList.contains('blk--again'));
+    expect(marks([grid, grid, table, grid, grid, grid])).toEqual([false, true, false, false, true, true]);
+    // A text under a card ends the group: the next card starts anew.
+    const parts = blockParts(message({ kind: 'stack', v: 1, rev: 2, cards: [{ ...grid, afterText: 'So.' }, grid] }));
+    expect(parts.map(p => p.html).join('')).not.toContain('blk--again');
+  });
+
   it('draws every card of the gallery flows', () => {
     const found = new Set();
     for (const { flow, card } of flowCards()) {
       if (card.kind === 'line') continue;
       const html = blockHtml(message(card));
       expect(html, flow).toContain('data-block');
-      expect(html, `${flow} ${card.type}`).not.toContain('Karte nicht darstellbar');
+      expect(html, `${flow} ${card.type}`).not.toContain('Diese Karte lässt sich nicht anzeigen');
       found.add(card.type);
     }
     expect([...found].sort()).toEqual(['calendar', 'cart', 'flights', 'grid', 'hotels', 'order', 'parcel', 'places', 'products', 'table', 'weather']);
@@ -72,16 +82,16 @@ describe('block cards: drawing', () => {
     }
   });
 
-  it('shows "Karte nicht darstellbar" for an unknown version, type or kind', () => {
+  it('shows "Diese Karte lässt sich nicht anzeigen" for an unknown version, type or kind', () => {
     const good = flowCards().find(c => c.card.type === 'grid').card;
     for (const card of [{ ...good, v: 2 }, { ...good, type: 'carousel' }, { ...good, kind: 'other' }, { ...good, type: '__proto__' }]) {
-      expect(blockHtml(message(card))).toContain('Karte nicht darstellbar');
+      expect(blockHtml(message(card))).toContain('Diese Karte lässt sich nicht anzeigen');
     }
   });
 
   it('survives a card with missing data instead of throwing', () => {
     const html = blockHtml(message({ kind: 'block', v: 1, type: 'products' }));
-    expect(html).toContain('Karte nicht darstellbar');
+    expect(html).toContain('Diese Karte lässt sich nicht anzeigen');
   });
 });
 
@@ -604,7 +614,7 @@ describe('block cards: buttons', () => {
     const shorter = { ...card, rev: 2, legs: [card.legs[0]] };
     feed.innerHTML = blockHtml(message(shorter, 5));
     expect(feed.textContent).toContain('München → Lissabon');
-    expect(feed.textContent).not.toContain('Karte nicht darstellbar');
+    expect(feed.textContent).not.toContain('Diese Karte lässt sich nicht anzeigen');
   });
 
   it('the typed table note survives a redraw of the chat', () => {

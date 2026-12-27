@@ -390,6 +390,11 @@ impl Computer {
         self.kind != Kind::Docker
     }
 
+    /// The Orbi's commands run in the home of the user the server runs as.
+    pub fn shares_home(&self) -> bool {
+        self.kind == Kind::Local
+    }
+
     /// Orbis reach the server through the Unix socket of the Orbi API.
     pub fn uses_api_socket(&self) -> bool {
         self.kind != Kind::Local
@@ -1173,6 +1178,36 @@ impl Computer {
             }
         };
         Ok(said.lines().map(|line| line.trim().to_string()).collect())
+    }
+
+    /// Cores and bytes of memory of the computer the Orbis run on: with Docker what Docker has (a
+    /// server, or its VM), over SSH the other machine, else this one. Blocking.
+    pub fn resources(&self, limit: Duration) -> Result<(u32, u64), String> {
+        const SCRIPT: &str = "getconf _NPROCESSORS_ONLN; if [ -r /proc/meminfo ]; then awk '/^MemTotal:/{printf \"%.0f\\n\", $2 * 1024}' /proc/meminfo; else PATH=\"$PATH:/usr/sbin\" sysctl -n hw.memsize; fi";
+        let said = match self.kind {
+            Kind::Docker => {
+                let mut c = Command::new(&self.sandbox.program);
+                c.args(["info", "--format", "{{.NCPU}} {{.MemTotal}}"]);
+                command_result("docker", output_within(c, limit)?)?
+            }
+            Kind::Local | Kind::Mac => {
+                let mut c = Command::new("sh");
+                c.args(["-c", SCRIPT]);
+                command_result("sh", output_within(c, limit)?)?
+            }
+            Kind::Ssh { .. } => {
+                let mut c = self.ssh(&[]);
+                c.args(["--", &format!("sh -c {}", quote(SCRIPT))]);
+                command_result("ssh", output_within(c, limit)?)?
+            }
+        };
+        let mut words = said.split_whitespace();
+        let cores = words.next().and_then(|n| n.parse().ok());
+        let memory = words.next().and_then(|n| n.parse().ok());
+        match (cores, memory) {
+            (Some(cores @ 1..), Some(memory @ 1..)) => Ok((cores, memory)),
+            _ => Err("the computer did not say what it has".into()),
+        }
     }
 
     /// Runs a short command on the computer and returns its stdout, or why it failed.

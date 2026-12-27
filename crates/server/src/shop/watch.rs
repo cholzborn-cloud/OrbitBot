@@ -385,6 +385,22 @@ fn is_variant(product: &Value, wanted: &[String]) -> bool {
         })
         .collect::<Vec<_>>()
         .join(" ");
+    // Storage, sets and the like stand as name and value: "Speicher" "256 GB".
+    let more = product["additionalProperty"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    let more = more.filter_map(|row| {
+        Some(format!(
+            "{} {}",
+            row["name"].as_str()?,
+            row["value"].as_str()?
+        ))
+    });
+    let text = std::iter::once(text)
+        .chain(more)
+        .collect::<Vec<_>>()
+        .join(" ");
     let words = variant_words(&text);
     wanted.iter().all(|word| words.contains(word))
 }
@@ -1244,6 +1260,16 @@ mod tests {
             app.db.routines(Some(&bot.id))[0].trigger,
             Some(json!({"kind": "watch"}))
         );
+    }
+
+    #[test]
+    fn a_watch_finds_a_variant_named_by_an_additional_property() {
+        let page = r#"<script type="application/ld+json">{"@type":"ProductGroup","name":"Phone","hasVariant":[
+            {"@type":"Product","additionalProperty":[{"name":"Speicher","value":"128 GB"}],"offers":{"price":"499","priceCurrency":"EUR"}},
+            {"@type":"Product","additionalProperty":[{"name":"Speicher","value":"256 GB"}],"offers":{"price":"579","priceCurrency":"EUR"}}]}</script>"#;
+        let cents = |variant| parse_offer(page, Some(variant)).and_then(|o| o.cents);
+        assert_eq!(cents("256 GB"), Some(57900));
+        assert_eq!(cents("512 GB"), None);
     }
 
     #[test]

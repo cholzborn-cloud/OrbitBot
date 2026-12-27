@@ -346,9 +346,9 @@ fn a_handoff_from_a_group_shows_in_the_group_not_the_direct_chat() {
 #[test]
 fn each_member_has_its_own_budget_in_a_group_request() {
     let t = team();
-    // Four in-between texts of one member: the third is held and becomes its final answer.
-    t.say("@Worker job:sayrec:Eins:sayrec:Zwei:sayrec:Drei:sayrec:Vier:silent");
-    wait_row(&t.server, &t.g, "Vier");
+    // Six in-between texts of one member: the fifth is held and becomes its final answer.
+    t.say("@Worker job:sayrec:Eins:sayrec:Zwei:sayrec:Drei:sayrec:Vier:sayrec:Fuenf:sayrec:Sechs:silent");
+    wait_row(&t.server, &t.g, "Sechs");
     t.settle();
     let all = t.all();
     let kinds: Vec<&str> = all
@@ -356,8 +356,12 @@ fn each_member_has_its_own_budget_in_a_group_request() {
         .filter(|m| m["sender"] == t.w.as_str())
         .map(|m| m["msgKind"].as_str().unwrap_or(""))
         .collect();
-    assert_eq!(kinds, ["interim", "interim", "final"], "{all:#?}");
-    assert_eq!(all.last().unwrap()["text"], "Vier");
+    assert_eq!(
+        kinds,
+        ["interim", "interim", "interim", "interim", "final"],
+        "{all:#?}"
+    );
+    assert_eq!(all.last().unwrap()["text"], "Sechs");
 }
 
 /// Cards in a group (live test round 2: hotels came as a list there): the card goes on the Orbi's

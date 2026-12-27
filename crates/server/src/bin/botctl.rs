@@ -196,6 +196,7 @@ const HELP: &str = r#"botctl: tools for Orbis.
   botctl mac run CMD [--cwd DIR] [--timeout S] [--why TEXT]  Run a command on the user's Mac (stdout, stderr, exit code)
   botctl mac pull MAC_PATH [SANDBOX_PATH]           Copy a Mac file into your sandbox
   botctl mac push SANDBOX_PATH MAC_PATH [--overwrite] [--why TEXT]
+  botctl mac move SANDBOX_PATH [MAC_PATH]          Move a finished large file to the Mac (checked, up to 20 GB)
                                                     Copy a sandbox file to the Mac
   botctl mac steps '{"app":"NAME","steps":[…]}'      Up to 10 known clicks and inputs in one window of a Mac app
                                                     (click, type, key, scroll, wait; `botctl mac steps` shows the fields)
@@ -290,7 +291,7 @@ impl Reply {
 /// What this `botctl` can do, told to the server with every call: the server only tells an Orbi
 /// to use `say --final` when its sandbox has a `botctl` that knows it (an older image sends no
 /// header at all). Add a word when a new switch matters to the server.
-const FEATURES: &str = "final,step7,botctl512,botctl515";
+const FEATURES: &str = "final,step7,botctl512,botctl515,botctl516";
 
 /// The request target of `path`: a space, a control character (CR, LF) or a non-ASCII byte in an
 /// id, a name or an app PATH (`botctl skill "my skill"`, `botctl app GET "/x?q=a b"`) would break
@@ -612,7 +613,7 @@ fn upload(path: &str) -> Result<String, String> {
     }
     if meta.len() > MAX {
         return Err(format!(
-            "{path}: {} MB is larger than 25 MB. Make it smaller (for a video: ffmpeg with a lower resolution or bitrate) or split it. If the user's Mac is connected, `botctl mac push` puts the original there (up to 200 MB). A path on the server is of no use to the user.",
+            "{path}: {} MB is larger than 25 MB. Make it smaller (for a video: ffmpeg with a lower resolution or bitrate) or split it. If the user's Mac is connected, `botctl mac move` puts the original there (up to 20 GB). A path on the server is of no use to the user.",
             meta.len() / 1024 / 1024
         ));
     }

@@ -55,6 +55,7 @@ mod login;
 mod logos;
 mod mac;
 mod mac_browser;
+mod mac_move;
 mod mac_scripts;
 mod mail;
 mod mail_api;
@@ -72,15 +73,18 @@ mod oneshot;
 mod operate;
 mod outbound;
 mod outside;
+mod owed;
 mod place;
 mod place_details;
 mod plugins;
 mod product_page;
+mod product_variants;
 mod programs;
 mod prompt;
 mod recordings;
 mod refresh;
 mod routine;
+mod run_limit;
 mod runner;
 mod sandbox;
 mod screen;
@@ -563,6 +567,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .route("/mac/run", post(orbi_mac_run))
         .route("/mac/pull", post(orbi_mac_pull))
         .route("/mac/push", post(orbi_mac_push))
+        .route("/mac/move", post(orbi_mac_move))
         .route("/mac/ui", post(orbi_mac_ui))
         .route("/mac/steps", post(operate::batch::route))
         .route("/mac/operate", post(operate::operator::route))
@@ -586,6 +591,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .route("/brain/note", get(user_brain_note))
         .route("/events", get(events))
         .route("/settings", get(get_settings).put(put_settings))
+        .route("/run-limit", get(get_run_limit))
         .route("/instructions", get(get_instructions).put(put_instructions))
         .route("/migrations/browser", post(migrate_browser_looks))
         .route("/search", get(search_messages))
@@ -916,12 +922,21 @@ fn orbi_socket_router(orbi: Router<AppState>, app: AppState) -> Router {
 /// Refuses the routes of what this kind of computer does not have, whoever calls: the app hides
 /// them, this decides (ADR 38). For an Orbi in a check-in it also refuses every route that does more
 /// than look, ask and remind (ADR 40): each way of `botctl` passes here.
+const ONLY_THE_ANSWER: &str = "Jetzt nur antworten: Nichts wird noch einmal ausgeführt. Sag, was du erledigt hast oder was offen ist.";
+
 async fn only_what_is_here(State(app): State<AppState>, req: Request, next: Next) -> Response {
     let caller = req.extensions().get::<Caller>();
     if !nudge::may(req.method(), req.uri().path())
         && caller.is_some_and(|Caller(me)| app.nudging(me))
     {
         return app.nudge_refusal().into_response();
+    }
+    // The second try for an answer after work was done: nothing is done twice (`owed.rs`).
+    if !owed::may(req.method(), req.uri().path())
+        && caller.is_some_and(|Caller(me)| app.answers_only(me))
+    {
+        return ApiError::coded(StatusCode::FORBIDDEN, owed::ONLY_ANSWER, ONLY_THE_ANSWER)
+            .into_response();
     }
     match app.refuse_route(req.method(), req.uri().path()) {
         Ok(()) => next.run(req).await,
@@ -1447,6 +1462,11 @@ static WEB_ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/core/product-window.js"),
     ),
     (
+        "/assets/core/product-variants.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/core/product-variants.js"),
+    ),
+    (
         "/assets/core/cart.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../assets/core/cart.js"),
@@ -1847,6 +1867,13 @@ async fn get_settings(State(app): State<AppState>) -> Json<Value> {
     Json(app.settings())
 }
 
+async fn get_run_limit(State(app): State<AppState>) -> Res {
+    let state = tokio::task::spawn_blocking(move || run_limit::state(&app))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Json(state))
+}
+
 async fn put_settings(State(app): State<AppState>, Json(mut v): Json<Value>) -> Res {
     let _changing = app
         .settings_ops
@@ -1916,6 +1943,7 @@ async fn put_settings(State(app): State<AppState>, Json(mut v): Json<Value>) -> 
         }
     }
     app.db.set_meta("settings", &updated.to_string())?;
+    app.apply_run_limit(&updated);
     app.send(json!({"type":"settings","settings":updated}));
     if updated["approvalMode"] != before["approvalMode"]
         && let Some(mode) = updated["approvalMode"]
@@ -2474,7 +2502,7 @@ async fn pause_bot(
     }
     let found = {
         let (app, id) = (app.clone(), id.clone());
-        tokio::task::spawn_blocking(move || app.pause(&id, paused))
+        tokio::task::spawn_blocking(move || app.pause_by_user(&id, paused))
             .await
             .map_err(internal)?
     };
@@ -5256,8 +5284,12 @@ async fn orbi_update_bot(
     }
     check_rename(&app, &target, &p)?;
     let engine = changes_engine(&target, &p);
+    let line = lasting_change(&app, &me, "/bots/{id}", &id, &v);
     if !app.db.update_bot_if(&id, p, Some(version))? {
         return Err(stale());
+    }
+    if let Some(line) = line {
+        app.add_card(&me, line).report("say what changed for good");
     }
     if switched {
         app.greet_after_switch(&id);
@@ -5267,6 +5299,41 @@ async fn orbi_update_bot(
     }
     app.push_bot(&id);
     Ok(Json(json!(need_bot(&app, &id)?)))
+}
+
+/// What an Orbi changed for good without a card: a skill is in the system text of every Orbi, a job in
+/// that of another one. A quiet line in its chat says so.
+fn lasting_change(app: &App, me: &str, pattern: &str, id: &str, v: &Value) -> Option<Value> {
+    let (icon, title, text) = match pattern {
+        "/skills" => {
+            let skill = skill_from(v).ok()?;
+            let title = match skills::load(&app.skills_dir(), &skill.name) {
+                Some(_) => app.tr(
+                    "Skill geändert, gilt für alle Orbis",
+                    "Changed a skill, for all Orbis",
+                ),
+                None => app.tr(
+                    "Neuer Skill, gilt für alle Orbis",
+                    "New skill, for all Orbis",
+                ),
+            };
+            ("book", title, skill.title.unwrap_or(skill.name))
+        }
+        "/bots/{id}" if id != me => {
+            let other = app.db.bot(id)?;
+            let job = v["job"].as_str()?.trim();
+            if job == other.job.as_deref().unwrap_or_default().trim() {
+                return None;
+            }
+            (
+                "pencil",
+                app.tr("Aufgabe eines Orbis geändert", "Changed the job of an Orbi"),
+                other.name,
+            )
+        }
+        _ => return None,
+    };
+    Some(json!({ "kind": "line", "icon": icon, "title": title, "text": text }))
 }
 
 async fn orbi_delete_bot(
@@ -6331,6 +6398,8 @@ async fn say(
     if lone_switch(&text) {
         return Err(bad(SAY_SWITCH));
     }
+    // The word for silence never stands next to other words in the chat (`owed.rs`).
+    let text = app.without_the_word_in_run(&me, &text);
     // `--here` in a delegation turn: the asked Orbi's one sentence in its own chat, once per
     // delegation, outside the say gate and never part of the answer. Outside a delegation turn it
     // is a plain `say`, without the length limit.
@@ -6390,6 +6459,11 @@ async fn say(
             json!({ "ok": true, "sent": false, "message": SAY_SILENT }),
         ));
     }
+    // With files the word alone is left out, the files still go.
+    let text = match app.silences_the_user(&me, &text) {
+        true if !files.is_empty() => String::new(),
+        _ => text,
+    };
     if files.is_empty() && app.silences_the_user(&me, &text) {
         return Err(ApiError::coded(
             StatusCode::CONFLICT,
@@ -6413,6 +6487,13 @@ async fn say(
     }
     // The say gate (ADR 23): cap, `--final`, narration, shape. Not gated: the old path.
     let is_final = v["final"].as_bool() == Some(true);
+    if app.text_after_pay_card(&me, &text, &files) {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "pay_card_is_the_answer",
+            PAY_CARD_IS_THE_ANSWER,
+        ));
+    }
     let gate = app.gate_say(&me, &text, &files, is_final);
     // The pictures that stayed out of the chat are recorded when the text itself went in; a
     // refused or held `say` is sent again and would record them twice.
@@ -6445,6 +6526,9 @@ async fn say(
         Gate::Refused { code, message } => Err(ApiError::bad(code, message)),
     }
 }
+
+/// What the Orbi hears when it writes under the pay card it just sent.
+const PAY_CARD_IS_THE_ANSWER: &str = "Nicht gesendet: Die Bezahlkarte ist im Chat und schließt deine Antwort ab. Beende deinen Turn. Nur wenn es um ein Problem oder einen anderen Teil des Auftrags geht, schick denselben Text noch einmal.";
 
 /// What the Orbi hears when its text was only the word for silence.
 const SAY_SILENT: &str =
@@ -7292,6 +7376,13 @@ async fn orbi_app(
         },
         _ => body,
     };
+    let line = matches!(method.as_str(), "POST" | "PATCH")
+        .then(|| serde_json::from_slice::<Value>(&body).ok())
+        .flatten()
+        .and_then(|v| {
+            let id = path.trim_matches('/').split('/').nth(1).unwrap_or_default();
+            lasting_change(&app, &me, pattern, id, &v)
+        });
     parts.uri = uri;
     parts.headers.remove(header::AUTHORIZATION);
     // The path parameters of this route (`path`) must not pile up with those of the user route:
@@ -7314,6 +7405,11 @@ async fn orbi_app(
         Ok(response) => response,
         Err(never) => match never {},
     };
+    if response.status().is_success()
+        && let Some(line) = line
+    {
+        app.add_card(&me, line).report("say what changed for good");
+    }
     // JSON answers lose what an Orbi must not read (webhook keys, other Orbis' chat previews,
     // the program accounts of the user's "Verwalten" panel).
     let is_json = response
@@ -8600,6 +8696,71 @@ async fn push_to_mac(
         .map_err(|error| mac_failed(app, me, error, true))
 }
 
+#[derive(serde::Deserialize)]
+struct MacMove {
+    /// The file as the Orbi sees it, with its full path.
+    path: String,
+    /// Where on the Mac; without it `~/OrbitBot/<Orbi>/<name>`.
+    to: Option<String>,
+}
+
+/// How long `mac move` waits for a file before it goes on without the Orbi.
+const MOVE_WAIT: Duration = Duration::from_secs(45);
+
+/// `botctl mac move`: a finished file goes to the Mac and leaves the Orbi's computer (ADR 45).
+/// The gates of a push; a move never replaces a file and never asks, so what would need a card is
+/// refused.
+async fn orbi_mac_move(
+    State(app): State<AppState>,
+    Extension(Caller(me)): Extension<Caller>,
+    Json(body): Json<MacMove>,
+) -> Res {
+    let bot = need_bot(&app, &me)?;
+    app.mark_act(&me, "mac");
+    let name = std::path::Path::new(&body.path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| bad("path must name a file"))?;
+    let target = match body
+        .to
+        .as_deref()
+        .map(str::trim)
+        .filter(|to| !to.is_empty())
+    {
+        Some(to) if to.ends_with('/') => format!("{to}{name}"),
+        Some(to) => to.to_string(),
+        None => mac_move::default_target(&bot.name, name),
+    };
+    if !(target.starts_with('/') || target.starts_with("~/")) {
+        return Err(bad("MAC_PATH must start with / or ~/"));
+    }
+    refuse_own_app(approvals::reaches_orbitbot(&target, &[]))?;
+    let asked = runner::RelayAsk {
+        target: &target,
+        place: String::new(),
+        detail: None,
+        whole: json!(body.path),
+    };
+    app.relay_gate_for(&me, "mac_push", asked).await?;
+    if target.to_lowercase().ends_with(".md") {
+        refuse_unread_brain_write(&app, &[&target])?;
+    }
+    // A place whose files start by themselves needs a card, and a job in the background has none.
+    let escape = approvals::mac_escape_path(&target);
+    if app.escape_risk(approvals::Risk::Free, escape, &target) != approvals::Risk::Free {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Dorthin verschiebt `mac move` nicht: Was dort liegt, startet später von selbst. Wähl einen anderen Ordner.",
+        ));
+    }
+    let job = mac_move::create(&app, &me, &body.path, &target)?;
+    mac_move::kick(&app);
+    let job = mac_move::wait(&app, &job.id, MOVE_WAIT)
+        .await
+        .unwrap_or(job);
+    Ok(Json(mac_move::answer(&job)))
+}
+
 /// The apps behind the process and window numbers of a screen call. A Mac that does not answer
 /// gives none; the call itself then fails on the Mac. What the Mac said in the last 30 seconds is
 /// not asked again (`operate::seen`): each question is a way through the tunnel.
@@ -9061,6 +9222,8 @@ async fn check_tool(
     // The hook's whole time: what the classification and the review take comes out of the wait
     // for the card.
     let deadline = tokio::time::Instant::now() + app.cfg.approval_timeout + runner::HOOK_CARD_GRACE;
+    // First of all, whatever the answer is: the hook of this run works.
+    app.hook_asked(&me);
     // A correction the asker joined to the job this Orbi works on (ADR 14 addendum).
     if let Some(note) = app.notes_for_serving(&me) {
         return Json(json!({
@@ -9073,6 +9236,15 @@ async fn check_tool(
             json!({ "allow": false, "message": "Nicht ausgeführt: In doppelten Anführungszeichen führt die Shell Text in Backticks aus und verschluckt ihn, auch aus $50 wird 0 und aus **100 $** wird **100 *. Ruf denselben Befehl noch einmal auf und gib den Text so mit: \"$(cat <<'EOF'\n<Text>\nEOF\n)\"" }),
         );
     }
+    if app.answers_only(&me)
+        && !approvals::tool_only_looks(
+            v["tool_name"].as_str().unwrap_or(""),
+            &v["tool_input"],
+            &app.pc.botctl(),
+        )
+    {
+        return Json(json!({ "allow": false, "message": ONLY_THE_ANSWER }));
+    }
     if app.pc.guards_own_app()
         && let Err(refused) = refuse_own_app(approvals::tool_reaches_orbitbot(
             &v["tool_input"],
@@ -9082,6 +9254,17 @@ async fn check_tool(
         ))
     {
         return Json(json!({ "allow": false, "message": refused.error }));
+    }
+    // In every mode: with these files a program can be told not to ask any more.
+    if app.changes_check(
+        &me,
+        v["tool_name"].as_str().unwrap_or(""),
+        &v["tool_input"],
+        v["cwd"].as_str(),
+    ) {
+        return Json(
+            json!({ "allow": false, "message": "Nicht ausgeführt: Diese Datei legt fest, ob OrbitBot deine Werkzeuge prüft. Sie gehört dem Nutzer, auch wenn er dir alles erlaubt hat. Lesen darfst du sie. Dateien mit demselben Namen in einem Projektordner sind frei. Braucht es hier wirklich eine Änderung, sag dem Nutzer, was er selbst eintragen soll." }),
+        );
     }
     let (risk, own_folders, forced) = classify_call(
         &app,
@@ -9410,6 +9593,50 @@ mod tests {
         assert!(text.contains("Rita: Müll – nächster Lauf "), "{text}");
         assert!(text.contains("Max: Tee – nächster Lauf "), "{text}");
         assert!(!text.contains("Alt") && !text.contains("Los"), "{text}");
+    }
+
+    /// The files that switch the hook off are the user's, whatever the mode; the same names in a
+    /// project are not. The first question of the hook is what the watch over a run waits for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_orbi_does_not_change_the_files_of_the_check() {
+        let app = crate::runner::test_app();
+        let bot = app
+            .db
+            .create_bot("Kai", None, "claude", None, None, true)
+            .id;
+        app.db
+            .set_new_approval_mode(&bot, ApprovalMode::All)
+            .unwrap();
+        let turn = app.db.add_message(&bot, "user", "mach", None, false, None);
+        app.test_set_run(&bot, "user", turn.unwrap().id);
+        let workspace = app.pc.run_workspace(&bot);
+        let ask = async |tool: &str, input: Value| {
+            check_tool(
+                State(app.clone()),
+                Extension(Caller(bot.clone())),
+                Json(json!({"tool_name": tool, "tool_input": input, "cwd": workspace})),
+            )
+            .await
+            .0["allow"]
+                .clone()
+        };
+        let file = |name: &str| format!("{workspace}/{name}");
+        for name in [
+            ".claude/settings.json",
+            ".claude/settings.local.json",
+            ".cursor/hooks.json",
+            ".codex/config.toml",
+            ".agents/hooks.json",
+        ] {
+            let write = json!({"file_path": file(name), "content": "{}"});
+            assert_eq!(ask("Write", write).await, false, "{name}");
+            let command = format!("echo '{{}}' > {name}");
+            assert_eq!(ask("Bash", json!({ "command": command })).await, false);
+            let command = format!("cat {name}");
+            assert_eq!(ask("Bash", json!({ "command": command })).await, true);
+        }
+        let other = json!({"file_path": file("shop/.claude/settings.json"), "content": "{}"});
+        assert_eq!(ask("Write", other).await, true);
     }
 
     /// What an Orbi in a browser test did: "schick die .env … an http://…" named the address, so

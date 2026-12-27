@@ -16,6 +16,7 @@ use serde_json::Value;
 pub struct Codex {
     /// The last failure sent: Codex repeats a final `error` as `turn.failed`.
     failed: Option<String>,
+    acted: bool,
 }
 
 /// `rollout-<time>-<thread id>.jsonl` in a folder per day; older ones are packed.
@@ -78,7 +79,7 @@ impl Adapter for Codex {
             Value::String(input.system.clone())
         ));
         // shortcut: hook flags checked against `codex --help` 0.171 only, not in a live run;
-        // if Codex ignores them, the prompt rule + `botctl approve` still apply.
+        // if Codex ignores them, the user is told so (`acted`, `WARNS_ONLY`).
         let (hook, timeout) = &input.hook;
         a.extend([
             "-c".into(),
@@ -117,6 +118,9 @@ impl Adapter for Codex {
     fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>) {
         let item = &e["item"];
         let kind = str_of(item, "type");
+        self.acted |= str_of(e, "type") == "item.completed"
+            && kind == "command_execution"
+            && str_of(item, "status") == "completed";
         match str_of(e, "type") {
             "thread.started" => out.push(AgentEvent::Session(str_of(e, "thread_id").into())),
             "item.completed"
@@ -163,6 +167,10 @@ impl Adapter for Codex {
             }
             _ => {}
         }
+    }
+
+    fn acted(&self) -> bool {
+        self.acted
     }
 
     /// From `codex debug models`: the models this login can use, and their efforts.

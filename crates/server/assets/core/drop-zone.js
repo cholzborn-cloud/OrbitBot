@@ -34,6 +34,7 @@ export const formatFormat = name => { const m = /\.([a-z0-9]{1,8})$/i.exec(Strin
 /** Badge colour for a format label: red | green | blue | purple | orange | gray. */
 export const formatColor = format => Object.entries(FORMAT_COLORS).find(([, list]) => list.includes(String(format).toLowerCase()))?.[0] || 'gray';
 
+const percent = value => t(`${value}\u00a0%`, `${value}%`);
 const locale = () => (document.documentElement.lang === 'de' ? 'de-DE' : 'en-US');
 /** Bytes -> '805 KB' / '2.4 MB' (German: '2,4 MB'). */
 export function formatBytes(bytes) {
@@ -98,8 +99,8 @@ function metaHtml(file, compact) {
   const sep = '<span class="separator separator--vertical" aria-hidden="true"></span>';
   if (file.meta != null) return line('', esc(file.meta));
   const progress = Math.round(file.progress ?? (file.status === 'complete' ? 100 : 0));
-  if (file.status === 'complete') return line('', `${size}${size ? sep : ''}<span class="drop-zone__file-meta" data-status="complete">${statusMark('complete')}${compact ? `${progress}%` : t('Fertig', 'Complete')}</span>`);
-  if (file.status === 'uploading') return line('', `${size}${size ? sep : ''}${compact ? `${icon('cloud-upload', 12)}${progress}%` : t('Wird hochgeladen …', 'Uploading...')}`);
+  if (file.status === 'complete') return line('', `${size}${size ? sep : ''}<span class="drop-zone__file-meta" data-status="complete">${statusMark('complete')}${compact ? percent(progress) : t('Fertig', 'Complete')}</span>`);
+  if (file.status === 'uploading') return line('', `${size}${size ? sep : ''}${compact ? `${icon('cloud-upload', 12)}${percent(progress)}` : t('Wird hochgeladen …', 'Uploading …')}`);
   if (file.status === 'failed') {
     if (file.error) return `${line('', size)}${line('', esc(file.error))}`;
     return line('', `${size}${size ? sep : ''}<span class="drop-zone__file-meta" data-status="failed">${statusMark('failed')}${t('Fehlgeschlagen', 'Failed')}</span>`);

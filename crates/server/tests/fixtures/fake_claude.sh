@@ -755,6 +755,13 @@ case "$heard_text" in
   *"Noch nicht gesendet: Auf "*)
     if [ -e "$control/job-silent" ]; then text "STILL"; else text "$(cat "$control/$bot.last-text")"; fi
     ;;
+  # The turn left a message of the user without anything in the chat (tests/unanswered.rs):
+  # recorded, then $control/ask.sh runs if there, then an answer unless $control/ask-silent.
+  *"Noch keine Antwort im Chat:"*)
+    printf '%s\n---\n' "$prompt" >> "$control/$bot.ask"
+    [ ! -e "$control/ask.sh" ] || sh "$control/ask.sh" >> "$control/$bot.askrun" 2>&1
+    [ -e "$control/ask-silent" ] || text "Alles klar."
+    ;;
   # The user wrote and only got the word for silence.
   *"„STILL“ gilt hier nicht"*)
     printf '%s\n---\n' "$prompt" >> "$control/$bot.mute"

@@ -664,15 +664,56 @@ pub fn classify_file(path: &str, write: bool) -> Risk {
     )
 }
 
+/// The files a Codex `apply_patch` touches, also the new name of a moved one.
+fn patched_files(patch: &str) -> impl Iterator<Item = &str> {
+    patch.lines().filter_map(|line| {
+        [
+            "*** Update File: ",
+            "*** Add File: ",
+            "*** Delete File: ",
+            "*** Move to: ",
+        ]
+        .iter()
+        .find_map(|head| line.strip_prefix(head))
+        .map(str::trim)
+    })
+}
+
+/// The files a file tool writes. Empty for every other tool.
+fn written_paths(tool: &str, input: &Value) -> Vec<String> {
+    if tool == "apply_patch" {
+        let patch = ["patch", "input", "command"]
+            .iter()
+            .find_map(|key| input[*key].as_str());
+        return patch.map_or_else(Vec::new, |patch| {
+            patched_files(patch).map(str::to_string).collect()
+        });
+    }
+    match WRITERS.contains(&tool) {
+        true => file_path(input).map(str::to_string).into_iter().collect(),
+        false => Vec::new(),
+    }
+}
+
+/// The tools of the programs that write a file.
+const WRITERS: [&str; 12] = [
+    "Write",
+    "Edit",
+    "MultiEdit",
+    "NotebookEdit",
+    "write",
+    "edit",
+    "write_file",
+    "edit_file",
+    "create_file",
+    "replace",
+    "write_to_file",
+    "replace_file_content",
+];
+
 /// Codex `apply_patch`: the riskiest file it touches.
 fn classify_patch(patch: &str) -> Risk {
-    patch
-        .lines()
-        .filter_map(|line| {
-            ["*** Update File: ", "*** Add File: ", "*** Delete File: "]
-                .iter()
-                .find_map(|head| line.strip_prefix(head))
-        })
+    patched_files(patch)
         .map(|path| classify_file(path, true))
         .find(|risk| *risk != Risk::Free)
         .unwrap_or(Risk::Free)
@@ -846,18 +887,9 @@ fn classify_tool_at(tool: &str, input: &Value, place: bash::Place) -> Risk {
                 bash::show_command(risk, &given)
             }
         }),
-        "Write"
-        | "Edit"
-        | "MultiEdit"
-        | "NotebookEdit"
-        | "write"
-        | "edit"
-        | "write_file"
-        | "edit_file"
-        | "create_file"
-        | "replace"
-        | "write_to_file"
-        | "replace_file_content" => file_path(input).map_or(Risk::Free, |p| classify_file(p, true)),
+        tool if WRITERS.contains(&tool) => {
+            file_path(input).map_or(Risk::Free, |p| classify_file(p, true))
+        }
         "Read" | "read" | "read_file" | "view_file" | "NotebookRead" => {
             file_path(input).map_or(Risk::Free, |p| classify_file(p, false))
         }

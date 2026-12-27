@@ -108,7 +108,7 @@ async function dispatchRequest(text, chat, clientId, replaces = null) {
   const answer = await event.detail.sent;
   return { status: answer?.sent === false ? 'failed' : 'sent', clientId: answer?.clientId || clientId };
 }
-const failed = () => t('Anfrage nicht gesendet. Versuch es erneut.', 'Request not sent. Please try again.');
+const failed = () => t('Anfrage nicht gesendet. Versuch es noch einmal.', 'Request not sent. Try again.');
 const moved = () => t('Nicht gesendet: Die Anfrage gehört zu einem anderen Chat. Öffne ihn wieder, um sie zu senden.', 'Not sent: this request belongs to another chat. Open it again to send it.');
 /** The button of a request while it is on its way, and for a moment after it arrived: a ring, then a tick. It is only
  *  aria-disabled (the handlers check `off`): a disabled button would drop the keyboard focus to the page. */
@@ -211,7 +211,7 @@ export function viewOf(id, card) {
 }
 export const forgetViews = () => { views.clear(); asked.clear(); };
 
-const unavailable = () => `<span class="blk-sub">${t('Karte nicht darstellbar', 'Unable to display this card')}</span>`;
+const unavailable = () => `<span class="blk-sub">${t('Diese Karte lässt sich nicht anzeigen.', 'This card cannot be shown.')}</span>`;
 const NONE = id => `<div class="blk blk--none"${id == null ? '' : ` data-message-id="${esc(id)}"`}>${unavailable()}</div>`;
 function inner(card, id) {
   try { return drawer(card.type)(card, viewOf(id, card), id); } catch { return unavailable(); }
@@ -228,7 +228,7 @@ function cardsOf(stack) {
   return drawn.get(stack);
 }
 /** The cards at the places `run` of `cards`: one alone as itself, several as a stack. */
-const group = (cards, run, id) => (run.length > 1 ? `<div class="blk-stack" role="group" aria-label="${run.length} ${t('Karten', 'cards')}">${run.map(i => one(cards[i], id, i)).join('')}</div>` : one(cards[run[0]], id, run[0]));
+const group = (cards, run, id) => (run.length > 1 ? `<div class="blk-stack" role="group" aria-label="${run.length} ${t('Karten', 'cards')}">${run.map((i, at) => { const html = one(cards[i], id, i); return at && cards[run[at - 1]].type === cards[i].type ? html.replace('class="blk ', 'class="blk blk--again ') : html; }).join('')}</div>` : one(cards[run[0]], id, run[0]));
 /** The HTML of a block message's card, or of every card of a stack, one under the other. The text of the message is drawn by the chat (the fallback). */
 export function blockHtml(message) {
   const card = message.card;

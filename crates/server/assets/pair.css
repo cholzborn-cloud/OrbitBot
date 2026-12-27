@@ -18,6 +18,9 @@ body.pair-open .main > :not(.pair-view) { display: none; }
 .pair-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 72px 16px 96px; scrollbar-gutter: stable both-edges; }
 .pair-column { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: var(--pair-col); margin: 0 auto; }
 .pair-time { align-self: center; margin-top: 4px; color: var(--text-tertiaer); font: var(--t-klein); letter-spacing: var(--ls); text-align: center; }
+/* A short wait stays blank, so a page that comes at once does not flash. */
+.pair-column > .st-load { justify-content: center; margin-top: 26px; animation: orbit-fade-in var(--orbit-dur) var(--orbit-ease) calc(150ms * var(--orbit-tempo)) backwards; }
+.pair-column > .st-error { margin-top: 48px; }
 .pair-empty { margin: 48px 0 0; color: var(--text-tertiaer); font: var(--t-klein); letter-spacing: var(--ls); text-align: center; }
 
 /* A run = consecutive bubbles of one sender: the name once above, the small orb at the bottom left, bubbles 4 px apart. All sides are Orbis, so all left. */

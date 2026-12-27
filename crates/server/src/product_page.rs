@@ -13,6 +13,7 @@
 //! price always come from the same offer ([`settle`]). A page speaks for its own shop only ([`same_site`]).
 
 use crate::hotel_page::{blocks, count, number, text};
+use crate::product_variants as variants;
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 use std::sync::{LazyLock, Mutex};
@@ -48,7 +49,7 @@ fn cut(text: &str, most: usize) -> String {
 }
 
 /// One line without HTML entities, soft hyphens and control characters.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.replace("&amp;", "&")
         .replace("&auml;", "ä")
         .replace("&ouml;", "ö")
@@ -94,7 +95,7 @@ const SEARCH: &[&str] = &[
 ];
 
 /// An address as the name of a product page: without `www.`, tracking and fragment.
-fn key(url: &str) -> Option<String> {
+pub(crate) fn key(url: &str) -> Option<String> {
     let url = reqwest::Url::parse(url.trim()).ok()?;
     let host = url.host_str()?.trim_start_matches("www.").to_lowercase();
     let mut query: Vec<String> = url
@@ -146,13 +147,13 @@ pub(crate) fn same_site(a: &str, b: &str) -> bool {
 }
 
 /// "59" in EUR → "59,00 €".
-fn money(amount: f64, currency: &str) -> Option<String> {
+pub(crate) fn money(amount: f64, currency: &str) -> Option<String> {
     (amount > 0.0 && amount < 1_000_000.0)
         .then(|| crate::shop::money((amount * 100.0).round() as i64, &currency.to_uppercase()))
 }
 
 /// The amount of a price, also one written the German way as a text ("1.299,00", "1.299").
-fn amount(value: &Value) -> Option<f64> {
+pub(crate) fn amount(value: &Value) -> Option<f64> {
     match text(value) {
         Some(text) => crate::shop::watch::parse_price(text).map(|cents| cents as f64 / 100.0),
         None => number(value),
@@ -188,7 +189,7 @@ fn is_advert(text: &str) -> bool {
     .any(|w| text.contains(w))
 }
 
-fn links(value: &Value, out: &mut Vec<String>) {
+pub(crate) fn links(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::Array(list) => list.iter().for_each(|one| links(one, out)),
         Value::Object(_) => {
@@ -212,6 +213,19 @@ fn links(value: &Value, out: &mut Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+/// What a schema.org availability says, in the words of the cards.
+pub(crate) fn stock_words(availability: &Value) -> Option<&'static str> {
+    let word = text(availability).map(|a| a.rsplit('/').next().unwrap_or(a));
+    match word {
+        Some("InStock" | "OnlineOnly") => Some("Auf Lager"),
+        Some("LimitedAvailability") => Some("Nur noch wenige"),
+        Some("OutOfStock" | "SoldOut" | "Discontinued") => Some("Nicht auf Lager"),
+        Some("PreOrder" | "PreSale") => Some("Vorbestellbar"),
+        Some("BackOrder") => Some("Später lieferbar"),
+        _ => None,
     }
 }
 
@@ -351,15 +365,7 @@ fn facts(page: &Value, found: &[&Value]) -> Map<String, Value> {
             put("was", money(was, currency).map(Value::from));
         }
         put("offerCount", count(&offers["offerCount"]).map(|c| json!(c)));
-        let stock = text(&offers["availability"]).map(|a| a.rsplit('/').next().unwrap_or(a));
-        let stock = match stock {
-            Some("InStock" | "OnlineOnly") => Some("Auf Lager"),
-            Some("LimitedAvailability") => Some("Nur noch wenige"),
-            Some("OutOfStock" | "SoldOut" | "Discontinued") => Some("Nicht auf Lager"),
-            Some("PreOrder" | "PreSale") => Some("Vorbestellbar"),
-            Some("BackOrder") => Some("Später lieferbar"),
-            _ => None,
-        };
+        let stock = stock_words(&offers["availability"]);
         put("stock", stock.map(Value::from));
         let about = text(&product["description"]).map(plain);
         put(
@@ -454,6 +460,7 @@ fn facts(page: &Value, found: &[&Value]) -> Map<String, Value> {
             out.remove("offerCount");
         }
     }
+    out.extend(variants::read(page, found));
     out
 }
 
@@ -660,6 +667,7 @@ fn told(facts: &Map<String, Value>, url: &str) -> String {
         parts.push(format!("{rating} von 5 ({people} Bewertungen)"));
     }
     parts.extend(text(get("stock")).map(String::from));
+    parts.extend(variants::told(facts));
     if let Some(details) = get("details").as_object() {
         let list: Vec<String> = details
             .iter()
@@ -711,6 +719,7 @@ pub fn fill(item: &mut Value, facts: &Map<String, Value>) {
         take_over(item, facts);
     }
     settle(item);
+    variants::settle(item);
 }
 
 /// Shop and price belong together: they are those of one offer. The shop the Orbi named counts when it is among
@@ -757,11 +766,14 @@ fn take_over(item: &mut Value, facts: &Map<String, Value>) {
     };
     // Who rated belongs to the rating: both or none.
     let rated = !missing(item, "rating") || !missing(item, "reviews");
+    // The choices belong together: all of one reading or none.
+    let choosing = !missing(item, "options");
     let pictured = !missing(item, "image") || !missing(item, "images");
     for (key, value) in facts {
         let skip = match key.as_str() {
             "rating" | "reviews" => rated,
             "images" => pictured,
+            k if variants::FIELDS.contains(&k) => choosing,
             _ => false,
         };
         if !skip && missing(item, key) {
@@ -784,8 +796,39 @@ fn take_over(item: &mut Value, facts: &Map<String, Value>) {
 /// Fills the entries of the `products` cards from the pages read lately. Pictures come as links.
 pub fn complete(body: &mut Value) {
     for item in entries(body) {
+        // What can be chosen comes from the shop's page only, never from the Orbi.
+        if let Some(map) = item.as_object_mut() {
+            variants::FIELDS.iter().for_each(|k| {
+                map.remove(*k);
+            });
+        }
         let facts = text(&item["url"]).and_then(known).map(|(facts, _)| facts);
         fill(item, &facts.unwrap_or_default());
+    }
+    trim_choices(body);
+}
+
+/// The choices of all entries share the room of their card: the later ones go without.
+pub fn trim_choices(body: &mut Value) {
+    const ROOM: usize = 48 * 1024;
+    let mut used = 0;
+    for item in entries(body) {
+        let Some(map) = item.as_object_mut() else {
+            continue;
+        };
+        if !map.contains_key("options") {
+            continue;
+        }
+        used += variants::FIELDS
+            .iter()
+            .filter_map(|k| map.get(*k))
+            .map(|v| v.to_string().len())
+            .sum::<usize>();
+        if used > ROOM {
+            variants::FIELDS.iter().for_each(|k| {
+                map.remove(*k);
+            });
+        }
     }
 }
 

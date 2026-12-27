@@ -10,12 +10,23 @@ import { fare } from './blocks-flights.js';
 import { picturesOf } from './gallery.js';
 import { dressPhotos, photo } from './product-photo.js';
 import { openProducts } from './product-window.js';
+import { hasOptions, moreText, pickOf, traitName, urlsOf, viewOf } from './product-variants.js';
 import { cartOf, centsOf, lineOf, onCart, orderText, piecesText, putIn, qtyOf, sells, setQty, shopsOf, sumOf } from './cart.js';
 import { flyToCart, openCart } from './cart-window.js';
 import { logoHtml } from './brand-logos.js';
 
 /** `send` is the card's sendNow, bound to the chat the card was used in (blocks.js), so the window cannot buy elsewhere. */
-const buy = (p, send, offer = null) => { const { shop, price } = offer || p; return send(t(`Kauf ${p.name} bei ${shop} für ${price}`, `Buy ${p.name} from ${shop} for ${price}`)); };
+const buy = (p, send, offer = null, pick = null) => {
+  const view = hasOptions(p) ? viewOf(p, pick || pickOf(p)) : null, { shop, price } = offer || (view ? { shop: p.shop, price: view.price } : p);
+  // A variant is named trait by trait, with its page; a price the shop's page does not give is left out, never guessed.
+  const name = view ? `${p.name} (${p.options.map((o, i) => `${traitName(o.name)}: ${o.values[view.pick[i]]}`).join(', ')})` : p.name;
+  const page = view?.url ? `: ${view.url}` : '';
+  return send((price ? t(`Kauf ${name} bei ${shop} für ${price}`, `Buy ${name} from ${shop} for ${price}`) : t(`Kauf ${name} bei ${shop}`, `Buy ${name} from ${shop}`)) + page);
+};
+/** The chosen variant when it can go into the cart or be bought as it stands; null when something is to choose first. */
+const ready = p => { const view = viewOf(p, pickOf(p)); return view.complete && !view.out ? view : null; };
+/** A tile carries every page its product can lie in the cart under. */
+const pagesOf = p => (hasOptions(p) ? ` data-pages="${esc(urlsOf(p).join(' '))}"` : '');
 /** "-31 %" when both prices are plain amounts in the same currency and the old one is higher, else ''. */
 const saving = p => {
   const [now, was] = [p.price, p.was].map(fare);
@@ -53,8 +64,9 @@ const badgeHtml = kind => (kind ? `<span class="prod-badge">${BADGES[kind]()}</s
 const addName = (name, price, on) => `${on ? t('Im Warenkorb, ansehen', 'In your cart, view it') : t('In den Warenkorb', 'Add to cart')} · ${name} · ${price}`;
 const addLabel = () => `${svg('cart', 15)}<span class="prod-add__text">${t('In den Warenkorb', 'Add to cart')}</span>`;
 /** Into the cart; what has no page or no fixed price is bought with a message instead (ADR 31). */
-const actButton = (p, i, cls) => (sells(p) ? `<button type="button" class="btn ${cls}" data-add="${i}" data-url="${esc(p.url)}" data-name="${esc(`${p.name} · ${p.price}`)}" aria-label="${esc(addName(p.name, p.price, false))}">${addLabel()}</button>`
+const actButton = (p, i, cls) => (sells(p) ? `<button type="button" class="btn ${cls}" data-add="${i}" data-url="${esc(p.url)}"${pagesOf(p)} data-name="${esc(`${p.name} · ${p.price}`)}" aria-label="${esc(addName(p.name, p.price, false))}">${addLabel()}</button>`
   : `<button type="button" class="btn ${cls}" data-buy="${i}" aria-label="${t('Kaufen', 'Buy')} · ${esc(p.name)} · ${esc(p.shop)} · ${esc(p.price)}">${t('Kaufen', 'Buy')}</button>`);
+const moreHtml = p => (hasOptions(p) ? `<span class="prod-more">${esc(moreText(p))}</span>` : '');
 const costOf = p => `<b class="prod-price">${esc(p.price)}</b>${p.was ? ` <s>${esc(p.was)}</s>` : ''}`;
 /** What sets a product apart, short enough to be read whole on its tile: its first features, else the Orbi's words, its kind or brand. */
 const factsOf = p => { const said = p.features?.length ? p.features.slice(0, 2).map(text => `<span class="blk-prod__fact">${esc(text)}</span>`).join('') : esc(p.note || p.kind || p.brand || ''); return said && `<span class="blk-prod__why">${said}</span>`; };
@@ -63,11 +75,11 @@ const LONG_NAME = 20;
 function products(card, view) {
   const { items } = card, photos = items.some(p => picturesOf(p).length), shown = shownOf(items, view), badges = productBadges(items);
   /** The whole tile is one button: its photo with its badge, its name, what it costs and how it is rated, what sets it apart, the shop. */
-  const tile = (p, i) => { const facts = factsOf(p); return `<div class="blk-prod" role="listitem"${sells(p) ? ` data-url="${esc(p.url)}"` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(p.name)} · ${esc(p.shop)} · ${esc(p.price)}" title="${esc(p.name)}">
+  const tile = (p, i) => { const facts = factsOf(p); return `<div class="blk-prod" role="listitem"${sells(p) ? ` data-url="${esc(p.url)}"${pagesOf(p)}` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(p.name)} · ${esc(p.shop)} · ${esc(p.price)}" title="${esc(p.name)}">
       <span class="blk-prod__pic">${photo(picturesOf(p)[0], 'blk-prod__img', { fallback: shopMark(p), lazy: i > 3 })}${badgeHtml(badges.get(i))}<span class="prod-tick" aria-hidden="true" hidden>${svg('check', 11)}${t('Im Korb', 'In cart')}</span></span>
-      <span class="blk-prod__text"><span class="blk-prod__name">${esc(p.name)}</span><span class="blk-prod__cost"><span class="blk-prod__note">${costOf(p)}</span>${p.rating != null ? stars(p.rating) : ''}</span>${facts}<span class="blk-shop">${fav(p.shop, p.color, p.url)}<span class="blk-shop__name">${esc(p.shop)}</span></span></span></button></div>`; };
+      <span class="blk-prod__text"><span class="blk-prod__name">${esc(p.name)}</span><span class="blk-prod__cost"><span class="blk-prod__note">${costOf(p)}</span>${p.rating != null ? stars(p.rating) : ''}</span>${facts}${moreHtml(p)}<span class="blk-shop">${fav(p.shop, p.color, p.url)}<span class="blk-shop__name">${esc(p.shop)}</span></span></span></button></div>`; };
   /** No photo at all: a list to read, no empty boxes. */
-  const row = (p, i) => `<li class="blk-prod blk-prod--line"${sells(p) ? ` data-url="${esc(p.url)}"` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(t(`${p.name} ansehen`, `View ${p.name}`))} · ${esc(p.shop)} · ${esc(p.price)}">${shopMark(p)}
+  const row = (p, i) => `<li class="blk-prod blk-prod--line"${sells(p) ? ` data-url="${esc(p.url)}"${pagesOf(p)}` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(t(`${p.name} ansehen`, `View ${p.name}`))} · ${esc(p.shop)} · ${esc(p.price)}">${shopMark(p)}
       <span class="blk-prod__text"><span class="blk-prod__name" title="${esc(p.name)}">${esc(p.name)}</span><span class="blk-prod__kind">${[p.rating != null ? stars(p.rating) : '', esc(p.note || p.kind || p.shop)].filter(Boolean).join(' ')}</span></span><span class="blk-prod__note">${costOf(p)}</span></button>${actButton(p, i, 'prod-add prod-add--small')}</li>`;
   const more = moreButton(items, view), hits = items.length > 1 ? `<span class="blk-sub">${items.length} ${t('Treffer', 'results')}</span>` : '';
   const body = !photos ? `<ul class="blk-list prod-list">${shown.map(row).join('')}</ul>${more}`
@@ -80,7 +92,7 @@ const isOf = (host, card) => host.querySelector('.prod-card')?.dataset.rev === S
 const rowOf = host => host.querySelector('.prod-strip');
 /** Shows on a product card what is in the cart of its chat. `moves`: it changed just now. */
 function paint(host, moves = false) {
-  const chat = chatOf(host), has = el => !!lineOf(chat, el.dataset.url);
+  const chat = chatOf(host), has = el => [el.dataset.url, ...(el.dataset.pages?.split(' ') || [])].some(url => lineOf(chat, url));
   for (const tile of host.querySelectorAll('.blk-prod[data-url]')) {
     const tick = tile.querySelector('.prod-tick'), on = has(tile);
     if (!tick || tick.hidden !== on) continue;
@@ -144,14 +156,17 @@ function productsAct({ card, d, page, send, host, onAction }) {
   const act = async action => onAction?.(action);
   const cart = (ordered, back) => openCart({ host: now() || host, chat, act, ordered, back });
   /** Puts a product into the cart, without a message. `offer`: the place of the chosen shop in its list. */
-  const add = (i, offer) => {
-    const p = card.items[i], { shop, price } = p.offers?.[offer] || p;
-    putIn(chat, { name: p.name, shop, url: p.url, image: picturesOf(p)[0], color: p.color, ...centsOf(price) }, () => act({ type: 'cartAdd', chat, message: Number(message), card: at, item: i, offer, url: p.url, price }));
+  const add = (i, offer, pick) => {
+    const p = card.items[i], view = hasOptions(p) ? viewOf(p, pick || pickOf(p)) : null;
+    const { shop, price } = view ? { shop: p.shop, price: view.price } : p.offers?.[offer] || p;
+    if (!price) return;
+    const line = { name: p.name, shop, url: view?.url || p.url, image: view?.image || picturesOf(p)[0], color: p.color, ...(view ? { variant: view.label } : {}), ...centsOf(price) };
+    putIn(chat, line, () => act({ type: 'cartAdd', chat, message: Number(message), card: at, item: i, offer, url: p.url, price, ...(view ? { variant: view.pick, label: view.label } : {}) }));
   };
   const open = i => {
     const badges = productBadges(card.items);
     let at = i; // the product the window shows: its photo comes from its own tile and goes back there
-    openProducts({ card, first: i, host, chat, add, cart, change: (item, qty) => setQty(chat, item, qty, act), buy: (p, offer) => buy(p, send, offer), tile: () => { const own = now(); return own && isOf(own, card) ? own.querySelector(`[data-open="${at}"] .prod-ph`) : null; }, reveal: k => { at = k; const own = now(); if (own && isOf(own, card)) showTile(own, k); }, look: (p, k) => ({ saving: saving(p), badge: badgeHtml(badges.get(k)), mark: shopMark(p) }) });
+    openProducts({ card, first: i, host, chat, add, cart, change: (item, qty) => setQty(chat, item, qty, act), buy: (p, offer, pick) => buy(p, send, offer, pick), tile: () => { const own = now(); return own && isOf(own, card) ? own.querySelector(`[data-open="${at}"] .prod-ph`) : null; }, reveal: k => { at = k; const own = now(); if (own && isOf(own, card)) showTile(own, k); }, look: (p, k) => ({ saving: saving(p), badge: badgeHtml(badges.get(k)), mark: shopMark(p) }) });
   };
   if (page != null) return card.items[page] && open(page);
   if (d?.go) {
@@ -161,11 +176,14 @@ function productsAct({ card, d, page, send, host, onAction }) {
   }
   const i = Number(d?.add ?? d?.buy ?? d?.open), p = card.items[i];
   if (!p) return;
+  if (d.add == null && d.buy == null) return open(i);
+  const view = hasOptions(p) ? ready(p) : null;
+  if (hasOptions(p) && !view) return open(i); // something is to choose first
   if (d.buy != null) return buy(p, send);
-  if (d.add == null) return open(i);
+  if (view && !view.price) return open(i); // its page says why it cannot lie in the cart
   const button = host.querySelector(`[data-add="${i}"]`);
   // The second click of a double click meant to put it in, not to look at the cart.
-  if (lineOf(chat, p.url)) { if (performance.now() - (justIn.get(button) || -1000) > 450) cart(null, () => button); return; }
+  if (view ? lineOf(chat, view.url, undefined, view.label) : lineOf(chat, p.url)) { if (performance.now() - (justIn.get(button) || -1000) > 450) cart(null, () => button); return; }
   justIn.set(button, performance.now());
   add(i, null);
   flyToCart(photo(null, 'cart-fly__pic', { fallback: shopMark(p) }), button, chat);

@@ -22,8 +22,6 @@ pub struct App {
     name: &'static str,
     /// The data permission that comes on top of Automation.
     personal: Option<&'static str>,
-    /// Listed only when installed.
-    optional: bool,
 }
 
 const fn app(id: &'static str, bundle: &'static str, name: &'static str) -> App {
@@ -32,7 +30,6 @@ const fn app(id: &'static str, bundle: &'static str, name: &'static str) -> App 
         bundle,
         name,
         personal: None,
-        optional: false,
     }
 }
 
@@ -42,38 +39,17 @@ const fn data(id: &'static str, bundle: &'static str, name: &'static str) -> App
     app
 }
 
-const fn extra(id: &'static str, bundle: &'static str, name: &'static str) -> App {
-    let mut app = app(id, bundle, name);
-    app.optional = true;
-    app
-}
-
+/// Apple's own apps that hold something of the user's, and only those. An Orbi can still use any other app:
+/// macOS asks when it does.
 pub const APPS: &[App] = &[
     data("calendar", "com.apple.iCal", "Calendar"),
     data("reminders", "com.apple.reminders", "Reminders"),
     data("contacts", "com.apple.AddressBook", "Contacts"),
     app("mail", "com.apple.mail", "Mail"),
     app("notes", "com.apple.Notes", "Notes"),
-    app("finder", "com.apple.finder", "Finder"),
     app("messages", "com.apple.MobileSMS", "Messages"),
-    app("safari", "com.apple.Safari", "Safari"),
-    app("music", "com.apple.Music", "Music"),
     app("photos", "com.apple.Photos", "Photos"),
-    app("system-events", "com.apple.systemevents", "System Events"),
-    extra("chrome", "com.google.Chrome", "Google Chrome"),
-    extra("outlook", "com.microsoft.Outlook", "Microsoft Outlook"),
-    extra("word", "com.microsoft.Word", "Microsoft Word"),
-    extra("excel", "com.microsoft.Excel", "Microsoft Excel"),
-    extra(
-        "powerpoint",
-        "com.microsoft.Powerpoint",
-        "Microsoft PowerPoint",
-    ),
-    extra("pages", "com.apple.iWork.Pages", "Pages"),
-    extra("numbers", "com.apple.iWork.Numbers", "Numbers"),
-    extra("keynote", "com.apple.iWork.Keynote", "Keynote"),
-    extra("things", "com.culturedcode.ThingsMac", "Things"),
-    extra("spotify", "com.spotify.client", "Spotify"),
+    app("music", "com.apple.Music", "Music"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -360,9 +336,9 @@ pub fn list(seen: &mut BTreeMap<String, bool>) -> Result<Vec<Row>, String> {
     keep_installed(seen, &installed);
     Ok(APPS
         .iter()
-        .filter_map(|app| {
+        .map(|app| {
             let found = installed.iter().find(|found| found.bundle == app.bundle);
-            (found.is_some() || !app.optional).then(|| row(app, found, seen))
+            row(app, found, seen)
         })
         .collect())
 }
@@ -583,6 +559,7 @@ mod tests {
         let ids: std::collections::HashSet<_> = APPS.iter().map(|app| app.id).collect();
         assert_eq!(ids.len(), APPS.len());
         for app in APPS {
+            assert!(app.bundle.starts_with("com.apple."), "{}", app.bundle);
             if let Some(kind) = app.personal {
                 assert!(Personal::named(kind).is_some(), "{kind}");
             }
@@ -608,10 +585,10 @@ mod tests {
         );
         assert_ne!(automation("com.apple.finder", false), Automation::Closed);
         let installed = installed().unwrap();
-        let finder = installed
+        let calendar = installed
             .iter()
-            .find(|found| found.bundle == "com.apple.finder")
+            .find(|found| found.bundle == "com.apple.iCal")
             .unwrap();
-        assert!(finder.icon.is_some());
+        assert!(calendar.icon.is_some());
     }
 }

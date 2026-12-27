@@ -3,14 +3,21 @@
    (13 px, darker grey). Pictures and maps run to the edge of the card. Colour comes from the Orbi; red is for what went wrong.
    Same surface, radius, type and buttons as the app's chat cards (chat.css .chat-card); only tokens from core/tokens.css. */
 .blk { margin-top: 8px; width: 100%; max-width: var(--bubble, 560px); min-width: 0; font-size: var(--fs-chat, var(--text-sm)); }
-/* Product carousels share the right edge of the chat column. Plain product lists use the standard card width. */
-.blk--products:has(> .prod-card--tiles) { max-width: 100%; }
+/* A product row has the width of every other card, also when it stands alone: it scrolls in it and never turns
+   narrower when a second card comes in. */
 /* A table as wide as its text needs, from the normal card width up to the chat column: long cells wrap less. */
 .blk--grid { width: fit-content; min-width: min(var(--bubble, 560px), 100%); max-width: 100%; }
 .blk--line { width: auto; }
 /* Several cards in one message (a stack): one under the other, the same gap between each, each as wide as alone. */
-.blk-stack { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-top: 8px; min-width: 0; width: 100%; }
+.blk-stack { display: flex; flex-direction: column; align-items: flex-start; gap: var(--blase-abstand, 4px); margin-top: 8px; min-width: 0; width: 100%; }
 .blk-stack > .blk { margin-top: 0; }
+/* The cards of a stack are one answer: tight corners on the left. Cards of the same kind (.blk--again) join into one
+   group: half the distance and tight corners on both sides. */
+.blk-stack > .blk:not(:first-child) > .blk-card:not(.prod-card--tiles) { border-top-left-radius: var(--radius-blase-eng, 4px); }
+.blk-stack > .blk:not(:last-child) > .blk-card:not(.prod-card--tiles) { border-bottom-left-radius: var(--radius-blase-eng, 4px); }
+.blk-stack > .blk.blk--again { margin-top: calc(var(--blase-abstand, 4px) / -2); }
+.blk-stack > .blk.blk--again > .blk-card:not(.prod-card--tiles) { border-top-right-radius: var(--radius-blase-eng, 4px); }
+.blk-stack > .blk:has(+ .blk--again) > .blk-card:not(.prod-card--tiles) { border-bottom-right-radius: var(--radius-blase-eng, 4px); }
 .blk-card { --links: 18px; --rechts: 16px; position: relative; display: flex; flex-direction: column; gap: var(--karte-gap); padding: var(--karte-innen); border-radius: var(--radius-karte-gross); background: var(--flaeche-erhoeht); } /* --links/--rechts: the sides of --karte-innen, for what runs to the edge */
 .blk-card:after { content: ""; position: absolute; inset: 0; border: 1px solid var(--linie-fein); border-radius: inherit; pointer-events: none; } /* the hairline of every card */
 .blk-sub { color: var(--text-sekundaer); font: var(--t-klein); }
@@ -185,6 +192,26 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
 .pw-put .cart-steps .blk-qty__b { width: 52px; height: 36px; }
 .pw-put:not([data-on="true"]) > .cart-steps, .pw-put[data-on="true"] > .btn { opacity: 0; pointer-events: none; }
 .blk-dialog .pw-acts > .btn.primary { --button-bg: var(--text-primaer); --button-bg-hover: color-mix(in oklab, var(--text-primaer) 88%, transparent); --button-bg-pressed: var(--button-bg-hover); --button-fg: var(--flaeche-hintergrund); }
+/* what can be chosen: a row of choices per trait */
+.pw-unknown { color: var(--text-sekundaer); font: var(--t-text); }
+.pw-vary { display: flex; flex-direction: column; gap: 14px; margin-top: 18px; }
+.pw-option { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; scroll-margin: 16px; }
+.pw-option > h4 { margin: 0; font: var(--t-chat-betont); }
+.pw-option__ask { margin-left: 6px; color: var(--accent-app); font: var(--t-text); }
+.pw-chips { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.pw-chip { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 44px; min-height: 36px; max-width: 100%; padding: 6px 14px 6px 10px; border: 1px solid var(--linie-fein); border-radius: 12px; background: none; color: var(--text-primaer); font: var(--t-text); overflow-wrap: anywhere; cursor: pointer; transition: background-color var(--orbit-dur) var(--orbit-ease), color var(--orbit-dur) var(--orbit-ease), border-color var(--orbit-dur) var(--orbit-ease); }
+.pw-chip > span:only-child { padding-left: 4px; }
+.pw-chip[hidden] { display: none; }
+@media (hover: hover) { .pw-chip:not([aria-checked="true"]):hover { background: var(--flaeche-glas); } }
+.pw-chip:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 2px; }
+.pw-chip[aria-checked="true"] { border-color: transparent; background: color-mix(in oklab, var(--accent-app) 18%, transparent); color: color-mix(in oklab, var(--accent-app) 70%, var(--text-primaer)); }
+.pw-chip.is-out { color: var(--text-sekundaer); text-decoration: line-through; background-image: repeating-linear-gradient(135deg, transparent 0 4px, color-mix(in oklab, var(--text-primaer) 9%, transparent) 4px 5px); }
+.pw-chip.is-none { border-style: dashed; border-color: var(--linie-bedienelement); color: var(--text-tertiaer); }
+.pw-chip__pic { flex: none; width: 22px; height: 22px; border-radius: 6px; background: var(--white); object-fit: contain; }
+.pw-chip__dot { flex: none; width: 16px; height: 16px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--black) 22%, transparent), 0 0 0 1px color-mix(in oklab, var(--text-primaer) 18%, transparent); }
+.pw-option.is-asked .pw-chip:not([aria-checked="true"], .is-out, .is-none) { border-color: var(--accent-app); }
+.pw-option > .pw-more { margin-top: 0; }
+.prod-more { color: var(--text-tertiaer); font-size: var(--text-xs); line-height: 16px; }
 .pw-rest { gap: 26px; }
 .pw-rate { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 .pw-stars { position: relative; display: inline-flex; color: var(--default-hover); }

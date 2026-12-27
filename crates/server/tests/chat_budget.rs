@@ -1,4 +1,4 @@
-//! The say gate of ADR 23: at most two interim bubbles (announcement plus one interim) per request, `--final`, the held last
+//! The say gate of ADR 23: at most four interim bubbles (announcement plus three interims) per request, `--final`, the held last
 //! text, the replace of a final answer, the shape and the unfinished-answer checks. The fake
 //! harness runs the `job:` of the message (`sayrec`, `sayfin`, `saylongfin` in
 //! `fixtures/fake_claude.sh`); it records every `botctl say` as "exit|output" in `$bot.says`.
@@ -63,19 +63,19 @@ fn count(server: &Server, sql: &str) -> i64 {
     db(server).query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
-const SIX: &str = "job:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:sayrec:Fuenfter_Stand_ist_da:sayrec:Sechster_Stand_ist_da:silent";
+const EIGHT: &str = "job:sayrec:Plan_steht_fest:sayrec:Quelle_liegt_vor:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:sayrec:Fuenfter_Stand_ist_da:sayrec:Sechster_Stand_ist_da:silent";
 
 #[test]
-fn six_says_post_two_then_the_held_last_one() {
+fn eight_says_post_four_then_the_held_last_one() {
     let server = Server::start_ready(30);
     let a = id(&server.primary());
-    server.send_text(&a, SIX);
+    server.send_text(&a, EIGHT);
     settle(&server, &a);
     let log = says(&server, &a);
-    assert_eq!(log.len(), 6, "{log:?}");
-    assert!(log[..2].iter().all(|l| l == "0|Gesendet."), "{log:?}");
+    assert_eq!(log.len(), 8, "{log:?}");
+    assert!(log[..4].iter().all(|l| l == "0|Gesendet."), "{log:?}");
     assert!(
-        log[2..]
+        log[4..]
             .iter()
             .all(|l| l.starts_with("0|Nicht gesendet:") && l.contains("--final")),
         "{log:?}"
@@ -84,6 +84,8 @@ fn six_says_post_two_then_the_held_last_one() {
     assert_eq!(
         shown,
         [
+            ("Plan steht fest".to_string(), Some("interim".to_string())),
+            ("Quelle liegt vor".to_string(), Some("interim".to_string())),
             (
                 "Erster Stand ist da".to_string(),
                 Some("interim".to_string())
@@ -117,21 +119,24 @@ fn six_says_post_two_then_the_held_last_one() {
 }
 
 #[test]
-fn final_in_fifth_call_arrives_uncapped() {
+fn a_final_after_held_interims_arrives_uncapped() {
     let server = Server::start_ready(30);
     let a = id(&server.primary());
     server.send_text(
         &a,
-        "job:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:sayfin:Das_Ergebnis_ist_fertig.:silent",
+        "job:sayrec:Plan_steht_fest:sayrec:Quelle_liegt_vor:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:sayfin:Das_Ergebnis_ist_fertig.:silent",
     );
     settle(&server, &a);
     let log = says(&server, &a);
-    assert!(log[2].starts_with("0|Nicht gesendet:"), "{log:?}");
-    assert!(log[3].starts_with("0|Nicht gesendet:"), "{log:?}");
-    assert_eq!(log[4], FINAL, "{log:?}");
-    assert_eq!(kinds(&server, &a), ["interim", "interim", "final"]);
+    assert!(log[4].starts_with("0|Nicht gesendet:"), "{log:?}");
+    assert!(log[5].starts_with("0|Nicht gesendet:"), "{log:?}");
+    assert_eq!(log[6], FINAL, "{log:?}");
+    assert_eq!(
+        kinds(&server, &a),
+        ["interim", "interim", "interim", "interim", "final"]
+    );
     // The final answer was there: the held text is not posted on top of it.
-    assert_eq!(bubbles(&server, &a).len(), 3);
+    assert_eq!(bubbles(&server, &a).len(), 5);
     assert_eq!(
         count(
             &server,
@@ -148,23 +153,23 @@ fn count_spans_task_done_and_continuation() {
     let a = id(&server.primary());
     server.send_text(
         &a,
-        "job:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:limit:2:sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:silent",
+        "job:sayrec:Plan_steht_fest:sayrec:Quelle_liegt_vor:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:limit:2:sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:silent",
     );
     wait_for("the continuation", Duration::from_secs(60), || {
-        (says(&server, &a).len() >= 6).then_some(())
+        (says(&server, &a).len() >= 10).then_some(())
     });
     settle(&server, &a);
     let log = says(&server, &a);
     // The continuation runs the job again from the top: the repeats are held as noise, then
-    // the third bubble of the request already hits the cap.
-    assert_eq!(log.len(), 6, "{log:?}");
-    assert!(log[2].starts_with("0|Nicht gesendet:"), "{log:?}");
-    assert!(log[4].contains("zwei Zwischenmeldungen"), "{log:?}");
-    assert!(log[5].contains("zwei Zwischenmeldungen"), "{log:?}");
+    // the fifth bubble of the request already hits the cap.
+    assert_eq!(log.len(), 10, "{log:?}");
+    assert!(log[4].starts_with("0|Nicht gesendet:"), "{log:?}");
+    assert!(log[8].contains("genug Zwischenmeldungen"), "{log:?}");
+    assert!(log[9].contains("genug Zwischenmeldungen"), "{log:?}");
     let kinds = kinds(&server, &a);
     assert_eq!(
         kinds.iter().filter(|k| *k == "interim").count(),
-        2,
+        4,
         "{kinds:?}"
     );
     assert_eq!(
@@ -183,7 +188,7 @@ fn the_answer_of_a_handoff_counts_for_the_same_request() {
     server.write_control("taskdone-sayrec", "");
     server.send_text(
         &a,
-        "job:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:ask:Bea:sleep:3:reply:spaet",
+        "job:sayrec:Plan_steht_fest:sayrec:Quelle_liegt_vor:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:ask:Bea:sleep:3:reply:spaet",
     );
     wait_for("the [task done] turn", Duration::from_secs(40), || {
         server
@@ -193,9 +198,9 @@ fn the_answer_of_a_handoff_counts_for_the_same_request() {
     });
     settle(&server, &a);
     let log = says(&server, &a);
-    assert_eq!(log.len(), 4, "{log:?}");
-    assert!(log[2].starts_with("0|Nicht gesendet:"), "{log:?}");
-    assert!(log[3].starts_with("0|Nicht gesendet:"), "{log:?}");
+    assert_eq!(log.len(), 6, "{log:?}");
+    assert!(log[4].starts_with("0|Nicht gesendet:"), "{log:?}");
+    assert!(log[5].starts_with("0|Nicht gesendet:"), "{log:?}");
     let shown = bubbles(&server, &a);
     assert_eq!(
         shown.last().unwrap(),
@@ -213,7 +218,7 @@ fn held_texts_survive_restart() {
     let a = id(&server.primary());
     server.send_text(
         &a,
-        "job:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:hangonce",
+        "job:sayrec:Plan_steht_fest:sayrec:Quelle_liegt_vor:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:hangonce",
     );
     server.wait_control(&format!("{a}.hang"));
     assert_eq!(count(&server, "SELECT COUNT(*) FROM held_says"), 2);
@@ -532,14 +537,14 @@ fn a_failure_report_passes_the_interim_cap() {
     let a = id(&server.primary());
     server.send_text(
         &a,
-        "job:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sayrec:Das_geht_nicht_der_Zugang_fehlt:silent",
+        "job:sayrec:Plan_steht_fest:sayrec:Quelle_liegt_vor:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sayrec:Das_geht_nicht_der_Zugang_fehlt:silent",
     );
     settle(&server, &a);
     let log = says(&server, &a);
-    assert_eq!(log[2], "0|Gesendet.", "{log:?}");
+    assert_eq!(log[4], "0|Gesendet.", "{log:?}");
     let shown = bubbles(&server, &a);
-    assert_eq!(shown.len(), 3, "{shown:?}");
-    assert_eq!(shown[2].0, "Das geht nicht der Zugang fehlt");
+    assert_eq!(shown.len(), 5, "{shown:?}");
+    assert_eq!(shown[4].0, "Das geht nicht der Zugang fehlt");
     assert_eq!(count(&server, "SELECT COUNT(*) FROM held_says"), 0);
 }
 
@@ -549,7 +554,7 @@ fn a_stopped_turn_drops_its_held_texts_for_good() {
     let a = id(&server.primary());
     server.send_text(
         &a,
-        "job:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:hang",
+        "job:sayrec:Plan_steht_fest:sayrec:Quelle_liegt_vor:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:hang",
     );
     server.wait_control(&format!("{a}.hang"));
     assert_eq!(count(&server, "SELECT COUNT(*) FROM held_says"), 2);
@@ -586,7 +591,7 @@ fn a_failed_turn_posts_its_last_held_text_before_the_error_line() {
     let a = id(&server.primary());
     server.send_text(
         &a,
-        "job:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:fail:Boom",
+        "job:sayrec:Plan_steht_fest:sayrec:Quelle_liegt_vor:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:fail:Boom",
     );
     settle(&server, &a);
     let all = server.messages(&a);
@@ -614,7 +619,7 @@ fn the_restart_continuation_belongs_to_its_order_and_names_it_once() {
     let a = id(&server.primary());
     server.send_text(
         &a,
-        "job:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:hangonce",
+        "job:sayrec:Plan_steht_fest:sayrec:Quelle_liegt_vor:sayrec:Erster_Stand_ist_da:sayrec:Zweiter_Stand_ist_da:sayrec:Dritter_Stand_ist_da:sayrec:Vierter_Stand_ist_da:hangonce",
     );
     server.wait_control(&format!("{a}.hang"));
     let order: i64 = count(
@@ -737,7 +742,7 @@ fn an_order_counts_as_the_card_of_a_buying_wish() {
     assert!(saved.status < 300, "{}", saved.body);
     server.write_control(
         "order.sh",
-        r#"cd "$(mktemp -d)" && printf '%s' '{"checkoutUrl":"http://127.0.0.1:4242/checkout","items":[{"name":"Kaffeebohnen","qty":1}],"totalCents":1290,"idemKey":"k1"}' > o.json && botctl order create --json o.json"#,
+        r#"cd "$(mktemp -d)" && printf '%s' '{"checkoutUrl":"http://127.0.0.1:4242/checkout","items":[{"name":"Kaffeebohnen","qty":1}],"totalCents":1290,"idemKey":"k1"}' > o.json && botctl order create --json o.json --text "Der Kaffee kostet 12,90 €.""#,
     );
     server.send_text(
         &a,
@@ -753,6 +758,15 @@ fn an_order_counts_as_the_card_of_a_buying_wish() {
         ),
         0
     );
+    // One sentence above the cards; the text the Orbi sent under them did not get through.
+    let with_text = |text: &str| {
+        count(
+            &server,
+            &format!("SELECT COUNT(*) FROM messages WHERE role = 'bot' AND text LIKE '{text}%'"),
+        )
+    };
+    assert_eq!(with_text("Der Kaffee kostet"), 1);
+    assert_eq!(with_text("Die%Bezahlkarte"), 0);
 }
 
 /// A final of a later turn (here: after another Orbi's answer) with other words is a new bubble:
@@ -790,5 +804,39 @@ fn a_final_of_a_later_turn_leaves_the_earlier_result_standing() {
         ],
         "says: {:?}",
         says(&server, &a)
+    );
+}
+
+/// A result held after an earlier one of the same request (here: the answer after a handoff, sent
+/// without `--final` when the in-between texts are used up) reaches the chat, not the void.
+#[test]
+fn a_held_result_after_an_earlier_one_still_reaches_the_chat() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    server.create_bot("Bea");
+    server.write_control(
+        &format!("taskdone-saytext.{a}"),
+        "Die Fluege kosten jetzt 300 Euro.",
+    );
+    server.send_text(
+        &a,
+        "job:sayrec:Ich_suche_zuerst_die_Hotels:sayrec:Ich_pruefe_noch_die_Bahn:sayfin:Die_Hotels_sind_gefunden.:asknowait:Bea:reply:Preise",
+    );
+    server.wait_message(&a, "Die Fluege kosten", Duration::from_secs(30));
+    settle(&server, &a);
+    let said = bubbles(&server, &a);
+    let said: Vec<&str> = said.iter().map(|(text, _)| text.as_str()).collect();
+    assert!(said.contains(&"Die Hotels sind gefunden."), "{said:?}");
+    assert_eq!(
+        said.iter().filter(|t| t.contains("Die Fluege")).count(),
+        1,
+        "{said:?}"
+    );
+    assert_eq!(
+        count(
+            &server,
+            "SELECT COUNT(*) FROM held_says WHERE released_message_id IS NULL"
+        ),
+        0
     );
 }

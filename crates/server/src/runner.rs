@@ -139,6 +139,10 @@ struct Run {
     /// What the Orbi did through `botctl` in this run that the turn contract checks:
     /// `show` (a block card) and `mac` (any call to the Mac).
     acts: Vec<&'static str>,
+    /// The second try for an answer after the first one did something (`owed.rs`).
+    only_answer: bool,
+    /// Whether the approval hook of this run has asked (`check_tool`).
+    hook_asked: adapters::Asked,
 }
 
 /// The abort reason of a turn that a new message of the user cut off: that message runs at once.
@@ -280,6 +284,8 @@ struct BotState {
     deleting: bool,
     resetting: bool,
     paused: bool,
+    /// The user paused the Orbi with the button: the end of a payment leaves that pause alone.
+    user_paused: bool,
     /// The pause is a screen takeover by the user (`POST /bots/:id/takeover`), not a plain pause.
     takeover: bool,
     /// Set once per pause by whichever path queues the single resume turn.
@@ -295,6 +301,9 @@ struct BotState {
     /// A turn has left the queue and its `run_one` has not finished. Only then does a Stop
     /// cover the turn that is about to register; a turn still queued is dropped instead.
     popped: bool,
+    /// The turn that left the queue last came as far as its program. Before that a pause puts it
+    /// back as it was (`put_back`).
+    begun: bool,
     /// The turn from leaving the queue until its final status is written (after `run` is gone
     /// and `popped` is cleared). The shutdown waits for it, and a retry never queues it again.
     in_flight: Option<i64>,
@@ -305,7 +314,7 @@ struct BotState {
     limited_by: String,
     /// Limits in a row without a time, for the backoff (15, 30, 60 minutes).
     limit_hits: u32,
-    /// Its drain waits for a free run slot (`MAX_CONCURRENT_RUNS`); `shows_slot_wait` decides
+    /// Its drain waits for a free run slot (`run_slots.rs`); `shows_slot_wait` decides
     /// whether the app sees that.
     slot_wait: bool,
     /// Its drain waits for the computer of a new server (`wait_for_setup`), shown like `slot_wait`.
@@ -314,6 +323,15 @@ struct BotState {
     told: i64,
     /// Of these, the newest it wrote to the user about afterwards: no turn of its own any more.
     told_answered: i64,
+}
+
+/// What building the prompt of a turn uses up: a turn put back before its program ran needs it
+/// again (`App::put_back`).
+struct BeforeTurn {
+    told: i64,
+    waited: bool,
+    unbegun: bool,
+    stopped: Option<String>,
 }
 
 /// A cut turn as it waits again. It is the same message, so it keeps its origin, its
@@ -1083,7 +1101,12 @@ const LATE_ALLOWANCE: std::time::Duration = std::time::Duration::from_secs(30 * 
 
 impl App {
     pub fn new(db: Db, cfg: Config, pc: Computer) -> Result<Arc<App>, String> {
-        let run_slots = RunSlots::new(cfg.max_concurrent_runs);
+        let saved = crate::settings::merged(
+            &cfg.user_name,
+            db.meta("settings")
+                .and_then(|text| serde_json::from_str(&text).ok()),
+        );
+        let run_slots = RunSlots::new(crate::run_limit::effective(&saved, cfg.max_concurrent_runs));
         // Docker and SSH are asked after the start (`check_programs`): this must never wait for them.
         let programs_asked = std::sync::OnceLock::new();
         let (harnesses, has_browser) = if pc.answers_slowly() {
@@ -1232,6 +1255,14 @@ impl App {
                 .meta("settings")
                 .and_then(|text| serde_json::from_str(&text).ok()),
         )
+    }
+
+    /// Takes over the number of turns that may run at once from the settings, while turns run.
+    pub fn apply_run_limit(&self, settings: &Value) {
+        self.run_slots.set_limit(crate::run_limit::effective(
+            settings,
+            self.cfg.max_concurrent_runs,
+        ));
     }
 
     pub fn setup_done(&self) -> bool {
@@ -2277,11 +2308,9 @@ impl App {
                 && match m.msg_kind.as_deref() {
                     Some("final") => of_chain(m, order),
                     Some("interim") => !m.attachments.is_empty() && of_chain(m, order),
-                    // A card of a turn outside the say gate carries no number.
-                    _ => {
-                        !cards::blocks_of(m.card.as_ref()).is_empty()
-                            && (m.request_id.is_none() || of_chain(m, order))
-                    }
+                    // A card outside the say gate (an order) answers all of them: its number only
+                    // names the request it was made in.
+                    _ => !cards::blocks_of(m.card.as_ref()).is_empty(),
                 }
         };
         let delegated = self.db.open_delegations();
@@ -2573,6 +2602,7 @@ impl App {
                 let m = st.get_mut(&bot_id).and_then(|s| {
                     let m = s.queue.pop_front();
                     s.popped = m.is_some();
+                    s.begun = false;
                     s.in_flight = m.as_ref().map(|m| m.id);
                     s.taken.clone_from(&m);
                     m
@@ -2757,18 +2787,18 @@ impl App {
                 // limit goes on with the same request: its texts stay.
                 match end.abort {
                     None if ended_well => {
-                        self.release_held(&bot_id, request, chat_run::Release::Post);
+                        self.release_held(&bot_id, request, chat_run::Release::Post, before);
                     }
                     // A check-in does not go on after a limit.
                     Some("limit") if self.db.in_nudge(msg.id) => {
-                        self.release_held(&bot_id, request, chat_run::Release::Drop);
+                        self.release_held(&bot_id, request, chat_run::Release::Drop, before);
                     }
                     Some("shutdown" | "limit") => {}
                     Some("stopped") => {
-                        self.release_held(&bot_id, request, chat_run::Release::Drop);
+                        self.release_held(&bot_id, request, chat_run::Release::Drop, before);
                     }
                     _ => {
-                        self.release_held(&bot_id, request, chat_run::Release::Close);
+                        self.release_held(&bot_id, request, chat_run::Release::Close, before);
                     }
                 }
                 let contract = (msg.role == "user").then(|| chat_run::Contract {
@@ -2780,11 +2810,17 @@ impl App {
                     self.settle_heard_words(&bot_id, request);
                 }
             }
+            // Last, after held texts and heard words: still nothing below the user's message.
+            if end.abort.is_none() && end.errors.is_empty() && msg.role != "group" {
+                let harness = self.db.bot(&bot_id).map(|b| b.harness).unwrap_or_default();
+                self.say_unanswered(&msg, serving, end.request, &harness);
+            }
             if msg.role == "group" {
                 self.release_group_held(
                     &bot_id,
                     &msg,
                     end.abort.is_none() && end.errors.is_empty(),
+                    before,
                 );
             }
             self.finish_steps(&bot_id, msg.id, started_at);
@@ -2978,8 +3014,10 @@ impl App {
         // Last, so that on a contradiction the user's own words win.
         system.push_str(&prompt::own_instructions(&user, &self.own_instructions()));
         let job = bot.job.as_deref().unwrap_or("noch nicht festgelegt");
+        // In the part, not only in the prompt: a kept session hears of a new main Orbi or job.
+        let duty = prompt::duty(&user, &botctl, bot, &team, group.is_some());
         let you = format!(
-            "- Name: {}\n- Job: {job}\n- Haupt-Orbi: {}\n- Deine Gruppen: {}",
+            "- Name: {}\n- Job: {job}\n- Haupt-Orbi: {}\n- Deine Gruppen: {}{duty}",
             bot.name,
             if bot.primary { "ja" } else { "nein" },
             if names.is_empty() {
@@ -3103,6 +3141,8 @@ impl App {
         serving: Option<i64>,
     ) -> RunEnd {
         let group_turn = msg.role == "group";
+        // The newest message before this turn (`release_held`).
+        let before = self.db.last_id();
         let gone = |c: &Value| {
             let group = c["groupId"].as_str().unwrap_or_default();
             self.db.group_member(group, &bot.id).is_none()
@@ -3126,6 +3166,7 @@ impl App {
                 .and_then(|d| d.origin.clone())
                 .filter(|g| self.db.group(g).is_some())
         };
+        let as_queued = self.before_turn(msg);
         // In a group the Orbi runs with the group's model and session, apart from its direct chat.
         // Delegated work for a group keeps the Orbi's own.
         let member_of = group.clone().filter(|_| serving.is_none());
@@ -3440,7 +3481,12 @@ impl App {
                 );
             }
             let team: Vec<String> = self.db.bots().into_iter().map(|b| b.name).collect();
-            if let Some(line) = prompt::team_line(&msg.text, &bot.name, &team) {
+            let said = if msg.card_answer {
+                prompt::answers_only(&msg.text)
+            } else {
+                msg.text.clone()
+            };
+            if let Some(line) = prompt::team_line(&said, &bot.name, &team) {
                 prompt = prompt::with_line(&prompt, &line);
             }
         }
@@ -3582,6 +3628,10 @@ impl App {
         let mut job_checked = false;
         let mut attempt = 0;
         let mut fell_back = 0;
+        // The second try for an answer (`owed.rs`): asked at most once a turn.
+        let mut asked = false;
+        let mut worked = false;
+        let mut only_answer = false;
         let mut said_all: Vec<String> = Vec::new();
         let mut acts_all: Vec<&'static str> = Vec::new();
         // The checks of the say gate that refused once: kept over retries of this turn, so a
@@ -3597,6 +3647,7 @@ impl App {
 
         loop {
             let (abort_tx, abort_rx) = watch::channel(None);
+            let hook_asked = adapters::Asked::default();
             {
                 let mut state = self.state();
                 let current = state.entry(bot.id.clone()).or_default();
@@ -3613,6 +3664,19 @@ impl App {
                 // `shutdown` only sees registered runs; a turn it missed must not start.
                 if self.closing.load(Ordering::SeqCst) {
                     abort_tx.send_replace(Some("shutdown"));
+                }
+                // A pause or a takeover that came after the turn left the queue: it waits again.
+                let paused = current.paused && abort_tx.borrow().is_none();
+                if paused && attempt == 0 {
+                    self.put_back(current, msg, serving, &as_queued);
+                    return RunEnd {
+                        not_started: true,
+                        ..RunEnd::default()
+                    };
+                }
+                if paused {
+                    abort_tx.send_replace(Some("paused"));
+                    current.pause_cut_run = true;
                 }
                 // The user wrote again before this turn started: that message goes first.
                 let must_run = std::mem::take(&mut current.must_run);
@@ -3632,7 +3696,7 @@ impl App {
                     request: request.clone(),
                     turn: msg.id,
                     serving,
-                    taken_over: false,
+                    taken_over: paused && current.takeover,
                     followup: followup.as_ref().map(|d| d.id),
                     said: Vec::new(),
                     asked: false,
@@ -3645,6 +3709,8 @@ impl App {
                     request_id,
                     refused: refused_all.clone(),
                     acts: Vec::new(),
+                    only_answer,
+                    hook_asked: hook_asked.clone(),
                 });
             }
             self.init_bot_files(&bot);
@@ -3823,6 +3889,7 @@ impl App {
                 env,
                 state_dir: state_dir.clone(),
                 hook: hook.clone(),
+                hook_asked,
                 on_mac: self.on_mac(),
             };
 
@@ -3861,7 +3928,15 @@ impl App {
             // Only now: a restart during the preparation leaves the turn queued, so it runs again
             // instead of being reported as interrupted. A turn already done (stopped by hand, or a
             // second copy of one that finished) never starts.
-            let mut abort_reason = *abort_rx.borrow();
+            let mut abort_reason = {
+                // One step with a pause: it cuts a turn that has begun or puts it back.
+                let mut state = self.state();
+                let reason = *abort_rx.borrow();
+                if let Some(s) = state.get_mut(&id) {
+                    s.begun |= reason.is_none();
+                }
+                reason
+            };
             let not_started = matches!(&prepared, Ok(Ok(())))
                 && abort_reason.is_none()
                 && self.db.start_turn(msg.id).report("mark a message running") != Some(true);
@@ -3971,6 +4046,12 @@ impl App {
                             }
                             AgentEvent::Windows(w) => self.note_limit_windows(&limit_program, &w),
                             AgentEvent::Error(m) => errors.push(self.vault.mask(&m)),
+                            // Asking for the version takes a moment: the run does not wait.
+                            AgentEvent::Unchecked => {
+                                let (app, id) = (self.clone(), id.clone());
+                                let harness = bot.harness.clone();
+                                tokio::spawn(async move { app.say_unchecked(&id, &harness).await });
+                            }
                             AgentEvent::Limit { retry_at } => limit = Some(retry_at),
                             AgentEvent::Usage {
                                 input,
@@ -4053,6 +4134,21 @@ impl App {
                 .map(|r| (r.draft, r.shown, r.card, r.said, r.refused, r.acts))
                 .unwrap_or_default();
             if not_started && attempt == 0 {
+                return RunEnd {
+                    not_started: true,
+                    ..RunEnd::default()
+                };
+            }
+            // Paused before its program ran: nothing of the turn happened, it waits again.
+            if aborted_before_start
+                && attempt == 0
+                && !group_turn
+                && *abort_rx.borrow() == Some("paused")
+                && let Some(s) = self.state().get_mut(&id)
+                && !s.stop_requested
+                && !s.deleting
+            {
+                self.put_back(s, msg, serving, &as_queued);
                 return RunEnd {
                     not_started: true,
                     ..RunEnd::default()
@@ -4426,7 +4522,15 @@ impl App {
                 Some(STEERED) => "von einer neuen Nachricht unterbrochen",
                 Some("timeout") => "Zeitlimit erreicht",
                 _ if !errors.is_empty() => "mit Fehler beendet",
-                _ if shown || closing_news || (user_turn && last_text.is_some()) => "geantwortet",
+                _ if shown
+                    || closing_news
+                    || user_turn
+                        && last_text.as_ref().is_some_and(|t| {
+                            !chat_run::non_answer(t) && !crate::group::silent(t)
+                        }) =>
+                {
+                    "geantwortet"
+                }
                 _ => "still beendet",
             };
             self.log_run(&bot, msg, outcome, &tools);
@@ -4443,7 +4547,7 @@ impl App {
             // Evaluated first: a bubble that went out earlier must not skip the release.
             let released = release
                 .zip(request_id.filter(|_| group.is_none()))
-                .is_some_and(|(how, request)| self.release_held(&id, request, how));
+                .is_some_and(|(how, request)| self.release_held(&id, request, how, before));
             let shown = shown || released;
             // No text and no error is fine: Orbis end a background turn silently when there is nothing new.
             match *abort_rx.borrow() {
@@ -4472,14 +4576,16 @@ impl App {
                     if user_turn
                         && !shown
                         && let Some(t) = &last_text
+                        && !crate::group::silence_for_the_user(msg, t)
                     {
                         self.post_closing(&id, group.as_deref(), request_id, t, msg);
                     }
-                    let (mut line, fix) = crate::errors::shown(
-                        failure_kind,
-                        &bot.harness,
-                        self.language() == "Englisch",
-                    );
+                    let english = self.language() == "Englisch";
+                    let (mut line, fix) = if auth_failed && self.has_own_key(&bot.harness) {
+                        crate::errors::key_rejected(&bot.harness, english)
+                    } else {
+                        crate::errors::shown(failure_kind, &bot.harness, english)
+                    };
                     if failure_kind == crate::errors::Kind::DiskFull && !self.pc.uses_containers() {
                         line = line
                             .replace("Auf dem Server", "Auf dem Computer")
@@ -4544,12 +4650,55 @@ impl App {
                         self.post_closing(&id, group.as_deref(), request_id, &t, msg);
                     }
                 }
+                // The second try for an answer of a turn that goes on: its closing text is it.
+                _ if asked && !user_turn && !shown => {
+                    if let Some(t) = last_text
+                        .as_ref()
+                        .filter(|t| !chat_run::non_answer(t) && !crate::group::silent(t))
+                    {
+                        self.post_closing(&id, group.as_deref(), request_id, t, msg);
+                    }
+                }
                 _ if closing_news => {
                     if let Some(t) = &last_text {
                         self.post_closing(&id, group.as_deref(), request_id, t, msg);
                     }
                 }
                 _ => {}
+            }
+            // The user wrote and nothing stands below it: the Orbi is asked for its answer, once.
+            // Not after the word for silence (asked already) or in the check for heard words.
+            worked |= !tools.is_empty() || !acts_all.is_empty();
+            let checked = msg.card.as_ref().is_some_and(|c| c["answersUser"] == true);
+            if !asked
+                && !job_checked
+                && !checked
+                && !group_turn
+                && errors.is_empty()
+                && abort_rx.borrow().is_none()
+                && let Some(owed) = self.owed_answer(msg, serving, request_id)
+            {
+                only_answer = worked
+                    || msg.role != "user"
+                    || msg.status.as_deref() == Some("running")
+                    || !cut.is_empty();
+                warn!(
+                    "chat",
+                    "Unanswered, asked once more: bot {id}, message {}, turn {} ({}), tools {}",
+                    owed.id,
+                    msg.id,
+                    msg.role,
+                    tools.len()
+                );
+                // It may have done something already: nothing waives a card again.
+                self.db
+                    .mark_cut(owed.id)
+                    .report("note an unanswered message");
+                bot.session_id = self.db.bot(&id).and_then(|b| b.session_id);
+                prompt = self.ask_for_answer(&owed, only_answer);
+                asked = true;
+                attempt += 1;
+                continue;
             }
             return RunEnd {
                 text: last_text,
@@ -5308,6 +5457,12 @@ impl App {
         self.with_run(bot_id, |run| run.request = request.into());
     }
 
+    /// Tests: whether the running turn counts as (shown, card).
+    #[cfg(test)]
+    pub(crate) fn test_run_card(&self, bot_id: &str) -> (bool, bool) {
+        self.with_run(bot_id, |run| (run.shown, run.card))
+    }
+
     /// Tests: "Stop" was pressed, the process is not gone yet.
     #[cfg(test)]
     pub(crate) fn test_abort_run(&self, bot_id: &str) {
@@ -5339,6 +5494,31 @@ impl App {
             .get(bot_id)
             .and_then(|state| state.run.as_ref())
             .map(|run| run.mac_order.unwrap_or(run.turn))
+    }
+
+    pub(crate) fn direct_turn(&self, bot_id: &str) -> Option<Message> {
+        let turn = self
+            .state()
+            .get(bot_id)
+            .and_then(|state| state.run.as_ref())
+            .filter(|run| run.group.is_none() && run.serving.is_none())
+            .map(|run| run.turn)?;
+        self.db.message(turn)
+    }
+
+    /// The running turn only owes the user its answer (`owed.rs`): nothing is done again.
+    pub(crate) fn answers_only(&self, bot_id: &str) -> bool {
+        self.state()
+            .get(bot_id)
+            .and_then(|state| state.run.as_ref())
+            .is_some_and(|run| run.only_answer)
+    }
+
+    /// The Orbi is held, or a message of the user still waits for its turn.
+    pub(crate) fn rests_or_has_words(&self, bot_id: &str) -> bool {
+        self.state()
+            .get(bot_id)
+            .is_some_and(|s| s.held() || s.queue.iter().any(|m| m.role == "user"))
     }
 
     pub fn current_request(&self, bot_id: &str) -> Option<String> {
@@ -5502,6 +5682,69 @@ impl App {
     }
 
     /// The program the Orbi runs right now: a group or a routine may have another one.
+    /// Says that approvals do not work in this program: once per Orbi and version of the program,
+    /// so an update that does not help is said again.
+    async fn say_unchecked(&self, bot_id: &str, harness: &str) {
+        let (pc, bin) = (self.pc.clone(), adapters::get(harness).map(|a| a.bin()));
+        let version = tokio::task::spawn_blocking(move || {
+            bin.and_then(|bin| pc.output(bin, &["--version"], None).ok())
+        })
+        .await
+        .ok()
+        .flatten();
+        self.say_unchecked_in(bot_id, harness, version.as_deref().unwrap_or("?").trim());
+    }
+
+    fn say_unchecked_in(&self, bot_id: &str, harness: &str, version: &str) {
+        let key = format!("unchecked:{bot_id}:{harness}");
+        if self.db.meta(&key).as_deref() == Some(version) {
+            return;
+        }
+        self.db
+            .set_meta(&key, version)
+            .report("remember that approvals do not work in a program");
+        let name = crate::auth::display_name(harness);
+        let german = format!(
+            "Achtung: Mit {name} greifen deine Freigaben gerade nicht. {name} führt Befehle aus, ohne dass OrbitBot sie vorher prüfen kann, auch wenn du „Nachfragen“ gewählt hast. Wähl für mich lieber ein anderes Programm, zum Beispiel Claude Code."
+        );
+        let english = format!(
+            "Careful: your approvals do not work with {name} right now. {name} runs commands before OrbitBot can check them, even if you chose “Ask”. Better choose another program for me, for example Claude Code."
+        );
+        // No turn: nothing failed, so there is nothing to run again.
+        self.say_error(bot_id, self.tr(&german, &english), "model", 0, harness);
+    }
+
+    /// The approval hook of the running turn works: it just asked.
+    pub fn hook_asked(&self, bot_id: &str) {
+        self.with_run(bot_id, |run| run.hook_asked.store(true, Ordering::SeqCst));
+    }
+
+    /// Whether a tool call changes a file that decides whether tools are checked (`adapters::guard`).
+    pub fn changes_check(
+        &self,
+        bot_id: &str,
+        tool: &str,
+        input: &Value,
+        cwd: Option<&str>,
+    ) -> bool {
+        let workspace = self.pc.run_workspace(bot_id);
+        let home = match self.pc.own_root(bot_id) {
+            Some(root) => format!("{root}/home"),
+            None if self.pc.shares_home() => std::env::var("HOME").unwrap_or_else(|_| "/~".into()),
+            // Over SSH only `~` is known, not the folder it stands for.
+            None => "/~".into(),
+        };
+        let state_dir = self.pc.bot_dir(&self.bot_dir(bot_id), bot_id);
+        let files = crate::approvals::MacFolders {
+            closed: adapters::guard::files(&workspace, &home, &state_dir),
+            open: Vec::new(),
+            home,
+            cwd: cwd.map_or(workspace, String::from),
+            exact: true,
+        };
+        files.changed_by(tool, input, &self.pc.botctl())
+    }
+
     pub fn running_harness(&self, bot_id: &str) -> Option<String> {
         let state = self.state();
         Some(state.get(bot_id)?.run.as_ref()?.harness.clone())
@@ -5549,7 +5792,8 @@ impl App {
 
     /// `botctl say` answers the user's own message only with the word for silence.
     pub fn silences_the_user(&self, bot_id: &str, text: &str) -> bool {
-        let turn = self.db.message(self.with_run(bot_id, |run| run.turn));
+        // Also a turn that goes on with the user's message or brings an answer back.
+        let turn = self.user_behind_run(bot_id);
         turn.is_some_and(|turn| crate::group::silence_for_the_user(&turn, text))
     }
 
@@ -6041,7 +6285,7 @@ impl App {
     /// An error line with the card that offers its fix (`fix`: login, model, computer or retry).
     /// `harness`: the program of the run that failed, empty when it was none. In a group it can be another one than the
     /// Orbi's own, and the Orbi may have changed it since: the card names the one that failed.
-    fn say_error(&self, bot_id: &str, text: &str, fix: &str, turn: i64, harness: &str) {
+    pub(crate) fn say_error(&self, bot_id: &str, text: &str, fix: &str, turn: i64, harness: &str) {
         if self.db.bot(bot_id).is_none() {
             return;
         }
@@ -6100,15 +6344,26 @@ impl App {
 
     /// A card in the Orbi's direct chat. The answer arrives as the user's next message.
     pub fn add_card(&self, bot_id: &str, card: Value) -> DbResult<Message> {
+        self.add_card_with(bot_id, "", card)
+    }
+
+    /// `add_card` with the Orbi's sentence above the card, in the same message.
+    pub fn add_card_with(&self, bot_id: &str, text: &str, card: Value) -> DbResult<Message> {
         let mut card = self.vault.mask_json(&card);
         self.note_task(bot_id, &mut card);
         // What a check-in asks is never an occasion for the next one.
         if self.nudging(bot_id) {
             card["nudge"] = json!(true);
         }
+        // The request the card belongs to, so the app keeps it with that answer. A status line says
+        // something on the side (often the server, while the Orbi works on something else).
+        let request = self
+            .with_run(bot_id, |r| r.request_id)
+            .filter(|_| card["kind"] != "line");
+        let text = self.vault.mask(text.trim());
         let m = self
             .db
-            .add_message(bot_id, "bot", "", Some(&card), false, None)?;
+            .add_card_message(bot_id, &text, &card, request, None)?;
         self.db.update_bot(
             bot_id,
             BotPatch {
@@ -6165,6 +6420,7 @@ impl App {
             }
             current.paused = paused;
             if !paused {
+                current.user_paused = false;
                 ended_takeover = current.takeover;
                 current.takeover = false;
             }
@@ -6225,6 +6481,32 @@ impl App {
         true
     }
 
+    /// "Pausieren" and "Fortsetzen" by the user.
+    pub fn pause_by_user(self: &Arc<Self>, bot_id: &str, paused: bool) -> bool {
+        if paused && self.db.bot(bot_id).is_some() {
+            // First, so that a payment ending right now does not lift this pause.
+            let mut state = self.state();
+            state.entry(bot_id.into()).or_default().user_paused = true;
+        }
+        self.pause(bot_id, paused)
+    }
+
+    /// Ends the pause a payment set, with the takeover of its screen. One the user set, before the
+    /// payment or meanwhile, stays until "Fortsetzen".
+    pub fn end_payment_pause(self: &Arc<Self>, bot_id: &str) {
+        let kept = {
+            let mut state = self.state();
+            let users = state.get_mut(bot_id).filter(|s| s.user_paused);
+            users.map(|s| s.takeover = false).is_some()
+        };
+        if !kept {
+            self.pause(bot_id, false);
+            return;
+        }
+        self.reconcile_mission_hold(bot_id);
+        self.push_bot(bot_id);
+    }
+
     /// Whether the Orbi is paused (tests of the pay paths).
     #[cfg(test)]
     pub(crate) fn is_paused(&self, bot_id: &str) -> bool {
@@ -6234,9 +6516,9 @@ impl App {
     /// A plain pause cut this turn off: it waits in the queue and goes on with "Fortsetzen",
     /// whether the user or background work started it. A group turn queues itself again, a turn
     /// of a delegation ended with the pause, and a takeover, a lesson and a long task's note
-    /// queue their own continuation. Only the work for another Orbi waits here through a
-    /// takeover (`taken_over`), too: what the takeover queues belongs to the direct chat, and
-    /// nobody but this turn knows the job.
+    /// queue their own continuation. Only the work for another Orbi (`taken_over`) and the run of
+    /// a routine wait here through a takeover, too: what the takeover queues belongs to the direct
+    /// chat, and nobody but this turn knows the job.
     fn keep_paused_turn(
         &self,
         bot_id: &str,
@@ -6269,11 +6551,53 @@ impl App {
         let Some(s) = state.get_mut(bot_id) else {
             return false;
         };
-        if s.takeover || std::mem::replace(&mut s.resume_claimed, true) {
+        // The run of a routine hangs on this turn, unless its note went on with a continuation:
+        // nothing else could end it and hand its result on.
+        if (s.takeover || s.resume_claimed) && self.db.routine_of_message(msg.id).is_none() {
             return false;
         }
+        s.resume_claimed = true;
         s.requeue(&self.db, msg);
         true
+    }
+
+    fn before_turn(&self, msg: &Message) -> BeforeTurn {
+        let stopped = self.db.meta(&stopped_key(&msg.bot_id));
+        let state = self.state();
+        let s = state.get(&msg.bot_id);
+        BeforeTurn {
+            told: s.map_or(0, |s| s.told),
+            waited: s.is_some_and(|s| s.waited.contains(&msg.id)),
+            unbegun: s.is_some_and(|s| s.unbegun.contains(&msg.id)),
+            stopped: stopped.filter(|note| !note.is_empty()),
+        }
+    }
+
+    /// A pause met this turn before its program ran: it waits at the front of the queue as if it
+    /// had never left it, also with what its prompt already used up. It goes on by itself, so no
+    /// end of a takeover wakes the Orbi as well.
+    fn put_back(&self, s: &mut BotState, msg: &Message, serving: Option<i64>, before: &BeforeTurn) {
+        s.told = before.told;
+        if before.waited {
+            s.waited.insert(msg.id);
+        }
+        if before.unbegun {
+            s.unbegun.insert(msg.id);
+        }
+        // A stop since then would have ended this turn.
+        if let Some(note) = &before.stopped {
+            self.db
+                .set_meta(&stopped_key(&msg.bot_id), note)
+                .report("keep the stop note");
+        }
+        s.resume_claimed = true;
+        // Corrections count as delivered once the prompt has them: only a turn that goes on
+        // hears them again.
+        if serving.is_some_and(|d| !self.db.corrections(d).is_empty()) {
+            s.requeue(&self.db, msg);
+        } else {
+            s.queue.push_front(msg.clone());
+        }
     }
 
     /// Marks the pause as a screen takeover, so every window shows it after a reload.
@@ -6293,6 +6617,7 @@ impl App {
         }
         if let Some(current) = self.state().get_mut(bot_id) {
             current.takeover = false;
+            current.user_paused = false;
         }
         self.reconcile_mission_hold(bot_id);
         self.push_bot(bot_id);
@@ -6344,10 +6669,19 @@ impl App {
             // Only work that is running or waiting has something to wake up for.
             let busy = current.run.is_some() || !current.queue.is_empty() || current.pause_cut_run;
             // Given back before the cut work for another Orbi has ended: that turn goes on itself.
-            let own = current
-                .run
-                .as_ref()
-                .is_some_and(|run| run.taken_over && run.serving.is_some());
+            // So does the run of a routine, and a turn that has not begun yet.
+            let routine = current.pause_cut_run
+                && current
+                    .taken
+                    .as_ref()
+                    .filter(|turn| current.in_flight == Some(turn.id) && turn.role != "group")
+                    .is_some_and(|turn| self.db.routine_of_message(turn.id).is_some());
+            let own = routine
+                || current.popped && !current.begun
+                || current
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.taken_over && run.serving.is_some());
             let claimed = std::mem::replace(&mut current.resume_claimed, true) || own;
             (!claimed, busy)
         };
@@ -6461,6 +6795,7 @@ impl App {
             let mut st = self.state();
             if let Some(s) = st.get_mut(bot_id) {
                 held = paying && s.paused;
+                s.user_paused = false;
                 if !held {
                     s.paused = false;
                     s.takeover = false;
@@ -6993,7 +7328,11 @@ impl App {
 
     /// Runs `work` on the computer of an idle Orbi. Turns that arrive meanwhile wait and start
     /// afterwards. `None` while the Orbi works.
-    fn on_idle_computer<T>(self: &Arc<Self>, bot_id: &str, work: impl FnOnce() -> T) -> Option<T> {
+    pub(crate) fn on_idle_computer<T>(
+        self: &Arc<Self>,
+        bot_id: &str,
+        work: impl FnOnce() -> T,
+    ) -> Option<T> {
         {
             let mut state = self.state();
             let s = state.entry(bot_id.into()).or_default();
@@ -7119,6 +7458,11 @@ impl App {
     }
 
     /// The Orbi works, has work waiting, or a pause or a usage limit holds it.
+    /// Whether a run of any Orbi goes on right now.
+    pub(crate) fn someone_works(&self) -> bool {
+        self.state().values().any(|s| s.run.is_some())
+    }
+
     pub(crate) fn is_held_or_busy(&self, bot_id: &str) -> bool {
         self.state()
             .get(bot_id)
@@ -8019,6 +8363,8 @@ impl App {
             request_id: None,
             refused: Vec::new(),
             acts: Vec::new(),
+            only_answer: false,
+            hook_asked: Default::default(),
         });
     }
 
@@ -8112,19 +8458,24 @@ mod tests {
         assert!(app.library_features().is_empty());
         let a = app.db.create_bot("A", None, "claude", None, None, true).id;
         let b = app.db.create_bot("B", None, "claude", None, None, true).id;
-        app.note_botctl_features(&a, "final,step7,botctl512,botctl515");
+        app.note_botctl_features(&a, "final,step7,botctl512,botctl515,botctl516");
         assert_eq!(app.library_features(), ["step7"]);
         // An Orbi from an older image (header "final", or none at all) holds it back.
         app.note_botctl_features(&b, "final");
-        assert_eq!(app.library_features(), ["altbild", "vor515"]);
+        assert_eq!(app.library_features(), ["altbild", "vor515", "vor516"]);
         app.note_botctl_features(&b, "");
-        assert_eq!(app.library_features(), ["altbild", "vor515"]);
+        assert_eq!(app.library_features(), ["altbild", "vor515", "vor516"]);
         // The image of the release before knows step 7 and none of the new commands.
         app.note_botctl_features(&b, "final,step7");
-        assert_eq!(app.library_features(), ["step7", "altbild", "vor515"]);
+        assert_eq!(
+            app.library_features(),
+            ["step7", "altbild", "vor515", "vor516"]
+        );
         app.note_botctl_features(&b, " final , step7 , botctl512 ");
-        assert_eq!(app.library_features(), ["step7", "vor515"]);
+        assert_eq!(app.library_features(), ["step7", "vor515", "vor516"]);
         app.note_botctl_features(&b, "final,step7,botctl512,botctl515");
+        assert_eq!(app.library_features(), ["step7", "vor516"]);
+        app.note_botctl_features(&b, "final,step7,botctl512,botctl515,botctl516");
         assert_eq!(app.library_features(), ["step7"]);
     }
 
@@ -8244,14 +8595,14 @@ mod tests {
             .db
             .create_bot("Old", None, "claude", None, None, true)
             .id;
-        app.note_botctl_features(&a, "final,step7,botctl512,botctl515");
+        app.note_botctl_features(&a, "final,step7,botctl512,botctl515,botctl516");
         app.note_botctl_features(&old, "final");
-        assert_eq!(app.library_features(), ["altbild", "vor515"]);
+        assert_eq!(app.library_features(), ["altbild", "vor515", "vor516"]);
         // A restart empties the memory; the saved reports are read back.
         lock(&app.botctl_features).clear();
         assert_eq!(
             app.library_features(),
-            ["altbild", "vor515"],
+            ["altbild", "vor515", "vor516"],
             "old image still blocks"
         );
         app.db.delete_bot(&old).unwrap();
@@ -8394,6 +8745,8 @@ mod tests {
             request_id: None,
             refused: Vec::new(),
             acts: Vec::new(),
+            only_answer: false,
+            hook_asked: Default::default(),
         });
         (app, bot, sender)
     }
@@ -8540,6 +8893,7 @@ mod tests {
             request_id: None,
             refused: Vec::new(),
             acts: Vec::new(),
+            only_answer: false,
         }
     }
 
@@ -10003,6 +10357,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn duties_and_the_team_list_follow_creating_renaming_and_deleting() {
+        let app = test_app();
+        let main = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let team_of = |app: &Arc<App>| {
+            let (system, parts) = app.system_prompt(&app.db.bot(&main.id).unwrap(), None, None);
+            let you = parts
+                .iter()
+                .find(|(name, _)| *name == "you")
+                .unwrap()
+                .1
+                .clone();
+            let team = parts
+                .iter()
+                .find(|(name, _)| *name == "team")
+                .unwrap()
+                .1
+                .clone();
+            assert_eq!(
+                system.contains("Zuständigkeit: "),
+                you.contains("Zuständigkeit: ")
+            );
+            (you, team)
+        };
+        assert!(!team_of(&app).0.contains("Zuständigkeit"));
+        let code = app
+            .db
+            .create_bot("Coding", Some("Programmieren"), "claude", None, None, false);
+        let (you, team) = team_of(&app);
+        assert!(
+            you.contains("Du koordinierst") && team.contains("Coding"),
+            "{you} {team}"
+        );
+        app.db
+            .conn()
+            .execute("UPDATE bots SET name = 'Ada' WHERE id = ?1", [&code.id])
+            .unwrap();
+        let team = team_of(&app).1;
+        assert!(team.contains("Ada") && !team.contains("Coding"), "{team}");
+        app.db.delete_bot(&code.id).unwrap();
+        let (you, team) = team_of(&app);
+        assert!(
+            !you.contains("Zuständigkeit") && !team.contains("Ada"),
+            "{you} {team}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_newly_connected_plugin_reaches_a_running_session() {
         let app = test_app();
         let bot = app.db.create_bot("Orbi", None, "codex", None, None, true);
@@ -10143,6 +10544,26 @@ mod tests {
             let order = add(role, None);
             assert!(news(&add("event", app.continuation_card(&order))), "{role}");
         }
+    }
+
+    #[tokio::test]
+    async fn approvals_that_do_not_work_are_said_once_per_version() {
+        let app = test_app();
+        let bot = app.db.create_bot("Kai", None, "codex", None, None, true);
+        let other = app.db.create_bot("Ida", None, "codex", None, None, true);
+        let said = |id: &str| {
+            let all = app.db.messages_page(id, None, 50, None);
+            all.iter()
+                .filter(|m| m.text.contains("Freigaben gerade nicht"))
+                .count()
+        };
+        for (version, count) in [("1.0", 1), ("1.0", 1), ("1.1", 2)] {
+            app.say_unchecked_in(&bot.id, "codex", version);
+            assert_eq!(said(&bot.id), count, "{version}");
+        }
+        assert_eq!(said(&other.id), 0);
+        app.say_unchecked_in(&other.id, "codex", "1.1");
+        assert_eq!(said(&other.id), 1);
     }
 
     #[test]
@@ -10645,7 +11066,7 @@ mod tests {
         app.drop_answered_words(&bot.id, true);
         assert_eq!(app.state()[&bot.id].queue.len(), 1, "{}", words.id);
         // The end of the turn posts the held text as the final answer: now they are answered.
-        app.release_held(&bot.id, 7, chat_run::Release::Post);
+        app.release_held(&bot.id, 7, chat_run::Release::Post, 0);
         app.settle_heard_words(&bot.id, 7);
         assert!(app.state()[&bot.id].queue.is_empty());
         assert_eq!(app.db.text_check_count(&bot.id, 7), 0);

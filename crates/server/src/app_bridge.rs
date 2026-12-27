@@ -42,6 +42,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/mac", Free),
     ("GET", "/events", STREAM),
     ("GET", "/settings", Free),
+    ("GET", "/run-limit", Free),
     (
         "PUT",
         "/settings",
@@ -707,6 +708,7 @@ fn settings_sentence(body: &serde_json::Value, german: bool) -> String {
                 "avatarColor" | "avatarFont" => pick("dein Profilbild", "your profile picture"),
                 "defaultHarness" => pick("Programm für neue Orbis", "Program for new Orbis"),
                 "brain" => pick("Brain-Ordner", "Brain folder"),
+                "maxConcurrentRuns" => pick("Gleichzeitige Orbis", "Orbis at once"),
                 "sidebar" => pick("Seitenleiste", "Sidebar"),
                 "orbiCategories" => pick("Kategorien in der Seitenleiste", "Sidebar categories"),
                 _ => pick("eine weitere", "one more"),
@@ -719,6 +721,11 @@ fn settings_sentence(body: &serde_json::Value, german: bool) -> String {
                 ("replyLength", Some("long")) => Some(pick("Länger", "Longer")),
                 ("theme", Some("light")) => Some(pick("Hell", "Light")),
                 ("theme", Some("dark")) => Some(pick("Dunkel", "Dark")),
+                ("maxConcurrentRuns", _) => Some(
+                    value
+                        .as_u64()
+                        .map_or_else(|| pick("Standard", "Standard"), |n| n.to_string()),
+                ),
                 ("theme" | "reduceMotion", Some("system")) => {
                     Some(pick("wie das System", "system"))
                 }
