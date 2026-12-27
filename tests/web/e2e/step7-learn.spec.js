@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from './helpers/remote.js';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
-import { orbiCall, runAsOrbi } from './helpers/orbi.js';
+import { mainOrbiMode, orbiCall, runAsOrbi } from './helpers/orbi.js';
 import { shot } from './helpers/shots.js';
 import { memoryTest } from './helpers/memory-test.js';
 
@@ -233,7 +233,7 @@ test('onepassword: Verbinden shows the connect card and the form; a missing op i
 
 test('onepassword: Login nutzen asks every time, without Immer erlauben @step7', async ({ request, page }) => {
   // An "always allow" rule for logins must not waive this card. In "Auto" a login on its own website goes through, so "ask first".
-  await request.put('/api/settings', { data: { approvalMode: 'ask' } });
+  await mainOrbiMode(request, 'ask');
   const rule = await (await request.post('/api/approval-rules', { data: { reason: 'geheimnis', mode: 'allow' } })).json();
   const run = runAsOrbi(request, [orbiCall('secrets/browser-login', { name: 'otto.de', url: 'https://www.otto.de/login' }), 'echo END'].join('\n'));
   let approval;
@@ -257,7 +257,7 @@ test('onepassword: Login nutzen asks every time, without Immer erlauben @step7',
   expect(out).not.toContain('geheim-pass-99');
   expect(JSON.stringify(await messages(request))).not.toContain('geheim-pass-99');
   // A site that is not the item's website asks in "Auto" too: the card says so plainly, the item name is in the sentence.
-  await request.put('/api/settings', { data: { approvalMode: 'auto' } });
+  await mainOrbiMode(request, 'auto');
   const odd = runAsOrbi(request, [orbiCall('secrets/browser-login', { name: 'otto.de', url: 'https://otto-de.login-check.example/login' }), 'echo END'].join('\n'));
   await expect(async () => {
     approval = (await cards(request, 'approval')).filter(m => m.card.status === 'pending').at(-1);

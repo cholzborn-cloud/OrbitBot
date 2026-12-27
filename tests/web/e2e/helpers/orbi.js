@@ -38,6 +38,12 @@ export async function runAsOrbi(request, script, done = 'END') {
   return out;
 }
 
+/** The approval mode of the Orbi `runAsOrbi` uses. Other specs may have given it its own, so the setting is not enough. */
+export async function mainOrbiMode(request, approvalMode) {
+  const [bot] = await (await request.get('/api/bots')).json();
+  expect((await request.patch(`/api/bots/${bot.id}`, { data: { approvalMode } })).ok()).toBeTruthy();
+}
+
 /** One run of the primary Orbi inside a group: the user names it there, the script runs in that group turn. */
 export async function runInGroup(request, groupId, script) {
   const [bot] = await (await request.get('/api/bots')).json();

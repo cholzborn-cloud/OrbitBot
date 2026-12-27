@@ -116,7 +116,7 @@ test('a dictation install that fails says so', async ({ page }) => {
   await page.route('**/api/speech/install', route => route.fulfill({ status: 400, json: { error: 'Die Installation hat nicht geklappt (os error 2). Versuch es gleich nochmal.', code: 'bad_request' } }));
   await settings(page, 'workspace');
   await page.locator('[data-action="install-speech"]').click();
-  await expect(page.getByText('Die Installation hat nicht geklappt. Versuch es gleich nochmal.')).toBeVisible();
+  await expect(page.getByText('Die Installation hat nicht geklappt. Versuch es gleich noch einmal.')).toBeVisible();
   await expect(page.getByText('Schau kurz drüber')).toHaveCount(0);
 });
 
