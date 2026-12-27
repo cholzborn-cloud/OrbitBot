@@ -525,24 +525,24 @@ async fn a_file_that_arrives_later_gets_exactly_one_card_at_the_bottom() {
     rig.pass().await;
     assert_eq!(rig.now(&job).state, State::Verified);
     assert!(cards(&rig.app, &bot).is_empty());
-    // The server starts again and the Orbi rests: one card, below the answer, which stays as it was.
-    let again = test_app_in_same(&rig);
-    let _mac = connect(&again, &rig.mac);
+    // The Orbi rests: one card, below the answer, which stays as it was. Every pass reads the job from
+    // the disk, as after a new start.
+    rig.app.end_run_for_test(&bot);
     for _ in 0..3 {
-        run_due(&again).await;
+        rig.pass().await;
     }
-    let shown = cards(&again, &bot);
+    let shown = cards(&rig.app, &bot);
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert_eq!(shown[0].2, ON_MAC);
     assert!(shown[0].0 > answer.id);
-    let kept = again.db.message(answer.id).unwrap();
+    let kept = rig.app.db.message(answer.id).unwrap();
     assert_eq!((kept.text, kept.attachments.len()), (answer.text, 0));
     // Delivered a second time (the job is looked at from the start): still one.
     let mut twice = rig.now(&job);
     twice.carded = false;
     save(&rig.app.cfg.data_dir, &twice).unwrap();
-    run_due(&again).await;
-    assert_eq!(cards(&again, &bot).len(), 1);
+    rig.pass().await;
+    assert_eq!(cards(&rig.app, &bot).len(), 1);
 }
 
 /// The answer came with the card of the file already, its umlaut spelled the other way: no second.

@@ -8537,6 +8537,11 @@ impl App {
         self.state().entry(bot_id.to_owned()).or_default().run = Some(tests::idle_run());
     }
 
+    /// Tests in other modules: the Orbi rests again.
+    pub(crate) fn end_run_for_test(&self, bot_id: &str) {
+        self.state().entry(bot_id.to_owned()).or_default().run = None;
+    }
+
     /// Tests in other modules: this many stops are still ending a computer run.
     pub(crate) fn stopping_for_test(&self, bot_id: &str, stops: usize) {
         self.state().entry(bot_id.to_owned()).or_default().stopping = stops;
