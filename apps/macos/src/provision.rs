@@ -25,7 +25,11 @@ use crate::connection::{CANCELLED, Kind, Settings, app_dir};
 /// Environment variable that turns the app binary into an askpass helper for one SSH call.
 pub const ASKPASS_ENV: &str = "ORBITBOT_ASKPASS_SECRET";
 const SERVICE_USER: &str = "orbitbot";
-const NOT_ROOT: &str = "Melde dich mit dem Benutzer root an.";
+const NOT_ROOT: &str = "Melde dich mit dem Benutzer root an. Lässt dein Server das nicht zu, installiere OrbitBot dort im Terminal, wie in der Anleitung unter „A server without root sign-in“.";
+/// Cloud images (AWS, Oracle) answer a sign-in as root with one sentence and hang up.
+const ROOT_CLOSED: &str = "Dieser Server lässt root nicht hinein. Installiere OrbitBot dort im Terminal, wie in der Anleitung unter „A server without root sign-in“, oder nimm einen Server, der root zulässt.";
+const ROOT_CLOSED_OWN: &str = "Dieser Server lässt root nicht hinein. Trage unter „Erweitert“ den Benutzer ein, mit dem du dich sonst auf dem Server anmeldest.";
+const KEYS_ONLY: &str = "Dieser Server nimmt kein Passwort an, nur SSH-Schlüssel, und keiner von deinem Mac passt. Hinterlege beim Anbieter den Schlüssel deines Macs und lass das Passwort leer. Hat der Schlüssel eine Passphrase oder liegt er in einer eigenen Datei, gib vorher im Programm „Terminal“ „ssh-add“ ein, ein Leerzeichen und den Pfad der Schlüsseldatei.";
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,8 +150,22 @@ fn run(mut command: Command) -> Result<String, String> {
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+        Err(ssh_failure(&output.stdout, &output.stderr))
     }
+}
+
+/// What a failed call says. A server that refuses root says so on stdout, everything else is on stderr.
+fn ssh_failure(stdout: &[u8], stderr: &[u8]) -> String {
+    let said = String::from_utf8_lossy(stdout);
+    if root_closed(&said) {
+        return said.trim().to_string();
+    }
+    String::from_utf8_lossy(stderr).trim().to_string()
+}
+
+/// `Please login as the user "ubuntu" rather than the user "root".`
+fn root_closed(said: &str) -> bool {
+    said.to_lowercase().contains("please login as the user")
 }
 
 /// Keys that "OrbitBot entfernen" left in `~/.ssh` (`keep_key`): a server OrbitBot set up may
@@ -208,8 +226,17 @@ fn authorize(target: &str, request: &Request) -> Result<(), String> {
             }
         }
     }
+    if root_closed(&error) {
+        return Err(match request.kind {
+            Kind::Own => ROOT_CLOSED_OWN,
+            _ => ROOT_CLOSED,
+        }
+        .into());
+    }
     if request.password.is_empty() {
-        return Err(if error.contains("Permission denied") {
+        return Err(if keys_only(&error) {
+            KEYS_ONLY.into()
+        } else if error.contains("Permission denied") {
             "Gib das Root-Passwort deines Servers ein".into()
         } else {
             friendly(&error)
@@ -232,7 +259,7 @@ fn authorize(target: &str, request: &Request) -> Result<(), String> {
         .env(ASKPASS_ENV, &request.password);
     run(with_password).map(|_| ()).map_err(|error| {
         if keys_only(&error) {
-            "Dieser Server nimmt kein Passwort an, nur SSH-Schlüssel. Hinterlege beim Anbieter den Schlüssel deines Macs und lass das Passwort leer.".into()
+            KEYS_ONLY.into()
         } else if error.contains("Permission denied") {
             "Das Passwort stimmt nicht. Du findest oder änderst es auf der Webseite deines Server-Anbieters.".into()
         } else {
@@ -293,7 +320,7 @@ fn friendly(error: &str) -> String {
         // Hetzner and others mail a password that works only once.
         "Dein Server will zuerst ein neues Passwort. Öffne das Programm „Terminal“, gib „ssh root@“ mit der IP-Adresse dahinter ein, melde dich an und lege das neue Passwort fest. Trage es dann hier ein.".into()
     } else if lower.contains("timed out") || lower.contains("no route") {
-        "Der Server antwortet nicht. Prüfe die IP-Adresse und ob der Server läuft.".into()
+        "Der Server antwortet nicht. Prüfe die IP-Adresse, ob der Server läuft und ob die Firewall bei deinem Anbieter den SSH-Port (meist 22) erlaubt.".into()
     } else if lower.contains("connection refused") {
         "Der Server lehnt die Verbindung ab. Prüfe den SSH-Port (meist 22).".into()
     } else if lower.contains("could not resolve") {
@@ -1005,7 +1032,7 @@ mod tests {
         }
         assert!(server_supported(&["x86_64", "debian 12", "0"]).is_err());
         let not_root = server_supported(&["x86_64", "ubuntu 24.04", "1000"]).unwrap_err();
-        assert_eq!(not_root, "Melde dich mit dem Benutzer root an.");
+        assert_eq!(not_root, NOT_ROOT);
         // An update names the way without root as well, in both languages; other errors stay.
         let update = update_error(not_root);
         assert!(update.ends_with("aktualisiere ihn direkt auf dem Server."));
@@ -1025,6 +1052,39 @@ mod tests {
         assert!(
             friendly("Host key verification failed.").starts_with("Der Server hat sich verändert")
         );
+    }
+
+    #[test]
+    fn a_server_that_refuses_root_is_recognised_on_stdout() {
+        let said = b"Please login as the user \"ubuntu\" rather than the user \"root\".\n\n";
+        assert!(root_closed(&ssh_failure(said, b"")));
+        // The first contact also warns on stderr.
+        assert!(root_closed(&ssh_failure(
+            said,
+            b"Warning: Permanently added"
+        )));
+        assert_eq!(
+            ssh_failure(b"half a line", b" Connection refused\n"),
+            "Connection refused"
+        );
+    }
+
+    #[test]
+    fn every_way_out_has_its_english_text() {
+        let english = include_str!("../ui/i18n.js").replace('\\', "");
+        let timed_out = friendly("Operation timed out");
+        for text in [
+            NOT_ROOT,
+            ROOT_CLOSED,
+            ROOT_CLOSED_OWN,
+            KEYS_ONLY,
+            &timed_out,
+        ] {
+            assert!(english.contains(&format!("[/^{text}$/")), "{text}");
+        }
+        // The setup window puts a text with this word under the password field.
+        assert!(KEYS_ONLY.contains("Passwort"));
+        assert!(!ROOT_CLOSED.contains("Passwort") && !NOT_ROOT.contains("Passwort"));
     }
 
     #[test]
