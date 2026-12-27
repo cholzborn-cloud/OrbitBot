@@ -20,15 +20,6 @@ pub const KINDS: [&str; 32] = [
     "rtf", "pdf", "csv", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "mp4", "mov",
     "m4v", "webm", "mkv", "avi", "mp3", "m4a", "wav",
 ];
-/// Kinds the Mac app does not open (its list, ADR 25): a copy of the Orbi's area only, never a card
-/// that points at the Mac.
-const COPY_ONLY: [&str; 3] = ["webm", "mkv", "avi"];
-
-fn copy_only(name: &str) -> bool {
-    let kind = name.rsplit('.').next().unwrap_or_default();
-    COPY_ONLY.contains(&kind.to_ascii_lowercase().as_str())
-}
-
 /// At most so many paths of one turn are looked up.
 const MOST: usize = 10;
 /// Clocks of a file system and of the server are compared with this much room.
@@ -391,8 +382,7 @@ async fn add_named(
             break;
         }
         let name = file_name(&path).to_string();
-        let of_mac = path.starts_with("~/") || path.starts_with("/Users/");
-        let on_mac = if of_mac && !copy_only(&name) {
+        let on_mac = if path.starts_with("~/") || path.starts_with("/Users/") {
             look_on_mac(app, &path)
                 .await
                 .filter(|f| during_mac_use(&app.cfg.mac_socket_dir, f.changed, since))

@@ -285,6 +285,11 @@
 .chat-card:is(.narrow, .row, .status, .hint) { max-width: min(100%, var(--karte-breite)); }
 .chat-card.row { flex-direction: row; align-items: center; gap: var(--karte-gap); }
 .chat-card.row.chat-doc { width: auto; min-width: min(346px, 100%); } /* a file is as wide as its name */
+.chat-doc-line { position: relative; display: flex; width: fit-content; min-width: min(346px, 100%); max-width: 100%; }
+.chat-doc-line > .chat-card.row.chat-doc { flex: 1; min-width: 0; }
+.chat-doc-line > .chat-card.row.chat-doc:not(:last-child) { padding-right: 56px; }
+.chat-doc-save { position: absolute; right: 12px; top: 50%; translate: 0 -50%; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; color: var(--text-sekundaer); }
+.chat-doc-save:hover { background: var(--zustand-hover); color: var(--text-primaer); }
 .chat-card.status { flex-direction: row; align-items: center; gap: var(--karte-gap); }
 .chat-card.short { gap: 4px; }
 /* One tile for every card: the mark of what it is about (a logo, an icon), 32 px with a hairline and no fill. */
@@ -625,6 +630,7 @@ input.chat-subject:not(:focus) { text-overflow: ellipsis; } /* a long subject en
 @media (max-width: 1000px) { #chatFeed { padding-left: 18px; padding-right: 18px; } .chat-composer { padding-left: 18px; padding-right: 18px; } }
 @media (max-width: 760px) {
   #chatFeed { padding: 68px 12px 120px; } .chat-composer { padding: 0 9px 9px; } .chat-entry { max-width: 92%; }
+  .chat-doc-line { width: 100%; }
   .chat-card.row.chat-doc { min-width: 0; width: 100%; } /* the other cards keep --bubble and shrink with max-width: 100%, like every card */
   /* The window bar stays at the top left: the name pill sits right of it instead of centred under it, and keeps room for the menu button. */
   .chat-top .identity { left: calc(var(--fensterleiste-x) + var(--fensterleiste-breite) + 8px); transform: none; max-width: calc(100% - var(--fensterleiste-x) - var(--fensterleiste-breite) - 64px); }

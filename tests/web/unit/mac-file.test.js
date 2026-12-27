@@ -14,10 +14,10 @@ describe('files on the Mac', () => {
     expect(fileOfPath('/home/orbi/workspace/bericht.pdf', [copy])).toBe(copy);
     expect(fileOfPath('/Users/a/bericht.pdf', [copy])).toBeNull();
   });
-  test('a chip the message shows as a card goes, in a sentence it becomes its name', () => {
+  test('a line that is only the chip of a card goes, a chip in a sentence stays', () => {
     const link = `[Handout](datei:${onMac.macPath})`;
     expect(withoutCardChips(`Fertig.\n\n- ${link}.\n\nBis dann.`, [onMac])).toBe('Fertig.\n\nBis dann.');
-    expect(withoutCardChips(`Ich habe ${link} gebaut und \`bericht.pdf\` geprüft.`, [onMac, copy])).toBe('Ich habe Handout gebaut und bericht.pdf geprüft.');
+    expect(withoutCardChips(`Ich habe ${link} gebaut und \`bericht.pdf\` geprüft.`, [onMac, copy])).toBe(`Ich habe ${link} gebaut und \`bericht.pdf\` geprüft.`);
     expect(withoutCardChips('```\nbericht.pdf\n```', [copy])).toBe('```\nbericht.pdf\n```');
     expect(withoutCardChips(link, [])).toBe(link);
   });

@@ -26,10 +26,10 @@ pub const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Kinds "Open with" offers apps for (a positive list, ADR 25): office and iWork, PDF, pictures, audio and video, plain
 /// text. Everything else (scripts of any language, apps, installers, disk images, shortcuts, profiles, HTML and SVG ...)
 /// only gets "show in Finder": an app macOS lists for it (a script launcher, an interpreter) would run it.
-const OPENABLE: [&str; 40] = [
+const OPENABLE: [&str; 43] = [
     "docx", "doc", "xlsx", "xls", "pptx", "ppt", "pages", "numbers", "key", "rtf", "odt", "ods",
     "odp", "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp",
-    "avif", "mp4", "mov", "m4v", "mp3", "m4a", "wav", "aac", "flac", "aiff", "txt", "md",
+    "avif", "mp4", "mov", "m4v", "webm", "mkv", "avi", "mp3", "m4a", "wav", "aac", "flac", "aiff", "txt", "md",
     "markdown", "csv", "tsv", "json",
 ];
 /// Documents for which the files grid can request a Quick Look thumbnail.
@@ -1032,6 +1032,13 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::thread;
+
+    #[test]
+    fn every_video_kind_of_a_card_opens() {
+        for name in ["a.mp4", "a.mov", "a.m4v", "a.webm", "a.MKV", "a.avi"] {
+            assert!(!blocked(name) && opens_in_place(name), "{name}");
+        }
+    }
 
     #[test]
     fn an_original_is_opened_only_as_a_plain_document_inside_the_home() {

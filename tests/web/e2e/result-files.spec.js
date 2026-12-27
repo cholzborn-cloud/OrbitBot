@@ -18,6 +18,8 @@ test.beforeAll(async ({ request }, info) => {
   await request.put('/api/settings', { data: { setupDone: true, language: 'de' } });
   [bot] = await (await request.get('/api/bots')).json();
   await request.delete(`/api/bots/${bot.id}/messages`);
+  // Other specs share this server: their files must not stand under Files here.
+  for (const file of await (await request.get(`/api/bots/${bot.id}/attachments`)).json()) await request.delete(`/api/attachments/${file.id}`);
   // Short paths: a socket path holds about 100 bytes, and the home must not lie in a hidden folder.
   home = execFileSync('/bin/realpath', [tmpdir()]).toString().trim() + `/ob-mac-${info.project.name}-${process.pid}`;
   mkdirSync(join(home, FOLDER), { recursive: true });
@@ -83,6 +85,9 @@ test('a new file on the Mac and one of the Orbi become cards and stand under Fil
     const card = page.locator('#chatColumn a.chat-card', { hasText: NAME });
     await expect(card).toHaveCount(1);
     await expect(card).toContainText('auf deinem Mac');
+    // A copy saves from its card; a file that only lies on the Mac has nothing to save.
+    await expect(page.locator('#chatColumn a.chat-doc-save')).toHaveCount(1);
+    await expect(page.locator('#chatColumn a.chat-doc-save')).toHaveAttribute('download', 'zahlen.csv');
     // The chip of the card is gone; a file that is only mentioned stays a chip.
     await expect(page.locator('#chatColumn [data-slot="markdown-path"]', { hasText: 'Handyverbot' })).toHaveCount(0);
     await expect(page.locator('#chatColumn [data-slot="markdown-path"]', { hasText: 'alt.pdf' })).toHaveCount(1);
@@ -91,6 +96,9 @@ test('a new file on the Mac and one of the Orbi become cards and stand under Fil
     if (process.env.SHOTS_DIR) await page.screenshot({ path: join(process.env.SHOTS_DIR, `browser-${theme}.png`) });
   }
   expect(loaded).toEqual([]);
+  const saved = page.waitForEvent('download');
+  await page.locator('#chatColumn a.chat-doc-save').click();
+  expect((await saved).suggestedFilename()).toBe('zahlen.csv');
 
   // In the Mac app the same card opens the original: only the id goes to the app.
   await page.addInitScript(() => {

@@ -346,3 +346,16 @@ fn the_prompt_sends_every_ordered_file_and_no_drafts() {
     assert!(core.contains("Zwischenstände und Arbeitsdateien nicht."));
     assert!(!core.contains("Dateien schickst du nur auf Wunsch"));
 }
+
+#[tokio::test]
+async fn webm_mkv_and_avi_on_the_mac_become_cards() {
+    let s = setup();
+    for name in ["a.webm", "b.mkv", "c.avi"] {
+        let turn = s.turn(
+            |s| std::fs::write(s.docs.join(name), name).unwrap(),
+            &format!("`~/Documents/Schule/Aktuell /26:27/{name}`"),
+        );
+        let cards = s.sweep(turn).await;
+        assert!(cards.len() == 1 && cards[0].only_on_mac, "{name}");
+    }
+}

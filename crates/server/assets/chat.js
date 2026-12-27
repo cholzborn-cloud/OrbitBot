@@ -885,7 +885,7 @@ document.addEventListener('error', event => {
 }, true); // an image's error does not bubble
 // A picture or video that did not load (the connection was gone) is asked for again with the next draw of the chat.
 document.addEventListener('error', event => { const el = event.composedPath().find(node => node.parentElement?.closest?.('#chatColumn')); if (el) redrawRow(el); }, true);
-function attachmentHtml(file) {
+function attachmentHtml(file, own) {
   const url = `/api/attachments/${encodeURIComponent(file.id)}`, type = file.mediaType, name = esc(file.name), id = esc(file.id);
   // A folder is one card without a link, a preview or a download (ADR 27).
   if (type === FOLDER_TYPE) return `<div class="chat-card row chat-doc" role="group" aria-label="${name}"><span class="chat-doc-preview"><span class="chat-doc-page">${svg('folder', 20)}</span></span><span class="chat-texts"><b>${name}</b><small>${esc(folderMeta(file.files ?? 0, file.size))}</small></span></div>`;
@@ -897,7 +897,9 @@ function attachmentHtml(file) {
   if (type.startsWith('video/') || type.startsWith('audio/')) return playerHtml(id, url, name, type.startsWith('video/'));
   // Documents are a card with a small preview: the first lines of a text file, a page for a PDF.
   // Every document opens the preview window; the link (download) is what stays without script.
-  const card = (preview, kind) => `<a class="chat-card row chat-doc" href="${url}" data-preview="${id}" download="${name}"><span class="chat-doc-preview">${preview}</span><span class="chat-texts"><b>${name}</b><small>${kind} · ${fileSizeLabel(file.size)}</small></span></a>`;
+  // A file of an Orbi can be saved from its card, without the preview (in the Mac app: into Downloads).
+  const save = own === true ? '' : `<a class="chat-doc-save" href="${url}" download="${name}" aria-label="${name} · ${t('Auf den Mac laden', 'Download to Mac')}" title="${t('Auf den Mac laden', 'Download to Mac')}">${svg('cloudDownload', 16)}</a>`;
+  const card = (preview, kind) => `<span class="chat-doc-line"><a class="chat-card row chat-doc" href="${url}" data-preview="${id}" download="${name}"><span class="chat-doc-preview">${preview}</span><span class="chat-texts"><b>${name}</b><small>${kind} · ${fileSizeLabel(file.size)}</small></span></a>${save}</span>`;
   const ext = (file.name.includes('.') ? file.name.split('.').pop() : '').toLowerCase(), label = ext.toUpperCase().slice(0, 5);
   if (type.startsWith('image/')) return card(`<span class="chat-doc-page">${svg('image', 20)}</span>`, label || t('Bild', 'Picture'));
   if (TEXT_TYPES.test(type)) return card(`<pre data-snippet="${id}">${esc(snippets.get(String(file.id)) ?? '')}</pre>`, label || t('Text', 'Text'));
