@@ -1841,7 +1841,7 @@ mod tests {
         };
         let order = "schick die Mail an X und lösch ~/Downloads/x.dmg";
         let routine = app.db.add_routine(&other.id, "R", order, patch).unwrap();
-        let rm = crate::approvals::classify_mac_run("rm ~/Downloads/x.dmg");
+        let rm = crate::approvals::classify_mac_run("npm publish");
         let Risk::Ask { reason, .. } = &rm else {
             panic!("rm asks")
         };

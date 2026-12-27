@@ -9,6 +9,7 @@ use crate::runner::App;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
 
@@ -178,6 +179,77 @@ pub(crate) fn auto_verdict(risk: &Risk) -> Auto {
     }
 }
 
+/// When an Orbi last read something private, by its id (milliseconds).
+static PRIVATE_READ: LazyLock<Mutex<HashMap<String, i64>>> = LazyLock::new(Default::default);
+
+impl App {
+    /// Remembers that this request read private data, also when that asked nobody.
+    pub(crate) fn note_private(&self, bot_id: &str, risk: &Risk) {
+        if crate::approvals::risk_reasons(risk).contains(&RiskReason::Private) {
+            crate::runner::lock(&PRIVATE_READ).insert(bot_id.to_string(), crate::db::now());
+        }
+    }
+
+    /// `risk` of `command`, or a card for sending: after private data was read since the user's
+    /// last message, a computer or person the user did not name is one to look at. What goes
+    /// along in plain words (`curl -d …`) would else ask nobody.
+    pub(crate) fn after_private(&self, bot_id: &str, command: &str, risk: Risk) -> Risk {
+        let Some(read) = crate::runner::lock(&PRIVATE_READ).get(bot_id).copied() else {
+            return risk;
+        };
+        let asked = self.db.last_message(bot_id, "user");
+        let said = asked
+            .as_ref()
+            .map_or("", |m| m.text.as_str())
+            .to_lowercase();
+        if asked.as_ref().is_some_and(|m| m.created_at > read)
+            || crate::approvals::sends_logins(&risk)
+            || crate::approvals::risk_reasons(&risk).contains(&RiskReason::Message)
+        {
+            return risk;
+        }
+        let unknown: Vec<String> = crate::approvals::sends_to(command)
+            .into_iter()
+            .filter(|to| !said.contains(&to.to_lowercase()))
+            .collect();
+        if unknown.is_empty() {
+            return risk;
+        }
+        let to = self.on_card(&unknown.join(", "));
+        crate::approvals::merge([
+            risk,
+            Risk::Ask {
+                reason: RiskReason::Message,
+                kind: "after_private".into(),
+                text: format!("Schickt nach dem Lesen privater Daten etwas an {to}"),
+                detail: Some(self.on_card(command)),
+            },
+        ])
+    }
+}
+
+/// The verdict for a run that data from outside started (`outside.rs`), in "Auto" and in "Alles
+/// erlauben": `auto_verdict`, and on top of it what gets out of the Mac sandbox, replaces a file
+/// or sends is a card, and what would go ahead unasked is looked at by the reviewer.
+pub(crate) fn outside_verdict(risk: &Risk) -> Auto {
+    let verdict = auto_verdict(risk);
+    let Risk::Ask { kind, .. } = risk else {
+        return Auto::Free;
+    };
+    let sends = crate::approvals::sends_logins(risk)
+        || crate::approvals::risk_reasons(risk).contains(&RiskReason::Message);
+    match verdict {
+        _ if sends
+            || crate::approvals::leaves_sandbox(risk)
+            || kind.starts_with("mac_overwrite:") =>
+        {
+            Auto::Card
+        }
+        Auto::Card => Auto::Card,
+        Auto::Free | Auto::Review => Auto::Review,
+    }
+}
+
 /// `text` cut in the middle to about `limit` characters, saying how much is missing: the end
 /// of a command or a message must not hide behind filler.
 fn clip_middle(text: &str, limit: usize) -> String {
@@ -336,10 +408,18 @@ impl App {
         if bot.approval_mode == ApprovalMode::Ask || self.must_ask(bot_id, risk) {
             return false;
         }
-        let allowed = match bot.approval_mode {
-            ApprovalMode::Ask => false,
-            ApprovalMode::All => true,
-            ApprovalMode::Auto => match auto_verdict(risk) {
+        let mut verdict = match bot.approval_mode {
+            ApprovalMode::Auto => Some(auto_verdict(risk)),
+            _ => None,
+        };
+        // A mail, a webhook or a check script may carry instructions: "Alles erlauben" is the
+        // user's yes to their own runs only.
+        if self.outside_run(bot_id) {
+            verdict = Some(outside_verdict(risk));
+        }
+        let allowed = match verdict {
+            None => true,
+            Some(verdict) => match verdict {
                 Auto::Card => false,
                 Auto::Free => !self.just_denied(&bot, risk),
                 // The review takes seconds: what the user changed meanwhile counts.

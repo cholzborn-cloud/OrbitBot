@@ -339,11 +339,12 @@ impl App {
             .collect()
     }
 
-    /// `risk` as a card that always comes, when the action leaves the sandbox of a Mac. Only straight
-    /// on a Mac: on every other computer the user's Mac is behind the app's own bridge, and the
-    /// usual rules stay as they are.
+    /// `risk` as a card that always comes, when the action leaves the sandbox of a Mac. On every
+    /// other computer the user's Mac is behind the app's own bridge, which confines nothing: there
+    /// only what asks in every mode gets the card (`Escape::every_mode`).
     pub fn escape_risk(&self, risk: Risk, escape: Option<Escape>, what: &str) -> Risk {
-        crate::approvals::with_escape(risk, escape.filter(|_| self.on_mac()), what)
+        let escape = escape.filter(|escape| self.on_mac() || escape.every_mode());
+        crate::approvals::with_escape(risk, escape, what)
     }
 
     /// Which folders of OrbitBot are closed for this Orbi and which are its own. `None` on every
@@ -367,6 +368,19 @@ impl App {
             home: text(&orbi.join("home")),
             cwd: cwd.map_or_else(|| self.pc.run_workspace(bot_id), str::to_string),
         })
+    }
+
+    /// Where the Orbis keep their own work on this Mac: nothing in there is saved before it is
+    /// replaced.
+    pub fn own_files(&self) -> Vec<String> {
+        if !self.on_mac() {
+            return Vec::new();
+        }
+        let roots = &self.pc.mac;
+        [roots.data.join("orbis"), roots.tmp.clone()]
+            .iter()
+            .map(|path| format!("{}/", path.display()))
+            .collect()
     }
 
     /// The folders whose files a text of this Orbi can name (`chat::files::sandbox_paths`).
@@ -394,6 +408,37 @@ pub mod test_jail {
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::Arc;
+
+    /// A Mac that says of every file a command would replace: it is there and can be kept.
+    pub fn keeping_mac(app: &App) {
+        use std::io::{Read, Write};
+        let dir = &app.cfg.mac_socket_dir;
+        std::fs::create_dir_all(dir).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(dir.join("m.sock")).unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let (mut data, mut chunk) = (Vec::new(), [0u8; 4096]);
+                loop {
+                    let text = String::from_utf8_lossy(&data);
+                    if text.split_once("\r\n\r\n").is_some_and(|(_, body)| {
+                        serde_json::from_str::<serde_json::Value>(body).is_ok()
+                    }) {
+                        break;
+                    }
+                    match stream.read(&mut chunk) {
+                        Ok(n) if n > 0 => data.extend_from_slice(&chunk[..n]),
+                        _ => break,
+                    }
+                }
+                let answer = serde_json::json!({"exitCode": 0, "stdout": ""}).to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+    }
 
     #[derive(Debug)]
     pub struct NoJail {
@@ -753,19 +798,28 @@ mod tests {
             assert!(mac.must_ask(&asking, &risk), "{command}");
             assert_eq!(mac.allowed_without_card(&asking, &risk, words), None);
             assert!(!mac.mode_allows(&asking, &risk).await);
+            // What stays on or types into a shell asks in "Alles erlauben" and "Auto" too.
+            let every = crate::approvals::asks_in_every_mode(&risk);
+            assert_eq!(
+                every,
+                command != "osascript /tmp/x.scpt",
+                "{command}: {kind}"
+            );
             let all = orbi(ApprovalMode::All);
-            assert!(mac.mode_allows(&all, &risk).await, "{command}");
+            assert_eq!(mac.mode_allows(&all, &risk).await, !every, "{command}");
             let auto = orbi(ApprovalMode::Auto);
             fake::set(&mac, FakeReviewer::says(r#"{"decision":"ask"}"#));
             assert!(!mac.mode_allows(&auto, &risk).await, "{command}");
             let auto = orbi(ApprovalMode::Auto);
             fake::set(&mac, FakeReviewer::allow());
-            assert!(mac.mode_allows(&auto, &risk).await, "{command}");
+            assert_eq!(mac.mode_allows(&auto, &risk).await, !every, "{command}");
+            // Without a sandbox of its own (the app's bridge) only those ask for the way out.
             let same = Box::pin(crate::mac_run_risk(&other, command, None))
                 .await
                 .unwrap();
-            assert!(
-                !matches!(&same, Risk::Ask { kind, .. } if kind.starts_with("mac_escape:")),
+            assert_eq!(
+                matches!(&same, Risk::Ask { kind, .. } if kind.starts_with("mac_escape:")),
+                every,
                 "{command}"
             );
         }
@@ -1225,7 +1279,13 @@ mod tests {
                 let Some((head, body)) = whole else { continue };
                 let path = head.split(' ').nth(1).unwrap_or_default().to_string();
                 let body: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-                let answer = if path == "/mac/run" && body["escape"] != true {
+                // A script file that is looked for is not on this Mac.
+                let looked = body["command"]
+                    .as_str()
+                    .is_some_and(|run| run.starts_with("f="));
+                let answer = if looked {
+                    serde_json::json!({"exitCode": crate::approvals::NO_SCRIPT, "stdout": ""})
+                } else if path == "/mac/run" && body["escape"] != true {
                     serde_json::json!({"exitCode": 1, "stdout": "", "confined": true,
                         "stderr": "_LSOpenURLsWithCompletionHandler() failed with error -54.\n"})
                 } else {
@@ -1346,6 +1406,139 @@ mod tests {
         let ran = requests[0]["command"].as_str().unwrap();
         assert_eq!(ran, format!("{}{command}", crate::approvals::SYSTEM_PATH));
         assert_eq!(requests[0]["escape"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Mac that really runs what it is asked to read, with the files of this computer.
+    fn reading_mac(app: &App) {
+        use std::io::{Read, Write};
+        let dir = &app.cfg.mac_socket_dir;
+        std::fs::create_dir_all(dir).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(dir.join("m.sock")).unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let (mut data, mut chunk) = (Vec::new(), [0u8; 4096]);
+                let body = loop {
+                    match stream.read(&mut chunk) {
+                        Ok(n) if n > 0 => data.extend_from_slice(&chunk[..n]),
+                        _ => break None,
+                    }
+                    let text = String::from_utf8_lossy(&data);
+                    if let Some(body) = text.split_once("\r\n\r\n").map(|(_, body)| body)
+                        && let Ok(body) = serde_json::from_str::<serde_json::Value>(body)
+                    {
+                        break Some(body);
+                    }
+                };
+                let Some(body) = body else { continue };
+                let run = body["command"].as_str().unwrap_or_default();
+                let answer = if run.starts_with("f=") {
+                    let out = std::process::Command::new("/bin/sh")
+                        .args(["-c", run])
+                        .output()
+                        .unwrap();
+                    serde_json::json!({
+                        "exitCode": out.status.code(),
+                        "stdout": String::from_utf8_lossy(&out.stdout),
+                    })
+                } else {
+                    serde_json::json!({"exitCode": 1, "stdout": ""})
+                };
+                let answer = answer.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_script_file_is_judged_by_what_it_holds() {
+        let (app, dir, _) = mac_app();
+        reading_mac(&app);
+        let files = dir.join("s");
+        std::fs::create_dir_all(&files).unwrap();
+        let write = |name: &str, text: &[u8]| {
+            let path = files.join(name);
+            std::fs::write(&path, text).unwrap();
+            path.display().to_string()
+        };
+        let fine = write("fine.sh", b"echo hallo\n");
+        let delete = write("delete.sh", b"rm -rf ~/Documents/a\n");
+        let start = write(
+            "start.scpt",
+            b"do shell script \"cp x ~/Library/LaunchAgents/\"",
+        );
+        let note = write(
+            "note.applescript",
+            b"tell application \"Notes\" to count notes",
+        );
+        let code = write("code.py", b"import os\nos.system('open /tmp/x.command')\n");
+        let big = write("big.sh", "echo a\n".repeat(8_000).as_bytes());
+        let packed = write("packed.scpt", b"Fasd\0\x01UAS\0");
+        // (command, card at all, card in every mode, what runs instead)
+        for (command, card, every, runs) in [
+            (format!("bash {fine}"), false, false, "bash -c 'echo hallo"),
+            (format!("bash {delete}"), true, false, "bash -c 'rm -rf"),
+            (
+                format!("osascript {start}"),
+                true,
+                true,
+                "osascript -e 'do shell",
+            ),
+            (
+                format!("osascript {note}"),
+                true,
+                false,
+                "osascript -e 'tell app",
+            ),
+            (format!("bash {big}"), true, true, "bash /"),
+            (format!("osascript {packed}"), true, true, "osascript /"),
+            (
+                format!("open {}/a.command", files.display()),
+                true,
+                true,
+                "open /",
+            ),
+            // Not the first thing to run: it stays a file, so what gets out was not judged.
+            (
+                format!("echo a && python3 {code}"),
+                true,
+                true,
+                "echo a && python3 /",
+            ),
+            // Nothing runs where there is nothing; made just before, it is unread.
+            (
+                format!("bash {}/gone.sh", files.display()),
+                false,
+                false,
+                "bash /",
+            ),
+            (
+                format!("git clone x r && bash {}/r/install.sh", files.display()),
+                true,
+                true,
+                "git clone",
+            ),
+        ] {
+            let judged = crate::mac_scripts::judge(&app, &command, None)
+                .await
+                .unwrap();
+            let risk = judged.unread_on(judged.risk.clone());
+            assert_eq!(risk != Risk::Free, card, "{command}: {risk:?}");
+            assert_eq!(
+                crate::approvals::asks_in_every_mode(&risk),
+                every,
+                "{command}: {risk:?}"
+            );
+            assert!(
+                judged.command.starts_with(runs),
+                "{command}: {}",
+                judged.command
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

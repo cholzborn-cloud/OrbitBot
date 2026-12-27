@@ -57,8 +57,12 @@ The pictures above come from one session. The examples below show the interface 
 - **Work without you.** Routines run on a schedule, from a webhook or when a mail arrives.
 - **Remember.** Every Orbi keeps notes about you and its work. You can read and edit them.
 - **Use your Mac.** While the Mac app is open, they can run commands and use files there. Seeing the screen and clicking
-  need a permission from macOS. You can pause all of it in the menu, and a log notes every access: when and what kind, not
-  the content.
+  need a permission from macOS. Calendar, Mail or Notes you connect under **Settings → Plugins → Mac**. The switch
+  **Orbis may use this Mac** under **Settings → General** pauses all of it, and a log on the Mac notes every access: when
+  and what kind, not the content.
+- **Know what the others did.** Ask any Orbi about an order or a result of another one. It searches and shows it.
+- **Dictate.** Speech becomes text on your server or, in the Mac app, on the Mac itself.
+- **Stay sorted.** Right-click an Orbi to put it into a category in the sidebar.
 
 ## Routines that only speak up when it matters
 
@@ -72,10 +76,11 @@ Write any of these to an Orbi. It sets things up in the chat.
 - **Hand the result on.** "Every Monday, look for offers and pass the result to Bea to check them." Up to three
   Orbis, one after the other.
 - **Follow-ups.** "Remind me on Friday if the landlord has not answered." With **Proactive** switched on, your main
-  Orbi also speaks up by itself when something is open or coming up: between 8:00 and 21:00, four times a day at
-  most. It only looks and asks then.
+  Orbi also speaks up by itself when something is open or coming up, and about half an hour before an appointment that stands on a calendar card in its chat:
+  between 8:00 and 21:00, ten times a day at most plus four for appointments. It only looks and asks then.
 - **A tidier memory.** At night OrbitBot removes a line that stands twice in a row and finished steps from the work log.
-  Under **Settings → Knowledge → Removed** you can bring them back for 30 days, or switch the tidying off.
+  Under **Settings → Knowledge → Removed** you can bring them back for 30 days. The tidying goes off with **Proactive**
+  under **Settings → General**.
 
 ## Approvals
 

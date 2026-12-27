@@ -1288,7 +1288,7 @@ function modeSections() {
   const line = {
     ask: t('Deine Orbis fragen vor jedem riskanten Schritt.', 'Your Orbis ask before every risky step.'),
     auto: t('Deine Orbis prüfen selbst und fragen nur, wenn es heikel ist. Geld fragt immer.', 'Your Orbis check for themselves and ask only when it is delicate. Money always asks.'),
-    all: t('Deine Orbis fragen nur bei Geld und deinen Ausnahmen. Auch Logins auf unbekannten Websites laufen ohne Frage.', 'Your Orbis ask only about money and your exceptions. Logins on unknown websites go ahead without a question too.'),
+    all: t('Deine Orbis fragen nur bei Geld, deinen Ausnahmen, Logins auf fremden Websites und wenn etwas auf deinem Mac bleibend läuft oder nicht prüfbar ist. Was eine Mail oder ein Webhook anstößt, wird genauer geprüft.', 'Your Orbis ask only about money, your exceptions, logins on other websites, and when something would keep running on your Mac or cannot be checked. What a mail or a webhook starts is checked more closely.'),
   }[standard.id];
   const modes = APPROVAL_MODES.map(mode => [mode.id, mode.label]);
   const all = bots(), mine = all.filter(bot => ownsMode(bot) || ownPicked.has(bot.id)), others = all.filter(bot => !mine.includes(bot));

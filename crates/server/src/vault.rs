@@ -148,6 +148,7 @@ impl Vault {
                 }
             }
         }
+        hits.extend(card_codes(text));
         if hits.is_empty() {
             return text.to_string();
         }
@@ -776,28 +777,12 @@ impl crate::runner::App {
         driver: &dyn Driver,
         entry: &VaultEntry,
         (username, password): (&str, &str),
-        (saved, mut sites): (&str, String),
+        (saved, sites): (&str, String),
         url: &str,
     ) -> Result<Login, String> {
         browser_form::open(driver, url)?;
-        // The saved page may send the browser to a sign-on host by redirects of this one
-        // navigation (checked right after `open`, before anything else happens): that host is
-        // this entry's single sign-on site, over https only. Only when the opened address is
-        // exactly the saved one: another path on the same site, named by the Orbi, can be an open
-        // redirect. Any other way to another host is Foreign.
-        let saved_page = reqwest::Url::parse(saved).is_ok_and(|page| page.as_str() == url);
-        if saved_page
-            && let Some(current) = browser_form::current_origin(driver)
-            && current.starts_with("https://")
-            && matches!(
-                login_url(saved, &sites, Some(&current)),
-                Ok(LoginSite::Foreign { .. })
-            )
-        {
-            self.vault.add_site(&self.db, &entry.id, &current)?;
-            sites.push('\n');
-            sites.push_str(&current);
-        }
+        // A redirect to another host, also the saved page's own to its sign-on service, is
+        // `Foreign` like any other: the user sees the card, "Immer erlauben" keeps the host.
         let end = browser_form::login(
             driver,
             &Credentials {
@@ -1377,6 +1362,110 @@ fn decode_base32(text: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Where `text` prints a card's security code. Three digits alone say nothing (a price, a room),
+/// so only next to a card: behind its label, or behind a card number and its expiry date.
+fn card_codes(text: &str) -> Vec<(usize, usize)> {
+    const LABELS: [&str; 8] = [
+        "cvc",
+        "cvv",
+        "cv2",
+        "csc",
+        "prüfziffer",
+        "prüfnummer",
+        "sicherheitscode",
+        "security code",
+    ];
+    // Words that may stand between the label and the code.
+    const BETWEEN: [&str; 7] = ["ist", "is", "lautet", "code", "nummer", "number", "value"];
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    // The digit group at `from`, and its end.
+    let digits = |from: usize| {
+        let len = bytes[from..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        (len, from + len)
+    };
+    let mut out = Vec::new();
+    let mut code_at = |from: usize| {
+        let (len, end) = digits(from);
+        let goes_on = bytes.get(end).is_some_and(|b| b.is_ascii_alphanumeric());
+        if (3..=4).contains(&len) && !goes_on {
+            out.push((from, end));
+        }
+    };
+    for label in LABELS {
+        for (start, _) in lower.match_indices(label) {
+            let mut at = start + label.len();
+            if label.len() == 3 && bytes.get(at) == Some(&b'2') {
+                at += 1;
+            }
+            let limit = at + 20;
+            while at < bytes.len() && at <= limit && !bytes[at].is_ascii_digit() {
+                if bytes[at].is_ascii_alphabetic() {
+                    let word = bytes[at..]
+                        .iter()
+                        .take_while(|b| b.is_ascii_alphabetic())
+                        .count();
+                    if !BETWEEN.contains(&&lower[at..at + word]) {
+                        break;
+                    }
+                    at += word;
+                } else if bytes[at].is_ascii() {
+                    at += 1;
+                } else {
+                    break;
+                }
+            }
+            if bytes.get(at).is_some_and(u8::is_ascii_digit) && at <= limit + 8 {
+                code_at(at);
+            }
+        }
+    }
+    // "4242 4242 4242 4242 12/30 123": the digit groups of each line, with where they stand.
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at].is_ascii_digit() {
+            let (_, end) = digits(at);
+            groups.push((at, end));
+            at = end;
+        } else {
+            at += 1;
+        }
+    }
+    let joined = |a: (usize, usize), b: (usize, usize), by: &str| {
+        bytes[a.1..b.0].iter().all(|c| by.as_bytes().contains(c)) && b.0 - a.1 <= 3
+    };
+    for i in 0..groups.len() {
+        let len = |g: (usize, usize)| g.1 - g.0;
+        // The number, in one piece or in blocks.
+        let mut last = i;
+        let mut count = len(groups[i]);
+        while count < 19 && last + 1 < groups.len() && joined(groups[last], groups[last + 1], " -")
+        {
+            last += 1;
+            count += len(groups[last]);
+        }
+        let [Some(&month), Some(&year), Some(&code)] =
+            [1, 2, 3].map(|step| groups.get(last + step))
+        else {
+            continue;
+        };
+        if (13..=19).contains(&count)
+            && len(month) == 2
+            && matches!(len(year), 2 | 4)
+            && joined(groups[last], month, " ,;|\t")
+            && joined(month, year, " /|,;-")
+            && joined(year, code, " ,;|\t")
+        {
+            code_at(code.0);
+        }
+    }
+    out
+}
+
 /// The values of one vault entry that must never appear in text. Every value of a login, key, card
 /// or note. An address and its contact data are visible (ADR 31 D4): the Orbi types them into the shop.
 fn collect_entry_values(kind: &str, value: &Value, output: &mut Vec<String>) {
@@ -1798,6 +1887,36 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_security_code_is_covered_only_next_to_a_card() {
+        for (text, shown) in [
+            ("CVC: 123", "CVC: ••••••"),
+            ("cvv2 = 9876", "cvv2 = ••••••"),
+            (r#"{"cvc":"123"}"#, r#"{"cvc":"••••••"}"#),
+            (
+                r#"<input name="cvc" value="123">"#,
+                r#"<input name="cvc" value="••••••">"#,
+            ),
+            ("Die Prüfziffer ist 321.", "Die Prüfziffer ist ••••••."),
+            (
+                "4242 4242 4242 4242, 12/30, 123",
+                "4242 4242 4242 4242, 12/30, ••••••",
+            ),
+            // Ordinary numbers stay.
+            ("Das kostet 123 € seit 2026.", ""),
+            ("Raum 123, Beginn 14:30", ""),
+            ("Fragen zum CVC? Ruf 0800 an.", ""),
+            ("Die Karte 4242 4242 4242 4242: 100 € Limit", ""),
+        ] {
+            let shown = if shown.is_empty() { text } else { shown };
+            let mut covered = text.to_string();
+            for (start, end) in card_codes(text).into_iter().rev() {
+                covered.replace_range(start..end, "••••••");
+            }
+            assert_eq!(covered, shown, "{text}");
+        }
+    }
 
     /// Directly on a Mac nobody can take over the Orbi's browser: no answer may promise it.
     #[test]
@@ -2522,45 +2641,39 @@ mod tests {
         let (own, evil) = ("https://schule.example/x", "https://boese.example/login");
         let foreign = "https://boese.example".to_string();
         assert_eq!(
-            login(vec![user(own), user(own), pass(own), home(own)], None),
+            login(vec![user(own), pass(own), home(own)], None),
             ("done".into(), true, true)
         );
         // The page moves on after the user name: that is no redirect of the navigation.
         assert_eq!(
-            login(vec![user(own), user(own), pass(evil)], None),
+            login(vec![user(own), pass(evil)], None),
             (foreign.clone(), true, false)
         );
         assert_eq!(
-            login(vec![user(own), user(evil)], None),
+            login(vec![user(evil)], None),
             (foreign.clone(), false, false)
         );
         // The site the user allowed once is fine, any other one is not.
         assert_eq!(
-            login(
-                vec![user(own), user(own), pass(evil), home(evil)],
-                Some(&foreign)
-            ),
+            login(vec![user(own), pass(evil), home(evil)], Some(&foreign)),
             ("done".into(), true, true)
         );
         assert_eq!(
             login(
-                vec![user(own), user(own), pass("https://dritte.example/")],
+                vec![user(own), pass("https://dritte.example/")],
                 Some(&foreign)
             ),
             ("https://dritte.example".into(), true, false)
         );
-        // Redirects of the saved page's own navigation lead to the entry's sign-on host: it is
-        // filled and remembered (https only; a plain http host stays foreign).
+        // A redirect of the saved page's own navigation to a sign-on host is a card too, and
+        // nothing is remembered until the user says so.
         let sso = "https://auth.schule.example/login";
         assert_eq!(
-            login(vec![user(sso), user(sso), pass(sso), home(own)], None),
-            ("done".into(), true, true)
+            login(vec![user(sso), pass(sso)], None),
+            ("https://auth.schule.example".into(), false, false)
         );
         let entry = app.db.vault_entry_by_name("schule").unwrap();
-        assert_eq!(
-            app.vault.values(&entry).unwrap()["sites"],
-            "https://auth.schule.example"
-        );
+        assert!(app.vault.values(&entry).unwrap()["sites"].is_null());
         // An address the Orbi names on the saved site that redirects elsewhere is foreign, and
         // the entry learns nothing from it: the saved site can have an open redirect.
         let open_redirect = "https://schule.example/out?to=https://boese.example";
@@ -2578,10 +2691,7 @@ mod tests {
             "{result:?}"
         );
         assert!(!script.log().join("\n").contains("pass-1234"));
-        assert_eq!(
-            app.vault.values(&entry).unwrap()["sites"],
-            "https://auth.schule.example"
-        );
+        assert!(app.vault.values(&entry).unwrap()["sites"].is_null());
         let plain = "http://boese.example/login";
         assert_eq!(
             login(vec![user(plain)], None),

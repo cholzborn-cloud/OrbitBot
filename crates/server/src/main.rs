@@ -55,6 +55,7 @@ mod login;
 mod logos;
 mod mac;
 mod mac_browser;
+mod mac_scripts;
 mod mail;
 mod mail_api;
 mod map_render;
@@ -5861,14 +5862,17 @@ async fn orbi_plugin_run(
     // Nobody reads along in a background turn: a mail that names none of several mailboxes becomes
     // a card for the user, not only an error for the Orbi.
     let mut unnamed = false;
-    if message_risk && allowed && outbound::forced_draft(app.run_origin(&me).as_deref()) {
+    if message_risk
+        && (allowed || !mail_reply)
+        && outbound::forced_draft(app.run_origin(&me).as_deref())
+    {
         let (app, tool, named, risk) = (app.clone(), tool.clone(), account.clone(), risk.clone());
         let clear = tokio::task::spawn_blocking(move || {
             app.mailbox_is_clear(&tool, named.as_deref(), &risk)
         });
         unnamed =
             matches!(clear.await.map_err(internal)?, Err(error) if error.code == "mailbox_unclear");
-        allowed = !unnamed;
+        allowed = allowed && !unnamed;
     }
     if message_risk && !allowed {
         let draft = app.plugin_draft(&tool, &arguments, account.as_deref(), &risk);
@@ -7409,7 +7413,7 @@ async fn need_mac(app: &App, me: &str) -> Res<()> {
             }
             // Only the user ends that, so there is nothing to wait for here.
             mac::Presence::Paused => {
-                let text = "Der Mac-Zugriff ist pausiert. Nur der Nutzer schaltet ihn in den Einstellungen unter „Mac und Diktieren“ wieder ein.";
+                let text = "Der Mac-Zugriff ist pausiert. Nur der Nutzer schaltet ihn in den Einstellungen unter „Allgemein“ wieder ein.";
                 let paused = mac::MacError::Bridge(403, text.into());
                 return Err(mac_failed(app, me, paused, false));
             }
@@ -7529,23 +7533,62 @@ async fn overwrite_risk(
     cwd: Option<&str>,
     what: &str,
 ) -> approvals::Risk {
-    let sure = match overwrite {
+    let check = match overwrite {
         approvals::MacOverwrite::Nothing => return approvals::Risk::Free,
-        approvals::MacOverwrite::Unknown => false,
-        approvals::MacOverwrite::Check(script) => {
-            let mut request = json!({ "command": script, "timeout": 10 });
-            if let Some(cwd) = cwd {
-                request["cwd"] = json!(cwd);
-            }
-            match mac::run(&app.cfg.mac_socket_dir, &request, 10).await {
-                // The script exits 0 when a target exists, 1 when none does.
-                Ok(result) if result["exitCode"] == 1 => return approvals::Risk::Free,
-                Ok(result) if result["exitCode"] == 0 => true,
-                _ => false,
-            }
+        // A pattern in a name is filled in on the Mac.
+        approvals::MacOverwrite::Unknown => approvals::mac_write_check(what),
+        approvals::MacOverwrite::Check(script) => Some(script),
+    };
+    let found = match check {
+        None => None,
+        Some(check) => {
+            // The Orbi's own work files are replaced as it likes.
+            let script = approvals::mac_backup_script(&check, &app.own_files(), false);
+            run_check(app, script, cwd).await.ok().flatten()
         }
     };
-    approvals::mac_overwrite_card(what, sure)
+    match found {
+        Some(1) => approvals::Risk::Free,
+        // It exists and a copy of it goes into the Trash before the command runs.
+        Some(0) => approvals::mac_overwrite_card(what, true),
+        sure => {
+            approvals::old_content_is_lost(approvals::mac_overwrite_card(what, sure == Some(8)))
+        }
+    }
+}
+
+/// The exit code of a script on the Mac.
+async fn run_check(
+    app: &App,
+    script: String,
+    cwd: Option<&str>,
+) -> Result<Option<i64>, mac::MacError> {
+    let mut request = json!({ "command": script, "timeout": 30 });
+    if let Some(cwd) = cwd {
+        request["cwd"] = json!(cwd);
+    }
+    let result = mac::run(&app.cfg.mac_socket_dir, &request, 30).await?;
+    Ok(result["exitCode"].as_i64())
+}
+
+/// Copies what `commands` would replace into the Trash, right before they run. `false` when
+/// something that was there could not be kept, an error when the Mac does not answer.
+async fn keep_old(app: &App, commands: &[&str], cwd: Option<&str>) -> Result<bool, mac::MacError> {
+    let mut kept = true;
+    for command in commands {
+        let check = match approvals::classify_mac_overwrite(command) {
+            approvals::MacOverwrite::Nothing => continue,
+            approvals::MacOverwrite::Unknown => approvals::mac_write_check(command),
+            approvals::MacOverwrite::Check(script) => Some(script),
+        };
+        let Some(check) = check else {
+            kept = false;
+            continue;
+        };
+        let script = approvals::mac_backup_script(&check, &app.own_files(), true);
+        kept &= matches!(run_check(app, script, cwd).await?, Some(0 | 1));
+    }
+    Ok(kept)
 }
 
 /// What `botctl mac run` would ask for `command`: a write into the brain folder is refused, a
@@ -7689,15 +7732,26 @@ async fn orbi_mac_run(
     };
     app.relay_gate_for(&me, "mac_run", asked).await?;
     // The card names the real folder, and the command runs in that one: a link reads as one place
-    // and is another.
-    let (risk, folder) = mac_run_risk_in(&app, &command, request["cwd"].as_str()).await?;
-    if let Some(folder) = folder {
+    // and is another. A script file the command starts is read and judged with it.
+    let judged = mac_scripts::judge(&app, &command, request["cwd"].as_str()).await?;
+    if let Some(folder) = &judged.folder {
         request["cwd"] = json!(folder);
     }
+    let risk = judged.risk.clone();
     // The files are on the Mac: the card names them and says that it does not show them.
     let named = app.sent_files(&me, &risk, &command, None).await;
     let risk = named.judged(risk, &command);
+    // The way out of the sandbox, before a rule for an app puts its own name on the card.
+    let opening = (
+        approvals::leaves_sandbox(&risk),
+        approvals::is_bounded_escape(&risk),
+    );
     let risk = app.named_app_risk(&me, &app_rules::apps_in(&command), risk, &command, false);
+    let risk = app.after_private(&me, &command, risk);
+    let risk = judged.unread_on(risk);
+    // From here on the command that was judged.
+    let command = judged.command.clone();
+    request["command"] = json!(command);
     let action = approval_batch::Action::Mac {
         command: &command,
         cwd: request["cwd"].as_str(),
@@ -7725,11 +7779,33 @@ async fn orbi_mac_run(
         return Ok(stop);
     }
     // Here the user has said yes to exactly this command, if it needs an opening in the sandbox at all.
-    if approvals::leaves_sandbox(&risk) {
+    // Only a Mac with a sandbox of its own is ever asked to open one.
+    if app.on_mac() && (opening.0 || approvals::leaves_sandbox(&risk)) {
         request["escape"] = json!(true);
-        if approvals::is_bounded_escape(&risk) {
+        if opening.1 || approvals::is_bounded_escape(&risk) {
             request["command"] = json!(format!("{}{command}", approvals::SYSTEM_PATH));
         }
+    }
+    // What the command replaces goes into the Trash first. Where the card said it cannot be kept
+    // (`+`), or "Alles erlauben" asked nothing about that, it runs as before.
+    let lost = matches!(&risk, approvals::Risk::Ask { kind, .. } if kind.ends_with('+'));
+    let runs = judged.runs();
+    let kept = keep_old(&app, &runs, request["cwd"].as_str()).await;
+    // The Mac went away before the command was sent: nothing ran.
+    if let Err(error) = kept {
+        if let Some((approval_id, item_id)) = used {
+            app.give_back(approval_id, item_id);
+        }
+        return Err(mac_failed(&app, &me, error, false));
+    }
+    if !matches!(kept, Ok(true)) && !lost {
+        if let Some((approval_id, item_id)) = used {
+            app.give_back(approval_id, item_id);
+        }
+        return Err(ApiError::conflict(
+            "backup_failed",
+            "Nicht ausgeführt: Die alte Fassung der Datei ließ sich nicht in den Papierkorb sichern. Sichere sie selbst an einen Ort deiner Wahl und gib den Befehl neu, oder schreib in eine neue Datei.",
+        ));
     }
     let result = mac::run(&app.cfg.mac_socket_dir, &request, timeout).await;
     // Only then it surely did not run.
@@ -8464,6 +8540,23 @@ async fn push_to_mac(
             }
         }
     }
+    // The replaced file goes into the Trash first, unless the card said it cannot.
+    let lost = matches!(&risk, approvals::Risk::Ask { kind, .. } if kind.ends_with('+'));
+    if overwrite && let Some(check) = approvals::mac_path_exists_script(path) {
+        let script = approvals::mac_backup_script(&check, &app.own_files(), true);
+        let kept = run_check(app, script, None)
+            .await
+            .map_err(|error| mac_failed(app, me, error, false))?;
+        if !matches!(kept, Some(0 | 1)) && !lost {
+            if let Some((approval_id, item_id)) = used {
+                app.give_back(approval_id, item_id);
+            }
+            return Err(ApiError::conflict(
+                "backup_failed",
+                "Nicht geschrieben: Die alte Fassung der Datei ließ sich nicht in den Papierkorb sichern. Schreib in eine neue Datei.",
+            ));
+        }
+    }
     let how = mac::Write {
         overwrite,
         escape: approvals::leaves_sandbox(&risk),
@@ -8980,6 +9073,10 @@ async fn check_tool(
         &step,
         false,
     );
+    let risk = match batch_shell_command(tool_name, &v["tool_input"]) {
+        Some(command) => app.after_private(&me, &command, risk),
+        None => risk,
+    };
     // In a check-in only looking goes, whatever the approval mode allows (ADR 40). Nothing asks here:
     // reading login details is refused, and reading in a connected app where a rule wants a card.
     if app.nudging(&me) {

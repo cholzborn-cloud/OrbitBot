@@ -95,6 +95,8 @@ const APPROVAL_LINES = {
   'Bedient ein Programm, das andere Programme starten kann': 'Uses an app that can start other apps',
   'Öffnet etwas auf deinem Mac': 'Opens something on your Mac',
   'Tippt in ein Programm, das OrbitBot nicht kennt': 'Types into an app OrbitBot does not know',
+  'Führt ein Skript aus, das OrbitBot nicht lesen kann': 'Runs a script OrbitBot cannot read',
+  'Die alte Fassung lässt sich nicht vorher sichern.': 'The old version cannot be saved first.',
   // mac.rs, macrun.rs, ui_step.rs: commands and clicks on the Mac
   'Löscht am Papierkorb vorbei': 'Deletes without the Trash', 'Überschreibt und löscht endgültig': 'Overwrites and deletes permanently',
   'Löscht ein Laufwerk': 'Erases a drive', 'Skript löscht endgültig': 'Script deletes permanently',
@@ -440,6 +442,8 @@ const SERVER_LINES = [
   [/^Öffnet die Webseite (\S+)$/, (_, host) => `Opening the web page ${host}`],
   [/^Sucht im Internet nach „(.+)“$/, (_, query) => `Searching the web for “${query}”`],
   // What an approval card says it does (crates/approvals), the command or target after it.
+  [/^([\s\S]+) Die alte Fassung lässt sich nicht vorher sichern\.$/, (_, card) => `${serverText(card)} The old version cannot be saved first.`], // lib.rs old_content_is_lost
+  [/^Schickt nach dem Lesen privater Daten etwas an ([\s\S]+)$/, (_, to) => `Sends something to ${to} after reading private data`], // server: approval_review.rs
   [/^Kurzbefehl „(.+)“ (kann Geld ausgeben|veröffentlicht|sendet in deinem Namen|löscht)$/, (_, name, does) => `Shortcut “${name}” ${SHORTCUTS[does]}`], // mac.rs
   [/^Legt Orbi „(.+)“ an$/, (_, name) => `Creates the Orbi “${name}”`],
   [/^Lädt ein zu Termin „(.+)“ in „(.+)“$/, (_, title, calendar) => `Invites people to “${title}” in “${calendar}”`],

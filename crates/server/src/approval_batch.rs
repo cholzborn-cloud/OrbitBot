@@ -358,10 +358,11 @@ impl Action<'_> {
         if crate::approvals::has_money_part(risk) {
             return Err(BatchError::Money);
         }
-        const ASKED_ALONE: [&str; 6] = [
+        const ASKED_ALONE: [&str; 7] = [
             "mac_ui:",
             crate::approvals::ESCAPE_KIND,
             "1password:",
+            crate::approvals::FOREIGN_LOGIN_KIND,
             "order:",
             "grant:",
             "relay:",

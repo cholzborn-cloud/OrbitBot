@@ -7,8 +7,8 @@ use crate::db::{Approval, Report};
 use crate::error::ApiError;
 use crate::{
     AppState, BOTCTL_WAIT, Caller, DENIED, PENDING, Res, apply_answer, classify_call, mac,
-    mac_run_risk_in, names_real_folder, need_bot, need_mac, needs_why, outbound, overwrite_risk,
-    question_card, refuse_own_app, text_field,
+    names_real_folder, need_bot, need_mac, needs_why, outbound, overwrite_risk, question_card,
+    refuse_own_app, text_field,
 };
 use axum::Json;
 use axum::extract::{Extension, State};
@@ -157,11 +157,19 @@ async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
             &ports,
         ))?;
         // The row names the real folder and counts for that one, like the call itself.
-        let (risk, cwd) = Box::pin(mac_run_risk_in(app, &command, cwd.as_deref())).await?;
+        let judged = crate::mac_scripts::judge(app, &command, cwd.as_deref()).await?;
+        let (risk, cwd) = (judged.risk.clone(), judged.folder.clone());
         let sent = app.sent_files(me, &risk, &command, None).await;
         let risk = sent.judged(risk, &command);
         let apps = crate::app_rules::apps_in(&command);
         let risk = app.named_app_risk(me, &apps, risk, &command, false);
+        let risk = app.after_private(me, &command, risk);
+        // A card for many could not bind what a script holds that nobody read: it asks alone.
+        if judged.unread_on(risk.clone()) != risk {
+            return Err(batch_error(n, &BatchError::Alone));
+        }
+        // The command as it will run, so that a script changed after the yes is another action.
+        let command = judged.command;
         free = app.allowed_without_card(me, &risk, NO_QUOTE).is_some();
         if !free && !sent.is_empty() && !approvals::sends_logins(&risk) {
             return Err(batch_error(n, &BatchError::Alone));
@@ -192,6 +200,7 @@ async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
         let risk = sent.judged(risk, &command);
         let apps = crate::app_rules::apps_in(&command);
         let risk = app.named_app_risk(me, &apps, risk, &command, false);
+        let risk = app.after_private(me, &command, risk);
         content = format!("{input}{}", sent.for_review());
         why = why.or_else(|| approvals::shell_why(&input));
         let own = match &folders {

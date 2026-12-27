@@ -10035,13 +10035,13 @@ mod tests {
             .add_message(&bot.id, "user", "räum auf", None, false, Some("done"))
             .unwrap();
         std::thread::sleep(Duration::from_millis(3));
-        let rm = |path: &str| crate::approvals::classify_mac_run(&format!("rm -rf {path}"));
+        let rm = |path: &str| crate::approvals::classify_mac_run(&format!("npm publish {path}"));
         let card = app
             .db
             .add_approval(
                 &bot.id,
-                "loeschen",
-                "mac_run:loeschen",
+                "veroeffentlichen",
+                "mac_run:veroeffentlichen",
                 "a",
                 None,
                 "user",
