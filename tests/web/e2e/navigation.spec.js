@@ -13,11 +13,11 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('#connection')).toHaveText(/Live/);
 });
 
-test('"+ Neu" lists four items; the icon buttons have a title', async ({ page }) => {
+test('"+ Neu" lists its items; the icon buttons have a title', async ({ page }) => {
   const plus = page.locator('#sbNew');
   await expect(plus).toHaveAttribute('title', /Orbi, Gruppe, Routine oder Skill/);
   await plus.click();
-  await expect(page.locator('#sbNewMenu .menu-item')).toHaveText(['Neuer Orbi', 'Neue Gruppe', 'Neue Routine', 'Neuer Skill']);
+  await expect(page.locator('#sbNewMenu .menu-item')).toHaveText(['Neuer Orbi', 'Neue Gruppe', 'Neue Routine', 'Neuer Skill', 'Neue Kategorie']);
   await page.locator('#sbNewMenu [data-key="skill"]').click();
   await expect(page.locator('#skillEditor')).toBeVisible();
 });

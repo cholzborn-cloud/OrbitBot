@@ -40,7 +40,7 @@ test('Orbi menu: "Chat leeren" is its own red row, one more red row opens a subm
   const nova = bots.find(bot => bot.name === 'Nova');
   const menu = await botMenu(page, nova.name);
   const actions = await menu.locator('.menu-item[data-key]').evaluateAll(list => list.map(row => row.dataset.key));
-  expect(actions).toEqual(['pin', 'archive', 'edit', 'groups', 'pause', 'clear', 'destroy']); // files, routines and computer live in Details
+  expect(actions).toEqual(['pin', 'archive', 'category', 'edit', 'groups', 'pause', 'clear', 'destroy']); // files, routines and computer live in Details
   await expect(menu.locator('.menu-item--danger')).toHaveCount(2);
   await expect(menu.locator('[data-key="clear"]')).toHaveAttribute('title', 'Nachrichten weg, der Orbi bleibt');
   await expect(menu.locator('[data-key="pause"]')).toHaveAttribute('title', 'Nimmt keine neuen Aufgaben an');
