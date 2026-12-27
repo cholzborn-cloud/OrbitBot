@@ -11,7 +11,7 @@ import { flyProduct, inSight, photo, snapPhoto } from './product-photo.js';
 import { logoHtml } from './brand-logos.js';
 import { calmSteps, lineOf, onCart, paintSteps, sells, stepOf, stepsHtml } from './cart.js';
 import { createCartPill, flyToCart, followApp } from './cart-window.js';
-import { choose as pickValue, hasOptions, pickerHtml, pickOf, viewOf } from './product-variants.js';
+import { choose as pickValue, faceOf, hasOptions, pickerHtml, pickOf, viewOf } from './product-variants.js';
 
 const OPEN = 440, TURN = 380, CLOSE = 320;
 /** Offers and rows of the data sheet shown before "Alle zeigen". */
@@ -97,7 +97,7 @@ export function openProducts({ card, first, host, chat = chatOf(host), look, til
   const view = () => (hasOptions(items[at]) ? viewOf(items[at], pickAt(at)) : null);
   const offerAt = () => (!hasOptions(items[at]) && items[at].offers?.length ? chosen : null);
   const shot = () => view()?.image || main(at);
-  const mini = (p, i) => `<button type="button" class="pw-mini" data-show="${i}" aria-label="${esc(`${p.name} · ${p.price}`)}" title="${esc(p.name)}">${photo(main(i), 'pw-mini__pic', { fallback: look(p, i).mark })}<span class="pw-mini__name">${esc(p.name)}</span><span class="blk-money">${esc(p.price)}</span></button>`;
+  const mini = (p, i) => `<button type="button" class="pw-mini" data-show="${i}" aria-label="${esc(`${p.name} · ${faceOf(p).price}`)}" title="${esc(p.name)}">${photo(main(i), 'pw-mini__pic', { fallback: look(p, i).mark })}<span class="pw-mini__name">${esc(p.name)}</span><span class="blk-money">${esc(faceOf(p).price)}</span></button>`;
   const ctl = openDialog({
     title: items[first].name, label: items[first].name, className: 'free blk-dialog pw', layerClass: 'mw-layer pw-layer', start: sells(items[first]) ? '[data-act="cart"]' : '[data-act="buy"]',
     body: `<div class="pw-body"><div class="pw-page"><div class="pw-media"><div class="pw-stage"></div></div>
@@ -296,7 +296,7 @@ export function openProducts({ card, first, host, chat = chatOf(host), look, til
     const step = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[event.key], list = event.target.closest?.('.pw-offers, .pw-chips');
     if (!step || !list) return;
     event.preventDefault();
-    const open = [...list.querySelectorAll('[role="radio"]:not([hidden])')], next = open[(open.indexOf(event.target.closest('[role="radio"]')) + step + open.length) % open.length];
+    const open = [...list.querySelectorAll('[role="radio"]:not([hidden], .is-none)')], next = open[(open.indexOf(event.target.closest('[role="radio"]')) + step + open.length) % open.length];
     if (next.dataset.value != null) { next.focus({ preventScroll: true }); return vary(Number(next.dataset.axis), Number(next.dataset.value)); }
     choose(Number(next.dataset.offer), true);
   });

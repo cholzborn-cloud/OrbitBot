@@ -40,7 +40,8 @@ const soldOut = v => v?.stock === 'Nicht auf Lager';
 export function viewOf(p, pick) {
   const list = p.variants || [], complete = pick.every(i => i >= 0);
   const variant = complete ? list.find(v => fits(v, pick)) : undefined;
-  const seen = p.shown || [], shown = complete && seen.some(i => i >= 0) && seen.every((s, i) => s < 0 || s === pick[i]);
+  // The page's own price stands for the variant it shows, named in full, never for another.
+  const shown = complete && pick.every((i, axis) => p.shown?.[axis] === i);
   const view = {
     pick, complete, variant, shown, label: labelOf(p, pick), from: null, was: null,
     price: variant?.price || (shown ? p.price : null),
@@ -82,6 +83,14 @@ export function choose(p, pick, axis, i) {
     if (!p.variants.some(v => fits(v, kept))) kept[a] = -1;
   });
   return kept;
+}
+
+/** The product as tiles, rows and small pictures write it: the price of its preselection, never another variant's. */
+export function faceOf(p) {
+  if (!hasOptions(p)) return p;
+  const view = viewOf(p, pickOf(p));
+  const price = view.from ? t(`ab ${view.from}`, `from ${view.from}`) : view.price || (view.complete ? t('Preis unbekannt', 'Price unknown') : t('Preis je nach Auswahl', 'Price by choice'));
+  return { ...p, price, was: view.was };
 }
 
 /** Every page this product can lie in the cart under. */

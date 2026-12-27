@@ -6,7 +6,7 @@ import plain from '../fixtures/shop-pages/plain.html?raw';
 import form from '../fixtures/shop-pages/form.html?raw';
 import shopData from '../fixtures/shop-pages/shopdata.html?raw';
 import hostile from '../fixtures/shop-pages/hostile.html?raw';
-import { choose, labelOf, moreText, orderOf, pickerHtml, pickOf, valueState, viewOf } from '../../../crates/server/assets/core/product-variants.js';
+import { choose, faceOf, labelOf, moreText, orderOf, pickerHtml, pickOf, valueState, viewOf } from '../../../crates/server/assets/core/product-variants.js';
 
 // What `botctl product` reads of the choices on a shop page, and what a choice means in the app.
 const read = html => {
@@ -75,15 +75,23 @@ describe('what a choice means', () => {
   });
 
   it('an unknown price stays unknown', () => {
-    const p = { ...tee, exact: false, variants: [], shown: [0, -1] };
+    const p = { ...tee, exact: false, variants: [], shown: [0, 1] };
     expect(viewOf(p, [1, 0]).price).toBeNull();
-    expect(viewOf(p, [0, 1]).price).toBe('19,99 €'); // the page showed white: its price stands for it
+    expect(viewOf(p, [0, 1]).price).toBe('19,99 €'); // the page showed exactly this one: its price stands for it
+    expect(viewOf({ ...p, shown: [0, -1] }, [0, 1]).price).toBeNull(); // only the color was shown: the size's price is not known
     expect(viewOf(p, [1, 0]).stock).toBe('');
   });
 
   it('an open choice says the lowest price, or the one they all share', () => {
     expect(viewOf(tee, [1, -1])).toMatchObject({ complete: false, from: '21,99 €' });
     expect(viewOf(tee, [0, -1]).price).toBe('19,99 €');
+  });
+
+  it('a tile writes the price of the preselection, never another one', () => {
+    expect(faceOf({ ...tee, chosen: [1, -1] }).price).toBe('ab 21,99 €');
+    expect(faceOf({ ...tee, chosen: [1, 2] }).price).toBe('24,99 €');
+    expect(faceOf({ ...tee, exact: false, variants: [], chosen: [1, 0] }).price).toBe('Preis unbekannt');
+    expect(faceOf({ name: 'x', price: '1 €' }).price).toBe('1 €');
   });
 
   it('knows what is sold out and what cannot be', () => {
