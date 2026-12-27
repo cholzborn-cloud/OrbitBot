@@ -133,6 +133,7 @@ test('own key: a wrong-looking key is refused with a plain reason', async ({ pag
 });
 
 test('plugins: Composio opens inline and an empty key asks for the key', async ({ page }) => {
+  await page.request.delete('/api/setup/composio'); // a key that an earlier spec or run saved would leave nothing to set up
   await openProviders(page, 'plugins');
   await page.getByRole('button', { name: 'Composio einrichten' }).press('Space');
   await expect(page.locator('.pv-header h1')).toHaveText('Plugins');
