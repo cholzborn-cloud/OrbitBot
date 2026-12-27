@@ -704,7 +704,7 @@ test('plugins: the page "Mac" asks for an update only when the app does not know
   await page.reload();
   await expect(page.locator('#connection')).toHaveText(/Live/);
   await openProviders(page, 'mac');
-  const alert = page.locator('.pv-body .pv-error');
+  const alert = page.locator('.pv-body .st-error');
   await expect(alert).toBeVisible();
   await expect(alert).not.toContainText('Aktualisiere');
   await page.evaluate(() => { window.__failure = 'Command mac_apps not found'; });
