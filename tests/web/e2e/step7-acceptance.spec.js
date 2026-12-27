@@ -447,7 +447,7 @@ test('12b tisch: a redraw of the chat in the middle of typing keeps the note tex
   await note.click();
   await page.keyboard.type('Fenster');
   await runAsOrbi(request, [orbiCall('say', { text: 'Noch eine Nachricht.', final: true }), 'echo END'].join('\n'));
-  await expect(page.getByText('Noch eine Nachricht.')).toBeVisible();
+  await expect(page.locator('#chatColumn').getByText('Noch eine Nachricht.')).toBeVisible();
   await page.keyboard.type('platz');
   await expect(lastBlock(page, 'table').locator('.blk-note__in')).toHaveValue('Fensterplatz');
   await expect(lastBlock(page, 'table').locator('.blk-note__in')).toBeFocused();

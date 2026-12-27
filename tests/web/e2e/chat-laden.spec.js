@@ -66,7 +66,8 @@ test('pictures that finish loading above the reading spot do not push it down (W
   const before = await anchor.evaluate(el => el.getBoundingClientRect().top);
   pictures.open();
   await expect.poll(() => page.locator('.chat-media img').evaluateAll(images => images.filter(img => img.complete && img.naturalHeight > 0).length)).toBe(3);
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  // Measured after a frame was painted: the chat moves the spot back between layout and paint, which a frame callback comes before.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => setTimeout(resolve))))));
   const after = await anchor.evaluate(el => el.getBoundingClientRect().top);
   expect(Math.abs(after - before)).toBeLessThan(2); // three pictures of 138 px used to push it down by about 400 px
 });

@@ -33,7 +33,7 @@ test('an approval shows the choice at once and no tick before the answer', async
     expect(await opacity(allow)).toBe('1');
     // Something else arrives while the answer is on its way: the chat is drawn anew, the choice and the lock stay.
     await send({ type: 'message', message: { ...message, id: 910002, card: null, text: 'Ich warte.' } });
-    await expect(page.getByText('Ich warte.')).toBeVisible();
+    await expect(page.locator('#chatColumn').getByText('Ich warte.')).toBeVisible();
     await expect(allow).toHaveAttribute('data-chosen', '');
     await expect(allow).toBeDisabled();
     await expect(deny).toBeDisabled();
