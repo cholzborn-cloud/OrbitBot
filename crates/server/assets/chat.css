@@ -434,7 +434,9 @@ input.chat-subject:not(:focus) { text-overflow: ellipsis; } /* a long subject en
 
 /* A card that was just decided (chat.js collapsing): it shrinks to its short form, its tick pops, the words fade in. */
 .is-settling .chat-result { animation: orbit-fade-in var(--orbit-dur-slow) var(--orbit-ease-out) calc(0ms - var(--age, 0ms)) backwards; }
-.is-settling .chat-result > svg { animation: blk-pop var(--orbit-dur-leiste) var(--orbit-ease-spring) calc(0ms - var(--age, 0ms)) backwards; }
+.is-settling .chat-result > svg { animation: fg-tick var(--orbit-dur-leiste) var(--orbit-ease-spring) calc(0ms - var(--age, 0ms)) backwards; }
+@keyframes fg-tick { from { scale: .6; opacity: 0; } }
+.is-settling .batch-card__result { animation: orbit-fade-in var(--orbit-dur-slow) var(--orbit-ease-out) calc(0ms - var(--age, 0ms)) backwards; }
 
 .chat-hello { margin: 14vh auto 0; max-width: 520px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
 .chat-hello h2 { font: var(--t-seitentitel); letter-spacing: var(--ls); }

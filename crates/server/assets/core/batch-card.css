@@ -74,7 +74,7 @@
 .approval-card.batch-card .approval-card__actions .btn { flex: 0 1 auto; border-radius: var(--radius-voll); }
 .approval-card.batch-card .btn.quiet:not(:hover) { background: var(--zustand-aktiv); }
 /* A blocked allow button says why, so it has to stay readable: neutral, not a faded accent. */
-.approval-card.batch-card .btn.primary:disabled, .approval-card.batch-card .btn.danger:disabled { opacity: 1; background: transparent; color: var(--text-tertiaer); }
+.approval-card.batch-card:not([data-deciding]) .btn.primary:disabled, .approval-card.batch-card:not([data-deciding]) .btn.danger:disabled { opacity: 1; background: transparent; color: var(--text-tertiaer); }
 
 /* Decided: the card shrinks to quiet lines. */
 .approval-card.batch-card[data-done] { gap: 8px; padding: 12px 16px; }

@@ -146,7 +146,7 @@ const collapsing = new Map();
 const SETTLE_MS = 500; // how long a card that was just decided counts as settling (its height, its tick)
 const CARDS = ':is(.chat-card, .approval-card)[data-message-id]';
 /** What a card waits for: the user ('open'), something on its way ('busy': sending, paying) or nothing any more ('done'). */
-const stateOf = card => { const result = card.querySelector('.chat-result'); return !result ? 'open' : result.hasAttribute('data-busy') ? 'busy' : 'done'; };
+const stateOf = card => { const result = card.querySelector('.chat-result'); return !result ? (card.matches('.batch-card[data-done]') ? 'done' : 'open') : result.hasAttribute('data-busy') ? 'busy' : 'done'; };
 const messages = new Map(), loaded = new Set(), hasMore = new Map(), drafts = loadDrafts(), replies = new Map(), attachments = new Map();
 /** The unsent text of chat `key`; it is kept in this browser too, so a reload does not lose it. An empty text removes it. */
 function setDraft(key, value) {
@@ -188,6 +188,7 @@ function avatar(chat, type, size = 28) { return type === 'bot' ? orbOf(chat, siz
 function currentMessages() { return mapFor(activeKey); }
 const batchStates = new Map(); // approvalId -> what this window has ticked and typed on a batch card
 const batchStateOf = id => batchStates.get(id) || batchStates.set(id, createBatchState()).get(id);
+const deciding = new Map(); // approvalId -> the answer on its way ('allow' | 'deny' | 'always'): no tick before the server's
 const groupSteps = new Map(); // question card set (chat key + first card id) -> approval-card state { step, value, sent, swapAt }
 const answerMessages = new Set(); // messages carrying a question group's answers: shown in the card, not in the chat
 const messageById = id => currentMessages()?.get(Number(id)) || currentMessages()?.get(id);
@@ -1318,6 +1319,9 @@ function cardHtml(message, chat) {
   }
   if (card.kind === 'approval') {
     const open = card.status === 'pending';
+    if (!open) deciding.delete(card.approvalId);
+    const chosen = deciding.get(card.approvalId);
+    const answer = (value, classes, words, extra = '') => `<button class="${classes}" type="button" data-approval="${value}"${extra}${chosen ? ` disabled${chosen === value ? ' data-chosen' : ''}` : ''}>${words}</button>`;
     // A replaced file or skill stays a `loeschen` card (no "Immer erlauben"), but says what happens.
     const [icon, title] = card.overwrite ? OVERWRITE : APPROVAL[card.reason] || ['shield', t(`will etwas tun, das deine Freigabe braucht (${esc(card.label || card.reason)})`, `wants to do something that needs your approval (${esc(card.label || card.reason)})`)];
     // What exactly happens: the Orbi's own summary, else the checked action ("Löscht endgültig: rm …").
@@ -1356,9 +1360,9 @@ function cardHtml(message, chat) {
     // No keys here: an approval is only ever decided by a click (a stray Enter must not allow a deletion).
     // No clock either: a card stays open until it is decided (only money cards run out, on the server).
     const actions = open
-      ? `<div class="approval-card__actions">${(typeof card.alwaysAllow === 'boolean' ? card.alwaysAllow : canAlwaysAllow(card.reason)) ? `<button class="btn quiet fg-always" type="button" data-approval="always" title="${t(`${esc(name)} fragt bei „${esc(rule)}“ nicht mehr`, `${esc(name)} will stop asking for “${esc(rule)}”`)}">${t('Immer erlauben', 'Always allow')}</button>` : ''}<button class="btn" type="button" data-approval="deny">${t('Ablehnen', 'Deny')}</button><button class="btn ${card.reason === 'loeschen' ? 'danger' : 'primary'}" type="button" data-approval="allow">${t('Erlauben', 'Allow')}</button></div>`
+      ? `<div class="approval-card__actions">${(typeof card.alwaysAllow === 'boolean' ? card.alwaysAllow : canAlwaysAllow(card.reason)) ? answer('always', 'btn quiet fg-always', t('Immer erlauben', 'Always allow'), ` title="${t(`${esc(name)} fragt bei „${esc(rule)}“ nicht mehr`, `${esc(name)} will stop asking for “${esc(rule)}”`)}"`) : ''}${answer('deny', 'btn', t('Ablehnen', 'Deny'))}${answer('allow', `btn ${card.reason === 'loeschen' ? 'danger' : 'primary'}`, t('Erlauben', 'Allow'))}</div>`
       : `<span class="chat-result ${card.status === 'allowed' ? '' : 'off'}">${card.status === 'allowed' ? svg('check', 14) : ''}${state}</span>`;
-    return `<div class="approval-card chat-approval${open ? '' : ' done'}" role="group" aria-labelledby="ap${id}" data-variant="default" data-message-id="${id}"><div class="approval-card__header">${tile(icon, `fg-${esc(card.reason)}`)}<div class="approval-card__title" id="ap${id}">${heading}</div></div>${target || reasoned || more || open ? `<div class="approval-card__content">${reasoned ? whyLine : ''}${target}${cut}${more}${open ? `<p class="fg-kind fg-tap">${t('Nur ein Tipp auf den Knopf zählt, keine Antwort im Chat.', 'Only a tap on a button counts, not a reply in the chat.')}</p>` : ''}</div>` : ''}<div class="approval-card__footer">${actions}</div></div>`;
+    return `<div class="approval-card chat-approval${open ? '' : ' done'}" role="group" aria-labelledby="ap${id}" data-variant="default" data-message-id="${id}"${chosen ? ' data-deciding' : ''}><div class="approval-card__header">${tile(icon, `fg-${esc(card.reason)}`)}<div class="approval-card__title" id="ap${id}">${heading}</div></div>${target || reasoned || more || open ? `<div class="approval-card__content">${reasoned ? whyLine : ''}${target}${cut}${more}${open ? `<p class="fg-kind fg-tap">${t('Nur ein Tipp auf den Knopf zählt, keine Antwort im Chat.', 'Only a tap on a button counts, not a reply in the chat.')}</p>` : ''}</div>` : ''}<div class="approval-card__footer">${actions}</div></div>`;
   }
   if (card.kind === 'handoff') {
     // "Du bist dran": plain and friendly. The buttons carry the words of the card's options, so the user bubble after the click says exactly what was pressed.
@@ -3101,11 +3105,22 @@ async function feedClick(event) {
   if (approval) {
     const action = approval.dataset.approval, card = message.card;
     if ([...entry.querySelectorAll('[data-approval]')].some(button => button.disabled)) return; // one decision per click, a double click must not add a second rule
+    if (deciding.has(card.approvalId)) return;
+    deciding.set(card.approvalId, action);
+    entry.toggleAttribute('data-deciding', true);
+    approval.toggleAttribute('data-chosen', true);
     const { controls: buttons, spot } = disableCard(entry, '[data-approval]');
     try {
       if (action === 'always') await act(card.site && card.secretId ? api(`secrets/${card.secretId}/sites`, 'POST', { site: card.site }, true) : api('approval-rules', 'POST', { reason: card.reason, mode: 'allow', botId: message.botId }, true));
       await act(api(`approvals/${card.approvalId}`, 'POST', { decision: action === 'deny' ? 'deny' : 'allow' }, true));
-    } catch { buttons.forEach(button => { button.disabled = false; }); focusBack(spot); }
+    } catch {
+      deciding.delete(card.approvalId);
+      entry.removeAttribute('data-deciding');
+      approval.removeAttribute('data-chosen');
+      buttons.forEach(button => { button.disabled = false; });
+      if (!entry.isConnected) render(); // a redraw while waiting built the card anew
+      focusBack(spot);
+    }
     return;
   }
   if (draftUploads.has(message.id) || busyCards.has(message.id)) return;

@@ -38,7 +38,7 @@ const isLoud = item => isLoss(item) || item.reason === 'veroeffentlichen' || ite
 const places = item => [[t('Ordner', 'Folder'), item.folder], [t('Konto', 'Account'), item.account]]
   .filter(([, value]) => value).map(([label, value]) => `${esc(label)}: ${breakable(value)}`).join(' · ');
 
-export const createBatchState = () => ({ off: new Set(), answers: {}, open: new Set(), shut: new Set(), sending: false });
+export const createBatchState = () => ({ off: new Set(), answers: {}, open: new Set(), shut: new Set(), sending: false, chosen: '' });
 
 const isConfirmation = question => !question.options?.length && !question.allowCustom;
 const answerOf = (state, index) => state.answers[index] || { selected: [], custom: '' };
@@ -165,11 +165,11 @@ export function batchCardHtml(card, state, options = {}) {
   let footer = '', result = '';
   if (open) {
     const allow = allowButton(card, state);
-    footer = `<div class="approval-card__footer"><div class="approval-card__actions"><button class="btn quiet" type="button" data-bc="deny"${state.sending ? ' disabled' : ''}>${t('Ablehnen', 'Deny')}</button><button class="btn ${allow.danger ? 'danger' : 'primary'}" type="button" data-bc="allow"${allow.disabled ? ' disabled' : ''}>${esc(allow.label)}</button></div></div>`;
+    footer = `<div class="approval-card__footer"><div class="approval-card__actions"><button class="btn quiet" type="button" data-bc="deny"${state.sending ? ' disabled' : ''}${state.sending && state.chosen === 'deny' ? ' data-chosen' : ''}>${t('Ablehnen', 'Deny')}</button><button class="btn ${allow.danger ? 'danger' : 'primary'}" type="button" data-bc="allow"${allow.disabled ? ' disabled' : ''}${state.sending && state.chosen === 'allow' ? ' data-chosen' : ''}>${esc(allow.label)}</button></div></div>`;
   } else {
     result = `<span aria-hidden="true">·</span><span class="batch-card__result">${esc(cardResult(card))}</span>`;
   }
-  return `<div class="approval-card batch-card" role="group" aria-labelledby="${id}-title" data-batch="${esc(card.approvalId)}"${open ? '' : ' data-done'}${options.attrs || ''}>`
+  return `<div class="approval-card batch-card" role="group" aria-labelledby="${id}-title" data-batch="${esc(card.approvalId)}"${open ? '' : ' data-done'}${open && state.sending && state.chosen ? ' data-deciding' : ''}${options.attrs || ''}>`
     + `<div class="approval-card__header"><div class="approval-card__title" id="${id}-title">${title}</div>${result}</div>`
     + `<ul class="batch-card__items">${items}</ul>`
     + (questions ? `<ul class="batch-card__questions">${questions}</ul>` : '')
@@ -214,6 +214,7 @@ export function batchEvent(event, card, state) {
   }
   if (event.type === 'click' && (what === 'allow' || what === 'deny')) {
     const submit = batchSubmission(card, state, what);
+    if (submit) state.chosen = what;
     return submit ? { submit } : null;
   }
   return null;

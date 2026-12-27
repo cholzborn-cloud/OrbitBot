@@ -148,6 +148,13 @@
 .approval-card__actions { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
 /* The buttons stand at the end of the card, each as wide as its word needs; the way out ("Immer erlauben") keeps to the left of them. */
 .approval-card__actions > .btn { flex: none; min-width: 88px; min-height: 36px; justify-content: center; }
+/* An answer on its way: the chosen button stays as it was, the others step back. The tick comes with the server's answer. */
+.approval-card__actions > .btn { transition: transform calc(250ms * var(--orbit-tempo)) var(--ease-smooth), background-color calc(100ms * var(--orbit-tempo)) var(--ease-out), color calc(100ms * var(--orbit-tempo)) var(--ease-out), box-shadow calc(100ms * var(--orbit-tempo)) var(--ease-out), opacity var(--orbit-dur) var(--orbit-ease); }
+.approval-card[data-deciding] .approval-card__actions > .btn:not([data-chosen]) { opacity: .35; }
+.approval-card[data-deciding] .approval-card__actions > .btn[data-chosen] { opacity: 1; }
+.approval-card[data-deciding] .approval-card__actions > .btn.quiet[data-chosen] { background: var(--zustand-aktiv); color: var(--text-primaer); }
+.approval-card[data-deciding] .approval-card__actions > .btn.primary[data-chosen] { background: var(--approval-card-accent); color: var(--approval-card-on-accent); }
+.approval-card[data-deciding] .approval-card__actions > .btn.danger[data-chosen] { background: var(--status-gefahr-weich); color: var(--danger-soft-foreground); }
 .approval-card__actions > .btn.quiet { min-width: 0; }
 .approval-card[data-approval-card]:not(:has(.approval-card__content)) .approval-card__actions > .btn { flex: none; min-width: 52px; }
 .approval-card .btn { background: var(--zustand-aktiv); }
