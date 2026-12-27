@@ -6284,9 +6284,9 @@ impl App {
     /// A plain pause cut this turn off: it waits in the queue and goes on with "Fortsetzen",
     /// whether the user or background work started it. A group turn queues itself again, a turn
     /// of a delegation ended with the pause, and a takeover, a lesson and a long task's note
-    /// queue their own continuation. Only the work for another Orbi waits here through a
-    /// takeover (`taken_over`), too: what the takeover queues belongs to the direct chat, and
-    /// nobody but this turn knows the job.
+    /// queue their own continuation. Only the work for another Orbi (`taken_over`) and the run of
+    /// a routine wait here through a takeover, too: what the takeover queues belongs to the direct
+    /// chat, and nobody but this turn knows the job.
     fn keep_paused_turn(
         &self,
         bot_id: &str,
@@ -6319,9 +6319,12 @@ impl App {
         let Some(s) = state.get_mut(bot_id) else {
             return false;
         };
-        if s.takeover || std::mem::replace(&mut s.resume_claimed, true) {
+        // The run of a routine hangs on this turn, unless its note went on with a continuation:
+        // nothing else could end it and hand its result on.
+        if (s.takeover || s.resume_claimed) && self.db.routine_of_message(msg.id).is_none() {
             return false;
         }
+        s.resume_claimed = true;
         s.requeue(&self.db, msg);
         true
     }
@@ -6433,8 +6436,15 @@ impl App {
             // Only work that is running or waiting has something to wake up for.
             let busy = current.run.is_some() || !current.queue.is_empty() || current.pause_cut_run;
             // Given back before the cut work for another Orbi has ended: that turn goes on itself.
-            // So does one that has not begun yet.
-            let own = current.popped && !current.begun
+            // So does the run of a routine, and a turn that has not begun yet.
+            let routine = current.pause_cut_run
+                && current
+                    .taken
+                    .as_ref()
+                    .filter(|turn| current.in_flight == Some(turn.id) && turn.role != "group")
+                    .is_some_and(|turn| self.db.routine_of_message(turn.id).is_some());
+            let own = routine
+                || current.popped && !current.begun
                 || current
                     .run
                     .as_ref()

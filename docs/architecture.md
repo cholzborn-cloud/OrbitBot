@@ -717,7 +717,8 @@ same-origin `Origin` header. The UI is view-only until takeover starts and disco
 
 Takeover holds even an idle Orbi and interrupts only the harness process, not the desktop,
 browser or VNC server. Stop and shutdown override pause. Finishing reuses a queued long-task
-continuation or creates one `[event]`, and settles an open handoff without a second turn.
+continuation or creates one `[event]`, and settles an open handoff without a second turn. Work for
+another Orbi and the run of a routine go on themselves instead, so their result still reaches the next one.
 
 ## SSH computer and optional speech input
 
