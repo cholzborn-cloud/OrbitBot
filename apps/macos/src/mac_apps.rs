@@ -6,6 +6,7 @@
 //! seen is therefore kept (`prefs.automation`), so a granted app stays granted while it is closed.
 
 use crate::files;
+use crate::lang::t;
 use crate::system::Personal;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -95,6 +96,8 @@ pub struct Row {
     pub bundle_id: &'static str,
     pub icon: Option<String>,
     pub status: Status,
+    /// The app is closed, so the status is what macOS said the last time it ran.
+    pub last_seen: bool,
 }
 
 /// What `AEDeterminePermissionToAutomateTarget` says.
@@ -260,15 +263,20 @@ fn installed() -> Result<Vec<Installed>, String> {
         .args(["-l", "JavaScript", "-e", SCRIPT])
         .args(APPS.iter().map(|app| app.bundle));
     let out = files::run(&mut command, files::TOOL_TIMEOUT)
-        .map_err(|_| "macOS gibt keine App-Liste".to_string())?;
+        .map_err(|_| t("macOS gibt keine App-Liste", "macOS gives no list of apps").to_string())?;
     let list = parse(&String::from_utf8_lossy(&out))?;
     *cache = Some((Instant::now(), list.clone()));
     Ok(list)
 }
 
 fn parse(json: &str) -> Result<Vec<Installed>, String> {
-    let mut list: Vec<Installed> = serde_json::from_str(json.trim())
-        .map_err(|_| "Die App-Liste von macOS ist nicht lesbar".to_string())?;
+    let mut list: Vec<Installed> = serde_json::from_str(json.trim()).map_err(|_| {
+        t(
+            "Die App-Liste von macOS ist nicht lesbar",
+            "The list of apps from macOS cannot be read",
+        )
+        .to_string()
+    })?;
     for found in &mut list {
         found.name = found.name.chars().take(80).collect();
         found.icon.take_if(|icon| !files::valid_icon(icon));
@@ -276,17 +284,32 @@ fn parse(json: &str) -> Result<Vec<Installed>, String> {
     Ok(list)
 }
 
+/// Whether the status rests on an older answer: macOS says nothing now, something was kept, and the data
+/// permission does not decide on its own.
+fn from_memory(now: Automation, last: Option<bool>, personal: Option<Option<bool>>) -> bool {
+    matches!(now, Automation::Closed | Automation::Unknown)
+        && last.is_some()
+        && matches!(personal, None | Some(Some(true)))
+}
+
 fn row(app: &App, found: Option<&Installed>, seen: &mut BTreeMap<String, bool>) -> Row {
-    let status = match found {
-        None => Status::Missing,
+    let (status, last_seen) = match found {
+        None => {
+            // Removed from the Mac: its old answer counts no more.
+            seen.remove(app.bundle);
+            (Status::Missing, false)
+        }
         Some(_) => {
             let now = automation(app.bundle, false);
             remember(seen, app.bundle, now);
-            combined(
-                known(now, seen.get(app.bundle).copied()),
-                app.personal
-                    .and_then(Personal::named)
-                    .map(|personal| personal.answer()),
+            let last = seen.get(app.bundle).copied();
+            let personal = app
+                .personal
+                .and_then(Personal::named)
+                .map(|personal| personal.answer());
+            (
+                combined(known(now, last), personal),
+                from_memory(now, last, personal),
             )
         }
     };
@@ -296,12 +319,28 @@ fn row(app: &App, found: Option<&Installed>, seen: &mut BTreeMap<String, bool>) 
         bundle_id: app.bundle,
         icon: found.and_then(|found| found.icon.clone()),
         status,
+        last_seen,
+    }
+}
+
+/// Drops the answers about apps that are not on this Mac any more. An empty list says nothing.
+fn keep_installed(seen: &mut BTreeMap<String, bool>, installed: &[Installed]) {
+    if !installed.is_empty() {
+        seen.retain(|bundle, _| installed.iter().any(|found| found.bundle == *bundle));
+    }
+}
+
+/// [`keep_installed`] with the apps of this Mac; if macOS gives no list, everything stays.
+pub fn forget_removed(seen: &mut BTreeMap<String, bool>) {
+    if let Ok(list) = installed() {
+        keep_installed(seen, &list);
     }
 }
 
 /// Every app of the page. Never asks and never opens an app. `seen` takes what macOS says now.
 pub fn list(seen: &mut BTreeMap<String, bool>) -> Result<Vec<Row>, String> {
     let installed = installed()?;
+    keep_installed(seen, &installed);
     Ok(APPS
         .iter()
         .filter_map(|app| {
@@ -337,14 +376,35 @@ fn next_step(personal: Option<(&'static str, Option<bool>)>, automation: Automat
 const ANSWER: Duration = Duration::from_secs(120);
 
 /// A closed app says nothing about Automation: opened in the background, without taking the screen.
-fn open_hidden(bundle: &str) {
+/// `false`: it did not come up in time.
+fn open_hidden(bundle: &str) -> bool {
     let _ = Command::new("/usr/bin/open")
         .args(["-g", "-j", "-b", bundle])
         .status();
-    let end = Instant::now() + Duration::from_secs(10);
-    while automation(bundle, false) == Automation::Closed && Instant::now() < end {
+    wait_until_open(Duration::from_secs(15), || automation(bundle, false))
+}
+
+fn wait_until_open(limit: Duration, ask: impl Fn() -> Automation) -> bool {
+    let end = Instant::now() + limit;
+    loop {
+        if ask() != Automation::Closed {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+fn too_slow(name: &str) -> String {
+    format!(
+        "{name} {}",
+        t(
+            "braucht zu lange zum Starten. Öffne die App und klicke noch einmal auf „Verbinden“.",
+            "takes too long to start. Open the app and click “Connect” again.",
+        )
+    )
 }
 
 /// "Connect" for one app: asks exactly what is missing, or opens the right page of System Settings when the
@@ -357,7 +417,7 @@ pub fn connect(
     let app = APPS
         .iter()
         .find(|app| app.id == id)
-        .ok_or("Unbekannte App")?;
+        .ok_or_else(|| t("Unbekannte App", "Unknown app"))?;
     let installed = installed()?;
     let found = installed.iter().find(|found| found.bundle == app.bundle);
     if found.is_none() {
@@ -386,7 +446,11 @@ pub fn connect(
     }
     let mut now = automation(app.bundle, false);
     if now == Automation::Closed {
-        open_hidden(app.bundle);
+        if !open_hidden(app.bundle) {
+            return Err(too_slow(
+                found.map_or(app.name, |found| found.name.as_str()),
+            ));
+        }
         now = automation(app.bundle, false);
     }
     match next_step(data(), now) {
@@ -455,6 +519,36 @@ mod tests {
         );
         assert_eq!(next_step(None, Automation::Granted), Step::Done);
         assert_eq!(next_step(None, Automation::Closed), Step::Done);
+    }
+
+    #[test]
+    fn a_closed_app_is_marked_and_a_removed_one_no_longer_counts() {
+        use Automation::{Closed, Granted, Unknown};
+        assert!(from_memory(Closed, Some(true), None));
+        assert!(from_memory(Unknown, Some(false), Some(Some(true))));
+        assert!(!from_memory(Granted, Some(true), None));
+        assert!(!from_memory(Closed, None, None));
+        assert!(!from_memory(Closed, Some(true), Some(Some(false))));
+
+        let mut seen = BTreeMap::from([("here".to_string(), false), ("gone".to_string(), true)]);
+        keep_installed(&mut seen, &[]);
+        assert_eq!(seen.len(), 2, "no list says nothing");
+        let here = Installed {
+            bundle: "here".into(),
+            name: "Here".into(),
+            icon: None,
+        };
+        keep_installed(&mut seen, &[here]);
+        assert_eq!(any_automation(&seen), Some(false));
+        let removed = row(&APPS[3], None, &mut seen);
+        assert_eq!(removed.status, Status::Missing);
+    }
+
+    #[test]
+    fn an_app_that_does_not_start_is_not_passed_over() {
+        let short = Duration::from_millis(10);
+        assert!(!wait_until_open(short, || Automation::Closed));
+        assert!(wait_until_open(short, || Automation::Ask));
     }
 
     #[test]

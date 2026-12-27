@@ -266,7 +266,11 @@ pub(crate) fn require_bundle() -> Result<(), String> {
     if bundled() {
         Ok(())
     } else {
-        Err("Nur in der installierten OrbitBot-App verfügbar".into())
+        Err(crate::lang::t(
+            "Nur in der installierten OrbitBot-App verfügbar",
+            "Only available in the installed OrbitBot app",
+        )
+        .into())
     }
 }
 
@@ -654,7 +658,11 @@ impl Personal {
         // Never released: it has to outlive the question, and a run has a few of them at most.
         let store = send(send(class(name)?, c"alloc"), c"init");
         if store.is_null() {
-            return Err("macOS kann gerade nicht fragen".into());
+            return Err(crate::lang::t(
+                "macOS kann gerade nicht fragen",
+                "macOS cannot ask right now",
+            )
+            .into());
         }
         let full = match self {
             Self::Calendar => c"requestFullAccessToEventsWithCompletion:",

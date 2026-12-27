@@ -23,11 +23,34 @@ unsafe extern "C" {
     static _NSConcreteGlobalBlock: c_void;
     static _NSConcreteStackBlock: c_void;
     fn objc_msgSend();
+    fn objc_autoreleasePoolPush() -> *mut c_void;
+    fn objc_autoreleasePoolPop(pool: *mut c_void);
+    fn getuid() -> u32;
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+/// What Objective-C leaves to "later" goes with this value; a thread of Rust has no pool of its own.
+struct Pool(*mut c_void);
+
+impl Pool {
+    fn new() -> Self {
+        // SAFETY: pushed and popped on the same thread, in the order of the values' drops.
+        Self(unsafe { objc_autoreleasePoolPush() })
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        // SAFETY: the token of the push above.
+        unsafe { objc_autoreleasePoolPop(self.0) }
+    }
 }
 
 /// The largest recording taken: several minutes of speech.
 const MAX_AUDIO: usize = 25 * 1024 * 1024;
-const LIMIT: Duration = Duration::from_secs(120);
+/// The longest a recording is waited for.
+const MOST: Duration = Duration::from_secs(15 * 60);
+const PREFIX: &str = "orbitbot-dictation-";
 
 /// The language of the recognizer. Only German and English, like the app.
 fn locale(lang: &str) -> &'static str {
@@ -152,6 +175,7 @@ fn judge(
 }
 
 pub fn state(removed: bool, lang: &str) -> Value {
+    let _pool = Pool::new();
     let Ok(status) = authorization() else {
         return answer(false, "absent", None);
     };
@@ -192,6 +216,7 @@ static ANSWERED: AnswerBlock = Block {
 /// because macOS does not ask (again).
 pub fn install(lang: &str) -> Result<Option<&'static str>, String> {
     require_bundle()?;
+    let _pool = Pool::new();
     *LAST_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = None;
     match authorization()? {
         NOT_DETERMINED => {
@@ -216,19 +241,34 @@ pub fn install(lang: &str) -> Result<Option<&'static str>, String> {
     }
 }
 
+/// A finished piece of the recording: where in the audio it begins (seconds), if macOS says so.
+#[derive(Clone, Debug)]
+struct Part {
+    start: Option<f64>,
+    words: String,
+}
+
 /// The text of one recognition, filled by the callbacks.
 #[derive(Default)]
 struct Heard {
     generation: u64,
     /// Sentences macOS has finished; it may start over after a pause.
-    done: Vec<String>,
+    done: Vec<Part>,
+    /// The words so far of the sentence that is not finished.
+    open: String,
     result: Option<Result<String, (isize, String)>>,
 }
 
 impl Heard {
-    /// Folded in as it comes: whether macOS repeats everything or gives only the new part.
-    fn sentence(&mut self, words: &str) {
-        self.done = vec![whole(&self.done, words)];
+    /// Everything heard, the unfinished sentence included.
+    fn so_far(&self) -> String {
+        let mut parts = self.done.clone();
+        let open = Part {
+            start: None,
+            words: self.open.clone(),
+        };
+        fold(&mut parts, open);
+        join(&parts)
     }
 }
 
@@ -237,24 +277,99 @@ static CHANGED: Condvar = Condvar::new();
 static BUSY: Mutex<()> = Mutex::new(());
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Letters and digits only: punctuation and capitals of a repeated sentence may differ.
-fn bare(text: &str) -> String {
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
+/// The words without punctuation and capitals: a repeated sentence may be written a little differently.
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        })
+        .filter(|word| !word.is_empty())
         .collect()
 }
 
-/// The whole recording. macOS may give only the last part at the end after a pause, or everything.
-fn whole(done: &[String], last: &str) -> String {
-    let before = done.join(" ");
-    let (kept, new) = (bare(&before), bare(last));
-    if kept.is_empty() || new.starts_with(&kept) {
-        last.trim().into()
-    } else if new.is_empty() || kept.ends_with(&new) {
-        before.trim().into()
-    } else {
-        format!("{} {}", before.trim(), last.trim())
+fn join(parts: &[Part]) -> String {
+    parts
+        .iter()
+        .map(|part| part.words.trim())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether at least half of `old` is said again in `new`.
+fn repeats(old: &[Part], new: &[String]) -> bool {
+    let old = words(&join(old));
+    let mut left = new.to_vec();
+    let found = old
+        .iter()
+        .filter(|word| {
+            let at = left.iter().position(|other| other == *word);
+            at.map(|at| left.swap_remove(at)).is_some()
+        })
+        .count();
+    found * 2 >= old.len()
+}
+
+/// Adds what macOS heard. It may give only the new sentence, or everything again from an earlier point, then
+/// perhaps with words it has thought about once more. Where the audio times tell the two apart, they do: a
+/// repetition begins where an earlier part began and says mostly the same. Without times only a text that
+/// begins with all the words so far replaces them. When in doubt the words stay.
+fn fold(parts: &mut Vec<Part>, new: Part) {
+    let said = words(&new.words);
+    if said.is_empty() {
+        return;
+    }
+    if let Some(start) = new.start
+        && parts.iter().all(|part| part.start.is_some())
+    {
+        let from = parts
+            .iter()
+            .position(|part| part.start.is_some_and(|other| other >= start - 0.05));
+        if let Some(from) = from
+            && repeats(&parts[from..], &said)
+        {
+            parts.truncate(from);
+        }
+    } else if parts.last().is_some_and(|last| words(&last.words) == said) {
+        return;
+    } else if said.starts_with(&words(&join(parts))) {
+        parts.clear();
+    }
+    parts.push(new);
+}
+
+/// Where the first word of a transcription lies in the audio. macOS gives no times (all zero) for
+/// sentences it has not finished.
+fn start_of(transcription: Id) -> Option<f64> {
+    let segments = send(transcription, c"segments");
+    let count = send_int(segments, c"count");
+    if count <= 0 {
+        return None;
+    }
+    // SAFETY: an index inside the array, and getters that return a double.
+    unsafe {
+        let at = std::mem::transmute::<
+            unsafe extern "C" fn(),
+            unsafe extern "C" fn(Id, *mut c_void, isize) -> Id,
+        >(objc_msgSend);
+        let time = |segment: Id, selector: &CStr| number(segment, selector);
+        let first = at(segments, sel(c"objectAtIndex:"), 0);
+        let last = at(segments, sel(c"objectAtIndex:"), count - 1);
+        (time(last, c"timestamp") + time(last, c"duration") > 0.0)
+            .then(|| time(first, c"timestamp"))
+    }
+}
+
+fn number(receiver: Id, selector: &CStr) -> f64 {
+    // SAFETY: only used for getters that return a `double` (`NSTimeInterval`).
+    unsafe {
+        let call = std::mem::transmute::<
+            unsafe extern "C" fn(),
+            unsafe extern "C" fn(Id, *mut c_void) -> f64,
+        >(objc_msgSend);
+        call(receiver, sel(selector))
     }
 }
 
@@ -291,10 +406,15 @@ unsafe extern "C" fn recognized(block: *const ResultBlock, result: Id, error: Id
         let best = send(result, c"bestTranscription");
         let words = text(send(best, c"formattedString")).unwrap_or_default();
         let finished = flag(result, c"isFinal");
-        if finished {
-            heard.result = Some(Ok(whole(&heard.done, &words)));
-        } else if !send(result, c"speechRecognitionMetadata").is_null() {
-            heard.sentence(&words);
+        if finished || !send(result, c"speechRecognitionMetadata").is_null() {
+            let start = start_of(best);
+            fold(&mut heard.done, Part { start, words });
+            heard.open.clear();
+            if finished {
+                heard.result = Some(Ok(join(&heard.done)));
+            }
+        } else {
+            heard.open = words;
         }
     }
     if heard.result.is_none() && !error.is_null() {
@@ -307,22 +427,86 @@ unsafe extern "C" fn recognized(block: *const ResultBlock, result: Id, error: Id
     }
 }
 
+/// The text of a recording; `notice` says that it is not all of it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Transcript {
+    pub text: String,
+    pub notice: Option<String>,
+}
+
+fn all(text: String) -> Result<Transcript, String> {
+    Ok(Transcript { text, notice: None })
+}
+
+/// What was heard until something went wrong, with a word about it.
+fn part(text: String) -> Result<Transcript, String> {
+    let notice = t(
+        "Nur ein Teil der Aufnahme wurde in Text umgewandelt.",
+        "Only a part of the recording was turned into text.",
+    );
+    Ok(Transcript {
+        text,
+        notice: Some(notice.into()),
+    })
+}
+
 /// What an error of the recognizer means: no words at all is not a failure.
-fn outcome(result: Result<String, (isize, String)>, done: &[String]) -> Result<String, String> {
+fn outcome(result: Result<String, (isize, String)>, so_far: String) -> Result<Transcript, String> {
     match result {
-        Ok(words) => Ok(words),
+        Ok(words) => all(words),
         // "No speech detected": the text so far, or nothing.
-        Err((1110 | 203, _)) => Ok(done.join(" ")),
+        Err((1110 | 203, _)) => all(so_far),
         Err((201, _)) => Err(switched_off()),
-        Err((_, message)) if !done.is_empty() => {
+        Err((_, message)) if !so_far.is_empty() => {
             eprintln!("Dictation stopped early: {message}");
-            Ok(done.join(" "))
+            part(so_far)
         }
         Err((_, message)) => Err(format!(
             "{} {message}",
             t("Das Diktat hat nicht geklappt.", "Dictation did not work.")
         )),
     }
+}
+
+/// The wait ran out: what is there, else an error.
+fn timed_out(so_far: String) -> Result<Transcript, String> {
+    if so_far.is_empty() {
+        Err(t(
+            "Das Diktat hat zu lange gedauert.",
+            "Dictation took too long.",
+        )
+        .into())
+    } else {
+        part(so_far)
+    }
+}
+
+/// How long to wait: a minute, and twice the length of the recording. Without a length it is guessed from
+/// the size, generously (a recording of this kind has more than 4000 bytes a second).
+fn patience(seconds: Option<f64>, bytes: usize) -> Duration {
+    let seconds = seconds
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .unwrap_or(bytes as f64 / 4000.0);
+    Duration::from_secs_f64((60.0 + 2.0 * seconds).min(MOST.as_secs_f64()))
+}
+
+/// The length of the audio in seconds, as `AVAudioPlayer` reads it. Nothing is played.
+fn length(url: Id) -> Option<f64> {
+    let player = send(class(c"AVAudioPlayer").ok()?, c"alloc");
+    // SAFETY: the initializer takes a URL and a place for an error, which is not wanted.
+    let player = unsafe {
+        let call = std::mem::transmute::<
+            unsafe extern "C" fn(),
+            unsafe extern "C" fn(Id, *mut c_void, Id, *mut Id) -> Id,
+        >(objc_msgSend);
+        call(
+            player,
+            sel(c"initWithContentsOfURL:error:"),
+            url,
+            std::ptr::null_mut(),
+        )
+    };
+    (!player.is_null()).then(|| number(Released(player).0, c"duration"))
 }
 
 /// The file type the Mac reads, from the type the recorder gave.
@@ -345,7 +529,8 @@ fn extension(mime: &str) -> Result<&'static str, String> {
 }
 
 fn decode(data: &str) -> Result<Vec<u8>, String> {
-    let broken = || -> String { "Die Aufnahme ist beschädigt".into() };
+    let broken =
+        || -> String { t("Die Aufnahme ist beschädigt", "The recording is broken").into() };
     if data.len() / 4 * 3 > MAX_AUDIO {
         return Err(t("Die Aufnahme ist zu lang.", "The recording is too long.").into());
     }
@@ -378,7 +563,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(bytes: &[u8], extension: &str) -> Result<Self, String> {
         let name = format!(
-            "orbitbot-dictation-{}-{}.{extension}",
+            "{PREFIX}{}-{}.{extension}",
             std::process::id(),
             GENERATION.fetch_add(1, Ordering::SeqCst)
         );
@@ -401,8 +586,45 @@ impl Drop for Scratch {
     }
 }
 
+/// Recordings a crash left behind, at the start of the app: only files of this user with our name, no
+/// links followed, and none of another OrbitBot that still runs.
+pub fn sweep(folder: &std::path::Path) {
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: takes nothing and cannot fail.
+    let me = unsafe { getuid() };
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(PREFIX)) else {
+            continue;
+        };
+        let pid = rest
+            .split('-')
+            .next()
+            .and_then(|pid| pid.parse::<i32>().ok());
+        let Some(pid) = pid.filter(|pid| *pid > 0) else {
+            continue;
+        };
+        // SAFETY: signal 0 only asks whether the process is there. "Not permitted" (1) means it is.
+        let running = pid != std::process::id() as i32
+            && (unsafe { kill(pid, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(1));
+        // `DirEntry::metadata` does not follow a link.
+        let ours = entry
+            .metadata()
+            .is_ok_and(|file| file.is_file() && file.uid() == me);
+        if ours && !running {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Text of a recording. Waits for macOS, so never on the main thread.
-pub fn transcribe(audio: &str, mime: &str, lang: &str, removed: bool) -> Result<String, String> {
+pub fn transcribe(
+    audio: &str,
+    mime: &str,
+    lang: &str,
+    removed: bool,
+) -> Result<Transcript, String> {
     let extension = extension(mime)?;
     let bytes = decode(audio)?;
     require_bundle()?;
@@ -418,7 +640,7 @@ pub fn transcribe(audio: &str, mime: &str, lang: &str, removed: bool) -> Result<
     }
     let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let file = Scratch::new(&bytes, extension)?;
-    let result = recognize(&file.0, lang);
+    let result = recognize(&file.0, lang, bytes.len());
     *LAST_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = result
         .as_ref()
         .err()
@@ -427,7 +649,9 @@ pub fn transcribe(audio: &str, mime: &str, lang: &str, removed: bool) -> Result<
     result
 }
 
-fn recognize(file: &std::path::Path, lang: &str) -> Result<String, String> {
+fn recognize(file: &std::path::Path, lang: &str, bytes: usize) -> Result<Transcript, String> {
+    // First, so that it goes last: after everything made below.
+    let _pool = Pool::new();
     let recognizer = recognizer(lang)?
         .filter(|recognizer| flag(recognizer.0, c"supportsOnDeviceRecognition"))
         .ok_or_else(no_model)?;
@@ -450,7 +674,11 @@ fn recognize(file: &std::path::Path, lang: &str) -> Result<String, String> {
         url.cast_const(),
     ));
     if request.0.is_null() {
-        return Err("Die Aufnahme ist nicht lesbar".into());
+        return Err(t(
+            "Die Aufnahme ist nicht lesbar",
+            "The recording cannot be read",
+        )
+        .into());
     }
     // Never without this: without it the audio would go to Apple.
     set_flag(request.0, c"setRequiresOnDeviceRecognition:", true);
@@ -484,7 +712,7 @@ fn recognize(file: &std::path::Path, lang: &str) -> Result<String, String> {
             (&raw const block).cast(),
         )
     };
-    let end = Instant::now() + LIMIT;
+    let end = Instant::now() + patience(length(url), bytes);
     let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         if heard.as_ref().is_some_and(|heard| heard.result.is_some()) {
@@ -500,15 +728,12 @@ fn recognize(file: &std::path::Path, lang: &str) -> Result<String, String> {
     }
     let finished = heard.take().unwrap_or_default();
     drop(heard);
+    let so_far = finished.so_far();
     match finished.result {
-        Some(result) => outcome(result, &finished.done),
+        Some(result) => outcome(result, so_far),
         None => {
             send(task, c"cancel");
-            Err(t(
-                "Das Diktat hat zu lange gedauert.",
-                "Dictation took too long.",
-            )
-            .into())
+            timed_out(so_far)
         }
     }
 }
@@ -548,37 +773,120 @@ mod tests {
         assert_eq!(state(false, false, AUTHORIZED, true), "ready");
     }
 
-    #[test]
-    fn a_pause_in_the_recording_loses_nothing_and_doubles_nothing() {
-        let done = vec!["Hallo Bea.".to_string()];
-        // macOS gives only what came after the pause.
-        assert_eq!(whole(&done, "Bis morgen."), "Hallo Bea. Bis morgen.");
-        // It gives everything again, written a little differently.
-        assert_eq!(whole(&done, "hallo Bea bis morgen"), "hallo Bea bis morgen");
-        assert_eq!(whole(&done, "Hallo Bea."), "Hallo Bea.");
-        assert_eq!(whole(&done, ""), "Hallo Bea.");
-        assert_eq!(whole(&[], " Nur das. "), "Nur das.");
+    fn said(parts: &[(Option<f64>, &str)]) -> String {
+        let mut heard = Vec::new();
+        for (start, words) in parts {
+            fold(
+                &mut heard,
+                Part {
+                    start: *start,
+                    words: (*words).into(),
+                },
+            );
+        }
+        join(&heard)
     }
 
     #[test]
-    fn several_pauses_give_every_sentence_once() {
-        for parts in [["A.", "A. B.", "A. B. C."], ["A.", "B.", "C."]] {
-            let mut heard = Heard::default();
-            heard.sentence(parts[0]);
-            heard.sentence(parts[1]);
-            assert_eq!(whole(&heard.done, parts[2]), "A. B. C.", "{parts:?}");
+    fn pauses_lose_nothing_and_double_nothing() {
+        // Only the new sentence each time, with and without audio times.
+        let (one, two, three) = (Some(0.2), Some(4.0), Some(9.0));
+        assert_eq!(said(&[(one, "A."), (two, "B."), (three, "C.")]), "A. B. C.");
+        assert_eq!(
+            said(&[(None, "A."), (None, "B."), (None, "C.")]),
+            "A. B. C."
+        );
+        // Everything again each time.
+        for start in [one, None] {
+            assert_eq!(
+                said(&[(start, "A."), (start, "a b"), (start, "A. B. C.")]),
+                "A. B. C."
+            );
         }
+        // The same words twice are two sentences when they lie at two times.
+        assert_eq!(said(&[(one, "Nein."), (two, "Nein.")]), "Nein. Nein.");
+        assert_eq!(
+            said(&[
+                (one, "Ich komme."),
+                (two, "Bis dann."),
+                (three, "Bis dann.")
+            ]),
+            "Ich komme. Bis dann. Bis dann."
+        );
+        // A new sentence that begins like the one before, or like a part of a word of it.
+        assert_eq!(said(&[(one, "Ja."), (two, "Ja, genau.")]), "Ja. Ja, genau.");
+        assert_eq!(
+            said(&[(None, "Ja"), (None, "Januar passt.")]),
+            "Ja Januar passt."
+        );
+        // Heard again with a word changed: replaced, not doubled.
+        assert_eq!(
+            said(&[
+                (one, "Wir sehen uns morgen."),
+                (one, "Wir sehen uns Montag. Gut.")
+            ]),
+            "Wir sehen uns Montag. Gut."
+        );
+        // Times that start over with every sentence lose nothing either.
+        assert_eq!(
+            said(&[(one, "Hallo Bea."), (one, "Bis morgen.")]),
+            "Hallo Bea. Bis morgen."
+        );
+        // The last one again, or nothing at all.
+        assert_eq!(said(&[(None, "A."), (None, "B."), (None, "B.")]), "A. B.");
+        assert_eq!(said(&[(one, "A."), (None, "")]), "A.");
     }
 
     #[test]
     fn silence_is_an_empty_text_and_switched_off_dictation_says_where() {
-        assert_eq!(outcome(Err((1110, "x".into())), &[]), Ok(String::new()));
-        assert_eq!(outcome(Err((201, "x".into())), &[]), Err(switched_off()));
-        assert!(
-            outcome(Err((1, "boom".into())), &[])
-                .unwrap_err()
-                .contains("boom")
+        assert_eq!(
+            outcome(Err((1110, "x".into())), String::new()),
+            all(String::new())
         );
+        assert_eq!(
+            outcome(Err((201, "x".into())), String::new()),
+            Err(switched_off())
+        );
+        let boom = outcome(Err((1, "boom".into())), String::new());
+        assert!(boom.unwrap_err().contains("boom"));
+    }
+
+    #[test]
+    fn a_wait_that_runs_out_keeps_what_was_heard() {
+        let mut heard = Heard::default();
+        assert!(timed_out(heard.so_far()).is_err());
+        heard.done.push(Part {
+            start: Some(0.0),
+            words: "Erstens.".into(),
+        });
+        heard.open = "Und zwei".into();
+        let kept = timed_out(heard.so_far()).unwrap();
+        assert_eq!(kept.text, "Erstens. Und zwei");
+        assert!(kept.notice.is_some());
+        assert_eq!(patience(Some(10.0), 0), Duration::from_secs(80));
+        assert_eq!(patience(Some(300.0), 0), Duration::from_secs(660));
+        assert_eq!(patience(Some(1e9), 0), MOST);
+        assert_eq!(patience(None, 400_000), Duration::from_secs(260));
+    }
+
+    #[test]
+    fn left_over_recordings_go_and_nothing_else() {
+        let folder = std::env::temp_dir().join(format!("orbitbot-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let gone = folder.join(format!("{PREFIX}999999999-1.m4a"));
+        // Process 1 always runs.
+        let busy = folder.join(format!("{PREFIX}1-1.m4a"));
+        let other = folder.join("notes.m4a");
+        for file in [&gone, &busy, &other] {
+            std::fs::write(file, b"x").unwrap();
+        }
+        let link = folder.join(format!("{PREFIX}999999999-2.m4a"));
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        sweep(&folder);
+        assert!(!gone.exists());
+        assert!(busy.exists() && other.exists() && link.symlink_metadata().is_ok());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     /// Only reads: no question of macOS, no sound leaves or is played.

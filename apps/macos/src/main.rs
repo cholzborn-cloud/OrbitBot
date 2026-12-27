@@ -19,7 +19,8 @@ mod update;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::AtomicU16;
+use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicU16, AtomicU64};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{AppHandle, Manager as _, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -681,6 +682,7 @@ fn refresh_automation(state: &AppState) -> std::collections::BTreeMap<String, bo
         for (bundle, now) in mac_apps::look() {
             mac_apps::remember(seen, bundle, now);
         }
+        mac_apps::forget_removed(seen);
         seen.clone()
     })
 }
@@ -760,8 +762,13 @@ fn dictation_transcribe(
     lang: String,
 ) -> Result<Value, String> {
     guard(&webview, &state, "dictation_transcribe")?;
-    let text = dictation::transcribe(&audio, &mime, &lang, dictation_removed(&state))?;
-    Ok(json!({ "text": text }))
+    let heard = dictation::transcribe(&audio, &mime, &lang, dictation_removed(&state))?;
+    let mut answer = json!({ "text": heard.text });
+    if let Some(notice) = heard.notice {
+        answer["partial"] = json!(true);
+        answer["notice"] = json!(notice);
+    }
+    Ok(answer)
 }
 
 fn mac_paused() -> bool {
@@ -777,19 +784,73 @@ fn mac_access_paused(
     Ok(json!({"paused": mac_paused()}))
 }
 
-/// The switch "Orbis may use this Mac" in the settings.
-#[tauri::command]
+/// Every pause counts up: a "yes" to a question asked before it does not undo it.
+static PAUSES: AtomicU64 = AtomicU64::new(0);
+/// One question at a time, however often a page asks.
+static ASKING_TO_RESUME: Mutex<()> = Mutex::new(());
+
+fn resume_dialog() -> [&'static str; 4] {
+    use lang::t;
+    [
+        t(
+            "Orbis diesen Mac wieder nutzen lassen?",
+            "Let Orbis use this Mac again?",
+        ),
+        t(
+            "Danach können deine Orbis wieder Befehle ausführen, Dateien nutzen und Programme auf diesem Mac bedienen.",
+            "Your Orbis can then run commands, use files and operate apps on this Mac again.",
+        ),
+        t("Abbrechen", "Cancel"),
+        t("Erlauben", "Allow"),
+    ]
+}
+
+/// Lifting the pause, only after a "yes" that macOS shows: any script of the page can call the command.
+/// `Ok(false)`: stays paused.
+fn resume(
+    pauses: &AtomicU64,
+    confirm: impl FnOnce() -> Result<bool, String>,
+    lift: impl FnOnce() -> Result<(), String>,
+) -> Result<bool, String> {
+    let before = pauses.load(SeqCst);
+    if !confirm()? || pauses.load(SeqCst) != before {
+        return Ok(false);
+    }
+    lift()?;
+    Ok(true)
+}
+
+/// The switch "Orbis may use this Mac" in the settings. Switching it off works at once; switching it on asks
+/// first. `{paused}` is what holds afterwards, `declined` when the question was not answered with "Allow".
+#[tauri::command(async)]
 fn set_mac_access_paused(
     webview: tauri::Webview,
     state: tauri::State<'_, AppState>,
     paused: bool,
 ) -> Result<Value, String> {
     guard(&webview, &state, "set_mac_access_paused")?;
-    bridge::PAUSED.store(paused, std::sync::atomic::Ordering::SeqCst);
-    bridge::save_paused(paused);
     if paused {
-        // It can wait for the driver for seconds; this command runs on the main thread.
+        PAUSES.fetch_add(1, SeqCst);
+        bridge::PAUSED.store(true, SeqCst);
+        // It can wait for the driver for seconds.
         std::thread::spawn(cua::stop);
+        // Paused now either way; an error says that a restart would forget it.
+        bridge::save_paused(true)?;
+    } else if mac_paused() {
+        let Ok(_one) = ASKING_TO_RESUME.try_lock() else {
+            return Ok(json!({"paused": true, "declined": true}));
+        };
+        let resumed = resume(
+            &PAUSES,
+            || confirmed(resume_dialog()),
+            || {
+                // Saved first: what is not saved as lifted stays paused.
+                bridge::save_paused(false)?;
+                bridge::PAUSED.store(false, SeqCst);
+                Ok(())
+            },
+        )?;
+        return Ok(json!({"paused": !resumed, "declined": !resumed}));
     }
     Ok(json!({"paused": paused}))
 }
@@ -1570,6 +1631,7 @@ fn main() {
         Err(error) => eprintln!("The single-instance lock is not available: {error}"),
     }
     bridge::load_paused();
+    dictation::sweep(&std::env::temp_dir());
     let connections = connection::Manager::new();
     connections.protect_own_folder();
     let (bridge, bridge_error) = match bridge::Bridge::start() {
@@ -1821,7 +1883,30 @@ mod tests {
         assert_eq!(super::remove_dialog()[0], "OrbitBot entfernen?");
     }
 
-    use super::{clip, keep_key};
+    use super::{clip, keep_key, resume};
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+
+    #[test]
+    fn mac_access_comes_back_only_after_a_yes_and_a_saved_switch() {
+        let pauses = AtomicU64::new(0);
+        let lifted = std::cell::Cell::new(0);
+        let lift = || {
+            lifted.set(lifted.get() + 1);
+            Ok(())
+        };
+        assert_eq!(resume(&pauses, || Ok(false), lift), Ok(false));
+        assert!(resume(&pauses, || Err("no dialog".into()), lift).is_err());
+        // Paused again while the question was open: the older "yes" does not count.
+        let again = || {
+            pauses.fetch_add(1, SeqCst);
+            Ok(true)
+        };
+        assert_eq!(resume(&pauses, again, lift), Ok(false));
+        assert_eq!(lifted.get(), 0);
+        assert!(resume(&pauses, || Ok(true), || Err("disk full".into())).is_err());
+        assert_eq!(resume(&pauses, || Ok(true), lift), Ok(true));
+        assert_eq!(lifted.get(), 1);
+    }
 
     /// A second "OrbitBot entfernen" meets the key of the first one: the newer key must survive
     /// too, it may be the only way into that server.

@@ -556,20 +556,35 @@ impl Drop for Running {
 pub const LOG_NAME: &str = "Mac-Protokoll.log";
 const PAUSE_NAME: &str = "mac-paused";
 
-/// Loads the pause saved by an earlier run, so a restart never turns Mac access back on.
+/// Loads the pause saved by an earlier run, so a restart never turns Mac access back on. If that cannot be
+/// found out, access stays paused.
 pub fn load_paused() {
-    let paused = crate::connection::app_dir().is_ok_and(|dir| dir.join(PAUSE_NAME).exists());
+    let paused = crate::connection::app_dir().map_or(true, |dir| {
+        dir.join(PAUSE_NAME).try_exists().unwrap_or(true)
+    });
     PAUSED.store(paused, Ordering::SeqCst);
 }
 
-pub fn save_paused(paused: bool) {
-    if let Ok(file) = crate::connection::app_dir().map(|dir| dir.join(PAUSE_NAME)) {
-        let _ = if paused {
-            fs::write(file, b"")
-        } else {
-            fs::remove_file(file)
-        };
-    }
+pub fn save_paused(paused: bool) -> Result<(), String> {
+    write_pause(&crate::connection::app_dir()?.join(PAUSE_NAME), paused)
+}
+
+fn write_pause(file: &Path, paused: bool) -> Result<(), String> {
+    let done = if paused {
+        fs::write(file, b"")
+    } else {
+        match fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    };
+    done.map_err(|error| {
+        let what = crate::lang::t(
+            "Der Schalter für den Mac-Zugriff lässt sich nicht speichern.",
+            "The switch for Mac access cannot be saved.",
+        );
+        format!("{what} {error}")
+    })
 }
 
 fn record(dir: &Path, path: &str, paused: bool) -> Result<(), Failure> {
@@ -1519,6 +1534,24 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pause_that_cannot_be_saved_says_so() {
+        let dir = std::env::temp_dir().join(format!("orbitbot-pause-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("paused");
+        assert!(
+            write_pause(&file, false).is_ok(),
+            "nothing to remove is fine"
+        );
+        assert!(write_pause(&file, true).is_ok() && file.exists());
+        assert!(write_pause(&file, false).is_ok() && !file.exists());
+        assert!(write_pause(&dir.join("no/such/folder"), true).is_err());
+        // A folder cannot be removed like a file: the pause must not count as lifted.
+        fs::create_dir_all(dir.join("folder/inside")).unwrap();
+        assert!(write_pause(&dir.join("folder"), false).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn paused_actions_are_refused_and_arbitrary_input_stays_private() {

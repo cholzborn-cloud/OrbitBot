@@ -115,6 +115,8 @@ pub struct Updater {
     came_back: AtomicBool,
     /// When a look was last tried, with or without an answer.
     looked: Mutex<Option<SystemTime>>,
+    /// The version that could not be loaded last, and when.
+    failed: Mutex<Option<(String, SystemTime)>>,
 }
 
 impl Default for Updater {
@@ -124,6 +126,7 @@ impl Default for Updater {
             work: Mutex::default(),
             came_back: AtomicBool::new(false),
             looked: Mutex::new(None),
+            failed: Mutex::new(None),
         }
     }
 }
@@ -138,6 +141,14 @@ impl Updater {
             *looked = Some(SystemTime::now());
         }
         due
+    }
+
+    /// Whether loading `version` failed less than [`EVERY`] ago.
+    fn held_back(&self, version: &str) -> bool {
+        let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        failed.as_ref().is_some_and(|(of, at)| {
+            of == version && at.elapsed().is_ok_and(|passed| passed < EVERY)
+        })
     }
 
     pub fn status(&self) -> Value {
@@ -199,7 +210,14 @@ impl Updater {
         if !by_hand && *self.state.lock().unwrap() == State::Failed(release.clone(), damaged()) {
             return Ok(());
         }
+        // A broken off download starts from the beginning: not at every opening of the app.
+        if !by_hand && self.held_back(&release.version) {
+            return Ok(());
+        }
         let result = self.prepare(&dir, &feed, &release);
+        *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = result
+            .is_err()
+            .then(|| (release.version.clone(), SystemTime::now()));
         self.set(match result {
             Ok(()) => State::Ready(release),
             Err(error) => State::Failed(release, error),
@@ -638,6 +656,17 @@ mod tests {
             "files": {"aarch64": {"name": "OrbitBot-9.9.9-arm64.dmg", "sha256": "ab", "size": 5}},
         })
         .to_string()
+    }
+
+    #[test]
+    fn a_failed_download_is_tried_again_after_the_long_gap_only() {
+        let updater = Updater::default();
+        assert!(!updater.held_back("1.0.0"));
+        *updater.failed.lock().unwrap() = Some(("1.0.0".into(), SystemTime::now()));
+        assert!(updater.held_back("1.0.0"));
+        assert!(!updater.held_back("1.0.1"), "a newer one is loaded at once");
+        *updater.failed.lock().unwrap() = Some(("1.0.0".into(), SystemTime::now() - EVERY));
+        assert!(!updater.held_back("1.0.0"));
     }
 
     #[test]

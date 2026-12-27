@@ -178,7 +178,7 @@ pub fn open_permission_settings(kind: &str) -> Result<(), String> {
         "automation" => "com.apple.preference.security?Privacy_Automation",
         "speech" => "com.apple.preference.security?Privacy_SpeechRecognition",
         "dictation" => "com.apple.Keyboard-Settings.extension?Dictation",
-        _ => return Err("Unbekannte Berechtigung".into()),
+        _ => return Err(crate::lang::t("Unbekannte Berechtigung", "Unknown permission").into()),
     };
     Command::new("open")
         .arg(format!("x-apple.systempreferences:{pane}"))
@@ -186,7 +186,13 @@ pub fn open_permission_settings(kind: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())?
         .success()
         .then_some(())
-        .ok_or_else(|| "Die Systemeinstellungen konnten nicht geöffnet werden".into())
+        .ok_or_else(|| {
+            crate::lang::t(
+                "Die Systemeinstellungen konnten nicht geöffnet werden",
+                "System Settings could not be opened",
+            )
+            .into()
+        })
 }
 
 /// Opens a web, mail, phone or map link with the app macOS has for it.

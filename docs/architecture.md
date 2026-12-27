@@ -650,8 +650,9 @@ runs programs directly as the server account.
 `connection.rs` opens an SSH tunnel and checks `/healthz` before loading the shared web UI
 on loopback. A fresh installation can open onboarding before setup finishes. On connection,
 the app updates an older local VM server automatically and offers an update for a remote
-server. The settings switch Mac access off and on (commands `mac_access_paused`/`set_mac_access_paused`); the pause survives
-an app restart. A log of the kind of each access lies in the app's folder (`Mac-Protokoll.log`).
+server. The settings switch Mac access off and on (commands `mac_access_paused`/`set_mac_access_paused`); switching it on again
+asks in a macOS dialog, because any script of the page can call the command. The pause survives
+an app restart, and a pause that cannot be saved or lifted is reported. A log of the kind of each access lies in the app's folder (`Mac-Protokoll.log`).
 
 The menu bar shows the figure of the main Orbi as a template image (`icons/tray`, drawn by `make-tray-icons.mjs`) and a
 menu with: open OrbitBot, a new message to the main Orbi, the open approvals with their number, the last active Orbis,
