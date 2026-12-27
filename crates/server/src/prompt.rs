@@ -2171,6 +2171,7 @@ mod tests {
             unread: 0,
             created_at: 0,
             approval_mode: crate::approval_review::ApprovalMode::Auto,
+            approval_mode_own: false,
         }
     }
 

@@ -50,6 +50,9 @@ pub struct Bot {
     /// What happens to an action that would get a card (ADR 33). Only the user changes it.
     #[serde(rename = "approvalMode")]
     pub approval_mode: ApprovalMode,
+    /// The user chose the mode of this Orbi by hand: a change of the default leaves it alone.
+    #[serde(rename = "approvalModeOwn")]
+    pub approval_mode_own: bool,
 }
 
 #[derive(Clone, Serialize, serde::Deserialize)]
@@ -528,6 +531,7 @@ pub struct BotPatch {
     pub color: Option<Option<String>>,
     pub fast: Option<bool>,
     pub approval_mode: Option<ApprovalMode>,
+    pub approval_mode_own: Option<bool>,
     /// `Some(None)` resets both harness sessions (main and delegated work).
     pub session_id: Option<Option<String>>,
     pub peer_session_id: Option<Option<String>>,
@@ -682,6 +686,7 @@ fn bot_row(r: &Row) -> rusqlite::Result<Bot> {
         // A value nobody wrote asks, the safe side.
         approval_mode: ApprovalMode::parse(&r.get::<_, String>("approval_mode")?)
             .unwrap_or(ApprovalMode::Ask),
+        approval_mode_own: r.get("approval_mode_own")?,
     })
 }
 
@@ -1134,6 +1139,7 @@ impl Db {
             ("bots", "peer_session_id TEXT"),
             // ADR 33: Orbis that exist already become "auto".
             ("bots", "approval_mode TEXT NOT NULL DEFAULT 'auto'"),
+            ("bots", "approval_mode_own INTEGER NOT NULL DEFAULT 0"),
             ("usage_runs", "status TEXT"),
             ("groups", "harness TEXT"),
             ("groups", "model TEXT"),
@@ -1158,6 +1164,14 @@ impl Db {
                 // Groups that exist already start with everything read.
                 c.execute(
                     "UPDATE groups SET read_up_to = COALESCE((SELECT MAX(id) FROM group_messages WHERE group_id = groups.id), 0)",
+                    [],
+                )?;
+            }
+            if added.is_ok() && column.starts_with("approval_mode_own") {
+                // Orbis that exist already count as chosen by hand only where they differ from the default.
+                c.execute(
+                    "UPDATE bots SET approval_mode_own = approval_mode != COALESCE(
+                       (SELECT json_extract(value, '$.approvalMode') FROM meta WHERE key = 'settings'), 'auto')",
                     [],
                 )?;
             }
@@ -1940,6 +1954,27 @@ impl Db {
         Ok(())
     }
 
+    /// Every Orbi whose mode the user did not choose by hand takes the new default. Returns the changed ones.
+    pub fn follow_default_approval_mode(&self, mode: ApprovalMode) -> DbResult<Vec<String>> {
+        let c = self.c();
+        let mut rows = c.prepare(
+            "UPDATE bots SET approval_mode = ?1, version = version + 1
+             WHERE approval_mode_own = 0 AND approval_mode != ?1 RETURNING id",
+        )?;
+        let ids = rows
+            .query_map(params![mode.as_str()], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(ids)
+    }
+
+    pub fn set_approval_mode_own(&self, id: &str, own: bool) -> DbResult<()> {
+        self.c().execute(
+            "UPDATE bots SET approval_mode_own = ?1 WHERE id = ?2",
+            params![own, id],
+        )?;
+        Ok(())
+    }
+
     pub fn update_bot(&self, id: &str, p: BotPatch) -> DbResult<()> {
         self.update_bot_if(id, p, None).map(|_| ())
     }
@@ -1998,6 +2033,9 @@ impl Db {
         }
         if let Some(v) = p.approval_mode {
             set("approval_mode", &v.as_str())?;
+        }
+        if let Some(v) = p.approval_mode_own {
+            set("approval_mode_own", &v)?;
         }
         if let Some(v) = p.session_id {
             if v.is_none() {

@@ -336,39 +336,80 @@ async fn what_a_mode_allows_goes_to_the_work_log() {
     assert_eq!(app.db.worklog(&id, 10).len(), 1);
 }
 
-#[test]
-fn a_new_orbi_copies_the_setting_and_keeps_it() {
+#[tokio::test]
+async fn a_change_of_the_default_moves_every_orbi_the_user_did_not_choose() {
+    use axum::extract::{Path, State};
+    use axum::Json;
     let app = test_app();
-    let create = |mode| {
+    let create = |name: &str, mode, creator: Option<&str>| {
         app.create_bot(
-            "Neu", None, "claude", None, None, false, None, None, None, mode,
+            name, None, "claude", None, None, false, creator, None, None, mode,
         )
         .unwrap()
     };
-    assert_eq!(create(None).approval_mode, ApprovalMode::Auto);
-    let settings =
-        crate::settings::patch(&app.settings(), &serde_json::json!({"approvalMode":"all"}))
-            .unwrap();
-    app.db.set_meta("settings", &settings.to_string()).unwrap();
-    let copied = create(None);
-    assert_eq!(copied.approval_mode, ApprovalMode::All);
-    assert_eq!(
-        create(Some(ApprovalMode::Ask)).approval_mode,
-        ApprovalMode::Ask
+    let follows = create("Folgt", None, None);
+    assert_eq!(follows.approval_mode, ApprovalMode::Auto);
+    assert!(!follows.approval_mode_own);
+    let chosen = create("Selbst", Some(ApprovalMode::Ask), None);
+    assert!(chosen.approval_mode_own);
+    // An Orbi a chosen one makes keeps to its mode, else it would get freer than its maker.
+    let child = create("Kind", Some(ApprovalMode::Ask), Some(&chosen.id));
+    assert!(child.approval_mode_own);
+    let patch = |id: &str, body: serde_json::Value| {
+        crate::update_bot(State(app.clone()), Path(id.to_string()), Json(body))
+    };
+    let pinned = create("Fest", None, None);
+    patch(&pinned.id, serde_json::json!({"approvalMode":"auto"}))
+        .await
+        .ok()
+        .unwrap();
+    assert!(app.db.bot(&pinned.id).unwrap().approval_mode_own);
+    let settings = |mode: &str| {
+        crate::put_settings(
+            State(app.clone()),
+            Json(serde_json::json!({"approvalMode": mode})),
+        )
+    };
+    settings("all").await.ok().unwrap();
+    let mode = |id: &str| app.db.bot(id).unwrap().approval_mode;
+    assert_eq!(mode(&follows.id), ApprovalMode::All);
+    assert_eq!(mode(&chosen.id), ApprovalMode::Ask);
+    assert_eq!(mode(&child.id), ApprovalMode::Ask);
+    assert_eq!(mode(&pinned.id), ApprovalMode::Auto);
+    // Null takes the Orbi back to the default.
+    patch(&chosen.id, serde_json::json!({"approvalMode": null}))
+        .await
+        .ok()
+        .unwrap();
+    let back = app.db.bot(&chosen.id).unwrap();
+    assert_eq!((back.approval_mode, back.approval_mode_own), (ApprovalMode::All, false));
+    settings("ask").await.ok().unwrap();
+    assert_eq!(mode(&chosen.id), ApprovalMode::Ask);
+    assert_eq!(mode(&pinned.id), ApprovalMode::Auto);
+    assert!(
+        patch(&chosen.id, serde_json::json!({"approvalMode": "yolo"}))
+            .await
+            .is_err()
     );
-    let settings =
-        crate::settings::patch(&app.settings(), &serde_json::json!({"approvalMode":"ask"}))
+}
+
+#[test]
+fn an_orbi_from_before_counts_as_chosen_only_when_it_differs_from_the_default() {
+    let dir = crate::runner::test_dir();
+    let path = dir.join("old.db");
+    let (same, other) = {
+        let db = Db::open(&path).unwrap();
+        let same = db.create_bot("Gleich", None, "claude", None, None, true);
+        let other = db.create_bot("Anders", None, "claude", None, None, false);
+        db.set_new_approval_mode(&other.id, ApprovalMode::Ask).unwrap();
+        db.conn()
+            .execute("ALTER TABLE bots DROP COLUMN approval_mode_own", [])
             .unwrap();
-    app.db.set_meta("settings", &settings.to_string()).unwrap();
-    assert_eq!(
-        app.db.bot(&copied.id).unwrap().approval_mode,
-        ApprovalMode::All
-    );
-    for bad in [serde_json::json!("yolo"), serde_json::json!(null)] {
-        assert!(
-            crate::settings::patch(&settings, &serde_json::json!({"approvalMode": bad})).is_err()
-        );
-    }
+        (same.id, other.id)
+    };
+    let db = Db::open(&path).unwrap();
+    assert!(!db.bot(&same).unwrap().approval_mode_own);
+    assert!(db.bot(&other).unwrap().approval_mode_own);
 }
 
 #[test]

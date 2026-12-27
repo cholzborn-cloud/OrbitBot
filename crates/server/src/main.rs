@@ -1874,6 +1874,15 @@ async fn put_settings(State(app): State<AppState>, Json(mut v): Json<Value>) -> 
     }
     app.db.set_meta("settings", &updated.to_string())?;
     app.send(json!({"type":"settings","settings":updated}));
+    if updated["approvalMode"] != before["approvalMode"]
+        && let Some(mode) = updated["approvalMode"]
+            .as_str()
+            .and_then(ApprovalMode::parse)
+    {
+        for bot in app.db.follow_default_approval_mode(mode)? {
+            app.push_bot(&bot);
+        }
+    }
     if updated["setupDone"] == true && before["setupDone"] != true {
         app.finish_setup();
     }
@@ -2115,7 +2124,8 @@ fn bot_patch(v: &Value) -> Res<BotPatch> {
         p.color = Some(settings::color(color, true).map_err(bad)?);
     }
     p.fast = v["fast"].as_bool();
-    if let Some(mode) = v.get("approvalMode") {
+    // Null means "the default again" and only a change knows it (`update_bot`).
+    if let Some(mode) = v.get("approvalMode").filter(|mode| !mode.is_null()) {
         p.approval_mode = Some(mode.as_str().and_then(ApprovalMode::parse).ok_or_else(|| {
             ApiError::bad(
                 "approval_mode_invalid",
@@ -2273,6 +2283,14 @@ async fn update_bot(
 ) -> Res {
     let bot = need_bot(&app, &id)?;
     let mut p = bot_patch(&v)?;
+    match v.get("approvalMode") {
+        Some(Value::Null) => {
+            p.approval_mode = Some(app.default_approval_mode());
+            p.approval_mode_own = Some(false);
+        }
+        Some(_) => p.approval_mode_own = Some(true),
+        None => {}
+    }
     let switched = p.harness.as_ref().is_some_and(|h| *h != bot.harness);
     if switched {
         p.session_id = Some(None); // sessions don't carry across harnesses

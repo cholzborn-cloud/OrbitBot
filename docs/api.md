@@ -172,7 +172,7 @@ Codes the web app and the Mac app map to German sentences:
 | `GET /api/harnesses/:name/models?botId=<id>` | Optional Orbi selects its harness login | `{harness, models:[{id,label,efforts,aliases?}], fast, error?}` |
 | `GET /api/bots` | | `[Bot]` |
 | `POST /api/bots` | `{name, job?, harness?, model?, effort?, primary?, confirm?, approvalMode?}` | `201` Bot and a `[first run]` wake (held until setup is done, see `setupDone`); without `approvalMode` it copies the setting |
-| `PATCH /api/bots/:id` | Any of `name, job, harness, model, effort, fast, primary, approvalMode`; optional `version`, transfer `confirm:true` | Bot; `409` for stale version, a name in use or unconfirmed role transfer; `400 approval_mode_invalid`. Another `harness` or `model` ends a usage-limit hold at once |
+| `PATCH /api/bots/:id` | Any of `name, job, harness, model, effort, fast, primary, approvalMode` (`approvalMode` sets `approvalModeOwn`; `null` takes the Orbi back to the default); optional `version`, transfer `confirm:true` | Bot; `409` for stale version, a name in use or unconfirmed role transfer; `400 approval_mode_invalid`. Another `harness` or `model` ends a usage-limit hold at once |
 | `DELETE /api/bots/:id` | | `{ok}`; any Orbi, including the primary, may be deleted. What the user sent to a group that stays goes to its next member (`botId` of the attachment); when the disk has no room for that, nothing is deleted (`500`). The memory summary goes with it (see `GET /api/memory/summary`) |
 
 `can` is `{liveScreen, teach, pay, speech, commandServers, browser}` ([ADR 38](adr/0038-straight-on-the-mac.md)). It says what
@@ -224,6 +224,8 @@ nothing of this applies.
 - **Environment of the server**: it refuses to start with `AUTH_PASSWORD` or `ORBITBOT_VAULT_KEY` in its environment, which
   every program of the user could read. With `ORBITBOT_EXIT_WITH_STDIN=1` it ends its runs, the programs of the Orbis and
   itself when its standard input ends, so it never outlives the Mac app.
+
+Every Bot carries `approvalModeOwn` (read only): `true` when the user chose its mode by hand (`PATCH`), or a new Orbi got another mode than the default or was made by such an Orbi. A change of the default leaves it alone.
 
 Every Bot carries `approvalMode`: `ask` (every risky action makes a card, all nine reasons),
 `auto` (what would make a card goes to a small reviewer model first; it asks only when the
@@ -958,7 +960,7 @@ are appended to every Orbi's system prompt as the last section, so on a contradi
 user's words win. Changing them sends an `instructions` event.
 
 - **Settings**: `{name,occupation,language,replyLength,theme,accent,reduceMotion,sound,
-  defaultHarness,approvalMode,notifications,pins,archived,sidebar,brain,memoryCare,setupDone}`. `memoryCare` (default `true`) is the nightly upkeep of `MEMORY.md` and `USER.md` (ADR 41). `approvalMode` (`ask`, `auto` or `all`, default `auto`) is what a new Orbi copies; changing it leaves existing Orbis alone. `language` is `de` or `en` (the app language: Orbis reply in the language of the user's latest message and fall back to it only when that is unclear); `replyLength` is `short`,
+  defaultHarness,approvalMode,notifications,pins,archived,sidebar,brain,memoryCare,setupDone}`. `memoryCare` (default `true`) is the nightly upkeep of `MEMORY.md` and `USER.md` (ADR 41). `approvalMode` (`ask`, `auto` or `all`, default `auto`) is what a new Orbi copies; changing it moves every Orbi whose `approvalModeOwn` is `false` (each is pushed again). `language` is `de` or `en` (the app language: Orbis reply in the language of the user's latest message and fall back to it only when that is unclear); `replyLength` is `short`,
   `medium` or `long`; `theme` is `system`, `dark` or `light`; `accent` is `#rrggbb`;
   `reduceMotion` is `system`, `on` or `off`. `defaultHarness` is the program new Orbis start
   with (`claude`, `codex`, `cursor`, `antigravity`) or `null` for the server default;

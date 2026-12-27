@@ -1513,7 +1513,7 @@ impl App {
             }
         });
         let mut v = json!({
-            "id": b.id, "name": b.name, "job": b.job, "harness": b.harness, "model": b.model, "effort": b.effort, "fast": b.fast, "approvalMode": b.approval_mode,
+            "id": b.id, "name": b.name, "job": b.job, "harness": b.harness, "model": b.model, "effort": b.effort, "fast": b.fast, "approvalMode": b.approval_mode, "approvalModeOwn": b.approval_mode_own,
             "figure": b.figure, "color": b.color,
             "primary": b.primary, "version": b.version, "unread": b.unread, "preview": preview.unwrap_or_default(), "lastMessageAt": last_at, "working": false, "waiting": false, "paused": false, "takeover": false,
         });
@@ -1839,6 +1839,14 @@ impl App {
         let mode = approval_mode.unwrap_or_else(|| self.default_approval_mode());
         self.db.set_new_approval_mode(&bot.id, mode)?;
         bot.approval_mode = mode;
+        // By hand: it differs from the default, or the Orbi that made it was chosen by hand (else a
+        // later default would make the child freer than its creator).
+        bot.approval_mode_own = mode != self.default_approval_mode()
+            || creator
+                .and_then(|id| self.db.bot(id))
+                .is_some_and(|creator| creator.approval_mode_own);
+        self.db
+            .set_approval_mode_own(&bot.id, bot.approval_mode_own)?;
         self.init_bot_files(&bot);
         // Until setup is finished, the user's Orbis wait with their greeting (setup may still rename them),
         // and until their computer is there.
