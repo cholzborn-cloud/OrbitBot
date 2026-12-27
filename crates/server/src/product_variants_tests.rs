@@ -72,7 +72,10 @@ fn what_the_orbi_asks_for_is_preselected_and_priced() {
         json!({"name": "T-Shirt Basic", "variant": "Schwarz, Größe XL"}),
     );
     assert_eq!(item["chosen"], json!([1, 2]));
-    assert_eq!(item["price"], json!("24,99 €"));
+    // The entry keeps the shown variant's price; the wished one's stands with its variant.
+    assert_eq!(item["price"], json!("19,99 €"));
+    let wished = choice(&item, &[1, 2]).unwrap();
+    assert_eq!(wished.get("price"), Some("24,99 €"));
     // A lone letter counts only behind its name: "M" in a name asks for no size.
     let item = card(shirt(), json!({"name": "T-Shirt Basic M Schwarz"}));
     assert_eq!(
@@ -263,14 +266,49 @@ fn a_card_with_choices_passes_its_check() {
 }
 
 #[test]
-fn with_a_size_open_a_price_all_variants_of_the_color_share_is_the_cards() {
+fn price_and_stock_of_the_entry_stay_the_shown_variants() {
     let item = card(shirt(), json!({"name": "T-Shirt", "variant": "Schwarz"}));
-    assert_eq!(item["chosen"], json!([1, 0]), "{item}");
-    let mut page = shirt();
-    page["url"] = json!("https://shop.example/p/open");
-    let item = card(page, json!({"name": "T-Shirt", "variant": "Weiß"}));
+    assert_eq!(item["chosen"], json!([1, 0]));
     assert_eq!(
-        (&item["chosen"], &item["price"]),
-        (&json!([0, -1]), &json!("19,99 €"))
+        (&item["price"], &item["stock"]),
+        (&json!("19,99 €"), &json!("Auf Lager")),
+        "black M is sold out and dearer"
     );
+}
+
+#[test]
+fn a_trait_that_cannot_be_read_takes_the_choice_away() {
+    let node = |color: &str, size: Option<&str>, id: u8| {
+        let mut node = json!({"color": color, "url": format!("https://shop.example/x?v={id}")});
+        if let Some(size) = size {
+            node["size"] = json!(size);
+        }
+        node
+    };
+    let long = "Sehr langes Mitternachtsblau meliert";
+    for nodes in [
+        json!([
+            node(long, Some("M"), 1),
+            node("Rot", Some("M"), 2),
+            node(long, Some("L"), 3),
+            node("Rot", Some("L"), 4)
+        ]),
+        json!([
+            node("Blau", Some("M"), 1),
+            node("Blau", Some("L"), 2),
+            node("Rot", None, 3),
+            node("Rot", Some("L"), 4)
+        ]),
+    ] {
+        let page = json!({"url": "https://shop.example/x", "products": [{"@type": "ProductGroup", "name": "X", "hasVariant": nodes}]});
+        assert!(facts_of(page).is_empty(), "{nodes}");
+    }
+}
+
+#[test]
+fn the_pages_price_is_no_other_variants() {
+    // Fields only, color checked, size open: no full choice is what the page shows.
+    let item = json!({"options": [{"name": "Farbe", "values": ["Weiß"]}, {"name": "Größe", "values": ["M", "XXL"]}],
+        "variants": [], "shown": [0, -1], "exact": false});
+    assert!(!choice(&item, &[0, 1]).unwrap().shown);
 }

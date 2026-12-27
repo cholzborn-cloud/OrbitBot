@@ -12,7 +12,21 @@
   const products = [];
   // Of a variant only what tells it apart and what it costs (product_variants.rs reads it).
   const VARIANT = ['@type', '@id', 'name', 'color', 'size', 'material', 'pattern', 'additionalProperty', 'offers', 'image', 'url'];
-  const slim = one => Object.fromEntries(VARIANT.filter(key => one?.[key] !== undefined).map(key => [key, one[key]]));
+  const only = (keys, one) => (one && typeof one === 'object' ? Object.fromEntries(keys.filter(key => one[key] !== undefined).map(key => [key, one[key]])) : one);
+  // Shops put shipping and returns into every offer: of a hundred variants only what is read goes to the server.
+  const offer = one => {
+    const out = only(['price', 'priceCurrency', 'availability', 'url', 'priceSpecification', 'itemOffered', 'color', 'size', 'material', 'pattern', 'additionalProperty'], one);
+    if (out?.priceSpecification) out.priceSpecification = [].concat(out.priceSpecification).slice(0, 3).map(row => only(['price', 'priceType', 'priceCurrency'], row));
+    if (out?.itemOffered) out.itemOffered = slim(out.itemOffered);
+    return out;
+  };
+  const slim = one => {
+    const out = only(VARIANT, one);
+    if (out?.offers) out.offers = [].concat(out.offers).slice(0, 1).map(offer);
+    if (out?.image) out.image = only(['url', 'contentUrl'], [].concat(out.image)[0]);
+    if (out?.additionalProperty) out.additionalProperty = [].concat(out.additionalProperty).slice(0, 20).map(row => only(['name', 'value'], row));
+    return out;
+  };
   const named = new Map(); // "@id" → the node it names elsewhere in the page's data
   const index = (value, depth) => {
     if (depth > 8 || !value || typeof value !== 'object') return;

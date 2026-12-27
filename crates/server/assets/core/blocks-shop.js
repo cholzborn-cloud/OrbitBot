@@ -10,7 +10,7 @@ import { fare } from './blocks-flights.js';
 import { picturesOf } from './gallery.js';
 import { dressPhotos, photo } from './product-photo.js';
 import { openProducts } from './product-window.js';
-import { hasOptions, moreText, pickOf, traitName, urlsOf, viewOf } from './product-variants.js';
+import { faceOf, hasOptions, moreText, pickOf, traitName, urlsOf, viewOf } from './product-variants.js';
 import { cartOf, centsOf, lineOf, onCart, orderText, piecesText, putIn, qtyOf, sells, setQty, shopsOf, sumOf } from './cart.js';
 import { flyToCart, openCart } from './cart-window.js';
 import { logoHtml } from './brand-logos.js';
@@ -64,8 +64,8 @@ const badgeHtml = kind => (kind ? `<span class="prod-badge">${BADGES[kind]()}</s
 const addName = (name, price, on) => `${on ? t('Im Warenkorb, ansehen', 'In your cart, view it') : t('In den Warenkorb', 'Add to cart')} · ${name} · ${price}`;
 const addLabel = () => `${svg('cart', 15)}<span class="prod-add__text">${t('In den Warenkorb', 'Add to cart')}</span>`;
 /** Into the cart; what has no page or no fixed price is bought with a message instead (ADR 31). */
-const actButton = (p, i, cls) => (sells(p) ? `<button type="button" class="btn ${cls}" data-add="${i}" data-url="${esc(p.url)}"${pagesOf(p)} data-name="${esc(`${p.name} · ${p.price}`)}" aria-label="${esc(addName(p.name, p.price, false))}">${addLabel()}</button>`
-  : `<button type="button" class="btn ${cls}" data-buy="${i}" aria-label="${t('Kaufen', 'Buy')} · ${esc(p.name)} · ${esc(p.shop)} · ${esc(p.price)}">${t('Kaufen', 'Buy')}</button>`);
+const actButton = (p, i, cls, { price } = faceOf(p)) => (sells(p) ? `<button type="button" class="btn ${cls}" data-add="${i}" data-url="${esc(p.url)}"${pagesOf(p)} data-name="${esc(`${p.name} · ${price}`)}" aria-label="${esc(addName(p.name, price, false))}">${addLabel()}</button>`
+  : `<button type="button" class="btn ${cls}" data-buy="${i}" aria-label="${t('Kaufen', 'Buy')} · ${esc(p.name)} · ${esc(p.shop)} · ${esc(price)}">${t('Kaufen', 'Buy')}</button>`);
 const moreHtml = p => (hasOptions(p) ? `<span class="prod-more">${esc(moreText(p))}</span>` : '');
 const costOf = p => `<b class="prod-price">${esc(p.price)}</b>${p.was ? ` <s>${esc(p.was)}</s>` : ''}`;
 /** What sets a product apart, short enough to be read whole on its tile: its first features, else the Orbi's words, its kind or brand. */
@@ -73,14 +73,14 @@ const factsOf = p => { const said = p.features?.length ? p.features.slice(0, 2).
 /** A name this long takes two lines on a tile; then all names of the row keep two, so the prices stand in one line. */
 const LONG_NAME = 20;
 function products(card, view) {
-  const { items } = card, photos = items.some(p => picturesOf(p).length), shown = shownOf(items, view), badges = productBadges(items);
+  const { items } = card, photos = items.some(p => picturesOf(p).length), shown = shownOf(items, view), badges = productBadges(items.map(faceOf));
   /** The whole tile is one button: its photo with its badge, its name, what it costs and how it is rated, what sets it apart, the shop. */
-  const tile = (p, i) => { const facts = factsOf(p); return `<div class="blk-prod" role="listitem"${sells(p) ? ` data-url="${esc(p.url)}"${pagesOf(p)}` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(p.name)} · ${esc(p.shop)} · ${esc(p.price)}" title="${esc(p.name)}">
+  const tile = (p, i) => { const facts = factsOf(p), face = faceOf(p); return `<div class="blk-prod" role="listitem"${sells(p) ? ` data-url="${esc(p.url)}"${pagesOf(p)}` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(p.name)} · ${esc(p.shop)} · ${esc(face.price)}" title="${esc(p.name)}">
       <span class="blk-prod__pic">${photo(picturesOf(p)[0], 'blk-prod__img', { fallback: shopMark(p), lazy: i > 3 })}${badgeHtml(badges.get(i))}<span class="prod-tick" aria-hidden="true" hidden>${svg('check', 11)}${t('Im Korb', 'In cart')}</span></span>
-      <span class="blk-prod__text"><span class="blk-prod__name">${esc(p.name)}</span><span class="blk-prod__cost"><span class="blk-prod__note">${costOf(p)}</span>${p.rating != null ? stars(p.rating) : ''}</span>${facts}${moreHtml(p)}<span class="blk-shop">${fav(p.shop, p.color, p.url)}<span class="blk-shop__name">${esc(p.shop)}</span></span></span></button></div>`; };
+      <span class="blk-prod__text"><span class="blk-prod__name">${esc(p.name)}</span><span class="blk-prod__cost"><span class="blk-prod__note">${costOf(face)}</span>${p.rating != null ? stars(p.rating) : ''}</span>${facts}${moreHtml(p)}<span class="blk-shop">${fav(p.shop, p.color, p.url)}<span class="blk-shop__name">${esc(p.shop)}</span></span></span></button></div>`; };
   /** No photo at all: a list to read, no empty boxes. */
-  const row = (p, i) => `<li class="blk-prod blk-prod--line"${sells(p) ? ` data-url="${esc(p.url)}"${pagesOf(p)}` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(t(`${p.name} ansehen`, `View ${p.name}`))} · ${esc(p.shop)} · ${esc(p.price)}">${shopMark(p)}
-      <span class="blk-prod__text"><span class="blk-prod__name" title="${esc(p.name)}">${esc(p.name)}</span><span class="blk-prod__kind">${[p.rating != null ? stars(p.rating) : '', esc(p.note || p.kind || p.shop)].filter(Boolean).join(' ')}</span></span><span class="blk-prod__note">${costOf(p)}</span></button>${actButton(p, i, 'prod-add prod-add--small')}</li>`;
+  const row = (p, i) => `<li class="blk-prod blk-prod--line"${sells(p) ? ` data-url="${esc(p.url)}"${pagesOf(p)}` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(t(`${p.name} ansehen`, `View ${p.name}`))} · ${esc(p.shop)} · ${esc(faceOf(p).price)}">${shopMark(p)}
+      <span class="blk-prod__text"><span class="blk-prod__name" title="${esc(p.name)}">${esc(p.name)}</span><span class="blk-prod__kind">${[p.rating != null ? stars(p.rating) : '', esc(p.note || p.kind || p.shop)].filter(Boolean).join(' ')}</span></span><span class="blk-prod__note">${costOf(faceOf(p))}</span></button>${actButton(p, i, 'prod-add prod-add--small')}</li>`;
   const more = moreButton(items, view), hits = items.length > 1 ? `<span class="blk-sub">${items.length} ${t('Treffer', 'results')}</span>` : '';
   const body = !photos ? `<ul class="blk-list prod-list">${shown.map(row).join('')}</ul>${more}`
     : `<div class="prod-row"><div class="blk-grid prod-strip${shown.length > 1 && shown.some(p => p.name.length > LONG_NAME) ? ' has-long' : ''}" role="list" aria-label="${items.length} ${t('Treffer', 'results')}">${shown.map(tile).join('')}${more}</div>
@@ -164,7 +164,7 @@ function productsAct({ card, d, page, send, host, onAction }) {
     putIn(chat, line, () => act({ type: 'cartAdd', chat, message: Number(message), card: at, item: i, offer, url: p.url, price, ...(view ? { variant: view.pick, label: view.label } : {}) }));
   };
   const open = i => {
-    const badges = productBadges(card.items);
+    const badges = productBadges(card.items.map(faceOf));
     let at = i; // the product the window shows: its photo comes from its own tile and goes back there
     openProducts({ card, first: i, host, chat, add, cart, change: (item, qty) => setQty(chat, item, qty, act), buy: (p, offer, pick) => buy(p, send, offer, pick), tile: () => { const own = now(); return own && isOf(own, card) ? own.querySelector(`[data-open="${at}"] .prod-ph`) : null; }, reveal: k => { at = k; const own = now(); if (own && isOf(own, card)) showTile(own, k); }, look: (p, k) => ({ saving: saving(p), badge: badgeHtml(badges.get(k)), mark: shopMark(p) }) });
   };

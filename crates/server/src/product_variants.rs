@@ -24,6 +24,12 @@ const MAX_LABEL: usize = 60;
 const MAX_BYTES: usize = 14 * 1024;
 pub const FIELDS: &[&str] = &["options", "variants", "shown", "chosen", "exact"];
 
+/// Per option its name and its values.
+type Options = Vec<(String, Vec<String>)>;
+/// Options, variants, and whether they are every combination (`built`) or what the fields have selected.
+type Built = (Options, Vec<Value>, bool);
+type Fields = (Options, Vec<Value>, Vec<i64>);
+
 /// One variant as a source says it: a value per trait, and what it costs.
 #[derive(Default)]
 struct Raw {
@@ -283,10 +289,7 @@ fn from_schema(page: &Value, found: &[&Value]) -> (Vec<Raw>, Vec<String>) {
 }
 
 /// Options and picks of `raws`, over the traits every one of them has and that differ.
-fn built(
-    raws: Vec<Raw>,
-    varies: &[String],
-) -> Option<(Vec<(String, Vec<String>)>, Vec<Value>, bool)> {
+fn built(raws: Vec<Raw>, varies: &[String]) -> Option<Built> {
     let all = raws.len() <= MAX_VARIANTS;
     let raws: Vec<Raw> = raws.into_iter().take(MAX_VARIANTS).collect();
     let mut names: Vec<String> = Vec::new();
@@ -300,7 +303,7 @@ fn built(
             names.push(name.clone());
         }
     }
-    let mut options: Vec<(String, Vec<String>)> = Vec::new();
+    let mut options = Options::new();
     let mut columns: Vec<Vec<usize>> = Vec::new();
     for name in names {
         let column: Option<Vec<&str>> = raws
@@ -339,7 +342,8 @@ fn built(
     if options.is_empty() {
         return None;
     }
-    // Two variants with the same choices differ in something unknown: their price is unknown.
+    // Two variants with the same choices and another price, page or picture differ in a trait that was not read
+    // (too long, missing on one of them): offering the rest could put the wrong variant into the cart.
     let mut variants: Vec<Value> = Vec::new();
     for (i, r) in raws.into_iter().enumerate() {
         let pick: Vec<usize> = columns.iter().map(|c| c[i]).collect();
@@ -358,16 +362,11 @@ fn built(
         if let Some(stock) = r.stock {
             entry.insert("stock".into(), json!(stock));
         }
-        match variants.iter_mut().find(|v| v["pick"] == entry["pick"]) {
-            Some(same) => {
-                if same["price"] != *entry.get("price").unwrap_or(&Value::Null)
-                    && let Some(same) = same.as_object_mut()
-                {
-                    same.remove("price");
-                    same.remove("was");
-                }
-            }
-            None => variants.push(Value::Object(entry)),
+        let entry = Value::Object(entry);
+        match variants.iter().find(|v| v["pick"] == entry["pick"]) {
+            Some(same) if *same != entry => return None,
+            Some(_) => {}
+            None => variants.push(entry),
         }
     }
     Some((options, variants, all))
@@ -469,7 +468,7 @@ fn counts_pieces(name: &str, values: &[String]) -> bool {
 }
 
 /// The labelled fields of the add-to-cart form: what can be chosen, without prices or combinations.
-fn from_fields(page: &Value) -> Option<(Vec<(String, Vec<String>)>, Vec<Value>, Vec<i64>)> {
+fn from_fields(page: &Value) -> Option<Fields> {
     let (mut options, mut shown, mut off) = (Vec::new(), Vec::new(), Vec::new());
     for field in page["fields"].as_array().into_iter().flatten().take(12) {
         let Some(name) = short(&field["name"], MAX_NAME) else {
@@ -493,7 +492,9 @@ fn from_fields(page: &Value) -> Option<(Vec<(String, Vec<String>)>, Vec<Value>, 
             }
             values.push(value);
         }
-        let repeated = options.iter().any(|(n, _): &(String, _)| n == &name);
+        let repeated = options
+            .iter()
+            .any(|(n, _): &(String, Vec<String>)| n == &name);
         if name.is_empty()
             || no_choice(&name)
             || repeated
@@ -664,7 +665,7 @@ pub struct Choice<'a> {
     pub label: String,
     /// Its entry in `variants`, when the source lists it.
     pub variant: Option<&'a Value>,
-    /// Whether it is what the page's own price stands for.
+    /// Whether the page's own price stands for it.
     pub shown: bool,
 }
 
@@ -707,10 +708,8 @@ pub fn choice<'a>(item: &'a Value, pick: &[i64]) -> Option<Choice<'a>> {
     if variant.is_none() && item["exact"].as_bool() == Some(true) {
         return None;
     }
-    let seen = picks(&item["shown"]);
-    let shown = seen.len() == pick.len()
-        && seen.iter().any(|i| *i >= 0)
-        && seen.iter().zip(pick).all(|(s, p)| *s < 0 || s == p);
+    // The page's own price stands for the variant it shows, named in full, never for another.
+    let shown = picks(&item["shown"]).as_slice() == pick;
     Some(Choice {
         label: label_of(&options, pick),
         variant,
@@ -750,8 +749,7 @@ fn asked(said: &[String], name: &str, values: &[String]) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-/// Sets `chosen` from what the Orbi asked for (`variant`, else the name), else what the page shows, and lets
-/// price and stock of the entry be those of the choice.
+/// Sets `chosen` from what the Orbi asked for (`variant`, else the name), else what the page shows.
 pub fn settle(item: &mut Value) {
     if item["offers"].as_array().is_some_and(|l| l.len() >= 2)
         && let Some(map) = item.as_object_mut()
@@ -787,28 +785,12 @@ pub fn settle(item: &mut Value) {
             })
     };
     if !possible(&chosen) {
-        chosen = seen;
+        chosen = seen.clone();
     }
     item["chosen"] = json!(chosen);
-    let Some(found) = choice(item, &chosen) else {
-        // With options still open, a price that all the remaining variants share is the entry's.
-        let mut prices = item["variants"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|v| {
-                picks(&v["pick"])
-                    .iter()
-                    .zip(&chosen)
-                    .all(|(v, c)| *c < 0 || v == c)
-            });
-        let first = prices.next().and_then(|v| v["price"].as_str());
-        if let Some(price) = first.map(String::from)
-            && item["exact"].as_bool() == Some(true)
-            && prices.all(|v| v["price"].as_str() == Some(price.as_str()))
-        {
-            item["price"] = json!(price);
-        }
+    // Price and stock of the entry always belong to what the page shows, never to what was asked for: the app
+    // draws the chosen variant's own from `variants`.
+    let Some(found) = choice(item, &seen) else {
         return;
     };
     let (price, was, stock) = (found.get("price"), found.get("was"), found.get("stock"));
