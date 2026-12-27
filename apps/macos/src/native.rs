@@ -176,6 +176,8 @@ pub fn open_permission_settings(kind: &str) -> Result<(), String> {
         "reminders" => "com.apple.preference.security?Privacy_Reminders",
         "contacts" => "com.apple.preference.security?Privacy_Contacts",
         "automation" => "com.apple.preference.security?Privacy_Automation",
+        "speech" => "com.apple.preference.security?Privacy_SpeechRecognition",
+        "dictation" => "com.apple.Keyboard-Settings.extension?Dictation",
         _ => return Err("Unbekannte Berechtigung".into()),
     };
     Command::new("open")

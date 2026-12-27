@@ -17,8 +17,6 @@ pub struct Prefs {
     pub background_work: bool,
     /// Stable id of this Mac; names its bridge socket on the server.
     pub mac_id: String,
-    /// "dark" or "light": the Dock icon the person chose; empty = the bundled one.
-    pub app_icon: String,
     /// "dark", "light" or "system": the theme chosen in OrbitBot's settings, mirrored here
     /// so the app's own windows (setup, permission helper) look like the server UI.
     pub theme: String,
@@ -29,18 +27,10 @@ pub struct Prefs {
     pub updates_by_hand: bool,
     /// "<version> <server>" of the click on "Update": the new app updates that server without asking again.
     pub update_server: String,
-}
-
-/// The icon in the app bundle (`icons/icon.png`) is the light one.
-pub const DEFAULT_ICON: &str = "light";
-
-/// Only these two names are accepted; anything else is refused.
-pub fn parse_icon(variant: &str) -> Option<&'static str> {
-    match variant {
-        "dark" => Some("dark"),
-        "light" => Some("light"),
-        _ => None,
-    }
+    /// What macOS last said about "Automation" for an app, by bundle id (`mac_apps.rs`).
+    pub automation: std::collections::BTreeMap<String, bool>,
+    /// The user removed dictation on this Mac (`dictation.rs`).
+    pub dictation_off: bool,
 }
 
 /// The server UI starts dark; so do the app's windows until the settings say otherwise.
@@ -60,11 +50,6 @@ impl Prefs {
     /// The mirrored theme; a missing or unknown value means the default.
     pub fn theme(&self) -> &'static str {
         parse_theme(&self.theme).unwrap_or(DEFAULT_THEME)
-    }
-
-    /// The chosen Dock icon; a missing or unknown value means the bundled default.
-    pub fn icon(&self) -> &'static str {
-        parse_icon(&self.app_icon).unwrap_or(DEFAULT_ICON)
     }
 }
 
@@ -121,22 +106,13 @@ mod tests {
         assert!(prefs.mac_id.is_empty());
     }
 
+    /// Older versions let the user choose a dark app icon: the file still loads and the choice is gone.
     #[test]
-    fn only_dark_and_light_are_icon_choices() {
-        assert_eq!(parse_icon("dark"), Some("dark"));
-        assert_eq!(parse_icon("light"), Some("light"));
-        for bad in ["", "Dark", "../dark", "dark ", "blue"] {
-            assert_eq!(parse_icon(bad), None, "{bad:?}");
-        }
-        let mut prefs = Prefs::default();
-        assert_eq!(prefs.icon(), DEFAULT_ICON);
-        prefs.app_icon = "dark".into();
-        assert_eq!(prefs.icon(), "dark");
-        prefs.app_icon = "garbage".into();
-        assert_eq!(prefs.icon(), DEFAULT_ICON);
-        // Older prefs files without the field still load.
-        let old: Prefs = serde_json::from_str(r#"{"backgroundWork":true,"macId":"x"}"#).unwrap();
-        assert_eq!(old.icon(), DEFAULT_ICON);
+    fn a_stored_app_icon_is_ignored() {
+        let old: Prefs =
+            serde_json::from_str(r#"{"appIcon":"dark","backgroundWork":true}"#).unwrap();
+        assert!(old.background_work);
+        assert!(!serde_json::to_string(&old).unwrap().contains("appIcon"));
     }
 
     #[test]

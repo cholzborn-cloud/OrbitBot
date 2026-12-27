@@ -102,8 +102,7 @@ choose **Try again**, it starts over and your data is kept.
 
 Sign in to your AI program during setup. While the app is connected, Orbis can run commands
 and use files on this Mac. To let them also see the screen and click, grant Screen Recording
-and Accessibility when prompted. The OrbitBot menu lets you pause Mac access and view the Mac
-activity log. Pausing also stops the command, file transfer or screen action
+and Accessibility when prompted. **Settings → Orbis may use this Mac** pauses that access. Pausing also stops the command, file transfer or screen action
 that is running; quitting OrbitBot does the same. A program that an already finished command
 left in the background keeps running. The first time an Orbi reaches into an app such as Notes, Reminders or Calendar,
 macOS asks whether OrbitBot may. If the connection fails, choose **Try again** or

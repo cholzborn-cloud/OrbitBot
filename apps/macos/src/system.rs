@@ -10,7 +10,7 @@ use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-type Id = *mut c_void;
+pub(crate) type Id = *mut c_void;
 type Sel = *mut c_void;
 
 #[link(name = "objc")]
@@ -110,7 +110,7 @@ pub fn show_running_app(bundle_id: &str) {
         .status();
 }
 
-fn class(name: &CStr) -> Result<Id, String> {
+pub(crate) fn class(name: &CStr) -> Result<Id, String> {
     let class = unsafe { objc_getClass(name.as_ptr()) };
     if class.is_null() {
         Err(format!(
@@ -122,11 +122,11 @@ fn class(name: &CStr) -> Result<Id, String> {
     }
 }
 
-fn sel(name: &CStr) -> Sel {
+pub(crate) fn sel(name: &CStr) -> Sel {
     unsafe { sel_registerName(name.as_ptr()) }
 }
 
-fn send(receiver: Id, selector: &CStr) -> Id {
+pub(crate) fn send(receiver: Id, selector: &CStr) -> Id {
     unsafe {
         let call = std::mem::transmute::<unsafe extern "C" fn(), unsafe extern "C" fn(Id, Sel) -> Id>(
             objc_msgSend,
@@ -135,7 +135,7 @@ fn send(receiver: Id, selector: &CStr) -> Id {
     }
 }
 
-fn send_int(receiver: Id, selector: &CStr) -> isize {
+pub(crate) fn send_int(receiver: Id, selector: &CStr) -> isize {
     unsafe {
         let call = std::mem::transmute::<
             unsafe extern "C" fn(),
@@ -145,7 +145,7 @@ fn send_int(receiver: Id, selector: &CStr) -> isize {
     }
 }
 
-fn send_with(receiver: Id, selector: &CStr, argument: *const c_void) -> Id {
+pub(crate) fn send_with(receiver: Id, selector: &CStr, argument: *const c_void) -> Id {
     unsafe {
         let call = std::mem::transmute::<
             unsafe extern "C" fn(),
@@ -181,16 +181,6 @@ fn send_three(receiver: Id, selector: &CStr, arguments: [*const c_void; 3]) -> I
     }
 }
 
-fn send_bytes(receiver: Id, selector: &CStr, bytes: *const u8, length: usize) -> Id {
-    unsafe {
-        let call = std::mem::transmute::<
-            unsafe extern "C" fn(),
-            unsafe extern "C" fn(Id, Sel, *const u8, usize) -> Id,
-        >(objc_msgSend);
-        call(receiver, sel(selector), bytes, length)
-    }
-}
-
 fn send_options(receiver: Id, selector: &CStr, options: usize, block: *const c_void) {
     unsafe {
         let call = std::mem::transmute::<
@@ -222,29 +212,8 @@ pub fn accent_color() -> Option<String> {
     Some(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
 }
 
-/// Dock and app-switcher icon while the app runs (`NSApplication.applicationIconImage`).
-/// It does not change the icon Finder and Launchpad show: that one is part of the signed
-/// app bundle and stays as built. Main thread only.
-pub fn set_app_icon(png: &'static [u8]) -> Result<(), String> {
-    let data = send_bytes(
-        class(c"NSData")?,
-        c"dataWithBytes:length:",
-        png.as_ptr(),
-        png.len(),
-    );
-    let image = send(class(c"NSImage")?, c"alloc");
-    let image = send_with(image, c"initWithData:", data);
-    if image.is_null() {
-        return Err("Das Symbol konnte nicht gelesen werden".into());
-    }
-    let image = Released(image);
-    let app = send(class(c"NSApplication")?, c"sharedApplication");
-    send_with(app, c"setApplicationIconImage:", image.0);
-    Ok(())
-}
-
 /// Sends `release` when dropped (for objects created with `alloc`/`init`).
-struct Released(Id);
+pub(crate) struct Released(pub(crate) Id);
 
 impl Drop for Released {
     fn drop(&mut self) {
@@ -262,7 +231,7 @@ fn send_error(receiver: Id, selector: &CStr, error: &mut Id) -> bool {
     }
 }
 
-fn text(string: Id) -> Option<String> {
+pub(crate) fn text(string: Id) -> Option<String> {
     if string.is_null() {
         return None;
     }
@@ -274,7 +243,7 @@ fn text(string: Id) -> Option<String> {
     })
 }
 
-fn error_text(error: Id, fallback: &str) -> String {
+pub(crate) fn error_text(error: Id, fallback: &str) -> String {
     if error.is_null() {
         return fallback.into();
     }
@@ -293,7 +262,7 @@ fn bundled() -> bool {
         && text(send(bundle, c"bundlePath")).is_some_and(|path| path.ends_with(".app"))
 }
 
-fn require_bundle() -> Result<(), String> {
+pub(crate) fn require_bundle() -> Result<(), String> {
     if bundled() {
         Ok(())
     } else {
@@ -343,19 +312,19 @@ pub fn set_open_at_login(enabled: bool) -> Result<bool, String> {
 }
 
 #[repr(C)]
-struct BlockDescriptor {
-    reserved: usize,
-    size: usize,
+pub(crate) struct BlockDescriptor {
+    pub(crate) reserved: usize,
+    pub(crate) size: usize,
 }
 
 /// A global Objective-C block without captures, as the completion handler macOS requires.
 #[repr(C)]
-struct Block<F> {
-    isa: *const c_void,
-    flags: i32,
-    reserved: i32,
-    invoke: F,
-    descriptor: *const BlockDescriptor,
+pub(crate) struct Block<F> {
+    pub(crate) isa: *const c_void,
+    pub(crate) flags: i32,
+    pub(crate) reserved: i32,
+    pub(crate) invoke: F,
+    pub(crate) descriptor: *const BlockDescriptor,
 }
 
 unsafe impl<F: Sync> Sync for Block<F> {}
@@ -717,7 +686,7 @@ fn personal_answer(status: isize) -> Option<bool> {
     }
 }
 
-fn responds(receiver: Id, selector: &CStr) -> bool {
+pub(crate) fn responds(receiver: Id, selector: &CStr) -> bool {
     // SAFETY: every object takes `respondsToSelector:` and answers with a BOOL.
     unsafe {
         let call = std::mem::transmute::<

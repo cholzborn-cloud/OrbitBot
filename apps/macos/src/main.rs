@@ -2,15 +2,18 @@ mod access;
 mod bridge;
 mod connection;
 mod cua;
+mod dictation;
 mod files;
 mod host;
 mod keychain;
 mod lang;
 mod lima;
+mod mac_apps;
 mod native;
 mod prefs;
 mod provision;
 mod system;
+mod tray;
 mod update;
 
 use serde_json::{Value, json};
@@ -343,9 +346,11 @@ fn permission_status(
 ) -> Result<Value, String> {
     guard(&webview, &state, "permission_status")?;
     let (screen, input) = native::permission_status();
+    let automation = mac_apps::any_automation(&refresh_automation(&state));
     Ok(json!({
         "screen": screen,
         "input": input,
+        "automation": automation,
         "notifications": system::notification_answer(),
         "microphone": system::microphone_answer(),
         "fullDisk": native::full_disk_access(),
@@ -618,20 +623,9 @@ fn app_update_install(
     Ok(())
 }
 
-const ICON_LIGHT: &[u8] = include_bytes!("../icons/icon.png");
-const ICON_DARK: &[u8] = include_bytes!("../icons/icon-dark.png");
-
-/// Shows the chosen icon in the Dock. Must run on the main thread.
-fn apply_icon(variant: &str) {
-    let png = if variant == "dark" {
-        ICON_DARK
-    } else {
-        ICON_LIGHT
-    };
-    if let Err(error) = system::set_app_icon(png) {
-        eprintln!("{error}");
-    }
-}
+/// The app icon is fixed: the light one of the bundle. Both commands stay for server pages that still
+/// offer the choice; a stored "dark" is ignored.
+const APP_ICON: &str = "light";
 
 #[tauri::command]
 fn get_app_icon(
@@ -639,28 +633,165 @@ fn get_app_icon(
     state: tauri::State<'_, AppState>,
 ) -> Result<&'static str, String> {
     guard(&webview, &state, "get_app_icon")?;
-    state
-        .prefs
-        .lock()
-        .map(|prefs| prefs.icon())
-        .map_err(|_| "Die Einstellungen sind gerade belegt".into())
+    Ok(APP_ICON)
 }
 
-/// Settings → Darstellung: "dark" or "light" (anything else is refused). Saved in
-/// prefs.json and applied at once and at every start.
 #[tauri::command]
 fn set_app_icon(
-    app: AppHandle,
     webview: tauri::Webview,
     state: tauri::State<'_, AppState>,
-    variant: String,
 ) -> Result<&'static str, String> {
     guard(&webview, &state, "set_app_icon")?;
-    let variant = prefs::parse_icon(&variant).ok_or("Unbekanntes Symbol")?;
-    update_prefs(&state, |prefs| prefs.app_icon = variant.into())?;
-    app.run_on_main_thread(move || apply_icon(variant))
-        .map_err(|error| error.to_string())?;
-    Ok(variant)
+    Ok(APP_ICON)
+}
+
+/// Keeps what `change` found about "Automation": only its differences, so a second writer loses nothing.
+fn with_automation<T>(
+    state: &AppState,
+    change: impl FnOnce(&mut std::collections::BTreeMap<String, bool>) -> T,
+) -> T {
+    let before = state
+        .prefs
+        .lock()
+        .map(|prefs| prefs.automation.clone())
+        .unwrap_or_default();
+    let mut seen = before.clone();
+    let result = change(&mut seen);
+    if seen != before {
+        let saved = update_prefs(state, |prefs| {
+            for bundle in before.keys().filter(|bundle| !seen.contains_key(*bundle)) {
+                prefs.automation.remove(bundle);
+            }
+            for (bundle, allowed) in &seen {
+                if before.get(bundle) != Some(allowed) {
+                    prefs.automation.insert(bundle.clone(), *allowed);
+                }
+            }
+        });
+        if let Err(error) = saved {
+            eprintln!("What macOS said is not saved: {error}");
+        }
+    }
+    result
+}
+
+/// What macOS says now, on top of what was seen before. Never asks.
+fn refresh_automation(state: &AppState) -> std::collections::BTreeMap<String, bool> {
+    with_automation(state, |seen| {
+        for (bundle, now) in mac_apps::look() {
+            mac_apps::remember(seen, bundle, now);
+        }
+        seen.clone()
+    })
+}
+
+/// "Plugins > Mac": the apps of this Mac with their icons and whether OrbitBot may use them.
+#[tauri::command(async)]
+fn mac_apps(
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<mac_apps::Row>, String> {
+    guard(&webview, &state, "mac_apps")?;
+    with_automation(&state, mac_apps::list)
+}
+
+/// "Connect": asks macOS for this one app, or opens System Settings after an earlier no.
+#[tauri::command(async)]
+fn mac_app_connect(
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<mac_apps::Row, String> {
+    guard(&webview, &state, "mac_app_connect")?;
+    with_automation(&state, |seen| {
+        mac_apps::connect(&id, seen, &native::open_permission_settings)
+    })
+}
+
+fn dictation_removed(state: &AppState) -> bool {
+    state.prefs.lock().is_ok_and(|prefs| prefs.dictation_off)
+}
+
+/// The app's language, for the state and the error texts.
+fn app_language() -> &'static str {
+    lang::t("de", "en")
+}
+
+#[tauri::command(async)]
+fn dictation_state(
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+) -> Result<Value, String> {
+    guard(&webview, &state, "dictation_state")?;
+    Ok(dictation::state(dictation_removed(&state), app_language()))
+}
+
+#[tauri::command(async)]
+fn dictation_install(
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+) -> Result<Value, String> {
+    guard(&webview, &state, "dictation_install")?;
+    update_prefs(&state, |prefs| prefs.dictation_off = false)?;
+    if let Some(pane) = dictation::install(app_language())? {
+        native::open_permission_settings(pane)?;
+    }
+    Ok(dictation::state(false, app_language()))
+}
+
+/// Apple's model belongs to macOS: removing means OrbitBot does not use it any more.
+#[tauri::command(async)]
+fn dictation_remove(
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+) -> Result<Value, String> {
+    guard(&webview, &state, "dictation_remove")?;
+    update_prefs(&state, |prefs| prefs.dictation_off = true)?;
+    Ok(dictation::state(true, app_language()))
+}
+
+/// A recording of the chat as text. The audio stays on this Mac.
+#[tauri::command(async)]
+fn dictation_transcribe(
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+    audio: String,
+    mime: String,
+    lang: String,
+) -> Result<Value, String> {
+    guard(&webview, &state, "dictation_transcribe")?;
+    let text = dictation::transcribe(&audio, &mime, &lang, dictation_removed(&state))?;
+    Ok(json!({ "text": text }))
+}
+
+fn mac_paused() -> bool {
+    bridge::PAUSED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn mac_access_paused(
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+) -> Result<Value, String> {
+    guard(&webview, &state, "mac_access_paused")?;
+    Ok(json!({"paused": mac_paused()}))
+}
+
+/// The switch "Orbis may use this Mac" in the settings.
+#[tauri::command]
+fn set_mac_access_paused(
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+    paused: bool,
+) -> Result<Value, String> {
+    guard(&webview, &state, "set_mac_access_paused")?;
+    bridge::PAUSED.store(paused, std::sync::atomic::Ordering::SeqCst);
+    bridge::save_paused(paused);
+    if paused {
+        // It can wait for the driver for seconds; this command runs on the main thread.
+        std::thread::spawn(cua::stop);
+    }
+    Ok(json!({"paused": paused}))
 }
 
 /// Window colour behind the page, so a theme never flashes the other colour while a page
@@ -951,6 +1082,65 @@ fn show_main(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+    look_for_update(app, update::QUIET);
+}
+
+/// Looks for a newer version if the user lets it and the last look is `gap` ago. In a thread of its own.
+fn look_for_update(app: &AppHandle, gap: std::time::Duration) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if !auto_update(&state) || !state.updates.due(gap) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        // No network or an own build: nobody asked, so nobody hears about it.
+        if let Err(error) = app.state::<AppState>().updates.check(APP_ID, false) {
+            eprintln!("No look for updates: {error}");
+        }
+    });
+}
+
+/// Keeps the menu bar current and notices what macOS says about apps that run right now.
+fn watch_menu_bar(app: AppHandle) {
+    std::thread::spawn(move || {
+        for turn in 0u64..=u64::MAX {
+            std::thread::sleep(std::time::Duration::from_secs(if turn == 0 {
+                2
+            } else {
+                10
+            }));
+            let state = app.state::<AppState>();
+            if turn % 6 == 0 {
+                refresh_automation(&state);
+            }
+            let now = match state.connections.port() {
+                Some(port) => match tray::ask(port, state.connections.login().as_deref()) {
+                    Some(now) => now,
+                    None => continue,
+                },
+                None => tray::Snapshot::default(),
+            };
+            if now != tray::current() {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Err(error) = tray::show(&handle, now) {
+                        eprintln!("{error}");
+                    }
+                });
+            }
+        }
+    });
+}
+
+/// The chat of an Orbi, in front; `write`: ready to type.
+fn open_chat(app: &AppHandle, id: &str, write: bool) {
+    page_event(app, "orbit:open-chat", json!({"chat": format!("bot:{id}")}));
+    if write && let Some(window) = app.get_webview_window("main") {
+        let _ =
+            window.eval("setTimeout(() => document.getElementById('chatInput')?.focus(), 100);");
+    }
 }
 
 #[tauri::command]
@@ -998,25 +1188,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<()> {
     let settings = MenuItemBuilder::with_id("settings", t("Einstellungen …", "Settings …"))
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
-    let paused = tauri::menu::CheckMenuItemBuilder::with_id(
-        "pause-mac",
-        t("Mac-Zugriff pausieren", "Pause Mac access"),
-    )
-    .checked(bridge::PAUSED.load(std::sync::atomic::Ordering::SeqCst))
-    .build(app)?;
-    let log = MenuItemBuilder::with_id("mac-log", t("Mac-Protokoll", "Mac log")).build(app)?;
-    let menu = MenuBuilder::new(app).items(&[&paused, &log]).build()?;
-    if let Some(tray) = app.tray_by_id("tray") {
-        tray.set_menu(Some(menu))?;
-    } else {
-        let mut tray = tauri::tray::TrayIconBuilder::with_id("tray")
-            .menu(&menu)
-            .tooltip("OrbitBot");
-        if let Some(icon) = app.default_window_icon() {
-            tray = tray.icon(icon.clone());
-        }
-        tray.build(app)?;
-    }
+    tray::show(app, tray::current())?;
     let orbit = SubmenuBuilder::new(app, "OrbitBot")
         .about_with_text(t("Über OrbitBot", "About OrbitBot"), None)
         .text(
@@ -1025,8 +1197,6 @@ fn build_menu(app: &AppHandle) -> tauri::Result<()> {
         )
         .separator()
         .item(&settings)
-        .item(&paused)
-        .item(&log)
         .separator()
         .text(
             "screen-permission",
@@ -1309,30 +1479,18 @@ fn on_menu(app: &AppHandle, id: &str) {
                 );
             }
         }
-        "pause-mac" => {
-            let paused = !bridge::PAUSED.fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
-            bridge::save_paused(paused);
-            if paused {
-                // It can wait for the driver for seconds; the menu runs on the main thread.
-                std::thread::spawn(cua::stop);
+        "tray-open" => show_main(app),
+        "tray-message" => {
+            if let Some(main) = tray::current().main {
+                open_chat(app, &main.id, true);
             }
         }
-        "mac-log" => {
-            if let Ok(dir) = connection::app_dir() {
-                let file = dir.join(bridge::LOG_NAME);
-                if std::fs::OpenOptions::new()
-                    .append(true)
-                    .create(true)
-                    .open(&file)
-                    .is_ok()
-                {
-                    let _ = std::process::Command::new("/usr/bin/open")
-                        .args(["-a", "TextEdit"])
-                        .arg(file)
-                        .spawn();
-                }
+        "tray-approvals" => {
+            if let Some(id) = tray::current().approval_of {
+                open_chat(app, &id, false);
             }
         }
+        orbi if orbi.starts_with(tray::ORBI) => open_chat(app, &orbi[tray::ORBI.len()..], false),
         "settings" => page_event(app, "orbit:open-settings", json!({"page":"general"})),
         "check-updates" => page_event(app, "orbit:check-updates", json!({})),
         "new-orbi" => page_event(app, "orbit:open-orbi-editor", json!({})),
@@ -1448,6 +1606,14 @@ fn main() {
             file_open_with,
             file_thumbnail,
             map_apps,
+            mac_apps,
+            mac_app_connect,
+            dictation_state,
+            dictation_install,
+            dictation_remove,
+            dictation_transcribe,
+            mac_access_paused,
+            set_mac_access_paused,
             drag_helper_done
         ])
         .setup(move |app| {
@@ -1461,15 +1627,8 @@ fn main() {
             build_menu(app.handle())?;
             app.state::<AppState>().updates.look_back(APP_ID);
             let updates = app.handle().clone();
-            update::watch(move || {
-                let state = updates.state::<AppState>();
-                // No network or an own build: nobody asked, so nobody hears about it.
-                if auto_update(&state)
-                    && let Err(error) = state.updates.check(APP_ID, false)
-                {
-                    eprintln!("No look for updates: {error}");
-                }
-            });
+            update::watch(move || look_for_update(&updates, update::EVERY));
+            watch_menu_bar(app.handle().clone());
             let clicks = app.handle().clone();
             // A bare binary has no notifications: nothing to watch there.
             let _ = system::watch_notification_clicks(move |chat| {
@@ -1574,6 +1733,10 @@ fn main() {
         })
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_window_event(|window, event| {
+            // Every opening of the app looks for a newer version.
+            if matches!(event, WindowEvent::Focused(true)) && window.label() == "main" {
+                look_for_update(window.app_handle(), update::QUIET);
+            }
             if let WindowEvent::CloseRequested { api, .. } = event
                 && window.label() == "main"
             {
@@ -1613,19 +1776,6 @@ fn main() {
         if let tauri::RunEvent::Exit = event {
             bridge::quit();
             app.state::<AppState>().connections.quit();
-        }
-        // The bundled icon is the light one; only a different choice needs applying.
-        #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Ready = event {
-            let icon = app
-                .state::<AppState>()
-                .prefs
-                .lock()
-                .map(|prefs| prefs.icon())
-                .unwrap_or(prefs::DEFAULT_ICON);
-            if icon != prefs::DEFAULT_ICON {
-                apply_icon(icon);
-            }
         }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
@@ -1708,6 +1858,7 @@ mod tests {
             "NSRemindersFullAccessUsageDescription",
             "NSContactsUsageDescription",
             "NSDownloadsFolderUsageDescription",
+            "NSSpeechRecognitionUsageDescription",
         ] {
             assert!(info.contains(&format!("<key>{key}</key>")), "{key}");
             let german = include_str!("../de.lproj/InfoPlist.strings");

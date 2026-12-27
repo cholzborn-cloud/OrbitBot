@@ -606,7 +606,7 @@ fn record(dir: &Path, path: &str, paused: bool) -> Result<(), Failure> {
     if paused {
         return Err(Failure(
             403,
-            "Der Mac-Zugriff ist pausiert. Du kannst ihn im OrbitBot-Menü wieder einschalten."
+            "Der Mac-Zugriff ist pausiert. Du kannst ihn in den Einstellungen von OrbitBot wieder einschalten."
                 .into(),
         ));
     }

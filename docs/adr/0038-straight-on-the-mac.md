@@ -155,7 +155,7 @@ Points marked *measured* were tried on macOS 27.4 on Apple silicon. Points marke
 - **An Orbi that uses Claude Code can read the Claude token**, which lasts a year and can only be ended at Anthropic. It allows
   answers only (`user:inference`), not the profile or the sessions of the account.
 - **The Mac must be on.** When it sleeps or OrbitBot quits, the Orbis pause.
-- **Not there:** live screen, teaching by showing, paying by the server, dictation, 1Password, plugins that start a program, Cursor and
+- **Not there:** live screen, teaching by showing, paying by the server, dictation by the server (the Mac app can do it itself with Apple's recognition on the device), 1Password, plugins that start a program, Cursor and
   Antigravity. Tools like Python or Git are only there when the Mac has them.
 
 ## What we compared

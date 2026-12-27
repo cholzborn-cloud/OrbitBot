@@ -26,7 +26,10 @@ const FEED_ENV: &str = "ORBITBOT_UPDATE_FEED";
 /// The certificate every release is signed with (`sign-local.sh`). An app somebody built and signed
 /// themselves does not satisfy it: it gets no updates, they would lose their permissions.
 const REQUIREMENT: &str = "identifier \"dev.orbitbot.Orbit\" and certificate leaf = H\"1c6a760430375314864064f85a360546c9ab7d67\"";
-const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// The clock looks again after this long.
+pub const EVERY: Duration = Duration::from_secs(2 * 60 * 60);
+/// Opening the app looks, too, but not more often than this: no burst of requests to GitHub.
+pub const QUIET: Duration = Duration::from_secs(10 * 60);
 const MAX_FEED: u64 = 200_000;
 const MAX_DMG: u64 = 2_000_000_000;
 
@@ -110,6 +113,8 @@ pub struct Updater {
     work: Mutex<()>,
     /// The last update did not work and the app before is back: said once.
     came_back: AtomicBool,
+    /// When a look was last tried, with or without an answer.
+    looked: Mutex<Option<SystemTime>>,
 }
 
 impl Default for Updater {
@@ -118,11 +123,23 @@ impl Default for Updater {
             state: Mutex::new(State::None),
             work: Mutex::default(),
             came_back: AtomicBool::new(false),
+            looked: Mutex::new(None),
         }
     }
 }
 
 impl Updater {
+    /// Whether the last look is at least `gap` ago; then this one counts as begun. The clock on the wall
+    /// counts: a Mac that slept looks again soon. A clock that went back does not stop the looking.
+    pub fn due(&self, gap: Duration) -> bool {
+        let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+        let due = looked.is_none_or(|at| at.elapsed().map_or(true, |passed| passed >= gap));
+        if due {
+            *looked = Some(SystemTime::now());
+        }
+        due
+    }
+
     pub fn status(&self) -> Value {
         let mut status = self.state.lock().unwrap().json();
         if self.came_back.swap(false, Ordering::Relaxed) {
@@ -155,6 +172,7 @@ impl Updater {
         } else {
             return Ok(());
         };
+        *self.looked.lock().unwrap_or_else(|e| e.into_inner()) = Some(SystemTime::now());
         let bundle = bundle().filter(|path| signed(path)).ok_or_else(own_build)?;
         let dir = folder(app_id)?;
         let feed = std::env::var(FEED_ENV).unwrap_or_else(|_| FEED.into());
@@ -253,17 +271,14 @@ impl Updater {
     }
 }
 
-/// Looks for updates shortly after the start and then every six hours. The clock on the wall counts: a Mac
-/// that slept looks again soon after it woke up.
-pub fn watch(check: impl Fn() + Send + 'static) {
+/// Ticks shortly after the start and then every five minutes; `tick` asks [`Updater::due`] whether
+/// [`EVERY`] has passed.
+pub fn watch(tick: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(15));
         loop {
-            check();
-            let last = SystemTime::now();
-            while last.elapsed().is_ok_and(|passed| passed < EVERY) {
-                std::thread::sleep(Duration::from_secs(300));
-            }
+            tick();
+            std::thread::sleep(Duration::from_secs(300));
         }
     });
 }
@@ -622,6 +637,21 @@ mod tests {
             "files": {"aarch64": {"name": "OrbitBot-9.9.9-arm64.dmg", "sha256": "ab", "size": 5}},
         })
         .to_string()
+    }
+
+    #[test]
+    fn many_openings_look_once_and_the_clock_looks_again_later() {
+        let updater = Updater::default();
+        assert!(updater.due(QUIET), "the first look");
+        assert!(!updater.due(QUIET), "opened again right away");
+        assert!(!updater.due(EVERY));
+        *updater.looked.lock().unwrap() = Some(SystemTime::now() - QUIET);
+        assert!(updater.due(QUIET));
+        *updater.looked.lock().unwrap() = Some(SystemTime::now() - EVERY);
+        assert!(updater.due(EVERY));
+        // The clock was set back: look, do not wait for hours.
+        *updater.looked.lock().unwrap() = Some(SystemTime::now() + EVERY);
+        assert!(updater.due(EVERY));
     }
 
     #[test]
