@@ -20,7 +20,7 @@ import { openEmojiPicker } from './core/emoji-picker.js';
 import { closeAllPopovers, isKeyboardModality, listNavigation, openPopover, pressStates } from './core/popover.js';
 import { bindFileDrop } from './core/drop-zone.js';
 import { loadChatMissions } from './core/missions.js';
-import { drawRows, redrawRow } from './core/feed-rows.js';
+import { answerOf, drawRows, redrawRow, sameRequest } from './core/feed-rows.js';
 import { createUnreadPill, handoffLineOf, NEAR_BOTTOM } from './core/unread-pill.js';
 import { approvalLabel, cutNote, deletionTitle, fileNotes, readableDetail } from './core/approval-text.js';
 import { COUNTRIES, SECRET_FIELDS, readableSiteName, vaultFieldError } from './core/secret-fields.js';
@@ -1475,10 +1475,15 @@ function questionGroupHtml(group, closedBefore) {
 function blocksFor(list, cur) {
   const blocks = [], type = cur.type, chat = cur.chat;
   let shownDay = '', day = null, run = null;
+  let answer = null, above = null; // whose answer this message is part of, and the block above it (core/feed-rows.js answerOf)
   // One small chip per day, right before the first thing drawn that day: a quiet system line too, so it never stands under
   // the line of its own day. A message that draws nothing brings no chip.
-  const dayMark = () => { if (!day) return; blocks.push(`<div class="chat-time">${day.label}</div>`); shownDay = day.key; day = null; run = null; };
-  const push = html => { if (html) dayMark(); blocks.push(html); run = null; };
+  const dayMark = () => { if (!day) return; blocks.push(`<div class="chat-time">${day.label}</div>`); shownDay = day.key; day = null; run = null; above = null; };
+  const push = html => {
+    if (html) dayMark();
+    blocks.push(sameRequest(html, answer !== null && answer === above)); run = null;
+    if (html) above = html.startsWith('<div class="chat-run from-bot') ? answer : null;
+  };
   // A picked option shows inside its answered card, not again as a chat message.
   const picks = new Map();
   for (const message of list) {
@@ -1534,6 +1539,7 @@ function blocksFor(list, cur) {
     speak(null); // only the cards themselves speak the user's language
     const spoken = said ? ` data-lang="${said}"` : '';
     if (type === 'bot' && isHidden(message)) continue;
+    answer = type === 'bot' ? (message.role === 'bot' ? answerOf(message, 'bot') : null) : fromOrbi(message) ? answerOf(message, message.sender) : null;
     if (type === 'bot' && supersededSignIn(message)) continue;
     if (type === 'bot' && message.role === 'user' && message.replyTo != null && picks.get(String(message.replyTo)) === message.text) continue;
     if (type === 'bot' && message.role === 'user' && answerMessages.has(String(message.id))) continue;
@@ -1637,9 +1643,10 @@ function blocksFor(list, cur) {
     if (joins) run.items.push(entry);
     else {
       dayMark();
-      run = { who, shell: `chat-run ${user ? 'from-user' : 'from-bot'}`, items: [...(type === 'group' && !user && sender ? [senderHtml(sender)] : []), entry] };
+      run = { who, same: answer !== null && answer === above, shell: `chat-run ${user ? 'from-user' : 'from-bot'}`, items: [...(type === 'group' && !user && sender ? [senderHtml(sender)] : []), entry] };
       blocks.push(run);
     }
+    above = answer;
     if (groupCards) {
       blockParts(message).forEach(part => {
         push(`<div class="chat-run from-bot${animate}"${delay} data-card-run>${part.html}</div>`);

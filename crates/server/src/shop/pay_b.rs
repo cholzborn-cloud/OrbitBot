@@ -875,6 +875,33 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn the_sentence_stands_above_the_cards_and_the_turn_counts_as_answered() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        with_address(&app);
+        let turn = app
+            .db
+            .add_message(&bot, "user", "Kauf Kaffee", None, false, None)
+            .unwrap()
+            .id;
+        app.test_set_run(&bot, "user", turn);
+        let mut wish = body("t1");
+        wish["text"] = json!("  Der Kaffee kostet 12,90 €.  ");
+        ordered(&app, &bot, &wish).await;
+        let sent = app.db.bubbles_after(&bot, turn);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].text, "Der Kaffee kostet 12,90 €.");
+        assert_eq!(sent[0].card.as_ref().unwrap()["type"], "order");
+        assert_eq!(sent[1].text, "");
+        assert_eq!(sent[1].card.as_ref().unwrap()["kind"], "payCard");
+        assert_eq!(app.test_run_card(&bot), (true, true));
+        // The same purchase again, with another sentence: no second pair of cards.
+        wish["text"] = json!("Nochmal.");
+        ordered(&app, &bot, &wish).await;
+        assert_eq!(app.db.bubbles_after(&bot, turn).len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn the_pay_card_approves_once_and_keeps_no_card_value() {
         let app = crate::runner::test_app();
         let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;

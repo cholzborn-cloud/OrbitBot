@@ -742,7 +742,7 @@ fn an_order_counts_as_the_card_of_a_buying_wish() {
     assert!(saved.status < 300, "{}", saved.body);
     server.write_control(
         "order.sh",
-        r#"cd "$(mktemp -d)" && printf '%s' '{"checkoutUrl":"http://127.0.0.1:4242/checkout","items":[{"name":"Kaffeebohnen","qty":1}],"totalCents":1290,"idemKey":"k1"}' > o.json && botctl order create --json o.json"#,
+        r#"cd "$(mktemp -d)" && printf '%s' '{"checkoutUrl":"http://127.0.0.1:4242/checkout","items":[{"name":"Kaffeebohnen","qty":1}],"totalCents":1290,"idemKey":"k1"}' > o.json && botctl order create --json o.json --text "Der Kaffee kostet 12,90 €.""#,
     );
     server.send_text(
         &a,
@@ -758,6 +758,15 @@ fn an_order_counts_as_the_card_of_a_buying_wish() {
         ),
         0
     );
+    // One sentence above the cards; the text the Orbi sent under them did not get through.
+    let with_text = |text: &str| {
+        count(
+            &server,
+            &format!("SELECT COUNT(*) FROM messages WHERE role = 'bot' AND text LIKE '{text}%'"),
+        )
+    };
+    assert_eq!(with_text("Der Kaffee kostet"), 1);
+    assert_eq!(with_text("Die%Bezahlkarte"), 0);
 }
 
 /// A final of a later turn (here: after another Orbi's answer) with other words is a new bubble:

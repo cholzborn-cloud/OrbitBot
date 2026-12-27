@@ -70,6 +70,8 @@ export async function runAsRoutine(request, routineId, script, { trigger = 'sche
 
 /** The curl line of a script that calls one Orbi route (`show`, `brain/search` …); its answer ends in ` HTTP=<status>`. */
 export const orbiCall = (route, body) => `/usr/bin/curl -s -w ' HTTP=%{http_code}\\n' -X POST -H "Authorization: Bearer $ORBITBOT_TOKEN" -H 'Content-Type: application/json' -d '${JSON.stringify(body).replaceAll("'", "'\\''")}' "$ORBITBOT_URL/api/orbi/${route}"`;
+/** The same call as today's `botctl` sends it: with its features, so the server counts the text for the request (the say gate). */
+export const botctlCall = (route, body) => orbiCall(route, body).replace("-H 'Content-Type", "-H 'X-Botctl-Features: final,step7' -H 'Content-Type");
 /**
  * Says that the Orbi has opened the pages of the products of `card`, as `botctl product` does: without that the server refuses
  * a products card. These pages told nothing (there is no real browser in the tests), so the card stays as it is written.

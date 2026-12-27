@@ -57,6 +57,8 @@ Codes the web app and the Mac app map to German sentences:
 | `mail_trigger_unknown` / `mail_event_unknown` | 404 | The routine has no mail trigger; `botctl draft --reply-to` names a mail this Orbi's routines never got |
 | `mail_reply_unavailable` | 400 | A Gmail mail without a thread id cannot be answered in its thread |
 | `wrong_harness` / `answers_only` / `handoff_no_attachments` / `card_not_answerable` / `ask_self` / `question_needs_a_card` / `job_check` / `answer_the_user` | 400 (`job_check`, `answer_the_user` 409) | A request that does not fit the object |
+| `card_without_photo` | 409 | `POST /api/orbi/show`: a place has no photo; said once per turn, before the card is in the chat. The same call again shows it as it is |
+| `pay_card_is_the_answer` | 409 | `POST /api/orbi/say` under the pay card of this turn; the same call again posts it |
 | `card_invalid` / `card_kind_reserved` / `card_image_not_attachment` | 400 / 403 / 400 | `POST /api/orbi/show`: the card does not fit its type (the text names the field), a `flights` card has prices for both ways but no way back, the type is built by the server only (`cart`, `order`), or a picture is not an `attachment:<id>` of the calling Orbi or `/api/tiles/…` (web links are fetched into attachments first; one that cannot be fetched is dropped, not refused) |
 | `own_app` | 403 | `POST /api/orbi/mac/run`, `pull`, `push`, `ui` and `screen/check`: the command, path or call goes to OrbitBot itself (its server, its files or its window). Refused before any card ([ADR 35](adr/0035-orbitbot-is-the-users.md)). The pre-tool hook refuses the same in a shell command; the words a plain `botctl say`, `ask`, `plan`, `task` and the like only say do not count, unless something runs in them or takes them up |
 | `mac_no_command_servers`, `mac_no_onepassword`, `mac_no_speech`, `mac_no_screen`, `mac_pay_yourself`, `mac_no_grants` | 409 | Only with `COMPUTER=mac`: this does not exist there, with a sentence for the user in the app language (see [Straight on the Mac](#straight-on-the-mac)). Teaching answers `teach_needs_screen` |
@@ -693,7 +695,8 @@ same holds for a user's message in a group. While an Orbi is paused or held by a
   entries omit a routine's untrusted webhook payload.
 - **Message** `{id,botId,role,text,card,error,fromBot,replyTo,reactions,attachments,cardAnswer,statusAsk,delegationId,requestId,msgKind,correctedAt,steps,heardAt,waitReason,at}`.
   Direct replies carry `requestId` and `msgKind` (`interim` or `final`). Both are `null` on old rows,
-  handoff lines and server texts. The asked Orbi's one `botctl say --here` sentence of a delegation
+  handoff lines and server texts. A card outside the say gate (question, approval, order, pay card)
+  carries the `requestId` of its request and no `msgKind`; a status line has neither. The asked Orbi's one `botctl say --here` sentence of a delegation
   is a `bot` row with `msgKind: "here"`, its `delegationId` and no `requestId`; clients draw it as a
   normal Orbi bubble. The last visible message of a turn that did work can carry
   `steps:{turn,count,ms}`. Details are available from `GET /api/turns/:turn/steps`. The server
@@ -1174,13 +1177,16 @@ treats an order as allowed without the card. Orbi routes (`botctl cart|order|par
   reads it. Errors: `cart_full` (400, a cart holds at most 30 different positions, also from a product card), `cart_invalid`, `shop_origin_mismatch`, `shop_not_here` (403, not the direct chat),
   `card_image_not_attachment`.
 - `POST /api/orbi/orders` `{checkoutUrl, origin?, shop?, items:[{name, qty?, priceCents?, cartId?}], totalCents, currency?,
-  paymentKind?:"screen", idemKey, addressEntry?, gift?:{recipient, message?, wrap?, deliverBy?}, expectedDelivery?}`
+  paymentKind?:"screen", idemKey, addressEntry?, gift?:{recipient, message?, wrap?, deliverBy?}, expectedDelivery?, text?}`
   returns at once with `status:"pending"` and the order id. `cartId` is the `id` of the cart row an article comes
   from (`botctl cart list`); once paid, that row goes. Any other top-level key (for example
   `deliverBy`, `address`, `shopName`) is refused with `order_invalid`, so a misplaced deadline never
   skips the `gift_late` check. The Wunschdatum is `gift.deliverBy` (`YYYY-MM-DD`) and needs
   `expectedDelivery` (`YYYY-MM-DD`). `shop` is the shop's name for the card (default: the host);
   `addressEntry` names the address entry (default: the default address, else the only one).
+  `text` (`botctl order create --text`, at most 600 characters) is the Orbi's sentence above the order block, in the same message.
+  The two cards are the answer: no closing text of the turn follows, and a `say` under an open pay card is refused once
+  (`pay_card_is_the_answer`, 409) unless it has a file, tells of a problem or answers words the user wrote after the card.
   The user gets an order block and a pay card (ADR 31; message card `{kind:"payCard", orderId, shop, domain,
   items, totalCents, currency, total, address, expiresAt, status, newShop, savedCard?:{entryId,label,last4,holder,brand,hasCvc},
   savedCards?:[same, the default card first], addressEntry?, addresses?:[{entryId,label,text}, the order's address first],
