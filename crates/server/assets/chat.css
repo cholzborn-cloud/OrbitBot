@@ -2,7 +2,7 @@
    Numbers come from the Figma JSON; colours are Figma variables only. The Orbi colour of the
    open chat is set as data-color on #chatView and maps to --bubble-bg / --on-bubble below. */
 
-.chat-view { --link-accent: var(--orbi-pink-akzent); --col: var(--chat-column); --bubble: var(--chat-bubble); position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; --bubble-bg: var(--orbi-pink-blase); --on-bubble: var(--orbi-pink-auf-blase); }
+.chat-view { --link-accent: var(--orbi-pink-akzent); --col: var(--chat-column); --bubble: var(--blase-breite, 560px); position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; --bubble-bg: var(--orbi-pink-blase); --on-bubble: var(--orbi-pink-auf-blase); }
 .chat-view[data-color="pink"] { --bubble-bg: var(--orbi-pink-blase); --on-bubble: var(--orbi-pink-auf-blase); --link-accent: var(--orbi-pink-akzent); }
 .chat-view[data-color="blau"] { --bubble-bg: var(--orbi-blau-blase); --on-bubble: var(--orbi-blau-auf-blase); --link-accent: var(--orbi-blau-akzent); }
 .chat-view[data-color="gruen"] { --bubble-bg: var(--orbi-gruen-blase); --on-bubble: var(--orbi-gruen-auf-blase); --link-accent: var(--orbi-gruen-akzent); }
@@ -78,6 +78,22 @@
 /* A run = consecutive bubbles from the same sender, 4 px apart. */
 .chat-run { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
 .chat-run.from-user { align-items: flex-end; }
+/* One answer, one result (chat.js marks a block of the same request as the one above with data-same-request): it moves up
+   to the bubbles' distance. Without the mark the normal distance stays, so another request or an error never sticks. */
+#chatColumn > [data-same-request] { margin-top: calc(var(--blase-abstand, 4px) - var(--abstand-16)); }
+/* A decision inside an answer shares the answer's edges; alone it keeps its own narrower width. */
+#chatColumn > [data-same-request] > .approval-card { width: var(--bubble); max-width: 100%; }
+/* A status line of the answer stands at the answer's left edge instead of the middle. */
+#chatColumn > .chat-system[data-same-request] { justify-content: flex-start; }
+/* Boxes of one answer that follow each other have tight corners between them, on the left like the bubbles. A box is the
+   block itself, its card, or a card of a stack. */
+#chatColumn > [data-same-request] > :first-child:is(.approval-card, .chat-card),
+#chatColumn > [data-same-request] > :first-child > :first-child:is(.chat-bubble, .chat-doc, .blk-card:not(.prod-card--tiles)),
+#chatColumn > [data-same-request] > .blk-stack:first-child > .blk:first-child > .blk-card:not(.prod-card--tiles) { border-top-left-radius: var(--radius-blase-eng, 4px); }
+#chatColumn > :has(+ [data-same-request]) > :last-child:is(.approval-card, .chat-card),
+#chatColumn > :has(+ [data-same-request]) > .blk:last-child > .blk-card:not(.prod-card--tiles),
+#chatColumn > :has(+ [data-same-request]) > .blk-stack:last-child > .blk:last-child > .blk-card:not(.prod-card--tiles),
+#chatColumn > :has(+ [data-same-request]) > .chat-entry:last-child > :is(.chat-bubble, .chat-doc):is(:last-child, :has(+ .chat-hover)) { border-bottom-left-radius: var(--radius-blase-eng, 4px); }
 .chat-sender { display: flex; align-items: center; gap: 6px; height: 24px; padding: 2px 0; color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); }
 .chat-sender .orbi, .chat-sender .orbi svg { width: 20px; height: 20px; }
 .chat-entry { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; max-width: min(var(--bubble), 100%); }

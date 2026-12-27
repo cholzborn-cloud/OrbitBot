@@ -3,14 +3,21 @@
    (13 px, darker grey). Pictures and maps run to the edge of the card. Colour comes from the Orbi; red is for what went wrong.
    Same surface, radius, type and buttons as the app's chat cards (chat.css .chat-card); only tokens from core/tokens.css. */
 .blk { margin-top: 8px; width: 100%; max-width: var(--bubble, 560px); min-width: 0; font-size: var(--fs-chat, var(--text-sm)); }
-/* Product carousels share the right edge of the chat column. Plain product lists use the standard card width. */
-.blk--products:has(> .prod-card--tiles) { max-width: 100%; }
+/* A product row has the width of every other card, also when it stands alone: it scrolls in it and never turns
+   narrower when a second card comes in. */
 /* A table as wide as its text needs, from the normal card width up to the chat column: long cells wrap less. */
 .blk--grid { width: fit-content; min-width: min(var(--bubble, 560px), 100%); max-width: 100%; }
 .blk--line { width: auto; }
 /* Several cards in one message (a stack): one under the other, the same gap between each, each as wide as alone. */
-.blk-stack { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-top: 8px; min-width: 0; width: 100%; }
+.blk-stack { display: flex; flex-direction: column; align-items: flex-start; gap: var(--blase-abstand, 4px); margin-top: 8px; min-width: 0; width: 100%; }
 .blk-stack > .blk { margin-top: 0; }
+/* The cards of a stack are one answer: tight corners on the left. Cards of the same kind (.blk--again) join into one
+   group: half the distance and tight corners on both sides. */
+.blk-stack > .blk:not(:first-child) > .blk-card:not(.prod-card--tiles) { border-top-left-radius: var(--radius-blase-eng, 4px); }
+.blk-stack > .blk:not(:last-child) > .blk-card:not(.prod-card--tiles) { border-bottom-left-radius: var(--radius-blase-eng, 4px); }
+.blk-stack > .blk.blk--again { margin-top: calc(var(--blase-abstand, 4px) / -2); }
+.blk-stack > .blk.blk--again > .blk-card:not(.prod-card--tiles) { border-top-right-radius: var(--radius-blase-eng, 4px); }
+.blk-stack > .blk:has(+ .blk--again) > .blk-card:not(.prod-card--tiles) { border-bottom-right-radius: var(--radius-blase-eng, 4px); }
 .blk-card { --links: 18px; --rechts: 16px; position: relative; display: flex; flex-direction: column; gap: var(--karte-gap); padding: var(--karte-innen); border-radius: var(--radius-karte-gross); background: var(--flaeche-erhoeht); } /* --links/--rechts: the sides of --karte-innen, for what runs to the edge */
 .blk-card:after { content: ""; position: absolute; inset: 0; border: 1px solid var(--linie-fein); border-radius: inherit; pointer-events: none; } /* the hairline of every card */
 .blk-sub { color: var(--text-sekundaer); font: var(--t-klein); }
