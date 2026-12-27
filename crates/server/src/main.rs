@@ -81,6 +81,7 @@ mod prompt;
 mod recordings;
 mod refresh;
 mod routine;
+mod run_limit;
 mod runner;
 mod sandbox;
 mod screen;
@@ -586,6 +587,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .route("/brain/note", get(user_brain_note))
         .route("/events", get(events))
         .route("/settings", get(get_settings).put(put_settings))
+        .route("/run-limit", get(get_run_limit))
         .route("/instructions", get(get_instructions).put(put_instructions))
         .route("/migrations/browser", post(migrate_browser_looks))
         .route("/search", get(search_messages))
@@ -1847,6 +1849,13 @@ async fn get_settings(State(app): State<AppState>) -> Json<Value> {
     Json(app.settings())
 }
 
+async fn get_run_limit(State(app): State<AppState>) -> Res {
+    let state = tokio::task::spawn_blocking(move || run_limit::state(&app))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Json(state))
+}
+
 async fn put_settings(State(app): State<AppState>, Json(mut v): Json<Value>) -> Res {
     let _changing = app
         .settings_ops
@@ -1916,6 +1925,7 @@ async fn put_settings(State(app): State<AppState>, Json(mut v): Json<Value>) -> 
         }
     }
     app.db.set_meta("settings", &updated.to_string())?;
+    app.apply_run_limit(&updated);
     app.send(json!({"type":"settings","settings":updated}));
     if updated["approvalMode"] != before["approvalMode"]
         && let Some(mode) = updated["approvalMode"]
