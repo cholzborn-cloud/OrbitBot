@@ -70,12 +70,13 @@ for (const theme of ['light', 'dark']) test(`${theme}: the name at the foot gets
   const rest = await look();
   expect(rest.background).toBe('rgba(0, 0, 0, 0)');
   expect(rest.shadow).toBe('none');
+  // The colour fades: compare with the finished value of the token, not with a frame in between.
+  const grey = await button.evaluate(element => { const probe = element.appendChild(document.createElement('i')); probe.style.color = 'var(--text-sekundaer)'; const color = getComputedStyle(probe).color; probe.remove(); return color; });
+  expect(grey).not.toBe(rest.color);
   await button.hover();
-  await expect.poll(async () => (await look()).color).not.toBe(rest.color);
-  const hover = await look();
-  expect([hover.background, hover.shadow]).toEqual(['rgba(0, 0, 0, 0)', 'none']);
+  await expect.poll(look).toEqual({ background: 'rgba(0, 0, 0, 0)', shadow: 'none', color: grey });
   await button.click();
   await page.mouse.move(700, 300);
   await expect(button).toHaveAttribute('aria-expanded', 'true');
-  await expect.poll(async () => (await look()).color).toBe(hover.color);
+  await expect.poll(async () => (await look()).color).toBe(grey);
 });
