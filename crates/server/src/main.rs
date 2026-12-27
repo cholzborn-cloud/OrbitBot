@@ -591,6 +591,10 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
     let user_api = Router::new()
         .route("/state", get(state))
         .route("/mac", get(api_mac))
+        .route("/mac-moves", get(api_mac_moves))
+        .route("/mac-moves/{id}", delete(api_mac_move_discard))
+        .route("/mac-moves/{id}/retry", post(api_mac_move_retry))
+        .route("/mac-moves/{id}/cancel", post(api_mac_move_cancel))
         .route("/brain/pick", post(brain_pick))
         .route("/brain/notes", get(user_brain_notes))
         .route("/brain/note", get(user_brain_note))
@@ -1146,6 +1150,11 @@ static WEB_ASSETS: &[(&str, &str, &[u8])] = &[
         "/assets/core/heroui.css",
         "text/css; charset=utf-8",
         include_bytes!("../assets/core/heroui.css"),
+    ),
+    (
+        "/assets/core/mac-moves.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/core/mac-moves.js"),
     ),
     (
         "/assets/core/popover.js",
@@ -7593,6 +7602,25 @@ fn mac_wake(app: &App, me: &str) -> &'static str {
 }
 
 /// `GET /api/mac`: whether the Mac app is connected, its name and since when.
+async fn api_mac_moves(State(app): State<AppState>) -> Json<Value> {
+    Json(json!(mac_move::pending(&app)))
+}
+
+async fn api_mac_move_retry(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+    mac_move::retry(&app, &id)?;
+    Ok(Json(json!({})))
+}
+
+async fn api_mac_move_cancel(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+    let name = mac_move::cancel(&app, &id)?;
+    Ok(Json(json!({ "name": name })))
+}
+
+async fn api_mac_move_discard(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+    mac_move::discard(&app, &id)?;
+    Ok(Json(json!({})))
+}
+
 async fn api_mac(State(app): State<AppState>) -> Json<Value> {
     Json(match mac::status(&app.cfg.mac_socket_dir).await {
         Some(mac) => json!({
