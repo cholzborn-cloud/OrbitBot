@@ -55,6 +55,7 @@ mod login;
 mod logos;
 mod mac;
 mod mac_browser;
+mod mac_move;
 mod mac_scripts;
 mod mail;
 mod mail_api;
@@ -563,6 +564,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .route("/mac/run", post(orbi_mac_run))
         .route("/mac/pull", post(orbi_mac_pull))
         .route("/mac/push", post(orbi_mac_push))
+        .route("/mac/move", post(orbi_mac_move))
         .route("/mac/ui", post(orbi_mac_ui))
         .route("/mac/steps", post(operate::batch::route))
         .route("/mac/operate", post(operate::operator::route))
@@ -8598,6 +8600,71 @@ async fn push_to_mac(
     result
         .map(|result| Json(result).into_response())
         .map_err(|error| mac_failed(app, me, error, true))
+}
+
+#[derive(serde::Deserialize)]
+struct MacMove {
+    /// The file as the Orbi sees it, with its full path.
+    path: String,
+    /// Where on the Mac; without it `~/OrbitBot/<Orbi>/<name>`.
+    to: Option<String>,
+}
+
+/// How long `mac move` waits for a file before it goes on without the Orbi.
+const MOVE_WAIT: Duration = Duration::from_secs(45);
+
+/// `botctl mac move`: a finished file goes to the Mac and leaves the Orbi's computer (ADR 43).
+/// The gates of a push; a move never replaces a file and never asks, so what would need a card is
+/// refused.
+async fn orbi_mac_move(
+    State(app): State<AppState>,
+    Extension(Caller(me)): Extension<Caller>,
+    Json(body): Json<MacMove>,
+) -> Res {
+    let bot = need_bot(&app, &me)?;
+    app.mark_act(&me, "mac");
+    let name = std::path::Path::new(&body.path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| bad("path must name a file"))?;
+    let target = match body
+        .to
+        .as_deref()
+        .map(str::trim)
+        .filter(|to| !to.is_empty())
+    {
+        Some(to) if to.ends_with('/') => format!("{to}{name}"),
+        Some(to) => to.to_string(),
+        None => mac_move::default_target(&bot.name, name),
+    };
+    if !(target.starts_with('/') || target.starts_with("~/")) {
+        return Err(bad("MAC_PATH must start with / or ~/"));
+    }
+    refuse_own_app(approvals::reaches_orbitbot(&target, &[]))?;
+    let asked = runner::RelayAsk {
+        target: &target,
+        place: String::new(),
+        detail: None,
+        whole: json!(body.path),
+    };
+    app.relay_gate_for(&me, "mac_push", asked).await?;
+    if target.to_lowercase().ends_with(".md") {
+        refuse_unread_brain_write(&app, &[&target])?;
+    }
+    // A place whose files start by themselves needs a card, and a job in the background has none.
+    let escape = approvals::mac_escape_path(&target);
+    if app.escape_risk(approvals::Risk::Free, escape, &target) != approvals::Risk::Free {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Dorthin verschiebt `mac move` nicht: Was dort liegt, startet später von selbst. Wähl einen anderen Ordner.",
+        ));
+    }
+    let job = mac_move::create(&app, &me, &body.path, &target)?;
+    mac_move::kick(&app);
+    let job = mac_move::wait(&app, &job.id, MOVE_WAIT)
+        .await
+        .unwrap_or(job);
+    Ok(Json(mac_move::answer(&job)))
 }
 
 /// The apps behind the process and window numbers of a screen call. A Mac that does not answer

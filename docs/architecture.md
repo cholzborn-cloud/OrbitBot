@@ -537,7 +537,7 @@ A container on an older image is replaced before a turn, but stays while its las
 (for 48 hours at most). It also stays while the user has the live screen open and for six hours after, while a handoff
 is unanswered or an order can still be paid (a week at most), and for the turn after a handoff.
 It has a read-only root, bounded tmpfs (temporary files go to `TMPDIR=/orbitbot/tmp` on the
-disk, tidied daily after two days), no capabilities or published ports, and
+disk, tidied only when the disk runs short, see "Disk space"), no capabilities or published ports, and
 PID/CPU/memory limits. Only its own `DATA_DIR/bots/<id>`, fixed `MEMORY.md` and
 prompt mounts, generated passwd/group files and the Orbi API socket are mounted.
 The canonical shared `USER.md`, SQLite file, other Orbi folders and server
@@ -564,6 +564,17 @@ the Codex login itself ([ADR 17](adr/0017-server-renews-logins.md)). Claude Code
 its login itself in one folder that its Orbis mount read-only
 ([ADR 37](adr/0037-claude-code-keeps-its-login.md)). Operator login and account limits
 are documented in [Deploy](deploy.md).
+
+## Large files and disk space
+
+`botctl mac move` (ADR 43, `mac_move.rs`, `apps/macos/src/bridge/transfer.rs`) hands a finished file to the Mac in
+pieces of 4 MiB and deletes the Orbi's copy only after the Mac read the same size and SHA-1 from its disk. A job is a
+JSON file in `DATA_DIR/outgoing` beside a second name (hard link) of the file, so nothing the Orbi or a tidy removes
+meanwhile loses it, and it survives a restart. Straight on a Mac the app clones the file instead of taking pieces.
+
+Temporary files are no longer deleted by age alone. Every half hour the server looks at the free space; below what the
+next image build needs (containers) or 10 GB (straight on a Mac), and while no Orbi works (below 2 GB at once), it
+removes temporary files older than two days, then unnamed images and the build cache.
 
 ## Straight on the Mac
 

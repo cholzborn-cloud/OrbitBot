@@ -13,6 +13,7 @@
 //! | `GET /mac/info` | name and app version |
 //! | `POST /mac/run` | runs `/bin/zsh -lc` as the user, capped output, timeout kills the group; `escape`: the user allowed what starts programs |
 //! | `POST /mac/read` | streams one file back |
+//! | `POST /mac/transfer` (`step` begin/finish), `POST /mac/transfer/chunk` | a large file in pieces (`transfer.rs`) |
 //! | `POST /mac/write?path=&overwrite=&escape=` | stores the body as a file, no overwrite without the flag |
 //! | `POST /mac/ui` | passes a GUI tool call to the bundled Cua Driver |
 //! | `POST /screen` | pixel fallbacks: `shot` (optional `display`), `displays`, `click`, `type`, `key` |
@@ -30,6 +31,8 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
+
+mod transfer;
 
 const MAX_REQUEST: usize = 1024 * 1024;
 const MAX_HEAD: usize = 16 * 1024;
@@ -617,6 +620,7 @@ fn record(dir: &Path, path: &str, paused: bool) -> Result<(), Failure> {
         "/screen" => t("Bildschirmzugriff", "Use the screen"),
         "/mac/read" => t("Datei lesen", "Read a file"),
         "/mac/write" => t("Datei schreiben", "Write a file"),
+        "/mac/transfer" => t("Große Datei übertragen", "Transfer a large file"),
         _ => t("Unbekannte Anfrage", "Unknown request"),
     };
     let time = std::time::SystemTime::now()
@@ -796,7 +800,10 @@ fn route(
     access: &Access,
     log: &Path,
 ) -> Result<Response, Failure> {
-    record(log, &head.path, PAUSED.load(Ordering::SeqCst))?;
+    // One line for a whole transfer, not one for each of its pieces.
+    if head.path != "/mac/transfer/chunk" {
+        record(log, &head.path, PAUSED.load(Ordering::SeqCst))?;
+    }
     // `/screen` stays open for `botctl screen` on this very Mac, which connects by itself; not when
     // the server and its Orbis are on this Mac, too.
     if !trusted && (head.path != "/screen" || access.native) {
@@ -808,7 +815,10 @@ fn route(
     match (head.method.as_str(), head.path.as_str()) {
         ("GET", "/mac/info") => Ok(Response::Json(info())),
         ("POST", "/mac/write") => write_file(stream, &head, access).map(Response::Json),
-        ("POST", "/screen" | "/mac/run" | "/mac/read" | "/mac/ui") => {
+        ("POST", "/mac/transfer/chunk") => {
+            transfer::chunk(stream, &head, access, &paused).map(Response::Json)
+        }
+        ("POST", "/screen" | "/mac/run" | "/mac/read" | "/mac/ui" | "/mac/transfer") => {
             let body = read_body(stream, &head)?;
             // The body can arrive after the user paused: check again right before acting.
             if PAUSED.load(Ordering::SeqCst) {
@@ -830,6 +840,7 @@ fn route(
                 "/screen" => screen(&request),
                 "/mac/run" => run(&request, own, access.native, &left).map(Response::Json),
                 "/mac/read" => read_file(&request, own),
+                "/mac/transfer" => transfer::step(&request, access, &paused).map(Response::Json),
                 _ => crate::cua::request(&request, &left)
                     .map(Response::Json)
                     .map_err(|error| {

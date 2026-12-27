@@ -575,10 +575,116 @@ fn drop_stray_answers(tmp: &std::path::Path, age: std::time::Duration) {
     }
 }
 
-/// Deletes the temporary files of an Orbi untouched for two days, like `Sandbox::tidy`. Runs as the Orbi:
-/// a link it placed there reaches nothing of the server or the user.
+/// Deletes the temporary files of an Orbi untouched for two days (`-cmin`: unpacked files keep an
+/// old modification time). `find` follows no link, so one an Orbi placed there reaches nothing
+/// outside its folder.
 const TIDY_TMP: &str =
     "find \"$1\" -xdev -mindepth 1 -cmin +2880 '(' -type f -o -type d -empty ')' -delete";
+
+/// Below this, nothing of the Orbis' computer is kept just because it might be nice to have. With
+/// containers it is what the next update needs (`image::Sandbox::build_need`); on the user's own
+/// Mac it is what macOS needs to stay well, beside the 5 GB a push leaves free.
+const LOW_ON_MAC: u64 = 10_000_000_000;
+/// Below this, tidying no longer waits for a quiet moment.
+const CRITICAL: u64 = 2_000_000_000;
+/// How often the free space is looked at.
+const SPACE_EVERY_MS: i64 = 30 * 60 * 1000;
+
+/// Whether to tidy now: only when space is short, and then only while no Orbi works, unless the
+/// disk is nearly full.
+fn tidy_now(free: u64, low: u64, working: bool) -> bool {
+    free < low && (!working || free < CRITICAL)
+}
+
+/// Now and then: when the disk runs short, what can be made again goes, one kind after the other,
+/// until there is room: old temporary files, then old images and build cache. Never files of the
+/// user or of the chat, memory, notes, code, or files on their way to the Mac.
+fn make_space(app: &Arc<App>) {
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
+    static LOOKED: AtomicI64 = AtomicI64::new(0);
+    static TIDYING: AtomicBool = AtomicBool::new(false);
+    let now = crate::db::now();
+    if now - LOOKED.load(Relaxed) < SPACE_EVERY_MS || TIDYING.swap(true, Relaxed) {
+        return;
+    }
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        // Skipped because an Orbi works: the next tick looks again.
+        if look_and_tidy(&app) {
+            LOOKED.store(now, Relaxed);
+        }
+        TIDYING.store(false, Relaxed);
+    });
+}
+
+/// Free bytes where the Orbis' files lie, and with containers also where Docker stores.
+fn free_now(app: &App) -> Option<u64> {
+    let data = crate::programs::free_space(&app.cfg.data_dir);
+    let images = app
+        .pc
+        .uses_containers()
+        .then(|| app.pc.sandbox.free_for_images())
+        .flatten();
+    data.into_iter().chain(images).min()
+}
+
+/// False: space is short, but an Orbi works and it can wait.
+fn look_and_tidy(app: &Arc<App>) -> bool {
+    if !app.pc.uses_containers() && !app.pc.has_own_programs() {
+        return true;
+    }
+    let low = if app.pc.uses_containers() {
+        app.pc.sandbox.build_need() + 1_000_000_000
+    } else {
+        LOW_ON_MAC
+    };
+    let Some(free) = free_now(app) else {
+        return true;
+    };
+    if free >= low {
+        return true;
+    }
+    if !tidy_now(free, low, app.someone_works()) {
+        return false;
+    }
+    tidy_tmp(app);
+    let short = || free_now(app).is_some_and(|free| free < low);
+    if app.pc.uses_containers() && short() {
+        app.pc.sandbox.tidy_images(false);
+        if short() {
+            app.pc.sandbox.tidy_images(true);
+        }
+    }
+    info!(
+        "cron",
+        "Tidied because {} MB were free, {} MB now",
+        free / 1_000_000,
+        free_now(app).unwrap_or(free) / 1_000_000
+    );
+    true
+}
+
+/// Old temporary files of every Orbi, also of one whose container is stopped.
+fn tidy_tmp(app: &Arc<App>) {
+    for bot in app.db.bots() {
+        if app.pc.uses_containers() {
+            // From outside: the container may be stopped. The server owns these files.
+            let _ = std::process::Command::new("/bin/sh")
+                .args(["-c", TIDY_TMP, "sh"])
+                .arg(app.bot_dir(&bot.id).join("tmp"))
+                .output();
+        } else {
+            let dir = app.pc.mac.tmp.join(&bot.id);
+            if dir.is_dir()
+                && let Err(e) = app
+                    .pc
+                    .read_as(&bot.id, &dir.display().to_string(), TIDY_TMP)
+            {
+                warn!("cron", "Could not tidy temporary files: {e}");
+            }
+        }
+    }
+}
 
 /// Once a day: copies of files that only passed through go after a week, and rows nobody reads any more.
 fn drop_old_copies(app: &Arc<App>) {
@@ -599,28 +705,6 @@ fn drop_old_copies(app: &Arc<App>) {
             crate::teach::tidy(&files.cfg.data_dir, crate::teach::KEEP);
             files.delete_cleared_sessions_now();
         });
-        if app.pc.uses_containers() {
-            let app = app.clone();
-            tokio::task::spawn_blocking(move || {
-                for bot in app.db.bots() {
-                    app.pc.sandbox.tidy(&bot.id);
-                }
-            });
-        } else if app.pc.has_own_programs() {
-            let app = app.clone();
-            tokio::task::spawn_blocking(move || {
-                for bot in app.db.bots() {
-                    let dir = app.pc.mac.tmp.join(&bot.id);
-                    if dir.is_dir()
-                        && let Err(e) =
-                            app.pc
-                                .read_as(&bot.id, &dir.display().to_string(), TIDY_TMP)
-                    {
-                        warn!("cron", "Could not tidy temporary files: {e}");
-                    }
-                }
-            });
-        }
         let _ = app.db.set_meta(KEY, &today).report("remember the tidying");
     }
 }
@@ -775,6 +859,8 @@ fn run_tick(app: &Arc<App>) {
     refresh_programs(app);
     watch_browser(app);
     drop_old_copies(app);
+    make_space(app);
+    crate::mac_move::kick(app);
     rest_browsers(app);
     run_due(app, &Local::now());
 }
@@ -905,6 +991,39 @@ mod tests {
         assert!(folder.is_dir() && !folder.join("a").exists() && !folder.join("sub").exists());
         assert!(dir.join("letters/c").exists());
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn space_is_only_made_when_it_is_short_and_quiet_or_nearly_gone() {
+        const GB: u64 = 1_000_000_000;
+        assert!(!tidy_now(50 * GB, 9 * GB, false), "plenty");
+        assert!(tidy_now(8 * GB, 9 * GB, false), "short and quiet");
+        assert!(!tidy_now(8 * GB, 9 * GB, true), "an Orbi works");
+        assert!(tidy_now(GB, 9 * GB, true), "nearly full");
+    }
+
+    /// From outside the container: a `tmp` that was swapped for a link, or holds one, leads
+    /// nowhere.
+    #[test]
+    fn tidying_from_outside_follows_no_link() {
+        let dir = crate::runner::test_dir();
+        std::fs::create_dir_all(dir.join("users")).unwrap();
+        std::fs::create_dir_all(dir.join("tmp")).unwrap();
+        std::fs::write(dir.join("users/keep"), "x").unwrap();
+        std::fs::write(dir.join("tmp/old"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.join("users"), dir.join("tmp/link")).unwrap();
+        std::os::unix::fs::symlink(dir.join("users"), dir.join("swapped")).unwrap();
+        let young = TIDY_TMP.replace("+2880", "-2880");
+        for tmp in ["tmp", "swapped"] {
+            let status = std::process::Command::new("/bin/sh")
+                .args(["-c", &young, "sh"])
+                .arg(dir.join(tmp))
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        assert!(!dir.join("tmp/old").exists());
+        assert!(dir.join("users/keep").exists());
     }
 
     #[test]
