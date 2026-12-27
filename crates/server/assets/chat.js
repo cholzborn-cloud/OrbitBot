@@ -1451,7 +1451,7 @@ function questionGroupHtml(group, closedBefore) {
   // Questions the person never answered (a message in the chat closed them, nothing picked or skipped) leave no card behind:
   // a new Orbi's onboarding questions would otherwise stay as a grey "Deine Antworten - Im Chat beantwortet" card.
   if (sent && items.every(item => !questionDone(item.card) && item.card.skipped !== true)) return '';
-  // Nor does a dismissed "how do we go on" card (`botctl question` with next).
+  // Nor does a dismissed "how do we go on" card (`--next` on a result).
   if (sent && items.every(item => item.card.next && item.card.picked == null && item.card.answer == null)) return '';
   const key = `${activeKey}:${first.id}`, state = groupSteps.get(key) || createState(); groupSteps.set(key, state);
   state.step = Math.min(state.step, items.length - 1);
