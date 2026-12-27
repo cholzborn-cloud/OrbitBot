@@ -32,6 +32,8 @@ pub enum AgentEvent {
         detail: String,
     },
     Error(String),
+    /// A tool worked although the approval hook never asked, in a program of `WARNS_ONLY`. Once per run.
+    Unchecked,
     /// A usage or rate limit of the provider, not an error of the task: the run can go on at
     /// `retry_at` (ms since the epoch) or, when the message names no time, after a backoff.
     Limit {
@@ -260,6 +262,11 @@ pub async fn run(
     .await;
 }
 
+/// The programs (`Adapter::bin`) whose hook has not been seen working in a real run yet. There a
+/// tool that worked unasked is said in the chat (`App::say_unchecked`) and the run goes on; every
+/// other program is stopped. Once the real test of a program passed, take it off this list.
+const WARNS_ONLY: &[&str] = &["codex", "cursor-agent"];
+
 /// Ends a run whose program used a tool without ever asking: then its hook is off or broken, and
 /// nothing it does is checked. `errors::Kind::Unchecked` says it to the user.
 pub const UNCHECKED: &str = "OrbitBot: the program used tools without asking first";
@@ -329,6 +336,7 @@ async fn watch(
     let mut lines = BufReader::new(child.stdout.take().unwrap()).split(b'\n');
     let mut saw_error = false;
     let mut aborted = false;
+    let mut warned = false;
     let mut kill_task = None;
     // After an abort or the program's end the pipe may stay open (a background child inherited
     // it). After the end every line allows a little more time, up to `read_until`.
@@ -346,11 +354,15 @@ async fn watch(
                     }
                     let unchecked = adapter.acted()
                         && asked.is_some_and(|asked| !asked.load(std::sync::atomic::Ordering::SeqCst));
-                    if unchecked && !aborted {
+                    let ends = unchecked && !WARNS_ONLY.contains(&adapter.bin());
+                    if ends && !aborted {
                         saw_error = true;
                         emit(AgentEvent::Error(UNCHECKED.into()));
+                    } else if unchecked && !ends && !warned {
+                        warned = true;
+                        emit(AgentEvent::Unchecked);
                     }
-                    if (adapter.gave_up() || unchecked) && !aborted {
+                    if (adapter.gave_up() || ends) && !aborted {
                         aborted = true;
                         give_up_at.get_or_insert(tokio::time::Instant::now() + ABORT_GRACE);
                         kill_task = pid.map(stop_group);
@@ -1314,11 +1326,11 @@ mod tests {
     }
 
     /// Like `Script`; a line `"ran"` is a command that worked.
-    struct Acting(Script, bool);
+    struct Acting(Script, bool, &'static str);
 
     impl Adapter for Acting {
         fn bin(&self) -> &'static str {
-            "sh"
+            self.2
         }
         fn args(&mut self, input: &RunInput, out: &mut Vec<AgentEvent>) -> Vec<String> {
             self.0.args(input, out)
@@ -1341,8 +1353,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_run_that_acts_without_asking_is_ended() {
-        let run = async |script: &'static str, asked: Option<bool>| {
-            let mut adapter = Acting(Script(script), false);
+        let run_as = async |bin: &'static str, script: &'static str, asked: Option<bool>| {
+            let mut adapter = Acting(Script(script), false, bin);
             let mut built = std::process::Command::new("sh");
             built.args(["-c", script]);
             let asked = asked.map(|yes| Asked::new(yes.into()));
@@ -1354,6 +1366,7 @@ mod tests {
             .await;
             events
         };
+        let run = async |script, asked| run_as("claude", script, asked).await;
         let text = |t: &str| AgentEvent::Text(format!("\"{t}\""));
         let script = "echo '\"ran\"'; sleep 1; echo '\"ran\"'; sleep 1; echo '\"end\"'";
         let started = std::time::Instant::now();
@@ -1367,6 +1380,14 @@ mod tests {
         assert_eq!(run(script, Some(true)).await, whole);
         // A one-off call has no tools and no hook.
         assert_eq!(run(script, None).await, whole);
+        // Not proven in a real run yet: said once, and the run goes on.
+        for bin in WARNS_ONLY {
+            assert_eq!(
+                run_as(bin, script, Some(false)).await,
+                [text("ran"), AgentEvent::Unchecked, text("ran"), text("end")]
+            );
+            assert_eq!(run_as(bin, script, Some(true)).await, whole);
+        }
         // Nothing that has to ask worked.
         let harmless = "echo '\"looked\"'; echo '\"end\"'";
         assert_eq!(

@@ -3976,6 +3976,12 @@ impl App {
                             }
                             AgentEvent::Windows(w) => self.note_limit_windows(&limit_program, &w),
                             AgentEvent::Error(m) => errors.push(self.vault.mask(&m)),
+                            // Asking for the version takes a moment: the run does not wait.
+                            AgentEvent::Unchecked => {
+                                let (app, id) = (self.clone(), id.clone());
+                                let harness = bot.harness.clone();
+                                tokio::spawn(async move { app.say_unchecked(&id, &harness).await });
+                            }
                             AgentEvent::Limit { retry_at } => limit = Some(retry_at),
                             AgentEvent::Usage {
                                 input,
@@ -5507,6 +5513,38 @@ impl App {
     }
 
     /// The program the Orbi runs right now: a group or a routine may have another one.
+    /// Says that approvals do not work in this program: once per Orbi and version of the program,
+    /// so an update that does not help is said again.
+    async fn say_unchecked(&self, bot_id: &str, harness: &str) {
+        let (pc, bin) = (self.pc.clone(), adapters::get(harness).map(|a| a.bin()));
+        let version = tokio::task::spawn_blocking(move || {
+            bin.and_then(|bin| pc.output(bin, &["--version"], None).ok())
+        })
+        .await
+        .ok()
+        .flatten();
+        self.say_unchecked_in(bot_id, harness, version.as_deref().unwrap_or("?").trim());
+    }
+
+    fn say_unchecked_in(&self, bot_id: &str, harness: &str, version: &str) {
+        let key = format!("unchecked:{bot_id}:{harness}");
+        if self.db.meta(&key).as_deref() == Some(version) {
+            return;
+        }
+        self.db
+            .set_meta(&key, version)
+            .report("remember that approvals do not work in a program");
+        let name = crate::auth::display_name(harness);
+        let german = format!(
+            "Achtung: Mit {name} greifen deine Freigaben gerade nicht. {name} führt Befehle aus, ohne dass OrbitBot sie vorher prüfen kann, auch wenn du „Nachfragen“ gewählt hast. Wähl für mich lieber ein anderes Programm, zum Beispiel Claude Code."
+        );
+        let english = format!(
+            "Careful: your approvals do not work with {name} right now. {name} runs commands before OrbitBot can check them, even if you chose “Ask”. Better choose another program for me, for example Claude Code."
+        );
+        // No turn: nothing failed, so there is nothing to run again.
+        self.say_error(bot_id, self.tr(&german, &english), "model", 0, harness);
+    }
+
     /// The approval hook of the running turn works: it just asked.
     pub fn hook_asked(&self, bot_id: &str) {
         self.with_run(bot_id, |run| run.hook_asked.store(true, Ordering::SeqCst));
@@ -10181,6 +10219,26 @@ mod tests {
             let order = add(role, None);
             assert!(news(&add("event", app.continuation_card(&order))), "{role}");
         }
+    }
+
+    #[tokio::test]
+    async fn approvals_that_do_not_work_are_said_once_per_version() {
+        let app = test_app();
+        let bot = app.db.create_bot("Kai", None, "codex", None, None, true);
+        let other = app.db.create_bot("Ida", None, "codex", None, None, true);
+        let said = |id: &str| {
+            let all = app.db.messages_page(id, None, 50, None);
+            all.iter()
+                .filter(|m| m.text.contains("Freigaben gerade nicht"))
+                .count()
+        };
+        for (version, count) in [("1.0", 1), ("1.0", 1), ("1.1", 2)] {
+            app.say_unchecked_in(&bot.id, "codex", version);
+            assert_eq!(said(&bot.id), count, "{version}");
+        }
+        assert_eq!(said(&other.id), 0);
+        app.say_unchecked_in(&other.id, "codex", "1.1");
+        assert_eq!(said(&other.id), 1);
     }
 
     #[test]

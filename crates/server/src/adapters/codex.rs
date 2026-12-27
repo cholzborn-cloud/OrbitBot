@@ -79,7 +79,7 @@ impl Adapter for Codex {
             Value::String(input.system.clone())
         ));
         // shortcut: hook flags checked against `codex --help` 0.171 only, not in a live run;
-        // if Codex ignores them, the first command that works ends the run (`acted`).
+        // if Codex ignores them, the user is told so (`acted`, `WARNS_ONLY`).
         let (hook, timeout) = &input.hook;
         a.extend([
             "-c".into(),

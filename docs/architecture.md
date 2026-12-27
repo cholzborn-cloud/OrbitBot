@@ -478,7 +478,9 @@ command (`apiKeyHelper`, `statusLine` and the like) out of `.claude/settings*.js
 home where it is the Orbi's own (Docker, straight on a Mac). During a run, `check_tool` refuses in every
 mode to change these files; the same names in a folder of a project are free. And `adapters::run` ends
 a run in which a shell command (Claude Code: also a written file) worked although the hook never asked
-(`Adapter::acted`, `errors::Kind::Unchecked`). It says "ever", so a hook that is switched off in the
+(`Adapter::acted`, `errors::Kind::Unchecked`). The hooks of Codex and Cursor have not been seen working in
+a real run yet: for them (`WARNS_ONLY` in `adapters/mod.rs`) the run goes on and the chat says once per Orbi and
+program version that approvals do not work there. The check says "ever", so a hook that is switched off in the
 middle of a run is found only by the next one.
 
 Typing and key presses on a computer screen (`botctl screen type|key`) are not

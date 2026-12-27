@@ -45,7 +45,8 @@ And this is what you should know:
   prompts switched off. OrbitBot's rules check tool calls before they run, but only where the
   program supports hooks, and a rule can miss a harmful action. OrbitBot keeps the files that switch these hooks
   off out of an Orbi's reach, clears them before every run and ends a run in which a command worked although
-  OrbitBot was never asked. That one command has run by then.
+  OrbitBot was never asked. That one command has run by then. With Codex and Cursor the run is not ended yet; the
+  chat tells you that approvals do not work there.
 - **A routine's check script runs without you.** It runs where the commands of its Orbi run, with no card and no AI
   check; what OrbitBot's rules would ask about is refused. The rules read the script, not the files it calls.
 - **Use a separate server.** Do not install it on a computer that holds data you care about. In
