@@ -383,6 +383,7 @@ const SERVER_LINES = [
   [/^(.+) bei (\S+): (heute [^,]*,\d\d [^,]+|Preis heute unbekannt), (.+)$/, (_, article, shop, today, goal) => `${article} at ${shop}: ${today.startsWith('heute ') ? `today ${today.slice(6)}` : 'price today unknown'}, ${watchGoal(goal)}`],
   [/^(.+): Der Server kann auf der Seite nicht lesen, worauf die Beobachtung wartet \(Preis oder Vorrat\)\. So kommt kein Hinweis\.$/, (_, name) => `${name}: The server cannot read on the page what the watch waits for (price or stock). You will get no hint this way.`],
   [/^(.+): Zweimal kam keine Antwort\. Der Server versucht es alle 6 Stunden weiter\.$/, (_, name) => `${name}: No answer twice. The server keeps trying every 6 hours.`],
+  [/^Der API-Schlüssel für (.+) wurde abgelehnt\. Trag unter Einstellungen → Programme einen neuen ein und versuch es dann noch einmal\.$/, (_, n) => `The API key for ${n} was rejected. Enter a new one under Settings → Programs, then try again.`],
   [/^Ich bin gerade abgemeldet\. Melde mich unter Einstellungen → Programme kurz neu an\.$/, () => 'I am signed out right now. Sign me in again briefly under Settings → Programs.'],
   [/^(.+?) ist nicht mehr angemeldet\. Melde dich unter Einstellungen → Programme neu an\.$/, (_, name) => `${name} is signed out. Sign in again under Settings → Programs.`],
   [/^(.+?) ist auf dem Server nicht installiert\.$/, (_, name) => `${name} is not installed on the server.`],
