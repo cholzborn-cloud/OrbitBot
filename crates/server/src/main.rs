@@ -6413,6 +6413,13 @@ async fn say(
     }
     // The say gate (ADR 23): cap, `--final`, narration, shape. Not gated: the old path.
     let is_final = v["final"].as_bool() == Some(true);
+    if app.text_after_pay_card(&me, &text, &files) {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "pay_card_is_the_answer",
+            PAY_CARD_IS_THE_ANSWER,
+        ));
+    }
     let gate = app.gate_say(&me, &text, &files, is_final);
     // The pictures that stayed out of the chat are recorded when the text itself went in; a
     // refused or held `say` is sent again and would record them twice.
@@ -6445,6 +6452,9 @@ async fn say(
         Gate::Refused { code, message } => Err(ApiError::bad(code, message)),
     }
 }
+
+/// What the Orbi hears when it writes under the pay card it just sent.
+const PAY_CARD_IS_THE_ANSWER: &str = "Nicht gesendet: Die Bezahlkarte ist im Chat und schließt deine Antwort ab. Beende deinen Turn. Nur wenn es um ein Problem oder einen anderen Teil des Auftrags geht, schick denselben Text noch einmal.";
 
 /// What the Orbi hears when its text was only the word for silence.
 const SAY_SILENT: &str =

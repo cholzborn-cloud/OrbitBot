@@ -2277,11 +2277,9 @@ impl App {
                 && match m.msg_kind.as_deref() {
                     Some("final") => of_chain(m, order),
                     Some("interim") => !m.attachments.is_empty() && of_chain(m, order),
-                    // A card of a turn outside the say gate carries no number.
-                    _ => {
-                        !cards::blocks_of(m.card.as_ref()).is_empty()
-                            && (m.request_id.is_none() || of_chain(m, order))
-                    }
+                    // A card outside the say gate (an order) answers all of them: its number only
+                    // names the request it was made in.
+                    _ => !cards::blocks_of(m.card.as_ref()).is_empty(),
                 }
         };
         let delegated = self.db.open_delegations();
@@ -5308,6 +5306,12 @@ impl App {
         self.with_run(bot_id, |run| run.request = request.into());
     }
 
+    /// Tests: whether the running turn counts as (shown, card).
+    #[cfg(test)]
+    pub(crate) fn test_run_card(&self, bot_id: &str) -> (bool, bool) {
+        self.with_run(bot_id, |run| (run.shown, run.card))
+    }
+
     /// Tests: "Stop" was pressed, the process is not gone yet.
     #[cfg(test)]
     pub(crate) fn test_abort_run(&self, bot_id: &str) {
@@ -6100,15 +6104,26 @@ impl App {
 
     /// A card in the Orbi's direct chat. The answer arrives as the user's next message.
     pub fn add_card(&self, bot_id: &str, card: Value) -> DbResult<Message> {
+        self.add_card_with(bot_id, "", card)
+    }
+
+    /// `add_card` with the Orbi's sentence above the card, in the same message.
+    pub fn add_card_with(&self, bot_id: &str, text: &str, card: Value) -> DbResult<Message> {
         let mut card = self.vault.mask_json(&card);
         self.note_task(bot_id, &mut card);
         // What a check-in asks is never an occasion for the next one.
         if self.nudging(bot_id) {
             card["nudge"] = json!(true);
         }
+        // The request the card belongs to, so the app keeps it with that answer. A status line says
+        // something on the side (often the server, while the Orbi works on something else).
+        let request = self
+            .with_run(bot_id, |r| r.request_id)
+            .filter(|_| card["kind"] != "line");
+        let text = self.vault.mask(text.trim());
         let m = self
             .db
-            .add_message(bot_id, "bot", "", Some(&card), false, None)?;
+            .add_card_message(bot_id, &text, &card, request, None)?;
         self.db.update_bot(
             bot_id,
             BotPatch {

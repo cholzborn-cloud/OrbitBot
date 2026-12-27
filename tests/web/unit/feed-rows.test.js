@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { drawRows, redrawRow } from '../../../crates/server/assets/core/feed-rows.js';
+import { answerOf, drawRows, redrawRow, sameRequest } from '../../../crates/server/assets/core/feed-rows.js';
 
 // The chat keeps the elements of every row whose HTML did not change (core/feed-rows.js).
 
@@ -97,5 +97,33 @@ describe('the rows of the chat', () => {
     column.innerHTML = '<p>Der Server antwortet nicht.</p>';
     drawRows(column, [card(1)]);
     expect(column.innerHTML).toBe(card(1));
+  });
+
+  test('the mark "same request" comes and goes without building a row anew', () => {
+    const orbiCard = '<div class="chat-run from-bot" data-card-run><form><input></form></div>';
+    drawRows(column, [run(entry(1)), orbiCard]);
+    const [first, second] = column.children, field = second.querySelector('input');
+    field.value = 'getippt';
+    expect(drawRows(column, [{ ...run(entry(1)), same: true }, sameRequest(orbiCard, true)])).toEqual({ added: [], removed: [] });
+    expect([...column.children]).toEqual([first, second]);
+    expect([first, second].map(el => el.hasAttribute('data-same-request'))).toEqual([true, true]);
+    expect(field.value).toBe('getippt');
+    // A bubble that joins the run, and the mark that goes again.
+    drawRows(column, [run(entry(1), entry(2)), orbiCard]);
+    expect([...column.children]).toEqual([first, second]);
+    expect([first, second].some(el => el.hasAttribute('data-same-request'))).toBe(false);
+    // Built with it from the start.
+    drawRows(column, [{ ...run(entry(7)), same: true }, sameRequest(orbiCard, true)], true);
+    expect(column.querySelectorAll('[data-same-request]')).toHaveLength(2);
+  });
+
+  test('only a run or card of the Orbi can carry the mark, and only the same Orbi and request match', () => {
+    for (const html of ['', '<div class="chat-system">x</div>', '<div class="chat-run from-user">x</div>']) expect(sameRequest(html, true)).toBe(html);
+    expect(sameRequest('<div class="chat-run from-bot">x</div>', false)).toBe('<div class="chat-run from-bot">x</div>');
+    const message = (id, requestId) => ({ id, requestId });
+    expect(answerOf(message(5, 3), 'bot')).toBe(answerOf(message(9, 3), 'bot'));
+    expect(answerOf(message(5, 3), 'a')).not.toBe(answerOf(message(6, 3), 'b'));
+    expect(answerOf(message(5, null), 'bot')).not.toBe(answerOf(message(6, null), 'bot'));
+    expect(answerOf(message(5, null), 'bot')).not.toBe(answerOf(message(6, 5), 'bot')); // a message id is no request number
   });
 });
