@@ -711,6 +711,55 @@ async fn an_appointment_is_said_about_half_an_hour_before() {
     assert!(!t.look(&at(3, 16, 30)).await, "over");
 }
 
+#[tokio::test]
+async fn appointments_have_a_cap_of_their_own() {
+    let t = Test::new();
+    let times: Vec<Value> = (10..16)
+        .map(|h| json!({"date": "2030-06-03", "from": format!("{h}:00"), "title": format!("Termin {h}")}))
+        .collect();
+    let card = json!({"kind": "block", "type": "calendar", "rev": 1, "items": times});
+    t.message(&t.orbi, "bot", "", Some(card), at(1, 9, 0).ms);
+    // The other cap is used up: the appointments are still said, four of them.
+    t.app
+        .db
+        .set_meta(
+            "nudge_day",
+            &json!({"day": at(3, 9, 0).day.to_string(), "runs": RUNS_A_DAY, "last": 0}).to_string(),
+        )
+        .unwrap();
+    for hour in 10..16 {
+        let said = t.look(&at(3, hour - 1, 30)).await;
+        assert_eq!(said, hour < 14, "{hour}");
+        if said {
+            t.went_well();
+        }
+    }
+    assert_eq!(t.app.db.nudge_runs(at(3, 9, 0).day).0, RUNS_A_DAY);
+}
+
+#[tokio::test]
+async fn an_appointment_with_its_own_reminder_is_not_said_twice() {
+    let t = Test::new();
+    let card = json!({"kind": "block", "type": "calendar", "rev": 1, "items": [
+        {"date": "2030-06-03", "from": "16:00", "title": "Vorstellungsgespräch"},
+    ]});
+    t.message(&t.orbi, "bot", "", Some(card), at(1, 9, 0).ms);
+    let patch = RoutinePatch {
+        once_at: Some(Some(at(3, 15, 30).ms)),
+        ..Default::default()
+    };
+    t.app
+        .db
+        .add_routine(
+            &t.orbi.id,
+            "Gespräch",
+            "Erinnere an das Vorstellungsgespräch",
+            patch,
+        )
+        .unwrap();
+    assert!(!t.look(&at(3, 15, 30)).await);
+}
+
 #[test]
 fn mails_no_routine_worked_on_and_a_limit_that_ends_are_occasions() {
     let t = Test::new();

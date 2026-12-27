@@ -35,9 +35,25 @@ pub struct Window {
     pub used_percent: f64,
     /// Milliseconds since the epoch.
     pub resets_at: Option<i64>,
+    /// When the program said so (ms): without `resets_at` the window ends a period later.
+    #[serde(default)]
+    pub seen_at: i64,
 }
 
 impl Window {
+    fn ends_at(&self) -> i64 {
+        const HOUR: i64 = 3_600_000;
+        self.resets_at.unwrap_or(
+            self.seen_at
+                + match self.kind.as_str() {
+                    "session" => 5 * HOUR,
+                    "week" => 7 * 24 * HOUR,
+                    "month" => 31 * 24 * HOUR,
+                    _ => 24 * HOUR,
+                },
+        )
+    }
+
     fn key(&self) -> String {
         format!("{}:{}", self.kind, self.scope)
     }
@@ -83,6 +99,7 @@ pub fn claude_window(info: &Value) -> Option<Window> {
         scope: scope.into(),
         used_percent: used.clamp(0.0, 100.0),
         resets_at: info["resetsAt"].as_i64().map(millis),
+        seen_at: 0,
     })
 }
 
@@ -105,6 +122,7 @@ pub fn codex_windows(limits: &Value, now: i64) -> Vec<Window> {
                 _ => "other",
             };
             Some(Window {
+                seen_at: 0,
                 kind: kind.into(),
                 scope: String::new(),
                 used_percent: used.clamp(0.0, 100.0),
@@ -245,7 +263,9 @@ impl App {
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         for window in windows {
-            known.insert(window.key(), window.clone());
+            let mut window = window.clone();
+            window.seen_at = crate::db::now();
+            known.insert(window.key(), window);
         }
         if let Ok(text) = serde_json::to_string(&known) {
             self.db
@@ -262,10 +282,14 @@ impl App {
             .meta(&Self::windows_key(harness))
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        known
-            .into_values()
-            .filter(|w| w.resets_at.is_none_or(|at| at > now))
-            .collect()
+        known.into_values().filter(|w| w.ends_at() > now).collect()
+    }
+
+    /// Another account: what was said about the old one no longer counts.
+    pub fn forget_limit_windows(&self, harness: &str) {
+        self.db
+            .delete_meta(&Self::windows_key(harness), None)
+            .report("forget the limit windows");
     }
 
     /// `GET /api/provider-limits`.
@@ -310,22 +334,26 @@ impl App {
                 list.iter()
                     .any(|a| a["id"] == program && a["state"] == "ok")
             });
-            if !signed_in
-                || held.contains_key(program)
-                || self
-                    .limit_windows(program)
-                    .iter()
-                    .any(|w| w.used_percent >= 100.0 && w.scope.is_empty())
-            {
+            let full: Vec<Window> = self
+                .limit_windows(program)
+                .into_iter()
+                .filter(|w| w.used_percent >= 100.0)
+                .collect();
+            if !signed_in || held.contains_key(program) || full.iter().any(|w| w.scope.is_empty()) {
                 continue;
             }
             let Some(adapter) = adapters::get(program) else {
                 continue;
             };
             let home = self.status_home(program);
-            let Ok(models) = adapter.models(&self.pc, home.as_deref()) else {
+            let Ok(mut models) = adapter.models(&self.pc, home.as_deref()) else {
                 continue;
             };
+            // A full window of one model family takes only that family out.
+            models.retain(|m| {
+                let id = m.id.to_lowercase();
+                !full.iter().any(|w| id.contains(&w.scope.to_lowercase()))
+            });
             if let Some(offer) = offer(bot, program, &models) {
                 return Some(offer);
             }
@@ -440,9 +468,46 @@ mod tests {
                 scope: String::new(),
                 used_percent: 100.0,
                 resets_at: None,
+                seen_at: 0,
             }],
         );
         assert_eq!(app.offer_from(&bot, &auth("ok")), None, "claude is full");
+    }
+
+    #[tokio::test]
+    async fn old_windows_end_and_a_full_family_only_takes_its_models() {
+        let app = crate::runner::test_app();
+        let window = |kind: &str, scope: &str| Window {
+            kind: kind.into(),
+            scope: scope.into(),
+            used_percent: 100.0,
+            resets_at: None,
+            seen_at: 0,
+        };
+        app.note_limit_windows("claude", &[window("week", "Opus")]);
+        let mut bot = app.db.create_bot("Orbi", None, "codex", None, None, true);
+        bot.model = Some("gpt-6.2-astra".into());
+        let auth = json!({"harnesses":[{"id":"claude","state":"ok"}]});
+        let offer = app.offer_from(&bot, &auth).unwrap();
+        assert!(
+            !offer["model"].as_str().unwrap().contains("opus"),
+            "{offer}"
+        );
+        // A new sign-in forgets what the old account said.
+        app.after_login("claude");
+        assert!(app.limit_windows("claude").is_empty());
+        // Without a reset time a window ends a period after it was seen.
+        let old = Window {
+            seen_at: crate::db::now() - 6 * 3_600_000,
+            ..window("session", "")
+        };
+        app.db
+            .set_meta(
+                "limit_windows:claude",
+                &json!({"session:": old}).to_string(),
+            )
+            .unwrap();
+        assert!(app.limit_windows("claude").is_empty());
     }
 
     #[tokio::test]
@@ -453,6 +518,7 @@ mod tests {
             scope: String::new(),
             used_percent: 80.0,
             resets_at: Some(resets_at),
+            seen_at: 0,
         };
         app.note_limit_windows("codex", &[window(1)]);
         assert!(app.limit_windows("codex").is_empty());

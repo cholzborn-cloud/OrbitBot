@@ -240,6 +240,8 @@ pub struct RoutinePatch {
     pub next: Option<Vec<crate::routine::chain::Next>>,
     /// A reminder an Orbi notes in a check-in: its run is one, too (ADR 40).
     pub nudge: bool,
+    /// Made by a run from outside: its own runs count as one too.
+    pub outside: Option<bool>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1152,6 +1154,8 @@ impl Db {
             // ADR 40: work a check-in handed on may no more than the check-in (`Db::in_nudge`).
             ("delegations", "nudge INTEGER NOT NULL DEFAULT 0"),
             ("routines", "nudge INTEGER NOT NULL DEFAULT 0"),
+            // Made or changed by a run from outside (`Db::outside_turn`).
+            ("routines", "outside INTEGER NOT NULL DEFAULT 0"),
         ] {
             let added = c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column}"), []);
             if added.is_ok() && column.starts_with("read_up_to") {
@@ -2785,6 +2789,12 @@ impl Db {
         Ok(())
     }
 
+    pub(crate) fn mark_routine_outside(&self, id: &str) -> DbResult<()> {
+        self.conn()
+            .execute("UPDATE routines SET outside = 1 WHERE id = ?", [id])?;
+        Ok(())
+    }
+
     fn write_routine(c: &Connection, id: &str, p: RoutinePatch) -> DbResult<()> {
         if p.revoke_grants {
             Self::revoke_routine_grants(c, id, now())?;
@@ -2807,6 +2817,10 @@ impl Db {
         // Whoever gives it a new task or time outside a check-in makes it a routine like any other.
         if p.nudge || p.cron.is_some() || p.once_at.is_some() || p.instruction.is_some() {
             set("nudge", &p.nudge)?;
+        }
+        // Set by a run from outside; only the user's own new words take it away again.
+        if let Some(v) = p.outside {
+            set("outside", &v)?;
         }
         if let Some(v) = p.cron {
             set("cron", &v)?;
@@ -3857,7 +3871,7 @@ impl Db {
 
     /// A second connection to the same file that only reads (WAL: it waits for no writer and no
     /// writer waits for it). `None` for a database in memory.
-    fn reader(&self) -> Option<Connection> {
+    pub(crate) fn reader(&self) -> Option<Connection> {
         let path = self.c().path().filter(|path| !path.is_empty())?.to_string();
         let flags =
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
