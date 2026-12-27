@@ -1426,9 +1426,10 @@ mod tests {
         let slack =
             crate::approvals::classify_tool("create_orbi", &json!({"name": "Slack Helfer"}));
         assert!(app.allowed_without_card(&bot.id, &slack, "").is_none());
-        // One without a text lifts every ask rule that matches the card.
+        // One without a text, what "Immer erlauben" on a card stores, leaves a named rule
+        // (0.5.15: "Bei diesen Apps immer fragen" means every step).
         rule("allow", None);
-        assert!(app.allowed_without_card(&bot.id, &slack, "").is_some());
+        assert!(app.allowed_without_card(&bot.id, &slack, "").is_none());
     }
 
     #[test]

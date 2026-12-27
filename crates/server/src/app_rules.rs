@@ -81,10 +81,11 @@ pub(crate) fn apps_in(command: &str) -> Vec<String> {
             apps.extend(name.map(str::to_string));
         }
     }
-    for part in command.split(".app").collect::<Vec<_>>().split_last() {
-        for before in part.1 {
-            apps.extend(before.rsplit(['/', '"', '\'']).next().map(str::to_string));
-        }
+    // Every piece before a ".app" ends in the app's name.
+    let mut pieces: Vec<_> = command.split(".app").collect();
+    pieces.pop();
+    for before in pieces {
+        apps.extend(before.rsplit(['/', '"', '\'']).next().map(str::to_string));
     }
     apps.retain(|app| !app.trim().is_empty());
     apps

@@ -161,6 +161,11 @@ fn exits(lines: &[String]) -> Vec<&str> {
     lines.iter().map(|l| &l[..1]).collect()
 }
 
+/// A step the reviewer judges in "Auto" (a deletion always gets its card there).
+fn send(to: &str) -> String {
+    format!("osascript -e 'tell application \"Messages\" to send \"hi\" to buddy \"{to}\"'")
+}
+
 #[test]
 fn an_item_covers_exactly_its_own_action_once() {
     let (server, a) = server("ask");
@@ -518,7 +523,7 @@ fn the_reviewer_lets_items_through_in_auto_and_the_rest_is_on_the_card() {
         &a,
         "auto",
         &[approve(
-            vec![shell("rm -rf old/a"), shell("rm -rf old/b")],
+            vec![shell(&send("a")), shell(&send("b"))],
             Vec::new(),
         )],
     );
@@ -534,7 +539,7 @@ fn the_reviewer_lets_items_through_in_auto_and_the_rest_is_on_the_card() {
         &server,
         &a,
         "ask",
-        &[approve(vec![shell("rm -rf old/c")], Vec::new())],
+        &[approve(vec![shell(&send("c"))], Vec::new())],
     );
     let approval = batch(&server, &a);
     allow(&server, approval, &[1]);

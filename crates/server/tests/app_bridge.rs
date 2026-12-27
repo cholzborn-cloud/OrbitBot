@@ -552,13 +552,19 @@ fn an_orbi_never_changes_an_approval_mode() {
     );
     assert_eq!(set.status, 200, "{set:?}");
     assert_eq!(set.body["approvalMode"], "ask");
-    for bad in [serde_json::json!("yolo"), serde_json::json!(null)] {
-        let refused = server.patch(
-            &format!("/api/bots/{b}"),
-            serde_json::json!({ "approvalMode": bad }),
-        );
-        assert_eq!(refused.status, 400, "{refused:?}");
-    }
+    let refused = server.patch(
+        &format!("/api/bots/{b}"),
+        serde_json::json!({ "approvalMode": "yolo" }),
+    );
+    assert_eq!(refused.status, 400, "{refused:?}");
+    // `null` goes back to the default.
+    let back = server.patch(
+        &format!("/api/bots/{b}"),
+        serde_json::json!({ "approvalMode": null }),
+    );
+    assert_eq!(back.status, 200, "{back:?}");
+    assert_eq!(back.body["approvalMode"], "auto");
+    assert_eq!(back.body["approvalModeOwn"], false);
 }
 
 /// A card holds a command or a brief of the user's: an Orbi sees only the open cards of its own
