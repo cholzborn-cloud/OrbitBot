@@ -154,8 +154,8 @@ test('plugins: Composio search anchor, save, detail, remove and reconnect stay o
   });
   const gmail = { slug: 'gmail', name: 'Gmail', description: 'Mail' };
   await page.route(url => url.pathname === '/api/plugins', route => route.fulfill({ json: { composioConfigured: configured, plugins: configured ? [gmail] : [] } }));
-  await page.route('**/api/plugins/gmail', route => route.fulfill({ json: gmail }));
-  await page.route('**/api/plugins/gmail/actions', route => route.fulfill({ json: { actions: [] } }));
+  await page.route(url => url.pathname === '/api/plugins/gmail', route => route.fulfill({ json: gmail }));
+  await page.route(url => url.pathname === '/api/plugins/gmail/actions', route => route.fulfill({ json: { actions: [] } }));
   await openProviders(page, 'connected');
   await openProviders(page, 'composio');
   await expect(page.getByRole('tab', { name: 'Plugins' })).toHaveAttribute('aria-selected', 'true');
@@ -183,8 +183,8 @@ test('plugins: the access menu of an action stays on its button while the page i
   await page.route(url => url.pathname === '/api/setup/composio', route => route.fulfill({ json: { configured: true, valid: true } }));
   const gmail = { slug: 'gmail', name: 'Gmail', description: 'Mail' };
   await page.route(url => url.pathname === '/api/plugins', route => route.fulfill({ json: { composioConfigured: true, plugins: [gmail] } }));
-  await page.route('**/api/plugins/gmail', route => route.fulfill({ json: gmail }));
-  await page.route('**/api/plugins/gmail/actions', route => route.fulfill({ json: { actions: [{ id: 'GMAIL_FETCH', label: 'Mails lesen', readOnly: true, access: 'allowed' }] } }));
+  await page.route(url => url.pathname === '/api/plugins/gmail', route => route.fulfill({ json: gmail }));
+  await page.route(url => url.pathname === '/api/plugins/gmail/actions', route => route.fulfill({ json: { actions: [{ id: 'GMAIL_FETCH', label: 'Mails lesen', readOnly: true, access: 'allowed' }] } }));
   await page.route('**/api/plugins/gmail/connect', route => route.fulfill({ json: { status: 'pending', url: 'https://example.com/login' } }));
   let status = 'pending';
   await page.route(url => url.pathname === '/api/plugins/gmail/status', route => route.fulfill({ json: { connectionStatus: status } }));
@@ -750,4 +750,25 @@ test('sign-in ended by the server: the reason stands as its own sentence', async
   await startClaude(page);
   const dialog = page.getByRole('dialog', { name: 'Claude Code anmelden' });
   await expect(dialog.getByRole('alert')).toHaveText('Die Anmeldung wurde an anderer Stelle neu gestartet.');
+});
+
+test('plugins: an own server with the name of an app opens and is removed as itself, the app stays', async ({ page }) => {
+  const app = { slug: 'github', name: 'GitHub', description: 'Code', category: 'Entwicklung' };
+  let own = { ...app, name: 'github', custom: true, id: 'srv1', connectionStatus: 'connected', url: 'https://example.com/mcp' };
+  await page.route(url => url.pathname === '/api/plugins', route => route.fulfill({ json: { composioConfigured: true, known: true, categories: ['Entwicklung'], plugins: own ? [app, own] : [app] } }));
+  await page.route(url => url.pathname === '/api/plugins/github', route => route.fulfill({ json: new URL(route.request().url()).searchParams.get('kind') === 'mcp' ? { ...own, accounts: [] } : { ...app, accounts: [], connectionStatus: 'none' } }));
+  await page.route(url => url.pathname === '/api/plugins/github/actions', route => route.fulfill({ json: { actions: [] } }));
+  await page.route('**/api/mcp/srv1', route => { own = null; return route.fulfill({ json: { ok: true } }); });
+  await openProviders(page, 'plugins');
+  const content = page.locator('.pl');
+  await page.locator('[data-open="github"][data-kind="app"]').click();
+  await expect(content.getByRole('heading', { name: 'GitHub', exact: true })).toBeVisible();
+  await expect(content.getByRole('button', { name: 'Verbinden', exact: true })).toBeVisible();
+  await page.locator('.pl-back').click();
+  await page.locator('[data-open="github"][data-kind="mcp"]').click();
+  await expect(content.getByRole('heading', { name: 'github', exact: true })).toBeVisible();
+  await content.getByRole('button', { name: 'Entfernen' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Entfernen' }).click();
+  await expect(page.locator('[data-key="mcp:github"]')).toHaveCount(0);
+  await expect(page.locator('[data-key="app:github"]')).toHaveCount(1);
 });
