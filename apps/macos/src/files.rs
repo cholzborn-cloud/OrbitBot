@@ -29,8 +29,8 @@ pub const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 const OPENABLE: [&str; 43] = [
     "docx", "doc", "xlsx", "xls", "pptx", "ppt", "pages", "numbers", "key", "rtf", "odt", "ods",
     "odp", "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp",
-    "avif", "mp4", "mov", "m4v", "webm", "mkv", "avi", "mp3", "m4a", "wav", "aac", "flac", "aiff", "txt", "md",
-    "markdown", "csv", "tsv", "json",
+    "avif", "mp4", "mov", "m4v", "webm", "mkv", "avi", "mp3", "m4a", "wav", "aac", "flac", "aiff",
+    "txt", "md", "markdown", "csv", "tsv", "json",
 ];
 /// Documents for which the files grid can request a Quick Look thumbnail.
 const THUMBNAILABLE: [&str; 14] = [
