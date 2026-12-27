@@ -178,6 +178,27 @@ pub(crate) fn auto_verdict(risk: &Risk) -> Auto {
     }
 }
 
+/// `auto_verdict` for a run that data from outside started (`outside.rs`), in "Auto" and in
+/// "Alles erlauben": what gets out of the Mac sandbox, replaces a file or sends is a card, and
+/// what would go ahead unasked is looked at by the reviewer.
+pub(crate) fn outside_verdict(risk: &Risk, verdict: Auto) -> Auto {
+    let Risk::Ask { kind, .. } = risk else {
+        return Auto::Free;
+    };
+    let sends = crate::approvals::sends_logins(risk)
+        || crate::approvals::risk_reasons(risk).contains(&RiskReason::Message);
+    match verdict {
+        _ if sends
+            || crate::approvals::leaves_sandbox(risk)
+            || kind.starts_with("mac_overwrite:") =>
+        {
+            Auto::Card
+        }
+        Auto::Card => Auto::Card,
+        Auto::Free | Auto::Review => Auto::Review,
+    }
+}
+
 /// `text` cut in the middle to about `limit` characters, saying how much is missing: the end
 /// of a command or a message must not hide behind filler.
 fn clip_middle(text: &str, limit: usize) -> String {
@@ -336,10 +357,19 @@ impl App {
         if bot.approval_mode == ApprovalMode::Ask || self.must_ask(bot_id, risk) {
             return false;
         }
-        let allowed = match bot.approval_mode {
-            ApprovalMode::Ask => false,
-            ApprovalMode::All => true,
-            ApprovalMode::Auto => match auto_verdict(risk) {
+        let verdict = match bot.approval_mode {
+            ApprovalMode::Auto => Some(auto_verdict(risk)),
+            _ => None,
+        };
+        // A mail, a webhook or a check script may carry instructions: "Alles erlauben" is the
+        // user's yes to their own runs only.
+        let verdict = match self.outside_run(bot_id) {
+            true => Some(outside_verdict(risk, verdict.unwrap_or(Auto::Free))),
+            false => verdict,
+        };
+        let allowed = match verdict {
+            None => true,
+            Some(verdict) => match verdict {
                 Auto::Card => false,
                 Auto::Free => !self.just_denied(&bot, risk),
                 // The review takes seconds: what the user changed meanwhile counts.

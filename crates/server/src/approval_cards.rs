@@ -132,8 +132,11 @@ impl App {
         // does not list ("login") is the phishing guard and keeps the old rules.
         // In approval mode "ask" all nine reasons ask (ADR 33), not only those four.
         // A bounded way out of the sandbox on a Mac asks whatever its reason is.
+        // In a run that data from outside started, every reason goes on to the mode
+        // (`outside_verdict`): what is free for the user is looked at there.
         let bounded = crate::approvals::is_bounded_escape(risk);
         let every = bounded
+            || self.outside_run(bot_id)
             || self
                 .db
                 .bot(bot_id)

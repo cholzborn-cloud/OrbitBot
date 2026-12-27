@@ -29,6 +29,15 @@ fn risk(reason: RiskReason, kind: &str, text: &str) -> Risk {
     }
 }
 
+/// The Orbi goes on in another turn of its own (a stored one: an unknown turn counts as outside).
+fn later_turn(app: &App, id: &str) {
+    let turn = app
+        .db
+        .add_message(id, "event", "weiter", None, false, Some("running"))
+        .unwrap();
+    app.pretend_turn(id, turn.id);
+}
+
 /// Whether a card was made: the gate answered nothing and one approval waits.
 async fn card_for(app: &Arc<App>, id: &str, risk: &Risk) -> bool {
     let before = app.db.pending_approvals(Some(id)).len();
@@ -249,7 +258,7 @@ async fn the_same_action_in_the_same_turn_is_reviewed_once() {
     assert_eq!(reviewer.calls(), 1);
     assert!(app.mode_allows(&id, &two).await);
     assert_eq!(reviewer.calls(), 2);
-    app.pretend_turn(&id, 7);
+    later_turn(&app, &id);
     assert!(app.mode_allows(&id, &one).await);
     assert_eq!(reviewer.calls(), 3, "a new turn asks again");
 }
@@ -266,7 +275,7 @@ async fn a_denied_action_is_not_reviewed_again_until_the_user_writes() {
     app.db.decide_approval(card, "denied").unwrap();
     let eager = FakeReviewer::allow();
     fake::set(&app, eager.clone());
-    app.pretend_turn(&id, 7);
+    later_turn(&app, &id);
     assert!(!app.mode_allows(&id, &action).await);
     assert_eq!(eager.calls(), 0);
     std::thread::sleep(Duration::from_millis(3));
@@ -733,4 +742,33 @@ fn an_approval_names_the_chat_that_shows_it() {
         (a["chatType"].as_str(), a["chatId"].as_str()),
         (Some("group"), Some("g1"))
     );
+}
+
+#[tokio::test]
+async fn a_run_from_outside_keeps_more_cards_in_auto_and_in_all() {
+    // (reason, kind, card, reviewer asked) for a run that a mail or a webhook started.
+    for (reason, kind, card, reviewed) in [
+        // What "Auto" lets through unasked is looked at.
+        (RiskReason::System, "mac_run", false, true),
+        (RiskReason::Private, "mac_run", false, true),
+        (RiskReason::System, "mac_app:show:system", true, false),
+        (RiskReason::System, "mac_escape:system", true, false),
+        (RiskReason::Delete, "mac_overwrite:loeschen", true, false),
+        (RiskReason::Message, "approve", true, false),
+    ] {
+        for mode in [ApprovalMode::Auto, ApprovalMode::All] {
+            let app = test_app();
+            let reviewer = FakeReviewer::allow();
+            fake::set(&app, reviewer.clone());
+            let id = orbi(&app, mode);
+            later_turn(&app, &id);
+            app.db
+                .conn()
+                .execute("UPDATE messages SET outside = 1 WHERE bot_id = ?1", [&id])
+                .unwrap();
+            let action = risk(reason, kind, "Tun");
+            assert_eq!(card_for(&app, &id, &action).await, card, "{mode:?} {kind}");
+            assert_eq!(reviewer.calls() > 0, reviewed, "{mode:?} {kind}");
+        }
+    }
 }
