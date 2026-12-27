@@ -392,6 +392,18 @@ impl App {
                 format!("`{target}` in deinen verbundenen Konten ausführe"),
                 format!("run `{target}` in your connected accounts"),
             ),
+            "find" => (
+                format!("in den Chats aller Orbis nach „{target}“ suche"),
+                format!("search all Orbis' chats for “{target}”"),
+            ),
+            "find_copy" => (
+                format!("die Datei „{target}“ eines anderen Orbis hole"),
+                format!("fetch another Orbi's file “{target}”"),
+            ),
+            "orbi_history" => (
+                format!("den Chat mit {target} lese"),
+                format!("read the chat with {target}"),
+            ),
             "history" if target == "direct" => (
                 "unseren privaten Chat-Verlauf lese".to_string(),
                 "read the history of our private chat".to_string(),

@@ -2872,8 +2872,11 @@ impl App {
         self.db
             .set_meta("connected_plugins_at", &now.to_string())
             .report("remember when the connections were asked");
-        let Ok(accounts) = self.connected_accounts() else {
-            return;
+        let accounts = match self.connected_accounts() {
+            Ok(accounts) => accounts,
+            // Without a key nothing is connected any more; any other failure keeps the last answer.
+            Err(error) if crate::plugins::composio_needs_setup(&error) => Vec::new(),
+            Err(_) => return,
         };
         let names: Vec<String> = accounts
             .iter()
@@ -5022,7 +5025,18 @@ impl App {
 
     /// The limit is over: the held queue runs again (unless paused meanwhile).
     fn lift_limit(self: &Arc<Self>, bot_id: &str, until: i64) {
+        self.drop_offers(bot_id);
         self.end_limit(bot_id, Some(until));
+    }
+
+    /// No limit line of this chat offers "Weiter" any more.
+    fn drop_offers(&self, bot_id: &str) {
+        for line in self.db.messages_with_offer(bot_id) {
+            self.update_card(line, |card| {
+                card.as_object_mut()
+                    .is_some_and(|c| c.remove("next").is_some())
+            });
+        }
     }
 
     /// The Orbi changed its program or model: the limit was the old one's. Its queue goes on
@@ -5042,6 +5056,7 @@ impl App {
             lock(&self.notices).remove(&(bot_id.to_owned(), format!("limit:{until}")));
             self.close_limit_line(bot_id, paused);
         }
+        self.drop_offers(bot_id);
         self.end_limit(bot_id, None);
     }
 
@@ -5060,9 +5075,6 @@ impl App {
             });
         if let Some(line) = line {
             self.update_card(line.id, |card| {
-                if let Some(card) = card.as_object_mut() {
-                    card.remove("next");
-                }
                 card["text"] = json!(match (card["title"] == LIMIT_EN, paused) {
                     (true, true) => "The wait is over",
                     (true, false) => "Continues now",
@@ -5078,6 +5090,7 @@ impl App {
     /// account before no longer holds its Orbis. One that still applies is reported by the next run.
     pub fn after_login(self: &Arc<Self>, harness: &str) {
         self.greet_after_login(harness);
+        self.forget_limit_windows(harness);
         let limited: Vec<String> = self
             .state()
             .iter()
@@ -8076,17 +8089,19 @@ mod tests {
         assert!(app.library_features().is_empty());
         let a = app.db.create_bot("A", None, "claude", None, None, true).id;
         let b = app.db.create_bot("B", None, "claude", None, None, true).id;
-        app.note_botctl_features(&a, "final,step7,botctl512");
+        app.note_botctl_features(&a, "final,step7,botctl512,botctl515");
         assert_eq!(app.library_features(), ["step7"]);
         // An Orbi from an older image (header "final", or none at all) holds it back.
         app.note_botctl_features(&b, "final");
-        assert_eq!(app.library_features(), ["altbild"]);
+        assert_eq!(app.library_features(), ["altbild", "vor515"]);
         app.note_botctl_features(&b, "");
-        assert_eq!(app.library_features(), ["altbild"]);
+        assert_eq!(app.library_features(), ["altbild", "vor515"]);
         // The image of the release before knows step 7 and none of the new commands.
         app.note_botctl_features(&b, "final,step7");
-        assert_eq!(app.library_features(), ["step7", "altbild"]);
+        assert_eq!(app.library_features(), ["step7", "altbild", "vor515"]);
         app.note_botctl_features(&b, " final , step7 , botctl512 ");
+        assert_eq!(app.library_features(), ["step7", "vor515"]);
+        app.note_botctl_features(&b, "final,step7,botctl512,botctl515");
         assert_eq!(app.library_features(), ["step7"]);
     }
 
@@ -8206,14 +8221,14 @@ mod tests {
             .db
             .create_bot("Old", None, "claude", None, None, true)
             .id;
-        app.note_botctl_features(&a, "final,step7,botctl512");
+        app.note_botctl_features(&a, "final,step7,botctl512,botctl515");
         app.note_botctl_features(&old, "final");
-        assert_eq!(app.library_features(), ["altbild"]);
+        assert_eq!(app.library_features(), ["altbild", "vor515"]);
         // A restart empties the memory; the saved reports are read back.
         lock(&app.botctl_features).clear();
         assert_eq!(
             app.library_features(),
-            ["altbild"],
+            ["altbild", "vor515"],
             "old image still blocks"
         );
         app.db.delete_bot(&old).unwrap();
@@ -9954,6 +9969,14 @@ mod tests {
             .count();
         assert_eq!(goes_on, 1);
         assert!(!app.limited(&bot.id));
+        // The wait ends by its time: no old line may still offer "Weiter".
+        app.test_hold_for_limit(&bot, &order);
+        app.update_card(line(&app).id, |card| {
+            card["next"] = json!({"harness": "claude"});
+            true
+        });
+        app.lift_limit(&bot.id, i64::MAX);
+        assert!(app.db.messages_with_offer(&bot.id).is_empty());
     }
 
     #[tokio::test]
@@ -9974,6 +9997,10 @@ mod tests {
             news.iter().any(|part| part.contains("Verbunden: outlook.")),
             "{news:?}"
         );
+        // The key is gone: so are the connections.
+        app.refresh_connected_plugins();
+        let (system, _) = app.system_prompt(&bot, None, None);
+        assert!(system.contains("Noch keine verbunden."), "{system}");
     }
 
     #[test]

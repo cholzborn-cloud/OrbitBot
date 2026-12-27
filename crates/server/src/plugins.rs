@@ -2483,7 +2483,7 @@ fn composio_failure(status: reqwest::StatusCode, message: String) -> ApiError {
     }
 }
 
-fn composio_needs_setup(error: &ApiError) -> bool {
+pub(crate) fn composio_needs_setup(error: &ApiError) -> bool {
     matches!(error.code, "composio_key_missing" | "composio_key_rejected")
 }
 

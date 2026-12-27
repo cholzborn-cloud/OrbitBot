@@ -322,7 +322,8 @@ concurrency. `botctl orbi` never changes or deletes the calling Orbi; its own na
 model and pace go through `botctl app PATCH /bots/<own id>`, without a card (in a relayed turn a new
 name, job or program asks). No Orbi deletes itself or the primary, or decides who the primary is. Only the current primary receives the
 `[check-in]` wake ("Proaktiv"): one on/off switch and no schedule. It comes only when the server finds an
-occasion, between 08:00 and 21:00 server time, at most ten times a day and 45 minutes apart (an appointment is told about half an hour before), and never while the
+occasion, between 08:00 and 21:00 server time, at most ten times a day and 45 minutes apart (an appointment is told about half an hour before; wake-ups only for
+appointments have their own cap of four a day), and never while the
 primary Orbi works, is paused or the user is in a conversation. Such a turn only looks, asks and notes one-time
 reminders, in every approval mode (a positive list: `nudge::may`, `approvals::tool_only_looks`). The same holds for a
 job it gives another Orbi, for the answer and for the reminder's run, also after a restart. A turn of the user is free

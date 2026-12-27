@@ -112,4 +112,82 @@ describe('a newer version of the Mac app', () => {
     expect(await update.lookForUpdate()).toBe(false);
     expect(update.isLooking()).toBe(false);
   });
+
+  const title = () => [...document.querySelectorAll('.dialog h2')].at(-1)?.textContent;
+  const press = selector => [...document.querySelectorAll(`.modal.open ${selector}`)].at(-1).click();
+  const failedDownload = { state: 'error', version: '9.9.9', error: 'Das Laden ist abgebrochen.' };
+
+  it('"Erneut" looks anew and shows the new download, not the old failure', async () => {
+    vi.useFakeTimers();
+    answers.app_update_status = failedDownload;
+    const update = await load();
+    update.startAppUpdates();
+    await vi.advanceTimersByTimeAsync(10);
+    const done = update.openUpdate();
+    expect(title()).toBe('Das Update hat nicht geklappt');
+    // As in the app: the check stays open while it downloads, and the status keeps the old failure until the feed answered.
+    let finish;
+    answers.app_update_check = new Promise(resolve => { finish = resolve; });
+    press('[data-retry]');
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(title()).toBe('Suche …');
+    answers.app_update_status = { state: 'downloading', version: '9.9.9', percent: 40 };
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(title()).toBe('Neue Version wird geladen');
+    answers.app_update_status = { state: 'ready', version: '9.9.9', notes: [] };
+    finish(answers.app_update_status);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(title()).toBe('Update bereit');
+    expect(names()).not.toContain('app_update_install');
+    press('.up-x');
+    await done;
+  });
+
+  it('"Erneut" says the new reason, and a look that fails says its own, both in the pill', async () => {
+    vi.useFakeTimers();
+    answers.app_update_status = failedDownload;
+    const update = await load();
+    update.startAppUpdates();
+    await vi.advanceTimersByTimeAsync(10);
+    const done = update.openUpdate();
+    answers.app_update_check = 'GitHub ist gerade nicht erreichbar.';
+    press('[data-retry]');
+    await vi.advanceTimersByTimeAsync(100);
+    expect([...document.querySelectorAll('.up-text small')].at(-1).textContent).toBe('GitHub ist gerade nicht erreichbar.');
+    expect(document.querySelector('#toast.on')).toBeNull();
+    answers.app_update_check = answers.app_update_status = { ...failedDownload, error: 'Die Datei ist beschädigt.' };
+    press('[data-retry]');
+    await vi.advanceTimersByTimeAsync(100);
+    expect([...document.querySelectorAll('.up-text small')].at(-1).textContent).toBe('Die Datei ist beschädigt.');
+    press('.up-x');
+    await done;
+  });
+
+  it('says who is still at work before it restarts', async () => {
+    answers.app_update_status = { state: 'ready', version: '9.9.9', notes: [] };
+    const update = await load();
+    const { store } = await import('../../../crates/server/assets/core/app.js');
+    store.set({ bots: [{ id: 'a', working: true }, { id: 'b', working: true }, { id: 'c', working: true, paused: true }] });
+    update.startAppUpdates();
+    await vi.waitFor(() => expect(update.appUpdates()?.state).toBe('ready'));
+    const done = update.openUpdate();
+    expect([...document.querySelectorAll('.up-text small')].at(-1).textContent).toBe('Startet kurz neu');
+    press('[data-go]');
+    expect(title()).toBe('2 Orbis arbeiten noch');
+    expect(document.activeElement.matches('.up-x')).toBe(true);
+    document.querySelector('.modal.open [data-force]').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+    expect(names()).not.toContain('app_update_install');
+    store.set({ bots: [{ id: 'a', working: true }] });
+    expect(title()).toBe('1 Orbi arbeitet noch');
+    store.set({ bots: [] });
+    expect(title()).toBe('Update bereit');
+    expect(names()).not.toContain('app_update_install');
+    store.set({ bots: [{ id: 'a', working: true }] });
+    press('[data-go]');
+    press('[data-force]');
+    await vi.waitFor(() => expect(names()).toContain('app_update_install'));
+    store.set({ bots: [] });
+    press('.up-x');
+    await done;
+  });
 });

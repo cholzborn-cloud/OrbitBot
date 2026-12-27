@@ -5,8 +5,9 @@
 
 use crate::db::{Db, DbResult};
 use crate::runner::App;
-use rusqlite::{Row, params};
+use rusqlite::{Connection, Row, params};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 /// How many of the newest rows of each table are looked at.
 const SCAN: i64 = 20_000;
@@ -26,6 +27,13 @@ struct Hit {
     message: Option<i64>,
 }
 
+/// Words of a question that say nothing about what is looked for.
+const FILLER: [&str; 24] = [
+    "zeig", "bitte", "bild", "foto", "haben", "hatte", "hatten", "wurde", "eine", "einen", "einem",
+    "einer", "noch", "welche", "welchen", "welches", "diese", "diesen", "unser", "unsere", "show",
+    "please", "picture", "which",
+];
+
 /// The words of a search, lower case. Short ones ("vom", "der") only count when nothing else is left.
 pub fn words(q: &str) -> Vec<String> {
     let all: Vec<String> = q
@@ -33,7 +41,11 @@ pub fn words(q: &str) -> Vec<String> {
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
         .collect();
-    let long: Vec<String> = all.iter().filter(|w| w.len() > 3).cloned().collect();
+    let long: Vec<String> = all
+        .iter()
+        .filter(|w| w.len() > 3 && !FILLER.contains(&w.as_str()))
+        .cloned()
+        .collect();
     if long.is_empty() { all } else { long }
 }
 
@@ -87,30 +99,179 @@ fn image_ids(column: &str) -> (Vec<String>, String) {
     (ids, names)
 }
 
+/// For an order without pictures: the ones the cards showed for an item of the same name.
+fn shown_pictures(cards: &[Value], items: &Value) -> (Vec<String>, Vec<String>) {
+    fn walk_named(value: &Value, names: &[String], found: &mut Vec<String>) {
+        match value {
+            Value::Array(list) => list.iter().for_each(|v| walk_named(v, names, found)),
+            Value::Object(map) => {
+                let name = value["name"].as_str().unwrap_or_default().to_lowercase();
+                if let Some(image) = value["image"].as_str()
+                    && names.contains(&name)
+                    && !found.iter().any(|f| f == image)
+                {
+                    found.push(image.into());
+                }
+                map.values().for_each(|v| walk_named(v, names, found));
+            }
+            _ => {}
+        }
+    }
+    let names: Vec<String> = items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i["name"].as_str().map(str::to_lowercase))
+        .collect();
+    let mut found = Vec::new();
+    cards
+        .iter()
+        .for_each(|card| walk_named(card, &names, &mut found));
+    let (mut pics, mut links) = (Vec::new(), Vec::new());
+    for image in found {
+        match image.strip_prefix("attachment:") {
+            Some(id) => pics.push(id.into()),
+            None => links.push(image),
+        }
+    }
+    (pics, links)
+}
+
 impl Db {
-    /// The raw rows of `sql`, mapped; the newest first by the query itself.
+    /// The raw rows of `sql`, mapped; the newest first by the query itself. Over the reading
+    /// connection `own` when there is one, so a long search holds up no write.
     fn find_rows<T>(
         &self,
+        own: Option<&Connection>,
         sql: &str,
+        arg: impl rusqlite::ToSql,
         map: impl Fn(&Row) -> rusqlite::Result<T>,
     ) -> DbResult<Vec<T>> {
-        let c = self.conn();
+        let locked;
+        let c: &Connection = match own {
+            Some(c) => c,
+            None => {
+                locked = self.conn();
+                &locked
+            }
+        };
         let mut statement = c.prepare(sql)?;
         let rows = statement
-            .query_map(params![SCAN], |r| map(r))?
+            .query_map(params![arg], |r| map(r))?
             .filter_map(Result::ok)
             .collect();
         Ok(rows)
     }
 }
 
+impl Db {
+    /// Whether this turn comes from outside the user: a routine started by mail, a webhook or a
+    /// check script (their words are data anyone may have written), one that such a turn made,
+    /// or any turn that goes on from one.
+    pub(crate) fn outside_turn(&self, id: i64) -> bool {
+        // What cannot be read is held back, not let through.
+        self.conn()
+            .prepare_cached(
+                "WITH RECURSIVE turns(id) AS (
+                   SELECT ?1 UNION
+                   SELECT link.value FROM turns JOIN messages m ON m.id = turns.id
+                     JOIN json_each(json_array(
+                       json_extract(m.card, '$.continues'), json_extract(m.card, '$.macOrder'),
+                       (SELECT d.turn_id FROM delegations d
+                         WHERE d.id = m.delegation_id OR d.message_id = m.id OR d.reply_message_id = m.id
+                         LIMIT 1))) link
+                   WHERE m.role NOT IN ('user', 'bot') AND link.type = 'integer' AND link.value > 0)
+                 SELECT EXISTS (SELECT 1 FROM turns JOIN messages m ON m.id = turns.id
+                   JOIN routines r ON r.id = m.routine_id
+                     OR r.id IN (SELECT routine_id FROM routine_runs
+                                  WHERE message_id = m.id AND m.role != 'group')
+                     OR r.id IN (SELECT routine_id FROM routine_runs
+                                  WHERE m.role = 'group'
+                                    AND message_id = json_extract(m.card, '$.groupMessageId'))
+                   WHERE m.role NOT IN ('user', 'bot') AND (
+                     r.outside = 1 OR r.\"trigger\" IS NOT NULL OR r.check_script IS NOT NULL
+                     OR EXISTS (SELECT 1 FROM routine_runs w WHERE w.routine_id = r.id
+                                  AND w.trigger = 'webhook'
+                                  AND w.message_id IN (m.id, json_extract(m.card, '$.groupMessageId')))))
+                 -- A step of a routine's chain carries what the run before it read.
+                 OR EXISTS (SELECT 1 FROM turns JOIN messages m ON m.id = turns.id
+                   JOIN delegations d ON d.id = m.delegation_id OR d.message_id = m.id OR d.reply_message_id = m.id
+                   JOIN routine_runs rr ON d.idempotency_key LIKE 'chain:' || rr.id || ':%'
+                   JOIN routines r ON r.id = rr.routine_id
+                   WHERE m.role NOT IN ('user', 'bot') AND (rr.trigger = 'webhook' OR r.outside = 1
+                     OR r.\"trigger\" IS NOT NULL OR r.check_script IS NOT NULL))",
+            )
+            .and_then(|mut s| s.query_row([id], |r| r.get(0)))
+            .unwrap_or(true)
+    }
+
+    /// The messages of this chat whose card offers another program.
+    pub(crate) fn messages_with_offer(&self, bot_id: &str) -> Vec<i64> {
+        let c = self.conn();
+        let sql =
+            "SELECT id FROM messages WHERE bot_id = ? AND json_extract(card, '$.next') IS NOT NULL";
+        c.prepare(sql)
+            .and_then(|mut s| {
+                s.query_map([bot_id], |r| r.get(0))
+                    .map(|rows| rows.filter_map(Result::ok).collect())
+            })
+            .unwrap_or_default()
+    }
+}
+
 impl App {
+    /// Whether the running turn of this Orbi comes from outside the user (`Db::outside_turn`).
+    pub(crate) fn outside_run(&self, bot_id: &str) -> bool {
+        self.current_turn(bot_id)
+            .is_some_and(|id| self.db.outside_turn(id))
+    }
+
+    /// Every read of other chats (`find`, `find show`, `history --orbi`): never for a check-in or
+    /// a run from outside, in any approval mode; a turn that works for another Orbi asks first.
+    pub(crate) async fn other_chats_gate(
+        self: &std::sync::Arc<Self>,
+        me: &str,
+        action: &str,
+        asked: crate::runner::RelayAsk<'_>,
+    ) -> Result<(), crate::error::ApiError> {
+        if self.nudging(me) {
+            return Err(self.nudge_refusal());
+        }
+        if self.outside_run(me) {
+            return Err(crate::error::ApiError::coded(
+                axum::http::StatusCode::FORBIDDEN,
+                "outside_run",
+                "Nicht ausgeführt: Diesen Lauf haben Daten von außen ausgelöst (Mail, Webhook oder Prüf-Skript). Er liest keine anderen Chats. Schreib dem Nutzer, was er wissen soll; fragt er selbst im Chat danach, darfst du suchen.",
+            ));
+        }
+        self.relay_gate_for(me, action, asked).await
+    }
+
     /// `botctl find`: what any Orbi did that matches `q`, the best hit first.
+    #[cfg(test)]
     pub fn find_everything(&self, q: &str, limit: usize) -> DbResult<Vec<Value>> {
+        self.find_for(None, q, limit)
+    }
+
+    /// `find_everything` for the Orbi `asking`: the question of its running turn (and what came
+    /// after it) is no find.
+    pub fn find_for(&self, asking: Option<&str>, q: &str, limit: usize) -> DbResult<Vec<Value>> {
         let words = words(q);
         if words.is_empty() {
             return Ok(Vec::new());
         }
+        let turn = asking.and_then(|bot| {
+            let turn = self.db.message(self.current_turn(bot)?)?;
+            let group = turn
+                .card
+                .as_ref()
+                .and_then(|c| c["groupMessageId"].as_i64());
+            Some((bot, turn.id, group))
+        });
+        let reader = self.db.reader();
+        let own = reader.as_ref();
+        // The product pictures each Orbi's cards showed, read once per Orbi.
+        let mut shown: HashMap<String, Vec<Value>> = HashMap::new();
         let mut hits: Vec<Hit> = Vec::new();
         let mut add = |hit: Hit| {
             if hit.score > 0 {
@@ -119,8 +280,10 @@ impl App {
         };
         // Orders: the items with their pictures.
         for (bot, shop, items, total, currency, status, at, message) in self.db.find_rows(
+            own,
             "SELECT bot_id, shop_name, items, total_cents, currency, status, created_at, message_id
              FROM orders ORDER BY created_at DESC LIMIT ?",
+            SCAN,
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -137,14 +300,19 @@ impl App {
             let items: Value = serde_json::from_str(&items).unwrap_or_default();
             let (mut text, mut pics, mut links) = (vec![shop.clone()], Vec::new(), Vec::new());
             walk(&items, "", &mut text, &mut pics, &mut links);
-            if pics.is_empty() && links.is_empty() {
-                (pics, links) = self.shown_pictures(&bot, &items)?;
-            }
             let text = text.join(" · ");
             let score = score(&words, &format!("bestellung bestellt {text}"));
+            // Scored first: pictures are looked up for what matches only.
+            if score > 0 && pics.is_empty() && links.is_empty() {
+                if !shown.contains_key(&bot) {
+                    shown.insert(bot.clone(), self.shown_cards(own, &bot)?);
+                }
+                (pics, links) = shown_pictures(&shown[&bot], &items);
+            }
             add(Hit {
-                // An order is what a question about "what we ordered" means.
-                score: if score > 0 { score + 1 } else { 0 },
+                // An order is what a question about "what we ordered" means: it outweighs
+                // earlier questions that repeat the same words.
+                score: if score > 0 { 2 * score + 1 } else { 0 },
                 at,
                 kind: "Bestellung",
                 bot,
@@ -157,8 +325,10 @@ impl App {
         }
         // Messages and result cards of every direct chat.
         for (id, bot, text, card, files, at) in self.db.find_rows(
+            own,
             "SELECT id, bot_id, text, card, attachments, created_at FROM messages
              WHERE role IN ('user', 'bot', 'reply') ORDER BY id DESC LIMIT ?",
+            SCAN,
             |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -170,6 +340,9 @@ impl App {
                 ))
             },
         )? {
+            if turn.is_some_and(|(me, first, _)| bot == me && id >= first) {
+                continue;
+            }
             let (mut parts, mut pics, mut links) = (Vec::new(), Vec::new(), Vec::new());
             let is_card = card.is_some();
             if let Some(card) = card.and_then(|c| serde_json::from_str::<Value>(&c).ok()) {
@@ -181,7 +354,11 @@ impl App {
             add(Hit {
                 score: score(&words, &format!("{body}{names}")),
                 at,
-                kind: if is_card { "Karte" } else { "Nachricht" },
+                kind: match (is_card, score(&words, &body)) {
+                    (true, _) => "Karte",
+                    (false, 0) => "Datei",
+                    (false, _) => "Nachricht",
+                },
                 bot,
                 chat: None,
                 text: format!("{body}{names}"),
@@ -192,8 +369,10 @@ impl App {
         }
         // Group messages.
         for (id, group, sender, text, files, at) in self.db.find_rows(
+            own,
             "SELECT id, group_id, sender, text, attachments, created_at FROM group_messages
              ORDER BY id DESC LIMIT ?",
+            SCAN,
             |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -205,11 +384,18 @@ impl App {
                 ))
             },
         )? {
+            if turn.is_some_and(|(_, _, asked)| asked.is_some_and(|first| id >= first)) {
+                continue;
+            }
             let (images, names) = image_ids(&files);
             add(Hit {
                 score: score(&words, &format!("{text}{names}")),
                 at,
-                kind: "Gruppe",
+                kind: if score(&words, &text) == 0 {
+                    "Datei"
+                } else {
+                    "Gruppe"
+                },
                 bot: sender.unwrap_or_default(),
                 chat: Some(group),
                 text: format!("{text}{names}"),
@@ -218,38 +404,12 @@ impl App {
                 message: Some(id),
             });
         }
-        // Files and work logs.
-        for (id, bot, name, media, at) in self.db.find_rows(
-            "SELECT id, bot_id, name, media_type, created_at FROM attachments
-             ORDER BY created_at DESC LIMIT ?",
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
-            },
-        )? {
-            add(Hit {
-                score: score(&words, &name),
-                at,
-                kind: "Datei",
-                bot,
-                chat: None,
-                text: name,
-                pictures: if media.starts_with("image/") {
-                    vec![id]
-                } else {
-                    Vec::new()
-                },
-                links: Vec::new(),
-                message: None,
-            });
-        }
+        // Work logs. Files are found through the messages that carry them, so what "Chat leeren"
+        // removed stays gone.
         for (bot, text, at) in self.db.find_rows(
+            own,
             "SELECT bot_id, text, at FROM worklog ORDER BY id DESC LIMIT ?",
+            SCAN,
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -300,7 +460,8 @@ impl App {
                     .collect();
                 pictures.dedup();
                 json!({"kind": hit.kind, "orbi": orbi, "group": chat, "at": hit.at,
-                       "text": clipped, "pictures": pictures, "links": hit.links,
+                       "text": clipped, "pictures": pictures,
+                       "links": hit.links.iter().map(|l| self.vault.mask(l)).collect::<Vec<_>>(),
                        "message": hit.message})
             })
             .collect())
@@ -328,57 +489,18 @@ impl App {
         items
     }
 
-    /// For an order without pictures: the ones this Orbi's cards showed for an item of the same name.
-    fn shown_pictures(
-        &self,
-        bot: &str,
-        items: &Value,
-    ) -> Result<(Vec<String>, Vec<String>), crate::db::DbError> {
-        fn walk_named(value: &Value, names: &[String], found: &mut Vec<String>) {
-            match value {
-                Value::Array(list) => list.iter().for_each(|v| walk_named(v, names, found)),
-                Value::Object(map) => {
-                    let name = value["name"].as_str().unwrap_or_default().to_lowercase();
-                    if let Some(image) = value["image"].as_str()
-                        && names.contains(&name)
-                        && !found.iter().any(|f| f == image)
-                    {
-                        found.push(image.into());
-                    }
-                    map.values().for_each(|v| walk_named(v, names, found));
-                }
-                _ => {}
-            }
-        }
-        let names: Vec<String> = items
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|i| i["name"].as_str().map(str::to_lowercase))
-            .collect();
-        let mut found = Vec::new();
-        let cards: Vec<String> = {
-            let c = self.db.conn();
-            let mut statement = c.prepare(
-                "SELECT card FROM messages WHERE bot_id = ? AND card IS NOT NULL ORDER BY id DESC LIMIT 300",
-            )?;
-            statement
-                .query_map([bot], |r| r.get(0))?
-                .filter_map(Result::ok)
-                .collect()
-        };
-        for card in cards {
-            let card: Value = serde_json::from_str(&card).unwrap_or_default();
-            walk_named(&card, &names, &mut found);
-        }
-        let (mut pics, mut links) = (Vec::new(), Vec::new());
-        for image in found {
-            match image.strip_prefix("attachment:") {
-                Some(id) => pics.push(id.into()),
-                None => links.push(image),
-            }
-        }
-        Ok((pics, links))
+    /// The newest cards of this Orbi.
+    fn shown_cards(&self, own: Option<&Connection>, bot: &str) -> DbResult<Vec<Value>> {
+        let cards = self.db.find_rows(
+            own,
+            "SELECT card FROM messages WHERE bot_id = ? AND card IS NOT NULL ORDER BY id DESC LIMIT 300",
+            bot,
+            |r| r.get::<_, String>(0),
+        )?;
+        Ok(cards
+            .iter()
+            .filter_map(|card| serde_json::from_str(card).ok())
+            .collect())
     }
 
     /// A copy of another Orbi's file in the files of `bot`, so it can show it with `say`.
@@ -529,6 +651,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_order_beats_the_question_asked_several_times() {
+        let app = test_app();
+        let main = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let milo = app.db.create_bot("Milo", None, "claude", None, None, false);
+        app.db
+            .conn()
+            .execute(
+                "INSERT INTO orders (id, bot_id, idem_key, shop_origin, shop_name, checkout_url,
+                 items, items_hash, total_cents, status, created_at)
+                 VALUES ('o1', ?1, 'k', 'https://shop.example', 'Etsy', 'https://shop.example/c',
+                 '[{\"name\":\"Anstecker Stern\",\"qty\":1}]', 'h', 1200, 'paid', 1)",
+                params![milo.id],
+            )
+            .unwrap();
+        let ask = "Zeig mir ein Bild vom Anstecker, den wir bestellt haben";
+        let say = |role: &str, text: &str| {
+            app.db
+                .add_message(&main.id, role, text, None, false, None)
+                .unwrap()
+                .id
+        };
+        for _ in 0..3 {
+            say("user", ask);
+            say("bot", "Welchen Anstecker haben wir denn bestellt?");
+        }
+        let now = say("user", ask);
+        app.test_set_run(&main.id, "user", now);
+        let hits = app.find_for(Some(&main.id), ask, 8).unwrap();
+        assert_eq!(hits[0]["kind"], "Bestellung", "{hits:?}");
+        assert!(hits.iter().all(|h| h["message"] != now), "{hits:?}");
+    }
+
+    #[tokio::test]
+    async fn a_cleared_chat_is_not_found_again_and_addresses_are_masked() {
+        let app = test_app();
+        let milo = app.db.create_bot("Milo", None, "claude", None, None, false);
+        let file = app
+            .db
+            .add_attachment("pic1", &milo.id, "rechnung.png", "image/png", 3)
+            .unwrap();
+        app.db
+            .add_message(&milo.id, "user", "Schau mal", None, false, None)
+            .unwrap();
+        app.db
+            .conn()
+            .execute(
+                "UPDATE messages SET attachments = ?",
+                [json!([file]).to_string()],
+            )
+            .unwrap();
+        let hits = app.find_everything("rechnung", 8).unwrap();
+        assert_eq!(hits[0]["kind"], "Datei", "{hits:?}");
+        assert!(app.db.clear_messages(&milo.id).unwrap());
+        assert!(app.find_everything("rechnung", 8).unwrap().is_empty());
+
+        app.vault.add_temp_mask("hunter2-geheim");
+        let card = json!({"kind": "block", "type": "products", "items": [
+            {"name": "Lampe", "image": "https://x.example/a.jpg?t=hunter2-geheim"}]});
+        app.db
+            .add_message(&milo.id, "bot", "", Some(&card), false, None)
+            .unwrap();
+        let found = serde_json::to_string(&app.find_everything("Lampe", 8).unwrap()).unwrap();
+        assert!(
+            found.contains("x.example") && !found.contains("hunter2-geheim"),
+            "{found}"
+        );
+    }
+
+    /// Run by hand: `cargo test find::tests::measure -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "measurement"]
+    async fn measure_a_find_over_many_orders() {
+        let app = test_app();
+        let milo = app.db.create_bot("Milo", None, "claude", None, None, false);
+        {
+            let c = app.db.conn();
+            c.execute_batch("BEGIN").unwrap();
+            for i in 0..20_000 {
+                c.execute(
+                    "INSERT INTO orders (id, bot_id, idem_key, shop_origin, shop_name, checkout_url,
+                     items, items_hash, total_cents, status, created_at)
+                     VALUES (?1, ?2, ?1, 'https://s.example', 'Shop', 'https://s.example/c',
+                     '[{\"name\":\"Anstecker\",\"qty\":1}]', 'h', 100, 'paid', 1)",
+                    params![format!("o{i}"), milo.id],
+                )
+                .unwrap();
+                c.execute(
+                    "INSERT INTO messages (id, bot_id, role, text, status, created_at)
+                     VALUES (?1, ?2, 'bot', 'Ein Satz ueber etwas anderes, lang genug.', 'done', 1)",
+                    params![i + 100, milo.id],
+                )
+                .unwrap();
+            }
+            c.execute_batch("COMMIT").unwrap();
+        }
+        let start = std::time::Instant::now();
+        let hits = app.find_everything("Anstecker bestellt", 8).unwrap();
+        eprintln!("20000 orders and messages: {:?}", start.elapsed());
+        assert_eq!(hits.len(), 8);
+    }
+
+    #[tokio::test]
     async fn vault_values_never_show_up_in_a_find() {
         let app = test_app();
         let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
@@ -549,7 +773,7 @@ mod tests {
 
     #[test]
     fn short_words_do_not_count_beside_long_ones() {
-        assert_eq!(words("Bild vom Anstecker"), ["bild", "anstecker"]);
+        assert_eq!(words("Bild vom Anstecker"), ["anstecker"]);
         assert_eq!(words("vom der"), ["vom", "der"]);
     }
 }
