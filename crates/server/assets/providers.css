@@ -181,3 +181,4 @@ html[data-motion="reduce"] .lg-badge { transform: none; transition: opacity 1ms;
 .lg-signin .lg-waiting > .loading-ring { display: none; }
 .lg-signin .lg-input .field { flex: none; width: 100%; }
 .lg-signin:has(.lg-stage[data-stage="done"]) .dialog-footer { display: none; }
+.dialog.lg-signin .dialog-footer { flex-wrap: wrap; } /* cancel, own key and retry do not fit side by side */

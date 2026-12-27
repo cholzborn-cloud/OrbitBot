@@ -244,13 +244,14 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
   function render() {
     const focused = document.activeElement?.closest('[data-program-row]');
     const previous = root.contains(focused) ? focused.dataset.programRow : null;
+    const typing = previous && document.activeElement.matches('[data-key-form] input'); // a repaint must not take the key field away
     root.innerHTML = `${updateNote()}${S.error ? `<p class="pv-error" role="alert">${esc(S.error)}</p>` : ''}
       ${S.unchecked ? `<p class="pv-error" role="alert">${t('Die Programme ließen sich gerade nicht prüfen.', 'The programs could not be checked just now.')} <button type="button" class="st-link" data-check-again>${t('Erneut versuchen', 'Try again')}</button></p>` : ''}
       <div class="card st-programs"${S.unchecked && !S.auth ? ' hidden' : ''}>${S.auth ? ids().map(programRow).join('') : `<p class="st-load" role="status">${loadingRing()}${t('Programme werden geprüft …', 'Checking programs …')}</p>`}</div>`;
     // A pasted key stays in its field over a repaint and after the field was closed for another action.
     root.querySelectorAll('[data-key-form]').forEach(form => { if (S.drafts[form.dataset.keyForm]) form.querySelector('input').value = S.drafts[form.dataset.keyForm]; });
     ids().forEach(showProgress);
-    if (previous) root.querySelector(`[data-program-row="${CSS.escape(previous)}"] .pv-toggle`)?.focus({ preventScroll: true });
+    if (previous) root.querySelector(`[data-program-row="${CSS.escape(previous)}"] ${typing ? '[data-key-form] input' : '.pv-toggle'}`)?.focus({ preventScroll: true });
   }
 
   /** The share of a program that is being loaded, without a repaint of the other rows. */

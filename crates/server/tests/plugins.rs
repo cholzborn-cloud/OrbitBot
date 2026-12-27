@@ -49,12 +49,19 @@ fn handle(fake: &Mutex<Fake>, method: &str, target: &str, key: &str, body: &Valu
     match (method, parts.as_slice()) {
         ("GET", ["toolkits"]) => {
             let search = param("search").unwrap_or_default();
-            let items: Vec<Value> = ["gmail", "googlecalendar", "slack"]
+            // The whole catalogue (limit=1000) comes in two pages, the second repeating one app.
+            let slugs: &[&str] = match (param("limit").as_deref(), param("cursor").as_deref()) {
+                (Some("1000"), None) => &["gmail", "googlecalendar"],
+                (Some("1000"), Some("page2")) => &["gmail", "slack"],
+                _ => &["gmail", "googlecalendar", "slack"],
+            };
+            let next = (param("cursor").is_none()).then_some("page2");
+            let items: Vec<Value> = slugs
                 .iter()
                 .filter(|slug| slug.contains(&search))
                 .filter_map(|slug| toolkit(slug))
                 .collect();
-            (200, json!({"items":items, "next_cursor":"page2"}))
+            (200, json!({"items":items, "next_cursor":next}))
         }
         ("GET", ["toolkits", slug]) => match toolkit(slug) {
             Some(toolkit) => (200, toolkit),

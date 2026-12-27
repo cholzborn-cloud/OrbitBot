@@ -660,3 +660,25 @@ test('plugins: the page "Mac" exists in the Mac app only, and reads the state ag
   await page.evaluate(() => { window.__rows = window.__rows.map(row => row.id === 'mail' ? { ...row, status: 'granted' } : row); window.dispatchEvent(new Event('focus')); });
   await expect(card('mail')).toContainText('Verbunden');
 });
+
+test('sign-in that fails: the real reason, one new try, or the own key', async ({ page }) => {
+  let started = 0;
+  await page.route(AUTH, route => route.fulfill({ json: { harnesses: [{ id: 'claude', state: 'login', canLogin: true }] } }));
+  await page.route('**/api/harnesses/claude/login', route => { started++; return route.fulfill({ json: { id: `fail${started}` } }); });
+  await page.route('**/api/logins/**', route => route.fulfill({ json: route.request().method() === 'DELETE' ? {} : { status: 'failed', error: 'exit status 7: callback rejected' } }));
+  await openProviders(page);
+  const claude = page.locator('[data-program-row="claude"]');
+  await startClaude(page);
+  const dialog = page.getByRole('dialog', { name: 'Claude Code anmelden' });
+  await expect(dialog).toContainText('callback rejected', { timeout: 10_000 });
+  await dialog.getByRole('button', { name: 'Erneut versuchen' }).click();
+  await expect.poll(() => started).toBe(2);
+  await expect(dialog).toHaveCount(1);
+  await expect(dialog).toContainText('callback rejected', { timeout: 10_000 });
+  // Three buttons: none may stick out of the dialog.
+  expect(await dialog.evaluate(element => { const box = element.getBoundingClientRect(); return [...element.querySelectorAll('.dialog-footer .btn')].filter(button => !button.hidden).every(button => { const own = button.getBoundingClientRect(); return own.left >= box.left && own.right <= box.right; }); })).toBe(true);
+  if (process.env.SHOTS_DIR) await dialog.screenshot({ path: `${process.env.SHOTS_DIR}/anmeldung-fehler.png` });
+  await dialog.getByRole('button', { name: 'Eigenen Schlüssel nutzen' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(claude.locator('[data-key-form] input')).toBeFocused();
+});
