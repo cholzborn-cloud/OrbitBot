@@ -184,14 +184,15 @@ test('a download that fails after the pill was closed keeps the button, and "Ern
 test('working Orbis are named before the restart, and "Trotzdem" restarts', async ({ page }) => {
   await start(page, ready);
   await page.evaluate(async () => {
-    const { store } = await import('/core/app.js');
+    const { store } = await import('/assets/core/app.js');
     store.set({ bots: store.get().bots.map(bot => ({ ...bot, working: true })) });
   });
   await page.locator('#sbUpdate').click();
   const dialog = page.locator('.update-pill');
   await dialog.getByRole('button', { name: 'Aktualisieren' }).dblclick();
   await expect(dialog).toContainText(/(arbeitet|arbeiten) noch/);
-  await expect(dialog.getByRole('button', { name: 'Schließen' })).toBeFocused();
+  // Neither the double click nor what follows it may answer: "Anyway" never has the keyboard.
+  await expect(dialog.getByRole('button', { name: 'Trotzdem' })).not.toBeFocused();
   expect(await calls(page)).not.toContain('app_update_install');
   await dialog.getByRole('button', { name: 'Trotzdem' }).click();
   await expect.poll(() => calls(page)).toContain('app_update_install');

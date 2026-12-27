@@ -131,7 +131,7 @@ test('quick clicks are saved one after another, and another settings change does
   await header(page, 'Arbeit').click();
   await header(page, 'Arbeit').click();
   await page.request.put('/api/settings', { data: { theme: 'dark' } }); // its event carries the old list
-  await expect(page.locator('html')).toHaveClass(/dark/);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(header(page, 'Arbeit')).toHaveAttribute('aria-expanded', 'false');
   await expect(header(page, 'Schule')).toHaveAttribute('aria-expanded', 'false');
   expect(sent).toBe(1);

@@ -261,6 +261,8 @@ export function openUpdate({ failed = null } = {}) {
       draw();
     });
   }
+  // Nor may that second press hand it the keyboard, for the Enter that might follow.
+  element.addEventListener('mousedown', event => { if (event.detail > 1 && event.target.closest('[data-force]')) event.preventDefault(); });
   element.addEventListener('click', event => {
     if (event.target.closest('[data-go]')) go();
     // "Anyway" stands where "Update" was: the second click of a double click must not answer it.
