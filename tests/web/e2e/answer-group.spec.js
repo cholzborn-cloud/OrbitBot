@@ -25,14 +25,17 @@ test('cards of one answer share the edges and hold together, another request kee
   });
   await page.goto(`/#bot=${bot.id}`);
   await expect(page.locator('#chatColumn .approval-card')).toHaveCount(1);
-  const measure = () => page.evaluate(() => {
+  const measure = (unmarked = false) => page.evaluate(unmarked => {
+    if (unmarked) for (const block of document.querySelectorAll('#chatColumn > [data-same-request]')) block.removeAttribute('data-same-request');
     const boxes = [...document.querySelectorAll('#chatColumn :is(.chat-bubble.bot, .blk-card, .approval-card)')];
     return boxes.map((el, i) => {
       const r = el.getBoundingClientRect(), s = getComputedStyle(el);
       return { width: Math.round(r.width), left: Math.round(r.left), gap: i ? Math.round(r.top - boxes[i - 1].getBoundingClientRect().bottom) : 0, top: [s.borderTopLeftRadius, s.borderTopRightRadius] };
     });
-  });
-  const before = await measure();
+  }, unmarked);
+  // The chat may set the mark itself (a block of the same request): start from a chat without it.
+  // Taken off and measured in one step, so a redraw cannot come in between.
+  const before = await measure(true);
   expect(before[1].gap, 'without the mark the normal distance stays').toBe(16);
   await page.evaluate(() => {
     let bot = false;
