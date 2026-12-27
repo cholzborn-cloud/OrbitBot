@@ -70,8 +70,11 @@ clear them. It reads the login key of your server
 each time; only a key you typed in yourself is kept, in the macOS keychain.
 
 While the app is connected, your Orbis can run commands and use files on that Mac. What they read there goes the same way as
-everything else they read, see below. **OrbitBot → Pause Mac access** stops it. A log on the Mac notes when and what kind of
+everything else they read, see below. **Settings → Orbis may use this Mac** stops it. A log on the Mac notes when and what kind of
 access, never the command or the content.
+
+Dictation on the Mac uses Apple's speech recognition on the device only: the recording is not sent anywhere and is deleted
+as soon as it is text.
 
 ## What goes to others
 
@@ -104,7 +107,8 @@ deleted afterwards.
 
 OrbitBot does not call home. Downloads come from the usual places, which see the address of your server or Mac:
 
-- the Mac app asks GitHub for a newer version shortly after it starts and every six hours, and loads it from there. It sends
+- the Mac app asks GitHub for a newer version shortly after it starts, every two hours and when you open
+  it (at most once in ten minutes), and loads it from there. It sends
   nothing about you or your installation. Switch it off under **Settings → General → Load updates automatically**; an app you built
   yourself never asks,
 - once a day the current versions of the AI programs: on a server and in the VM from npm, Cursor and Google, directly on

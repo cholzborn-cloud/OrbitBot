@@ -43,7 +43,7 @@ for (const [width, height] of [[420, 780], [600, 700]]) {
 
 test('420 wide: the choice of light or dark stays inside its settings card', async ({ page }) => {
   const errors = await start(page, 420, 780);
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'appearance' }, cancelable: true })));
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'general' }, cancelable: true })));
   const pills = page.locator('#setting-theme');
   await expect(pills).toBeVisible();
   await motionDone(page);

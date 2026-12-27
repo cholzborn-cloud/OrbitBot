@@ -22,7 +22,7 @@ pub const MAX_BYTES: usize = 25 * 1024 * 1024;
 const MAX_APPS: usize = 30;
 const MAX_NAME: usize = 120;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
-const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
+pub const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Kinds "Open with" offers apps for (a positive list, ADR 25): office and iWork, PDF, pictures, audio and video, plain
 /// text. Everything else (scripts of any language, apps, installers, disk images, shortcuts, profiles, HTML and SVG ...)
 /// only gets "show in Finder": an app macOS lists for it (a script launcher, an interpreter) would run it.
@@ -184,6 +184,36 @@ fn disposition_name(value: &str) -> Option<String> {
 pub const LOGIN_COOKIE: &str = "orbitbot_login";
 
 const LOGIN_NEEDED: &str = "Der Server verlangt eine Anmeldung. Starte OrbitBot neu. Fragt es dann nach dem Schlüssel des Servers, füge ihn ein.";
+
+/// A JSON answer of the server, asked through the tunnel like the window asks it.
+pub fn get_json(port: u16, path: &str, login: Option<&str>) -> Result<serde_json::Value, String> {
+    const MOST: u64 = 4 * 1024 * 1024;
+    let failed = |_| "Der Server ist nicht erreichbar".to_string();
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(failed)?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let login = login
+        .map(|key| format!("Cookie: {LOGIN_COOKIE}={key}\r\n"))
+        .unwrap_or_default();
+    // HTTP/1.0: the answer comes in one piece and ends with the connection.
+    write!(
+        stream,
+        "GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n{login}Connection: close\r\n\r\n"
+    )
+    .map_err(failed)?;
+    let mut response = Vec::new();
+    stream
+        .take(MOST)
+        .read_to_end(&mut response)
+        .map_err(failed)?;
+    json_body(&response).ok_or_else(|| "Die Antwort des Servers ist nicht lesbar".into())
+}
+
+fn json_body(response: &[u8]) -> Option<serde_json::Value> {
+    let split = response.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let status = response[..split].split(|b| *b == b' ').nth(1)?;
+    (status == b"200").then(|| serde_json::from_slice(&response[split + 4..]).ok())?
+}
 
 /// `GET /api/attachments/{id}` on the tunnel's local port. Only status 200 counts; at most
 /// [`MAX_BYTES`]. Returns the file name from the headers and the bytes. `login` is the server's
@@ -581,7 +611,7 @@ pub fn cache_dir(app_id: &str) -> Result<PathBuf, String> {
 }
 
 /// Runs a tool and gives its output, or an error after `limit` (the tool is killed).
-fn run(command: &mut Command, limit: Duration) -> Result<Vec<u8>, String> {
+pub fn run(command: &mut Command, limit: Duration) -> Result<Vec<u8>, String> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -750,7 +780,7 @@ fn installed_path(path: &str, home: &str) -> bool {
 }
 
 /// A small PNG as `data:` URL, nothing else (it goes into an `<img>` of the page).
-fn valid_icon(icon: &str) -> bool {
+pub fn valid_icon(icon: &str) -> bool {
     icon.len() <= 200_000
         && icon
             .strip_prefix("data:image/png;base64,")

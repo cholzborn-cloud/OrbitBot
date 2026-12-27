@@ -9,17 +9,18 @@ import { t } from './core/i18n.js';
 
 const POLL_MS = 3000;
 const WAIT_MAX_MS = 10 * 60 * 1000;
-const PAGE_SIZE = 50;
 const ACTIONS_SHOWN = 20;
 const ACCOUNT_STATUS = { ACTIVE: t('Aktiv', 'Active'), INITIATED: t('Anmeldung offen', 'Sign-in pending'), INITIALIZING: t('Wird eingerichtet', 'Being set up'), EXPIRED: t('Abgelaufen', 'Expired'), FAILED: t('Fehlgeschlagen', 'Failed'), INACTIVE: t('Ausgeschaltet', 'Turned off'), DISABLED: t('Ausgeschaltet', 'Turned off') };
 const UNKNOWN = t('Unbekannt', 'Unknown');
 // Keep the API's category IDs in requests, even when the labels are English.
-const categoryLabel = value => t(value, ({ Nachrichten: 'Messages', Planung: 'Planning', Dateien: 'Files', Wissen: 'Knowledge', Entwicklung: 'Development', Musik: 'Music' })[value] || value);
+const categoryLabel = value => t(value, ({ Nachrichten: 'Messages', Planung: 'Planning', Dateien: 'Files', Wissen: 'Knowledge', Entwicklung: 'Development', Musik: 'Music', 'Geschäft': 'Business', Finanzen: 'Finance', Weitere: 'More' })[value] || value);
 
 const S = {
-  view: 'list', slug: null, tab: 'all', q: '', category: 'Alle',
+  view: 'list', slug: null, kind: null, tab: 'all', q: '', category: 'Alle',
   configured: null, categories: [],
-  list: [], loaded: false, nextCursor: null, loading: false, loadingMore: false, error: '',
+  list: [], loaded: false, loading: false, error: '',
+  // The whole store, kept for as long as the app is open: it shows at once on every visit.
+  catalog: null, catalogConfigured: null,
   detail: null, actions: null, rules: [], actionsError: '', detailError: '', allActions: false,
   busy: new Set(), rowErrors: {}, failed: {}, pending: null, notice: '',
 };
@@ -29,12 +30,24 @@ let actionsSeq = 0, detailSeq = 0;
 let searchTimer = 0;
 let pollTimer = 0;
 let listScroll = 0;
+let listAnchor = null; // {key, top}: the row that was first on screen when a detail page opened
+// Only the rows near the screen are in the page; more follow while you scroll. The list and its rows outlive a detail page
+// and a change of page, so coming back costs nothing.
+const CHUNK = 100;
+let listElement = null;
+let moreSeen = null;
 
 const enc = encodeURIComponent;
 const isConnected = plugin => plugin?.connectionStatus === 'connected';
 const scroller = () => root?.closest('.st-scroll');
 const mounted = () => !!root?.isConnected;
-const findPlugin = slug => S.list.find(item => item.slug === slug) || (S.detail?.slug === slug ? S.detail : null);
+// An own server may carry the name of an app: `kind` ('app' or 'mcp') says which one, without it the first fits.
+const isKind = (item, kind) => !kind || !!item.custom === (kind === 'mcp');
+const findPlugin = (slug, kind = 'app') => {
+  const fits = item => item.slug === slug && isKind(item, kind);
+  return S.list.find(fits) || S.catalog?.find(fits) || (S.detail && fits(S.detail) ? S.detail : null);
+};
+const kindQuery = () => S.kind ? `?kind=${S.kind}` : '';
 const nameOf = slug => findPlugin(slug)?.name || slug;
 
 
@@ -69,10 +82,13 @@ function connectControl(plugin) {
   return `<button type="button" class="btn small pl-connect" data-connect="${esc(plugin.slug)}" aria-label="${esc(t(`${plugin.name} verbinden`, `Connect ${plugin.name}`))}" ${busy ? 'disabled aria-busy="true"' : ''}>${busy ? spinner : t('Verbinden', 'Connect')}</button>`;
 }
 
+/** Own MCP servers may carry the name of an app: kind and slug together name a row. */
+const keyOf = plugin => `${plugin.custom ? 'mcp' : 'app'}:${plugin.slug}`;
+
 /** A store row: the whole row opens the detail, the control on the right stays clickable. */
 function row(plugin, text, end) {
-  const error = S.rowErrors[plugin.slug];
-  return `<div class="st-row pl-row" data-row="${esc(plugin.slug)}"><button type="button" class="pl-open" data-open="${esc(plugin.slug)}" aria-label="${t(`${esc(plugin.name)} öffnen`, `Open ${esc(plugin.name)}`)}"></button>${logo(plugin)}<span class="st-text"><b>${esc(plugin.name)}</b>${text ? `<small>${esc(text)}</small>` : ''}${error ? `<small class="pl-row-error" role="alert">${esc(error)}</small>` : ''}</span><span class="st-end">${end}</span></div>`;
+  const error = plugin.custom ? '' : S.rowErrors[plugin.slug];
+  return `<div class="st-row pl-row" data-row="${esc(plugin.slug)}" data-key="${esc(keyOf(plugin))}"><button type="button" class="pl-open" data-open="${esc(plugin.slug)}" data-kind="${plugin.custom ? 'mcp' : 'app'}" aria-label="${t(`${esc(plugin.name)} öffnen`, `Open ${esc(plugin.name)}`)}"></button>${logo(plugin)}<span class="st-text"><b>${esc(plugin.name)}</b>${text ? `<small>${esc(text)}</small>` : ''}${error ? `<small class="pl-row-error" role="alert">${esc(error)}</small>` : ''}</span><span class="st-end">${end}</span></div>`;
 }
 
 function waitHint(slug) {
@@ -97,22 +113,131 @@ function renderHead() {
   return `${embedded ? '' : '<h1>Plugins</h1>'}<header class="pl-header">${search}</header><div class="pl-category-slot"></div>`;
 }
 
+/** The store list: its frame only. The rows live in it and are patched one by one (syncList). */
 function renderAll() {
   if (composioMissing() && !S.loading && !S.error) {
     // The page owns the inline setup, outside the store's frequent repaints.
-    const own = S.list.filter(plugin => plugin.custom);
+    const own = (S.catalog || []).filter(plugin => plugin.custom);
     const rows = own.map(plugin => row(plugin, t('Eigene Verbindung', 'Own connection'), connectControl(plugin))).join('');
     return rows ? section(t('Eigene MCP-Server', 'Your MCP servers'), `<div class="card">${rows}</div>`, 'data-anchor="plugins"') : '';
   }
-  const more = S.nextCursor ? `<button type="button" class="btn pl-more" data-action="more" ${S.loadingMore ? 'disabled' : ''}>${S.loadingMore ? `${spinner}${t('Wird geladen …', 'Loading …')}` : t('Mehr laden', 'Load more')}</button>` : '';
-  let body;
-  if (S.loading && !S.list.length) body = isWaiting(t('Plugins werden geladen …', 'Loading plugins …'));
-  else if (S.error) body = errorBand(S.error, 'retry');
-  else if (S.list.length) body = `<div class="card ${S.loading ? 'pl-dim' : ''}">${S.list.map(plugin => row(plugin, plugin.custom ? t('Eigene Verbindung', 'Own connection') : plugin.description, connectControl(plugin))).join('')}</div>${more}`;
-  // The server picks the category out of one page at a time: nothing in this one says nothing about the next.
-  else if (S.nextCursor) body = `<div class="card">${listRow({ title: t('Bisher ist nichts Passendes dabei.', 'Nothing that fits so far.'), text: t('Es gibt noch mehr Apps. Lade weitere.', 'There are more apps. Load more.') })}</div>${more}`;
-  else body = `<div class="card">${listRow({ title: S.q ? t(`Für „${S.q}“ gibt es kein Plugin.`, `There is no plugin for “${S.q}”.`) : S.category !== 'Alle' ? t(`In „${S.category}“ gibt es noch keine Plugins.`, `There are no plugins in “${categoryLabel(S.category)}” yet.`) : t('Keine Plugins gefunden.', 'No plugins found.') })}</div>`;
-  return section('', body, 'data-anchor="plugins"');
+  if (!S.catalog) listElement = null; // another key, another store
+  if (!S.catalog) return S.error ? errorBand(S.error, 'retry') : isWaiting(t('Plugins werden geladen …', 'Loading plugins …'));
+  return `${S.error ? errorBand(S.error, 'retry') : ''}${section('', '<div class="card pl-list"></div><div class="card pl-empty" hidden></div><div class="pl-end" aria-hidden="true"></div>', 'data-anchor="plugins"')}`;
+}
+
+const rowHtml = plugin => row(plugin, plugin.custom ? t('Eigene Verbindung', 'Own connection') : plugin.description, connectControl(plugin));
+const fitsFilter = plugin => (S.category === 'Alle' || plugin.category === S.category)
+  && (!S.q || `${plugin.name}\n${plugin.slug}\n${plugin.description || ''}`.toLowerCase().includes(S.q.toLowerCase()));
+
+/** The order on screen. At the top the server's order wins; further down nothing that is there moves, and new apps slip in
+ *  behind the app they follow. */
+function listOrder(list, atTop) {
+  const shown = [...list.children].map(element => element.dataset.key);
+  if (atTop || !shown.length) return S.catalog;
+  const byKey = new Map(S.catalog.map(plugin => [keyOf(plugin), plugin]));
+  const after = new Map();
+  let previous = '';
+  const have = new Set(shown);
+  for (const plugin of S.catalog) {
+    const key = keyOf(plugin);
+    if (!have.has(key)) after.set(previous, [...(after.get(previous) || []), plugin]);
+    previous = key;
+  }
+  const out = [];
+  // A loop, not a call per row: hundreds of new apps may follow one another.
+  const add = first => {
+    const stack = [...first].reverse();
+    while (stack.length) {
+      const plugin = stack.pop();
+      out.push(plugin);
+      const next = after.get(keyOf(plugin)) || [];
+      for (let index = next.length - 1; index >= 0; index--) stack.push(next[index]);
+    }
+  };
+  add(after.get('') || []);
+  for (const key of shown) { const plugin = byKey.get(key); if (plugin) add([plugin]); }
+  return out;
+}
+
+/** The row that is first on screen, and where it stands (null at the top). Looked for by halves: asking all
+ *  rows would lay all of them out. */
+function firstRow(view, list) {
+  if (!view || !list || view.scrollTop < 8) return null;
+  const edge = view.getBoundingClientRect().top;
+  const rows = list.children;
+  let low = 0, high = rows.length - 1;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (rows[middle].getBoundingClientRect().bottom > edge) high = middle; else low = middle + 1;
+  }
+  const box = rows[low]?.getBoundingClientRect();
+  return box && box.bottom > edge ? { key: rows[low].dataset.key, top: box.top } : null;
+}
+
+/** Brings the rows up to date without rebuilding them, so search, focus and the place in the list stay. */
+function syncList(held) {
+  let list = root.querySelector('.pl-list');
+  if (!list || !S.catalog) return;
+  if (listElement && list !== listElement) { list.replaceWith(listElement); list = listElement; }
+  listElement = list;
+  list._rows ||= new Map();
+  const rows = list._rows;
+  const view = scroller();
+  const filter = `${S.q}|${S.category}`;
+  const same = list._filter === filter;
+  if (!same) { list._filter = filter; list._limit = CHUNK; }
+  const atTop = !view || view.scrollTop < 8;
+  // A rebuilt or moved row drops the focus on it: remember the control, and give it to its successor.
+  const active = list.contains(document.activeElement) ? document.activeElement : null;
+  const holder = active && { key: active.closest('[data-key]')?.dataset.key, control: controlSelector(active) };
+  // Whatever is first on screen stays where it is; a caller that changes the page above the list looked before that.
+  const anchor = same ? held ?? firstRow(view, list) : null;
+  const fitting = (same ? listOrder(list, atTop) : S.catalog).filter(fitsFilter);
+  const order = fitting.slice(0, list._limit);
+  const fresh = [];
+  for (const plugin of order) {
+    const html = rowHtml(plugin);
+    if (rows.get(keyOf(plugin))?._html !== html) fresh.push([keyOf(plugin), html]);
+  }
+  if (fresh.length) {
+    const template = document.createElement('template');
+    template.innerHTML = fresh.map(([, html]) => html).join('');
+    [...template.content.children].forEach((element, index) => {
+      const [key, html] = fresh[index];
+      element._html = html;
+      rows.get(key)?.replaceWith(element);
+      rows.set(key, element);
+    });
+  }
+  const wanted = new Set(order.map(plugin => rows.get(keyOf(plugin))));
+  for (const element of [...list.children]) if (!wanted.has(element)) element.remove();
+  let next = list.firstElementChild;
+  for (const element of wanted) {
+    if (element === next) next = next.nextElementSibling;
+    else list.insertBefore(element, next);
+  }
+  list.hidden = !order.length;
+  const empty = root.querySelector('.pl-empty');
+  empty.hidden = !!order.length;
+  if (!order.length) empty.innerHTML = listRow({ title: S.q ? t(`Für „${S.q}“ gibt es kein Plugin.`, `There is no plugin for “${S.q}”.`) : S.category !== 'Alle' ? t(`In „${S.category}“ gibt es noch keine Plugins.`, `There are no plugins in “${categoryLabel(S.category)}” yet.`) : t('Keine Plugins gefunden.', 'No plugins found.') });
+  if (holder?.control && document.activeElement !== active) rows.get(holder.key)?.querySelector(holder.control)?.focus({ preventScroll: true });
+  const at = anchor && rows.get(anchor.key);
+  if (at?.isConnected) view.scrollTop += at.getBoundingClientRect().top - anchor.top;
+  watchEnd(view, root.querySelector('.pl-end'), fitting.length > order.length);
+}
+
+/** Puts the next rows below as the end of the list comes near. */
+function watchEnd(view, end, more) {
+  moreSeen?.disconnect();
+  moreSeen = null;
+  if (!more || !view || !end) return;
+  moreSeen = new IntersectionObserver(entries => {
+    if (!entries.some(entry => entry.isIntersecting) || !listElement?.isConnected) return;
+    listElement._limit += CHUNK;
+    syncList();
+  }, { root: view, rootMargin: '0px 0px 1200px 0px' });
+  moreSeen.observe(end);
 }
 
 function renderConnected() {
@@ -126,42 +251,58 @@ function renderConnected() {
 }
 
 function renderListBody() {
-  return notice() + waitHint() + (S.tab === 'all' ? renderAll() : renderConnected());
+  if (S.tab !== 'all') return notice() + waitHint() + renderConnected();
+  // The error of the store stands in the notices, so a later one does not rebuild the list.
+  return `<div class="pl-notices">${notice()}${waitHint()}</div>${renderAll()}`;
 }
 
-async function loadList(more = false) {
-  const seq = ++listSeq;
-  if (more) S.loadingMore = true; else { S.loading = true; S.error = ''; }
-  paint();
-  const params = new URLSearchParams();
-  if (S.q) params.set('q', S.q);
-  if (S.tab === 'verbunden') params.set('connected', '1');
-  else {
-    params.set('limit', String(PAGE_SIZE));
-    if (S.category !== 'Alle') params.set('category', S.category);
-    if (more && S.nextCursor) params.set('cursor', S.nextCursor);
+function takeCatalog(data) {
+  S.configured = S.catalogConfigured = !!data.composioConfigured;
+  S.categories = data.categories || S.categories;
+  // Composio itself is the service, not a plugin.
+  S.catalog = (data.plugins || []).filter(item => String(item.slug).toLowerCase() !== 'composio');
+}
+
+/** The store: what the server has stored at once, then what Composio has now. */
+async function loadCatalog(seq) {
+  if (!S.catalog) {
+    try {
+      const stored = await api('plugins?all=1&known=1', 'GET', undefined, true);
+      if (seq !== listSeq) return;
+      if (stored.known !== false) { takeCatalog(stored); paint(); }
+      else S.categories = stored.categories || S.categories;
+    } catch { /* the live answer below says what is wrong */ }
   }
+  const data = await api('plugins?all=1', 'GET', undefined, true);
+  if (seq === listSeq) takeCatalog(data);
+}
+
+async function loadList() {
+  const seq = ++listSeq;
+  S.loading = true; S.error = '';
+  paint();
   try {
-    const data = await api(`plugins?${params}`, 'GET', undefined, true);
-    if (seq !== listSeq) return;
-    S.configured = !!data.composioConfigured;
-    S.categories = data.categories || S.categories;
-    const known = new Set(more ? S.list.map(item => item.slug) : []);
-    let plugins = (data.plugins || []).filter(item => String(item.slug).toLowerCase() !== 'composio'); // Composio itself is the service, not a plugin
-    if (S.tab === 'verbunden') plugins = plugins.filter(item => !item.custom); // own MCP servers have their own list there (providers.js)
-    S.list = more ? [...S.list, ...plugins.filter(item => !known.has(item.slug))] : plugins;
-    S.loaded = true; // a reload keeps what is shown, so nothing below it jumps
-    S.nextCursor = S.tab === 'all' ? data.nextCursor || null : null;
-    if (composioMissing() && (S.q || S.category !== 'Alle')) {
-      // A stale search must not hide local servers when the catalogue goes away.
-      S.q = ''; S.category = 'Alle';
-      return reloadList();
+    if (S.tab === 'verbunden') {
+      const params = new URLSearchParams();
+      if (S.q) params.set('q', S.q);
+      params.set('connected', '1');
+      const data = await api(`plugins?${params}`, 'GET', undefined, true);
+      if (seq !== listSeq) return;
+      S.configured = !!data.composioConfigured;
+      S.categories = data.categories || S.categories;
+      // Own MCP servers have their own list there (providers.js).
+      S.list = (data.plugins || []).filter(item => !item.custom && String(item.slug).toLowerCase() !== 'composio');
+      S.loaded = true; // a reload keeps what is shown, so nothing below it jumps
+    } else {
+      await loadCatalog(seq);
+      if (seq !== listSeq) return;
+      if (composioMissing()) { S.q = ''; S.category = 'Alle'; } // a stale search must not hide local servers
     }
   } catch (error) {
     if (seq !== listSeq) return;
     S.error = germanError(error);
   } finally {
-    if (seq === listSeq) { S.loading = false; S.loadingMore = false; paint(); }
+    if (seq === listSeq) { S.loading = false; paint(); }
   }
 }
 
@@ -194,11 +335,11 @@ function statusLine(entry, connected, active) {
 function renderDetailBody() {
   const entry = S.detail;
   const back = `<button type="button" class="pl-back" data-action="back">${svg('chevl', 16)}${S.tab === 'verbunden' ? t('Verbunden', 'Connected') : 'Plugins'}</button>`;
-  if (!entry) return back + (S.detailError ? errorBand(S.detailError, 'detail-retry') : `<div class="pl-detail-header">${logo({ name: S.slug, slug: S.slug }, 'large')}<span class="st-text"><b>${esc(nameOf(S.slug))}</b></span></div>${isWaiting(t('Wird geladen …', 'Loading …'))}`);
+  if (!entry) return back + (S.detailError ? errorBand(S.detailError, 'detail-retry') : `<div class="pl-detail-header">${logo({ name: S.slug, slug: S.slug }, 'large')}<span class="st-text"><b>${esc(findPlugin(S.slug, S.kind)?.name || S.slug)}</b></span></div>${isWaiting(t('Wird geladen …', 'Loading …'))}`);
   const accounts = Array.isArray(entry.accounts) ? entry.accounts : [];
   const active = accounts.filter(account => account.status === 'ACTIVE');
   const connected = entry.custom || entry.noAuth || isConnected(entry) || active.length > 0;
-  const waiting = S.pending?.slug === entry.slug;
+  const waiting = !entry.custom && S.pending?.slug === entry.slug;
   const busy = S.busy.has(entry.slug);
   const button = entry.custom ? `<button type="button" class="btn danger quiet" data-action="remove-server">${t('Entfernen', 'Remove')}</button>`
     : entry.noAuth ? ''
@@ -229,7 +370,7 @@ function renderDetailBody() {
 
   return back + `<div class="pl-detail-header">${logo(entry, 'large')}<span class="st-text"><h1>${esc(entry.name)}</h1>${statusLine(entry, connected, active)}</span>${button}</div>`
     + (description ? `<p class="pl-description">${esc(description)}</p>` : '')
-    + (error ? errorBand(error, '', 'dismiss-error') : '') + notice() + waitHint(entry.slug)
+    + (error ? errorBand(error, '', 'dismiss-error') : '') + notice() + (entry.custom ? '' : waitHint(entry.slug))
     + accountRows + setupRows + section(t('Aktionen · was Orbis ohne Nachfrage dürfen', 'Actions · what Orbis may do without asking'), tools);
 }
 
@@ -238,7 +379,7 @@ async function loadDetail(slug = S.slug) {
   S.detailError = '';
   paint();
   try {
-    const entry = await api(`plugins/${enc(slug)}`, 'GET', undefined, true);
+    const entry = await api(`plugins/${enc(slug)}${kindQuery()}`, 'GET', undefined, true);
     if (seq !== detailSeq) return;
     S.detail = entry;
   } catch (error) {
@@ -250,7 +391,7 @@ async function loadDetail(slug = S.slug) {
 async function loadActions(slug = S.slug) {
   const seq = ++actionsSeq; // its own number: reloading the detail (e.g. after Trennen) must not drop this answer
   try {
-    const [result, rules] = await Promise.all([api(`plugins/${enc(slug)}/actions`, 'GET', undefined, true), api('approval-rules', 'GET', undefined, true).catch(() => [])]);
+    const [result, rules] = await Promise.all([api(`plugins/${enc(slug)}/actions${kindQuery()}`, 'GET', undefined, true), api('approval-rules', 'GET', undefined, true).catch(() => [])]);
     if (seq !== actionsSeq || S.slug !== slug) return;
     S.actions = result.actions || [];
     S.rules = rules || [];
@@ -261,9 +402,13 @@ async function loadActions(slug = S.slug) {
   if (seq === actionsSeq && S.slug === slug) paint();
 }
 
-export function openDetail(slug) {
-  if (S.view === 'list') listScroll = scroller()?.scrollTop || 0;
-  Object.assign(S, { view: 'detail', slug, detail: null, actions: null, actionsError: '', allActions: false, notice: '' });
+export function openDetail(slug, kind = null) {
+  if (S.view === 'list') {
+    listScroll = scroller()?.scrollTop || 0;
+    const list = root?.querySelector('.pl-list');
+    listAnchor = firstRow(scroller(), list);
+  }
+  Object.assign(S, { view: 'detail', slug, kind, detail: null, actions: null, actionsError: '', allActions: false, notice: '' });
   delete S.rowErrors[slug];
   paint(true);
   if (scroller()) scroller().scrollTop = 0;
@@ -273,13 +418,15 @@ export function openDetail(slug) {
 }
 
 function backToList() {
-  const slug = S.slug;
+  const slug = S.slug, kind = S.kind;
   closePops();
-  Object.assign(S, { view: 'list', slug: null, detail: null, actions: null, notice: '' });
+  Object.assign(S, { view: 'list', slug: null, kind: null, detail: null, actions: null, notice: '' });
   detailSeq++; actionsSeq++;
   paint(true);
   if (scroller()) scroller().scrollTop = listScroll;
-  root?.querySelector(`[data-open="${CSS.escape(slug || '')}"]`)?.focus({ preventScroll: true });
+  const row = listAnchor && listElement?._rows?.get(listAnchor.key);
+  if (row?.isConnected) scroller().scrollTop += row.getBoundingClientRect().top - listAnchor.top;
+  root?.querySelector(`[data-open="${CSS.escape(slug || '')}"]${kind ? `[data-kind="${kind}"]` : ''}`)?.focus({ preventScroll: true });
   reloadList();
 }
 
@@ -390,6 +537,9 @@ async function checkPending() {
 }
 
 function finished(slug, text) {
+  // The row says "Verbunden" at once; the reload below asks Composio.
+  const entry = S.catalog?.find(item => item.slug === slug && !item.custom);
+  if (entry) entry.connectionStatus = 'connected';
   if (!mounted()) { toast(text); return; }
   S.notice = text;
   if (S.view === 'detail' && S.slug === slug) loadDetail(slug);
@@ -468,16 +618,32 @@ function paint(full = false) {
     void body.offsetWidth;
     body.classList.add('orbit-entry');
   }
+  // The store list is patched in place; everything around it is rebuilt.
+  if (!full && S.view === 'list' && S.tab === 'all' && !composioMissing() && S.catalog && body.querySelector('.pl-list')) {
+    const held = firstRow(scroller(), body.querySelector('.pl-list'));
+    const notices = body.querySelector('.pl-notices');
+    const html = notice() + waitHint() + (S.error ? errorBand(S.error, 'retry') : '');
+    if (notices._html !== html) { notices.innerHTML = html; notices._html = html; }
+    chips(head, full);
+    syncList(held);
+    return;
+  }
   const focused = full ? null : focusSelector(body);
   // A menu open on a button of the body (the access menu of an action) stays on that button through the rebuild (a sign-in
   // that finishes, a reload of the detail): the button goes back in place of its new copy; a button that is gone closes it.
   const menuAnchor = openMenuAnchor(), menuButton = menuAnchor && body.contains(menuAnchor) ? controlSelector(menuAnchor) || '' : null;
   body.innerHTML = S.view === 'list' ? renderListBody() : renderDetailBody();
+  syncList();
   if (menuButton !== null) {
     const fresh = menuButton && !full ? body.querySelector(menuButton) : null;
     if (fresh && !fresh.disabled) { const placeMenu = moveMenuAnchor(fresh); requestAnimationFrame(() => placeMenu?.()); } // once more after late layout
     else closeMenuAt(menuAnchor);
   }
+  chips(head, full);
+  if (focused) body.querySelector(focused)?.focus({ preventScroll: true });
+}
+
+function chips(head, full) {
   const slot = head.querySelector('.pl-category-slot');
   if (slot) {
     // One row of pills: all, then the categories. "Verbunden" is a tab of the page (providers.js).
@@ -491,7 +657,6 @@ function paint(full = false) {
     }
     slot.firstElementChild.setValue(S.category);
   }
-  if (focused) body.querySelector(focused)?.focus({ preventScroll: true });
 }
 
 /** A selector for the focused control, so a repaint can put focus back on its successor. */
@@ -504,15 +669,15 @@ function focusSelector(body) {
 function controlSelector(element) {
   if (element.id) return `#${CSS.escape(element.id)}`;
   const attribute = ['data-connect', 'data-open', 'data-action', 'data-disconnect-account', 'data-disconnect-plugin', 'data-access'].find(name => element.hasAttribute(name));
-  return attribute ? `[${attribute}="${CSS.escape(element.getAttribute(attribute))}"]` : null;
+  if (!attribute) return null;
+  return `[${attribute}="${CSS.escape(element.getAttribute(attribute))}"]${element.dataset.kind ? `[data-kind="${element.dataset.kind}"]` : ''}`;
 }
 
 function setCategory(value) {
   if (value === S.category) return;
   S.category = value;
-  S.nextCursor = null;
   S.rowErrors = {};
-  reloadList();
+  if (S.tab === 'all') paint(); else reloadList();
 }
 
 function onClick(event) {
@@ -527,14 +692,13 @@ function onClick(event) {
   const disconnectPlugin = target.closest('[data-disconnect-plugin]');
   if (disconnectPlugin) { disconnect(disconnectPlugin.dataset.disconnectPlugin, null); return; }
   const open = target.closest('[data-open]');
-  if (open) { openDetail(open.dataset.open); return; }
+  if (open) { openDetail(open.dataset.open, open.dataset.kind); return; }
   const access = target.closest('[data-access]');
   if (access) { openAccessMenu(access); return; }
   const account = target.closest('[data-disconnect-account]');
   if (account && S.detail) { disconnect(S.detail.slug, [account.dataset.disconnectAccount]); return; }
   const action = target.closest('[data-action]')?.dataset.action;
   if (action === 'retry') reloadList();
-  else if (action === 'more') loadList(true);
   else if (action === 'back') backToList();
   else if (action === 'detail-retry') { loadDetail(); loadActions(); }
   else if (action === 'cancel-wait') { stopWaiting(); paint(); }
@@ -553,10 +717,9 @@ function onInput(event) {
     const value = event.target.value.trim();
     if (value === S.q) return;
     S.q = value;
-    S.nextCursor = null;
     S.rowErrors = {};
-    reloadList();
-  }, 300);
+    paint(); // the whole store is here: no request per letter
+  }, 80);
 }
 
 /** Letter fallback when a logo cannot load. */
@@ -590,14 +753,14 @@ export function mountPluginStore(container, options = {}) {
   const tab = options.connected ? 'verbunden' : 'all';
   if (tab !== S.tab) Object.assign(S, { tab, rowErrors: {} });
   if (options.connected) S.q = '';
-  Object.assign(S, { view: 'list', slug: null, detail: null, notice: '', configured: null, list: [], loaded: false, nextCursor: null });
+  Object.assign(S, { view: 'list', slug: null, kind: null, detail: null, notice: '', configured: tab === 'all' ? S.catalogConfigured : null, list: [], loaded: false, error: '' });
   paint(true);
   reloadList();
   return { refresh(configured) {
     if (!container.contains(root) || !mounted()) return;
     clearTimeout(searchTimer);
     if (!configured) stopWaiting();
-    Object.assign(S, { configured, q: '', category: 'Alle', list: [], loaded: false, nextCursor: null, rowErrors: {}, notice: '' });
+    Object.assign(S, { configured, q: '', category: 'Alle', list: [], loaded: false, catalog: null, catalogConfigured: null, rowErrors: {}, notice: '' });
     reloadList();
   } };
 }

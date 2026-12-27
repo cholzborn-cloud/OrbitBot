@@ -5,7 +5,7 @@ import { api, hasNative, onThisMac } from './core/app.js';
 import { harnessName } from './core/models.js';
 import { esc, copyText, germanError, loadingRing, loadingBar, setBar, modal } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
-import { t } from './core/i18n.js';
+import { t, serverText } from './core/i18n.js';
 
 // The Mac app hands every outside link to the default browser (main.rs on_navigation), even
 // without a click, so the sign-in page can open by itself there.
@@ -103,27 +103,31 @@ export function openInstall() {
 /** How long the sign-in may take to show its link or code before the dialog says it takes too long. */
 const PREPARE_LIMIT = 20000;
 
-/** Opens the sign-in dialog. Resolves true once the program is signed in. */
-export function openLogin(harness) {
+/** Opens the sign-in dialog. Resolves true once the program is signed in. With `onKey` a failed
+ *  sign-in also offers the program's own API key. */
+export function openLogin(harness, { onKey } = {}) {
   const name = harnessName(harness);
   return new Promise(resolve => {
+    let retry = false, useKey = false;
     let session = null, stop, opened = false, tried = false, sent = false, rejected = false, done = false, terminal = false;
     let startedAt = 0, slow = false; // when the server started the sign-in; slow: the 'takes too long' line is shown
     const { layer, close } = modal({
-      title: t(`${name} anmelden`, `Sign in to ${name}`), logo: logoTile(harness), className: 'lg-dialog',
-      body: `<div class="lg-waiting">${loadingRing(22)}<div class="lg-column"><p class="lg-text">${t('Anmeldung wird vorbereitet …', 'Getting the sign-in ready …')}</p><p class="lg-wait" hidden aria-hidden="true">${t('Wartet auf dich im Browser …', 'Waiting for you in the browser …')}</p></div></div>
+      title: t(`${name} anmelden`, `Sign in to ${name}`), className: 'lg-dialog lg-signin',
+      body: `<div class="lg-stage" data-stage="preparing"><span class="lg-halo" aria-hidden="true"></span>${logoTile(harness, 34)}<span class="lg-badge" aria-hidden="true">${svg('check', 16)}</span></div>
+      <ol class="lg-steps" aria-hidden="true">${[t('Öffnen', 'Open'), t('Anmelden', 'Sign in'), t('Fertig', 'Done')].map((label, index) => `<li${index ? '' : ' aria-current="step"'}><i></i>${label}</li>`).join('')}</ol>
+      <div class="lg-waiting">${loadingRing(18)}<div class="lg-column"><p class="lg-text">${t('Anmeldung wird vorbereitet …', 'Getting the sign-in ready …')}</p><p class="lg-wait" hidden aria-hidden="true">${t('Wartet auf dich im Browser …', 'Waiting for you in the browser …')}</p></div></div>
       <div class="lg-code" hidden><span></span><button type="button" class="btn small lg-copy" data-copy aria-label="${t('Kopieren', 'Copy')}"><span class="lg-k1" aria-hidden="true">${t('Kopieren', 'Copy')}</span><span class="lg-k2" aria-hidden="true">${svg('check', 14)}${t('Kopiert', 'Copied')}</span></button></div>
       <span class="sr-only" data-copy-status role="status"></span><p class="dialog-error" data-copy-error role="alert" hidden></p>
       <form class="lg-input" hidden><input class="field" autocomplete="off" spellcheck="false" placeholder="${t('Code aus dem Browser einfügen', 'Paste the code from the browser')}" aria-label="${t('Code aus dem Browser', 'Code from the browser')}"><button class="btn primary" type="submit">${t('Weiter', 'Next')}</button></form>
       <p class="dialog-error" role="alert" hidden></p>`,
-      foot: `<button type="button" class="btn quiet" data-close>${t('Abbrechen', 'Cancel')}</button><button type="button" class="btn primary" data-link disabled>${t('Im Browser öffnen', 'Open in browser')}</button>`,
+      foot: `<button type="button" class="btn quiet" data-close>${t('Abbrechen', 'Cancel')}</button><button type="button" class="btn quiet" data-own-key hidden>${t('Eigenen Schlüssel nutzen', 'Use your own key')}</button><button type="button" class="btn primary" data-retry hidden>${t('Erneut versuchen', 'Try again')}</button><button type="button" class="btn primary" data-link disabled>${t('Im Browser öffnen', 'Open in browser')}</button>`,
       onClose: ok => {
         done = true;
         stop?.();
         clearTimeout(codeTimer);
         clearTimeout(copyTimer);
         if (!ok && session) api(`logins/${session}`, 'DELETE', undefined, true).catch(() => {});
-        resolve(ok);
+        if (retry) resolve(openLogin(harness, { onKey })); else { resolve(ok); if (useKey) onKey(); }
       },
     });
     const $ = selector => layer.querySelector(selector);
@@ -138,6 +142,17 @@ export function openLogin(harness) {
     const finish = ok => { if (!done) close(ok); };
     const errorLine = $('.dialog-error:not([data-copy-error])');
     const fail = message => { errorLine.hidden = false; errorLine.textContent = message; };
+    /** The picture above the text: which of the three steps this is, and how it went. */
+    const setStage = stage => {
+      $('.lg-stage').dataset.stage = stage;
+      const at = stage === 'done' ? 2 : stage === 'preparing' || stage === 'open' ? 0 : 1;
+      layer.querySelectorAll('.lg-steps li').forEach((item, index) => {
+        item.classList.toggle('done', stage === 'done' || index < at);
+        if (index === at) item.setAttribute('aria-current', 'step'); else item.removeAttribute('aria-current');
+      });
+    };
+    $('[data-retry]').onclick = () => { retry = true; close(false); };
+    $('[data-own-key]').onclick = () => { useKey = true; close(false); };
     const finishPolling = () => {
       terminal = true;
       clearTimeout(codeTimer);
@@ -150,6 +165,7 @@ export function openLogin(harness) {
       const link = $('[data-link]');
       link.disabled = !state.url;
       link.textContent = opened ? t('Erneut öffnen', 'Open again') : t('Im Browser öffnen', 'Open in browser');
+      link.classList.toggle('primary', !(opened && (state.needsCode || sent)));
       link.onclick = () => { if (state.url) { openUrl(state.url); render(state); } };
       // The Mac app opens the sign-in page by itself; a browser waits for the click (pop-up blockers, no second tab).
       if (hasNative() && state.url && !tried && state.status === 'running') { tried = true; openUrl(state.url); return render(state); }
@@ -162,8 +178,11 @@ export function openLogin(harness) {
       if (ready && slow) { slow = false; errorLine.hidden = true; }
       else if (!ready && state.status === 'running' && !slow && startedAt && Date.now() - startedAt > PREPARE_LIMIT) {
         slow = true;
-        fail(t('Das dauert zu lange. Brich ab und versuch es neu oder nutze einen eigenen Schlüssel.', 'This is taking too long. Cancel and try again, or use your own key.'));
+        fail(onKey ? t('Das dauert zu lange. Brich ab und versuch es neu oder nutze einen eigenen Schlüssel.', 'This is taking too long. Cancel and try again, or use your own key.')
+          : t('Das dauert zu lange. Brich ab und versuch es neu.', 'This is taking too long. Cancel and try again.'));
       }
+      setStage(state.status === 'done' ? 'done' : state.status === 'failed' ? 'failed'
+        : sent ? 'checking' : !state.url && !state.code && !state.needsCode ? 'preparing' : opened ? 'waiting' : 'open');
       if (state.status === 'done' || state.status === 'failed') $('[data-copy-error]').hidden = true;
       if (state.status === 'done') {
         finishPolling();
@@ -175,7 +194,13 @@ export function openLogin(harness) {
         finishPolling();
         $('.lg-text').textContent = t('Die Anmeldung hat nicht geklappt.', 'The sign-in did not work.');
         $('.lg-input').hidden = true;
-        fail(germanError(state.error || '', t('Versuch es noch einmal oder nutze einen eigenen Schlüssel.', 'Try again or use your own key.')));
+        offerRetry();
+        const general = onKey ? t('Versuch es noch einmal oder nutze einen eigenen Schlüssel.', 'Try again or use your own key.') : t('Versuch es noch einmal.', 'Please try again.');
+        // The server's own sentences say it all (expired, started again elsewhere, not finished, code refused).
+        const ours = /^(Die Anmeldung|Der Code) /.test(state.error || '');
+        const known = ours ? serverText(state.error) : germanError(state.error || '', general);
+        // The program's own words, when nothing plainer is known.
+        fail(!ours && known === general && state.error ? `${general} ${t('Grund', 'Reason')}: ${String(state.error).trim().slice(0, 200)}` : known);
         return;
       }
       if (state.code) {
@@ -198,9 +223,12 @@ export function openLogin(harness) {
           : t('Klicke auf „Im Browser öffnen“ und melde dich an. Danach geht es hier von allein weiter.', 'Click “Open in browser” and sign in. After that, it carries on here by itself.');
       }
     };
+    const offerRetry = () => { $('[data-link]').hidden = true; $('[data-own-key]').hidden = !onKey; $('[data-retry]').hidden = false; $('[data-retry]').focus(); };
     const stopWithError = message => {
       if (done) return;
       finishPolling();
+      setStage('failed');
+      offerRetry();
       $('.lg-text').textContent = '';
       fail(message);
     };
@@ -229,6 +257,7 @@ export function openLogin(harness) {
         await api(`logins/${session}/input`, 'POST', { text: input.value.trim() }, true);
         if (done || terminal) return;
         input.value = '';
+        setStage('checking');
         sent = true; rejected = false; // the program still asks for the code until it checked it: keep the field hidden
         $('.lg-input').hidden = true;
         $('.lg-text').textContent = t('Code wird geprüft …', 'Checking the code …');
@@ -237,6 +266,7 @@ export function openLogin(harness) {
         codeTimer = setTimeout(() => {
           if (done || !sent) return;
           sent = false; rejected = true;
+          setStage('waiting');
           $('.lg-input').hidden = false;
           $('.lg-waiting .loading-ring').hidden = true; // nothing is being checked any more
           $('.lg-text').textContent = t('Der Code wurde nicht bestätigt.', 'The code was not confirmed.');

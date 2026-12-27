@@ -338,11 +338,11 @@
   --menu-padding: calc(var(--spacing) * 1.5);
   --menu-radius: calc(var(--radius-karte-gross) - var(--border-width));
   --menu-row-radius: calc(var(--menu-radius) - var(--menu-padding));
-  --menu-row-height: var(--abstand-32);
+  --menu-row-height: calc(var(--spacing) * 9);
   --menu-row-gap: calc(var(--spacing) / 2);
   --menu-icon-gap: calc(var(--abstand-8) - var(--border-width));
-  --menu-row-padding: var(--menu-padding) var(--abstand-8) var(--menu-padding) calc(2.5 * var(--spacing));
-  --menu-width: calc(57 * var(--spacing) + var(--border-width));
+  --menu-row-padding: var(--menu-padding) var(--abstand-12) var(--menu-padding) var(--abstand-12);
+  --menu-width: calc(65 * var(--spacing) + var(--border-width));
   --menu-divider: color-mix(in oklab, var(--text-primaer) 11%, transparent);
   --groesse-menue-min: 240px;
   --groesse-menue-breit: 280px;

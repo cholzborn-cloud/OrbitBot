@@ -37,7 +37,7 @@ test('settings: Tresor is its own tab after Freigaben; Freigaben has no approval
   expect(labels.indexOf('Tresor')).toBe(labels.indexOf('Freigaben') + 1);
   const content = page.locator('#settingsContent');
   await expect(content.getByRole('heading', { name: 'Freigaben' })).toBeVisible();
-  await expect(content.getByRole('heading', { name: 'Ausnahmen' })).toBeVisible();
+  await expect(content.getByText('Immer nachfragen', { exact: true })).toBeVisible();
   await expect(content.getByText('Offene Freigaben')).toHaveCount(0);
   await expect(content.getByText('Live-Bildschirm')).toHaveCount(0);
   await expect(content.getByText('Tresor', { exact: true })).toHaveCount(0);
@@ -139,7 +139,7 @@ test('settings: a page that cannot load shows the reason and a retry, not "wird 
   await expect(content.getByText('wird geladen')).toHaveCount(0);
   fail = false;
   await content.getByRole('button', { name: 'Erneut versuchen' }).click();
-  await expect(content.getByRole('heading', { name: 'Ausnahmen' })).toBeVisible();
+  await expect(content.getByText('Immer nachfragen', { exact: true })).toBeVisible();
 });
 
 test('settings: a failing action shows a message and leaks no unhandled rejection (WJ-14)', async ({ page, request }) => {
@@ -147,6 +147,7 @@ test('settings: a failing action shows a message and leaks no unhandled rejectio
   const rule = await (await request.post('/api/approval-rules', { data: { reason: 'geld', mode: 'ask' } })).json();
   await page.route(`**/api/approval-rules/${rule.id}`, route => route.fulfill(json({ error: 'boom' }, 500)));
   await settings(page, 'security');
+  await page.locator('#sec-apps').click();
   await page.locator(`[data-rule-delete="${rule.id}"]`).click();
   await expect(page.locator('#settingsContent > .st-error')).toBeVisible();
   await page.unroute(`**/api/approval-rules/${rule.id}`);
@@ -268,14 +269,14 @@ test('Allgemein: one "Proaktiv" switch replaces the check-in schedule (MAINT-13)
   await expect.poll(() => put).toEqual({ enabled: true });
 });
 
-test('Darstellung: no accent colour row, and a stored custom accent is not applied (MAINT-12)', async ({ page }) => {
+test('Allgemein: no accent colour row, and a stored custom accent is not applied (MAINT-12)', async ({ page }) => {
   await page.route('**/api/settings', async route => {
     if (route.request().method() !== 'GET') return route.continue();
     const real = await (await route.fetch()).json();
     return route.fulfill(json({ ...real, accent: '#ff0000' }));
   });
   await start(page);
-  await settings(page, 'appearance');
+  await settings(page, 'general');
   await expect(page.locator('#settingsContent')).toContainText('Bewegung reduzieren');
   await expect(page.locator('#settingsContent')).not.toContainText('Akzentfarbe');
   expect(await page.evaluate(() => document.documentElement.style.getPropertyValue('--accent'))).toBe('');
@@ -308,27 +309,44 @@ test('an error shows as one alert pill, a success shows nothing (WJ-03)', async 
   await expect(pill).toHaveClass(/\bon\b/);
 });
 
-test('Darstellung: the Mac app can switch its Dock icon (MAINT-11)', async ({ page }) => {
-  const calls = [];
+test('Allgemein: no app icon choice; "Orbis dürfen diesen Mac nutzen" pauses the access', async ({ page }) => {
   await page.addInitScript(() => {
     window.__calls = [];
     window.__TAURI__ = { core: { invoke: async (command, args) => {
       window.__calls.push([command, args]);
-      if (command === 'get_app_icon') return 'light';
-      if (command === 'set_app_icon') return args.variant;
+      window.__paused ??= true; // a pause stored earlier
+      if (command === 'mac_access_paused') return { paused: window.__paused };
+      if (command === 'set_mac_access_paused') {
+        if (window.__refuse) return { paused: true, declined: true };
+        window.__paused = args.paused;
+        return { paused: window.__paused };
+      }
+      if (command === 'app_status') return {};
+      if (command === 'permission_status') return { screen: true, input: true, notifications: true, fullDisk: true, automation: window.__automation ?? null };
       return null;
     } } };
   });
   await start(page);
-  await settings(page, 'appearance');
-  const tiles = page.locator('.st-icon-choice .st-icon');
-  await expect(tiles).toHaveCount(2);
-  await expect(page.locator('.st-icon[data-app-icon="light"]')).toHaveAttribute('aria-pressed', 'true');
-  await page.locator('.st-icon[data-app-icon="dark"]').click();
-  await expect(page.locator('.st-icon[data-app-icon="dark"]')).toHaveAttribute('aria-pressed', 'true');
-  calls.push(...await page.evaluate(() => window.__calls));
-  expect(calls).toContainEqual(['set_app_icon', { variant: 'dark' }]);
-  await page.screenshot({ path: test.info().outputPath('appearance-mac.png') });
+  await settings(page, 'appearance'); // the old page id lands on Allgemein
+  await expect(page.locator('#settingsContent h1')).toHaveText('Allgemein');
+  await expect(page.locator('.st-icon-choice')).toHaveCount(0);
+  const access = page.locator('#settingsContent input[data-toggle="native.macAccess"]');
+  await expect(access).not.toBeChecked();
+  // The Mac asks before it lets the Orbis in again; refused, the switch stays off.
+  await page.evaluate(() => { window.__refuse = true; });
+  await access.evaluate(input => input.click());
+  await expect(access).not.toBeChecked();
+  await page.evaluate(() => { window.__refuse = false; });
+  await access.evaluate(input => input.click());
+  await expect(access).toBeChecked();
+  expect(await page.evaluate(() => window.__calls)).toContainEqual(['set_mac_access_paused', { paused: false }]);
+  // Automation: unknown (the app is not running) is not "refused"; only a yes reads as allowed.
+  await settings(page, 'workspace');
+  const automation = page.locator('#settingsContent .st-row').filter({ hasText: 'Automation' });
+  await expect(automation.getByRole('button', { name: 'Systemeinstellungen öffnen' })).toBeVisible();
+  await expect(automation).not.toContainText('Nicht erlaubt');
+  await page.evaluate(() => { window.__automation = true; window.dispatchEvent(new Event('focus')); });
+  await expect(automation).toContainText('Erlaubt');
 });
 
 for (const [name, server, shown] of [
@@ -399,11 +417,11 @@ test('Mac permissions: Full Disk Access is a checked row, an old "not allowed" w
   const row = name => page.locator('.st-row').filter({ has: page.getByText(name, { exact: true }) });
   const disk = row('Festplattenvollzugriff');
   await expect(row('Bildschirmaufnahme').getByText('Erlaubt')).toBeVisible();
-  await expect(row('Mac und Apps steuern').getByText('Wird geprüft …')).toBeVisible();
+  await expect(row('Bedienungshilfen').getByText('Wird geprüft …')).toBeVisible();
   await expect(disk.getByText('Wird geprüft …')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Erlauben', exact: true })).toHaveCount(0);
   await page.evaluate(() => { window.permissionWait = null; window.completePermissionRead(); });
-  await expect(row('Mac und Apps steuern').getByText('Erlaubt')).toBeVisible();
+  await expect(row('Bedienungshilfen').getByText('Erlaubt')).toBeVisible();
   await disk.getByRole('button', { name: 'Erlauben', exact: true }).click();
   await expect(disk.getByText('Erlaubt')).toBeVisible();
   const calls = await page.evaluate(() => window.__calls);
@@ -431,29 +449,24 @@ for (const [name, answer] of [['without the Full Disk Access check', {}], ['with
   });
 }
 
-test('Mac permissions: calendar, contacts, reminders and automation have a way to allow them', async ({ page }) => {
+test('Mac permissions: only system-wide rights here, app rights lead to Plugins', async ({ page }) => {
   await page.addInitScript(() => {
     window.__calls = [];
-    // Never asked, refused, allowed.
-    window.permissions = { screen: true, input: true, microphone: true, notifications: true, fullDisk: true, calendar: null, contacts: false, reminders: true };
     window.__TAURI__ = { core: { invoke: async (command, args) => {
       window.__calls.push([command, args]);
-      if (command === 'permission_status') return { ...window.permissions };
-      if (command === 'request_permission') return args.kind === 'calendar' ? { granted: null, asked: true } : { granted: false };
+      if (command === 'permission_status') return { screen: true, input: true, microphone: true, notifications: true, fullDisk: true, automation: null, calendar: null, contacts: false, reminders: true };
       return null;
     } } };
   });
   await start(page);
   await settings(page, 'workspace');
   const row = name => page.locator('.st-row').filter({ has: page.getByText(name, { exact: true }) });
-  await expect(row('Erinnerungen').getByText('Erlaubt')).toBeVisible();
-  await row('Kalender').getByRole('button', { name: 'Erlauben', exact: true }).click();
-  await row('Kontakte').getByRole('button', { name: 'Erlauben', exact: true }).click();
   await row('Automation').getByRole('button', { name: 'Systemeinstellungen öffnen' }).click();
-  const opened = () => page.evaluate(() => window.__calls.filter(([command]) => command === 'open_permission_settings').map(([, args]) => args.kind));
-  await expect.poll(opened).toEqual(['contacts', 'automation']); // macOS itself asks for the calendar
-  await row('Automation').scrollIntoViewIfNeeded();
-  await page.screenshot({ path: test.info().outputPath('mac-permissions-personal.png'), animations: 'disabled' });
+  await expect.poll(() => page.evaluate(() => window.__calls.filter(([command]) => command === 'open_permission_settings').map(([, args]) => args.kind))).toEqual(['automation']);
+  for (const name of ['Kalender', 'Kontakte', 'Erinnerungen']) await expect(row(name)).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath('mac-permissions-system.png'), animations: 'disabled' });
+  await page.locator('[data-action="open-mac-plugins"]').click();
+  await expect(page.locator('#settingsWindow')).toHaveAttribute('data-page', 'providers');
 });
 
 test('a Mac app that does not know the calendar permission shows no row for it', async ({ page }) => {
@@ -506,22 +519,21 @@ test('Plugins: Composio setup stays on the same page and is never a plugin', asy
   expect(errors).toEqual([]);
 });
 
-test('a plugin category with nothing on the first page goes on to the next one', async ({ page }) => {
+// The whole store is in the page (0.5.15): a category needs no request, and there is no "Mehr laden".
+test('a plugin category filters the whole store and says so when nothing is in it', async ({ page }) => {
   await page.goto('/');
   await page.route(url => url.pathname === '/api/setup/composio', route => route.fulfill(json({ configured: true, valid: true })));
-  await page.route(url => url.pathname === '/api/plugins', route => {
-    const query = new URL(route.request().url()).searchParams, music = query.get('category') === 'Musik', late = query.get('cursor') === 'two';
-    const app = (slug, name) => ({ slug, name, description: name, categories: [] });
-    return route.fulfill(json({ composioConfigured: true, categories: ['Musik'], nextCursor: late ? null : 'two', plugins: music ? (late ? [app('spotify', 'Spotify')] : []) : [app('gmail', 'Gmail')] }));
-  });
+  await page.route(url => url.pathname === '/api/plugins', route => route.fulfill(json({ composioConfigured: true, known: true, categories: ['Musik', 'Design'], nextCursor: null, plugins: [
+    { slug: 'gmail', name: 'Gmail', description: 'Mail', category: 'Nachrichten' },
+    { slug: 'spotify', name: 'Spotify', description: 'Music', category: 'Musik' },
+  ] })));
   await settings(page, 'plugins');
   const content = page.locator('.st-content');
   await content.getByRole('radio', { name: 'Musik' }).click();
-  await expect(content.getByText('Bisher ist nichts Passendes dabei.')).toBeVisible();
-  await expect(content).not.toContainText('gibt es noch keine Plugins');
-  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/plugins-category.png` });
-  await content.getByRole('button', { name: 'Mehr laden' }).click();
   await expect(content.getByText('Spotify', { exact: true }).first()).toBeVisible();
+  await expect(content.getByText('Gmail', { exact: true })).toHaveCount(0);
+  await content.getByRole('radio', { name: 'Design' }).click();
+  await expect(content.getByText('In „Design“ gibt es noch keine Plugins.')).toBeVisible();
   await expect(content.getByRole('button', { name: 'Mehr laden' })).toHaveCount(0);
 });
 
@@ -629,6 +641,7 @@ test('settings: a redraw keeps unsaved instructions and an unsaved rule, a save 
   await expect.poll(async () => (await (await request.get('/api/instructions')).json()).text).toBe('Mein Entwurf');
   await area.fill('Noch nicht gespeichert');
   await settings(page, 'security'); // switching pages preserves unsaved input
+  await page.locator('#sec-apps').click();
   const rule = page.locator('#settingsRuleContains'), add = page.locator('#settingsRule [type="submit"]');
   fail = true;
   await rule.fill('E2E-Werkzeug');
@@ -637,7 +650,7 @@ test('settings: a redraw keeps unsaved instructions and an unsaved rule, a save 
   await expect(rule).toHaveValue('E2E-Werkzeug');
   fail = false;
   await add.click();
-  await expect(page.locator('#settingsContent .st-row', { hasText: 'E2E-Werkzeug' })).toBeVisible();
+  await expect(page.locator('#settingsContent .card .st-row', { hasText: 'E2E-Werkzeug' })).toBeVisible();
   await expect(rule).toHaveValue('');
   await settings(page, 'profile');
   await expect(area).toHaveValue('Noch nicht gespeichert');

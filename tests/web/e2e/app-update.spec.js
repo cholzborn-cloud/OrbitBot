@@ -62,11 +62,17 @@ test('the click asks first, "not now" keeps the button, "update" hands over to t
   await start(page, ready);
   await page.locator('#sbUpdate').click();
   const dialog = page.getByRole('alertdialog', { name: 'Update bereit' });
-  await expect(dialog).toContainText('Version 0.5.99');
-  await expect(dialog.locator('.wn-list li')).toHaveCount(2);
+  await expect(dialog).toContainText('0.5.99 ist da');
   await motionDone(page);
   await shot(page, 'update-frage');
-  await dialog.getByRole('button', { name: 'Nicht jetzt' }).click();
+  await dialog.locator('.up-news').click();
+  const news = page.getByRole('dialog', { name: 'Neu in OrbitBot 0.5.99' });
+  await expect(news.locator('.wn-words .wn-pane')).toHaveCount(2);
+  await page.keyboard.press('ArrowRight');
+  await expect(news.getByRole('button', { name: 'Seite 2 von 2' })).toHaveAttribute('aria-current', 'step');
+  await page.keyboard.press('Escape');
+  await expect(news).toBeHidden();
+  await dialog.getByRole('button', { name: 'Schließen' }).click();
   await expect(dialog).toBeHidden();
   expect(await calls(page)).not.toContain('app_update_install');
   await page.locator('#sbUpdate').click();
@@ -80,20 +86,26 @@ test('when the app refuses, the page says why and the button stays', async ({ pa
   await page.getByRole('alertdialog', { name: 'Update bereit' }).getByRole('button', { name: 'Aktualisieren' }).click();
   const failed = page.getByRole('alertdialog', { name: 'Das Update hat nicht geklappt' });
   await expect(failed).toContainText('weil sich dein Server von hier nicht aktualisieren lässt');
-  await failed.getByRole('button', { name: 'OK' }).click();
+  await expect(failed.getByRole('button', { name: 'Erneut' })).toBeVisible();
+  await failed.getByRole('button', { name: 'Schließen' }).click();
   await expect(failed).toBeHidden();
   await expect(page.locator('#sbUpdate')).toBeVisible();
 });
 
-test('a ring shows how far the download is; it is no button to press', async ({ page }) => {
+test('a ring shows how far the download is, and pressing it opens the pill with the progress', async ({ page }) => {
   await start(page, { state: 'downloading', version: '0.5.99', percent: 45 });
   const ring = page.locator('#sbUpdate');
   await expect(ring).toHaveAttribute('title', 'Update wird heruntergeladen … 45 %');
   await shot(page, 'update-laedt');
-  await ring.click({ force: true }); // it says aria-disabled
-  await expect(page.getByRole('alertdialog')).toHaveCount(0);
-  await page.evaluate(() => { window.update = { state: 'preparing', version: '0.5.99' }; });
-  await expect(ring).toHaveAttribute('title', 'Update wird vorbereitet …');
+  await ring.click();
+  const card = page.getByRole('alertdialog', { name: 'Neue Version wird geladen' });
+  await expect(card).toContainText('45 %');
+  await motionDone(page);
+  await shot(page, 'update-karte-laedt');
+  await page.evaluate(status => { window.update = status; }, ready);
+  // The same card turns into the question once the version is there.
+  await expect(page.getByRole('alertdialog', { name: 'Update bereit' })).toBeVisible();
+  await expect(page.locator('.update-pill')).toHaveCount(1);
 });
 
 test('the profile menu names the new version and opens the question', async ({ page }) => {

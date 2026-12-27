@@ -1524,6 +1524,11 @@ static WEB_ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/core/unread.js"),
     ),
     (
+        "/assets/core/dictation.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/core/dictation.js"),
+    ),
+    (
         "/assets/core/archive.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../assets/core/archive.js"),
@@ -1862,6 +1867,16 @@ async fn put_settings(State(app): State<AppState>, Json(mut v): Json<Value>) -> 
             }
             chats.contains(key) && app.newest_shown(key).is_none_or(|newest| newest <= at)
         });
+    }
+    // An Orbi that is gone leaves its category (its deletion may be on its way).
+    if let Some(categories) = v.get_mut("orbiCategories").and_then(Value::as_array_mut) {
+        let bots: std::collections::HashSet<String> =
+            app.db.bots().into_iter().map(|bot| bot.id).collect();
+        for category in categories {
+            if let Some(members) = category.get_mut("botIds").and_then(Value::as_array_mut) {
+                members.retain(|id| id.as_str().is_none_or(|id| bots.contains(id)));
+            }
+        }
     }
     let updated = settings::patch(&before, &v).map_err(bad)?;
     // Only pins in the request are checked; deletions remove their pins themselves.
@@ -5488,6 +5503,8 @@ struct PluginQuery {
     plugin: Option<String>,
     #[serde(rename = "accountId")]
     account_id: Option<String>,
+    /// "app" or "mcp": which of two plugins with one name is meant.
+    kind: Option<String>,
 }
 
 /// Runs blocking plugin work (Composio and MCP calls) off the async runtime.
@@ -5519,12 +5536,20 @@ async fn plugin_suggestions(State(app): State<AppState>) -> Res {
     blocking(move || app.plugin_suggestions()).await
 }
 
-async fn plugin_detail(State(app): State<AppState>, Path(slug): Path<String>) -> Res {
-    blocking(move || app.plugin_detail(&slug)).await
+async fn plugin_detail(
+    State(app): State<AppState>,
+    Path(slug): Path<String>,
+    Query(query): Query<PluginQuery>,
+) -> Res {
+    blocking(move || app.plugin_detail_of(&slug, query.kind.as_deref())).await
 }
 
-async fn plugin_actions(State(app): State<AppState>, Path(slug): Path<String>) -> Res {
-    blocking(move || app.plugin_actions(&slug)).await
+async fn plugin_actions(
+    State(app): State<AppState>,
+    Path(slug): Path<String>,
+    Query(query): Query<PluginQuery>,
+) -> Res {
+    blocking(move || app.plugin_actions_of(&slug, query.kind.as_deref())).await
 }
 
 async fn plugin_status(
@@ -5532,12 +5557,19 @@ async fn plugin_status(
     Path(slug): Path<String>,
     Query(query): Query<PluginQuery>,
 ) -> Res {
-    blocking(move || app.plugin_status(&slug, query.account_id.as_deref())).await
+    blocking(move || {
+        app.plugin_status_of(&slug, query.account_id.as_deref(), query.kind.as_deref())
+    })
+    .await
 }
 
-async fn plugin_accounts(State(app): State<AppState>, Path(slug): Path<String>) -> Res {
+async fn plugin_accounts(
+    State(app): State<AppState>,
+    Path(slug): Path<String>,
+    Query(query): Query<PluginQuery>,
+) -> Res {
     blocking(move || {
-        app.plugin_detail(&slug)
+        app.plugin_detail_of(&slug, query.kind.as_deref())
             .map(|detail| json!({"accounts":detail["accounts"]}))
     })
     .await
@@ -11637,6 +11669,50 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(app.queue_state(&bot.id).2, 1, "the new message is queued");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn sidebar_categories_are_stored_and_forget_deleted_orbis() {
+        let app = crate::runner::test_app();
+        let nova = app.db.create_bot("Nova", None, "claude", None, None, false);
+        let taro = app.db.create_bot("Taro", None, "claude", None, None, false);
+        let put = async |categories: Value| {
+            put_settings(
+                State(app.clone()),
+                Json(json!({ "orbiCategories": categories })),
+            )
+            .await
+        };
+        let saved = put(json!([
+            {"id": "a", "name": "  Arbeit ", "botIds": [nova.id, "gone", taro.id]},
+            {"id": "b", "name": "Privat", "collapsed": true, "botIds": [nova.id]},
+        ]))
+        .await
+        .expect("valid categories are saved")
+        .0;
+        let expected = json!([
+            {"id": "a", "name": "Arbeit", "collapsed": false, "botIds": [nova.id, taro.id]},
+            {"id": "b", "name": "Privat", "collapsed": true, "botIds": []},
+        ]);
+        assert_eq!(saved["orbiCategories"], expected);
+        assert_eq!(app.settings()["orbiCategories"], expected);
+
+        for bad in [
+            json!("x"),
+            json!([{"id": "a", "name": "", "botIds": []}]),
+            json!([{"id": "a b", "name": "A", "botIds": []}]),
+            json!([{"id": "a", "name": "A", "botIds": []}, {"id": "a", "name": "B", "botIds": []}]),
+            json!([{"id": "a", "name": "A"}]),
+        ] {
+            assert!(put(bad.clone()).await.is_err(), "{bad} is refused");
+        }
+        assert_eq!(app.settings()["orbiCategories"], expected);
+
+        app.forget_chat(&format!("bot:{}", nova.id));
+        assert_eq!(
+            app.settings()["orbiCategories"][0]["botIds"],
+            json!([taro.id])
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

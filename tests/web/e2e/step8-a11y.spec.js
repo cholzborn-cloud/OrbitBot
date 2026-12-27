@@ -38,10 +38,10 @@ test('every choice row in the settings tells a screen reader what it is about', 
   await page.goto('/');
   await expect(page.locator('#connection')).toHaveText(/Live/);
   const names = {};
-  for (const target of ['general', 'appearance', 'profile', 'usage']) {
+  for (const target of ['general', 'profile', 'usage']) {
     await page.evaluate(name => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: name, anchor: null }, cancelable: true })), target);
     await expect(page.locator('#settingsWindow')).toHaveAttribute('data-page', target);
-    const name = { general: /Sprache/, appearance: /Hell oder dunkel/, profile: /Länge der Antworten/, usage: /Zeitraum/ }[target];
+    const name = { general: /Hell oder dunkel/, profile: /Länge der Antworten/, usage: /Zeitraum/ }[target];
     await expect(page.locator('#settingsWindow .st-choice').getByRole('button', { name })).toBeVisible();
     names[target] = await page.locator('#settingsWindow [role="radiogroup"]').evaluateAll(groups => groups.filter(group => group.checkVisibility()).map(group => group.getAttribute('aria-label') || (group.getAttribute('aria-labelledby') && document.getElementById(group.getAttribute('aria-labelledby'))?.textContent) || ''));
   }

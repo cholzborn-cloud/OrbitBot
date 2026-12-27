@@ -19,6 +19,9 @@ test('an Orbi memory opens in a window inside the settings', async ({ page, requ
   await page.locator(`#settingsWindow [data-memory-bot="${bot.id}"]`).click();
   const dialog = page.getByRole('dialog', { name: `Gedächtnis von ${bot.name}` });
   await expect(dialog).toBeVisible();
+  await expect(dialog.locator('.st-know b')).toHaveText(['Antwortet immer kurz', 'Über dich']); // a few lines first
+  await expect(dialog.locator('.st-details')).not.toHaveAttribute('open', ''); // the single memories wait folded
+  await dialog.locator('.st-details > summary').click();
   await expect(dialog.locator('.oo-entry b')).toHaveText(['Antwortet immer kurz', 'Isst vegetarisch']);
   await expect(dialog.getByText('Über dich (wissen alle Orbis)')).toBeVisible();
   await expect(page.locator('#settingsWindow')).toBeVisible();
@@ -75,8 +78,9 @@ test('a summary runs in the background: one start, a notice, the result when it 
   server.state = { running: false, startedAt: null, error: null, last: LAST };
   await resync(page);
   await expect(notice).toHaveCount(0);
-  const result = page.getByRole('dialog', { name: 'Was deine Orbis wissen' });
-  await expect(result.locator('.markdown h2')).toHaveText(['Über dich', 'Vorlieben und Regeln', 'Projekte und Arbeit']);
+  const result = page.getByRole('dialog', { name: 'Das bist du' });
+  await expect(result.locator('.st-summary-scroll h2')).toHaveText(['Vorlieben und Regeln', 'Projekte und Arbeit']); // a summary from before "now" keeps its topics
+  await expect(result.locator('.st-you')).toContainText('Isst vegetarisch');
   await expect(result.locator('.st-summary-meta')).toHaveText(/^Erstellt am 16\. Dezember 2026 um \d\d:\d\d mit Sonnet 5\.5$/);
   await result.getByRole('button', { name: 'Fertig' }).click();
   await expect(result).toHaveCount(0);
@@ -131,7 +135,7 @@ test('a run cut off by a restart of the server is not answered with the older su
   await resync(page);
   await expect(page.locator('#toast')).toHaveText(INTERRUPTED);
   await expect(notice).toHaveCount(0);
-  await expect(page.getByRole('dialog', { name: 'Was deine Orbis wissen' })).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: 'Das bist du' })).toHaveCount(0);
   await expect(page.locator('.modal .dialog')).toHaveCount(0); // the settings window is a dialog too
   await expect(start).toBeEnabled();
   await expect(start).toHaveText('Neu erstellen');
@@ -164,7 +168,7 @@ test('a run cut off by a restart says so with the notice closed too, also when t
   await resync(page);
   await expect(pill).toHaveText(INTERRUPTED);
   await expect(pill).toHaveClass(/\bon\b/);
-  await expect(page.getByRole('dialog', { name: 'Was deine Orbis wissen' })).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: 'Das bist du' })).toHaveCount(0);
   await expect(start).toBeEnabled();
 });
 
@@ -203,7 +207,7 @@ for (const theme of ['light', 'dark']) {
       await page.screenshot({ path: `${dir}/summary-running-${theme}.png` });
       server.state = { running: false, startedAt: null, error: null, last: LAST };
       await resync(page);
-      const result = page.getByRole('dialog', { name: 'Was deine Orbis wissen' });
+      const result = page.getByRole('dialog', { name: 'Das bist du' });
       await expect(result).toBeVisible();
       await page.waitForTimeout(400);
       await page.screenshot({ path: `${dir}/summary-result-${theme}.png` });

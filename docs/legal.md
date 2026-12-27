@@ -47,7 +47,7 @@ And this is what you should know:
   read and change files on that Mac as you; the approval mode decides what asks first. Reading your
   private data or login details there (SSH keys, saved logins, `.env` files) counts as such a step, but OrbitBot recognises it by the text of the
   command, so a command that hides what it does can get past it. There is no switch per Orbi. Only
-  seeing the screen and clicking need an extra permission from macOS. **OrbitBot → Pause Mac access** stops all of it and
+  seeing the screen and clicking need an extra permission from macOS. The switch **Orbis may use this Mac** in the settings stops all of it and
   stays off after a restart; in the browser alone Orbis cannot reach your Mac.
 - **A subscription login is shared.** If you sign in to a program with a subscription account, every
   Orbi that uses the program works with that login, and anyone who controls such an Orbi can use it.
