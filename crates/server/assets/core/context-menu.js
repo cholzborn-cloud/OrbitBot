@@ -222,7 +222,6 @@ export function openContextMenu(anchor, options = {}) {
     if (!item?.items || row.dataset.disabled === 'true') return;
     row.setAttribute('aria-expanded', 'true');
     const child = open(item.items, row, level, keyboard);
-    if (keyboard) delete child.entry.el.dataset.entering; // keys work without waiting for motion
     level.sub = { row, level: child };
     row.removeAttribute('data-focus-visible'); // the ring moves into the submenu; the row keeps its open highlight
   }

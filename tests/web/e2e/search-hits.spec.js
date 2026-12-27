@@ -118,12 +118,12 @@ test('a hit of a member folded into the routing line opens it', async ({ page, r
   }
 });
 
-test('⌘K opens the search at once, a click lets it come in', async ({ page }) => {
+test('the search comes in the same way by ⌘K and by a click', async ({ page }) => {
   const entering = () => page.evaluate(() => Math.max(0, ...document.getAnimations().filter(a => a.effect.target?.closest?.('#globalSearch') && a.playState === 'running').map(a => a.effect.getComputedTiming().duration)));
   await page.evaluate(() => document.documentElement.style.setProperty('--orbit-tempo', '8'));
   await page.keyboard.press('ControlOrMeta+k');
   await expect(page.locator('#globalSearchInput')).toBeVisible();
-  expect(await entering()).toBeLessThanOrEqual(1);
+  expect(await entering()).toBeGreaterThan(1000);
   await page.keyboard.press('Escape');
   await expect(page.locator('#globalSearch.open')).toHaveCount(0);
   await page.locator('#openSearch').click();

@@ -11,7 +11,7 @@ afterEach(() => { closeAllPopovers(); press(); document.body.innerHTML = ''; });
 describe('a list in the page folds like a popover', () => {
   const list = () => { const el = document.createElement('div'); el.className = 'popover-in-place'; el.textContent = 'x'; el.hidden = true; document.body.append(el); return el; };
 
-  it('grows in and fades out by pointer, and stands at once by key', async () => {
+  it('grows in and fades out, by key too, and typing on does not start it again', async () => {
     const el = list();
     press(); foldPanel(el, true);
     expect(el.getAnimations()).toHaveLength(1);
@@ -20,7 +20,10 @@ describe('a list in the page folds like a popover', () => {
     await wait(300);
     expect(el.hidden).toBe(true);
     type(); foldPanel(el, true);
-    expect(el.getAnimations()).toHaveLength(0);
+    expect(el.getAnimations()).toHaveLength(1);
+    await wait(300);
+    type(); foldPanel(el, true);
+    expect(el.getAnimations().filter(animation => animation.playState === 'running')).toHaveLength(0);
   });
 
   it('shown again by key while it still fades, it stays', async () => {

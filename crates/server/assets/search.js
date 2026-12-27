@@ -1,5 +1,5 @@
 import { api, botById, can, groupById, hasNative, nav, onThisMac, selectChat, store, toast } from './core/app.js';
-import { esc, reducedMotion, ms } from './core/ui.js';
+import { esc } from './core/ui.js';
 import { svg } from './core/icons.js';
 import { serverText, t } from './core/i18n.js';
 import { approvalLabel } from './core/approval-text.js';
@@ -192,9 +192,8 @@ async function loadLibrary() {
   if (root?.classList.contains('open')) render();
 }
 
-export function openSearch(instant = false) {
+export function openSearch() {
   build();
-  root.toggleAttribute('data-instant', instant);
   clearTimeout(closeTimer);
   query = '';
   messageHits = null;
@@ -212,7 +211,7 @@ function closeSearch(after) {
   searchSequence++;
   librarySequence++;
   command.close();
-  if (after) closeTimer = setTimeout(after, reducedMotion() ? 0 : ms(150));
+  if (after) closeTimer = setTimeout(after); // next turn, not after the fade: what Enter chose never waits for it
 }
 
 async function focusMessage(hit) {
@@ -288,7 +287,7 @@ document.addEventListener('click', event => {
   if (!event.target.closest('#openSearch')) return;
   event.preventDefault();
   event.stopImmediatePropagation();
-  openSearch(event.detail === 0); // Enter or Space on the button
+  openSearch();
 }, true);
 
 async function openChatNumber(number) {
@@ -309,7 +308,7 @@ document.addEventListener('keydown', event => {
   } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault();
     event.stopImmediatePropagation();
-    openSearch(true);
+    openSearch();
   }
 }, true);
 
