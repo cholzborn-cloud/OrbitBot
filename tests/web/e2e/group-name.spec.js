@@ -24,7 +24,10 @@ test('the name of an Orbi stands once per answer', async ({ page, request }) => 
     [bot.id, 'Sechs', 11],
     [other.id, 'Alt eins', null],
     [other.id, 'Alt zwei', null],
-  ].map(([sender, text, requestId, content], i) => ({ id: i + 1, groupId: group.id, sender, text, requestId, card: content || null, error: false, replyTo: null, reactions: [], attachments: [], cardAnswer: false, at: at + i * 1000 }));
+    [bot.id, 'Sieben', 14],
+    [bot.id, '', 14, null, 'Ich frage kurz nach.'],
+    [bot.id, '', 15, null, 'Noch eine Frage.'],
+  ].map(([sender, text, requestId, content, say], i) => ({ ...(say ? { kind: 'handoff', handoff: { id: `h${i}`, fromBot: sender, toBot: other.id, state: 'replied', say } } : {}), id: i + 1, groupId: group.id, sender, text, requestId, card: content || null, error: false, replyTo: null, reactions: [], attachments: [], cardAnswer: false, at: at + i * 1000 }));
   await page.route(`**/api/groups/${group.id}/messages*`, async route => {
     const real = await (await route.fetch()).json();
     await route.fulfill({ json: Array.isArray(real) ? messages : { ...real, messages, hasMore: false } });
@@ -40,6 +43,8 @@ test('the name of an Orbi stands once per answer', async ({ page, request }) => 
     expect(await read()).toEqual([
       'Los', `[${bot.name}]`, 'Eins', 'Zwei', 'Karte', 'Drei', '[Zweitorbi]', 'Dazwischen', `[${bot.name}]`, 'Vier',
       'Noch was', `[${bot.name}]`, 'Fünf', `[${bot.name}]`, 'Sechs', '[Zweitorbi]', 'Alt eins', 'Alt zwei',
+      // The sentence before a handoff line is part of the answer; a new request names the Orbi again.
+      `[${bot.name}]`, 'Sieben', 'Ich frage kurz nach.', `[${bot.name}]`, 'Noch eine Frage.',
     ]);
     // A message that is only a card leaves no empty gap: the card sits as close as any other part of the answer.
     const gap = await page.locator('#chatColumn').evaluate(column => {

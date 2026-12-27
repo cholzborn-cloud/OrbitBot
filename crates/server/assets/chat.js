@@ -1572,7 +1572,11 @@ function blocksFor(list, cur) {
     const entering = age < ms(ENTRY_MS), animate = age < ms(NEW_MS) ? `${entering ? ' chat-entry-in' : ''} is-new` : '', delay = animate ? `${entering ? ` data-entry-age="${age}"` : ''} data-new-age="${age}"` : ''; // a re-render mid-animation continues it (applied via CSSOM: the CSP blocks style="")
     if (type === 'group' && hiddenMembers.has(String(message.id))) continue;
     if (type === 'group' && groupItems.has(String(message.id))) {
-      const item = groupItems.get(String(message.id)), ctx = { nameOf: id => botById(id)?.name || '', botOf: botById, orb: orbOf, age, fileHtml: attachmentHtml, group: true, sayBubble: (text, id, toIds, key) => { const mine = Boolean(answer?.startsWith(`${id}:`)), again = mine && answer === named; named = mine ? answer : null; return sayBubbleHtml(text, id, !again, toIds, key); } };
+      const item = groupItems.get(String(message.id)), ctx = { nameOf: id => botById(id)?.name || '', botOf: botById, orb: orbOf, age, fileHtml: attachmentHtml, group: true, sayBubble: (text, id, toIds, key) => {
+        // The asker's sentence is part of its answer: its name stands there once.
+        answer = answerOf(message, id); const again = answer === named; named = answer;
+        return sayBubbleHtml(text, id, !again, toIds, key);
+      } };
       push(item.kind === 'route' ? routeLineHtml(item, ctx) : handoffLineHtml(item, ctx));
       continue;
     }
