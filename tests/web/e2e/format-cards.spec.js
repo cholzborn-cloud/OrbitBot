@@ -56,7 +56,7 @@ async function settle(page, seen) {
   await redraw(page, seen);
 }
 /** The order of an entry's parts: bubble, media (a picture) and doc (a file chip). */
-const partsOf = entry => entry.evaluate(node => [...node.children].map(child => ['bubble', 'media', 'doc'].find(name => child.classList.contains(`chat-${name}`))).filter(Boolean));
+const partsOf = entry => entry.evaluate(node => [...node.children].map(child => ['bubble', 'media', 'doc'].find(name => child.matches(`.chat-${name}, .chat-${name}-line`))).filter(Boolean));
 const at = Date.now() - 60000;
 /** A screenshot once the first poll has re-rendered the feed (only with FORMAT_SHOTS). */
 async function snap(page, target, name) {

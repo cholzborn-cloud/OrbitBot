@@ -66,6 +66,7 @@ test('a small picture keeps its real size in a place that is there before it loa
   const small = await page.evaluate(() => { const canvas = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); canvas.getContext('2d').fillRect(0, 0, 40, 30); return canvas.toDataURL().split(',')[1]; });
   const upload = await request.post(`/api/bots/${bot.id}/attachments?name=klein.png`, { data: Buffer.from(small, 'base64'), headers: { 'Content-Type': 'image/png' } });
   const file = await upload.json();
+  await page.goto('about:blank'); // else only the hash changes and the page keeps the messages it has
   let release;
   const held = new Promise(resolve => { release = resolve; });
   await page.route(`**/api/attachments/${file.id}`, async route => { await held; await route.continue(); });
