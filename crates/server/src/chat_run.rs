@@ -870,7 +870,10 @@ impl App {
                     group.as_deref(),
                     &sha1,
                     &file.id,
-                    self.tr("Schaut sich ein Bildschirmfoto an", "Looks at a screenshot"),
+                    self.tr(
+                        "Ich schaue mir ein Bildschirmfoto an",
+                        "I’m looking at a screenshot",
+                    ),
                 );
             }
         }
@@ -1005,7 +1008,10 @@ impl App {
             turn,
             group.as_deref(),
             sha1,
-            self.tr("Schaut sich ein Bildschirmfoto an", "Looks at a screenshot"),
+            self.tr(
+                "Ich schaue mir ein Bildschirmfoto an",
+                "I’m looking at a screenshot",
+            ),
         );
     }
 

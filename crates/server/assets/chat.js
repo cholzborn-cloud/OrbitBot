@@ -1699,7 +1699,13 @@ function failedHtml(cur) {
   }).join('');
 }
 const WORK_STATE = 'working';
-const THINKING = 'Denkt nach'; // the server's sentence for "nothing to tell" (status.rs) // the Orbi's own animation state while it works (core/orbi.js)
+const THINKING = 'Ich denke nach'; // the server's sentence for "nothing to tell" (status.rs) // the Orbi's own animation state while it works (core/orbi.js)
+/** The live line is no live region: its sentence changes often and would be read again every time. Screen readers hear
+ *  it once when it appears, and when the Orbi starts to wait; in between it is there to be read. */
+function sayLive(text) {
+  const region = $('#chatAnnounce');
+  if (region) region.textContent = text;
+}
 /** The live line: the working Orbi figure and one short sentence of what it does right now (a group's line: groupLiveRow). */
 const ghostOf = ghost => { ghost.removeAttribute('data-live'); ghost.classList.remove('chat-live-in'); return ghost; };
 let liveSwap = false; // the live line replaces another live line in the same render: no entry animation
@@ -1708,10 +1714,10 @@ const answered = new Set();
 const liveSince = new Map(); // bot id -> when its live line first showed (it fades in once; a re-render mid-animation continues it)
 function liveRow(bot, text) {
   // Hard rule (maintainer, 2026-11-29): short plain status sentences ("Speichert eine Datei") show only here, in the live line; raw tool calls never show anywhere.
-  const sentence = serverText(text) || t('Denkt nach', 'Thinking');
-  if (!liveSince.has(bot.id)) liveSince.set(bot.id, liveSwap ? 0 : Date.now());
+  const sentence = serverText(text) || t('Ich denke nach', 'Thinking');
+  if (!liveSince.has(bot.id)) { liveSince.set(bot.id, liveSwap ? 0 : Date.now()); sayLive(`${bot.name}: ${sentence}`); }
   const age = Date.now() - liveSince.get(bot.id), fresh = age < ms(LIVE_MS) ? ` chat-live-in" data-entry-age="${age}` : '';
-  return `<div class="chat-live${fresh}" role="status" data-live="${esc(bot.id)}">${orbOf(bot, 30, `data-state="${WORK_STATE}"`)}<span class="chat-live-text">${textShimmerHtml(sentence)}</span></div>`;
+  return `<div class="chat-live${fresh}" data-live="${esc(bot.id)}">${orbOf(bot, 30, `data-state="${WORK_STATE}"`)}<span class="chat-live-text">${textShimmerHtml(sentence)}</span></div>`;
 }
 function liveHtml(cur) {
   if (cur.type === 'bot') {
@@ -1723,7 +1729,7 @@ function liveHtml(cur) {
   return groupLiveRow(cur.chat);
 }
 /** The sentences of the Orbis working for a group, from their current steps, each once. */
-const groupSentences = ids => [...new Set(ids.map(id => serverText(live.get(id)?.status || botById(id)?.status) || t('Denkt nach', 'Thinking')))];
+const groupSentences = ids => [...new Set(ids.map(id => serverText(live.get(id)?.status || botById(id)?.status) || t('Ich denke nach', 'Thinking')))];
 const liveTurn = new Map(); // group id -> which sentence the group's live line shows
 /** A group's one live line (D30, maintainer 2026-12-08: "nur die Orbi-Avatare und daneben nen Satz, der sich ständig aktualisiert"):
  *  the figures of every member working for this group, no names, and one sentence that goes through their current steps.
@@ -1736,11 +1742,11 @@ function groupLiveRow(group) {
   const bots = ids.map(botById);
   const sentences = waiting ? [bots.every(bot => bot.paused) ? t('Pausiert', 'Paused') : t('Wartet, bis es losgeht', 'Waiting to start')] : groupSentences(ids);
   const sentence = sentences[(liveTurn.get(group.id) || 0) % sentences.length];
-  if (!liveSince.has(key)) liveSince.set(key, liveSwap ? 0 : Date.now());
-  const age = Date.now() - liveSince.get(key), fresh = age < ms(LIVE_MS) ? ` chat-live-in" data-entry-age="${age}` : '';
   const names = bots.map(bot => bot.name).join(', ');
+  if (!liveSince.has(key)) { liveSince.set(key, liveSwap ? 0 : Date.now()); sayLive(`${names}: ${sentence}`); }
+  const age = Date.now() - liveSince.get(key), fresh = age < ms(LIVE_MS) ? ` chat-live-in" data-entry-age="${age}` : '';
   const figures = bots.map(bot => orbOf(bot, 26, waiting ? '' : `data-state="${WORK_STATE}"`)).join('');
-  return `<div class="chat-live chat-live-group${waiting ? ' waiting' : ''}${fresh}" role="status" aria-label="${esc(names)}" data-live="${esc(key)}" data-bots="${esc(ids.join(' '))}"><span class="chat-live-figures" aria-hidden="true">${figures}</span><span class="chat-live-text">${waiting ? esc(sentence) : textShimmerHtml(sentence)}</span></div>`;
+  return `<div class="chat-live chat-live-group${waiting ? ' waiting' : ''}${fresh}" role="group" aria-label="${esc(names)}" data-live="${esc(key)}" data-bots="${esc(ids.join(' '))}"><span class="chat-live-figures" aria-hidden="true">${figures}</span><span class="chat-live-text">${waiting ? esc(sentence) : textShimmerHtml(sentence)}</span></div>`;
 }
 /** Every few seconds the group's live line shows the next working Orbi's step. */
 const LIVE_TURN_MS = 2600;
@@ -3576,7 +3582,8 @@ function apply(value) {
     if (!value.working || value.turn && state.turn != null && value.turn !== state.turn || value.status && value.status !== THINKING) answered.delete(value.botId);
     live.set(value.botId, { ...state, working: value.working, status: value.status, groupId: value.groupId ?? null, turn: value.turn ?? (value.working ? state.turn : null) });
     if (current()?.type === 'bot' && current()?.chat.id === value.botId || current()?.type === 'group' && current()?.chat.members.includes(value.botId)) {
-      if (!(value.working && state.working && updateLive(value.botId, serverText(value.status) || t('Denkt nach', 'Thinking')))) scheduleRender();
+      if (value.working && value.status?.startsWith('Wartet') && value.status !== state.status) sayLive(`${botById(value.botId)?.name || ''}: ${serverText(value.status)}`);
+      if (!(value.working && state.working && updateLive(value.botId, serverText(value.status) || t('Ich denke nach', 'Thinking')))) scheduleRender();
       if (whatWorking !== !!value.working) renderComposer(); // the stop button only follows working / idle
     }
   } else if (value.type === 'bot') {

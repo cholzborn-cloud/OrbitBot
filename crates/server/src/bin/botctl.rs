@@ -144,6 +144,8 @@ const HELP: &str = r#"botctl: tools for Orbis.
   botctl log [--limit N]                            Read your dated work log
   botctl task note [--goal G] [--done D] [--next N] [--clear]
                                                     Read or update the persistent task note
+  botctl task now "Ich suche Geschenke für deine Mutter"
+                                                    Say what you are doing: the live line of the chat
   botctl plan                                       Show the open plan of this chat
   botctl plan "<goal>" --done-when "<criterion>" --step "<title>[ @Orbi][ #kind]" [--step …]
                   [--title "<title>"] [--revise "<reason>" | --new]
@@ -974,6 +976,17 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
                 .map(|n| format!("?limit={n}"))
                 .unwrap_or_default();
             ok(text(api("GET", &format!("/log{limit}"), None)?))
+        }
+        // What the Orbi does right now, for the live line. It never fails, so that it can stand
+        // before the command it announces (`botctl task now "…" && …`).
+        ["task", "now", sentence] => {
+            let shown = api("POST", "/task/note", Some(json!({ "now": sentence })))
+                .is_ok_and(|reply| reply["shown"] == true);
+            ok(if shown {
+                String::new()
+            } else {
+                "Live line unchanged: one short sentence starting \"Ich …\" or \"I …\", without paths, addresses or codes.".into()
+            })
         }
         ["task", "note"] if args.len() == 2 => ok(text(api("GET", "/task/note", None)?)),
         ["task", "note", ..] => {

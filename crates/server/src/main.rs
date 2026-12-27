@@ -51,6 +51,7 @@ mod learn_api;
 mod leftover_tests;
 mod limits;
 mod line_breaks;
+mod live_line;
 mod login;
 mod logos;
 mod mac;
@@ -2616,6 +2617,10 @@ async fn update_task_note(
     Extension(Caller(me)): Extension<Caller>,
     Json(v): Json<Value>,
 ) -> Json<Value> {
+    // `botctl task now "…"`: what the Orbi does right now, for the live line only. No note.
+    if let Some(now) = v["now"].as_str() {
+        return Json(json!({ "shown": app.hear_topic(&me, now) }));
+    }
     let note = app.update_task_note(
         &me,
         v["goal"].as_str().map(String::from),
@@ -6497,7 +6502,10 @@ async fn say_text(app: AppState, me: String, v: Value) -> Res {
                     json!({ "ok": true, "sent": false, "reason": "here_once", "message": SAY_HERE_ONCE }),
                 ));
             }
-            SayHere::Posted => return Ok(Json(json!({ "ok": true }))),
+            SayHere::Posted => {
+                app.line_posted(&me, &text);
+                return Ok(Json(json!({ "ok": true })));
+            }
         }
     }
     // Pictures the Orbi took to check its own work stay out of the chat unless `--show` (D8).
@@ -6589,6 +6597,18 @@ async fn say_text(app: AppState, me: String, v: Value) -> Res {
         Gate::Open | Gate::Posted(_) | Gate::Replaced(_) | Gate::Restated(_)
     ) {
         app.record_kept_check_images(&me, &kept);
+    }
+    // The live line: it does not repeat the bubble right above it, and the final answer ends it.
+    if matches!(gate, Gate::Open | Gate::Posted(_)) && !is_final {
+        app.line_posted(&me, &text);
+    }
+    if is_final
+        && matches!(
+            gate,
+            Gate::Open | Gate::Posted(_) | Gate::Replaced(_) | Gate::Restated(_)
+        )
+    {
+        app.close_line(&me);
     }
     match gate {
         Gate::Open => {
@@ -13794,6 +13814,42 @@ mod tests {
         );
         // Off is always possible.
         assert!(routine_change(&app, &routine, &json!({"enabled": false}), true).is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_live_line_does_not_repeat_the_announcement_above_it() {
+        let app = runner::test_app();
+        let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+        let turn = app
+            .db
+            .add_message(&ava.id, "user", "Such Zelte", None, false, Some("running"))
+            .unwrap();
+        app.test_set_run(&ava.id, "user", turn.id);
+        let line = || app.bot_view(&app.db.bot(&ava.id).unwrap())["status"].clone();
+        let announced = "Ich suche Zelte für zwei Personen.";
+        say(
+            State(app.clone()),
+            Extension(Caller(ava.id.clone())),
+            Json(json!({ "text": announced })),
+        )
+        .await
+        .unwrap();
+        // The topic may show, never the sentence that stands right above.
+        assert_ne!(line(), json!("Ich suche Zelte für zwei Personen …"));
+        assert_ne!(line(), json!(announced));
+        let now = |text: &str| {
+            update_task_note(
+                State(app.clone()),
+                Extension(Caller(ava.id.clone())),
+                Json(json!({ "now": text })),
+            )
+        };
+        assert_eq!(now(announced).await.0, json!({ "shown": false }));
+        assert_eq!(
+            now("Ich vergleiche Gewicht und Preis").await.0,
+            json!({ "shown": true })
+        );
+        assert!(app.db.steps_of(turn.id).iter().any(|s| s.kind == "topic"));
     }
 
     /// `botctl say --here` (ADR 23) is one sentence, never with files or as the result. In a
