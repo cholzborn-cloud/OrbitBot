@@ -776,28 +776,12 @@ impl crate::runner::App {
         driver: &dyn Driver,
         entry: &VaultEntry,
         (username, password): (&str, &str),
-        (saved, mut sites): (&str, String),
+        (saved, sites): (&str, String),
         url: &str,
     ) -> Result<Login, String> {
         browser_form::open(driver, url)?;
-        // The saved page may send the browser to a sign-on host by redirects of this one
-        // navigation (checked right after `open`, before anything else happens): that host is
-        // this entry's single sign-on site, over https only. Only when the opened address is
-        // exactly the saved one: another path on the same site, named by the Orbi, can be an open
-        // redirect. Any other way to another host is Foreign.
-        let saved_page = reqwest::Url::parse(saved).is_ok_and(|page| page.as_str() == url);
-        if saved_page
-            && let Some(current) = browser_form::current_origin(driver)
-            && current.starts_with("https://")
-            && matches!(
-                login_url(saved, &sites, Some(&current)),
-                Ok(LoginSite::Foreign { .. })
-            )
-        {
-            self.vault.add_site(&self.db, &entry.id, &current)?;
-            sites.push('\n');
-            sites.push_str(&current);
-        }
+        // A redirect to another host, also the saved page's own to its sign-on service, is
+        // `Foreign` like any other: the user sees the card, "Immer erlauben" keeps the host.
         let end = browser_form::login(
             driver,
             &Credentials {
@@ -2522,45 +2506,42 @@ mod tests {
         let (own, evil) = ("https://schule.example/x", "https://boese.example/login");
         let foreign = "https://boese.example".to_string();
         assert_eq!(
-            login(vec![user(own), user(own), pass(own), home(own)], None),
+            login(vec![user(own), pass(own), home(own)], None),
             ("done".into(), true, true)
         );
         // The page moves on after the user name: that is no redirect of the navigation.
         assert_eq!(
-            login(vec![user(own), user(own), pass(evil)], None),
+            login(vec![user(own), pass(evil)], None),
             (foreign.clone(), true, false)
         );
         assert_eq!(
-            login(vec![user(own), user(evil)], None),
+            login(vec![user(evil)], None),
             (foreign.clone(), false, false)
         );
         // The site the user allowed once is fine, any other one is not.
         assert_eq!(
             login(
-                vec![user(own), user(own), pass(evil), home(evil)],
+                vec![user(own), pass(evil), home(evil)],
                 Some(&foreign)
             ),
             ("done".into(), true, true)
         );
         assert_eq!(
             login(
-                vec![user(own), user(own), pass("https://dritte.example/")],
+                vec![user(own), pass("https://dritte.example/")],
                 Some(&foreign)
             ),
             ("https://dritte.example".into(), true, false)
         );
-        // Redirects of the saved page's own navigation lead to the entry's sign-on host: it is
-        // filled and remembered (https only; a plain http host stays foreign).
+        // A redirect of the saved page's own navigation to a sign-on host is a card too, and
+        // nothing is remembered until the user says so.
         let sso = "https://auth.schule.example/login";
         assert_eq!(
-            login(vec![user(sso), user(sso), pass(sso), home(own)], None),
-            ("done".into(), true, true)
+            login(vec![user(sso), pass(sso)], None),
+            ("https://auth.schule.example".into(), false, false)
         );
         let entry = app.db.vault_entry_by_name("schule").unwrap();
-        assert_eq!(
-            app.vault.values(&entry).unwrap()["sites"],
-            "https://auth.schule.example"
-        );
+        assert!(app.vault.values(&entry).unwrap()["sites"].is_null());
         // An address the Orbi names on the saved site that redirects elsewhere is foreign, and
         // the entry learns nothing from it: the saved site can have an open redirect.
         let open_redirect = "https://schule.example/out?to=https://boese.example";
@@ -2578,10 +2559,7 @@ mod tests {
             "{result:?}"
         );
         assert!(!script.log().join("\n").contains("pass-1234"));
-        assert_eq!(
-            app.vault.values(&entry).unwrap()["sites"],
-            "https://auth.schule.example"
-        );
+        assert!(app.vault.values(&entry).unwrap()["sites"].is_null());
         let plain = "http://boese.example/login";
         assert_eq!(
             login(vec![user(plain)], None),
