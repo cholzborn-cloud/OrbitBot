@@ -961,7 +961,7 @@ are appended to every Orbi's system prompt as the last section, so on a contradi
 user's words win. Changing them sends an `instructions` event.
 
 - **Settings**: `{name,occupation,language,replyLength,theme,accent,reduceMotion,sound,
-  defaultHarness,approvalMode,notifications,pins,archived,sidebar,brain,memoryCare,dictationOn,setupDone}`. `dictationOn` (`server`, `mac` or `null`: not chosen yet) says where the chat recognises dictation; with `mac` a recording is never sent to the server. `memoryCare` (default `true`) is the nightly upkeep of `MEMORY.md` and `USER.md` (ADR 41). `approvalMode` (`ask`, `auto` or `all`, default `auto`) is what a new Orbi copies; changing it leaves existing Orbis alone. `language` is `de` or `en` (the app language: Orbis reply in the language of the user's latest message and fall back to it only when that is unclear); `replyLength` is `short`,
+  defaultHarness,approvalMode,notifications,pins,archived,orbiCategories,sidebar,brain,memoryCare,dictationOn,setupDone}`. `dictationOn` (`server`, `mac` or `null`: not chosen yet) says where the chat recognises dictation; with `mac` a recording is never sent to the server. `memoryCare` (default `true`) is the nightly upkeep of `MEMORY.md` and `USER.md` (ADR 41). `approvalMode` (`ask`, `auto` or `all`, default `auto`) is what a new Orbi copies; changing it leaves existing Orbis alone. `language` is `de` or `en` (the app language: Orbis reply in the language of the user's latest message and fall back to it only when that is unclear); `replyLength` is `short`,
   `medium` or `long`; `theme` is `system`, `dark` or `light`; `accent` is `#rrggbb`;
   `reduceMotion` is `system`, `on` or `off`. `defaultHarness` is the program new Orbis start
   with (`claude`, `codex`, `cursor`, `antigravity`) or `null` for the server default;
@@ -969,7 +969,11 @@ user's words win. Changing them sends an `instructions` event.
   added to every Orbi's system prompt. `notifications` is
   `{enabled,direct,group,routine,approval}` with booleans. `pins` contains chat keys
   `bot:<id>` or `group:<id>` in display order; `null` (the default, also accepted by `PUT`)
-  means the default pin, the main Orbi. `archived` (default `{}`) maps the chat keys of archived
+  means the default pin, the main Orbi. `orbiCategories` (default `[]`) are the user's own groups of
+  Orbis in the sidebar, in their order: `[{id,name,collapsed,botIds}]`, at most 50 (`id` 1..64 of
+  `A-Za-z0-9_-`, `name` 1..60 characters, at most 500 Orbis each, else `400`). A `PUT` replaces the
+  whole list. An Orbi is in one category at most (the first that names it); unknown and deleted Orbis
+  drop out, the category stays. `archived` (default `{}`) maps the chat keys of archived
   chats to the time of the chat's newest message when it was archived (milliseconds since 1970, 0 for a
   chat without messages), at most 200; a `PUT` replaces the whole map, so `{}` restores every chat. The
   app leaves an archived chat out of the sidebar (the search still finds it) until a message newer than

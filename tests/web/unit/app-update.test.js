@@ -1,3 +1,4 @@
+import './orbi-core.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const answers = {};
@@ -87,13 +88,16 @@ describe('a newer version of the Mac app', () => {
     const no = update.openUpdate();
     expect(document.querySelector('.dialog h2').textContent).toBe('Update bereit');
     expect(document.querySelector('.dialog img')).toBeNull();
-    expect(document.querySelector('.wn-list b').textContent).toBe('<img src=x>');
-    document.querySelector('.dialog-footer [data-close]').click();
+    document.querySelector('.up-news').click(); // what is new, page by page
+    expect(document.querySelector('.wn h3').textContent).toBe('<img src=x>');
+    expect(document.querySelector('.dialog img')).toBeNull();
+    document.querySelector('.wn .wn-x').click();
+    document.querySelector('.update-pill .up-x').click();
     await no;
     expect(names()).not.toContain('app_update_install');
     answers.app_update_install = 'Dein Server lässt sich von hier nicht aktualisieren.';
     const yes = update.openUpdate();
-    [...document.querySelectorAll('.modal.open [data-yes]')].at(-1).click(); // the first question may still fade out
+    [...document.querySelectorAll('.modal.open [data-go]')].at(-1).click(); // the first card may still fade out
     await yes;
     expect(calls.find(([command]) => command === 'app_update_install')[1]).toEqual({});
     expect([...document.querySelectorAll('.dialog')].at(-1).textContent).toContain('Dein Server lässt sich von hier nicht aktualisieren.');

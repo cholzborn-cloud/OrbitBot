@@ -28,7 +28,8 @@ def release():
     lines = [line for line in block[1].splitlines() if line.strip()]
     for line in lines:
         pair = rf"t\({STRING}, {STRING}\)"
-        found = re.fullmatch(rf"\s*\[{pair}, {pair}\],", line)
+        # The third element is the sign of the web app; the Mac app reads pairs only.
+        found = re.fullmatch(rf"\s*\[{pair}, {pair}(?:, '[A-Za-z-]+')?\],", line)
         if not found:
             sys.exit(f"whats-new.js: cannot read this note:\n{line}")
         title_de, title_en, text_de, text_en = (re.sub(r"\\(.)", r"\1", part) for part in found.groups())

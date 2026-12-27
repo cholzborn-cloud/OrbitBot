@@ -90,7 +90,7 @@ test('sidebar: the menu above the name leads to usage, what is new, settings, mo
   await page.locator('#settingsWindow [data-page="general"]').click();
   await expect(page.locator('#settingsContent')).toContainText(/Version \d+\.\d+\.\d+/);
   await page.locator('[data-action="whats-new"]').click();
-  await expect(page.getByRole('dialog', { name: /^Neu in OrbitBot/ }).locator('.wn-list li')).not.toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: /^Neu in OrbitBot/ }).locator('.wn-words .wn-pane')).not.toHaveCount(0);
 });
 
 test('Orbi panel: the screen button says Bildschirm and the Orbi shows its edit affordance on hover', async ({ page }) => {

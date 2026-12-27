@@ -6,7 +6,7 @@
 .context-menu__trigger[data-disabled="true"] { cursor: default; }
 
 .popover.context-menu__popover {
-  min-width: min(var(--menu-width), calc(100dvw - var(--abstand-16))); max-width: min(280px, calc(100dvw - 16px)); /* 280: a fixed label like "Löschen oder zurücksetzen" (icon + chevron row) fits whole */
+  min-width: min(var(--menu-width), calc(100dvw - var(--abstand-16))); max-width: min(320px, calc(100dvw - 16px)); /* 320: a fixed label like "Löschen oder zurücksetzen" (icon + chevron row) fits whole */
   overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: var(--menu-padding); outline: none;
   transform-origin: var(--trigger-anchor-point, center);
 }
@@ -24,7 +24,8 @@
 .context-menu__popover--sub[data-placement="over"] > :not(.menu) { order: 1; } /* a word of explanation goes below the rows */
 
 .menu.context-menu__menu { position: relative; display: flex; flex-direction: column; width: 100%; outline: none; }
-.context-menu__separator { flex-shrink: 0; height: var(--border-width); margin: var(--spacing) var(--abstand-8); border: 0; background-color: var(--menu-divider); }
+/* No lines in a menu: a separator is only room between two groups. */
+.context-menu__separator { flex-shrink: 0; height: 0; margin: var(--spacing) 0; border: 0; }
 /* Like the profile menu, highlight the first regular action until the pointer or focus moves. */
 .context-menu__popover:not(.context-menu__popover--sub) > .menu:not(:has(.menu-item:is(:hover, [data-focus-visible="true"], [data-hovered="true"], [aria-expanded="true"], [aria-checked="true"]))) > .menu-item:first-child:not(.menu-item--danger, [data-disabled="true"]) { background-color: var(--default); }
 .menu.context-menu__menu .menu-item[aria-expanded="true"] { background-color: var(--default); }
@@ -33,15 +34,15 @@
 /* The mark of the chosen row and the chevron of a submenu stand 8 px from the end; the row keeps room for them. */
 .context-menu__menu .menu-item [data-slot="label"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* a long name ends in "…" */
 .context-menu__menu :is(.menu-item--danger, .menu-item--back) [data-slot="label"] { white-space: normal; overflow-wrap: anywhere; }
-.context-menu__menu .menu-item:has(> .menu-item__indicator) { padding-inline-end: calc(var(--spacing) * 8); }
+.context-menu__menu .menu-item:has(> .menu-item__indicator) { padding-inline-end: calc(var(--spacing) * 13); } /* the word keeps its distance to the check */
 .context-menu__menu .menu-item__indicator {
-  position: absolute; top: 50%; inset-inline-end: calc(var(--spacing) * 2); display: flex; align-items: center; justify-content: center; margin: 0;
-  width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); translate: 0 -50%; color: var(--foreground);
+  position: absolute; top: 50%; inset-inline-end: calc(var(--spacing) * 3); display: flex; align-items: center; justify-content: center; margin: 0;
+  width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); translate: 0 -50%; color: var(--accent-app);
 }
 .context-menu__menu .menu-item__indicator--submenu { color: var(--muted); }
 .context-menu__menu .menu-item__indicator--submenu svg { width: 14px; height: 14px; opacity: 1; }
 
-.popover.context-menu__popover:has([data-slot="description"]) { max-width: min(312px, calc(100dvw - 16px)); }
+.popover.context-menu__popover:has([data-slot="description"]) { max-width: min(344px, calc(100dvw - 16px)); }
 /* Two lines: the word, and what it does; a small word beside it says something about it ("Standard"). */
 .context-menu__menu .menu-item:has(> .menu-item__content > [data-slot="description"]) { align-items: flex-start; padding-block: calc(var(--spacing) * 2); }
 .context-menu__menu .menu-item:has(> .menu-item__content > [data-slot="description"]) > svg { margin-top: 2px; } /* level with the first line */
@@ -69,3 +70,6 @@
 :is([data-reduce-motion="true"], [data-reduce-motion="true"] *).context-menu__popover { animation: none; }
 @media (prefers-reduced-motion: reduce) { html:not([data-motion="allow"]) .popover.context-menu__popover { animation: none; } }
 html[data-motion="reduce"] .popover.context-menu__popover { animation: none; }
+
+/* Groups of a menu are told apart by room only. */
+.context-menu__menu > .menu-section + .menu-section, .popover :is(.menu, .list-box) > :is(.menu-section, .list-box-section) + * { margin-top: var(--abstand-8); }

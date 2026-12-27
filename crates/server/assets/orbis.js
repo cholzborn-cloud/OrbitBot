@@ -211,7 +211,7 @@ async function addToGroup(bot, group) {
  *  explanation, red rows for what deletes; "Zur Gruppe hinzufügen" and (Orbi) "Löschen oder zurücksetzen" are submenus
  *  (the chevron marks them, so no "…"; core/context-menu.css keeps the menu wide enough for that label).
  *  `position` is the pointer `{ x, y }` (right click) or `{ anchor }` (the chat's "…" button: centred under it). */
-export function showContextMenu(type, id, position) {
+export function showContextMenu(type, id, position, extra = null) {
   const bot = type === 'bot' ? botById(id) : null, group = type === 'group' ? groupById(id) : null;
   const target = bot || group;
   if (!target || closeMenuAt(position.anchor)) return;
@@ -235,6 +235,7 @@ export function showContextMenu(type, id, position) {
   ] : [];
   const items = bot ? [
     ...place,
+    ...(extra?.items || []),
     row('edit', 'pen', t('Bearbeiten', 'Edit')),
     row('groups', 'plus', t('Zur Gruppe hinzufügen', 'Add to group'), '', { items: groupItems }),
     row('pause', bot.paused ? 'play' : 'pause', bot.paused ? t('Fortsetzen', 'Resume') : t('Pausieren', 'Pause'), bot.paused ? t('Nimmt wieder Aufgaben an', 'Takes on tasks again') : t('Nimmt keine neuen Aufgaben an', 'Takes on no new tasks')),
@@ -263,6 +264,7 @@ export function showContextMenu(type, id, position) {
       else if (action === 'reset' || action === 'wipe') await computerAction(bot, action);
       else if (action === 'delete') await deleteTarget(type, id);
       else if (action === 'new-group') openGroupEditor(null, bot.id);
+      else if (action.startsWith('cat')) extra?.onAction(action);
       else if (action.startsWith('group:')) await addToGroup(bot, groupById(action.slice(6)));
     } catch (error) { toast(germanError(error), true); }
   };

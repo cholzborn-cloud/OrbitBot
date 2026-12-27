@@ -88,7 +88,10 @@ describe('dropdown: the one menu look and behaviour', () => {
     expect(rows().map(row => row.getAttribute('aria-selected'))).toEqual(['false', 'true', 'false', 'false']);
     expect(document.activeElement).toBe(rows()[1]);
     expect(element.trigger.getAttribute('role')).toBeNull(); // the trigger stays a plain button (menu-button pattern)
-    expect(parseFloat(pop.style.minWidth)).toBe(element.trigger.offsetWidth);
+    // At least as wide as the button and as a menu (the tokens are not loaded here: the menu width is set by hand).
+    document.documentElement.style.setProperty('--menu-width', '240px');
+    expect(parseFloat(getComputedStyle(pop).minWidth)).toBe(Math.max(element.trigger.offsetWidth, 240));
+    document.documentElement.style.removeProperty('--menu-width');
   });
 
   it('choosing a row sets the value, fires ONE bubbling change, closes the list and returns focus to the button', async () => {

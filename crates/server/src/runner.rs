@@ -1291,7 +1291,8 @@ impl App {
         }
     }
 
-    /// Drops a deleted chat (`bot:<id>` or `group:<id>`) from the pinned and the archived chats.
+    /// Drops a deleted chat (`bot:<id>` or `group:<id>`) from the pinned and the archived chats and a deleted Orbi from
+    /// its sidebar category (the category stays).
     pub fn forget_chat(&self, key: &str) {
         let _changing = lock(&self.settings_ops);
         let mut settings = self.settings();
@@ -1303,6 +1304,18 @@ impl App {
         }
         if let Some(archived) = settings["archived"].as_object_mut() {
             changed |= archived.remove(key).is_some();
+        }
+        if let (Some(id), Some(categories)) = (
+            key.strip_prefix("bot:"),
+            settings["orbiCategories"].as_array_mut(),
+        ) {
+            for category in categories {
+                if let Some(members) = category["botIds"].as_array_mut() {
+                    let before = members.len();
+                    members.retain(|member| member != id);
+                    changed |= members.len() != before;
+                }
+            }
         }
         if changed {
             self.db

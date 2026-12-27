@@ -61,6 +61,8 @@ pub fn defaults(name: &str) -> Value {
         // Archived chats: chat key -> time of its newest message when it was archived (ms). A newer
         // message brings the chat back into the sidebar; the client compares the two.
         "archived": {},
+        // The person's own groups of Orbis in the sidebar, in their order: `{id, name, collapsed, botIds}`.
+        "orbiCategories": [],
         "brain": null,
         // The nightly upkeep of MEMORY.md and USER.md (ADR 41).
         "memoryCare": true,
@@ -166,6 +168,64 @@ pub fn valid_chat_key(key: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && id.len() <= 100)
 }
 
+/// Limits of the sidebar categories.
+const MAX_CATEGORIES: usize = 50;
+const MAX_CATEGORY_NAME: usize = 60;
+const MAX_CATEGORY_BOTS: usize = 500;
+
+/// The sidebar categories as they are stored: `[{id, name, collapsed, botIds}]`. Names are trimmed and an Orbi
+/// listed twice stays in the first category that names it.
+fn orbi_categories(value: &Value) -> Result<Value, String> {
+    let message = "orbiCategories must be a list of at most 50 {id, name, collapsed, botIds}";
+    let list = value
+        .as_array()
+        .filter(|list| list.len() <= MAX_CATEGORIES)
+        .ok_or(message)?;
+    let mut ids = std::collections::HashSet::new();
+    let mut taken = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(list.len());
+    for item in list {
+        let id = item["id"]
+            .as_str()
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 64
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+            })
+            .ok_or(message)?;
+        let name = item["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && name.chars().count() <= MAX_CATEGORY_NAME)
+            .ok_or("A category name has 1 to 60 characters")?;
+        let collapsed = match &item["collapsed"] {
+            Value::Null => false,
+            value => value.as_bool().ok_or(message)?,
+        };
+        let bots = item["botIds"]
+            .as_array()
+            .filter(|bots| bots.len() <= MAX_CATEGORY_BOTS)
+            .ok_or(message)?;
+        let mut members = Vec::with_capacity(bots.len());
+        for bot in bots {
+            let bot = bot
+                .as_str()
+                .filter(|bot| !bot.is_empty() && bot.len() <= 100)
+                .ok_or(message)?;
+            if taken.insert(bot) {
+                members.push(bot);
+            }
+        }
+        if !ids.insert(id) {
+            return Err("Category ids must differ".into());
+        }
+        out.push(json!({"id": id, "name": name, "collapsed": collapsed, "botIds": members}));
+    }
+    Ok(Value::Array(out))
+}
+
 pub fn patch(current: &Value, patch: &Value) -> Result<Value, String> {
     if !patch.is_object() {
         return Err("Settings must be a JSON object".into());
@@ -178,6 +238,9 @@ pub fn patch(current: &Value, patch: &Value) -> Result<Value, String> {
             .filter(|name| !name.is_empty() && name.chars().count() <= 100)
             .ok_or_else(|| "name must have 1 to 100 characters".to_string())?;
         out["name"] = json!(name);
+    }
+    if let Some(value) = patch.get("orbiCategories") {
+        out["orbiCategories"] = orbi_categories(value)?;
     }
     if let Some(value) = patch.get("occupation") {
         let occupation = value
