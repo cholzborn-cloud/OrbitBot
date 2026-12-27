@@ -107,3 +107,27 @@ const build = html => { const t = document.createElement('template'); t.innerHTM
 export const createCellSwitch = (options = {}) => hydrateCellSwitch(build(cellSwitchHtml(options)), options);
 /** Builds and wires a bare switch. Same options as switchHtml plus those of hydrateCellSwitch. */
 export const createSwitch = (options = {}) => hydrateCellSwitch(build(switchHtml(options)), options);
+
+/**
+ * A switch that saves to a server never waits for it: it flips at once, the last press counts and is sent after the one
+ * on its way. `wanted(key)` is what a redraw meanwhile shows (undefined: nothing on its way). `set` rejects only when
+ * the last press could not be saved; `wanted` is then already empty, so a redraw puts the switch back.
+ */
+export function switchSaves() {
+  const jobs = new Map();
+  return {
+    wanted: key => jobs.get(key)?.on,
+    async set(key, on, save) {
+      const running = jobs.get(key);
+      if (running) { running.on = on; return; }
+      const job = { on };
+      jobs.set(key, job);
+      try {
+        for (let sent; sent !== job.on;) {
+          sent = job.on;
+          try { await save(sent); } catch (error) { if (sent === job.on) throw error; }
+        }
+      } finally { jobs.delete(key); }
+    },
+  };
+}
