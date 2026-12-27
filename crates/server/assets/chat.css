@@ -202,6 +202,8 @@
    loading never moves what stands below; wider than --bild-breite it is cropped (the preview shows all of it). */
 .chat-media { display: block; flex: none; max-width: 100%; overflow: hidden; border-radius: var(--radius-bild); cursor: zoom-in; }
 .chat-media img { display: block; width: auto; min-width: 120px; max-width: min(var(--bild-breite), 100%); height: var(--bild-hoehe); aspect-ratio: auto 341 / 192; object-fit: cover; }
+.chat-media[data-small] img { object-fit: none; object-position: left center; }
+.from-user .chat-media[data-small] img { object-position: right center; }
 /* The file is gone or did not load: the same place with the line of the bubbles and a word on it. */
 :is(.chat-media, .chat-player.video)[data-missing] { display: grid; place-items: center; width: var(--bild-breite); max-width: 100%; height: var(--bild-hoehe); border: 1px solid var(--blase-linie-unten); color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); background: linear-gradient(var(--blase-oben), var(--blase-unten)) border-box; }
 [data-missing] > :not(.chat-missing) { display: none; }
