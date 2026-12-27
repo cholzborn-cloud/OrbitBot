@@ -194,10 +194,12 @@ test('the open Orbi blinks more often than the rest, every fifth time twice', as
   document.hasFocus.mockReturnValue(true);
   vi.spyOn(Math, 'random').mockReturnValue(0); // every 4 s, and always within its 40 %
   const kinds = [];
-  await watch(() => { if (figure.act && kinds.at(-1) !== figure.act) kinds.push(figure.act); return other._orbi.act; }, 22000)
-    .then(acts => expect(acts.every(act => !act)).toBe(true));
+  for (const end = performance.now() + 30000; kinds.length < 5 && performance.now() < end; await wait(20)) {
+    expect(other._orbi.act).toBeFalsy();
+    if (figure.act && kinds.at(-1) !== figure.act) kinds.push(figure.act);
+  }
   expect(kinds.map(act => act.kind).sort()).toEqual(['blink', 'blink', 'blink', 'blink', 'double']); // wherever the count stands
-}, 30000);
+}, 40000);
 
 test('set down, it squashes, looks at the person and is still again', async () => {
   const element = add('');

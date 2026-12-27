@@ -2224,14 +2224,15 @@ function render(options = {}) {
   place();
   placeMenu?.();
   // `carried`: a redraw while the column still glided (the live line, a second message) carries on from there.
-  const moves = glides || follows && (!!carried || lineBefore !== !!column.querySelector('.chat-live[data-live]'));
+  const comes = glides || follows && lineBefore !== !!column.querySelector('.chat-live[data-live]'); // a new message or line: it holds for a frame
+  const moves = comes || follows && !!carried;
   const travelled = from => (moves && !messageMenu ? (from - (lastTop() ?? from)) : 0);
-  startGlide((same ? carried : 0) + travelled(was), moves);
+  startGlide((same ? carried : 0) + travelled(was), comes);
   requestAnimationFrame(() => {
     if (activeKey !== cur.key) return;
     const late = stopGlide(), before = lastTop();
     place(true); placeMenu?.();
-    startGlide(late + travelled(before), moves); // late layout (fonts, a card that measures itself) is part of the same way
+    startGlide(late + travelled(before), comes); // late layout (fonts, a card that measures itself) is part of the same way
   });
 }
 /** Cards and lines are drawn anew when they change, so a live region around the chat would read them again.

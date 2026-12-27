@@ -200,3 +200,16 @@ test('an interim that turns into the answer lets the line go without a jump', as
   await expect(live(page)).toHaveCount(0);
   await expect.poll(() => atEnd(page)).toBeLessThan(2);
 });
+
+test('a message that grows while it still glides in carries on, without a jump, and ends at the end', async ({ page, request }) => {
+  await open(page, request);
+  const first = message('bot', 'Anfang.');
+  const grown = i => ({ ...first, message: { ...first.message, text: `Anfang.${' Und noch ein Satz, der die Zeile länger macht.'.repeat(i)}` } });
+  const { tops } = await watch(page, [{ after: 0, event: first }, ...[1, 2, 3, 4, 5, 6].map(i => ({ after: 20 + 30 * i, event: grown(i) }))], 1100);
+  // Up to 2 px back is the feed's own rounding while the bubble grows, not a jump.
+  const steps = tops.slice(1).map((top, i) => top - tops[i]);
+  expect(Math.max(...steps), steps.filter(Boolean).join(' ')).toBeLessThan(4);
+  expect(tops[0] - tops.at(-1)).toBeGreaterThan(20);
+  await expect.poll(() => atEnd(page)).toBeLessThan(2);
+  await expect(page.locator('#chatColumn')).not.toHaveClass(/is-carried/);
+});
