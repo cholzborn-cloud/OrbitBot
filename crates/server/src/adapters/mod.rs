@@ -1366,7 +1366,8 @@ mod tests {
             .await;
             events
         };
-        let run = async |script, asked| run_as("claude", script, asked).await;
+        let run =
+            async |script: &'static str, asked: Option<bool>| run_as("claude", script, asked).await;
         let text = |t: &str| AgentEvent::Text(format!("\"{t}\""));
         let script = "echo '\"ran\"'; sleep 1; echo '\"ran\"'; sleep 1; echo '\"end\"'";
         let started = std::time::Instant::now();
@@ -1381,7 +1382,7 @@ mod tests {
         // A one-off call has no tools and no hook.
         assert_eq!(run(script, None).await, whole);
         // Not proven in a real run yet: said once, and the run goes on.
-        for bin in WARNS_ONLY {
+        for &bin in WARNS_ONLY {
             assert_eq!(
                 run_as(bin, script, Some(false)).await,
                 [text("ran"), AgentEvent::Unchecked, text("ran"), text("end")]

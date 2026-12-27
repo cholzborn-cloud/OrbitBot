@@ -5523,12 +5523,21 @@ impl App {
         .await
         .ok()
         .flatten();
-        self.say_unchecked_in(bot_id, harness, version.as_deref().unwrap_or("?").trim());
+        self.say_unchecked_in(
+            bot_id,
+            harness,
+            version.as_deref().unwrap_or_default().trim(),
+        );
     }
 
     fn say_unchecked_in(&self, bot_id: &str, harness: &str, version: &str) {
         let key = format!("unchecked:{bot_id}:{harness}");
-        if self.db.meta(&key).as_deref() == Some(version) {
+        // A version that cannot be read is no new one.
+        if self
+            .db
+            .meta(&key)
+            .is_some_and(|said| said == version || version.is_empty())
+        {
             return;
         }
         self.db
@@ -10232,7 +10241,7 @@ mod tests {
                 .filter(|m| m.text.contains("Freigaben gerade nicht"))
                 .count()
         };
-        for (version, count) in [("1.0", 1), ("1.0", 1), ("1.1", 2)] {
+        for (version, count) in [("1.0", 1), ("1.0", 1), ("", 1), ("1.1", 2)] {
             app.say_unchecked_in(&bot.id, "codex", version);
             assert_eq!(said(&bot.id), count, "{version}");
         }
