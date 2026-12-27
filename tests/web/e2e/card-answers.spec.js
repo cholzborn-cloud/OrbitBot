@@ -90,7 +90,7 @@ for (const theme of ['light', 'dark']) test(`${theme}: an account Google holds b
   await expect(card).toHaveCount(0);
 });
 
-for (const theme of ['light', 'dark']) test(`${theme}: a model that is gone offers "Nochmal versuchen" beside the choice, not for a job of another Orbi or twice`, async ({ page, request }) => {
+for (const theme of ['light', 'dark']) test(`${theme}: a model that is gone offers "Erneut versuchen" beside the choice, not for a job of another Orbi or twice`, async ({ page, request }) => {
   await request.put('/api/settings', { data: { theme } });
   await page.emulateMedia({ colorScheme: theme });
   const sent = await retries(page);
@@ -101,7 +101,7 @@ for (const theme of ['light', 'dark']) test(`${theme}: a model that is gone offe
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   const again = await retries(page);
   await chat(page, gone());
-  await expect(page.locator('[data-error-fix]')).toHaveText(['Modell wählen', 'Nochmal versuchen']);
+  await expect(page.locator('[data-error-fix]')).toHaveText(['Modell wählen', 'Erneut versuchen']);
   await motionDone(page);
   await shot(page, `modell-weg-${theme}`);
   await page.locator('[data-error-fix="retry"]').click();

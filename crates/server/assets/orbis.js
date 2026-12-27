@@ -28,7 +28,7 @@ const PALETTE = [
   ['braun', '#8a6038', '#996e42'], ['grau', '#6b7483', '#7d8797'],
 ];
 // German names of the colours (as in the first-start screen) and of the figures, for the labels of the choices.
-const COLOR_NAMES = { rot: t('Rot', 'Red'), orange: t('Orange', 'Orange'), gelborange: t('Bernstein', 'Amber'), limette: t('Limette', 'Lime'), gruen: t('Grün', 'Green'), tuerkis: t('Türkis', 'Turquoise'), himmel: t('Himmelblau', 'Sky blue'), blau: t('Blau', 'Blue'), indigo: t('Indigo', 'Indigo'), violett: t('Violett', 'Violet'), fuchsia: t('Fuchsia', 'Fuchsia'), pink: t('Pink', 'Pink'), braun: t('Braun', 'Brown'), grau: t('Grau', 'Gray') };
+const COLOR_NAMES = { rot: t('Rot', 'Red'), orange: t('Orange', 'Orange'), gelborange: t('Bernstein', 'Amber'), limette: t('Limette', 'Lime'), gruen: t('Grün', 'Green'), tuerkis: t('Türkis', 'Turquoise'), himmel: t('Himmelblau', 'Sky blue'), blau: t('Blau', 'Blue'), indigo: t('Indigo', 'Indigo'), violett: t('Violett', 'Purple'), fuchsia: t('Fuchsia', 'Fuchsia'), pink: t('Rosa', 'Pink'), braun: t('Braun', 'Brown'), grau: t('Grau', 'Gray') };
 const shapeName = shape => (shape.charAt(0).toUpperCase() + shape.slice(1));
 const FORMS = O.SHAPES?.length ? O.SHAPES : ['strobi'];
 const PANEL_TABS = [['activity', t('Aktivität', 'Activity')], ['bibliothek', t('Bibliothek', 'Library')]];
@@ -285,7 +285,7 @@ export function showContextMenu(type, id, position, extra = null) {
       } else {
         el.id = 'orbisSubmenu';
         el.classList.add('oo-menu', 'oo-submenu');
-        if (parent.id === 'destroy') el.insertAdjacentHTML('afterbegin', `<p class="oo-explain">${t(`Der Arbeitsrechner ist ${esc(bot.name)}s eigener Rechner auf deinem Server, mit seinen Programmen und Dateien.`, `The work computer is ${esc(bot.name)}'s own computer on your server, with its programs and files.`)}</p>`);
+        if (parent.id === 'destroy') el.insertAdjacentHTML('afterbegin', `<p class="oo-explain">${t(`Der Arbeitsrechner ist ${esc(bot.name)}s eigener Computer auf deinem Server, mit seinen Programmen und Dateien.`, `The work computer is ${esc(bot.name)}'s own computer on your server, with its programs and files.`)}</p>`);
       }
       mountAll(el);
     },
@@ -973,7 +973,7 @@ const screenState = (kind, text = '') => {
   screen.dataset.state = kind;
   const name = botById(computerBotId)?.name || t('Der Orbi', 'The Orbi');
   screen.innerHTML = kind === 'connect' ? `<span class="oo-connect">${loadingRing(14)}${esc(text || t('Verbinde Bildschirm …', 'Connecting screen …'))}</span>`
-    : kind === 'error' ? `<span class="oo-none"><span class="oo-none-orbi" aria-hidden="true">${botById(computerBotId) ? orbOf(botById(computerBotId), 64) : orb('rundi', 64)}</span><small>${esc(text || t(`Gerade ist nichts zu sehen. Sobald ${name} den Rechner benutzt, siehst du hier live zu.`, `There is nothing to see right now. As soon as ${name} uses the computer, you can watch live here.`))}</small></span>` : '';
+    : kind === 'error' ? `<span class="oo-none"><span class="oo-none-orbi" aria-hidden="true">${botById(computerBotId) ? orbOf(botById(computerBotId), 64) : orb('rundi', 64)}</span><small>${esc(text || t(`Gerade ist nichts zu sehen. Sobald ${name} den Computer benutzt, siehst du hier live zu.`, `There is nothing to see right now. As soon as ${name} uses the computer, you can watch live here.`))}</small></span>` : '';
   if (kind === 'error') mountAll(screen);
 };
 /** The dialog takes the shape of the computer's screen (fallback 16:10). */

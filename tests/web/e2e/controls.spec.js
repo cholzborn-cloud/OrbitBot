@@ -152,7 +152,7 @@ test('the language menu filters both names, restores focus and changes the langu
     const menu = page.locator('.select__popover--search:not([data-exiting])');
     const search = menu.getByRole('searchbox');
     await expect(search).toBeFocused();
-    await expect(menu.getByRole('option')).toHaveText(['System befolgen', 'Deutsch', 'Englisch']);
+    await expect(menu.getByRole('option')).toHaveText(['Wie das System', 'Deutsch', 'Englisch']);
     // Menus have no dividing lines, neither on the whole list nor on a filtered one.
     const lines = () => menu.getByRole('option').evaluateAll(rows => rows.filter(row => getComputedStyle(row, '::after').height === '1px'
       || getComputedStyle(row).borderTopWidth !== '0px' || getComputedStyle(row).borderBottomWidth !== '0px').length);
@@ -191,11 +191,11 @@ test('follow system survives reload and ignores another device language until ex
     const menu = page.locator('.select__popover--search');
     await expect(menu.getByRole('searchbox')).toBeFocused();
     expect(await menu.evaluate(element => element.getAnimations().length)).toBe(0);
-    await menu.getByRole('option', { name: 'System befolgen' }).click();
+    await menu.getByRole('option', { name: 'Wie das System' }).click();
     await expect.poll(() => page.evaluate(() => localStorage.getItem('orbit.lang'))).toBe('system');
     await request.put('/api/settings', { data: { language: 'en' } });
     await page.reload();
-    await expect(trigger).toHaveText('System befolgen');
+    await expect(trigger).toHaveText('Wie das System');
     await expect(page.locator('html')).toHaveAttribute('lang', 'de');
     await chooseOption(page, '#settingsLanguage', 'en');
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');

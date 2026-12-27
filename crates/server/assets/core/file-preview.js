@@ -343,7 +343,7 @@ export async function fillPreview(box, file, { thumbnail } = {}) {
   if (kind === 'office') {
     if (thumbnail && OFFICE.has(extensionOf(file.name))) { // the Mac app judges by extension only: no fetch for a file it would refuse
       box.setAttribute('aria-busy', 'true');
-      box.innerHTML = `<span class="chat-link">${t('Lädt …', 'Loading …')}</span>`;
+      box.innerHTML = `<span class="chat-link">${t('Wird geladen …', 'Loading …')}</span>`;
       try {
         const source = await thumbnail();
         box.innerHTML = `<img src="${source}" alt="${name}">`;
@@ -360,7 +360,7 @@ export async function fillPreview(box, file, { thumbnail } = {}) {
   }
   if (kind === 'none') { box.innerHTML = noPreviewCard(file); return; }
   box.setAttribute('aria-busy', 'true');
-  box.innerHTML = `<span class="chat-link">${t('Lädt …', 'Loading …')}</span>`;
+  box.innerHTML = `<span class="chat-link">${t('Wird geladen …', 'Loading …')}</span>`;
   try {
     const text = decodeText(await (await prefix(url, TEXT_PREVIEW_BYTES)).arrayBuffer()), cutNote = file.size > TEXT_PREVIEW_BYTES ? note(t('Nur der Anfang (1 MB) ist zu sehen. Die ganze Datei lädst du herunter.', 'Only the first 1 MB is shown. Download the file to see all of it.')) : '';
     if (kind === 'link') {

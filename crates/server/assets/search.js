@@ -39,7 +39,7 @@ const SETTINGS = [
   ...(hasNative() ? [[t('Mac-Freigaben', 'Mac permissions'), 'workspace', 'mac-access', 'lock', 'Bildschirm Bedienungshilfen Mikrofon Mitteilungen Festplattenvollzugriff Kalender Kontakte Erinnerung Automation permissions calendar contacts reminders']] : []),
   [t('Diktieren', 'Dictation'), 'workspace', 'speech', 'mic', 'Spracheingabe Mikrofon Sprechen Transkription Voice input'],
   [t('Freigaben', 'Approvals'), 'security', 'mode', 'shield', 'Nachfragen Auto Alles erlauben Standard Modus Stufe Erlaubnisse Security ask allow everything default mode'],
-  [t('Immer nachfragen', 'Always ask'), 'security', 'rules', 'shield', 'Ausnahmen Regeln Vorher fragen bei Freigaben exceptions rules ask first approvals'],
+  [t('Zuerst fragen', 'Ask first'), 'security', 'rules', 'shield', 'Ausnahmen Regeln Immer nachfragen always ask Vorher fragen bei Freigaben exceptions rules ask first approvals'],
   [t('Bei diesen Apps immer fragen', 'Always ask for these apps'), 'security', 'apps', 'plug', 'App Regel Ausnahme app rule exception'],
   [t('Kauflimits für Routinen', 'Routine purchase limits'), 'security', 'limits', 'wallet', 'Kaufen Bezahlen Geld Limit purchase buy pay money'],
   ...(hasNative() ? [[t('Orbis dürfen diesen Mac nutzen', 'Orbis may use this Mac'), 'general', 'app', 'desktop', 'Mac Zugriff pausieren Steuerung access pause control']] : []),

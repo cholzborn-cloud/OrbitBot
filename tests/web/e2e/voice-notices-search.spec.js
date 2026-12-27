@@ -65,7 +65,7 @@ for (const theme of ['light', 'dark']) test(`${theme}: a dictation that could no
   await shot(page, `diktat-${theme}`);
   await page.waitForTimeout(6500); // other lines go by themselves, this one does not
   await expect(line).toBeVisible();
-  await line.getByRole('button', { name: 'Nochmal versuchen' }).click();
+  await line.getByRole('button', { name: 'Erneut versuchen' }).click();
   await expect(page.locator('#chatInput')).toHaveValue('Guten Morgen');
   await expect(line).toBeHidden();
   expect(heard.length).toBe(2);

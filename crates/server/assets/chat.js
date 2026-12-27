@@ -42,7 +42,7 @@ const HIDDEN = new Set(['wake', 'event', 'group', 'checkin']);
 const onlyQuiet = card => card.quiet === true && !card.kind;
 const isHidden = message => HIDDEN.has(message.role) || message.card?.kind === 'moved' || message.cardAnswer === true || isReplacedDraft(message); // a card answer shows inside its card only
 /** The one button of an error message (card {kind:'error', fix}): its label per fix id; the click is in the feed handler. */
-const ERROR_FIXES = { login: () => t('Anmelden', 'Sign in'), key: () => t('Schlüssel ändern', 'Change key'), model: () => t('Modell wählen', 'Choose model'), retry: () => t('Nochmal versuchen', 'Try again') };
+const ERROR_FIXES = { login: () => t('Anmelden', 'Sign in'), key: () => t('Schlüssel ändern', 'Change key'), model: () => t('Modell wählen', 'Choose model'), retry: () => t('Erneut versuchen', 'Try again') };
 const SYSTEM_ROLES = new Set(['routine', 'peer', 'reply', 'sent']);
 const QUICK = ['👍', '❤️', '😂', '🎉', '🙏', '👀'];
 /** Saved address and card facts for the forms (`secrets/{id}/form-values`), loaded once per entry. */
@@ -224,7 +224,7 @@ function build() {
       <p class="chat-error" id="chatError" role="alert" hidden></p>
       <div class="chat-paused" id="chatPaused" role="status"></div>
       <form class="chat-bar" id="chatForm"><div class="chat-mentions popover-in-place" id="chatMentions" role="listbox" aria-label="${t('Erwähnen', 'Mention')}" hidden></div>
-        <div class="chat-reply" id="chatReply">${svg('reply', 14)}<span class="chat-reply-copy" id="chatReplyText"></span>${closeButton({ label: t('Antwortbezug entfernen', 'Remove reply'), attrs: `id="chatReplyX" title="${t('Antwortbezug entfernen', 'Remove reply')}"`, small: true })}</div>
+        <div class="chat-reply" id="chatReply">${svg('reply', 14)}<span class="chat-reply-copy" id="chatReplyText"></span>${closeButton({ label: t('Doch nicht darauf antworten', 'Do not reply to this'), attrs: `id="chatReplyX" title="${t('Doch nicht darauf antworten', 'Do not reply to this')}"`, small: true })}</div>
         <div class="chat-attachment-list" id="chatAttachments" aria-label="${t('Anhänge', 'Attachments')}"></div>
         <div class="chat-bar-row" id="chatRow">
         <button type="button" class="chat-round" id="chatAttach" title="${t('Anhängen', 'Attach')}" aria-label="${t('Anhängen', 'Attach')}" aria-haspopup="menu" aria-expanded="false">${svg('plus', 18)}</button>
@@ -1324,7 +1324,7 @@ async function submitPay(form, message) {
     Object.assign(body.card, { number, expiry: value('expiry'), holder: value('holder') });
     body.save = !payNoSave.has(key);
     if (!body.card.holder) problem = t('Der Name auf der Karte fehlt.', 'The name on the card is missing.');
-    if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(body.card.expiry)) problem = t('Gültig bis braucht die Form MM/JJ.', 'Valid until needs the form MM/YY.');
+    if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(body.card.expiry)) problem = t('Schreib das Ablaufdatum als MM/JJ.', 'Write the expiry date as MM/YY.');
     if (!luhn(number)) problem = t('Die Kartennummer stimmt nicht. Prüf die Ziffern.', 'The card number is not right. Check the digits.');
   }
   const stored = saved?.hasCvc && !body.card.cvc;
@@ -1353,7 +1353,7 @@ function cardHtml(message, chat) {
     if (card.status === 'connected') return `<div class="chat-card status" data-message-id="${id}">${logoHtml(plugin)}${texts(t(`${title} verbunden`, `${title} connected`))}<span class="chat-result">${svg('check', 16)}</span></div>`;
     if (closedCards.has(String(message.id))) return `<div class="chat-card status" data-message-id="${id}">${logoHtml(plugin)}${texts(title)}<span class="chat-result off">${t('Übersprungen', 'Skipped')}</span></div>`;
     const opened = !card.manual && connectOpened.has(message.id) && card.status === 'pending';
-    return `<div class="chat-card hint narrow" data-message-id="${id}">${logoHtml(plugin)}${texts(t(`${title} verbinden`, `Connect ${title}`), card.manual ? t('Leg ein Service-Konto an und füg den Schlüssel unten ein.', 'Create a service account and paste its key below.') : '')}<div class="chat-actions"><button type="button" class="btn quiet" data-connect="later">${t('Nicht jetzt', 'Not now')}</button>${card.status === 'failed' && !card.manual ? `<button type="button" class="btn" data-connect="renew"${busyCards.has(message.id) ? ' disabled' : ''}>${t('Neuen Link holen', 'Get a new link')}</button>` : `<a class="btn" href="${safeUrl(card.url)}" target="_blank" rel="noopener noreferrer" data-connect="open">${card.manual ? t('Anleitung öffnen', 'Open guide') : opened ? t('Erneut öffnen', 'Open again') : t('Verbinden', 'Connect')}</a>`}</div>${card.status === 'failed' ? `<p class="error">${t('Anmeldung ist nicht gestartet. Versuch es noch einmal.', 'Sign-in did not start. Try again.')}</p>` : ''}</div>`;
+    return `<div class="chat-card hint narrow" data-message-id="${id}">${logoHtml(plugin)}${texts(t(`${title} verbinden`, `Connect ${title}`), card.manual ? t('Leg ein Service-Konto an und füg den Schlüssel unten ein.', 'Create a service account and paste its key below.') : '')}<div class="chat-actions"><button type="button" class="btn quiet" data-connect="later">${t('Gerade nicht', 'Not now')}</button>${card.status === 'failed' && !card.manual ? `<button type="button" class="btn" data-connect="renew"${busyCards.has(message.id) ? ' disabled' : ''}>${t('Neuen Link holen', 'Get a new link')}</button>` : `<a class="btn" href="${safeUrl(card.url)}" target="_blank" rel="noopener noreferrer" data-connect="open">${card.manual ? t('Anleitung öffnen', 'Open guide') : opened ? t('Erneut öffnen', 'Open again') : t('Verbinden', 'Connect')}</a>`}</div>${card.status === 'failed' ? `<p class="error">${t('Anmeldung ist nicht gestartet. Versuch es noch einmal.', 'Sign-in did not start. Try again.')}</p>` : ''}</div>`;
   }
   if (card.kind === 'secureForm') {
     // A compact row: icon tile, title, the site it is for, one button. "Öffnen" opens the form in a small dialog (openSecure).
@@ -1842,7 +1842,7 @@ function helloHtml(cur) {
 /** The first-start texts only when the server really has no chat: before its state arrives (a slow or lost connection)
  *  and while a chat is being opened, the start value "no Orbis" is not the answer yet. */
 const noChats = () => stateIsLoaded() && !store.get().bots.length && !store.get().groups.length;
-const loadingChatsText = () => t('Lade Chats …', 'Loading chats …');
+const loadingChatsText = () => t('Wird geladen …', 'Loading …');
 function emptyHtml() {
   return `<div class="chat-hello">${orb('rundi', 92, 'data-state="blick"')}<h2>${t('Dein Team. Deine Regeln.', 'Your team. Your rules.')}</h2><p>${t('Lege deinen ersten Orbi an und gib ihm eine eigene Aufgabe, ein Gedächtnis und Routinen.', 'Create your first Orbi and give it its own job, a memory and routines.')}</p><div class="chat-actions"><button type="button" class="btn primary" data-new-orbi>${t('Ersten Orbi anlegen', 'Create your first Orbi')}</button></div></div>`;
 }
@@ -2210,7 +2210,7 @@ function render(options = {}) {
   const list = listFor(cur.key), failed = failedHtml(cur);
   let parts;
   if (loadErrors.has(cur.key)) parts = [loadErrorHtml(loadErrors.get(cur.key)), failed];
-  else if (!loaded.has(cur.key)) parts = [`<div class="chat-loading" role="status">${loadingRing(14)}${t('Lade Chat …', 'Loading chat …')}</div>`, failed];
+  else if (!loaded.has(cur.key)) parts = [`<div class="chat-loading" role="status">${loadingRing(14)}${t('Wird geladen …', 'Loading …')}</div>`, failed];
   else if (!list.length && !failed) parts = [helloHtml(cur)];
   else { const liveLine = liveHtml(cur); parts = [hasMore.get(cur.key) ? `<button type="button" class="chat-load-more" data-load-more>${olderErrors.has(cur.key) ? t('Nicht geladen · Erneut versuchen', 'Not loaded · Try again') : t('Ältere Nachrichten laden', 'Load older messages')}</button>` : '', ...blocksFor(list, cur), failed, liveLine, failed ? '' : firstStepsHtml(cur, list, liveLine)]; }
   const { added, removed } = drawRows(column, parts.filter(Boolean), !same);
@@ -2846,7 +2846,7 @@ function dictationMode(mode) {
 function dictationFailed() {
   const element = $('#chatError');
   clearTimeout(element._timer);
-  element.innerHTML = `<span>${esc(unheard.reason)} ${t('Deine Aufnahme ist noch da.', 'Your recording is still here.')}</span> <button type="button" class="btn small" data-dictation-again>${t('Nochmal versuchen', 'Try again')}</button>${unheard.settings ? `<button type="button" class="btn small" data-dictation-settings>${t('Einstellungen', 'Settings')}</button>` : ''}<button type="button" class="btn small quiet" data-dictation-drop>${t('Verwerfen', 'Discard')}</button>`;
+  element.innerHTML = `<span>${esc(unheard.reason)} ${t('Deine Aufnahme ist noch da.', 'Your recording is still here.')}</span> <button type="button" class="btn small" data-dictation-again>${t('Erneut versuchen', 'Try again')}</button>${unheard.settings ? `<button type="button" class="btn small" data-dictation-settings>${t('Einstellungen', 'Settings')}</button>` : ''}<button type="button" class="btn small quiet" data-dictation-drop>${t('Verwerfen', 'Discard')}</button>`;
   element.hidden = false;
 }
 function dictationUnready(problem) {
@@ -3374,7 +3374,7 @@ async function renewConnectLink(message, entry) {
     upsert(renewed, 'bot');
   } catch {} finally { busyCards.delete(message.id); render(); }
 }
-/** "Nochmal versuchen" on an error card: the server runs the failed order again (only the newest failed one, and only once). */
+/** "Erneut versuchen" on an error card: the server runs the failed order again (only the newest failed one, and only once). */
 /** Programs whose sign-in worked while Google still holds the account back: program → link to verify it, or ''. */
 const heldAccounts = new Map();
 /** After a sign-in from a card: the program may still be held back (as in Settings → Programs); else the order that failed for

@@ -37,7 +37,7 @@ test('settings: Tresor is its own tab after Freigaben; Freigaben has no approval
   expect(labels.indexOf('Tresor')).toBe(labels.indexOf('Freigaben') + 1);
   const content = page.locator('#settingsContent');
   await expect(content.getByRole('heading', { name: 'Freigaben' })).toBeVisible();
-  await expect(content.getByText('Immer nachfragen', { exact: true })).toBeVisible();
+  await expect(content.getByText('Zuerst fragen', { exact: true })).toBeVisible();
   await expect(content.getByText('Offene Freigaben')).toHaveCount(0);
   await expect(content.getByText('Live-Bildschirm')).toHaveCount(0);
   await expect(content.getByText('Tresor', { exact: true })).toHaveCount(0);
@@ -139,7 +139,7 @@ test('settings: a page that cannot load shows the reason and a retry, not "wird 
   await expect(content.getByText('wird geladen')).toHaveCount(0);
   fail = false;
   await content.getByRole('button', { name: 'Erneut versuchen' }).click();
-  await expect(content.getByText('Immer nachfragen', { exact: true })).toBeVisible();
+  await expect(content.getByText('Zuerst fragen', { exact: true })).toBeVisible();
 });
 
 test('settings: a failing action shows a message and leaks no unhandled rejection (WJ-14)', async ({ page, request }) => {

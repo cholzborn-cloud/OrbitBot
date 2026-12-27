@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 // An error message (card {kind:"error", fix}) is a plain note plus one button that leads to the place that fixes it; the chat's messages are mocked.
-const FIXES = { login: 'Anmelden', model: 'Modell wählen', retry: 'Nochmal versuchen' };
+const FIXES = { login: 'Anmelden', model: 'Modell wählen', retry: 'Erneut versuchen' };
 
 test.beforeAll(async ({ request }) => {
   await request.put('/api/settings', { data: { setupDone: true } });
@@ -127,7 +127,7 @@ for (const scheme of ['light', 'dark']) {
 }
 
 // The server runs again only the newest failed work, and only while the Orbi has nothing to do (retry_failed): the button shows only then.
-test('an older error card loses "Nochmal versuchen", sign-in and model stay, and a working or waiting Orbi offers none', async ({ page }) => {
+test('an older error card loses "Erneut versuchen", sign-in and model stay, and a working or waiting Orbi offers none', async ({ page }) => {
   const [bot] = await (await page.request.get('/api/bots')).json();
   const now = Date.now();
   const line = (id, fix) => ({ id, botId: bot.id, role: 'bot', text: `Das hat nicht geklappt (${id}).`, at: now - 60000 + id, status: 'done', error: true, card: { kind: 'error', fix } });

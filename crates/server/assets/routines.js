@@ -1,5 +1,5 @@
 import { api, botById, copyButton, currentBot, currentGroup, groupById, nav, onServerEvent, onThisMac, paysSelf, stateLoaded, showFailure, store, toast } from './core/app.js';
-import { $, confirmDialog, copyText, curve, dropdownHtml, esc, escAddress, fieldLine, germanError, glideHeight, modal, ms, outsideOrigin, pillTabs, reducedMotion, setBusy, watchRows } from './core/ui.js';
+import { $, confirmDialog, copyText, curve, dropdownHtml, errorBand, esc, escAddress, fieldLine, germanError, glideHeight, loadingLine, modal, ms, outsideOrigin, pillTabs, reducedMotion, setBusy, watchRows } from './core/ui.js';
 import { svg } from './core/icons.js';
 import { switchHtml, switchSaves } from './core/cell-switch.js';
 import { createCheckboxButtonGroup } from './core/checkbox-button-group.js';
@@ -15,9 +15,9 @@ import { checkField, lookedLine, modelField, modelLine, nextField, nextLine } fr
 // Times are device times (CRON_TZ when the device zone differs from the server's).
 const WEEKDAYS_SHORT = lang === 'en' ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] : ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 const WEEKDAYS_EACH = lang === 'en' ? ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] : ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
-const RUN_STATUS = { queued: [t('Wartet', 'Waiting'), 'off'], done: [t('Fertig', 'Done'), 'ok'], error: [t('Hat nicht geklappt', 'Did not work'), 'danger'], stopped: [t('Angehalten', 'Stopped'), 'off'], skipped: [t('Ausgelassen', 'Skipped'), 'off'], quiet: [t('Nichts Neues', 'Nothing new'), 'off'], busy: [t('Ausgelassen: Der letzte Lauf war noch nicht fertig', 'Skipped: the last run had not finished'), 'off'] };
+const RUN_STATUS = { queued: [t('Wartet', 'Waiting'), 'off'], done: [t('Fertig', 'Done'), 'ok'], error: [t('Hat nicht geklappt', 'Did not work'), 'danger'], stopped: [t('Angehalten', 'Stopped'), 'off'], skipped: [t('Übersprungen', 'Skipped'), 'off'], quiet: [t('Nichts Neues', 'Nothing new'), 'off'], busy: [t('Übersprungen: Der letzte Lauf war noch nicht fertig', 'Skipped: the last run had not finished'), 'off'] };
 /** `busy` in a group routine means the group was, in a direct chat the routine's own last run. */
-const runStatus = (status, routine) => (status === 'busy' && routine.groupId ? t('Ausgelassen: Die Gruppe war beschäftigt', 'Skipped: the group was busy') : RUN_STATUS[status]?.[0]);
+const runStatus = (status, routine) => (status === 'busy' && routine.groupId ? t('Übersprungen: Die Gruppe war beschäftigt', 'Skipped: the group was busy') : RUN_STATUS[status]?.[0]);
 const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
 const MONTHS = lang === 'en' ? ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'] : ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
 const lastRun = new Map();
@@ -283,7 +283,7 @@ const targetGroup = routine => { const group = routine?.groupId && groupById(rou
 function onceStatus(routine) {
   const last = lastRun.get(routine.id);
   const status = last && last.at >= routine.lastRunAt && !['manual', 'webhook'].includes(last.trigger) ? last.status : null;
-  if (status === 'skipped' || status === 'busy') return t('Ausgelassen', 'Skipped');
+  if (status === 'skipped' || status === 'busy') return t('Übersprungen', 'Skipped');
   if (status === 'stopped' || status === 'queued' || status === 'error') return RUN_STATUS[status][0];
   return routine.lastRunAt ? t('Erledigt', 'Done') : t('Abgelaufen', 'Expired');
 }
@@ -464,7 +464,7 @@ function openOverview(routineId) {
   if (!overview) {
     const dialog = modal({
       title: t('Alle Routinen', 'All routines'), className: 'wide rt-overview',
-      body: `<div id="rtAll"><p class="rt-empty" role="status">${t('Routinen werden geladen …', 'Loading routines…')}</p></div>`,
+      body: `<div id="rtAll">${loadingLine(t('Routinen werden geladen …', 'Loading routines …'))}</div>`,
       foot: `${paysSelf() ? '' : `<button type="button" class="btn quiet rt-chat" data-limits>${t('Kauflimits', 'Purchase limits')}</button>`}<button type="button" class="btn primary" data-new>${svg('plus', 16)}${t('Neue Routine', 'New routine')}</button>`,
       onClose: () => { overview = null; },
     });
@@ -490,15 +490,21 @@ function changed(change) {
 /** The last 20 runs of one routine, read only. */
 export async function openRunHistory(routine) {
   if (!routine) return;
-  const runs = await api(`routines/${encodeURIComponent(routine.id)}/runs`, 'GET', undefined, true).catch(() => null);
-  const rows = !runs ? `<div class="rt-run-row"><small>${t('Der Verlauf konnte nicht geladen werden.', 'The history could not be loaded.')}</small></div>`
+  const dialog = modal({ title: t(`Verlauf: ${routine.name}`, `History: ${routine.name}`), className: 'medium', body: '<div class="rt-history-list rt-up"></div>', foot: `<button class="btn" type="button" data-close>${t('Schließen', 'Close')}</button>` });
+  const box = dialog.card.querySelector('.rt-history-list');
+  const load = async () => {
+    box.innerHTML = loadingLine();
+    const runs = await api(`routines/${encodeURIComponent(routine.id)}/runs`, 'GET', undefined, true).catch(() => null);
+    box.innerHTML = !runs ? errorBand(t('Der Verlauf konnte nicht geladen werden.', 'The history could not be loaded.'), 'runs-again')
     : runs.length ? runs.map(run => {
       const [, dot] = RUN_STATUS[run.status] || [run.status, 'off'];
       const status = runStatus(run.status, routine) || run.status;
       const at = new Date(run.at);
       return `<div class="rt-run-row"><span class="status-dot ${dot}" aria-hidden="true"></span><span class="rt-run-text">${esc(at.toLocaleDateString(lang === 'en' ? 'en-GB' : 'de-DE', { weekday: 'long', day: 'numeric', month: 'long' }))}, ${clock(at)}${run.note ? `<em>${esc(run.note)}</em>` : ''}</span><small>${esc(status)}</small></div>`;
     }).join('') : `<div class="rt-run-row"><small>${t('Noch nicht gelaufen.', 'Has not run yet.')}</small></div>`;
-  modal({ title: t(`Verlauf: ${routine.name}`, `History: ${routine.name}`), className: 'medium', body: `<div class="rt-history-list rt-up">${rows}</div>`, foot: `<button class="btn" type="button" data-close>${t('Schließen', 'Close')}</button>` });
+  };
+  box.addEventListener('click', event => { if (event.target.closest('[data-action="runs-again"]')) load(); });
+  await load();
 }
 
 /** One text for deleting a routine. */

@@ -50,7 +50,7 @@ const pageIcon = (page, icon) => (page === 'workspace' && !can('speech') ? 'desk
 const HARNESS_COLOR = { claude: '--anbieter-claude-code', codex: '--anbieter-codex', cursor: '--anbieter-cursor', antigravity: '--anbieter-antigravity' };
 const REASONS = { geld: t('Geld ausgeben', 'Spend money'), veroeffentlichen: t('Etwas veröffentlichen', 'Publish something'), nachricht: t('In deinem Namen schreiben', 'Write in your name'), loeschen: t('Etwas endgültig löschen', 'Delete something for good'), geheimnis: t('Ein Passwort aus dem Tresor nutzen', 'Use a password from the vault'), system: t('Konto oder System ändern', 'Change an account or the system'), dauerhaft: t('Etwas dauerhaft ändern', 'Change something permanently'), kalender: t('Deinen Kalender lesen', 'Read your calendar'), privat: t('Private Daten auf dem Mac lesen', 'Read private data on your Mac') };
 const INSTRUCTIONS_MAX = 8000;
-const RESET_TEXT = t('Deine Einstellungen beginnen von vorn.', 'Your settings start over.');
+const RESET_TEXT = t('Alle Einstellungen gehen auf den Anfang zurück. Orbis und Chats bleiben.', 'All settings go back to how they were at the start. Orbis and chats stay.');
 const DEFAULT_ACCENT = '#f5f5f5';
 const locale = lang === 'en' ? 'en-GB' : 'de-DE';
 const number = value => formatNumber(value || 0, { locale });
@@ -554,7 +554,7 @@ function renderGeneral() {
   const checkin = cache.checkin;
   const notify = !!n.enabled && !!(n.direct || n.group || n.routine || n.approval);
   const mac = hasNative()
-    ? (typeof cache.native.macAccess === 'boolean' ? listRow({ title: t('Orbis dürfen diesen Mac nutzen', 'Orbis may use this Mac'), text: t('Aus hält alle Zugriffe an.', 'Off pauses all access.'), end: toggleSwitch('native.macAccess', cache.native.macAccess, t('Orbis dürfen diesen Mac nutzen', 'Orbis may use this Mac')) }) : '')
+    ? (typeof cache.native.macAccess === 'boolean' ? listRow({ title: t('Orbis dürfen diesen Mac nutzen', 'Orbis may use this Mac'), text: t('Ausgeschaltet kommt kein Orbi an deinen Mac.', 'When this is off, no Orbi can reach your Mac.'), end: toggleSwitch('native.macAccess', cache.native.macAccess, t('Orbis dürfen diesen Mac nutzen', 'Orbis may use this Mac')) }) : '')
       + listRow({ title: t('Im Hintergrund weiterarbeiten', 'Keep working in the background'), text: t('Auch bei geschlossenem Fenster.', 'Even when the window is closed.'), end: toggleSwitch('native.backgroundWork', cache.native.backgroundWork, t('Im Hintergrund weiterarbeiten', 'Keep working in the background')) })
       + listRow({ title: t('Beim Anmelden öffnen', 'Open at login'), end: toggleSwitch('native.openAtLogin', cache.native.openAtLogin, t('Beim Anmelden öffnen', 'Open at login')) })
     : '';
@@ -563,7 +563,7 @@ function renderGeneral() {
     + listRow({ title: t('Sprache', 'Language'), end: dropdownHtml({
       id: 'settingsLanguage', className: 'st-choice', label: t('Sprache', 'Language'), search: t('Sprache suchen', 'Search languages'),
       options: [
-        ['system', t('System befolgen', 'Follow system')],
+        ['system', t('Wie das System', 'Same as the system')],
         { value: 'de', label: t('Deutsch', 'German'), search: t('German', 'Deutsch') },
         { value: 'en', label: t('Englisch', 'English'), search: t('English', 'Englisch') },
       ],
@@ -572,10 +572,10 @@ function renderGeneral() {
     + listRow({ title: t('Bewegung reduzieren', 'Reduce motion'), end: toggleSwitch('reduceMotion', currentSettings.reduceMotion === 'on', t('Bewegung reduzieren', 'Reduce motion')) }),
   ), 'look')
     + runSection()
-    + section(t('Melden', 'Notifications'), card(
-      listRow({ title: t('Benachrichtigungen', 'Notifications'), text: t('Wenn ein Orbi fertig ist oder dich braucht, mit Ton.', 'When an Orbi is done or needs you, with sound.'), end: toggleSwitch('notify', notify, t('Benachrichtigungen', 'Notifications')) })
-      + (silenced() ? listRow({ icon: 'alert', title: t('In macOS nicht erlaubt', 'Not allowed in macOS'), text: t('Solange macOS Mitteilungen von OrbitBot nicht erlaubt, kommt keine an.', 'As long as macOS does not allow notifications from OrbitBot, none arrive.'), end: button(t('Erlauben', 'Allow'), 'data-permission="notifications"') }) : '')
-      + listRow({ title: t('Proaktiv', 'Proactive'), text: t('Meldet sich von selbst und räumt nachts das Gedächtnis auf. Kostet etwas Limit.', 'Reaches out on its own and tidies memory at night. Uses a little of your limit.'), end: toggleSwitch('checkin.enabled', checkin?.enabled, t('Proaktiv', 'Proactive'), !checkin) }),
+    + section(t('Benachrichtigungen', 'Notifications'), card(
+      listRow({ title: t('Hinweise von Orbis', 'Alerts from Orbis'), text: t('Wenn ein Orbi fertig ist oder dich braucht, mit Ton.', 'When an Orbi is done or needs you, with sound.'), end: toggleSwitch('notify', notify, t('Benachrichtigungen', 'Notifications')) })
+      + (silenced() ? listRow({ icon: 'alert', title: t('In macOS nicht erlaubt', 'Not allowed in macOS'), text: t('Solange macOS Benachrichtigungen von OrbitBot nicht erlaubt, kommt keine an.', 'As long as macOS does not allow notifications from OrbitBot, none arrive.'), end: button(t('Erlauben', 'Allow'), 'data-permission="notifications"') }) : '')
+      + listRow({ title: t('Proaktiv', 'Proactive'), text: t('Meldet sich von selbst und räumt nachts das Gedächtnis auf. Verbraucht etwas von deinem Limit.', 'Reaches out on its own and tidies memory at night. Uses a little of your limit.'), end: toggleSwitch('checkin.enabled', checkin?.enabled, t('Proaktiv', 'Proactive'), !checkin) }),
     ), 'notifications')
     + section(t('App', 'App'), card(mac + server + versionRow() + updateRows()), 'app')
     + macMovesSection()
@@ -721,9 +721,10 @@ function openMemoryTrash() {
   const load = async () => {
     box.innerHTML = `<p class="st-load" role="status">${loadingRing()}${t('Wird geladen …', 'Loading …')}</p>`;
     try { show(await ask('memory/trash')); }
-    catch (error) { box.innerHTML = `<p class="st-hint-text" role="alert">${esc(germanError(error, t('Die Liste konnte nicht geladen werden.', 'The list could not be loaded.')))}</p>`; }
+    catch (error) { box.innerHTML = errorBand(germanError(error, t('Die Liste konnte nicht geladen werden.', 'The list could not be loaded.')), 'trash-again'); }
   };
   dialog.card.addEventListener('click', async event => {
+    if (event.target.closest('[data-action="trash-again"]')) { load(); return; }
     const forget = event.target.closest('[data-forget]');
     if (forget && !forget.disabled) {
       forget.disabled = true;
@@ -801,7 +802,8 @@ async function openMemory(botId) {
     liven(figure?._orbi);
   } catch (error) {
     if (!dialog.card.isConnected) return;
-    glideHeight(dialog.card, () => { box.innerHTML = `<p class="st-hint-text" role="alert">${esc(germanError(error, t('Das Gedächtnis konnte nicht geladen werden.', 'The memory could not be loaded.')))}</p>`; });
+    glideHeight(dialog.card, () => { box.innerHTML = errorBand(germanError(error, t('Das Gedächtnis konnte nicht geladen werden.', 'The memory could not be loaded.')), 'memory-again'); });
+    box.querySelector('[data-action="memory-again"]').addEventListener('click', () => { dialog.close(); openMemory(botId); });
   }
 }
 
@@ -834,7 +836,7 @@ function openBrainNotes() {
   const head = dialog.card.querySelector('[data-brain-search]');
   let notes = null, more = false, query = '', reads = 0, timer = 0, listScroll = 0;
   const loading = text => { box.innerHTML = `<p class="st-load" role="status">${loadingRing()}${esc(text)}</p>`; };
-  const failed = error => { box.innerHTML = `<p class="st-hint-text" role="alert">${esc(brainError(error))}</p><div><button type="button" class="btn small" data-brain-retry>${t('Erneut versuchen', 'Try again')}</button></div>`; };
+  const failed = error => { box.innerHTML = errorBand(brainError(error), 'brain-again'); };
   const row = (path, sub) => `<button type="button" class="st-row" data-brain-note="${esc(path)}">${svg('fileText', 16)}<span class="st-text"><b>${esc(noteName(path))}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span>${svg('chevr', 16)}</button>`;
   const showList = () => {
     if (!notes.length) { box.innerHTML = `<p class="st-hint-text">${t('In diesem Ordner liegen noch keine Notizen (.md).', 'There are no notes (.md) in this folder yet.')}</p>`; return; }
@@ -891,7 +893,7 @@ function openBrainNotes() {
     const note = event.target.closest('[data-brain-note]');
     if (note) openNote(note.dataset.brainNote);
     else if (event.target.closest('[data-brain-back]')) showNotes();
-    else if (event.target.closest('[data-brain-retry]')) showNotes();
+    else if (event.target.closest('[data-action="brain-again"]')) showNotes();
   });
   dialog.closed.then(() => { clearTimeout(timer); reads++; });
   showNotes();
@@ -1058,7 +1060,7 @@ async function changeServer({ signOut = false } = {}) {
       : [t('Server wechseln?', 'Change server?'), t('Server wechseln', 'Change server')];
   if (!await confirmDialog({ title, text: onThisMac() ? t('Danach wählst du neu, wo OrbitBot läuft. Deine Orbis und Chats bleiben auf diesem Mac.', 'Then you choose again where OrbitBot runs. Your Orbis and chats stay on this Mac.') : t('OrbitBot trennt die App von diesem Server. Deine Orbis und Chats bleiben auf dem Server. Du kannst dich jederzeit wieder verbinden.', 'OrbitBot disconnects the app from this server. Your Orbis and chats stay on the server. You can reconnect at any time.'), confirm, danger: true })) return;
   try { await nativeInvoke('change_server'); }
-  catch (error) { toast(germanError(error, signOut ? t('Das Abmelden hat nicht geklappt. Versuch es nochmal.', 'Signing out did not work. Please try again.') : t('Das Wechseln hat nicht geklappt. Versuch es nochmal.', 'Switching did not work. Please try again.')), true); }
+  catch (error) { toast(germanError(error, signOut ? t('Das Abmelden hat nicht geklappt. Versuch es noch einmal.', 'Signing out did not work. Try again.') : t('Das Wechseln hat nicht geklappt. Versuch es noch einmal.', 'Switching did not work. Try again.')), true); }
 }
 
 /** The version, and the one of the Mac app when that is another: then the older of the two is due for an update. */
@@ -1234,7 +1236,7 @@ function renderUsage() {
     const limit = provider.limit && !provider.limit.error ? ` · ${t('Limit', 'Limit')} ${number(provider.limit.used)} / ${number(provider.limit.total)}${provider.limit.resetAt ? t(`, zurück am ${date(provider.limit.resetAt)}`, `, resets on ${date(provider.limit.resetAt)}`) : ''}` : '';
     return listRow({ lead: harnessLogo(provider.harness), title: harnessName(provider.harness), text: `${tasks(provider.runs)}${provider.runs && provider.costUsd == null ? ` · ${t('meldet keine Kosten', 'reports no costs')}` : ''}${limit}`, end: provider.costUsd == null ? '' : value(money(provider.costUsd), true) });
   }).join('');
-  return renderLimits() + section(t('Überblick', 'Overview'), overview, 'usage')
+  return renderLimits() + section(t('Übersicht', 'Overview'), overview, 'usage')
     + (perOrbi ? section(t('Pro Orbi', 'Per Orbi'), card(perOrbi), 'orbis') : '')
     + section(t('Pro Programm', 'Per program'), card(perProgram || listRow({ title: t('Noch keine Programme', 'No programs yet'), text: t('Melde dich unter „Programme“ bei einem Programm an.', 'Sign in to a program under “Programs”.') })), 'limits');
 }
@@ -1273,7 +1275,7 @@ function renderWorkspace() {
     permission('screen', t('Bildschirmaufnahme', 'Screen recording'), can('liveScreen') ? t('Für Screenshots und Live-Bildschirm.', 'For screenshots and the live screen.') : t('Damit Orbis in deinen Apps sehen, was sie tun.', 'So Orbis can see what they do in your apps.'), 'image')
     + permission('input', t('Bedienungshilfen', 'Accessibility'), t('Damit Orbis klicken und tippen können.', 'So Orbis can click and type.'), 'desktop')
     + (can('speech') || cache.dictation?.supported ? permission('microphone', t('Mikrofon', 'Microphone'), t('Für Diktieren im Chat.', 'For dictation in chat.'), 'mic') : '')
-    + permission('notifications', t('Mitteilungen', 'Notifications'), t('Für Hinweise vom Mac.', 'For Mac notifications.'), 'bell')
+    + permission('notifications', t('Benachrichtigungen', 'Notifications'), t('Für Hinweise vom Mac.', 'For Mac notifications.'), 'bell')
     + fullDisk
     + automation
     + `<button type="button" class="st-row" data-action="open-mac-plugins">${svg('plug', 16)}<span class="st-text"><b>${t('App-Rechte', 'App permissions')}</b><small>${t('Kalender, Kontakte und mehr findest du unter Plugins.', 'Calendar, contacts and more are under Plugins.')}</small></span>${svg('chevr', 16)}</button>`,
@@ -1400,8 +1402,8 @@ function modeSections() {
   const standard = approvalMode(modeWish || currentSettings.approvalMode);
   const line = {
     ask: t('Deine Orbis fragen vor jedem riskanten Schritt.', 'Your Orbis ask before every risky step.'),
-    auto: t('Deine Orbis prüfen selbst und fragen nur, wenn es heikel ist. Geld fragt immer.', 'Your Orbis check for themselves and ask only when it is delicate. Money always asks.'),
-    all: t('Deine Orbis fragen nur bei Geld, deinen Ausnahmen, Logins auf fremden Websites und wenn etwas auf deinem Mac bleibend läuft oder nicht prüfbar ist. Was eine Mail oder ein Webhook anstößt, wird genauer geprüft.', 'Your Orbis ask only about money, your exceptions, logins on other websites, and when something would keep running on your Mac or cannot be checked. What a mail or a webhook starts is checked more closely.'),
+    auto: t('Deine Orbis prüfen selbst und fragen nur, wenn es heikel ist. Bei Geld fragen sie immer.', 'Your Orbis check for themselves and ask only when something is risky. They always ask about money.'),
+    all: t('Deine Orbis fragen nur bei Geld, deinen Ausnahmen, Anmeldungen auf fremden Websites und wenn etwas auf deinem Mac bleibend läuft oder nicht prüfbar ist. Was eine Mail oder ein Webhook anstößt, wird genauer geprüft.', 'Your Orbis ask only about money, your exceptions, logins on other websites, and when something would keep running on your Mac or cannot be checked. What a mail or a webhook starts is checked more closely.'),
   }[standard.id];
   const modes = APPROVAL_MODES.map(mode => [mode.id, mode.label]);
   const all = bots(), mine = all.filter(bot => ownsMode(bot) || ownPicked.has(bot.id)), others = all.filter(bot => !mine.includes(bot));
@@ -1411,7 +1413,7 @@ function modeSections() {
   })).join('');
   const add = others.length ? `<button type="button" class="btn quiet st-add" id="sec-add" data-action="sec-toggle" data-section="add" aria-expanded="${openSections.has('add')}">${svg('plus', 16)} ${t('Orbi mit eigener Regel hinzufügen', 'Add an Orbi with its own rule')}</button>`
     + (openSections.has('add') ? `<div class="st-picks">${others.map(bot => `<button type="button" class="st-pick" data-action="own-add" data-bot="${esc(bot.id)}">${orbOf(bot, 24)}<span>${esc(bot.name)}</span></button>`).join('')}</div>` : '') : '';
-  return section('', listRow({ cls: 'st-mode-row', title: standard.label, text: line, end: choice('approvalMode', modes, standard.id, t('Standard für deine Orbis', 'Default for your Orbis')) }), 'mode')
+  return section('', listRow({ cls: 'st-mode-row', title: t('Standard für deine Orbis', 'Default for your Orbis'), text: line, end: choice('approvalMode', modes, standard.id, t('Standard für deine Orbis', 'Default for your Orbis')) }), 'mode')
     + (all.length ? section(mine.length ? t('Deine Orbis mit eigener Regel', 'Your Orbis with their own rule') : '', rows + add, 'orbis') : '');
 }
 
@@ -1430,7 +1432,7 @@ function renderSecurity() {
     });
   };
   const asks = rules.filter(rule => rule.mode === 'ask'), allows = rules.filter(rule => rule.mode !== 'ask');
-  const switches = EXCEPTIONS.map(([reason, icon, name]) => listRow({ icon, title: name, text: REASON_HINTS[reason], end: toggleSwitch(`except.${reason}`, asks.some(rule => wholeReason(rule, reason)), t(`Immer nachfragen: ${name}`, `Always ask: ${name}`)) })).join('');
+  const switches = EXCEPTIONS.map(([reason, icon, name]) => listRow({ icon, title: name, text: REASON_HINTS[reason], end: toggleSwitch(`except.${reason}`, asks.some(rule => wholeReason(rule, reason)), t(`Zuerst fragen: ${name}`, `Ask first: ${name}`)) })).join('');
   const money = listRow({ icon: 'store', cls: 'st-rule', title: t('Geld ausgeben', 'Spend money'), text: paysSelf() ? t('Du bezahlst jeden Kauf selbst in deinem Browser.', 'You pay for every purchase yourself in your browser.') : t('Nur Routinen mit Kauflimit zahlen selbst.', 'Only routines with a purchase limit pay on their own.'), end: value(t('Immer', 'Always'), true) });
   const label = t('Name der App', 'Name of the app');
   const apps = asks.filter(rule => rule.contains || rule.botId || !EXCEPTIONS.some(([reason]) => reason === rule.reason));
@@ -1447,7 +1449,7 @@ function renderSecurity() {
   const none = t('Keine', 'None');
   const appNames = apps.map(rule => toolApp(rule.contains) || rule.contains || botName(rule.botId)).filter(Boolean);
   const always = listRow({
-    cls: 'st-mode-row', title: t('Immer nachfragen', 'Always ask'), text: asked.join(', '),
+    cls: 'st-mode-row', title: t('Zuerst fragen', 'Ask first'), text: asked.join(', '),
     end: button(t('Ändern', 'Change'), `id="sec-rules" data-action="sec-toggle" data-section="rules" aria-expanded="${openSections.has('rules')}"`, 'small'),
   });
   const limits = paysSelf() && !grants ? '' // no routine can pay where the user pays; a limit from before can still be revoked
@@ -1455,7 +1457,7 @@ function renderSecurity() {
       : unfold('limits', 'wallet', t('Kauflimits für Routinen', 'Routine purchase limits'), cache.grants.length ? number(cache.grants.length) : none)
         + (openSections.has('limits') ? card(grants || listRow({ icon: 'clock', title: t('Keine Kauflimits eingerichtet', 'No purchase limits set') })) : '');
   return standard + section('', always + (openSections.has('rules') ? exceptions : ''), 'rules')
-    + section('', unfold('apps', 'plug', t('Bei diesen Apps immer fragen', 'Always ask for these apps'), appNames.length > 2 ? number(appNames.length) : appNames.join(', ') || none) + (openSections.has('apps') ? appRules : ''), 'apps')
+    + section('', unfold('apps', 'plug', t('Bei diesen Apps zuerst fragen', 'Ask first for these apps'), appNames.length > 2 ? number(appNames.length) : appNames.join(', ') || none) + (openSections.has('apps') ? appRules : ''), 'apps')
     + (allows.length ? section('', unfold('allowed', 'check', t('Immer erlaubt', 'Always allowed'), number(allows.length)) + (openSections.has('allowed') ? card(allows.map(ruleRow).join('')) : ''), 'allowed') : '')
     + (limits ? section('', limits, 'limits') : '');
 }
@@ -1708,7 +1710,7 @@ async function onClick(event) {
     speechBusy = true;
     render();
     try {
-      await ask('speech/install', 'DELETE').catch(speechFailed(t('Das Entfernen hat nicht geklappt. Versuch es gleich nochmal.', 'Removing it did not work. Try again in a moment.')));
+      await ask('speech/install', 'DELETE').catch(speechFailed(t('Das Entfernen hat nicht geklappt. Versuch es gleich noch einmal.', 'Removing it did not work. Try again in a moment.')));
       store.set({ serverState: { ...store.get().serverState, speech: false } });
     } finally {
       speechBusy = false;
@@ -1863,7 +1865,7 @@ async function installSpeech() {
   speechBusy = true;
   render();
   try {
-    const { id } = await ask('speech/install', 'POST', {}).catch(speechFailed(t('Die Installation hat nicht geklappt. Versuch es gleich nochmal.', 'The installation did not work. Try again in a moment.')));
+    const { id } = await ask('speech/install', 'POST', {}).catch(speechFailed(t('Die Installation hat nicht geklappt. Versuch es gleich noch einmal.', 'The installation did not work. Try again in a moment.')));
     let missed = 0;
     for (let attempt = 0; attempt < 240; attempt++) {
       // The server installs on by itself: a short break of the connection (no answer at all) is no failure of it.
@@ -1979,7 +1981,7 @@ const VAULT_KIND_HINTS = {
 };
 /** What a row says for a kind with nothing visible: that a value is kept, never the value. */
 const VAULT_MASKED = { login: t('Passwort ••••••••', 'Password ••••••••'), api_key: t('Schlüssel ••••••••', 'Key ••••••••'), note: t('Notiz ••••••••', 'Note ••••••••') };
-const VAULT_NAME_EXAMPLES = { login: t('Schulportal', 'School portal'), api_key: t('Wetter-Dienst', 'Weather service'), payment_card: t('Meine Kreditkarte', 'My credit card'), note: t('WLAN zu Hause', 'Home Wi-Fi'), address: t('Zuhause', 'Home') };
+const VAULT_NAME_EXAMPLES = { login: t('Schulportal', 'School portal'), api_key: t('Wetterdienst', 'Weather service'), payment_card: t('Meine Kreditkarte', 'My credit card'), note: t('WLAN zu Hause', 'Home Wi-Fi'), address: t('Zuhause', 'Home') };
 /** The kinds whose facts the app may read (`form-values`): the row shows them, the edit form fills them in. */
 const VAULT_VISIBLE = ['address', 'payment_card'];
 /** Facts per entry id: `{ updatedAt, values }`, read again only when the entry changed. */

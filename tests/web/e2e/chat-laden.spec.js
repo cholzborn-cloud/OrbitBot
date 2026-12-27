@@ -21,12 +21,12 @@ test('a slow server shows "loading", not the first-start page, while its Orbis a
   const state = gate();
   await page.route(url => url.pathname === '/api/state', async route => { await state.shut; await route.continue(); });
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('#chatColumn .chat-loading')).toHaveText('Lade Chats …');
+  await expect(page.locator('#chatColumn .chat-loading')).toHaveText('Wird geladen …');
   await page.waitForTimeout(400); // the old page showed the first-start text at once
   await expect(page.getByText('Ersten Orbi anlegen')).toHaveCount(0);
   await expect(page.getByText('Dein Team. Deine Regeln.')).toHaveCount(0);
   await expect(page.locator('#sbEmpty')).toBeHidden();
-  await expect(page.locator('#chatInput')).toHaveAttribute('placeholder', 'Lade Chats …');
+  await expect(page.locator('#chatInput')).toHaveAttribute('placeholder', 'Wird geladen …');
   await page.evaluate(() => document.documentElement.classList.add('ob-clear')); // what shows once the start curtain's 15 s safety timer lifts it
   await page.screenshot({ path: test.info().outputPath('loading-chats.png') });
   state.open();

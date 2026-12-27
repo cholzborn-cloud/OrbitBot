@@ -122,9 +122,9 @@ test('history reaches every card, including skipped one-offs, mailbox and price 
   await page.route(`**${list()}`, route => route.fulfill({ json: items }));
   await page.route('**/api/routines/*/runs', route => route.fulfill({ json: [{ at, status: route.request().url().includes('/once/') ? 'skipped' : 'stopped' }] }));
   await open(page);
-  await expect(row(page, 'once').locator('.rt-pause')).toHaveText('Ausgelassen');
+  await expect(row(page, 'once').locator('.rt-pause')).toHaveText('Übersprungen');
   await edit(page, 'once');
-  await expect(page.locator('#rtSentence')).toContainText('Ausgelassen');
+  await expect(page.locator('#rtSentence')).toContainText('Übersprungen');
   await page.keyboard.press('Escape');
   await expect(page.locator('.rt-form')).toHaveCount(0); // the closed form fades out as an inert copy first (fadeOut, 150 ms)
   for (const [id, trigger] of [['mail', 'Bei neuer Mail'], ['price', 'Beobachtet alle 6 Stunden']]) {
