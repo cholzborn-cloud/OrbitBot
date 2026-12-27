@@ -85,15 +85,20 @@ test('when the app refuses, the page says why and the button stays', async ({ pa
   await expect(page.locator('#sbUpdate')).toBeVisible();
 });
 
-test('a ring shows how far the download is; it is no button to press', async ({ page }) => {
+test('a ring shows how far the download is, and pressing it opens the card with the progress', async ({ page }) => {
   await start(page, { state: 'downloading', version: '0.5.99', percent: 45 });
   const ring = page.locator('#sbUpdate');
   await expect(ring).toHaveAttribute('title', 'Update wird heruntergeladen … 45 %');
   await shot(page, 'update-laedt');
-  await ring.click({ force: true }); // it says aria-disabled
-  await expect(page.getByRole('alertdialog')).toHaveCount(0);
-  await page.evaluate(() => { window.update = { state: 'preparing', version: '0.5.99' }; });
-  await expect(ring).toHaveAttribute('title', 'Update wird vorbereitet …');
+  await ring.click();
+  const card = page.getByRole('alertdialog', { name: 'Neue Version wird geladen' });
+  await expect(card).toContainText('45 %');
+  await motionDone(page);
+  await shot(page, 'update-karte-laedt');
+  await page.evaluate(status => { window.update = status; }, ready);
+  // The same card turns into the question once the version is there.
+  await expect(page.getByRole('alertdialog', { name: 'Update bereit' })).toBeVisible();
+  await expect(page.locator('.update-card')).toHaveCount(1);
 });
 
 test('the profile menu names the new version and opens the question', async ({ page }) => {

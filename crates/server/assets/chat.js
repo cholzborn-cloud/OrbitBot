@@ -249,11 +249,10 @@ function build() {
     event.preventDefault();
     showContextMenu(cur.type, cur.chat.id, { anchor: $('#chatMore') });
   });
-  // The bar itself ignores the pointer (the feed scrolls under it), so test the position instead.
+  // Only the pill itself has the menu; a right-click on the free room around it does nothing.
   document.addEventListener('contextmenu', event => {
-    const cur = current(), box = top.getBoundingClientRect();
-    if (!cur || event.clientY < box.top || event.clientY > box.bottom || event.clientX < box.left || event.clientX > box.right) return;
-    if (event.target.closest('button:not(#pill), input, textarea, a, .pop, .modal, .dialog')) return;
+    const cur = current();
+    if (!cur || !event.target.closest?.('#pill')) return;
     event.preventDefault(); event.stopPropagation();
     showContextMenu(cur.type, cur.chat.id, { x: event.clientX, y: event.clientY });
   }, true);

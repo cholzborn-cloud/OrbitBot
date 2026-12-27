@@ -94,7 +94,7 @@ iframe[data-under-popover="true"] { visibility: hidden; } /* core/popover.js: th
 .popover :is(.menu, .list-box, .menu-section, .list-box-section) { gap: var(--menu-row-gap); }
 .popover > .menu, .popover > .list-box, .chat-message-menu > .menu { padding: var(--menu-padding); }
 .menu-section, .list-box-section { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
-.menu-section__header, .list-box-section__header { padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 2) var(--spacing); color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: var(--font-weight-medium); }
+.menu-section__header, .list-box-section__header { padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3) var(--spacing); color: var(--muted); font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: var(--font-weight-medium); }
 .menu-item, .list-box-item {
   position: relative; display: flex; align-items: center; justify-content: flex-start; gap: var(--menu-icon-gap); width: 100%;
   min-height: var(--menu-row-height); padding: var(--menu-row-padding); border-radius: var(--menu-row-radius);
@@ -118,14 +118,14 @@ iframe[data-under-popover="true"] { visibility: hidden; } /* core/popover.js: th
 /* Selection indicator: a check at the end of list box rows, at the start of menu rows (selectionMode). */
 .menu-item__indicator, .list-box-item__indicator { display: grid; place-items: center; width: 16px; height: 16px; flex-shrink: 0; color: var(--default-foreground); }
 .menu-item__indicator { color: var(--muted); }
-.list-box-item:has(.list-box-item__indicator) { padding-inline-end: calc(var(--spacing) * 7); }
-.list-box-item__indicator { position: absolute; inset-inline-end: calc(var(--spacing) * 2); top: 50%; translate: 0 -50%; }
-.menu-item__indicator svg, .list-box-item__indicator svg { width: 10px; height: 10px; stroke-width: 2.5; stroke-dasharray: 22; stroke-dashoffset: 22; opacity: 0; transition: stroke-dashoffset .25s linear, opacity .1s linear; }
+.list-box-item:has(.list-box-item__indicator) { padding-inline-end: calc(var(--spacing) * 13); } /* the word keeps its distance to the check */
+.list-box-item__indicator { color: var(--accent-app); position: absolute; inset-inline-end: calc(var(--spacing) * 3); top: 50%; translate: 0 -50%; }
+.menu-item__indicator svg, .list-box-item__indicator svg { width: 12px; height: 12px; stroke-width: 2.5; stroke-dasharray: 22; stroke-dashoffset: 22; opacity: 0; transition: stroke-dashoffset .25s linear, opacity .1s linear; }
 .menu-item[data-selected="true"] .menu-item__indicator svg, .menu-item[aria-checked="true"] .menu-item__indicator svg,
 .list-box-item[data-selected="true"] .list-box-item__indicator svg, .list-box-item[aria-selected="true"] .list-box-item__indicator svg { stroke-dashoffset: 0; opacity: 1; }
 .menu-item__indicator--submenu { margin-inline-start: auto; color: var(--muted); }
 .menu-item__indicator--submenu svg { width: 12px; height: 12px; stroke-dasharray: none; stroke-dashoffset: 0; }
-.popover :is(.menu, .list-box) > :is(.separator, [data-slot="separator"]) { width: auto; margin: var(--spacing) var(--abstand-8); background: var(--menu-divider); }
+.popover :is(.menu, .list-box) > :is(.separator, [data-slot="separator"]) { height: 0; margin: var(--spacing) 0; background: none; } /* no lines in a list */
 /* The chosen row reads a little stronger, as in the model picker. */
 .popover :is(.menu-item[aria-checked="true"], .list-box-item[data-selected="true"]) [data-slot="label"] { font-weight: var(--font-weight-medium); }
 /* A finger needs more room than a pointer. */

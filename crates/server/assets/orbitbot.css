@@ -464,7 +464,7 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
   background: var(--overlay); border-radius: var(--menu-radius);
   box-shadow: var(--overlay-shadow); color: var(--overlay-foreground);
 }
-.pop.compact { width: max-content; min-width: 152px; max-width: min(260px, calc(100dvw - 16px)); } /* Profile, Orbi and chat menus */
+.pop.compact { width: max-content; min-width: 208px; max-width: min(320px, calc(100dvw - 16px)); } /* Profile, Orbi and chat menus */
 .pop.open { display: block; transform-origin: var(--pop-origin, top); animation: heroui-overlay-enter-90 calc(150ms * var(--orbit-tempo)) var(--ease-smooth) both; } /* the one pop entrance (motion.css); the exit is fadeOut() */
 .pop button + button { margin-top: var(--menu-row-gap); }
 .pop button {
@@ -480,8 +480,8 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
 .pop button > span { color: var(--text-sekundaer); }
 .pop.compact > button { white-space: normal; overflow-wrap: anywhere; }
 .pop button:disabled { opacity: var(--deckkraft-deaktiviert); }
-.pop small { margin-left: auto; padding-left: 10px; color: var(--text-sekundaer); font: var(--t-mini); }
-.pop hr { height: var(--border-width); margin: var(--spacing) var(--abstand-8); border: 0; background: var(--menu-divider); }
+.pop small { margin-left: auto; padding-left: var(--abstand-24); color: var(--text-sekundaer); font: var(--t-mini); }
+.pop hr { height: 0; margin: var(--spacing) 0; border: 0; } /* no lines in a menu: only room */
 
 /* ---------------------------------------------------------------- disclosure
    ONE look for every fold (this <details>, the pay card's pickers, flight details, the handoff line): the label, then a
@@ -512,29 +512,42 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
 }
 .modal.open { display: grid; animation: orbit-fade-in var(--orbit-dur-slow) var(--orbit-ease-out) both; }
 .dialog {
-  position: relative; display: flex; flex-direction: column; gap: 18px;
-  width: min(400px, 94vw); max-height: 96dvh; padding: 24px; overflow-y: auto; scroll-padding-block: 60px 72px; /* the sticky title row and buttons */
-  background: var(--flaeche-erhoeht); border-radius: var(--radius-dialog);
+  --dialog-pad: 28px; --dialog-radius: calc(var(--radius-dialog) + 4px);
+  position: relative; display: flex; flex-direction: column; gap: 20px;
+  width: min(400px, 94vw); max-height: 96dvh; padding: var(--dialog-pad); overflow-y: auto; scroll-padding-block: 68px 76px; /* the sticky title row and buttons */
+  background: var(--flaeche-erhoeht); border-radius: var(--dialog-radius);
   box-shadow: var(--schatten-dialog); color: var(--text-primaer);
 }
 /* The dialog scrolls, so its 1 px outline is a real outline (it stays put); an ::after would scroll with the content. The card also takes focus
    when it has nothing better (core/ui.js startFocus): same outline then. */
 .dialog, .dialog:focus, .dialog:focus-visible { outline: 1px solid var(--dialog-line); outline-offset: 0; } /* outside the card: the sticky header and foot cannot cover it */
-.modal.open > .dialog { animation: orbit-scale var(--orbit-dur-slow) var(--orbit-ease-spring) both; transform-origin: center; }
+.modal.open > .dialog { animation: dialog-in var(--orbit-dur-leiste) var(--orbit-ease-spring) both; transform-origin: center; }
+/* The card settles into place and its parts follow one after the other, quickly: title, content, buttons. */
+.modal.open > .dialog:not(.free, .blk-dialog) > :not(.dialog-header) { animation: dialog-part var(--orbit-dur-leiste) var(--orbit-ease-out) backwards; animation-delay: calc(40ms * var(--orbit-tempo)); }
+.modal.open > .dialog:not(.free, .blk-dialog) > :nth-child(3) { animation-delay: calc(70ms * var(--orbit-tempo)); }
+.modal.open > .dialog:not(.free, .blk-dialog) > :nth-child(n + 4) { animation-delay: calc(100ms * var(--orbit-tempo)); }
+@keyframes dialog-in { from { transform: translateY(10px) scale(.95); } to { transform: none; } }
+@keyframes dialog-part { from { opacity: 0; translate: 0 6px; } }
+:root[data-motion="reduce"] .modal.open > .dialog, :root[data-motion="reduce"] .modal.open > .dialog > * { animation: none !important; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .modal.open > .dialog, :root:not([data-motion="allow"]) .modal.open > .dialog > * { animation: none !important; } }
+.dialog.blk-dialog { --dialog-pad: 24px; --dialog-radius: var(--radius-dialog); } /* the own windows of the chat cards keep their measures */
 .dialog.medium { width: min(520px, 94vw); }
 .dialog.wide { width: min(760px, 94vw); }
-.dialog.free { width: auto; max-width: none; max-height: none; overflow: visible; }
+.dialog.free { --dialog-pad: 24px; width: auto; max-width: none; max-height: none; overflow: visible; }
 .dialog.free .dialog-header { margin: 0; padding: 0; position: static; } .dialog.free .dialog-footer { margin: 0; padding: 0; position: static; }
 /* A tall dialog scrolls its middle only: the header and the buttons stay (sticky, over the card's padding). */
 .dialog > :is(.dialog-header, .dialog-footer) { flex: none; } /* in a tall dialog the middle gives way, never the title row */
-.dialog .dialog-header { display: flex; align-items: center; gap: 8px; min-height: 28px; position: sticky; top: -24px; z-index: 2; margin: -24px -24px 0; padding: 20px 24px 4px; border-radius: var(--radius-dialog) var(--radius-dialog) 0 0; background: var(--flaeche-erhoeht); }
+.dialog .dialog-header { display: flex; align-items: center; gap: 10px; min-height: 32px; position: sticky; top: calc(-1 * var(--dialog-pad)); z-index: 2; margin: calc(-1 * var(--dialog-pad)) calc(-1 * var(--dialog-pad)) 0; padding: 22px var(--dialog-pad) 6px; border-radius: var(--dialog-radius) var(--dialog-radius) 0 0; background: var(--flaeche-erhoeht); }
+/* A soft glow of the app colour under the title: every dialog looks like it belongs to the app. */
+.dialog:not(.free, .blk-dialog) > .dialog-header { background: linear-gradient(to bottom, color-mix(in oklab, var(--accent-app) 9%, var(--flaeche-erhoeht)), var(--flaeche-erhoeht)); }
 .dialog-header > .close {
   width: var(--abstand-32); height: var(--abstand-32);
-  margin: calc(-1 * var(--menu-row-gap)) 0;
+  margin: calc(-1 * var(--menu-row-gap)) -4px calc(-1 * var(--menu-row-gap)) 0;
   background: var(--default-soft); color: var(--foreground);
 }
-@media (hover: hover) { .dialog-header > .close:hover { background: var(--default); } } /* the disc is taller than the title line: it must not push it */
-.dialog h2 { flex: 1; min-width: 0; font: var(--t-titel); letter-spacing: var(--ls); }
+.dialog-header > .close > svg { transition: rotate var(--orbit-dur-slow) var(--orbit-ease-out); }
+@media (hover: hover) { .dialog-header > .close:hover { background: var(--default); } .dialog-header > .close:hover > svg { rotate: 90deg; } } /* the disc is taller than the title line: it must not push it */
+.dialog h2 { flex: 1; min-width: 0; font: var(--t-titel); font-size: var(--text-xl); letter-spacing: -.01em; }
 .dialog > p { font: var(--t-chat); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 /* A name in the text ("Die Gruppe … wird entfernt") can be one long word up to the field limit: it breaks inside the card instead of running past it. */
 .dialog > :is(p, small) { overflow-wrap: anywhere; }
@@ -542,7 +555,7 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
 .dialog > p.dialog-error { font: var(--t-klein); color: var(--status-gefahr-text); }
 .dialog > p.dialog-hint { font: var(--t-klein); color: var(--text-sekundaer); }
 .dialog > p:empty { display: none; }
-.dialog .dialog-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; position: sticky; bottom: -24px; z-index: 2; margin: 0 -24px -24px; padding: 8px 24px 20px; border-radius: 0 0 var(--radius-dialog) var(--radius-dialog); background: var(--flaeche-erhoeht); }
+.dialog .dialog-footer { display: flex; align-items: center; justify-content: flex-end; gap: 10px; position: sticky; bottom: calc(-1 * var(--dialog-pad)); z-index: 2; margin: 0 calc(-1 * var(--dialog-pad)) calc(-1 * var(--dialog-pad)); padding: 8px var(--dialog-pad) 24px; border-radius: 0 0 var(--dialog-radius) var(--dialog-radius); background: var(--flaeche-erhoeht); }
 @media (max-width: 520px) {
   .dialog:not(.free) { padding: var(--abstand-16); gap: var(--abstand-16); }
   .dialog:not(.free) > :is(.dialog-header, .dialog-footer) {
@@ -687,3 +700,50 @@ html[data-motion="reduce"] .loading-bar.indeterminate i { animation: none !impor
    (so a question like "Koordinator an … übertragen?" stays whole) and only then ends in "…"; the full text is its tooltip. */
 .dialog h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .dialog .dialog-header > .x { flex: none; }
+
+/* ---------------------------------------------------------------- what's new: an Orbi stage, one highlight, a calm list */
+.dialog.wn-new.wide { max-width: min(560px, 94vw); max-height: min(92dvh, 820px); }
+.dialog.wn-new > .dialog-header { border-bottom: 1px solid transparent; background-clip: padding-box; transition: border-color var(--orbit-dur) var(--orbit-ease); }
+.dialog.wn-new.scrolled > .dialog-header { border-color: var(--linie-fein); }
+.wn-hero { display: flex; align-items: flex-end; justify-content: center; gap: 14px; min-height: 76px; flex: none; }
+.wn-hero .orbi { animation: wn-pop calc(420ms * var(--orbit-tempo)) var(--orbit-ease-spring) backwards; }
+.wn-hero .orbi:nth-child(2) { animation-delay: 50ms; } .wn-hero .orbi:nth-child(3) { animation-delay: 100ms; }
+.wn-hero .orbi:nth-child(4) { animation-delay: 150ms; } .wn-hero .orbi:nth-child(5) { animation-delay: 200ms; }
+@keyframes wn-pop { from { opacity: 0; transform: translateY(12px) scale(.9); } }
+.dialog.wn-new > .wn-date { margin: -12px 0 0; text-align: center; color: var(--muted); font: var(--t-klein); flex: none; }
+.dialog.wn-new .wn-list { display: flex; flex-direction: column; gap: 18px; flex: none; }
+.dialog.wn-new .wn-list > li { display: flex; align-items: flex-start; gap: 14px; padding: 0 16px; }
+.dialog.wn-new .wn-list b { font: var(--t-text-betont); }
+.dialog.wn-new .wn-list small { line-height: 1.45; }
+.dialog.wn-new .wn-list .wn-sign { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--default-soft); }
+.dialog.wn-new .wn-sign > svg { margin: 0; color: var(--text-primaer); }
+.dialog.wn-new .wn-list > li.wn-lead { gap: 16px; padding: 18px 16px; border-radius: 20px; background: color-mix(in oklab, var(--accent-app) 9%, var(--flaeche-erhoeht)); }
+.dialog.wn-new .wn-lead b { font-size: var(--text-base); }
+.dialog.wn-new .wn-lead .wn-sign { width: 44px; height: 44px; background: var(--accent-app); }
+.dialog.wn-new .wn-lead .wn-sign > svg { color: var(--white); }
+.dialog.wn-new > .dialog-footer > .btn { flex: 1; }
+:root[data-motion="reduce"] .wn-hero .orbi { animation: none; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .wn-hero .orbi { animation: none; } }
+
+/* ---------------------------------------------------------------- the update card (core/app-update.js): anchored over its button,
+   it grows out of it. The layer does not dim; its shadow is a filter there, which follows the clipped shape. */
+.modal.up-layer { display: block; padding: 0; background: transparent; filter: drop-shadow(0 12px 28px color-mix(in oklab, var(--black) 26%, transparent)) drop-shadow(0 2px 6px color-mix(in oklab, var(--black) 16%, transparent)); }
+.modal.open.up-layer { animation: none; }
+.modal.up-layer > .dialog.update-card {
+  --dialog-pad: 20px; --dialog-radius: 24px; position: absolute; width: min(344px, calc(100vw - 16px)); max-height: calc(100dvh - 24px); gap: 14px;
+  box-shadow: none; outline: 1px solid var(--dialog-line);
+}
+.modal.up-layer > .dialog.update-card, .modal.up-layer > .dialog.update-card > * { animation: none; }
+.dialog.update-card > .dialog-header { background: none; }
+.up-content { display: flex; flex-direction: column; gap: 14px; }
+.up-content > p, .up-head p { font: var(--t-klein); line-height: 1.45; color: var(--text-sekundaer); overflow-wrap: anywhere; margin: 0; }
+.up-head { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
+.up-head > .orbi { flex: none; }
+.up-progress { display: flex; flex-direction: column; gap: 8px; }
+.up-progress .loading-bar { height: 6px; }
+.up-progress .loading-bar i { background: var(--accent-app); }
+.up-progress p { color: var(--muted); font: var(--t-klein); font-variant-numeric: tabular-nums; margin: 0; }
+.up-content .wn-list { gap: 8px; max-height: 190px; overflow-y: auto; }
+.up-content .wn-list small { font: var(--t-mini); color: var(--muted); }
+.dialog.update-card > .dialog-footer > .btn { flex: 1; }
+.side .sb-update:not(.ready) { cursor: pointer; }

@@ -25,7 +25,7 @@
 .inline-select__indicator[data-open="true"] { rotate: 0deg; }
 
 .popover.inline-select__popover {
-  min-width: calc(var(--spacing) * 48);
+  min-width: var(--menu-width);
   scroll-padding-block: var(--spacing); outline: none;
 }
 /* The shared check hides by dash offset; its round cap still leaves a dot, so unselected rows hide it. */

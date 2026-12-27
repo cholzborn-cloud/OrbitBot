@@ -2,7 +2,7 @@
 // reorder, "Neu" menu, plugins and profile. Full width or mini (88 px).
 import { api, botById, hasNative, nav, onServerEvent, saveSettings, selectChat, stateIsLoaded, store, toast } from './core/app.js';
 import { isArchivedIn, useNewestMessage, withArchive } from './core/archive.js';
-import { $, closePops, measure, flyTo, avatar, reducedMotion, ms, curve } from './core/ui.js';
+import { $, closePops, confirmDialog, esc, measure, modal, flyTo, avatar, reducedMotion, ms, curve } from './core/ui.js';
 import { svg } from './core/icons.js';
 import { serverText, t } from './core/i18n.js';
 import { plainPreview } from './core/markdown.js';
@@ -18,7 +18,7 @@ export const MOD = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAg
 const HIDDEN_ROLES = new Set(['wake', 'event', 'group', 'checkin', 'status']);
 
 const last = new Map(), roles = new Map(), previews = new Map(), groupUnread = new Set(), needs = new Set(), asks = new Map(), loaded = new Set();
-const rows = new Map(), tiles = new Map();
+const rows = new Map(), tiles = new Map(), headers = new Map();
 // Live events per chat key: a last-messages read that an event overtook is older than what the sidebar already knows.
 const touched = new Map();
 const touch = key => touched.set(key, (touched.get(key) || 0) + 1);
@@ -70,14 +70,128 @@ function entries() {
     .map(item => item.entry);
   const list = byActivity(shown.filter(entry => !pinned.includes(entry)));
   const archived = byActivity(all.filter(archivedNow));
-  return { main, pinned, list, all, archived };
+  // The person's own categories take their Orbis out of the list; what is in none stays below them.
+  const sections = categories().map(category => ({ category, items: list.filter(entry => entry.bot && category.botIds.includes(entry.id)) }));
+  const rest = list.filter(entry => !sections.some(section => section.items.includes(entry)));
+  return { main, pinned, list, all, archived, sections, rest };
 }
 useNewestMessage(key => { const entry = entries().all.find(item => item.key === key); return entry ? lastAt(entry) : 0; });
 
 /** Chats in the order the sidebar shows them (pins first, then by latest activity); ⌘1 … ⌘9 follow it. */
 export function chatOrder() {
-  const { pinned, list } = entries();
-  return [...pinned, ...list].map(entry => ({ type: entry.type, id: entry.id }));
+  const { pinned, sections, rest } = entries();
+  const open = sections.filter(section => !section.category.collapsed).flatMap(section => section.items);
+  return [...pinned, ...open, ...rest].map(entry => ({ type: entry.type, id: entry.id }));
+}
+
+/* ---- categories (settings `orbiCategories`): own groups of Orbis in the sidebar ---- */
+const categories = () => store.get().categories || [];
+const categoryOf = botId => categories().find(category => category.botIds.includes(botId)) || null;
+const newId = () => `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+
+/** Shows the new list at once and saves it; a save the server refuses puts the old one back. `pins` rides along when
+ *  an Orbi that was pinned moves into a category. */
+async function saveCategories(next, pins) {
+  const before = store.get().categories, beforePins = store.get().pins;
+  store.set(pins === undefined ? { categories: next } : { categories: next, pins });
+  try { await saveSettings(pins === undefined ? { orbiCategories: next } : { orbiCategories: next, pins }); }
+  catch {
+    if (store.get().categories === next) store.set({ categories: before });
+    if (pins !== undefined && store.get().pins === pins) store.set({ pins: beforePins });
+  }
+}
+
+/** Puts an Orbi into a category ('' or null: none). A pinned Orbi loses its pin, else nothing would be seen to move. */
+function assign(botId, id) {
+  const next = categories().map(category => ({ ...category, botIds: [...category.botIds.filter(member => member !== botId), ...(category.id === id ? [botId] : [])] }));
+  const state = store.get(), key = keyOf('bot', botId), main = state.bots.find(bot => bot.primary);
+  const pins = state.pins ?? (main ? [keyOf('bot', main.id)] : []);
+  if (JSON.stringify(next) === JSON.stringify(categories()) && !(id && pins.includes(key))) return;
+  saveCategories(next, id && pins.includes(key) ? pins.filter(item => item !== key) : undefined);
+}
+
+/** Moves a category to the place `to` in the list. */
+function moveCategory(id, to) {
+  const list = [...categories()], from = list.findIndex(category => category.id === id);
+  if (from < 0 || to < 0 || to >= list.length || from === to) return;
+  list.splice(to, 0, ...list.splice(from, 1));
+  saveCategories(list);
+}
+const toggleCategory = id => saveCategories(categories().map(category => category.id === id ? { ...category, collapsed: !category.collapsed } : category));
+
+/** The window for a new or an existing category's name. `botId` goes into the new one. */
+function nameCategory(category = null, botId = null) {
+  const title = category ? t('Kategorie umbenennen', 'Rename category') : t('Neue Kategorie', 'New category');
+  modal({
+    title, form: true,
+    body: `<label class="fld"><span>${esc(t('Name', 'Name'))}</span><input class="field" name="name" maxlength="60" required autocomplete="off" autofocus value="${esc(category?.name || '')}"></label>`,
+    foot: `<button type="button" class="btn quiet" data-close>${esc(t('Abbrechen', 'Cancel'))}</button><button type="submit" class="btn primary">${esc(category ? t('Speichern', 'Save') : t('Anlegen', 'Create'))}</button>`,
+    onOpen: (layer, ctl) => {
+      layer.addEventListener('submit', event => {
+        event.preventDefault();
+        const name = layer.querySelector('[name="name"]').value.trim();
+        if (!name) return;
+        ctl.close(true);
+        if (category) saveCategories(categories().map(item => item.id === category.id ? { ...item, name } : item));
+        else {
+          const made = { id: newId(), name, collapsed: false, botIds: [] };
+          store.set({ categories: [...categories(), made] });
+          if (botId) assign(botId, made.id); else saveCategories(categories());
+        }
+      });
+    },
+  });
+}
+
+async function deleteCategory(category) {
+  const yes = await confirmDialog({
+    title: t('Kategorie löschen?', 'Delete category?'),
+    text: t(`„${category.name}“ verschwindet. Die Orbis darin bleiben.`, `“${category.name}” goes away. The Orbis in it stay.`),
+    confirm: t('Löschen', 'Delete'), cancel: t('Abbrechen', 'Cancel'), danger: true,
+  });
+  if (yes) saveCategories(categories().filter(item => item.id !== category.id));
+}
+
+/** The menu of a category's heading (right-click, long press or the menu key). */
+function categoryMenu(id, position) {
+  const index = categories().findIndex(category => category.id === id), category = categories()[index];
+  if (!category) return;
+  closePops();
+  openContextMenu(position, {
+    label: t(`Menü für ${category.name}`, `Menu for ${category.name}`),
+    placement: 'bottom start', offset: position instanceof Element ? 8 : 2,
+    items: [
+      { id: 'rename', icon: 'pen', label: t('Umbenennen', 'Rename') },
+      { id: 'up', icon: 'upCircle', label: t('Nach oben', 'Move up'), disabled: index === 0 },
+      { id: 'down', icon: 'chevd', label: t('Nach unten', 'Move down'), disabled: index === categories().length - 1 },
+      { type: 'separator' },
+      { id: 'delete', icon: 'trash', label: t('Kategorie löschen', 'Delete category'), danger: true },
+    ],
+    onAction: action => {
+      if (action === 'rename') nameCategory(category);
+      else if (action === 'delete') deleteCategory(category);
+      else moveCategory(id, index + (action === 'up' ? -1 : 1));
+    },
+  });
+}
+
+/** The rows an Orbi's own menu gets in the sidebar. */
+function categoryItems(botId) {
+  const current = categoryOf(botId);
+  return [{
+    id: 'category', icon: 'bookmark', label: t('In Kategorie', 'Category'),
+    items: [
+      ...categories().map(category => ({ id: `cat:${category.id}`, label: category.name, icon: category === current ? 'check' : '<svg viewBox="0 0 16 16" aria-hidden="true"></svg>' })),
+      ...(categories().length ? [{ type: 'separator' }] : []),
+      { id: 'cat-new', icon: 'plus', label: t('Neue Kategorie …', 'New category …') },
+      ...(current ? [{ id: 'cat-out', icon: 'undo', label: t('Aus der Kategorie nehmen', 'Remove from category') }] : []),
+    ],
+  }];
+}
+function categoryAction(botId, action) {
+  if (action === 'cat-new') nameCategory(null, botId);
+  else if (action === 'cat-out') assign(botId, '');
+  else assign(botId, action.slice(4));
 }
 
 function preview(entry) {
@@ -153,7 +267,8 @@ function element(map, entry, build) {
     el.addEventListener('contextmenu', event => {
       event.preventDefault();
       const fromKeyboard = !event.clientX && !event.clientY;
-      showContextMenu(entry.type, entry.id, fromKeyboard ? { anchor: el } : { x: event.clientX, y: event.clientY });
+      showContextMenu(entry.type, entry.id, fromKeyboard ? { anchor: el } : { x: event.clientX, y: event.clientY },
+        entry.type === 'bot' ? { items: categoryItems(entry.id), onAction: action => categoryAction(entry.id, action) } : null);
     });
     el.dataset.followHost = ''; // its figures look at the pointer while it is over this tile or row (core/orbi.js)
     map.set(entry.key, el);
@@ -226,11 +341,49 @@ function placeSelect(instant) {
   } else slider.style.clipPath = '';
 }
 
+/** The heading of a category (its Orbis' news shows on it while it is collapsed); the id '' is the heading of the rest. */
+function paintHeader(category, items) {
+  let el = headers.get(category.id);
+  if (!el) {
+    el = document.createElement(category.id ? 'button' : 'div');
+    if (category.id) el.type = 'button';
+    el.className = category.id ? 'sb-cat' : 'sb-cat sb-cat-rest';
+    el.dataset.cat = category.id;
+    el.dataset.flip = `cat-${category.id}`;
+    el.innerHTML = `<span class="sb-cat-chev" aria-hidden="true">${category.id ? svg('chevd', 12) : ''}</span><span class="sb-cat-name"></span><span class="sb-cat-short" aria-hidden="true"></span><span class="sb-cat-end"></span>`;
+    if (category.id) {
+      el.addEventListener('click', () => { closePops(); toggleCategory(category.id); });
+      el.addEventListener('contextmenu', event => {
+        event.preventDefault();
+        categoryMenu(category.id, !event.clientX && !event.clientY ? el : { x: event.clientX, y: event.clientY });
+      });
+      el.addEventListener('keydown', event => {
+        if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+          event.preventDefault();
+          moveCategory(category.id, categories().findIndex(item => item.id === category.id) + (event.key === 'ArrowUp' ? -1 : 1));
+        }
+      });
+    }
+    headers.set(category.id, el);
+  }
+  el.querySelector('.sb-cat-name').textContent = category.name;
+  el.querySelector('.sb-cat-short').textContent = category.name.slice(0, 2);
+  el.title = category.name;
+  const hidden = category.collapsed ? items : [];
+  const waiting = hidden.some(entry => dot(entry) === 'needs-you');
+  const count = hidden.reduce((sum, entry) => sum + (dot(entry) === 'done' ? unreadCount(entry) : 0), 0);
+  const end = waiting ? `<span class="sb-dot" data-dot="needs-you" role="img" aria-label="${t('Braucht dich', 'Needs you')}"></span>`
+    : count ? `<span class="sb-dot count" data-dot="done" role="img" aria-label="${esc(unreadLabel(count))}">${badgeText(count) || ''}</span>` : '';
+  el.querySelector('.sb-cat-end').innerHTML = end;
+  if (category.id) el.setAttribute('aria-expanded', String(!category.collapsed));
+  return el;
+}
+
 function render() {
   const side = $('#sidebar');
   if (!side?.querySelector('#sbList')) return;
   const mini = document.body.classList.contains('mini');
-  const { pinned, list, archived } = entries();
+  const { pinned, archived, sections, rest } = entries();
   const before = measure(side);
 
   const pinBox = $('#sbPins');
@@ -251,22 +404,38 @@ function render() {
   });
 
   const listBox = $('#sbList');
-  const listKeys = new Set(list.map(entry => entry.key));
+  // The list in the order it is seen: each category's heading with its Orbis (none while collapsed), then the rest.
+  const shownRows = [], nodes = [];
+  for (const { category, items } of sections) {
+    nodes.push({ header: category, items });
+    if (!category.collapsed) for (const entry of items) { nodes.push({ entry, cat: category.id }); shownRows.push(entry); }
+  }
+  if (sections.length && rest.length) nodes.push({ header: { id: '', name: t('Weitere', 'Others') }, items: rest });
+  for (const entry of rest) { nodes.push({ entry, cat: '' }); shownRows.push(entry); }
+  const listKeys = new Set(shownRows.map(entry => entry.key));
   for (const [key, el] of rows) if (!listKeys.has(key)) { el.remove(); rows.delete(key); }
-  list.forEach((entry, index) => {
-    const el = element(rows, entry, '<span class="sb-fig"></span><span class="sb-txt" data-flip-text><b></b><small></small></span><span class="sb-end"></span>');
-    el.className = 'sb-row';
-    el.dataset.flip = `row-${entry.key}`;
-    el.title = entry.name;
-    const current = isCurrent(entry.key);
-    if (current) el.setAttribute('aria-current', 'true'); else el.removeAttribute('aria-current');
-    el.classList.toggle('live', !!entry.bot?.working && !entry.bot.paused);
-    el.querySelector('b').textContent = entry.name;
-    el.querySelector('small').textContent = preview(entry);
-    const value = paintFigure(el, entry, 36, mini);
-    // A button named by its own text: name, state and preview (the label used to hide the last two).
-    el.setAttribute('aria-label', [entry.name, value && dotLabel(value, entry), el.querySelector('small').textContent].filter(Boolean).join(', '));
-    el.querySelector('.sb-end').innerHTML = mini ? '' : dotMarkup(value, false, entry);
+  const headerKeys = new Set(nodes.filter(node => node.header).map(node => node.header.id));
+  for (const [id, el] of headers) if (!headerKeys.has(id)) { el.remove(); headers.delete(id); }
+  nodes.forEach((node, index) => {
+    let el;
+    if (node.header) el = paintHeader(node.header, node.items);
+    else {
+      const { entry } = node;
+      el = element(rows, entry, '<span class="sb-fig"></span><span class="sb-txt" data-flip-text><b></b><small></small></span><span class="sb-end"></span>');
+      el.className = 'sb-row';
+      el.dataset.flip = `row-${entry.key}`;
+      el.dataset.cat = node.cat;
+      el.title = entry.name;
+      const current = isCurrent(entry.key);
+      if (current) el.setAttribute('aria-current', 'true'); else el.removeAttribute('aria-current');
+      el.classList.toggle('live', !!entry.bot?.working && !entry.bot.paused);
+      el.querySelector('b').textContent = entry.name;
+      el.querySelector('small').textContent = preview(entry);
+      const value = paintFigure(el, entry, 36, mini);
+      // A button named by its own text: name, state and preview (the label used to hide the last two).
+      el.setAttribute('aria-label', [entry.name, value && dotLabel(value, entry), el.querySelector('small').textContent].filter(Boolean).join(', '));
+      el.querySelector('.sb-end').innerHTML = mini ? '' : dotMarkup(value, false, entry);
+    }
     // Move only when needed: re-inserting a focused row would drop keyboard focus.
     if (listBox.children[index] !== el) listBox.insertBefore(el, listBox.children[index] || null);
   });
@@ -290,7 +459,61 @@ function render() {
 }
 
 let frame = 0, noFlip = false; // noFlip: the sidebar toggle glides as a whole (layoutGlide in ui.js), so the list must not FLIP on top of it
-const schedule = () => { paintTitle(); if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); }); };
+const schedule = () => { paintTitle(); if (!frame && !drag) frame = requestAnimationFrame(() => { frame = 0; render(); }); };
+
+/* Dragging an Orbi onto a category, or a heading to another place. Pointer events (the Mac's web view drags badly
+   with HTML5), from 6 px on; Escape cancels; the list holds still meanwhile and the click that follows is swallowed. */
+let drag = null;
+const dropTarget = (x, y) => {
+  const scroller = $('#sidebar .sb-scroll'), hit = document.elementFromPoint(x, y);
+  if (!hit || !scroller.contains(hit)) return null;
+  return hit.closest('[data-cat]')?.dataset.cat ?? ''; // below the list: out of every category
+};
+function startDrag(event) {
+  if (event.button !== 0 || event.pointerType === 'touch' || !categories().length) return;
+  const item = event.target.closest('.sb-row, button.sb-cat');
+  if (!item) return;
+  const botId = item.classList.contains('sb-row') ? (item.dataset.key?.startsWith('bot:') ? item.dataset.key.slice(4) : '') : null;
+  if (botId === '') return; // a group belongs to no category
+  const start = { x: event.clientX, y: event.clientY };
+  let ghost = null, over = null;
+  const mark = id => {
+    if (id === over) return;
+    over = id;
+    for (const el of $('#sbList').querySelectorAll('[data-cat]')) el.classList.toggle('drop', el.classList.contains('sb-cat') && id !== null && el.dataset.cat === id);
+  };
+  const move = next => {
+    if (!drag && Math.hypot(next.clientX - start.x, next.clientY - start.y) < 6) return;
+    if (!drag) {
+      drag = item;
+      ghost = document.createElement('div');
+      ghost.className = 'sb-ghost';
+      ghost.textContent = botId ? item.querySelector('b')?.textContent || item.title : item.title;
+      document.body.append(ghost);
+      item.classList.add('dragging');
+      document.body.classList.add('sb-dragging');
+    }
+    ghost.style.translate = `${next.clientX + 12}px ${next.clientY + 8}px`;
+    mark(dropTarget(next.clientX, next.clientY));
+  };
+  const end = up => {
+    removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end); removeEventListener('keydown', key, true);
+    if (!drag) return;
+    const target = up?.type === 'pointerup' ? dropTarget(up.clientX, up.clientY) : null;
+    ghost.remove(); mark(null); item.classList.remove('dragging'); document.body.classList.remove('sb-dragging');
+    drag = null;
+    const swallow = click => { click.stopPropagation(); click.preventDefault(); };
+    addEventListener('click', swallow, { capture: true, once: true });
+    setTimeout(() => removeEventListener('click', swallow, true), 50);
+    if (target !== null) {
+      if (botId) assign(botId, target);
+      else if (target) moveCategory(item.dataset.cat, categories().findIndex(category => category.id === target));
+    }
+    schedule();
+  };
+  const key = press => { if (press.key === 'Escape') { press.preventDefault(); press.stopPropagation(); end(); } };
+  addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end); addEventListener('keydown', key, true);
+}
 
 async function loadLast(entry) {
   if (loaded.has(entry.key)) return;
@@ -453,8 +676,10 @@ function openNewMenu(anchor) {
     { id: 'group', icon: 'users', label: t('Neue Gruppe', 'New group') },
     { id: 'routine', icon: 'clock', label: t('Neue Routine', 'New routine') },
     { id: 'skill', icon: 'book', label: t('Neuer Skill', 'New skill') },
+    { id: 'category', icon: 'bookmark', label: t('Neue Kategorie', 'New category') },
   ], t('Neu', 'New'), kind => {
-    if (kind === 'bot') openEditor(null);
+    if (kind === 'category') nameCategory();
+    else if (kind === 'bot') openEditor(null);
     else if (kind === 'group') openGroupEditor();
     else hand('orbit:new', { kind });
   });
@@ -483,7 +708,6 @@ function paintUpdate() {
   if (button.hidden) return;
   button.classList.toggle('ready', waits);
   button.classList.toggle('turning', update.state === 'preparing');
-  if (loads) button.setAttribute('aria-disabled', 'true'); else button.removeAttribute('aria-disabled');
   button.title = updateLabel(update);
   button.setAttribute('aria-label', waits ? t('Update: Eine neue Version ist verfügbar', 'Update: a new version is available') : button.title);
   const look = waits ? 'ready' : 'ring';
@@ -562,7 +786,7 @@ function build() {
   $('#sbProfile').addEventListener('click', event => { event.stopPropagation(); openProfileMenu(event.currentTarget); });
   $('#sbArchive').addEventListener('click', event => { event.stopPropagation(); openArchiveMenu(event.currentTarget); });
   $('#sbPlugins').addEventListener('click', () => openSettings('providers', 'plugins'));
-  $('#sbUpdate').addEventListener('click', openUpdate); // does nothing while the version is still on its way
+  $('#sbUpdate').addEventListener('click', () => openUpdate()); // while it loads, the card shows how far it is
   onAppUpdates(paintUpdate);
   startAppUpdates();
 }
@@ -572,6 +796,7 @@ function init() {
   // The highlight follows the list when it scrolls and the card when it changes size (window, sidebar glide).
   let follow = 0;
   const refollow = () => { if (!follow) follow = requestAnimationFrame(() => { follow = 0; placeSelect(true); }); };
+  $('#sbList').addEventListener('pointerdown', startDrag);
   $('#sidebar').querySelector('.sb-scroll').addEventListener('scroll', refollow, { passive: true });
   new ResizeObserver(refollow).observe($('#sidebar'));
   store.subscribe((state, previous) => {

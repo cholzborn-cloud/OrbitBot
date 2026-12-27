@@ -1,3 +1,4 @@
+import './orbi-core.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const answers = {};
@@ -93,7 +94,7 @@ describe('a newer version of the Mac app', () => {
     expect(names()).not.toContain('app_update_install');
     answers.app_update_install = 'Dein Server lässt sich von hier nicht aktualisieren.';
     const yes = update.openUpdate();
-    [...document.querySelectorAll('.modal.open [data-yes]')].at(-1).click(); // the first question may still fade out
+    [...document.querySelectorAll('.modal.open [data-go]')].at(-1).click(); // the first card may still fade out
     await yes;
     expect(calls.find(([command]) => command === 'app_update_install')[1]).toEqual({});
     expect([...document.querySelectorAll('.dialog')].at(-1).textContent).toContain('Dein Server lässt sich von hier nicht aktualisieren.');
