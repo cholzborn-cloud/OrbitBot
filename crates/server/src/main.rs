@@ -2474,7 +2474,7 @@ async fn pause_bot(
     }
     let found = {
         let (app, id) = (app.clone(), id.clone());
-        tokio::task::spawn_blocking(move || app.pause(&id, paused))
+        tokio::task::spawn_blocking(move || app.pause_by_user(&id, paused))
             .await
             .map_err(internal)?
     };

@@ -280,6 +280,8 @@ struct BotState {
     deleting: bool,
     resetting: bool,
     paused: bool,
+    /// The user paused the Orbi with the button: the end of a payment leaves that pause alone.
+    user_paused: bool,
     /// The pause is a screen takeover by the user (`POST /bots/:id/takeover`), not a plain pause.
     takeover: bool,
     /// Set once per pause by whichever path queues the single resume turn.
@@ -6215,6 +6217,7 @@ impl App {
             }
             current.paused = paused;
             if !paused {
+                current.user_paused = false;
                 ended_takeover = current.takeover;
                 current.takeover = false;
             }
@@ -6273,6 +6276,32 @@ impl App {
         }
         self.push_bot(bot_id);
         true
+    }
+
+    /// "Pausieren" and "Fortsetzen" by the user.
+    pub fn pause_by_user(self: &Arc<Self>, bot_id: &str, paused: bool) -> bool {
+        if paused && self.db.bot(bot_id).is_some() {
+            // First, so that a payment ending right now does not lift this pause.
+            let mut state = self.state();
+            state.entry(bot_id.into()).or_default().user_paused = true;
+        }
+        self.pause(bot_id, paused)
+    }
+
+    /// Ends the pause a payment set, with the takeover of its screen. One the user set, before the
+    /// payment or meanwhile, stays until "Fortsetzen".
+    pub fn end_payment_pause(self: &Arc<Self>, bot_id: &str) {
+        let kept = {
+            let mut state = self.state();
+            let users = state.get_mut(bot_id).filter(|s| s.user_paused);
+            users.map(|s| s.takeover = false).is_some()
+        };
+        if !kept {
+            self.pause(bot_id, false);
+            return;
+        }
+        self.reconcile_mission_hold(bot_id);
+        self.push_bot(bot_id);
     }
 
     /// Whether the Orbi is paused (tests of the pay paths).
@@ -6385,6 +6414,7 @@ impl App {
         }
         if let Some(current) = self.state().get_mut(bot_id) {
             current.takeover = false;
+            current.user_paused = false;
         }
         self.reconcile_mission_hold(bot_id);
         self.push_bot(bot_id);
@@ -6562,6 +6592,7 @@ impl App {
             let mut st = self.state();
             if let Some(s) = st.get_mut(bot_id) {
                 held = paying && s.paused;
+                s.user_paused = false;
                 if !held {
                     s.paused = false;
                     s.takeover = false;
