@@ -88,7 +88,7 @@ test('a second result card comes under the question, and nothing above moves', a
 test('a place without a photo goes back to the Orbi once, before the card is in the chat', async ({ request }) => {
   await idle(request);
   await request.delete(`/api/bots/${bot.id}/messages`);
-  const places = { type: 'places', items: [{ name: 'Testlokal ohne Bild' }] };
+  const places = { type: 'places', items: [{ name: 'Testlokal ohne Bild', address: 'Rua 1' }] };
   const call = botctlCall('show', { card: places, text: 'Hier kannst du essen.' });
   const answers = (await runAsOrbi(request, [call, call, 'echo END'].join('\n'))).split('\n').filter(line => line.includes('HTTP='));
   expect(answers[0]).toMatch(/card_without_photo.* HTTP=409/);
