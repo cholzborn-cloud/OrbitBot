@@ -30,7 +30,7 @@ let actionsSeq = 0, detailSeq = 0;
 let searchTimer = 0;
 let pollTimer = 0;
 let listScroll = 0;
-let listAnchor = null; // {slug, top}: the row that was first on screen when a detail page opened
+let listAnchor = null; // {key, top}: the row that was first on screen when a detail page opened
 // Only the rows near the screen are in the page; more follow while you scroll. The list and its rows outlive a detail page
 // and a change of page, so coming back costs nothing.
 const CHUNK = 100;
@@ -76,10 +76,13 @@ function connectControl(plugin) {
   return `<button type="button" class="btn small pl-connect" data-connect="${esc(plugin.slug)}" aria-label="${esc(t(`${plugin.name} verbinden`, `Connect ${plugin.name}`))}" ${busy ? 'disabled aria-busy="true"' : ''}>${busy ? spinner : t('Verbinden', 'Connect')}</button>`;
 }
 
+/** Own MCP servers may carry the name of an app: kind and slug together name a row. */
+const keyOf = plugin => `${plugin.custom ? 'mcp' : 'app'}:${plugin.slug}`;
+
 /** A store row: the whole row opens the detail, the control on the right stays clickable. */
 function row(plugin, text, end) {
   const error = S.rowErrors[plugin.slug];
-  return `<div class="st-row pl-row" data-row="${esc(plugin.slug)}"><button type="button" class="pl-open" data-open="${esc(plugin.slug)}" aria-label="${t(`${esc(plugin.name)} öffnen`, `Open ${esc(plugin.name)}`)}"></button>${logo(plugin)}<span class="st-text"><b>${esc(plugin.name)}</b>${text ? `<small>${esc(text)}</small>` : ''}${error ? `<small class="pl-row-error" role="alert">${esc(error)}</small>` : ''}</span><span class="st-end">${end}</span></div>`;
+  return `<div class="st-row pl-row" data-row="${esc(plugin.slug)}" data-key="${esc(keyOf(plugin))}"><button type="button" class="pl-open" data-open="${esc(plugin.slug)}" aria-label="${t(`${esc(plugin.name)} öffnen`, `Open ${esc(plugin.name)}`)}"></button>${logo(plugin)}<span class="st-text"><b>${esc(plugin.name)}</b>${text ? `<small>${esc(text)}</small>` : ''}${error ? `<small class="pl-row-error" role="alert">${esc(error)}</small>` : ''}</span><span class="st-end">${end}</span></div>`;
 }
 
 function waitHint(slug) {
@@ -124,20 +127,30 @@ const fitsFilter = plugin => (S.category === 'Alle' || plugin.category === S.cat
 /** The order on screen. At the top the server's order wins; further down nothing that is there moves, and new apps slip in
  *  behind the app they follow. */
 function listOrder(list, atTop) {
-  const shown = [...list.children].map(element => element.dataset.row);
+  const shown = [...list.children].map(element => element.dataset.key);
   if (atTop || !shown.length) return S.catalog;
-  const bySlug = new Map(S.catalog.map(plugin => [plugin.slug, plugin]));
+  const byKey = new Map(S.catalog.map(plugin => [keyOf(plugin), plugin]));
   const after = new Map();
   let previous = '';
   const have = new Set(shown);
   for (const plugin of S.catalog) {
-    if (!have.has(plugin.slug)) after.set(previous, [...(after.get(previous) || []), plugin]);
-    previous = plugin.slug;
+    const key = keyOf(plugin);
+    if (!have.has(key)) after.set(previous, [...(after.get(previous) || []), plugin]);
+    previous = key;
   }
   const out = [];
-  const add = plugin => { out.push(plugin); for (const next of after.get(plugin.slug) || []) add(next); };
-  for (const next of after.get('') || []) add(next);
-  for (const slug of shown) { const plugin = bySlug.get(slug); if (plugin) add(plugin); }
+  // A loop, not a call per row: hundreds of new apps may follow one another.
+  const add = first => {
+    const stack = [...first].reverse();
+    while (stack.length) {
+      const plugin = stack.pop();
+      out.push(plugin);
+      const next = after.get(keyOf(plugin)) || [];
+      for (let index = next.length - 1; index >= 0; index--) stack.push(next[index]);
+    }
+  };
+  add(after.get('') || []);
+  for (const key of shown) { const plugin = byKey.get(key); if (plugin) add([plugin]); }
   return out;
 }
 
@@ -153,7 +166,7 @@ function firstRow(view, list) {
     if (rows[middle].getBoundingClientRect().bottom > edge) high = middle; else low = middle + 1;
   }
   const box = rows[low]?.getBoundingClientRect();
-  return box && box.bottom > edge ? { slug: rows[low].dataset.row, top: box.top } : null;
+  return box && box.bottom > edge ? { key: rows[low].dataset.key, top: box.top } : null;
 }
 
 /** Brings the rows up to date without rebuilding them, so search, focus and the place in the list stay. */
@@ -169,6 +182,9 @@ function syncList(held) {
   const same = list._filter === filter;
   if (!same) { list._filter = filter; list._limit = CHUNK; }
   const atTop = !view || view.scrollTop < 8;
+  // A rebuilt or moved row drops the focus on it: remember the control, and give it to its successor.
+  const active = list.contains(document.activeElement) ? document.activeElement : null;
+  const holder = active && { key: active.closest('[data-key]')?.dataset.key, control: controlSelector(active) };
   // Whatever is first on screen stays where it is; a caller that changes the page above the list looked before that.
   const anchor = same ? held ?? firstRow(view, list) : null;
   const fitting = (same ? listOrder(list, atTop) : S.catalog).filter(fitsFilter);
@@ -176,19 +192,19 @@ function syncList(held) {
   const fresh = [];
   for (const plugin of order) {
     const html = rowHtml(plugin);
-    if (rows.get(plugin.slug)?._html !== html) fresh.push([plugin.slug, html]);
+    if (rows.get(keyOf(plugin))?._html !== html) fresh.push([keyOf(plugin), html]);
   }
   if (fresh.length) {
     const template = document.createElement('template');
     template.innerHTML = fresh.map(([, html]) => html).join('');
     [...template.content.children].forEach((element, index) => {
-      const [slug, html] = fresh[index];
+      const [key, html] = fresh[index];
       element._html = html;
-      rows.get(slug)?.replaceWith(element);
-      rows.set(slug, element);
+      rows.get(key)?.replaceWith(element);
+      rows.set(key, element);
     });
   }
-  const wanted = new Set(order.map(plugin => rows.get(plugin.slug)));
+  const wanted = new Set(order.map(plugin => rows.get(keyOf(plugin))));
   for (const element of [...list.children]) if (!wanted.has(element)) element.remove();
   let next = list.firstElementChild;
   for (const element of wanted) {
@@ -199,7 +215,8 @@ function syncList(held) {
   const empty = root.querySelector('.pl-empty');
   empty.hidden = !!order.length;
   if (!order.length) empty.innerHTML = listRow({ title: S.q ? t(`Für „${S.q}“ gibt es kein Plugin.`, `There is no plugin for “${S.q}”.`) : S.category !== 'Alle' ? t(`In „${S.category}“ gibt es noch keine Plugins.`, `There are no plugins in “${categoryLabel(S.category)}” yet.`) : t('Keine Plugins gefunden.', 'No plugins found.') });
-  const at = anchor && rows.get(anchor.slug);
+  if (holder?.control && document.activeElement !== active) rows.get(holder.key)?.querySelector(holder.control)?.focus({ preventScroll: true });
+  const at = anchor && rows.get(anchor.key);
   if (at?.isConnected) view.scrollTop += at.getBoundingClientRect().top - anchor.top;
   watchEnd(view, root.querySelector('.pl-end'), fitting.length > order.length);
 }
@@ -401,7 +418,7 @@ function backToList() {
   detailSeq++; actionsSeq++;
   paint(true);
   if (scroller()) scroller().scrollTop = listScroll;
-  const row = listAnchor && listElement?._rows?.get(listAnchor.slug);
+  const row = listAnchor && listElement?._rows?.get(listAnchor.key);
   if (row?.isConnected) scroller().scrollTop += row.getBoundingClientRect().top - listAnchor.top;
   root?.querySelector(`[data-open="${CSS.escape(slug || '')}"]`)?.focus({ preventScroll: true });
   reloadList();

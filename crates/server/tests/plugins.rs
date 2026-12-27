@@ -15,6 +15,8 @@ struct Fake {
     auth_configs: Vec<Value>,
     created_configs: usize,
     links: usize,
+    /// The whole catalogue comes back without its list, as a broken page would.
+    short: bool,
 }
 
 fn toolkit(slug: &str) -> Option<Value> {
@@ -61,6 +63,9 @@ fn handle(fake: &Mutex<Fake>, method: &str, target: &str, key: &str, body: &Valu
                 .filter(|slug| slug.contains(&search))
                 .filter_map(|slug| toolkit(slug))
                 .collect();
+            if fake.short && param("limit").as_deref() == Some("1000") {
+                return (200, json!({"next_cursor":next}));
+            }
             (200, json!({"items":items, "next_cursor":next}))
         }
         ("GET", ["toolkits", slug]) => match toolkit(slug) {
@@ -307,6 +312,33 @@ fn composio_setup_store_and_one_click_connect() {
     assert!(!all.body.to_string().contains("never-leaves-the-server"));
     let kept = server.get("/api/plugins?all=1&known=1");
     assert_eq!(kept.body["plugins"], all.body["plugins"]);
+
+    // A broken answer never replaces the good catalogue, however old it is.
+    let file = server.root.join("data/plugin-catalogue.json");
+    let mut old: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(!old.to_string().contains(KEY), "no key in the file");
+    old["fetchedMs"] = json!(0);
+    std::fs::write(&file, old.to_string()).unwrap();
+    fake.lock().unwrap().short = true;
+    let broken = server.get("/api/plugins?all=1");
+    assert_eq!(
+        broken.body["plugins"], all.body["plugins"],
+        "{:?}",
+        broken.body
+    );
+    fake.lock().unwrap().short = false;
+
+    // A catalogue belongs to its key: one changed in any other way (the Tresor) makes it unknown.
+    let mut other: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let print = other["key"].clone();
+    other["key"] = json!("another key");
+    std::fs::write(&file, other.to_string()).unwrap();
+    assert_eq!(
+        server.get("/api/plugins?all=1&known=1").body["known"],
+        false
+    );
+    other["key"] = print;
+    std::fs::write(&file, other.to_string()).unwrap();
 
     // Detail page and tools with access. Every Orbi may use a connected plugin.
     let detail = server.get("/api/plugins/gmail");

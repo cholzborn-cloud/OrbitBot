@@ -5,7 +5,7 @@ import { api, hasNative, onThisMac } from './core/app.js';
 import { harnessName } from './core/models.js';
 import { esc, copyText, germanError, loadingRing, loadingBar, setBar, modal } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
-import { t } from './core/i18n.js';
+import { t, serverText } from './core/i18n.js';
 
 // The Mac app hands every outside link to the default browser (main.rs on_navigation), even
 // without a click, so the sign-in page can open by itself there.
@@ -178,7 +178,8 @@ export function openLogin(harness, { onKey } = {}) {
       if (ready && slow) { slow = false; errorLine.hidden = true; }
       else if (!ready && state.status === 'running' && !slow && startedAt && Date.now() - startedAt > PREPARE_LIMIT) {
         slow = true;
-        fail(t('Das dauert zu lange. Brich ab und versuch es neu oder nutze einen eigenen Schlüssel.', 'This is taking too long. Cancel and try again, or use your own key.'));
+        fail(onKey ? t('Das dauert zu lange. Brich ab und versuch es neu oder nutze einen eigenen Schlüssel.', 'This is taking too long. Cancel and try again, or use your own key.')
+          : t('Das dauert zu lange. Brich ab und versuch es neu.', 'This is taking too long. Cancel and try again.'));
       }
       setStage(state.status === 'done' ? 'done' : state.status === 'failed' ? 'failed'
         : sent ? 'checking' : !state.url && !state.code && !state.needsCode ? 'preparing' : opened ? 'waiting' : 'open');
@@ -195,9 +196,11 @@ export function openLogin(harness, { onKey } = {}) {
         $('.lg-input').hidden = true;
         offerRetry();
         const general = onKey ? t('Versuch es noch einmal oder nutze einen eigenen Schlüssel.', 'Try again or use your own key.') : t('Versuch es noch einmal.', 'Please try again.');
-        const known = germanError(state.error || '', general);
+        // The server's own sentences say it all (expired, started again elsewhere, not finished, code refused).
+        const ours = /^(Die Anmeldung|Der Code) /.test(state.error || '');
+        const known = ours ? serverText(state.error) : germanError(state.error || '', general);
         // The program's own words, when nothing plainer is known.
-        fail(known === general && state.error ? `${general} ${t('Grund', 'Reason')}: ${String(state.error).trim().slice(0, 200)}` : known);
+        fail(!ours && known === general && state.error ? `${general} ${t('Grund', 'Reason')}: ${String(state.error).trim().slice(0, 200)}` : known);
         return;
       }
       if (state.code) {

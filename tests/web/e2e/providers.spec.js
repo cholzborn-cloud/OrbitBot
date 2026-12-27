@@ -655,7 +655,14 @@ test('plugins: the page "Mac" exists in the Mac app only, and reads the state ag
   await card('photos').getByRole('button', { name: 'Fotos verbinden' }).click();
   await expect(card('photos').getByRole('alert')).toHaveText('Fotos startet zu langsam. Versuch es noch einmal.');
   await expect(card('photos').getByRole('button')).toBeEnabled();
-  await card('calendar').getByRole('button', { name: 'Kalender verbinden' }).click();
+  // One question at a time: the other buttons wait, and the keyboard gets its place back.
+  await page.evaluate(() => { const real = window.__TAURI__.core.invoke; window.__TAURI__.core.invoke = async (command, args) => { if (command === 'mac_app_connect' && args.id === 'calendar') await new Promise(done => { window.__answer = done; }); return real(command, args); }; });
+  await card('calendar').getByRole('button', { name: 'Kalender verbinden' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(card('mail').getByRole('button')).toBeDisabled();
+  await page.evaluate(() => window.__answer());
+  await expect(card('calendar')).toBeFocused();
+  await expect(card('mail').getByRole('button')).toBeEnabled();
   await expect(card('calendar')).toContainText('Verbunden');
   await page.evaluate(() => { window.__rows = window.__rows.map(row => row.id === 'mail' ? { ...row, status: 'granted' } : row); window.dispatchEvent(new Event('focus')); });
   await expect(card('mail')).toContainText('Verbunden');
@@ -681,4 +688,66 @@ test('sign-in that fails: the real reason, one new try, or the own key', async (
   await dialog.getByRole('button', { name: 'Eigenen Schlüssel nutzen' }).click();
   await expect(dialog).toHaveCount(0);
   await expect(claude.locator('[data-key-form] input')).toBeFocused();
+});
+
+test('plugins: the page "Mac" asks for an update only when the app does not know the command', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__failure = 'Die Systemeinstellungen antworten nicht.';
+    window.__TAURI__ = { core: { invoke: async command => {
+      if (command !== 'mac_apps') return null;
+      if (window.__failure) throw window.__failure;
+      return [{ id: 'mail', name: 'Mail', status: 'ask' }];
+    } } };
+  });
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText(/Live/);
+  await openProviders(page, 'mac');
+  const alert = page.locator('.pv-body .pv-error');
+  await expect(alert).toBeVisible();
+  await expect(alert).not.toContainText('Aktualisiere');
+  await page.evaluate(() => { window.__failure = 'Command mac_apps not found'; });
+  await alert.getByRole('button', { name: 'Erneut versuchen' }).click();
+  await expect(alert).toContainText('Aktualisiere OrbitBot');
+  await page.evaluate(() => { window.__failure = ''; });
+  await alert.getByRole('button', { name: 'Erneut versuchen' }).click();
+  await expect(page.locator('.pv-mac-app[data-app="mail"]')).toBeVisible();
+});
+
+test('plugins: an own server with the name of an app, many new apps and the focus survive a repaint', async ({ page }) => {
+  const app = (slug, extra = {}) => ({ slug, name: slug, description: 'x', category: 'Weitere', ...extra });
+  const own = app('github', { custom: true, id: 'srv1', connectionStatus: 'connected' });
+  const first = [app('github'), ...Array.from({ length: 40 }, (_, index) => app(`old_${index}`)), own];
+  // Far more new apps in one place than a chain of calls could take.
+  const later = [app('github'), ...Array.from({ length: 40 }, (_, index) => app(`old_${index}`)), ...Array.from({ length: 12000 }, (_, index) => app(`new_${index}`)), own];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route(url => url.pathname === '/api/plugins', async route => {
+    const known = new URL(route.request().url()).searchParams.get('known');
+    if (!known) await gate;
+    return route.fulfill({ json: { composioConfigured: true, known: true, categories: ['Weitere'], plugins: known ? first : later } });
+  });
+  await openProviders(page, 'plugins');
+  await expect(page.locator('[data-key="app:github"]')).toHaveCount(1);
+  await expect(page.locator('[data-key="mcp:github"]')).toHaveCount(1);
+  const button = page.getByRole('button', { name: 'old_30 verbinden' });
+  await button.scrollIntoViewIfNeeded();
+  await button.focus();
+  const top = (await button.boundingBox()).y;
+  release();
+  await expect(page.locator('[data-row="new_0"]')).toHaveCount(1);
+  await expect(button).toBeFocused();
+  expect(Math.abs((await button.boundingBox()).y - top)).toBeLessThan(2);
+  expect(errors).toEqual([]);
+});
+
+test('sign-in ended by the server: the reason stands as its own sentence', async ({ page }) => {
+  await page.route(AUTH, route => route.fulfill({ json: { harnesses: [{ id: 'claude', state: 'login', canLogin: true }] } }));
+  await page.route('**/api/harnesses/claude/login', route => route.fulfill({ json: { id: 'gone' } }));
+  await page.route('**/api/logins/gone', route => route.fulfill({ json: route.request().method() === 'DELETE' ? {} : { status: 'failed', error: 'Die Anmeldung wurde an anderer Stelle neu gestartet.' } }));
+  await openProviders(page);
+  await startClaude(page);
+  const dialog = page.getByRole('dialog', { name: 'Claude Code anmelden' });
+  await expect(dialog.getByRole('alert')).toHaveText('Die Anmeldung wurde an anderer Stelle neu gestartet.');
 });
