@@ -223,8 +223,12 @@ test('by key too: menus, submenu, select list, search and the typed @ list move,
   await select.focus();
   await page.keyboard.press('Enter');
   await page.keyboard.press('ArrowDown');
+  // The save redraws the page; a list opened in the same few milliseconds would hang on the old button.
+  const saved = page.waitForResponse(response => response.url().endsWith('/api/settings') && response.request().method() === 'PUT');
   await page.keyboard.press('Enter');
   await expect(select).not.toHaveText(was);
+  await saved;
+  await page.waitForTimeout(300);
   await select.focus();
   await page.keyboard.press('Enter');
   await page.keyboard.press('ArrowUp');
