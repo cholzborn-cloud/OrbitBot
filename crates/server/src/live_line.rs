@@ -27,7 +27,7 @@ pub struct LiveLine {
     topic: Option<(String, Instant)>,
     /// The topic read from what is there without a model: the announcement, else the latest
     /// search words. It takes the place of steps that say nearly nothing.
-    announced: Option<String>,
+    announced: Option<(String, Instant)>,
     searched: Option<(String, Instant)>,
     /// The run's latest message in the chat, as `key` writes it: the line never repeats it.
     said: Option<String>,
@@ -80,8 +80,13 @@ impl LiveLine {
         }
         if let Some((before, since)) = self.waiting.take() {
             // The time the user took to answer does not age the topic.
-            if let Some((_, at)) = &mut self.topic {
-                *at += now.saturating_duration_since(since);
+            let waited = now.saturating_duration_since(since);
+            for at in [&mut self.topic, &mut self.announced, &mut self.searched]
+                .into_iter()
+                .flatten()
+                .map(|(_, at)| at)
+            {
+                *at += waited;
             }
             // `done_waiting` hands back what showed before: no new step.
             if sentence != before {
@@ -107,6 +112,8 @@ impl LiveLine {
             return None;
         }
         self.topic = Some((sentence, now));
+        // The Orbi's own words replace what was read from the announcement.
+        self.announced = None;
         self.step = None;
         self.telling = None;
         self.closed = false;
@@ -125,7 +132,7 @@ impl LiveLine {
     pub fn posted(&mut self, text: &str, quotable: bool, now: Instant) -> Option<String> {
         let said = key(text);
         if quotable && self.announced.is_none() {
-            self.announced = status::subject(text);
+            self.announced = status::subject(text).map(|subject| (subject, now));
         }
         if self
             .topic
@@ -210,12 +217,14 @@ impl LiveLine {
         let says_little = step
             .as_ref()
             .is_none_or(|step| status::weight(step) == Weight::Weak);
-        let searched = self
-            .searched
-            .as_ref()
+        // The newer of the two, while it is not old.
+        let subject = [&self.announced, &self.searched]
+            .into_iter()
+            .flatten()
             .filter(|(_, at)| age(*at) < TOPIC_HOLD)
+            .max_by_key(|(_, at)| *at)
             .map(|(sentence, _)| sentence);
-        match self.announced.as_ref().or(searched) {
+        match subject {
             Some(subject) if says_little => Some(subject.clone()),
             _ => step,
         }
@@ -377,15 +386,15 @@ mod tests {
         assert_eq!(line.step(PROGRAM, at(t, 100.0)), None);
         // The search is old: the step shows again.
         assert_eq!(line.tick(at(t, 123.0)).as_deref(), Some(PROGRAM));
-        // The announcement's topic holds for the whole run; a value of the vault gives none.
+        // The announcement's topic ages too; a value of the vault gives none.
         let announced = "Ich suche eine Teekanne aus Glas.";
         let (mut line, t) = self::line();
         line.posted(announced, false, at(t, 2.0));
         assert_eq!(line.shown(), status::THINKING);
         line.posted(announced, true, at(t, 8.0));
         assert_eq!(line.shown(), "Ich kümmere mich um eine Teekanne aus Glas …");
-        line.step(PROGRAM, at(t, 500.0));
-        assert_eq!(line.shown(), "Ich kümmere mich um eine Teekanne aus Glas …");
+        assert_eq!(line.step(PROGRAM, at(t, 100.0)), None);
+        assert_eq!(line.step(PROGRAM, at(t, 500.0)).as_deref(), Some(PROGRAM));
     }
 
     #[test]

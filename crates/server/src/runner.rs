@@ -4727,21 +4727,10 @@ impl App {
         taken
     }
 
-    /// "Ich frage Rico": the handoff's recipient, only when `botctl ask` names an Orbi.
+    /// "Ich frage Rico", when `botctl ask` names one of the Orbis.
     fn asked_orbi(&self, command: &str) -> Option<String> {
-        let (_, rest) = command.split_once("botctl ask ")?;
-        let words: Vec<&str> = rest
-            .split_whitespace()
-            .map(|w| w.trim_matches(['"', '\'']))
-            .collect();
-        self.db
-            .bots()
-            .into_iter()
-            .find(|bot| {
-                words.first() == Some(&bot.name.as_str())
-                    || words.get(1) == Some(&bot.name.as_str()) && words[0] == "--new"
-            })
-            .map(|bot| format!("Ich frage {}", bot.name))
+        let names: Vec<String> = self.db.bots().into_iter().map(|bot| bot.name).collect();
+        status::asked(command, &names)
     }
 
     /// A message of the Orbi is in the chat: the line under it does not say the same again.

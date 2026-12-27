@@ -129,7 +129,7 @@ pub fn own_sentence(text: &str) -> Option<String> {
 }
 
 /// The verbs of an announcement whose object is the topic (compare, look for, plan …).
-const TOPIC_VERBS: [&str; 11] = [
+const TOPIC_VERBS: [&str; 9] = [
     "suche",
     "such",
     "vergleiche",
@@ -137,11 +137,37 @@ const TOPIC_VERBS: [&str; 11] = [
     "plane",
     "buche",
     "erstelle",
-    "schreibe",
     "baue",
     "recherchiere",
-    "sammle",
 ];
+
+/// A German object that starts with one of these is a place or a means, not the topic.
+const PREPOSITIONS: [&str; 14] = [
+    "in", "im", "auf", "bei", "für", "mit", "zu", "zum", "zur", "an", "am", "von", "aus", "unter",
+];
+
+/// What follows the verb, without filler words, a second clause and a separable particle.
+fn object<'a>(rest: &[&'a str]) -> Option<Vec<&'a str>> {
+    let filler = |w: &&str| {
+        matches!(
+            *w,
+            "dir" | "jetzt" | "gleich" | "mal" | "kurz" | "nun" | "dafür" | "now" | "you"
+        )
+    };
+    let mut rest: Vec<&str> = rest.iter().copied().skip_while(|w| filler(&w)).collect();
+    if let Some(and) = rest.iter().position(|w| matches!(*w, "und" | "and")) {
+        rest.truncate(and);
+    }
+    while rest.last().is_some_and(|w| {
+        matches!(
+            *w,
+            "raus" | "heraus" | "zusammen" | "aus" | "nach" | "an" | "durch"
+        )
+    }) {
+        rest.pop();
+    }
+    (1..=8).contains(&rest.len()).then_some(rest)
+}
 
 /// The topic of the Orbi's announcement, as a short sentence of the line's own: the object
 /// after a known verb, in other words than the announcement. No model, and `None` whenever
@@ -153,50 +179,69 @@ pub fn subject(announcement: &str) -> Option<String> {
     let clean = clean.trim_end_matches(['…', ' ']);
     let clean = clean.split(", ").next()?;
     let words: Vec<&str> = clean.split_whitespace().collect();
-    let filler = |w: &&str| {
-        matches!(
-            *w,
-            "dir" | "jetzt" | "gleich" | "mal" | "kurz" | "nun" | "dafür" | "now" | "you"
-        )
-    };
-    let object = |rest: &[&str]| {
-        let mut rest: Vec<&str> = rest.iter().copied().skip_while(|w| filler(&w)).collect();
-        if let Some(and) = rest.iter().position(|w| matches!(*w, "und" | "and")) {
-            rest.truncate(and);
-        }
-        while rest.last().is_some_and(|w| {
-            matches!(
-                *w,
-                "raus" | "heraus" | "zusammen" | "aus" | "nach" | "an" | "durch"
-            )
-        }) {
-            rest.pop();
-        }
-        (1..=8).contains(&rest.len()).then(|| rest.join(" "))
-    };
     match words.as_slice() {
         ["Ich", verb, rest @ ..] if TOPIC_VERBS.contains(verb) => {
             let rest = object(rest)?;
+            // What is looked for stands after "nach", wherever the search happens.
+            let after = rest.iter().position(|w| *w == "nach");
+            let thing = match after {
+                Some(at) if matches!(*verb, "suche" | "such" | "recherchiere") => &rest[at + 1..],
+                Some(_) => return None,
+                None if rest.first().is_some_and(|w| PREPOSITIONS.contains(w)) => return None,
+                None => &rest[..],
+            };
             // A German object holds a noun.
-            if !rest.split(' ').any(|w| w.starts_with(char::is_uppercase)) {
+            if !thing.iter().any(|w| w.starts_with(char::is_uppercase)) {
                 return None;
             }
-            Some(match rest.strip_prefix("nach ") {
-                Some(thing) => format!("Ich bin auf der Suche nach {thing} …"),
-                None => format!("Ich kümmere mich um {rest} …"),
+            let thing = thing.join(" ");
+            Some(match after {
+                Some(_) => format!("Ich bin auf der Suche nach {thing} …"),
+                None => format!("Ich kümmere mich um {thing} …"),
             })
         }
         ["I'm" | "I’m" | "I'll" | "I’ll", verb, rest @ ..] => match *verb {
             "searching" | "looking" | "search" | "look" => match rest {
-                ["for", thing @ ..] => Some(format!("I’m looking for {} …", object(thing)?)),
+                ["for", thing @ ..] => {
+                    Some(format!("I’m looking for {} …", object(thing)?.join(" ")))
+                }
                 _ => None,
             },
-            "comparing" | "checking" | "planning" | "booking" | "writing" | "compare" | "check"
-            | "plan" | "book" | "write" => Some(format!("I’m on {} …", object(rest)?)),
+            "comparing" | "checking" | "planning" | "booking" | "compare" | "check" | "plan"
+            | "book" => Some(format!("I’m on {} …", object(rest)?.join(" "))),
             _ => None,
         },
         _ => None,
     }
+}
+
+/// "Ich frage Rico": the recipient of a `botctl ask`, only when it is one of `names`. Its
+/// switches (`--new`, `--step N`, `--say "…"`) stand before the name.
+pub fn asked(command: &str, names: &[String]) -> Option<String> {
+    let (_, mut rest) = command.split_once("botctl ask ")?;
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("--new ") {
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("--step ") {
+            rest = after.trim_start().split_once(' ')?.1;
+        } else if let Some(after) = rest.strip_prefix("--say ") {
+            let after = after.trim_start();
+            let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            rest = after[1..].split_once(quote)?.1;
+        } else {
+            break;
+        }
+    }
+    let rest = rest.trim_start_matches(['"', '\'']);
+    names
+        .iter()
+        .filter(|name| {
+            rest.strip_prefix(name.as_str())
+                .is_some_and(|after| after.is_empty() || after.starts_with([' ', '"', '\'']))
+        })
+        .max_by_key(|name| name.len())
+        .map(|name| format!("Ich frage {name}"))
 }
 
 /// The topic a web search gives: its words, for the steps after it that say nearly nothing.
@@ -881,6 +926,52 @@ mod tests {
             "Ich suche Zelte?",
         ] {
             assert_eq!(subject(said), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_place_or_a_recipient_is_not_the_topic() {
+        for (said, topic) in [
+            (
+                "Ich suche im Internet nach Zelten.",
+                "Ich bin auf der Suche nach Zelten …",
+            ),
+            (
+                "Ich suche in deinen Notizen nach dem Termin.",
+                "Ich bin auf der Suche nach dem Termin …",
+            ),
+        ] {
+            assert_eq!(subject(said).as_deref(), Some(topic), "{said}");
+        }
+        for said in [
+            "Ich plane für dich die Reise.",
+            "Ich schreibe Anna eine Mail.",
+            "Ich suche in deinen Notizen.",
+            "Ich prüfe mit Sorgfalt die Rechnung.",
+        ] {
+            assert_eq!(subject(said), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn the_asked_orbi_is_named_only_when_it_exists() {
+        let names = ["Rico".to_string(), "Reise Orbi".to_string()];
+        for (command, name) in [
+            ("botctl ask Rico \"Such Flüge\"", "Rico"),
+            ("botctl ask --new --step 2 Rico \"x\"", "Rico"),
+            (
+                "botctl ask --say 'Ich frag kurz nach' \"Reise Orbi\" \"x\"",
+                "Reise Orbi",
+            ),
+        ] {
+            assert_eq!(
+                asked(command, &names),
+                Some(format!("Ich frage {name}")),
+                "{command}"
+            );
+        }
+        for command in ["botctl ask Ricardo \"x\"", "botctl ask --status '#3'", "ls"] {
+            assert_eq!(asked(command, &names), None, "{command}");
         }
     }
 
