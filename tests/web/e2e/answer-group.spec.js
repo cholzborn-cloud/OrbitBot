@@ -25,27 +25,24 @@ test('cards of one answer share the edges and hold together, another request kee
   });
   await page.goto(`/#bot=${bot.id}`);
   await expect(page.locator('#chatColumn .approval-card')).toHaveCount(1);
-  const measure = (unmarked = false) => page.evaluate(unmarked => {
-    if (unmarked) for (const block of document.querySelectorAll('#chatColumn > [data-same-request]')) block.removeAttribute('data-same-request');
+  // `marked` sets or takes off the mark and measures in one step, so a redraw cannot come in between.
+  const measure = marked => page.evaluate(marked => {
+    let bot = false;
+    for (const block of document.querySelector('#chatColumn').children) {
+      const mine = block.matches('.chat-run.from-bot');
+      block.toggleAttribute('data-same-request', marked && mine && bot);
+      bot = mine;
+    }
     const boxes = [...document.querySelectorAll('#chatColumn :is(.chat-bubble.bot, .blk-card, .approval-card)')];
     return boxes.map((el, i) => {
       const r = el.getBoundingClientRect(), s = getComputedStyle(el);
       return { width: Math.round(r.width), left: Math.round(r.left), gap: i ? Math.round(r.top - boxes[i - 1].getBoundingClientRect().bottom) : 0, top: [s.borderTopLeftRadius, s.borderTopRightRadius] };
     });
-  }, unmarked);
-  // The chat may set the mark itself (a block of the same request): start from a chat without it.
-  // Taken off and measured in one step, so a redraw cannot come in between.
-  const before = await measure(true);
+  }, marked);
+  // The chat may set the mark itself (a block of the same request): measure without it first.
+  const before = await measure(false);
   expect(before[1].gap, 'without the mark the normal distance stays').toBe(16);
-  await page.evaluate(() => {
-    let bot = false;
-    for (const block of document.querySelector('#chatColumn').children) {
-      const mine = block.matches('.chat-run.from-bot');
-      if (mine && bot) block.setAttribute('data-same-request', '');
-      bot = mine;
-    }
-  });
-  const [say, first, again, other, approval, next] = await measure();
+  const [say, first, again, other, approval, next] = await measure(true);
   expect([first, again, other, approval].map(box => box.width)).toEqual([560, 560, 560, 560]);
   expect(new Set([say, first, again, other, approval].map(box => box.left)).size).toBe(1);
   expect([first.gap, again.gap, other.gap, approval.gap]).toEqual([4, 2, 4, 4]);
