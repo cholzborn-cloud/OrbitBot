@@ -496,7 +496,8 @@ function stopGlide() {
  *  was until the next frame, or most of the way would be over before it is seen. */
 function startGlide(by, hold = false) {
   if (Math.abs(by) < 1 || Math.abs(by) > GLIDE_MAX || reducedMotion()) return;
-  const column = $('#chatColumn'), mine = glide = { move: null };
+  const column = $('#chatColumn'), mine = { move: null };
+  glide = mine;
   column.classList.add('is-carried'); // the new bubble rides along: its own way up would add to it
   const go = () => {
     if (glide !== mine) return;
