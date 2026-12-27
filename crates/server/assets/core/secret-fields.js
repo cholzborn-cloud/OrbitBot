@@ -14,7 +14,7 @@ export const SECRET_FIELDS = {
   value: [t('Wert', 'Value'), 'password'],
   number: [t('Kartennummer', 'Card number'), 'password', 'cc-number'],
   expiry: [t('Gültig bis (MM/JJ)', 'Valid until (MM/YY)'), 'text', 'cc-exp'],
-  cvc: [t('Prüfnummer', 'Security code'), 'password', 'cc-csc'],
+  cvc: [t('Prüfnummer (optional, wird gespeichert)', 'Security code (optional, gets saved)'), 'password', 'cc-csc'],
   holder: [t('Name auf der Karte', 'Name on the card'), 'text', 'cc-name'],
   name: [t('Vor- und Nachname', 'Full name'), 'text', 'name'],
   street: [t('Straße und Hausnummer', 'Street and number'), 'text', 'street-address'],
@@ -36,7 +36,7 @@ export const SECRET_PLACEHOLDERS = {
 export const VAULT_KIND_FIELDS = {
   login: ['url', 'username', 'password', 'totp', 'sites'],
   api_key: ['value'],
-  payment_card: ['number', 'holder', 'expiry'],
+  payment_card: ['number', 'holder', 'expiry', 'cvc'],
   note: ['value'],
   address: ['name', 'street', 'zip', 'city', 'country', 'phone', 'email'],
 };
@@ -116,7 +116,7 @@ function usableAddress(text) {
  */
 export function vaultFieldError(kind, field, value, { keep = false } = {}) {
   const text = String(value ?? '').trim();
-  const label = secretLabel(field, kind).replace(/ \((optional|MM\/JJ|MM\/YY)\)$/, '');
+  const label = secretLabel(field, kind).replace(/ \((optional[^)]*|MM\/JJ|MM\/YY)\)$/, '');
   if (!text) return VAULT_REQUIRED[kind]?.includes(field) && !keep ? t(`Fülle „${label}“ aus.`, `Fill in “${label}”.`) : '';
   if (field === 'number' && !luhn(text)) return t('Die Kartennummer stimmt nicht. Prüf die Ziffern.', 'The card number is not valid. Check the digits.');
   if (field === 'expiry' && !parseExpiry(text)) return t('Gültig bis braucht die Form MM/JJ, zum Beispiel 08/29.', 'Valid until needs the form MM/YY, for example 08/29.');

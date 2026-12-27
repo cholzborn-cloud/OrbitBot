@@ -68,6 +68,11 @@ Since 0.5.12 no new security code is stored and none is used, also not one saved
 
 [ADR 31](0031-pay-card-in-chat.md) D2: a card saved in the vault from now on keeps no CVC. A routine that pays with such a card cannot pay at a shop whose recipe asks for a CVC: the server sends no empty CVC, cancels the order and falls back to a pay card for the user (`pay_c::run`, test `a_new_card_without_cvc_never_pays_a_shop_that_asks_for_one`). A card saved before ADR 31 keeps its stored CVC (editing it never writes a new one) until the entry is deleted.
 
+## Addendum (2026-12-27, 0.5.15)
+
+The vault keeps the security code again ([ADR 31](0031-pay-card-in-chat.md#change-for-0515-maintainer-2026-12-27-the-security-code-is-stored-again)): a routine that pays with a card holding a code
+can pay a shop that asks for one, within its approved limit. Without a code the pay card comes as before.
+
 ## Addendum (2026-12-22)
 
 A one-time routine's run at its moment (`once`) may use a grant too: only the clock creates it, which is the reason given above for `schedule` and `catch-up`.

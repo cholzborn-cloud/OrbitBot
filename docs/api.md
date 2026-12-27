@@ -522,7 +522,7 @@ Accounts are `{id,status,alias,wordId,statusReason,createdAt}`; tokens never lea
 | `POST /api/secure-forms/:id` | `{values}` | Updated card with `status:"saved"` and `entryId`; no values enter chat history. A form from a purchase carries `shop`, `prefillId` (an address the app fills in from `form-values`) and `wake:{idemKey}`: after saving, an address becomes the default address (meta `vault.defaultAddress`) and the Orbi is woken with an `[event]` to order again with the same `idemKey` |
 
 Kinds are `login` (`url,username,password,totp`), `api_key` (`value`),
-`payment_card` (only `number,holder,expiry`, including saves from the [pay card](#cart-and-orders)),
+`payment_card` (`number,holder,expiry` and an optional `cvc`, 3 or 4 digits, encrypted; `null` removes it; including saves from the [pay card](#cart-and-orders)),
 `address` (`name,street,zip,city,country,phone,email`, all visible and readable by the Orbi, ADR 31 D4) and `note` (`value`). A **Secret** is only
 `{id,name,kind,updatedAt}`. `ORBITBOT_VAULT_KEY` accepts 32 bytes as hex/base64; otherwise
 `DATA_DIR/vault.key` is generated with mode 0600. Back up that key with the data directory.
@@ -1205,16 +1205,15 @@ User routes (app and `botctl app`):
   order; "Gerade nicht" ends the order as `cancelled`. A restart leaves the order `paying`; after 30 minutes without an
   answer it is `unknown`. Without `self:true`, or with `card` or `savedCard`: `mac_pay_yourself` (409), nothing changes.
   On every other computer `self` means nothing.
-- `POST /api/orders/{id}/pay` `{totalCents, card:{number?, expiry?, cvc, holder?}, savedCard?, save?}`: the user
+- `POST /api/orders/{id}/pay` `{totalCents, card:{number?, expiry?, cvc?, holder?}, savedCard?, save?}`: the user
   submitted the pay card; this is the one approval of the order and amount (ADR 31). Checks: the order is
   `awaiting_approval`, has no old `order:` card, is not expired (`order_expired` 409, the order becomes `expired`),
   `totalCents` equals the order (`price_mismatch` 409), the card passes Luhn, `MM/JJ` and a 3 or 4 digit CVC
   (`pay_invalid` 400, the text never repeats a value; an expired card `pay_card_expired`). `savedCard` names a
   `payment_card` entry; one that is gone or unreadable answers `pay_card_gone`.
-  Every submission needs a fresh `card.cvc`, including a saved card. A missing code returns
-  `pay_invalid`. The compatibility flag `hasCvc` on new pay cards is always false. The server
-  ignores codes from legacy records. With `save:true` only number, expiry and holder are eligible
-  for storage. Declined, failed and price-changed orders save nothing. Matching numbers update
+  `card.cvc` is needed for a new card, and for a saved card whose entry holds no code (`hasCvc` false); otherwise the
+  stored code is used and a typed one replaces it. With `save:true` number, expiry, holder and code are stored
+  (encrypted). Declined, failed and price-changed orders save nothing, also not a typed code. Matching numbers update
   the same entry. The last four digits alone cannot identify a card.
   The card paid with or saved becomes the default (`vault.defaultCard`), offered first on the next pay card. One compare-and-set `awaiting_approval → approved`; a
   second submit answers `order_state` 409. While another order of the same Orbi is `approved`, `paying` or `waiting_3ds`

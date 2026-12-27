@@ -21,8 +21,10 @@ This protects you:
 - **Follow-ups only look.** When your main Orbi follows up by itself (*Proactive*), it can read, ask you and note a
   reminder, and nothing else, in every mode.
 - **Use the dedicated forms** for passwords and payment cards. The vault encrypts saved values.
-  Saved cards keep only number, expiry and holder. Records and backups from before 0.5.12 may still
-  contain verification codes.
+  A saved card keeps number, expiry, holder and, if you want, the security code, encrypted like the rest.
+  You can leave the code empty or remove it under Settings, Vault. Card rules of banks and card schemes
+  generally forbid merchants to store it; you store it on your own server for yourself. Records and
+  backups from before 0.5.12 may also contain codes.
   Keep real payment data out of this beta.
 
 And this is what you should know:

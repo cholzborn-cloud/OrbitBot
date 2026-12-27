@@ -95,9 +95,10 @@ fn cvc_ok(text: &str) -> bool {
 enum Keep {
     /// A new card the user did not keep.
     Nothing,
-    /// The saved card the user paid with: it becomes the default.
-    Saved(String),
-    /// Only the reusable fields of a new card.
+    /// The saved card the user paid with: it becomes the default. With a code typed for it, the entry
+    /// keeps that one.
+    Saved(String, Option<String>),
+    /// The reusable fields of a new card, the security code included.
     New(Value),
 }
 
@@ -126,7 +127,8 @@ fn card_of(app: &App, v: &Value) -> Result<(CardValues, Keep), ApiError> {
         if card.lacks_cvc() {
             return Err(invalid("Die Prüfnummer fehlt."));
         }
-        return Ok((card, Keep::Saved(entry.to_string())));
+        let typed = (!cvc.is_empty()).then(|| cvc.clone());
+        return Ok((card, Keep::Saved(entry.to_string(), typed)));
     }
     let number: String = text("number")
         .chars()
@@ -151,7 +153,7 @@ fn card_of(app: &App, v: &Value) -> Result<(CardValues, Keep), ApiError> {
         return Err(invalid("Der Name auf der Karte fehlt."));
     }
     let keep = if v["save"].as_bool().unwrap_or(false) {
-        Keep::New(json!({ "number": number, "expiry": expiry, "holder": holder }))
+        Keep::New(json!({ "number": number, "expiry": expiry, "holder": holder, "cvc": cvc }))
     } else {
         Keep::Nothing
     };
@@ -349,7 +351,21 @@ pub(super) fn finish_keep(app: &App, order_id: &str, to: &str) {
 fn keep_card(app: &App, keep: Keep, last4: &str) {
     let saved = match keep {
         Keep::Nothing => None,
-        Keep::Saved(entry) => Some(entry),
+        Keep::Saved(entry, typed) => {
+            if let (Some(cvc), Some(card)) = (typed, app.db.vault_entry(&entry)) {
+                app.vault
+                    .save(
+                        &app.db,
+                        Some(&entry),
+                        &card.name,
+                        "payment_card",
+                        &json!({ "cvc": cvc }),
+                    )
+                    .map_err(|_| warn!("shop", "The security code could not be saved"))
+                    .ok();
+            }
+            Some(entry)
+        }
         Keep::New(values) => {
             // The same card number typed again updates its entry (a new expiry or holder); another card
             // with the same last four digits gets its own entry.
@@ -965,7 +981,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_kept_card_is_offered_first_but_needs_a_fresh_cvc() {
+    async fn a_kept_card_keeps_its_code_and_pays_with_nothing_typed() {
         let app = crate::runner::test_app();
         let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
         with_address(&app);
@@ -977,7 +993,7 @@ mod tests {
         pay(&app, id, &new).await.unwrap();
         // Kept once the payment ended without a decline (here: the live screen, no recipe).
         let entry = kept(&app, "Karte •••• 4444").await;
-        assert!(app.vault.values(&entry).unwrap().get("cvc").is_none());
+        assert_eq!(app.vault.values(&entry).unwrap()["cvc"], "321");
         assert_eq!(
             app.db.meta(crate::vault::DEFAULT_CARD).as_deref(),
             Some(entry.id.as_str())
@@ -999,7 +1015,7 @@ mod tests {
         let order = app.db.order(second["orderId"].as_str().unwrap()).unwrap();
         let card = super::super::order::pay_card(&app, &order);
         assert_eq!(card["savedCard"]["entryId"], json!(entry.id));
-        assert_eq!(card["savedCard"]["hasCvc"], false);
+        assert_eq!(card["savedCard"]["hasCvc"], true);
         assert_eq!(card["savedCards"].as_array().unwrap().len(), 2);
         assert_eq!(card["savedCards"][1]["hasCvc"], false);
         // The CVC never appears as a value (a random entry id may contain the digits).
@@ -1011,12 +1027,7 @@ mod tests {
             pay(&app, &order.id, &empty).await.unwrap_err().code,
             "pay_invalid"
         );
-        let mut saved = json!({"totalCents": 1290, "savedCard": entry.id, "card": {"cvc": ""}});
-        assert_eq!(
-            pay(&app, &order.id, &saved).await.unwrap_err().code,
-            "pay_invalid"
-        );
-        saved["card"]["cvc"] = json!("123");
+        let saved = json!({"totalCents": 1290, "savedCard": entry.id, "card": {"cvc": ""}});
         assert_eq!(pay(&app, &order.id, &saved).await.unwrap()["last4"], "4444");
     }
 
@@ -1178,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_code_cannot_pay_or_be_replaced_by_a_new_code() {
+    fn a_stored_code_pays_and_a_typed_one_wins() {
         let app = crate::runner::test_app();
         let old = app
             .vault
@@ -1188,15 +1199,26 @@ mod tests {
                 &json!({"number":"4242424242424242","expiry":"12/99","holder":"Demo","cvc":"111"}),
             )
             .unwrap();
-        assert!(card_of(&app, &json!({"savedCard":old.id})).is_err());
+        let (card, _) = card_of(&app, &json!({"savedCard":old.id})).unwrap();
+        assert_eq!(card.parts().2, "111");
         let (card, keep) =
             card_of(&app, &json!({"savedCard":old.id,"card":{"cvc":"987"}})).unwrap();
         assert_eq!(card.parts().2, "987");
+        assert!(!format!("{card:?}").contains("987"));
         keep_card(&app, keep, "4242");
-        assert_eq!(
-            app.db.vault_entry(&old.id).unwrap().ciphertext,
-            old.ciphertext
-        );
+        let entry = app.db.vault_entry(&old.id).unwrap();
+        assert_eq!(app.vault.values(&entry).unwrap()["cvc"], "987");
+        // A bad code is refused without being repeated.
+        let error = app
+            .vault
+            .save(&app.db, Some(&old.id), "Old", "payment_card", &json!({"cvc":"12a"}))
+            .err()
+            .unwrap();
+        assert!(!error.contains("12a"), "{error}");
+        // It can be taken away again.
+        app.vault
+            .save(&app.db, Some(&old.id), "Old", "payment_card", &json!({"cvc":null}))
+            .unwrap();
         assert!(card_of(&app, &json!({"savedCard":old.id})).is_err());
     }
 
@@ -1210,7 +1232,6 @@ mod tests {
         panic!("{name} was not kept");
     }
 
-    /// Path B ends with the Orbi's report or the user's "Gerade nicht", not in the payment itself.
     #[test]
     fn the_end_of_an_order_decides_about_the_typed_card() {
         let app = crate::runner::test_app();

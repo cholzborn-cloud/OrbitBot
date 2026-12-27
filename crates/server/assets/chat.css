@@ -724,6 +724,7 @@ html[data-motion="reduce"] :is(.chat-dictation, .chat-wave i, #chatInput.chat-ne
 .chat-pay-number > .chat-pay-pick-icon { position: absolute; left: 6px; top: 7px; pointer-events: none; }
 .chat-pay-number:has(> .chat-pay-pick-icon) > .chat-field { padding-left: 42px; }
 .chat-pay-number > .chat-field { padding-right: 60px; }
+.chat-pay-note { display: block; color: var(--text-tertiaer); font-size: 12px; line-height: 1.4; }
 .chat-pay-keep { display: flex; align-items: center; gap: 12px; min-height: 36px; color: var(--text-primaer); font: var(--t-text); letter-spacing: var(--ls); }
 .chat-pay-keep > span { flex: 1; min-width: 0; }
 .chat-pay-scheme { position: absolute; top: 50%; right: 8px; translate: 0 -50%; display: flex; pointer-events: none; }

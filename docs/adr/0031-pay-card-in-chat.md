@@ -4,6 +4,21 @@ Date: 2026-12-10 · Status: accepted · Decided by: the maintainer (in the chat,
 
 This ADR changes [ADR 29](0029-step-7-scope.md) D2, D3 and D12 and narrows [ADR 12](0012-no-always-allow-for-risky-reasons.md) and [ADR 16](0016-one-approval-per-request.md) for user purchases. [ADR 30](0030-routines-buy-within-limits.md) stays for routines. Plan: step-8-kaufprozess-plan.md.
 
+## Change for 0.5.15 (maintainer, 2026-12-27): the security code is stored again
+
+This replaces the section for 0.5.12 and restores the point of the amendment of 2026-12-11.
+
+- A card keeps its security code (CVC), encrypted in the vault like every other value. It is optional: the Vault form
+  says that it gets saved, it can be left empty, and "Entfernen" takes it away again.
+- A pay card with a saved card that has a code asks for nothing. Without a code it asks once; the typed code is added
+  to the entry after a payment that did not end declined, failed, cancelled, expired or with a new price. The pay card
+  says so next to the field. A code typed for a saved card replaces the stored one the same way.
+- Codes that an old record still holds (saved between 2026-12-11 and 0.5.12) are used again.
+- The code never reaches the chat, a log, a process argument, an error text or an Orbi. It is not added to the text
+  mask: 3 or 4 digits would blank out prices and years, and no text is ever built from it. `public_facts` says only
+  `hasCvc`.
+- Every purchase still needs the user's approval on the pay card, or a routine's approved limit (ADR 30).
+
 ## Change for 0.5.12
 
 The security-code retention rule from December 11 no longer applies since 0.5.12.

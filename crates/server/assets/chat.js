@@ -1063,9 +1063,9 @@ function payCardHtml(message, card, id) {
   ]) : '';
   const keep = !payNoSave.has(String(message.id));
   // Typed fields sit in one box, a light line between them (number / expiry | CVC / name / keep).
-  const newFields = `<div class="chat-pay-form inset"><span class="chat-pay-number">${cards.length ? '' : icon('card')}${field('number', t('Kartennummer', 'Card number'), 'text', 'cc-number', ' inputmode="numeric" maxlength="23" spellcheck="false"')}<span class="chat-pay-scheme" data-pay-scheme aria-live="polite"></span></span><div class="chat-pay-pair">${field('expiry', t('MM/JJ', 'MM/YY'), 'text', 'cc-exp', ' inputmode="numeric" maxlength="5"')}${field('cvc', t('Prüfnummer', 'CVC'), 'password', 'off', ' inputmode="numeric" maxlength="4" spellcheck="false"')}</div>${field('holder', t('Name auf der Karte', 'Name on the card'), 'text', 'cc-name', holder ? ` value="${holder}"` : '')}<div class="chat-pay-keep"><span id="pk${id}">${t('Karte merken', 'Remember the card')}</span><button type="button" class="toggle" role="switch" aria-checked="${keep}" aria-labelledby="pk${id}" data-pay-save></button></div></div>`;
-  // Always ask, including for a pending card created by an older server.
-  const codeField = saved ? `<div class="chat-pay-form inset">${field('cvc', t('Prüfnummer', 'Security code'), 'password', 'off', ' inputmode="numeric" maxlength="4" spellcheck="false"')}</div>` : '';
+  const newFields = `<div class="chat-pay-form inset"><span class="chat-pay-number">${cards.length ? '' : icon('card')}${field('number', t('Kartennummer', 'Card number'), 'text', 'cc-number', ' inputmode="numeric" maxlength="23" spellcheck="false"')}<span class="chat-pay-scheme" data-pay-scheme aria-live="polite"></span></span><div class="chat-pay-pair">${field('expiry', t('MM/JJ', 'MM/YY'), 'text', 'cc-exp', ' inputmode="numeric" maxlength="5"')}${field('cvc', t('Prüfnummer', 'CVC'), 'password', 'off', ' inputmode="numeric" maxlength="4" spellcheck="false"')}</div>${field('holder', t('Name auf der Karte', 'Name on the card'), 'text', 'cc-name', holder ? ` value="${holder}"` : '')}<div class="chat-pay-keep"><span id="pk${id}">${t('Karte samt Prüfnummer merken', 'Remember the card and its code')}</span><button type="button" class="toggle" role="switch" aria-checked="${keep}" aria-labelledby="pk${id}" data-pay-save></button></div></div>`;
+  // A saved card with its security code needs nothing typed; without one the code is asked once and kept.
+  const codeField = saved && !saved.hasCvc ? `<div class="chat-pay-form inset">${field('cvc', t('Prüfnummer', 'Security code'), 'password', 'off', ' inputmode="numeric" maxlength="4" spellcheck="false"')}<small class="chat-pay-note">${t('Wird verschlüsselt mit der Karte gespeichert.', 'Saved encrypted with the card.')}</small></div>` : '';
   // A new address is typed right here; this order then closes and the Orbi checks out again with it.
   const name = card.address ? esc(card.address.split(',')[0]) : '';
   const addressFields = `<div class="chat-pay-form inset">${field('name', t('Vor- und Nachname', 'Full name'), 'text', 'name', name ? ` value="${name}"` : '')}${field('street', t('Straße und Hausnummer', 'Street and number'), 'text', 'street-address')}<div class="chat-pay-pair">${field('zip', t('PLZ', 'Zip'), 'text', 'postal-code', ' inputmode="numeric" maxlength="10"')}${field('city', t('Ort', 'City'), 'text', 'address-level2')}</div></div>`;
@@ -1230,7 +1230,8 @@ async function submitPay(form, message) {
     if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(body.card.expiry)) problem = t('Gültig bis braucht die Form MM/JJ.', 'Valid until needs the form MM/YY.');
     if (!luhn(number)) problem = t('Die Kartennummer stimmt nicht. Prüf die Ziffern.', 'The card number is not right. Check the digits.');
   }
-  if (!/^\d{3,4}$/.test(body.card.cvc)) problem = problem || t('Die Prüfnummer hat 3 oder 4 Ziffern.', 'The security code has 3 or 4 digits.');
+  const stored = saved?.hasCvc && !body.card.cvc;
+  if (!stored && !/^\d{3,4}$/.test(body.card.cvc)) problem = problem || t('Die Prüfnummer hat 3 oder 4 Ziffern.', 'The security code has 3 or 4 digits.');
   if (problem) { payErrors.set(key, problem); render(); return; }
   payErrors.delete(key);
   const button = form.querySelector('[data-pay-submit]'); if (button) { button.disabled = true; redrawRow(form); }
@@ -2851,7 +2852,7 @@ function secureMeta(card) {
 }
 /** The fields of the secure-form dialog: only what the card lists, a password with an eye to show it. */
 function secureFieldsHtml(message) {
-  const card = message.card, address = card.secretKind === 'address', note = card.secretKind === 'note', fields = (card.fields || ['value']).filter(field => card.secretKind !== 'payment_card' || field !== 'cvc');
+  const card = message.card, address = card.secretKind === 'address', note = card.secretKind === 'note', fields = card.fields || ['value'];
   const prefill = address ? formValuesOf(card.prefillId) : null;
   return fields.map((field, index) => {
     const first = index === 0 ? ' data-autofocus' : '';
