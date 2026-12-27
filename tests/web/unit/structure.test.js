@@ -63,3 +63,26 @@ describe('search settings entries', () => {
     expect(block).not.toContain('Standardmodell');
   });
 });
+
+describe('every menu folds out the same way', () => {
+  // Where a menu or choice list may be written: these fold through core/popover.js (openPopover, foldPanel; core/ui.js
+  // placePop) and are opened one by one in tests/web/e2e/menu-motion.spec.js. A list built anywhere else would jump.
+  const SHARED = ['core/cell-select.js', 'core/command.js', 'core/context-menu.js', 'core/emoji-picker.js', 'core/model-selector.js', 'core/popover.js', 'core/ui.js'];
+  const code = text => text.split('\n').filter(line => !/^\s*(\/\/|\/?\*)/.test(line)).join('\n');
+
+  it('no menu, list box or popover is built by hand, and no native select', () => {
+    for (const [file, text] of own) {
+      if (SHARED.includes(file)) continue;
+      const body = code(text).replace(/<div class="chat-mentions popover-in-place"[^>]*>/, '');
+      expect(body, `${file}: use openPopover / openContextMenu / dropdownHtml`).not.toMatch(/role=\\?["'](menu|listbox)["']|['"]role['"],\s*['"](menu|listbox)['"]|role: ['"](menu|listbox)['"]/);
+      expect(body, `${file}: a popover of its own`).not.toMatch(/(className\s*=\s*|class=)[`'"](?:[^`'"]*\s)?popover[\s`'"]|showPopover\(|\spopover(=|\s*>)/);
+      expect(body, `${file}: <select> and <datalist> do not move (dropdownHtml does)`).not.toMatch(/<(select|datalist)[\s>]|createElement\(['"](select|datalist)['"]\)/);
+    }
+  });
+
+  it('the mention list, the one list that stands in the page, folds with foldPanel', () => {
+    const chat = own.find(([file]) => file === 'chat.js')[1];
+    expect(chat).toContain('class="chat-mentions popover-in-place"');
+    expect(chat).not.toMatch(/(chatMentions'\)|\bbox)\.hidden = (true|false)/);
+  });
+});

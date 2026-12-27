@@ -80,6 +80,9 @@
 .popover[data-entering="true"] { animation: heroui-overlay-enter var(--orbit-dur) var(--orbit-ease-out); }
 .popover[data-exiting="true"] { animation: heroui-overlay-exit calc(100ms * var(--orbit-tempo)) var(--orbit-ease) forwards; pointer-events: none; }
 .popover[data-instant] { animation-duration: 1ms !important; } /* opened or closed by the keyboard (core/popover.js) */
+.popover-in-place { transform-origin: bottom left; } /* a list in the page itself: foldPanel() in core/popover.js */
+.popover-in-place[data-entering="true"] { animation: heroui-overlay-enter var(--orbit-dur) var(--orbit-ease-out); }
+.popover-in-place[data-exiting="true"] { animation: heroui-overlay-exit calc(100ms * var(--orbit-tempo)) var(--orbit-ease) forwards; pointer-events: none; }
 iframe[data-under-popover="true"] { visibility: hidden; } /* core/popover.js: the Mac's PDF view under a popover would take the mouse */
 .popover__dialog { padding: calc(var(--spacing) * 4); outline: none; }
 .popover__heading { font-weight: var(--font-weight-medium); }

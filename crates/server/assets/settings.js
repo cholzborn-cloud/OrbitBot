@@ -5,7 +5,7 @@
 import { macMoveRows } from './core/mac-moves.js';
 import { api, applyAppSettings, bindResize, can, CHROME_URL, hasNative, copyButton, macBrowser, nativeInvoke, onServerEvent, onThisMac, paysSelf, saveSettings, store, toast, readCurrent } from './core/app.js';
 import { dropdownHtml, esc, avatar, AVATAR_COLORS, AVATAR_FONTS, closePops, confirmDialog, curve, copyText, field, fieldLine, glideHeight, modal, ms, reducedMotion, germanError, plainServerLine, loadingRing, searchField, trapFocus, setBusy, watchRows } from './core/ui.js';
-import { switchHtml } from './core/cell-switch.js';
+import { switchHtml, switchSaves } from './core/cell-switch.js';
 import { hydrateNumberStepper, numberStepperHtml } from './core/number-stepper.js';
 import { formatNumber } from './core/number-value.js';
 import { brandLogo, svg } from './core/icons.js';
@@ -84,7 +84,8 @@ const section = (title, body, anchor = '') => `<section class="st-section"${anch
 const card = (body, extra = '') => `<div class="card"${extra}>${body}</div>`;
 /** `text` is one line or a list of lines (each its own line under the title). */
 const listRow = ({ title, text = '', end = '', icon = '', cls = '', lead = '', under = '' }) => `<div class="st-row ${cls}">${lead || (icon ? svg(icon, 16) : '')}<span class="st-text"><b>${esc(title)}</b>${[text].flat().filter(Boolean).map(line => `<small>${esc(line)}</small>`).join('')}${under}</span>${end ? `<span class="st-end">${end}</span>` : ''}</div>`;
-const toggleSwitch = (key, checked, label, disabled = false) => switchHtml({ selected: !!checked, disabled, ariaLabel: label, inputAttrs: { 'data-toggle': key }, className: 'st-switch' });
+const switches = switchSaves(); // what is on its way to the server shows over what is saved
+const toggleSwitch = (key, checked, label, disabled = false) => switchHtml({ selected: !!(switches.wanted(key) ?? checked), disabled, ariaLabel: label, inputAttrs: { 'data-toggle': key }, className: 'st-switch' });
 /** A setting with a few fixed values: a list button at the end of the row. `name` is what a screen reader says for it (the row's title). */
 const choice = (setting, choices, current, name) => dropdownHtml({ id: `setting-${setting}`, className: 'st-choice', options: choices, value: current, label: name });
 const button = (text, attributes = '', kind = '') => `<button type="button" class="btn ${kind}" ${attributes}>${esc(text)}</button>`;
@@ -1579,7 +1580,6 @@ async function askForNotifications() {
 }
 
 async function saveToggle(key, value) {
-  if (key === 'notify' && value) audioContext(); // still inside the click
   if (key.startsWith('native.')) await nativePreference(key.slice(7), value);
   else if (key === 'notify') {
     await updateSettings({ sound: value, notifications: { enabled: value, direct: value, group: value, routine: value, approval: value } });
@@ -1644,11 +1644,21 @@ async function onClick(event) {
   const toggleButton = event.target.closest('[data-toggle]');
   if (toggleButton) {
     const value = toggleButton.matches('input[role="switch"]') ? toggleButton.checked : toggleButton.getAttribute('aria-checked') !== 'true';
-    // Not `disabled`: that would drop the keyboard focus before the repaint can keep it.
-    if (toggleButton.dataset.saving) { event.preventDefault(); return; }
-    toggleButton.dataset.saving = 'true';
-    try { await saveToggle(toggleButton.dataset.toggle, value); } catch (error) { if (root.classList.contains('open')) render(); throw error; }
-    finally { delete toggleButton.dataset.saving; }
+    const key = toggleButton.dataset.toggle;
+    if (key === 'native.macAccess') { // the Mac asks back itself: one question at a time
+      // Not `disabled`: that would drop the keyboard focus before the repaint can keep it.
+      if (toggleButton.dataset.saving) { event.preventDefault(); return; }
+      toggleButton.dataset.saving = 'true';
+      try { await saveToggle(key, value); } catch (error) { if (root.classList.contains('open')) render(); throw error; }
+      finally { delete toggleButton.dataset.saving; }
+      return;
+    }
+    if (key === 'notify' && value) audioContext(); // still inside the click
+    try { await switches.set(key, value, on => saveToggle(key, on)); }
+    catch (error) {
+      if (root.classList.contains('open')) render();
+      toast(t(`Nicht gespeichert. ${germanError(error)}`, `Not saved. ${germanError(error)}`), true);
+    }
     return;
   }
   const skill = event.target.closest('[data-skill]');

@@ -1,7 +1,7 @@
 import { api, botById, copyButton, currentBot, currentGroup, groupById, nav, onServerEvent, onThisMac, paysSelf, stateLoaded, showFailure, store, toast } from './core/app.js';
 import { $, confirmDialog, copyText, curve, dropdownHtml, esc, escAddress, fieldLine, germanError, glideHeight, modal, ms, outsideOrigin, pillTabs, reducedMotion, setBusy, watchRows } from './core/ui.js';
 import { svg } from './core/icons.js';
-import { switchHtml } from './core/cell-switch.js';
+import { switchHtml, switchSaves } from './core/cell-switch.js';
 import { createCheckboxButtonGroup } from './core/checkbox-button-group.js';
 import { t, lang } from './core/i18n.js';
 import { mountAll } from './core/orbi.js';
@@ -23,6 +23,7 @@ const MONTHS = lang === 'en' ? ['January', 'February', 'March', 'April', 'May', 
 const lastRun = new Map();
 const fresh = new Set(); // rows that just appeared (or were searched for): they glow for a moment
 let overview = null;
+const switches = switchSaves(); // the list's on/off switches on their way to the server
 
 const pad = number => String(number).padStart(2, '0');
 const hm = (hour, minute) => `${Number(hour)}:${pad(Number(minute))}`;
@@ -329,7 +330,7 @@ function routineRow(routine) {
       ${bot ? orbOf(bot, 36) : ''}
       <button type="button" class="rt-row-text" data-expand="${esc(routine.id)}" aria-expanded="${open}"><b>${esc(routine.name)}</b><small>${escAddress(schedule)}</small>${when ? `<span class="rt-next">${svg('clock', 14)}${esc(when)}</span>` : ''}</button>
       ${routine.enabled ? '' : `<span class="rt-pause">${done ? onceStatus(routine) : t('Pausiert', 'Paused')}</span>`}
-      ${switchHtml({ selected: !!routine.enabled, ariaLabel: routine.enabled ? t(`${routine.name} pausieren`, `Pause ${routine.name}`) : done ? t(`${routine.name} mit neuem Zeitpunkt wieder einschalten`, `Turn ${routine.name} back on with a new time`) : t(`${routine.name} wieder einschalten`, `Turn ${routine.name} back on`), inputAttrs: { 'data-toggle': routine.id }, className: 'rt-switch', attrs: { title: routine.enabled ? t('Pausieren', 'Pause') : t('Wieder einschalten', 'Turn back on') } })}
+      ${switchHtml({ selected: !!(switches.wanted(routine.id) ?? routine.enabled), ariaLabel: routine.enabled ? t(`${routine.name} pausieren`, `Pause ${routine.name}`) : done ? t(`${routine.name} mit neuem Zeitpunkt wieder einschalten`, `Turn ${routine.name} back on with a new time`) : t(`${routine.name} wieder einschalten`, `Turn ${routine.name} back on`), inputAttrs: { 'data-toggle': routine.id }, className: 'rt-switch', attrs: { title: routine.enabled ? t('Pausieren', 'Pause') : t('Wieder einschalten', 'Turn back on') } })}
       <button type="button" class="expander" data-expand="${esc(routine.id)}" aria-expanded="${open}" aria-label="${esc(routine.name)}: ${t('Details', 'Details')}">${svg('chevr', 16)}</button>
     </div>
     ${open ? `<div class="rt-details">
@@ -813,14 +814,16 @@ async function toggleRoutine(routine, button) {
     button.closest('.switch')?.toggleAttribute('data-selected', on);
     button.closest('.switch__content')?.toggleAttribute('data-selected', on);
   };
-  if (button.dataset.saving) { flip(!routine.enabled); return; } // a second press while the first is saved changes nothing
-  flip(!routine.enabled); // the switch moves at once; the server answer only confirms (and a failure moves it back)
-  button.dataset.saving = 'true'; // not `disabled`: that would drop the keyboard focus before the list is drawn anew
+  const on = !(switches.wanted(id) ?? routine.enabled);
+  flip(on); // the switch moves at once; the server answer only confirms (and a failure moves it back)
+  let shown = !!routine.enabled; // what the server holds
   try {
-    const saved = await api(`routines/${encodeURIComponent(id)}`, 'PATCH', { enabled: !routine.enabled }, true);
-    changed(list => list.map(item => item.id === id ? saved : item));
-  } catch (error) { toast(germanError(error), true); flip(!!routine.enabled); }
-  finally { delete button.dataset.saving; }
+    await switches.set(id, on, async enabled => {
+      const saved = await api(`routines/${encodeURIComponent(id)}`, 'PATCH', { enabled }, true);
+      shown = !!saved.enabled;
+      changed(list => list.map(item => item.id === id ? saved : item));
+    });
+  } catch (error) { toast(germanError(error), true); flip(shown); changed(); }
 }
 
 function initRoutines() {

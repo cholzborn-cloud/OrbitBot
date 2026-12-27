@@ -33,10 +33,10 @@
 .emoji-picker__popover--md { width: 280px; height: 350px; }
 .emoji-picker__popover--lg { width: 320px; height: 420px; }
 .emoji-picker__popover[data-entering="true"], .popover.emoji-picker__popover[data-entering="true"][data-placement] {
-  animation: emoji-picker-enter .15s var(--ease-out); will-change: opacity, transform;
+  animation: emoji-picker-enter var(--orbit-dur) var(--orbit-ease-out); will-change: opacity, transform;
 }
 .emoji-picker__popover[data-exiting="true"], .popover.emoji-picker__popover[data-exiting="true"] {
-  animation: emoji-picker-exit .1s var(--ease-out) forwards; will-change: opacity, transform; pointer-events: none;
+  animation: emoji-picker-exit calc(100ms * var(--orbit-tempo)) var(--orbit-ease) forwards; will-change: opacity, transform; pointer-events: none;
 }
 
 /* ---------------------------------------------------------------- content and search field */

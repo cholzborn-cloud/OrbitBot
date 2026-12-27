@@ -23,13 +23,21 @@ function hideFramesUnder(entry) {
 function showFrame(frame) { covering.delete(frame); delete frame.dataset.underPopover; }
 const releaseFrames = entry => { for (const [frame, by] of [...covering]) if (by.delete(entry) && !by.size) showFrame(frame); };
 let keyboardModality = false;
+// Whether what opens or closes now comes from a key: it then stands at once. A pointer that moves ends that (a submenu or a
+// preview under a resting hand after typing must grow like any other), while the focus ring above waits for a press.
+let byKey = false, pointerAt = '';
+addEventListener('pointermove', event => {
+  const at = `${event.clientX} ${event.clientY}`;
+  if (at !== pointerAt) byKey = false; // a page moving under a resting pointer is no movement
+  pointerAt = at;
+}, { capture: true, passive: true });
 addEventListener('keydown', event => {
   if (event.metaKey || event.ctrlKey) return;
-  keyboardModality = true;
+  keyboardModality = byKey = true;
   document.documentElement.dataset.keyboardInput = '';
 }, true);
 addEventListener('pointerdown', () => {
-  keyboardModality = false;
+  keyboardModality = byKey = false;
   delete document.documentElement.dataset.keyboardInput;
 }, true);
 
@@ -136,10 +144,10 @@ export function openPopover(content, anchor, options = {}) {
   if (anchor?.setAttribute) anchor.setAttribute('aria-expanded', 'true');
   placePopover(el, anchor, options);
   // The keyboard wants it now: the same animation, a millisecond long, so the clean-up at its end still runs.
-  if (keyboardModality) el.dataset.instant = '';
+  if (byKey) el.dataset.instant = '';
   if (!reduced()) {
     el.dataset.entering = 'true';
-    el.addEventListener('animationend', () => delete el.dataset.entering, { once: true });
+    el.addEventListener('animationend', function entered(event) { if (event.target !== el) return; delete el.dataset.entering; el.removeEventListener('animationend', entered); });
   }
   let closed = false;
   const onDown = event => { if (!el.contains(event.target) && !(anchor?.contains?.(event.target)) && ![...open].some(p => p.el !== entry.el && p.el.contains(event.target) && p.parent === entry)) close(); };
@@ -173,15 +181,14 @@ export function openPopover(content, anchor, options = {}) {
     onClose?.();
     if (reduced()) { el.remove(); return; }
     delete el.dataset.entering;
-    el.toggleAttribute('data-instant', keyboardModality);
+    el.toggleAttribute('data-instant', byKey);
     el.dataset.exiting = 'true';
     // What is fading is gone already: no screen reader and no key finds its rows any more.
     el.inert = true;
     el.setAttribute('aria-hidden', 'true');
     const done = () => el.remove();
-    el.addEventListener('animationend', done, { once: true });
-    // Only the safety net; it follows the tempo (slow motion), so it cuts nothing off.
-    setTimeout(done, 100 * (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--orbit-tempo')) || 1) + 100);
+    el.addEventListener('animationend', event => { if (event.target === el) done(); });
+    setTimeout(done, exitLimit()); // only the safety net
   }
   const entry = { el, close, point: point && !(anchor instanceof Element), parent: keepOthers ? topmost() : null, update: () => { placePopover(el, anchor, options); hideFramesUnder(entry); } };
   open.add(entry);
@@ -189,6 +196,33 @@ export function openPopover(content, anchor, options = {}) {
   setTimeout(() => { if (closed) return; addEventListener('pointerdown', onDown, true); addEventListener('resize', onResize); });
   addEventListener('keydown', onKey, true);
   return entry;
+}
+
+/** The longest an exit may take before it is cleared away anyway; it follows the tempo (slow motion), so it cuts nothing off. */
+const exitLimit = () => 100 * (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--orbit-tempo')) || 1) + 100;
+
+/**
+ * Shows or hides a list that stands in the page itself (the composer's mention list) and folds it like a popover
+ * (.popover-in-place, core/heroui.css). Called again for a list that is shown, it does nothing: a redraw restarts nothing.
+ * While it fades it is not hidden yet but carries data-exiting: whoever asks whether it is open reads both.
+ */
+export function foldPanel(el, shown) {
+  if (shown ? !el.hidden && !el.dataset.exiting : el.hidden || el.dataset.exiting) return;
+  const move = shown ? 'entering' : 'exiting';
+  delete el.dataset.entering;
+  delete el.dataset.exiting;
+  if (shown) el.hidden = false;
+  const token = {};
+  el._fold = token; // before the instant path too: an exit still on its way must not hide what was shown again
+  if (byKey || reduced()) { el.hidden = !shown; return; }
+  el.dataset[move] = 'true';
+  const done = () => {
+    if (el._fold !== token) return; // turned around meanwhile
+    delete el.dataset[move];
+    if (!shown) el.hidden = true;
+  };
+  el.addEventListener('animationend', function ended(event) { if (event.target !== el) return; el.removeEventListener('animationend', ended); done(); });
+  setTimeout(done, shown ? 1000 : exitLimit());
 }
 
 const topmost = () => [...open].pop() || null;
