@@ -14,7 +14,7 @@
 //   placePop(pop, target, up | { up, side, parent }) / closePops()  menus (.pop); layoutGlide(change)  sidebar/panel glide.
 import { svg } from './icons.js';
 import { knownServerLine, lang, serverText, t } from './i18n.js';
-import { closeAllPopovers } from './popover.js';
+import { anchorPoint, closeAllPopovers, isKeyboardModality } from './popover.js';
 import { createCellSelect, cellSelectHtml } from './cell-select.js';
 import { createSwitch } from './cell-switch.js';
 import { createSegment } from './segment.js';
@@ -449,9 +449,13 @@ export function placePop(pop, target, options = false) {
     const preferredTop = up ? rect.top - height - 8 : rect.bottom + 7;
     top = preferredTop < 8 ? rect.bottom + 7 : preferredTop;
   }
-  pop.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, left))}px`;
-  pop.style.top = `${Math.max(8, Math.min(innerHeight - height - 8, top))}px`;
-  pop.style.setProperty('--pop-origin', up ? 'bottom' : 'top');
+  const x = Math.max(8, Math.min(innerWidth - width - 8, left)), y = Math.max(8, Math.min(innerHeight - height - 8, top));
+  pop.style.left = `${x}px`;
+  pop.style.top = `${y}px`;
+  // Beside its row, else under or over its opener, whichever it ended up (it may have been turned or pushed in).
+  const edge = side === 'right' ? (x >= rect.right ? 'right' : 'left') : y + height / 2 < (rect.top + rect.bottom) / 2 ? 'top' : 'bottom';
+  pop.style.setProperty('--pop-origin', anchorPoint(rect, edge, x, y, width, height));
+  pop.toggleAttribute('data-instant', isKeyboardModality());
   return pop;
 }
 

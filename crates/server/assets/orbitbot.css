@@ -465,7 +465,8 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
   box-shadow: var(--overlay-shadow); color: var(--overlay-foreground);
 }
 .pop.compact { width: max-content; min-width: 208px; max-width: min(320px, calc(100dvw - 16px)); } /* Profile, Orbi and chat menus */
-.pop.open { display: block; transform-origin: var(--pop-origin, top); animation: heroui-overlay-enter-90 calc(150ms * var(--orbit-tempo)) var(--ease-smooth) both; } /* the one pop entrance (motion.css); the exit is fadeOut() */
+.pop.open { display: block; transform-origin: var(--pop-origin, top); animation: heroui-overlay-enter var(--orbit-dur) var(--orbit-ease-out) both; }
+.pop.open[data-instant] { animation-duration: 1ms; } /* the one pop entrance (motion.css); the exit is fadeOut() */
 .pop button + button { margin-top: var(--menu-row-gap); }
 .pop button {
   display: flex; align-items: center; gap: var(--menu-icon-gap); width: 100%; min-height: var(--menu-row-height); padding: var(--menu-row-padding);

@@ -69,9 +69,7 @@
 /* ------------------------------------------------------------------ popover (shared overlay of every menu, select, picker)
    One look for everything that folds out, taken from the model picker (core/model-selector.css, the maintainer's
    reference): 16 px corners, 6 px around the rows, 36 px rows whose 10 px corners run parallel to them, one 8 px text edge. */
-@keyframes heroui-overlay-enter-90 { from { opacity: 0; transform: scale(.9); } }
-@keyframes heroui-overlay-enter-90-ny { from { opacity: 0; transform: translateY(-4px) scale(.9); } }
-@keyframes heroui-overlay-enter-90-y { from { opacity: 0; transform: translateY(4px) scale(.9); } }
+@keyframes heroui-overlay-enter { from { opacity: 0; transform: scale(.95); } }
 @keyframes heroui-overlay-exit { to { opacity: 0; transform: scale(.95); } }
 .popover {
   position: fixed; z-index: 60; min-width: 160px; max-height: min(420px, calc(100vh - 16px)); overflow: auto; overscroll-behavior: contain;
@@ -79,10 +77,9 @@
   box-shadow: var(--overlay-shadow); font-size: var(--text-sm); line-height: var(--text-sm--line-height);
   transform-origin: var(--trigger-anchor-point, top); scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent;
 }
-.popover[data-entering="true"] { animation: heroui-overlay-enter-90 .15s var(--ease-smooth); }
-.popover[data-entering="true"][data-placement="bottom"] { animation-name: heroui-overlay-enter-90-ny; }
-.popover[data-entering="true"][data-placement="top"] { animation-name: heroui-overlay-enter-90-y; }
-.popover[data-exiting="true"] { animation: heroui-overlay-exit .1s var(--ease-smooth) forwards; pointer-events: none; }
+.popover[data-entering="true"] { animation: heroui-overlay-enter var(--orbit-dur) var(--orbit-ease-out); }
+.popover[data-exiting="true"] { animation: heroui-overlay-exit calc(100ms * var(--orbit-tempo)) var(--orbit-ease) forwards; pointer-events: none; }
+.popover[data-instant] { animation-duration: 1ms !important; } /* opened or closed by the keyboard (core/popover.js) */
 iframe[data-under-popover="true"] { visibility: hidden; } /* core/popover.js: the Mac's PDF view under a popover would take the mouse */
 .popover__dialog { padding: calc(var(--spacing) * 4); outline: none; }
 .popover__heading { font-weight: var(--font-weight-medium); }

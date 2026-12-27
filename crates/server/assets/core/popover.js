@@ -73,6 +73,14 @@ addEventListener('contextmenu', event => {
   closeAllPopovers();
 }, true);
 
+/** Where on a menu its opener is, in px: it grows out of exactly that spot, also after it was pushed in from an edge. */
+export function anchorPoint(rect, side, left, top, width, height) {
+  const within = (value, size) => Math.max(0, Math.min(size, value));
+  const x = side === 'right' ? 0 : side === 'left' ? width : within((rect.left + rect.right) / 2 - left, width);
+  const y = side === 'bottom' ? 0 : side === 'top' ? height : within((rect.top + rect.bottom) / 2 - top, height);
+  return `${Math.round(x)}px ${Math.round(y)}px`;
+}
+
 /** Positions `pop` at `anchor` (an element or `{ x, y }`). placement: bottom | top | right | left; align: start | end | center. */
 export function placePopover(pop, anchor, { placement = 'bottom', align = 'start', offset = 8, matchWidth = false } = {}) {
   const rect = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y, width: 0, height: 0 };
@@ -97,11 +105,7 @@ export function placePopover(pop, anchor, { placement = 'bottom', align = 'start
   pop.style.left = `${left}px`;
   pop.style.top = `${top}px`;
   pop.dataset.placement = side;
-  const origin = { bottom: 'top', top: 'bottom', right: 'left', left: 'right' }[side];
-  const vertical = side === 'bottom' || side === 'top';
-  const x = vertical ? (align === 'end' ? 'right' : align === 'center' ? 'center' : 'left') : origin;
-  const y = vertical ? origin : (align === 'end' ? 'bottom' : align === 'center' ? 'center' : 'top');
-  pop.style.setProperty('--trigger-anchor-point', `${x} ${y}`);
+  pop.style.setProperty('--trigger-anchor-point', anchorPoint(rect, side, left, top, width, height));
   return side;
 }
 
@@ -131,6 +135,8 @@ export function openPopover(content, anchor, options = {}) {
   document.body.append(el);
   if (anchor?.setAttribute) anchor.setAttribute('aria-expanded', 'true');
   placePopover(el, anchor, options);
+  // The keyboard wants it now: the same animation, a millisecond long, so the clean-up at its end still runs.
+  if (keyboardModality) el.dataset.instant = '';
   if (!reduced()) {
     el.dataset.entering = 'true';
     el.addEventListener('animationend', () => delete el.dataset.entering, { once: true });
@@ -167,10 +173,15 @@ export function openPopover(content, anchor, options = {}) {
     onClose?.();
     if (reduced()) { el.remove(); return; }
     delete el.dataset.entering;
+    el.toggleAttribute('data-instant', keyboardModality);
     el.dataset.exiting = 'true';
+    // What is fading is gone already: no screen reader and no key finds its rows any more.
+    el.inert = true;
+    el.setAttribute('aria-hidden', 'true');
     const done = () => el.remove();
     el.addEventListener('animationend', done, { once: true });
-    setTimeout(done, 200);
+    // Only the safety net; it follows the tempo (slow motion), so it cuts nothing off.
+    setTimeout(done, 100 * (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--orbit-tempo')) || 1) + 100);
   }
   const entry = { el, close, point: point && !(anchor instanceof Element), parent: keepOthers ? topmost() : null, update: () => { placePopover(el, anchor, options); hideFramesUnder(entry); } };
   open.add(entry);
