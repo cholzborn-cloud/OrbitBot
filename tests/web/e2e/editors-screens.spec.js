@@ -104,7 +104,7 @@ for (const theme of ['dunkel', 'hell']) {
     const computer = page.locator('#orbisComputer');
     await expect(computer).toBeVisible();
     await expect(computer.locator('#takeoverBtn')).toHaveAttribute('title', 'Du steuerst selbst, Mira2 wartet so lange');
-    await expect(computer.locator('.oo-none small')).toContainText('Gerade ist nichts zu sehen. Sobald Mira2 den Rechner benutzt, siehst du hier live zu.', { timeout: 15000 });
+    await expect(computer.locator('.oo-none small')).toContainText('Gerade ist nichts zu sehen. Sobald Mira2 den Computer benutzt, siehst du hier live zu.', { timeout: 15000 });
     await expect(computer.locator('.oo-none-orbi > i')).toHaveCount(0);
     await shot('computer');
     await page.keyboard.press('Escape');
