@@ -2721,7 +2721,11 @@ async fn orbi_history(
             }
             let asked = runner::RelayAsk::with(&other.name, json!(other.id));
             app.relay_gate_for(&me, "history", asked).await?;
-            return Ok(Json(history(&app, &other.id, &h, 20, false)));
+            // Another chat leaves without vault values, like a find.
+            return Ok(Json(
+                app.vault
+                    .mask_json(&history(&app, &other.id, &h, 20, false)),
+            ));
         }
     }
     let own = app.group_of_run(&me);
@@ -9182,6 +9186,146 @@ mod tests {
             assert_eq!(answer["status"], "draft", "{mode:?}");
         }
         assert_eq!(reviewer.calls(), 0);
+    }
+
+    /// ADR 24/40/16: other chats open to an Orbi's own turn only; a check-in is refused, a turn
+    /// another Orbi started asks the user first, and no vault value comes out.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finding_and_reading_other_chats_is_guarded() {
+        let app = crate::runner::test_app();
+        let orbi = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let milo = app.db.create_bot("Milo", None, "claude", None, None, false);
+        app.vault.add_temp_mask("hunter2-geheim");
+        app.db
+            .set_new_approval_mode(&orbi.id, ApprovalMode::Ask)
+            .unwrap();
+        app.db
+            .add_message(
+                &milo.id,
+                "user",
+                "Anstecker, Passwort hunter2-geheim",
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        let find = || {
+            super::orbi_find(
+                State(app.clone()),
+                Extension(Caller(orbi.id.clone())),
+                Query(super::FindQuery {
+                    q: "Anstecker".into(),
+                    limit: None,
+                }),
+            )
+        };
+        let read = || {
+            super::orbi_history(
+                State(app.clone()),
+                Extension(Caller(orbi.id.clone())),
+                Query(super::HistoryQuery {
+                    orbi: Some("milo".into()),
+                    q: None,
+                    before: None,
+                    limit: None,
+                    chat: None,
+                }),
+            )
+        };
+        let copy = || {
+            super::orbi_find_copy(
+                State(app.clone()),
+                Extension(Caller(orbi.id.clone())),
+                axum::Json(json!({"attachment": "pic1"})),
+            )
+        };
+        let turn = |role: &str| {
+            app.db
+                .add_message(&orbi.id, role, "x", None, false, None)
+                .unwrap()
+                .id
+        };
+
+        app.test_set_run(&orbi.id, "user", turn("user"));
+        let chat = read().await.ok().unwrap().0.to_string();
+        assert!(
+            chat.contains("Anstecker") && !chat.contains("hunter2-geheim"),
+            "{chat}"
+        );
+        assert!(find().await.is_ok());
+
+        app.test_set_run(&orbi.id, "user", turn("checkin"));
+        for refused in [find().await, read().await, copy().await] {
+            assert_eq!(refused.err().unwrap().code, crate::nudge::REFUSED);
+        }
+
+        app.test_set_run(&orbi.id, "peer", turn("event"));
+        for which in 0..3 {
+            let before = app.db.pending_approvals(Some(&orbi.id)).len();
+            let call = async {
+                match which {
+                    0 => find().await,
+                    1 => read().await,
+                    _ => copy().await,
+                }
+            };
+            assert!(
+                call.await.is_err(),
+                "{which} answered without the user's card"
+            );
+            assert!(
+                app.db.pending_approvals(Some(&orbi.id)).len() > before,
+                "{which}"
+            );
+        }
+    }
+
+    /// The whole way of a full limit: the line gets the offer, "Weiter" (a PATCH) goes on once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_limit_offers_the_next_program_and_goes_on_once() {
+        let app = crate::runner::test_app();
+        app.test_know_auth(json!({"harnesses": [{"id": "claude", "state": "ok"}]}));
+        let bot = app.db.create_bot("Orbi", None, "codex", None, None, true);
+        app.hold_drain(&bot.id);
+        let order = app
+            .db
+            .add_message(
+                &bot.id,
+                "user",
+                "Schreib den Bericht",
+                None,
+                false,
+                Some("done"),
+            )
+            .unwrap();
+        app.test_hold_for_limit(&bot, &order);
+        let messages = || app.db.messages_page(&bot.id, None, 30, None);
+        let offer = async {
+            loop {
+                let next = messages()
+                    .iter()
+                    .find_map(|m| m.card.as_ref().and_then(|c| c.get("next").cloned()));
+                if let Some(next) = next {
+                    return next;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let next = tokio::time::timeout(Duration::from_secs(10), offer)
+            .await
+            .expect("the line got no offer");
+        assert_eq!(next["harness"], "claude");
+        let version = app.db.bot(&bot.id).unwrap().version;
+        let patch = json!({"harness": next["harness"], "model": next["model"], "effort": next["effort"], "version": version});
+        let patched =
+            super::update_bot(State(app.clone()), Path(bot.id.clone()), axum::Json(patch)).await;
+        assert!(patched.is_ok());
+        assert_eq!(messages().iter().filter(|m| m.role == "event").count(), 1);
+        assert!(
+            messages()
+                .iter()
+                .all(|m| m.card.as_ref().is_none_or(|c| c.get("next").is_none()))
+        );
     }
 
     /// 13.5 KB of a file went out behind a card that showed only the address and the command.

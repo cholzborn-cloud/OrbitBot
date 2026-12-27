@@ -137,6 +137,9 @@ impl App {
             let items: Value = serde_json::from_str(&items).unwrap_or_default();
             let (mut text, mut pics, mut links) = (vec![shop.clone()], Vec::new(), Vec::new());
             walk(&items, "", &mut text, &mut pics, &mut links);
+            if pics.is_empty() && links.is_empty() {
+                (pics, links) = self.shown_pictures(&bot, &items)?;
+            }
             let text = text.join(" · ");
             let score = score(&words, &format!("bestellung bestellt {text}"));
             add(Hit {
@@ -303,6 +306,81 @@ impl App {
             .collect())
     }
 
+    /// The items of a new order with the picture each has in the cart (row `cartId`, else the same name).
+    pub(crate) fn with_cart_pictures(&self, bot: &str, items: &Value) -> Value {
+        let cart = self.db.cart_items(bot);
+        let mut items = items.clone();
+        for item in items.as_array_mut().into_iter().flatten() {
+            let row = item["cartId"].as_i64();
+            let name = item["name"].as_str().unwrap_or_default().to_lowercase();
+            let picture = cart
+                .iter()
+                .find(|c| match row {
+                    Some(row) => c.id == row,
+                    None => c.name.to_lowercase() == name,
+                })
+                .and_then(|c| c.image.clone())
+                .filter(|i| i.starts_with("attachment:"));
+            if let Some(picture) = picture {
+                item["image"] = picture.into();
+            }
+        }
+        items
+    }
+
+    /// For an order without pictures: the ones this Orbi's cards showed for an item of the same name.
+    fn shown_pictures(
+        &self,
+        bot: &str,
+        items: &Value,
+    ) -> Result<(Vec<String>, Vec<String>), crate::db::DbError> {
+        fn walk_named(value: &Value, names: &[String], found: &mut Vec<String>) {
+            match value {
+                Value::Array(list) => list.iter().for_each(|v| walk_named(v, names, found)),
+                Value::Object(map) => {
+                    let name = value["name"].as_str().unwrap_or_default().to_lowercase();
+                    if let Some(image) = value["image"].as_str()
+                        && names.contains(&name)
+                        && !found.iter().any(|f| f == image)
+                    {
+                        found.push(image.into());
+                    }
+                    map.values().for_each(|v| walk_named(v, names, found));
+                }
+                _ => {}
+            }
+        }
+        let names: Vec<String> = items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i["name"].as_str().map(str::to_lowercase))
+            .collect();
+        let mut found = Vec::new();
+        let cards: Vec<String> = {
+            let c = self.db.conn();
+            let mut statement = c.prepare(
+                "SELECT card FROM messages WHERE bot_id = ? AND card IS NOT NULL ORDER BY id DESC LIMIT 300",
+            )?;
+            statement
+                .query_map([bot], |r| r.get(0))?
+                .filter_map(Result::ok)
+                .collect()
+        };
+        for card in cards {
+            let card: Value = serde_json::from_str(&card).unwrap_or_default();
+            walk_named(&card, &names, &mut found);
+        }
+        let (mut pics, mut links) = (Vec::new(), Vec::new());
+        for image in found {
+            match image.strip_prefix("attachment:") {
+                Some(id) => pics.push(id.into()),
+                None => links.push(image),
+            }
+        }
+        Ok((pics, links))
+    }
+
     /// A copy of another Orbi's file in the files of `bot`, so it can show it with `say`.
     pub fn share_attachment(&self, bot: &str, id: &str) -> Result<crate::db::Attachment, String> {
         let file = self.db.attachment(id).ok_or("Die Datei gibt es nicht.")?;
@@ -365,9 +443,15 @@ mod tests {
                  ?2, 'h', 1200, 'paid', 1)",
                 params![
                     milo.id,
-                    json!([{"name": "Anstecker Stern", "image": "attachment:pic1"}]).to_string()
+                    json!([{"name": "Anstecker Stern", "qty": 1, "priceCents": 1200}]).to_string()
                 ],
             )
+            .unwrap();
+        // The product card the Orbi showed before ordering.
+        let card = json!({"kind": "block", "v": 1, "rev": 1, "type": "products", "items": [
+            {"name": "Anstecker Stern", "shop": "Etsy", "price": "12,00 €", "image": "attachment:pic1"}]});
+        app.db
+            .add_message(&milo.id, "bot", "", Some(&card), false, None)
             .unwrap();
         app.db
             .add_message(
@@ -393,6 +477,55 @@ mod tests {
         let stored = crate::attachments::stored_name(&copy.id, &copy.name);
         assert_eq!(app.read_attachment(&main.id, &stored).unwrap(), b"PNG");
         assert!(app.share_attachment(&main.id, "nothing").is_err());
+    }
+
+    #[tokio::test]
+    async fn an_order_keeps_the_picture_of_its_cart_row() {
+        let app = test_app();
+        let milo = app.db.create_bot("Milo", None, "claude", None, None, false);
+        app.db
+            .add_attachment("pic1", &milo.id, "pin.png", "image/png", 3)
+            .unwrap();
+        let row = app
+            .db
+            .cart_add(
+                &milo.id,
+                &crate::shop::store::CartItem {
+                    id: 0,
+                    origin: "https://shop.example".into(),
+                    url: "https://shop.example/pin".into(),
+                    name: "Anstecker Stern".into(),
+                    shop: "Etsy".into(),
+                    variant: String::new(),
+                    qty: 1,
+                    unit_cents: 1200,
+                    currency: "EUR".into(),
+                    image: Some("attachment:pic1".into()),
+                },
+            )
+            .unwrap();
+        app.vault
+            .save(
+                &app.db,
+                None,
+                "Zuhause",
+                "address",
+                &json!({"name": "A B", "street": "Weg 1", "zip": "1", "city": "C", "country": "DE"}),
+            )
+            .unwrap();
+        crate::shop::order::create(
+            &app,
+            &milo.id,
+            &json!({"checkoutUrl": "https://shop.example/c", "shop": "Etsy", "totalCents": 1200,
+                "idemKey": "pin", "items": [{"name": "Anstecker Stern", "qty": 1, "cartId": row.id}]}),
+        )
+        .await
+        .unwrap();
+        // The row is gone once it is paid; the order still has the picture.
+        app.db.conn().execute("DELETE FROM cart_items", []).unwrap();
+        let hits = app.find_everything("Anstecker", 8).unwrap();
+        let order = hits.iter().find(|h| h["kind"] == "Bestellung").unwrap();
+        assert_eq!(order["pictures"], json!(["pic1"]), "{hits:?}");
     }
 
     #[tokio::test]

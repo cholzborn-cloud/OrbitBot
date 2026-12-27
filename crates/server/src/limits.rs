@@ -72,9 +72,9 @@ pub fn claude_window(info: &Value) -> Option<Window> {
         _ => ("other", ""),
     };
     let used = match info["utilization"].as_f64() {
-        // A share (0.42) as in the provider's headers; a number above one is already percent.
-        Some(share) if share <= 1.0 => share * 100.0,
-        Some(percent) => percent,
+        // The share of the window used (0.42), as the program's own schema says; above one means
+        // past the cap.
+        Some(share) => share * 100.0,
         None if info["status"] == "rejected" => 100.0,
         None => return None,
     };
@@ -370,6 +370,8 @@ mod tests {
         let w = claude_window(&info).unwrap();
         assert_eq!((w.kind.as_str(), w.used_percent), ("session", 42.0));
         assert_eq!(w.resets_at, Some(1_800_000_000_000));
+        let over = json!({"rateLimitType":"five_hour","utilization":1.02});
+        assert_eq!(claude_window(&over).unwrap().used_percent, 100.0);
         let info = json!({"status":"allowed","rateLimitType":"seven_day"});
         assert_eq!(claude_window(&info), None);
         let info = json!({"status":"rejected","rateLimitType":"seven_day_opus"});

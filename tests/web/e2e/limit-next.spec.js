@@ -15,7 +15,7 @@ for (const theme of ['light', 'dark']) test(`${theme}: the limit line offers the
   await request.put('/api/settings', { data: { theme } });
   await page.emulateMedia({ colorScheme: theme });
   const card = { kind: 'line', icon: 'clock', title: 'Nutzungslimit erreicht', text: 'Geht 18:00 weiter', next: { harness: 'claude', model: 'claude-sonnet-5-6', effort: null, label: 'Claude Code · Sonnet 5.6' } };
-  await page.route(`**/api/bots/${bot.id}/messages*`, route => route.fulfill({ json: [{ id: 1, botId: bot.id, role: 'bot', text: '', card, error: false, reactions: [], attachments: [], createdAt: new Date().toISOString() }] }));
+  await page.route(`**/api/bots/${bot.id}/messages*`, route => route.fulfill({ json: [{ id: 1, botId: bot.id, role: 'bot', text: '', card, error: false, reactions: [], attachments: [], at: Date.now() }] }));
   const patches = [];
   await page.route(`**/api/bots/${bot.id}`, route => {
     if (route.request().method() !== 'PATCH') return route.fallback();

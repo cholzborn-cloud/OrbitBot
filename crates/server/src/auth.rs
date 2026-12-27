@@ -991,6 +991,12 @@ impl App {
         auth
     }
 
+    /// Tests: what the last sign-in check said.
+    #[cfg(test)]
+    pub(crate) fn test_know_auth(&self, auth: Value) {
+        self.known_auth().answer = Some((0, auth));
+    }
+
     fn known_auth(&self) -> std::sync::MutexGuard<'_, KnownAuth> {
         self.auth_known
             .lock()
