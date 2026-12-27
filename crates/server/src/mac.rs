@@ -302,19 +302,35 @@ pub async fn json(
     body: Option<&Value>,
     limit: Option<Duration>,
 ) -> Result<Value, MacError> {
-    let mut stream = connect(dir).await?;
+    let stream = connect(dir).await?;
     let body = body.map(Value::to_string).unwrap_or_default();
-    with_timeout(limit.unwrap_or(SHORT), async {
-        send_head(
-            &mut stream,
-            method,
-            path,
-            "application/json",
-            body.len() as u64,
-        )
-        .await?;
-        stream.write_all(body.as_bytes()).await?;
-        let head = read_head(&mut stream).await?;
+    exchange(
+        stream,
+        method,
+        path,
+        "application/json",
+        body.as_bytes(),
+        limit.unwrap_or(SHORT),
+    )
+    .await
+}
+
+async fn exchange(
+    mut stream: UnixStream,
+    method: &str,
+    path: &str,
+    content_type: &str,
+    body: &[u8],
+    limit: Duration,
+) -> Result<Value, MacError> {
+    with_timeout(limit, async {
+        send_head(&mut stream, method, path, content_type, body.len() as u64).await?;
+        // A refusal can come and close before the body is through: its answer says why.
+        let sent = stream.write_all(body).await;
+        let head = match read_head(&mut stream).await {
+            Ok(head) => head,
+            Err(error) => return Err(sent.err().map_or(error, MacError::from)),
+        };
         if !(200..300).contains(&head.status) {
             return Err(failure(&mut stream, head).await);
         }
@@ -323,6 +339,28 @@ pub async fn json(
             .map_err(|error| MacError::Io(format!("invalid JSON from the Mac: {error}")))
     })
     .await
+}
+
+/// The socket name of the Mac that works now: a transfer in pieces stays with one Mac, also when
+/// another one connects meanwhile.
+pub async fn current(dir: &Path) -> Option<String> {
+    let mac = live(dir).await.filter(|mac| !mac.paused)?;
+    Some(mac.path.file_name()?.to_string_lossy().into_owned())
+}
+
+/// A request to the Mac with exactly this socket name.
+pub async fn pinned(
+    dir: &Path,
+    socket: &str,
+    path: &str,
+    content_type: &str,
+    body: &[u8],
+    limit: Duration,
+) -> Result<Value, MacError> {
+    let stream = open(&dir.join(socket))
+        .await
+        .ok_or(MacError::NotConnected)?;
+    exchange(stream, "POST", path, content_type, body, limit).await
 }
 
 /// `POST /mac/run`. The Mac may take `timeout` seconds, plus time to answer.

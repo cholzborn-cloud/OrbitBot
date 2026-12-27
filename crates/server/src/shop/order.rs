@@ -203,7 +203,7 @@ struct Request {
 
 /// Every key `botctl order create --json` knows. Another one (a deadline outside `gift`, a shop
 /// name under another key) is refused: a check must never be skipped by a misplaced field.
-const KEYS: [&str; 11] = [
+const KEYS: [&str; 12] = [
     "checkoutUrl",
     "origin",
     "items",
@@ -215,6 +215,7 @@ const KEYS: [&str; 11] = [
     "expectedDelivery",
     "shop",
     "addressEntry",
+    "text",
 ];
 
 fn parse(v: &Value) -> Result<Request, ApiError> {
@@ -359,6 +360,12 @@ fn resolve_address(app: &App, wanted: Option<&str>) -> Result<Option<String>, Ap
     }
     match entries.as_slice() {
         [] => Ok(None),
+        [one] if default.as_deref() == Some(crate::vault::NO_DEFAULT_ADDRESS) => {
+            Err(invalid(format!(
+                "Die einzige gespeicherte Adresse „{}“ war für ein Geschenk. Nenne addressEntry: diesen Namen, wenn wieder dorthin geliefert wird, sonst einen neuen wie „Zuhause“; dann bekommt der Nutzer ein Adressformular.",
+                one.name
+            )))
+        }
         [one] => Ok(Some(one.id.clone())),
         _ => Err(invalid(
             "Es gibt mehrere Adressen. Nenne addressEntry (der Name aus `botctl secret list`).",
@@ -366,12 +373,14 @@ fn resolve_address(app: &App, wanted: Option<&str>) -> Result<Option<String>, Ap
     }
 }
 
-/// The same purchase asked again ("mach zwei draus"): the same row of the cart, or the same shop,
-/// address and gift with an article of the same name. Two presents to two addresses stay two.
+/// The same purchase asked again ("mach zwei draus"): the same row of the cart, or the same shop
+/// with an article of the same name for the same person. Another address is a change of that
+/// purchase: the older pay card shows where it no longer goes. Presents for two people stay two.
 fn same_purchase(old: &Order, new: &NewOrder) -> bool {
     let row = |i: &Value| i["cartId"].as_i64();
     let name = |i: &Value| i["name"].as_str().unwrap_or_default().trim().to_lowercase();
-    let same_place = old.address_entry == new.address_entry && old.gift == new.gift;
+    let recipient = |gift: &Option<Value>| gift.as_ref().map(|g| g["recipient"].clone());
+    let same_person = recipient(&old.gift) == recipient(&new.gift);
     let (Some(before), Some(now)) = (old.items.as_array(), new.items.as_array()) else {
         return false;
     };
@@ -380,7 +389,7 @@ fn same_purchase(old: &Order, new: &NewOrder) -> bool {
         && before.iter().any(|a| {
             now.iter().any(|b| match (row(a), row(b)) {
                 (Some(a), Some(b)) => a == b,
-                _ => same_place && name(a) == name(b),
+                _ => same_person && name(a) == name(b),
             })
         })
 }
@@ -428,6 +437,55 @@ fn insert_alone(app: &App, new: &NewOrder) -> Result<(Order, bool, Vec<Order>), 
     Ok((order, created, replaced))
 }
 
+/// An idemKey that is known already, now with another address, recipient or day (`address`: `None`
+/// for one nobody saved yet). The open pay card shows the old delivery: it closes, and only a new
+/// order with a new card and a new yes can be paid. While the order is being paid nothing changes.
+fn same_delivery(
+    app: &std::sync::Arc<App>,
+    order: &Order,
+    address: Option<&str>,
+    req: &Request,
+) -> Result<(), ApiError> {
+    if order.address_entry.as_deref() == address
+        && order.gift == req.gift
+        && order.deliver_by == req.deliver_by
+    {
+        return Ok(());
+    }
+    let refused = |why: &str| Err(ApiError::coded(StatusCode::CONFLICT, "order_state", why));
+    let closed = {
+        let _ops = app
+            .card_ops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        order.approval_id.is_none()
+            && app.db.order_move(
+                &order.id,
+                &super::store::Move {
+                    from: &["awaiting_approval"],
+                    to: "cancelled",
+                    actor: "server",
+                    detail: "another delivery".into(),
+                    finished: true,
+                    ..Default::default()
+                },
+            )?
+    };
+    if closed {
+        super::pay_b::close_pay_card(app, order, "replaced");
+        refreshed(app, &order.id);
+        return refused(
+            "Die Lieferung ist jetzt eine andere (Adresse oder Geschenk). Die alte Bezahlkarte ist geschlossen, bezahlt ist nichts. Trag die Lieferung in der Kasse ein und bestell mit einem neuen idemKey; der Nutzer bekommt eine neue Bezahlkarte.",
+        );
+    }
+    match app.db.order(&order.id).map(|o| o.status).as_deref() {
+        Some("awaiting_approval" | "approved" | "paying" | "waiting_3ds") => refused(
+            "Diese Bestellung wird gerade bezahlt, mit der bisherigen Lieferung. Bestell nichts Neues, sonst bezahlt der Nutzer doppelt. Sag ihm, dass sich Adresse und Geschenk jetzt nicht mehr ändern lassen, und beende deinen Turn.",
+        ),
+        _ => Ok(()),
+    }
+}
+
 /// `POST /api/orbi/orders`: makes the order and its two cards and returns without waiting.
 pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Value, ApiError> {
     if app.in_other_chat(me) {
@@ -453,9 +511,18 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
         ));
     }
     // The address is the user's own entry: a missing one becomes a secure form, not a guess.
-    let address = resolve_address(app, text_of(v, "addressEntry", 100).as_deref())?;
+    let wanted = text_of(v, "addressEntry", 100);
+    let known = app.db.order_by_key(&key)?;
+    let address = match (&known, &wanted) {
+        // The same request once more, without a word about the address: it stays the order's own.
+        (Some(order), None) => order.address_entry.clone(),
+        _ => resolve_address(app, wanted.as_deref())?,
+    };
+    if let Some(order) = &known {
+        same_delivery(app, order, address.as_deref(), &req)?;
+    }
     let Some(address) = address else {
-        let name = text_of(v, "addressEntry", 100).unwrap_or_else(|| "Lieferadresse".into());
+        let name = wanted.unwrap_or_else(|| "Lieferadresse".into());
         // After saving, the server wakes the Orbi with the idemKey (ADR 31 D5).
         let form = app
             .secret_form_with(
@@ -464,7 +531,7 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
                 "address",
                 json!({
                     "shop": req.shop_name,
-                    "wake": { "idemKey": req.idem_key },
+                    "wake": { "idemKey": req.idem_key, "gift": req.gift.is_some() },
                     // The app fills the form from an address the user already has (form-values).
                     "prefillId": app.db.vault_entries().into_iter().find(|e| e.kind == "address").map(|e| e.id),
                 }),
@@ -511,6 +578,7 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
         refreshed(app, &old.id);
     }
     if !created {
+        same_delivery(app, &order, new.address_entry.as_deref(), &req)?;
         if order.items_hash != new.items_hash {
             return Err(ApiError::coded(
                 StatusCode::CONFLICT,
@@ -538,7 +606,12 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
             "message": "Die Bestellung liegt innerhalb der Erlaubnis. Der Server bezahlt selbst; du tust nichts mehr. Das Ergebnis steht im Chat. Beende deinen Turn."
         }));
     }
-    post_cards(app, &order).await?;
+    let text = text_of(v, "text", 600).unwrap_or_default();
+    post_cards_with(app, &order, &text).await?;
+    // The cards are the answer: no closing text goes under them, and words the user wrote while the
+    // Orbi worked are answered with them.
+    app.mark_card(me);
+    app.answered_words(me);
     if app.on_mac() {
         return Ok(json!({
             "status": "pending", "orderId": order.id,
@@ -554,7 +627,16 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
 /// The order block and the approval card of a new order. Whatever fails, the order does not stay
 /// `awaiting_approval` without a card (its idemKey would be dead): it becomes `failed`.
 pub async fn post_cards(app: &std::sync::Arc<App>, order: &Order) -> Result<(), ApiError> {
-    let result = post_cards_inner(app, order).await;
+    post_cards_with(app, order, "").await
+}
+
+/// `post_cards` with the Orbi's sentence above the cards.
+async fn post_cards_with(
+    app: &std::sync::Arc<App>,
+    order: &Order,
+    text: &str,
+) -> Result<(), ApiError> {
+    let result = post_cards_inner(app, order, text).await;
     if result.is_err() {
         let _ = app.db.order_move(
             &order.id,
@@ -573,11 +655,15 @@ pub async fn post_cards(app: &std::sync::Arc<App>, order: &Order) -> Result<(), 
     result
 }
 
-async fn post_cards_inner(app: &std::sync::Arc<App>, order: &Order) -> Result<(), ApiError> {
+async fn post_cards_inner(
+    app: &std::sync::Arc<App>,
+    order: &Order,
+    text: &str,
+) -> Result<(), ApiError> {
     let block =
         cards::validate(Producer::Server, &block_of(order)).map_err(|e| invalid(e.message))?;
     let message = app
-        .add_card(&order.bot_id, block)
+        .add_card_with(&order.bot_id, text, block)
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     app.db.order_link(&order.id, None, Some(message.id))?;
     // The pay card is the one money approval of a purchase (ADR 31 D1): no `order:` card.

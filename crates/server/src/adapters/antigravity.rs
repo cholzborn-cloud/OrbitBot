@@ -49,6 +49,7 @@ process.stdin.on("end", () => {
 pub struct Antigravity {
     session_sent: bool,
     tool_steps: HashSet<u64>,
+    acted: bool,
 }
 
 impl Antigravity {
@@ -61,8 +62,9 @@ impl Antigravity {
 
     fn script_path(input: &RunInput) -> String {
         format!(
-            "{}/antigravity-hook.cjs",
-            input.state_dir.trim_end_matches('/')
+            "{}/{}",
+            input.state_dir.trim_end_matches('/'),
+            super::guard::ANTIGRAVITY_SCRIPT
         )
     }
 }
@@ -104,22 +106,19 @@ impl Adapter for Antigravity {
             pc.run_workspace(bot_id).trim_end_matches('/')
         );
         let (hook, timeout) = &input.hook;
-        write_hooks(pc, bot_id, &path, |object| {
-            object.insert(
-                "orbitbot-approval".into(),
-                json!({
-                    "PreToolUse": [{
-                        "matcher": "*",
-                        "hooks": [{
-                            "type": "command",
-                            "command": format!("node {} {}", quote(&script), quote(hook)),
-                            "timeout": timeout
-                        }]
+        let hooks = json!({
+            "orbitbot-approval": {
+                "PreToolUse": [{
+                    "matcher": "*",
+                    "hooks": [{
+                        "type": "command",
+                        "command": format!("node {} {}", quote(&script), quote(hook)),
+                        "timeout": timeout
                     }]
-                }),
-            );
-            Some(())
-        })
+                }]
+            }
+        });
+        write_hooks(pc, bot_id, &path, &hooks)
     }
 
     fn args(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Vec<String> {
@@ -166,6 +165,8 @@ impl Adapter for Antigravity {
                         }
                     }
                     "tool" => {
+                        self.acted |= str_of(step, "state") == "DONE"
+                            && str_of(step, "tool_name") == "run_command";
                         let index = step["step_index"].as_u64().unwrap_or(u64::MAX);
                         if self.tool_steps.insert(index) {
                             let info = &step["tool_info"];
@@ -205,6 +206,10 @@ impl Adapter for Antigravity {
             }
             _ => {}
         }
+    }
+
+    fn acted(&self) -> bool {
+        self.acted
     }
 
     fn models(
@@ -301,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn prepares_hook_and_preserves_existing_hooks() {
+    fn prepares_hook_and_keeps_no_others() {
         let root =
             std::env::temp_dir().join(format!("orbitbot-antigravity-{}", super::super::new_uuid()));
         let workspace = root.join("workspace");
@@ -325,7 +330,8 @@ mod tests {
             &fs::read_to_string(workspace.join(".agents/hooks.json")).unwrap(),
         )
         .unwrap();
-        assert!(hooks.get("existing").is_some());
+        assert!(hooks.get("existing").is_none());
+        assert!(workspace.join(".agents/hooks.json.bak").exists());
         let hook = &hooks["orbitbot-approval"]["PreToolUse"][0]["hooks"][0];
         assert_eq!(hook["timeout"], 1860);
         assert!(

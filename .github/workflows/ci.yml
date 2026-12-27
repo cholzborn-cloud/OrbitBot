@@ -17,7 +17,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - run: cargo fmt --all --check
       - run: cargo test --workspace --locked
@@ -29,8 +29,8 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
@@ -49,7 +49,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       # tauri-build looks for the bundled resources, which are git-ignored (CONTRIBUTING lists how
       # to build them). Empty stand-ins are enough for fmt, clippy and test.
@@ -61,7 +61,7 @@ jobs:
   shell:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: npm run check:shell
       - run: npm run check:docs
 
@@ -71,6 +71,6 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: "1.90"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup toolchain install 1.90 --profile minimal
       - run: cargo check --workspace --all-targets --locked

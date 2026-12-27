@@ -155,7 +155,7 @@ fn shape(first: &[&str]) -> Option<Shape> {
         ),
         ["cart", "remove"] | ["order", "show"] => shape(2, 1, &[], &[]),
         ["cart", "qty"] => shape(2, 2, &[], &[]),
-        ["order", "create"] => shape(2, 0, &["--json"], &[]),
+        ["order", "create"] => shape(2, 0, &["--json", "--text"], &[]),
         ["order", "status"] => shape(2, 2, &["--number", "--tracking", "--note", "--total"], &[]),
         ["parcel", "add"] => shape(2, 2, &["--order"], &[]),
         ["watch", "add"] => shape(

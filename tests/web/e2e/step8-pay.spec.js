@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { orbiCall, runAsOrbi } from './helpers/orbi.js';
+import { botctlCall, orbiCall, runAsOrbi } from './helpers/orbi.js';
 import { shot } from './helpers/shots.js';
 
 // Step 8, the pay card (ADR 31): a purchase shows one server-built pay card; typing the card and pressing "bezahlen" is the
@@ -88,6 +88,32 @@ test('pay card: 4242 pays once, no card value is kept @step8', async ({ page, re
   expect((await shopOrders(request)).filter(o => o.status === 'paid')).toHaveLength(1);
 });
 
+test('pay card: one sentence above the cards, and no text under them @step8', async ({ page, request }) => {
+  test.setTimeout(120000);
+  for (const say of [false, true]) { // with and without an announcement
+    await idle(request);
+    const body = { ...orderBody(`pay-text-${say}-${Date.now()}`), text: 'Der Kaffee kostet 12,90 €, bezahlen kannst du hier.' };
+    const closing = text => botctlCall('say', { text, final: true });
+    const out = await runAsOrbi(request, [
+      ...(say ? [botctlCall('say', { text: 'Ich leg dir den Kaffee in die Kasse.' })] : []),
+      botctlCall('orders', body), closing('Ich hab dir die Bestellung vorbereitet.'), 'echo END'].join('\n'));
+    expect(out).toMatch(/pay_card_is_the_answer.* HTTP=409/);
+    await idle(request);
+    const all = await messages(request), own = all.slice(all.findLastIndex(m => m.role === 'user') + 1).filter(m => m.role === 'bot');
+    // The fake program ends its turn with "brain-done": that closing text stays out too.
+    expect(own.map(m => [m.text, m.card?.type || m.card?.kind || ''])).toEqual([...(say ? [['Ich leg dir den Kaffee in die Kasse.', '']] : []), [body.text, 'order'], ['', 'payCard']]);
+    expect(new Set(own.map(m => m.requestId)).size).toBe(1);
+  }
+  await page.goto(`/#bot=${bot.id}`);
+  const run = page.locator('#chatColumn > .chat-run:has(form.chat-pay[data-status="pending"])').last();
+  await expect(run).toHaveAttribute('data-same-request', '');
+  // A problem still gets through.
+  const out = await runAsOrbi(request, [botctlCall('orders', { ...orderBody(`pay-err-${Date.now()}`), text: 'Der Kaffee.' }), botctlCall('say', { text: 'Achtung, der Shop meldet gerade einen Fehler an der Kasse.', final: true }), 'echo END'].join('\n'));
+  expect(out).not.toContain('pay_card_is_the_answer');
+  await idle(request);
+  expect((await messages(request)).at(-1).text).toContain('meldet gerade einen Fehler');
+});
+
 test('pay card: the kept card is picked already and pays with its saved security code @step8', async ({ page, request }) => {
   test.setTimeout(120000);
   await idle(request);
@@ -122,7 +148,7 @@ test('pay card: the kept card is picked already and pays with its saved security
 });
 
 // Maintainer, 2026-12-11: "neue adresse funktioniert nirgends". It is typed right in the pay card now.
-test('pay card: a new address typed in the card closes the order and becomes the default @step8', async ({ page, request }) => {
+test('pay card: a new address typed in the card closes the order and is for this purchase alone @step8', async ({ page, request }) => {
   test.setTimeout(120000);
   await idle(request);
   const out = await runAsOrbi(request, [orbiCall('orders', orderBody(`pay-addr-${Date.now()}`)), 'echo END'].join('\n'));
@@ -139,8 +165,17 @@ test('pay card: a new address typed in the card closes the order and becomes the
   await card.locator('[data-pay="street"]').fill('Neuweg 3');
   await card.locator('[data-pay="zip"]').fill('10117');
   await card.locator('[data-pay="city"]').fill('Berlin-Mitte');
+  // Off: the address is for this purchase alone. Only the user's switch makes it the default.
+  const later = card.getByRole('switch', { name: 'Auch für spätere Käufe nehmen' });
+  await expect(later).toHaveAttribute('aria-checked', 'false');
+  await later.click();
+  await expect(later).toHaveAttribute('aria-checked', 'true');
   await shot(page, 'bezahlkarte-neue-adresse');
+  await later.press('Space');
+  await expect(later).toHaveAttribute('aria-checked', 'false');
+  const sent = page.waitForRequest(r => r.url().endsWith(`/orders/${order.id}/address`));
   await card.getByRole('button', { name: 'Adresse übernehmen' }).click();
+  expect((await sent).postDataJSON()).not.toHaveProperty('makeDefault');
   const closed = page.locator(`.chat-pay[data-message-id="${id}"]`);
   await expect(closed).toHaveAttribute('data-status', 'readdress');
   await expect(closed).toContainText('Neuweg 3');

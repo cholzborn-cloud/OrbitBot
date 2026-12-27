@@ -42,6 +42,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/mac", Free),
     ("GET", "/events", STREAM),
     ("GET", "/settings", Free),
+    ("GET", "/run-limit", Free),
     (
         "PUT",
         "/settings",
@@ -70,6 +71,14 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ),
     ("GET", "/usage", Free),
     ("GET", "/provider-limits", Free),
+    ("GET", "/mac-moves", Free),
+    ("POST", "/mac-moves/{id}/retry", Free),
+    ("POST", "/mac-moves/{id}/cancel", Free),
+    (
+        "DELETE",
+        "/mac-moves/{id}",
+        Never("Eine Datei, die noch nicht auf dem Mac ist, löscht nur der Nutzer."),
+    ),
     (
         "GET",
         "/turns/{turn}/steps",
@@ -122,6 +131,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/bots/{id}/folders/{upload}/done", Free),
     ("DELETE", "/bots/{id}/folders/{upload}", Free),
     ("GET", "/attachments/{id}", Free),
+    ("GET", "/attachments/{id}/original", Free),
     (
         "GET",
         "/map",
@@ -408,6 +418,7 @@ pub fn for_caller(
         | ("PUT", "/bots/{id}/folders/{upload}/files")
         | ("DELETE", "/bots/{id}/folders/{upload}")
         | ("GET" | "DELETE", "/attachments/{id}")
+        | ("GET", "/attachments/{id}/original")
         | ("GET", "/orders/{id}")
         | ("DELETE", "/parcels/{id}" | "/watches/{id}")
             if !own =>
@@ -707,6 +718,7 @@ fn settings_sentence(body: &serde_json::Value, german: bool) -> String {
                 "avatarColor" | "avatarFont" => pick("dein Profilbild", "your profile picture"),
                 "defaultHarness" => pick("Programm für neue Orbis", "Program for new Orbis"),
                 "brain" => pick("Brain-Ordner", "Brain folder"),
+                "maxConcurrentRuns" => pick("Gleichzeitige Orbis", "Orbis at once"),
                 "sidebar" => pick("Seitenleiste", "Sidebar"),
                 "orbiCategories" => pick("Kategorien in der Seitenleiste", "Sidebar categories"),
                 _ => pick("eine weitere", "one more"),
@@ -719,6 +731,11 @@ fn settings_sentence(body: &serde_json::Value, german: bool) -> String {
                 ("replyLength", Some("long")) => Some(pick("Länger", "Longer")),
                 ("theme", Some("light")) => Some(pick("Hell", "Light")),
                 ("theme", Some("dark")) => Some(pick("Dunkel", "Dark")),
+                ("maxConcurrentRuns", _) => Some(
+                    value
+                        .as_u64()
+                        .map_or_else(|| pick("Standard", "Standard"), |n| n.to_string()),
+                ),
                 ("theme" | "reduceMotion", Some("system")) => {
                     Some(pick("wie das System", "system"))
                 }

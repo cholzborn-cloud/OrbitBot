@@ -11,16 +11,17 @@ import { dictationSource, refreshMacDictation, macDictationProblem, transcribeOn
 import { EFFORT, PROGRAM, closeModelPicker, loadProgramModels, modelCache, modelLabel, modelLogo, mountModelPicker, saveEffort, startEffort } from './core/model-picker.js';
 import { namesAsMentions, pillify } from './core/mentions.js';
 import { bindMarkdown, inlineMarkdown, markdownHtml, plainPreview } from './core/markdown.js';
+import { fileOfPath, openOnMac, withoutCardChips } from './core/mac-file.js';
 import { bindChatSources } from './core/chat-source.js';
 import { setText as setShimmerText, textShimmerHtml } from './core/text-shimmer.js';
 import { emojiReactionButtonHtml, reactionLabel } from './core/emoji-reaction-button.js';
 import { FOLDER_TYPE, chatAttachmentGroupHtml, createChatAttachmentGroup, createChatAttachmentInput, folderMeta, groupPickedFolder, prepareFolder, readDroppedItems } from './core/chat-attachment.js';
 import { closeMenuAt, contextMenuHtml, moveMenuAnchor, openContextMenu, openMenuAnchor } from './core/context-menu.js';
 import { openEmojiPicker } from './core/emoji-picker.js';
-import { closeAllPopovers, isKeyboardModality, listNavigation, openPopover, pressStates } from './core/popover.js';
+import { closeAllPopovers, foldPanel, isKeyboardModality, listNavigation, openPopover, pressStates } from './core/popover.js';
 import { bindFileDrop } from './core/drop-zone.js';
 import { loadChatMissions } from './core/missions.js';
-import { drawRows, redrawRow } from './core/feed-rows.js';
+import { answerOf, drawRows, redrawRow, sameRequest } from './core/feed-rows.js';
 import { createUnreadPill, handoffLineOf, NEAR_BOTTOM } from './core/unread-pill.js';
 import { approvalLabel, cutNote, deletionTitle, fileNotes, readableDetail } from './core/approval-text.js';
 import { COUNTRIES, SECRET_FIELDS, readableSiteName, vaultFieldError } from './core/secret-fields.js';
@@ -31,7 +32,7 @@ import { createCartPill, openCart } from './core/cart-window.js';
 import { brandOf, cardBrand, logoHtml as brandLogoHtml } from './core/brand-logos.js';
 import { MARKS } from './core/brand-marks.js';
 import { bindHandoffLines, fromOrbi, groupChatItems, groupHandoffs, handoffLineHtml, routeLineHtml, saidBefore } from './handoff-line.js';
-import { decodeText, fileSizeLabel, fileThumbnailHtml, observeFileThumbnails, openFilePreview, previewKind } from './core/file-preview.js';
+import { decodeText, extensionOf, fileSizeLabel, fileThumbnailHtml, observeFileThumbnails, openFilePreview, previewKind } from './core/file-preview.js';
 import { deleteTarget, groupFigure, liveMembers, onServerEvent, openGroupEditor, orbOf, lookOf, showContextMenu } from './orbis.js';
 
 // Chat area 1:1 from Figma "Orbit · App 1:1": frames 01_01-01_06 (chat window) and 02.01-02.16
@@ -41,7 +42,7 @@ const HIDDEN = new Set(['wake', 'event', 'group', 'checkin']);
 const onlyQuiet = card => card.quiet === true && !card.kind;
 const isHidden = message => HIDDEN.has(message.role) || message.card?.kind === 'moved' || message.cardAnswer === true || isReplacedDraft(message); // a card answer shows inside its card only
 /** The one button of an error message (card {kind:'error', fix}): its label per fix id; the click is in the feed handler. */
-const ERROR_FIXES = { login: () => t('Anmelden', 'Sign in'), model: () => t('Modell wählen', 'Choose model'), retry: () => t('Nochmal versuchen', 'Try again') };
+const ERROR_FIXES = { login: () => t('Anmelden', 'Sign in'), key: () => t('Schlüssel ändern', 'Change key'), model: () => t('Modell wählen', 'Choose model'), retry: () => t('Nochmal versuchen', 'Try again') };
 const SYSTEM_ROLES = new Set(['routine', 'peer', 'reply', 'sent']);
 const QUICK = ['👍', '❤️', '😂', '🎉', '🙏', '👀'];
 /** Saved address and card facts for the forms (`secrets/{id}/form-values`), loaded once per entry. */
@@ -62,8 +63,9 @@ const PAY_STATES = {
   replaced: () => t('Ersetzt, neue Karte unten', 'Replaced, new card below'),
   unknown: () => t('Unklar, ob bezahlt. Prüf Bank oder Bestellmail.', 'Unclear whether paid. Check your bank or order mail.'), failed: () => t('Nicht abgeschickt, nichts bezahlt', 'Not sent, nothing paid'),
 };
-// payChoice: the card picked in a pay card (entry id or 'new'); payNoSave: new cards the user does not want kept.
-const payErrors = new Map(), payChoice = new Map(), payNoSave = new Set(), payAddressBusy = new Set(), payOpen = new Map(), payNewAddress = new Set();
+// payChoice: the card picked in a pay card (entry id or 'new'); payNoSave: new cards the user does not want kept;
+// payDefaultAddress: pay cards whose typed address the user wants for later purchases too.
+const payErrors = new Map(), payChoice = new Map(), payNoSave = new Set(), payAddressBusy = new Set(), payOpen = new Map(), payNewAddress = new Set(), payDefaultAddress = new Set();
 // What the user chose and typed for the card while giving a new address: the Orbi sends a new pay card for it, which
 // starts with the same card (or the typed card fields). Only in this page's memory, never sent; dropped after 30 minutes.
 let payCarry = null;
@@ -221,7 +223,7 @@ function build() {
     <div class="chat-composer" id="chatComposer"><div class="chat-composer-inner">
       <p class="chat-error" id="chatError" role="alert" hidden></p>
       <div class="chat-paused" id="chatPaused" role="status"></div>
-      <form class="chat-bar" id="chatForm"><div class="chat-mentions" id="chatMentions" role="listbox" aria-label="${t('Erwähnen', 'Mention')}" hidden></div>
+      <form class="chat-bar" id="chatForm"><div class="chat-mentions popover-in-place" id="chatMentions" role="listbox" aria-label="${t('Erwähnen', 'Mention')}" hidden></div>
         <div class="chat-reply" id="chatReply">${svg('reply', 14)}<span class="chat-reply-copy" id="chatReplyText"></span>${closeButton({ label: t('Antwortbezug entfernen', 'Remove reply'), attrs: `id="chatReplyX" title="${t('Antwortbezug entfernen', 'Remove reply')}"`, small: true })}</div>
         <div class="chat-attachment-list" id="chatAttachments" aria-label="${t('Anhänge', 'Attachments')}"></div>
         <div class="chat-bar-row" id="chatRow">
@@ -419,7 +421,7 @@ function build() {
       if (action.type === 'cartQty') await askCart(key, () => api(`bots/${bot}/cart/${action.item}`, 'PATCH', { qty: action.qty }, true));
       else if (action.type === 'cartClear') await askCart(key, () => api(`bots/${bot}/cart`, 'DELETE', undefined, true));
       else if (action.type === 'orderPaid') await api(`orders/${action.order}/confirm-paid`, 'POST', {}, true).catch(error => { if (error.status !== 409) throw error; }); // said already, in another window
-      else if (action.type === 'cartAdd') await askCart(key, () => api(`bots/${bot}/cart`, 'POST', { message: action.message, card: action.card, item: action.item, offer: action.offer ?? undefined, url: action.url, price: action.price }, true));
+      else if (action.type === 'cartAdd') await askCart(key, () => api(`bots/${bot}/cart`, 'POST', { message: action.message, card: action.card, item: action.item, offer: action.offer ?? undefined, variant: action.variant, label: action.label, url: action.url, price: action.price }, true));
       return true;
     } catch (error) {
       // The Orbi may have changed the cart meanwhile: what is really in it is asked for anew.
@@ -882,19 +884,30 @@ document.addEventListener('error', event => {
   notDrawn.add(String(file.id));
   picture.outerHTML = attachmentHtml(file);
 }, true); // an image's error does not bubble
+// A picture or video that does not load says so in its own place (a gone file, or a lost connection).
+document.addEventListener('error', event => {
+  const box = event.target.closest?.('.chat-media[data-preview], .chat-player.video');
+  if (!box?.isConnected || box.dataset.missing !== undefined) return;
+  box.dataset.missing = '';
+  box.insertAdjacentHTML('beforeend', `<span class="chat-missing">${svg(box.matches('.video') ? 'fileVideo' : 'image', 20)}${t('Datei nicht geladen', 'File not loaded')}</span>`);
+}, true);
 // A picture or video that did not load (the connection was gone) is asked for again with the next draw of the chat.
 document.addEventListener('error', event => { const el = event.composedPath().find(node => node.parentElement?.closest?.('#chatColumn')); if (el) redrawRow(el); }, true);
-function attachmentHtml(file) {
+function attachmentHtml(file, own) {
   const url = `/api/attachments/${encodeURIComponent(file.id)}`, type = file.mediaType, name = esc(file.name), id = esc(file.id);
   // A folder is one card without a link, a preview or a download (ADR 27).
   if (type === FOLDER_TYPE) return `<div class="chat-card row chat-doc" role="group" aria-label="${name}"><span class="chat-doc-preview"><span class="chat-doc-page">${svg('folder', 20)}</span></span><span class="chat-texts"><b>${name}</b><small>${esc(folderMeta(file.files ?? 0, file.size))}</small></span></div>`;
+  // A file that lies only on the Mac (ADR 43) has no bytes here: the plain card, nothing is fetched.
+  if (file.onlyOnMac) return `<a class="chat-card row chat-doc" href="#" data-preview="${id}"><span class="chat-doc-preview"><span class="chat-doc-page">${svg('file', 20)}</span></span><span class="chat-texts"><b>${name}</b><small>${esc((file.name.split('.').pop() || '').toUpperCase().slice(0, 5))} · ${fileSizeLabel(file.size)} · ${t('auf deinem Mac', 'on your Mac')}</small></span></a>`;
   // Pictures, videos and audio are just a small picture or player (maintainer, 2026-12-01: "ganz simpler mini player und mini foto").
   if (type.startsWith('image/') && !COMMON_PICTURE.test(type)) rarePictures.set(String(file.id), file);
   if (type.startsWith('image/') && !notDrawn.has(String(file.id))) return `<button type="button" class="chat-media" data-preview="${id}" aria-label="${name} · ${t('Vorschau öffnen', 'Open preview')}"><img src="${url}" alt="${name}" loading="lazy"></button>`;
-  if (type.startsWith('video/') || type.startsWith('audio/')) return playerHtml(id, url, name, type.startsWith('video/'));
+  if (type.startsWith('video/') || type.startsWith('audio/')) return playerHtml(id, url, name, type.startsWith('video/'), file);
   // Documents are a card with a small preview: the first lines of a text file, a page for a PDF.
   // Every document opens the preview window; the link (download) is what stays without script.
-  const card = (preview, kind) => `<a class="chat-card row chat-doc" href="${url}" data-preview="${id}" download="${name}"><span class="chat-doc-preview">${preview}</span><span class="chat-texts"><b>${name}</b><small>${kind} · ${fileSizeLabel(file.size)}</small></span></a>`;
+  // A file of an Orbi can be saved from its card, without the preview (in the Mac app: into Downloads).
+  const save = own === true ? '' : `<a class="chat-doc-save" href="${url}" download="${name}" aria-label="${name} · ${t('Auf den Mac laden', 'Download to Mac')}" title="${t('Auf den Mac laden', 'Download to Mac')}">${svg('cloudDownload', 16)}</a>`;
+  const card = (preview, kind) => `<span class="chat-doc-line"><a class="chat-card row chat-doc" href="${url}" data-preview="${id}" download="${name}" title="${name}"><span class="chat-doc-preview">${preview}</span><span class="chat-texts"><b>${name}</b><small>${kind} · ${fileSizeLabel(file.size)}</small></span></a>${save}</span>`;
   const ext = (file.name.includes('.') ? file.name.split('.').pop() : '').toLowerCase(), label = ext.toUpperCase().slice(0, 5);
   if (type.startsWith('image/')) return card(`<span class="chat-doc-page">${svg('image', 20)}</span>`, label || t('Bild', 'Picture'));
   if (TEXT_TYPES.test(type)) return card(`<pre data-snippet="${id}">${esc(snippets.get(String(file.id)) ?? '')}</pre>`, label || t('Text', 'Text'));
@@ -908,7 +921,8 @@ export function wireFileCards(root, files) {
   return root.querySelector('.fp-thumb') ? observeFileThumbnails(root, files, { native: hasNative() ? { invoke: nativeInvoke } : null }) : null;
 }
 export function previewFiles(files, id) {
-  const list = (files || []).filter(file => file.mediaType !== FOLDER_TYPE); // a folder has no preview (ADR 27)
+  if (openOnMac((files || []).find(file => String(file.id) === String(id)), macFileActions())) return;
+  const list = (files || []).filter(file => file.mediaType !== FOLDER_TYPE && !file.onlyOnMac); // a folder has no preview (ADR 27)
   const index = list.findIndex(file => String(file.id) === String(id));
   if (index < 0) return;
   openFilePreview({ files: list, index, native: hasNative() ? { invoke: nativeInvoke, toast } : null });
@@ -919,9 +933,9 @@ const clock = seconds => (Number.isFinite(seconds) ? `${Math.floor(seconds / 60)
  * A small player in the style of the UI kit the app follows (HeroUI): a round play button on the video, a slim bar with
  * play/pause, progress, time and full screen. Audio is just the bar. Wired once in wirePlayers; kept across re-renders.
  */
-function playerHtml(id, url, name, video) {
+function playerHtml(id, url, name, video, file) {
   const play = size => `${svg('play', size)}`;
-  const media = video ? `<video src="${url}#t=0.1" playsinline preload="metadata" aria-label="${name}"></video><button type="button" class="cp-big" data-cp="toggle" aria-label="${t('Abspielen', 'Play')}">${play(18)}</button>` : `<audio src="${url}" preload="metadata" aria-label="${name}"></audio>`;
+  const media = video ? `<video src="${url}#t=0.1" playsinline preload="metadata" aria-label="${name}"></video><button type="button" class="cp-big" data-cp="toggle" aria-label="${t('Abspielen', 'Play')}">${play(18)}</button><span class="cp-dur" aria-hidden="true"></span>` : `<audio src="${url}" preload="metadata" aria-label="${name}"></audio><div class="cp-head"><span class="chat-doc-preview">${fileThumbnailHtml(file)}</span><span class="chat-texts"><b>${name}</b><small>${esc((extensionOf(file.name) || 'audio').toUpperCase().slice(0, 5))} · ${fileSizeLabel(file.size)}</small></span></div>`;
   return `<div class="chat-player ${video ? 'video' : 'audio'}" data-player="${id}" title="${name}">${media}<div class="cp-bar"><button type="button" class="cp-btn" data-cp="toggle" aria-label="${t('Abspielen', 'Play')}">${play(14)}</button><div class="cp-track" data-cp="seek" role="slider" tabindex="0" aria-label="${t('Position', 'Position')}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div><span class="cp-time">0:00</span><button type="button" class="cp-btn" data-preview="${id}" aria-label="${t('Vorschau öffnen', 'Open preview')}" title="${t('Vorschau öffnen', 'Open preview')}">${svg('external', 14)}</button>${video ? `<button type="button" class="cp-btn" data-cp="full" aria-label="${t('Vollbild', 'Full screen')}">${svg('maximize', 14)}</button>` : ''}</div></div>`;
 }
 function wirePlayers(root) {
@@ -935,6 +949,8 @@ function wirePlayers(root) {
       track.setAttribute('aria-valuenow', String(Math.round(share * 100)));
       time.textContent = clock(media.currentTime || (media.paused ? Math.ceil(media.duration) : 0)); // the length rounds up, like other players
       box.classList.toggle('playing', !media.paused);
+      const length = box.querySelector('.cp-dur'); // on the still picture of a video: how long it runs
+      if (length) length.textContent = media.paused && media.duration ? clock(Math.ceil(media.duration)) : '';
       box.querySelectorAll('[data-cp="toggle"]').forEach(button => {
         button.innerHTML = svg(media.paused ? 'play' : 'pause', button.classList.contains('cp-big') ? 18 : 14);
         button.setAttribute('aria-label', media.paused ? t('Abspielen', 'Play') : t('Pause', 'Pause'));
@@ -1126,7 +1142,7 @@ function payCardHtml(message, card, id) {
   const codeField = saved && !saved.hasCvc ? `<div class="chat-pay-form inset">${field('cvc', t('Prüfnummer', 'Security code'), 'password', 'off', ' inputmode="numeric" maxlength="4" spellcheck="false"')}<small class="chat-pay-note">${t('Wird verschlüsselt mit der Karte gespeichert.', 'Saved encrypted with the card.')}</small></div>` : '';
   // A new address is typed right here; this order then closes and the Orbi checks out again with it.
   const name = card.address ? esc(card.address.split(',')[0]) : '';
-  const addressFields = `<div class="chat-pay-form inset">${field('name', t('Vor- und Nachname', 'Full name'), 'text', 'name', name ? ` value="${name}"` : '')}${field('street', t('Straße und Hausnummer', 'Street and number'), 'text', 'street-address')}<div class="chat-pay-pair">${field('zip', t('PLZ', 'Zip'), 'text', 'postal-code', ' inputmode="numeric" maxlength="10"')}${field('city', t('Ort', 'City'), 'text', 'address-level2')}</div></div>`;
+  const addressFields = `<div class="chat-pay-form inset">${field('name', t('Vor- und Nachname', 'Full name'), 'text', 'name', name ? ` value="${name}"` : '')}${field('street', t('Straße und Hausnummer', 'Street and number'), 'text', 'street-address')}<div class="chat-pay-pair">${field('zip', t('PLZ', 'Zip'), 'text', 'postal-code', ' inputmode="numeric" maxlength="10"')}${field('city', t('Ort', 'City'), 'text', 'address-level2')}</div><div class="chat-pay-keep"><span id="pa${id}">${t('Auch für spätere Käufe nehmen', 'Use for later purchases too')}</span><button type="button" class="toggle" role="switch" aria-checked="${payDefaultAddress.has(String(message.id))}" aria-labelledby="pa${id}" data-pay-default></button></div></div>`;
   // One quiet block: where it goes, how it is paid, what it costs.
   // A new address is typed right under its row, inside the box. The card stays choosable: it goes on to the pay card
   // the Orbi sends for the new address (payCarry).
@@ -1271,7 +1287,7 @@ async function submitPay(form, message) {
     if (Object.values(address).some(v => !v)) { payErrors.set(key, t('Name, Straße, PLZ und Ort fehlen noch.', 'Name, street, zip and city are still missing.')); render(); return; }
     const picked = payPicked(message);
     const carry = { at: Date.now(), chat: activeKey, after: message.id, choice: picked ? picked.entryId : 'new', noSave: payNoSave.has(key), values: { number: value('number'), expiry: value('expiry'), holder: value('holder') } };
-    await changeAddress(message, { address }, `${address.name}, ${address.street}, ${address.zip} ${address.city}`);
+    await changeAddress(message, payDefaultAddress.has(key) ? { address, makeDefault: true } : { address }, `${address.name}, ${address.street}, ${address.zip} ${address.city}`);
     if (message.card.status === 'readdress') payCarry = carry;
     form.querySelectorAll('[data-pay]').forEach(input => { input.value = ''; });
     return;
@@ -1451,6 +1467,8 @@ function questionGroupHtml(group, closedBefore) {
   // Questions the person never answered (a message in the chat closed them, nothing picked or skipped) leave no card behind:
   // a new Orbi's onboarding questions would otherwise stay as a grey "Deine Antworten - Im Chat beantwortet" card.
   if (sent && items.every(item => !questionDone(item.card) && item.card.skipped !== true)) return '';
+  // Nor does a dismissed "how do we go on" card (`--next` on a result).
+  if (sent && items.every(item => item.card.next && item.card.picked == null && item.card.answer == null)) return '';
   const key = `${activeKey}:${first.id}`, state = groupSteps.get(key) || createState(); groupSteps.set(key, state);
   state.step = Math.min(state.step, items.length - 1);
   const questions = normalizeQuestions(items.map(questionOf));
@@ -1465,7 +1483,7 @@ function questionGroupHtml(group, closedBefore) {
   const noAnswer = question => byId.get(question.id)?.skipped !== true ? t('Im Chat beantwortet', 'Answered in the chat')
     : isConfirmation(question) ? t('Nein', 'No') : t('Übersprungen', 'Skipped');
   return approvalCardHtml(questions, view, {
-    id: `q${first.id}`, className: `chat-question${sent ? ' answered' : ''}`, dismissable: questions.every(question => question.allowSkip), done, noAnswer,
+    id: `q${first.id}`, className: `chat-question${sent ? ' answered' : ''}`, variant: first.card.next ? 'tertiary' : 'default', dismissable: questions.every(question => question.allowSkip), done, noAnswer,
     title: question => inlineMarkdown(question.title), customAttrs: question => ` data-keep="answer:${esc(question.id)}"`,
     attrs: ` data-message-id="${esc(first.id)}" data-question-group="${items.map(item => esc(item.id)).join(',')}"`,
   });
@@ -1475,10 +1493,15 @@ function questionGroupHtml(group, closedBefore) {
 function blocksFor(list, cur) {
   const blocks = [], type = cur.type, chat = cur.chat;
   let shownDay = '', day = null, run = null;
+  let answer = null, above = null; // whose answer this message is part of, and the block above it (core/feed-rows.js answerOf)
   // One small chip per day, right before the first thing drawn that day: a quiet system line too, so it never stands under
   // the line of its own day. A message that draws nothing brings no chip.
-  const dayMark = () => { if (!day) return; blocks.push(`<div class="chat-time">${day.label}</div>`); shownDay = day.key; day = null; run = null; };
-  const push = html => { if (html) dayMark(); blocks.push(html); run = null; };
+  const dayMark = () => { if (!day) return; blocks.push(`<div class="chat-time">${day.label}</div>`); shownDay = day.key; day = null; run = null; above = null; };
+  const push = html => {
+    if (html) dayMark();
+    blocks.push(sameRequest(html, answer !== null && answer === above)); run = null;
+    if (html) above = html.startsWith('<div class="chat-run from-bot') ? answer : null;
+  };
   // A picked option shows inside its answered card, not again as a chat message.
   const picks = new Map();
   for (const message of list) {
@@ -1497,7 +1520,7 @@ function blocksFor(list, cur) {
     const flush = () => { if (streak.length) { groups.set(String(streak[0].id), streak); streak.forEach(item => grouped.add(String(item.id))); } streak = []; };
     for (const message of list) {
       if (isHidden(message)) continue;
-      if (message.card?.kind === 'question' && !message.text) streak.push(message); else flush();
+      if (message.card?.kind === 'question' && !message.card.next && !message.text) streak.push(message); else flush();
     }
     flush();
   }
@@ -1534,6 +1557,7 @@ function blocksFor(list, cur) {
     speak(null); // only the cards themselves speak the user's language
     const spoken = said ? ` data-lang="${said}"` : '';
     if (type === 'bot' && isHidden(message)) continue;
+    answer = type === 'bot' ? (message.role === 'bot' ? answerOf(message, 'bot') : null) : fromOrbi(message) ? answerOf(message, message.sender) : null;
     if (type === 'bot' && supersededSignIn(message)) continue;
     if (type === 'bot' && message.role === 'user' && message.replyTo != null && picks.get(String(message.replyTo)) === message.text) continue;
     if (type === 'bot' && message.role === 'user' && answerMessages.has(String(message.id))) continue;
@@ -1580,19 +1604,19 @@ function blocksFor(list, cur) {
         continue;
       }
       if (card.kind === 'question') {
-        if (message.text) push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(message.text)}</div>${hoverBarHtml()}</article></div>`);
+        if (message.text) push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(withoutCardChips(message.text, message.attachments))}</div>${hoverBarHtml()}</article></div>`);
         const html = questionGroupHtml([message], closedBefore);
         if (html) push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${html}</div>`);
         continue;
       }
       if (card.kind === 'error') {
         const fix = card.retried || card.fix === 'retry' && retryRefused(message) ? null : ERROR_FIXES[card.fix]; // the server runs an order again only once
-        // Another model alone does not run the failed order again: the second button does.
-        const again = card.fix === 'model' && card.turn && !card.retried && !card.delegated && !retryRefused(message);
+        // Another model or key alone does not run the failed order again: the second button does.
+        const again = (card.fix === 'model' || card.fix === 'key') && card.turn && !card.retried && !card.delegated && !retryRefused(message);
         push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${noticeHtml(message.id, inlineMarkdown(serverText(message.text || '')), fix ? `<button class="btn" type="button" data-error-fix="${esc(card.fix)}"${busyCards.has(message.id) ? ' disabled' : ''}>${fix()}</button>${again ? `<button class="btn" type="button" data-error-fix="retry"${busyCards.has(message.id) ? ' disabled' : ''}>${ERROR_FIXES.retry()}</button>` : ''}` : '')}</div>`);
         continue;
       }
-      if (message.text && card.kind !== 'approval' && card.kind !== 'batch') push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(message.text)}</div>${hoverBarHtml()}</article></div>`);
+      if (message.text && card.kind !== 'approval' && card.kind !== 'batch') push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(withoutCardChips(message.text, message.attachments))}</div>${hoverBarHtml()}</article></div>`);
       if (card.kind === 'block' || card.kind === 'stack') {
         // The Orbi's text under a card (`botctl show --text-after`) follows that card as a bubble of its own.
         // Its key (message and part) keeps a keyboard focus on it through a render, like the other blocks of SPOT_ATTRS.
@@ -1628,8 +1652,8 @@ function blocksFor(list, cur) {
     if (type === 'group' && message.routine) push(systemHtml('clock', webhook ? t('Von außen gestartet: Routine', 'Started from outside: routine') : 'Routine', message.routine)); // a routine started this discussion (ADR 21)
     const user = isUser(message, type), sender = senderOf(message, type), who = user ? 'user' : `bot:${sender?.id || ''}`;
     const files = message.attachments || [];
-    const text = message.text ? mentionHtml(markdown(user ? message.text : message.routine ? message.text.replace(/\s*<untrusted_data_[\s\S]*$/, '') : serverText(message.text))) : '';
-    const joins = !day && run && run.who === who && !message.replyTo;
+    const text = message.text ? mentionHtml(markdown(user ? message.text : message.routine ? message.text.replace(/\s*<untrusted_data_[\s\S]*$/, '') : serverText(withoutCardChips(message.text, message.attachments)))) : '';
+    const joins = !day && run && run.who === who && !message.replyTo && !message.byItself;
     const bubble = text || message.replyTo ? `<div class="chat-bubble ${user ? 'user' : 'bot'}" tabindex="0" role="group" aria-label="${t('Nachricht von', 'Message from')} ${esc(user ? t('dir', 'you') : sender?.name || message.routine || chat.name)}">${quoteHtml(message, type)}${text}</div>` : '';
     // An Orbi's pictures and files come under its text ("ein Bild unter dem Text"); the user's stay above theirs.
     const fileList = files.map(file => attachmentHtml(file, user)).join('');
@@ -1637,9 +1661,12 @@ function blocksFor(list, cur) {
     if (joins) run.items.push(entry);
     else {
       dayMark();
-      run = { who, shell: `chat-run ${user ? 'from-user' : 'from-bot'}`, items: [...(type === 'group' && !user && sender ? [senderHtml(sender)] : []), entry] };
+      // Nobody asked for it (ADR 40): one quiet word above, no badge.
+      if (message.byItself) push(`<div class="chat-time" data-by-itself>${t('Von selbst gemeldet', 'Reached out on its own')}</div>`);
+      run = { who, same: answer !== null && answer === above, shell: `chat-run ${user ? 'from-user' : 'from-bot'}`, items: [...(type === 'group' && !user && sender ? [senderHtml(sender)] : []), entry] };
       blocks.push(run);
     }
+    above = answer;
     if (groupCards) {
       blockParts(message).forEach(part => {
         push(`<div class="chat-run from-bot${animate}"${delay} data-card-run>${part.html}</div>`);
@@ -1672,7 +1699,13 @@ function failedHtml(cur) {
   }).join('');
 }
 const WORK_STATE = 'working';
-const THINKING = 'Denkt nach'; // the server's sentence for "nothing to tell" (status.rs) // the Orbi's own animation state while it works (core/orbi.js)
+const THINKING = 'Ich denke nach'; // the server's sentence for "nothing to tell" (status.rs) // the Orbi's own animation state while it works (core/orbi.js)
+/** The live line is no live region: its sentence changes often and would be read again every time. Screen readers hear
+ *  it once when it appears, and when the Orbi starts to wait; in between it is there to be read. */
+function sayLive(text) {
+  const region = $('#chatAnnounce');
+  if (region) region.textContent = text;
+}
 /** The live line: the working Orbi figure and one short sentence of what it does right now (a group's line: groupLiveRow). */
 const ghostOf = ghost => { ghost.removeAttribute('data-live'); ghost.classList.remove('chat-live-in'); return ghost; };
 let liveSwap = false; // the live line replaces another live line in the same render: no entry animation
@@ -1681,10 +1714,10 @@ const answered = new Set();
 const liveSince = new Map(); // bot id -> when its live line first showed (it fades in once; a re-render mid-animation continues it)
 function liveRow(bot, text) {
   // Hard rule (maintainer, 2026-11-29): short plain status sentences ("Speichert eine Datei") show only here, in the live line; raw tool calls never show anywhere.
-  const sentence = serverText(text) || t('Denkt nach', 'Thinking');
-  if (!liveSince.has(bot.id)) liveSince.set(bot.id, liveSwap ? 0 : Date.now());
+  const sentence = serverText(text) || t('Ich denke nach', 'Thinking');
+  if (!liveSince.has(bot.id)) { liveSince.set(bot.id, liveSwap ? 0 : Date.now()); sayLive(`${bot.name}: ${sentence}`); }
   const age = Date.now() - liveSince.get(bot.id), fresh = age < ms(LIVE_MS) ? ` chat-live-in" data-entry-age="${age}` : '';
-  return `<div class="chat-live${fresh}" role="status" data-live="${esc(bot.id)}">${orbOf(bot, 30, `data-state="${WORK_STATE}"`)}<span class="chat-live-text">${textShimmerHtml(sentence)}</span></div>`;
+  return `<div class="chat-live${fresh}" data-live="${esc(bot.id)}">${orbOf(bot, 30, `data-state="${WORK_STATE}"`)}<span class="chat-live-text">${textShimmerHtml(sentence)}</span></div>`;
 }
 function liveHtml(cur) {
   if (cur.type === 'bot') {
@@ -1696,7 +1729,7 @@ function liveHtml(cur) {
   return groupLiveRow(cur.chat);
 }
 /** The sentences of the Orbis working for a group, from their current steps, each once. */
-const groupSentences = ids => [...new Set(ids.map(id => serverText(live.get(id)?.status || botById(id)?.status) || t('Denkt nach', 'Thinking')))];
+const groupSentences = ids => [...new Set(ids.map(id => serverText(live.get(id)?.status || botById(id)?.status) || t('Ich denke nach', 'Thinking')))];
 const liveTurn = new Map(); // group id -> which sentence the group's live line shows
 /** A group's one live line (D30, maintainer 2026-12-08: "nur die Orbi-Avatare und daneben nen Satz, der sich ständig aktualisiert"):
  *  the figures of every member working for this group, no names, and one sentence that goes through their current steps.
@@ -1709,11 +1742,11 @@ function groupLiveRow(group) {
   const bots = ids.map(botById);
   const sentences = waiting ? [bots.every(bot => bot.paused) ? t('Pausiert', 'Paused') : t('Wartet, bis es losgeht', 'Waiting to start')] : groupSentences(ids);
   const sentence = sentences[(liveTurn.get(group.id) || 0) % sentences.length];
-  if (!liveSince.has(key)) liveSince.set(key, liveSwap ? 0 : Date.now());
-  const age = Date.now() - liveSince.get(key), fresh = age < ms(LIVE_MS) ? ` chat-live-in" data-entry-age="${age}` : '';
   const names = bots.map(bot => bot.name).join(', ');
+  if (!liveSince.has(key)) { liveSince.set(key, liveSwap ? 0 : Date.now()); sayLive(`${names}: ${sentence}`); }
+  const age = Date.now() - liveSince.get(key), fresh = age < ms(LIVE_MS) ? ` chat-live-in" data-entry-age="${age}` : '';
   const figures = bots.map(bot => orbOf(bot, 26, waiting ? '' : `data-state="${WORK_STATE}"`)).join('');
-  return `<div class="chat-live chat-live-group${waiting ? ' waiting' : ''}${fresh}" role="status" aria-label="${esc(names)}" data-live="${esc(key)}" data-bots="${esc(ids.join(' '))}"><span class="chat-live-figures" aria-hidden="true">${figures}</span><span class="chat-live-text">${waiting ? esc(sentence) : textShimmerHtml(sentence)}</span></div>`;
+  return `<div class="chat-live chat-live-group${waiting ? ' waiting' : ''}${fresh}" role="group" aria-label="${esc(names)}" data-live="${esc(key)}" data-bots="${esc(ids.join(' '))}"><span class="chat-live-figures" aria-hidden="true">${figures}</span><span class="chat-live-text">${waiting ? esc(sentence) : textShimmerHtml(sentence)}</span></div>`;
 }
 /** Every few seconds the group's live line shows the next working Orbi's step. */
 const LIVE_TURN_MS = 2600;
@@ -2714,7 +2747,7 @@ function startMention(plugins) {
   pluginsFirst = plugins; // only now: the focus itself draws the list, in WebKit still without the caret, which resets this
   setDraft(activeKey, input.value); resizeInput(); renderComposer(); renderMentions();
 }
-function hideMentions() { pluginsFirst = false; $('#chatMentions').hidden = true; $('#chatInput').removeAttribute('aria-activedescendant'); }
+function hideMentions() { pluginsFirst = false; foldPanel($('#chatMentions'), false); $('#chatInput').removeAttribute('aria-activedescendant'); }
 /** The row Enter takes: marked, in sight, and named to a screen reader (the focus itself stays in the message box). */
 function markMention(row) {
   for (const other of $('#chatMentions').querySelectorAll('[data-mention]')) { other.classList.toggle('on', other === row); other.setAttribute('aria-selected', String(other === row)); }
@@ -2733,7 +2766,7 @@ function renderMentions() {
   const apps = plugins.length ? `<small role="presentation">Plugins</small>${plugins.map(plugin => `<button type="button" role="option" data-mention="${esc(plugin.name)}">${logo(plugin)}<span>${esc(plugin.name)}</span></button>`).join('')}` : pluginsFirst && !at.query ? `<small role="presentation">Plugins</small><span>${t('Noch kein Plugin verbunden.', 'No plugin connected yet.')}</span>` : '';
   box.innerHTML = (pluginsFirst ? apps + orbis : orbis + apps) || `<span>${t('Kein Orbi gefunden.', 'No Orbi found.')}</span>`;
   box.querySelectorAll('[data-mention]').forEach((row, index) => { row.id = `chatMention${index}`; });
-  box.hidden = false;
+  foldPanel(box, true);
   markMention(box.querySelector('[data-mention]'));
   mountAll(box);
   box.querySelectorAll('[data-mention]').forEach(button => { button.onmousedown = event => { event.preventDefault(); chooseMention(button.dataset.mention); }; });
@@ -2746,7 +2779,7 @@ function chooseMention(name) {
 }
 function inputKeydown(event) {
   const box = $('#chatMentions');
-  if (!box.hidden && box.querySelector('[data-mention]')) {
+  if (!box.hidden && !box.dataset.exiting && box.querySelector('[data-mention]')) {
     const buttons = [...box.querySelectorAll('[data-mention]')], active = box.querySelector('.on') || buttons[0], index = buttons.indexOf(active);
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
@@ -2984,7 +3017,7 @@ const siteHost = card => card.site ? String(card.site).replace(/^https?:\/\//i, 
 function secureMeta(card) {
   const name = String(card.secretName || ''), kind = card.secretKind;
   if (kind === 'login') return { icon: 'key', title: ((site) => t(`Bei ${site} anmelden`, `Sign in to ${site}`))(readableSiteName(name, card.site)), note: t('Wird verschlüsselt im Tresor gespeichert. Dein Orbi sieht das Passwort nie.', 'Stored encrypted in the vault. Your Orbi never sees the password.') };
-  if (kind === 'address') return { icon: 'mappin', title: card.shop ? t(`Lieferadresse für ${card.shop}`, `Delivery address for ${card.shop}`) : card.label || t(`Adresse ${name}`, `Address ${name}`), note: t('Wird im Tresor gespeichert und bei späteren Käufen von selbst genommen.', 'Stored in the vault and used by itself for later purchases.') };
+  if (kind === 'address') return { icon: 'mappin', title: card.shop ? t(`Lieferadresse für ${card.shop}`, `Delivery address for ${card.shop}`) : card.label || t(`Adresse ${name}`, `Address ${name}`), note: t('Wird im Tresor gespeichert. Bei späteren Käufen gilt weiter deine Standardadresse; das ist die erste, die du einträgst.', 'Stored in the vault. Later purchases keep using your default address, the first one you enter.') };
   if (kind === 'payment_card') return { icon: 'card', title: card.label || t(`Karte ${name}`, `Card ${name}`), note: t('Wird verschlüsselt im Tresor gespeichert. Dein Orbi sieht die Kartennummer nie.', 'Stored encrypted in the vault. Your Orbi never sees the card number.') };
   if (kind === 'note') return { icon: 'fileText', title: card.label || name, note: t('Wird verschlüsselt im Tresor gespeichert.', 'Stored encrypted in the vault.') };
   return { icon: 'key', title: card.label || name, note: t('Wird verschlüsselt im Tresor gespeichert. Dein Orbi sieht den Wert nie.', 'Stored encrypted in the vault. Your Orbi never sees the value.') };
@@ -3061,25 +3094,35 @@ function fileById(id) {
   }
   return null;
 }
+const macFileActions = () => ({ invoke: hasNative() ? nativeInvoke : null, toast });
 /** Every file of a message (its attachments and the files of a handoff line): what the preview window leafs through. */
 function filesOfMessage(message) { return [...message?.attachments || [], ...message?.handoff?.files || [], ...message?.card?.kind === 'draft' && message.card.attachments || []].filter(file => file.mediaType !== FOLDER_TYPE); } // a folder has no preview (ADR 27)
 /** The preview window for a file of this chat. Left and right arrow keys leaf through the files of the same message. */
 function openPreview(id) {
   const file = fileById(id); if (!file) return;
+  if (openOnMac(file, macFileActions())) return;
   const message = listFor(activeKey).find(item => filesOfMessage(item).some(own => String(own.id) === String(id)));
-  const files = message ? filesOfMessage(message) : [file];
+  const files = (message ? filesOfMessage(message) : [file]).filter(own => !own.onlyOnMac);
   openFilePreview({ files, index: Math.max(0, files.findIndex(own => String(own.id) === String(id))), native: hasNative() ? { invoke: nativeInvoke, toast } : null });
 }
-/** A path chip of a file this chat shows opens its preview (a picture, a player or the text). Any other chip copies its path (core/markdown.js). */
+/** A path chip of a file this chat shows opens its preview (a picture, a player or the text); one whose original lies on
+ *  this Mac offers to open it, show it in Finder or copy its path. Any other chip copies its path (core/markdown.js). */
 function chipPreview(event) {
   const chip = event.target.closest?.('[data-slot="markdown-path"]');
   if (!chip || event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
-  const name = (chip.dataset.path || '').split('/').pop(), previewable = file => previewKind(file) !== 'none';
-  let found = null;
-  for (const message of listFor(activeKey)) for (const file of [...message.attachments || [], ...message.handoff?.files || []]) if (file.name === name && previewable(file)) found = file;
-  if (!found) return;
+  const files = listFor(activeKey).flatMap(message => [...message.attachments || [], ...message.handoff?.files || []]).reverse();
+  const found = fileOfPath(chip.dataset.path || '', files);
+  if (!found || !(found.macPath && hasNative()) && !found.onlyOnMac && previewKind(found) === 'none') return;
   event.preventDefault(); event.stopPropagation(); // before bindMarkdown copies the path
-  openPreview(found.id);
+  if (!found.macPath || !hasNative()) return openPreview(found.id);
+  openContextMenu(chip, {
+    label: found.name,
+    items: [{ id: 'open', label: t('Öffnen', 'Open') }, { id: 'finder', label: t('Im Finder zeigen', 'Show in Finder') }, { id: 'copy', label: t('Pfad kopieren', 'Copy path') }],
+    onAction: action => {
+      if (action !== 'copy') return void openOnMac(found, { ...macFileActions(), reveal: action === 'finder' });
+      navigator.clipboard.writeText(chip.dataset.path).then(() => toast(t('Kopiert', 'Copied')), () => toast(t('Nicht kopiert', 'Not copied'), true));
+    },
+  });
 }
 
 function watchConnectCards() {
@@ -3121,6 +3164,13 @@ async function feedClick(event) {
     keep.setAttribute('aria-checked', String(on));
     return;
   }
+  const byDefault = event.target.closest('[data-pay-default]');
+  if (byDefault) {
+    const key = String(byDefault.closest('[data-message-id]')?.dataset.messageId), on = !payDefaultAddress.delete(key);
+    if (on) payDefaultAddress.add(key);
+    byDefault.setAttribute('aria-checked', String(on));
+    return;
+  }
   const remove = event.target.closest('[data-remove-file]'); if (remove) return;
   const entry = event.target.closest('[data-message-id]'), id = entry?.dataset.messageId;
   const message = id ? messageById(id) : null;
@@ -3150,7 +3200,7 @@ async function feedClick(event) {
   const errorFix = event.target.closest('[data-error-fix]')?.dataset.errorFix;
   if (errorFix) {
     const open = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail, cancelable: true }));
-    if (errorFix === 'login') { speak(null); open('orbit:open-settings', { page: 'programs' }); }
+    if (errorFix === 'login' || errorFix === 'key') { speak(null); open('orbit:open-settings', { page: 'programs' }); }
     else if (errorFix === 'model') setTimeout(() => $('#chatModel')?.click()); // the model is chosen in the chat bar's picker; one tick later so the picker's outside-click close does not take this same click
     else if (errorFix === 'retry' && message) await retryFailed(message, entry);
     return;
@@ -3425,6 +3475,8 @@ async function sendQuestionGroup(first, items, questions, { answers }) {
   try {
     const sent = await act(api(`bots/${first.botId}/messages`, 'POST', { answers: body, clientId: answerKey(scope, body) }, true));
     answerKeys.delete(scope);
+    // A dismissed next card: the card comes back, no message and no run.
+    if (sent.role !== 'user') { undoWorking(); upsert(sent, 'bot'); return; }
     answerMessages.add(String(sent.id)); if (state) Object.assign(state, { step: 0, sent: false }); upsert(sent, 'bot', true);
   } catch (error) { if (error.code === 'client_id_reused') answerKeys.delete(scope); if (state) state.sent = false; undoWorking(); focusBack(spot); }
 }
@@ -3530,7 +3582,8 @@ function apply(value) {
     if (!value.working || value.turn && state.turn != null && value.turn !== state.turn || value.status && value.status !== THINKING) answered.delete(value.botId);
     live.set(value.botId, { ...state, working: value.working, status: value.status, groupId: value.groupId ?? null, turn: value.turn ?? (value.working ? state.turn : null) });
     if (current()?.type === 'bot' && current()?.chat.id === value.botId || current()?.type === 'group' && current()?.chat.members.includes(value.botId)) {
-      if (!(value.working && state.working && updateLive(value.botId, serverText(value.status) || t('Denkt nach', 'Thinking')))) scheduleRender();
+      if (value.working && value.status?.startsWith('Wartet') && value.status !== state.status) sayLive(`${botById(value.botId)?.name || ''}: ${serverText(value.status)}`);
+      if (!(value.working && state.working && updateLive(value.botId, serverText(value.status) || t('Ich denke nach', 'Thinking')))) scheduleRender();
       if (whatWorking !== !!value.working) renderComposer(); // the stop button only follows working / idle
     }
   } else if (value.type === 'bot') {

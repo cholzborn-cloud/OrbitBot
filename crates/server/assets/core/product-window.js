@@ -11,6 +11,7 @@ import { flyProduct, inSight, photo, snapPhoto } from './product-photo.js';
 import { logoHtml } from './brand-logos.js';
 import { calmSteps, lineOf, onCart, paintSteps, sells, stepOf, stepsHtml } from './cart.js';
 import { createCartPill, flyToCart, followApp } from './cart-window.js';
+import { choose as pickValue, faceOf, hasOptions, pickerHtml, pickOf, viewOf } from './product-variants.js';
 
 const OPEN = 440, TURN = 380, CLOSE = 320;
 /** Offers and rows of the data sheet shown before "Alle zeigen". */
@@ -30,6 +31,14 @@ const arrives = text => (/^bis\b/i.test(text || '') ? t(`Lieferung ${text}`, `De
 /** What an offer costs with shipping; the same sum is not said twice. */
 const shipping = offer => (!offer?.total ? '' : offer.total === offer.price ? t('Versand gratis', 'Free shipping') : t(`${offer.total} mit Versand`, `${offer.total} with shipping`));
 
+/** The price of the chosen variant; what the page does not say is said, never the price of another one. */
+const variantCost = (view, saving) => (view.from ? `<b class="blk-money">${esc(t(`ab ${view.from}`, `from ${view.from}`))}</b>`
+  : view.price ? `<b class="blk-money">${esc(view.price)}</b>${view.was ? `<s>${esc(view.was)}</s>${saving}` : ''}`
+    : `<span class="pw-unknown">${view.complete ? t('Preis dieser Variante steht nicht auf der Seite', 'The page gives no price for this option') : t('Preis hängt von der Auswahl ab', 'The price depends on your choice')}</span>`);
+/** The product as its chosen variant: what the seller lines and the saving are about. */
+const asVariant = (p, view) => (view ? { ...p, price: view.price, was: view.was, stock: view.stock, url: view.url, offers: undefined } : p);
+/** Its pictures with the variant's own in front. */
+const pictured = (p, view) => (view?.image ? { ...p, image: view.image, images: [view.image, ...picturesOf(p).filter(src => src !== view.image)] } : p);
 /** The price of the chosen offer. */
 const costHtml = (p, offer, saving) => `<b class="blk-money">${esc((offer || p).price)}</b>${p.was && (!offer || offer.price === p.price) ? `<s>${esc(p.was)}</s>${saving}` : ''}`;
 const fact = (name, value) => (value ? `<div><dt>${name}</dt><dd>${value}</dd></div>` : '');
@@ -60,10 +69,10 @@ function detailsHtml(p) {
 }
 const points = (p, key, icon, cls) => (p[key] || []).map(text => `<li class="${cls}">${svg(icon, 13)}<span>${esc(text)}</span></li>`).join('');
 /** Above the buttons: what it is and what it costs. */
-function topHtml(p, chosen, { saving, badge }) {
+function topHtml(p, chosen, { saving, badge }, view) {
   const kind = [p.brand && !p.name.toLowerCase().startsWith(p.brand.toLowerCase()) ? p.brand : '', p.kind].filter(Boolean).map(esc).join(' · ');
   return `<header class="pw-head">${badge || kind ? `<span class="pw-kind">${[badge, kind].filter(Boolean).join(' · ')}</span>` : ''}<h3 class="pw-name">${esc(p.name)}</h3>${p.note ? `<p class="pw-note">${esc(p.note)}</p>` : ''}</header>
-    <div class="pw-price" aria-live="polite">${costHtml(p, (p.offers || [])[chosen], saving)}</div>`;
+    <div class="pw-price" aria-live="polite">${view ? variantCost(view, saving) : costHtml(p, (p.offers || [])[chosen], saving)}</div>${view ? `<div class="pw-vary">${pickerHtml(p, view.pick)}</div>` : ''}`;
 }
 /** Below the buttons: the seller, other offers, then all that is known. */
 function restHtml(p, chosen) {
@@ -81,7 +90,14 @@ function restHtml(p, chosen) {
 export function openProducts({ card, first, host, chat = chatOf(host), look, tile, reveal, add, change, buy, cart }) {
   const items = card.items, main = i => picturesOf(items[i])[0];
   let at = first, chosen = offerOf(items[first]), land = () => {}; // land: ends the flight of a photo into the page, if there is one
-  const mini = (p, i) => `<button type="button" class="pw-mini" data-show="${i}" aria-label="${esc(`${p.name} · ${p.price}`)}" title="${esc(p.name)}">${photo(main(i), 'pw-mini__pic', { fallback: look(p, i).mark })}<span class="pw-mini__name">${esc(p.name)}</span><span class="blk-money">${esc(p.price)}</span></button>`;
+  // What is chosen on each product of the card: kept while one looks at the others.
+  const picks = new Map(), allShown = new Set();
+  const pickAt = i => picks.get(i) || pickOf(items[i]);
+  /** The chosen variant of the shown product, or null when there is nothing to choose. */
+  const view = () => (hasOptions(items[at]) ? viewOf(items[at], pickAt(at)) : null);
+  const offerAt = () => (!hasOptions(items[at]) && items[at].offers?.length ? chosen : null);
+  const shot = () => view()?.image || main(at);
+  const mini = (p, i) => `<button type="button" class="pw-mini" data-show="${i}" aria-label="${esc(`${p.name} · ${faceOf(p).price}`)}" title="${esc(p.name)}">${photo(main(i), 'pw-mini__pic', { fallback: look(p, i).mark })}<span class="pw-mini__name">${esc(p.name)}</span><span class="blk-money">${esc(faceOf(p).price)}</span></button>`;
   const ctl = openDialog({
     title: items[first].name, label: items[first].name, className: 'free blk-dialog pw', layerClass: 'mw-layer pw-layer', start: sells(items[first]) ? '[data-act="cart"]' : '[data-act="buy"]',
     body: `<div class="pw-body"><div class="pw-page"><div class="pw-media"><div class="pw-stage"></div></div>
@@ -91,11 +107,17 @@ export function openProducts({ card, first, host, chat = chatOf(host), look, til
       ${items.length > 1 ? `<section class="pw-part pw-others"><h4>${t('Weitere Treffer', 'More results')}</h4><div class="pw-minis" role="group" aria-label="${t('Weitere Treffer', 'More results')}">${items.slice(0, 24).map(mini).join('')}</div></section>` : ''}</div></div>`,
     leave: layer => leave(layer), onClose: () => stops.forEach(stop => stop()),
   }, {
-    buy: own => { const p = items[at]; own.close(); buy(p, (p.offers || [])[chosen]); },
+    buy: own => {
+      const p = items[at], v = view();
+      if (v && !v.complete) return ask();
+      own.close(); buy(p, hasOptions(p) ? null : (p.offers || [])[chosen], v?.pick);
+    },
     cart: () => {
+      const v = view();
+      if (v && !v.complete) return ask();
       if (inside() || performance.now() < settled) return;
-      add(at, items[at].offers?.length ? chosen : null);
-      flyToCart(photo(main(at), 'cart-fly__pic', { fallback: look(items[at], at).mark, lazy: false }), find('.pw-put'), chat);
+      add(at, offerAt(), v?.pick);
+      flyToCart(photo(shot(), 'cart-fly__pic', { fallback: look(items[at], at).mark, lazy: false }), find('.pw-put'), chat);
       if (pill.shown) find('.pw-acts').scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' }); // the pill must not lie on the buttons
     },
   }, host);
@@ -103,8 +125,12 @@ export function openProducts({ card, first, host, chat = chatOf(host), look, til
   // A page, not a window over one: an arrow leads back, and whoever goes somewhere else in the sidebar leaves it.
   const back = find('.dialog-header [data-close]');
   back.innerHTML = svg('chevl', 18); back.title = t('Zurück zum Chat', 'Back to the chat'); back.setAttribute('aria-label', back.title);
-  /** The row of the cart with this product from the chosen shop. */
-  const inside = () => lineOf(chat, items[at].url, items[at].offers?.length ? items[at].offers[chosen].shop : undefined);
+  /** The row of the cart with this product from the chosen shop, in the chosen variant. */
+  const inside = () => {
+    const p = items[at], v = view();
+    if (v) return v.complete ? lineOf(chat, v.url, undefined, v.label) : null;
+    return lineOf(chat, p.url, p.offers?.length ? p.offers[chosen].shop : undefined);
+  };
   let gone = false, settled = 0; // gone: ordered in the cart above; settled: until when a tap may still be the second one of the tap that changed the button
   /** The photo that is seen in the window now. */
   const seen = () => { const strip = find('.blk-gal__strip'); return strip?.children[Math.round(strip.scrollLeft / strip.clientWidth) || 0] || null; };
@@ -112,7 +138,11 @@ export function openProducts({ card, first, host, chat = chatOf(host), look, til
   /** "In den Warenkorb" puts it in and turns into the steps for how many; at none it is that button again. */
   function button(moves = false) {
     const put = find('.pw-put'), add = put.firstElementChild, steps = put.lastElementChild, item = inside(), on = !!item;
-    put.hidden = !sells(items[at], (items[at].offers || [])[chosen]?.price); // without its page or a fixed price it cannot lie in the cart
+    const v = view(), buyNow = find('[data-act="buy"]');
+    // Without its page or a fixed price it cannot lie in the cart. An open choice keeps the button: it leads there.
+    put.hidden = v && !v.complete ? !sells(items[at]) : !sells(asVariant(items[at], v), v ? v.price || '' : (items[at].offers || [])[chosen]?.price);
+    add.disabled = buyNow.disabled = !!v?.out;
+    add.textContent = v?.out ? t('Ausverkauft', 'Sold out') : t('In den Warenkorb', 'Add to cart');
     steps.setAttribute('aria-label', `${t('Menge', 'Quantity')} · ${items[at].name}`);
     if (on) paintSteps(steps, items[at].name, item.qty);
     if (put.dataset.on === String(on)) return;
@@ -128,15 +158,20 @@ export function openProducts({ card, first, host, chat = chatOf(host), look, til
   const pill = createCartPill({ host: frame, chat: () => chat, open: () => cart(() => { gone = true; ctl.close(); }, () => find('[data-act="cart"]')) });
   const stops = [onCart(changed => { if (changed === chat) button(true); }), followApp(ctl), () => pill.remove()];
 
+  function stage(p, v) {
+    const q = pictured(p, v);
+    find('.pw-stage').innerHTML = gallery(q, photo) || photo(null, 'pw-blank', { fallback: look(p, at).mark });
+    if (picturesOf(q).length) wireGallery(find('.pw-stage'));
+  }
   function put(i) {
     const p = items[i];
-    at = i; chosen = offerOf(p);
-    find('.pw-stage').innerHTML = gallery(p, photo) || photo(null, 'pw-blank', { fallback: look(p, i).mark });
-    find('.pw-top').innerHTML = topHtml(p, chosen, look(p, i));
-    find('.pw-rest').innerHTML = restHtml(p, chosen);
+    at = i; chosen = offerOf(p); allShown.clear();
+    const v = view(), q = asVariant(p, v);
+    stage(p, v);
+    find('.pw-top').innerHTML = topHtml(p, chosen, look(q, i), v);
+    find('.pw-rest').innerHTML = restHtml(q, chosen);
     frame.setAttribute('aria-label', p.name);
     for (const el of frame.querySelectorAll('[data-show]')) el.setAttribute('aria-current', String(Number(el.dataset.show) === i));
-    if (picturesOf(p).length) wireGallery(find('.pw-stage'));
     hydrate(find('.pw-side')); hydrate(find('.pw-stage'));
     find('.pw-body').scrollTop = 0;
     button();
@@ -166,7 +201,8 @@ export function openProducts({ card, first, host, chat = chatOf(host), look, til
   function leave() {
     if (gone) return null; // under the cart that goes down: nobody sees it leave
     land(); reveal(at);
-    const box = tile(), target = box && snapPhoto(box), shown = seen(), from = shown && !shown.previousElementSibling ? snapPhoto(shown) : null; // only its first picture is the one of the card
+    const other = view()?.image && view().image !== main(at); // a variant's own picture does not fly to the card
+    const box = tile(), target = box && snapPhoto(box), shown = seen(), from = shown && !other && !shown.previousElementSibling ? snapPhoto(shown) : null; // only its first picture is the one of the card
     if (reducedMotion()) return null;
     const options = motion(CLOSE, { fill: 'forwards' }), shade = getComputedStyle(layer).backgroundColor;
     const ways = [layer.animate({ backgroundColor: [shade, 'transparent'] }, options), frame.animate({ opacity: [1, 0], translate: ['0 0', '0 10px'] }, motion(220, { fill: 'forwards' }))];
@@ -188,6 +224,45 @@ export function openProducts({ card, first, host, chat = chatOf(host), look, til
     [...parts()].forEach((part, n) => part.animate({ opacity: [0, 1], translate: ['0 10px', '0 0'] }, motion(320, { delay: ms(90 + Math.min(n, 6) * 32), fill: 'backwards' })));
   }
 
+  const fadeIn = list => { if (!reducedMotion()) for (const part of list) part.animate({ opacity: [0, 1], translate: ['0 6px', '0 0'] }, motion(220)); };
+  /** Draws the choices anew; the focus and the unfolded rows stay. `asked` is the option that still needs a choice. */
+  function drawPicker(asked = -1) {
+    const box = find('.pw-vary'), held = box.contains(document.activeElement) ? document.activeElement.dataset : null, key = held && `[data-axis="${held.axis}"][data-value="${held.value}"]`;
+    box.innerHTML = pickerHtml(items[at], pickAt(at), asked);
+    for (const axis of allShown) unfold(box.querySelector(`[data-option="${axis}"] .pw-more`));
+    hydrate(box);
+    if (key) box.querySelector(key)?.focus({ preventScroll: true });
+  }
+  function unfold(button) {
+    if (!button) return [];
+    const hidden = [...button.previousElementSibling.querySelectorAll('[hidden]')];
+    hidden.forEach(el => { el.hidden = false; });
+    button.remove();
+    return hidden;
+  }
+  /** A button was pressed with a choice still open: its row is shown and said. */
+  function ask() {
+    const axis = pickAt(at).indexOf(-1);
+    drawPicker(axis);
+    const row = find(`[data-option="${axis}"]`);
+    row.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+    row.querySelector('[role="radio"][tabindex="0"]').focus({ preventScroll: true });
+  }
+  /** Another variant: picture, price, availability and link change with it. */
+  function vary(axis, i) {
+    const p = items[at], was = view(), pick = pickValue(p, was.pick, axis, i);
+    if (pick.every((v, a) => v === was.pick[a])) return;
+    picks.set(at, pick);
+    const v = view(), q = asVariant(p, v), box = find('.pw-price'), seller = find('.pw-seller');
+    drawPicker();
+    box.innerHTML = variantCost(v, look(q, at).saving);
+    seller.innerHTML = sellerHtml(q, undefined);
+    hydrate(seller);
+    if (v.image !== was.image) { land(); stage(p, v); hydrate(find('.pw-stage')); fadeIn([find('.pw-stage')]); }
+    fadeIn([...box.children]);
+    button();
+  }
+
   /** Another shop: its price and delivery take the place of the ones before. */
   function choose(i, focus) {
     if (i === chosen) return;
@@ -202,8 +277,13 @@ export function openProducts({ card, first, host, chat = chatOf(host), look, til
     button();
   }
   frame.addEventListener('click', event => {
-    const el = event.target.closest('[data-show], [data-offer], [data-more]');
+    const el = event.target.closest('[data-show], [data-offer], [data-more], [data-value]');
     if (!el) return;
+    if (el.dataset.value != null) return vary(Number(el.dataset.axis), Number(el.dataset.value));
+    if (el.dataset.more === 'values') {
+      allShown.add(el.closest('[data-option]').dataset.option);
+      return unfold(el)[0]?.focus({ preventScroll: true });
+    }
     if (el.dataset.show != null) return show(Number(el.dataset.show));
     if (el.dataset.offer != null) return choose(Number(el.dataset.offer));
     // The hidden rows come in below the ones that are there; the button goes.
@@ -213,10 +293,11 @@ export function openProducts({ card, first, host, chat = chatOf(host), look, til
     (hidden[0]?.matches('button') ? hidden[0] : find('.pw-side')).focus?.({ preventScroll: true });
   });
   frame.addEventListener('keydown', event => {
-    const step = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[event.key], list = event.target.closest?.('.pw-offers');
+    const step = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[event.key], list = event.target.closest?.('.pw-offers, .pw-chips');
     if (!step || !list) return;
     event.preventDefault();
-    const open = [...list.querySelectorAll('[data-offer]:not([hidden])')], next = open[(open.indexOf(event.target.closest('[data-offer]')) + step + open.length) % open.length];
+    const open = [...list.querySelectorAll('[role="radio"]:not([hidden], .is-none)')], next = open[(open.indexOf(event.target.closest('[role="radio"]')) + step + open.length) % open.length];
+    if (next.dataset.value != null) { next.focus({ preventScroll: true }); return vary(Number(next.dataset.axis), Number(next.dataset.value)); }
     choose(Number(next.dataset.offer), true);
   });
   return ctl;

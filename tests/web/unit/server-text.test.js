@@ -76,6 +76,7 @@ describe('serverText in English', () => {
     expect(english.serverText('Öffnet die Datei Bericht.pdf')).toBe('Opening the file Bericht.pdf');
     expect(english.serverText('Löscht eine geschützte Datei')).toBe('Deleting a protected file');
     expect(english.serverText('Sucht im Internet nach „Wetter Berlin“')).toBe('Searching the web for “Wetter Berlin”');
+    expect(english.serverText('Der API-Schlüssel für Claude Code wurde abgelehnt. Trag unter Einstellungen → Programme einen neuen ein und versuch es dann noch einmal.')).toBe('The API key for Claude Code was rejected. Enter a new one under Settings → Programs, then try again.');
     expect(english.serverText('Ich bin gerade abgemeldet. Melde mich unter Einstellungen → Programme kurz neu an.')).toBe('I am signed out right now. Sign me in again briefly under Settings → Programs.');
     expect(english.serverText('Gmail ist nicht mehr angemeldet. Melde dich unter Einstellungen → Programme neu an.')).toBe('Gmail is signed out. Sign in again under Settings → Programs.');
   });

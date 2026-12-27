@@ -17,11 +17,11 @@ jobs:
           - { arch: aarch64, os: ubuntu-24.04-arm }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: share/release/build-server-bundle.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: orbitbot-server-linux-${{ matrix.arch }}
           path: apps/macos/resources/orbitbot-server-linux-${{ matrix.arch }}.tar.gz

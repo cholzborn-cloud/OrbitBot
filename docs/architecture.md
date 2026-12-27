@@ -114,7 +114,10 @@ An adapter file is not enough. Besides `adapters/<name>.rs` and its entry in `NA
 Each run gets a fresh token (`ORBITBOT_TOKEN`) and `ORBITBOT_URL`. The token only
 opens `/api/orbi/*`; it cannot call user routes or decide approvals through another
 API. Each Orbi runs its queue in order. Direct, group and delegated turns all count
-towards `MAX_CONCURRENT_RUNS`. Each group member needs its own slot. A worker waiting
+towards one limit on runs at once: the number chosen under **Settings → General**, else
+`MAX_CONCURRENT_RUNS` (`run_limit.rs`). Raising it starts waiting turns at once; lowering it
+stops nothing and starts nothing until fewer turns run than the new number (a turn on a lent
+slot still starts, its place is counted already). Each group member needs its own slot. A worker waiting
 for an answer to `botctl ask`, a handoff or an approval can release its slot so other
 work can start even with a limit of one. An ask to a free Orbi lends the slot straight to
 that Orbi's turns, ahead of the line. Before resuming the worker gets a slot back ahead of
@@ -144,7 +147,7 @@ is used once as a fallback. A routine, an event or a delegation's answer should 
 posted once. Background turns can end silently: without a text, or with one that only says that
 there is nothing new. A check-in never posts its final text.
 
-The server allows at most two ordinary interim messages per request, including
+The server allows at most four ordinary interim messages per request, including
 continuations. Group requests count each member separately. Files and direct-chat
 failure notices can still get through. `botctl say --final` marks a result. A text
 correction can replace that Orbi's final message until the user writes again.
@@ -176,7 +179,8 @@ flight from leaving the queue until its final status: the shutdown waits for it,
 resumed turn never buys on a purchase grant. The pause of an
 Orbi (`POST /api/bots/:id/pause`, also a screen takeover) is kept only in memory: after a restart
 the Orbi is no longer paused, and its queued turns and the continuation the pause left run on.
-Only work the user stopped stays stopped (maintainer decision). A pause and a usage limit put a
+Only work the user stopped stays stopped (maintainer decision). A pause that meets a turn between the queue and
+its program puts it back unchanged (`put_back`), so it runs once, as new work, when the Orbi goes on. A pause and a usage limit put a
 turn that a continuation cannot quote back into the queue as it is; a routine run stays open until
 the turn that carries it ends. A paused routine that runs on never buys on a grant. Paused routines, mail triggers
 and the Mac app's pause of Mac access are stored and stay paused. `recover`
@@ -466,10 +470,24 @@ status, errors and work logs.
 
 Claude Code gets a `PreToolUse` hook (`botctl check-tool`) through `--settings`;
 Codex gets it as `-c hooks.PreToolUse=…`. Cursor gets `preToolUse` and
-`beforeShellExecution` entries in the workspace's `.cursor/hooks.json`, keeping other
-hooks there (the headless CLI ignores hooks from `--plugin-dir` plugins). Antigravity preserves workspace hooks and
-adds an `orbitbot-approval` `PreToolUse` entry through a Node shim. These adapters
-fail closed. Typing and key presses on a computer screen (`botctl screen type|key`) are not
+`beforeShellExecution` entries in the workspace's `.cursor/hooks.json` (the headless CLI ignores
+hooks from `--plugin-dir` plugins), Antigravity an `orbitbot-approval` `PreToolUse` entry in
+`.agents/hooks.json` through a Node shim. Each run writes these files anew with OrbitBot's hooks alone;
+what else was there stays beside them as `.bak`. These adapters fail closed.
+
+An Orbi can write in its workspace and its home, so three things keep the hook on
+(`adapters/guard.rs`). Before a run, `clean` takes `hooks`, `disableAllHooks` and settings that run a
+command (`apiKeyHelper`, `statusLine` and the like) out of `.claude/settings*.json`, and sets a
+`.codex/config.toml` or `.codex/hooks.json` with hooks aside as `.bak`: in the workspace, and in the
+home where it is the Orbi's own (Docker, straight on a Mac). During a run, `check_tool` refuses in every
+mode to change these files; the same names in a folder of a project are free. And `adapters::run` ends
+a run in which a shell command (Claude Code: also a written file) worked although the hook never asked
+(`Adapter::acted`, `errors::Kind::Unchecked`). The hooks of Codex and Cursor have not been seen working in
+a real run yet: for them (`WARNS_ONLY` in `adapters/mod.rs`) the run goes on and the chat says once per Orbi and
+program version that approvals do not work there. The check says "ever", so a hook that is switched off in the
+middle of a run is found only by the next one.
+
+Typing and key presses on a computer screen (`botctl screen type|key`) are not
 judged by the hook for any program: the command asks the server (`POST /api/orbi/screen/check`),
 so every program gets the same card. Connector-specific payloads and the outstanding Codex/Cursor live acceptance remain
 subject to the separate real-account verification.
@@ -537,7 +555,7 @@ A container on an older image is replaced before a turn, but stays while its las
 (for 48 hours at most). It also stays while the user has the live screen open and for six hours after, while a handoff
 is unanswered or an order can still be paid (a week at most), and for the turn after a handoff.
 It has a read-only root, bounded tmpfs (temporary files go to `TMPDIR=/orbitbot/tmp` on the
-disk, tidied daily after two days), no capabilities or published ports, and
+disk, tidied only when the disk runs short, see "Disk space"), no capabilities or published ports, and
 PID/CPU/memory limits. Only its own `DATA_DIR/bots/<id>`, fixed `MEMORY.md` and
 prompt mounts, generated passwd/group files and the Orbi API socket are mounted.
 The canonical shared `USER.md`, SQLite file, other Orbi folders and server
@@ -564,6 +582,19 @@ the Codex login itself ([ADR 17](adr/0017-server-renews-logins.md)). Claude Code
 its login itself in one folder that its Orbis mount read-only
 ([ADR 37](adr/0037-claude-code-keeps-its-login.md)). Operator login and account limits
 are documented in [Deploy](deploy.md).
+
+## Large files and disk space
+
+`botctl mac move` (ADR 45, `mac_move.rs`, `apps/macos/src/bridge/transfer.rs`) hands a finished file to the Mac in
+pieces of 4 MiB and deletes the Orbi's copy only after the Mac read the same size and SHA-1 from its disk. A job is a
+JSON file in `DATA_DIR/outgoing` beside a second name (hard link) of the file, so nothing the Orbi or a tidy removes
+meanwhile loses it, and it survives a restart. A job that failed or waits longer than a day is told in the chat
+and tried again; it is never deleted by age. In the settings the user can try again or cancel (the file stays with
+the Orbi); for a deleted Orbi: save it on the Mac, or delete it after a confirmation. Straight on a Mac the app clones the file instead of taking pieces.
+
+Temporary files are no longer deleted by age alone. Every half hour the server looks at the free space; below what the
+next image build needs (containers) or 10 GB (straight on a Mac), and while no Orbi works (below 2 GB at once), it
+removes temporary files older than two days, then unnamed images and the build cache.
 
 ## Straight on the Mac
 
@@ -612,7 +643,8 @@ and Gravity UI Icons 2.24.0 vendored in `core/icons.js`.
   (older servers kept the Orbi look there; it is migrated and removed).
 - Screens: `sidebar.js` (pins, chat list, archived chats, Neu and profile menus), `chat.js` (header, messages,
   cards, composer), `orbis.js` (right-click menus, Orbi and group editors, right panel with
-  Übersicht, which begins with the job of the Orbi, Dateien and Computer/live screen), `settings.js`
+  Aktivität, which begins with the job of the Orbi, and Bibliothek with the files of the chat: the page
+  searches, sorts and filters the whole list itself; and Computer/live screen), `settings.js`
   (seven settings pages plus the Tresor), `search.js` (⌘K), `routines.js` (overview of all routines,
   change form, run history), `skills.js` (skill editor; the list is the Skills page in the settings) and
   `onboarding.js` (first-run setup). `orbitbot.js` only starts the app.
@@ -716,7 +748,8 @@ same-origin `Origin` header. The UI is view-only until takeover starts and disco
 
 Takeover holds even an idle Orbi and interrupts only the harness process, not the desktop,
 browser or VNC server. Stop and shutdown override pause. Finishing reuses a queued long-task
-continuation or creates one `[event]`, and settles an open handoff without a second turn.
+continuation or creates one `[event]`, and settles an open handoff without a second turn. Work for
+another Orbi and the run of a routine go on themselves instead, so their result still reaches the next one.
 
 ## SSH computer and optional speech input
 

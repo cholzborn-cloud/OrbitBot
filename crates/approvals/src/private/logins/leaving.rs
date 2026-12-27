@@ -1269,7 +1269,9 @@ pub(in crate::private) fn addresses(command: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |to: &str| {
         let to = to.trim_matches(|ch: char| !ch.is_alphanumeric() && !"_-/:[]@.+".contains(ch));
-        if !to.is_empty() && !to.contains(['$', '`']) && !out.iter().any(|known| known == to) {
+        // A search pattern (`https?://[^ )]+`) reads like an address and names none.
+        let named = to.contains(char::is_alphanumeric);
+        if named && !to.contains(['$', '`']) && !out.iter().any(|known| known == to) {
             out.push(to.to_string());
         }
     };

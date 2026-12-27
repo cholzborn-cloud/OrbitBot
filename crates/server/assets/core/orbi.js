@@ -7,25 +7,25 @@ const ES = 68 / 240, PS = 34 / 42, FOOT = 84;
 // Measured with getBBox on the resting geometry; tests/web/unit/orbi-centre.test.js re-measures it on pixels.
 const CENTRE = {
   strobi: [0, 0, 1], freddy: [11.6, -11.3, 1], citrus: [1.2, 12.1, 1], nova: [0, 2.8, .99], rundi: [0, 0, 1],
-  sunee: [16.4, 11.9, .85], kirby: [11.7, 0, .91], cloudee: [7.5, -.2, 1], cubee: [-4.3, -7.1, 1], onee: [1.1, 4.9, 1],
+  sunee: [16.4, 11.9, .85], kirby: [5.7, 3.3, .95], cloudee: [7.5, -.2, 1], cubee: [-4.3, -7.1, 1], onee: [1.1, 4.9, 1],
   rauti: [4.7, 7.5, 1], trixi: [1.4, 16.4, 1], tropi: [-.2, 14.3, 1], mopsi: [11.8, -10.4, 1], dosi: [1.4, -9, .88],
 };
 // The same point for the two poses that turn or slump the body, so that CENTRE (the idle look) is not off there:
 // FRONT while the head looks straight ahead (working, waiting, done, following the pointer), picked so that the rest
 // pose and the mean of each loop all stay close; SLEEP for the slumped sleeping pose.
 const FRONT = {
-  strobi: [-.3, .7], freddy: [-.7, -13], citrus: [0, 5.1], nova: [-.4, 1], rundi: [-.3, .7], sunee: [-.5, 3.5], kirby: [-2.3, .8],
+  strobi: [-.3, .7], freddy: [-.7, -13], citrus: [0, 5.1], nova: [-.4, 1], rundi: [-.3, .7], sunee: [-.5, 3.5], kirby: [-.1, -.6],
   cloudee: [-3.7, .2], cubee: [0, -1.2], onee: [0, 4.3], rauti: [-.3, 1.8], trixi: [1.8, 11], tropi: [1.2, 7], mopsi: [-.8, -10.6], dosi: [0, -1],
 };
 // Three tall forms reach further down once the head turns away from straight ahead: their middle moves with it.
 const TURN = { citrus: 5.5, trixi: 8, tropi: 5.7 };
 const SLEEP = {
-  strobi: [7.5, 15.7], freddy: [23.5, 1.5], citrus: [7.7, 21.8], nova: [7.7, 16.3], rundi: [7.5, 15.7], sunee: [28.2, 19.7], kirby: [17.8, 16.4],
+  strobi: [7.5, 15.7], freddy: [23.5, 1.5], citrus: [7.7, 21.8], nova: [7.7, 16.3], rundi: [7.5, 15.7], sunee: [28.2, 19.7], kirby: [13.8, 16.4],
   cloudee: [14, 14.8], cubee: [2.5, 16], onee: [7.8, 18.6], rauti: [13, 16.9], trixi: [2.5, 28.6], tropi: [2.9, 23.6], mopsi: [25, 4.1], dosi: [9, 16.3],
 };
 // Half the width and height of each resting form as a share of its size: a group stack is centred by what is seen of it.
 const HALF = {
-  strobi: [.426, .426], freddy: [.382, .334], citrus: [.36, .468], nova: [.371, .473], rundi: [.428, .428], sunee: [.465, .475], kirby: [.48, .398],
+  strobi: [.426, .426], freddy: [.382, .334], citrus: [.36, .468], nova: [.371, .473], rundi: [.428, .428], sunee: [.465, .475], kirby: [.426, .418],
   cloudee: [.377, .282], cubee: [.391, .4], onee: [.359, .328], rauti: [.392, .432], trixi: [.406, .457], tropi: [.316, .449], mopsi: [.405, .403], dosi: [.391, .466],
 };
 const figures = new Set();

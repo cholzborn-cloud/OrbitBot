@@ -45,7 +45,7 @@ const SLOTS = [
   ['sunee', 'himmel', 72], ['kirby', 'gelborange', 56], ['cloudee', 'tuerkis', 80], ['cubee', 'rot', 64], ['onee', 'limette', 88],
   ['rauti', 'indigo', 56], ['trixi', 'fuchsia', 72], ['tropi', 'braun', 64], ['mopsi', 'grau', 80], ['dosi', 'blau', 60],
 ].map(([avatar, color, size]) => ({ avatar, color, size }));
-const SHAPES = [['strobi', 'Strobi'], ['freddy', 'Freddy'], ['citrus', 'Citrus'], ['nova', 'Nova'], ['rundi', 'Rundi'], ['sunee', 'Sunee'], ['kirby', 'Kirby'],
+const SHAPES = [['strobi', 'Strobi'], ['freddy', 'Freddy'], ['citrus', 'Citrus'], ['nova', 'Nova'], ['rundi', 'Rundi'], ['sunee', 'Sunee'], ['kirby', 'Puffee'],
   ['cloudee', 'Cloudee'], ['cubee', 'Cubee'], ['onee', 'Onee'], ['rauti', 'Rauti'], ['trixi', 'Trixi'], ['tropi', 'Tropi'], ['mopsi', 'Mopsi'], ['dosi', 'Dosi']];
 const NAMES = ['Mira', 'Juno', 'Nika', 'Lio', 'Noa', 'Romy', 'Kian', 'Milo', 'Lina', 'Elin', 'Jona', 'Mika', 'June', 'Lumi', 'Nora', 'Iris',
   'Nami', 'Jade', 'Ari', 'Sam', 'Ravi', 'Luca', 'Leni', 'Runa', 'Kira', 'Ria', 'Liv', 'Ivo', 'Levi', 'Mila', 'Nico', 'Tala'];

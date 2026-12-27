@@ -81,6 +81,7 @@ async function instance(name, device, prefix) {
       AUTH_PASSWORD: '',
       DATA_DIR: join(data, 'data'),
       MAC_SOCKET_DIR: join(data, 'mac'),
+      ORBITBOT_MAC_LOOK: '0', // a made-up Mac runs commands on the real one
       WORKSPACE_DIR: join(data, 'workspace'),
       DEFAULT_HARNESS: 'claude',
       COMPUTER: 'local',

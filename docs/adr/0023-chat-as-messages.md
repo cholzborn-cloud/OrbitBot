@@ -39,9 +39,9 @@ brief to the user. The sidebar preview even showed the brief and the reply text.
 ## Addendum (2026-12-07, slice 2: answer budget)
 
 - **Cap.** A request (the key of `order_of`: root of a group, `continues`, follow-up) may post at most
-  two interim `say` messages (announcement plus one interim, since 2026-12-08) in a direct chat. It applies to requests from the user, routines and
+  four interim `say` messages (announcement plus three interims since 0.5.16; before that two) in a direct chat. It applies to requests from the user, routines and
   check-ins and to their continuations. `[agent]` turns and groups are not capped. This is a backstop on
-  the server; the prompt still asks for "usually one sentence, at most one interim".
+  the server; the prompt asks for an interim only when there is something new.
 - **Held texts.** A held text is stored in the new table `held_says`, never in `messages`. It stays out
   of previews, `botctl history`, search and `reply_before` ([ADR 16](0016-one-approval-per-request.md)).
   The Orbi gets a 200 answer "Nicht gesendet: ..." so it does not retry. At the end of the request, if

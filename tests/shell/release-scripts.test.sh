@@ -597,6 +597,18 @@ dd if=/dev/zero of="$work/big/orbitbot.sqlite" bs=1048576 count=3 2>/dev/null
 check_step 'an update has room for two copies of the database' \
     '::orbitbot-error Auf dem Server sind nur 1005 MB frei. OrbitBot braucht 1006 MB.' "$(space_for_update "$work/settings" 1005)"
 
+# Too little memory stops a new server before anything changes; an update always goes on.
+memory_part=$(sed -n '/^ram_mb=/,/^fi$/p' "$repo/share/deploy/install-server.sh")
+memory_check() { # settings, MB, stream to look at
+    env_file=$1 RAM=$2 prebuilt=1 bash -euo pipefail -c "$(take fail)"$'\n''memory_mb() { echo "$RAM"; }'$'\n'"$memory_part"$'\n''echo on' 2>"$work/warning" || true
+}
+check_step 'a server with 1 GB of memory stops' \
+    '::orbitbot-error Der Server hat nur 960 MB Arbeitsspeicher. OrbitBot braucht mindestens 2 GB, besser 4 GB.' "$(memory_check "$work/no-settings" 960)"
+check_step 'a server sold with 2 GB goes on' on "$(memory_check "$work/no-settings" 1900)"
+check_step 'and hears that 4 GB are better' 1 "$(grep -c '4 GB are recommended' "$work/warning")"
+check_step '4 GB go on without a warning' 'on' "$(memory_check "$work/no-settings" 3800)$(cat "$work/warning")"
+check_step 'an update is never stopped for its memory' on "$(memory_check "$work/settings" 960)"
+
 # An uninstall in the middle of the setup takes the build folders along, and only those of OrbitBot.
 mkdir -p "$work/tmp/orbitbot-sandbox.Ab12Cd" "$work/tmp/orbitbot-install.Ab12Cd" "$work/tmp/orbitbot-mine" "$work/tmp/other"
 left=$(sed -n '/^find \/tmp /,/|| true$/p' "$repo/share/deploy/uninstall-server.sh")

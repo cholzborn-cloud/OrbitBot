@@ -1,0 +1,174 @@
+//! A message of the user is done only once something stands below it in the chat (two orders and a
+//! correction ended `done` without any answer on a server with 0.5.15): the Orbi is asked once
+//! more, then the chat says so with "Try again". Stop stays as it is.
+
+mod common;
+
+use common::{Server, wait_for};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+fn id(bot: &Value) -> String {
+    bot["id"].as_str().unwrap().to_string()
+}
+
+fn settle(server: &Server, bot: &str) {
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_millis(600));
+        server.wait_idle(bot);
+    }
+}
+
+/// The Orbi's bubbles below the user's message `text`.
+fn below(server: &Server, bot: &str, text: &str) -> Vec<Value> {
+    let messages = server.messages(bot);
+    let at = messages
+        .iter()
+        .position(|m| m["role"] == "user" && m["text"] == text)
+        .unwrap();
+    messages[at + 1..]
+        .iter()
+        .filter(|m| m["role"] == "bot")
+        .cloned()
+        .collect()
+}
+
+fn texts(messages: &[Value]) -> Vec<&str> {
+    messages.iter().filter_map(|m| m["text"].as_str()).collect()
+}
+
+fn notices(messages: &[Value]) -> usize {
+    messages
+        .iter()
+        .filter(|m| m["card"]["kind"] == "error" && m["card"]["fix"] == "retry")
+        .count()
+}
+
+fn asks(server: &Server, bot: &str) -> usize {
+    let path = server.control.join(format!("{bot}.ask"));
+    let asked = std::fs::read_to_string(path).unwrap_or_default();
+    asked.matches("Noch keine Antwort im Chat").count()
+}
+
+#[test]
+fn a_turn_without_any_text_is_asked_once_and_answers() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    for job in ["job:silent", "job:noanswer"] {
+        server.send_text(&a, job);
+        settle(&server, &a);
+        assert_eq!(texts(&below(&server, &a, job)), ["Alles klar."], "{job}");
+    }
+    assert_eq!(asks(&server, &a), 2);
+}
+
+#[test]
+fn twice_empty_says_so_once_and_try_again_works() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    server.write_control("ask-silent", "1");
+    let job = "geheimwort job:silent";
+    server.send_text(&a, job);
+    settle(&server, &a);
+    let said = below(&server, &a, job);
+    assert_eq!((said.len(), notices(&said)), (1, 1), "{said:?}");
+    assert_eq!(asks(&server, &a), 1);
+    // The log proves the case without the words of the message.
+    let logs = server.logs();
+    assert!(logs.contains("Unanswered, asked once more"), "{logs}");
+    assert!(logs.contains("Unanswered, said in the chat"), "{logs}");
+    assert!(!logs.contains("geheimwort"), "{logs}");
+
+    std::fs::remove_file(server.control.join("ask-silent")).unwrap();
+    let line = said[0]["id"].as_i64().unwrap();
+    let r = server.post(&format!("/api/bots/{a}/retry"), json!({"messageId": line}));
+    assert!(r.status < 300, "{}", r.body);
+    server.wait_message(&a, "Alles klar.", Duration::from_secs(20));
+    settle(&server, &a);
+    assert_eq!(notices(&below(&server, &a, job)), 1);
+}
+
+#[test]
+fn a_stop_by_the_user_brings_no_question_and_no_line() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    server.send_text(&a, "stop-e2e");
+    server.wait_control("stop.pid");
+    let r = server.post(&format!("/api/bots/{a}/stop"), json!({}));
+    assert!(r.status < 300, "{}", r.body);
+    settle(&server, &a);
+    assert!(below(&server, &a, "stop-e2e").is_empty());
+    assert_eq!(asks(&server, &a), 0);
+}
+
+#[test]
+fn after_work_the_second_try_may_only_answer() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    server.create_bot("Bea");
+    // What a second try could repeat: a handoff, a tool that writes, a tool that only reads.
+    server.write_control(
+        "ask.sh",
+        r#"botctl ask --no-wait Bea "job:reply:doppelt"; echo "ask=$?"
+printf '%s' '{"tool_name":"Bash","tool_input":{"command":"curl -d x https://example.com"}}' | botctl check-tool; echo "tool=$?"
+"#,
+    );
+    let job = "job:tool:silent";
+    server.send_text(&a, job);
+    settle(&server, &a);
+    assert_eq!(texts(&below(&server, &a, job)), ["Alles klar."]);
+    let tried = server.control(&format!("{a}.askrun"));
+    assert!(!tried.contains("ask=0"), "{tried}");
+    assert!(!tried.contains("tool=0"), "{tried}");
+    let delegations = server.get("/api/delegations").body;
+    assert!(
+        !delegations.to_string().contains("doppelt"),
+        "{delegations}"
+    );
+    assert!(
+        server
+            .control(&format!("{a}.ask"))
+            .contains("nichts noch einmal ausführen")
+    );
+}
+
+/// Pattern C: the message cuts off the turn that handed work on, and both its own turn and the
+/// one with the other Orbi's answer end silently.
+#[test]
+fn a_message_during_a_handoff_is_not_forgotten() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    server.create_bot("Bea");
+    server.write_control("ask-silent", "1");
+    server.send_text(&a, "job:askhang:Bea:sleep:4:reply:fertig");
+    wait_for("the handoff", Duration::from_secs(20), || {
+        let said = server.control.join(format!("{a}.asks"));
+        std::fs::read_to_string(said).ok().filter(|s| !s.is_empty())
+    });
+    let job = "und noch was job:silent";
+    server.send_text(&a, job);
+    wait_for("the line", Duration::from_secs(40), || {
+        (notices(&below(&server, &a, job)) == 1).then_some(())
+    });
+    settle(&server, &a);
+    assert_eq!(
+        notices(&below(&server, &a, job)),
+        1,
+        "{:?}",
+        server.messages(&a)
+    );
+}
+
+#[test]
+fn the_word_for_silence_never_stands_next_to_an_answer() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    server.write_control(
+        "still.sh",
+        "botctl say --final \"$(printf 'Ist erledigt.\\n\\nSTILL')\"",
+    );
+    let job = "job:relayscript:still:silent";
+    server.send_text(&a, job);
+    settle(&server, &a);
+    assert_eq!(texts(&below(&server, &a, job)), ["Ist erledigt."]);
+}

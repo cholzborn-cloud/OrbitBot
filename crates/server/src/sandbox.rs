@@ -412,20 +412,6 @@ impl Sandbox {
         self.ensure_container(bot_id, prompts, data_dir, claude_login, keep)
     }
 
-    /// Deletes temporary files untouched for two days. Runs inside the container as the Orbi, so
-    /// a link it placed there reaches nothing of the server. `-cmin`: unpacked files keep an old
-    /// modification time. A stopped container is tidied on a later day.
-    pub fn tidy(&self, bot_id: &str) {
-        let _ = self
-            .docker()
-            .args(["exec", &container_name(bot_id), "find", CONTAINER_TMP])
-            .args(["-xdev", "-mindepth", "1", "-cmin", "+2880"])
-            .args([
-                "(", "-type", "f", "-o", "-type", "d", "-empty", ")", "-delete",
-            ])
-            .output();
-    }
-
     /// Whether the Orbi's own container runs.
     pub fn runs(&self, bot_id: &str) -> bool {
         let mut look = self.docker();

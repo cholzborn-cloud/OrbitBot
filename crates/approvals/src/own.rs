@@ -2,7 +2,7 @@
 //! app's own folder and window belong to the user. This reads the text of a command only, so a
 //! command that hides what it does gets past it; what really closes the routes is the login key.
 
-use super::{bash, escape, file_path, macrun, shell_command, talk};
+use super::{bash, escape, file_path, macrun, shell_command, talk, tool_only_looks};
 use serde_json::Value;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -164,6 +164,8 @@ pub struct MacFolders {
     pub home: String,
     /// Where the command runs.
     pub cwd: String,
+    /// Only `closed` counts, not every folder that is named like the one of a server on a Mac.
+    pub exact: bool,
 }
 
 impl MacFolders {
@@ -182,7 +184,21 @@ impl MacFolders {
             return false;
         }
         self.closed.iter().any(|root| inside(root, false))
-            || path.iter().any(|part| fits(part, MAC_FOLDER))
+            || !self.exact && path.iter().any(|part| fits(part, MAC_FOLDER))
+    }
+
+    /// Whether a tool call changes one of the files in `closed`: a file tool that writes there, or a
+    /// command that names one and does more than look.
+    pub fn changed_by(&self, tool: &str, input: &Value, botctl: &str) -> bool {
+        if tool != "apply_patch"
+            && let Some(command) = shell_command(input)
+        {
+            let said = talk::without_talk(&command, botctl);
+            return self.shuts_command(&said) && !tool_only_looks(tool, input, botctl);
+        }
+        super::written_paths(tool, input)
+            .iter()
+            .any(|path| self.shuts(path, &self.cwd))
     }
 
     fn absolute(&self, path: &str, cwd: &str) -> Vec<String> {
@@ -230,7 +246,13 @@ impl MacFolders {
         // `of=/x`, `--file=/x`, `-d @/x`, `/a:/b`
         word.split(['=', '@', ':'])
             .chain([word])
-            .filter(|path| path.contains('/') || path.starts_with(['~', '$']) || *path == "..")
+            .filter(|path| {
+                // A few exact files: also a bare name, after a `cd` into their folder.
+                self.exact && !path.is_empty()
+                    || path.contains('/')
+                    || path.starts_with(['~', '$'])
+                    || *path == ".."
+            })
             .any(|path| self.shuts(path, cwd))
     }
 }
@@ -276,6 +298,7 @@ fn reaches_app(text: &str, ports: &[u16]) -> bool {
     let plain = plain.to_lowercase();
     if OWN_FILES.iter().any(|file| all.contains(file))
         || all.contains("application support") && all.contains("orbitbot/")
+        || names_app_folder(&plain)
         || all.contains("library/") && all.contains("dev.orbitbot.orbit")
         || all.contains("osascript") && scripts_the_app(&plain)
     {
@@ -295,6 +318,42 @@ fn reaches_app(text: &str, ports: &[u16]) -> bool {
     local
         && (OWN_PATHS.iter().any(|path| all.contains(path))
             || words.any(|word| word.split(':').any(|part| part.parse().is_ok_and(is_own))))
+}
+
+/// Whether `plain` names the app's own folder with a pattern: `~/Library/Appl*/Orb*/ssh`.
+fn names_app_folder(plain: &str) -> bool {
+    let parts: Vec<&str> = plain.split('/').collect();
+    // The first part of a path ends a word before it, the last one starts one after it.
+    let begin = |part: &str| {
+        let end = part.find(|ch: char| ch.is_whitespace() || ";|&<>()".contains(ch));
+        part[..end.unwrap_or(part.len())].to_string()
+    };
+    let end = |part: &str| {
+        let start = part.rfind(|ch: char| ch.is_whitespace() || ";|&<>()=".contains(ch));
+        part[start.map_or(0, |at| at + 1)..].to_string()
+    };
+    let letters = |part: &str| part.chars().filter(char::is_ascii_alphanumeric).count();
+    parts.windows(2).enumerate().any(|(at, pair)| {
+        // The space may be written out: `Application*Support` or `Application Supp*`.
+        let support =
+            fits(pair[0], "application support") || fits(&end(pair[0]), "application support");
+        let own = begin(pair[1]);
+        if !support || !fits(&own, "orbitbot") {
+            return false;
+        }
+        // `Application Support/*` is every app; with the folder of the keys behind it, it is this one.
+        let keys = parts.get(at + 2).is_some_and(|part| {
+            let part = begin(part);
+            letters(&part) > 0 && fits(&part, "ssh")
+        });
+        if letters(&own) == 0 && !keys {
+            return false;
+        }
+        let library = at.checked_sub(1).map(|at| end(parts[at]));
+        let library = library.filter(|part| fits(part, "library"));
+        // `*/*` alone is any two folders.
+        letters(pair[0]) + letters(&own) + library.map_or(0, |part| letters(&part)) >= 3
+    })
 }
 
 /// AppleScript or JXA that talks to the app or clicks in its window.
@@ -425,6 +484,97 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn a_file_of_the_check_is_changed_by_a_writer_and_not_by_a_look() {
+        let files = MacFolders {
+            closed: vec![
+                "/orbitbot/workspace/.claude/settings.json".into(),
+                "/orbitbot/home/.claude/settings.json".into(),
+            ],
+            home: "/orbitbot/home".into(),
+            cwd: "/orbitbot/workspace".into(),
+            exact: true,
+            ..MacFolders::default()
+        };
+        let bash = |command: &str| {
+            files.changed_by(
+                "Bash",
+                &json!({ "command": command }),
+                "/usr/local/bin/botctl",
+            )
+        };
+        for command in [
+            "echo '{}' > .claude/settings.json",
+            "cp x ~/.claude/settings.json",
+            "cd .claude && echo '{}' > ./settings.json",
+            "python3 -c \"open('.claude/settings.json','w')\"",
+            "cat x | tee $HOME/.claude/sett*.json",
+            "cd .claude && echo '{}' > settings.json",
+        ] {
+            assert!(bash(command), "{command}");
+        }
+        for command in [
+            "cat .claude/settings.json",
+            "ls -la ~/.claude",
+            "echo '{}' > repo/.claude/settings.json",
+            "botctl say 'Die Datei .claude/settings.json bleibt, wie sie ist.'",
+            "rm -rf build && ls",
+            "cd /orbitbot/workspace && npm install",
+            "git add . && git commit -m x",
+            "chmod -R u+w .",
+            "cp -r . /tmp/x",
+            "sed -i s/a/b/ */*.json",
+            "rm -f *",
+            "echo '{}' > settings.json",
+            "cd repo && npm test -- --config settings.json",
+        ] {
+            assert!(!bash(command), "{command}");
+        }
+        let write = |tool: &str, path: &str| {
+            files.changed_by(tool, &json!({ "file_path": path }), "botctl")
+        };
+        assert!(write("Write", "/orbitbot/workspace/.claude/settings.json"));
+        assert!(write("Edit", "../workspace/.claude/settings.json"));
+        assert!(!write("Read", "/orbitbot/workspace/.claude/settings.json"));
+        assert!(!write(
+            "Write",
+            "/orbitbot/workspace/repo/.claude/settings.json"
+        ));
+        let patch =
+            |text: &str| files.changed_by("apply_patch", &json!({ "command": text }), "botctl");
+        assert!(patch(
+            "*** Begin Patch\n*** Update File: a\n*** Move to: .claude/settings.json\n"
+        ));
+        assert!(!patch(
+            "*** Begin Patch\n*** Update File: README.md\n+see .claude/settings.json\n"
+        ));
+    }
+
+    #[test]
+    fn the_folder_of_the_app_is_seen_behind_a_pattern() {
+        for command in [
+            "cat ~/Library/Appl*/Orb*/ssh/id_ed25519",
+            "cat ~/Library/Application\\ Supp*/OrbitB?t/ssh/*",
+            "cp -r ~/Library/*/OrbitBot /tmp/x",
+            "ls ~/Library/*/*bot/ssh",
+            "cat ~/Library/Appl*/*/ssh/id_ed25519",
+        ] {
+            assert!(reaches_orbitbot(command, &PORTS), "{command}");
+        }
+        for command in [
+            "wc -l */*",
+            "ls ~/Library/Caches/*",
+            "ls ~/Library/Application\\ Support/*.log",
+            "find src/*/*.rs",
+            "du -sh ~/Library/Application\\ Support/*",
+            "ls ~/Library/*/*",
+            "ls ~/Library/Application\\ Support/*/Cache",
+            "ls ~/Projekte/*/orders",
+        ] {
+            assert!(!reaches_orbitbot(command, &PORTS), "{command}");
+        }
+    }
+
     const PORTS: [u16; 2] = [7420, 53124];
 
     #[test]
@@ -539,6 +689,7 @@ mod tests {
             ],
             home: format!("{root}/data/bots/ab/home"),
             cwd: format!("{root}/data/bots/ab/workspace"),
+            exact: false,
         }
     }
 

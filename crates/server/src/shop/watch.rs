@@ -377,12 +377,32 @@ fn variant_words(text: &str) -> Vec<String> {
 
 /// Whether a product of `hasVariant` is the wanted one: its own fields hold every word of it.
 fn is_variant(product: &Value, wanted: &[String]) -> bool {
+    holds(product, wanted, false)
+}
+
+/// With `more`, the traits that stand as name and value count too (storage, sets): "Speicher" "256 GB".
+fn holds(product: &Value, wanted: &[String], more: bool) -> bool {
     let text = ["name", "sku", "size", "color", "material", "pattern"]
         .iter()
         .filter_map(|key| {
             let value = &product[key];
             value.as_str().or_else(|| value["name"].as_str())
         })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let rows = product["additionalProperty"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    let rows = rows.filter(|_| more).filter_map(|row| {
+        Some(format!(
+            "{} {}",
+            row["name"].as_str()?,
+            row["value"].as_str()?
+        ))
+    });
+    let text = std::iter::once(text)
+        .chain(rows)
         .collect::<Vec<_>>()
         .join(" ");
     let words = variant_words(&text);
@@ -424,10 +444,20 @@ fn offer_of(node: &Value, variant: &[String]) -> Option<Offer> {
             if let Some(variants) = variants
                 && !variant.is_empty()
             {
-                return variants
+                let own = variants
                     .iter()
-                    .filter(|product| is_variant(product, variant))
-                    .find_map(|product| offer_of(product, variant));
+                    .filter(|product| is_variant(product, variant));
+                if own.clone().next().is_some() {
+                    return own
+                        .into_iter()
+                        .find_map(|product| offer_of(product, variant));
+                }
+                // A size named in a model's measurements is no size: only a single hit counts here.
+                let mut named = variants.iter().filter(|p| holds(p, variant, true));
+                return match (named.next(), named.next()) {
+                    (Some(one), None) => offer_of(one, variant),
+                    _ => None,
+                };
             }
             if let Some(offers) = map.get("offers") {
                 return offer_of(offers, variant).map(|offer| Offer {
@@ -1244,6 +1274,21 @@ mod tests {
             app.db.routines(Some(&bot.id))[0].trigger,
             Some(json!({"kind": "watch"}))
         );
+    }
+
+    #[test]
+    fn a_watch_finds_a_variant_named_by_an_additional_property() {
+        let page = r#"<script type="application/ld+json">{"@type":"ProductGroup","name":"Phone","hasVariant":[
+            {"@type":"Product","additionalProperty":[{"name":"Speicher","value":"128 GB"}],"offers":{"price":"499","priceCurrency":"EUR"}},
+            {"@type":"Product","additionalProperty":[{"name":"Speicher","value":"256 GB"}],"offers":{"price":"579","priceCurrency":"EUR"}}]}</script>"#;
+        let cents = |variant| parse_offer(page, Some(variant)).and_then(|o| o.cents);
+        assert_eq!(cents("256 GB"), Some(57900));
+        assert_eq!(cents("512 GB"), None);
+        // "M" stands in every variant's model measurements: that names none of them.
+        let shirts = r#"<script type="application/ld+json">{"@type":"ProductGroup","hasVariant":[
+            {"@type":"Product","size":"S","additionalProperty":[{"name":"Modelgröße","value":"1,80 m"}],"offers":{"price":"10","priceCurrency":"EUR"}},
+            {"@type":"Product","size":"L","additionalProperty":[{"name":"Modelgröße","value":"1,80 m"}],"offers":{"price":"12","priceCurrency":"EUR"}}]}</script>"#;
+        assert_eq!(parse_offer(shirts, Some("M")).and_then(|o| o.cents), None);
     }
 
     #[test]

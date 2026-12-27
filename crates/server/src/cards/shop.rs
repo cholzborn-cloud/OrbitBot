@@ -2,7 +2,7 @@
 //! server only (they carry money and state); an Orbi shows products and parcels from any source.
 
 use super::{Spec, TypeSpec, opt, req};
-use crate::product_page;
+use crate::{product_page, product_variants};
 
 const PRODUCT: Spec = Spec::Obj(&[
     opt("id", Spec::Text(80)),
@@ -30,6 +30,39 @@ const PRODUCT: Spec = Spec::Obj(&[
     opt("cons", Spec::List(&Spec::Text(80), 6)),
     opt("offers", Spec::List(&OFFER, product_page::MAX_OFFERS)),
     opt("offerCount", Spec::Int(0, 1_000_000)),
+    // What can be chosen (`product_variants.rs`); `variant` is what the Orbi asks to have preselected.
+    opt("variant", Spec::Text(80)),
+    opt(
+        "options",
+        Spec::List(&CHOICE, product_variants::MAX_OPTIONS),
+    ),
+    opt(
+        "variants",
+        Spec::List(&VARIANT, product_variants::MAX_VARIANTS),
+    ),
+    opt("shown", PICK),
+    opt("chosen", PICK),
+    opt("exact", Spec::Bool),
+]);
+
+const CHOICE: Spec = Spec::Obj(&[
+    req("name", Spec::Text(24)),
+    req(
+        "values",
+        Spec::Filled(&Spec::Text(32), product_variants::MAX_VALUES),
+    ),
+]);
+
+/// One index into the values of each option; -1 is none.
+const PICK: Spec = Spec::List(&Spec::Int(-1, 39), product_variants::MAX_OPTIONS);
+
+const VARIANT: Spec = Spec::Obj(&[
+    req("pick", PICK),
+    opt("price", Spec::Text(40)),
+    opt("was", Spec::Text(40)),
+    opt("stock", Spec::Text(60)),
+    opt("image", Spec::Image),
+    opt("url", Spec::Link),
 ]);
 
 /// The same product in one shop: its price, with the shipping (`total`) and when it arrives.

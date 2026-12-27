@@ -154,7 +154,7 @@ test('status redraws while a new message glides do not stall it, and a decided c
 });
 
 const live = page => page.locator('#chatColumn .chat-live');
-const working = (status = 'Denkt nach', on = true) => ({ type: 'status', botId: bot.id, working: on, status });
+const working = (status = 'Ich denke nach', on = true) => ({ type: 'status', botId: bot.id, working: on, status });
 const final = (text, more) => { const event = message('bot', text); Object.assign(event.message, { msgKind: 'final', ...more }); return event; };
 async function thinking(page) {
   await send(page, message('user', 'Frage?'));
@@ -233,7 +233,7 @@ test('in a group only the Orbi that answered leaves the live line', async ({ pag
     await page.route(new RegExp(`/api/groups/${group.id}/messages(\\?.*)?$`), route => route.fulfill({ json: [{ id: 1, groupId: group.id, sender: null, text: 'Los.', replyTo: null, reactions: [], attachments: [], createdAt: Date.now() }] }));
     await page.goto(`/#group=${group.id}`);
     await expect(page.locator('#chatColumn')).toContainText('Los.');
-    for (const { id } of [bot, other]) await send(page, { type: 'status', botId: id, working: true, status: 'Denkt nach', groupId: group.id });
+    for (const { id } of [bot, other]) await send(page, { type: 'status', botId: id, working: true, status: 'Ich denke nach', groupId: group.id });
     const figures = page.locator('#chatColumn .chat-live-group .chat-live-figures > *');
     await expect(figures).toHaveCount(2);
     await send(page, { type: 'groupMessage', message: { id: 2, groupId: group.id, sender: bot.id, text: 'Meine Antwort.', msgKind: 'final', replyTo: null, reactions: [], attachments: [], createdAt: Date.now() } });

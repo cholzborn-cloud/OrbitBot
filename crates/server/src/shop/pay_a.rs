@@ -225,11 +225,12 @@ pub(super) fn checkout_args(mut base: Vec<String>, order: &Order) -> Vec<String>
     base
 }
 
-/// Lets the Orbi run again. Resuming starts the drain with `tokio::spawn`, so this must run inside
-/// the runtime (never on a plain thread, which would panic and leave the Orbi stuck "draining").
-/// It does not touch the sandbox, so it is cheap enough to run inline.
+/// Lets the Orbi run again, unless the user paused it. Resuming starts the drain with
+/// `tokio::spawn`, so this must run inside the runtime (never on a plain thread, which would panic
+/// and leave the Orbi stuck "draining"). It does not touch the sandbox, so it is cheap enough to
+/// run inline.
 fn unpause(app: &Arc<App>, bot_id: &str) {
-    app.pause(bot_id, false);
+    app.end_payment_pause(bot_id);
 }
 
 /// The user answered the pay handoff card. `done`: "Fertig". Otherwise "Gerade nicht": nothing is bought.

@@ -35,6 +35,16 @@ describe('product tiles', () => {
   const products = items => ({ kind: 'block', v: 1, rev: 1, type: 'products', items });
   const p = { name: 'Barbour Ashby Wachsjacke', shop: 'Zalando', price: '284,95 €', note: 'Vier Farben und viele Größen.' };
 
+  it('never has a heading, also on an old card with a title; the title is only read out', () => {
+    for (const items of [[p, p], [{ ...p, image: 'attachment:x' }]]) {
+      const feed = document.createElement('div');
+      feed.innerHTML = blockHtml(message({ ...products(items), title: 'Für deine Mutter um die 40 €' }));
+      expect(feed.querySelector('.blk-head')).toBeNull();
+      expect(feed.textContent).not.toContain('Für deine Mutter');
+      expect(feed.querySelector('ul, [role="list"]').getAttribute('aria-label')).toContain('Für deine Mutter um die 40 €');
+    }
+  });
+
   it('without photos a product is one line: name, what it is, the price, one button', () => {
     const feed = document.createElement('div');
     feed.innerHTML = blockHtml(message(products([p, { ...p, note: undefined, was: '329,00 €' }])));

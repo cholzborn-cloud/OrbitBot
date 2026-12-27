@@ -76,6 +76,19 @@ fn p9_login_error_sent_as_text_and_as_result_leads_to_the_login() {
     assert!(log.contains("Fehler: authentication_error"), "{log}");
 }
 
+/// Signing in again does not help a run that uses the user's own API key.
+#[test]
+fn a_rejected_api_key_is_called_that_and_leads_to_the_key() {
+    let server = Server::start_ready(30);
+    let id = server.primary()["id"].as_str().unwrap().to_string();
+    let key = json!({"key":"sk-ant-test-only-0123456789"});
+    let saved = server.request("PUT", "/api/harnesses/claude/key", Some(key));
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    server.send_text(&id, "job:failtext:authentication_error");
+    let line = server.wait_message(&id, "wurde abgelehnt", Duration::from_secs(15));
+    assert_eq!(line["card"]["fix"], "key", "{line}");
+}
+
 #[test]
 fn p9_context_too_long_forgets_the_session() {
     // The line promises "ich fange frisch an": the next order must not resume the old session.

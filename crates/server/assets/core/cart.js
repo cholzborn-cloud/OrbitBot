@@ -29,8 +29,9 @@ function shown({ items, adds, wishes, emptied }) {
   let list = items;
   for (const { line } of adds.values()) {
     const { shop, unitCents, currency } = line;
-    // Another shop of the same product takes the place of the one before, as on the server.
-    list = list.some(item => item.url === line.url) ? list.map(item => (item.url === line.url ? { ...item, shop, unitCents, currency } : item)) : [...list, line];
+    // Another shop of the same product takes the place of the one before, as on the server; another variant does not.
+    const same = item => item.url === line.url && (!line.variant || item.variant === line.variant);
+    list = list.some(same) ? list.map(item => (same(item) ? { ...item, shop, unitCents, currency } : item)) : [...list, line];
   }
   return list.map(item => ({ ...item, qty: wishes.get(keyOf(item)) ?? qtyOf(item) })).filter(item => item.qty > 0);
 }
@@ -56,8 +57,8 @@ export async function askCart(chat, ask) {
 }
 /** Calls `listen(chat)` after every change; the answer ends that. */
 export const onCart = listen => { listeners.add(listen); return () => listeners.delete(listen); };
-/** The row of a product; with `shop` only from that shop. */
-export const lineOf = (chat, url, shop) => (url && cartOf(chat)?.items.find(item => item.url === url && (shop == null || item.shop === shop))) || null;
+/** The row of a product; with `shop` only from that shop, with `variant` only in that variant. */
+export const lineOf = (chat, url, shop, variant) => (url && cartOf(chat)?.items.find(item => item.url === url && (shop == null || item.shop === shop) && (variant == null || (item.variant || '') === variant))) || null;
 
 /** Changes how many of a row there are (0 takes it out). Quick steps in a row become one request after the other, each with the latest number. */
 export async function setQty(chat, item, qty, act) {
@@ -66,7 +67,7 @@ export async function setQty(chat, item, qty, act) {
   if (state.asking.has(key)) return; // the running one takes it along
   state.asking.add(key);
   for (;;) {
-    const add = state.adds.get(item.url);
+    const add = state.adds.get(key);
     if (add) await add.done; // it needs its number first
     const want = state.wishes.get(key), there = state.items.find(one => keyOf(one) === key);
     if (!there || qtyOf(there) === want) break;
@@ -76,12 +77,12 @@ export async function setQty(chat, item, qty, act) {
 }
 /** Puts a product in. `line` is its row until the server has it, `ask()` tells the server and resolves to whether it worked. */
 export async function putIn(chat, line, ask) {
-  const state = stateOf(chat);
-  if (state.adds.has(line.url)) return; // also from the same product drawn anew
+  const state = stateOf(chat), key = keyOf(line);
+  if (state.adds.has(key)) return; // also from the same product drawn anew
   const add = { line: { id: '', qty: 1, variant: '', ...line }, done: Promise.resolve(ask()).catch(() => {}) };
-  state.adds.set(line.url, add); tell(chat, state);
+  state.adds.set(key, add); tell(chat, state);
   await add.done;
-  state.adds.delete(line.url); tell(chat, state);
+  state.adds.delete(key); tell(chat, state);
 }
 export async function emptyCart(chat, act) {
   const state = stateOf(chat);

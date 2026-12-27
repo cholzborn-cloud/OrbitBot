@@ -46,7 +46,7 @@ const time = value => (value ? new Date(value).getTime() || 0 : 0);
 const keyOf = (type, id) => `${type}:${id}`;
 const isCurrent = key => { const state = store.get(); return !!state.current && keyOf(state.currentType, state.current.id) === key; };
 const openCard = card => !!card && (
-  card.kind === 'question' ? card.picked == null && card.answer == null && !card.skipped && !card.confirmed
+  card.kind === 'question' ? !card.next && card.picked == null && card.answer == null && !card.skipped && !card.confirmed
     : card.kind === 'handoff' ? card.picked == null
     : ['approval', 'batch'].includes(card.kind) ? card.status === 'pending' : card.kind === 'draft' ? card.status === 'draft' : false);
 /** Open approvals are counted by number: some (a purchase limit, an order) stay open after the user writes. */

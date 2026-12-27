@@ -6,7 +6,7 @@
 //! `runner`.
 
 use super::App;
-use super::chat_run::{BUDGET_SPENT, Gate, held};
+use super::chat_run::{BUDGET_SPENT, Gate, MORE_CARDS, held};
 use crate::chat::budget::{self, Decision};
 use crate::chat::narration;
 use crate::db::{Attachment, GroupMessage, Message, Report};
@@ -97,6 +97,7 @@ impl App {
             .and_then(|t| self.request_of_group_turn(t))
             .or_else(|| self.group_request_of(bot_id))
             .filter(|_| !notice);
+        let root = request.as_ref().map(|(_, root)| *root);
         let m = match request {
             None => self
                 .db
@@ -111,13 +112,17 @@ impl App {
                     .report("save a group message")?
             }
         };
+        if let Some(root) = root.filter(|_| msg_kind == Some("final")) {
+            self.db.release_held_says_of(root, bot_id, m.id);
+        }
         self.push_group_message(&m);
         self.push_group(group);
         Some(m)
     }
 
-    /// Puts `botctl show` cards on the Orbi's bubble of this turn in a group. `None`: it has
-    /// posted no bubble yet.
+    /// Puts `botctl show` cards on the Orbi's bubble of this turn in a group; what no longer fits
+    /// ([`crate::cards::MAX_CARDS`]) goes into further bubbles after it. Returns the bubbles and how
+    /// many cards found no place (one could not be saved). `None`: it has posted no bubble yet.
     pub(crate) fn add_group_cards(
         &self,
         bot_id: &str,
@@ -125,20 +130,38 @@ impl App {
         turn: i64,
         list: Vec<Value>,
         replace: bool,
-    ) -> Option<i64> {
+    ) -> Option<(Vec<i64>, usize)> {
         let mut m = self.db.group_bubble_since(group, bot_id, turn)?;
-        for one in list {
-            if let Some(next) = crate::cards::add_to(m.card.as_ref(), one, replace) {
+        let mut ids = vec![m.id];
+        let mut rest = list.into_iter();
+        while let Some(one) = rest.next() {
+            if let Some(next) = crate::cards::add_to(m.card.as_ref(), one.clone(), replace) {
                 m.card = Some(next);
+                continue;
             }
+            self.store_group_cards(&mut m);
+            let kind = m.msg_kind.clone();
+            let more = self.post_group(bot_id, group, MORE_CARDS, &[], kind.as_deref(), None);
+            let Some(next) = more else {
+                return Some((ids, rest.len() + 1));
+            };
+            m = next;
+            ids.push(m.id);
+            m.card = crate::cards::add_to(None, one, false);
         }
-        let card = self.vault.mask_json(m.card.as_ref()?);
+        self.store_group_cards(&mut m);
+        Some((ids, 0))
+    }
+
+    fn store_group_cards(&self, m: &mut GroupMessage) {
+        let Some(card) = m.card.as_ref().map(|card| self.vault.mask_json(card)) else {
+            return;
+        };
         self.db
             .set_group_card(m.id, &card)
             .report("store a shown card");
         m.card = Some(card);
-        self.push_group_message(&m);
-        Some(m.id)
+        self.push_group_message(m);
     }
 
     fn push_group(&self, group: &str) {
@@ -204,6 +227,9 @@ impl App {
                     .db
                     .replace_group_final(id, &text)
                     .report("replace a final answer");
+                if replaced.is_some() {
+                    self.db.release_held_says_of(root, bot_id, id);
+                }
                 match self.show_group_final(id, replaced) {
                     Gate::Replaced(id) if restated => Gate::Restated(id),
                     gate => gate,
@@ -268,7 +294,13 @@ impl App {
 
     /// The turn of a group request ended: if this Orbi held texts back and posted no final answer,
     /// its last held text is its final answer (like the direct chat's `release_held`).
-    pub(super) fn release_group_held(self: &Arc<Self>, bot_id: &str, turn: &Message, well: bool) {
+    pub(super) fn release_group_held(
+        self: &Arc<Self>,
+        bot_id: &str,
+        turn: &Message,
+        well: bool,
+        before: i64,
+    ) {
         let Some((group, root)) = self.request_of_group_turn(turn) else {
             return;
         };
@@ -287,11 +319,22 @@ impl App {
             self.db.release_held_says_of(root, bot_id, 0);
             return;
         }
-        if let Some(done) = self.db.group_final_of(root, bot_id) {
+        let old = self.db.group_final_of(root, bot_id);
+        if let Some(done) = old.filter(|id| *id > before) {
             self.db.release_held_says_of(root, bot_id, done);
             return;
         }
-        let Some(last) = held.iter().rfind(|h| h.reason == "budget") else {
+        let earlier = old.and_then(|id| self.db.group_message(id));
+        let new = |text: &str| {
+            earlier.as_ref().is_none_or(|m| {
+                !(narration::same_text(&m.text, text) || narration::is_early_final(text, &m.text))
+            })
+        };
+        let Some(last) = held
+            .iter()
+            .rfind(|h| h.reason == "budget")
+            .filter(|h| new(&h.text))
+        else {
             self.db.release_held_says_of(root, bot_id, 0);
             return;
         };
@@ -539,7 +582,7 @@ mod tests {
         app.db
             .hold_say(&one.id, root.id, "Noch ein Zwischenstand", "budget", &[])
             .unwrap();
-        app.release_group_held(&one.id, &turn, false);
+        app.release_group_held(&one.id, &turn, false, 0);
         assert!(
             app.db.held_says(root.id).is_empty(),
             "closed without a bubble"
@@ -548,5 +591,78 @@ mod tests {
         app.release_all_held();
         assert!(app.db.last_message(&one.id, "bot").is_none());
         assert_eq!(app.db.group_messages(&group, i64::MAX, 10).len(), 1);
+    }
+
+    /// A later round's result that was held still reaches the group, a second copy does not.
+    #[test]
+    fn a_held_result_after_an_earlier_one_reaches_the_group() {
+        let (app, group, one, root) = request_scene();
+        let turn = app
+            .db
+            .group_turns(root)
+            .into_iter()
+            .find(|t| t.bot_id == one)
+            .unwrap();
+        let said = |app: &App| {
+            app.db
+                .group_dialogue(&group, i64::MAX, 30)
+                .into_iter()
+                .filter(|m| m.sender.as_deref() == Some(one.as_str()))
+                .count()
+        };
+        app.post_group(
+            &one,
+            &group,
+            "Die Hotels sind da.",
+            &[],
+            Some("final"),
+            Some(&turn),
+        );
+        for (text, count) in [("Die Hotels sind da.", 1), ("Der Flug kostet 300 Euro.", 2)] {
+            let before = app.db.last_id();
+            app.db.hold_say(&one, root, text, "budget", &[]).unwrap();
+            app.release_group_held(&one, &turn, true, before);
+            assert_eq!(said(&app), count, "{text}");
+            assert!(app.db.held_says(root).is_empty());
+        }
+    }
+
+    fn grids(n: usize) -> Vec<serde_json::Value> {
+        (0..n)
+            .map(|i| {
+                serde_json::json!({ "kind": "block", "v": 1, "type": "grid", "columns": ["a"], "rows": [[i.to_string()]] })
+            })
+            .collect()
+    }
+
+    /// The first cell of every card in the group, message by message.
+    fn cells(app: &App, group: &str) -> Vec<Vec<String>> {
+        app.db
+            .group_messages(group, i64::MAX, 50)
+            .iter()
+            .map(|m| crate::cards::blocks_of(m.card.as_ref()))
+            .filter(|cards| !cards.is_empty())
+            .map(|cards| {
+                cards
+                    .iter()
+                    .map(|c| c["rows"][0][0].as_str().unwrap().to_string())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// More cards than one message carries go on in further messages, in order, none is dropped.
+    #[tokio::test]
+    async fn cards_past_the_limit_of_a_group_message_go_into_further_ones() {
+        let (app, group, one, _) = request_scene();
+        app.gate_group_say(&one, "Hier sind sie.", &[], true);
+        let turn = app.with_run(&one, |r| r.turn);
+        let _ = app.add_group_cards(&one, &group, turn, grids(15), false);
+        let _ = app.add_group_cards(&one, &group, turn, grids(30), false);
+        let shown = cells(&app, &group);
+        let sizes: Vec<usize> = shown.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [20, 20, 5]);
+        let expected: Vec<String> = (0..15).chain(0..30).map(|i| i.to_string()).collect();
+        assert_eq!(shown.concat(), expected);
     }
 }

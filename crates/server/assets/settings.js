@@ -2,9 +2,11 @@
 // the pages Profil, Allgemein, Darstellung, Personalisierung, Programme, Plugins, Nutzung, Arbeitsumgebung,
 // Sicherheit and Tresor. Programme and Plugins (every connection, ADR 15) are providers.js. Everything is read
 // from and saved to the server API.
+import { macMoveRows } from './core/mac-moves.js';
 import { api, applyAppSettings, bindResize, can, CHROME_URL, hasNative, copyButton, macBrowser, nativeInvoke, onServerEvent, onThisMac, paysSelf, saveSettings, store, toast, readCurrent } from './core/app.js';
 import { dropdownHtml, esc, avatar, AVATAR_COLORS, AVATAR_FONTS, closePops, confirmDialog, curve, copyText, field, fieldLine, glideHeight, modal, ms, reducedMotion, germanError, plainServerLine, loadingRing, searchField, trapFocus, setBusy, watchRows } from './core/ui.js';
-import { switchHtml } from './core/cell-switch.js';
+import { switchHtml, switchSaves } from './core/cell-switch.js';
+import { hydrateNumberStepper, numberStepperHtml } from './core/number-stepper.js';
 import { formatNumber } from './core/number-value.js';
 import { brandLogo, svg } from './core/icons.js';
 import { lang, languageChoice, languageReloading, t } from './core/i18n.js';
@@ -82,7 +84,8 @@ const section = (title, body, anchor = '') => `<section class="st-section"${anch
 const card = (body, extra = '') => `<div class="card"${extra}>${body}</div>`;
 /** `text` is one line or a list of lines (each its own line under the title). */
 const listRow = ({ title, text = '', end = '', icon = '', cls = '', lead = '', under = '' }) => `<div class="st-row ${cls}">${lead || (icon ? svg(icon, 16) : '')}<span class="st-text"><b>${esc(title)}</b>${[text].flat().filter(Boolean).map(line => `<small>${esc(line)}</small>`).join('')}${under}</span>${end ? `<span class="st-end">${end}</span>` : ''}</div>`;
-const toggleSwitch = (key, checked, label, disabled = false) => switchHtml({ selected: !!checked, disabled, ariaLabel: label, inputAttrs: { 'data-toggle': key }, className: 'st-switch' });
+const switches = switchSaves(); // what is on its way to the server shows over what is saved
+const toggleSwitch = (key, checked, label, disabled = false) => switchHtml({ selected: !!(switches.wanted(key) ?? checked), disabled, ariaLabel: label, inputAttrs: { 'data-toggle': key }, className: 'st-switch' });
 /** A setting with a few fixed values: a list button at the end of the row. `name` is what a screen reader says for it (the row's title). */
 const choice = (setting, choices, current, name) => dropdownHtml({ id: `setting-${setting}`, className: 'st-choice', options: choices, value: current, label: name });
 const button = (text, attributes = '', kind = '') => `<button type="button" class="btn ${kind}" ${attributes}>${esc(text)}</button>`;
@@ -353,9 +356,12 @@ function render() {
   const renderers = { profile: renderProfile, general: renderGeneral, knowledge: renderKnowledge, skills: renderSkills, usage: renderUsage, workspace: renderWorkspace, security: renderSecurity, vault: renderVault };
   const keep = keepFocus();
   painting = true; // the old field loses the focus here: that is no leaving
+  runStepper?.destroy(); // ends a held button before its stepper goes
+  runStepper = null;
   try { content.innerHTML = `${pageTitle(currentPage)}${pageError ? errorBand(pageError) : ''}${renderers[currentPage]()}`; } finally { painting = false; }
   applyCss(content);
   mountAll(content);
+  hydrateRuns();
   for (const [selector, text] of [...drafts]) {
     const draftField = content.querySelector(selector);
     if (!draftField || draftField.disabled) continue;
@@ -391,7 +397,8 @@ async function loadPage(page, sequence = loadSequence) {
     if (valid() && cache[key] === before) cache[key] = key === 'instructions' ? value.text : value;
   };
   if (page === 'general') {
-    await Promise.all([read('checkin', 'checkin'), read('mac', 'mac').catch(() => {}), loadNative(valid)]);
+    loadRuns(valid);
+    await Promise.all([read('checkin', 'checkin'), read('mac', 'mac').catch(() => {}), read('macMoves', 'mac-moves').catch(() => {}), loadNative(valid)]);
   } else if (page === 'profile') {
     // Name, job and picture need no server read: a failure only affects "Gemeinsame Anweisungen".
     try { await read('instructions', 'instructions'); instructionsError = ''; }
@@ -517,6 +524,24 @@ function renderProfile() {
     + renderPersonal();
 }
 
+/** Files an Orbi could not hand to the Mac yet; the user decides, nothing goes on its own. */
+function macMovesSection() {
+  const rows = macMoveRows(cache.macMoves).map(({ id, title, text, actions }) => listRow({ title, text, end: actions.map(([act, label, kind]) => button(label, `data-mac-move="${act}" data-id="${esc(id)}"`, kind)).join('') })).join('');
+  return rows ? section(t('Noch nicht auf dem Mac', 'Not on your Mac yet'), card(rows), 'mac-moves') : '';
+}
+
+async function macMove(act, id) {
+  const path = `mac-moves/${encodeURIComponent(id)}`;
+  if (act === 'delete' && !await confirmDialog({ title: t('Datei löschen?', 'Delete the file?'), text: t('Ihr Orbi ist gelöscht und sie ist nicht auf deinem Mac. Danach ist sie weg.', 'Its Orbi is deleted and it is not on your Mac. After this it is gone.'), confirm: t('Löschen', 'Delete'), danger: true })) return;
+  if (act === 'delete') await api(path, 'DELETE');
+  else if (act === 'cancel') {
+    const { name } = await api(`${path}/cancel`, 'POST');
+    toast(t(`Bleibt beim Orbi: ${name}`, `Stays with the Orbi: ${name}`));
+  }
+  else { await api(`${path}/retry`, 'POST'); toast(t('Wird gesendet, sobald der Mac verbunden ist.', 'Will be sent once your Mac is connected.')); }
+  await loadPage('general');
+}
+
 function renderGeneral() {
   const server = onThisMac()
     ? listRow({ title: t('OrbitBot läuft auf diesem Mac', 'OrbitBot runs on this Mac'), text: t('Deine Orbis arbeiten, solange er wach ist.', 'Your Orbis work while it is awake.'), end: hasNative() ? button(t('Wechseln', 'Change'), 'data-action="change-server"') : '' })
@@ -546,13 +571,100 @@ function renderGeneral() {
     }) })
     + listRow({ title: t('Bewegung reduzieren', 'Reduce motion'), end: toggleSwitch('reduceMotion', currentSettings.reduceMotion === 'on', t('Bewegung reduzieren', 'Reduce motion')) }),
   ), 'look')
+    + runSection()
     + section(t('Melden', 'Notifications'), card(
       listRow({ title: t('Benachrichtigungen', 'Notifications'), text: t('Wenn ein Orbi fertig ist oder dich braucht, mit Ton.', 'When an Orbi is done or needs you, with sound.'), end: toggleSwitch('notify', notify, t('Benachrichtigungen', 'Notifications')) })
       + (silenced() ? listRow({ icon: 'alert', title: t('In macOS nicht erlaubt', 'Not allowed in macOS'), text: t('Solange macOS Mitteilungen von OrbitBot nicht erlaubt, kommt keine an.', 'As long as macOS does not allow notifications from OrbitBot, none arrive.'), end: button(t('Erlauben', 'Allow'), 'data-permission="notifications"') }) : '')
       + listRow({ title: t('Proaktiv', 'Proactive'), text: t('Meldet sich von selbst und räumt nachts das Gedächtnis auf. Kostet etwas Limit.', 'Reaches out on its own and tidies memory at night. Uses a little of your limit.'), end: toggleSwitch('checkin.enabled', checkin?.enabled, t('Proaktiv', 'Proactive'), !checkin) }),
     ), 'notifications')
     + section(t('App', 'App'), card(mac + server + versionRow() + updateRows()), 'app')
+    + macMovesSection()
     + section('', card(listRow({ title: t('Einstellungen zurücksetzen', 'Reset settings'), text: RESET_TEXT, end: button(t('Zurücksetzen', 'Reset'), 'data-action="reset-settings"', 'danger quiet') })), 'reset');
+}
+
+// How many Orbis work at once (server: run_limit.rs). The number typed or stepped to counts on the screen right
+// away and is saved after a short pause, so that holding a button sends one request. Nothing here repaints the
+// page meanwhile: a button being held would be swapped under the pointer.
+let runStepper = null, runDraft = null, runTimer = 0, runFailed = false;
+const runValue = info => runDraft ?? currentSettings.maxConcurrentRuns ?? info.serverDefault;
+const runWarning = (info, value) => (info.warnAbove && value > info.warnAbove
+  ? `<div class="st-hint">${svg('alert', 16)}<span class="st-text"><b>${t('Das ist viel für den Computer deiner Orbis', 'That is a lot for the computer your Orbis run on')}</b><small>${t('Er kann dann langsam werden und Aufgaben können abbrechen. Du kannst die Zahl trotzdem so lassen.', 'It may get slow and tasks may fail. You can keep the number anyway.')}</small></span></div>`
+  : '');
+const runAdvice = (info, value) => (!info.recommended ? ''
+  : value === info.recommended
+    ? `<small class="st-run-mark">${t('Das ist die empfohlene Zahl', 'This is the recommended number')}</small>`
+    : `<button type="button" class="btn small" data-action="run-recommended">${t(`Empfohlen: ${info.recommended}`, `Recommended: ${info.recommended}`)}</button>`);
+
+// The section stands from the start at its full height: the answer only fills it, so nothing below moves.
+const runRow = (text, end, advice = '') => `<div class="st-row st-run"><span class="st-text"><b>${t('Gleichzeitig arbeiten', 'Working at once')}</b><small>${text}</small><span class="st-run-advice">${advice}</span></span><span class="st-end">${end}</span></div>`;
+const RUN_TEXT = t('So viele Orbis arbeiten höchstens zur selben Zeit, die anderen warten.', 'At most this many Orbis work at the same time, the others wait.');
+
+function runSection() {
+  const info = cache.runLimit;
+  if (!info) {
+    const row = runFailed
+      ? runRow(t('Die Zahl konnte nicht geladen werden.', 'The number could not be loaded.'), button(t('Erneut versuchen', 'Try again'), 'data-action="run-retry"', 'small'))
+      : runRow(`${RUN_TEXT} ${t('Der Computer deiner Orbis wird gerade geprüft …', 'Checking the computer your Orbis run on …')}`, loadingRing());
+    return section('Orbis', `${card(row)}<div class="st-run-note" role="status"></div>`, 'runs');
+  }
+  const value = runValue(info);
+  const machine = info.cores ? t(` Der Computer deiner Orbis hat ${info.cores} ${info.cores === 1 ? 'Kern' : 'Kerne'} und ${info.memoryGb} GB Arbeitsspeicher.`, ` The computer your Orbis run on has ${info.cores} ${info.cores === 1 ? 'core' : 'cores'} and ${info.memoryGb} GB of memory.`) : '';
+  const stepper = numberStepperHtml({ id: 'settingsRunLimit', value, minValue: 1, locale, ariaLabel: t('Orbis, die gleichzeitig arbeiten', 'Orbis working at once') });
+  return section('Orbis', `${card(runRow(`${RUN_TEXT}${machine}`, stepper, runAdvice(info, value)))}<div class="st-run-note" role="status">${runWarning(info, value)}</div>`, 'runs');
+}
+
+function hydrateRuns() {
+  const el = content.querySelector('.st-run .number-stepper');
+  runStepper = el ? hydrateNumberStepper(el, { onChange: chooseRuns }) : null;
+}
+
+/** Fills only this section: the rest of the page stays where it is. */
+function paintRuns() {
+  const old = content.querySelector('[data-anchor="runs"]');
+  if (!old) return;
+  const focused = old.contains(document.activeElement);
+  runStepper?.destroy();
+  old.outerHTML = runSection();
+  hydrateRuns();
+  if (focused) content.querySelector('#settingsRunLimit, [data-action="run-retry"]')?.focus({ preventScroll: true });
+}
+
+/** Asked next to the page, not before it: the server asks the computer of the Orbis, which can be slow. */
+async function loadRuns(valid) {
+  runFailed = false;
+  try {
+    const info = await api('run-limit', 'GET', undefined, true);
+    if (!valid()) return;
+    cache.runLimit = info;
+  } catch {
+    if (!valid()) return;
+    runFailed = true; // a number read before stays; without one the section offers to try again
+  }
+  paintRuns();
+}
+
+/** A new number: shown at once, saved shortly after. */
+function chooseRuns(value) {
+  runDraft = value;
+  const info = cache.runLimit, advice = content.querySelector('.st-run-advice'), note = content.querySelector('.st-run-note');
+  if (advice) advice.innerHTML = runAdvice(info, value);
+  if (note) note.innerHTML = runWarning(info, value);
+  clearTimeout(runTimer);
+  runTimer = setTimeout(saveRuns, 600);
+}
+
+async function saveRuns() {
+  const value = runDraft;
+  try {
+    currentSettings = await saveOwn({ maxConcurrentRuns: value });
+    toast(t('Gespeichert', 'Saved'));
+  } catch (error) {
+    if (runDraft !== value) return; // a newer number is on its way
+    pageError = germanError(error);
+  }
+  if (runDraft !== value) return;
+  runDraft = null;
+  if (pageError && currentPage === 'general' && root?.classList.contains('open')) render();
 }
 
 function brainSection() {
@@ -1468,7 +1580,6 @@ async function askForNotifications() {
 }
 
 async function saveToggle(key, value) {
-  if (key === 'notify' && value) audioContext(); // still inside the click
   if (key.startsWith('native.')) await nativePreference(key.slice(7), value);
   else if (key === 'notify') {
     await updateSettings({ sound: value, notifications: { enabled: value, direct: value, group: value, routine: value, approval: value } });
@@ -1506,6 +1617,8 @@ async function pickBrain() {
 }
 
 async function onClick(event) {
+  const move = event.target.closest('[data-mac-move]');
+  if (move) { await macMove(move.dataset.macMove, move.dataset.id); return; }
   const memory = event.target.closest('[data-memory-bot]');
   if (memory) { await openMemory(memory.dataset.memoryBot); return; }
   const revoke = event.target.closest('[data-revoke-grant]');
@@ -1531,11 +1644,21 @@ async function onClick(event) {
   const toggleButton = event.target.closest('[data-toggle]');
   if (toggleButton) {
     const value = toggleButton.matches('input[role="switch"]') ? toggleButton.checked : toggleButton.getAttribute('aria-checked') !== 'true';
-    // Not `disabled`: that would drop the keyboard focus before the repaint can keep it.
-    if (toggleButton.dataset.saving) { event.preventDefault(); return; }
-    toggleButton.dataset.saving = 'true';
-    try { await saveToggle(toggleButton.dataset.toggle, value); } catch (error) { if (root.classList.contains('open')) render(); throw error; }
-    finally { delete toggleButton.dataset.saving; }
+    const key = toggleButton.dataset.toggle;
+    if (key === 'native.macAccess') { // the Mac asks back itself: one question at a time
+      // Not `disabled`: that would drop the keyboard focus before the repaint can keep it.
+      if (toggleButton.dataset.saving) { event.preventDefault(); return; }
+      toggleButton.dataset.saving = 'true';
+      try { await saveToggle(key, value); } catch (error) { if (root.classList.contains('open')) render(); throw error; }
+      finally { delete toggleButton.dataset.saving; }
+      return;
+    }
+    if (key === 'notify' && value) audioContext(); // still inside the click
+    try { await switches.set(key, value, on => saveToggle(key, on)); }
+    catch (error) {
+      if (root.classList.contains('open')) render();
+      toast(t(`Nicht gespeichert. ${germanError(error)}`, `Not saved. ${germanError(error)}`), true);
+    }
     return;
   }
   const skill = event.target.closest('[data-skill]');
@@ -1594,7 +1717,20 @@ async function onClick(event) {
   }
   else if (action === 'reset-settings') {
     if (!await confirmDialog({ title: t('Einstellungen zurücksetzen?', 'Reset settings?'), text: RESET_TEXT, confirm: t('Zurücksetzen', 'Reset'), danger: true })) return;
-    await updateSettings({ language: 'system', replyLength: 'medium', theme: 'dark', accent: DEFAULT_ACCENT, avatarColor: null, avatarFont: null, reduceMotion: 'system', sound: true, notifications: { enabled: true, direct: true, group: true, routine: true, approval: true } }, t('Einstellungen zurückgesetzt', 'Settings reset'));
+    clearTimeout(runTimer);
+    runDraft = null;
+    await updateSettings({ maxConcurrentRuns: null, language: 'system', replyLength: 'medium', theme: 'dark', accent: DEFAULT_ACCENT, avatarColor: null, avatarFont: null, reduceMotion: 'system', sound: true, notifications: { enabled: true, direct: true, group: true, routine: true, approval: true } }, t('Einstellungen zurückgesetzt', 'Settings reset'));
+  }
+  else if (action === 'run-retry') {
+    const loading = loadRuns(() => currentPage === 'general');
+    paintRuns(); // the ring while it asks
+    await loading;
+  }
+  else if (action === 'run-recommended') {
+    const value = cache.runLimit.recommended;
+    runStepper?.setValue(value);
+    chooseRuns(value);
+    runStepper?.input.focus({ preventScroll: true });
   }
   else if (action === 'change-server') {
     await changeServer();

@@ -119,11 +119,17 @@
 .oo-group-editor .dialog-error:empty { display: none; }
 .oo-group-editor .fld > small:empty { display: none; } /* the name error line only takes room when it has text */
 
-/* ------------------------------------------------------------------ right panel (reference "rechtes-panel"): padding 12 16 14 */
+/* ------------------------------------------------------------------ right panel (Grok Bot reference): padding 11 16 14 */
 .right {
-  display: flex; flex-direction: column; gap: 12px; padding: 12px 16px 14px; overflow-y: auto;
+  /* The surfaces and 1 px lines of the panel. Light follows the theme tokens, dark takes the measured values below. */
+  --rp-card: var(--flaeche-erhoeht); --rp-line: var(--linie-fein); --rp-control-line: var(--linie-stark); --rp-side-line: var(--linie-fein);
+  --rp-field: var(--flaeche-erhoeht); --rp-field-line: var(--linie-fein); --rp-pill: var(--zustand-aktiv); --rp-radius: 12px;
+  display: flex; flex-direction: column; gap: 0; padding: 11px 14px 14px 16px; overflow-y: auto;
   --flaeche-seitenleiste: var(--flaeche-hintergrund);
-  border-left: 0; background: var(--flaeche-hintergrund); box-shadow: inset var(--border-width) 0 var(--flaeche-flaeche); scrollbar-width: thin;
+  border-left: 0; background: var(--flaeche-hintergrund); box-shadow: inset var(--border-width) 0 var(--rp-side-line); scrollbar-width: thin;
+}
+:root:not([data-theme="light"]) .right {
+  --rp-line: #303030; --rp-control-line: #303030; --rp-side-line: #242424; --rp-field: #161616; --rp-field-line: #222; --rp-pill: #242424; --rp-icon: #e4e4e4; --rp-lupe: #818181; --rp-hint: #939393;
 }
 /* Slide: the grid column (.app) animates 0 <-> --rw; the content keeps its final width, so nothing reflows or wraps. */
 .right { overflow-x: hidden; min-width: 0; visibility: hidden; transition: visibility 0s linear var(--orbit-dur-leiste); }
@@ -132,32 +138,51 @@ body.panel .right { visibility: visible; transition-delay: 0s; }
 body.panel-over { --rcol: 0px; }
 body.panel-over .right { position: absolute; top: 0; right: 0; bottom: 0; z-index: 30; width: min(var(--rw), 94vw); box-shadow: inset 1px 0 0 var(--linie-fein), var(--schatten-menue); }
 body.panel-over .panel-resize { display: none; }
+/* Where the floating panel reaches under the window pill (a phone, or a wide panel in a narrow window), its head starts
+   below it. The factor turns any overlap into the full step. */
+body.panel-over .right { padding-top: clamp(11px, calc((var(--fensterleiste-x) + var(--fensterleiste-breite) - (100vw - min(var(--rw), 94vw))) * 99), calc(var(--fensterleiste-y) + var(--groesse-kopf-pille) + 8px)); }
 /* The content fades in while the card opens (and out first when it closes); it is not moved, so nothing reflows. */
 .right > * { opacity: 0; transition: opacity var(--orbit-dur) var(--orbit-ease); }
 body.panel .right > * { opacity: 1; transition: opacity var(--orbit-dur-slow) var(--orbit-ease-out) calc(var(--orbit-dur) * .4); }
-.right > * { width: calc(min(var(--rw), 94vw) - 32px); flex-shrink: 0; }
-.right > #tabs { width: fit-content; }
-.oo-panel-header { display: flex; justify-content: flex-end; align-items: center; height: 36px; flex: none; }
-.oo-orbi-header { display: flex; flex-direction: column; align-items: center; gap: var(--abstand-12); flex: none; margin: calc(1.5 * var(--spacing)) 0 var(--abstand-8); text-align: center; }
+.right > * { width: calc(min(var(--rw), 94vw) - 30px); flex-shrink: 0; }
+.oo-panel-header { display: flex; justify-content: space-between; align-items: center; height: 36px; flex: none; }
+/* Settings and close: two round buttons, 12 px from the edges of the panel. */
+.right .oo-panel-header > button { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 50%; border: 1px solid var(--rp-control-line); background: var(--rp-card); color: var(--rp-icon, var(--text-primaer)); }
+.right .oo-panel-header > button:first-child { margin-left: -4px; }
+.right .oo-panel-header > button:last-child { margin-right: -4px; }
+.right .oo-panel-header > button:hover { background: var(--zustand-aktiv); }
+.right .oo-panel-header > button:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 1px; }
+.oo-orbi-header { display: flex; flex-direction: column; align-items: center; gap: 22px; flex: none; margin: 23px 0 0; text-align: center; }
 .oo-orbi-follow { display: grid; width: 100%; justify-items: center; }
-.oo-orbi-header .edit { position: relative; display: grid; place-items: center; width: calc(18 * var(--spacing)); height: calc(18 * var(--spacing)); border-radius: var(--radius-karte); cursor: default; }
+.oo-orbi-header .edit { position: relative; display: grid; place-items: center; width: 58px; height: 58px; border-radius: var(--radius-karte); cursor: default; }
 .oo-orbi-header .edit:focus-visible { outline: 2px solid var(--fokus-ring); }
 /* Hover greys the drawn figure itself (a filter follows every form and movement), never a field around it. */
 .oo-edit-indicator { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; opacity: 0; pointer-events: none; transition: opacity var(--orbit-dur) var(--orbit-ease); }
 .oo-edit-indicator svg { width: 22px; height: 22px; filter: drop-shadow(0 0 1px rgb(0 0 0 / .7)) drop-shadow(0 0 2px rgb(0 0 0 / .5)); } /* stays readable in the gap between two group members */
 .oo-orbi-header .edit:is(:hover, :focus-visible) .oo-edit-indicator { opacity: 1; }
-#orbisPanelAvatar { display: grid; place-items: center; transition: filter var(--orbit-dur) var(--orbit-ease); }
+#orbisPanelAvatar { display: grid; place-items: center; margin: -6px; transition: filter var(--orbit-dur) var(--orbit-ease); }
 .oo-orbi-header .edit:is(:hover, :focus-visible) #orbisPanelAvatar { filter: grayscale(1) brightness(.55); }
-.oo-orbi-header h3 { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--t-suche-treffer); letter-spacing: var(--ls); color: var(--text-primaer); }
-.oo-content { display: flex; flex-direction: column; flex: 1 0 auto; min-height: 0; margin-top: 8px; }
+.oo-orbi-header h3 { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 17px/24px var(--font); letter-spacing: var(--ls); color: var(--text-primaer); }
+/* Tabs in the middle, the filter at the right edge; hidden on "Aktivität" it keeps its place. */
+.oo-tab-row { position: relative; display: flex; justify-content: center; align-items: center; flex: none; height: 26px; margin-top: 19px; }
+.right .oo-tab-row > #tabs { width: fit-content; height: 26px; min-height: 0; padding: 0; gap: 2px; background: transparent; --segment-height: 26px; }
+.right #tabs > [data-t] { height: 26px; min-height: 0; padding: 0 9px; font: 400 13px/26px var(--font); color: var(--text-sekundaer); }
+.right #tabs > [data-t][data-selected="true"] { color: var(--text-primaer); }
+.right #tabs .segment__indicator { background: var(--rp-pill); box-shadow: none; border-radius: 13px; }
+#orbFileFilter { position: absolute; right: 4px; top: -1px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-klein); color: var(--text-sekundaer); }
+#orbFileFilter:is(:hover, [aria-expanded="true"]) { background: var(--zustand-aktiv); color: var(--text-primaer); }
+#orbFileFilter[data-active] { color: var(--text-primaer); }
+#orbFileFilter[data-active]::after { content: ""; position: absolute; top: 4px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+#orbFileFilter:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 1px; }
+.oo-content { display: flex; flex-direction: column; flex: 1 0 auto; min-height: 0; margin-top: 20px; }
 .right .pane { display: flex; flex-direction: column; gap: 24px; }
 .right .pane[hidden] { display: none; }
 .right .pane:not([hidden]) { animation: orbit-fade-in var(--orbit-dur-slow) var(--orbit-ease-out) both; }
 .right .oo-overview { flex: 1 0 auto; }
 
-.oo-section { display: flex; flex-direction: column; gap: 8px; }
+.oo-section { display: flex; flex-direction: column; gap: 9px; }
 .oo-section[hidden] { display: none; }
-.oo-section-header { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 4px; font: var(--t-klein-mittel); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.right :is(.oo-section-header, .oo-group-files > h4) { display: flex; align-items: center; justify-content: space-between; height: 18px; padding: 0 13px; font: 400 13px/18px var(--font); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 
 .oo-empty { padding: 0 8px; font: var(--t-text); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 
@@ -177,7 +202,7 @@ body.panel .right > * { opacity: 1; transition: opacity var(--orbit-dur-slow) va
 .oo-dot.needs { background: var(--status-braucht-dich); }
 
 /* "Über": the Orbi's job. Five lines that fade out, the rest behind the button. */
-.oo-about { display: flex; flex-direction: column; padding: 12px; border: 1px solid var(--linie-fein); border-radius: var(--radius-karte); background: var(--flaeche-erhoeht); }
+.oo-about { display: flex; flex-direction: column; padding: 12px; border: 1px solid var(--rp-line); border-radius: var(--rp-radius); background: var(--rp-card); }
 #orbAboutText { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-primaer); white-space: pre-line; overflow-wrap: anywhere; user-select: text; }
 #orbAboutText.is-cut { max-height: 5lh; overflow: hidden; mask-image: linear-gradient(#000 60%, transparent); }
 #orbAboutMore { align-self: center; margin: 4px 0 -4px; padding: 4px 8px; border-radius: var(--radius-klein); font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
@@ -186,48 +211,49 @@ body.panel .right > * { opacity: 1; transition: opacity var(--orbit-dur-slow) va
 #orbAboutMore:focus-visible { outline: 2px solid var(--fokus-ring); }
 
 /* What belongs to the Orbi, one line each: its computer, its browser. Same tiles and lines as in the settings. */
-.oo-lines { position: relative; overflow: hidden; border-radius: var(--radius-karte); background: var(--flaeche-erhoeht); }
-.oo-lines::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--linie-fein); border-radius: inherit; pointer-events: none; }
+.oo-lines { position: relative; overflow: hidden; border-radius: var(--rp-radius, var(--radius-karte)); background: var(--rp-card, var(--flaeche-erhoeht)); }
+.oo-lines::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--rp-line, var(--linie-fein)); border-radius: inherit; pointer-events: none; }
 .oo-line { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 12px; color: var(--text-primaer); text-align: left; }
 button.oo-line { transition: background-color var(--orbit-dur) var(--orbit-ease); }
 @media (hover: hover) { button.oo-line:hover { background: var(--zustand-aktiv); } }
-button.oo-line:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: -2px; border-radius: var(--radius-karte); }
+button.oo-line:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: -2px; border-radius: var(--rp-radius, var(--radius-karte)); }
 .oo-tile { display: grid; place-items: center; width: var(--karte-kachel); height: var(--karte-kachel); flex: none; border-radius: var(--radius-kachel-klein); box-shadow: inset 0 0 0 1px var(--linie-bedienelement-weich); color: var(--text-sekundaer); }
 .oo-line .oo-row-text { gap: 2px; }
 .oo-line .oo-row-text small { display: flex; align-items: center; gap: 6px; white-space: normal; }
 .oo-line-end { flex: none; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 .oo-line > svg { flex: none; margin-left: -6px; color: var(--text-tertiaer); }
 
-/* Files: two columns at 300px, three when the panel is pulled wider. */
-.oo-file-tools { display: flex; align-items: center; gap: 2px; }
-.oo-file-tools > button, .oo-file-delete { display: inline-flex; gap: 5px; justify-content: center; align-items: center; height: 30px; min-width: 30px; border-radius: var(--radius-klein); color: var(--text-sekundaer); font: var(--t-klein); }
-#orbFileSort { padding-inline: 8px; font-weight: 550; color: var(--text-primaer); }
-#orbFileDirection[data-desc="true"] svg { transform: rotate(180deg); }
-#orbFileView { margin-left: auto; }
-.oo-file-tools > button:is(:hover, [aria-expanded="true"]) { background: var(--zustand-aktiv); color: var(--text-primaer); }
-.oo-files { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(126px, 100%), 1fr)); gap: 12px 10px; }
-.oo-files > .oo-empty { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px; padding: 30px 12px; }
-.oo-file { position: relative; min-width: 0; }
-.oo-file-body { display: flex; flex-direction: column; align-items: stretch; width: 100%; gap: 7px; color: var(--text-primaer); text-align: left; border-radius: var(--radius-klein); }
-.oo-file-image { position: relative; width: 100%; aspect-ratio: 1.35; overflow: hidden; border-radius: var(--radius-karte); flex: none; }
-.oo-file-image::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--linie-fein); pointer-events: none; }
-button.oo-file-body:hover .oo-file-image::after { box-shadow: inset 0 0 0 2px var(--fokus-eingabe); }
-.oo-file-text { display: flex; flex-direction: column; gap: 2px; padding-inline: 4px; min-width: 0; }
-.oo-file-text b { display: flex; font: var(--t-text-betont); }
-.oo-file-text b span, .oo-file-text small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: var(--ls); }
-.oo-file-text small { font: var(--t-klein); color: var(--text-sekundaer); }
-.oo-file-delete { position: absolute; top: 6px; right: 6px; background: var(--flaeche-erhoeht); box-shadow: 0 1px 5px var(--linie-fein); }
-.oo-file-delete:is(:hover, :focus-visible) { color: var(--danger); }
-:is(.oo-file, .oo-file-tools) button:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 1px; }
-@media (hover: hover) {
-  .oo-file:not(:hover, :focus-within) .oo-file-delete { opacity: 0; pointer-events: none; }
-}
-.oo-files[data-view="list"] { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-.oo-files[data-view="list"] .oo-file-body { flex-direction: row; align-items: center; gap: 10px; padding: 7px 44px 7px 6px; }
-.oo-files[data-view="list"] .oo-file:hover .oo-file-body { background: var(--zustand-aktiv); }
-.oo-files[data-view="list"] .oo-file-image { width: 46px; height: 48px; border-radius: var(--radius-klein); }
-.oo-files[data-view="list"] .oo-file-text { flex: 1; padding: 0; }
-.oo-files[data-view="list"] .oo-file-delete { top: calc(50% - 15px); box-shadow: none; background: transparent; }
+/* Library: search pill, cards by day, rows of 36 px with a 24 px picture. */
+.right .oo-library { gap: 0; }
+.oo-search { display: flex; align-items: center; gap: 8px; height: 36px; flex: none; padding: 0 13px; border: 1px solid var(--rp-field-line); border-radius: 18px; background: var(--rp-field); color: var(--text-sekundaer); cursor: text; }
+.oo-search > svg { flex: none; color: var(--rp-lupe, var(--text-sekundaer)); }
+.oo-search > input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: none; color: var(--text-primaer); font: 400 14px/20px var(--font); letter-spacing: var(--ls); appearance: none; }
+.oo-search > input::placeholder { color: var(--rp-hint, var(--text-sekundaer)); }
+.oo-search > input::-webkit-search-cancel-button { cursor: pointer; }
+.oo-search:focus-within { outline: 2px solid var(--fokus-ring); outline-offset: -1px; }
+.oo-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.oo-chips[hidden] { display: none; }
+.oo-chips > button { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px 0 11px; border-radius: 13px; background: var(--rp-pill); color: var(--text-primaer); font: 400 13px/26px var(--font); }
+.oo-chips > button:focus-visible { outline: 2px solid var(--fokus-ring); }
+.oo-files { display: flex; flex-direction: column; margin-top: 11px; }
+.oo-files > .oo-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px; padding: 30px 12px; overflow-wrap: anywhere; }
+.oo-group-files { display: flex; flex-direction: column; gap: 9px; }
+.oo-group-files + .oo-group-files { margin-top: 23px; }
+.right .oo-group-files > h4 { margin: 0; }
+.oo-card { display: flex; flex-direction: column; padding: 4px; border: 1px solid var(--rp-line); border-radius: var(--rp-radius); background: var(--rp-card); }
+/* Rows far below the window cost no layout or paint. */
+.oo-file { display: flex; align-items: center; gap: 6px; width: 100%; height: 36px; flex: none; padding: 0 7px 0 8px; border-radius: 8px; color: var(--text-primaer); text-align: left; content-visibility: auto; contain-intrinsic-size: auto 36px; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+.oo-file:hover { background: var(--zustand-aktiv); }
+.oo-file:focus-visible, .oo-more:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: -2px; }
+.oo-file-image { position: relative; display: block; width: 24px; height: 24px; flex: none; overflow: hidden; border-radius: 5px; }
+.oo-file-image::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--rp-line); pointer-events: none; }
+.oo-file-image .fp-card-icon { gap: 0; }
+.oo-file-image .fp-card-icon svg { width: 15px; height: 15px; }
+.oo-file-image :is(.fp-card-icon i, .fp-corner) { display: none; }
+.oo-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 13px/18px var(--font); letter-spacing: var(--ls); }
+.oo-more { height: 32px; flex: none; border-radius: 8px; color: var(--text-sekundaer); font: 400 13px/32px var(--font); letter-spacing: var(--ls); }
+.oo-more:hover { color: var(--text-primaer); }
+.right .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .oo-entry { display: flex; flex-direction: column; gap: 1px; padding: 10px 16px; }
 .oo-entry b { font: var(--t-text); letter-spacing: var(--ls); color: var(--text-primaer); overflow-wrap: anywhere; }
@@ -262,8 +288,9 @@ button.oo-file-body:hover .oo-file-image::after { box-shadow: inset 0 0 0 2px va
 }
 
 /* The panel of a group: no tabs (an Orbi's overview and library are not a group's), just its members and an edit button. */
-.right.group-panel #tabs { display: none; }
+.right.group-panel .oo-tab-row { display: none; }
 .oo-group { display: flex; flex-direction: column; gap: 14px; }
+.right .oo-group .card { border: 1px solid var(--rp-line); border-radius: var(--rp-radius); background: var(--rp-card); box-shadow: none; overflow: hidden; }
 .oo-group[hidden] { display: none; }
 .oo-group-row { min-height: 48px; padding: 8px 16px; }
 .oo-group > .btn { align-self: flex-start; }

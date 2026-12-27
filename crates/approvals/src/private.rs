@@ -340,9 +340,74 @@ pub fn with_login_files(risk: Risk, command: &str, files: &[String]) -> Risk {
     bash::show_command(super::merge([logins, risk]), command)
 }
 
-/// The computers and people `command` reaches, this computer left out.
+/// The computers and people `command` hands something to, this computer left out: data or a file
+/// that goes along with a call. Loading a page or writing links into a file sends nothing.
 pub fn sends_to(command: &str) -> Vec<String> {
-    logins::leaving::addresses(command)
+    logins::sends::hands_out(command)
+}
+
+/// What a plain load of `command` takes along in its address or headers that reads like private
+/// data, with the computer it goes to.
+pub fn loads_with(command: &str) -> Vec<(String, &'static str)> {
+    logins::sends::takes_along(command)
+}
+
+/// The files `command` writes with a text that can be read, with that text.
+pub fn written_scripts(command: &str) -> Vec<(String, String)> {
+    super::bash::written_files(command)
+}
+
+/// Whether the text of a script goes to another computer.
+pub fn goes_online(text: &str) -> bool {
+    logins::sends::online(text)
+}
+
+/// The risk of starting a script the Orbi wrote, which goes online, after private data was read.
+/// The reviewer of "Auto" looks at it, with the script in `detail`.
+pub fn private_script(path: &str, detail: String) -> Risk {
+    ask(
+        RiskReason::Private,
+        LOADED,
+        format!("Startet nach dem Lesen privater Daten das Skript {path}, das ins Netz geht"),
+        Some(detail),
+        vec![ActionPart::new(
+            RiskReason::Private,
+            vec![vec![LOADED.into()]],
+        )],
+    )
+}
+
+/// Marks a `privat` risk about a load that takes something along.
+const LOADED: &str = "after_private_load";
+
+/// The risk of loading a page at `host` with `what` in it after private data was read. The
+/// reviewer of "Auto" looks at it; it is no message.
+pub fn private_load(host: &str, what: &str, detail: String) -> Risk {
+    ask(
+        RiskReason::Private,
+        LOADED,
+        format!("Lädt nach dem Lesen privater Daten eine Seite bei {host}, mitgeschickt: {what}"),
+        Some(detail),
+        vec![ActionPart::new(
+            RiskReason::Private,
+            vec![vec![LOADED.into()]],
+        )],
+    )
+}
+
+/// Whether `risk` read something private. A `private_load` alone reads nothing.
+pub fn reads_private(risk: &Risk) -> bool {
+    super::parts_of(risk).iter().any(|part| {
+        part.reason == RiskReason::Private
+            && !part.targets.iter().flatten().any(|key| key == LOADED)
+    })
+}
+
+/// Whether `risk` is or holds a `private_load`.
+pub fn is_private_load(risk: &Risk) -> bool {
+    super::parts_of(risk)
+        .iter()
+        .any(|part| part.targets.iter().flatten().any(|key| key == LOADED))
 }
 
 /// `risk` when `command` sends an archive nobody could look into: a normal card that says so. The

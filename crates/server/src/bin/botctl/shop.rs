@@ -3,7 +3,7 @@
 use super::{api, flag, take_switch, text};
 use serde_json::{Value, json};
 
-pub const USAGE: &str = "Nutzung: cart add --url U --name N --price CENT [--qty N] [--variant V] [--shop S] [--image attachment:ID] | cart list | cart show | cart remove ID | cart qty ID N | order create --json DATEI | order status ID paid|declined|failed|waiting_3ds|price_changed|shipped|out_for_delivery|delivered|problem [--number N] [--tracking CARRIER:NR] [--total CENT] [--note T] | order show ID | order list | parcel add CARRIER NR [--order ID] | watch add --url U (--below CENT | --available) [--name N] [--variant V] | watch list | grant request --routine R --per-order CENT --per-month CENT --origin URL [--payment NAME] [--address NAME] [--days N] [--what TEXT]";
+pub const USAGE: &str = "Nutzung: cart add --url U --name N --price CENT [--qty N] [--variant V] [--shop S] [--image attachment:ID] | cart list | cart show | cart remove ID | cart qty ID N | order create --json DATEI [--text SATZ] | order status ID paid|declined|failed|waiting_3ds|price_changed|shipped|out_for_delivery|delivered|problem [--number N] [--tracking CARRIER:NR] [--total CENT] [--note T] | order show ID | order list | parcel add CARRIER NR [--order ID] | watch add --url U (--below CENT | --available) [--name N] [--variant V] | watch list | grant request --routine R --per-order CENT --per-month CENT --origin URL [--payment NAME] [--address NAME] [--days N] [--what TEXT]";
 
 fn reply(v: Value) -> Result<(String, u8), String> {
     let message = v["message"].as_str().map(String::from);
@@ -83,9 +83,14 @@ pub fn run(args: &[String]) -> Result<(String, u8), String> {
         ["order", "create"] => {
             args.drain(..2);
             let path = flag(&mut args, "--json").ok_or("order create braucht --json DATEI.")?;
+            let text = flag(&mut args, "--text");
             let raw = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
-            let body: Value =
+            let mut body: Value =
                 serde_json::from_str(&raw).map_err(|e| format!("{path} ist kein JSON: {e}"))?;
+            // The sentence above the cards; anything but an object is refused by the server.
+            if let (Some(text), Some(order)) = (text, body.as_object_mut()) {
+                order.insert("text".into(), json!(text));
+            }
             reply(api("POST", "/orders", Some(body))?)
         }
         ["order", "list"] => reply(api("GET", "/orders", None)?),

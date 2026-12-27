@@ -393,12 +393,14 @@ export function openFilePreview({ files, index = 0, native = null } = {}) {
   if (!list.length) return null;
   let at = Math.min(Math.max(index, 0), list.length - 1), menu = null, gone = false, turn = 0; // `turn` counts what changed under a slow "Öffnen mit"
   const many = list.length > 1;
-  const foot = many ? `<span class="fp-pager"><button type="button" class="round glass" data-fp="prev" aria-label="${t('Vorherige Datei', 'Previous file')}">${svg('chevl', 16)}</button><span class="chat-link" data-fp-count aria-live="polite"></span><button type="button" class="round glass" data-fp="next" aria-label="${t('Nächste Datei', 'Next file')}">${svg('chevr', 16)}</button></span>` : '';
-  // Size, "Öffnen mit" and Download sit in the header next to the name; the footer only leafs through the files.
-  const head = `<span class="fp-actions"><span class="chat-link" data-fp-size></span>${native ? `<button type="button" class="btn" data-fp="open-with" aria-haspopup="menu" aria-expanded="false">${t('Öffnen mit', 'Open with')} ${svg('chevd', 14)}</button>` : ''}<a class="btn" data-fp-download>${t('Herunterladen', 'Download')}</a></span>`;
-  const dialog = modal({ title: list[at].name, layerClass: 'chat-modal', className: 'chat-media-dialog fp-dialog', body: '<div class="chat-preview" aria-busy="true"></div>', foot, onClose: () => { gone = true; menu?.close?.(); } });
+  const foot = `<span class="fp-caption"><span data-fp-name></span><span data-fp-size></span></span>${many ? `<span class="fp-pager"><button type="button" class="round glass" data-fp="prev" aria-label="${t('Vorherige Datei', 'Previous file')}">${svg('chevl', 16)}</button><span class="chat-link" data-fp-count aria-live="polite"></span><button type="button" class="round glass" data-fp="next" aria-label="${t('Nächste Datei', 'Next file')}">${svg('chevr', 16)}</button></span>` : ''}`;
+  // A slim bar: the kind's icon and the name at the left, "Öffnen mit", download and close at the right. Under the content the
+  // full name with the size, and the two buttons to leaf through the files.
+  const head = `<span class="fp-actions">${native ? `<button type="button" class="btn" data-fp="open-with" aria-haspopup="menu" aria-expanded="false">${t('Öffnen mit', 'Open with')} ${svg('chevd', 14)}</button>` : ''}<a class="fp-download" data-fp-download aria-label="${t('Herunterladen', 'Download')}" title="${t('Herunterladen', 'Download')}">${svg('cloudDownload', 16)}</a></span>`;
+  const dialog = modal({ title: list[at].name, layerClass: 'chat-modal fp-layer', className: 'chat-media-dialog fp-dialog', body: '<div class="chat-preview" aria-busy="true"></div>', foot, onClose: () => { gone = true; menu?.close?.(); } });
   const { card, layer } = dialog;
   card.querySelector('.dialog-header [data-close]')?.insertAdjacentHTML('beforebegin', head);
+  card.querySelector('.dialog-header h2')?.insertAdjacentHTML('beforebegin', '<span class="fp-kind" aria-hidden="true"></span>');
   let box = card.querySelector('.chat-preview');
   const title = card.querySelector('h2');
   const render = () => {
@@ -406,6 +408,8 @@ export function openFilePreview({ files, index = 0, native = null } = {}) {
     title.textContent = file.name; title.title = file.name;
     card.classList.toggle('chat-text-dialog', ['text', 'markdown', 'csv', 'tsv', 'json', 'html'].includes(previewKind(file)));
     card.querySelector('[data-fp-size]').textContent = fileSizeLabel(file.size || 0);
+    card.querySelector('[data-fp-name]').textContent = file.name;
+    card.querySelector('.fp-kind').innerHTML = svg(fileStyle(file, previewKind(file), extensionOf(file.name))[1], 16);
     const link = card.querySelector('[data-fp-download]');
     link.href = urlOf(file); link.setAttribute('download', file.name);
     const count = card.querySelector('[data-fp-count]'); if (count) count.textContent = `${at + 1} / ${list.length}`;

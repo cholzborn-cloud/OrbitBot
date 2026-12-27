@@ -125,6 +125,11 @@ impl App {
         if rules.ask {
             return None;
         }
+        // A load that takes something along after private data was read goes to the mode: no
+        // earlier card and no words waive the look.
+        if crate::approvals::is_private_load(risk) {
+            return None;
+        }
         // What the user took off a batch card in this request is asked again: no earlier card
         // and no quote waives it (ADR 34).
         let refused = self.refused_in_request(bot_id, risk);

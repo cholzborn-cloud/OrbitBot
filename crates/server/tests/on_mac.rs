@@ -82,6 +82,7 @@ fn command(root: &Path) -> Command {
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env("COMPUTER", "mac")
+        .env("ORBITBOT_MAC_LOOK", "0")
         .env("HOST", "127.0.0.1")
         .env("PORT", "0")
         .env("DATA_DIR", root.join("data"))
