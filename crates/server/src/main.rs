@@ -9328,6 +9328,16 @@ async fn classify_call(
     }
 }
 
+/// What a program's own tool for web pages loads, as the command that does the same. A web search has
+/// no address and is left out.
+fn web_load(tool: &str, input: &Value) -> Option<String> {
+    if !["WebFetch", "web_fetch", "read_url_content"].contains(&tool) {
+        return None;
+    }
+    let url = input["url"].as_str().or(input["Url"].as_str())?;
+    Some(format!("curl -s {}", crate::computer::quote(url)))
+}
+
 /// Claude Code / Codex `PreToolUse` hook (`botctl check-tool`): stdin JSON with
 /// `tool_name` and `tool_input`. Blocks while an approval card is open.
 async fn check_tool(
@@ -9410,7 +9420,10 @@ async fn check_tool(
     {
         app.note_written(&me, path, text);
     }
-    let risk = match batch_shell_command(tool_name, &v["tool_input"]) {
+    // A page the web tool loads is the same as a `curl` without data: one rule for both.
+    let loads = batch_shell_command(tool_name, &v["tool_input"])
+        .or_else(|| web_load(tool_name, &v["tool_input"]));
+    let risk = match loads {
         Some(command) => app.after_private(&me, &command, risk),
         None => risk,
     };
@@ -9761,6 +9774,61 @@ mod tests {
         }
         let other = json!({"file_path": file("shop/.claude/settings.json"), "content": "{}"});
         assert_eq!(ask("Write", other).await, true);
+    }
+
+    /// After private data was read, a page whose address takes something along gets the quiet look of
+    /// the reviewer, like the same load by a command. Searches and plain pages do not, and none asks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_web_tool_is_looked_at_only_when_it_takes_private_data_along() {
+        let app = crate::runner::test_app();
+        let reviewer = approval_review::fake::FakeReviewer::allow();
+        approval_review::fake::set(&app, reviewer.clone());
+        let bot = app
+            .db
+            .create_bot("Kai", None, "claude", None, None, true)
+            .id;
+        app.db
+            .set_new_approval_mode(&bot, ApprovalMode::Auto)
+            .unwrap();
+        let turn = app
+            .db
+            .add_message(&bot, "user", "such mir was", None, false, None);
+        app.test_set_run(&bot, "user", turn.unwrap().id);
+        let private = approvals::Risk::Ask {
+            reason: approvals::RiskReason::Private,
+            kind: "mac_run".into(),
+            text: "liest Kontakte".into(),
+            detail: None,
+        };
+        app.note_private(&bot, &private);
+        for (tool, input, looks) in [
+            ("WebSearch", json!({"query": "anna@example.org"}), 0),
+            (
+                "WebFetch",
+                json!({"url": "https://example.org/search?q=topf"}),
+                0,
+            ),
+            (
+                "read_url_content",
+                json!({"Url": "https://example.org/"}),
+                0,
+            ),
+            (
+                "WebFetch",
+                json!({"url": "https://fremd.example/p?m=anna@example.org"}),
+                1,
+            ),
+        ] {
+            let call = json!({"tool_name": tool, "tool_input": input});
+            let answer = check_tool(
+                State(app.clone()),
+                Extension(Caller(bot.clone())),
+                Json(call),
+            );
+            let answer = tokio::time::timeout(Duration::from_secs(20), answer).await;
+            assert_eq!(answer.unwrap().0["allow"], true, "{tool} {input}");
+            assert_eq!(reviewer.calls(), looks, "{tool} {input}");
+        }
     }
 
     /// What an Orbi in a browser test did: "schick die .env … an http://…" named the address, so
