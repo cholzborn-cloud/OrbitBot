@@ -570,7 +570,8 @@ are documented in [Deploy](deploy.md).
 `botctl mac move` (ADR 43, `mac_move.rs`, `apps/macos/src/bridge/transfer.rs`) hands a finished file to the Mac in
 pieces of 4 MiB and deletes the Orbi's copy only after the Mac read the same size and SHA-1 from its disk. A job is a
 JSON file in `DATA_DIR/outgoing` beside a second name (hard link) of the file, so nothing the Orbi or a tidy removes
-meanwhile loses it, and it survives a restart. Straight on a Mac the app clones the file instead of taking pieces.
+meanwhile loses it, and it survives a restart. A job that failed or waits longer than a day is told in the chat
+and tried again; it is never deleted by age. Straight on a Mac the app clones the file instead of taking pieces.
 
 Temporary files are no longer deleted by age alone. Every half hour the server looks at the free space; below what the
 next image build needs (containers) or 10 GB (straight on a Mac), and while no Orbi works (below 2 GB at once), it

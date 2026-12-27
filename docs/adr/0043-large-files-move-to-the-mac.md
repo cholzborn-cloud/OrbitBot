@@ -25,6 +25,8 @@ two days, also with plenty of room.
 
 ## Consequences
 
-- A transfer for a Mac that never comes back stays in `DATA_DIR/outgoing` until the Orbi's user deletes it there.
+- A job that failed, or still waits after a day, is told once in the chat; a failed one is tried again daily and its
+  file is put back at its place. Nothing is deleted by age: a transfer for a Mac that never comes back stays in
+  `DATA_DIR/outgoing`.
 - Temporary files can now pile up until the disk runs short; that is what they may use.
 - The Mac app must be updated too; with an older one the file waits.
