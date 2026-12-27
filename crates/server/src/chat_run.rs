@@ -1182,6 +1182,7 @@ impl App {
         if self.old_botctl(bot_id) {
             return Gate::Open;
         }
+        let text = self.without_the_word_in_run(bot_id, text);
         let text = self.vault.mask(text.trim());
         let prior_final = self.db.final_of_request(request);
         let user_after = prior_final.is_some_and(|id| self.db.user_wrote_after(bot_id, id));
@@ -1236,6 +1237,7 @@ impl App {
             if let Some(twin) = twin
                 && let Ok(Some(m)) = self.db.promote_interim(twin.id, &text)
             {
+                self.db.release_held_says(request, m.id);
                 self.mark_shown(bot_id);
                 self.note_final(bot_id, m.id);
                 self.push_message(&m);
@@ -1272,6 +1274,7 @@ impl App {
                     old.is_some_and(|old| old == text || narration::is_early_final(&old, &text));
                 match self.db.replace_final(id, &text) {
                     Ok(Some(m)) => {
+                        self.db.release_held_says(request, m.id);
                         self.mark_shown(bot_id);
                         self.note_final(bot_id, m.id);
                         self.push_message(&m);
@@ -1424,6 +1427,9 @@ impl App {
             card = cards::add_to(None, one, false);
         }
         self.store_shown(current, card, changed_text, replace);
+        if let Some(request) = request {
+            self.db.release_held_says(request, current);
+        }
         self.mark_shown(bot_id);
         self.answered_words(bot_id);
         (ids, lost)
@@ -1529,6 +1535,10 @@ impl App {
                 },
             )
             .report("mark a chat unread");
+        if kind == "final" {
+            // Held before this result: it says it. Held after it is a result of its own.
+            self.db.release_held_says(request, m.id);
+        }
         self.push_message(&m);
         Some(m)
     }
@@ -1542,6 +1552,7 @@ impl App {
         text: &str,
         turn: &Message,
     ) {
+        let text = &self.without_the_word(turn, text);
         // "No response requested." and the like are the harness talking, never a bubble.
         if non_answer(text) {
             return;
@@ -1572,6 +1583,7 @@ impl App {
                     if let Some(twin) = narration::early_twin(&open, |m| m.text.as_str(), &text)
                         && let Ok(Some(m)) = self.db.promote_interim(twin.id, &text)
                     {
+                        self.db.release_held_says(request, m.id);
                         self.mark_shown(bot_id);
                         self.push_message(&m);
                         return;
@@ -1753,7 +1765,16 @@ impl App {
     /// last held text as it: the last one the budget held or the gate refused (held noise only
     /// when nothing else was posted). With `Release::Drop` the texts are closed without a bubble.
     /// Returns whether a bubble was posted.
-    pub(super) fn release_held(self: &Arc<Self>, bot_id: &str, request: i64, how: Release) -> bool {
+    ///
+    /// `before`: the newest message id when the turn started. Only a result newer than that
+    /// answers what is held: an earlier one (before a handoff) must not swallow the new one.
+    pub(super) fn release_held(
+        self: &Arc<Self>,
+        bot_id: &str,
+        request: i64,
+        how: Release,
+        before: i64,
+    ) -> bool {
         let held = self.db.held_says(request);
         if held.is_empty() {
             return false;
@@ -1766,7 +1787,8 @@ impl App {
         if self.request_goes_on(bot_id, request) {
             return false;
         }
-        if let Some(done) = self.db.final_of_request(request) {
+        let old = self.db.final_of_request(request);
+        if let Some(done) = old.filter(|id| *id > before) {
             self.db.release_held_says(request, done);
             return false;
         }
@@ -1775,10 +1797,18 @@ impl App {
             .iter()
             .rfind(|h| matches!(h.reason.as_str(), "budget" | "refused"))
             .or_else(|| {
-                (self.db.interim_or_notice_count(request) == 0)
+                (old.is_none() && self.db.interim_or_notice_count(request) == 0)
                     .then(|| held.last())
                     .flatten()
             });
+        // A second copy of the earlier result stays away.
+        let earlier = old.and_then(|id| self.db.message(id));
+        let candidate = candidate.filter(|h| {
+            earlier.as_ref().is_none_or(|m| {
+                !(narration::same_text(&m.text, &h.text)
+                    || narration::is_early_final(&h.text, &m.text))
+            })
+        });
         let Some(last) = candidate else {
             self.db.release_held_says(request, 0); // 0: nothing was posted
             return false;
@@ -1816,7 +1846,8 @@ impl App {
             } else {
                 Release::Post
             };
-            self.release_held(&bot_id, request, how);
+            // After a restart any result of the request counts, as before.
+            self.release_held(&bot_id, request, how, 0);
         }
     }
 

@@ -73,6 +73,7 @@ mod oneshot;
 mod operate;
 mod outbound;
 mod outside;
+mod owed;
 mod place;
 mod place_details;
 mod plugins;
@@ -921,12 +922,21 @@ fn orbi_socket_router(orbi: Router<AppState>, app: AppState) -> Router {
 /// Refuses the routes of what this kind of computer does not have, whoever calls: the app hides
 /// them, this decides (ADR 38). For an Orbi in a check-in it also refuses every route that does more
 /// than look, ask and remind (ADR 40): each way of `botctl` passes here.
+const ONLY_THE_ANSWER: &str = "Jetzt nur antworten: Nichts wird noch einmal ausgeführt. Sag, was du erledigt hast oder was offen ist.";
+
 async fn only_what_is_here(State(app): State<AppState>, req: Request, next: Next) -> Response {
     let caller = req.extensions().get::<Caller>();
     if !nudge::may(req.method(), req.uri().path())
         && caller.is_some_and(|Caller(me)| app.nudging(me))
     {
         return app.nudge_refusal().into_response();
+    }
+    // The second try for an answer after work was done: nothing is done twice (`owed.rs`).
+    if !owed::may(req.method(), req.uri().path())
+        && caller.is_some_and(|Caller(me)| app.answers_only(me))
+    {
+        return ApiError::coded(StatusCode::FORBIDDEN, owed::ONLY_ANSWER, ONLY_THE_ANSWER)
+            .into_response();
     }
     match app.refuse_route(req.method(), req.uri().path()) {
         Ok(()) => next.run(req).await,
@@ -6349,6 +6359,8 @@ async fn say(
     if lone_switch(&text) {
         return Err(bad(SAY_SWITCH));
     }
+    // The word for silence never stands next to other words in the chat (`owed.rs`).
+    let text = app.without_the_word_in_run(&me, &text);
     // `--here` in a delegation turn: the asked Orbi's one sentence in its own chat, once per
     // delegation, outside the say gate and never part of the answer. Outside a delegation turn it
     // is a plain `say`, without the length limit.
@@ -6408,6 +6420,11 @@ async fn say(
             json!({ "ok": true, "sent": false, "message": SAY_SILENT }),
         ));
     }
+    // With files the word alone is left out, the files still go.
+    let text = match app.silences_the_user(&me, &text) {
+        true if !files.is_empty() => String::new(),
+        _ => text,
+    };
     if files.is_empty() && app.silences_the_user(&me, &text) {
         return Err(ApiError::coded(
             StatusCode::CONFLICT,
@@ -9165,6 +9182,15 @@ async fn check_tool(
         return Json(
             json!({ "allow": false, "message": "Nicht ausgeführt: In doppelten Anführungszeichen führt die Shell Text in Backticks aus und verschluckt ihn, auch aus $50 wird 0 und aus **100 $** wird **100 *. Ruf denselben Befehl noch einmal auf und gib den Text so mit: \"$(cat <<'EOF'\n<Text>\nEOF\n)\"" }),
         );
+    }
+    if app.answers_only(&me)
+        && !approvals::tool_only_looks(
+            v["tool_name"].as_str().unwrap_or(""),
+            &v["tool_input"],
+            &app.pc.botctl(),
+        )
+    {
+        return Json(json!({ "allow": false, "message": ONLY_THE_ANSWER }));
     }
     if app.pc.guards_own_app()
         && let Err(refused) = refuse_own_app(approvals::tool_reaches_orbitbot(

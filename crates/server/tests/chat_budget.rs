@@ -806,3 +806,37 @@ fn a_final_of_a_later_turn_leaves_the_earlier_result_standing() {
         says(&server, &a)
     );
 }
+
+/// A result held after an earlier one of the same request (here: the answer after a handoff, sent
+/// without `--final` when the in-between texts are used up) reaches the chat, not the void.
+#[test]
+fn a_held_result_after_an_earlier_one_still_reaches_the_chat() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    server.create_bot("Bea");
+    server.write_control(
+        &format!("taskdone-saytext.{a}"),
+        "Die Fluege kosten jetzt 300 Euro.",
+    );
+    server.send_text(
+        &a,
+        "job:sayrec:Ich_suche_zuerst_die_Hotels:sayrec:Ich_pruefe_noch_die_Bahn:sayfin:Die_Hotels_sind_gefunden.:asknowait:Bea:reply:Preise",
+    );
+    server.wait_message(&a, "Die Fluege kosten", Duration::from_secs(30));
+    settle(&server, &a);
+    let said = bubbles(&server, &a);
+    let said: Vec<&str> = said.iter().map(|(text, _)| text.as_str()).collect();
+    assert!(said.contains(&"Die Hotels sind gefunden."), "{said:?}");
+    assert_eq!(
+        said.iter().filter(|t| t.contains("Die Fluege")).count(),
+        1,
+        "{said:?}"
+    );
+    assert_eq!(
+        count(
+            &server,
+            "SELECT COUNT(*) FROM held_says WHERE released_message_id IS NULL"
+        ),
+        0
+    );
+}

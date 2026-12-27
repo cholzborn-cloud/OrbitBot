@@ -97,6 +97,7 @@ impl App {
             .and_then(|t| self.request_of_group_turn(t))
             .or_else(|| self.group_request_of(bot_id))
             .filter(|_| !notice);
+        let root = request.as_ref().map(|(_, root)| *root);
         let m = match request {
             None => self
                 .db
@@ -111,6 +112,9 @@ impl App {
                     .report("save a group message")?
             }
         };
+        if let Some(root) = root.filter(|_| msg_kind == Some("final")) {
+            self.db.release_held_says_of(root, bot_id, m.id);
+        }
         self.push_group_message(&m);
         self.push_group(group);
         Some(m)
@@ -204,6 +208,9 @@ impl App {
                     .db
                     .replace_group_final(id, &text)
                     .report("replace a final answer");
+                if replaced.is_some() {
+                    self.db.release_held_says_of(root, bot_id, id);
+                }
                 match self.show_group_final(id, replaced) {
                     Gate::Replaced(id) if restated => Gate::Restated(id),
                     gate => gate,
@@ -268,7 +275,13 @@ impl App {
 
     /// The turn of a group request ended: if this Orbi held texts back and posted no final answer,
     /// its last held text is its final answer (like the direct chat's `release_held`).
-    pub(super) fn release_group_held(self: &Arc<Self>, bot_id: &str, turn: &Message, well: bool) {
+    pub(super) fn release_group_held(
+        self: &Arc<Self>,
+        bot_id: &str,
+        turn: &Message,
+        well: bool,
+        before: i64,
+    ) {
         let Some((group, root)) = self.request_of_group_turn(turn) else {
             return;
         };
@@ -287,11 +300,22 @@ impl App {
             self.db.release_held_says_of(root, bot_id, 0);
             return;
         }
-        if let Some(done) = self.db.group_final_of(root, bot_id) {
+        let old = self.db.group_final_of(root, bot_id);
+        if let Some(done) = old.filter(|id| *id > before) {
             self.db.release_held_says_of(root, bot_id, done);
             return;
         }
-        let Some(last) = held.iter().rfind(|h| h.reason == "budget") else {
+        let earlier = old.and_then(|id| self.db.group_message(id));
+        let new = |text: &str| {
+            earlier.as_ref().is_none_or(|m| {
+                !(narration::same_text(&m.text, text) || narration::is_early_final(text, &m.text))
+            })
+        };
+        let Some(last) = held
+            .iter()
+            .rfind(|h| h.reason == "budget")
+            .filter(|h| new(&h.text))
+        else {
             self.db.release_held_says_of(root, bot_id, 0);
             return;
         };
@@ -539,7 +563,7 @@ mod tests {
         app.db
             .hold_say(&one.id, root.id, "Noch ein Zwischenstand", "budget", &[])
             .unwrap();
-        app.release_group_held(&one.id, &turn, false);
+        app.release_group_held(&one.id, &turn, false, 0);
         assert!(
             app.db.held_says(root.id).is_empty(),
             "closed without a bubble"
@@ -548,5 +572,39 @@ mod tests {
         app.release_all_held();
         assert!(app.db.last_message(&one.id, "bot").is_none());
         assert_eq!(app.db.group_messages(&group, i64::MAX, 10).len(), 1);
+    }
+
+    /// A later round's result that was held still reaches the group, a second copy does not.
+    #[test]
+    fn a_held_result_after_an_earlier_one_reaches_the_group() {
+        let (app, group, one, root) = request_scene();
+        let turn = app
+            .db
+            .group_turns(root)
+            .into_iter()
+            .find(|t| t.bot_id == one)
+            .unwrap();
+        let said = |app: &App| {
+            app.db
+                .group_dialogue(&group, i64::MAX, 30)
+                .into_iter()
+                .filter(|m| m.sender.as_deref() == Some(one.as_str()))
+                .count()
+        };
+        app.post_group(
+            &one,
+            &group,
+            "Die Hotels sind da.",
+            &[],
+            Some("final"),
+            Some(&turn),
+        );
+        for (text, count) in [("Die Hotels sind da.", 1), ("Der Flug kostet 300 Euro.", 2)] {
+            let before = app.db.last_id();
+            app.db.hold_say(&one, root, text, "budget", &[]).unwrap();
+            app.release_group_held(&one, &turn, true, before);
+            assert_eq!(said(&app), count, "{text}");
+            assert!(app.db.held_says(root).is_empty());
+        }
     }
 }
