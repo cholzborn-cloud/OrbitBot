@@ -203,7 +203,7 @@ struct Request {
 
 /// Every key `botctl order create --json` knows. Another one (a deadline outside `gift`, a shop
 /// name under another key) is refused: a check must never be skipped by a misplaced field.
-const KEYS: [&str; 11] = [
+const KEYS: [&str; 12] = [
     "checkoutUrl",
     "origin",
     "items",
@@ -215,6 +215,7 @@ const KEYS: [&str; 11] = [
     "expectedDelivery",
     "shop",
     "addressEntry",
+    "text",
 ];
 
 fn parse(v: &Value) -> Result<Request, ApiError> {
@@ -538,7 +539,12 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
             "message": "Die Bestellung liegt innerhalb der Erlaubnis. Der Server bezahlt selbst; du tust nichts mehr. Das Ergebnis steht im Chat. Beende deinen Turn."
         }));
     }
-    post_cards(app, &order).await?;
+    let text = text_of(v, "text", 600).unwrap_or_default();
+    post_cards_with(app, &order, &text).await?;
+    // The cards are the answer: no closing text goes under them, and words the user wrote while the
+    // Orbi worked are answered with them.
+    app.mark_card(me);
+    app.answered_words(me);
     if app.on_mac() {
         return Ok(json!({
             "status": "pending", "orderId": order.id,
@@ -554,7 +560,16 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
 /// The order block and the approval card of a new order. Whatever fails, the order does not stay
 /// `awaiting_approval` without a card (its idemKey would be dead): it becomes `failed`.
 pub async fn post_cards(app: &std::sync::Arc<App>, order: &Order) -> Result<(), ApiError> {
-    let result = post_cards_inner(app, order).await;
+    post_cards_with(app, order, "").await
+}
+
+/// `post_cards` with the Orbi's sentence above the cards.
+async fn post_cards_with(
+    app: &std::sync::Arc<App>,
+    order: &Order,
+    text: &str,
+) -> Result<(), ApiError> {
+    let result = post_cards_inner(app, order, text).await;
     if result.is_err() {
         let _ = app.db.order_move(
             &order.id,
@@ -573,11 +588,15 @@ pub async fn post_cards(app: &std::sync::Arc<App>, order: &Order) -> Result<(), 
     result
 }
 
-async fn post_cards_inner(app: &std::sync::Arc<App>, order: &Order) -> Result<(), ApiError> {
+async fn post_cards_inner(
+    app: &std::sync::Arc<App>,
+    order: &Order,
+    text: &str,
+) -> Result<(), ApiError> {
     let block =
         cards::validate(Producer::Server, &block_of(order)).map_err(|e| invalid(e.message))?;
     let message = app
-        .add_card(&order.bot_id, block)
+        .add_card_with(&order.bot_id, text, block)
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     app.db.order_link(&order.id, None, Some(message.id))?;
     // The pay card is the one money approval of a purchase (ADR 31 D1): no `order:` card.

@@ -2,13 +2,23 @@
 // before; a row whose HTML is the same as last time keeps its elements, and with them marked text, focus, what is typed,
 // a table scrolled sideways, a playing video and the place of a screen reader.
 //   part = 'HTML'                          a card, a day, a system line: one row
-//   part = { shell: 'class', items: [HTML] }   a run of bubbles: its wrapper stays when a bubble comes in or changes
+//   part = { shell: 'class', items: [HTML], same }   a run of bubbles: its wrapper stays when a bubble comes in or changes
+
+/** The mark on a run or card of the Orbi that belongs to the same request as the block right above it: the CSS sets them
+ *  close together. It says nothing about the row itself, so a row that gains or loses it keeps its elements. */
+const SAME = 'data-same-request', MARKED = `<div ${SAME} `;
+export const sameRequest = (html, same) => (same && html.startsWith('<div class="chat-run from-bot') ? MARKED + html.slice(5) : html);
+/** Whose answer a message is part of: the Orbi and its request. Without a number (an old card) the message is on its own. */
+export const answerOf = (message, sender) => `${sender}:${message.requestId ?? `m${message.id}`}`;
 
 /** How old an entry is only sets its animation going: a row is not new because time went by. The quote belongs to it, so
  *  no text of a message can look like it (esc() writes &quot;). */
 const AGE = /(?: chat-(?:entry|live)-in)?(?: is-new)?"(?: data-(?:entry|new)-age="\d+")+/g;
 const MOVING = ['chat-entry-in', 'chat-live-in', 'is-new'];
-const plain = html => (html.includes('-age="') ? html.replace(AGE, '"') : html);
+const isSame = part => (typeof part === 'string' ? part.startsWith(MARKED) : part.same === true);
+const mark = (row, part) => { if (row.nodes[0]?.nodeType === 1) row.nodes[0].toggleAttribute(SAME, isSame(part)); };
+const bare = html => (html.startsWith(MARKED) ? `<div ${html.slice(MARKED.length)}` : html);
+const plain = html => (html.includes('-age="') ? bare(html).replace(AGE, '"') : bare(html));
 const keyOf = part => (typeof part === 'string' ? plain(part) : `${part.shell}\n${part.items.map(plain).join('\n')}`);
 
 const drawn = new WeakMap(); // column -> its rows: { key, nodes, moving, shell, kids }
@@ -22,6 +32,7 @@ function build(part) {
   if (typeof part !== 'string') {
     const box = document.createElement('div'), kids = part.items.map(build);
     box.className = part.shell;
+    box.toggleAttribute(SAME, isSame(part));
     box.append(...kids.flatMap(kid => kid.nodes));
     return { key: keyOf(part), nodes: [box], shell: part.shell, kids };
   }
@@ -43,7 +54,7 @@ function sync(parent, old, parts, out) {
   for (const row of old) if (own(row) && !row.nodes.some(node => stale.has(node))) { if (free.has(row.key)) free.get(row.key).push(row); else free.set(row.key, [row]); }
   const next = parts.map(part => {
     const row = free.get(keyOf(part))?.shift();
-    if (row) { kept.add(row); settle(row, part); }
+    if (row) { kept.add(row); settle(row, part); mark(row, part); }
     return row;
   });
   // A run that is not the same any more goes on in the wrapper that already shows one of its bubbles.
@@ -56,6 +67,7 @@ function sync(parent, old, parts, out) {
     kept.add(row); stale.delete(row.nodes[0]);
     row.kids = sync(row.nodes[0], row.kids, part.items, out);
     row.key = keyOf(part);
+    mark(row, part);
     next[i] = row;
   });
   for (const row of old) if (!kept.has(row)) for (const node of row.nodes) { out.removed.push(node); if (node.parentNode === parent) node.remove(); }

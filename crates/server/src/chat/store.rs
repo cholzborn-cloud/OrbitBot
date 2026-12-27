@@ -270,6 +270,57 @@ impl Db {
             .is_some()
     }
 
+    /// Whether the chat shows something under message `id`: the user's words, a card, a quiet line,
+    /// a handoff. Then nothing may be added to `id` any more, or what stands below would jump.
+    /// The roles left out are the ones the app never draws (`HIDDEN` in chat.js).
+    pub fn stands_below(&self, bot_id: &str, id: i64) -> bool {
+        self.conn()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE bot_id = ? AND id > ? AND card_answer = 0
+                   AND role NOT IN ('wake', 'event', 'group', 'checkin') AND json_extract(card, '$.kind') IS NOT 'moved')",
+                params![bot_id, id],
+                |r| r.get(0),
+            )
+            .unwrap_or(false)
+    }
+
+    /// The newest pay card of this chat after message `after` that still waits for the user.
+    pub fn open_pay_card_after(&self, bot_id: &str, after: i64) -> Option<i64> {
+        self.conn()
+            .query_row(
+                "SELECT id FROM messages WHERE bot_id = ? AND id > ? AND json_extract(card, '$.kind') = 'payCard'
+                   AND json_extract(card, '$.status') = 'pending' ORDER BY id DESC LIMIT 1",
+                params![bot_id, after],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// An Orbi's card of `request_id` with the text above it. `msg_kind` stays None for a card the
+    /// server puts into the chat (a question, an approval, an order): only a result counts as a
+    /// bubble of the say gate.
+    pub fn add_card_message(
+        &self,
+        bot_id: &str,
+        text: &str,
+        card: &serde_json::Value,
+        request_id: Option<i64>,
+        msg_kind: Option<&str>,
+    ) -> DbResult<Message> {
+        let id = {
+            let c = self.conn();
+            let id = Self::next_message_id(&c)?;
+            c.execute(
+                "INSERT INTO messages (id, bot_id, role, text, card, request_id, msg_kind, created_at) VALUES (?, ?, 'bot', ?, ?, ?, ?, ?)",
+                params![id, bot_id, text, card.to_string(), request_id, msg_kind, now()],
+            )?;
+            id
+        };
+        found(self.message(id))
+    }
+
     /// How many messages of the user the running request heard while it worked.
     pub fn heard_words(&self, request_id: i64) -> u32 {
         self.conn()

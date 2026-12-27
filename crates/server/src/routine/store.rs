@@ -88,11 +88,12 @@ impl Db {
 
     /// Whether the user saw something of a routine turn: a bubble, a card, a handoff line or a
     /// question for approval since it began, or a bubble of its request before. A status line of the
-    /// server is no answer of the routine.
+    /// server is no answer of the routine, and a card from before (`msg_kind` None: a question, an
+    /// approval) is none of this turn.
     pub fn shown_after(&self, bot_id: &str, after: i64, request: i64, since: i64) -> bool {
         self.conn()
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM messages WHERE bot_id = ?1 AND role IN ('bot', 'sent') AND json_extract(card, '$.kind') IS NOT 'line' AND (id > ?2 OR request_id = ?3))
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE bot_id = ?1 AND role IN ('bot', 'sent') AND json_extract(card, '$.kind') IS NOT 'line' AND (id > ?2 OR (request_id = ?3 AND msg_kind IS NOT NULL)))
                  OR EXISTS (SELECT 1 FROM approvals WHERE bot_id = ?1 AND created_at >= ?4)",
                 params![bot_id, after, request, since],
                 |r| r.get(0),
@@ -101,12 +102,12 @@ impl Db {
     }
 
     /// What the Orbi put into its own chat for the request `root`, oldest first, over all turns of
-    /// it. What belongs to no request (a card, an older `botctl`) counts from message `after` on.
+    /// it. What is no bubble of the say gate (a card, an older `botctl`) counts from message `after` on.
     pub fn written_in_run(&self, bot_id: &str, root: i64, after: i64) -> Vec<crate::db::Message> {
         let c = self.conn();
         let Ok(mut rows) = c.prepare(
             "SELECT * FROM messages WHERE bot_id = ?1 AND role = 'bot' AND error = 0 AND id > ?2
-               AND (request_id = ?2 OR (request_id IS NULL AND delegation_id IS NULL AND id > ?3))
+               AND ((request_id = ?2 AND msg_kind IS NOT NULL) OR (msg_kind IS NULL AND delegation_id IS NULL AND id > ?3))
              ORDER BY id",
         ) else {
             return Vec::new();
