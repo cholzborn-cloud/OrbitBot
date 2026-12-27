@@ -33,6 +33,7 @@ function run(argv) {
         start: event.startDate.timeIntervalSince1970,
         end: event.endDate.timeIntervalSince1970,
         allDay: Boolean(event.isAllDay),
+        repeats: Boolean(event.hasRecurrenceRules),
       });
     }
   } else {
@@ -41,6 +42,8 @@ function run(argv) {
     store.fetchRemindersMatchingPredicateCompletion(due, found => {
       for (let i = 0; i < found.count && items.length < 40; i++) {
         const reminder = found.objectAtIndex(i);
+        // A daily or weekly one would be "due tomorrow" every day.
+        if (reminder.hasRecurrenceRules) continue;
         const parts = reminder.dueDateComponents;
         const date = $.NSCalendar.currentCalendar.dateFromComponents(parts);
         const hour = Number(parts.hour);

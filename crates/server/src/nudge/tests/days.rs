@@ -177,6 +177,37 @@ fn a_finished_job_nobody_answered_is_followed_up_once_a_day_later() {
     assert_eq!(t.found(&at(3, 9, 0)), []);
 }
 
+#[tokio::test]
+async fn silent_appointment_runs_have_their_cap_with_room_in_the_day() {
+    let t = Test::new();
+    let times: Vec<Value> = (10..16)
+        .map(|h| json!({"date": "2030-06-03", "from": format!("{h}:00"), "title": format!("Termin {h}")}))
+        .collect();
+    let card = json!({"kind": "block", "type": "calendar", "rev": 1, "items": times});
+    t.message(&t.orbi, "bot", "", Some(card), at(1, 9, 0).ms);
+    for hour in 10..16 {
+        let said = t.look(&at(3, hour - 1, 30)).await;
+        assert_eq!(said, hour < 14, "{hour}");
+        if said {
+            t.went_well();
+        }
+    }
+}
+
+#[test]
+fn what_repeats_is_no_news() {
+    let t = Test::new();
+    let weekly = |title: &str, from: &str, to: &str| json!({"date": "2030-06-04", "from": from, "to": to, "title": title, "repeats": true});
+    let saved = json!({"at": at(3, 8, 0).ms,
+        "items": [weekly("Sport", "15:00", "16:00"), weekly("Chor", "15:30", "17:00")]});
+    t.app
+        .db
+        .set_meta(apps::MAC_EVENTS_KEY, &saved.to_string())
+        .unwrap();
+    assert_eq!(t.found(&at(3, 16, 0)), []);
+    assert_eq!(t.found(&at(4, 14, 30)), []);
+}
+
 /// The Orbi's answer to the last check-in, as `botctl say` leaves it.
 fn speak(t: &Test, text: &str, at: i64) {
     let wake: i64 = t

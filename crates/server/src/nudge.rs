@@ -329,7 +329,7 @@ fn may_write(app: &App, clock: &Clock) -> Option<Bot> {
     let (_, last) = app.db.nudge_runs(clock.day);
     // A clock that was set back does not hold it up for ever.
     let midnight = clock.ms - i64::from(clock.minute) * MINUTE;
-    let calm = app.db.nudge_texts(midnight).len() < SAID_A_DAY
+    let calm = app.db.said_since(midnight) < SAID_A_DAY
         && !(0..GAP).contains(&(clock.ms - last))
         && !app.db.talked_since(&primary.id, clock.ms - TALKING);
     calm.then_some(primary)
@@ -370,6 +370,10 @@ fn services(app: &App, clock: &Clock) -> Vec<Service> {
 
 /// Apple Calendar of the Mac, every two hours while the Orbi may write: it costs no model.
 fn read_mac(app: &App, clock: &Clock) {
+    // Off for the test servers: a made-up Mac there runs commands on the real one.
+    if std::env::var_os("ORBITBOT_MAC_LOOK").is_some_and(|value| value == "0") {
+        return;
+    }
     let key = format!("mac-look:{}:{}", clock.day, clock.hour / 2);
     let Some(primary) = app.db.bots().into_iter().find(|bot| bot.primary) else {
         return;
@@ -411,17 +415,12 @@ fn run_seen(app: &Arc<App>, clock: &Clock, seen: apps::Seen) {
     };
     if may_write(app, clock).is_none() {
         // Only what has a time and cannot wait.
-        if app.db.nudge_appointments(clock.day) >= APPOINTMENTS_A_DAY {
+        if app.db.nudge_appointments(clock.day) >= APPOINTMENTS_A_DAY || owes(app, &primary) {
             return;
         }
         let mut due = soon(app, &primary, clock);
         let writing = app.db.last_message(&primary.id, "user");
         if writing.is_some_and(|m| m.created_at >= clock.ms - TALKING) {
-            // Another Orbi still owes a part of the answer: not in between.
-            let owed = app.db.open_delegations();
-            if owed.iter().any(|d| d.from_bot == primary.id) {
-                return;
-            }
             let pressing = format!("soon:{}:", clock.day);
             due.retain(|occasion| {
                 occasion
@@ -444,6 +443,9 @@ fn run_seen(app: &Arc<App>, clock: &Clock, seen: apps::Seen) {
     let mut found = seen.found;
     found.extend(occasions(app, &primary, clock, look.is_some()));
     // A shop may be called "Depot": orders and parcels are never money put into something.
+    // Appointments have their cap here too, and never come between the parts of an answer.
+    let no_soon = app.db.nudge_appointments(clock.day) >= APPOINTMENTS_A_DAY || owes(app, &primary);
+    found.retain(|occasion| !(no_soon && occasion.key.starts_with("soon:")));
     found.retain(|occasion| {
         let goods = occasion.key.starts_with("order:") || occasion.key.starts_with("parcel:");
         !app.db.nudged(&occasion.key) && (goods || !investing(&occasion.text))
@@ -459,6 +461,12 @@ fn run_seen(app: &Arc<App>, clock: &Clock, seen: apps::Seen) {
         return;
     }
     wake(app, &primary, clock, &found);
+}
+
+/// Another Orbi still works for an answer of this one.
+fn owes(app: &App, primary: &Bot) -> bool {
+    let open = app.db.open_delegations();
+    open.iter().any(|d| d.from_bot == primary.id)
 }
 
 /// Queues the run for these occasions.
@@ -1093,6 +1101,7 @@ impl Finder<'_> {
                     from: clip(item["from"].as_str().unwrap_or("ganztägig"), 12),
                     to: item["to"].as_str().and_then(minutes),
                     title: clip(item["title"].as_str().unwrap_or_default(), 80),
+                    repeats: item["repeats"] == true,
                 })
                 .take(16)
                 .collect()
@@ -1160,9 +1169,16 @@ impl Finder<'_> {
                 .collect();
             for (at, (from, to, one)) in spans.iter().enumerate() {
                 for (other_from, other_to, other) in &spans[at + 1..] {
+                    // Two weekly ones overlap every week: the user knows.
+                    let known = one.repeats && other.repeats;
                     let over =
                         day == self.clock.day && *to.min(other_to) <= i64::from(self.clock.minute);
-                    if from >= other_to || other_from >= to || one.title == other.title || over {
+                    if from >= other_to
+                        || other_from >= to
+                        || one.title == other.title
+                        || over
+                        || known
+                    {
                         continue;
                     }
                     found.push(Occasion {
@@ -1192,6 +1208,7 @@ impl Finder<'_> {
                 from: clip(item["from"].as_str().unwrap_or("ganztägig"), 12),
                 to: None,
                 title: clip(item["title"].as_str().unwrap_or_default(), 80),
+                repeats: false,
             });
         let mut said = HashSet::new();
         self.calendar(day)
@@ -1268,6 +1285,8 @@ impl Finder<'_> {
         };
         items
             .into_iter()
+            // The weekly lesson is no news half an hour before.
+            .filter(|e| !e.repeats)
             .filter_map(|Event { from, title, .. }| {
                 let start = minutes(&from)?;
                 let away = start - i64::from(self.clock.minute);
@@ -1292,6 +1311,10 @@ impl Finder<'_> {
         let Some((items, at)) = self.calendar(day) else {
             return Vec::new();
         };
+        // A day with only what repeats needs no word the afternoon before.
+        if items.iter().all(|e| e.repeats) {
+            return Vec::new();
+        }
         let items: Vec<String> = items
             .into_iter()
             .map(|Event { from, title, .. }| format!("{from} „{title}“"))
@@ -1315,6 +1338,8 @@ struct Event {
     from: String,
     to: Option<i64>,
     title: String,
+    /// Weekly lessons and the like.
+    repeats: bool,
 }
 
 /// "14:05" as minutes since midnight.
@@ -1671,6 +1696,20 @@ impl Db {
             .collect()
         };
         read().unwrap_or_default()
+    }
+
+    /// How many check-ins since `since` said something that was more than an appointment.
+    fn said_since(&self, since: i64) -> usize {
+        self.conn()
+            .query_row(
+                "SELECT COUNT(DISTINCT n.message_id) FROM nudges n
+                 WHERE n.at >= ? AND n.message_id > 0 AND n.key NOT LIKE 'soon:%'
+                   AND EXISTS (SELECT 1 FROM messages m WHERE m.request_id = n.message_id
+                     AND m.id > n.message_id AND m.role = 'bot' AND m.text != '')",
+                [since],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_or(0, |count| count as usize)
     }
 
     /// What the check-ins since `since` said to the user.

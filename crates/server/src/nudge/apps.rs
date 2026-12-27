@@ -48,8 +48,14 @@ pub(super) fn read(app: &App, clock: &Clock, services: Vec<Service>) -> Seen {
 /// paused), so it is tried again later. Without the permission there is nothing to keep, and the
 /// server never asks for one.
 pub(super) fn mac(app: &App, clock: &Clock, primary: &str) -> bool {
-    // An "ask first" rule for the calendar holds here as well.
-    if !app.reads_without_card(primary, "calendar") {
+    // An "ask first" rule for the calendar holds here as well, by the app's name and by what
+    // a command of this kind would be judged.
+    let reading = crate::approvals::classify_mac_run(
+        "osascript -e 'tell application \"Calendar\" to get events'",
+    );
+    if !app.reads_without_card(primary, "calendar")
+        || app.allowed_without_card(primary, &reading, "").is_none()
+    {
         return true;
     }
     let dir = &app.cfg.mac_socket_dir;
@@ -112,6 +118,9 @@ pub(super) fn mac_items(printed: &str) -> Option<Vec<Value>> {
                     {
                         out["to"] = json!(to);
                     }
+                }
+                if item["repeats"] == true {
+                    out["repeats"] = json!(true);
                 }
                 Some(out)
             })
@@ -183,6 +192,9 @@ pub(super) fn events(data: &Value) -> Vec<Value> {
                 && item["date"] == date.as_str()
             {
                 item["to"] = json!(to);
+            }
+            if event["recurringEventId"].is_string() {
+                item["repeats"] = json!(true);
             }
             Some(item)
         })

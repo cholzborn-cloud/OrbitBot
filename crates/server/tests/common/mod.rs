@@ -172,6 +172,7 @@ impl Server {
             .env("DEFAULT_HARNESS", "claude")
             .env("PRIMARY_BOT_NAME", "Primary")
             .env("USER_NAME", "Test User")
+            .env("ORBITBOT_MAC_LOOK", "0")
             .env("COMPUTER", "local")
             .env("BROWSER", "off")
             .env("TZ", "UTC")

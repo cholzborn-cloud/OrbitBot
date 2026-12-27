@@ -77,7 +77,15 @@ describe('mac calendar look', () => {
       calendars: [calendar('Privat')],
       events: [event('Mathe'), event('Fällt aus', { status: 3 }), event('Abgesagt', { attendees: declined })],
     });
-    expect(out.items).toEqual([{ title: 'Mathe', start: 100, end: 200, allDay: false }]);
+    expect(out.items).toEqual([{ title: 'Mathe', start: 100, end: 200, allDay: false, repeats: false }]);
+  });
+
+  it('marks what repeats', () => {
+    const { out } = run('events', {
+      calendars: [calendar('Schule')],
+      events: [event('Sport', { hasRecurrenceRules: true })],
+    });
+    expect(out.items[0].repeats).toBe(true);
   });
 
   it('reads nothing when no calendar of the user is left', () => {
