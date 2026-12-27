@@ -907,8 +907,15 @@ export function glideHeight(card, change) {
   card._place?.();
   const to = card.offsetHeight;
   if (reducedMotion() || Math.abs(to - from) < 1) return;
-  card._heightGlide = card.animate({ height: [`${from}px`, `${to}px`] }, { duration: ms(DURATION), easing: curve('orbit-ease-out') });
-  card._heightGlide.finished.then(() => { card._heightGlide = null; }, () => {});
+  const glide = card.animate({ height: [`${from}px`, `${to}px`] }, { duration: ms(DURATION), easing: curve('orbit-ease-out') });
+  card._heightGlide = glide;
+  // While the card is shorter than what is in it, a scrollbar would flash for those few frames.
+  card.classList.add('gliding');
+  glide.finished.catch(() => {}).then(() => {
+    if (card._heightGlide !== glide) return; // a newer glide has taken over
+    card._heightGlide = null;
+    card.classList.remove('gliding');
+  });
 }
 
 /**

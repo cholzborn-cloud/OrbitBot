@@ -661,12 +661,8 @@ async function openMemory(botId) {
   const box = dialog.card.querySelector('[data-memory-body]');
   try {
     const [result, summary] = await Promise.all([ask(`bots/${botId}/memory`), api('memory/summary', 'GET', undefined, true).catch(() => null)]);
+    if (!dialog.card.isConnected) return;
     const known = summary?.last?.orbis?.find(entry => entry.botId === botId);
-    if (known?.line) {
-      dialog.card.querySelector('.st-mem-head').outerHTML = head(known.line);
-      applyCss(dialog.card);
-      mountAll(dialog.card);
-    }
     // The summary's text only while nothing changed in the memory since it was read; else the entries themselves.
     const fresh = known?.text && !(result.changedAt > (summary.last.readAt ?? summary.last.at));
     const own = memoryEntries(result.text);
@@ -680,11 +676,29 @@ async function openMemory(botId) {
       : open.slice(0, 2).map(entry => line(skillIcon(plain(entry)) || 'sparkle', plain(entry))).join(''))
       + (about.length ? line('shield', t('Über dich', 'About you'), about.slice(0, 3).map(plain).join(' · ')) : '')
       + (finished.length ? line('check', t(`Zuletzt: ${plain(finished[0])}`, `Lately: ${plain(finished[0])}`), finished[1] ? t(`Davor: ${plain(finished[1])}`, `Before that: ${plain(finished[1])}`) : '') : '');
-    box.innerHTML = (lines ? `<ul class="st-knows">${lines}</ul>` : `<p class="st-hint-text">${t(`${esc(name)} hat sich noch nichts gemerkt. Sag im Chat zum Beispiel: Merk dir, dass ich vegetarisch esse.`, `${esc(name)} has not remembered anything yet. Say in the chat, for example: Remember that I eat vegetarian.`)}</p>`)
+    const html = (lines ? `<ul class="st-knows">${lines}</ul>` : `<p class="st-hint-text">${t(`${esc(name)} hat sich noch nichts gemerkt. Sag im Chat zum Beispiel: Merk dir, dass ich vegetarisch esse.`, `${esc(name)} has not remembered anything yet. Say in the chat, for example: Remember that I eat vegetarian.`)}</p>`)
       + (count ? `<details class="st-details"><summary>${svg('chevr', 16)}<span>${t('Einzelne Einträge', 'Single entries')}</span><i>${number(count)}</i></summary><div class="st-details-body">${entryGroup(t(`Das hat sich ${name} gemerkt`, `What ${name} remembers`), own)}${entryGroup(t('Über dich (wissen alle Orbis)', 'About you (all Orbis know this)'), about)}</div></details>` : '');
+    // The head stays (the Orbi does not blink out): only its sentence changes, and the window grows to what arrived.
+    const figure = dialog.card.querySelector('.st-mem-head > .orbi');
+    glideHeight(dialog.card, () => {
+      if (known?.line) sayInHead(dialog.card.querySelector('.st-mem-head > div'), known.line);
+      box.innerHTML = html;
+      box.querySelector(':scope > .st-details')?.style.setProperty('--n', Math.min(box.querySelectorAll('.st-knows > .st-know').length, 5) + 1);
+    });
+    liven(figure?._orbi);
   } catch (error) {
-    box.innerHTML = `<p class="st-hint-text" role="alert">${esc(germanError(error, t('Das Gedächtnis konnte nicht geladen werden.', 'The memory could not be loaded.')))}</p>`;
+    if (!dialog.card.isConnected) return;
+    glideHeight(dialog.card, () => { box.innerHTML = `<p class="st-hint-text" role="alert">${esc(germanError(error, t('Das Gedächtnis konnte nicht geladen werden.', 'The memory could not be loaded.')))}</p>`; });
   }
+}
+
+/** Puts the sentence under the name in the head of an Orbi's window, and fades it in when it is a new one. */
+function sayInHead(column, line) {
+  let text = column.querySelector('p:not(.st-mem-name)');
+  if (text?.textContent === line) return;
+  if (!text) text = column.appendChild(document.createElement('p'));
+  text.textContent = line;
+  if (!reducedMotion()) text.animate({ opacity: [0, 1] }, { duration: ms(150), easing: curve('orbit-ease') });
 }
 
 // ---------------------------------------------------------------- Wissen: the notes in the Brain folder, read only

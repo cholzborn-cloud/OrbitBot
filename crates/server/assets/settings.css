@@ -366,6 +366,16 @@ html[data-motion="reduce"] :is(.st-portrait > li, .st-portrait > li > .orbi) { a
 .st-mem-head .st-mem-name { margin: 0; font: var(--t-titel); font-size: 26px; font-weight: 600; }
 .st-knows { display: flex; flex-direction: column; gap: 16px; margin: 8px 0; padding: 0 8px; list-style: none; }
 .st-know { display: flex; align-items: flex-start; gap: 14px; }
+/* What an Orbi knows is laid down line by line once it has arrived. (.st-know alone is also used by the usage chart.) */
+.st-knows > .st-know { --n: 1; }
+.st-knows > .st-know:nth-child(2) { --n: 2; }
+.st-knows > .st-know:nth-child(3) { --n: 3; }
+.st-knows > .st-know:nth-child(4) { --n: 4; }
+.st-knows > .st-know:nth-child(n + 5) { --n: 5; }
+.st-knows > .st-know, .st-memory-body > .st-details { animation: st-row var(--orbit-dur-slow) var(--orbit-ease-out) calc(45ms * (var(--n, 1) - 1) * var(--orbit-tempo)) backwards; }
+.st-memory-body > .st-hint-text { animation: orbit-fade-in var(--orbit-dur-slow) var(--orbit-ease-out) backwards; }
+/* An answer in under 150 ms never flashes the loading line. */
+.st-memory-body > .st-load { animation: orbit-fade-in var(--orbit-dur) var(--orbit-ease) calc(150ms * var(--orbit-tempo)) backwards; }
 .st-know > div { min-width: 0; overflow-wrap: anywhere; }
 .st-know b { font: var(--t-text-betont); letter-spacing: var(--ls); }
 .st-know p { margin: 2px 0 0; font: var(--t-klein); color: var(--text-sekundaer); }
