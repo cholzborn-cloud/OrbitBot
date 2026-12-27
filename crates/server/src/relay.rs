@@ -53,6 +53,25 @@ impl<'a> RelayAsk<'a> {
     }
 }
 
+/// Whether the card `kind` (`relay:scope:action:digest`) is the user's alone when its run comes
+/// from outside: no approval mode answers it (`mode_allows`).
+pub(crate) fn users_alone_from_outside(kind: &str) -> bool {
+    let mut parts = kind.split(':');
+    parts.next() == Some("relay")
+        && parts
+            .nth(1)
+            .is_some_and(|action| asks_from_outside(action) || matches!(action, "history" | "pair"))
+}
+
+/// What data from outside must not do without the user's yes, in any approval mode: change who
+/// does what later, and, working for such a run, read the chat of the asked Orbi.
+fn asks_from_outside(action: &str) -> bool {
+    matches!(
+        action,
+        "skill_create" | "orbi_create" | "orbi_change" | "group_create" | "group_change"
+    )
+}
+
 impl App {
     /// A group member that only another Orbi named has no request of the user: its follow-up
     /// turn carries no text (`next_group_round`).
@@ -140,6 +159,16 @@ impl App {
             // A check-in makes no card for the user to decide (ADR 40).
             Some(_) if self.nudging(bot_id) => Err(self.nudge_refusal()),
             Some(relay) => self.relay_check(bot_id, &relay, action, asked).await,
+            None if asks_from_outside(action) && self.outside_run(bot_id) => {
+                let turn = self.with_run(bot_id, |run| run.turn);
+                let relay = Relay {
+                    asker: self
+                        .tr("Eine Mail oder ein Webhook", "A mail or a webhook")
+                        .into(),
+                    scope: format!("o{turn}"),
+                };
+                self.relay_check(bot_id, &relay, action, asked).await
+            }
             None => Ok(()),
         }
     }
@@ -174,6 +203,7 @@ impl App {
         if granted {
             return Ok(());
         }
+        let from_outside = relay.scope.starts_with('o');
         // The card shows the whole target up to 300 characters; a longer one is cut with its
         // length and the full text goes into the detail.
         // Covered before it is cut: half a password would not be known as one.
@@ -206,10 +236,18 @@ impl App {
                     kind: kind.clone(),
                     text: self.relay_question(&relay.asker, action, &cut(&target), &cut(&place)),
                     detail: Some({
-                        let mut detail: String = self.tr(
-                            "Die Bitte kommt von einem anderen Orbi, nicht direkt von dir. Ohne deine Freigabe bleibt es dabei.",
-                            "The request comes from another Orbi, not directly from you. Without your approval nothing happens.",
-                        ).into();
+                        let mut detail: String = if from_outside {
+                            self.tr(
+                                "Diesen Lauf haben eine Mail, ein Webhook oder ein Prüf-Skript ausgelöst, nicht du. Ohne deine Freigabe bleibt es dabei.",
+                                "A mail, a webhook or a check script started this run, not you. Without your approval nothing happens.",
+                            )
+                        } else {
+                            self.tr(
+                                "Die Bitte kommt von einem anderen Orbi, nicht direkt von dir. Ohne deine Freigabe bleibt es dabei.",
+                                "The request comes from another Orbi, not directly from you. Without your approval nothing happens.",
+                            )
+                        }
+                        .into();
                         if !full.is_empty() {
                             detail.push_str(&format!(
                                 "\n\n{}\n{}",
@@ -226,7 +264,11 @@ impl App {
                 }
                 let extra = json!({
                     "relay": true,
-                    "label": self.tr("Bitte eines anderen Orbis", "Request from another Orbi"),
+                    "label": if from_outside {
+                        self.tr("Aus Mail oder Webhook", "From a mail or webhook")
+                    } else {
+                        self.tr("Bitte eines anderen Orbis", "Request from another Orbi")
+                    },
                     "asker": relay.asker,
                 });
                 // No waiting: the Orbi answers its asker "blocked", the card stays for the user.
@@ -290,6 +332,15 @@ impl App {
 
     fn relayed_error(&self, relay: &Relay, user: &str, state: &str) -> ApiError {
         let asker = &relay.asker;
+        if relay.scope.starts_with('o') {
+            return ApiError::coded(
+                StatusCode::FORBIDDEN,
+                "outside_run",
+                format!(
+                    "Nicht ausgeführt ({state}): Diesen Lauf haben Daten von außen ausgelöst. Das geht nur mit dem Ja von {user} auf der Karte in deinem Chat. Warte nicht und versuch es nicht anders; sag kurz, was du vorhattest."
+                ),
+            );
+        }
         let text = if state == "abgelehnt" {
             format!(
                 "Nicht ausgeführt: {user} hat das für die Bitte von {asker} abgelehnt. Antworte {asker} mit „Status: blockiert“ und „Was fehlt: Freigabe von {user}, abgelehnt“. Versuch es nicht anders."

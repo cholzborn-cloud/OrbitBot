@@ -928,6 +928,9 @@ impl App {
             .add_message(bot_id, "event", &text, Some(&card), false, Some("queued"))
             .report("queue a finish reminder")
         {
+            self.db
+                .outside_of_mission(reminder.id, id)
+                .report("keep where a mission came from");
             self.note_finish_nudge(id);
             self.push_message(&reminder);
             self.enqueue(reminder);

@@ -1183,7 +1183,10 @@ impl App {
                 let wake = self
                     .db
                     .add_message(&message.bot_id, "event", &text, None, false, Some("queued"))
-                    .and_then(|wake| self.db.mark_card_answer(wake.id));
+                    .and_then(|wake| {
+                        self.db.inherit_outside(wake.id, message.id)?;
+                        self.db.mark_card_answer(wake.id)
+                    });
                 if let Some(wake) = wake.report("queue the connect continuation") {
                     self.enqueue(wake);
                 }
