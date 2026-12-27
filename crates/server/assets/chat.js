@@ -11,6 +11,7 @@ import { dictationSource, refreshMacDictation, macDictationProblem, transcribeOn
 import { EFFORT, PROGRAM, closeModelPicker, loadProgramModels, modelCache, modelLabel, modelLogo, mountModelPicker, saveEffort, startEffort } from './core/model-picker.js';
 import { namesAsMentions, pillify } from './core/mentions.js';
 import { bindMarkdown, inlineMarkdown, markdownHtml, plainPreview } from './core/markdown.js';
+import { fileOfPath, openOnMac, withoutCardChips } from './core/mac-file.js';
 import { bindChatSources } from './core/chat-source.js';
 import { setText as setShimmerText, textShimmerHtml } from './core/text-shimmer.js';
 import { emojiReactionButtonHtml, reactionLabel } from './core/emoji-reaction-button.js';
@@ -889,6 +890,8 @@ function attachmentHtml(file) {
   const url = `/api/attachments/${encodeURIComponent(file.id)}`, type = file.mediaType, name = esc(file.name), id = esc(file.id);
   // A folder is one card without a link, a preview or a download (ADR 27).
   if (type === FOLDER_TYPE) return `<div class="chat-card row chat-doc" role="group" aria-label="${name}"><span class="chat-doc-preview"><span class="chat-doc-page">${svg('folder', 20)}</span></span><span class="chat-texts"><b>${name}</b><small>${esc(folderMeta(file.files ?? 0, file.size))}</small></span></div>`;
+  // A file that lies only on the Mac (ADR 43) has no bytes here: the plain card, nothing is fetched.
+  if (file.onlyOnMac) return `<a class="chat-card row chat-doc" href="#" data-preview="${id}"><span class="chat-doc-preview"><span class="chat-doc-page">${svg('file', 20)}</span></span><span class="chat-texts"><b>${name}</b><small>${esc((file.name.split('.').pop() || '').toUpperCase().slice(0, 5))} · ${fileSizeLabel(file.size)} · ${t('auf deinem Mac', 'on your Mac')}</small></span></a>`;
   // Pictures, videos and audio are just a small picture or player (maintainer, 2026-12-01: "ganz simpler mini player und mini foto").
   if (type.startsWith('image/') && !COMMON_PICTURE.test(type)) rarePictures.set(String(file.id), file);
   if (type.startsWith('image/') && !notDrawn.has(String(file.id))) return `<button type="button" class="chat-media" data-preview="${id}" aria-label="${name} · ${t('Vorschau öffnen', 'Open preview')}"><img src="${url}" alt="${name}" loading="lazy"></button>`;
@@ -909,7 +912,8 @@ export function wireFileCards(root, files) {
   return root.querySelector('.fp-thumb') ? observeFileThumbnails(root, files, { native: hasNative() ? { invoke: nativeInvoke } : null }) : null;
 }
 export function previewFiles(files, id) {
-  const list = (files || []).filter(file => file.mediaType !== FOLDER_TYPE); // a folder has no preview (ADR 27)
+  if (openOnMac((files || []).find(file => String(file.id) === String(id)), macFileActions())) return;
+  const list = (files || []).filter(file => file.mediaType !== FOLDER_TYPE && !file.onlyOnMac); // a folder has no preview (ADR 27)
   const index = list.findIndex(file => String(file.id) === String(id));
   if (index < 0) return;
   openFilePreview({ files: list, index, native: hasNative() ? { invoke: nativeInvoke, toast } : null });
@@ -1589,7 +1593,7 @@ function blocksFor(list, cur) {
         continue;
       }
       if (card.kind === 'question') {
-        if (message.text) push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(message.text)}</div>${hoverBarHtml()}</article></div>`);
+        if (message.text) push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(withoutCardChips(message.text, message.attachments))}</div>${hoverBarHtml()}</article></div>`);
         const html = questionGroupHtml([message], closedBefore);
         if (html) push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${html}</div>`);
         continue;
@@ -1601,7 +1605,7 @@ function blocksFor(list, cur) {
         push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${noticeHtml(message.id, inlineMarkdown(serverText(message.text || '')), fix ? `<button class="btn" type="button" data-error-fix="${esc(card.fix)}"${busyCards.has(message.id) ? ' disabled' : ''}>${fix()}</button>${again ? `<button class="btn" type="button" data-error-fix="retry"${busyCards.has(message.id) ? ' disabled' : ''}>${ERROR_FIXES.retry()}</button>` : ''}` : '')}</div>`);
         continue;
       }
-      if (message.text && card.kind !== 'approval' && card.kind !== 'batch') push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(message.text)}</div>${hoverBarHtml()}</article></div>`);
+      if (message.text && card.kind !== 'approval' && card.kind !== 'batch') push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(withoutCardChips(message.text, message.attachments))}</div>${hoverBarHtml()}</article></div>`);
       if (card.kind === 'block' || card.kind === 'stack') {
         // The Orbi's text under a card (`botctl show --text-after`) follows that card as a bubble of its own.
         // Its key (message and part) keeps a keyboard focus on it through a render, like the other blocks of SPOT_ATTRS.
@@ -1637,7 +1641,7 @@ function blocksFor(list, cur) {
     if (type === 'group' && message.routine) push(systemHtml('clock', webhook ? t('Von außen gestartet: Routine', 'Started from outside: routine') : 'Routine', message.routine)); // a routine started this discussion (ADR 21)
     const user = isUser(message, type), sender = senderOf(message, type), who = user ? 'user' : `bot:${sender?.id || ''}`;
     const files = message.attachments || [];
-    const text = message.text ? mentionHtml(markdown(user ? message.text : message.routine ? message.text.replace(/\s*<untrusted_data_[\s\S]*$/, '') : serverText(message.text))) : '';
+    const text = message.text ? mentionHtml(markdown(user ? message.text : message.routine ? message.text.replace(/\s*<untrusted_data_[\s\S]*$/, '') : serverText(withoutCardChips(message.text, message.attachments)))) : '';
     const joins = !day && run && run.who === who && !message.replyTo && !message.byItself;
     const bubble = text || message.replyTo ? `<div class="chat-bubble ${user ? 'user' : 'bot'}" tabindex="0" role="group" aria-label="${t('Nachricht von', 'Message from')} ${esc(user ? t('dir', 'you') : sender?.name || message.routine || chat.name)}">${quoteHtml(message, type)}${text}</div>` : '';
     // An Orbi's pictures and files come under its text ("ein Bild unter dem Text"); the user's stay above theirs.
@@ -3073,25 +3077,35 @@ function fileById(id) {
   }
   return null;
 }
+const macFileActions = () => ({ invoke: hasNative() ? nativeInvoke : null, toast });
 /** Every file of a message (its attachments and the files of a handoff line): what the preview window leafs through. */
 function filesOfMessage(message) { return [...message?.attachments || [], ...message?.handoff?.files || [], ...message?.card?.kind === 'draft' && message.card.attachments || []].filter(file => file.mediaType !== FOLDER_TYPE); } // a folder has no preview (ADR 27)
 /** The preview window for a file of this chat. Left and right arrow keys leaf through the files of the same message. */
 function openPreview(id) {
   const file = fileById(id); if (!file) return;
+  if (openOnMac(file, macFileActions())) return;
   const message = listFor(activeKey).find(item => filesOfMessage(item).some(own => String(own.id) === String(id)));
-  const files = message ? filesOfMessage(message) : [file];
+  const files = (message ? filesOfMessage(message) : [file]).filter(own => !own.onlyOnMac);
   openFilePreview({ files, index: Math.max(0, files.findIndex(own => String(own.id) === String(id))), native: hasNative() ? { invoke: nativeInvoke, toast } : null });
 }
-/** A path chip of a file this chat shows opens its preview (a picture, a player or the text). Any other chip copies its path (core/markdown.js). */
+/** A path chip of a file this chat shows opens its preview (a picture, a player or the text); one whose original lies on
+ *  this Mac offers to open it, show it in Finder or copy its path. Any other chip copies its path (core/markdown.js). */
 function chipPreview(event) {
   const chip = event.target.closest?.('[data-slot="markdown-path"]');
   if (!chip || event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
-  const name = (chip.dataset.path || '').split('/').pop(), previewable = file => previewKind(file) !== 'none';
-  let found = null;
-  for (const message of listFor(activeKey)) for (const file of [...message.attachments || [], ...message.handoff?.files || []]) if (file.name === name && previewable(file)) found = file;
-  if (!found) return;
+  const files = listFor(activeKey).flatMap(message => [...message.attachments || [], ...message.handoff?.files || []]).reverse();
+  const found = fileOfPath(chip.dataset.path || '', files);
+  if (!found || !(found.macPath && hasNative()) && !found.onlyOnMac && previewKind(found) === 'none') return;
   event.preventDefault(); event.stopPropagation(); // before bindMarkdown copies the path
-  openPreview(found.id);
+  if (!found.macPath || !hasNative()) return openPreview(found.id);
+  openContextMenu(chip, {
+    label: found.name,
+    items: [{ id: 'open', label: t('Öffnen', 'Open') }, { id: 'finder', label: t('Im Finder zeigen', 'Show in Finder') }, { id: 'copy', label: t('Pfad kopieren', 'Copy path') }],
+    onAction: action => {
+      if (action !== 'copy') return void openOnMac(found, { ...macFileActions(), reveal: action === 'finder' });
+      navigator.clipboard.writeText(chip.dataset.path).then(() => toast(t('Kopiert', 'Copied')), () => toast(t('Nicht kopiert', 'Not copied'), true));
+    },
+  });
 }
 
 function watchConnectCards() {

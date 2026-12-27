@@ -862,6 +862,8 @@ mod tests {
             size: 1,
             files: None,
             created_at: 0,
+            mac_path: None,
+            only_on_mac: false,
         };
         assert_eq!(stored_entry(&a(FOLDER_TYPE)), "ab12");
         assert_eq!(stored_entry(&a("text/plain")), "ab12.v2");

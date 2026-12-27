@@ -83,6 +83,7 @@ mod programs;
 mod prompt;
 mod recordings;
 mod refresh;
+mod result_files;
 mod routine;
 mod run_limit;
 mod runner;
@@ -578,6 +579,10 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .route("/check-tool", post(check_tool))
         .route("/app-guide", get(orbi_app_guide))
         .route("/app/{*path}", axum::routing::any(orbi_app))
+        .route_layer(middleware::from_fn_with_state(
+            app.clone(),
+            result_files::note_mac_use,
+        ))
         .layer(middleware::from_fn_with_state(
             app.clone(),
             only_what_is_here,
@@ -633,6 +638,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
             "/attachments/{id}",
             get(download_attachment).delete(delete_attachment),
         )
+        .route("/attachments/{id}/original", get(attachment_original))
         .route("/bots/{id}/folders", post(start_folder))
         .route(
             "/bots/{id}/folders/{upload}/files",
@@ -1280,6 +1286,11 @@ static WEB_ASSETS: &[(&str, &str, &[u8])] = &[
         "/assets/core/inline-select.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../assets/core/inline-select.js"),
+    ),
+    (
+        "/assets/core/mac-file.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/core/mac-file.js"),
     ),
     (
         "/assets/core/markdown.css",
@@ -3473,7 +3484,11 @@ async fn get_usage(State(app): State<AppState>, Query(uq): Query<UsageQuery>) ->
 
 async fn list_attachments(State(app): State<AppState>, Path(id): Path<String>) -> Res {
     need_bot(&app, &id)?;
-    Ok(Json(json!(app.db.attachments(&id))))
+    // One original on the Mac is one row: the newest card stands for it (ADR 43).
+    let mut originals = std::collections::HashSet::new();
+    let mut files = app.db.attachments(&id);
+    files.retain(|f| !f.only_on_mac || originals.insert(f.mac_path.clone()));
+    Ok(Json(json!(files)))
 }
 
 #[derive(serde::Deserialize)]
@@ -3645,6 +3660,12 @@ async fn download_attachment(
             "A folder cannot be downloaded",
         ));
     }
+    if a.only_on_mac {
+        return Err(ApiError::conflict(
+            "file_only_on_mac",
+            "Diese Datei liegt nur auf deinem Mac. Öffne sie in der OrbitBot-App auf dem Mac.",
+        ));
+    }
     let file_id = attachments::stored_name(&a.id, &a.name);
     let (reader, bot_id) = (app.clone(), a.bot_id.clone());
     let bytes = tokio::task::spawn_blocking(move || reader.read_attachment(&bot_id, &file_id))
@@ -3690,6 +3711,13 @@ async fn download_attachment(
         response.headers_mut().insert(header::CONTENT_RANGE, value);
     }
     Ok(response)
+}
+
+/// Where the original of a card lies on the Mac (ADR 43).
+async fn attachment_original(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+    result_files::original(&app, &id)
+        .map(Json)
+        .ok_or_else(|| not_found("Original"))
 }
 
 async fn delete_attachment(State(app): State<AppState>, Path(id): Path<String>) -> Res {
@@ -6529,6 +6557,12 @@ async fn say_text(app: AppState, me: String, v: Value) -> Res {
             "Nicht gesendet: Eine Frage geht nur als Karte. Kannst du es selbst entscheiden, nachsehen oder erledigen, dann tu es jetzt, statt zu fragen. Sonst schick den Text ohne die Frage und stell sie mit `botctl question`. Ist es gar keine Frage an den Nutzer, schick denselben Text noch einmal.",
         ));
     }
+    // The files the text names go with it (ADR 43), so no card jumps in later.
+    let files = if app.serves_another(&me) {
+        files
+    } else {
+        result_files::before_post(&app, &me, &text, files).await
+    };
     // The say gate (ADR 23): cap, `--final`, narration, shape. Not gated: the old path.
     let is_final = v["final"].as_bool() == Some(true);
     if app.text_after_pay_card(&me, &text, &files) {
@@ -7231,7 +7265,8 @@ async fn orbi_app(
     };
     // A file belongs to the Orbi whose chat it is in.
     let owner = match pattern {
-        "/attachments/{id}" => path
+        "/attachments/{id}" | "/attachments/{id}/original" => path
+            .trim_end_matches("/original")
             .rsplit('/')
             .next()
             .and_then(|id| app.db.attachment(id))
@@ -11539,6 +11574,8 @@ mod tests {
             size: 1,
             files: None,
             created_at: 0,
+            mac_path: None,
+            only_on_mac: false,
         };
         let both = posted(std::slice::from_ref(&image), 1, false);
         let message = both["message"].as_str().unwrap();

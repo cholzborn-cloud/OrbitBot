@@ -2852,6 +2852,8 @@ impl App {
                 }
                 self.push_group_of(&msg);
             }
+            // Files the messages of this turn only name become cards (ADR 43).
+            crate::result_files::spawn_after_turn(&self, &bot_id, before, started_at, &msg);
             // A late answer posted into its group may name members: the round looks again.
             if msg.role == "reply"
                 && serving.is_none()
@@ -4522,6 +4524,20 @@ impl App {
                 && last_text.as_ref().is_some_and(|text| {
                     self.closing_is_news(&id, msg, group.as_deref(), request_id, text)
                 });
+            // The files the closing text names are there with it (ADR 43).
+            // Only for a text that will be posted (the arm below): a discarded one makes no file.
+            let posts_closing = closing_news
+                || user_turn
+                    && (!shown
+                        || (!card
+                            && (self.request_lacks_result(&id, request_id, group.as_deref())
+                                || !gave_final)));
+            let closing_files = match &last_text {
+                Some(text) if posts_closing && serving.is_none() && errors.is_empty() => {
+                    crate::result_files::before_post(self, &id, text, Vec::new()).await
+                }
+                _ => Vec::new(),
+            };
             let outcome = match *abort_rx.borrow() {
                 Some("shutdown") => "vom Neustart unterbrochen",
                 Some("stopped") => "gestoppt",
@@ -4586,7 +4602,14 @@ impl App {
                         && let Some(t) = &last_text
                         && !crate::group::silence_for_the_user(msg, t)
                     {
-                        self.post_closing(&id, group.as_deref(), request_id, t, msg);
+                        self.post_closing(
+                            &id,
+                            group.as_deref(),
+                            request_id,
+                            t,
+                            msg,
+                            &closing_files,
+                        );
                     }
                     let english = self.language() == "Englisch";
                     let (mut line, fix) = if auth_failed && self.has_own_key(&bot.harness) {
@@ -4655,7 +4678,14 @@ impl App {
                         .filter(|t| !(shown && self.only_says_it_is_handed_on(&id, t)))
                         .or_else(|| self.owed_text(msg).filter(|_| !shown))
                     {
-                        self.post_closing(&id, group.as_deref(), request_id, &t, msg);
+                        self.post_closing(
+                            &id,
+                            group.as_deref(),
+                            request_id,
+                            &t,
+                            msg,
+                            &closing_files,
+                        );
                     }
                 }
                 // The second try for an answer of a turn that goes on: its closing text is it.
@@ -4669,7 +4699,14 @@ impl App {
                 }
                 _ if closing_news => {
                     if let Some(t) = &last_text {
-                        self.post_closing(&id, group.as_deref(), request_id, t, msg);
+                        self.post_closing(
+                            &id,
+                            group.as_deref(),
+                            request_id,
+                            t,
+                            msg,
+                            &closing_files,
+                        );
                     }
                 }
                 _ => {}
@@ -5707,6 +5744,17 @@ impl App {
     /// delegation ([agent]), else the direct chat.
     /// `botctl say` with files: they always reach the chat the run belongs to (also in an
     /// `[agent]` turn, so the user sees what was made); the text counts as usual.
+    /// When the order of the running turn began: the message it goes back to.
+    pub(crate) fn order_start(&self, bot_id: &str) -> Option<i64> {
+        let turn = self.db.message(self.with_run(bot_id, |r| r.turn))?;
+        Some(self.root_of(&turn).created_at)
+    }
+
+    /// Whether the running turn works for another Orbi (its text is the answer to it).
+    pub(crate) fn serves_another(&self, bot_id: &str) -> bool {
+        self.with_run(bot_id, |r| r.serving).is_some()
+    }
+
     pub fn say_from_run_with(
         self: &Arc<Self>,
         bot_id: &str,
@@ -8701,6 +8749,8 @@ mod tests {
             size: 4,
             files: None,
             created_at: 0,
+            mac_path: None,
+            only_on_mac: false,
         };
         let (kept, gone) = (file("kept"), file("gone"));
         let dir = app.attachment_dir(&bot.id);

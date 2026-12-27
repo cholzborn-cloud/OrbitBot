@@ -8,6 +8,7 @@ export { onServerEvent, selectChat };
 import { $, $$, setBusy, closeButton, esc, confirmDialog, modal, germanError, closePops, loadingRing } from './core/ui.js';
 import { closeMenuAt, createContextMenu, openContextMenu } from './core/context-menu.js';
 import { extensionOf, fileSizeLabel, fileThumbnailHtml, forgetThumbnails, observeFileThumbnails, openFilePreview, previewKind } from './core/file-preview.js';
+import { openOnMac } from './core/mac-file.js';
 import { segmentHtml, hydrateSegment } from './core/segment.js';
 import { switchHtml } from './core/cell-switch.js';
 import { createCheckboxButtonGroup } from './core/checkbox-button-group.js';
@@ -678,7 +679,9 @@ function buildPanel() {
   const files = $('#orbFiles');
   const fileOf = id => filePanel?.files?.find(file => String(file.id) === id);
   const openFile = id => {
-    const list = filePanel.visible.filter(file => file.mediaType !== 'inode/directory');
+    // The original of a file that lies on the user's Mac opens there (ADR 43).
+    if (openOnMac(filePanel.visible.find(file => String(file.id) === id), nativeFiles() || { toast })) return;
+    const list = filePanel.visible.filter(file => file.mediaType !== 'inode/directory' && !file.onlyOnMac);
     openFilePreview({ files: list, index: list.findIndex(file => String(file.id) === id), native: nativeFiles() });
   };
   const rowMenu = createContextMenu({
@@ -880,7 +883,7 @@ function renderFiles() {
   if ($('#orbFileCount').textContent !== count) $('#orbFileCount').textContent = count;
   if (active?.isConnected) active.focus({ preventScroll: true });
   filePanel.stop?.();
-  filePanel.stop = observeFileThumbnails(root, visible, { native: nativeFiles() });
+  filePanel.stop = observeFileThumbnails(root, visible.filter(file => !file.onlyOnMac), { native: nativeFiles() });
 }
 
 function fileRow(file) {
@@ -922,7 +925,9 @@ async function loadFiles(id) {
 }
 
 async function deleteAttachment(id) {
-  const yes = await question({ title: t('Datei löschen?', 'Delete file?'), text: t('Die Datei wird gelöscht. Nachrichten, in denen du sie schon verschickt hast, bleiben, wie sie sind.', 'The file will be deleted. Messages where you already sent it stay as they are.'), confirm: t('Löschen', 'Delete') });
+  // A card of a file on the Mac is only a pointer: the file itself is never touched.
+  const onlyOnMac = filePanel?.files?.find(file => String(file.id) === String(id))?.onlyOnMac;
+  const yes = await question({ title: t('Datei löschen?', 'Delete file?'), text: onlyOnMac ? t('Nur der Eintrag wird entfernt. Die Datei bleibt auf deinem Mac.', 'Only the entry is removed. The file stays on your Mac.') : t('Die Datei wird gelöscht. Nachrichten, in denen du sie schon verschickt hast, bleiben, wie sie sind.', 'The file will be deleted. Messages where you already sent it stay as they are.'), confirm: t('Löschen', 'Delete') });
   if (!yes) return;
   // The confirmed row disappears: focus moves to the next file (or the one before, or the search).
   const ids = [...document.querySelectorAll('#orbFiles .oo-file')].map(row => row.dataset.fileId);

@@ -315,6 +315,16 @@ pub fn reason(error: &str, english: bool) -> String {
             "This app is not in the list for the file"
         }
         "Die Datei konnte nicht geöffnet werden" => "The file could not be opened",
+        GONE => "The file is no longer where the Orbi put it",
+        "An diesem Ort öffnet OrbitBot keine Dateien" => {
+            "OrbitBot does not open files in this place"
+        }
+        "Das ist nur eine Verknüpfung, OrbitBot öffnet sie nicht" => {
+            "This is only a link, OrbitBot does not open it"
+        }
+        _ if error.starts_with("OrbitBot darf diesen Ordner nicht lesen") => {
+            "OrbitBot may not read this folder. Allow it in System Settings under “Privacy & Security”"
+        }
         _ if error.starts_with("Der Ordner für die Datei fehlt: ") => {
             "The folder for the file is missing"
         }
@@ -680,6 +690,76 @@ function run(argv) {
   return JSON.stringify(out);
 }"#;
 
+/// Kinds an original on the Mac is opened as (ADR 43). Originals get no quarantine mark, so the old
+/// macro formats and OpenDocument files are only shown in Finder.
+const OPEN_IN_PLACE_NOT: [&str; 6] = ["doc", "xls", "ppt", "odt", "ods", "odp"];
+
+pub fn opens_in_place(name: &str) -> bool {
+    !blocked(name) && !extension_in(name, &OPEN_IN_PLACE_NOT)
+}
+
+const GONE: &str = "Die Datei liegt nicht mehr dort, wo der Orbi sie abgelegt hat";
+
+/// Where the server says the original of a card lies (`GET /api/attachments/{id}/original`).
+pub fn original(port: u16, id: &str, login: Option<&str>) -> Result<String, String> {
+    if !valid_id(id) {
+        return Err("Ungültige Datei-ID".into());
+    }
+    let answer = get_json(port, &format!("/api/attachments/{id}/original"), login)?;
+    answer["path"]
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| "Die Antwort des Servers ist nicht lesbar".into())
+}
+
+/// The app's own check of an original, whatever the server said: inside the home folder, not in a
+/// hidden folder or in `Library` (the cloud folders excepted), no link anywhere on the way and a
+/// regular file. Nothing is followed.
+pub fn check_original(path: &str, home: &Path) -> Result<PathBuf, String> {
+    const ELSEWHERE: &str = "An diesem Ort öffnet OrbitBot keine Dateien";
+    let file = Path::new(path);
+    let inside = file.strip_prefix(home).map_err(|_| ELSEWHERE.to_string())?;
+    let parts: Vec<&str> = inside
+        .components()
+        .map(|part| match part {
+            std::path::Component::Normal(name) => name.to_str().ok_or(ELSEWHERE),
+            _ => Err(ELSEWHERE),
+        })
+        .collect::<Result<_, _>>()?;
+    let cloud = parts.len() > 1 && matches!(parts[1], "Mobile Documents" | "CloudStorage");
+    if parts.is_empty()
+        || parts.iter().any(|part| part.starts_with('.'))
+        || parts
+            .iter()
+            .enumerate()
+            .any(|(at, part)| part.eq_ignore_ascii_case("Library") && !(at == 0 && cloud))
+    {
+        return Err(ELSEWHERE.into());
+    }
+    let mut walked = home.to_path_buf();
+    let mut last = None;
+    for part in &parts {
+        walked.push(part);
+        let meta = fs::symlink_metadata(&walked).map_err(|error| {
+            match error.kind() {
+                std::io::ErrorKind::PermissionDenied => {
+                    "OrbitBot darf diesen Ordner nicht lesen. Erlaube es in den Systemeinstellungen unter „Datenschutz & Sicherheit“"
+                }
+                _ => GONE,
+            }
+            .to_string()
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err("Das ist nur eine Verknüpfung, OrbitBot öffnet sie nicht".into());
+        }
+        last = Some(meta);
+    }
+    if !last.is_some_and(|meta| meta.is_file()) {
+        return Err(GONE.into());
+    }
+    Ok(walked)
+}
+
 /// The link schemes of the map apps the place card knows (`LINKS` in `core/map-apps.js`), Apple Maps first.
 pub const MAP_SCHEMES: &[&str] = &[
     "maps",
@@ -952,6 +1032,59 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::thread;
+
+    #[test]
+    fn an_original_is_opened_only_as_a_plain_document_inside_the_home() {
+        let home = std::env::temp_dir().join(format!("ob-original-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let docs = home.join("Documents/Aktuell /26:27");
+        fs::create_dir_all(&docs).unwrap();
+        let home = fs::canonicalize(&home).unwrap();
+        let docs = home.join("Documents/Aktuell /26:27");
+        let file = docs.join("Plan (1).pptx");
+        fs::write(&file, "x").unwrap();
+        let ok = |path: &Path| check_original(path.to_str().unwrap(), &home);
+        assert_eq!(ok(&file).unwrap(), file);
+        std::os::unix::fs::symlink(&file, docs.join("link.pptx")).unwrap();
+        std::os::unix::fs::symlink(&docs, home.join("Kurz")).unwrap();
+        fs::create_dir_all(home.join(".ssh")).unwrap();
+        fs::write(home.join(".ssh/a.pdf"), "x").unwrap();
+        fs::create_dir_all(home.join("Library/x")).unwrap();
+        fs::write(home.join("Library/x/a.pdf"), "x").unwrap();
+        let cloud = home.join("Library/Mobile Documents");
+        fs::create_dir_all(&cloud).unwrap();
+        fs::write(cloud.join("a.pdf"), "x").unwrap();
+        assert!(ok(&cloud.join("a.pdf")).is_ok());
+        for bad in [
+            docs.join("link.pptx"),
+            home.join("Kurz/Plan (1).pptx"),
+            home.join(".ssh/a.pdf"),
+            home.join("Library/x/a.pdf"),
+            docs.join("fehlt.pdf"),
+            docs.clone(),
+            docs.join("../26:27/Plan (1).pptx"),
+            PathBuf::from("/etc/hosts"),
+        ] {
+            assert!(ok(&bad).is_err(), "{}", bad.display());
+        }
+        // A file swapped for a link after the card was made is refused.
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh/a.pdf"), &file).unwrap();
+        assert!(ok(&file).is_err());
+        for name in [
+            "a.command",
+            "a.app",
+            "a.sh",
+            "a.doc",
+            "a.xls",
+            "a.html",
+            "a.docm",
+        ] {
+            assert!(!opens_in_place(name), "{name}");
+        }
+        assert!(opens_in_place("a.pptx") && opens_in_place("Film.MP4"));
+        let _ = fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn only_server_made_ids_pass() {

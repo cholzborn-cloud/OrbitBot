@@ -21,6 +21,7 @@ const COMMANDS: &[&str] = &[
     "file_open_with_apps",
     "file_open_with",
     "file_thumbnail",
+    "file_original",
     "map_apps",
     "mac_apps",
     "mac_app_connect",

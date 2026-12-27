@@ -1557,6 +1557,7 @@ impl App {
         request: Option<i64>,
         text: &str,
         turn: &Message,
+        files: &[Attachment],
     ) {
         let text = &self.without_the_word(turn, text);
         // "No response requested." and the like are the harness talking, never a bubble.
@@ -1595,14 +1596,14 @@ impl App {
                         return;
                     }
                 }
-                self.post_request_bubble(bot_id, request, &text, &[], kind);
+                self.post_request_bubble(bot_id, request, &text, files, kind);
             }
             None => {
                 let text = self.vault.mask(text.trim());
                 // After an announcement of the same turn it is the result: a final like any other.
                 match self.request_of_group_turn(turn) {
                     Some((group, _)) if self.group_lacks_result(turn, &text) => {
-                        self.post_group(bot_id, &group, &text, &[], Some("final"), Some(turn));
+                        self.post_group(bot_id, &group, &text, files, Some("final"), Some(turn));
                     }
                     _ => self.post_in_turn(bot_id, group, &text, Some(turn)),
                 }
