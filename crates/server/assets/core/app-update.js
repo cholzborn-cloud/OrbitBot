@@ -137,10 +137,13 @@ function handOver(element, before, after) {
   for (const part of after) part.animate([{ opacity: 0, translate: '0 4px' }, { opacity: 1, translate: '0 0' }], { duration: ms(150), delay: ms(80), easing: curve('orbit-ease-out'), fill: 'backwards' });
 }
 
+/** Only the button of a ready version is blue: from the grey ring the pill grows white, and goes back the same way. */
+const blueButton = element => element.dataset.state === 'ready';
+
 function grow(element, from) {
-  const options = { duration: ms(420), easing: curve('orbit-ease-out') };
+  const options = { duration: ms(320), easing: curve('orbit-ease-out') };
   element.animate(clips(element, from), options);
-  element.querySelector('.up-blue').animate({ opacity: [1, 0] }, { ...options, easing: 'ease-out' });
+  if (blueButton(element)) element.querySelector('.up-blue').animate({ opacity: [1, 0] }, { ...options, easing: 'ease-out' });
   for (const part of parts(element)) part.animate({ opacity: [0, 1] }, { duration: ms(200), delay: ms(140), easing: 'ease-out', fill: 'backwards' });
 }
 
@@ -154,7 +157,7 @@ function shrink(layer) {
   if (!from) return layer.animate({ opacity: [1, 0] }, { duration: ms(160), fill: 'forwards' }).finished;
   const options = { duration: ms(260), easing: curve('orbit-ease-out'), fill: 'forwards' };
   for (const part of parts(element)) part.animate({ opacity: [1, 0] }, { ...options, duration: ms(100) });
-  element.querySelector('.up-blue').animate({ opacity: [0, 1] }, options);
+  if (blueButton(element)) element.querySelector('.up-blue').animate({ opacity: [0, 1] }, options);
   return element.animate(clips(element, from).reverse(), options).finished;
 }
 

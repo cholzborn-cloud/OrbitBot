@@ -152,3 +152,92 @@ test('status redraws while a new message glides do not stall it, and a decided c
   expect(Math.abs(await gliding(page))).toBeLessThan(2);
   await expect.poll(() => atEnd(page)).toBeLessThan(2);
 });
+
+const live = page => page.locator('#chatColumn .chat-live');
+const working = (status = 'Denkt nach', on = true) => ({ type: 'status', botId: bot.id, working: on, status });
+const final = (text, more) => { const event = message('bot', text); Object.assign(event.message, { msgKind: 'final', ...more }); return event; };
+async function thinking(page) {
+  await send(page, message('user', 'Frage?'));
+  await send(page, working());
+  await expect(live(page)).toBeVisible();
+  await page.waitForTimeout(600);
+}
+
+for (const gap of [0, 16, 150, 600]) test(`the answer takes the place of the live line, the run ends ${gap} ms later: nothing falls or jumps`, async ({ page, request }) => {
+  await open(page, request);
+  await thinking(page);
+  const { tops } = await watch(page, [{ after: 0, event: final('Hier ist die Antwort.') }, { after: gap, event: working('', false) }], gap + 600);
+  const steps = smooth(tops);
+  expect(-Math.min(...steps)).toBeLessThan(20);
+  await expect(live(page)).toHaveCount(0);
+});
+
+test('after the answer the line returns only for a new step, and it comes gliding', async ({ page, request }) => {
+  await open(page, request);
+  await thinking(page);
+  await send(page, final('Schon fertig.'));
+  await send(page, working());
+  await page.waitForTimeout(400);
+  await expect(live(page)).toHaveCount(0);
+  const { tops } = await watch(page, [{ after: 0, event: working('Speichert eine Datei') }]);
+  expect(-Math.min(...smooth(tops))).toBeLessThan(40);
+  expect(tops[0] - tops.at(-1)).toBeGreaterThan(20);
+  await expect(live(page)).toContainText('Speichert eine Datei');
+  await send(page, message('user', 'Noch was.'));
+  await expect(live(page)).toHaveCount(1);
+});
+
+test('an interim that turns into the answer lets the line go without a jump', async ({ page, request }) => {
+  await open(page, request);
+  await thinking(page);
+  const interim = message('bot', 'Ich sehe nach.');
+  interim.message.msgKind = 'interim';
+  await send(page, interim);
+  await page.waitForTimeout(600);
+  await expect(live(page)).toBeVisible();
+  const { tops } = await watch(page, [{ after: 0, event: { type: 'message', message: { ...interim.message, msgKind: 'final' } } }]);
+  expect(Math.max(...tops.slice(1).map((top, i) => Math.abs(top - tops[i])))).toBeLessThan(40);
+  await expect(live(page)).toHaveCount(0);
+  await expect.poll(() => atEnd(page)).toBeLessThan(2);
+});
+
+test('a message that grows while it still glides in carries on, without a jump, and ends at the end', async ({ page, request }) => {
+  await open(page, request);
+  const first = message('bot', 'Anfang.');
+  const grown = i => ({ ...first, message: { ...first.message, text: `Anfang.${' Und noch ein Satz, der die Zeile länger macht.'.repeat(i)}` } });
+  const { tops } = await watch(page, [{ after: 0, event: first }, ...[1, 2, 3, 4, 5, 6].map(i => ({ after: 20 + 30 * i, event: grown(i) }))], 1100);
+  smooth(tops);
+  expect(tops[0] - tops.at(-1)).toBeGreaterThan(20);
+  await expect.poll(() => atEnd(page)).toBeLessThan(2);
+  await expect(page.locator('#chatColumn')).not.toHaveClass(/is-carried/);
+});
+
+test('the first status that names its turn brings no line back under the answer', async ({ page, request }) => {
+  await open(page, request);
+  await thinking(page);
+  await send(page, final('Fertig.'));
+  await send(page, { ...working(), turn: 7 });
+  await page.waitForTimeout(400);
+  await expect(live(page)).toHaveCount(0);
+  await send(page, { ...working(), turn: 8 });
+  await expect(live(page)).toHaveCount(1);
+});
+
+test('in a group only the Orbi that answered leaves the live line', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  bot = await (await request.post('/api/bots', { data: { name: 'Gruppa', harness: 'claude' } })).json();
+  other = await (await request.post('/api/bots', { data: { name: 'Gruppb', harness: 'claude' } })).json();
+  const group = await (await request.post('/api/groups', { data: { name: 'Gleitgruppe', members: [bot.id, other.id] } })).json();
+  try {
+    await page.addInitScript(() => { window.EventSource = class { constructor() { window.__stream = this; } close() {} }; });
+    await page.route(new RegExp(`/api/groups/${group.id}/messages(\\?.*)?$`), route => route.fulfill({ json: [{ id: 1, groupId: group.id, sender: null, text: 'Los.', replyTo: null, reactions: [], attachments: [], createdAt: Date.now() }] }));
+    await page.goto(`/#group=${group.id}`);
+    await expect(page.locator('#chatColumn')).toContainText('Los.');
+    for (const { id } of [bot, other]) await send(page, { type: 'status', botId: id, working: true, status: 'Denkt nach', groupId: group.id });
+    const figures = page.locator('#chatColumn .chat-live-group .chat-live-figures > *');
+    await expect(figures).toHaveCount(2);
+    await send(page, { type: 'groupMessage', message: { id: 2, groupId: group.id, sender: bot.id, text: 'Meine Antwort.', msgKind: 'final', replyTo: null, reactions: [], attachments: [], createdAt: Date.now() } });
+    await expect(page.locator('#chatColumn')).toContainText('Meine Antwort.');
+    await expect(figures).toHaveCount(1);
+  } finally { await request.delete(`/api/groups/${group.id}`); }
+});

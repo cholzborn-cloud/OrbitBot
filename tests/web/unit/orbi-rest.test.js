@@ -4,7 +4,7 @@ import orbiCoreSource from '../../../crates/server/assets/orbicore.js?raw';
 const script = document.createElement('script');
 script.textContent = `${orbiCoreSource};window.OrbiCore = OrbiCore;`;
 document.head.append(script);
-const { liven, mount, setState } = await import('../../../crates/server/assets/core/orbi.js');
+const { holdJoy, liven, mount, setState } = await import('../../../crates/server/assets/core/orbi.js');
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 /** How often the picture of a figure is replaced within `ms`. */
@@ -167,4 +167,69 @@ test('a hop interrupted by going back to normal comes down to the ground', async
   await wait(2500);
   expect(Math.abs(element._orbi.pose.y)).toBeLessThan(.01);
   expect(await redraws(element, 500)).toBe(0);
+});
+
+/** Samples `read` every few milliseconds for `ms`. */
+async function watch(read, ms) {
+  const seen = [];
+  for (const end = performance.now() + ms; performance.now() < end;) { await wait(15); seen.push(read()); }
+  return seen;
+}
+
+test('the hop crouches clearly, goes high, and waits while its row is still on the way', async () => {
+  const element = add('');
+  const figure = mount(element);
+  setState(figure, 'done');
+  holdJoy(figure, .4);
+  expect((await watch(() => figure.pose.y, 350)).every(y => y === 0)).toBe(true);
+  const poses = await watch(() => ({ ...figure.pose }), 900);
+  expect(Math.min(...poses.map(pose => pose.y))).toBeLessThan(-10);
+  expect(Math.min(...poses.map(pose => pose.sy))).toBeLessThan(.9);
+}, 20000);
+
+test('a hop that has begun is not set back', async () => {
+  const figure = mount(add(''));
+  setState(figure, 'done');
+  await wait(300);
+  const before = figure.pose.y;
+  holdJoy(figure, .4);
+  await wait(60);
+  expect(before).toBeLessThan(-1);
+  expect(figure.pose.y).not.toBe(0);
+}, 20000);
+
+test('the open Orbi blinks more often than the rest, every fifth time twice', async () => {
+  const open = add('data-state="blick"'), other = add('');
+  const figure = mount(open);
+  mount(other);
+  document.hasFocus.mockReturnValue(true);
+  vi.spyOn(Math, 'random').mockReturnValue(0); // every 4 s, and always within its 40 %
+  const kinds = [];
+  for (const end = performance.now() + 30000; kinds.length < 5 && performance.now() < end; await wait(20)) {
+    expect(other._orbi.act).toBeFalsy();
+    if (figure.act && kinds.at(-1) !== figure.act) kinds.push(figure.act);
+  }
+  expect(kinds.map(act => act.kind).sort()).toEqual(['blink', 'blink', 'blink', 'blink', 'double']); // wherever the count stands
+}, 40000);
+
+test('set down, it squashes, looks at the person and is still again', async () => {
+  const element = add('');
+  const figure = mount(element), rest = picture(element);
+  setState(figure, 'normal');
+  liven(figure, 'drop', .1);
+  const poses = await watch(() => ({ ...figure.pose }), 700);
+  expect(Math.min(...poses.map(pose => pose.sy))).toBeLessThan(.95);
+  expect(Math.max(...poses.map(pose => pose.face || 0))).toBe(1);
+  await wait(1200);
+  expect(picture(element)).toBe(rest);
+  expect(await redraws(element, 300)).toBe(0);
+});
+
+test('a yes blinks also while it works, once', async () => {
+  const element = add('');
+  const figure = mount(element);
+  setState(figure, 'working');
+  liven(figure, 'yes');
+  expect((await watch(() => figure.pose.blink, 250)).some(blink => blink > .8)).toBe(true);
+  expect(figure.act).toBeNull();
 });
