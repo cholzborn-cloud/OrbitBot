@@ -125,7 +125,7 @@ test('⌘K opens the search at once, a click lets it come in', async ({ page }) 
   await expect(page.locator('#globalSearchInput')).toBeVisible();
   expect(await entering()).toBeLessThanOrEqual(1);
   await page.keyboard.press('Escape');
-  await expect(page.locator('#globalSearch')).not.toHaveClass(/\bopen\b/);
+  await expect(page.locator('#globalSearch.open')).toHaveCount(0);
   await page.locator('#openSearch').click();
   expect(await entering()).toBeGreaterThan(1000);
 });

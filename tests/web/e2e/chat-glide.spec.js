@@ -85,7 +85,7 @@ test('a reader further up is not moved by a pixel, and scrolling ends a glide', 
   await page.waitForTimeout(600);
   await page.evaluate(() => document.documentElement.style.setProperty('--orbit-tempo', '8'));
   await send(page, message('user', 'Langsam.'));
-  expect(await page.locator('#chatColumn').evaluate(el => el.getAnimations().length)).toBe(1);
+  await expect.poll(() => page.locator('#chatColumn').evaluate(el => el.getAnimations().length)).toBe(1); // it starts with the next frame
   await page.mouse.wheel(0, -400);
   await expect.poll(() => page.locator('#chatColumn').evaluate(el => el.getAnimations().length)).toBe(0);
   await expect(page.locator('#chatColumn')).not.toHaveClass(/is-carried/);
