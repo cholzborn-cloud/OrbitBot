@@ -111,3 +111,44 @@ test('a chat switch takes no glide along, and reduced motion has none', async ({
   expect(await page.locator('#chatColumn').evaluate(el => el.getAnimations({ subtree: true }).filter(a => a.playState === 'running' && a.effect.getComputedTiming().duration > 1).length)).toBe(0);
   await expect.poll(() => atEnd(page)).toBeLessThan(2);
 });
+
+const gliding = page => page.locator('#chatColumn').evaluate(el => parseFloat(getComputedStyle(el).translate.split(' ')[1]) || 0);
+
+test('a message that keeps growing is followed to its end, without holding the column', async ({ page, request }) => {
+  await open(page, request);
+  const first = message('bot', 'Anfang.');
+  await send(page, first);
+  await page.waitForTimeout(600);
+  // The same message again and again, longer each time.
+  const trace = await page.evaluate(async base => {
+    const column = document.querySelector('#chatColumn'), feed = document.querySelector('#chatFeed'), offsets = [];
+    for (let i = 1; i <= 40; i += 1) {
+      window.__stream.onmessage({ data: JSON.stringify({ type: 'message', message: { ...base, text: `Anfang.${' Und noch ein Satz, der die Zeile länger macht.'.repeat(i)}` } }) });
+      await new Promise(done => setTimeout(done, 25));
+      offsets.push(Math.abs(parseFloat(getComputedStyle(column).translate.split(' ')[1]) || 0));
+    }
+    await new Promise(done => setTimeout(done, 400));
+    return { most: Math.max(...offsets), end: getComputedStyle(column).translate, gap: feed.scrollHeight - feed.scrollTop - feed.clientHeight };
+  }, first.message);
+  console.log('growing: most offset', Math.round(trace.most));
+  expect(trace.most).toBeLessThan(2);
+  expect(trace.end).toBe('none');
+  expect(trace.gap).toBeLessThan(2);
+});
+
+test('status redraws while a new message glides do not stall it, and a decided card does not glide', async ({ page, request }) => {
+  await open(page, request);
+  const card = { kind: 'approval', approvalId: 601, reason: 'veroeffentlichen', label: 'Veröffentlichen', alwaysAllow: false, status: 'pending', origin: 'user', expiresAt: null, detail: null, why: null, text: 'Die Seite veröffentlichen' };
+  const asked = { type: 'message', message: { ...message('bot', '').message, card } };
+  await send(page, asked);
+  await page.waitForTimeout(700);
+  await send(page, { type: 'message', message: { ...asked.message, card: { ...card, status: 'allowed' } } });
+  expect(await gliding(page)).toBe(0);
+  await page.waitForTimeout(600);
+  await expect.poll(() => atEnd(page)).toBeLessThan(2);
+
+  await send(page, message('user', 'Los.'));
+  for (let i = 0; i < 16; i += 1) { await send(page, { type: 'status', botId: bot.id, working: true, status: `Schritt ${i}` }); await page.waitForTimeout(25); }
+  expect(Math.abs(await gliding(page))).toBeLessThan(2);
+  await expect.poll(() => atEnd(page)).toBeLessThan(2);
+});

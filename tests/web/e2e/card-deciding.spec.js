@@ -116,3 +116,23 @@ test('the open Orbi in the header is glad too, and a stop says so to the sidebar
     await expect.poll(() => page.evaluate(() => window.__stops)).toEqual([{ botId: bot.id, failed: false }, { botId: bot.id, failed: true }]);
   } finally { await request.delete(`/api/bots/${bot.id}`); }
 });
+
+test('reduced motion: a decided card and a flipped switch are there at once', async ({ page, request }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const { bot, message, send, box } = await open(page, request, 'Ruhka', { ...base, approvalId: 505 });
+  const running = () => page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running' && a.effect.getComputedTiming().duration > 1 && a.effect.getComputedTiming().iterations !== Infinity).length);
+  try {
+    await page.route('**/api/approvals/*', route => route.fulfill({ json: {} }));
+    await box.locator('[data-approval="allow"]').click();
+    expect(await running()).toBe(0);
+    await send({ type: 'message', message: { ...message, card: { ...message.card, status: 'allowed' } } });
+    await expect(box.locator('.chat-result')).toBeVisible();
+    expect(await running()).toBe(0);
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: {}, cancelable: true })));
+    const flip = page.locator('.switch:visible').first();
+    await expect(flip).toBeVisible();
+    await page.waitForTimeout(500);
+    await flip.click();
+    expect(await running()).toBe(0);
+  } finally { await request.delete(`/api/bots/${bot.id}`); }
+});
