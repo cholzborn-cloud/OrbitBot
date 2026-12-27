@@ -291,6 +291,8 @@ test('a category heading, the vault form, and from one open menu straight to the
   const right = () => heading.click({ button: 'right' });
   await moves(page, 'Kategorie Rechtsklick', right, right);
 
+  // Only an empty vault offers the kinds as rows; other specs may have saved something.
+  await page.route('**/api/secrets', route => (route.request().method() === 'GET' ? route.fulfill({ json: [] }) : route.continue()));
   await settings(page, 'vault');
   await page.locator('[data-vault-new="payment_card"]').click();
   const triggers = page.locator('.modal.open .select__trigger:visible');

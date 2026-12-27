@@ -94,5 +94,10 @@ test('a picked step is the next order @step7', async ({ request, page }) => {
   await open(page);
   await page.locator('.chat-question').getByText('Übungsaufgaben dazu').click();
   await page.locator('.chat-question').getByRole('button', { name: 'Senden' }).click();
-  await expect.poll(async () => (await messages(request)).some(m => m.role === 'user' && m.text.includes('Übungsaufgaben dazu'))).toBe(true);
+  // The card shows the answer itself, so the list has no message of the user for it; the Orbi's turn runs on it.
+  const answered = async () => (await messages(request)).find(m => m.card?.next)?.card;
+  await expect.poll(async () => (await answered())?.picked).toBe(0);
+  const order = (await answered()).answeredBy;
+  expect(order).toBeGreaterThan(0);
+  await expect.poll(async () => (await messages(request)).some(m => m.role === 'bot' && m.id > order)).toBe(true);
 });

@@ -232,7 +232,8 @@ test('onepassword: Verbinden shows the connect card and the form; a missing op i
 });
 
 test('onepassword: Login nutzen asks every time, without Immer erlauben @step7', async ({ request, page }) => {
-  // An "always allow" rule for logins must not waive this card.
+  // An "always allow" rule for logins must not waive this card. In "Auto" a login on its own website goes through, so "ask first".
+  await request.put('/api/settings', { data: { approvalMode: 'ask' } });
   const rule = await (await request.post('/api/approval-rules', { data: { reason: 'geheimnis', mode: 'allow' } })).json();
   const run = runAsOrbi(request, [orbiCall('secrets/browser-login', { name: 'otto.de', url: 'https://www.otto.de/login' }), 'echo END'].join('\n'));
   let approval;
@@ -255,7 +256,8 @@ test('onepassword: Login nutzen asks every time, without Immer erlauben @step7',
   expect(out).toContain('"status":"denied"');
   expect(out).not.toContain('geheim-pass-99');
   expect(JSON.stringify(await messages(request))).not.toContain('geheim-pass-99');
-  // A site that is not the item's website: the card says so plainly, the item name is in the sentence.
+  // A site that is not the item's website asks in "Auto" too: the card says so plainly, the item name is in the sentence.
+  await request.put('/api/settings', { data: { approvalMode: 'auto' } });
   const odd = runAsOrbi(request, [orbiCall('secrets/browser-login', { name: 'otto.de', url: 'https://otto-de.login-check.example/login' }), 'echo END'].join('\n'));
   await expect(async () => {
     approval = (await cards(request, 'approval')).filter(m => m.card.status === 'pending').at(-1);

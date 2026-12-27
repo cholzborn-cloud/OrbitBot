@@ -103,11 +103,11 @@ test('a row opens its menu by keyboard, deleting moves on to the next file', asy
 
 test('head: settings opens the editor, the filter keeps its place, a group has neither tabs nor filter', async ({ page, request }) => {
   await open(page, older);
-  const place = () => page.locator('#tabs').evaluate(element => Math.round(element.getBoundingClientRect().left));
+  const place = () => page.locator('#tabs').evaluate(element => element.getBoundingClientRect().left);
   const before = await place();
   await page.getByRole('tab', { name: 'Aktivität' }).click();
   await expect(page.locator('#orbFileFilter')).toBeHidden();
-  expect(await place()).toBe(before);
+  expect(Math.abs(await place() - before)).toBeLessThan(1);
   await page.locator('#orbisPanelSettings').click();
   await expect(page.locator('#orbiEditor')).toBeVisible();
   await page.keyboard.press('Escape');

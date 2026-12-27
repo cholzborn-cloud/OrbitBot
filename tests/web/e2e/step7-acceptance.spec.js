@@ -564,6 +564,8 @@ test('15 onepassword: connect card and form, the user saves the key, a missing o
   await both(page, 'accept-onepassword-fehler');
   // With `op` (the fixture) the login asks every time, and "Immer erlauben" does not exist for it.
   writeFileSync(fixture, JSON.stringify({ items: [{ title: 'otto.de', vault: 'OrbitBot', urls: ['https://www.otto.de'], username: 'ich@example.org', password: 'geheim-pass-99' }] }));
+  // In "Auto" the login on its own website goes through, so this looks at "ask first".
+  await request.put('/api/settings', { data: { approvalMode: 'ask' } });
   const rule = await (await request.post('/api/approval-rules', { data: { reason: 'geheimnis', mode: 'allow' } })).json();
   try {
     const run = runAsOrbi(request, [orbiCall('secrets/browser-login', { name: 'otto.de', url: 'https://www.otto.de/login' }), 'echo END'].join('\n'));
@@ -576,6 +578,7 @@ test('15 onepassword: connect card and form, the user saves the key, a missing o
     expect(out).toContain('"status":"denied"');
     expect(out).not.toContain('geheim-pass-99');
   } finally {
+    await request.put('/api/settings', { data: { approvalMode: 'auto' } });
     await request.delete(`/api/approval-rules/${rule.id}`);
     await request.delete('/api/onepassword');
     rmSync(fixture, { force: true });

@@ -199,8 +199,9 @@ for (const theme of ['light', 'dark']) {
         expect(order.status).toBe('awaiting_approval');
         expect((await payOrder(request, order)).ok()).toBeTruthy();
         await expect.poll(async () => (await (await request.get(`/api/orders/${order.id}`)).json()).status).toBe('paying');
-        const [handoff] = (await cards(request, c => c.kind === 'handoff' && c.orderId === order.id)).slice(-1);
-        expect(handoff).toBeTruthy();
+        // The order is paying a moment before its card for the user is in the chat.
+        let handoff;
+        await expect.poll(async () => { [handoff] = (await cards(request, c => c.kind === 'handoff' && c.orderId === order.id)).slice(-1); return !!handoff; }).toBe(true);
         await request.post(`/api/bots/${bot.id}/messages`, { data: { text: 'Erledigt', answer: { messageId: handoff.id, option: 0 } } });
         await expect.poll(async () => (await (await request.get('/api/bots')).json()).find(b => b.id === bot.id).working, { timeout: 20000 }).toBeFalsy();
         const done = await runAsOrbi(request, [claim(order.id, { status: 'paid', number: `B-${kind.toUpperCase()}-1`, totalCents: 8900 }), 'echo END'].join('\n'));
