@@ -706,7 +706,15 @@ html[data-motion="reduce"] .loading-bar.indeterminate i { animation: none !impor
 .dialog.wn-pages > .dialog-header { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; min-height: 0; overflow: hidden; clip-path: inset(50%); }
 .wn-pages > .close.wn-x { position: absolute; top: 24px; right: 24px; z-index: 2; width: 32px; height: 32px; background: var(--flaeche-erhoeht); color: var(--text-primaer); box-shadow: var(--schatten-karte-leise); }
 .wn-stage { flex: none; height: min(340px, 46dvh); border-radius: 20px; background: var(--default-soft); overflow: hidden; }
-.wn-track { display: flex; transition: translate calc(360ms * var(--orbit-tempo)) var(--orbit-ease-out); }
+.wn-track { display: flex; transition: translate var(--orbit-dur-leiste) var(--orbit-ease-out); }
+/* Depth: the picture of a page steps back a little and the words move less far than the track. */
+.wn-depth { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; width: 100%; min-width: 0; scale: .94; opacity: .4; transition: scale var(--orbit-dur-leiste) var(--orbit-ease-out), opacity var(--orbit-dur-leiste) var(--orbit-ease-out); }
+.wn-pane.on > .wn-depth { scale: 1; opacity: 1; }
+.wn-words .wn-pane { opacity: 0; translate: 24px 0; transition: opacity var(--orbit-dur-leiste) var(--orbit-ease-out), translate var(--orbit-dur-leiste) var(--orbit-ease-out); }
+.wn-words .wn-pane.past { translate: -24px 0; }
+.wn-words .wn-pane.on { opacity: 1; translate: 0 0; }
+.wn-pages[data-instant] :is(.wn-track, .wn-depth, .wn-words .wn-pane) { transition: none; }
+.wn-pic-say > p { transform-origin: bottom left; }
 .wn-stage .wn-track { height: 100%; }
 .wn-track > .wn-pane { flex: 0 0 100%; min-width: 0; }
 .wn-stage .wn-pane { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; padding: 16px; overflow: hidden; }
@@ -740,8 +748,8 @@ html[data-motion="reduce"] .loading-bar.indeterminate i { animation: none !impor
 .wn-pic-say > .orbi { flex: none; }
 .wn-pic-say > p { margin: 0; max-width: 240px; padding: 14px 18px; border-radius: 22px 22px 22px 6px; background: var(--flaeche-erhoeht); box-shadow: var(--schatten-karte-leise); font: var(--t-text); line-height: 1.45; }
 .wn-pic-icon { color: var(--text-primaer); }
-:root[data-motion="reduce"] .wn-track { transition: none; }
-@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .wn-track { transition: none; } }
+:root[data-motion="reduce"] :is(.wn-track, .wn-depth, .wn-words .wn-pane) { transition: none; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) :is(.wn-track, .wn-depth, .wn-words .wn-pane) { transition: none; } }
 
 /* ---------------------------------------------------------------- the update pill (core/app-update.js): lies over the sidebar's
    foot, grows out of the blue button and fills itself with the download. The layer does not dim. */

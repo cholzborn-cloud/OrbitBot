@@ -197,3 +197,44 @@ test('working Orbis are named before the restart, and "Trotzdem" restarts', asyn
   await dialog.getByRole('button', { name: 'Trotzdem' }).click();
   await expect.poll(() => calls(page)).toContain('app_update_install');
 });
+
+test('the fill only moves forward from loading to restart, and the install does not wait for the motion', async ({ page }) => {
+  await start(page, { state: 'downloading', version: '0.5.99', percent: 45 });
+  await page.locator('#sbUpdate').click();
+  const fill = page.locator('.update-pill .up-fill');
+  const share = () => fill.evaluate(element => Number(element.style.getPropertyValue('--share')));
+  expect(await share()).toBeCloseTo(.45);
+  await page.evaluate(() => { window.update = { state: 'preparing', version: '0.5.99' }; });
+  await expect(page.locator('.update-pill')).toHaveAttribute('data-state', 'preparing', { timeout: 5000 });
+  expect(await share()).toBe(1);
+  await expect(fill).not.toHaveClass(/indeterminate|gone|jump/);
+  await expect(fill).not.toHaveAttribute('aria-valuenow'); // full to the eye only: nothing claims 100 %
+  await page.evaluate(status => { window.update = status; }, ready);
+  await expect(page.locator('.update-pill')).toHaveAttribute('data-state', 'ready', { timeout: 5000 });
+  expect(await share()).toBe(1);
+  await expect(fill).toHaveClass(/gone/);
+  const after = await page.locator('.update-pill').getByRole('button', { name: 'Aktualisieren' }).evaluate(button => {
+    const before = window.calls.length;
+    button.click();
+    return window.calls.slice(before).map(([command]) => command);
+  });
+  expect(after).toContain('app_update_install'); // in the same task as the click
+  await expect(page.locator('.update-pill .up-blue')).toHaveCSS('opacity', '1');
+});
+
+test('“What is new” plays once per page, the arrow keys turn at once, and hurried clicks end on the right page', async ({ page }) => {
+  await start(page, null);
+  await page.evaluate(async () => { (await import('/assets/core/whats-new.js')).openWhatsNew(); });
+  const window_ = page.getByRole('dialog', { name: /^Neu in OrbitBot/ });
+  await expect(window_).toBeVisible();
+  await motionDone(page);
+  const next = window_.locator('.wn-next');
+  for (let i = 0; i < 3; i += 1) await next.click();
+  await expect(window_.locator('.wn-dots button').nth(3)).toHaveAttribute('aria-current', 'step');
+  await expect(next).toBeFocused();
+  await expect(window_.locator('.wn-words .wn-pane.past')).toHaveCount(3);
+  await motionDone(page);
+  await page.keyboard.press('ArrowRight');
+  expect(await page.evaluate(() => document.getAnimations().filter(animation => animation.effect.getComputedTiming().duration > 0 && animation.effect.target?.closest('.wn-stage, .wn-words')).length)).toBe(0);
+  await expect(window_.locator('.wn-dots button').nth(4)).toHaveAttribute('aria-current', 'step');
+});

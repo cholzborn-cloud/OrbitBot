@@ -5,9 +5,9 @@
 // 'message') or a name from core/icons.js; without it the person's main Orbi stands there.
 // share/release/update-json.py leaves it out of update.json.
 import { hasNative, nativeInvoke } from './app.js';
-import { closeButton, esc, modal, reducedMotion } from './ui.js';
+import { closeButton, curve, esc, modal, ms, reducedMotion } from './ui.js';
 import { lang, t } from './i18n.js';
-import { mountAll, orb } from './orbi.js';
+import { liven, mountAll, orb } from './orbi.js';
 import { I, svg } from './icons.js';
 
 export const RELEASE = {
@@ -46,6 +46,18 @@ const PICTURES = {
 };
 const picture = key => (Object.hasOwn(PICTURES, key ?? '') ? PICTURES[key]() : Object.hasOwn(I, key ?? '') ? `<span class="wn-pic-icon" data-sign="${key}">${svg(key, 72)}</span>` : mainFigure(112));
 
+// A page's picture plays once, when it is first reached. `backwards`: nothing shows, hides and comes again.
+function play(picture) {
+  const come = (parts, from, to, duration, step) => parts.forEach((part, i) => part.animate([from, to], { duration: ms(duration), delay: ms(120 + step * i), easing: curve('orbit-ease-out'), fill: 'backwards' }));
+  const all = selector => [...picture.querySelectorAll(selector)];
+  come(all('.wn-pic-list > *'), { opacity: 0, translate: '0 6px' }, { opacity: 1, translate: '0 0' }, 220, 40);
+  come(all('.wn-wave i'), { scale: '1 .3' }, { scale: '1 1' }, 280, 20);
+  come(all('.wn-pic-apps li'), { opacity: 0, scale: .94 }, { opacity: 1, scale: 1 }, 220, 40);
+  come(all('.wn-pic-say > p'), { opacity: 0, scale: .95 }, { opacity: 1, scale: 1 }, 220, 0);
+  const speaker = picture.querySelector('.wn-pic-say > .orbi')?._orbi;
+  if (speaker) liven(speaker, 'glance', .2);
+}
+
 async function realAppIcons(layer) {
   if (!hasNative() || !layer.querySelector('.wn-pic-apps')) return;
   let rows = [];
@@ -69,7 +81,7 @@ export function openWhatsNew(release = RELEASE) {
   const ctl = modal({
     title: t(`Neu in OrbitBot ${version}`, `New in OrbitBot ${version}`), className: 'wide wn wn-pages',
     body: `${closeButton({ className: 'wn-x', attrs: 'data-close' })}
-      <div class="wn-stage" aria-hidden="true"><div class="wn-track">${notes.map(([, , key]) => `<div class="wn-pane">${picture(key)}</div>`).join('')}</div></div>
+      <div class="wn-stage" aria-hidden="true"><div class="wn-track">${notes.map(([, , key]) => `<div class="wn-pane"><div class="wn-depth">${picture(key)}</div></div>`).join('')}</div></div>
       <div class="wn-words" aria-live="polite"><p class="wn-kicker">${esc(t(`Neu in ${version}`, `New in ${version}`))}</p>
         <div class="wn-track">${notes.map(([title, text]) => `<div class="wn-pane"><h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ''}</div>`).join('')}</div></div>
       <div class="wn-foot">${last > 0 ? `<div class="wn-dots">${notes.map((_, i) => `<button type="button" data-page="${i}" aria-label="${esc(pageName(i))}"><i></i></button>`).join('')}</div>` : '<span></span>'}
@@ -79,27 +91,35 @@ export function openWhatsNew(release = RELEASE) {
       layer.querySelector('.dialog-header > .x').remove(); // its own X stands on the picture; Escape and outside still close
       mountAll(layer);
       const words = layer.querySelectorAll('.wn-words .wn-pane'), tracks = layer.querySelectorAll('.wn-track'), next = layer.querySelector('.wn-next');
+      const played = new Set(), card = layer.querySelector('.wn-pages');
       show = to => {
         at = Math.max(0, Math.min(last, to));
         tracks.forEach(track => { track.style.translate = `${-100 * at}% 0`; });
-        words.forEach((pane, i) => { pane.inert = i !== at; pane.classList.toggle('on', i === at); });
+        words.forEach((pane, i) => { pane.inert = i !== at; pane.classList.toggle('on', i === at); pane.classList.toggle('past', i < at); });
         layer.querySelectorAll('.wn-dots button').forEach((dot, i) => { if (i === at) dot.setAttribute('aria-current', 'step'); else dot.removeAttribute('aria-current'); });
         layer.querySelectorAll('.wn-stage .wn-pane').forEach((pane, i) => pane.classList.toggle('on', i === at));
         next.textContent = at === last ? done : t('Weiter', 'Next');
+        if (!played.has(at) && !reducedMotion() && !card.hasAttribute('data-instant')) play(layer.querySelectorAll('.wn-stage .wn-pane')[at]);
+        played.add(at);
       };
       layer.addEventListener('click', event => {
         const dot = event.target.closest('[data-page]');
         if (dot) show(+dot.dataset.page);
         else if (event.target.closest('.wn-next')) { if (at === last) ctl.close(); else show(at + 1); }
+        else return;
+        // WebKit (the Mac app) takes the focus off a clicked button; the arrow keys and Enter need it here.
+        if (layer.contains(event.target)) event.target.closest('button')?.focus({ preventScroll: true });
       });
       layer.addEventListener('keydown', event => {
         const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
         if (!step || event.altKey || event.metaKey || event.ctrlKey) return;
         event.preventDefault();
+        card.setAttribute('data-instant', ''); // the arrow keys turn the page at once
         show(at + step);
+        requestAnimationFrame(() => requestAnimationFrame(() => card.removeAttribute('data-instant')));
       });
       show(0);
-      if (!reducedMotion()) layer.querySelector('.wn-stage .wn-pane.on')?.animate({ opacity: [0, 1], scale: [.96, 1] }, { duration: 320, easing: 'ease-out' });
+      if (!reducedMotion()) layer.querySelector('.wn-stage .wn-pane.on')?.animate({ opacity: [0, 1], scale: [.96, 1] }, { duration: ms(280), easing: curve('orbit-ease-out') });
       realAppIcons(layer);
     },
   });
