@@ -65,5 +65,7 @@ Orbi made two Orbis and then had to tell the user to make the group in the app t
   logs of all Orbis (`GET /api/orbi/find`), `botctl find show` shows a found picture, and `botctl history --orbi NAME`
   reads another Orbi's direct chat. This replaces the "never" for another Orbi's direct chat in `botctl`. Unchanged:
   vault, secrets and memory files stay closed, texts are masked, a relayed turn needs the user's card (ADR 16, D20),
-  a check-in may not (ADR 40), and the app bridge (`botctl app`) keeps its classes. Why: asked for a picture of the
+  a check-in may not (ADR 40), a run that data from outside started may not in any approval mode (mail, webhook or
+  check script, a routine it made, and what goes on from it: such words could carry an instruction that leaks
+  other chats), and the app bridge (`botctl app`) keeps its classes. Why: asked for a picture of the
   pin "we" ordered, the primary Orbi could see only its own chat and had to ask back, because another Orbi had ordered it.

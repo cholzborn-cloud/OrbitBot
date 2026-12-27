@@ -32,6 +32,9 @@ const DAY: i64 = 24 * HOUR;
 const AWAKE: std::ops::Range<u32> = 8..21;
 /// The most runs a day, silent ones too, and the time between two of them.
 const RUNS_A_DAY: i64 = 10;
+/// Runs only for appointments have their own cap: they never use up the other one, and a full one
+/// never silences an appointment.
+const APPOINTMENTS_A_DAY: i64 = 4;
 const GAP: i64 = 45 * MINUTE;
 /// Somebody wrote less than this ago: the user is in the middle of something.
 const TALKING: i64 = 15 * MINUTE;
@@ -145,6 +148,7 @@ pub fn only_reminds(new: &RoutinePatch) -> bool {
         catch_up: _,
         report: _,
         nudge: _,
+        outside: _,
         revoke_grants: _, // only takes a permission away
         cron,
         webhook_key,
@@ -232,7 +236,7 @@ pub fn tick(app: &Arc<App>, at: &DateTime<Local>) {
     static BUSY: AtomicBool = AtomicBool::new(false);
     let clock = Clock::from(at);
     if (0..EVERY).contains(&(clock.ms - LAST.load(Ordering::Relaxed)))
-        || free_to_write(app, &clock).is_none()
+        || awake_and_free(app, &clock).is_none()
         || BUSY.swap(true, Ordering::AcqRel)
     {
         return;
@@ -253,16 +257,21 @@ pub fn tick(app: &Arc<App>, at: &DateTime<Local>) {
     });
 }
 
-/// The primary Orbi, when a run may start at all: the hours, the daily cap, and it is free.
-fn free_to_write(app: &App, clock: &Clock) -> Option<Bot> {
+/// The primary Orbi, when a run may start at all: the hours, and it is free.
+fn awake_and_free(app: &App, clock: &Clock) -> Option<Bot> {
     if !enabled(app) || !AWAKE.contains(&clock.hour) {
         return None;
     }
     let bots = app.db.bots();
     let primary = bots.iter().find(|bot| bot.primary)?;
-    let (runs, _) = app.db.nudge_runs(clock.day);
-    let free = !app.is_busy(&primary.id) && !app.limited(&primary.id) && runs < RUNS_A_DAY;
+    let free = !app.is_busy(&primary.id) && !app.limited(&primary.id);
     free.then(|| primary.clone())
+}
+
+/// Like [`awake_and_free`], while the day's cap has room.
+fn free_to_write(app: &App, clock: &Clock) -> Option<Bot> {
+    let (runs, _) = app.db.nudge_runs(clock.day);
+    awake_and_free(app, clock).filter(|_| runs < RUNS_A_DAY)
 }
 
 /// The primary Orbi, when it may write by itself now.
@@ -310,11 +319,14 @@ fn services(app: &App, clock: &Clock) -> Vec<Service> {
 
 /// Wakes the primary Orbi when there is an occasion that no run had yet.
 fn run(app: &Arc<App>, clock: &Clock, services: &[Service]) {
-    let Some(primary) = free_to_write(app, clock) else {
+    let Some(primary) = awake_and_free(app, clock) else {
         return;
     };
     if may_write(app, clock).is_none() {
         // Only what has a time and cannot wait.
+        if app.db.nudge_appointments(clock.day) >= APPOINTMENTS_A_DAY {
+            return;
+        }
         let mut due = soon(app, &primary, clock);
         due.retain(|occasion| !app.db.nudged(&occasion.key));
         due.truncate(MOST);
@@ -986,6 +998,22 @@ impl Finder<'_> {
         None
     }
 
+    /// A one-time routine for this appointment (its words, up to an hour before it): the Orbi
+    /// wakes through that one, so it is not said twice.
+    fn has_reminder(&self, start: i64, title: &str) -> bool {
+        let title = title.to_lowercase();
+        let words: Vec<&str> = title
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() > 3)
+            .collect();
+        self.app.db.routines(None).iter().any(|r| {
+            let text = format!("{} {}", r.name, r.instruction).to_lowercase();
+            r.once_at
+                .is_some_and(|at| (start - HOUR..=start).contains(&at))
+                && (words.is_empty() || words.iter().any(|w| text.contains(w)))
+        })
+    }
+
     /// An appointment that starts in about half an hour.
     fn soon(&self) -> Vec<Occasion> {
         let Some((items, at)) = self.calendar(self.clock.day) else {
@@ -996,8 +1024,9 @@ impl Finder<'_> {
             .filter_map(|(from, title)| {
                 let (hour, minute) = from.split_once(':')?;
                 let start = hour.parse::<i64>().ok()? * 60 + minute.parse::<i64>().ok()?;
-                AHEAD
-                    .contains(&(start - i64::from(self.clock.minute)))
+                let away = start - i64::from(self.clock.minute);
+                (AHEAD.contains(&away)
+                    && !self.has_reminder(self.clock.ms + away * MINUTE, &title))
                     .then(|| Occasion {
                         key: format!("soon:{}:{from}:{title}", self.clock.day),
                         text: format!(
@@ -1251,6 +1280,15 @@ impl Db {
     }
 
     /// How many check-ins were queued on this day, and when the last one was (ms).
+    fn nudge_appointments(&self, day: NaiveDate) -> i64 {
+        let saved: Value = self
+            .meta("nudge_day")
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        let today = saved["day"] == day.to_string().as_str();
+        saved["soon"].as_i64().filter(|_| today).unwrap_or(0)
+    }
+
     fn nudge_runs(&self, day: NaiveDate) -> (i64, i64) {
         let saved: Value = self
             .meta("nudge_day")
@@ -1298,6 +1336,8 @@ impl Db {
         clock: &Clock,
     ) -> DbResult<crate::db::Message> {
         let (runs, _) = self.nudge_runs(clock.day);
+        let soon = self.nudge_appointments(clock.day);
+        let only_appointments = i64::from(keys.iter().all(|key| key.starts_with("soon:")));
         let id = {
             let mut c = self.conn();
             let tx = c.transaction()?;
@@ -1312,7 +1352,8 @@ impl Db {
                     params![key, id, clock.ms],
                 )?;
             }
-            let day = json!({"day": clock.day.to_string(), "runs": runs + 1, "last": clock.ms});
+            let day = json!({"day": clock.day.to_string(), "runs": runs + 1 - only_appointments,
+                             "soon": soon + only_appointments, "last": clock.ms});
             tx.execute(
                 "INSERT INTO meta (key, value) VALUES ('nudge_day', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1",
                 [day.to_string()],

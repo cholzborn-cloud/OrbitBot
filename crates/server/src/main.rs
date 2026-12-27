@@ -2663,18 +2663,15 @@ async fn orbi_find(
     Extension(Caller(me)): Extension<Caller>,
     Query(f): Query<FindQuery>,
 ) -> Res {
-    if app.nudging(&me) {
-        return Err(app.nudge_refusal());
-    }
     let q = f.q.trim().to_string();
     if find::words(&q).is_empty() {
         return Err(ApiError::bad("query_invalid", "Wonach soll ich suchen?"));
     }
     let asked = runner::RelayAsk::with(&q, json!("find"));
-    app.relay_gate_for(&me, "history", asked).await?;
+    app.other_chats_gate(&me, "find", asked).await?;
     let limit = f.limit.unwrap_or(8).clamp(1, 30);
     blocking(move || {
-        app.find_everything(&q, limit)
+        app.find_for(Some(&me), &q, limit)
             .map(|hits| json!({ "hits": hits }))
             .map_err(|e| e.to_string())
     })
@@ -2687,12 +2684,14 @@ async fn orbi_find_copy(
     Extension(Caller(me)): Extension<Caller>,
     Json(v): Json<Value>,
 ) -> Res {
-    if app.nudging(&me) {
-        return Err(app.nudge_refusal());
-    }
     let id = text_field(&v, "attachment", 80)?;
-    let asked = runner::RelayAsk::with(&id, json!("find"));
-    app.relay_gate_for(&me, "history", asked).await?;
+    // The card names the file, not its number.
+    let name = app
+        .db
+        .attachment(&id)
+        .map_or_else(|| id.clone(), |a| a.name);
+    let asked = runner::RelayAsk::with(&name, json!(id));
+    app.other_chats_gate(&me, "find_copy", asked).await?;
     blocking(move || app.share_attachment(&me, &id).map(|file| json!(file))).await
 }
 
@@ -2716,11 +2715,8 @@ async fn orbi_history(
             .find(|b| b.id == wanted || b.name.to_lowercase() == wanted.to_lowercase())
             .ok_or_else(|| not_found("Orbi"))?;
         if other.id != me {
-            if app.nudging(&me) {
-                return Err(app.nudge_refusal());
-            }
             let asked = runner::RelayAsk::with(&other.name, json!(other.id));
-            app.relay_gate_for(&me, "history", asked).await?;
+            app.other_chats_gate(&me, "orbi_history", asked).await?;
             // Another chat leaves without vault values, like a find.
             return Ok(Json(
                 app.vault
@@ -3882,6 +3878,7 @@ fn new_routine(
 fn add_routine(app: &App, bot_id: &str, v: &Value, user: bool) -> Res<(StatusCode, Json<Value>)> {
     let (name, instruction, mut p) = new_routine(app, bot_id, v, user)?;
     p.nudge = !user && app.nudging(bot_id);
+    p.outside = !user && app.outside_run(bot_id);
     let r = app.db.add_routine(bot_id, &name, &instruction, p)?;
     app.send(json!({"type":"routinesChanged", "botId":bot_id}));
     Ok((StatusCode::CREATED, Json(routine_view(app, &r, user))))
@@ -4046,6 +4043,7 @@ fn change_routine(app: &App, id: &str, by: By, v: Option<&Value>) -> Res {
     };
     let user = owner.is_none();
     let mut p = routine_change(app, &r, v, user)?;
+    p.outside = owner.is_some_and(|me| app.outside_run(me));
     p.revoke_grants |= by_orbi && changes_purchase(&p, &r);
     let switched_off = r.enabled && p.enabled == Some(false);
     // The Orbi's change ends a limit the user had allowed or was asked for: say so in its chat,
@@ -9273,11 +9271,157 @@ mod tests {
                 call.await.is_err(),
                 "{which} answered without the user's card"
             );
+            let cards = app.db.pending_approvals(Some(&orbi.id));
+            assert!(cards.len() > before, "{which}");
+            let word = ["in den Chats aller Orbis", "den Chat mit Milo", "die Datei"][which];
             assert!(
-                app.db.pending_approvals(Some(&orbi.id)).len() > before,
-                "{which}"
+                cards.iter().any(|c| c.text.contains(word)),
+                "{:?}",
+                cards.iter().map(|c| &c.text).collect::<Vec<_>>()
             );
         }
+    }
+
+    /// Runs that data from outside started read no other chat, in any approval mode: mail, webhook,
+    /// check script, what such a run made later, and every turn that goes on from one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn runs_from_outside_read_no_other_chat() {
+        let app = crate::runner::test_app();
+        let orbi = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.db.create_bot("Milo", None, "claude", None, None, false);
+        app.db
+            .set_new_approval_mode(&orbi.id, ApprovalMode::All)
+            .unwrap();
+        let routine = |id: &str, column: &str| {
+            app.db
+                .conn()
+                .execute(
+                    "INSERT INTO routines (id, bot_id, name, cron, instruction, created_at)
+                     VALUES (?1, ?2, ?1, '', 'x', 0)",
+                    rusqlite::params![id, orbi.id],
+                )
+                .unwrap();
+            if !column.is_empty() {
+                app.db
+                    .conn()
+                    .execute(&format!("UPDATE routines SET {column} WHERE id = ?1"), [id])
+                    .unwrap();
+            }
+        };
+        routine("plain", "");
+        routine("mail", "\"trigger\" = '{\"kind\":\"mail\"}'");
+        routine("check", "check_script = 'echo'");
+        routine("later", "outside = 1");
+        routine("hook", "");
+        let turn = |role: &str, routine: &str, card: Option<Value>| {
+            let message = app
+                .db
+                .add_message(&orbi.id, role, "x", card.as_ref(), false, None)
+                .unwrap();
+            app.db
+                .conn()
+                .execute(
+                    "UPDATE messages SET routine_id = ?1 WHERE id = ?2 AND ?1 != ''",
+                    rusqlite::params![routine, message.id],
+                )
+                .unwrap();
+            message.id
+        };
+        let tried = async |origin: &str, id: i64| {
+            app.test_set_run(&orbi.id, origin, id);
+            let found = super::orbi_find(
+                State(app.clone()),
+                Extension(Caller(orbi.id.clone())),
+                Query(super::FindQuery {
+                    q: "Anstecker".into(),
+                    limit: None,
+                }),
+            )
+            .await;
+            let copied = super::orbi_find_copy(
+                State(app.clone()),
+                Extension(Caller(orbi.id.clone())),
+                axum::Json(json!({"attachment": "pic1"})),
+            )
+            .await;
+            let read = super::orbi_history(
+                State(app.clone()),
+                Extension(Caller(orbi.id.clone())),
+                Query(super::HistoryQuery {
+                    orbi: Some("Milo".into()),
+                    q: None,
+                    before: None,
+                    limit: None,
+                    chat: None,
+                }),
+            )
+            .await;
+            [found, copied, read].map(|r| r.err().map(|e| e.code))
+        };
+
+        let own = tried("routine", turn("routine", "plain", None)).await;
+        assert_eq!(
+            (own[0], own[2]),
+            (None, None),
+            "the user's own routine reads"
+        );
+
+        for id in ["mail", "check", "later"] {
+            let start = turn("routine", id, None);
+            assert_eq!(
+                tried("routine", start).await,
+                [Some("outside_run"); 3],
+                "{id}"
+            );
+            let goes_on = turn("event", "", Some(json!({"continues": start})));
+            assert_eq!(
+                tried("event", goes_on).await,
+                [Some("outside_run"); 3],
+                "{id}"
+            );
+        }
+        // A webhook is told by the run, not by the routine.
+        let start = turn("routine", "hook", None);
+        app.db
+            .conn()
+            .execute(
+                "INSERT INTO routine_runs (routine_id, message_id, trigger, status, at)
+                 VALUES ('hook', ?, 'webhook', 'queued', 0)",
+                [start],
+            )
+            .unwrap();
+        assert_eq!(tried("routine", start).await, [Some("outside_run"); 3]);
+        // Another Orbi's job out of such a run.
+        app.db
+            .conn()
+            .execute(
+                "INSERT INTO delegations (id, from_bot, to_bot, brief, idempotency_key, turn_id, created_at)
+                 VALUES (7, 'a', 'b', 'x', 'k', ?, 0)",
+                [start],
+            )
+            .unwrap();
+        let handed = turn("peer", "", None);
+        app.db
+            .conn()
+            .execute(
+                "UPDATE delegations SET message_id = ? WHERE id = 7",
+                [handed],
+            )
+            .unwrap();
+        assert_eq!(tried("peer", handed).await, [Some("outside_run"); 3]);
+        // A routine such a run sets up counts as one as well.
+        app.test_set_run(&orbi.id, "routine", start);
+        let made = super::add_routine(
+            &app,
+            &orbi.id,
+            &json!({"name": "Nachher", "instruction": "x", "cron": "0 8 * * *"}),
+            false,
+        )
+        .ok()
+        .unwrap();
+        let id = made.1.0["id"].as_str().unwrap().to_string();
+        let later = turn("routine", &id, None);
+        assert_eq!(tried("routine", later).await, [Some("outside_run"); 3]);
     }
 
     /// The whole way of a full limit: the line gets the offer, "Weiter" (a PATCH) goes on once.

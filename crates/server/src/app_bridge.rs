@@ -65,7 +65,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
         "GET",
         "/search",
         Never(
-            "Die Suche gehört dem Nutzer. Was alle Orbis getan haben, findest du mit `botctl find \"<Wörter>\"`.",
+            "Die Suche gehört dem Nutzer. Was alle Orbis getan haben, findest du mit `botctl find \"<Wörter>\"`, wenn dein Computer das schon kann.",
         ),
     ),
     ("GET", "/usage", Free),
@@ -412,7 +412,9 @@ pub fn for_caller(
         | ("DELETE", "/parcels/{id}" | "/watches/{id}")
             if !own =>
         {
-            Never("Der Einzelchat eines anderen Orbis ist privat. Frag ihn mit `botctl ask`.")
+            Never(
+                "Über die App bleibt der Einzelchat eines anderen Orbis zu. Lies ihn mit `botctl history --orbi NAME` (wenn dein Computer das schon kann) oder frag ihn mit `botctl ask`.",
+            )
         }
         // A routine runs with the Orbi's rights and reads its chat: only its own Orbi may
         // create, change, start or delete it.

@@ -61,8 +61,9 @@ sensible follow-up, only when something needs it, and about everything, not only
 The maintainer wants a more proactive Orbi that stays thrifty.
 
 - An appointment with a start time in the newest calendar card of the day is its own occasion, told about 30 minutes
-  before (1 to 35 minutes ahead at a tick). It does not wait for the gap or for a quiet chat, only for the hours, the
-  daily cap and a free Orbi.
+  before (1 to 35 minutes ahead at a tick). It does not wait for the gap or for a quiet chat, only for the hours and a
+  free Orbi. Runs only for appointments have their own cap of four a day. An appointment that a one-time routine
+  of the hour before already names is not said again.
 - Limits replace point 6: ten runs a day (was four), 45 minutes apart (was two hours), not within 15 minutes of a
   message of the user (was 30). Night quiet and "never twice" stay.
 - Orbis book their own wake-ups with one-time routines (point 9) and use check scripts (ADR 39) so a model only runs
