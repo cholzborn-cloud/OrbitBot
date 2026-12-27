@@ -241,7 +241,7 @@ pub struct RoutinePatch {
     /// A reminder an Orbi notes in a check-in: its run is one, too (ADR 40).
     pub nudge: bool,
     /// Made by a run from outside: its own runs count as one too.
-    pub outside: bool,
+    pub outside: Option<bool>,
 }
 
 #[derive(Clone, Serialize)]
@@ -2789,6 +2789,12 @@ impl Db {
         Ok(())
     }
 
+    pub(crate) fn mark_routine_outside(&self, id: &str) -> DbResult<()> {
+        self.conn()
+            .execute("UPDATE routines SET outside = 1 WHERE id = ?", [id])?;
+        Ok(())
+    }
+
     fn write_routine(c: &Connection, id: &str, p: RoutinePatch) -> DbResult<()> {
         if p.revoke_grants {
             Self::revoke_routine_grants(c, id, now())?;
@@ -2811,7 +2817,10 @@ impl Db {
         // Whoever gives it a new task or time outside a check-in makes it a routine like any other.
         if p.nudge || p.cron.is_some() || p.once_at.is_some() || p.instruction.is_some() {
             set("nudge", &p.nudge)?;
-            set("outside", &p.outside)?;
+        }
+        // Set by a run from outside; only the user's own new words take it away again.
+        if let Some(v) = p.outside {
+            set("outside", &v)?;
         }
         if let Some(v) = p.cron {
             set("cron", &v)?;

@@ -3893,7 +3893,7 @@ fn new_routine(
 fn add_routine(app: &App, bot_id: &str, v: &Value, user: bool) -> Res<(StatusCode, Json<Value>)> {
     let (name, instruction, mut p) = new_routine(app, bot_id, v, user)?;
     p.nudge = !user && app.nudging(bot_id);
-    p.outside = !user && app.outside_run(bot_id);
+    p.outside = (!user && app.outside_run(bot_id)).then_some(true);
     let r = app.db.add_routine(bot_id, &name, &instruction, p)?;
     app.send(json!({"type":"routinesChanged", "botId":bot_id}));
     Ok((StatusCode::CREATED, Json(routine_view(app, &r, user))))
@@ -4058,7 +4058,11 @@ fn change_routine(app: &App, id: &str, by: By, v: Option<&Value>) -> Res {
     };
     let user = owner.is_none();
     let mut p = routine_change(app, &r, v, user)?;
-    p.outside = owner.is_some_and(|me| app.outside_run(me));
+    p.outside = if owner.is_some_and(|me| app.outside_run(me)) {
+        Some(true)
+    } else {
+        (matches!(by, By::User) && p.instruction.is_some()).then_some(false)
+    };
     p.revoke_grants |= by_orbi && changes_purchase(&p, &r);
     let switched_off = r.enabled && p.enabled == Some(false);
     // The Orbi's change ends a limit the user had allowed or was asked for: say so in its chat,
@@ -4212,17 +4216,31 @@ async fn list_routines(State(app): State<AppState>, Path(id): Path<String>) -> R
 async fn create_routine(
     State(app): State<AppState>,
     Path(id): Path<String>,
+    bridged: Option<Extension<Bridged>>,
     Json(v): Json<Value>,
 ) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &id)?;
     check_routine_fields(&app, &id, &v, None).await?;
-    if v["trigger"].is_null() {
-        return add_routine(&app, &id, &v, true);
+    let outside = from_outside_over_the_bridge(&app, bridged);
+    let made = if v["trigger"].is_null() {
+        add_routine(&app, &id, &v, true)?
+    } else {
+        // A mail trigger asks Composio whether the mailbox is connected: off the async threads.
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || add_routine(&app, &id, &v, true))
+            .await
+            .map_err(internal)??
+    };
+    if let Some(id) = made.1.0["id"].as_str().filter(|_| outside) {
+        app.db.mark_routine_outside(id).map_err(internal)?;
     }
-    // A mail trigger asks Composio whether the mailbox is connected: off the async threads.
-    tokio::task::spawn_blocking(move || add_routine(&app, &id, &v, true))
-        .await
-        .map_err(internal)?
+    Ok(made)
+}
+
+/// An Orbi run that data from outside started reaches the user's routes through `botctl app`
+/// (ADR 24): what it writes into a routine there is marked like a `botctl routine` call.
+fn from_outside_over_the_bridge(app: &App, bridged: Option<Extension<Bridged>>) -> bool {
+    bridged.is_some_and(|Extension(Bridged(me))| app.outside_run(&me))
 }
 
 async fn update_routine(
@@ -4231,6 +4249,7 @@ async fn update_routine(
     bridged: Option<Extension<Bridged>>,
     Json(v): Json<Value>,
 ) -> Res {
+    let outside = from_outside_over_the_bridge(&app, bridged.clone());
     let by = if bridged.is_some() {
         By::Bridge
     } else {
@@ -4238,12 +4257,18 @@ async fn update_routine(
     };
     let old = find_routine(&app, &id, None)?;
     check_routine_fields(&app, &old.bot_id, &v, Some(&old)).await?;
-    if v["trigger"].is_null() {
-        return change_routine(&app, &id, by, Some(&v));
+    let done = if v["trigger"].is_null() {
+        change_routine(&app, &id, by, Some(&v))?
+    } else {
+        let (app, id) = (app.clone(), id.clone());
+        tokio::task::spawn_blocking(move || change_routine(&app, &id, by, Some(&v)))
+            .await
+            .map_err(internal)??
+    };
+    if outside {
+        app.db.mark_routine_outside(&id).map_err(internal)?;
     }
-    tokio::task::spawn_blocking(move || change_routine(&app, &id, by, Some(&v)))
-        .await
-        .map_err(internal)?
+    Ok(done)
 }
 
 async fn delete_routine(State(app): State<AppState>, Path(id): Path<String>) -> Res {
@@ -9456,6 +9481,71 @@ mod tests {
             .execute("UPDATE delegations SET message_id = ? WHERE id = 8", [step])
             .unwrap();
         assert_eq!(tried("peer", step).await, [Some("outside_run"); 3]);
+        // A group round: told by the run that started it, the user's own routine stays free.
+        for (routine_id, root, held) in [("hook", 900, true), ("plain", 901, false)] {
+            app.db
+                .conn()
+                .execute(
+                    "INSERT INTO routine_runs (routine_id, message_id, trigger, status, at)
+                     VALUES (?1, ?2, ?3, 'queued', 0)",
+                    rusqlite::params![routine_id, root, if held { "webhook" } else { "schedule" }],
+                )
+                .unwrap();
+            let round = turn("group", "", Some(json!({"groupMessageId": root})));
+            let codes = tried("group", round).await;
+            assert_eq!(
+                codes[0] == Some("outside_run"),
+                held,
+                "{routine_id}: {codes:?}"
+            );
+        }
+        // Over the app bridge (ADR 24) a run from outside creates and changes routines too.
+        let own = app
+            .db
+            .add_routine(&orbi.id, "Eigene", "x", Default::default())
+            .unwrap();
+        app.test_set_run(&orbi.id, "routine", start);
+        let bridged = || Some(Extension(super::Bridged(orbi.id.clone())));
+        let made = super::create_routine(
+            State(app.clone()),
+            axum::extract::Path(orbi.id.clone()),
+            bridged(),
+            axum::Json(json!({"name": "Brücke", "instruction": "x", "cron": "0 8 * * *"})),
+        )
+        .await
+        .ok()
+        .unwrap();
+        let change = super::update_routine(
+            State(app.clone()),
+            axum::extract::Path(own.id.clone()),
+            bridged(),
+            axum::Json(json!({"instruction": "y"})),
+        )
+        .await;
+        assert!(change.is_ok());
+        for id in [made.1.0["id"].as_str().unwrap(), own.id.as_str()] {
+            let later = turn("routine", id, None);
+            assert_eq!(tried("routine", later).await, [Some("outside_run"); 3]);
+        }
+        // Pausing it keeps the mark; the user's own new words take it away.
+        for (change, held) in [
+            (json!({"enabled": false}), true),
+            (json!({"instruction": "z"}), false),
+        ] {
+            let done = super::update_routine(
+                State(app.clone()),
+                axum::extract::Path(own.id.clone()),
+                None,
+                axum::Json(change),
+            )
+            .await;
+            assert!(done.is_ok());
+            let later = turn("routine", &own.id, None);
+            assert_eq!(
+                tried("routine", later).await[0] == Some("outside_run"),
+                held
+            );
+        }
         // A routine such a run sets up counts as one as well.
         app.test_set_run(&orbi.id, "routine", start);
         let made = super::add_routine(
