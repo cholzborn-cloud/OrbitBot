@@ -11527,7 +11527,6 @@ mod tests {
             {"id": "b", "name": "Privat", "collapsed": true, "botIds": [nova.id]},
         ]))
         .await
-        .ok()
         .expect("valid categories are saved")
         .0;
         let expected = json!([
