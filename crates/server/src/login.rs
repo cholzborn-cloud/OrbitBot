@@ -395,18 +395,39 @@ pub async fn submit(State(app): State<Arc<App>>, headers: HeaderMap, body: Strin
         StatusCode::SEE_OTHER,
         [
             (header::LOCATION, "/".to_string()),
-            (
-                header::SET_COOKIE,
-                format!("{COOKIE}={}; Path=/; HttpOnly; SameSite=Lax", app.login_key),
-            ),
+            (header::SET_COOKIE, cookie(&app.login_key, &headers)),
         ],
     )
         .into_response()
 }
 
+/// `Secure` once a proxy in front says the browser came over HTTPS. The window of the Mac app comes
+/// through its tunnel over plain HTTP and would lose such a cookie. Who sends a wrong header only
+/// changes their own cookie.
+fn cookie(key: &str, headers: &HeaderMap) -> String {
+    let https = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("https"));
+    let secure = if https { "; Secure" } else { "" };
+    format!("{COOKIE}={key}; Path=/; HttpOnly; SameSite=Lax{secure}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cookie_is_secure_only_behind_https() {
+        let of = |pairs: &[(&'static str, &str)]| cookie("k", &headers(pairs));
+        let plain = format!("{COOKIE}=k; Path=/; HttpOnly; SameSite=Lax");
+        assert_eq!(of(&[]), plain);
+        assert_eq!(of(&[("x-forwarded-proto", "http")]), plain);
+        assert_eq!(
+            of(&[("x-forwarded-proto", "https")]),
+            format!("{plain}; Secure")
+        );
+    }
 
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
         pairs

@@ -944,7 +944,7 @@ with `"repeated":true` and a fresh `screen`.
 ### Orbi appearance and settings
 
 - **Bot** gains `figure` and `color`. `figure` accepts `strobi`, `freddy`, `citrus`, `nova`,
-  `rundi`, `sunee`, `kirby`, `cloudee`, `cubee`, `onee`, `rauti`, `trixi`, `tropi`,
+  `rundi`, `sunee`, `kirby` (shown as "Puffee"), `cloudee`, `cubee`, `onee`, `rauti`, `trixi`, `tropi`,
   `mopsi`, `dosi` or a legacy alias `erdi`, `marsi`, `sati`, `jupi`, `mondi`, `veni`,
   `nepi`, `urani`, `pluti`, `universi`. `color` is `#rrggbb` or `null` for the figure's
   theme colour. `POST /api/bots` and `PATCH /api/bots/:id` accept both fields. Without them a

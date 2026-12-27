@@ -43,7 +43,10 @@ And this is what you should know:
 
 - **Approvals lower the risk. They do not remove it.** The programs run with their own permission
   prompts switched off. OrbitBot's rules check tool calls before they run, but only where the
-  program supports hooks, and a rule can miss a harmful action.
+  program supports hooks, and a rule can miss a harmful action. OrbitBot keeps the files that switch these hooks
+  off out of an Orbi's reach, clears them before every run and ends a run in which a command worked although
+  OrbitBot was never asked. That one command has run by then. With Codex and Cursor the run is not ended yet; the
+  chat tells you that approvals do not work there.
 - **A routine's check script runs without you.** It runs where the commands of its Orbi run, with no card and no AI
   check; what OrbitBot's rules would ask about is refused. The rules read the script, not the files it calls.
 - **Use a separate server.** Do not install it on a computer that holds data you care about. In
@@ -63,6 +66,11 @@ And this is what you should know:
   command, so a command that hides what it does can get past it. There is no switch per Orbi. Only
   seeing the screen and clicking need an extra permission from macOS. The switch **Orbis may use this Mac** under **Settings → General** stops all of
   it and stays off after a restart; in the browser alone Orbis cannot reach your Mac.
+- **An Orbi with access to your Mac can in the worst case take over your server.** The Mac app keeps the SSH key of a server
+  it set up in `~/Library/Application Support/OrbitBot/ssh`, and that key signs in as root. The app refuses to read or
+  change this folder for an Orbi. But while the server is elsewhere, commands on your Mac run without a sandbox, so the app
+  goes by the text of the command there, and one that hides the name gets past it. The same is true of your own keys in
+  `~/.ssh`. If that is too much, switch **Orbis may use this Mac** off.
 - **A subscription login is shared.** If you sign in to a program with a subscription account, every
   Orbi that uses the program works with that login, and anyone who controls such an Orbi can use it.
   Claude Code stores and renews its login itself on your server; OrbitBot never reads it

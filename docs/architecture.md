@@ -470,10 +470,24 @@ status, errors and work logs.
 
 Claude Code gets a `PreToolUse` hook (`botctl check-tool`) through `--settings`;
 Codex gets it as `-c hooks.PreToolUse=…`. Cursor gets `preToolUse` and
-`beforeShellExecution` entries in the workspace's `.cursor/hooks.json`, keeping other
-hooks there (the headless CLI ignores hooks from `--plugin-dir` plugins). Antigravity preserves workspace hooks and
-adds an `orbitbot-approval` `PreToolUse` entry through a Node shim. These adapters
-fail closed. Typing and key presses on a computer screen (`botctl screen type|key`) are not
+`beforeShellExecution` entries in the workspace's `.cursor/hooks.json` (the headless CLI ignores
+hooks from `--plugin-dir` plugins), Antigravity an `orbitbot-approval` `PreToolUse` entry in
+`.agents/hooks.json` through a Node shim. Each run writes these files anew with OrbitBot's hooks alone;
+what else was there stays beside them as `.bak`. These adapters fail closed.
+
+An Orbi can write in its workspace and its home, so three things keep the hook on
+(`adapters/guard.rs`). Before a run, `clean` takes `hooks`, `disableAllHooks` and settings that run a
+command (`apiKeyHelper`, `statusLine` and the like) out of `.claude/settings*.json`, and sets a
+`.codex/config.toml` or `.codex/hooks.json` with hooks aside as `.bak`: in the workspace, and in the
+home where it is the Orbi's own (Docker, straight on a Mac). During a run, `check_tool` refuses in every
+mode to change these files; the same names in a folder of a project are free. And `adapters::run` ends
+a run in which a shell command (Claude Code: also a written file) worked although the hook never asked
+(`Adapter::acted`, `errors::Kind::Unchecked`). The hooks of Codex and Cursor have not been seen working in
+a real run yet: for them (`WARNS_ONLY` in `adapters/mod.rs`) the run goes on and the chat says once per Orbi and
+program version that approvals do not work there. The check says "ever", so a hook that is switched off in the
+middle of a run is found only by the next one.
+
+Typing and key presses on a computer screen (`botctl screen type|key`) are not
 judged by the hook for any program: the command asks the server (`POST /api/orbi/screen/check`),
 so every program gets the same card. Connector-specific payloads and the outstanding Codex/Cursor live acceptance remain
 subject to the separate real-account verification.

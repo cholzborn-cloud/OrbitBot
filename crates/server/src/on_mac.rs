@@ -367,6 +367,7 @@ impl App {
             ],
             home: text(&orbi.join("home")),
             cwd: cwd.map_or_else(|| self.pc.run_workspace(bot_id), str::to_string),
+            exact: false,
         })
     }
 
