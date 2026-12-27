@@ -884,6 +884,12 @@ document.addEventListener('error', event => {
   notDrawn.add(String(file.id));
   picture.outerHTML = attachmentHtml(file);
 }, true); // an image's error does not bubble
+// A picture smaller than its place is shown in its real size, never blown up. The place (chat.css) is fixed before the load.
+document.addEventListener('load', event => {
+  const img = event.target;
+  if (!img.matches?.('.chat-media[data-preview] > img') || !img.naturalWidth) return;
+  img.parentElement.toggleAttribute('data-small', img.clientWidth > img.naturalWidth || img.clientHeight > img.naturalHeight);
+}, true); // an image's load does not bubble
 // A picture or video that does not load says so in its own place (a gone file, or a lost connection).
 document.addEventListener('error', event => {
   const box = event.target.closest?.('.chat-media[data-preview], .chat-player.video');

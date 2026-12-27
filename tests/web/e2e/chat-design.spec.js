@@ -61,6 +61,25 @@ test('a picture has a fixed height and no frame, a gone file says so in its plac
   await expect(page.getByRole('link', { name: 'Herunterladen' })).toBeVisible();
 });
 
+test('a small picture keeps its real size in a place that is there before it loads', async ({ page, request }) => {
+  await page.goto('/');
+  const small = await page.evaluate(() => { const canvas = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); canvas.getContext('2d').fillRect(0, 0, 40, 30); return canvas.toDataURL().split(',')[1]; });
+  const upload = await request.post(`/api/bots/${bot.id}/attachments?name=klein.png`, { data: Buffer.from(small, 'base64'), headers: { 'Content-Type': 'image/png' } });
+  const file = await upload.json();
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route(`**/api/attachments/${file.id}`, async route => { await held; await route.continue(); });
+  await open(page, [row(1, { text: 'Klein.', attachments: [file] }), row(2, { text: 'Darunter.' })]);
+  const picture = page.locator('.chat-media'), below = page.locator('.chat-bubble', { hasText: 'Darunter.' });
+  expect((await picture.boundingBox()).height).toBe(192);
+  const before = (await below.boundingBox()).y;
+  release();
+  await expect(picture).toHaveAttribute('data-small', '');
+  await expect(picture.locator('img')).toHaveCSS('object-fit', 'none');
+  expect((await picture.boundingBox()).height).toBe(192);
+  expect((await below.boundingBox()).y).toBe(before);
+});
+
 for (const theme of ['light', 'dark']) test(`${theme}: the name at the foot gets no surface, only greyer words`, async ({ page, request }) => {
   await request.put('/api/settings', { data: { theme, name: 'Constantin', sidebar: { width: 335, collapsed: false } } });
   await page.goto('/');
