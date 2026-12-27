@@ -1,6 +1,6 @@
 //! The memory upkeep end to end (ADR 41): the background run tidies an Orbi's `MEMORY.md` with the
 //! answer of the fake model, `GET /api/memory/trash` lists what went, `restore` brings it back, and
-//! with the setting off no model runs.
+//! with "Proaktiv" off no model runs.
 
 mod common;
 
@@ -20,7 +20,7 @@ fn prepare(server: &mut Server, enabled: bool) -> String {
     server.write_control("claude.signedin", "");
     let id = server.primary()["id"].as_str().unwrap().to_string();
     server.wait_idle(&id);
-    let set = server.request("PUT", "/api/settings", Some(json!({"memoryCare": enabled})));
+    let set = server.request("PUT", "/api/checkin", Some(json!({"enabled": enabled})));
     assert_eq!(set.status, 200, "{set:?}");
     std::fs::write(server.root.join(format!("data/bots/{id}/MEMORY.md")), FILE).unwrap();
     let answer = json!({"drop": [1, 2, 3, 4, 5, 6, 7, 8]});
