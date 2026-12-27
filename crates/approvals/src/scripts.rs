@@ -522,3 +522,19 @@ mod applescript_delete_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod unclear_tests {
+    use crate::{Escape, Risk, unclear_card, with_escape};
+
+    #[test]
+    fn a_way_out_nobody_could_read_stays_unread_on_its_card() {
+        for escape in [Escape::Script, Escape::Later] {
+            let risk = with_escape(unclear_card("x $(y)"), Some(escape.clone()), "x $(y)");
+            let Risk::Ask { kind, .. } = &risk else {
+                panic!("{escape:?}");
+            };
+            assert!(kind.ends_with(":unklar"), "{escape:?}: {kind}");
+        }
+    }
+}

@@ -8,6 +8,7 @@ use crate::db::{Bot, Report};
 use crate::runner::App;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
@@ -175,6 +176,52 @@ pub(crate) fn auto_verdict(risk: &Risk) -> Auto {
     match sends || looked_at {
         true => Auto::Review,
         false => Auto::Free,
+    }
+}
+
+/// When an Orbi last read something private, by its id (milliseconds).
+static PRIVATE_READ: LazyLock<Mutex<HashMap<String, i64>>> = LazyLock::new(Default::default);
+
+impl App {
+    /// Remembers that this request read private data, also when that asked nobody.
+    pub(crate) fn note_private(&self, bot_id: &str, risk: &Risk) {
+        if crate::approvals::risk_reasons(risk).contains(&RiskReason::Private) {
+            crate::runner::lock(&PRIVATE_READ).insert(bot_id.to_string(), crate::db::now());
+        }
+    }
+
+    /// `risk` of `command`, or a card for sending: after private data was read since the user's
+    /// last message, a computer or person the user did not name is one to look at. What goes
+    /// along in plain words (`curl -d …`) would else ask nobody.
+    pub(crate) fn after_private(&self, bot_id: &str, command: &str, risk: Risk) -> Risk {
+        let Some(read) = crate::runner::lock(&PRIVATE_READ).get(bot_id).copied() else {
+            return risk;
+        };
+        let asked = self.db.last_message(bot_id, "user");
+        let said = asked.as_ref().map_or("", |m| m.text.as_str()).to_lowercase();
+        if asked.as_ref().is_some_and(|m| m.created_at > read)
+            || crate::approvals::sends_logins(&risk)
+            || crate::approvals::risk_reasons(&risk).contains(&RiskReason::Message)
+        {
+            return risk;
+        }
+        let unknown: Vec<String> = crate::approvals::sends_to(command)
+            .into_iter()
+            .filter(|to| !said.contains(&to.to_lowercase()))
+            .collect();
+        if unknown.is_empty() {
+            return risk;
+        }
+        let to = self.on_card(&unknown.join(", "));
+        crate::approvals::merge([
+            risk,
+            Risk::Ask {
+                reason: RiskReason::Message,
+                kind: "after_private".into(),
+                text: format!("Schickt nach dem Lesen privater Daten etwas an {to}"),
+                detail: Some(self.on_card(command)),
+            },
+        ])
     }
 }
 

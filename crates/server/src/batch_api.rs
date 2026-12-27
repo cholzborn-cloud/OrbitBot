@@ -163,6 +163,7 @@ async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
         let risk = sent.judged(risk, &command);
         let apps = crate::app_rules::apps_in(&command);
         let risk = app.named_app_risk(me, &apps, risk, &command, false);
+        let risk = app.after_private(me, &command, risk);
         // A card for many could not bind what a script holds that nobody read: it asks alone.
         if judged.unread_on(risk.clone()) != risk {
             return Err(batch_error(n, &BatchError::Alone));
@@ -199,6 +200,7 @@ async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
         let risk = sent.judged(risk, &command);
         let apps = crate::app_rules::apps_in(&command);
         let risk = app.named_app_risk(me, &apps, risk, &command, false);
+        let risk = app.after_private(me, &command, risk);
         content = format!("{input}{}", sent.for_review());
         why = why.or_else(|| approvals::shell_why(&input));
         let own = match &folders {

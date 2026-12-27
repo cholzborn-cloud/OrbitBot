@@ -7744,6 +7744,7 @@ async fn orbi_mac_run(
         approvals::is_bounded_escape(&risk),
     );
     let risk = app.named_app_risk(&me, &app_rules::apps_in(&command), risk, &command, false);
+    let risk = app.after_private(&me, &command, risk);
     let risk = judged.unread_on(risk);
     // From here on the command that was judged.
     let command = judged.command.clone();
@@ -9069,6 +9070,10 @@ async fn check_tool(
         &step,
         false,
     );
+    let risk = match batch_shell_command(tool_name, &v["tool_input"]) {
+        Some(command) => app.after_private(&me, &command, risk),
+        None => risk,
+    };
     // In a check-in only looking goes, whatever the approval mode allows (ADR 40). Nothing asks here:
     // reading login details is refused, and reading in a connected app where a rule wants a card.
     if app.nudging(&me) {

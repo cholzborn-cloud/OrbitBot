@@ -60,6 +60,7 @@ pub use macrun::{
     mac_path_exists_script, mac_write_check,
 };
 pub use own::{MacFolders, reaches_orbitbot, tool_reaches_orbitbot, ui_reaches_orbitbot};
+pub use private::sends_to;
 pub use private::{
     Carried, Packed, Source, carried_files, classify_mac_pull, classify_mac_ui_private,
     holds_logins, is_archive, mac_ui_apps_of, mac_ui_targets, sends_logins, sent_archives,

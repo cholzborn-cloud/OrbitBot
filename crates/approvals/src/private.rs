@@ -340,6 +340,11 @@ pub fn with_login_files(risk: Risk, command: &str, files: &[String]) -> Risk {
     bash::show_command(super::merge([logins, risk]), command)
 }
 
+/// The computers and people `command` reaches, this computer left out.
+pub fn sends_to(command: &str) -> Vec<String> {
+    logins::leaving::addresses(command)
+}
+
 /// `risk` when `command` sends an archive nobody could look into: a normal card that says so. The
 /// user's words name where it goes, not what is in it.
 pub fn with_unread_archive(risk: Risk, command: &str, names: &[String]) -> Risk {

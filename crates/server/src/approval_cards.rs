@@ -101,6 +101,7 @@ impl App {
         else {
             return Some("Erlaubt.");
         };
+        self.note_private(bot_id, risk);
         // A risky Mac GUI action has no target parts to compare with the user's words, so
         // nothing they wrote, no earlier card and no rule waives it.
         if kind.starts_with("mac_ui:") {
