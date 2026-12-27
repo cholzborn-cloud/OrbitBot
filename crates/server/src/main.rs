@@ -1858,6 +1858,16 @@ async fn put_settings(State(app): State<AppState>, Json(mut v): Json<Value>) -> 
             chats.contains(key) && app.newest_shown(key).is_none_or(|newest| newest <= at)
         });
     }
+    // An Orbi that is gone leaves its category (its deletion may be on its way).
+    if let Some(categories) = v.get_mut("orbiCategories").and_then(Value::as_array_mut) {
+        let bots: std::collections::HashSet<String> =
+            app.db.bots().into_iter().map(|bot| bot.id).collect();
+        for category in categories {
+            if let Some(members) = category.get_mut("botIds").and_then(Value::as_array_mut) {
+                members.retain(|id| id.as_str().is_none_or(|id| bots.contains(id)));
+            }
+        }
+    }
     let updated = settings::patch(&before, &v).map_err(bad)?;
     // Only pins in the request are checked; deletions remove their pins themselves.
     for pin in v["pins"]
@@ -11270,6 +11280,51 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(app.queue_state(&bot.id).2, 1, "the new message is queued");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn sidebar_categories_are_stored_and_forget_deleted_orbis() {
+        let app = crate::runner::test_app();
+        let nova = app.db.create_bot("Nova", None, "claude", None, None, false);
+        let taro = app.db.create_bot("Taro", None, "claude", None, None, false);
+        let put = async |categories: Value| {
+            put_settings(
+                State(app.clone()),
+                Json(json!({ "orbiCategories": categories })),
+            )
+            .await
+        };
+        let saved = put(json!([
+            {"id": "a", "name": "  Arbeit ", "botIds": [nova.id, "gone", taro.id]},
+            {"id": "b", "name": "Privat", "collapsed": true, "botIds": [nova.id]},
+        ]))
+        .await
+        .ok()
+        .expect("valid categories are saved")
+        .0;
+        let expected = json!([
+            {"id": "a", "name": "Arbeit", "collapsed": false, "botIds": [nova.id, taro.id]},
+            {"id": "b", "name": "Privat", "collapsed": true, "botIds": []},
+        ]);
+        assert_eq!(saved["orbiCategories"], expected);
+        assert_eq!(app.settings()["orbiCategories"], expected);
+
+        for bad in [
+            json!("x"),
+            json!([{"id": "a", "name": "", "botIds": []}]),
+            json!([{"id": "a b", "name": "A", "botIds": []}]),
+            json!([{"id": "a", "name": "A", "botIds": []}, {"id": "a", "name": "B", "botIds": []}]),
+            json!([{"id": "a", "name": "A"}]),
+        ] {
+            assert!(put(bad.clone()).await.is_err(), "{bad} is refused");
+        }
+        assert_eq!(app.settings()["orbiCategories"], expected);
+
+        app.forget_chat(&format!("bot:{}", nova.id));
+        assert_eq!(
+            app.settings()["orbiCategories"][0]["botIds"],
+            json!([taro.id])
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
