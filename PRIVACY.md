@@ -36,8 +36,11 @@ VM these copies are in `/opt/orbitbot/backup`.
   protects a copied database, not a server that someone else controls.
 
 Chats and files are not encrypted by OrbitBot. Whoever is administrator of the server can read them. Directly on
-the Mac, that is you, every administrator of the Mac and every program that runs in your account. The Orbis cannot open
-each other's files.
+the Mac, that is you, every administrator of the Mac and every program that runs in your account. An Orbi cannot open the
+folders of the others. Through OrbitBot it can search what they did: orders, result cards, chats, work logs and names of
+files, and it can get a copy of a file sent in a chat. The vault and the memory files stay out, and vault values are
+masked. What an Orbi finds goes to **its** AI provider, which can be another one than the provider of the Orbi that did it.
+Runs that a mail, a webhook or a check script started cannot search.
 
 **Clear chat** removes from one chat: its messages, the session files in which the AI programs keep this conversation, its
 work log and its decided approvals. What stays: the Orbi's memory and files, open approvals and all orders and purchase
@@ -73,8 +76,10 @@ While the app is connected, your Orbis can run commands and use files on that Ma
 everything else they read, see below. **Settings → Orbis may use this Mac** stops it. A log on the Mac notes when and what kind of
 access, never the command or the content.
 
-Dictation on the Mac uses Apple's speech recognition on the device only: the recording is not sent anywhere and is deleted
-as soon as it is text.
+For **Plugins → Mac** the app remembers the last answer of macOS for each app. macOS asks before OrbitBot reaches into such an app.
+
+If you choose dictation on the Mac, Apple's speech recognition runs on the device only: the recording is not sent
+anywhere and is deleted as soon as it is text.
 
 ## What goes to others
 
@@ -82,10 +87,10 @@ as soon as it is text.
 | --- | --- | --- |
 | **Your AI provider:** Anthropic, OpenAI, Google or Cursor, by the program you chose | Your messages and everything the Orbi reads for them: files, web pages, mails, screenshots, its memory | Every time an Orbi works |
 | **The provider of another Orbi or of a routine's own model,** which can be a different one | The job and the result handed on, with its files | When one Orbi asks another, in a group, or when a routine hands its result on or has a model of its own |
-| **The provider of your main Orbi,** for follow-ups (*Proactive*) | What is open: from its own chat questions, drafts, approvals, unfinished work, orders, sender and subject of mails its mail routine left out and tomorrow's entries of a calendar card; from other chats only that something waits, with names of Orbis, groups and routines. What it reads in connected calendar, mail, task and message apps, through Composio or your MCP server | Only with an occasion, between 8:00 and 21:00, at most four times a day, the apps at most twice. On by default; switch it off under **Settings → General** |
-| **Anthropic or OpenAI,** for the *Auto* check | The risky step with its details, your last message and the task; vault values are masked | Before a risky step in *Auto*, also when the Orbi itself runs on Cursor or Antigravity |
+| **The provider of your main Orbi,** for follow-ups (*Proactive*) | What is open: from its own chat questions, drafts, approvals, unfinished work, orders, sender and subject of mails its mail routine left out and today's appointments and tomorrow's entries of a calendar card; from other chats only that something waits, with names of Orbis, groups and routines. What it reads in connected calendar, mail, task and message apps, through Composio or your MCP server | Only with an occasion, between 8:00 and 21:00, at most ten times a day and four more for appointments, the apps at most twice a day. On by default; switch it off with **Proactive** under **Settings → General** |
+| **Anthropic or OpenAI,** for the *Auto* check | The step with its details, your last message and the task; vault values are masked | In *Auto*, before a message to others, a way out of the Mac's lock, a change to accounts or security, a read from 1Password or work another Orbi asked for, also when the Orbi itself runs on Cursor or Antigravity |
 | **Anthropic or OpenAI,** for simple tasks in a Mac app | The goal, the app, the window title, what was done so far and the texts in that window; vault values are masked | When an Orbi hands such a task to a smaller model, also when the Orbi itself runs on Cursor or Antigravity |
-| **Anthropic or OpenAI,** for tidying the memory | Lines of a work log that look finished, each with the later entry that finishes it and their headings; vault values are masked. Lines that simply stand twice are found without any AI | At night, or at the next quiet moment if the server was off then; also for Orbis that run on Cursor or Antigravity. On by default; switch it off under **Settings → Knowledge** |
+| **Anthropic or OpenAI,** for tidying the memory | Lines of a work log that look finished, each with the later entry that finishes it and their headings; vault values are masked. Lines that simply stand twice are found without any AI | At night, or at the next quiet moment if the server was off then; also for Orbis that run on Cursor or Antigravity. On by default; switch it off with **Proactive** under **Settings → General** |
 | **Anthropic or OpenAI,** for the memory summary | What all your Orbis remember about you | Only when you ask for the summary |
 | **[Composio](https://composio.dev)** | What an Orbi asks a connected app and what the app answers, under a random id. Composio holds the sign-ins of these apps | Only if you connect apps with your Composio key; mail triggers ask regularly |
 | **Your own MCP servers, 1Password, DHL** | What the task needs, for example a parcel number | Only if you set them up |
@@ -100,8 +105,9 @@ that. What a provider keeps, and whether it trains on it, depends on your plan a
 
 ## Speech
 
-If you install voice input, your server turns speech into text itself, in a container without network. The recording is
-deleted afterwards.
+If you install voice input on your server, the server turns speech into text itself, in a container without network. The
+recording is deleted afterwards. The Mac app can dictate on the Mac instead, see [above](#what-stays-on-your-mac); you
+choose under **Settings → Mac and dictation**.
 
 ## Downloads and updates
 

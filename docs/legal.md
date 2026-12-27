@@ -16,9 +16,14 @@ This protects you:
   spending money or letting login details leave the computer. A second AI check looks at messages to others and at what
   steps out of the Mac's lock; it runs on Claude Code or Codex, and without either you are asked. For sensitive work choose *Ask*. *Allow everything* does not ask, not even before it deletes
   something for good.
-- **Some things always ask,** in every mode: money, what you listed under “Ask first”, what you refused in the same
+  What you asked for yourself needs no second card. A saved login on its own site is filled without a card in *Auto* and
+  *Allow everything*; on another site *Auto* asks.
+- **Some things always ask,** in every mode: money, what you listed under **Always ask**, what you refused in the same
   request, commands OrbitBot cannot read. Directly on the Mac, *Ask* also asks before anything runs outside the lock of macOS.
   The one exception for money will be a routine with a purchase limit you approved; no shop is enabled for that yet.
+- **Orbis see each other's work.** Any Orbi can search what the others did and read their chats. A run that a mail, a
+  webhook or a check script started cannot, in any mode. This is not a complete barrier: what such a run writes into its
+  Orbi's memory is read again later, and in your own next message the Orbi can search again.
 - **Follow-ups only look.** When your main Orbi follows up by itself (*Proactive*), it can read, ask you and note a
   reminder, and nothing else, in every mode.
 - **Use the dedicated forms** for passwords and payment cards. The vault encrypts saved values.
@@ -50,8 +55,8 @@ And this is what you should know:
   read and change files on that Mac as you; the approval mode decides what asks first. Reading your
   private data or login details there (SSH keys, saved logins, `.env` files) counts as such a step, but OrbitBot recognises it by the text of the
   command, so a command that hides what it does can get past it. There is no switch per Orbi. Only
-  seeing the screen and clicking need an extra permission from macOS. The switch **Orbis may use this Mac** in the settings stops all of it and
-  stays off after a restart; in the browser alone Orbis cannot reach your Mac.
+  seeing the screen and clicking need an extra permission from macOS. The switch **Orbis may use this Mac** under **Settings → General** stops all of
+  it and stays off after a restart; in the browser alone Orbis cannot reach your Mac.
 - **A subscription login is shared.** If you sign in to a program with a subscription account, every
   Orbi that uses the program works with that login, and anyone who controls such an Orbi can use it.
   Claude Code stores and renews its login itself on your server; OrbitBot never reads it

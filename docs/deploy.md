@@ -306,6 +306,8 @@ uses the computer account's shared workspace. The computer needs Ubuntu 24.04 on
 
 ## Speech input (optional)
 
+The Mac app can also dictate on the Mac itself, without this; see [Install](install.md#dictation).
+
 The installer builds the `orbitbot-speech` image in the background and picks the model by
 the server's size: Parakeet TDT 0.6B v3 in int8 on a normal VPS (about 1 s for 8 s of speech
 on 2 cores, plus about 3 s container start), full precision from 8 cores and 16 GB, and

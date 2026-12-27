@@ -102,8 +102,9 @@ choose **Try again**, it starts over and your data is kept.
 
 Sign in to your AI program during setup. While the app is connected, Orbis can run commands
 and use files on this Mac. To let them also see the screen and click, grant Screen Recording
-and Accessibility when prompted. **Settings → Orbis may use this Mac** pauses that access. Pausing also stops the command, file transfer or screen action
-that is running; quitting OrbitBot does the same. A program that an already finished command
+and Accessibility when prompted. Single apps such as Calendar, Mail or Notes you can connect under
+**Settings → Plugins → Mac**. **Settings → General → Orbis may use this Mac** pauses all access. Pausing also stops the
+command, file transfer or screen action that is running; quitting OrbitBot does the same. A program that an already finished command
 left in the background keeps running. The first time an Orbi reaches into an app such as Notes, Reminders or Calendar,
 macOS asks whether OrbitBot may. If the connection fails, choose **Try again** or
 **Choose another way** to return to setup.
@@ -121,7 +122,7 @@ What is different from a server or the VM:
   gets no further.
 - **Fewer tools.** Git, Python or Node are not on every Mac.
 - **Claude Code and Codex only.** Cursor and Antigravity come later.
-- **No dictation, no 1Password** and no plugins that start a program of their own.
+- **No 1Password** and no plugins that start a program of their own. Dictation works only on the Mac, with Apple's recognition.
 - **Less protected** than a server of its own or the VM: each Orbi is locked in, but everything runs in your user account.
   See [Security](legal.md#security-read-this-first).
 - **Your Mac shares the work.** An open Orbi browser needs about 1 GB of memory.
@@ -131,10 +132,16 @@ Everything is in the hidden folder `.orbitbot-mac` in your home folder. To back 
 The server runs from inside the app, so OrbitBot has to lie in **Applications**: opened from the disk image or from
 Downloads, it asks you to drag it there first. If you move the app while it is open, quit it and open it again.
 
-What runs directly on this Mac needs your yes on a card when a command would start something outside of its sandbox: open
-a file, a link or an app, control another app with AppleScript, run a shortcut, reach Docker or tmux, or write where macOS
-starts things later (login items, `.zshrc` and the like, `~/.ssh`). Commands from an Orbi on a server or in the VM do not
-change.
+Some commands of an Orbi that runs directly on this Mac would start something outside of its sandbox: open a file, a link
+or an app, control another app with AppleScript, run a shortcut, reach Docker or tmux, or write where macOS starts things
+later (login items, `.zshrc` and the like, `~/.ssh`). *Ask* shows a card before each of these. In *Auto* a second AI check
+looks at most of them, and *Allow everything* does not ask. Commands from an Orbi on a server or in the VM do not change.
+
+#### Dictation
+
+Under **Settings → Mac and dictation** you choose where speech becomes text: **On the server** (install it there once) or
+**On this Mac** (macOS asks for the permission; the language must be available for on-device recognition). Then tap the
+microphone in the chat.
 
 #### Build the app yourself
 
@@ -165,9 +172,10 @@ Orbis' working folder is `./workspace`.
 
 ## Update
 
-The Mac app finds new versions itself. When one is ready, a blue button stands at the foot of the sidebar: click it, then
-**Update**. The app opens again and brings the server along, in its private VM, directly on this Mac or on your own server.
-**Settings → General → Check for updates** looks at once. This works from version 0.5.13 on, with an app from the releases
+The Mac app finds new versions itself: it looks every two hours and when you open it. When one is ready, a blue button
+stands at the foot of the sidebar: click it, then **Update**. If Orbis are still working, it says so first. The app opens
+again and brings the server along, in its private VM, directly on this Mac or on your own server.
+**Settings → General → Check for updates** or **Check for Updates …** in the menu bar looks at once. This works from version 0.5.13 on, with an app from the releases
 page that lies in Applications; an app you built yourself is updated by building it again.
 
 To be safe, back up first ([Deploy](deploy.md), step 6). If you swap the app by hand, a server in the VM or on this Mac

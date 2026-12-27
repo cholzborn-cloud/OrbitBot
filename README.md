@@ -22,17 +22,22 @@
 Routines can stay quiet until there is news. Try: "Check this page every morning and tell me only when the price
 changes." More examples are in the [tour](docs/tour.md#routines-that-only-speak-up-when-it-matters).
 
+Ask any Orbi about what another one did. With **Proactive** on, your main Orbi speaks up before
+appointments. In the Mac app you connect Calendar, Mail or Notes under **Plugins → Mac** and can dictate on the Mac itself.
+
 ## The auto review
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/review-dark.svg"><img src="docs/assets/readme/review-light.svg" alt="You ask an Orbi to clean up your inbox and buy two cinema tickets. Deleting newsletters goes on, because you asked for it. Sending your invoices is held back, because a mail told it to. Paying always asks you." width="100%"></picture>
 
-Before a risky step, a second small AI compares it with what you asked for. It lets most steps through and can miss something. If it says no or gives no clear answer, you get a
-card. This check runs on Claude Code or Codex; without either, *Auto* asks you each time. You choose the mode for each Orbi:
+In *Auto*, everyday work runs without asking. You get a card for money, deleting for good, publishing, login details that
+leave the computer, a saved login on another site and your *Always ask* rules. A second small AI looks at a few other steps,
+such as messages to others. It lets most through and can miss something. It runs on Claude Code or Codex; without either,
+you are asked. You choose the default, and a mode of its own for any Orbi:
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/modes-dark.svg"><img src="docs/assets/readme/modes-light.svg" alt="Three modes, shown with ten risky steps. Ask: all ten ask. Auto, the default: about one asks. Allow everything: none asks. Money always asks." width="100%"></picture>
 
 The diagram illustrates the modes. How often Auto asks depends on the task and the reviewer.
-For sensitive work, choose **+ → Approvals → Ask**. Purchase limits for routines are
+For sensitive work, choose **Ask** under **Settings → Approvals**. Purchase limits for routines are
 prepared, but no shop is enabled for them yet, so every purchase asks.
 Checkout is experimental. Use test data only.
 
@@ -83,7 +88,7 @@ update it and remove it.
 
 - **This is an early beta.** It works every day for its author. Few other people have tried it.
 - **Approvals lower the risk, they do not remove it.** Use a separate server and keep valuable data off it. While the Mac app
-  is open, Orbis can also run commands and use files on that Mac. This is on from the start; the switch **Orbis may use this Mac** in the settings stops it.
+  is open, Orbis can also run commands and use files on that Mac. This is on from the start; the switch **Orbis may use this Mac** under **Settings → General** stops it.
 - **All Orbis share your login.** A provider can limit or close a subscription account. An API key is the safer choice.
 - **OrbitBot is free, the AI is not.** Every answer uses your plan or your API credit.
 - **Much of the code was written with AI.** The decisions are in [docs/adr](docs/adr), the checks in

@@ -735,6 +735,8 @@ file, runs that command and returns its stdout as text. The supplied Parakeet
 wrapper uses NVIDIA Parakeet TDT 0.6B v3 locally through ONNX Runtime. ffmpeg,
 Python, `onnx-asr` and the model cache are optional external runtime components,
 not Rust dependencies or a cloud transcription service. See [Deploy](deploy.md).
+The Mac app has a second way (setting `dictationOn`): `dictation_transcribe` runs Apple's on-device recognition and the
+server is not asked (`apps/macos/src/dictation.rs`).
 
 ## Limits
 
