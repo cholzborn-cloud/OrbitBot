@@ -323,6 +323,7 @@ mod tests {
             open: vec!["/Users/a/.orbitbot-mac/data/bots/aa/workspace".into()],
             closed: vec!["/Users/a/.orbitbot-mac".into()],
             cwd: "/Users/a/.orbitbot-mac/data/bots/aa/workspace".into(),
+            exact: false,
         };
         let input = json!({ "command": command });
         let found = tool_reaches_orbitbot(&input, &[7420], None, BOTCTL);
