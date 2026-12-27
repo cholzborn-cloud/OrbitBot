@@ -9,8 +9,12 @@ test.describe.configure({ mode: 'serial', timeout: 120_000 });
 let bot;
 const idle = request => expect.poll(async () => (await (await request.get('/api/bots')).json()).find(b => b.id === bot.id).working, { timeout: 60000 }).toBeFalsy();
 const messages = async request => (await request.get(`/api/bots/${bot.id}/messages`)).json();
-/** The blocks of the chat in order, as [first words, marked]. */
-const blocks = page => page.locator('#chatColumn').evaluate(column => [...column.children].filter(el => el.matches('.chat-run, .chat-system') && el.offsetHeight).map(el => [el.matches('[data-card-run]') ? (el.querySelector('.blk') ? 'Karte' : 'Frage') : el.textContent.trim().slice(0, 12), el.hasAttribute('data-same-request')]));
+/** The blocks of the chat from the first message of the user on, as [first words, marked]. */
+const blocks = page => page.locator('#chatColumn').evaluate(column => {
+  const rows = [...column.children].filter(el => el.matches('.chat-run, .chat-system') && el.offsetHeight);
+  const name = el => (el.matches('[data-card-run]') ? (el.querySelector('.blk') ? 'Karte' : 'Frage') : el.textContent.trim().slice(0, 12));
+  return rows.slice(rows.findIndex(el => el.matches('.from-user'))).map(el => [name(el), el.hasAttribute('data-same-request')]);
+});
 
 test.beforeAll(async ({ request }) => {
   await request.put('/api/settings', { data: { setupDone: true } });
@@ -33,9 +37,9 @@ test('text, card and question of one request are marked; the next request is not
     'echo END',
   ].join('\n'));
   expect(out).not.toMatch(/HTTP=[45]/);
-  const first = [['brain-test', false], ['Ich vergleic', false], ['Karte', true], ['Frage', true]];
+  const first = [['brain-test', false], ['Ich vergleic', false], ['Zelt A passt', true], ['Karte', true], ['Frage', true]];
   await expect.poll(() => blocks(page)).toEqual(first);
-  const sent = (await messages(request)).filter(m => m.role === 'bot');
+  const all = await messages(request), sent = all.slice(all.findIndex(m => m.role === 'user')).filter(m => m.role === 'bot');
   expect(new Set(sent.map(m => m.requestId)).size).toBe(1);
   expect(sent.at(-1)).toMatchObject({ card: { kind: 'question' }, msgKind: null });
 
