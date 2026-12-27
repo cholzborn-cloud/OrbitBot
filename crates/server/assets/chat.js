@@ -1483,12 +1483,14 @@ function blocksFor(list, cur) {
   const blocks = [], type = cur.type, chat = cur.chat;
   let shownDay = '', day = null, run = null;
   let answer = null, above = null; // whose answer this message is part of, and the block above it (core/feed-rows.js answerOf)
+  let named = null; // in a group: the answer the last Orbi name stands for; anyone else writing clears it
   // One small chip per day, right before the first thing drawn that day: a quiet system line too, so it never stands under
   // the line of its own day. A message that draws nothing brings no chip.
-  const dayMark = () => { if (!day) return; blocks.push(`<div class="chat-time">${day.label}</div>`); shownDay = day.key; day = null; run = null; above = null; };
+  const dayMark = () => { if (!day) return; blocks.push(`<div class="chat-time">${day.label}</div>`); shownDay = day.key; day = null; run = null; above = null; named = null; };
   const push = html => {
     if (html) dayMark();
     blocks.push(sameRequest(html, answer !== null && answer === above)); run = null;
+    if (html && answer !== named) named = null;
     if (html) above = html.startsWith('<div class="chat-run from-bot') ? answer : null;
   };
   // A picked option shows inside its answered card, not again as a chat message.
@@ -1559,7 +1561,7 @@ function blocksFor(list, cur) {
     const entering = age < ms(ENTRY_MS), animate = age < ms(NEW_MS) ? `${entering ? ' chat-entry-in' : ''} is-new` : '', delay = animate ? `${entering ? ` data-entry-age="${age}"` : ''} data-new-age="${age}"` : ''; // a re-render mid-animation continues it (applied via CSSOM: the CSP blocks style="")
     if (type === 'group' && hiddenMembers.has(String(message.id))) continue;
     if (type === 'group' && groupItems.has(String(message.id))) {
-      const item = groupItems.get(String(message.id)), ctx = { nameOf: id => botById(id)?.name || '', botOf: botById, orb: orbOf, age, fileHtml: attachmentHtml, group: true, sayBubble: (text, id, toIds, key) => sayBubbleHtml(text, id, true, toIds, key) };
+      const item = groupItems.get(String(message.id)), ctx = { nameOf: id => botById(id)?.name || '', botOf: botById, orb: orbOf, age, fileHtml: attachmentHtml, group: true, sayBubble: (text, id, toIds, key) => { const mine = Boolean(answer?.startsWith(`${id}:`)), again = mine && answer === named; named = mine ? answer : null; return sayBubbleHtml(text, id, !again, toIds, key); } };
       push(item.kind === 'route' ? routeLineHtml(item, ctx) : handoffLineHtml(item, ctx));
       continue;
     }
@@ -1642,7 +1644,9 @@ function blocksFor(list, cur) {
     const user = isUser(message, type), sender = senderOf(message, type), who = user ? 'user' : `bot:${sender?.id || ''}`;
     const files = message.attachments || [];
     const text = message.text ? mentionHtml(markdown(user ? message.text : message.routine ? message.text.replace(/\s*<untrusted_data_[\s\S]*$/, '') : serverText(withoutCardChips(message.text, message.attachments)))) : '';
-    const joins = !day && run && run.who === who && !message.replyTo && !message.byItself;
+    // In a group the name comes back with a new request (old messages without a number stay one run).
+    const newRequest = type === 'group' && !user && message.requestId != null && answer !== named;
+    const joins = !day && run && run.who === who && !message.replyTo && !message.byItself && !newRequest;
     const bubble = text || message.replyTo ? `<div class="chat-bubble ${user ? 'user' : 'bot'}" tabindex="0" role="group" aria-label="${t('Nachricht von', 'Message from')} ${esc(user ? t('dir', 'you') : sender?.name || message.routine || chat.name)}">${quoteHtml(message, type)}${text}</div>` : '';
     // An Orbi's pictures and files come under its text ("ein Bild unter dem Text"); the user's stay above theirs.
     const fileList = files.map(file => attachmentHtml(file, user)).join('');
@@ -1652,7 +1656,9 @@ function blocksFor(list, cur) {
       dayMark();
       // Nobody asked for it (ADR 40): one quiet word above, no badge.
       if (message.byItself) push(`<div class="chat-time" data-by-itself>${t('Von selbst gemeldet', 'Reached out on its own')}</div>`);
-      run = { who, same: answer !== null && answer === above, shell: `chat-run ${user ? 'from-user' : 'from-bot'}`, items: [...(type === 'group' && !user && sender ? [senderHtml(sender)] : []), entry] };
+      const name = type === 'group' && !user && sender && (answer === null || answer !== named);
+      named = user ? null : answer;
+      run = { who, same: answer !== null && answer === above, shell: `chat-run ${user ? 'from-user' : 'from-bot'}`, items: [...(name ? [senderHtml(sender)] : []), entry] };
       blocks.push(run);
     }
     above = answer;
@@ -1672,7 +1678,7 @@ function sayBubbleHtml(text, botId, group, toIds = [], key = '') {
   const bot = botById(botId);
   return `<div class="chat-run from-bot">${group && bot ? senderHtml(bot) : ''}<article class="chat-entry" data-handoff-say data-focus-key="say:${esc(key)}"><div class="chat-bubble bot" tabindex="0">${mentionHtml(markdown(namesAsMentions(text, toIds.map(botById).filter(Boolean).map(other => other.name))))}</div></article></div>`;
 }
-/** Who writes in a group: the Orbi and its name above the first bubble of a run. */
+/** Who writes in a group: the Orbi and its name, once above the first bubble of an answer. */
 const senderHtml = bot => `<div class="chat-sender">${orbOf(bot, 20)}<span>${esc(bot.name)}</span></div>`;
 function failedHtml(cur) {
   return (outbox.get(cur.key) || []).filter(item => !item.sending && !item.editing).map(({ body, files, reply, error }) => {
