@@ -313,8 +313,8 @@ since the user's last message (a file, also one only named as `datei:`, at least
 result card), never after a result with buttons of its own (products, cart, order, flights, hotels,
 places, table reservation, approval, draft, pay card, secure form, connect) and only while no card
 waits there. The result is posted either way; the reply carries `next: "shown"` or the reason.
-`POST /question` refuses `next` (`400`). A later question, handoff or result card with buttons of the
-same stretch marks it `skipped`. It is never a check-in occasion, notification or "waiting for you".
+`POST /question` refuses `next` (`400`). A later question or handoff, or a later `POST /show` of a result with
+buttons of its own in the same stretch, marks it `skipped`. It is never a check-in occasion, notification or "waiting for you".
 An `answers` request that only skips `next` cards stores `skipped` and answers `202` with the card
 message itself: no new message, no turn. Handoffs
 return done/declined to a waiting `botctl`, or deliver a late answer as a new turn.

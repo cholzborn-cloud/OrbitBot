@@ -5660,7 +5660,7 @@ impl App {
         const BUTTONS: &str = "Ohne Weiter-Karte: Dein Ergebnis hat eigene Knöpfe (Produkte, Einkauf, Reise, Tisch, Freigabe oder Entwurf). Frag auch nicht im Text.";
         const LATER: &str = "Keine Weiter-Karte hier: Sie passt nur in deinem Einzelchat nach einem Auftrag, den der Nutzer selbst gegeben hat. Lass sie weg und frag auch nicht im Text.";
         const OPEN: &str = "Keine Weiter-Karte: Im Chat wartet schon eine Karte oder Frage. Lass sie weg und frag auch nicht im Text.";
-        const SMALL: &str = "Keine Weiter-Karte: Sie passt nur nach einem größeren Ergebnis, das schon im Chat steht (Karte, Datei oder längerer Text, vorher mit `botctl say --final` oder `botctl show`). Bei kurzen Antworten lass sie weg.";
+        const SMALL: &str = "Keine Weiter-Karte: Sie passt nur zu einem größeren Ergebnis (Karte, Datei oder längerer Text). Dein Ergebnis ist gesendet, schick nichts nach.";
         let request = self.with_run(bot_id, |r| {
             r.request_id
                 .filter(|_| r.group.is_none() && r.serving.is_none())
