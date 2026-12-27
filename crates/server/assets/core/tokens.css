@@ -333,7 +333,7 @@
   --blase-abstand: 4px;
   --blase-innen: 7px 13px;     /* plus the 1 px line: 8 px above and below, 14 px at the sides */
   --blase-absatz: 10px;        /* between paragraphs, on top of the 22 px lines */
-  --blase-breite: 560px;       /* the widest text bubble; cards keep --chat-bubble */
+  --blase-breite: 560px;       /* the widest text bubble */
   --bild-breite: 341px;        /* pictures and videos: a fixed height, the width follows the ratio up to here */
   --bild-hoehe: 192px;
   --radius-xxxl: 22px;
