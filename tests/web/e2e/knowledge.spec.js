@@ -79,7 +79,7 @@ test('a summary runs in the background: one start, a notice, the result when it 
   await resync(page);
   await expect(notice).toHaveCount(0);
   const result = page.getByRole('dialog', { name: 'Das bist du' });
-  await expect(result.locator('.st-summary-scroll h2')).toHaveText(['Vorlieben und Regeln', 'Projekte und Arbeit']); // a summary from before "now" keeps its topics
+  await expect(result.locator('.st-summary-scroll h2')).toHaveText(['Vorlieben und Regeln', 'Projekte und Arbeit']); // the other topics, folded under "Mehr"
   await expect(result.locator('.st-you')).toContainText('Isst vegetarisch');
   await expect(result.locator('.st-summary-meta')).toHaveText(/^Erstellt am 16\. Dezember 2026 um \d\d:\d\d mit Sonnet 5\.5$/);
   await result.getByRole('button', { name: 'Fertig' }).click();

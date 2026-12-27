@@ -168,7 +168,10 @@ fn judge(
     } else if !model {
         answer(true, "error", Some(no_model()))
     } else if let Some(problem) = problem {
-        answer(true, "error", Some(problem))
+        // Only another recording can tell whether it still holds.
+        let mut state = answer(true, "error", Some(problem));
+        state["retry"] = json!(true);
+        state
     } else {
         answer(true, "ready", None)
     }
@@ -665,6 +668,8 @@ pub fn transcribe(
         return Err(no_permission());
     }
     let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    // A new try: what the last one was refused for is checked again.
+    *LAST_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let file = Scratch::new(&bytes, extension)?;
     let result = recognize(&file.0, lang, bytes.len());
     *LAST_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = result
@@ -785,6 +790,12 @@ mod tests {
 
     #[test]
     fn the_state_names_what_is_missing() {
+        let off = judge(false, false, AUTHORIZED, true, Some(switched_off()));
+        assert_eq!(
+            (off["state"].as_str(), off["retry"].as_bool()),
+            (Some("error"), Some(true))
+        );
+        assert!(judge(false, false, AUTHORIZED, false, None)["retry"].is_null());
         let state = |removed, asking, status, model| {
             judge(removed, asking, status, model, None)["state"]
                 .as_str()

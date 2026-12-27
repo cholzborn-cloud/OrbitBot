@@ -13,7 +13,7 @@ everyday facts, and merged lines changed their meaning.
 
 **Rather too little goes than one fact is lost. The server decides, the model only suggests.**
 
-- **On by default** (`memoryCare`). Since 2026-12-27 the switch "Proaktiv" in the settings sets it; it has no switch of its own. The connected Brain folder (ADR 28) is not touched.
+- **On by default.** Since 2026-12-27 it follows the switch "Proaktiv" (`GET/PUT /api/checkin`); it has no switch or setting of its own. The connected Brain folder (ADR 28) is not touched.
 - **Nothing is rewritten.** No merging, no shortening, no judging of contradictions. Kept lines stay byte for byte.
 - **Outside the work log only an exact double goes,** found by the server alone: a bulleted item that says, sign for
   sign, what the item right before it says (only the bullet and the space at the ends aside). Both start at the margin,
