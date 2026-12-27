@@ -46,8 +46,8 @@ const reduced = () => document.documentElement.dataset.motion === 'reduce'
 // The bundled engine (orbicore.js) only knows normal, lebendig, blick and schlaeft. The three status
 // animations are a port of the old Orbit app (orbi/behavior.ts stepRich + orbi/arbeit.ts): the same fixed
 // working loop for every Orbi (same time = same movement), a slow sway while waiting for the person,
-// and the ^^ eyes with a short lean back when a run is done. Waiting comes to rest again (restUntil), so that
-// an approval nobody answers does not keep the frame loop drawing for hours.
+// and a small hop with ^^ eyes when a run is done. Waiting and done come to rest again (restUntil), so that an
+// approval nobody answers does not keep the frame loop drawing for hours.
 const RICH = new Set(['working', 'waiting', 'done']);
 const REASON = { lx: 0, ly: 0, yaw: 0, tilt: 0, es: 1, sy: 1, y: 0, blink: 0, flipX: 0 };
 const READ = { d: 1.5, lx: -.55, lx2: .6, ly: .55, es: 1.22, sy: .93, tilt: -3 };
@@ -63,6 +63,8 @@ const SEQUENCE = [
 const BLINK = [2.9, 12.0, 15.8, 18.5], BLINK_DURATION = .17;
 // Waiting sways three times, 20 s apart, then stands still (SWAY = one sway there and back, in seconds).
 const SWAY = 3.4, SWAY_EVERY = 20, SWAY_ROUNDS = 3;
+const JOY = 2; // seconds from `done` to standing still again
+const HOP = 7; // height of the joyful hop, in the units of workTarget (about a tenth of the figure)
 const WORK_DURATION = SEQUENCE.reduce((sum, step) => sum + step.d, 0);
 
 function workTarget(now) {
@@ -151,13 +153,14 @@ class Behavior extends O.Behavior {
       x = sway * 5; tilt = sway * 2.5; lx = sway * .9; k = 8; springy = false;
       if (round >= SWAY_ROUNDS) restAt = Infinity; else if (u >= 1) restAt = this.t0 + (round + 1) * SWAY_EVERY;
     } else {
-      // Done (Krobot, about 6.5 s): eyes turn into ^^ and stay, mid-way the head leans back and looks up, then the eyes open again.
-      resp = .4; damp = .8;
-      happyTarget = t > .2 && t < 6.4 ? 1 : 0;
-      if (t < .2) { sy = .9; sx = 1.06; }
-      const back = t > 2.8 && t < 4.6;
-      ly = back ? -.55 : -.1; tilt = back ? -10 : 0;
-      es = t >= 6.5 ? 1.1 : 1;
+      // Done: a short crouch, one small hop with ^^ eyes and a soft landing, then it rests again.
+      resp = .3; damp = .8;
+      happyTarget = t > .12 && t < 1.45 ? 1 : 0;
+      if (t < .12) { sy = .9; sx = 1.06; }
+      else if (t < .54) { y = -HOP * Math.sin(((t - .12) / .42) * Math.PI); sy = 1.03; sx = .98; }
+      else if (t < .66) { sy = .94; sx = 1.04; }
+      ly = t < 1.45 ? -.15 : 0;
+      if (t > JOY) restAt = Infinity;
     }
     const ease = (v, target, rate) => v + (target - v) * (1 - Math.exp(-rate * dt));
     if (springy) {
@@ -169,7 +172,7 @@ class Behavior extends O.Behavior {
     }
     p.es = ease(p.es ?? 1, es, k); p.x = ease(p.x, x, k);
     p.sx = ease(p.sx, sx, 30); p.sy = ease(p.sy, sy, 30);
-    p.y = ease(p.y, y, this.state === 'working' ? 25 : k);
+    p.y = ease(p.y, y, this.state === 'working' ? 25 : this.state === 'done' ? 40 : k);
     this.yaw = ease(this.yaw, yawTarget, 8);
     p.flipX = flipTarget; p.flipY = this.yaw; p.pitch = 0; p.sleep = 0;
     p.happy = ease(p.happy ?? 0, happyTarget, 14);
@@ -326,9 +329,7 @@ function draw(figure, pose) {
   const front = 1 - calm, sleep = pose.sleep || 0;
   const at = [0, 1].map(i => centre[i] * (1 - front - sleep) + (FRONT[figure.shape]?.[i] ?? centre[i]) * front + (SLEEP[figure.shape]?.[i] ?? centre[i]) * sleep);
   at[1] += (TURN[figure.shape] || 0) * front * Math.min(1, Math.abs(pose.lx) / .6);
-  // The lean back of `done` turns the body about its foot, which would carry it sideways: keep its middle in place.
-  const lean = figure.state === 'done' ? -(FOOT - 50) * Math.sin(pose.tilt * Math.PI / 180) : 0;
-  const transform = `translate(${r2(50 + pose.x * PS + lean)} ${r2(FOOT + pose.y * PS)}) rotate(${r2(pose.tilt)}) scale(${r2(pose.sx)} ${r2(pose.sy)}) translate(-50 -${FOOT}) rotate(${r2(-pose.lx * 26)} 50 50)`;
+  const transform = `translate(${r2(50 + pose.x * PS)} ${r2(FOOT + pose.y * PS)}) rotate(${r2(pose.tilt)}) scale(${r2(pose.sx)} ${r2(pose.sy)}) translate(-50 -${FOOT}) rotate(${r2(-pose.lx * 26)} 50 50)`;
   const inner = figure.morph
     ? morphHtml(figure)
     : `<g fill="${body}">${geometry.back.map(path => `<path d="${path}"/>`).join('')}<path d="${geometry.head}"/><g clip-path="url(#${figure.id})" fill="${eyeOf(body)}">${eyesHtml(geometry, pose.happy ?? 0, eyeOf(body))}</g>${geometry.front.map(path => `<path d="${path}"/>`).join('')}</g>`;

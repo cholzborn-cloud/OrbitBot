@@ -127,3 +127,43 @@ test('a hidden window draws nothing, not even a working figure', async () => {
   await wait(100);
   expect(await redraws(element, 500)).toBe(0);
 });
+
+test('a done figure hops with happy eyes and then stands still', async () => {
+  const element = add(''), calm = add('');
+  mount(element);
+  mount(calm);
+  setState(element._orbi, 'done');
+  let top = 0;
+  for (let i = 0; i < 20; i++) {
+    await wait(40);
+    top = Math.min(top, element._orbi.pose.y);
+  }
+  expect(top).toBeLessThan(-4);
+  expect(element.querySelector('[stroke-linecap="round"]')).not.toBeNull(); // the ^^ eyes
+  await wait(2200);
+  expect(await redraws(element, 500)).toBe(0);
+  expect(element.querySelector('[stroke-linecap="round"]')).toBeNull();
+  expect(Math.abs(element._orbi.pose.y)).toBe(0);
+}, 20000);
+
+test('a done figure whose window was hidden mid-hop lands and keeps no half closed eyes', async () => {
+  const element = add('');
+  setState(mount(element), 'done');
+  await wait(300);
+  hide();
+  await wait(2500);
+  show();
+  await wait(2500);
+  expect(element._orbi.pose).toMatchObject({ y: 0, happy: 0, sx: 1, sy: 1 });
+  expect(await redraws(element, 500)).toBe(0);
+}, 20000);
+
+test('a hop interrupted by going back to normal comes down to the ground', async () => {
+  const element = add('');
+  setState(mount(element), 'done');
+  await wait(330);
+  setState(element._orbi, 'normal');
+  await wait(2500);
+  expect(Math.abs(element._orbi.pose.y)).toBeLessThan(.01);
+  expect(await redraws(element, 500)).toBe(0);
+});
