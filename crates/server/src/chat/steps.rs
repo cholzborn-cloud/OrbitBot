@@ -54,7 +54,7 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
 pub struct Step {
     pub position: i64,
     pub label: String,
-    /// `tool` or `image`.
+    /// `tool`, `image` or `topic` (what the Orbi said it is doing).
     pub kind: String,
     /// A check image whose file is in the chat's attachments: shown as a thumbnail.
     pub attachment_id: Option<String>,
@@ -131,6 +131,19 @@ impl Db {
                 )
             });
         written.is_ok() && tx.commit().is_ok()
+    }
+
+    /// A sentence the Orbi said about what it is doing: the steps after it belong under it
+    /// (`kind` "topic"; not counted as work). The same topic twice in a row is one.
+    pub fn record_topic_step(&self, bot_id: &str, turn: i64, group: Option<&str>, label: &str) {
+        let at = now();
+        let _ = self.conn().execute(
+            "INSERT INTO turn_steps (bot_id, turn_id, group_id, position, label, kind, started_at, ended_at)
+             SELECT ?1, ?2, ?3, COALESCE(MAX(position), 0) + 1, ?4, 'topic', ?5, ?5 FROM turn_steps WHERE turn_id = ?2
+             HAVING COALESCE(MAX(position), 0) < ?6
+                AND ?4 IS NOT (SELECT label FROM turn_steps WHERE turn_id = ?2 AND kind = 'topic' ORDER BY position DESC LIMIT 1)",
+            params![bot_id, turn, group, label, at, MAX_STEPS],
+        );
     }
 
     /// Steps of turns older than `days` days go: the line only matters for recent chat.

@@ -8,6 +8,7 @@ use crate::cards;
 use crate::computer::{Computer, quote};
 use crate::db::{Bot, BotPatch, DELEGATION_OPEN, Db, DbResult, Message, Report, TaskNote};
 use crate::excerpt;
+use crate::live_line::LiveLine;
 use crate::prompt::{self, Identity, Memory, Prompts};
 use crate::status;
 use serde_json::{Value, json};
@@ -16,7 +17,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, oneshot, watch};
 
 #[path = "approval_cards.rs"]
@@ -96,11 +97,16 @@ pub struct Config {
     pub operator: bool,
 }
 
+/// How often a run looks whether its live line has a change that had to wait.
+const LINE_TICK: Duration = Duration::from_millis(500);
+
 struct Run {
     abort: watch::Sender<AbortReason>,
     /// The program of this run: a group's or a routine's may be another than the Orbi's own.
     harness: String,
+    /// What the live line shows now (`line` decides).
     status: String,
+    line: LiveLine,
     draft: String,
     /// The Orbi showed something visible in this run (`botctl say` or a card).
     shown: bool,
@@ -3619,16 +3625,21 @@ impl App {
                 if abort_tx.borrow().is_none() && !must_run && current.newer_words(msg) {
                     abort_tx.send_replace(Some(STEERED));
                 }
+                let origin = self.turn_origin(msg);
+                let first = status::start(&origin);
+                let mut line = LiveLine::new(first);
+                line.start(Instant::now());
                 current.run = Some(Run {
                     abort: abort_tx.clone(),
                     harness: bot.harness.clone(),
-                    status: status::THINKING.into(),
+                    status: first.into(),
+                    line,
                     draft: String::new(),
                     shown: false,
                     final_id: None,
                     card: false,
                     group: group.clone(),
-                    origin: self.turn_origin(msg),
+                    origin,
                     request: request.clone(),
                     turn: msg.id,
                     serving,
@@ -3679,8 +3690,19 @@ impl App {
                 })
                 .unwrap_or_default();
             if !self.is_quiet(&bot.id) {
-                self.send(json!({ "type": "status", "botId": bot.id, "working": true, "status": status::THINKING, "groupId": group }));
+                let first = self.with_run(&bot.id, |run| run.status.clone());
+                self.send(json!({ "type": "status", "botId": bot.id, "working": true, "status": first, "groupId": group }));
             }
+            // A change of the line that had to wait also comes when no new step does.
+            let (ticking, ticked, turn) = (self.clone(), bot.id.clone(), msg.id);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(LINE_TICK).await;
+                    if !ticking.tick_line(&ticked, turn) {
+                        break;
+                    }
+                }
+            });
             let timeout = self.cfg.run_timeout;
             let timeout_pc = self.pc.clone();
             let timeout_id = bot.id.clone();
@@ -3965,9 +3987,15 @@ impl App {
                                 if !tools.contains(&kind) {
                                     tools.push(kind);
                                 }
-                                let phrase = status::phrase(&name, &detail);
-                                self.record_step(&id, &phrase);
-                                self.set_status(&id, &phrase);
+                                let mut phrase = status::phrase(&name, &detail);
+                                if phrase == status::ASKING {
+                                    phrase = self.asked_orbi(&detail).unwrap_or(phrase);
+                                }
+                                // Empty: `botctl task now`, which reaches the line by itself.
+                                if !phrase.is_empty() {
+                                    self.record_step(&id, &phrase);
+                                    self.set_status(&id, &phrase);
+                                }
                             }
                             AgentEvent::Windows(w) => self.note_limit_windows(&limit_program, &w),
                             AgentEvent::Error(m) => errors.push(self.vault.mask(&m)),
@@ -4665,17 +4693,98 @@ impl App {
             .report("write the work log");
     }
 
-    /// Live line under the chat ("Liest deine E-Mails"). Sent only when the text changes.
+    /// A step or state for the live line under the chat ("Ich lese deine E-Mails"). The line
+    /// itself decides when it changes (`live_line.rs`).
     fn set_status(&self, bot_id: &str, status: &str) {
         let status = self.vault.mask(status);
+        self.change_line(bot_id, |line, now| line.step(&status, now));
+    }
+
+    /// The Orbi said with `botctl task now` what it is doing. `false`: the line keeps what it
+    /// has (no run, the words of its last message, or a sentence `status::own_sentence` drops).
+    pub fn hear_topic(&self, bot_id: &str, text: &str) -> bool {
+        // A sentence with a vault value is dropped, not shown with a mask in it.
+        if self.vault.mask(text) != text || self.is_quiet(bot_id) {
+            return false;
+        }
+        let Some(sentence) = status::own_sentence(text) else {
+            return false;
+        };
+        let Some((turn, group)) = self
+            .state()
+            .get(bot_id)
+            .and_then(|s| s.run.as_ref())
+            .map(|run| (run.turn, run.group.clone()))
+        else {
+            return false;
+        };
+        self.change_line(bot_id, |line, now| line.topic(sentence.clone(), now));
+        let taken = self.with_run(bot_id, |run| run.line.has_topic(&sentence));
+        if taken {
+            self.db
+                .record_topic_step(bot_id, turn, group.as_deref(), &sentence);
+        }
+        taken
+    }
+
+    /// "Ich frage Rico": the handoff's recipient, only when `botctl ask` names an Orbi.
+    fn asked_orbi(&self, command: &str) -> Option<String> {
+        let (_, rest) = command.split_once("botctl ask ")?;
+        let words: Vec<&str> = rest
+            .split_whitespace()
+            .map(|w| w.trim_matches(['"', '\'']))
+            .collect();
+        self.db
+            .bots()
+            .into_iter()
+            .find(|bot| {
+                words.first() == Some(&bot.name.as_str())
+                    || words.get(1) == Some(&bot.name.as_str()) && words[0] == "--new"
+            })
+            .map(|bot| format!("Ich frage {}", bot.name))
+    }
+
+    /// A message of the Orbi is in the chat: the line under it does not say the same again.
+    pub fn line_posted(&self, bot_id: &str, text: &str) {
+        // A message with a vault value gives no topic.
+        let quotable = self.vault.mask(text) == text;
+        self.change_line(bot_id, |line, now| line.posted(text, quotable, now));
+    }
+
+    /// The final answer is in the chat: the topic of this run is over.
+    pub fn close_line(&self, bot_id: &str) {
+        self.with_run(bot_id, |run| run.line.close());
+    }
+
+    /// `false` when the run of `turn` is over.
+    fn tick_line(&self, bot_id: &str, turn: i64) -> bool {
+        let runs = self
+            .state()
+            .get(bot_id)
+            .and_then(|s| s.run.as_ref())
+            .is_some_and(|run| run.turn == turn);
+        if runs {
+            self.change_line(bot_id, LiveLine::tick);
+        }
+        runs
+    }
+
+    /// Sent only when the line changes.
+    fn change_line(
+        &self,
+        bot_id: &str,
+        change: impl FnOnce(&mut LiveLine, Instant) -> Option<String>,
+    ) {
         let changed = self.with_run(bot_id, |run| {
-            let changed = run.status != status;
-            run.status.clone_from(&status);
-            changed
+            let shown = change(&mut run.line, Instant::now())?;
+            run.status.clone_from(&shown);
+            Some(shown)
         });
-        if changed && !self.is_quiet(bot_id) {
+        if let Some(status) = changed
+            && !self.is_quiet(bot_id)
+        {
             let (group, turn) = self.with_run(bot_id, |run| (run.group.clone(), run.turn));
-            // `turn`: the key of the steps line, so the live line can open the same list (F10).
+            // `turn`: the key of the steps of this run (`GET /api/turns/:turn/steps`).
             self.send(
                 json!({ "type": "status", "botId": bot_id, "working": true, "status": status, "groupId": group, "turn": turn }),
             );
@@ -8000,6 +8109,7 @@ impl App {
             abort,
             harness: "claude".into(),
             status: String::new(),
+            line: LiveLine::new(""),
             draft: String::new(),
             shown: false,
             final_id: None,
@@ -8375,6 +8485,7 @@ mod tests {
             abort,
             harness: "claude".into(),
             status: String::new(),
+            line: LiveLine::new(""),
             draft: String::new(),
             shown: false,
             final_id: None,
@@ -8521,6 +8632,7 @@ mod tests {
             abort,
             harness: "claude".into(),
             status: String::new(),
+            line: LiveLine::new(""),
             draft: String::new(),
             shown: false,
             final_id: None,
