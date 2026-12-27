@@ -134,8 +134,8 @@ Downloads, it asks you to drag it there first. If you move the app while it is o
 
 Some commands of an Orbi that runs directly on this Mac would start something outside of its sandbox: open a file, a link
 or an app, control another app with AppleScript, run a shortcut, reach Docker or tmux, or write where macOS starts things
-later (login items, `.zshrc` and the like, `~/.ssh`). *Ask* shows a card before each of these. In *Auto* a second AI check
-looks at most of them, and *Allow everything* does not ask. Commands from an Orbi on a server or in the VM do not change.
+later (login items, `.zshrc` and the like, `~/.ssh`). *Ask* shows a card before each of these. In *Auto* some run without a check, such as opening an app or a link,
+and a second AI check looks at others, such as opening a file or changing what starts later, and *Allow everything* does not ask. Commands from an Orbi on a server or in the VM do not change.
 
 #### Dictation
 

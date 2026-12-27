@@ -16,7 +16,8 @@ This protects you:
   spending money or letting login details leave the computer. A second AI check looks at messages to others and at what
   steps out of the Mac's lock; it runs on Claude Code or Codex, and without either you are asked. For sensitive work choose *Ask*. *Allow everything* does not ask, not even before it deletes
   something for good.
-  What you asked for yourself needs no second card. A saved login on its own site is filled without a card in *Auto* and
+  Deleting or publishing that you asked for yourself needs no card; money and
+  login details that leave the computer do. A saved login on its own site is filled without a card in *Auto* and
   *Allow everything*; on another site *Auto* asks.
 - **Some things always ask,** in every mode: money, what you listed under **Always ask**, what you refused in the same
   request, commands OrbitBot cannot read. Directly on the Mac, *Ask* also asks before anything runs outside the lock of macOS.

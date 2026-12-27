@@ -8,7 +8,7 @@ The first public version. What OrbitBot is and what came before is in the sectio
 
 - *Auto* no longer asks for everyday work, also not for reading private data, changing your files or steering apps. A card
   stays for money, deleting for good, publishing, login details that leave the computer, a saved login on another site and
-  your *Always ask* rules. A second AI still looks at a few steps, such as messages to others and ways out of the Mac's lock
+  your *Always ask* rules. Deleting or publishing that you asked for yourself needs no card. A second AI still looks at a few steps, such as messages to others and ways out of the Mac's lock
 - A saved login on its own site is filled without a card in *Auto* and *Allow everything*
 - The vault can keep the security code of a card, encrypted, if you enter it. Every purchase still needs your approval, or a
   routine with a limit you approved (no shop is enabled for that yet)
@@ -17,7 +17,7 @@ The first public version. What OrbitBot is and what came before is in the sectio
 
 - Ask any Orbi about something another one did: it searches orders, results, chats and files and shows the picture. Runs
   that a mail, a webhook or a check script started cannot read other chats
-- Mac: **Plugins → Mac** connects Calendar, Mail, Notes and other apps, each with one click and the question of macOS
+- Mac: **Settings → Plugins → Mac** connects Calendar, Mail, Notes and other apps, each with one click and the question of macOS
 - Mac: dictation can run on the Mac, with Apple's on-device recognition, instead of the server. New and not yet tried with
   real speech
 - Sidebar categories for your Orbis: right-click an Orbi, then move or fold the categories
@@ -27,8 +27,8 @@ The first public version. What OrbitBot is and what came before is in the sectio
 
 ### Changed
 
-- With **Proactive** on, the main Orbi looks more often (up to ten times a day) and tells you about an appointment about
-  half an hour before. Orbis are told to set a reminder when you name an appointment in a chat. Night quiet stays. Proactive now
+- With **Proactive** on, the main Orbi looks more often (up to ten times a day) and tells you about an appointment that
+  stands on a calendar card in its chat, about half an hour before. Orbis are told to set a reminder when you name an appointment in a chat. Night quiet stays. Proactive now
   also switches the nightly memory tidying
 - Orbis use your connected plugins before the browser or the Mac
 - Approval cards say in one sentence what would happen, where OrbitBot can read the step; the command is under Details.

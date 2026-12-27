@@ -53,7 +53,8 @@ Deleting a group removes the same as clearing it.
 
 Deleting an Orbi removes its own chat, memory, files, session files, work log and approvals, and what you showed it on the
 live screen. Files you sent to a group lie in the folder of one member: when that Orbi is deleted, the next member
-takes them over, and deleting only the group does not remove them. What stays in the database: the titles, steps and closing
+takes them over, and deleting only the group does not remove them. A copy that an Orbi made of another Orbi's file is its
+own and stays when the other one is deleted. What stays in the database: the titles, steps and closing
 report of its bigger tasks, and what it and another Orbi handed over to each other. The same goes for the tasks of a deleted
 group. The [uninstaller](docs/install.md#uninstall) removes the whole folder. Backups you made stay.
 
@@ -76,7 +77,7 @@ While the app is connected, your Orbis can run commands and use files on that Ma
 everything else they read, see below. **Settings → Orbis may use this Mac** stops it. A log on the Mac notes when and what kind of
 access, never the command or the content.
 
-For **Plugins → Mac** the app remembers the last answer of macOS for each app. macOS asks before OrbitBot reaches into such an app.
+For **Settings → Plugins → Mac** the app remembers the last answer of macOS for each app. macOS asks before OrbitBot reaches into such an app.
 
 If you choose dictation on the Mac, Apple's speech recognition runs on the device only: the recording is not sent
 anywhere and is deleted as soon as it is text.

@@ -22,15 +22,16 @@
 Routines can stay quiet until there is news. Try: "Check this page every morning and tell me only when the price
 changes." More examples are in the [tour](docs/tour.md#routines-that-only-speak-up-when-it-matters).
 
-Ask any Orbi about what another one did. With **Proactive** on, your main Orbi speaks up before
-appointments. In the Mac app you connect Calendar, Mail or Notes under **Plugins → Mac** and can dictate on the Mac itself.
+Ask any Orbi about what another one did. With **Proactive** on, your main Orbi speaks up before an
+appointment that stands on a calendar card in its chat. In the Mac app you connect Calendar, Mail or Notes under **Settings → Plugins → Mac** and can dictate on the Mac itself.
 
 ## The auto review
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/review-dark.svg"><img src="docs/assets/readme/review-light.svg" alt="You ask an Orbi to clean up your inbox and buy two cinema tickets. Deleting newsletters goes on, because you asked for it. Sending your invoices is held back, because a mail told it to. Paying always asks you." width="100%"></picture>
 
 In *Auto*, everyday work runs without asking. You get a card for money, deleting for good, publishing, login details that
-leave the computer, a saved login on another site and your *Always ask* rules. A second small AI looks at a few other steps,
+leave the computer, a saved login on another site and your *Always ask* rules. Deleting or publishing that you asked for
+yourself needs no card. A second small AI looks at a few other steps,
 such as messages to others. It lets most through and can miss something. It runs on Claude Code or Codex; without either,
 you are asked. You choose the default, and a mode of its own for any Orbi:
 
