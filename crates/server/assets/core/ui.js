@@ -1035,12 +1035,21 @@ export function fadeOut(element) {
  *     (compositor only; the text is laid out once, at its final width),
  *   - the sidebar card grows or shrinks by its own width (its content stays pinned at the target width, `sb-anim`),
  *     which relayouts only the small sidebar, never the chat.
- * Without motion (reduced motion, narrow window where the sidebar is an overlay) it just runs `aenderung()`. Returns whether it glided.
+ * Without motion (a keyboard shortcut, reduced motion, narrow window where the sidebar is an overlay) it just runs `aenderung()`. Returns whether it glided.
  */
 export function layoutGlide(change) {
   const side = $('.side'), main = $('.main'), right = $('.right');
-  if (!side || !main || reducedMotion() || getComputedStyle(side).position === 'fixed') { change(); return false; }
-  const children = () => [...main.children, $('.panel-resize')].filter(Boolean);
+  const children = () => [...(main?.children ?? []), $('.panel-resize')].filter(Boolean);
+  // A shortcut (⌘B) is used too often to wait for: the layout jumps, and a glide still running stops with it. Read
+  // from the event in hand: isKeyboardModality() (popover.js) leaves out keys held with ⌘ or Ctrl on purpose.
+  const typed = window.event?.type === 'keydown';
+  if (!side || !main || typed || reducedMotion() || getComputedStyle(side).position === 'fixed') {
+    side?._glide?.cancel();
+    for (const element of main ? [...children(), right].filter(Boolean) : []) { element._glide?.cancel(); element._glide = null; }
+    document.body.classList.remove('sb-anim');
+    change();
+    return false;
+  }
   const middle = rect => rect.left + rect.width / 2;
   const before = { side: side.getBoundingClientRect(), main: main.getBoundingClientRect(), right: right?.getBoundingClientRect() };
   // What every element is still shifted by from a move that has not finished (a second toggle in the middle of the first).
@@ -1050,7 +1059,7 @@ export function layoutGlide(change) {
   document.body.classList.remove('sb-anim');
   change();
   const to = { side: side.getBoundingClientRect(), main: main.getBoundingClientRect(), right: right?.getBoundingClientRect() };
-  const options = { duration: ms(DURATION), easing: curve('orbit-ease-rail') };
+  const options = { duration: ms(DURATION), easing: curve('orbit-ease-leiste') };
   const shift = (element, dx) => {
     const start = dx + (alt.get(element) || 0);
     element._glide?.cancel(); // only our own earlier glide, never the element's other animations

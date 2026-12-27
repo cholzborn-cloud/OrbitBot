@@ -521,12 +521,12 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
 /* The dialog scrolls, so its 1 px outline is a real outline (it stays put); an ::after would scroll with the content. The card also takes focus
    when it has nothing better (core/ui.js startFocus): same outline then. */
 .dialog, .dialog:focus, .dialog:focus-visible { outline: 1px solid var(--dialog-line); outline-offset: 0; } /* outside the card: the sticky header and foot cannot cover it */
-.modal.open > .dialog { animation: dialog-in var(--orbit-dur-leiste) var(--orbit-ease-spring) both; transform-origin: center; }
+.modal.open > .dialog { animation: dialog-in var(--orbit-dur-slow) var(--orbit-ease-out) both; transform-origin: center; }
 /* The card settles into place and its parts follow one after the other, quickly: title, content, buttons. */
 .modal.open > .dialog:not(.free, .blk-dialog, .update-pill, .wn-pages) > :not(.dialog-header) { animation: dialog-part var(--orbit-dur-leiste) var(--orbit-ease-out) backwards; animation-delay: calc(40ms * var(--orbit-tempo)); }
 .modal.open > .dialog:not(.free, .blk-dialog, .update-pill, .wn-pages) > :nth-child(3) { animation-delay: calc(70ms * var(--orbit-tempo)); }
 .modal.open > .dialog:not(.free, .blk-dialog, .update-pill, .wn-pages) > :nth-child(n + 4) { animation-delay: calc(100ms * var(--orbit-tempo)); }
-@keyframes dialog-in { from { transform: translateY(10px) scale(.95); } to { transform: none; } }
+@keyframes dialog-in { from { transform: scale(.97); } to { transform: none; } }
 @keyframes dialog-part { from { opacity: 0; translate: 0 6px; } }
 :root[data-motion="reduce"] .modal.open > .dialog, :root[data-motion="reduce"] .modal.open > .dialog > * { animation: none !important; }
 @media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .modal.open > .dialog, :root:not([data-motion="allow"]) .modal.open > .dialog > * { animation: none !important; } }

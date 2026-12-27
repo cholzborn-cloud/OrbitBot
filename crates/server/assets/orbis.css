@@ -24,8 +24,8 @@
 /* The new pane slides in a little from the side its tab lies on. */
 @keyframes oo-from-right { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
 @keyframes oo-from-links { from { opacity: 0; transform: translateX(-12px); } to { opacity: 1; transform: none; } }
-.right[data-direction="forward"] .pane:not([hidden]) { animation: oo-from-right var(--orbit-dur-gleiten) var(--orbit-ease-out) both; }
-.right[data-direction="back"] .pane:not([hidden]) { animation: oo-from-links var(--orbit-dur-gleiten) var(--orbit-ease-out) both; }
+.right[data-direction="forward"] .pane:not([hidden]) { animation: oo-from-right var(--orbit-dur-leiste) var(--orbit-ease-out) both; }
+.right[data-direction="back"] .pane:not([hidden]) { animation: oo-from-links var(--orbit-dur-leiste) var(--orbit-ease-out) both; }
 :root[data-motion="reduce"] .right .pane:not([hidden]) { animation: none; }
 
 /* ------------------------------------------------------------------ Orbi editor (03_08, 03_09, 03_13f, 03_13g) */

@@ -75,6 +75,20 @@ describe('layoutGlide (D21: the window layout glides by transform, never by a la
     document.documentElement.style.removeProperty('--sw');
   });
 
+  it('for a shortcut it jumps and stops a glide that is still running (⌘B: the keyboard does not wait)', () => {
+    const { chat, side } = page();
+    layoutGlide(() => document.documentElement.style.setProperty('--sw', '100px'));
+    expect(chat.getAnimations()).toHaveLength(1);
+    let glided;
+    const press = () => { glided = layoutGlide(() => document.documentElement.style.setProperty('--sw', '200px')); };
+    addEventListener('keydown', press, { once: true });
+    dispatchEvent(new KeyboardEvent('keydown', { key: 'b', metaKey: true }));
+    expect(glided).toBe(false);
+    expect([...chat.getAnimations(), ...side.getAnimations()]).toHaveLength(0);
+    expect(document.body.classList.contains('sb-anim')).toBe(false);
+    document.documentElement.style.removeProperty('--sw');
+  });
+
   it('with reduced motion it only runs the change', () => {
     const { chat } = page();
     document.documentElement.dataset.motion = 'reduce';
