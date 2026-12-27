@@ -7028,7 +7028,11 @@ impl App {
 
     /// Runs `work` on the computer of an idle Orbi. Turns that arrive meanwhile wait and start
     /// afterwards. `None` while the Orbi works.
-    fn on_idle_computer<T>(self: &Arc<Self>, bot_id: &str, work: impl FnOnce() -> T) -> Option<T> {
+    pub(crate) fn on_idle_computer<T>(
+        self: &Arc<Self>,
+        bot_id: &str,
+        work: impl FnOnce() -> T,
+    ) -> Option<T> {
         {
             let mut state = self.state();
             let s = state.entry(bot_id.into()).or_default();
@@ -7154,6 +7158,11 @@ impl App {
     }
 
     /// The Orbi works, has work waiting, or a pause or a usage limit holds it.
+    /// Whether a run of any Orbi goes on right now.
+    pub(crate) fn someone_works(&self) -> bool {
+        self.state().values().any(|s| s.run.is_some())
+    }
+
     pub(crate) fn is_held_or_busy(&self, bot_id: &str) -> bool {
         self.state()
             .get(bot_id)
