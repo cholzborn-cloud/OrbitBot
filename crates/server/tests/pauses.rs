@@ -249,3 +249,46 @@ fn a_takeover_before_the_program_keeps_the_message() {
         ran_once(&server, &bot, &text);
     }
 }
+
+#[test]
+fn a_takeover_keeps_the_run_of_a_routine_and_its_hand_over() {
+    for wait in [1500, 0] {
+        let server = Server::start_ready_with(30, &[("ORBITBOT_TEST_MODE", "1")]);
+        let (ava, bea) = (id(&server.primary()), id(&server.create_bot("Bea")));
+        server.wait_idle(&ava);
+        server.wait_idle(&bea);
+        let made = server.post(
+            &format!("/api/bots/{ava}/routines"),
+            json!({"name": "Preise", "cron": "0 0 1 1 *", "instruction": "job:hangonce",
+                "next": [{"botId": bea, "brief": "Prüf sie job:reply:geprueft"}]}),
+        );
+        assert_eq!(made.status, 201, "{}", made.body);
+        let routine = id(&made.body);
+        let fired = server.post(
+            &format!("/api/routines/{routine}/run?testTrigger=schedule"),
+            json!({}),
+        );
+        assert!(fired.status < 300, "{}", fired.body);
+        server.wait_control(&format!("{ava}.hang"));
+        let status = || {
+            let runs = server.get(&format!("/api/routines/{routine}/runs")).body;
+            runs[0]["status"].as_str().unwrap_or_default().to_string()
+        };
+        take_over(&server, &ava, true);
+        std::thread::sleep(Duration::from_millis(wait));
+        assert_eq!(status(), "queued", "cut off, not done");
+        take_over(&server, &ava, false);
+        wait_for("the end of the run", SOON, || {
+            (status() != "queued").then_some(())
+        });
+        assert_eq!(status(), "done");
+        server.wait_idle(&ava);
+        let prompts = server.prompts(&ava);
+        assert_eq!(heard(&server, &ava, "job:hangonce"), 2, "{prompts}");
+        assert!(
+            !prompts.contains("Bildschirmübernahme beendet"),
+            "{prompts}"
+        );
+        assert_eq!(heard(&server, &bea, "job:reply:geprueft"), 1);
+    }
+}
