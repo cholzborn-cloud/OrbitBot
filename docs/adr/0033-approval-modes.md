@@ -89,7 +89,8 @@ messages to other people nobody asked for and the "Erst fragen" rules.
   an e-mail address, a phone number, a long or coded value, a header of its own with text, or several written values
   to an address that is no usual search. The reviewer is told that loading and research are normal. In `ask` it is a
   card, in `all` it goes, in a run from outside it is a card. When the reviewer fails, the card appears as for every
-  other review. Known limit: a single short written value (a name in `?q=…`) is not told apart from a search.
+  other review. The web tool of a program (`WebFetch`, `read_url_content`) follows the same rule as a `curl` of that
+  address. Known limit: a single short written value (a name in `?q=…`) is not told apart from a search.
 - **What an Orbi read while working for another one** counts until it takes on a new task for another one; what it read in its
   own sessions counts until the user writes to it. Memory files are not looked at.
 - **A login from 1Password on its own website** is filled in `auto` without the reviewer, like a saved login of the
