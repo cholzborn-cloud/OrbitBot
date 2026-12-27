@@ -108,7 +108,7 @@ async function dispatchRequest(text, chat, clientId, replaces = null) {
   const answer = await event.detail.sent;
   return { status: answer?.sent === false ? 'failed' : 'sent', clientId: answer?.clientId || clientId };
 }
-const failed = () => t('Anfrage nicht gesendet. Versuch es erneut.', 'Request not sent. Please try again.');
+const failed = () => t('Anfrage nicht gesendet. Versuch es noch einmal.', 'Request not sent. Try again.');
 const moved = () => t('Nicht gesendet: Die Anfrage gehört zu einem anderen Chat. Öffne ihn wieder, um sie zu senden.', 'Not sent: this request belongs to another chat. Open it again to send it.');
 /** The button of a request while it is on its way, and for a moment after it arrived: a ring, then a tick. It is only
  *  aria-disabled (the handlers check `off`): a disabled button would drop the keyboard focus to the page. */
@@ -211,7 +211,7 @@ export function viewOf(id, card) {
 }
 export const forgetViews = () => { views.clear(); asked.clear(); };
 
-const unavailable = () => `<span class="blk-sub">${t('Karte nicht darstellbar', 'Unable to display this card')}</span>`;
+const unavailable = () => `<span class="blk-sub">${t('Diese Karte lässt sich nicht anzeigen.', 'This card cannot be shown.')}</span>`;
 const NONE = id => `<div class="blk blk--none"${id == null ? '' : ` data-message-id="${esc(id)}"`}>${unavailable()}</div>`;
 function inner(card, id) {
   try { return drawer(card.type)(card, viewOf(id, card), id); } catch { return unavailable(); }

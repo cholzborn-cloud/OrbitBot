@@ -33,7 +33,7 @@ async function read() {
   let status = null;
   try { status = await nativeInvoke('app_update_status'); } catch { /* an older app does not know the command */ }
   if (status?.state) {
-    if (learnStatus(status)) sayFailed(t('Du nutzt weiter die Version von vorher, es ist nichts verloren. Versuch es später nochmal.', 'You keep using the version from before, nothing is lost. Please try again later.'));
+    if (learnStatus(status)) sayFailed(t('Du nutzt weiter die Version von vorher, es ist nichts verloren. Versuch es später noch einmal.', 'You keep using the version from before, nothing is lost. Try again later.'));
   } else if (!known) return; // else only the connection is gone for a moment: keep what is known and ask again
   clearTimeout(timer);
   timer = setTimeout(read, looking || ['downloading', 'preparing'].includes(status?.state) ? BUSY_MS : CALM_MS);
@@ -55,7 +55,7 @@ function look() {
     notify();
     read(); // a found version loads at once: show how far it is
     try { learnStatus(await nativeInvoke('app_update_check')); return ''; }
-    catch (error) { return sentence(error, t('Die Suche nach Updates hat nicht geklappt. Versuch es nochmal.', 'Looking for updates did not work. Please try again.')); }
+    catch (error) { return sentence(error, t('Die Suche nach Updates hat nicht geklappt. Versuch es noch einmal.', 'Looking for updates did not work. Try again.')); }
     finally { looking = null; notify(); }
   })();
   return looking;
@@ -173,7 +173,7 @@ function content(update, step, failed, searching) {
   if (searching) return { key: 'searching', title: t('Suche …', 'Looking …'), label: t('Suche …', 'Looking …'), share: null };
   if (failed != null) {
     return { key: 'failed', title: t('Das Update hat nicht geklappt', 'The update did not work'), label: t('Update gescheitert', 'Update failed'), detail: failed,
-      action: action(t('Erneut', 'Retry'), 'data-retry') };
+      action: action(t('Erneut versuchen', 'Try again'), 'data-retry') };
   }
   if (update?.state === 'move') {
     return { key: 'move', title: update.foreign ? t('Update nicht möglich', 'Update not possible') : t('OrbitBot verschieben', 'Move OrbitBot'),
@@ -279,7 +279,7 @@ export function openUpdate({ failed = null } = {}) {
     try { await nativeInvoke('app_update_install'); } // the app quits: this page does not hear the end
     catch (problem) {
       step = '';
-      error = sentence(problem, t('Es wurde nichts geändert. Versuch es später nochmal.', 'Nothing was changed. Please try again later.'));
+      error = sentence(problem, t('Es wurde nichts geändert. Versuch es später noch einmal.', 'Nothing was changed. Try again later.'));
       draw();
       read();
       settle();

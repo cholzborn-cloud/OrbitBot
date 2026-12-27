@@ -100,7 +100,7 @@ export async function api(path, method = 'GET', body, quiet = false, timeout = m
     try { value = await response.json(); }
     catch {
       if (!response.ok) throw failure(response);
-      throw failure(response, { code: 'invalid_json', error: t('Die Antwort war unvollständig. Versuch es nochmal.', 'The answer was incomplete. Please try again.') });
+      throw failure(response, { code: 'invalid_json', error: t('Die Antwort war unvollständig. Versuch es noch einmal.', 'The answer was incomplete. Try again.') });
     }
     if (!response.ok) throw failure(response, value);
     return value;

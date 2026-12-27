@@ -68,7 +68,7 @@ describe('markup', () => {
     expect(c.querySelector('.drop-zone__file-name').textContent).toBe('<c>.mp4');
     expect(getComputedStyle(c).borderColor).not.toBe(getComputedStyle(a).borderColor);
     expect(d.querySelector('[role="progressbar"]')).toBeNull();
-    expect(d.textContent).toContain('68%');
+    expect(d.textContent).toContain('68\u00a0%');
     expect(a.querySelector('[data-remove-file="a"]').getAttribute('aria-label')).toContain('a.pdf');
   });
 });

@@ -1,7 +1,5 @@
 /* Routines: the overview "Alle Routinen", the change form and the run-history dialog.
    Built from the shared blocks (orbitbot.css guide); only the Figma-specific sizes live here. */
-:root { --rt-warn: #e8a94f; }
-:root[data-theme="light"] { --rt-warn: #a15c07; }
 
 /* ---------------------------------------------------------------- list: one card, a fine line between the routines */
 .rt-list { position: relative; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--radius-karte); background: var(--flaeche-erhoeht); }
@@ -43,7 +41,7 @@
 .rt-overview .rt-details { gap: 10px; padding: 0 2px 18px 50px; }
 .rt-overview .rt-details p { display: block; white-space: pre-wrap; }
 .rt-overview .rt-empty { max-width: 44ch; padding: 28px 0; margin: 0 auto; text-align: center; }
-.rt-warning { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; color: var(--rt-warn); font: var(--t-klein); overflow-wrap: anywhere; }
+.rt-warning { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; color: var(--status-braucht-dich-text); font: var(--t-klein); overflow-wrap: anywhere; }
 .rt-grant { overflow-wrap: anywhere; }
 
 .rt-destination { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }

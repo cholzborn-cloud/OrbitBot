@@ -2,7 +2,7 @@
 // One click connects (POST …/connect) for everyone, then waits for the browser sign-in and polls
 // the status. The detail page shows accounts and tools; every Orbi may use a connected plugin.
 import { api, onThisMac, toast } from './core/app.js';
-import { $, closeButton, esc, closePops, confirmDialog, statusText, filterChips, germanError, loadingRing, searchFieldHtml } from './core/ui.js';
+import { $, esc, closePops, confirmDialog, errorBand, statusText, filterChips, germanError, loadingLine, loadingRing, searchFieldHtml } from './core/ui.js';
 import { closeMenuAt, moveMenuAnchor, openContextMenu, openMenuAnchor } from './core/context-menu.js';
 import { brandLogo, svg } from './core/icons.js';
 import { t } from './core/i18n.js';
@@ -71,8 +71,8 @@ function logo(plugin, size = 'small') {
 const section = (title, body, extra = '') => `<section class="st-section" ${extra}>${title ? `<h2>${esc(title)}</h2>` : ''}${body}</section>`;
 const listRow = ({ title, text = '', end = '', lead = '', cls = '', tag = 'div', attrs = '' }) => `<${tag} class="st-row ${cls}" ${attrs}>${lead}<span class="st-text"><b>${esc(title)}</b>${text ? `<small>${esc(text)}</small>` : ''}</span>${end ? `<span class="st-end">${end}</span>` : ''}</${tag}>`;
 /** One wait state for every loading list: the shared ring and a line of text (no shimmering placeholders). */
-const isWaiting = text => `<div class="card"><p class="st-load" role="status">${loadingRing()}${text}</p></div>`;
-export const errorBand = (text, retry = '', dismiss = '') => `<div class="st-error" role="alert">${svg('alert', 16)}<span>${esc(text)}</span>${retry ? `<button type="button" class="btn small" data-action="${retry}">${t('Erneut versuchen', 'Try again')}</button>` : ''}${dismiss ? closeButton({ label: t('Hinweis schließen', 'Close notice'), attrs: `data-action="${dismiss}"`, small: true }) : ''}</div>`;
+const isWaiting = text => `<div class="card">${loadingLine(text)}</div>`;
+export { errorBand };
 const spinner = loadingRing(14);
 
 function connectControl(plugin) {

@@ -64,7 +64,7 @@ export function commandListHtml(groups, { query = '', filter = containsFilter, e
  */
 export function createCommand(options = {}) {
   const {
-    placeholder = t('Befehle suchen …', 'Search commands...'), size = 'md', backdrop = 'opaque', dismissable = true, filter = containsFilter,
+    placeholder = t('Befehle suchen …', 'Search commands …'), size = 'md', backdrop = 'opaque', dismissable = true, filter = containsFilter,
     clearButton = true, label = t('Befehlspalette', 'Command palette'), hotkey = null, closeOnAction = true, inline = false,
   } = options;
   let groups = options.groups || options.items || [];

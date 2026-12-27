@@ -175,7 +175,8 @@ html[data-motion="reduce"] .lg-badge { transform: none; transition: opacity 1ms;
 .pv-mac-done > svg { width: 14px; height: 14px; }
 .pv-mac-last { background: var(--default-soft); color: var(--text-sekundaer); }
 .pv-mac-app > small.pv-error { min-height: 0; color: var(--danger-soft-foreground); }
-.pv-mac-app[data-status="missing"] > img, .pv-mac-app[data-status="missing"] > b { opacity: .5; }
+.pv-mac-app[data-status="missing"] > img { opacity: .5; }
+.pv-mac-app[data-status="missing"] > b { color: var(--text-sekundaer); }
 .pv-mac-note { margin: 0; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 /* In the sign-in window the breathing tile says "something happens"; a second ring would compete. */
 .lg-signin .lg-waiting > .loading-ring { display: none; }
