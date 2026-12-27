@@ -120,6 +120,23 @@ function clips(element, from) {
 
 const parts = element => [...element.querySelectorAll('.up-content > :not(.up-fill, .up-blue), .dialog-header > .x')];
 
+/** The words and the button of the step before fade where they stood, the new ones come up into their place. */
+function handOver(element, before, after) {
+  if (reducedMotion()) return;
+  for (const [old, box] of before) {
+    old.style.cssText = `position:absolute;left:${box.x}px;top:${box.y}px;width:${box.w}px;height:${box.h}px;margin:0;pointer-events:none;z-index:3`;
+    old.setAttribute('aria-hidden', 'true');
+    old.setAttribute('inert', '');
+    for (const button of old.querySelectorAll('button')) for (const name of ['data-go', 'data-force', 'data-retry']) button.removeAttribute(name);
+    // Before the content, so that the last of its kind in the pill is always the one that counts.
+    element.querySelector('.up-content').before(old);
+    const gone = old.animate({ opacity: [1, 0] }, { duration: ms(100), easing: curve('orbit-ease'), fill: 'forwards' });
+    gone.finished.then(() => old.remove(), () => old.remove());
+  }
+  // A moment later, so that two sentences are never read on top of each other.
+  for (const part of after) part.animate([{ opacity: 0, translate: '0 4px' }, { opacity: 1, translate: '0 0' }], { duration: ms(150), delay: ms(80), easing: curve('orbit-ease-out'), fill: 'backwards' });
+}
+
 function grow(element, from) {
   const options = { duration: ms(420), easing: curve('orbit-ease-out') };
   element.animate(clips(element, from), options);
@@ -171,7 +188,8 @@ function content(update, step, failed, searching) {
       action: action(t('Aktualisieren', 'Update'), 'data-go') };
   }
   if (update?.state === 'downloading') {
-    return { key: 'downloading', title: t('Neue Version wird geladen', 'Loading the new version'), label: t('Wird geladen', 'Downloading'), share: update.percent / 100 };
+    return { key: 'downloading', title: t('Neue Version wird geladen', 'Loading the new version'), label: t('Wird geladen', 'Downloading'),
+      share: Number.isFinite(update.percent) ? update.percent / 100 : null };
   }
   if (update?.state !== 'preparing') return null;
   return { key: 'preparing', title: t('Neue Version wird geladen', 'Loading the new version'), label: t('Wird vorbereitet', 'Getting ready'), share: null };
@@ -185,6 +203,7 @@ export function openUpdate({ failed = null } = {}) {
   if (failed == null && !COMING.includes(update?.state) && update?.state !== 'error') return Promise.resolve();
   if (card?.ctl.layer.isConnected) { card.show(failed); return card.done; }
   let step = '', error = failed ?? (update?.state === 'error' ? update.error : null), retrying = false, shown = '', stop = () => {}, settle;
+  let phase = '', level = null; // what the pill last showed, and how full it was
   const done = new Promise(resolve => { settle = resolve; });
   const from = source();
   const searching = () => (retrying || isLooking()) && !COMING.includes(known?.state);
@@ -210,8 +229,19 @@ export function openUpdate({ failed = null } = {}) {
     element.dataset.state = next.key;
     // The fill is the progress bar, only while something runs.
     const running = next.share !== undefined;
-    fill.classList.toggle('indeterminate', next.share === null);
-    fill.style.setProperty('--share', next.share ?? 0);
+    // It only moves on while something loads: ready and restarting keep it full, and it fades rather than running back.
+    const unknown = next.share === null && ['downloading', 'searching'].includes(next.key);
+    const full = next.share ?? (['preparing', 'ready', 'working', 'install'].includes(next.key) ? 1 : null);
+    fill.classList.toggle('indeterminate', unknown);
+    fill.classList.toggle('gone', ['ready', 'working', 'move', 'failed'].includes(next.key));
+    if (full != null && full !== level) {
+      // A first look and a new try start where they are, without a glide from somewhere else.
+      const jump = level == null || full < level;
+      fill.classList.toggle('jump', jump);
+      fill.style.setProperty('--share', full);
+      if (jump) { fill.getBoundingClientRect(); fill.classList.remove('jump'); }
+      level = full;
+    }
     for (const [name, value] of [['role', 'progressbar'], ['aria-label', next.label], ['aria-valuemin', '0'], ['aria-valuemax', '100']]) {
       if (running) fill.setAttribute(name, value); else fill.removeAttribute(name);
     }
@@ -222,9 +252,17 @@ export function openUpdate({ failed = null } = {}) {
       return;
     }
     shown = view;
+    // Where the old words stand, measured before they are written over.
+    const changed = phase && phase !== next.key && !reducedMotion();
+    const before = changed ? [text, aside].filter(part => part.childNodes.length).map(part => {
+      const box = part.getBoundingClientRect(), around = element.getBoundingClientRect();
+      return [part.cloneNode(true), { x: box.left - around.left, y: box.top - around.top, w: box.width, h: box.height }];
+    }) : [];
+    phase = next.key;
     const name = next.notes ? `<button type="button" class="up-news" title="${esc(t('Was ist neu?', 'What is new?'))}">${esc(next.label)}</button>` : `<b>${esc(next.label)}</b>`;
     text.innerHTML = `${name}${next.detail ? `<small>${esc(next.detail)}</small>` : ''}`;
     aside.innerHTML = next.action || (next.share != null ? esc(percent(next.share)) : '');
+    if (changed) handOver(element, before, [text, aside]);
     // Not on "Anyway": a second Enter or click must not restart over working Orbis.
     ((next.key !== 'working' && aside.querySelector('button')) || (next.locked ? element : find('.up-x')))?.focus?.({ preventScroll: true });
   }
@@ -233,8 +271,8 @@ export function openUpdate({ failed = null } = {}) {
     step = 'install';
     error = null;
     draw();
-    if (!reducedMotion()) find('.up-fig').animate([{ translate: '0 0', scale: '1 1' }, { translate: '0 3px', scale: '1.12 .86', offset: .18 }, { translate: '0 -26px', scale: '.94 1.08', offset: .5 },
-      { translate: '0 0', scale: '1.1 .9', offset: .8 }, { translate: '0 0', scale: '1 1' }], { duration: ms(700), easing: 'ease-out' });
+    if (!reducedMotion()) find('.up-fig').animate([{ translate: '0 0', scale: '1 1' }, { translate: '0 3px', scale: '1.12 .86', offset: .18 }, { translate: '0 -14px', scale: '.94 1.08', offset: .5 },
+      { translate: '0 0', scale: '1.1 .9', offset: .8 }, { translate: '0 0', scale: '1 1' }], { duration: ms(480), easing: curve('orbit-ease-out') });
     try { await nativeInvoke('app_update_install'); } // the app quits: this page does not hear the end
     catch (problem) {
       step = '';
