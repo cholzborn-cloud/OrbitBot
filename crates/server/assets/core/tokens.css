@@ -225,11 +225,28 @@
   --schatten-dialog: var(--overlay-shadow);
   --schatten-knauf: 0 1px 2px rgba(0, 0, 0, .25);    /* switch knob */
 
+  /* THE bubble of an Orbi and every box of the chat that belongs to it (documents, audio): a soft vertical fill and a
+     1 px line that is a touch lighter on top. Dark values measured on the maintainer's reference; light is derived. */
+  --blase-oben: #232323;
+  --blase-unten: #1b1b1b;
+  --blase-linie: rgb(255 255 255 / .024);
+  --blase-linie-oben: rgb(255 255 255 / .034);
+  --blase-linie-unten: rgb(255 255 255 / .038);
+  --blase-linie-eigen: rgb(255 255 255 / .1);       /* on the coloured bubble of the user */
+  --blase-linie-eigen-oben: rgb(255 255 255 / .18);
+  --flaeche-vorschau: #111111;                      /* the large file preview */
+
   color-scheme: dark;
 }
 
 :root[data-theme="light"] {
   --anbieter-claude-code: #d97757;
+  --blase-oben: #ffffff;
+  --blase-unten: #fbfbfc;
+  --blase-linie: rgb(0 0 0 / .075);
+  --blase-linie-oben: rgb(0 0 0 / .06);
+  --blase-linie-unten: rgb(0 0 0 / .11);
+  --flaeche-vorschau: #f5f5f5;
   --anbieter-codex: #4c8df6;
   --anbieter-cursor: #a1a1aa;
   --anbieter-antigravity: #34a853;
@@ -310,7 +327,15 @@
   --radius-karte: 16px;       /* list cards in settings and panels */
   --radius-karte-gross: 20px;  /* chat cards, library tiles, the setup's lists */
   --radius-blase-antwort: 16px;
-  --radius-blase: 18px;
+  --radius-blase: 19px;        /* measured on the reference: 19 px fits its corner best */
+  --radius-blase-eng: 4px;     /* the two corners where one box follows another from the same side */
+  --radius-bild: 12px;         /* a picture or video in the chat */
+  --blase-abstand: 4px;
+  --blase-innen: 7px 13px;     /* plus the 1 px line: 8 px above and below, 14 px at the sides */
+  --blase-absatz: 10px;        /* between paragraphs, on top of the 22 px lines */
+  --blase-breite: 560px;       /* the widest text bubble; cards keep --chat-bubble */
+  --bild-breite: 341px;        /* pictures and videos: a fixed height, the width follows the ratio up to here */
+  --bild-hoehe: 192px;
   --radius-xxxl: 22px;
   --radius-dialog: 20px;      /* dialogs and chat cards share one corner */
   --radius-leiste: 24px;

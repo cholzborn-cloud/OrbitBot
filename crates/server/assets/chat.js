@@ -31,7 +31,7 @@ import { createCartPill, openCart } from './core/cart-window.js';
 import { brandOf, cardBrand, logoHtml as brandLogoHtml } from './core/brand-logos.js';
 import { MARKS } from './core/brand-marks.js';
 import { bindHandoffLines, fromOrbi, groupChatItems, groupHandoffs, handoffLineHtml, routeLineHtml, saidBefore } from './handoff-line.js';
-import { decodeText, fileSizeLabel, fileThumbnailHtml, observeFileThumbnails, openFilePreview, previewKind } from './core/file-preview.js';
+import { decodeText, extensionOf, fileSizeLabel, fileThumbnailHtml, observeFileThumbnails, openFilePreview, previewKind } from './core/file-preview.js';
 import { deleteTarget, groupFigure, liveMembers, onServerEvent, openGroupEditor, orbOf, lookOf, showContextMenu } from './orbis.js';
 
 // Chat area 1:1 from Figma "Orbit · App 1:1": frames 01_01-01_06 (chat window) and 02.01-02.16
@@ -882,6 +882,13 @@ document.addEventListener('error', event => {
   notDrawn.add(String(file.id));
   picture.outerHTML = attachmentHtml(file);
 }, true); // an image's error does not bubble
+// A picture or video that does not load says so in its own place (a gone file, or a lost connection).
+document.addEventListener('error', event => {
+  const box = event.target.closest?.('.chat-media[data-preview], .chat-player.video');
+  if (!box?.isConnected || box.dataset.missing !== undefined) return;
+  box.dataset.missing = '';
+  box.insertAdjacentHTML('beforeend', `<span class="chat-missing">${svg(box.matches('.video') ? 'fileVideo' : 'image', 20)}${t('Datei nicht geladen', 'File not loaded')}</span>`);
+}, true);
 // A picture or video that did not load (the connection was gone) is asked for again with the next draw of the chat.
 document.addEventListener('error', event => { const el = event.composedPath().find(node => node.parentElement?.closest?.('#chatColumn')); if (el) redrawRow(el); }, true);
 function attachmentHtml(file) {
@@ -891,10 +898,10 @@ function attachmentHtml(file) {
   // Pictures, videos and audio are just a small picture or player (maintainer, 2026-12-01: "ganz simpler mini player und mini foto").
   if (type.startsWith('image/') && !COMMON_PICTURE.test(type)) rarePictures.set(String(file.id), file);
   if (type.startsWith('image/') && !notDrawn.has(String(file.id))) return `<button type="button" class="chat-media" data-preview="${id}" aria-label="${name} · ${t('Vorschau öffnen', 'Open preview')}"><img src="${url}" alt="${name}" loading="lazy"></button>`;
-  if (type.startsWith('video/') || type.startsWith('audio/')) return playerHtml(id, url, name, type.startsWith('video/'));
+  if (type.startsWith('video/') || type.startsWith('audio/')) return playerHtml(id, url, name, type.startsWith('video/'), file);
   // Documents are a card with a small preview: the first lines of a text file, a page for a PDF.
   // Every document opens the preview window; the link (download) is what stays without script.
-  const card = (preview, kind) => `<a class="chat-card row chat-doc" href="${url}" data-preview="${id}" download="${name}"><span class="chat-doc-preview">${preview}</span><span class="chat-texts"><b>${name}</b><small>${kind} · ${fileSizeLabel(file.size)}</small></span></a>`;
+  const card = (preview, kind) => `<a class="chat-card row chat-doc" href="${url}" data-preview="${id}" download="${name}" title="${name}"><span class="chat-doc-preview">${preview}</span><span class="chat-texts"><b>${name}</b><small>${kind} · ${fileSizeLabel(file.size)}</small></span></a>`;
   const ext = (file.name.includes('.') ? file.name.split('.').pop() : '').toLowerCase(), label = ext.toUpperCase().slice(0, 5);
   if (type.startsWith('image/')) return card(`<span class="chat-doc-page">${svg('image', 20)}</span>`, label || t('Bild', 'Picture'));
   if (TEXT_TYPES.test(type)) return card(`<pre data-snippet="${id}">${esc(snippets.get(String(file.id)) ?? '')}</pre>`, label || t('Text', 'Text'));
@@ -919,9 +926,9 @@ const clock = seconds => (Number.isFinite(seconds) ? `${Math.floor(seconds / 60)
  * A small player in the style of the UI kit the app follows (HeroUI): a round play button on the video, a slim bar with
  * play/pause, progress, time and full screen. Audio is just the bar. Wired once in wirePlayers; kept across re-renders.
  */
-function playerHtml(id, url, name, video) {
+function playerHtml(id, url, name, video, file) {
   const play = size => `${svg('play', size)}`;
-  const media = video ? `<video src="${url}#t=0.1" playsinline preload="metadata" aria-label="${name}"></video><button type="button" class="cp-big" data-cp="toggle" aria-label="${t('Abspielen', 'Play')}">${play(18)}</button>` : `<audio src="${url}" preload="metadata" aria-label="${name}"></audio>`;
+  const media = video ? `<video src="${url}#t=0.1" playsinline preload="metadata" aria-label="${name}"></video><button type="button" class="cp-big" data-cp="toggle" aria-label="${t('Abspielen', 'Play')}">${play(18)}</button><span class="cp-dur" aria-hidden="true"></span>` : `<audio src="${url}" preload="metadata" aria-label="${name}"></audio><div class="cp-head"><span class="chat-doc-preview">${fileThumbnailHtml(file)}</span><span class="chat-texts"><b>${name}</b><small>${esc((extensionOf(file.name) || 'audio').toUpperCase().slice(0, 5))} · ${fileSizeLabel(file.size)}</small></span></div>`;
   return `<div class="chat-player ${video ? 'video' : 'audio'}" data-player="${id}" title="${name}">${media}<div class="cp-bar"><button type="button" class="cp-btn" data-cp="toggle" aria-label="${t('Abspielen', 'Play')}">${play(14)}</button><div class="cp-track" data-cp="seek" role="slider" tabindex="0" aria-label="${t('Position', 'Position')}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div><span class="cp-time">0:00</span><button type="button" class="cp-btn" data-preview="${id}" aria-label="${t('Vorschau öffnen', 'Open preview')}" title="${t('Vorschau öffnen', 'Open preview')}">${svg('external', 14)}</button>${video ? `<button type="button" class="cp-btn" data-cp="full" aria-label="${t('Vollbild', 'Full screen')}">${svg('maximize', 14)}</button>` : ''}</div></div>`;
 }
 function wirePlayers(root) {
@@ -935,6 +942,8 @@ function wirePlayers(root) {
       track.setAttribute('aria-valuenow', String(Math.round(share * 100)));
       time.textContent = clock(media.currentTime || (media.paused ? Math.ceil(media.duration) : 0)); // the length rounds up, like other players
       box.classList.toggle('playing', !media.paused);
+      const length = box.querySelector('.cp-dur'); // on the still picture of a video: how long it runs
+      if (length) length.textContent = media.paused && media.duration ? clock(Math.ceil(media.duration)) : '';
       box.querySelectorAll('[data-cp="toggle"]').forEach(button => {
         button.innerHTML = svg(media.paused ? 'play' : 'pause', button.classList.contains('cp-big') ? 18 : 14);
         button.setAttribute('aria-label', media.paused ? t('Abspielen', 'Play') : t('Pause', 'Pause'));
