@@ -2962,6 +2962,10 @@ async fn send_message(
             .card_ops
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Dismissing a "how do we go on" card wakes nobody and closes nothing.
+        if let Some(card) = dismiss_next_cards(&app, &id, list)? {
+            return Ok((StatusCode::ACCEPTED, Json(json!(card))));
+        }
         let (text, cards) = answer_question_cards(&app, &id, list)?;
         let text = app.vault.mask(&text);
         app.close_open_cards(&id);
@@ -3283,6 +3287,34 @@ fn apply_answer(card: &mut Value, a: &Value) -> Res<String> {
         options[opt].clone()
     };
     Ok(answer)
+}
+
+/// `answers` that only skip `next` cards: marked as skipped without a message and without a turn.
+/// `None` for anything else. A repeat finds them skipped and changes nothing.
+fn dismiss_next_cards(app: &App, bot: &str, list: &[Value]) -> Res<Option<db::Message>> {
+    let cards: Vec<db::Message> = list
+        .iter()
+        .filter(|a| a["skip"] == true)
+        .filter_map(|a| a["messageId"].as_i64())
+        .filter_map(|mid| app.db.message(mid))
+        .filter(|m| m.bot_id == bot && m.card.as_ref().is_some_and(|c| c["next"] == true))
+        .collect();
+    if cards.is_empty() || cards.len() != list.len() {
+        return Ok(None);
+    }
+    let mut first = None;
+    for mut message in cards {
+        if let Some(mut card) = message.card.take() {
+            if card["picked"].is_null() && card["answer"].is_null() {
+                card["skipped"] = json!(true);
+                app.db.set_card(message.id, &card)?;
+            }
+            message.card = Some(card);
+        }
+        app.push_message(&message);
+        first.get_or_insert(message);
+    }
+    Ok(first)
 }
 
 fn answer_question_cards(app: &App, bot: &str, list: &[Value]) -> Res<(String, Vec<(i64, Value)>)> {
@@ -6361,8 +6393,16 @@ const SAY_HERE_ONCE: &str = "Nicht gesendet: Den Satz zur Übergabe gibt es nur 
 async fn say(
     State(app): State<AppState>,
     Extension(Caller(me)): Extension<Caller>,
-    Json(v): Json<Value>,
+    Json(mut v): Json<Value>,
 ) -> Res {
+    let next = v.as_object_mut().and_then(|o| o.remove("next"));
+    let is_final = v["final"] == true;
+    let Json(mut reply) = say_text(app.clone(), me.clone(), v).await?;
+    with_next(&app, &me, next.filter(|_| is_final), &mut reply);
+    Ok(Json(reply))
+}
+
+async fn say_text(app: AppState, me: String, v: Value) -> Res {
     // `--here` (ADR 23) is one sentence and nothing else: never with files, never the result. It
     // is checked on what was sent, before check images or duplicates can take files away.
     let here = v["here"].as_bool() == Some(true);
@@ -6841,6 +6881,10 @@ async fn question(
     Extension(Caller(me)): Extension<Caller>,
     Json(v): Json<Value>,
 ) -> Res {
+    // The "how do we go on" card is no call of its own: it goes along with the result (`offer_next`).
+    if v.get("next").is_some() {
+        return Err(bad(NEXT_WITH_THE_RESULT));
+    }
     let cards = match v["questions"].as_array() {
         Some(list) if (1..=MAX_CARD_QUESTIONS).contains(&list.len()) => list
             .iter()
@@ -6869,6 +6913,39 @@ async fn question(
     Ok(Json(
         json!({ "messageId": ids[0], "messageIds": ids, "message": message }),
     ))
+}
+
+const NEXT_WITH_THE_RESULT: &str = "Die Weiter-Karte geht nicht einzeln: häng sie mit `--next` an `botctl say --final` oder `botctl show`.";
+
+/// The "how do we go on" card (ADR 18) that came along with a result (`--next`): one question
+/// with 2 or 3 single-choice steps, added under the result when the server's rules allow it. The
+/// result is posted either way, so a refusal is only a note for the Orbi.
+pub(crate) fn offer_next(app: &App, bot: &str, next: &Value) -> Result<(), &'static str> {
+    const SHAPE: &str = "Ohne Weiter-Karte: `--next` ist eine Frage mit 2 oder 3 Optionen.";
+    let steps = next["options"].as_array().map_or(0, Vec::len);
+    let many = next.get("questions").is_some();
+    let mut card = match question_card(next) {
+        Ok(card) if !many && (2..=3).contains(&steps) && card["multi"] != true => card,
+        _ => return Err(SHAPE),
+    };
+    if let Some(why) = app.next_card_refusal(bot) {
+        return Err(why);
+    }
+    card["next"] = json!(true);
+    card["allowCustom"] = json!(true);
+    card["allowSkip"] = json!(true);
+    app.mark_card(bot);
+    app.add_card(bot, card).map(|_| ()).map_err(|_| SHAPE)
+}
+
+/// Adds what became of `--next` to the reply of `say` or `show`.
+pub(crate) fn with_next(app: &App, bot: &str, next: Option<Value>, reply: &mut Value) {
+    if let Some(next) = next {
+        reply["next"] = match offer_next(app, bot, &next) {
+            Ok(()) => json!("shown"),
+            Err(why) => json!(why),
+        };
+    }
 }
 
 /// Waits for a handoff answer: done, declined, or pending after the wait limit.
@@ -13034,6 +13111,147 @@ mod tests {
         ] {
             assert!(question_card(&v).is_err(), "{v}");
         }
+    }
+
+    /// `--next` adds a card only under a larger result of the user's own order, never under one
+    /// with buttons of its own; dismissing it starts no turn.
+    #[tokio::test]
+    async fn the_next_card_only_follows_a_larger_result_and_is_dismissed_silently() {
+        let app = crate::runner::test_app();
+        let bot = app
+            .db
+            .create_bot("Orbi", None, "claude", None, None, true)
+            .id;
+        let add = |role: &str, text: &str, card: Option<Value>, kind: Option<&str>| {
+            let m = app
+                .db
+                .add_message(&bot, role, text, card.as_ref(), false, None)
+                .unwrap();
+            if let Some(kind) = kind {
+                app.db
+                    .conn()
+                    .execute(
+                        "UPDATE messages SET msg_kind = ? WHERE id = ?",
+                        rusqlite::params![kind, m.id],
+                    )
+                    .unwrap();
+            }
+            m.id
+        };
+        let turn = |role: &str| {
+            let id = add(role, "Such mir Schuhe", None, None);
+            app.test_set_run(&bot, role, id);
+            app.test_set_request_id(&bot, id);
+        };
+        let next = json!({"title": "Wie weiter?", "options": ["Vergleichen", "Bestellen"]});
+        let offer = || offer_next(&app, &bot, &next);
+        let result = |text: &str| add("bot", text, None, Some("final"));
+        let long = "Ein langes Ergebnis. ".repeat(20);
+
+        // A routine, a check-in and a short answer get none.
+        for role in ["routine", "checkin"] {
+            turn(role);
+            result(&long);
+            assert!(offer().is_err(), "{role}");
+        }
+        turn("user");
+        assert!(offer().is_err(), "no result");
+        result("Fertig.");
+        assert!(offer().is_err(), "short");
+        // An interim bubble is no result, however long.
+        add("bot", &long, None, Some("interim"));
+        assert!(offer().is_err(), "interim");
+        // A file counts, also one the text only names.
+        for named in [true, false] {
+            turn("user");
+            result(if named {
+                "Hier: [Plan.pdf](datei:/Users/x/Plan.pdf)"
+            } else {
+                &long
+            });
+            assert_eq!(offer(), Ok(()), "named file: {named}");
+            assert!(offer().is_err(), "only one");
+        }
+        // Results with buttons of their own get none; a plain comparison does.
+        for (kind, refused) in [
+            ("products", true),
+            ("flights", true),
+            ("hotels", true),
+            ("places", true),
+            ("table", true),
+            ("cart", true),
+            ("grid", false),
+            ("weather", false),
+        ] {
+            turn("user");
+            let block = json!({"kind": "block", "type": kind});
+            add("bot", "Hier.", Some(block), Some("final"));
+            assert_eq!(offer().is_err(), refused, "{kind}");
+        }
+        for card in [
+            json!({"kind": "approval", "status": "approved"}),
+            json!({"kind": "draft", "status": "sent"}),
+            json!({"kind": "stack", "cards": [{"kind": "block", "type": "products"}]}),
+        ] {
+            turn("user");
+            add("bot", "", Some(card.clone()), None);
+            result(&long);
+            assert!(offer().is_err(), "{card}");
+        }
+        // Only one question with 2 or 3 single-choice steps.
+        turn("user");
+        result(&long);
+        for bad_shape in [
+            json!({"title": "?"}),
+            json!({"title": "?", "options": ["a", "b", "c", "d"]}),
+            json!({"title": "?", "options": ["a", "b"], "multi": true}),
+            json!({"questions": [{"title": "?", "options": ["a", "b"]}]}),
+        ] {
+            assert!(offer_next(&app, &bot, &bad_shape).is_err(), "{bad_shape}");
+        }
+        assert_eq!(offer(), Ok(()));
+        let last = || app.db.messages_page(&bot, None, 1, None).pop().unwrap();
+        let card = last();
+        let body = card.card.clone().unwrap();
+        assert_eq!(
+            (&body["next"], &body["allowCustom"], &body["allowSkip"]),
+            (&json!(true), &json!(true), &json!(true))
+        );
+        // It is no call of its own.
+        let own = question(
+            State(app.clone()),
+            Extension(Caller(bot.clone())),
+            Json(json!({"next": true, "title": "?", "options": ["a", "b"]})),
+        );
+        assert!(own.await.is_err());
+
+        // Dismissing: stored as skipped, no new message, no turn; a repeat changes nothing.
+        let skip = [json!({"messageId": card.id, "skip": true})];
+        for _ in 0..2 {
+            let back = dismiss_next_cards(&app, &bot, &skip).unwrap().unwrap();
+            assert_eq!(back.card.unwrap()["skipped"], true);
+        }
+        assert_eq!(last().id, card.id);
+        // Picking a step is not a dismissal.
+        let pick = [json!({"messageId": card.id, "option": 0})];
+        assert!(dismiss_next_cards(&app, &bot, &pick).unwrap().is_none());
+
+        // A real question takes the next card's place.
+        turn("user");
+        result(&long);
+        assert_eq!(offer(), Ok(()));
+        let second = last().id;
+        let asked = question(
+            State(app.clone()),
+            Extension(Caller(bot.clone())),
+            Json(json!({"title": "Welche Größe?", "options": ["42", "43"]})),
+        );
+        assert!(asked.await.is_ok());
+        assert_eq!(
+            app.db.message(second).unwrap().card.unwrap()["skipped"],
+            true
+        );
+        assert!(offer().is_err(), "a question waits");
     }
 
     #[test]

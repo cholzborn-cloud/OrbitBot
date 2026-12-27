@@ -272,12 +272,14 @@ impl Db {
 
     /// Whether the chat shows something under message `id`: the user's words, a card, a quiet line,
     /// a handoff. Then nothing may be added to `id` any more, or what stands below would jump.
-    /// The roles left out are the ones the app never draws (`HIDDEN` in chat.js).
+    /// The roles left out are the ones the app never draws (`HIDDEN` in chat.js), and so is a
+    /// "how do we go on" card that was passed over.
     pub fn stands_below(&self, bot_id: &str, id: i64) -> bool {
         self.conn()
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM messages WHERE bot_id = ? AND id > ? AND card_answer = 0
-                   AND role NOT IN ('wake', 'event', 'group', 'checkin') AND json_extract(card, '$.kind') IS NOT 'moved')",
+                   AND role NOT IN ('wake', 'event', 'group', 'checkin') AND json_extract(card, '$.kind') IS NOT 'moved'
+                   AND NOT (json_extract(card, '$.next') IS 1 AND json_extract(card, '$.skipped') IS 1))",
                 params![bot_id, id],
                 |r| r.get(0),
             )
@@ -658,6 +660,29 @@ mod tests {
         assert_eq!(old.wait_reason, None);
         assert_eq!(old.corrected_at, None);
         assert_eq!(db.interim_count(1), 0);
+    }
+
+    /// A "how do we go on" card stands below a result while it is open; passed over, the app does not
+    /// draw it, so the next result card may still join the bubble above.
+    #[test]
+    fn a_next_card_that_was_passed_over_does_not_stand_below() {
+        let (db, bot) = db_with_bot();
+        let result = db
+            .add_request_message(&bot, "Drei Zelte", &[], 7, "final")
+            .unwrap();
+        assert!(!db.stands_below(&bot, result.id));
+        let mut card = serde_json::json!({"kind": "question", "question": "Wie weiter?", "options": ["A", "B"], "next": true});
+        let next = db.add_card_message(&bot, "", &card, Some(7), None).unwrap();
+        assert!(db.stands_below(&bot, result.id));
+        card["skipped"] = serde_json::json!(true);
+        db.set_card(next.id, &card).unwrap();
+        assert!(!db.stands_below(&bot, result.id));
+        // A real question that was skipped still shows its row.
+        let question =
+            serde_json::json!({"kind": "question", "question": "Farbe?", "skipped": true});
+        db.add_card_message(&bot, "", &question, Some(7), None)
+            .unwrap();
+        assert!(db.stands_below(&bot, result.id));
     }
 
     #[test]

@@ -86,9 +86,6 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
 .blk--products { container-type: inline-size; }
 .prod-card--tiles { padding: 0; background: none; border-radius: 0; }
 .prod-card--tiles:after { display: none; }
-.prod-card--tiles > .blk-head { justify-content: flex-start; gap: 2px 8px; padding: 0 2px; }
-/* What the Orbi wrote right above already says what these are: the title stays for screen readers only. */
-.chat-run:has(> .chat-entry > .chat-bubble.bot) + .chat-run > .blk--products > .prod-card--tiles > .blk-head { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
 .prod-row { position: relative; min-width: 0; }
 .prod-strip { position: relative; display: flex; gap: 12px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
 .prod-strip::-webkit-scrollbar { display: none; }

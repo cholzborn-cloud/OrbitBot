@@ -1522,6 +1522,14 @@ impl App {
     pub fn bot_view(&self, b: &Bot) -> Value {
         let last = self.db.last_shown_message(&b.id, SHOWN_ROLES);
         let last_at = last.as_ref().map(|m| m.created_at);
+        // A "how do we go on" card leaves the answer before it in the preview.
+        let last = last.map(|m| {
+            if m.card.as_ref().is_none_or(|card| card["next"] != true) {
+                return m;
+            }
+            let before = self.db.messages_page(&m.bot_id, Some(m.id), 1, None);
+            before.into_iter().next().unwrap_or(m)
+        });
         let preview = last.map(|m| self.question_in_front(m)).map(|m| {
             // A handoff shows who, never its words: the brief and the reply are the Orbis' own business (ADR 23).
             if matches!(m.role.as_str(), "peer" | "reply" | "sent") {
@@ -5451,6 +5459,12 @@ impl App {
         self.state().entry(bot_id.to_string()).or_default().run = Some(run);
     }
 
+    /// Tests: the request the running turn answers.
+    #[cfg(test)]
+    pub(crate) fn test_set_request_id(&self, bot_id: &str, id: i64) {
+        self.with_run(bot_id, |run| run.request_id = Some(id));
+    }
+
     /// Tests: what the user asked for in the running turn.
     #[cfg(test)]
     pub(crate) fn test_set_request(&self, bot_id: &str, request: &str) {
@@ -5600,6 +5614,85 @@ impl App {
                 r.acts.push(act);
             }
         });
+    }
+
+    /// Why the "how do we go on" card (`botctl question` with `next`) may not be shown now, or
+    /// `None`. Only after a larger result of a turn the user asked for, already in their own chat,
+    /// and only while nothing else there waits for them.
+    pub fn next_card_refusal(&self, bot_id: &str) -> Option<&'static str> {
+        const BUTTONS: &str = "Ohne Weiter-Karte: Dein Ergebnis hat eigene Knöpfe (Produkte, Einkauf, Reise, Tisch, Freigabe oder Entwurf). Frag auch nicht im Text.";
+        const LATER: &str = "Keine Weiter-Karte hier: Sie passt nur in deinem Einzelchat nach einem Auftrag, den der Nutzer selbst gegeben hat. Lass sie weg und frag auch nicht im Text.";
+        const OPEN: &str = "Keine Weiter-Karte: Im Chat wartet schon eine Karte oder Frage. Lass sie weg und frag auch nicht im Text.";
+        const SMALL: &str = "Keine Weiter-Karte: Sie passt nur nach einem größeren Ergebnis, das schon im Chat steht (Karte, Datei oder längerer Text, vorher mit `botctl say --final` oder `botctl show`). Bei kurzen Antworten lass sie weg.";
+        let request = self.with_run(bot_id, |r| {
+            r.request_id
+                .filter(|_| r.group.is_none() && r.serving.is_none())
+        });
+        let by_user = request
+            .and_then(|id| self.db.message(id))
+            .is_some_and(|m| m.role == "user");
+        if !by_user || self.nudging(bot_id) {
+            return Some(LATER);
+        }
+        let since = self.since_user(bot_id);
+        if !self.db.pending_approvals(Some(bot_id)).is_empty()
+            || since
+                .iter()
+                .any(|m| m.card.as_ref().is_some_and(card_waits))
+        {
+            return Some(OPEN);
+        }
+        if since.iter().any(|m| has_own_buttons(m.card.as_ref())) {
+            return Some(BUTTONS);
+        }
+        let big = since.iter().any(|m| {
+            m.role == "bot"
+                && !m.error
+                && matches!(m.msg_kind.as_deref(), None | Some("final"))
+                // A file counts, also one the text only names and that becomes a card later.
+                && (!m.attachments.is_empty()
+                    || m.text.contains("](datei:")
+                    || m.text.chars().count() >= NEXT_AFTER_CHARS
+                    || m.card
+                        .as_ref()
+                        .is_some_and(|c| c["kind"] == "block" || c["kind"] == "stack"))
+        });
+        (!big).then_some(SMALL)
+    }
+
+    /// The messages of an Orbi's chat after the user last wrote there (a card answer counts).
+    fn since_user(&self, bot_id: &str) -> Vec<Message> {
+        let mut page = self.db.messages_page(bot_id, None, 64, None);
+        if let Some(at) = page.iter().rposition(|m| m.role == "user" && !m.status_ask) {
+            page.drain(..=at);
+        }
+        page
+    }
+
+    /// A result card with buttons of its own came after a "how do we go on" card: that one goes.
+    pub fn retire_next_cards_under_buttons(&self, bot_id: &str) {
+        if self
+            .since_user(bot_id)
+            .iter()
+            .any(|m| has_own_buttons(m.card.as_ref()))
+        {
+            self.retire_next_cards(bot_id);
+        }
+    }
+
+    /// A real question or hand-off takes the place of an open "how do we go on" card.
+    pub(crate) fn retire_next_cards(&self, bot_id: &str) {
+        for mut message in self.since_user(bot_id) {
+            let Some(card) = message.card.as_mut() else {
+                continue;
+            };
+            if card["next"] == true && card_waits(card) {
+                card["skipped"] = json!(true);
+                if self.db.set_card(message.id, card).is_ok() {
+                    self.push_message(&message);
+                }
+            }
+        }
     }
 
     /// A card went out in this run: it counts as shown, and the closing text is not added to it.
@@ -6355,6 +6448,10 @@ impl App {
         if self.nudging(bot_id) {
             card["nudge"] = json!(true);
         }
+        let next = card["next"] == true;
+        if !next && matches!(card["kind"].as_str(), Some("question" | "handoff")) {
+            self.retire_next_cards(bot_id);
+        }
         // The request the card belongs to, so the app keeps it with that answer. A status line says
         // something on the side (often the server, while the Orbi works on something else).
         let request = self
@@ -6364,13 +6461,16 @@ impl App {
         let m = self
             .db
             .add_card_message(bot_id, &text, &card, request, None)?;
-        self.db.update_bot(
-            bot_id,
-            BotPatch {
-                unread: Some(true),
-                ..Default::default()
-            },
-        )?;
+        // The "how do we go on" card is no news of its own: the result before it is.
+        if !next {
+            self.db.update_bot(
+                bot_id,
+                BotPatch {
+                    unread: Some(true),
+                    ..Default::default()
+                },
+            )?;
+        }
         self.push_message(&m);
         Ok(m)
     }
@@ -8138,6 +8238,40 @@ fn when_en(at_ms: i64) -> String {
 /// chat (`questionGroupHtml` in chat.js).
 fn is_question_card(m: &Message) -> bool {
     m.role == "bot" && m.text.is_empty() && m.card.as_ref().is_some_and(|c| c["kind"] == "question")
+}
+
+/// A result text from this length on may be followed by a "how do we go on" card.
+const NEXT_AFTER_CHARS: usize = 300;
+
+/// Whether the result itself offers what to do next: buttons on its card.
+fn has_own_buttons(card: Option<&Value>) -> bool {
+    const BLOCKS: [&str; 7] = [
+        "products", "cart", "order", "flights", "hotels", "places", "table",
+    ];
+    matches!(
+        card.and_then(|c| c["kind"].as_str()),
+        Some("approval" | "batch" | "draft" | "payCard" | "secureForm" | "connect")
+    ) || crate::cards::blocks_of(card)
+        .iter()
+        .any(|block| BLOCKS.iter().any(|t| block["type"] == *t))
+}
+
+/// Whether a card still waits for the user (`waitsForUser` in core/mission-notice.js).
+fn card_waits(card: &Value) -> bool {
+    matches!(
+        card["kind"].as_str(),
+        Some(
+            "question"
+                | "handoff"
+                | "approval"
+                | "batch"
+                | "draft"
+                | "secureForm"
+                | "payCard"
+                | "connect"
+        )
+    ) && !question_done(card)
+        && matches!(card["status"].as_str(), None | Some("pending" | "draft"))
 }
 
 /// Whether the user answered, skipped or confirmed a question card (`questionDone` in chat.js).

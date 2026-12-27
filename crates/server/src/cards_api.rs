@@ -131,6 +131,21 @@ async fn show(
     })?;
     // Before anything is fetched or stored: a text is shown as it is or refused, never cut.
     short_enough(&v)?;
+    let next = v.as_object_mut().and_then(|o| o.remove("next"));
+    if v["replace"] != true {
+        // More results come: an open "how do we go on" card would stand between them.
+        app.retire_next_cards(&me);
+    }
+    let Json(mut reply) = show_cards(app.clone(), me.clone(), v).await?;
+    // Also a later show of the request: a card with buttons of its own takes the next card away.
+    app.retire_next_cards_under_buttons(&me);
+    if reply["shown"] != false {
+        crate::with_next(&app, &me, next, &mut reply);
+    }
+    Ok(Json(reply))
+}
+
+async fn show_cards(app: AppState, me: String, mut v: Value) -> Res {
     // Places first get what OpenStreetMap knows about them: their point (the map), hours, phone and
     // website; the website then gives the photos.
     let mut given = std::mem::take(&mut v);

@@ -82,3 +82,7 @@ mail routines, so two model looks a day were all there was for connected apps.
 - After three messages of its own a day only appointments still come.
 - Occasions and noted reminders about money put into something are dropped.
 - Such a message carries `byItself`, and the chat says so in one quiet line.
+
+## Note 2026-12-27: the "how do we go on" card
+
+A question card marked `next` ([ADR 18](0018-one-card-for-every-question.md)) is no occasion.

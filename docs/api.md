@@ -303,7 +303,19 @@ one with `allowSkip:false`.
 as one card to click through). A question is `{title|question, options?, recommended?,
 selectionMode?|multi?, allowCustom?, allowSkip?}`; options are strings or `{label, description?}`,
 2–9 of them, or none for a yes/no card (`allowCustom:true` without options: a typed answer only).
-A valid recommendation is moved to option 0. Handoffs
+A valid recommendation is moved to option 0.
+`POST /say` (with `final:true`) and `POST /show` take `next`, a question of the same shape with 2 or
+3 single-choice options: the card "how do we go on", added under the result in the same call
+(`botctl … --next`); it always takes a typed answer and can be skipped. The server adds it only in
+the Orbi's own chat, in a turn that goes back to an order of the user, after a larger result there
+since the user's last message (a file, also one only named as `datei:`, at least 300 characters or a
+result card), never after a result with buttons of its own (products, cart, order, flights, hotels,
+places, table reservation, approval, draft, pay card, secure form, connect) and only while no card
+waits there. The result is posted either way; the reply carries `next: "shown"` or the reason.
+`POST /question` refuses `next` (`400`). A later question, handoff or result card with buttons of the
+same stretch marks it `skipped`. It is never a check-in occasion, notification or "waiting for you".
+An `answers` request that only skips `next` cards stores `skipped` and answers `202` with the card
+message itself: no new message, no turn. Handoffs
 return done/declined to a waiting `botctl`, or deliver a late answer as a new turn.
 
 Outbound drafts are direct-chat cards. `PATCH /api/drafts/:id` changes `channel`,

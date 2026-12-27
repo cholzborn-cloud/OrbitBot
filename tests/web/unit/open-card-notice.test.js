@@ -15,6 +15,8 @@ describe('a card that waits for the user', () => {
     expect(waitsForUser({ kind: 'question', picked: 0 })).toBe(false);
     expect(waitsForUser({ kind: 'question' })).toBe(true);
     expect(waitsForUser(undefined)).toBe(false);
+    // The "how do we go on" card never notifies nor marks the Orbi as waiting.
+    expect(waitsForUser({ kind: 'question', next: true })).toBe(false);
   });
 });
 

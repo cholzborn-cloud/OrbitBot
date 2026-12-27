@@ -39,3 +39,16 @@ möglichen karten in nem browser fenster zum durchklicken".
 
 A batch approval card ([ADR 34](0034-batch-approvals.md)) may carry questions. Their answers come back
 with the decision, not as a message of the user, and allow nothing.
+
+## Note 2026-12-27: when an Orbi asks, and the card "how do we go on"
+
+The maintainer wants a question card when an order is really very unclear (two readings lead to
+quite different results and looking things up does not settle it), not for every message.
+
+After a larger result with several sensible next steps an Orbi may offer 2 or 3 of them as a quiet
+question card marked `next`. It goes along with the result in one call (`--next` on `say --final` or
+`show`), so both appear together. The server holds the limits (only after an order of the user in
+the Orbi's own chat, only after a larger result, never after a result with buttons of its own, only
+one, nothing else waiting), so they do not depend on a prompt. Preliminary, the maintainer still
+confirms: an analysis of real orders showed the card would else follow up to 65 % of them. Nobody is ever reminded of it: writing on hides it, dismissing it starts no turn.
+The size limit (300 characters, a result card or a file) is a floor; the prompt judges the rest.
