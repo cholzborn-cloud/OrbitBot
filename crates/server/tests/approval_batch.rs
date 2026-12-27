@@ -1105,3 +1105,24 @@ fn an_address_in_the_message_takes_no_item_off_the_card() {
         .len();
     assert_eq!(items, 2);
 }
+
+/// "Bei diesen Apps immer fragen" holds for a row of a batch card too, also with "Alles erlauben".
+#[test]
+fn an_app_rule_puts_its_row_on_the_card_in_every_mode() {
+    let (server, a) = server("all");
+    let rule = server.post(
+        "/api/approval-rules",
+        json!({"reason": "dauerhaft", "mode": "ask", "contains": "Notizen"}),
+    );
+    assert!(rule.status < 300, "{rule:?}");
+    start(
+        &server,
+        &a,
+        "app",
+        &[approve(vec![shell("open -a Notes")], Vec::new())],
+    );
+    let approval = batch(&server, &a);
+    allow(&server, approval, &[1]);
+    let (out, _) = finish(&server, &a, "app", 1);
+    assert!(out[0].starts_with("0|"), "{out:?}");
+}

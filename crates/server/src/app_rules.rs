@@ -61,7 +61,17 @@ pub(crate) fn apps_of(tool: &str, input: &Value) -> Vec<String> {
 
 pub(crate) fn apps_in(command: &str) -> Vec<String> {
     let mut apps = Vec::new();
-    for before in ["application ", "app id ", "process ", "app \""] {
+    // AppleScript has many ways to say which app, and ignores case: a script or an `open` counts
+    // as a whole too. One card too many is the safe side.
+    let lower = command.to_lowercase();
+    if lower.contains("osascript")
+        || lower
+            .split(&[' ', ';', '&', '|', '/'][..])
+            .any(|w| w == "open")
+    {
+        apps.push(command.to_string());
+    }
+    for before in ["application ", "app id ", "process ", "app "] {
         for rest in command.split(before).skip(1) {
             let rest = rest.trim_start().trim_start_matches("id ");
             if let Some(quoted) = rest.trim_start_matches('\\').strip_prefix('"')
@@ -103,9 +113,23 @@ impl App {
             .find(|text| apps.iter().any(|app| names_app(app, text)))
     }
 
+    /// Whether an "Erst fragen" rule with a text of its own holds for this card: "Immer erlauben"
+    /// cannot lift it, so it is not offered.
+    pub(crate) fn named_ask_rule(&self, bot_id: &str, card: &str) -> bool {
+        self.app_rule(bot_id, &[card.to_string()]).is_some()
+    }
+
     /// `risk` with the card a rule for one of these apps asks for, also for a step that would ask
-    /// nobody by itself.
-    pub(crate) fn named_app_risk(&self, bot_id: &str, apps: &[String], risk: Risk) -> Risk {
+    /// nobody by itself. `step` says what is about to happen. `ui`: a click or a key, whose yes
+    /// counts for that one call only.
+    pub(crate) fn named_app_risk(
+        &self,
+        bot_id: &str,
+        apps: &[String],
+        risk: Risk,
+        step: &str,
+        ui: bool,
+    ) -> Risk {
         let Some(rule) = self.app_rule(bot_id, apps) else {
             return risk;
         };
@@ -113,13 +137,19 @@ impl App {
         if self.ask_rule_at(bot_id, &risk).is_some() {
             return risk;
         }
+        let step = self.vault.mask(step.trim());
+        let short: String = step.chars().take(200).collect();
+        let kind = match ui {
+            true => format!("mac_ui:app_rule:{rule}"),
+            false => format!("app_rule:{rule}"),
+        };
         approvals::merge([
             risk,
             Risk::Ask {
                 reason: RiskReason::Permanent,
-                kind: format!("app_rule:{rule}"),
-                text: format!("Schritt mit {rule}"),
-                detail: None,
+                kind,
+                text: format!("Schritt mit {rule}: {short}"),
+                detail: Some(step),
             },
         ])
     }
@@ -148,9 +178,25 @@ mod tests {
         assert!(!names_app("/home/a/x", "~/"));
         assert_eq!(
             apps_in(r#"osascript -e 'tell application "Notes" to get name of notes'"#),
-            ["Notes"]
+            [
+                r#"osascript -e 'tell application "Notes" to get name of notes'"#,
+                "Notes"
+            ]
         );
-        assert_eq!(apps_in("open -a 'Google Chrome' x"), ["Google Chrome"]);
+        for command in [
+            r#"osascript -e 'tell app "Notes" to count notes'"#,
+            r#"osascript -e "tell app \"Notes\" to count notes""#,
+            r#"osascript -l JavaScript -e 'Application("Notes").notes.length'"#,
+            r#"osascript -e 'Tell Application "notes" to count notes'"#,
+            "open -g -a Notes",
+        ] {
+            assert!(
+                apps_in(command).iter().any(|app| names_app(app, "Notizen")),
+                "{command}"
+            );
+        }
+        assert!(apps_in("cat release_notes.md").is_empty());
+        assert!(apps_in("open -a 'Google Chrome' x").contains(&"Google Chrome".to_string()));
         assert_eq!(
             apps_in("/Applications/Mail.app/Contents/MacOS/Mail"),
             ["Mail"]
@@ -179,7 +225,7 @@ mod tests {
         let delete = app.plugin_risk(&bot.id, "GOOGLECALENDAR_DELETE_EVENT", &json!({"id": "1"}));
         let read = app.plugin_risk(&bot.id, "GMAIL_FETCH_EMAILS", &json!({}));
         let command = r#"osascript -e 'tell application "Notes" to get name of every note'"#;
-        let script = app.named_app_risk(&bot.id, &apps_in(command), Risk::Free);
+        let script = app.named_app_risk(&bot.id, &apps_in(command), Risk::Free, command, false);
         for mode in [ApprovalMode::Ask, ApprovalMode::Auto, ApprovalMode::All] {
             app.db.set_new_approval_mode(&bot.id, mode).unwrap();
             for risk in [&send, &delete, &read, &script] {
@@ -198,6 +244,9 @@ mod tests {
                 );
             }
         }
+        // A click: its yes is never taken up by the next one.
+        let click = app.named_app_risk(&bot.id, &["Notes".into()], Risk::Free, "click", true);
+        assert!(matches!(&click, Risk::Ask { kind, .. } if crate::runner::acts_on_screen(kind)));
         let slack = app.plugin_risk(&bot.id, "SLACK_SEND_MESSAGE", &json!({"text": "hi"}));
         assert!(app.ask_rule_at(&bot.id, &slack).is_none());
     }

@@ -5044,11 +5044,17 @@ async fn list_approvals(
     State(app): State<AppState>,
     bridged: Option<Extension<Bridged>>,
 ) -> Json<Value> {
-    Json(json!(match bridged {
+    let mut cards = match bridged {
         Some(Extension(Bridged(me))) if app.relayed_turn(&me).is_some() => vec![],
         Some(Extension(Bridged(me))) => app.db.pending_approvals(Some(&me)),
         None => app.db.pending_approvals(None),
-    }))
+    };
+    for card in &mut cards {
+        let detail = card.detail.as_deref().unwrap_or_default();
+        let words = format!("{}\n{detail}\n{}", card.text, card.kind);
+        card.always_allow &= !app.named_ask_rule(&card.bot_id, &words);
+    }
+    Json(json!(cards))
 }
 
 async fn list_approval_rules(State(app): State<AppState>) -> Json<Value> {
@@ -7690,11 +7696,8 @@ async fn orbi_mac_run(
     }
     // The files are on the Mac: the card names them and says that it does not show them.
     let named = app.sent_files(&me, &risk, &command, None).await;
-    let risk = app.named_app_risk(
-        &me,
-        &app_rules::apps_in(&command),
-        named.judged(risk, &command),
-    );
+    let risk = named.judged(risk, &command);
+    let risk = app.named_app_risk(&me, &app_rules::apps_in(&command), risk, &command, false);
     let action = approval_batch::Action::Mac {
         command: &command,
         cwd: request["cwd"].as_str(),
@@ -8773,7 +8776,7 @@ async fn orbi_mac_ui(
         let escape = approvals::mac_escape_ui(&tool, &args, &apps, element);
         let what = [purpose, &tool, &apps.join(", ")].join(" · ");
         let risk = app.escape_risk(risk, escape, what.trim_start_matches(" · "));
-        let risk = app.named_app_risk(&me, &known, risk);
+        let risk = app.named_app_risk(&me, &known, risk, what.trim_start_matches(" · "), true);
         // Only a card takes time: what the action is about is kept for after it.
         let looks = approvals::is_mac_ui_discovery(&tool);
         let before = if risk == approvals::Risk::Free || looks {
@@ -8967,7 +8970,16 @@ async fn check_tool(
     .await;
     let tool_name = v["tool_name"].as_str().unwrap_or_default();
     // "Bei diesen Apps immer fragen" holds for a step that would ask nobody by itself, too.
-    let risk = app.named_app_risk(&me, &app_rules::apps_of(tool_name, &v["tool_input"]), risk);
+    let step = v["tool_input"]["command"]
+        .as_str()
+        .map_or_else(|| format!("{tool_name} {}", v["tool_input"]), String::from);
+    let risk = app.named_app_risk(
+        &me,
+        &app_rules::apps_of(tool_name, &v["tool_input"]),
+        risk,
+        &step,
+        false,
+    );
     // In a check-in only looking goes, whatever the approval mode allows (ADR 40). Nothing asks here:
     // reading login details is refused, and reading in a connected app where a rule wants a card.
     if app.nudging(&me) {

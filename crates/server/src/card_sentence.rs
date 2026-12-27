@@ -104,15 +104,16 @@ fn what(
             format!("replace an existing file {on}"),
         );
     }
-    if let Some(rule) = kind.strip_prefix("app_rule:") {
+    let found = from_action(action, reason, place);
+    if let Some(Found { said, exact: true }) = found {
+        return said;
+    }
+    let rule = kind.strip_prefix("mac_ui:").unwrap_or(kind);
+    if let Some(rule) = rule.strip_prefix("app_rule:") {
         return said(
             format!("{at} mit „{rule}“ arbeiten"),
             format!("work with “{rule}” {on}"),
         );
-    }
-    let found = from_action(action, reason, place);
-    if let Some(Found { said, exact: true }) = found {
-        return said;
     }
     // "A command" or "a script" says nothing about why the card came: the way out of the sandbox
     // or the reason says more.

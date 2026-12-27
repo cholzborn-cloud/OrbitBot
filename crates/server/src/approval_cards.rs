@@ -626,7 +626,10 @@ impl App {
             "kind": "approval", "reason": reason.as_str(), "label": reason.label_de(),
             "alwaysAllow": reason.can_be_always_allowed() && !always_asks(kind) && !kind.starts_with("relay:")
                 // An app's rule outlives the button, so it is not offered.
-                && self.rule_match(bot_id, risk).ask_at.is_none(), "text": text, "detail": detail, "status": "pending", "origin": origin, "expiresAt": expires_at,
+                && !self.named_ask_rule(
+                    bot_id,
+                    &format!("{text}\n{}\n{kind}", detail.as_deref().unwrap_or_default()),
+                ), "text": text, "detail": detail, "status": "pending", "origin": origin, "expiresAt": expires_at,
         });
         // What the action hits, in the card's own lines: two cards that read the same are told
         // apart by it.
@@ -1404,6 +1407,25 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    /// "Bei diesen Apps immer fragen" holds in a routine's turn too, also with "Alles erlauben".
+    #[tokio::test]
+    async fn an_app_rule_holds_in_a_background_turn() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.db
+            .set_new_approval_mode(&bot.id, ApprovalMode::All)
+            .unwrap();
+        app.db
+            .add_approval_rule("dauerhaft", "ask", None, Some("Gmail"))
+            .unwrap();
+        let mut run = idle_run();
+        run.origin = "routine".into();
+        app.state().entry(bot.id.clone()).or_default().run = Some(run);
+        let send = app.plugin_risk(&bot.id, "GMAIL_SEND_EMAIL", &json!({"to": "a@example.com"}));
+        assert!(app.allowed_without_card(&bot.id, &send, "").is_none());
+        assert!(!app.mode_allows_showing(&bot.id, &send, "").await);
     }
 
     #[test]

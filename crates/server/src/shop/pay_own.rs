@@ -842,36 +842,6 @@ impl AgentBrowser {
     }
 
     /// Runs the steps; whether all of them worked.
-    fn fill_once(
-        &mut self,
-        scan: &Scan,
-        card: &CardValues,
-        address: &Address,
-    ) -> Result<bool, String> {
-        let driver = self.driver();
-        for field in &scan.fields {
-            let Some((value, want)) = value_for(field, card, address) else {
-                continue;
-            };
-            let spot = Spot {
-                mark: &field.key,
-                path: &field.path,
-                origin: &field.origin,
-            };
-            let took = if field.select {
-                browser_form::choose(&driver, spot, &value)?
-            } else if field.format.as_deref() == Some("month") {
-                browser_form::put(&driver, spot, &value, &want)?
-            } else {
-                browser_form::write(&driver, spot, &value, &want)?
-            };
-            if !took {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
     fn steps(&self, steps: &[Value]) -> Result<bool, String> {
         let answers = self.driver().batch(steps)?;
         Ok(answers.len() == steps.len() && answers.iter().all(browser_form::step_ok))
@@ -899,13 +869,28 @@ impl OwnBrowser for AgentBrowser {
     }
 
     fn fill(&mut self, scan: &Scan, card: &CardValues, address: &Address) -> Result<bool, String> {
-        if self.fill_once(scan, card, address)? {
-            return Ok(true);
+        let driver = self.driver();
+        for field in &scan.fields {
+            let Some((value, want)) = value_for(field, card, address) else {
+                continue;
+            };
+            let spot = Spot {
+                mark: &field.key,
+                path: &field.path,
+                origin: &field.origin,
+            };
+            let took = if field.select {
+                browser_form::choose(&driver, spot, &value)?
+            } else if field.format.as_deref() == Some("month") {
+                browser_form::put(&driver, spot, &value, &want)?
+            } else {
+                browser_form::write(&driver, spot, &value, &want)?
+            };
+            if !took {
+                return Ok(false);
+            }
         }
-        // A page that builds its fields anew after the first value takes the marks with it. Nothing
-        // is pressed yet: the fields are found once more, on the same trusted frames.
-        let again = self.scan()?;
-        self.fill_once(&again, card, address)
+        Ok(true)
     }
 
     fn ready(&mut self, scan: &Scan) -> Result<Option<Press>, String> {
@@ -1189,6 +1174,21 @@ mod tests {
         };
         assert_eq!(value("number", None), "4242424242424242");
         assert_eq!(value("number3", None), "4242");
+        // A field may write the expiry or the year out (4 or 6 digits, 2 or 4); never cut off.
+        let taken = |key: &str, format: Option<&str>| {
+            let field: Field = serde_json::from_value(json!({
+                "key": key, "path": [], "origin": "https://shop.example", "format": format
+            }))
+            .unwrap();
+            match value_for(&field, &card(), &address).unwrap().1 {
+                Want::Digits(counts) => counts,
+                _ => Vec::new(),
+            }
+        };
+        assert_eq!(taken("expiry", None), [4, 6]);
+        assert_eq!(taken("expiry", Some("MM/YYYY")), [6]);
+        assert_eq!(taken("year", None), [2, 4]);
+        assert_eq!(taken("year", Some("YYYY")), [4]);
         assert_eq!(value("expiry", None), "12/30");
         assert_eq!(value("expiry", Some("MMYY")), "1230");
         assert_eq!(value("expiry", Some("MMYYYY")), "122030");
