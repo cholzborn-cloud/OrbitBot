@@ -76,6 +76,9 @@ The pictures above come from one session. The examples below show the interface 
 - **Files in the chat.** A document, picture, sound or video an Orbi made comes as a card in the chat and stands in the
   library on the right. If it lies on your Mac, a click in the Mac app opens the original, not a copy; a few old formats are
   only shown in Finder. A browser cannot open such a file and says so. Files that are only mentioned stay a small chip.
+- **Storage.** What is yours on the Mac stays there. An Orbi can move a large finished file, up to 20 GB, to
+  `OrbitBot/<name of the Orbi>` in your home folder. Its own copy goes only after the Mac has confirmed the file, and a Mac
+  that is off gets it later. Temporary files stay until space runs short.
 
 ## Routines that only speak up when it matters
 
