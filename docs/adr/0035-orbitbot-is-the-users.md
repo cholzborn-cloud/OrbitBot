@@ -60,5 +60,5 @@ every honest mistake, not a program that hides what it does. With enough effort 
 - end the app's tunnel, listen on its port and wait for a window that sends the key,
 - show the user a window of its own that asks for the key, or for the password of the keychain.
 
-Closing these needs a separate macOS account or no Mac access for that Orbi (Mac access can be paused in the app's menu). With
+Closing these needs a separate macOS account or no Mac access for that Orbi (Mac access can be switched off in the settings of the app). With
 `COMPUTER=local` Orbis and server share one account, so the key file is readable there; use containers.

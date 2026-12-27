@@ -4,6 +4,8 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>OrbitBot uses the microphone only while you dictate a message.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>OrbitBot turns what you dictate into text on this Mac. The recording never leaves it.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>Your Orbis control apps such as Notes, Mail or Finder only to do your tasks on this Mac.</string>
   <key>NSCalendarsUsageDescription</key>

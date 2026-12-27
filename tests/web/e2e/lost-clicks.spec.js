@@ -140,7 +140,7 @@ test('a new Orbi and a text for the message field are not hidden behind the sett
 test('the settings show what the reload after a lost connection brings, and the old value can be chosen again', async ({ page, request }) => {
   await request.put('/api/settings', { data: { theme: 'dark' } });
   await page.goto('/'); await live(page);
-  await settings(page, 'appearance');
+  await settings(page, 'general');
   const theme = () => page.locator('#setting-theme').evaluate(element => element.value);
   await expect.poll(theme).toBe('dark');
   await page.locator('#setting-theme .select__trigger').focus();

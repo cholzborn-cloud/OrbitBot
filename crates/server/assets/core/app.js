@@ -511,7 +511,7 @@ export function applyAppSettings(value) {
     languageFilled = true;
     api('settings', 'PUT', { language: lang }, true).then(applyAppSettings).catch(() => { languageFilled = false; });
   }
-  store.set({ appSettings: value, pins: Array.isArray(value.pins) ? value.pins : null, archived: archiveOf(value) });
+  store.set({ appSettings: value, pins: Array.isArray(value.pins) ? value.pins : null, archived: archiveOf(value), categories: Array.isArray(value.orbiCategories) ? value.orbiCategories : [] });
   applySettings({ theme: value.theme || 'dark', reduceMotion: motionValue(value.reduceMotion), accent: DEFAULT_ACCENT });
   const sidebar = value.sidebar;
   if (!sidebar) return;

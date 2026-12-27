@@ -10,7 +10,8 @@ on an old version.
 
 ## Decision
 
-The Mac app looks at the newest release of this repository shortly after it starts and every six hours. It loads a newer
+The Mac app looks at the newest release of this repository shortly after it starts, every two hours and
+every time the app is opened or comes to the front, at most once in ten minutes (six hours until 0.5.14). It loads a newer
 version in the background and checks it. Then a blue button stands at the foot of the sidebar. A click shows what is new;
 **Update** swaps the app, starts it again and lets it update the server.
 

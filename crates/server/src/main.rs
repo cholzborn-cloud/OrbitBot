@@ -39,6 +39,7 @@ mod db;
 mod error;
 mod errors;
 mod excerpt;
+mod find;
 mod folders;
 mod grant_api;
 mod group;
@@ -47,6 +48,7 @@ mod image;
 mod learn_api;
 #[cfg(all(test, target_os = "macos"))]
 mod leftover_tests;
+mod limits;
 mod line_breaks;
 mod login;
 mod logos;
@@ -526,6 +528,8 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .merge(travel_api::orbi_routes())
         .merge(learn_api::orbi_routes())
         .merge(grant_api::orbi_routes())
+        .route("/find", get(orbi_find))
+        .route("/find/copy", post(orbi_find_copy))
         .route("/history", get(orbi_history))
         .route("/log", get(orbi_log))
         .route("/ask", post(ask))
@@ -574,6 +578,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .route("/migrations/browser", post(migrate_browser_looks))
         .route("/search", get(search_messages))
         .route("/usage", get(get_usage))
+        .route("/provider-limits", get(provider_limits))
         .route("/turns/{turn}/steps", get(turn_steps))
         .route("/delegations", get(delegations))
         .route("/pairs/{a}/{b}", get(pair_conversation))
@@ -1520,6 +1525,11 @@ static WEB_ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/core/unread.js"),
     ),
     (
+        "/assets/core/dictation.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/core/dictation.js"),
+    ),
+    (
         "/assets/core/archive.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../assets/core/archive.js"),
@@ -1858,6 +1868,16 @@ async fn put_settings(State(app): State<AppState>, Json(mut v): Json<Value>) -> 
             }
             chats.contains(key) && app.newest_shown(key).is_none_or(|newest| newest <= at)
         });
+    }
+    // An Orbi that is gone leaves its category (its deletion may be on its way).
+    if let Some(categories) = v.get_mut("orbiCategories").and_then(Value::as_array_mut) {
+        let bots: std::collections::HashSet<String> =
+            app.db.bots().into_iter().map(|bot| bot.id).collect();
+        for category in categories {
+            if let Some(members) = category.get_mut("botIds").and_then(Value::as_array_mut) {
+                members.retain(|id| id.as_str().is_none_or(|id| bots.contains(id)));
+            }
+        }
     }
     let updated = settings::patch(&before, &v).map_err(bad)?;
     // Only pins in the request are checked; deletions remove their pins themselves.
@@ -2569,6 +2589,8 @@ struct HistoryQuery {
     q: Option<String>,
     /// Orbi route only: `direct` or the name of one of its groups; default the chat of the turn.
     chat: Option<String>,
+    /// Orbi route only: another Orbi by name or id, to read its direct chat.
+    orbi: Option<String>,
 }
 
 fn history(app: &App, bot_id: &str, h: &HistoryQuery, default: i64, for_user: bool) -> Value {
@@ -2662,11 +2684,84 @@ async fn bot_log(
     )))
 }
 
+#[derive(serde::Deserialize)]
+struct FindQuery {
+    q: String,
+    limit: Option<usize>,
+}
+
+/// `GET /api/orbi/find`: what any Orbi did, searched at once. Direct chats are readable among
+/// Orbis (one user), but a relayed turn needs the user's card (D20) and a check-in stays narrow.
+async fn orbi_find(
+    State(app): State<AppState>,
+    Extension(Caller(me)): Extension<Caller>,
+    Query(f): Query<FindQuery>,
+) -> Res {
+    if app.nudging(&me) {
+        return Err(app.nudge_refusal());
+    }
+    let q = f.q.trim().to_string();
+    if find::words(&q).is_empty() {
+        return Err(ApiError::bad("query_invalid", "Wonach soll ich suchen?"));
+    }
+    let asked = runner::RelayAsk::with(&q, json!("find"));
+    app.relay_gate_for(&me, "history", asked).await?;
+    let limit = f.limit.unwrap_or(8).clamp(1, 30);
+    blocking(move || {
+        app.find_everything(&q, limit)
+            .map(|hits| json!({ "hits": hits }))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// `POST /api/orbi/find/copy {attachment}`: another Orbi's file, copied into the caller's files.
+async fn orbi_find_copy(
+    State(app): State<AppState>,
+    Extension(Caller(me)): Extension<Caller>,
+    Json(v): Json<Value>,
+) -> Res {
+    if app.nudging(&me) {
+        return Err(app.nudge_refusal());
+    }
+    let id = text_field(&v, "attachment", 80)?;
+    let asked = runner::RelayAsk::with(&id, json!("find"));
+    app.relay_gate_for(&me, "history", asked).await?;
+    blocking(move || app.share_attachment(&me, &id).map(|file| json!(file))).await
+}
+
+/// `GET /api/provider-limits`: what each program reported about its limits.
+async fn provider_limits(State(app): State<AppState>) -> Json<Value> {
+    Json(app.provider_limits())
+}
+
 async fn orbi_history(
     State(app): State<AppState>,
     Extension(Caller(me)): Extension<Caller>,
     Query(h): Query<HistoryQuery>,
 ) -> Res {
+    // Direct chats are readable among Orbis (one user, ADR 24). A relayed turn asks the user
+    // first, and a check-in hears only that something waits there.
+    if let Some(wanted) = h.orbi.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+        let other = app
+            .db
+            .bots()
+            .into_iter()
+            .find(|b| b.id == wanted || b.name.to_lowercase() == wanted.to_lowercase())
+            .ok_or_else(|| not_found("Orbi"))?;
+        if other.id != me {
+            if app.nudging(&me) {
+                return Err(app.nudge_refusal());
+            }
+            let asked = runner::RelayAsk::with(&other.name, json!(other.id));
+            app.relay_gate_for(&me, "history", asked).await?;
+            // Another chat leaves without vault values, like a find.
+            return Ok(Json(
+                app.vault
+                    .mask_json(&history(&app, &other.id, &h, 20, false)),
+            ));
+        }
+    }
     let own = app.group_of_run(&me);
     let group = match h.chat.as_deref().map(str::trim) {
         None | Some("") => own.clone(),
@@ -7232,7 +7327,7 @@ async fn need_mac(app: &App, me: &str) -> Res<()> {
             }
             // Only the user ends that, so there is nothing to wait for here.
             mac::Presence::Paused => {
-                let text = "Der Mac-Zugriff ist pausiert. Nur der Nutzer schaltet ihn im OrbitBot-Menü auf dem Mac wieder ein.";
+                let text = "Der Mac-Zugriff ist pausiert. Nur der Nutzer schaltet ihn in den Einstellungen unter „Mac und Diktieren“ wieder ein.";
                 let paused = mac::MacError::Bridge(403, text.into());
                 return Err(mac_failed(app, me, paused, false));
             }
@@ -9167,6 +9262,146 @@ mod tests {
         assert_eq!(reviewer.calls(), 0);
     }
 
+    /// ADR 24/40/16: other chats open to an Orbi's own turn only; a check-in is refused, a turn
+    /// another Orbi started asks the user first, and no vault value comes out.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finding_and_reading_other_chats_is_guarded() {
+        let app = crate::runner::test_app();
+        let orbi = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let milo = app.db.create_bot("Milo", None, "claude", None, None, false);
+        app.vault.add_temp_mask("hunter2-geheim");
+        app.db
+            .set_new_approval_mode(&orbi.id, ApprovalMode::Ask)
+            .unwrap();
+        app.db
+            .add_message(
+                &milo.id,
+                "user",
+                "Anstecker, Passwort hunter2-geheim",
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        let find = || {
+            super::orbi_find(
+                State(app.clone()),
+                Extension(Caller(orbi.id.clone())),
+                Query(super::FindQuery {
+                    q: "Anstecker".into(),
+                    limit: None,
+                }),
+            )
+        };
+        let read = || {
+            super::orbi_history(
+                State(app.clone()),
+                Extension(Caller(orbi.id.clone())),
+                Query(super::HistoryQuery {
+                    orbi: Some("milo".into()),
+                    q: None,
+                    before: None,
+                    limit: None,
+                    chat: None,
+                }),
+            )
+        };
+        let copy = || {
+            super::orbi_find_copy(
+                State(app.clone()),
+                Extension(Caller(orbi.id.clone())),
+                axum::Json(json!({"attachment": "pic1"})),
+            )
+        };
+        let turn = |role: &str| {
+            app.db
+                .add_message(&orbi.id, role, "x", None, false, None)
+                .unwrap()
+                .id
+        };
+
+        app.test_set_run(&orbi.id, "user", turn("user"));
+        let chat = read().await.ok().unwrap().0.to_string();
+        assert!(
+            chat.contains("Anstecker") && !chat.contains("hunter2-geheim"),
+            "{chat}"
+        );
+        assert!(find().await.is_ok());
+
+        app.test_set_run(&orbi.id, "user", turn("checkin"));
+        for refused in [find().await, read().await, copy().await] {
+            assert_eq!(refused.err().unwrap().code, crate::nudge::REFUSED);
+        }
+
+        app.test_set_run(&orbi.id, "peer", turn("event"));
+        for which in 0..3 {
+            let before = app.db.pending_approvals(Some(&orbi.id)).len();
+            let call = async {
+                match which {
+                    0 => find().await,
+                    1 => read().await,
+                    _ => copy().await,
+                }
+            };
+            assert!(
+                call.await.is_err(),
+                "{which} answered without the user's card"
+            );
+            assert!(
+                app.db.pending_approvals(Some(&orbi.id)).len() > before,
+                "{which}"
+            );
+        }
+    }
+
+    /// The whole way of a full limit: the line gets the offer, "Weiter" (a PATCH) goes on once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_limit_offers_the_next_program_and_goes_on_once() {
+        let app = crate::runner::test_app();
+        app.test_know_auth(json!({"harnesses": [{"id": "claude", "state": "ok"}]}));
+        let bot = app.db.create_bot("Orbi", None, "codex", None, None, true);
+        app.hold_drain(&bot.id);
+        let order = app
+            .db
+            .add_message(
+                &bot.id,
+                "user",
+                "Schreib den Bericht",
+                None,
+                false,
+                Some("done"),
+            )
+            .unwrap();
+        app.test_hold_for_limit(&bot, &order);
+        let messages = || app.db.messages_page(&bot.id, None, 30, None);
+        let offer = async {
+            loop {
+                let next = messages()
+                    .iter()
+                    .find_map(|m| m.card.as_ref().and_then(|c| c.get("next").cloned()));
+                if let Some(next) = next {
+                    return next;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let next = tokio::time::timeout(Duration::from_secs(10), offer)
+            .await
+            .expect("the line got no offer");
+        assert_eq!(next["harness"], "claude");
+        let version = app.db.bot(&bot.id).unwrap().version;
+        let patch = json!({"harness": next["harness"], "model": next["model"], "effort": next["effort"], "version": version});
+        let patched =
+            super::update_bot(State(app.clone()), Path(bot.id.clone()), axum::Json(patch)).await;
+        assert!(patched.is_ok());
+        assert_eq!(messages().iter().filter(|m| m.role == "event").count(), 1);
+        assert!(
+            messages()
+                .iter()
+                .all(|m| m.card.as_ref().is_none_or(|c| c.get("next").is_none()))
+        );
+    }
+
     /// 13.5 KB of a file went out behind a card that showed only the address and the command.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_card_shows_the_file_that_goes_out_and_a_yes_counts_for_that_one() {
@@ -10979,6 +11214,7 @@ mod tests {
         let ask = app.db.add_status_ask(&bot.id, "Stand?").unwrap();
         app.db.add_status_answer(&bot.id, "Läuft.", ask.id).unwrap();
         let query = HistoryQuery {
+            orbi: None,
             before: None,
             limit: None,
             q: None,
@@ -11013,6 +11249,7 @@ mod tests {
             app.db.mark_card_answer(look.id).unwrap();
         }
         let query = HistoryQuery {
+            orbi: None,
             before: None,
             limit: None,
             q: None,
@@ -11182,6 +11419,7 @@ mod tests {
             .add_message(&bot.id, "bot", "Hallo", None, false, None)
             .unwrap();
         let all = HistoryQuery {
+            orbi: None,
             before: None,
             limit: None,
             chat: None,
@@ -11374,6 +11612,50 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(app.queue_state(&bot.id).2, 1, "the new message is queued");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn sidebar_categories_are_stored_and_forget_deleted_orbis() {
+        let app = crate::runner::test_app();
+        let nova = app.db.create_bot("Nova", None, "claude", None, None, false);
+        let taro = app.db.create_bot("Taro", None, "claude", None, None, false);
+        let put = async |categories: Value| {
+            put_settings(
+                State(app.clone()),
+                Json(json!({ "orbiCategories": categories })),
+            )
+            .await
+        };
+        let saved = put(json!([
+            {"id": "a", "name": "  Arbeit ", "botIds": [nova.id, "gone", taro.id]},
+            {"id": "b", "name": "Privat", "collapsed": true, "botIds": [nova.id]},
+        ]))
+        .await
+        .expect("valid categories are saved")
+        .0;
+        let expected = json!([
+            {"id": "a", "name": "Arbeit", "collapsed": false, "botIds": [nova.id, taro.id]},
+            {"id": "b", "name": "Privat", "collapsed": true, "botIds": []},
+        ]);
+        assert_eq!(saved["orbiCategories"], expected);
+        assert_eq!(app.settings()["orbiCategories"], expected);
+
+        for bad in [
+            json!("x"),
+            json!([{"id": "a", "name": "", "botIds": []}]),
+            json!([{"id": "a b", "name": "A", "botIds": []}]),
+            json!([{"id": "a", "name": "A", "botIds": []}, {"id": "a", "name": "B", "botIds": []}]),
+            json!([{"id": "a", "name": "A"}]),
+        ] {
+            assert!(put(bad.clone()).await.is_err(), "{bad} is refused");
+        }
+        assert_eq!(app.settings()["orbiCategories"], expected);
+
+        app.forget_chat(&format!("bot:{}", nova.id));
+        assert_eq!(
+            app.settings()["orbiCategories"][0]["botIds"],
+            json!([taro.id])
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

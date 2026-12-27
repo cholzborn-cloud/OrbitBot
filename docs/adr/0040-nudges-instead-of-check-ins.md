@@ -55,3 +55,15 @@ sensible follow-up, only when something needs it, and about everything, not only
 - The small shell reader of `tool_only_looks` knows plain commands only. In a check-in it refuses harmless ones, too
   (`python3`, `curl`, writing a file of its own); the Orbi then offers the work instead.
 - The hours follow the clock of the server, like routines without a time zone.
+
+## Note 2026-12-27: sooner and more often
+
+The maintainer wants a more proactive Orbi that stays thrifty.
+
+- An appointment with a start time in the newest calendar card of the day is its own occasion, told about 30 minutes
+  before (1 to 35 minutes ahead at a tick). It does not wait for the gap or for a quiet chat, only for the hours, the
+  daily cap and a free Orbi.
+- Limits replace point 6: ten runs a day (was four), 45 minutes apart (was two hours), not within 15 minutes of a
+  message of the user (was 30). Night quiet and "never twice" stay.
+- Orbis book their own wake-ups with one-time routines (point 9) and use check scripts (ADR 39) so a model only runs
+  when there is something new. The prompts say so. In a check-in still only asking and looking, never acting.

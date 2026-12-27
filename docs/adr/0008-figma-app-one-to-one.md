@@ -19,6 +19,8 @@ The maintainer reviewed the result and decided: "Es soll einfach 1:1 das aus Fig
   Rust) stay.
 - Store categories follow Figma: Nachrichten, Planung, Dateien, Wissen, Entwicklung,
   Design, Musik.
+  Since 0.5.15 every plugin has one category, so three were added: Geschäft, Finanzen and
+  Weitere (what nothing else places).
 - Where Figma shows something OrbitBot does not have (for example an account sign-in), the
   screen is adapted to OrbitBot's function and the deviation is listed in the changelog.
 - `WEB_DIR` lets a development server serve the allowlisted UI files from disk, so UI work

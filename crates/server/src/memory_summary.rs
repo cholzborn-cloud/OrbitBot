@@ -76,12 +76,21 @@ pub fn prompt(english: bool, user: &str, orbis: &[(String, String)]) -> String {
              - One summary for all Orbis together, not one section per Orbi. Order it by topic \
              with \"## \" headings, for example \"## About you\", \"## Preferences and rules\", \
              \"## Projects and work\", \"## Open points\"; leave out topics with nothing in them.\n\
+             - Open with \"## About you\" as a short flowing text of three to five sentences that \
+             describes the person, if the files say enough; the other topics may be short lists.\n\
              - What several Orbis know appears once. Where facts contradict each other, name \
              both briefly.\n\
              - Name an Orbi only where it matters for the content (for example who looks after \
              a task).\n\
              - Address the user as \"you\".\n\
-             - If every file is empty, write exactly one line: \"Nothing remembered yet.\"",
+             - Never call an Orbi \"he\" or \"she\": use its name or leave the subject out.\n\
+             - If every file is empty, write exactly one line: \"Nothing remembered yet.\"\n\n\
+             After the summary add one code block opened with ```json, and nothing after it:\n\
+             {\"now\":\"\",\"orbis\":[{\"name\":\"\",\"line\":\"\",\"keyword\":\"\",\"text\":\"\"}]}\n\
+             \"now\": one or two sentences to the user on what matters right now. \"orbis\": one entry per Orbi \
+             with its exact name; \"line\": one sentence on what it looks after, starting with a verb; \
+             \"keyword\": one to three words; \"text\": two to four sentences on what it knows. Leave a \
+             field empty when the files say nothing.",
             "About you",
             "(empty)",
             "[cut: the file is longer]",
@@ -100,12 +109,22 @@ pub fn prompt(english: bool, user: &str, orbis: &[(String, String)]) -> String {
              - Eine Zusammenfassung für alle Orbis zusammen, nicht ein Abschnitt pro Orbi. Ordne \
              nach Themen mit „## “-Überschriften, zum Beispiel „## Über dich“, „## Vorlieben und \
              Regeln“, „## Projekte und Arbeit“, „## Offene Punkte“; lass Themen ohne Inhalt weg.\n\
+             - Beginne mit „## Über dich“ als kurzem Fließtext aus drei bis fünf Sätzen, der die \
+             Person beschreibt, soweit die Dateien dafür reichen; die anderen Themen dürfen kurze \
+             Listen sein.\n\
              - Was mehrere Orbis wissen, steht nur einmal da. Widersprechen sich Angaben, nenne \
              beide kurz.\n\
              - Nenne einen Orbi nur, wo es für den Inhalt wichtig ist (zum Beispiel wer sich um \
              eine Aufgabe kümmert).\n\
              - Sprich den Nutzer mit „du“ an.\n\
-             - Sind alle Dateien leer, schreib genau eine Zeile: „Noch nichts gemerkt.“",
+             - Schreib über einen Orbi nie „er“ oder „sie“: nimm seinen Namen oder lass das Subjekt weg.\n\
+             - Sind alle Dateien leer, schreib genau eine Zeile: „Noch nichts gemerkt.“\n\n\
+             Hänge nach der Zusammenfassung genau einen Codeblock an, der mit ```json beginnt, und danach nichts:\n\
+             {\"now\":\"\",\"orbis\":[{\"name\":\"\",\"line\":\"\",\"keyword\":\"\",\"text\":\"\"}]}\n\
+             „now“: ein bis zwei Sätze an den Nutzer, was gerade wichtig ist. „orbis“: je Orbi ein Eintrag mit \
+             seinem genauen Namen; „line“: ein Satz, worum sich der Orbi kümmert, beginnend mit dem Verb; \
+             „keyword“: ein bis drei Wörter; „text“: zwei bis vier Sätze, was der Orbi weiß. Lass ein Feld \
+             leer, wenn die Dateien nichts hergeben.",
             "Über dich",
             "(leer)",
             "[gekürzt: die Datei ist länger]",
@@ -132,6 +151,54 @@ pub fn prompt(english: bool, user: &str, orbis: &[(String, String)]) -> String {
         ));
     }
     out
+}
+
+/// The answer as `(summary, now, orbis)`: the ```json block at its end holds what the windows
+/// show per Orbi. A missing or broken block leaves the summary alone and the extras empty; the
+/// block itself never shows. `bots` are `(id, name)`; an entry of no known name is dropped.
+fn split_extras(answer: &str, bots: &[(String, String)]) -> (String, String, Vec<Value>) {
+    let Some(at) = answer.rfind("```json") else {
+        return (answer.to_string(), String::new(), Vec::new());
+    };
+    let summary = answer[..at].trim_end().to_string();
+    let block = &answer[at + "```json".len()..];
+    let block = block.split("```").next().unwrap_or(block);
+    let extras: Value = serde_json::from_str(block.trim()).unwrap_or(Value::Null);
+    let field = |value: &Value, limit: usize| -> String {
+        value
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(limit)
+            .collect()
+    };
+    let mut free: Vec<&(String, String)> = bots.iter().collect();
+    let orbis = extras["orbis"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry["name"].as_str()?.trim();
+            let found = free.iter().position(|bot| bot.1 == name)?;
+            let id = &free.remove(found).0;
+            let mut line = field(&entry["line"], 200);
+            // The page puts the name in front of the line itself.
+            if let Some(rest) = line
+                .strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix(' '))
+            {
+                line = rest.trim_start().to_string();
+            }
+            Some(json!({
+                "botId": id,
+                "line": line,
+                "keyword": field(&entry["keyword"], 30),
+                "text": field(&entry["text"], 700),
+            }))
+        })
+        .collect();
+    (summary, field(&extras["now"], 500), orbis)
 }
 
 fn no_model() -> ApiError {
@@ -344,12 +411,20 @@ impl App {
         if !errors.is_empty() {
             return Err(self.summary_failed(&errors.join(" | ")));
         }
-        let text = self.vault.mask(text.trim());
+        let bots: Vec<(String, String)> = self
+            .db
+            .bots()
+            .into_iter()
+            .map(|bot| (bot.id, bot.name))
+            .collect();
+        let (text, now, orbis) = split_extras(&self.vault.mask(text.trim()), &bots);
         if text.is_empty() {
             return Err(self.summary_failed("keine Antwort"));
         }
         Ok(json!({
             "text": cut(&text, ANSWER_LIMIT, "…"),
+            "now": now,
+            "orbis": orbis,
             "model": model,
             "harness": harness,
             "at": crate::db::now(),
@@ -509,6 +584,27 @@ mod tests {
                 aliases: vec![],
             })
             .collect()
+    }
+
+    #[test]
+    fn the_extras_are_taken_off_the_summary_and_a_broken_block_leaves_it_whole() {
+        let bots = [("a".to_string(), "Nova".to_string())];
+        let answer = "## Über dich\nText\n\n```json\n{\"now\":\"Klausur\",\"orbis\":[{\"name\":\"Nova\",\"line\":\"Nova Sortiert die Post.\",\"keyword\":\"Post\"},{\"name\":\"Fremd\"}]}\n```";
+        let (text, now, orbis) = super::split_extras(answer, &bots);
+        assert_eq!(text, "## Über dich\nText");
+        assert_eq!(now, "Klausur");
+        assert_eq!(
+            orbis,
+            [
+                serde_json::json!({"botId":"a","line":"Sortiert die Post.","keyword":"Post","text":""})
+            ]
+        );
+        let (text, now, orbis) = super::split_extras("Nur Text\n```json\n{kaputt", &bots);
+        assert_eq!(
+            (text.as_str(), now.as_str(), orbis.len()),
+            ("Nur Text", "", 0)
+        );
+        assert_eq!(super::split_extras("Alt", &bots).0, "Alt");
     }
 
     #[test]

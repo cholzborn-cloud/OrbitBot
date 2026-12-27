@@ -1,4 +1,4 @@
-import { api, botById, can, currentBot, groupById, failure, nav, store, stateIsLoaded, paysSelf, toast, selectChat, putBot, putGroup, putSavedBot, hasNative, nativeInvoke, chatInView, resync } from './core/app.js';
+import { api, botById, can, currentBot, groupById, failure, nav, store, stateIsLoaded, applyAppSettings, paysSelf, toast, selectChat, putBot, putGroup, putSavedBot, hasNative, nativeInvoke, chatInView, resync } from './core/app.js';
 import { $, esc, loadingRing, copyText, closePops, reducedMotion, confirmDialog, modal, germanError, isReplacedDraft, ghost, ghostFadeOut, ms, curve, setBusy, closeButton, composing, dropdownHtml, watchRows } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { batchCardHtml, batchEvent, createBatchState, syncBatchCard } from './core/batch-card.js';
@@ -7,6 +7,7 @@ import { detectLanguage, lang, serverText, speak, t } from './core/i18n.js';
 import { mountAll, orb, O } from './core/orbi.js';
 import { HARNESS_LABELS, approvalMode, approvalModeItems, canAlwaysAllow, groupModels } from './core/models.js';
 import { loadAuth, openLogin } from './login.js';
+import { dictationSource, refreshMacDictation, transcribeOnMac } from './core/dictation.js';
 import { EFFORT, PROGRAM, closeModelPicker, loadProgramModels, modelCache, modelLabel, modelLogo, mountModelPicker, saveEffort, startEffort } from './core/model-picker.js';
 import { namesAsMentions, pillify } from './core/mentions.js';
 import { bindMarkdown, inlineMarkdown, markdownHtml, plainPreview } from './core/markdown.js';
@@ -249,11 +250,10 @@ function build() {
     event.preventDefault();
     showContextMenu(cur.type, cur.chat.id, { anchor: $('#chatMore') });
   });
-  // The bar itself ignores the pointer (the feed scrolls under it), so test the position instead.
+  // Only the pill itself has the menu; a right-click on the free room around it does nothing.
   document.addEventListener('contextmenu', event => {
-    const cur = current(), box = top.getBoundingClientRect();
-    if (!cur || event.clientY < box.top || event.clientY > box.bottom || event.clientX < box.left || event.clientX > box.right) return;
-    if (event.target.closest('button:not(#pill), input, textarea, a, .pop, .modal, .dialog')) return;
+    const cur = current();
+    if (!cur || !event.target.closest?.('#pill')) return;
     event.preventDefault(); event.stopPropagation();
     showContextMenu(cur.type, cur.chat.id, { x: event.clientX, y: event.clientY });
   }, true);
@@ -340,10 +340,13 @@ function build() {
     await act(api(`bots/${cur.chat.id}/pause`, 'POST', { paused: false }, true)).catch(() => { button.disabled = false; });
   });
   $('#chatMic').onclick = () => toggleRecording();
+  window.addEventListener('orbit:dictation', () => renderComposer());
+  refreshMacDictation();
   mountChatModelPicker();
   $('#chatForm').querySelector('[data-dictation-ok]').onclick = () => toggleRecording();
   $('#chatError').onclick = event => {
-    if (event.target.closest('[data-dictation-drop]')) { dropUnheard(); $('#chatInput').focus(); }
+    if (event.target.closest('[data-dictation-settings]')) window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'workspace', anchor: 'speech' }, cancelable: true }));
+    else if (event.target.closest('[data-dictation-drop]')) { dropUnheard(); $('#chatInput').focus(); }
     else if (event.target.closest('[data-dictation-again]') && unheard && !dictation && !micStarting) {
       dictation = { rec: { state: 'inactive' } }; // the microphone stays blocked meanwhile
       transcribe(unheard.blob, unheard.key);
@@ -579,7 +582,9 @@ function working(cur) {
 }
 /** What the main button can stop: running work, or work a pause or a usage limit holds (`waiting`, no live line). */
 const stoppable = cur => working(cur) || (cur?.type === 'bot' && !!cur.chat.waiting);
-const speechReady = () => can('speech') && !!store.get().serverState?.speech;
+// The server's speech input, or the recognition of this Mac (Settings > Diktieren).
+const serverSpeech = () => can('speech') && !!store.get().serverState?.speech;
+const speechReady = () => !!dictationSource(serverSpeech());
 /** "Alles erlauben" stays visible beside the plus for as long as it holds; the other modes need no sign. A click opens the three modes. */
 function renderApprovalMode(cur) {
   const sign = $('#chatMode');
@@ -1506,6 +1511,8 @@ function blocksFor(list, cur) {
     const groupCards = type === 'group' && (message.card?.kind === 'block' || message.card?.kind === 'stack');
     if (message.card && !signInCard(message) && !groupCards) {
       const card = message.card;
+      // A full usage limit with a program that has room: its offer and one button (ADR 40's line stays without it).
+      if (card.kind === 'line' && card.next) { push(`<div class="chat-run from-bot${animate}"${delay} data-card-run>${noticeHtml(message.id, `${esc(serverText(card.title))} · ${esc(serverText(card.text))}<br>${t('Weiter mit', 'Continue with')} ${esc(card.next.label)}?`, `<button class="btn" type="button" data-limit-next${busyCards.has(message.id) ? ' disabled' : ''}>${t('Weiter', 'Continue')}</button>`)}</div>`); continue; }
       if (card.kind === 'line') { push(systemHtml(card.icon, serverText(card.title), serverText(card.text), message.id, true)); continue; } // a short status line (ADR 29), like the other system lines: in the app's language
       speak(said);
       // A decided "Du bist dran" reads as the chat it was (maintainer, 2026-12-11): the Orbi's request as its
@@ -2674,30 +2681,43 @@ function dictationMode(mode) {
 function dictationFailed() {
   const element = $('#chatError');
   clearTimeout(element._timer);
-  element.innerHTML = `<span>${esc(unheard.reason)} ${t('Deine Aufnahme ist noch da.', 'Your recording is still here.')}</span> <button type="button" class="btn small" data-dictation-again>${t('Nochmal versuchen', 'Try again')}</button><button type="button" class="btn small quiet" data-dictation-drop>${t('Verwerfen', 'Discard')}</button>`;
+  element.innerHTML = `<span>${esc(unheard.reason)} ${t('Deine Aufnahme ist noch da.', 'Your recording is still here.')}</span> <button type="button" class="btn small" data-dictation-again>${t('Nochmal versuchen', 'Try again')}</button>${unheard.settings ? `<button type="button" class="btn small" data-dictation-settings>${t('Einstellungen', 'Settings')}</button>` : ''}<button type="button" class="btn small quiet" data-dictation-drop>${t('Verwerfen', 'Discard')}</button>`;
   element.hidden = false;
 }
 function dropUnheard() { if (!unheard) return; unheard = null; hideChatError(); }
 /** The recording as text at the end of the draft of chat `key`. */
 async function transcribe(blob, key) {
+  // A second try after a partial answer replaces the part that is already in the field.
+  const earlier = unheard?.blob === blob ? unheard.partial : '';
+  const without = value => earlier && value?.endsWith(earlier) ? value.slice(0, -earlier.length).trimEnd() : value;
   dictationMode('working');
   try {
-    const response = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm' }, body: blob });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw failure(response, result);
+    // Without the settings a chosen "mac" is unknown, and the recording must not go to the server by mistake.
+    if (!store.get().appSettings) applyAppSettings(await api('settings', 'GET', undefined, true));
+    let result;
+    if (dictationSource(serverSpeech()) === 'mac') result = await transcribeOnMac(blob, lang);
+    else {
+      const response = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm' }, body: blob });
+      result = await response.json().catch(() => ({}));
+      if (!response.ok) throw failure(response, result);
+    }
     dropUnheard();
     const input = $('#chatInput'), text = String(result.text || '').trim();
-    if (text && key !== activeKey) setDraft(key, joinDictation(drafts.get(key), text));
+    if (text && key !== activeKey) setDraft(key, joinDictation(without(drafts.get(key)), text));
     else if (text) {
-      input.value = joinDictation(input.value, text); setDraft(activeKey, input.value);
+      input.value = joinDictation(without(input.value), text); setDraft(activeKey, input.value);
       input.classList.remove('chat-new'); void input.offsetWidth; input.classList.add('chat-new');
-    } else chatError(t('Ich habe nichts verstanden. Versuch es noch einmal.', 'I did not catch that. Try again.'));
+    } else if (!result.partial) chatError(t('Ich habe nichts verstanden. Versuch es noch einmal.', 'I did not catch that. Try again.'));
     dictation = null; dictationMode(null);
+    if (result.partial) {
+      unheard = { blob, key, partial: text || earlier, reason: result.notice || t('Nur ein Teil wurde erkannt.', 'Only a part was recognised.') };
+      dictationFailed();
+    }
     resizeInput(); renderComposer();
     input.focus(); input.setSelectionRange(input.value.length, input.value.length);
   } catch (error) {
     dictation = null; dictationMode(null);
-    unheard = { blob, key, reason: germanError(error, t('Das Diktat hat nicht geklappt.', 'Dictation did not work.')) };
+    unheard = { blob, key, settings: !!error?.dictationSettings, reason: error?.dictationSettings ? error.message : germanError(error, t('Das Diktat hat nicht geklappt.', 'Dictation did not work.')) };
     dictationFailed();
   }
 }
@@ -2716,7 +2736,7 @@ function dictationEnd() {
 async function toggleRecording() {
   if (dictation?.rec.state === 'recording') { dictation.rec.stop(); return; }
   if (dictation || micStarting) return; // still transcribing, or the microphone is on its way
-  if (!store.get().serverState.speech) return chatError(t('Spracheingabe ist noch nicht installiert. Du findest sie in den Einstellungen.', 'Voice input is not installed yet. You can find it in Settings.'));
+  if (!speechReady()) return chatError(t('Spracheingabe ist noch nicht installiert. Du findest sie in den Einstellungen.', 'Voice input is not installed yet. You can find it in Settings.'));
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return chatError(t('Hier ist keine Audioaufnahme möglich.', 'Audio recording is not possible here.'));
   const key = activeKey; // the text belongs to the chat the microphone was pressed in, also after a switch
   let stream;
@@ -3023,6 +3043,7 @@ async function feedClick(event) {
     return;
   }
   if (!message || !entry) return;
+  if (event.target.closest('[data-limit-next]')) { await continueWithNext(message, entry); return; }
   if (entry.dataset.questionGroup) { questionGroupClick(event, entry, message); return; }
   if (event.target.closest('[data-close-card]')) { closeCard(message.id); render(); return; }
   const signIn = event.target.closest('[data-sign-in]')?.dataset.signIn;
@@ -3123,6 +3144,15 @@ function saveTyped(field) {
     if (!Object.keys(fields).length) return;
     own.running = Promise.resolve(own.running).then(() => api(`drafts/${id}`, 'PATCH', fields, true)).catch(() => {});
   }, 600);
+}
+/** "Weiter" on a full limit: only this click changes the program. The held work goes on once, with it. */
+async function continueWithNext(message, entry) {
+  if (busyCards.has(message.id)) return;
+  disableCard(entry, '[data-limit-next]');
+  busyCards.add(message.id);
+  const { harness, model, effort } = message.card.next, id = message.botId;
+  try { putSavedBot(await act(api(`bots/${id}`, 'PATCH', { harness, model, effort, version: botById(id)?.version }, true))); }
+  catch {} finally { busyCards.delete(message.id); render(); }
 }
 /** A failed sign-in: the server puts a new link on the same card. */
 async function renewConnectLink(message, entry) {

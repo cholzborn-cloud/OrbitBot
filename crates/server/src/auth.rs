@@ -205,6 +205,8 @@ struct Session {
 
 const NO_CREDENTIALS: &str = "Die Anmeldung hat keine Zugangsdaten hinterlassen.";
 const NOT_FINISHED: &str = "Die Anmeldung wurde nicht abgeschlossen.";
+const EXPIRED: &str = "Die Anmeldung ist abgelaufen. Starte sie noch einmal.";
+const REPLACED: &str = "Die Anmeldung wurde an anderer Stelle neu gestartet.";
 const CODE_REFUSED: &str =
     "Der Code wurde nicht angenommen. Starte die Anmeldung noch einmal und nimm den neuen Code.";
 
@@ -991,6 +993,12 @@ impl App {
         auth
     }
 
+    /// Tests: what the last sign-in check said.
+    #[cfg(test)]
+    pub(crate) fn test_know_auth(&self, auth: Value) {
+        self.known_auth().answer = Some((0, auth));
+    }
+
     fn known_auth(&self) -> std::sync::MutexGuard<'_, KnownAuth> {
         self.auth_known
             .lock()
@@ -1108,7 +1116,7 @@ impl App {
             .filter(|session| session.harness == harness)
             .filter_map(|session| {
                 session.status = "failed";
-                session.error = Some("Abgebrochen.".into());
+                session.error = Some(REPLACED.into());
                 session.stdin = None;
                 session.screen = None;
                 session.stop.take()
@@ -1132,7 +1140,7 @@ impl App {
         let session_id = id.clone();
         std::thread::spawn(move || {
             std::thread::sleep(LOGIN_TIMEOUT);
-            app.cancel_login(&session_id);
+            app.end_login(&session_id, EXPIRED);
         });
         let mut readers = Vec::new();
         for pipe in [
@@ -1736,12 +1744,16 @@ impl App {
     }
 
     pub fn cancel_login(&self, id: &str) {
+        self.end_login(id, "Abgebrochen.");
+    }
+
+    fn end_login(&self, id: &str, reason: &str) {
         let stop = self.logins.lock().get_mut(id).and_then(|session| {
             session.stdin = None;
             session.screen = None;
             if session.status == "running" {
                 session.status = "failed";
-                session.error = Some("Abgebrochen.".into());
+                session.error = Some(reason.into());
             }
             session.stop.take()
         });

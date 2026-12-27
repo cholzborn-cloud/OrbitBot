@@ -493,7 +493,8 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
         shop_origin: req.origin.clone(),
         shop_name: req.shop_name.clone(),
         checkout_url: req.checkout_url.clone(),
-        items: req.items.clone(),
+        // With the pictures of the cart rows, so that the order still shows them later (`botctl find`).
+        items: app.with_cart_pictures(me, &req.items),
         items_hash,
         total_cents: req.total_cents,
         currency: req.currency.clone(),

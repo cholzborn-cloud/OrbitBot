@@ -276,3 +276,6 @@ An allowed reason still counts for more actions with that reason in the same req
 - **A click or a key** whose card nobody decides in time expires at once, and the Orbi hears that nothing happened. A yes would do nothing
   any more. A card left by a restart of the server expires at the first tap.
 - **A linked folder** (`--cwd`) is judged by its name and by where it leads. A link inside the command itself stays as written.
+
+- Added 2026-12-27: `botctl find`, `find show` and `history --orbi` read other chats and go through `relay_gate`
+  (action `history`) in a relayed turn like `botctl history --chat` ([ADR 24](0024-orbis-use-the-app.md)).

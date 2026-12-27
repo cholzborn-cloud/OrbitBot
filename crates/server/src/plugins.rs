@@ -59,8 +59,9 @@ fn looks_at(name: &str) -> impl Iterator<Item = Service> {
         })
 }
 
-/// Store categories as in Figma 07 (decided by the user on 2026-11-26).
-pub const CATEGORIES: [&str; 7] = [
+/// Store categories: the seven of Figma 07 (decided by the user on 2026-11-26) plus three that
+/// keep business, money and everything else out of them, so every entry has one (0.5.15).
+pub const CATEGORIES: [&str; 10] = [
     "Nachrichten",
     "Planung",
     "Dateien",
@@ -68,7 +69,103 @@ pub const CATEGORIES: [&str; 7] = [
     "Entwicklung",
     "Design",
     "Musik",
+    "Geschäft",
+    "Finanzen",
+    "Weitere",
 ];
+
+/// The apps people look for first, most important first: they stand on top of the store and of
+/// their category, behind the connected ones.
+const IMPORTANT: [&str; 46] = [
+    "gmail",
+    "googlecalendar",
+    "outlook",
+    "googledrive",
+    "slack",
+    "notion",
+    "github",
+    "whatsapp",
+    "telegram",
+    "microsoft_teams",
+    "discord",
+    "todoist",
+    "googledocs",
+    "googlesheets",
+    "googleslides",
+    "dropbox",
+    "one_drive",
+    "icloud",
+    "zoom",
+    "googlemeet",
+    "calendly",
+    "asana",
+    "trello",
+    "clickup",
+    "linear",
+    "jira",
+    "confluence",
+    "evernote",
+    "gitlab",
+    "vercel",
+    "supabase",
+    "figma",
+    "canva",
+    "miro",
+    "spotify",
+    "apple_music",
+    "youtube",
+    "hubspot",
+    "salesforce",
+    "linkedin",
+    "mailchimp",
+    "shopify",
+    "stripe",
+    "paypal",
+    "quickbooks",
+    "xero",
+];
+
+/// The catalogue on disk (`DATA_DIR/plugin-catalogue.json`), so the store shows at once, also
+/// after a restart.
+const CATALOGUE_FILE: &str = "plugin-catalogue.json";
+/// A catalogue younger than this is not fetched again; the account states are.
+const CATALOGUE_FRESH_MS: i64 = 5 * 60 * 1000;
+const CATALOGUE_PAGE: usize = 1000;
+const CATALOGUE_PAGES: usize = 40;
+/// One download of the catalogue at a time.
+static CATALOGUE_REFRESH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Held only while the file is written or removed, so a key change never waits for a download.
+static CATALOGUE_FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Tells two Composio keys apart without keeping one.
+fn key_print(key: &str) -> String {
+    use hmac::Mac;
+    let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(key.as_bytes())
+        .expect("HMAC takes a key of any length");
+    mac.update(b"plugin-catalogue");
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Catalogue {
+    /// Which Composio key this belongs to (`key_print`, never the key itself).
+    #[serde(default)]
+    key: String,
+    /// When the fetch that read these accounts began.
+    #[serde(default)]
+    accounts_ms: i64,
+    /// When the toolkits were fetched.
+    fetched_ms: i64,
+    /// Only what a store entry needs (`trimmed_toolkit`).
+    toolkits: Vec<Value>,
+    /// The toolkit and state of each account, nothing else.
+    accounts: Vec<Value>,
+}
 
 pub struct PluginSender(Weak<App>);
 
@@ -268,6 +365,7 @@ impl App {
             "api_key",
             &json!({"value":key}),
         )?;
+        self.forget_catalogue();
         let mut value = self.composio_setup(false);
         value["valid"] = json!(true);
         Ok(value)
@@ -277,6 +375,7 @@ impl App {
         if let Some(entry) = self.db.vault_entry_by_name("composio") {
             self.vault.delete(&self.db, &entry.id)?;
         }
+        self.forget_catalogue();
         Ok(self.composio_setup(false))
     }
 
@@ -349,6 +448,9 @@ impl App {
 
     /// The plugin store: Composio toolkits with connection status, then custom MCP servers.
     pub fn list_plugins(&self, filter: &PluginFilter) -> Result<Value, ApiError> {
+        if filter.all && !filter.connected {
+            return self.catalogue_list(filter.known);
+        }
         let mut plugins = Vec::new();
         let mut composio_configured = true;
         let mut next_cursor = Value::Null;
@@ -391,16 +493,11 @@ impl App {
             }
         }
         if filter.cursor.as_deref().is_none_or(str::is_empty) {
-            for server in self.db.mcp_servers() {
-                let entry = json!({
-                    "slug":server.name, "name":server.name, "description":"Custom MCP server",
-                    "kind":server.kind, "category":"Entwicklung", "custom":true, "id":server.id,
-                    "connectionStatus":self.mcp_status(&server)
-                });
-                if query.is_empty() || matches_query(&entry, &query) {
-                    plugins.push(entry);
-                }
-            }
+            plugins.extend(
+                self.custom_entries()
+                    .into_iter()
+                    .filter(|entry| query.is_empty() || matches_query(entry, &query)),
+            );
         }
         hide_composio(&mut plugins);
         if let Some(category) = filter.category.as_deref().filter(|c| !c.is_empty()) {
@@ -410,6 +507,185 @@ impl App {
             "plugins":plugins, "composioConfigured":composio_configured,
             "categories":CATEGORIES, "nextCursor":next_cursor
         }))
+    }
+
+    fn custom_entries(&self) -> Vec<Value> {
+        self.db
+            .mcp_servers()
+            .into_iter()
+            .map(|server| {
+                json!({
+                    "slug":server.name, "name":server.name, "description":"Custom MCP server",
+                    "kind":server.kind, "category":"Entwicklung", "custom":true, "id":server.id,
+                    "connectionStatus":self.mcp_status(&server)
+                })
+            })
+            .collect()
+    }
+
+    /// The whole store in one list: connected first, then the important apps, then the rest as
+    /// Composio ranks them by use; own MCP servers last. `known` answers from disk without
+    /// asking Composio (`known:false` when there is nothing yet), otherwise the accounts are
+    /// read live and an old catalogue is fetched again.
+    fn catalogue_list(&self, known: bool) -> Result<Value, ApiError> {
+        let mut configured = self.db.vault_entry_by_name("composio").is_some();
+        let stored = self.stored_catalogue();
+        let mut have = stored.is_some();
+        let mut catalogue = stored.unwrap_or_default();
+        if configured && !known {
+            match self.refresh_catalogue() {
+                Ok(fresh) => {
+                    catalogue = fresh;
+                    have = true;
+                }
+                Err(error) if composio_needs_setup(&error) => {
+                    configured = false;
+                    self.forget_catalogue();
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if !configured {
+            catalogue = Catalogue::default();
+            have = true;
+        }
+        let mut plugins: Vec<Value> = catalogue
+            .toolkits
+            .iter()
+            .map(|toolkit| toolkit_entry(toolkit, &catalogue.accounts))
+            .collect();
+        hide_composio(&mut plugins);
+        // A stable sort: within a rank Composio's order (by use) stays.
+        plugins.sort_by_key(store_rank);
+        plugins.extend(self.custom_entries());
+        Ok(json!({
+            "plugins":plugins, "composioConfigured":configured, "known":have,
+            "categories":CATEGORIES, "nextCursor":Value::Null
+        }))
+    }
+
+    fn catalogue_path(&self) -> std::path::PathBuf {
+        self.cfg.data_dir.join(CATALOGUE_FILE)
+    }
+
+    /// The stored catalogue, if it belongs to the key in the vault now: a key changed or removed
+    /// anywhere (setup or Tresor) makes it worthless.
+    fn stored_catalogue(&self) -> Option<Catalogue> {
+        let print = key_print(&self.composio_key().ok()?);
+        let stored: Catalogue =
+            serde_json::from_slice(&std::fs::read(self.catalogue_path()).ok()?).ok()?;
+        (stored.key == print).then_some(stored)
+    }
+
+    fn forget_catalogue(&self) {
+        let _file = CATALOGUE_FILE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::fs::remove_file(self.catalogue_path()).ok();
+    }
+
+    /// The accounts live and, when old, the toolkits of every page. A failed or short answer
+    /// keeps the stored catalogue as it was.
+    fn refresh_catalogue(&self) -> Result<Catalogue, ApiError> {
+        let arrived = chrono::Utc::now().timestamp_millis();
+        let _one = CATALOGUE_REFRESH
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = self.composio_key()?;
+        let stored = self.stored_catalogue();
+        // Who waited here takes what was fetched after they asked.
+        if let Some(fresh) = stored
+            .as_ref()
+            .filter(|stored| stored.accounts_ms > arrived)
+        {
+            return Ok(fresh.clone());
+        }
+        let began = chrono::Utc::now().timestamp_millis();
+        let accounts = self
+            .connected_accounts()?
+            .iter()
+            .filter_map(|account| {
+                let toolkit = account_toolkit(account)?;
+                Some(json!({"toolkit":{"slug":toolkit}, "status":account_status(account)}))
+            })
+            .collect();
+        let mut catalogue = stored.unwrap_or_default();
+        catalogue.key = key_print(&key);
+        catalogue.accounts = accounts;
+        catalogue.accounts_ms = began;
+        if catalogue.toolkits.is_empty() || began - catalogue.fetched_ms >= CATALOGUE_FRESH_MS {
+            match self.all_toolkits() {
+                Ok(toolkits) => {
+                    catalogue.toolkits = toolkits;
+                    catalogue.fetched_ms = began;
+                }
+                // The catalogue at hand is better than none; the next request tries again.
+                Err(error) if catalogue.toolkits.is_empty() || composio_needs_setup(&error) => {
+                    return Err(error);
+                }
+                Err(_) => {}
+            }
+        }
+        self.store_catalogue(&catalogue);
+        Ok(catalogue)
+    }
+
+    /// Writes the catalogue, unless the key changed while it was fetched.
+    fn store_catalogue(&self, catalogue: &Catalogue) {
+        let _file = CATALOGUE_FILE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.composio_key().ok().map(|key| key_print(&key)).as_ref() != Some(&catalogue.key) {
+            return;
+        }
+        let path = self.catalogue_path();
+        let part = path.with_extension("json.part");
+        // A store that cannot be kept is only slower the next time.
+        if let Ok(bytes) = serde_json::to_vec(catalogue)
+            && std::fs::write(&part, bytes).is_ok()
+        {
+            std::fs::rename(&part, &path).ok();
+        }
+    }
+
+    /// Every page, or an error: a list that is cut short never stands in for the whole one.
+    fn all_toolkits(&self) -> Result<Vec<Value>, ApiError> {
+        let short = || {
+            ApiError::upstream(
+                "composio_unreachable",
+                "Composio did not send the whole catalogue".to_string(),
+            )
+        };
+        let mut toolkits = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut cursors = std::collections::HashSet::new();
+        let mut cursor = String::new();
+        for _ in 0..CATALOGUE_PAGES {
+            let mut path = format!("/toolkits?sort_by=usage&limit={CATALOGUE_PAGE}");
+            if !cursor.is_empty() {
+                path.push_str(&format!("&cursor={}", crate::text::percent_encode(&cursor)));
+            }
+            let value = self.composio("GET", &path, None)?;
+            if value.get("items").and_then(Value::as_array).is_none() {
+                return Err(short());
+            }
+            for toolkit in items(&value) {
+                if text(&toolkit, &["slug"]).is_some_and(|slug| seen.insert(slug)) {
+                    toolkits.push(trimmed_toolkit(&toolkit));
+                }
+            }
+            match value["next_cursor"].as_str() {
+                Some(next) if !next.is_empty() => {
+                    if !cursors.insert(next.to_string()) {
+                        return Err(short());
+                    }
+                    cursor = next.to_string();
+                }
+                _ if toolkits.is_empty() => return Err(short()),
+                _ => return Ok(toolkits),
+            }
+        }
+        Err(short())
     }
 
     /// Suggested plugins in a fixed order, with their connection status.
@@ -1790,6 +2066,11 @@ pub struct PluginFilter {
     pub connected: bool,
     pub limit: Option<u32>,
     pub cursor: Option<String>,
+    /// The whole store in one list (the app's Plugins page); `known` answers from disk.
+    #[serde(default, deserialize_with = "flag")]
+    pub all: bool,
+    #[serde(default, deserialize_with = "flag")]
+    pub known: bool,
 }
 
 fn flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
@@ -1811,7 +2092,7 @@ fn slug_of(plugin: &str) -> String {
     plugin.trim().to_lowercase()
 }
 
-fn account_toolkit(account: &Value) -> Option<String> {
+pub(crate) fn account_toolkit(account: &Value) -> Option<String> {
     text(&account["toolkit"], &["slug"])
         .or_else(|| text(account, &["toolkit_slug", "toolkitSlug"]))
         .map(|slug| slug_of(&slug))
@@ -1826,7 +2107,7 @@ fn card_status(raw: &str) -> &'static str {
     }
 }
 
-fn account_status(account: &Value) -> String {
+pub(crate) fn account_status(account: &Value) -> String {
     text(account, &["status"]).unwrap_or_else(|| "ACTIVE".into())
 }
 
@@ -1874,7 +2155,7 @@ fn toolkit_entry(toolkit: &Value, accounts: &[Value]) -> Value {
         .is_some_and(|schemes| !schemes.is_empty());
     json!({
         "slug":slug, "name":name, "description":description, "kind":"composio",
-        "category":category(&format!("{slug} {name}"), &description),
+        "category":category(&slug, &name, &description, &toolkit["meta"]["categories"]),
         "logoUrl":text(&toolkit["meta"], &["logo"]).or_else(|| text(toolkit, &["logo"])),
         "connectionStatus":status, "accounts":active,
         "noAuth":toolkit["no_auth"] == true,
@@ -1882,6 +2163,44 @@ fn toolkit_entry(toolkit: &Value, accounts: &[Value]) -> Value {
         "authGuideUrl":toolkit["auth_guide_url"],
         "toolsCount":toolkit["meta"]["tools_count"]
     })
+}
+
+/// The fields `toolkit_entry` reads; the rest of a toolkit is not worth storing.
+fn trimmed_toolkit(toolkit: &Value) -> Value {
+    let mut kept = json!({"meta":{}});
+    for key in [
+        "slug",
+        "name",
+        "label",
+        "description",
+        "logo",
+        "no_auth",
+        "auth_guide_url",
+        "composio_managed_auth_schemes",
+    ] {
+        if !toolkit[key].is_null() {
+            kept[key] = toolkit[key].clone();
+        }
+    }
+    for key in ["description", "logo", "tools_count", "categories"] {
+        if !toolkit["meta"][key].is_null() {
+            kept["meta"][key] = toolkit["meta"][key].clone();
+        }
+    }
+    kept
+}
+
+/// Connected first, then the important apps in their order, then everything else.
+fn store_rank(entry: &Value) -> (u8, usize) {
+    let slug = entry["slug"].as_str().unwrap_or_default();
+    let important = IMPORTANT
+        .iter()
+        .position(|name| *name == slug)
+        .unwrap_or(IMPORTANT.len());
+    (
+        u8::from(entry["connectionStatus"] != "connected"),
+        important,
+    )
 }
 
 /// Up to this many tools a list shows whole, as Composio sends them.
@@ -2207,33 +2526,51 @@ fn refuse_wrapper(is_wrapper: bool) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Words that place a plugin in a store category, checked in this order.
-const CATEGORY_WORDS: [(&str, &[&str]); 7] = [
-    (
-        "Design",
-        &["figma", "canva", "miro", "adobe", "sketch", "design"],
-    ),
-    (
-        "Musik",
-        &["spotify", "music", "soundcloud", "deezer", "tidal"],
-    ),
+/// Well-known apps whose category is not told well by their words.
+const CATEGORY_SLUGS: [(&str, &[&str]); 9] = [
     (
         "Nachrichten",
         &[
-            "mail", "outlook", "slack", "teams", "discord", "telegram", "whatsapp", "message",
-            "chat", "sms",
+            "gmail",
+            "outlook",
+            "slack",
+            "microsoft_teams",
+            "discord",
+            "discordbot",
+            "telegram",
+            "whatsapp",
+            "zoom",
+            "googlemeet",
+            "twilio",
+        ],
+    ),
+    (
+        "Planung",
+        &[
+            "googlecalendar",
+            "googletasks",
+            "calendly",
+            "cal",
+            "todoist",
+            "ticktick",
+            "asana",
+            "trello",
+            "clickup",
+            "monday",
+            "basecamp",
+            "linear",
+            "jira",
         ],
     ),
     (
         "Dateien",
         &[
-            "drive",
+            "googledrive",
             "dropbox",
-            "onedrive",
+            "one_drive",
             "box",
-            "sharepoint",
-            "file",
-            "storage",
+            "share_point",
+            "icloud",
         ],
     ),
     (
@@ -2241,12 +2578,12 @@ const CATEGORY_WORDS: [(&str, &[&str]); 7] = [
         &[
             "notion",
             "confluence",
-            "wiki",
-            "obsidian",
             "evernote",
-            "note",
-            "knowledge",
-            "docs",
+            "googledocs",
+            "googlesheets",
+            "googleslides",
+            "airtable",
+            "coda",
         ],
     ),
     (
@@ -2255,35 +2592,259 @@ const CATEGORY_WORDS: [(&str, &[&str]); 7] = [
             "github",
             "gitlab",
             "bitbucket",
-            "linear",
-            "jira",
-            "sentry",
             "vercel",
             "supabase",
-            "code",
+            "sentry",
+        ],
+    ),
+    ("Design", &["figma", "canva", "miro"]),
+    (
+        "Musik",
+        &["spotify", "apple_music", "soundcloud", "youtube"],
+    ),
+    (
+        "Geschäft",
+        &[
+            "hubspot",
+            "salesforce",
+            "linkedin",
+            "mailchimp",
+            "shopify",
+            "zendesk",
+            "intercom",
+        ],
+    ),
+    ("Finanzen", &["stripe", "paypal", "quickbooks", "xero"]),
+];
+
+/// Composio's category names (`meta.categories`), matched as whole words of the name, in this order.
+const CATEGORY_COMPOSIO: [(&str, &[&str]); 9] = [
+    ("Design", &["design"]),
+    ("Musik", &["music"]),
+    (
+        "Finanzen",
+        &[
+            "finance",
+            "financial",
+            "accounting",
+            "payment",
+            "payments",
+            "banking",
+            "tax",
+            "crypto",
+        ],
+    ),
+    (
+        "Entwicklung",
+        &[
             "developer",
+            "development",
+            "devops",
+            "databases",
             "database",
+            "security",
+        ],
+    ),
+    (
+        "Nachrichten",
+        &[
+            "email",
+            "communication",
+            "chat",
+            "messaging",
+            "phone",
+            "sms",
+            "meetings",
         ],
     ),
     (
         "Planung",
         &[
-            "calendar", "todoist", "asana", "trello", "clickup", "monday", "task", "todo",
-            "project", "schedule", "booking",
+            "calendar",
+            "scheduling",
+            "project",
+            "task",
+            "productivity",
+            "booking",
+            "events",
+        ],
+    ),
+    ("Dateien", &["file", "files", "storage"]),
+    (
+        "Wissen",
+        &[
+            "documents",
+            "document",
+            "notes",
+            "knowledge",
+            "spreadsheets",
+            "education",
+            "research",
+        ],
+    ),
+    (
+        "Geschäft",
+        &[
+            "crm",
+            "sales",
+            "marketing",
+            "commerce",
+            "ecommerce",
+            "support",
+            "hr",
+            "recruiting",
+            "advertising",
+            "social",
+            "analytics",
         ],
     ),
 ];
 
-/// The store category: first by slug and name, then by description. `None` shows only under "Alle".
-fn category(name: &str, description: &str) -> Option<&'static str> {
-    let find = |text: &str| {
-        let text = text.to_lowercase();
-        CATEGORY_WORDS
-            .iter()
-            .find(|(_, words)| words.iter().any(|word| text.contains(word)))
-            .map(|(category, _)| *category)
-    };
-    find(name).or_else(|| find(description))
+/// Words that place a plugin by its name or description, checked in this order. Whole words
+/// only (a plural counts), so "profile" is no file and "inbox" no box.
+const CATEGORY_WORDS: [(&str, &[&str]); 9] = [
+    (
+        "Design",
+        &["design", "figma", "canva", "miro", "adobe", "sketch"],
+    ),
+    (
+        "Musik",
+        &[
+            "music",
+            "spotify",
+            "soundcloud",
+            "deezer",
+            "tidal",
+            "podcast",
+        ],
+    ),
+    (
+        "Finanzen",
+        &[
+            "finance",
+            "accounting",
+            "invoice",
+            "invoicing",
+            "payment",
+            "bank",
+            "banking",
+            "tax",
+            "crypto",
+            "billing",
+        ],
+    ),
+    (
+        "Nachrichten",
+        &[
+            "mail",
+            "email",
+            "message",
+            "messaging",
+            "chat",
+            "sms",
+            "meeting",
+        ],
+    ),
+    (
+        "Entwicklung",
+        &[
+            "code",
+            "developer",
+            "database",
+            "api",
+            "server",
+            "hosting",
+            "deploy",
+            "repository",
+            "cloud",
+            "devops",
+        ],
+    ),
+    (
+        "Planung",
+        &[
+            "calendar",
+            "task",
+            "todo",
+            "project",
+            "schedule",
+            "scheduling",
+            "booking",
+            "appointment",
+            "event",
+        ],
+    ),
+    ("Dateien", &["file", "storage", "drive"]),
+    (
+        "Wissen",
+        &[
+            "note",
+            "wiki",
+            "knowledge",
+            "document",
+            "docs",
+            "spreadsheet",
+            "research",
+            "learning",
+        ],
+    ),
+    (
+        "Geschäft",
+        &[
+            "crm",
+            "sales",
+            "marketing",
+            "lead",
+            "customer",
+            "support",
+            "shop",
+            "store",
+            "ecommerce",
+            "recruiting",
+            "hr",
+            "advertising",
+            "seo",
+            "social",
+        ],
+    ),
+];
+
+/// The store category: a well-known app by its slug, else Composio's own categories, else words
+/// of the name, then of the description. What none of these knows is "Weitere".
+fn category(slug: &str, name: &str, description: &str, composio: &Value) -> &'static str {
+    if let Some((category, _)) = CATEGORY_SLUGS
+        .iter()
+        .find(|(_, slugs)| slugs.contains(&slug))
+    {
+        return category;
+    }
+    let named = composio
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| text(entry, &["name", "id", "slug"]))
+        .collect::<Vec<_>>()
+        .join(" ");
+    by_words(&named, &CATEGORY_COMPOSIO)
+        .or_else(|| by_words(&format!("{slug} {name}"), &CATEGORY_WORDS))
+        .or_else(|| by_words(description, &CATEGORY_WORDS))
+        .unwrap_or("Weitere")
+}
+
+fn by_words(text: &str, table: &[(&'static str, &[&str])]) -> Option<&'static str> {
+    let text = text.to_lowercase();
+    let words: std::collections::HashSet<&str> = text
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    table
+        .iter()
+        .find(|(_, wanted)| {
+            wanted
+                .iter()
+                .any(|want| words.contains(want) || words.contains(format!("{want}s").as_str()))
+        })
+        .map(|(category, _)| *category)
 }
 
 /// A sign-in finished later than this after its link was made no longer wakes the Orbi.
@@ -3309,17 +3870,66 @@ mod tests {
 
     #[test]
     fn categories_follow_figma() {
-        assert_eq!(category("gmail Gmail", "Mails lesen"), Some("Nachrichten"));
-        assert_eq!(
-            category("googlecalendar Google Calendar", ""),
-            Some("Planung")
-        );
-        assert_eq!(category("googledrive Google Drive", ""), Some("Dateien"));
-        assert_eq!(category("notion Notion", ""), Some("Wissen"));
-        assert_eq!(category("github GitHub", ""), Some("Entwicklung"));
-        assert_eq!(category("figma Figma", "Read files"), Some("Design"));
-        assert_eq!(category("spotify Spotify", ""), Some("Musik"));
-        assert_eq!(category("hackernews Hacker News", "News"), None);
+        let none = json!(null);
+        let of = |slug: &str, name: &str, text: &str| category(slug, name, text, &none);
+        assert_eq!(of("gmail", "Gmail", "Mails lesen"), "Nachrichten");
+        assert_eq!(of("googlecalendar", "Google Calendar", ""), "Planung");
+        assert_eq!(of("googledrive", "Google Drive", ""), "Dateien");
+        assert_eq!(of("notion", "Notion", ""), "Wissen");
+        assert_eq!(of("github", "GitHub", ""), "Entwicklung");
+        assert_eq!(of("figma", "Figma", "Read files"), "Design");
+        assert_eq!(of("spotify", "Spotify", ""), "Musik");
+        assert_eq!(of("stripe", "Stripe", ""), "Finanzen");
+        assert_eq!(of("hackernews", "Hacker News", "News"), "Weitere");
+    }
+
+    #[test]
+    fn categories_read_whole_words_and_composios_own_names() {
+        let none = json!(null);
+        // Parts of longer words place nothing.
+        for text in [
+            "Your profile",
+            "Barcode scanner",
+            "Teamsync",
+            "Mailbox",
+            "Toolbox",
+        ] {
+            assert_eq!(category("x", "X", text, &none), "Weitere", "{text}");
+        }
+        assert_eq!(category("x", "X", "Handles your files", &none), "Dateien");
+        let crm = json!([{"id":"crm","name":"CRM"}]);
+        assert_eq!(category("x", "X", "Read files", &crm), "Geschäft");
+        let devs = json!([{"id":"developer-tools","name":"Developer Tools"}]);
+        assert_eq!(category("x", "X", "", &devs), "Entwicklung");
+    }
+
+    #[test]
+    fn every_important_app_has_a_fixed_category() {
+        for slug in IMPORTANT {
+            assert!(
+                CATEGORY_SLUGS
+                    .iter()
+                    .any(|(_, slugs)| slugs.contains(&slug)),
+                "{slug} has no fixed category"
+            );
+        }
+    }
+
+    #[test]
+    fn the_store_puts_connected_and_important_apps_first() {
+        let entry = |slug: &str, status: &str| json!({"slug":slug, "connectionStatus":status});
+        let mut list = [
+            entry("zzz", "none"),
+            entry("slack", "none"),
+            entry("gmail", "none"),
+            entry("aaa", "connected"),
+        ];
+        list.sort_by_key(store_rank);
+        let order: Vec<&str> = list
+            .iter()
+            .filter_map(|item| item["slug"].as_str())
+            .collect();
+        assert_eq!(order, ["aaa", "gmail", "slack", "zzz"]);
     }
 
     #[test]

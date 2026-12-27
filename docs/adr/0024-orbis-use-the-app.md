@@ -59,3 +59,11 @@ Orbi made two Orbis and then had to tell the user to make the group in the app t
 - Added 2026-12-23: an Orbi changes itself (`PATCH /bots/<own ID>`: name, color, role, model, pace) without a card, as
   the class of the route says since 0.3.5; for another Orbi since 0.3.6 (both 2026-12-16). In a relayed turn a new
   name, job or program still needs the relay card (ADR 16, D20). The prompts now all say so: only when the user wants it, and it takes effect at once.
+
+- Added 2026-12-27 (maintainer: there is exactly one user): **direct chats are readable among Orbis**, and every
+  Orbi finds what the others did with one read. `botctl find` searches orders, result cards, messages, files and work
+  logs of all Orbis (`GET /api/orbi/find`), `botctl find show` shows a found picture, and `botctl history --orbi NAME`
+  reads another Orbi's direct chat. This replaces the "never" for another Orbi's direct chat in `botctl`. Unchanged:
+  vault, secrets and memory files stay closed, texts are masked, a relayed turn needs the user's card (ADR 16, D20),
+  a check-in may not (ADR 40), and the app bridge (`botctl app`) keeps its classes. Why: asked for a picture of the
+  pin "we" ordered, the primary Orbi could see only its own chat and had to ask back, because another Orbi had ordered it.

@@ -102,3 +102,8 @@ STILL. The maintainer asked for four extensions, each usable alone.
 - Old routines keep working without a change, also in what the user sees: silence and the promise to write come with a choice.
 - What an Orbi changes through the app bridge ends a purchase limit like its own command: name, model, next Orbi, task,
   schedule. The user allows it again.
+
+## Note 2026-12-27
+
+Check scripts are what lets an Orbi watch for something new cheaply; `routinen.md` now tells it to set one up on its
+own when it should keep an eye on mail, a page or a delivery ([ADR 40](0040-nudges-instead-of-check-ins.md)).

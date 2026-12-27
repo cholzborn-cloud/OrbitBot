@@ -102,7 +102,7 @@ for (const theme of ['light', 'dark']) test(`${theme}: a long name stays short o
   expect(box.x).toBeGreaterThanOrEqual((await page.locator('.side').boundingBox()).x);
 });
 
-test('standard width: a row runs from x 12 to 323, the words start at 66, the foot ends at 315', async ({ page }) => {
+test('standard width: a row stands 8 px inside the card, from x 16 to 319, the words start at 70, the foot ends at 311', async ({ page }) => {
   await start(page, { mac: true });
   const at = await page.evaluate(() => {
     const box = selector => document.querySelector(selector).getBoundingClientRect();
@@ -110,7 +110,7 @@ test('standard width: a row runs from x 12 to 323, the words start at 66, the fo
     return { left: row.left, right: row.right, figure: box('.sb-row .sb-fig').left, words: words.left, wordsEnd: row.right - parseFloat(getComputedStyle(document.querySelector('.sb-row')).paddingRight),
       preview: getComputedStyle(document.querySelector('.sb-row small')).lineHeight, avatar: box('#sbProfileAvatar').left, plugins: box('#sbPlugins').right };
   });
-  expect(at).toEqual({ left: 12, right: 323, figure: 20, words: 66, wordsEnd: 315, preview: '20px', avatar: 20, plugins: 315 });
+  expect(at).toEqual({ left: 16, right: 319, figure: 24, words: 70, wordsEnd: 311, preview: '20px', avatar: 24, plugins: 311 });
 });
 
 test('a saved width of 260, which the server still takes, is shown at 280', async ({ page }) => {

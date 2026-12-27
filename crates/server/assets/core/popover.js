@@ -57,10 +57,27 @@ export function pressStates(element) {
 const reduced = () => document.documentElement.dataset.motion === 'reduce'
   || (document.documentElement.dataset.motion !== 'allow' && matchMedia('(prefers-reduced-motion: reduce)').matches);
 
+// A right-click menu (one opened at a point) closes with a second right-click wherever it lands, on the same spot, on
+// another row or on itself, and nothing new opens. The press already closed it (the outside-press handler below), so
+// whether one was open is noted before that handler runs: this listener is registered first.
+let secondRightClick = false;
+addEventListener('pointerdown', event => {
+  secondRightClick = (event.button === 2 || (event.button === 0 && event.ctrlKey)) && [...open].some(entry => entry.point);
+}, true);
+addEventListener('keydown', () => { secondRightClick = false; }, true);
+addEventListener('contextmenu', event => {
+  if (!secondRightClick) return;
+  secondRightClick = false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  closeAllPopovers();
+}, true);
+
 /** Positions `pop` at `anchor` (an element or `{ x, y }`). placement: bottom | top | right | left; align: start | end | center. */
 export function placePopover(pop, anchor, { placement = 'bottom', align = 'start', offset = 8, matchWidth = false } = {}) {
   const rect = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y, width: 0, height: 0 };
-  if (matchWidth && rect.width) pop.style.minWidth = `${rect.width}px`;
+  // At least as wide as its trigger and as the app's menus, so a short list of short words is still comfortable to read.
+  if (matchWidth && rect.width) pop.style.minWidth = `max(${rect.width}px, min(var(--menu-width), 100vw - 16px))`;
   const width = pop.offsetWidth, height = pop.offsetHeight, margin = 8;
   let side = placement;
   if (side === 'bottom' && rect.bottom + offset + height > innerHeight - margin && rect.top - offset - height >= margin) side = 'top';
@@ -155,7 +172,7 @@ export function openPopover(content, anchor, options = {}) {
     el.addEventListener('animationend', done, { once: true });
     setTimeout(done, 200);
   }
-  const entry = { el, close, parent: keepOthers ? topmost() : null, update: () => { placePopover(el, anchor, options); hideFramesUnder(entry); } };
+  const entry = { el, close, point: point && !(anchor instanceof Element), parent: keepOthers ? topmost() : null, update: () => { placePopover(el, anchor, options); hideFramesUnder(entry); } };
   open.add(entry);
   hideFramesUnder(entry);
   setTimeout(() => { if (closed) return; addEventListener('pointerdown', onDown, true); addEventListener('resize', onResize); });

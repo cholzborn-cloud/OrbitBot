@@ -15,6 +15,8 @@ struct Fake {
     auth_configs: Vec<Value>,
     created_configs: usize,
     links: usize,
+    /// The whole catalogue comes back without its list, as a broken page would.
+    short: bool,
 }
 
 fn toolkit(slug: &str) -> Option<Value> {
@@ -49,12 +51,22 @@ fn handle(fake: &Mutex<Fake>, method: &str, target: &str, key: &str, body: &Valu
     match (method, parts.as_slice()) {
         ("GET", ["toolkits"]) => {
             let search = param("search").unwrap_or_default();
-            let items: Vec<Value> = ["gmail", "googlecalendar", "slack"]
+            // The whole catalogue (limit=1000) comes in two pages, the second repeating one app.
+            let slugs: &[&str] = match (param("limit").as_deref(), param("cursor").as_deref()) {
+                (Some("1000"), None) => &["gmail", "googlecalendar"],
+                (Some("1000"), Some("page2")) => &["gmail", "slack"],
+                _ => &["gmail", "googlecalendar", "slack"],
+            };
+            let next = (param("cursor").is_none()).then_some("page2");
+            let items: Vec<Value> = slugs
                 .iter()
                 .filter(|slug| slug.contains(&search))
                 .filter_map(|slug| toolkit(slug))
                 .collect();
-            (200, json!({"items":items, "next_cursor":"page2"}))
+            if fake.short && param("limit").as_deref() == Some("1000") {
+                return (200, json!({"next_cursor":next}));
+            }
+            (200, json!({"items":items, "next_cursor":next}))
         }
         ("GET", ["toolkits", slug]) => match toolkit(slug) {
             Some(toolkit) => (200, toolkit),
@@ -279,6 +291,55 @@ fn composio_setup_store_and_one_click_connect() {
         .collect();
     assert_eq!(slugs, [json!("gmail")]);
 
+    // The whole store in one list. `known` answers from disk, also when Composio is away.
+    let empty = server.get("/api/plugins?all=1&known=1");
+    assert_eq!(empty.body["known"], false, "{:?}", empty.body);
+    let all = server.get("/api/plugins?all=1");
+    assert_eq!(all.body["known"], true);
+    assert_eq!(all.body["nextCursor"], Value::Null);
+    let slugs: Vec<_> = all.body["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["slug"].clone())
+        .collect();
+    assert_eq!(
+        slugs,
+        [json!("gmail"), json!("googlecalendar"), json!("slack")],
+        "every page once, connected first"
+    );
+    assert_eq!(all.body["plugins"][0]["connectionStatus"], "connected");
+    assert!(!all.body.to_string().contains("never-leaves-the-server"));
+    let kept = server.get("/api/plugins?all=1&known=1");
+    assert_eq!(kept.body["plugins"], all.body["plugins"]);
+
+    // A broken answer never replaces the good catalogue, however old it is.
+    let file = server.root.join("data/plugin-catalogue.json");
+    let mut old: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(!old.to_string().contains(KEY), "no key in the file");
+    old["fetchedMs"] = json!(0);
+    std::fs::write(&file, old.to_string()).unwrap();
+    fake.lock().unwrap().short = true;
+    let broken = server.get("/api/plugins?all=1");
+    assert_eq!(
+        broken.body["plugins"], all.body["plugins"],
+        "{:?}",
+        broken.body
+    );
+    fake.lock().unwrap().short = false;
+
+    // A catalogue belongs to its key: one changed in any other way (the Tresor) makes it unknown.
+    let mut other: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let print = other["key"].clone();
+    other["key"] = json!("another key");
+    std::fs::write(&file, other.to_string()).unwrap();
+    assert_eq!(
+        server.get("/api/plugins?all=1&known=1").body["known"],
+        false
+    );
+    other["key"] = print;
+    std::fs::write(&file, other.to_string()).unwrap();
+
     // Detail page and tools with access. Every Orbi may use a connected plugin.
     let detail = server.get("/api/plugins/gmail");
     assert_eq!(detail.body["connectionStatus"], "connected");
@@ -362,4 +423,7 @@ fn composio_setup_store_and_one_click_connect() {
     let removed = server.request("DELETE", "/api/setup/composio", None);
     assert_eq!(removed.body["configured"], false);
     assert_eq!(server.get("/api/plugins").body["composioConfigured"], false);
+    let gone = server.get("/api/plugins?all=1&known=1");
+    assert_eq!(gone.body["composioConfigured"], false);
+    assert_eq!(gone.body["plugins"], json!([]));
 }

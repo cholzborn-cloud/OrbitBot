@@ -64,9 +64,12 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     (
         "GET",
         "/search",
-        Never("Die Suche geht über alle Chats. Such in deinem Chat mit `botctl history --search`."),
+        Never(
+            "Die Suche gehört dem Nutzer. Was alle Orbis getan haben, findest du mit `botctl find \"<Wörter>\"`.",
+        ),
     ),
     ("GET", "/usage", Free),
+    ("GET", "/provider-limits", Free),
     (
         "GET",
         "/turns/{turn}/steps",

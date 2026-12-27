@@ -40,27 +40,26 @@ async function holdMode(page, status) {
   return held.open;
 }
 
-test('the chosen level stays when the page repaints while it saves', async ({ page }) => {
+test('the chosen standard stays when the page repaints while it saves', async ({ page }) => {
   const rules = gate();
   await page.route(url => url.pathname === '/api/approval-rules', async route => { await rules.wait; await route.continue(); });
   const release = await holdMode(page);
   await start(page);
   await openSettings(page, 'security');
-  const all = page.locator('.st-mode[data-mode="all"]');
-  await all.click();
+  await chooseOption(page, '#setting-approvalMode', 'all');
   rules.open(); // the late load repaints the page
-  await expect(page.locator('#settingsRule')).toBeVisible();
-  await expect(all).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('#sec-rules')).toBeVisible();
+  await expect.poll(() => page.locator('#setting-approvalMode').evaluate(el => el.value)).toBe('all');
   const saved = page.waitForResponse(response => response.request().method() === 'PUT');
   release();
   await saved;
 });
 
-test('a level that cannot be saved says so on another page too', async ({ page }) => {
+test('a standard that cannot be saved says so on another page too', async ({ page }) => {
   const release = await holdMode(page, 500);
   await start(page);
   await openSettings(page, 'security');
-  await page.locator('.st-mode[data-mode="all"]').click();
+  await chooseOption(page, '#setting-approvalMode', 'all');
   await openSettings(page, 'general');
   release();
   await expect(page.locator('#toast')).toBeVisible();
@@ -100,10 +99,12 @@ test('the ring of a busy button keeps turning, slowly, with reduced motion', asy
 test('the focus stays on an exception when the page repaints', async ({ page }) => {
   await start(page);
   await openSettings(page, 'security');
+  await page.locator('#sec-apps').click();
   await page.locator('#settingsRuleContains').fill('Gmail');
   await page.locator('#settingsRule button[type="submit"]').click();
-  await page.locator('[data-rule-delete]').first().click();
-  const chip = page.locator('[data-except-app]');
+  await expect(page.getByRole('button', { name: 'Gmail entfernen' })).toBeVisible(); // saved and drawn
+  await page.locator('#sec-rules').click();
+  const chip = page.locator('input[data-toggle="except.loeschen"]');
   await chip.focus();
   await page.evaluate(() => { document.activeElement.dataset.old = '1'; window.dispatchEvent(new Event('orbit:resync')); });
   await expect(page.locator('[data-old]')).toHaveCount(0); // repainted

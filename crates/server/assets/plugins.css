@@ -7,7 +7,8 @@
 .pl-header { display: flex; align-items: center; gap: 16px; }
 .pl-top > h1 { font: var(--t-seitentitel); letter-spacing: var(--ls); }
 .pl-header .search-field { flex: 1 1 220px; min-width: 0; }
-.pl-category-slot:not([hidden]) { min-width: 0; overflow-x: auto; padding: 4px; margin: -4px; }
+.pl-category-slot:not([hidden]) { min-width: 0; padding: 4px; margin: -4px; }
+.pl-category-slot > .pl-categories { flex-wrap: wrap; }
 
 /* A list row opens the detail; the control at the right end sits above the open button. */
 .pl-row { position: relative; padding-block: 10px; min-height: 38px; transition: background-color var(--orbit-dur) var(--orbit-ease); }
@@ -24,7 +25,12 @@
 .pl-connect { min-width: 90px; }
 .btn[aria-busy="true"] { opacity: 1; }
 .pl-dim { opacity: var(--deckkraft-gedaempft); transition: opacity var(--orbit-dur) var(--orbit-ease); }
-.pl-more { align-self: flex-start; }
+/* Thousands of rows: only those near the screen are laid out and painted. */
+.pl-list > .pl-row { flex: none; content-visibility: auto; contain-intrinsic-size: auto 62px; }
+.pl-list[hidden], .pl-empty[hidden], .pl-list > .pl-row[hidden] { display: none; }
+.pl-notices { display: flex; flex-direction: column; gap: 16px; }
+.pl-notices:empty { display: none; }
+.pl-end { height: 1px; margin-top: -16px; }
 
 .pl-logo { display: grid; place-items: center; flex: none; width: var(--karte-kachel); height: var(--karte-kachel); border-radius: var(--radius-kachel-klein); box-shadow: inset 0 0 0 1px var(--linie-bedienelement-weich); color: var(--text-sekundaer); }
 .pl-logo img { width: 24px; height: 24px; object-fit: contain; }

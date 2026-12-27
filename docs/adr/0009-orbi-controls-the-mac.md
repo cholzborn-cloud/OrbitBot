@@ -40,7 +40,8 @@ This ADR supersedes the "native Mac tools belong to the Orbit app" line in
 ## Consequences
 
 - While OrbitBot.app is connected, every Orbi can do almost anything on the Mac without
-  asking. The only off switch is quitting the app.
+  asking. The off switches are quitting the app and, in the settings, **Orbis may use this Mac** (in the menu until 0.5.14;
+  the menu bar now holds the main Orbi as a template image, a message to it, open approvals and the last active Orbis).
 - If the app is closed or the Mac sleeps, Mac commands fail fast with "Mac not connected".
 - The app must be signed with a stable certificate, or macOS drops its permissions on
   every rebuild.

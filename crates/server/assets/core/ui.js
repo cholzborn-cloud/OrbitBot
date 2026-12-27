@@ -781,7 +781,10 @@ export function modal({ title = '', text = '', body = '', foot = '', logo = '', 
     onClose?.(value);
     finish(value);
   }
-  const ctl = { layer, card, closed, close };
+  let locked = false;
+  /** A dialog that opened closable and now waits for something that cannot be taken back: no X, no Escape. */
+  const lock = on => { locked = !!on; const x = card.querySelector('.dialog-header > .x'); if (x) x.hidden = locked; };
+  const ctl = { layer, card, closed, close, lock };
   layer.addEventListener('click', event => {
     const button = event.target.closest('[data-close], [data-yes]');
     if (button && layer.contains(button)) close(button.hasAttribute('data-yes'));
@@ -801,13 +804,13 @@ export function modal({ title = '', text = '', body = '', foot = '', logo = '', 
     }
   });
   layer.addEventListener('mousedown', event => {
-    if (!outsideCloses || !closable || event.target !== layer || performance.now() - openedAt <= 500) return;
+    if (!outsideCloses || !closable || locked || event.target !== layer || performance.now() - openedAt <= 500) return;
     if (!form || !dirty) { close(false); return; }
     confirmDialog({ title: t('Eingaben verwerfen?', 'Discard your input?'), text: t('Was du hier eingetragen hast, geht verloren.', 'What you entered here will be lost.'), confirm: t('Verwerfen', 'Discard'), cancel: t('Weiter bearbeiten', 'Keep editing'), danger: true })
       .then(discard => { if (discard) close(false); });
   });
   layer.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && closable) { event.preventDefault(); event.stopPropagation(); close(false); }
+    if (event.key === 'Escape' && closable && !locked) { event.preventDefault(); event.stopPropagation(); close(false); }
     else if (event.key === 'Tab') trapFocus(event, card);
   });
   // WebKit counts a field under the sticky title row or buttons as in view and leaves it there (scroll-padding is ignored
@@ -817,7 +820,7 @@ export function modal({ title = '', text = '', body = '', foot = '', logo = '', 
   });
   // Focus can leave the dialog (a click on its plain background): Escape still closes the topmost one.
   function escapeOutside(event) {
-    if (event.key !== 'Escape' || !closable || layer.contains(event.target) || document.querySelector('.pop.open')) return;
+    if (event.key !== 'Escape' || !closable || locked || layer.contains(event.target) || document.querySelector('.pop.open')) return;
     if ([...document.querySelectorAll('.modal.open')].at(-1) !== layer) return;
     event.preventDefault();
     close(false);
@@ -842,7 +845,7 @@ export function modal({ title = '', text = '', body = '', foot = '', logo = '', 
 /** How much taller than the room below its top a pinned dialog may get before it moves up instead of scrolling (px). */
 const SCROLL_SLACK = 160;
 function keepTop(layer, card) {
-  if (card.classList.contains('free')) return () => {};
+  if (card.classList.contains('free') || card.classList.contains('anchored')) return () => {};
   const pad = () => parseFloat(getComputedStyle(layer).paddingTop) || 0;
   let height = null, top = 0; // the size and top the card has as long as it is centred (first read once onOpen has filled it)
   let capToken = 0;
