@@ -142,6 +142,10 @@ pub const OLD_IMAGE: &str = "altbild";
 /// their lines are gated with `!vor515`.
 pub const BEFORE_515: &str = "vor515";
 
+/// Like [`BEFORE_515`], for the commands that came with 0.5.16 (`say --next`, `task now`, `mac move`,
+/// `order create --text`): gated with `!vor516`, what to do instead with `vor516`.
+pub const BEFORE_516: &str = "vor516";
+
 /// A block of lines: between `<!-- nur: GATE -->` and `<!-- /nur -->`, each on a line of its own.
 const BLOCK_START: &str = "<!-- nur: ";
 const BLOCK_END: &str = "<!-- /nur -->";
@@ -3416,10 +3420,12 @@ mod tests {
             match line {
                 "<!-- nur: !altbild -->" | BLOCK_END => open = true,
                 "<!-- nur: altbild -->" => open = false,
-                _ if line.ends_with("<!-- feature: altbild -->") => {}
+                _ if line.ends_with("<!-- feature: altbild -->")
+                    || line.ends_with("<!-- feature: vor516 !mac -->") => {}
                 _ if open => kept.push(
                     line.replace(" <!-- feature: !altbild -->", "")
-                        .replace(" <!-- feature: !vor515 -->", ""),
+                        .replace(" <!-- feature: !vor515 -->", "")
+                        .replace(" <!-- feature: !vor516 -->", ""),
                 ),
                 _ => {}
             }
@@ -3452,9 +3458,12 @@ mod tests {
             }
             text
         };
-        let (old, new) = (all(&["step7", OLD_IMAGE, BEFORE_515]), all(&["step7"]));
+        let (old, new) = (
+            all(&["step7", OLD_IMAGE, BEFORE_515, BEFORE_516]),
+            all(&["step7"]),
+        );
         // The image of 0.5.12 to 0.5.14: all of the above, but no search.
-        let last = all(&["step7", BEFORE_515]);
+        let last = all(&["step7", BEFORE_515, BEFORE_516]);
         assert!(!last.contains("botctl find") && last.contains("routine list --all"));
         assert!(new.contains("botctl find") && !old.contains("botctl find"));
         // A time named in the chat becomes a wake-up, on every image.

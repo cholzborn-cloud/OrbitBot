@@ -290,7 +290,7 @@ impl Reply {
 /// What this `botctl` can do, told to the server with every call: the server only tells an Orbi
 /// to use `say --final` when its sandbox has a `botctl` that knows it (an older image sends no
 /// header at all). Add a word when a new switch matters to the server.
-const FEATURES: &str = "final,step7,botctl512,botctl515";
+const FEATURES: &str = "final,step7,botctl512,botctl515,botctl516";
 
 /// The request target of `path`: a space, a control character (CR, LF) or a non-ASCII byte in an
 /// id, a name or an app PATH (`botctl skill "my skill"`, `botctl app GET "/x?q=a b"`) would break

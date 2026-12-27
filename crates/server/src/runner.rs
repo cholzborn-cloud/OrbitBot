@@ -8132,19 +8132,24 @@ mod tests {
         assert!(app.library_features().is_empty());
         let a = app.db.create_bot("A", None, "claude", None, None, true).id;
         let b = app.db.create_bot("B", None, "claude", None, None, true).id;
-        app.note_botctl_features(&a, "final,step7,botctl512,botctl515");
+        app.note_botctl_features(&a, "final,step7,botctl512,botctl515,botctl516");
         assert_eq!(app.library_features(), ["step7"]);
         // An Orbi from an older image (header "final", or none at all) holds it back.
         app.note_botctl_features(&b, "final");
-        assert_eq!(app.library_features(), ["altbild", "vor515"]);
+        assert_eq!(app.library_features(), ["altbild", "vor515", "vor516"]);
         app.note_botctl_features(&b, "");
-        assert_eq!(app.library_features(), ["altbild", "vor515"]);
+        assert_eq!(app.library_features(), ["altbild", "vor515", "vor516"]);
         // The image of the release before knows step 7 and none of the new commands.
         app.note_botctl_features(&b, "final,step7");
-        assert_eq!(app.library_features(), ["step7", "altbild", "vor515"]);
+        assert_eq!(
+            app.library_features(),
+            ["step7", "altbild", "vor515", "vor516"]
+        );
         app.note_botctl_features(&b, " final , step7 , botctl512 ");
-        assert_eq!(app.library_features(), ["step7", "vor515"]);
+        assert_eq!(app.library_features(), ["step7", "vor515", "vor516"]);
         app.note_botctl_features(&b, "final,step7,botctl512,botctl515");
+        assert_eq!(app.library_features(), ["step7", "vor516"]);
+        app.note_botctl_features(&b, "final,step7,botctl512,botctl515,botctl516");
         assert_eq!(app.library_features(), ["step7"]);
     }
 
@@ -8264,14 +8269,14 @@ mod tests {
             .db
             .create_bot("Old", None, "claude", None, None, true)
             .id;
-        app.note_botctl_features(&a, "final,step7,botctl512,botctl515");
+        app.note_botctl_features(&a, "final,step7,botctl512,botctl515,botctl516");
         app.note_botctl_features(&old, "final");
-        assert_eq!(app.library_features(), ["altbild", "vor515"]);
+        assert_eq!(app.library_features(), ["altbild", "vor515", "vor516"]);
         // A restart empties the memory; the saved reports are read back.
         lock(&app.botctl_features).clear();
         assert_eq!(
             app.library_features(),
-            ["altbild", "vor515"],
+            ["altbild", "vor515", "vor516"],
             "old image still blocks"
         );
         app.db.delete_bot(&old).unwrap();

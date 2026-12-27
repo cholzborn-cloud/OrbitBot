@@ -949,6 +949,14 @@ impl App {
         {
             features.push(crate::prompt::BEFORE_515);
         }
+        // Not on the Mac: its `botctl` is always the server's own, only the saved report is older.
+        if !self.on_mac()
+            && known
+                .iter()
+                .any(|features| !features.iter().any(|f| f == "botctl516"))
+        {
+            features.push(crate::prompt::BEFORE_516);
+        }
         features
     }
 
