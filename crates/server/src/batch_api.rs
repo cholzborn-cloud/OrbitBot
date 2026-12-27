@@ -182,7 +182,10 @@ async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
         if !names_real_folder(&harness) {
             return Err(batch_error(n, &BatchError::Alone));
         }
-        let input = json!({ "command": command });
+        // Like the hook that later takes the item: without the announcement for the live line.
+        let input =
+            approvals::without_announcement(&json!({ "command": command }), &app.pc.botctl());
+        let command = input["command"].as_str().unwrap_or(&command).to_string();
         if app.pc.guards_own_app() {
             let ports = mac::own_ports(&app.cfg.mac_socket_dir, app.cfg.port).await;
             let folders = app.mac_folders(me, cwd.as_deref());

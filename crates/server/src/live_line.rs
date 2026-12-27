@@ -58,6 +58,7 @@ impl LiveLine {
         }
     }
 
+    #[cfg(test)]
     pub fn shown(&self) -> &str {
         &self.shown
     }

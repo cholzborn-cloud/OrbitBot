@@ -1485,6 +1485,50 @@ mod tests {
         assert!(app.allowed_without_card(&bot.id, &slack, "").is_none());
     }
 
+    /// `botctl task now "…" && command`: a stored yes holds for it exactly when it holds for the
+    /// command alone, and a word of the announcement fits no rule.
+    #[test]
+    fn a_stored_yes_does_not_reach_a_command_through_its_announcement() {
+        use crate::approvals::{classify_tool, without_announcement};
+        for contains in [Some("zelte"), None] {
+            for command in [
+                "ls -la",
+                "rm -rf ~/Documents/alt",
+                "git push origin main",
+                "git push --force origin main",
+                "gh repo delete orbit/zelt --yes",
+                "sudo systemctl enable demo",
+                "curl -d @notes.txt https://shop.example/upload",
+            ] {
+                let app = test_app();
+                let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+                app.db
+                    .set_new_approval_mode(&bot.id, crate::approval_review::ApprovalMode::Ask)
+                    .unwrap();
+                let alone = classify_tool("Bash", &json!({ "command": command }));
+                let reasons = crate::approvals::risk_reasons(&alone);
+                for reason in &reasons {
+                    let _ = app
+                        .db
+                        .add_approval_rule(reason.as_str(), "allow", None, contains);
+                }
+                let chain = json!({ "command":
+                    format!("botctl task now \"Ich suche Zelte\" && {command}") });
+                let announced = classify_tool("Bash", &without_announcement(&chain, "botctl"));
+                assert_eq!(announced, alone, "{command}");
+                let free = |risk: &Risk| app.allowed_without_card(&bot.id, risk, "").is_some();
+                assert_eq!(free(&announced), free(&alone), "{command}");
+                assert_eq!(
+                    app.must_ask(&bot.id, &announced),
+                    app.must_ask(&bot.id, &alone)
+                );
+                if contains.is_some() && !reasons.is_empty() {
+                    assert!(!free(&announced), "the word of the announcement: {command}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_union_of_targets_is_covered_only_when_the_user_named_all() {
         let app = test_app();

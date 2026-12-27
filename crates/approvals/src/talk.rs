@@ -96,6 +96,32 @@ pub(super) fn without_talk(command: &str, botctl: &str) -> String {
     kept
 }
 
+/// The command behind `botctl task now "…" &&`, the sentence for the live line every Orbi is told to put
+/// before its next command: that command is judged as if it stood alone, so no rule and no yes finds its
+/// word in the announcement. Only a sentence that is written out and cannot run anything is left out, and
+/// only before a command that cannot take it up again.
+pub(super) fn after_announcement<'a>(command: &'a str, botctl: &str) -> Option<&'a str> {
+    let rest = command.trim_start();
+    let rest = rest
+        .strip_prefix(botctl)
+        .or_else(|| rest.strip_prefix("botctl"))?;
+    let rest = rest.strip_prefix(" task now ")?.trim_start_matches(' ');
+    let quote = rest.chars().next().filter(|ch| ['"', '\''].contains(ch))?;
+    let (said, rest) = rest[1..].split_once(quote)?;
+    let risky = said.contains(|ch: char| ch.is_control() || quote == '"' && "$`\\!".contains(ch));
+    let next = rest
+        .trim_start_matches(' ')
+        .strip_prefix("&&")?
+        .trim_start();
+    let lower: String = next
+        .to_lowercase()
+        .chars()
+        .filter(|ch| !['"', '\'', '\\', '{', '}'].contains(ch))
+        .collect();
+    let taken_up = TAKES_UP.iter().any(|way| lower.contains(way)) || lower.contains("!");
+    (!risky && !taken_up && !next.is_empty()).then_some(next)
+}
+
 /// What is left to look at of a call that only says something; `None` for any other call.
 fn left_of(words: &[String], botctl: &str) -> Option<String> {
     let (head, rest) = words.split_first()?;

@@ -597,6 +597,33 @@ pub fn shell_command(input: &Value) -> Option<String> {
     }
 }
 
+/// `input` without the announcement for the live line before its command ([`talk::after_announcement`]):
+/// everything that judges the command, shows it on a card or compares it with a rule sees it alone.
+pub fn without_announcement(input: &Value, botctl: &str) -> Value {
+    let mut input = input.clone();
+    for key in ["command", "cmd", "CommandLine"] {
+        let Some(value) = input.get_mut(key) else {
+            continue;
+        };
+        // `["bash", "-lc", script]` or the script itself.
+        let script = match value {
+            Value::Array(argv) if argv.len() == 3 => argv.last_mut(),
+            Value::String(_) => Some(value),
+            _ => None,
+        };
+        if let Some(script) = script
+            && let Some(alone) = script
+                .as_str()
+                .and_then(|command| talk::after_announcement(command, botctl))
+                .map(String::from)
+        {
+            *script = Value::String(alone);
+        }
+        break;
+    }
+    input
+}
+
 /// The file a file tool reads or writes.
 fn file_path(input: &Value) -> Option<&str> {
     [
@@ -816,6 +843,7 @@ pub fn shell_eats_text(input: &Value) -> bool {
         "question",
         "approve",
         "show",
+        "task now",
         "mac steps",
         "mac operate",
     ]

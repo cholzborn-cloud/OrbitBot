@@ -9410,6 +9410,9 @@ async fn check_tool(
             json!({ "allow": false, "message": "Nicht ausgeführt: In doppelten Anführungszeichen führt die Shell Text in Backticks aus und verschluckt ihn, auch aus $50 wird 0 und aus **100 $** wird **100 *. Ruf denselben Befehl noch einmal auf und gib den Text so mit: \"$(cat <<'EOF'\n<Text>\nEOF\n)\"" }),
         );
     }
+    // `botctl task now "…" && command`: from here on only the command counts.
+    let mut v = v;
+    v["tool_input"] = approvals::without_announcement(&v["tool_input"], &app.pc.botctl());
     if app.answers_only(&me)
         && !approvals::tool_only_looks(
             v["tool_name"].as_str().unwrap_or(""),
@@ -9816,6 +9819,8 @@ mod tests {
             let write = json!({"file_path": file(name), "content": "{}"});
             assert_eq!(ask("Write", write).await, false, "{name}");
             let command = format!("echo '{{}}' > {name}");
+            assert_eq!(ask("Bash", json!({ "command": command })).await, false);
+            let command = format!("botctl task now 'Ich baue' && echo '{{}}' > {name}");
             assert_eq!(ask("Bash", json!({ "command": command })).await, false);
             let command = format!("cat {name}");
             assert_eq!(ask("Bash", json!({ "command": command })).await, true);
@@ -13827,7 +13832,7 @@ mod tests {
         app.test_set_run(&ava.id, "user", turn.id);
         let line = || app.bot_view(&app.db.bot(&ava.id).unwrap())["status"].clone();
         let announced = "Ich suche Zelte für zwei Personen.";
-        say(
+        let _ = say(
             State(app.clone()),
             Extension(Caller(ava.id.clone())),
             Json(json!({ "text": announced })),
