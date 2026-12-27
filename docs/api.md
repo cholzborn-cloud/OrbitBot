@@ -958,7 +958,7 @@ are appended to every Orbi's system prompt as the last section, so on a contradi
 user's words win. Changing them sends an `instructions` event.
 
 - **Settings**: `{name,occupation,language,replyLength,theme,accent,reduceMotion,sound,
-  defaultHarness,approvalMode,notifications,pins,archived,sidebar,brain,memoryCare,setupDone}`. `memoryCare` (default `true`) is the nightly upkeep of `MEMORY.md` and `USER.md` (ADR 41). `approvalMode` (`ask`, `auto` or `all`, default `auto`) is what a new Orbi copies; changing it leaves existing Orbis alone. `language` is `de` or `en` (the app language: Orbis reply in the language of the user's latest message and fall back to it only when that is unclear); `replyLength` is `short`,
+  defaultHarness,approvalMode,notifications,pins,archived,sidebar,brain,memoryCare,dictationOn,setupDone}`. `dictationOn` (`server`, `mac` or `null`: not chosen yet) says where the chat recognises dictation; with `mac` a recording is never sent to the server. `memoryCare` (default `true`) is the nightly upkeep of `MEMORY.md` and `USER.md` (ADR 41). `approvalMode` (`ask`, `auto` or `all`, default `auto`) is what a new Orbi copies; changing it leaves existing Orbis alone. `language` is `de` or `en` (the app language: Orbis reply in the language of the user's latest message and fall back to it only when that is unclear); `replyLength` is `short`,
   `medium` or `long`; `theme` is `system`, `dark` or `light`; `accent` is `#rrggbb`;
   `reduceMotion` is `system`, `on` or `off`. `defaultHarness` is the program new Orbis start
   with (`claude`, `codex`, `cursor`, `antigravity`) or `null` for the server default;

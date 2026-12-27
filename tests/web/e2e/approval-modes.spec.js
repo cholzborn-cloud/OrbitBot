@@ -31,7 +31,7 @@ test.afterAll(async ({ request }) => {
 async function start(page, { mode, standard = 'auto', fail = false, hash = `#bot=${bot.id}`, wait = 0 } = {}) {
   const state = { sent: [], settings: [], fail, errors: [], mode, standard };
   page.on('pageerror', error => state.errors.push(error.message));
-  const withMode = item => (item.id === bot.id ? { ...item, approvalMode: state.mode } : item);
+  const withMode = item => (item.id === bot.id ? { ...item, approvalMode: state.mode, approvalModeOwn: false } : item);
   await page.route(url => ['/api/bots', '/api/state'].includes(url.pathname), async route => {
     if (route.request().method() !== 'GET') return route.continue();
     const response = await route.fetch(), body = await response.json();
@@ -113,7 +113,7 @@ test('settings: every Orbi has its own mode; the sign beside the plus follows be
   const state = await start(page, { mode: 'auto', wait: 800 });
   await expect(page.locator('#chatMode')).toBeHidden();
   await settings(page);
-  await expect.poll(() => own(page).evaluate(el => el.value)).toBe('auto');
+  await expect.poll(() => own(page).evaluate(el => el.value)).toBe('standard');
   await chooseOption(page, `#approval-${bot.id}`, 'all');
   await expect(page.locator('#chatMode')).not.toHaveAttribute('hidden', '', { timeout: 500 });
   await expect.poll(() => state.sent).toEqual([{ approvalMode: 'all' }]);
@@ -135,7 +135,7 @@ test('a failed save puts the old mode back and says so', async ({ page }) => {
   await settings(page);
   await chooseOption(page, `#approval-${bot.id}`, 'all');
   await expect(page.locator('#toast')).toContainText('Freigaben nicht geändert');
-  await expect.poll(() => own(page).evaluate(el => el.value)).toBe('auto');
+  await expect.poll(() => own(page).evaluate(el => el.value)).toBe('standard');
   await expect(page.locator('#chatMode')).toHaveAttribute('hidden', '');
   expect(state.errors).toEqual([]);
 });
@@ -145,46 +145,46 @@ test('a group chat has no sign', async ({ page }) => {
   await expect(page.locator('#chatMode')).toBeHidden();
 });
 
-test('settings: the default is chosen from three rows, saved at once and put back when it fails', async ({ page }) => {
+test('settings: the default is a dropdown, the Orbis show it as "Standard" or their own mode, with a way back', async ({ page }) => {
   const state = await start(page, { mode: 'auto' });
   await settings(page);
-  const modes = page.getByRole('radiogroup', { name: 'Standard für neue Orbis' }).getByRole('radio');
-  await expect(modes).toHaveCount(3);
-  await expect(modes.nth(1)).toHaveAttribute('aria-checked', 'true');
-  await expect(modes.nth(2)).toContainText('Auch Logins auf unbekannten Websites laufen ohne Frage');
-  await modes.nth(2).click();
-  await expect(modes.nth(2)).toHaveAttribute('aria-checked', 'true');
+  const standard = page.locator('#setting-approvalMode');
+  await expect.poll(() => standard.evaluate(el => el.value)).toBe('auto');
+  await expect.poll(() => own(page).evaluate(el => el.value)).toBe('standard');
+  await chooseOption(page, '#setting-approvalMode', 'all');
   await expect.poll(() => state.settings).toEqual([{ approvalMode: 'all' }]);
-  await page.keyboard.press('ArrowUp'); // arrows choose, as in every radio group
-  await expect(modes.nth(1)).toBeFocused();
-  await expect.poll(() => state.settings.length).toBe(2);
+  await expect(page.locator(`#approval-${bot.id} .select__trigger`)).toContainText('Standard (Alles erlauben)');
+  // Its own mode, and back to the standard with null.
+  await chooseOption(page, `#approval-${bot.id}`, 'ask');
+  await expect.poll(() => state.sent).toEqual([{ approvalMode: 'ask' }]);
+  await chooseOption(page, `#approval-${bot.id}`, 'standard');
+  await expect.poll(() => state.sent.length).toBe(2);
+  expect(state.sent[1]).toEqual({ approvalMode: null });
   state.fail = true;
-  await modes.nth(0).click();
+  await chooseOption(page, '#setting-approvalMode', 'ask');
   await expect(page.locator('#settingsContent > .st-error')).toBeVisible();
-  await expect(modes.nth(1)).toHaveAttribute('aria-checked', 'true');
-  expect(state.sent).toEqual([]); // the Orbis that exist keep theirs
+  await expect.poll(() => standard.evaluate(el => el.value)).toBe('all');
   expect(state.errors).toEqual([]);
 });
 
-test('settings: an exception is one click in and one click out', async ({ page, request }) => {
+test('settings: an exception is one switch, an app rule one field', async ({ page, request }) => {
   for (const rule of await (await request.get('/api/approval-rules')).json()) await request.delete(`/api/approval-rules/${rule.id}`);
   const state = await start(page);
   await settings(page);
-  const list = page.locator('[data-anchor="rules"]'), rows = list.locator('.st-row');
-  await expect(rows).toHaveCount(1);
-  await expect(rows).toContainText('Geld ausgeben');
-  await list.getByRole('button', { name: 'Endgültig löschen' }).click();
-  await expect(rows).toHaveCount(2);
-  await expect(list.locator('[data-except="loeschen"]')).toHaveCount(0);
-  expect(await (await request.get('/api/approval-rules')).json()).toMatchObject([{ reason: 'loeschen', mode: 'ask' }]);
-  await list.locator('#settingsRuleContains').fill('Gmail');
-  await list.locator('#settingsRuleContains').press('Enter');
-  await expect(rows).toHaveCount(3);
-  await list.getByRole('button', { name: 'Gmail entfernen' }).click();
-  await expect(rows).toHaveCount(2);
-  await expect(list.locator('[data-except-app="Gmail"]')).toBeVisible(); // one click brings it back
-  await list.getByRole('button', { name: 'Endgültig löschen entfernen' }).click();
-  await expect(rows).toHaveCount(1);
+  const toggle = page.locator('#settingsContent input[data-toggle="except.loeschen"]');
+  await expect(toggle).not.toBeChecked();
+  await toggle.evaluate(input => input.click());
+  await expect(toggle).toBeChecked();
+  await expect.poll(async () => await (await request.get('/api/approval-rules')).json()).toMatchObject([{ reason: 'loeschen', mode: 'ask' }]);
+  const apps = page.locator('[data-anchor="apps"]');
+  await apps.locator('#settingsRuleContains').fill('Gmail');
+  await apps.locator('#settingsRuleContains').press('Enter');
+  await expect(apps.getByRole('button', { name: 'Gmail entfernen' })).toBeVisible();
+  await expect(page.locator('#settingsContent .st-more')).toHaveCount(0); // no example chips
+  await apps.getByRole('button', { name: 'Gmail entfernen' }).click();
+  await expect(apps.getByRole('button', { name: 'Gmail entfernen' })).toHaveCount(0);
+  await toggle.evaluate(input => input.click());
+  await expect(toggle).not.toBeChecked();
   await expect.poll(async () => (await (await request.get('/api/approval-rules')).json()).length).toBe(0);
   expect(state.errors).toEqual([]);
 });

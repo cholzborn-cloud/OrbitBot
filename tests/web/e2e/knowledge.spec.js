@@ -19,6 +19,9 @@ test('an Orbi memory opens in a window inside the settings', async ({ page, requ
   await page.locator(`#settingsWindow [data-memory-bot="${bot.id}"]`).click();
   const dialog = page.getByRole('dialog', { name: `Gedächtnis von ${bot.name}` });
   await expect(dialog).toBeVisible();
+  await expect(dialog.locator('.st-facts li')).toHaveText(['Antwortet immer kurz', 'Isst vegetarisch']); // the summary
+  await expect(dialog.locator('.st-details')).not.toHaveAttribute('open', ''); // the single memories wait folded
+  await dialog.locator('.st-details > summary').click();
   await expect(dialog.locator('.oo-entry b')).toHaveText(['Antwortet immer kurz', 'Isst vegetarisch']);
   await expect(dialog.getByText('Über dich (wissen alle Orbis)')).toBeVisible();
   await expect(page.locator('#settingsWindow')).toBeVisible();
@@ -76,7 +79,7 @@ test('a summary runs in the background: one start, a notice, the result when it 
   await resync(page);
   await expect(notice).toHaveCount(0);
   const result = page.getByRole('dialog', { name: 'Was deine Orbis wissen' });
-  await expect(result.locator('.markdown h2')).toHaveText(['Über dich', 'Vorlieben und Regeln', 'Projekte und Arbeit']);
+  await expect(result.locator('.st-topic h2')).toHaveText(['Über dich', 'Vorlieben und Regeln', 'Projekte und Arbeit']);
   await expect(result.locator('.st-summary-meta')).toHaveText(/^Erstellt am 16\. Dezember 2026 um \d\d:\d\d mit Sonnet 5\.5$/);
   await result.getByRole('button', { name: 'Fertig' }).click();
   await expect(result).toHaveCount(0);

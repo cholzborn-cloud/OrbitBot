@@ -33,7 +33,7 @@ async function openSettingsPage(page, name) {
 
 test('no native select anywhere: settings pages, vault dialog, Orbi editor, emoji picker', async ({ page }) => {
   const errors = await start(page);
-  for (const name of ['general', 'appearance', 'profile', 'knowledge', 'usage', 'workspace', 'security', 'vault']) {
+  for (const name of ['general', 'profile', 'knowledge', 'usage', 'workspace', 'security', 'vault']) {
     await openSettingsPage(page, name);
     expect(await page.locator('select').count(), name).toBe(0);
   }
@@ -108,8 +108,8 @@ test('a dropdown choice in settings is saved and survives the page rebuild (focu
 test('the HeroUI settings switch thumb slides and keeps its saved state', async ({ page }) => {
   const errors = await start(page);
   await settings(page, 'general');
-  const toggle = '#settingsContent input[data-toggle="sound"]';
-  const thumb = '#settingsContent .st-switch:has(input[data-toggle="sound"]) .switch__thumb';
+  const toggle = '#settingsContent input[data-toggle="notify"]';
+  const thumb = '#settingsContent .st-switch:has(input[data-toggle="notify"]) .switch__thumb';
   await expect(page.locator(toggle)).toBeAttached();
   await motionDone(page);
   const samples = await sampleMotion(page, { click: toggle, watch: thumb });
@@ -117,6 +117,7 @@ test('the HeroUI settings switch thumb slides and keeps its saved state', async 
   expect(animated, JSON.stringify(samples.slice(0, 8))).toBe(true);
   expect(distinct, JSON.stringify(samples.slice(0, 8))).toBeGreaterThan(2);
   await page.locator(toggle).evaluate(element => element.click()); // back to the saved state
+  await page.request.put('/api/settings', { data: { sound: false } }); // the one switch turns the sound on too
   expect(errors).toEqual([]);
 });
 
@@ -209,8 +210,8 @@ test('with reduced motion the HeroUI switch jumps without an animation', async (
   const page = await context.newPage();
   const errors = await start(page);
   await settings(page, 'general');
-  const toggle = '#settingsContent input[data-toggle="sound"]';
-  const thumb = '#settingsContent .st-switch:has(input[data-toggle="sound"]) .switch__thumb';
+  const toggle = '#settingsContent input[data-toggle="notify"]';
+  const thumb = '#settingsContent .st-switch:has(input[data-toggle="notify"]) .switch__thumb';
   await expect(page.locator(toggle)).toBeAttached();
   await motionDone(page);
   const samples = await sampleMotion(page, { click: toggle, watch: thumb, ms: 450 });

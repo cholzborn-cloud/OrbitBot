@@ -53,7 +53,7 @@ test('Freigaben: one field adds an "ask first" rule for every Orbi', async ({ pa
   await expect(form.locator('orbit-cell-select')).toHaveCount(0);
   await form.locator('input').fill('Gmail');
   await form.getByRole('button', { name: 'Hinzufügen' }).click();
-  await expect(page.locator('[data-anchor="rules"] .st-row', { hasText: 'Gmail' })).toBeVisible();
+  await expect(page.locator('[data-anchor="apps"] .st-row', { hasText: 'Gmail' })).toBeVisible();
   const rule = (await (await request.get('/api/approval-rules')).json()).find(item => item.contains === 'Gmail');
   expect(rule).toMatchObject({ mode: 'ask', reason: 'dauerhaft' });
   expect(rule.botId ?? null).toBe(null);
@@ -74,7 +74,7 @@ test('Freigaben: a new rule shows from the save\'s answer, even when the list re
   const form = page.locator('#settingsRule');
   await form.locator('input').fill('Slack');
   await form.getByRole('button', { name: 'Hinzufügen' }).click();
-  await expect(page.locator('[data-anchor="rules"] .st-row', { hasText: 'Slack' })).toBeVisible({ timeout: 3000 });
+  await expect(page.locator('[data-anchor="apps"] .st-row', { hasText: 'Slack' })).toBeVisible({ timeout: 3000 });
   await expect(form.locator('input')).toHaveValue('');
   const rule = (await (await request.get('/api/approval-rules')).json()).find(item => item.contains === 'Slack');
   await page.unroute('**/api/approval-rules');

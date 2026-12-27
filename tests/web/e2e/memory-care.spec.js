@@ -22,13 +22,17 @@ async function openKnowledge(page, request, settings = {}) {
   await expect(page.locator('#settingsContent h1')).toHaveText(/^(Wissen|Knowledge)$/);
 }
 
-test('the upkeep is on and can be switched off', async ({ page, request }) => {
+test('the upkeep has no switch of its own: "Proaktiv" switches it', async ({ page, request }) => {
   await openKnowledge(page, request);
-  const toggle = page.locator('#settingsContent input[data-toggle="memoryCare"]');
-  await expect(toggle).toBeChecked();
-  await page.locator('#settingsContent .st-row').filter({ hasText: 'Automatisch aufräumen' }).locator('.st-switch').click();
-  await expect(toggle).not.toBeChecked();
-  await expect.poll(async () => (await (await request.get('/api/settings')).json()).memoryCare).toBe(false);
+  await expect(page.locator('#settingsContent input[data-toggle="memoryCare"]')).toHaveCount(0);
+  await page.locator('.st-nav').getByRole('button', { name: /^(Allgemein|General)$/ }).click();
+  const toggle = page.locator('#settingsContent input[data-toggle="checkin.enabled"]');
+  await expect(toggle).toBeEnabled();
+  const before = await toggle.isChecked();
+  await toggle.evaluate(input => input.click());
+  await expect(toggle).toBeChecked({ checked: !before });
+  await expect.poll(async () => (await (await request.get('/api/settings')).json()).memoryCare).toBe(!before);
+  await toggle.evaluate(input => input.click());
   await request.put('/api/settings', { data: { memoryCare: true } });
 });
 

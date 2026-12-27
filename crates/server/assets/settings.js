@@ -15,6 +15,7 @@ import { mountAll } from './core/orbi.js';
 import { HARNESS_ORDER, harnessName, modelName, APPROVAL_MODES, approvalMode } from './core/models.js';
 import { appUpdates, isLooking, lookForUpdate, onAppUpdates, openUpdate, updateLabel } from './core/app-update.js';
 import { openWhatsNew, RELEASE, releaseDate } from './core/whats-new.js';
+import { dictationChoice, refreshMacDictation } from './core/dictation.js';
 import { mountProviders, providersMounted, showProvidersTab } from './providers.js';
 import { memoryEntries, orbOf, tintOf } from './orbis.js';
 import { frontMatterAsCode, markdownHtml } from './core/markdown.js';
@@ -26,7 +27,6 @@ import { grantLines, listPurchaseGrants, revokeGrant } from './routines.js';
 const PAGES = [
   ['OrbitBot', [
     ['general', t('Allgemein', 'General'), 'gear'],
-    ['appearance', t('Darstellung', 'Appearance'), 'palette'],
     ['knowledge', t('Wissen', 'Knowledge'), 'book'],
     ['skills', 'Skills', 'list'],
   ]],
@@ -48,7 +48,7 @@ const pageIcon = (page, icon) => (page === 'workspace' && !can('speech') ? 'desk
 const HARNESS_COLOR = { claude: '--anbieter-claude-code', codex: '--anbieter-codex', cursor: '--anbieter-cursor', antigravity: '--anbieter-antigravity' };
 const REASONS = { geld: t('Geld ausgeben', 'Spend money'), veroeffentlichen: t('Etwas veröffentlichen', 'Publish something'), nachricht: t('In deinem Namen schreiben', 'Write in your name'), loeschen: t('Etwas endgültig löschen', 'Delete something for good'), geheimnis: t('Ein Passwort aus dem Tresor nutzen', 'Use a password from the vault'), system: t('Konto oder System ändern', 'Change an account or the system'), dauerhaft: t('Etwas dauerhaft ändern', 'Change something permanently'), kalender: t('Deinen Kalender lesen', 'Read your calendar'), privat: t('Private Daten auf dem Mac lesen', 'Read private data on your Mac') };
 const INSTRUCTIONS_MAX = 8000;
-const RESET_TEXT = t('Sprache, Aussehen, Ton, Benachrichtigungen, Profilbild und Antwortlänge beginnen von vorn. Name, Beruf und Chats bleiben.', 'Language, appearance, sound, notifications, profile picture and reply length start over. Name, occupation and chats stay.'); // exactly what "reset-settings" resets
+const RESET_TEXT = t('Deine Einstellungen beginnen von vorn.', 'Your settings start over.');
 const DEFAULT_ACCENT = '#f5f5f5';
 const locale = lang === 'en' ? 'en-GB' : 'de-DE';
 const number = value => formatNumber(value || 0, { locale });
@@ -114,7 +114,7 @@ let painting = false;
 const savingFields = new Map(); // field selector → the text on its way to the server
 const drafts = new Map(); // typed but unsaved text of the open page: field selector → text
 let usageSequence = 0;
-const cache = { appIcon: null, checkin: null, instructions: null, skills: null, usage: null, rules: null, grants: null, secrets: null, permissions: null, native: {} };
+const cache = { dictation: null, limits: null, checkin: null, instructions: null, skills: null, usage: null, rules: null, grants: null, secrets: null, permissions: null, native: {} };
 
 function applyServerSettings(value) {
   currentSettings = value;
@@ -208,12 +208,6 @@ function build() {
   content.addEventListener('input', onInput);
   content.addEventListener('keydown', event => {
     if (event.key === 'Enter' && event.target.matches('[data-input-setting]')) event.target.blur();
-    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key], mode = event.target.closest?.('.st-mode');
-    if (step && mode) { // a radio group: the arrows choose
-      event.preventDefault();
-      const ids = APPROVAL_MODES.map(item => item.id);
-      guarded(() => chooseMode(ids[(ids.indexOf(mode.dataset.mode) + step + ids.length) % ids.length], true))(event);
-    }
   });
 }
 
@@ -235,6 +229,7 @@ export async function openSettings(page = 'general', anchor = null) {
   closePops();
   build();
   if (page === 'plugins') { page = 'providers'; anchor = 'plugins'; } // the old page id (links, search)
+  if (page === 'appearance') { page = 'general'; anchor ||= 'look'; } // now part of Allgemein
   if (page === 'personalization') page = anchor === 'brain' ? 'knowledge' : 'profile';
   if (page === 'programs' && anchor === 'composio') page = 'providers';
   if (page === 'providers' && anchor === 'programs') { page = 'programs'; anchor = null; } // programs were a tab of Anbieter
@@ -350,7 +345,7 @@ function render() {
     restoreScroll();
     return;
   }
-  const renderers = { profile: renderProfile, general: renderGeneral, appearance: renderAppearance, knowledge: renderKnowledge, skills: renderSkills, usage: renderUsage, workspace: renderWorkspace, security: renderSecurity, vault: renderVault };
+  const renderers = { profile: renderProfile, general: renderGeneral, knowledge: renderKnowledge, skills: renderSkills, usage: renderUsage, workspace: renderWorkspace, security: renderSecurity, vault: renderVault };
   const keep = keepFocus();
   painting = true; // the old field loses the focus here: that is no leaving
   try { content.innerHTML = `${pageTitle(currentPage)}${pageError ? errorBand(pageError) : ''}${renderers[currentPage]()}`; } finally { painting = false; }
@@ -371,7 +366,7 @@ function keepFocus() {
   const active = document.activeElement;
   const element = active?.matches('.select__trigger') ? active.closest('.cell-select') : active; // a select keeps focus by its id
   if (!element || !content.contains(element)) return () => {};
-  const attribute = ['id', 'data-toggle', 'data-action', 'data-program', 'data-app-icon', 'data-instructions', 'data-input-setting', 'data-rule-delete', 'data-except', 'data-mode', 'data-except-app', 'data-revoke-grant', 'data-vault-edit', 'data-vault-delete', 'data-skill', 'data-permission'].find(name => element.hasAttribute(name));
+  const attribute = ['id', 'data-toggle', 'data-action', 'data-program', 'data-instructions', 'data-input-setting', 'data-rule-delete', 'data-except', 'data-mode', 'data-except-app', 'data-revoke-grant', 'data-vault-edit', 'data-vault-delete', 'data-skill', 'data-permission'].find(name => element.hasAttribute(name));
   const selector = element.matches('[data-setting]') ? `[data-setting="${element.dataset.setting}"][data-value="${element.dataset.value}"]`
     : attribute ? `[${attribute}="${CSS.escape(element.getAttribute(attribute))}"]` : null;
   const { selectionStart, selectionEnd } = element;
@@ -397,11 +392,10 @@ async function loadPage(page, sequence = loadSequence) {
     try { await read('instructions', 'instructions'); instructionsError = ''; }
     catch (error) { if (valid()) instructionsError = germanError(error, t('Die gemeinsamen Anweisungen konnten nicht geladen werden.', 'The shared instructions could not be loaded.')); }
   }
-  else if (page === 'appearance') await loadAppIcon(valid);
   else if (page === 'knowledge') await loadSummary();
   else if (page === 'skills') await read('skills', 'skills');
   else if (page === 'usage') await loadUsage();
-  else if (page === 'workspace') return; // syncPermissionPolling already started the read
+  else if (page === 'workspace') { await loadDictation(); return; } // syncPermissionPolling already started the permission read
   else if (page === 'security') {
     const before = cache.grants;
     const [, grants] = await Promise.all([read('rules', 'approval-rules'), listPurchaseGrants().catch(() => null)]);
@@ -418,20 +412,25 @@ async function loadPage(page, sequence = loadSequence) {
 async function loadNative(valid) {
   if (!hasNative()) return;
   try {
-    const status = await nativeInvoke('app_status');
+    const [status, paused] = await Promise.all([
+      nativeInvoke('app_status'),
+      nativeInvoke('mac_access_paused').catch(() => null), // a Mac app before this switch
+    ]);
     if (!valid()) return;
-    cache.native = { openAtLogin: !!status?.openAtLogin, backgroundWork: !!status?.backgroundWork, bridgeError: status?.bridgeError || '', server: status?.server, autoUpdates: status?.updates?.auto };
+    const stopped = typeof paused === 'object' ? paused?.paused : paused;
+    cache.native = { openAtLogin: !!status?.openAtLogin, backgroundWork: !!status?.backgroundWork, bridgeError: status?.bridgeError || '', server: status?.server, autoUpdates: status?.updates?.auto, macAccess: typeof stopped === 'boolean' ? !stopped : undefined };
   } catch {}
 }
 
-/** The Dock icon of the Mac app ("dark" or "light"); other windows have none. */
-async function loadAppIcon(valid) {
-  if (!hasNative()) return;
-  const before = cache.appIcon;
-  try {
-    const icon = await nativeInvoke('get_app_icon');
-    if (valid() && cache.appIcon === before) cache.appIcon = icon;
-  } catch { /* keep the last known icon */ }
+/** Dictation on this Mac: its state, asked again while it installs. */
+let dictationTimer = 0;
+async function loadDictation() {
+  const state = await refreshMacDictation();
+  cache.dictation = state;
+  clearTimeout(dictationTimer);
+  if (!root?.classList.contains('open') || currentPage !== 'workspace') return;
+  render();
+  if (state?.state === 'installing') dictationTimer = setTimeout(loadDictation, 3000);
 }
 
 // The last known Mac permissions survive a restart: the page shows them at once and only changes when a fresh read differs.
@@ -522,13 +521,15 @@ function renderGeneral() {
     : listRow({ title: 'Server', text: host(), end: button(t('Adresse kopieren', 'Copy address'), 'data-action="copy-server"') });
   const n = currentSettings.notifications || {};
   const checkin = cache.checkin;
-  const done = n.enabled && n.direct && n.group && n.routine;
+  const notify = !!n.enabled && !!(n.direct || n.group || n.routine || n.approval);
   const mac = hasNative()
-    ? listRow({ title: t('Im Hintergrund weiterarbeiten', 'Keep working in the background'), text: t('Deine Orbis machen auch bei geschlossenem Fenster weiter.', 'Your Orbis keep going even when the window is closed.'), end: toggleSwitch('native.backgroundWork', cache.native.backgroundWork, t('Im Hintergrund weiterarbeiten', 'Keep working in the background')) })
-      + listRow({ title: t('Beim Anmelden öffnen', 'Open at login'), text: t('OrbitBot startet, sobald du deinen Mac einschaltest.', 'OrbitBot starts as soon as you turn on your Mac.'), end: toggleSwitch('native.openAtLogin', cache.native.openAtLogin, t('Beim Anmelden öffnen', 'Open at login')) })
+    ? (typeof cache.native.macAccess === 'boolean' ? listRow({ title: t('Orbis dürfen diesen Mac nutzen', 'Orbis may use this Mac'), text: t('Aus hält alle Zugriffe an.', 'Off pauses all access.'), end: toggleSwitch('native.macAccess', cache.native.macAccess, t('Orbis dürfen diesen Mac nutzen', 'Orbis may use this Mac')) }) : '')
+      + listRow({ title: t('Im Hintergrund weiterarbeiten', 'Keep working in the background'), text: t('Auch bei geschlossenem Fenster.', 'Even when the window is closed.'), end: toggleSwitch('native.backgroundWork', cache.native.backgroundWork, t('Im Hintergrund weiterarbeiten', 'Keep working in the background')) })
+      + listRow({ title: t('Beim Anmelden öffnen', 'Open at login'), end: toggleSwitch('native.openAtLogin', cache.native.openAtLogin, t('Beim Anmelden öffnen', 'Open at login')) })
     : '';
-  return section('OrbitBot', card(
-    mac + listRow({ title: t('Sprache', 'Language'), text: t('Deine Orbis antworten in der Sprache, in der du schreibst.', 'Your Orbis reply in the language you write in.'), end: dropdownHtml({
+  return section(t('Darstellung', 'Appearance'), card(
+    listRow({ title: t('Hell oder dunkel', 'Light or dark'), end: choice('theme', [['light', t('Hell', 'Light')], ['dark', t('Dunkel', 'Dark')], ['system', 'System']], currentSettings.theme, t('Hell oder dunkel', 'Light or dark')) })
+    + listRow({ title: t('Sprache', 'Language'), end: dropdownHtml({
       id: 'settingsLanguage', className: 'st-choice', label: t('Sprache', 'Language'), search: t('Sprache suchen', 'Search languages'),
       options: [
         ['system', t('System befolgen', 'Follow system')],
@@ -537,44 +538,29 @@ function renderGeneral() {
       ],
       value: languageChoice(),
     }) })
-    + server + versionRow() + updateRows(),
-  ), 'app')
-    + section(t('Benachrichtigungen', 'Notifications'), card(
-      listRow({ title: t('Wenn ein Orbi fertig ist', 'When an Orbi is done'), end: toggleSwitch('notify.done', done, t('Wenn ein Orbi fertig ist', 'When an Orbi is done')) })
-      + listRow({ title: t('Wenn ein Orbi dich braucht', 'When an Orbi needs you'), text: t('Bei Rückfragen und Freigaben.', 'For questions and approvals.'), end: toggleSwitch('notify.needs', n.enabled && n.approval, t('Wenn ein Orbi dich braucht', 'When an Orbi needs you')) })
-      + (silenced() ? listRow({ icon: 'alert', title: t('In macOS nicht erlaubt', 'Not allowed in macOS'), text: t('Solange macOS Mitteilungen von OrbitBot nicht erlaubt, kommt keine an.', 'As long as macOS does not allow notifications from OrbitBot, none arrive.'), end: button(t('Erlauben', 'Allow'), 'data-permission="notifications"') }) : '')
-      + listRow({ title: t('Proaktiv', 'Proactive'), text: t('Dein Koordinator erinnert dich, wenn etwas offen ist oder bald ansteht. Dafür schaut er auch in verbundene Apps wie Kalender und Mail, ändert dort aber nichts. Höchstens viermal am Tag, zwischen 8 und 21 Uhr. Jedes Mal kostet etwas von deinem Limit.', 'Your coordinator reminds you when something is open or coming up. For that it also looks into connected apps like calendar and mail, but changes nothing there. Four times a day at most, between 8 am and 9 pm. Each time uses a little of your limit.'), end: toggleSwitch('checkin.enabled', checkin?.enabled, t('Proaktiv', 'Proactive'), !checkin) })
-      + listRow({ title: t('Ton', 'Sound'), text: t('Wenn ein Orbi dir schreibt.', 'When an Orbi writes to you.'), end: toggleSwitch('sound', currentSettings.sound, t('Ton', 'Sound')) }),
-    ), 'notifications')
-    + section('', card(listRow({ title: t('Einstellungen zurücksetzen', 'Reset settings'), text: RESET_TEXT, end: button(t('Zurücksetzen', 'Reset'), 'data-action="reset-settings"', 'danger quiet') })), 'reset');
-}
-
-function renderAppearance() {
-  return section(t('Aussehen', 'Look'), card(
-    listRow({ title: t('Hell oder dunkel', 'Light or dark'), text: t('System folgt der Einstellung deines Geräts.', 'System follows your device setting.'), end: choice('theme', [['light', t('Hell', 'Light')], ['dark', t('Dunkel', 'Dark')], ['system', 'System']], currentSettings.theme, t('Hell oder dunkel', 'Light or dark')) })
     + listRow({ title: t('Bewegung reduzieren', 'Reduce motion'), end: toggleSwitch('reduceMotion', currentSettings.reduceMotion === 'on', t('Bewegung reduzieren', 'Reduce motion')) }),
   ), 'look')
-    + (hasNative() ? section(t('App-Symbol', 'App icon'), appIconTiles(), 'app-icon') : '');
-}
-
-/** Two tiles, one chosen: the icon of the Mac app in the Dock. */
-function appIconTiles() {
-  const tile = (variant, label) => `<button type="button" class="st-icon" data-app-icon="${variant}" aria-pressed="${cache.appIcon === variant}"><span class="st-icon-image"><img src="/assets/img/app-icon-${variant}.svg" alt="" width="64" height="64"></span><span>${label}</span></button>`;
-  return `<div class="st-icon-choice" role="group" aria-label="${t('App-Symbol', 'App icon')}">${tile('dark', t('Dunkel', 'Dark'))}${tile('light', t('Hell', 'Light'))}</div><p class="st-hint-text">${t('Gilt für das Dock, solange OrbitBot läuft.', 'Applies to the Dock while OrbitBot is running.')}</p>`;
+    + section(t('Melden', 'Notifications'), card(
+      listRow({ title: t('Benachrichtigungen', 'Notifications'), text: t('Wenn ein Orbi fertig ist oder dich braucht, mit Ton.', 'When an Orbi is done or needs you, with sound.'), end: toggleSwitch('notify', notify, t('Benachrichtigungen', 'Notifications')) })
+      + (silenced() ? listRow({ icon: 'alert', title: t('In macOS nicht erlaubt', 'Not allowed in macOS'), text: t('Solange macOS Mitteilungen von OrbitBot nicht erlaubt, kommt keine an.', 'As long as macOS does not allow notifications from OrbitBot, none arrive.'), end: button(t('Erlauben', 'Allow'), 'data-permission="notifications"') }) : '')
+      + listRow({ title: t('Proaktiv', 'Proactive'), text: t('Meldet sich von selbst und räumt nachts das Gedächtnis auf. Kostet etwas Limit.', 'Reaches out on its own and tidies memory at night. Uses a little of your limit.'), end: toggleSwitch('checkin.enabled', checkin?.enabled, t('Proaktiv', 'Proactive'), !checkin) }),
+    ), 'notifications')
+    + section(t('App', 'App'), card(mac + server + versionRow() + updateRows()), 'app')
+    + section('', card(listRow({ title: t('Einstellungen zurücksetzen', 'Reset settings'), text: RESET_TEXT, end: button(t('Zurücksetzen', 'Reset'), 'data-action="reset-settings"', 'danger quiet') })), 'reset');
 }
 
 function brainSection() {
   const brain = currentSettings?.brain || '';
   const brainRow = listRow({
-    icon: 'folder', title: t('Ordner auf dem Mac', 'Folder on the Mac'),
+    icon: 'folder', title: t('Second Brain verbinden', 'Connect Second Brain'),
     text: brainPicking ? t('Auf deinem Mac ist jetzt ein Ordner-Fenster offen. Wähle dort deinen Brain-Ordner oder klick auf „Abbrechen“.', 'A folder window is now open on your Mac. Choose your brain folder there or click “Cancel”.')
-      : brain || t('Kein Ordner gewählt – Orbis nutzen ihr Gedächtnis', 'No folder chosen – Orbis use their memory'),
+      : brain || t('Ein Ordner mit deinen Notizen auf dem Mac.', 'A folder with your notes on the Mac.'),
     end: button(brainBusy ? t('Wird gewählt …', 'Choosing …') : t('Ordner wählen', 'Choose folder'), `data-action="brain-pick" ${brainBusy ? 'disabled' : ''}`, 'small')
       + (brain ? button(t('Trennen', 'Disconnect'), `data-action="brain-clear" ${brainBusy ? 'disabled' : ''}`, 'small danger quiet') : ''),
   });
   // With a folder the notes can be read right here, read only (the Orbis write through `botctl brain`).
   const viewRow = brain ? `<button type="button" class="st-row" data-action="brain-view">${svg('book', 16)}<span class="st-text"><b>${t('Notizen ansehen', 'View notes')}</b><small>${t('Liste, Suche und Lesen – ändern kannst du sie nur auf dem Mac.', 'List, search and read – you change them only on the Mac.')}</small></span>${svg('chevr', 16)}</button>` : '';
-  return section(t('Brain', 'Brain'), card(brainRow + viewRow), 'brain'); // one short point: the folder row says all there is
+  return section(t('Second Brain', 'Second Brain'), card(brainRow + viewRow), 'brain'); // one short point: the folder row says all there is
 }
 
 function renderKnowledge() {
@@ -584,12 +570,9 @@ function renderKnowledge() {
     + section(t('Gedächtnis', 'Memory'), `<p class="st-hint-text">${t('Was sich jeder Orbi aus euren Gesprächen gemerkt hat.', 'What each Orbi remembers from your conversations.')}</p>${card(memories || listRow({ title: t('Noch keine Orbis', 'No Orbis yet') }))}${upkeepCard()}`, 'memory');
 }
 
-/** The nightly upkeep (ADR 41): on unless switched off, and what it removed comes back from here. */
+/** What the nightly upkeep (ADR 41, part of "Proaktiv") removed comes back from here. */
 function upkeepCard() {
-  const title = t('Automatisch aufräumen', 'Tidy automatically');
-  const row = listRow({ icon: 'sparkle', title, text: t('Nachts fliegt raus, was direkt hintereinander doppelt dasteht, und aus dem Arbeitslog ein erledigter Zwischenschritt. Alles andere bleibt, wie es ist. Welche Schritte erledigt sind, entscheidet ein kleines Modell von Claude oder Codex.', 'At night, a line that stands twice in a row is removed, and finished steps from the work log. Everything else stays as it is. A small Claude or Codex model decides which steps are finished.'), end: toggleSwitch('memoryCare', currentSettings?.memoryCare !== false, title) });
-  const trash = `<button type="button" class="st-row" data-action="memory-trash">${svg('trash', 16)}<span class="st-text"><b>${t('Aussortiert', 'Removed')}</b><small>${t('Du kannst alles 30 Tage lang zurückholen oder gleich löschen.', 'You can bring everything back for 30 days, or delete it right away.')}</small></span>${svg('chevr', 16)}</button>`;
-  return card(row + trash);
+  return card(`<button type="button" class="st-row" data-action="memory-trash">${svg('trash', 16)}<span class="st-text"><b>${t('Aussortiert', 'Removed')}</b><small>${t('30 Tage lang zurückholen oder gleich löschen.', 'Bring back for 30 days, or delete right away.')}</small></span>${svg('chevr', 16)}</button>`);
 }
 
 const trashReason = reason => reason === 'duplicate' ? t('Doppelt', 'Doubled') : t('Erledigt', 'Done');
@@ -644,10 +627,25 @@ function openMemoryTrash() {
 
 // ---------------------------------------------------------------- Wissen: one Orbi's memory, and a summary of all
 
-const entriesHtml = entries => card(`<div class="oo-list oo-entries">${entries.map(entry => `<div class="oo-entry"><b>${esc(entry.title)}</b>${entry.sub ? `<small>${esc(entry.sub)}</small>` : ''}</div>`).join('')}</div>`);
+/** A date at the start of an entry ("2026-12-01: …", "12.12.2026 – …") stands apart, like a margin note. */
+const DATED = /^\[?(\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.(?:\d{2,4})?)\]?(?:\s*[:–—-]\s*|\s+)(.+)$/;
+function dated(title) {
+  const match = String(title).match(DATED);
+  if (!match) return { title, date: '' };
+  const iso = match[1].match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const date = iso ? new Date(+iso[1], +iso[2] - 1, +iso[3]).toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric' }) : match[1];
+  return { title: match[2], date };
+}
+const entriesHtml = entries => `<div class="oo-list oo-entries st-entries">${entries.map(entry => {
+  const { title, date } = dated(entry.title);
+  return `<div class="oo-entry"><b>${esc(title)}</b>${entry.sub || date ? `<small>${esc([entry.sub, date].filter(Boolean).join(' · '))}</small>` : ''}</div>`;
+}).join('')}</div>`;
+const entryGroup = (title, entries) => entries.length ? `<h3>${esc(title)}</h3>${card(entriesHtml(entries))}` : '';
 
-/** The Orbi's memory in a window, over the settings or (from the search) over the chat. The chat panel does not show it. */
+/** The Orbi's memory in a window, over the settings or (from the search) over the chat: who it is, as the right panel says it,
+ *  and the single memories folded away below. */
 async function openMemory(botId) {
+  const bot = bots().find(item => item.id === botId) || { id: botId };
   const name = botName(botId);
   const dialog = modal({ title: t(`Gedächtnis von ${name}`, `${name}'s memory`), className: 'st-memory', body: `<div class="st-memory-body" data-memory-body><p class="st-load" role="status">${loadingRing()}${t('Wird geladen …', 'Loading …')}</p></div>`, foot: `<button type="button" class="btn primary" data-close>${t('Fertig', 'Done')}</button>` });
   const box = dialog.card.querySelector('[data-memory-body]');
@@ -655,10 +653,20 @@ async function openMemory(botId) {
     const result = await ask(`bots/${botId}/memory`);
     const own = memoryEntries(result.text);
     const about = memoryEntries(result.user);
-    box.innerHTML = own.length || about.length
-      ? (own.length ? `<h3>${t(`Das hat sich ${name} gemerkt`, `What ${name} remembers`)}</h3>${entriesHtml(own)}` : `<p class="st-hint-text">${t(`${name} hat sich selbst noch nichts gemerkt.`, `${name} has not remembered anything of its own yet.`)}</p>`)
-        + (about.length ? `<h3>${t('Über dich (wissen alle Orbis)', 'About you (all Orbis know this)')}</h3>${entriesHtml(about)}` : '')
-      : `<p class="st-hint-text">${t(`${name} hat sich noch nichts gemerkt. Sag im Chat zum Beispiel: Merk dir, dass ich vegetarisch esse.`, `${name} has not remembered anything yet. Say in the chat, for example: Remember that I eat vegetarian.`)}</p>`;
+    const job = String(bot.job || '').trim();
+    const count = own.length + about.length;
+    const done = t('Erledigt', 'Done');
+    const facts = list => `<ul class="st-facts">${list.slice(0, 4).map(entry => `<li>${esc(dated(entry.title).title)}</li>`).join('')}</ul>`;
+    const part = (title, list) => list.length ? `<h3>${esc(title)}</h3>${card(facts(list))}` : '';
+    const who = card(`<div class="st-who">${orbOf(bot, 56)}<div><b>${t('Kümmert sich um', 'Looks after')}</b><p>${job ? esc(job) : t('Noch keine Aufgabe eingetragen.', 'No job written down yet.')}</p></div></div>`);
+    box.innerHTML = who
+      + part(t(`Was ${name} weiß`, `What ${name} knows`), own.filter(entry => entry.sub !== done))
+      + part(t('Zuletzt erledigt', 'Done lately'), own.filter(entry => entry.sub === done).reverse())
+      + part(t('Über dich', 'About you'), about)
+      + (count
+        ? `<details class="st-details"><summary>${svg('chevr', 16)}<span>${t('Einzelne Erinnerungen', 'Single memories')}</span><i>${number(count)}</i></summary><div class="st-details-body">${entryGroup(t(`Das hat sich ${name} gemerkt`, `What ${name} remembers`), own)}${entryGroup(t('Über dich (wissen alle Orbis)', 'About you (all Orbis know this)'), about)}</div></details>`
+        : `<p class="st-hint-text">${t(`${name} hat sich noch nichts gemerkt. Sag im Chat zum Beispiel: Merk dir, dass ich vegetarisch esse.`, `${name} has not remembered anything yet. Say in the chat, for example: Remember that I eat vegetarian.`)}</p>`);
+    mountAll(box);
   } catch (error) {
     box.innerHTML = `<p class="st-hint-text" role="alert">${esc(germanError(error, t('Das Gedächtnis konnte nicht geladen werden.', 'The memory could not be loaded.')))}</p>`;
   }
@@ -765,10 +773,7 @@ function summaryRow() {
       : t('Kurz und vollständig: was deine Orbis über dich und eure Arbeit wissen.', 'Short and complete: what your Orbis know about you and your work.');
   const start = running ? button(t('Wird erstellt …', 'Creating …'), 'data-action="memory-summary" disabled aria-busy="true"', 'primary')
     : button(last ? t('Neu erstellen', 'Create new') : t('Zusammenfassen', 'Summarize'), 'data-action="memory-summary"', 'primary');
-  return listRow({
-    icon: 'book', title: t('Alle Orbis zusammenfassen', 'Summarize all Orbis'), text,
-    end: (last ? button(t('Letzte ansehen', 'View last'), 'data-action="memory-summary-last"') : '') + start,
-  });
+  return `<div class="st-row st-summary-row"><span class="st-cluster" aria-hidden="true">${bots().slice(0, 3).map(bot => orbOf(bot, 30)).join('')}</span><span class="st-text"><b>${t('Alle Orbis zusammenfassen', 'Summarize all Orbis')}</b><small>${esc(text)}</small></span><span class="st-end">${(last ? button(t('Letzte ansehen', 'View last'), 'data-action="memory-summary-last"') : '') + start}</span></div>`;
 }
 
 const summaryInterrupted = () => t('Die Zusammenfassung wurde unterbrochen. Starte sie neu.', 'The summary was interrupted. Start it again.');
@@ -803,14 +808,41 @@ async function loadSummary() {
   } catch {} // a failed read keeps the row as it was
 }
 
-/** The last summary in a large window: when it was made, by which model, rendered Markdown, copy. */
+/** A topic of the summary by its heading: which picture stands beside it. */
+const TOPIC_ICONS = [[/über dich|about you|who you/i, 'users'], [/vorlieb|regel|prefer|rules/i, 'sparkle'], [/projekt|arbeit|work|project/i, 'folder'], [/offen|open|termin/i, 'clock']];
+/** The Markdown cut at its "## " headings: [{title, body}]; text before the first one has no title. */
+function summaryTopics(text) {
+  const topics = [];
+  let inCode = false;
+  for (const line of String(text || '').split('\n')) {
+    if (line.startsWith('```')) inCode = !inCode;
+    const heading = !inCode && line.match(/^##\s+(.+)$/);
+    if (heading) topics.push({ title: heading[1].trim(), body: '' });
+    else {
+      if (!topics.length) { if (!line.trim()) continue; topics.push({ title: '', body: '' }); }
+      topics[topics.length - 1].body += `${line}\n`;
+    }
+  }
+  return topics;
+}
+
+/** The last summary in a large window: whose knowledge it is, when it was made, one card per topic, copy. */
 function openSummaryResult(last) {
   const made = [last.at ? t(`Erstellt am ${summaryDate(last.at)}`, `Created on ${summaryDate(last.at)}`) : '', last.model ? t(`mit ${modelName({ id: last.model })}`, `with ${modelName({ id: last.model })}`) : ''].filter(Boolean).join(' ');
+  const all = bots(), topics = summaryTopics(last.text);
+  const hero = `<div class="st-hero"><div class="st-hero-orbis" aria-hidden="true">${all.slice(0, 7).map((bot, index) => `<span data-css="--i:${index}">${orbOf(bot, 72)}</span>`).join('')}</div>
+    <p>${all.length === 1 ? t('Das weiß dein Orbi über dich und eure Arbeit.', 'This is what your Orbi knows about you and your work.') : t(`Das wissen deine ${number(all.length)} Orbis über dich und eure Arbeit.`, `This is what your ${number(all.length)} Orbis know about you and your work.`)}</p></div>`;
+  const cards = topics.map(({ title, body }) => {
+    const icon = TOPIC_ICONS.find(([pattern]) => pattern.test(title))?.[1] || 'book';
+    return `<article class="st-topic">${title ? `<header><span class="st-topic-icon">${svg(icon, 16)}</span><h2>${esc(title)}</h2></header>` : ''}<div class="st-summary-body">${markdownHtml(body.trim())}</div></article>`;
+  }).join('');
   const dialog = modal({
     title: t('Was deine Orbis wissen', 'What your Orbis know'), className: 'st-summary wide',
-    body: `${made ? `<p class="st-summary-meta">${esc(made)}</p>` : ''}<div class="st-summary-body">${markdownHtml(last.text || '')}</div>`,
+    body: `<div class="st-summary-scroll">${hero}${cards || `<p class="st-hint-text">${t('Noch nichts gemerkt.', 'Nothing remembered yet.')}</p>`}${made ? `<p class="st-summary-meta">${esc(made)}</p>` : ''}</div>`,
     foot: `<button type="button" class="btn" data-copy-summary>${svg('copy', 14)} ${t('Kopieren', 'Copy')}</button><button type="button" class="btn primary" data-close>${t('Fertig', 'Done')}</button>`,
   });
+  applyCss(dialog.card);
+  mountAll(dialog.card);
   const copy = dialog.card.querySelector('[data-copy-summary]');
   copy.addEventListener('click', async () => copyButton(copy, await copyText(last.text || '')));
 }
@@ -923,11 +955,34 @@ onAppUpdates(() => {
 async function loadUsage() {
   const days = usageDays(), sequence = ++usageSequence;
   try {
-    const usage = await api(`usage?from=${days[0].getTime()}&to=${Date.now()}`, 'GET', undefined, true);
+    const [usage, limits] = await Promise.all([
+      api(`usage?from=${days[0].getTime()}&to=${Date.now()}`, 'GET', undefined, true),
+      api('provider-limits', 'GET', undefined, true).catch(() => null), // an older server has no limits
+    ]);
     if (sequence !== usageSequence) return; // a newer request answers for the page
     cache.usage = usage;
+    cache.limits = limits?.providers || null;
     if (loadError?.page === 'usage') loadError = null;
   } catch (error) { if (sequence === usageSequence) throw error; }
+}
+
+const WINDOW_NAMES = { session: t('Sitzung', 'Session'), week: t('Woche', 'Week'), month: t('Monat', 'Month') };
+/** What is left of each provider: one bar per window, or plainly that it says nothing. */
+function renderLimits() {
+  if (!cache.limits?.length) return '';
+  const when = at => new Date(at).toLocaleString(locale, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const renews = at => at ? t(`erneuert sich ${when(at)}`, `renews ${when(at)}`) : '';
+  const rows = cache.limits.slice().sort((a, b) => byOrder(a.harness, b.harness)).map(provider => {
+    const name = harnessName(provider.harness);
+    const until = provider.limitedUntil ? t(`Limit erreicht, weiter ${when(provider.limitedUntil)}`, `Limit reached, continues ${when(provider.limitedUntil)}`) : '';
+    const bars = (provider.windows || []).map(window => {
+      const left = Math.max(0, Math.min(100, Math.round(100 - window.usedPercent)));
+      const label = window.label || WINDOW_NAMES[window.kind] || t('Limit', 'Limit');
+      return `<div class="st-meter${left <= 10 ? ' low' : ''}"><div><span>${esc(label)}</span><b>${t(`${number(left)} % übrig`, `${number(left)} % left`)}</b></div><span class="st-bar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${left}" aria-label="${esc(t(`${name}, ${label}: ${left} Prozent übrig`, `${name}, ${label}: ${left} percent left`))}"><i data-css="width:${left}%"></i></span>${window.resetsAt ? `<small>${esc(renews(window.resetsAt))}</small>` : ''}</div>`;
+    }).join('');
+    return `<div class="st-limit">${harnessLogo(provider.harness)}<div class="st-limit-body"><b>${esc(name)}</b>${until ? `<small class="st-limit-out">${esc(until)}</small>` : ''}${bars || `<small>${t('Meldet keine Angaben', 'Reports no figures')}</small>`}</div></div>`;
+  }).join('');
+  return section(t('Noch übrig', 'Left over'), card(rows), 'left');
 }
 
 /** Loads the numbers again on the open page. Without older numbers to show, a failure offers the retry; `drop`: the shown
@@ -1028,7 +1083,7 @@ function renderUsage() {
     const limit = provider.limit && !provider.limit.error ? ` · ${t('Limit', 'Limit')} ${number(provider.limit.used)} / ${number(provider.limit.total)}${provider.limit.resetAt ? t(`, zurück am ${date(provider.limit.resetAt)}`, `, resets on ${date(provider.limit.resetAt)}`) : ''}` : '';
     return listRow({ lead: harnessLogo(provider.harness), title: harnessName(provider.harness), text: `${tasks(provider.runs)}${provider.runs && provider.costUsd == null ? ` · ${t('meldet keine Kosten', 'reports no costs')}` : ''}${limit}`, end: provider.costUsd == null ? '' : value(money(provider.costUsd), true) });
   }).join('');
-  return section(t('Überblick', 'Overview'), overview, 'usage')
+  return renderLimits() + section(t('Überblick', 'Overview'), overview, 'usage')
     + (perOrbi ? section(t('Pro Orbi', 'Per Orbi'), card(perOrbi), 'orbis') : '')
     + section(t('Pro Programm', 'Per program'), card(perProgram || listRow({ title: t('Noch keine Programme', 'No programs yet'), text: t('Melde dich unter „Programme“ bei einem Programm an.', 'Sign in to a program under “Programs”.') })), 'limits');
 }
@@ -1057,28 +1112,57 @@ function renderWorkspace() {
   const fullDisk = !permissionsFresh || typeof cache.permissions?.fullDisk === 'boolean'
     ? permission('fullDisk', t('Festplattenvollzugriff', 'Full Disk Access'), t('Damit Orbis deine Dateien lesen können, auch den Brain-Ordner.', 'So Orbis can read your files, including the brain folder.'), 'folder')
     : inSystemSettings('fullDisk', t('Festplattenvollzugriff', 'Full Disk Access'), t('Den aktuellen Status zeigt macOS in den Systemeinstellungen.', 'macOS shows the current status in System Settings.'), 'folder');
-  // A Mac app before 0.5.12 does not know these four.
-  const personal = !cache.permissions || !('calendar' in cache.permissions) ? ''
-    : permission('calendar', t('Kalender', 'Calendar'), t('Damit Orbis Termine lesen und eintragen können.', 'So Orbis can read and add events.'), 'calendar')
-      + permission('contacts', t('Kontakte', 'Contacts'), t('Damit Orbis Adressen und Nummern finden.', 'So Orbis can find addresses and numbers.'), 'users')
-      + permission('reminders', t('Erinnerungen', 'Reminders'), t('Damit Orbis deine Listen lesen und ergänzen können.', 'So Orbis can read and add to your lists.'), 'list')
-      + inSystemSettings('automation', 'Automation', t('Welche Apps Orbis steuern dürfen, zum Beispiel Kalender oder Notizen. Du findest sie dort unter OrbitBot.', 'Which apps Orbis may control, for example Calendar or Notes. You find them there under OrbitBot.'), 'gear');
-  const speech = state.speech
-    ? allowed(t('Bereit', 'Ready')) + button(t('Entfernen', 'Remove'), `data-action="remove-speech" ${speechBusy ? 'disabled' : ''}`, 'small danger quiet')
-    : button(speechBusy ? t('Wird installiert …', 'Installing …') : t('Installieren', 'Install'), `data-action="install-speech" ${speechBusy ? 'disabled' : ''}`);
+  // Per app, and macOS only tells for running ones: without a clear yes there is nothing to call refused.
+  const automationText = t('Damit Orbis andere Apps steuern können. macOS fragt je App.', 'So Orbis can control other apps. macOS asks for each app.');
+  const automation = permissionsFresh && cache.permissions?.automation !== true
+    ? inSystemSettings('automation', t('Automation', 'Automation'), automationText, 'desktop')
+    : permission('automation', t('Automation', 'Automation'), automationText, 'desktop');
   const native = hasNative() ? section(t('Mac-Freigaben', 'Mac permissions'), card(
     permission('screen', t('Bildschirmaufnahme', 'Screen recording'), can('liveScreen') ? t('Für Screenshots und Live-Bildschirm.', 'For screenshots and the live screen.') : t('Damit Orbis in deinen Apps sehen, was sie tun.', 'So Orbis can see what they do in your apps.'), 'image')
-    + permission('input', t('Mac und Apps steuern', 'Control Mac and apps'), t('Damit Orbis klicken und tippen können.', 'So Orbis can click and type.'), 'desktop')
-    + (can('speech') ? permission('microphone', t('Mikrofon', 'Microphone'), t('Für Diktieren im Chat.', 'For dictation in chat.'), 'mic') : '')
+    + permission('input', t('Bedienungshilfen', 'Accessibility'), t('Damit Orbis klicken und tippen können.', 'So Orbis can click and type.'), 'desktop')
+    + (can('speech') || cache.dictation?.supported ? permission('microphone', t('Mikrofon', 'Microphone'), t('Für Diktieren im Chat.', 'For dictation in chat.'), 'mic') : '')
     + permission('notifications', t('Mitteilungen', 'Notifications'), t('Für Hinweise vom Mac.', 'For Mac notifications.'), 'bell')
     + fullDisk
-    + personal
+    + automation
+    + `<button type="button" class="st-row" data-action="open-mac-plugins">${svg('plug', 16)}<span class="st-text"><b>${t('App-Rechte', 'App permissions')}</b><small>${t('Kalender, Kontakte und mehr findest du unter Plugins.', 'Calendar, contacts and more are under Plugins.')}</small></span>${svg('chevr', 16)}</button>`,
   ), 'mac-access') : '';
-  return native + (onThisMac() ? thisMacSection() : '') + (!can('speech') ? '' : section(t('Spracheingabe', 'Voice input'), card(listRow({
-    icon: 'mic', title: t('Diktieren', 'Dictation'), end: speech,
-    text: state.speech ? t('Tippe im Chat auf das Mikrofon, um einen Text zu diktieren.', 'Use the microphone in chat to dictate text.')
-      : t('Installiert die Spracherkennung auf deinem Server. Das kann einige Minuten dauern.', 'Installs speech recognition on your server. This can take a few minutes.'),
-  })), 'speech'));
+  return native + (onThisMac() ? thisMacSection() : '') + dictationSection(state);
+}
+
+/** Dictation on the server or on this Mac; with both, a choice. */
+function dictationSection(state) {
+  const server = can('speech'), mac = cache.dictation?.supported ? cache.dictation : null;
+  const macChosen = dictationChoice() === 'mac'; // also where no Mac answers: the way back to the server stays
+  if (!server && !mac) return '';
+  const allowed = text => `<span class="st-allowed">${svg('check', 16)}${text}</span>`;
+  const chosen = !server ? 'mac' : macChosen ? 'mac' : !mac ? 'server' : dictationChoice() || (state.speech || mac.state !== 'ready' ? 'server' : 'mac');
+  const choiceRow = server && (mac || macChosen) ? listRow({ title: t('Spracherkennung', 'Speech recognition'), end: choice('dictation', [['server', t('Auf dem Server', 'On the server')], ['mac', t('Auf diesem Mac', 'On this Mac')]], chosen, t('Spracherkennung', 'Speech recognition')) }) : '';
+  const used = t('Tippe im Chat auf das Mikrofon, um zu diktieren.', 'Use the microphone in chat to dictate.');
+  let row;
+  if (chosen === 'server') {
+    row = listRow({
+      icon: 'mic', title: t('Diktieren', 'Dictation'),
+      end: state.speech
+        ? allowed(t('Bereit', 'Ready')) + button(t('Entfernen', 'Remove'), `data-action="remove-speech" ${speechBusy ? 'disabled' : ''}`, 'small danger quiet')
+        : button(speechBusy ? t('Wird installiert …', 'Installing …') : t('Installieren', 'Install'), `data-action="install-speech" ${speechBusy ? 'disabled' : ''}`),
+      text: state.speech ? used : t('Installiert die Spracherkennung auf deinem Server. Das kann einige Minuten dauern.', 'Installs speech recognition on your server. This can take a few minutes.'),
+    });
+  } else if (!mac) {
+    row = listRow({ icon: 'mic', title: t('Diktieren', 'Dictation'), text: t('Hier geht das nicht. Wähle den Server, um hier zu diktieren.', 'This does not work here. Choose the server to dictate here.') });
+  } else {
+    const busy = mac.state === 'installing';
+    row = listRow({
+      icon: 'mic', title: t('Diktieren', 'Dictation'),
+      end: mac.state === 'ready'
+        ? allowed(t('Bereit', 'Ready')) + button(t('Entfernen', 'Remove'), 'data-action="mac-dictation-remove"', 'small danger quiet')
+        : button(busy ? t('Wird installiert …', 'Installing …') : t('Installieren', 'Install'), `data-action="mac-dictation-install" ${busy ? 'disabled' : ''}`),
+      text: mac.state === 'ready' ? used
+        : mac.state === 'error' ? mac.error || t('Die Installation hat nicht geklappt.', 'The installation did not work.')
+        : busy && typeof mac.progress === 'number' ? t(`Wird geladen: ${number(Math.round(mac.progress <= 1 ? mac.progress * 100 : mac.progress))} %`, `Loading: ${number(Math.round(mac.progress <= 1 ? mac.progress * 100 : mac.progress))} %`)
+        : t('Läuft nur auf diesem Mac, nichts verlässt ihn.', 'Runs only on this Mac, nothing leaves it.'),
+    });
+  }
+  return section(t('Spracheingabe', 'Voice input'), card(choiceRow + row), 'speech');
 }
 
 function browserRow() {
@@ -1106,11 +1190,28 @@ function thisMacSection() {
 
 // ---------------------------------------------------------------- Skills: its own settings page, also found by search (the editor dialog is skills.js)
 
+/** Which picture fits a skill, by the words of its name, else of its description; nothing fits: its first letter. */
+const SKILL_ICONS = [
+  [/reise|zug|bahn|flug|hotel|urlaub|travel|trip|flight/i, 'suitcase'], [/rechnung|beleg|steuer|zahlung|invoice|receipt|tax/i, 'wallet'],
+  [/lern|schul|klausur|vokabel|karteikarte|study|learn|flashcard/i, 'book'], [/einkauf|bestell|shopping|order/i, 'cart'],
+  [/woche|termin|kalender|plan|week|calendar|schedule/i, 'calendar'], [/mail|post|brief|inbox/i, 'mail'], [/nachricht|chat|message/i, 'message'],
+  [/bild|foto|image|photo/i, 'image'], [/code|programm|github|bug/i, 'code'], [/statistik|auswert|zahlen|chart|report/i, 'chart'],
+  [/such|recherch|search|research/i, 'search'], [/dokument|bericht|protokoll|text|notiz|note|summary|zusammenfass/i, 'fileText'],
+];
+const skillIcon = text => SKILL_ICONS.find(([pattern]) => pattern.test(text))?.[1];
+const TONES = ['blau', 'gruen', 'sand', 'violett', 'rosa'];
+
 function renderSkills() {
   if (!cache.skills) return `<p class="st-load" role="status">${loadingRing()}${t('Skills werden geladen …', 'Loading skills …')}</p>`;
-  const rows = cache.skills.map(skill => `<button type="button" class="st-row" data-skill="${esc(skill.name)}"><span class="st-text"><b>${esc(skillTitle(skill))}</b>${skill.description ? `<small>${esc(skill.description)}</small>` : ''}</span><span class="st-end">${svg('chevr', 16)}</span></button>`).join('');
-  return section('', cache.skills.length ? card(rows)
-      : card(listRow({ icon: 'list', title: t('Noch keine Skills', 'No skills yet'), text: t('Mit „Skill hinzufügen“ schreibst du eine Anleitung, die alle Orbis nutzen können.', 'With “Add skill” you write instructions that all Orbis can use.'), end: button(t('Skill hinzufügen', 'Add skill'), 'data-action="skill-add"', 'primary') })), 'skills');
+  if (!cache.skills.length) {
+    return section('', `<div class="card st-empty"><span class="st-empty-icon" aria-hidden="true">${svg('sparkle', 28)}</span><b>${t('Noch keine Skills', 'No skills yet')}</b><small>${t('Mit „Skill hinzufügen“ schreibst du eine Anleitung, die alle Orbis nutzen können.', 'With “Add skill” you write instructions that all Orbis can use.')}</small>${button(t('Skill hinzufügen', 'Add skill'), 'data-action="skill-add"', 'primary')}</div>`, 'skills');
+  }
+  const tiles = cache.skills.map((skill, index) => {
+    const title = skillTitle(skill);
+    const icon = skillIcon(`${title} ${skill.name}`) || skillIcon(skill.description || '');
+    return `<button type="button" class="st-skill" data-skill="${esc(skill.name)}"><span class="st-skill-icon" data-css="--tone:var(--avatar-${TONES[index % TONES.length]})" aria-hidden="true">${icon ? svg(icon, 20) : esc([...title][0] || '?')}</span><span class="st-text"><b>${esc(title)}</b>${skill.description ? `<small>${esc(skill.description)}</small>` : ''}</span></button>`;
+  }).join('');
+  return section('', `<div class="st-skills">${tiles}</div>`, 'skills');
 }
 
 // ---------------------------------------------------------------- Sicherheit (Figma 05.11)
@@ -1123,26 +1224,35 @@ const EXCEPTIONS = [
   ['system', 'gear', t('Konto oder System ändern', 'Change account or system')], ['kalender', 'calendar', t('Kalender lesen', 'Read calendar')],
   ['privat', 'shield', t('Private Daten lesen', 'Read private data')],
 ];
-/** Apps whose exception was removed on this visit: they stay one click away, so removing needs no question. */
-let removedApps = [];
 const wholeReason = (rule, reason) => rule.mode === 'ask' && rule.reason === reason && !rule.contains && !rule.botId;
 
-/** The default for new Orbis: three rows, the chosen one in a grey box that glides to the next choice (chooseMode). */
-function modeRows() {
-  const chosen = approvalMode(modeWish || currentSettings.approvalMode).id; // a repaint during the save shows the new choice
-  return `<div class="card st-modes" role="radiogroup" aria-label="${t('Standard für neue Orbis', 'Default for new Orbis')}">${APPROVAL_MODES.map(mode => {
-    const line = mode.id === 'all' ? t('Fragt nur bei Geld. Auch Logins auf unbekannten Websites laufen ohne Frage.', 'Asks only about money. Logins on unknown websites go ahead without a question too.') : `${mode.line}.`;
-    return `<button type="button" class="st-mode" role="radio" data-mode="${mode.id}" aria-checked="${mode.id === chosen}" tabindex="${mode.id === chosen ? 0 : -1}">${svg(mode.icon, 18)}<span class="st-text"><b>${esc(mode.label)}</b><small>${esc(line)}</small></span><span class="st-mode__check" aria-hidden="true">${svg('check', 12)}</span></button>`;
-  }).join('')}</div>`;
+const REASON_HINTS = {
+  nachricht: t('Mails, Nachrichten und Einladungen in deinem Namen', 'Mails, messages and invitations in your name'),
+  veroeffentlichen: t('Posts, Seiten und Dateien für andere sichtbar machen', 'Making posts, pages and files visible to others'),
+  loeschen: t('Was sich nicht zurückholen lässt', 'What cannot be brought back'),
+  geheimnis: t('Passwörter und Karten aus dem Tresor', 'Passwords and cards from the vault'),
+  system: t('Einstellungen von Konten, Geräten oder dem Server', 'Settings of accounts, devices or the server'),
+  kalender: t('Termine lesen', 'Reading events'),
+  privat: t('Nachrichten, Fotos und Dateien auf dem Mac', 'Messages, photos and files on the Mac'),
+};
+/** A bot's mode is its own only when the user chose it; a server before this flag: own when it differs from the standard. */
+const ownsMode = bot => typeof bot.approvalModeOwn === 'boolean' ? bot.approvalModeOwn : approvalMode(bot.approvalMode).id !== approvalMode(currentSettings.approvalMode).id;
+
+let modeWish = null; // the standard on its way to the server: a repaint during the save shows it
+function modeSections() {
+  const standard = approvalMode(modeWish || currentSettings.approvalMode);
+  const line = standard.id === 'all' ? t('Fragt nur bei Geld. Auch Logins auf unbekannten Websites laufen ohne Frage.', 'Asks only about money. Logins on unknown websites go ahead without a question too.') : `${standard.line}.`;
+  const modes = APPROVAL_MODES.map(mode => [mode.id, mode.label]);
+  return section(t('Standard', 'Default'), card(listRow({ icon: standard.icon, title: t('So fragen deine Orbis', 'How your Orbis ask'), text: line, end: choice('approvalMode', modes, standard.id, t('Standard für deine Orbis', 'Default for your Orbis')) })), 'mode')
+    + (bots().length ? section(t('Deine Orbis', 'Your Orbis'), card(bots().map(bot => listRow({
+      title: bot.name, lead: orbOf(bot, 24),
+      end: dropdownHtml({ id: `approval-${bot.id}`, className: 'st-choice', options: [['standard', t(`Standard (${standard.label})`, `Default (${standard.label})`)], ...modes], value: ownsMode(bot) ? approvalMode(bot.approvalMode).id : 'standard', label: t(`Freigaben von ${bot.name}`, `Approvals of ${bot.name}`) }),
+    })).join('')), 'orbis') : '');
 }
 
 function renderSecurity() {
   const { rules } = cache;
-  const standard = section(t('Standard für neue Orbis', 'Default for new Orbis'), modeRows(), 'mode')
-    + (bots().length ? section(t('Deine Orbis', 'Your Orbis'), card(bots().map(bot => listRow({
-      title: bot.name, lead: orbOf(bot, 24),
-      end: dropdownHtml({ id: `approval-${bot.id}`, className: 'st-choice', options: APPROVAL_MODES.map(mode => [mode.id, mode.label]), value: approvalMode(bot.approvalMode).id, label: t(`Freigaben von ${bot.name}`, `Approvals of ${bot.name}`) }),
-    })).join('')), 'orbis') : '');
+  const standard = modeSections();
   if (!rules) return `${standard}<p class="st-load" role="status">${loadingRing()}${t('Ausnahmen werden geladen …', 'Loading exceptions …')}</p>`;
   const ruleRow = rule => {
     const app = toolApp(rule.contains), known = !rule.contains && EXCEPTIONS.find(([reason]) => reason === rule.reason);
@@ -1154,15 +1264,15 @@ function renderSecurity() {
     });
   };
   const asks = rules.filter(rule => rule.mode === 'ask'), allows = rules.filter(rule => rule.mode !== 'ask');
-  const label = t('App oder Werkzeug, zum Beispiel Gmail', 'App or tool, for example Gmail');
-  const more = [
-    ...removedApps.filter(name => !asks.some(rule => rule.contains === name)).map(name => `<button type="button" class="st-more" data-except-app="${esc(name)}">${svg('plus', 14)}${esc(toolApp(name) || name)}</button>`),
-    ...EXCEPTIONS.filter(([reason]) => !asks.some(rule => wholeReason(rule, reason))).map(([reason, , name]) => `<button type="button" class="st-more" data-except="${reason}">${svg('plus', 14)}${esc(name)}</button>`),
-  ].join('');
-  const exceptions = `<p class="st-hint-text">${t('Hier wird immer gefragt, auch bei „Alles erlauben“.', 'These always ask, even with “Allow everything”.')}</p>`
-    + card(listRow({ icon: 'store', cls: 'st-rule', title: t('Geld ausgeben', 'Spend money'), text: paysSelf() ? t('Du bezahlst jeden Kauf selbst in deinem Browser.', 'You pay for every purchase yourself in your browser.') : t('Fragt immer. Nur Routinen mit Kauflimit zahlen selbst.', 'Always asks. Only routines with a purchase limit pay on their own.') }) + asks.map(ruleRow).join('')
-      + `<form class="st-rule-form" id="settingsRule"><input class="field small" id="settingsRuleContains" maxlength="200" required placeholder="${label}" aria-label="${label}" autocomplete="off"><button class="btn small" type="submit">${t('Hinzufügen', 'Add')}</button></form>`)
-    + (more ? `<div class="st-mores" role="group" aria-label="${t('Weitere Ausnahmen', 'More exceptions')}">${more}</div>` : '');
+  const switches = EXCEPTIONS.map(([reason, icon, name]) => listRow({ icon, title: name, text: REASON_HINTS[reason], end: toggleSwitch(`except.${reason}`, asks.some(rule => wholeReason(rule, reason)), t(`Immer fragen: ${name}`, `Always ask: ${name}`)) })).join('');
+  const money = listRow({ icon: 'store', cls: 'st-rule', title: t('Geld ausgeben', 'Spend money'), text: paysSelf() ? t('Du bezahlst jeden Kauf selbst in deinem Browser.', 'You pay for every purchase yourself in your browser.') : t('Nur Routinen mit Kauflimit zahlen selbst.', 'Only routines with a purchase limit pay on their own.'), end: value(t('Immer', 'Always'), true) });
+  const label = t('Name der App', 'Name of the app');
+  const apps = asks.filter(rule => rule.contains || rule.botId || !EXCEPTIONS.some(([reason]) => reason === rule.reason));
+  const exceptions = `<p class="st-hint-text">${t('Eingeschaltet fragt jeder Orbi vorher, auch bei „Alles erlauben“.', 'Switched on, every Orbi asks first, even with “Allow everything”.')}</p>`
+    + card(money + switches);
+  const appRules = `<p class="st-hint-text">${t('Vor jedem Schritt mit dieser App wird gefragt.', 'Every step with this app is asked first.')}</p>`
+    + card(apps.map(ruleRow).join('')
+      + `<form class="st-rule-form" id="settingsRule"><input class="field small" id="settingsRuleContains" maxlength="200" required placeholder="${label}" aria-label="${label}" autocomplete="off"><button class="btn small" type="submit">${t('Hinzufügen', 'Add')}</button></form>`);
   const grants = cache.grants?.map(({ routine, grant, pending }) => listRow({
     title: `${routine.name} · ${botName(routine.botId)}`, text: grantLines(grant, pending).map(line => line.text),
     end: button(t('Widerrufen', 'Revoke'), `data-revoke-grant="${esc(routine.id)}"`, 'small danger'),
@@ -1170,46 +1280,41 @@ function renderSecurity() {
   const grantStatus = cache.grants === null
     ? errorBand(t('Kauflimits konnten nicht geladen werden.', 'Purchase limits could not be loaded.'), 'reload-page')
     : card(grants || listRow({ icon: 'clock', title: t('Keine Kauflimits eingerichtet', 'No purchase limits set') }));
-  return standard + section(t('Ausnahmen', 'Exceptions'), exceptions, 'rules')
+  return standard + section(t('Immer nachfragen', 'Always ask'), exceptions, 'rules')
+    + section(t('Bei diesen Apps immer fragen', 'Always ask for these apps'), appRules, 'apps')
     + (allows.length ? section(t('Immer erlaubt', 'Always allowed'), card(allows.map(ruleRow).join('')), 'allowed') : '')
     // No routine can pay where the user pays; a limit from before can still be revoked.
     + (paysSelf() && !grants ? '' : section(t('Kauflimits für Routinen', 'Routine purchase limits'), grantStatus, 'limits'));
 }
 
-let modeSave = Promise.resolve(), modeWish = null;
-/** The choice shows at once and is saved behind it, one save after the other. A failure puts the saved one back and says so. */
-async function chooseMode(mode, focus = false) {
-  const show = id => {
-    const rows = [...content.querySelectorAll('.st-mode')], from = rows.find(row => row.getAttribute('aria-checked') === 'true'), to = rows.find(row => row.dataset.mode === id);
-    if (!to || from === to) return;
-    const start = from?.getBoundingClientRect();
-    rows.forEach(row => { row.setAttribute('aria-checked', String(row === to)); row.tabIndex = row === to ? 0 : -1; });
-    if (start && !reducedMotion()) to.animate([{ transform: `translateY(${start.top - to.getBoundingClientRect().top}px)` }, { transform: 'none' }], { duration: ms(240), easing: curve('orbit-ease-out'), pseudoElement: '::before' });
-  };
-  if (focus) content.querySelector(`.st-mode[data-mode="${mode}"]`)?.focus();
-  if (mode === (modeWish || approvalMode(currentSettings.approvalMode).id)) return;
-  modeWish = mode;
-  const sequence = loadSequence;
-  show(mode);
-  modeSave = modeSave.catch(() => {}).then(async () => {
-    if (modeWish !== mode) return; // chosen again meanwhile: only the last wish is saved
-    try { currentSettings = await saveOwn({ approvalMode: mode }); }
-    catch (error) {
-      if (modeWish === mode && currentPage === 'security') show(approvalMode(currentSettings.approvalMode).id);
-      // The page line only shows on the page that asked: elsewhere the failure is a toast.
-      if (sequence !== loadSequence || !root?.classList.contains('open')) toast(germanError(error), true);
-      throw error;
+/** The Orbi takes its own mode, or goes back to the standard ('standard' is sent as null). It shows at once, is saved behind it,
+ *  one save after the other, and a refused one puts the old mode back and says so. */
+const botSaves = new Map();
+function saveBotMode(id, mode) {
+  const apply = patch => store.set({ bots: bots().map(bot => bot.id === id ? { ...bot, ...patch } : bot) });
+  const run = async () => {
+    const before = bots().find(bot => bot.id === id);
+    if (!before) return;
+    const shown = { approvalMode: mode === 'standard' ? approvalMode(currentSettings.approvalMode).id : mode, approvalModeOwn: mode !== 'standard' };
+    apply(shown);
+    try {
+      const answer = await ask(`bots/${id}`, 'PATCH', { approvalMode: mode === 'standard' ? null : mode });
+      apply({ ...answer, id, ...shown, ...(answer?.approvalMode ? { approvalMode: answer.approvalMode } : {}) });
+    } catch (error) {
+      apply({ approvalMode: before.approvalMode, approvalModeOwn: before.approvalModeOwn });
+      toast(t(`Freigaben nicht geändert. ${germanError(error)}`, `Approvals not changed. ${germanError(error)}`), true);
+      if (currentPage === 'security') render();
     }
-    finally { if (modeWish === mode) modeWish = null; }
-  });
-  await modeSave;
+  };
+  const next = (botSaves.get(id) || Promise.resolve()).then(run);
+  botSaves.set(id, next);
+  return next;
 }
 
 /** A new exception. The answer is the rule: it shows at once, a slow reload of the whole list cannot hide it for seconds. */
 async function addRule(body) {
   const rule = await ask('approval-rules', 'POST', body); // the same rule again comes back as the one it already is
   if (rule?.id != null && Array.isArray(cache.rules)) cache.rules = [...cache.rules.filter(item => item.id !== rule.id), rule];
-  removedApps = removedApps.filter(name => name !== body.contains);
   return rule;
 }
 /** The row of a just added exception fades in; a removed one hands the focus on. */
@@ -1263,7 +1368,18 @@ function renderVault() {
 
 async function nativePreference(key, value) {
   if (!hasNative()) return;
-  const command = { openAtLogin: 'set_open_at_login', backgroundWork: 'set_background_work', autoUpdates: 'app_update_auto' }[key];
+  const command = { openAtLogin: 'set_open_at_login', backgroundWork: 'set_background_work', autoUpdates: 'app_update_auto', macAccess: 'set_mac_access_paused' }[key];
+  if (key === 'macAccess') {
+    // The Mac app asks natively before it lets the Orbis in again: the switch shows what holds, not what was clicked.
+    try { await nativeInvoke(command, { paused: !value }); }
+    finally {
+      const paused = await nativeInvoke('mac_access_paused').catch(() => null);
+      const stopped = typeof paused === 'object' ? paused?.paused : paused;
+      if (typeof stopped === 'boolean') cache.native.macAccess = !stopped;
+      if (currentPage === 'general') render();
+    }
+    return;
+  }
   await nativeInvoke(command, { enabled: value });
   cache.native[key] = value;
   if (currentPage === 'general') render();
@@ -1278,17 +1394,31 @@ async function askForNotifications() {
 }
 
 async function saveToggle(key, value) {
-  if (key === 'sound' && value) audioContext(); // still inside the click
+  if (key === 'notify' && value) audioContext(); // still inside the click
   if (key.startsWith('native.')) await nativePreference(key.slice(7), value);
-  else if (key === 'notify.done') await updateSettings({ notifications: { direct: value, group: value, routine: value, ...(value ? { enabled: true } : {}) } });
-  else if (key === 'notify.needs') await updateSettings({ notifications: { approval: value, ...(value ? { enabled: true } : {}) } });
-  else if (key === 'sound') { await updateSettings({ sound: value }); if (value) chime(); }
-  else if (key === 'reduceMotion') await updateSettings({ reduceMotion: value ? 'on' : 'system' });
+  else if (key === 'notify') {
+    await updateSettings({ sound: value, notifications: { enabled: value, direct: value, group: value, routine: value, approval: value } });
+    if (value) { chime(); await askForNotifications(); } // only once the switch itself is saved
+  } else if (key === 'reduceMotion') await updateSettings({ reduceMotion: value ? 'on' : 'system' });
   else if (key === 'checkin.enabled') {
+    // Proactive is also the nightly tidying of memory (the removed entries stay under Wissen).
     cache.checkin = await ask('checkin', 'PUT', { enabled: value });
-    render();
-  } else await updateSettings({ [key]: value });
-  if (key.startsWith('notify.') && value) await askForNotifications(); // only once the switch itself is saved
+    await updateSettings({ memoryCare: value });
+  } else if (key.startsWith('except.')) await setException(key.slice(7), value);
+  else await updateSettings({ [key]: value });
+}
+
+/** One of the fixed exceptions is switched: a rule for the whole reason, or all of them gone. */
+async function setException(reason, on) {
+  if (on) await addRule({ reason, mode: 'ask' });
+  else {
+    for (const rule of (cache.rules || []).filter(rule => wholeReason(rule, reason))) {
+      await ask(`approval-rules/${rule.id}`, 'DELETE');
+      cache.rules = cache.rules.filter(item => item.id !== rule.id);
+    }
+  }
+  if (currentPage === 'security') render();
+  await reloadSecurity().catch(() => {});
 }
 
 let brainBusy = false, brainPicking = false;
@@ -1296,7 +1426,7 @@ async function pickBrain() {
   brainBusy = brainPicking = true; render();
   try {
     const { path } = await api('brain/pick', 'POST', {}, true, 320_000); // the Mac allows five minutes to choose a folder
-    if (path) await updateSettings({ brain: path.replace(/\/+$/, '') || path }, t('Brain-Ordner gespeichert', 'Brain folder saved'));
+    if (path) await updateSettings({ brain: path.replace(/\/+$/, '') || path }, t('Second Brain verbunden', 'Second Brain connected'));
   } catch (error) {
     if (currentPage === 'knowledge') pageError = error?.code === 'brain_offline' ? t('Der Mac ist gerade nicht verbunden. Öffne die OrbitBot-App auf dem Mac und versuch es noch einmal.', 'Your Mac is not connected right now. Open the OrbitBot app on the Mac and try again.') : germanError(error);
   } finally { brainBusy = brainPicking = false; if (root?.classList.contains('open')) render(); }
@@ -1336,12 +1466,6 @@ async function onClick(event) {
     finally { delete toggleButton.dataset.saving; }
     return;
   }
-  const appIcon = event.target.closest('[data-app-icon]');
-  if (appIcon) {
-    if (cache.appIcon !== appIcon.dataset.appIcon) cache.appIcon = await nativeInvoke('set_app_icon', { variant: appIcon.dataset.appIcon });
-    render();
-    return;
-  }
   const skill = event.target.closest('[data-skill]');
   if (skill) { openSkillEditor(skill.dataset.skill); return; }
   const action = event.target.closest('[data-action]')?.dataset.action;
@@ -1364,6 +1488,13 @@ async function onClick(event) {
   else if (action === 'open-vault') openVault();
   else if (action === 'open-providers') openSettings('programs');
   else if (action === 'open-profile') openSettings('profile');
+  else if (action === 'open-mac-plugins') openSettings('providers', 'mac');
+  else if (action === 'mac-dictation-install') { await nativeInvoke('dictation_install'); await updateSettings({ dictationOn: 'mac' }, null); await loadDictation(); }
+  else if (action === 'mac-dictation-remove') {
+    if (!await confirmDialog({ title: t('Diktieren entfernen?', 'Remove dictation?'), text: t('Du kannst Diktieren hier wieder installieren.', 'You can reinstall dictation here.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
+    await nativeInvoke('dictation_remove');
+    await loadDictation();
+  }
   else if (action === 'whats-new') openWhatsNew();
   else if (action === 'update-open') await openUpdate();
   else if (action === 'update-look') { lookedAt = 0; if (await lookForUpdate()) { lookedAt = Date.now(); if (currentPage === 'general') render(); } }
@@ -1372,7 +1503,7 @@ async function onClick(event) {
   else if (action === 'brain-view') openBrainNotes();
   else if (action === 'brain-clear') {
     brainBusy = true; render();
-    try { await updateSettings({ brain: null }, t('Brain-Ordner getrennt', 'Brain folder disconnected')); } finally { brainBusy = false; if (root?.classList.contains('open')) render(); }
+    try { await updateSettings({ brain: null }, t('Second Brain getrennt', 'Second Brain disconnected')); } finally { brainBusy = false; if (root?.classList.contains('open')) render(); }
   }
   else if (action === 'install-speech') await installSpeech();
   else if (action === 'remove-speech') {
@@ -1389,34 +1520,20 @@ async function onClick(event) {
   }
   else if (action === 'reset-settings') {
     if (!await confirmDialog({ title: t('Einstellungen zurücksetzen?', 'Reset settings?'), text: RESET_TEXT, confirm: t('Zurücksetzen', 'Reset'), danger: true })) return;
-    await updateSettings({ language: 'system', replyLength: 'medium', theme: 'dark', accent: DEFAULT_ACCENT, avatarColor: null, avatarFont: null, reduceMotion: 'system', sound: false, notifications: { enabled: true, direct: true, group: true, routine: true, approval: true } }, t('Einstellungen zurückgesetzt', 'Settings reset'));
+    await updateSettings({ language: 'system', replyLength: 'medium', theme: 'dark', accent: DEFAULT_ACCENT, avatarColor: null, avatarFont: null, reduceMotion: 'system', sound: true, notifications: { enabled: true, direct: true, group: true, routine: true, approval: true } }, t('Einstellungen zurückgesetzt', 'Settings reset'));
   }
   else if (action === 'change-server') {
     await changeServer();
   }
-  const mode = event.target.closest('.st-mode');
-  if (mode) { await chooseMode(mode.dataset.mode); return; }
-  const except = event.target.closest('[data-except], [data-except-app]');
-  if (except) {
-    if (except.disabled) return;
-    except.disabled = true;
-    const next = [except.nextElementSibling, except.previousElementSibling].find(Boolean), { except: reason, exceptApp: contains } = next?.dataset || {};
-    try {
-      const rule = await addRule(except.dataset.exceptApp ? { reason: 'dauerhaft', mode: 'ask', contains: except.dataset.exceptApp } : { reason: except.dataset.except, mode: 'ask' });
-      paintRules(rule?.id, reason ? `[data-except="${reason}"]` : contains ? `[data-except-app="${CSS.escape(contains)}"]` : '#settingsRuleContains');
-    } finally { except.disabled = false; }
-    return;
-  }
   const remove = event.target.closest('[data-rule-delete]');
-  if (remove) { // no question: the exception stays one click away below the list
+  if (remove) { // no question: typing the app's name again brings it back
     if (remove.disabled) return;
     remove.disabled = true;
-    const id = remove.dataset.ruleDelete, gone = cache.rules?.find(rule => String(rule.id) === id);
+    const id = remove.dataset.ruleDelete;
     const rows = [...content.querySelectorAll('[data-rule-delete]')], next = rows[rows.indexOf(remove) + 1] || rows[rows.indexOf(remove) - 1];
     try {
       await ask(`approval-rules/${id}`, 'DELETE');
       cache.rules = (cache.rules || []).filter(rule => String(rule.id) !== id);
-      if (gone?.mode === 'ask' && gone.contains && !gone.botId) removedApps = [gone.contains, ...removedApps.filter(name => name !== gone.contains)];
       paintRules(null, next ? `[data-rule-delete="${next.dataset.ruleDelete}"]` : '#settingsRuleContains');
       await reloadSecurity().catch(() => {});
     } finally { remove.disabled = false; }
@@ -1446,8 +1563,23 @@ async function saveField(input, leaving = false) {
     catch (error) { input.value = languageChoice(); throw error; }
     return;
   }
-  if (input.id.startsWith('approval-')) { // chat.js shows, saves and puts back an Orbi's mode; the row follows the store
-    window.dispatchEvent(new CustomEvent('orbit:approval-mode', { detail: { id: input.id.slice(9), mode: input.value } }));
+  if (input.id.startsWith('approval-')) { await saveBotMode(input.id.slice(9), input.value); return; }
+  if (input.id === 'setting-approvalMode') {
+    const wish = input.value, sequence = loadSequence;
+    modeWish = wish;
+    render();
+    try { await updateSettings({ approvalMode: wish }); }
+    catch (error) {
+      modeWish = null;
+      // The page line only shows on the page that asked: elsewhere the failure is a toast.
+      if (sequence === loadSequence && root?.classList.contains('open')) throw error;
+      toast(germanError(error), true);
+    } finally { if (modeWish === wish) modeWish = null; }
+    return;
+  }
+  if (input.id === 'setting-dictation') {
+    await updateSettings({ dictationOn: input.value });
+    window.dispatchEvent(new CustomEvent('orbit:dictation'));
     return;
   }
   if (input.matches('.st-choice')) {
@@ -1597,6 +1729,8 @@ onServerEvent(value => {
 });
 
 // The stream was down (or the first state came late): the purchase limits of the open Approvals page may be stale.
+// The Mac's dictation changed (installed, or chosen in another place): the open page follows.
+window.addEventListener('orbit:dictation', () => { if (root?.classList.contains('open') && currentPage === 'workspace' && !content.contains(document.activeElement)) render(); });
 window.addEventListener('orbit:resync', () => { if (root?.classList.contains('open') && currentPage === 'security') loadPage('security').catch(() => {}); }); // a failed reload keeps the page as it was
 
 store.subscribe((state, previous) => {
@@ -1604,7 +1738,7 @@ store.subscribe((state, previous) => {
   if (state.serverState?.speech !== previous.serverState?.speech && currentPage === 'workspace' && root?.classList.contains('open')) render();
   if (JSON.stringify([state.serverState?.computer, state.serverState?.can]) !== JSON.stringify([previous.serverState?.computer, previous.serverState?.can])) showAbilities();
   if (state.bots !== previous.bots && currentPage === 'security') for (const bot of state.bots) {
-    const field = content?.querySelector(`#${CSS.escape(`approval-${bot.id}`)}`), mode = approvalMode(bot.approvalMode).id;
+    const field = content?.querySelector(`#${CSS.escape(`approval-${bot.id}`)}`), mode = ownsMode(bot) ? approvalMode(bot.approvalMode).id : 'standard';
     if (field && field.value !== mode) field.value = mode;
   }
   // Wissen, Nutzung and Freigaben list every Orbi: a page restored before the first state (or open while an Orbi comes or goes) follows the list.

@@ -30,12 +30,12 @@ test('Escape in a text field leaves only the field; the next Escape closes the s
 
 test('a reload keeps the open settings page', async ({ page }) => {
   await start(page);
-  await settings(page, 'appearance');
+  await settings(page, 'skills');
   await expect(window_(page)).toHaveClass(/\bopen\b/);
   await page.reload();
   await expect(page.locator('#connection')).toHaveText(/Live/);
   await expect(window_(page)).toHaveClass(/\bopen\b/);
-  await expect(window_(page)).toHaveAttribute('data-page', 'appearance');
+  await expect(window_(page)).toHaveAttribute('data-page', 'skills');
   // Closed settings stay closed over a reload.
   await page.keyboard.press('Escape');
   await expect(window_(page)).not.toHaveClass(/\bopen\b/);
@@ -125,7 +125,7 @@ test('profile: a name the server did not take stays in the field, and leaving th
   await expect(window_(page)).toContainText('Das hat nicht geklappt');
   await expect(name).toHaveValue('E2E Neu');
   await name.fill('E2E Neu!');
-  await window_(page).getByRole('button', { name: 'Darstellung', exact: true }).click();
+  await window_(page).getByRole('button', { name: 'Allgemein', exact: true }).click();
   await expect(page.getByText('Dein Name wurde nicht gespeichert.')).toBeVisible();
   await page.unroute('**/api/settings');
   await settings(page, 'profile');

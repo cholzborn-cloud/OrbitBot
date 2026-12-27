@@ -1,4 +1,4 @@
-import { api, botById, can, currentBot, groupById, failure, nav, store, stateIsLoaded, paysSelf, toast, selectChat, putBot, putGroup, putSavedBot, hasNative, nativeInvoke, chatInView, resync } from './core/app.js';
+import { api, botById, can, currentBot, groupById, failure, nav, store, stateIsLoaded, applyAppSettings, paysSelf, toast, selectChat, putBot, putGroup, putSavedBot, hasNative, nativeInvoke, chatInView, resync } from './core/app.js';
 import { $, esc, loadingRing, copyText, closePops, reducedMotion, confirmDialog, modal, germanError, isReplacedDraft, ghost, ghostFadeOut, ms, curve, setBusy, closeButton, composing, dropdownHtml, watchRows } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { batchCardHtml, batchEvent, createBatchState, syncBatchCard } from './core/batch-card.js';
@@ -7,6 +7,7 @@ import { detectLanguage, lang, serverText, speak, t } from './core/i18n.js';
 import { mountAll, orb, O } from './core/orbi.js';
 import { HARNESS_LABELS, approvalMode, approvalModeItems, canAlwaysAllow, groupModels } from './core/models.js';
 import { loadAuth, openLogin } from './login.js';
+import { dictationSource, refreshMacDictation, transcribeOnMac } from './core/dictation.js';
 import { EFFORT, PROGRAM, closeModelPicker, loadProgramModels, modelCache, modelLabel, modelLogo, mountModelPicker, saveEffort, startEffort } from './core/model-picker.js';
 import { namesAsMentions, pillify } from './core/mentions.js';
 import { bindMarkdown, inlineMarkdown, markdownHtml, plainPreview } from './core/markdown.js';
@@ -340,10 +341,13 @@ function build() {
     await act(api(`bots/${cur.chat.id}/pause`, 'POST', { paused: false }, true)).catch(() => { button.disabled = false; });
   });
   $('#chatMic').onclick = () => toggleRecording();
+  window.addEventListener('orbit:dictation', () => renderComposer());
+  refreshMacDictation();
   mountChatModelPicker();
   $('#chatForm').querySelector('[data-dictation-ok]').onclick = () => toggleRecording();
   $('#chatError').onclick = event => {
-    if (event.target.closest('[data-dictation-drop]')) { dropUnheard(); $('#chatInput').focus(); }
+    if (event.target.closest('[data-dictation-settings]')) open('orbit:open-settings', { page: 'workspace', anchor: 'speech' });
+    else if (event.target.closest('[data-dictation-drop]')) { dropUnheard(); $('#chatInput').focus(); }
     else if (event.target.closest('[data-dictation-again]') && unheard && !dictation && !micStarting) {
       dictation = { rec: { state: 'inactive' } }; // the microphone stays blocked meanwhile
       transcribe(unheard.blob, unheard.key);
@@ -579,7 +583,9 @@ function working(cur) {
 }
 /** What the main button can stop: running work, or work a pause or a usage limit holds (`waiting`, no live line). */
 const stoppable = cur => working(cur) || (cur?.type === 'bot' && !!cur.chat.waiting);
-const speechReady = () => can('speech') && !!store.get().serverState?.speech;
+// The server's speech input, or the recognition of this Mac (Settings > Diktieren).
+const serverSpeech = () => can('speech') && !!store.get().serverState?.speech;
+const speechReady = () => !!dictationSource(serverSpeech());
 /** "Alles erlauben" stays visible beside the plus for as long as it holds; the other modes need no sign. A click opens the three modes. */
 function renderApprovalMode(cur) {
   const sign = $('#chatMode');
@@ -2667,7 +2673,7 @@ function dictationMode(mode) {
 function dictationFailed() {
   const element = $('#chatError');
   clearTimeout(element._timer);
-  element.innerHTML = `<span>${esc(unheard.reason)} ${t('Deine Aufnahme ist noch da.', 'Your recording is still here.')}</span> <button type="button" class="btn small" data-dictation-again>${t('Nochmal versuchen', 'Try again')}</button><button type="button" class="btn small quiet" data-dictation-drop>${t('Verwerfen', 'Discard')}</button>`;
+  element.innerHTML = `<span>${esc(unheard.reason)} ${t('Deine Aufnahme ist noch da.', 'Your recording is still here.')}</span> <button type="button" class="btn small" data-dictation-again>${t('Nochmal versuchen', 'Try again')}</button>${unheard.settings ? `<button type="button" class="btn small" data-dictation-settings>${t('Einstellungen', 'Settings')}</button>` : ''}<button type="button" class="btn small quiet" data-dictation-drop>${t('Verwerfen', 'Discard')}</button>`;
   element.hidden = false;
 }
 function dropUnheard() { if (!unheard) return; unheard = null; hideChatError(); }
@@ -2675,9 +2681,15 @@ function dropUnheard() { if (!unheard) return; unheard = null; hideChatError(); 
 async function transcribe(blob, key) {
   dictationMode('working');
   try {
-    const response = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm' }, body: blob });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw failure(response, result);
+    // Without the settings a chosen "mac" is unknown, and the recording must not go to the server by mistake.
+    if (!store.get().appSettings) applyAppSettings(await api('settings', 'GET', undefined, true));
+    let result;
+    if (dictationSource(serverSpeech()) === 'mac') result = { text: await transcribeOnMac(blob, lang) };
+    else {
+      const response = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm' }, body: blob });
+      result = await response.json().catch(() => ({}));
+      if (!response.ok) throw failure(response, result);
+    }
     dropUnheard();
     const input = $('#chatInput'), text = String(result.text || '').trim();
     if (text && key !== activeKey) setDraft(key, joinDictation(drafts.get(key), text));
@@ -2690,7 +2702,7 @@ async function transcribe(blob, key) {
     input.focus(); input.setSelectionRange(input.value.length, input.value.length);
   } catch (error) {
     dictation = null; dictationMode(null);
-    unheard = { blob, key, reason: germanError(error, t('Das Diktat hat nicht geklappt.', 'Dictation did not work.')) };
+    unheard = { blob, key, settings: !!error?.dictationSettings, reason: error?.dictationSettings ? error.message : germanError(error, t('Das Diktat hat nicht geklappt.', 'Dictation did not work.')) };
     dictationFailed();
   }
 }
@@ -2709,7 +2721,7 @@ function dictationEnd() {
 async function toggleRecording() {
   if (dictation?.rec.state === 'recording') { dictation.rec.stop(); return; }
   if (dictation || micStarting) return; // still transcribing, or the microphone is on its way
-  if (!store.get().serverState.speech) return chatError(t('Spracheingabe ist noch nicht installiert. Du findest sie in den Einstellungen.', 'Voice input is not installed yet. You can find it in Settings.'));
+  if (!speechReady()) return chatError(t('Spracheingabe ist noch nicht installiert. Du findest sie in den Einstellungen.', 'Voice input is not installed yet. You can find it in Settings.'));
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return chatError(t('Hier ist keine Audioaufnahme möglich.', 'Audio recording is not possible here.'));
   const key = activeKey; // the text belongs to the chat the microphone was pressed in, also after a switch
   let stream;

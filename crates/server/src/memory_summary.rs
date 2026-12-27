@@ -76,6 +76,8 @@ pub fn prompt(english: bool, user: &str, orbis: &[(String, String)]) -> String {
              - One summary for all Orbis together, not one section per Orbi. Order it by topic \
              with \"## \" headings, for example \"## About you\", \"## Preferences and rules\", \
              \"## Projects and work\", \"## Open points\"; leave out topics with nothing in them.\n\
+             - Open with \"## About you\" as a short flowing text of three to five sentences that \
+             describes the person, if the files say enough; the other topics may be short lists.\n\
              - What several Orbis know appears once. Where facts contradict each other, name \
              both briefly.\n\
              - Name an Orbi only where it matters for the content (for example who looks after \
@@ -100,6 +102,9 @@ pub fn prompt(english: bool, user: &str, orbis: &[(String, String)]) -> String {
              - Eine Zusammenfassung für alle Orbis zusammen, nicht ein Abschnitt pro Orbi. Ordne \
              nach Themen mit „## “-Überschriften, zum Beispiel „## Über dich“, „## Vorlieben und \
              Regeln“, „## Projekte und Arbeit“, „## Offene Punkte“; lass Themen ohne Inhalt weg.\n\
+             - Beginne mit „## Über dich“ als kurzem Fließtext aus drei bis fünf Sätzen, der die \
+             Person beschreibt, soweit die Dateien dafür reichen; die anderen Themen dürfen kurze \
+             Listen sein.\n\
              - Was mehrere Orbis wissen, steht nur einmal da. Widersprechen sich Angaben, nenne \
              beide kurz.\n\
              - Nenne einen Orbi nur, wo es für den Inhalt wichtig ist (zum Beispiel wer sich um \
