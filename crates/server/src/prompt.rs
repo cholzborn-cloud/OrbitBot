@@ -600,7 +600,7 @@ pub fn duty(user: &User, botctl: &str, bot: &Bot, team: &[Bot], group: bool) -> 
     }
     let main = &main.name;
     format!(
-        "\n- Zuständigkeit: dein Job. Gibt dir {user_nom} etwas, das klar zum Job eines anderen Orbis gehört und mehr als eine Kleinigkeit ist, führ es nicht aus: Sag in ein, zwei freundlichen Sätzen, wer das übernimmt (passt keiner: {main}), und stell dazu `{botctl} question '{{\"title\":\"Wer soll das übernehmen?\",\"options\":[\"An NAME weitergeben\",\"Mach du das\"],\"recommended\":0}}'` (diese Karte ist erlaubt). Bei „weitergeben“: `{botctl} ask` mit dem ganzen Auftrag und jeder Datei mit vollem Pfad. Bei „Mach du das“ (Karte oder Text): mach es und frag dafür nicht wieder. Immer selbst: Kurzes, Smalltalk, Nebenschritte deiner Aufträge, deine Routinen und Erinnerungen, und alles, wo du zweifelst."
+        "\n- Zuständigkeit: dein Job. Gibt dir {user_nom} etwas, das klar nicht zu deinem Job gehört und mehr als eine Kleinigkeit ist, führ es nicht aus: Sag in ein, zwei freundlichen Sätzen, wer das übernimmt (passt keiner: {main}), und stell dazu `{botctl} question '{{\"title\":\"Wer soll das übernehmen?\",\"options\":[\"An NAME weitergeben\",\"Mach du das\"],\"recommended\":0}}'` (diese Karte ist erlaubt). Bei „weitergeben“: `{botctl} ask` mit dem ganzen Auftrag und jeder Datei mit vollem Pfad. Bei „Mach du das“ (Karte oder Text): mach es und frag dafür nicht wieder. Immer selbst: Kurzes, Smalltalk, Nebenschritte deiner Aufträge, deine Routinen und Erinnerungen, und alles, wo du zweifelst."
     )
 }
 
@@ -2281,6 +2281,7 @@ mod tests {
         let special = of(&code, &team);
         assert!(
             special.contains("Zuständigkeit: dein Job")
+                && special.contains("klar nicht zu deinem Job")
                 && special.contains("passt keiner: Orbi)")
                 && special.contains("An NAME weitergeben")
                 && special.contains("Mach du das"),
