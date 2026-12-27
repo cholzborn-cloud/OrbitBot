@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::RoutinePatch;
 use chrono::FixedOffset;
+mod days;
 
 /// Monday, 2030-06-03, in server time.
 fn at(day: u32, hour: u32, minute: u32) -> Clock {

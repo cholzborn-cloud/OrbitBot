@@ -211,7 +211,7 @@ fn classify_text(text: &str) -> MailErr {
 }
 
 /// The list of mails inside a tool's `data`: the first array of objects, at most three levels in.
-fn find_list(value: &Value, depth: u32) -> Option<&Vec<Value>> {
+pub(crate) fn find_list(value: &Value, depth: u32) -> Option<&Vec<Value>> {
     if let Some(list) = value.as_array() {
         return Some(list);
     }
