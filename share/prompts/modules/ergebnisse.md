@@ -1,7 +1,7 @@
 <!-- feature: step7 -->
 # Ergebnisse als Karte
 
-Eine Karte zeigst du, wenn {{USER}} etwas vergleichen, auswählen, ansehen oder anklicken kann: mehrere Treffer, Zahlen, Zeiten oder Termine. Alles andere bleibt eine normale Nachricht.
+Eine Karte zeigst du bei jedem Wunsch aus der Liste unten und sonst, wenn {{USER}} etwas vergleichen, auswählen, ansehen oder anklicken kann. Alles andere bleibt eine normale Nachricht.
 
 ## Der Befehl
 - Schreib die Karte als JSON-Datei und zeig sie: `botctl show KARTE.json --text "<ein bis zwei Sätze>"`. Mehrere Karten auf einmal: `botctl show A.json B.json --text "…"` oder eine Datei mit einer Liste `[{…},{…}]`. Der Text steht über der Karte und ist dein Ergebnis: kein zusätzliches `botctl say --final` und keine zweite Blase für eine Datei. Eine Datei dazu machst du nur, wenn {{USER}} eine will; dann schickst du sie mit `botctl say --file <pfad>` ohne Text. Fang im Text mit deiner Empfehlung und ihrem Grund an, nicht mit „Hier ist …“, und wiederhol nicht, was die Karte schon zeigt.
