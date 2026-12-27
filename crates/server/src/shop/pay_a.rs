@@ -23,6 +23,9 @@ pub(crate) fn wake(app: &Arc<App>, bot_id: &str, text: &str) {
         .db
         .add_message(bot_id, "event", text, None, false, Some("queued"));
     if let Some(message) = message.report("queue an order event") {
+        app.db
+            .outside_of_orders(message.id, bot_id)
+            .report("keep where an order came from");
         app.push_message(&message);
         app.enqueue(message);
     }
