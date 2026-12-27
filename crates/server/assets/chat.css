@@ -76,7 +76,7 @@
 .chat-time { align-self: center; color: var(--text-tertiaer); font: var(--t-klein); letter-spacing: var(--ls); text-align: center; }
 
 /* A run = consecutive bubbles from the same sender, 4 px apart. */
-.chat-run { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.chat-run { display: flex; flex-direction: column; align-items: flex-start; gap: var(--blase-abstand); min-width: 0; }
 .chat-run.from-user { align-items: flex-end; }
 /* One answer, one result (chat.js marks a block of the same request as the one above with data-same-request): it moves up
    to the bubbles' distance. Without the mark the normal distance stays, so another request or an error never sticks. */
@@ -88,15 +88,15 @@
 /* Boxes of one answer that follow each other have tight corners between them, on the left like the bubbles. A box is the
    block itself, its card, or a card of a stack. */
 #chatColumn > [data-same-request] > :first-child:is(.approval-card, .chat-card),
-#chatColumn > [data-same-request] > :first-child > :first-child:is(.chat-bubble, .chat-doc, .blk-card:not(.prod-card--tiles)),
+#chatColumn > [data-same-request] > :first-child > :first-child:is(.chat-bubble, .chat-doc, .chat-doc-line, .blk-card:not(.prod-card--tiles)),
 #chatColumn > [data-same-request] > .blk-stack:first-child > .blk:first-child > .blk-card:not(.prod-card--tiles) { border-top-left-radius: var(--radius-blase-eng, 4px); }
 #chatColumn > :has(+ [data-same-request]) > :last-child:is(.approval-card, .chat-card),
 #chatColumn > :has(+ [data-same-request]) > .blk:last-child > .blk-card:not(.prod-card--tiles),
 #chatColumn > :has(+ [data-same-request]) > .blk-stack:last-child > .blk:last-child > .blk-card:not(.prod-card--tiles),
-#chatColumn > :has(+ [data-same-request]) > .chat-entry:last-child > :is(.chat-bubble, .chat-doc):is(:last-child, :has(+ .chat-hover)) { border-bottom-left-radius: var(--radius-blase-eng, 4px); }
+#chatColumn > :has(+ [data-same-request]) > .chat-entry:last-child > :is(.chat-bubble, .chat-doc, .chat-doc-line):is(:last-child, :has(+ .chat-hover)) { border-bottom-left-radius: var(--radius-blase-eng, 4px); }
 .chat-sender { display: flex; align-items: center; gap: 6px; height: 24px; padding: 2px 0; color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); }
 .chat-sender .orbi, .chat-sender .orbi svg { width: 20px; height: 20px; }
-.chat-entry { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; max-width: min(var(--bubble), 100%); }
+.chat-entry { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: var(--blase-abstand); min-width: 0; max-width: min(var(--blase-breite), 100%); }
 .from-user > .chat-entry, .chat-entry.from-user { align-items: flex-end; }
 /* A new message: your own rises from the input bar, an answer comes from below left. While the column itself glides
    (chat.js startGlide) only the fade and the scale are left to the bubble. */
@@ -106,12 +106,24 @@
 @keyframes chat-entry { from { opacity: 0; translate: 0 var(--entry-y); scale: var(--entry-s); } }
 
 .chat-bubble {
-  position: relative; display: flex; flex-direction: column; gap: 6px; max-width: 100%; min-width: 0; padding: var(--abstand-8) calc(3.5 * var(--spacing));
-  border-radius: var(--radius-blase); font: var(--t-chat); letter-spacing: var(--ls); overflow-wrap: anywhere;
-  background: var(--flaeche-orbi-blase); color: var(--text-primaer);
+  position: relative; display: flex; flex-direction: column; gap: 6px; max-width: 100%; min-width: 0; padding: var(--blase-innen);
+  border-radius: var(--radius-blase); font: var(--t-chat); letter-spacing: normal; overflow-wrap: anywhere; color: var(--text-primaer); /* no extra tracking: the lines then break like the reference's */
+  border: 1px solid var(--blase-linie); border-top-color: var(--blase-linie-oben); border-bottom-color: var(--blase-linie-unten);
+  background: linear-gradient(var(--blase-oben), var(--blase-unten)) border-box;
 }
-.chat-bubble.bot { gap: 8px; }
-.chat-bubble.user { background: var(--bubble-bg); color: var(--on-bubble); }
+.chat-bubble.bot { gap: var(--blase-absatz); }
+.chat-bubble.user { background: var(--bubble-bg); color: var(--on-bubble); border-color: var(--blase-linie-eigen); border-top-color: var(--blase-linie-eigen-oben); }
+/* Boxes that follow each other from the same side hold together: the two corners between them are tight. Text bubbles,
+   documents and audio are such boxes; a picture, a video, a reaction, a card of its own or a name ends the chain.
+   The hover bar is the last child of an entry and lies outside the flow. */
+.from-bot > .chat-entry > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio) + :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio),
+.from-bot > .chat-entry:has(> :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):last-child, > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio) + .chat-hover) + .chat-entry > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):first-child { border-top-left-radius: var(--radius-blase-eng); }
+.from-bot > .chat-entry > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):has(+ :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio)),
+.from-bot > .chat-entry:has(+ .chat-entry > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):first-child) > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):is(:last-child, :has(+ .chat-hover)) { border-bottom-left-radius: var(--radius-blase-eng); }
+.from-user > .chat-entry > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio) + :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio),
+.from-user > .chat-entry:has(> :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):last-child, > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio) + .chat-hover) + .chat-entry > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):first-child { border-top-right-radius: var(--radius-blase-eng); }
+.from-user > .chat-entry > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):has(+ :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio)),
+.from-user > .chat-entry:has(+ .chat-entry > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):first-child) > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):is(:last-child, :has(+ .chat-hover)) { border-bottom-right-radius: var(--radius-blase-eng); }
 .chat-bubble:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 2px; }
 .chat-bubble.flash, .chat-card.flash { animation: chat-flash 1.2s var(--orbit-ease) both; }
 @keyframes chat-flash { 0%, 35% { box-shadow: 0 0 0 2px var(--fokus-ring); } 100% { box-shadow: none; } }
@@ -119,7 +131,8 @@
 @keyframes chat-cursor { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
 
 /* Markdown inside bubbles: core/markdown.css (+ code-block.css, chat-source.css). The user's own bubble keeps its colours. */
-.chat-bubble .markdown { color: inherit; font: var(--t-chat); letter-spacing: var(--ls); }
+.chat-bubble .markdown { color: inherit; font: var(--t-chat); letter-spacing: normal; }
+.chat-bubble .markdown strong { font-weight: var(--font-weight-semibold); }
 /* Text rhythm: headings a step larger than the text (h1 20, h2 18, h3 16, smaller ones body size), paragraphs and lists sit close,
    bullets hang outside so wrapped lines align. */
 .chat-bubble .markdown :is(h1, h2, h3, h4, h5, h6) { margin-bottom: 4px; font-size: inherit; line-height: inherit; font-weight: var(--font-weight-semibold); }
@@ -130,7 +143,7 @@
 .chat-bubble.bot .markdown ul li::marker { color: var(--text-sekundaer); }
 .chat-bubble.bot .markdown .markdown__inline-code:not([data-slot="markdown-path"]) { background-color: color-mix(in oklab, currentColor 8%, transparent); color: var(--text-sekundaer); }
 .chat-bubble .markdown__block + .markdown__block:has(> :is(h1, h2, h3, h4, h5, h6)) { margin-top: 12px; }
-.chat-bubble .markdown__block:has(> :is(p, ul, ol, [data-slot="markdown-table"])) + .markdown__block:has(> :is(p, ul, ol, [data-slot="markdown-table"])) { margin-top: 8px; }
+.chat-bubble .markdown__block:has(> :is(p, ul, ol, [data-slot="markdown-table"])) + .markdown__block:has(> :is(p, ul, ol, [data-slot="markdown-table"])) { margin-top: var(--blase-absatz); }
 .chat-bubble .markdown :is(ul, ol) { padding-inline-start: 22px; list-style-position: outside; }
 .chat-bubble .markdown :is(ul, ol) > li + li { margin-top: 2px; }
 .chat-bubble .markdown li, .chat-bubble .markdown table { line-height: inherit; font-size: inherit; }
@@ -201,17 +214,27 @@
 .chat-file > svg { width: 16px; height: 16px; }
 .chat-file > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-file:hover { background: var(--zustand-hover); }
-.chat-media { position: relative; display: grid; place-items: center; width: 320px; max-width: 100%; min-height: 120px; overflow: hidden; border-radius: var(--radius-karte-gross); background: var(--flaeche-flaeche); color: var(--text-tertiaer); cursor: zoom-in; }
-.chat-media:after { content: ""; position: absolute; inset: 0; border: 1px solid var(--linie-fein); border-radius: inherit; pointer-events: none; }
-.chat-media img { display: block; width: 100%; max-height: 360px; object-fit: cover; }
-.chat-media.play { width: auto; min-height: 0; height: 36px; padding: 0 12px; display: inline-flex; gap: 8px; color: var(--text-primaer); font: var(--t-text); cursor: pointer; }
-/* Small pictures and players, no bars (maintainer, 2026-12-01); documents are a card with a mini preview. */
-.chat-media { width: 220px; min-height: 0; }
-.chat-media img { max-height: 220px; }
-.chat-player { position: relative; width: 240px; max-width: 100%; overflow: hidden; border-radius: var(--radius-karte); background: var(--flaeche-flaeche); color: var(--text-primaer); }
-.chat-player:after { content: ""; position: absolute; inset: 0; border: 1px solid var(--linie-fein); border-radius: inherit; pointer-events: none; }
-.chat-player video { display: block; width: 100%; max-height: 280px; background: #000; cursor: pointer; }
+/* A picture is only the picture: no frame, no name, no button. The height is fixed and the width follows the ratio, so
+   loading never moves what stands below; wider than --bild-breite it is cropped (the preview shows all of it). */
+.chat-media { display: block; flex: none; max-width: 100%; overflow: hidden; border-radius: var(--radius-bild); cursor: zoom-in; }
+.chat-media img { display: block; width: auto; min-width: 120px; max-width: min(var(--bild-breite), 100%); height: var(--bild-hoehe); aspect-ratio: auto 341 / 192; object-fit: cover; }
+/* The file is gone or did not load: the same place with the line of the bubbles and a word on it. */
+:is(.chat-media, .chat-player.video)[data-missing] { display: grid; place-items: center; width: var(--bild-breite); max-width: 100%; height: var(--bild-hoehe); border: 1px solid var(--blase-linie-unten); color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); background: linear-gradient(var(--blase-oben), var(--blase-unten)) border-box; }
+[data-missing] > :not(.chat-missing) { display: none; }
+.chat-missing { display: grid; justify-items: center; gap: 6px; padding: 0 12px; text-align: center; }
+.chat-player { position: relative; max-width: 100%; overflow: hidden; color: var(--text-primaer); }
+/* A video is its first frame with the play button and its length, in the same form as a picture. */
+.chat-player.video { flex: none; border-radius: var(--radius-bild); background: #000; }
+.chat-player video { display: block; width: auto; min-width: 220px; max-width: min(var(--bild-breite), 100%); height: var(--bild-hoehe); aspect-ratio: auto 341 / 192; object-fit: contain; cursor: pointer; }
+.cp-dur { position: absolute; left: 8px; bottom: 8px; padding: 2px 6px; border-radius: 6px; background: rgb(0 0 0 / .6); color: #fff; font: 500 11px/14px var(--font); font-variant-numeric: tabular-nums; pointer-events: none; }
+.cp-dur:empty, .chat-player.video.playing .cp-dur, .chat-player.video:is(:hover, :focus-within) .cp-dur { display: none; }
 .chat-player audio { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; } /* not display:none: Safari would not load it */
+/* Audio and documents are one family of boxes: the bubble's fill, line and corners; a small preview, name, kind and size. */
+.chat-player.audio, .chat-card.chat-doc { border-radius: var(--radius-blase); background: linear-gradient(var(--blase-oben), var(--blase-unten)) border-box; }
+.chat-player.audio { display: flex; flex-direction: column; width: 346px; border: 1px solid var(--blase-linie); border-top-color: var(--blase-linie-oben); border-bottom-color: var(--blase-linie-unten); }
+.cp-head { display: flex; align-items: center; gap: var(--karte-gap); min-width: 0; padding: 13px 15px 4px; }
+.cp-head .chat-texts > :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-player.audio .cp-bar { padding: 0 10px 4px; }
 .cp-big { position: absolute; left: 50%; top: 50%; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: rgb(0 0 0 / .55); color: #fff; backdrop-filter: blur(10px); transform: translate(-50%, -50%); transition: opacity 180ms var(--orbit-ease-out), transform 180ms var(--orbit-ease-out); }
 .cp-big:hover { transform: translate(-50%, -50%) scale(1.06); }
 .chat-player.playing .cp-big { opacity: 0; pointer-events: none; }
@@ -227,7 +250,7 @@
 .cp-time { flex: none; min-width: 30px; text-align: right; font: 500 11px/1 var(--font, inherit); font-variant-numeric: tabular-nums; opacity: .85; }
 @media (prefers-reduced-motion: reduce) { .cp-big, .chat-player.video .cp-bar { transition: none; } }
 .chat-doc { width: 280px; max-width: 100%; }
-.chat-doc-preview { flex: none; display: grid; place-items: center; width: 44px; height: 56px; overflow: hidden; border-radius: 6px; background: var(--flaeche-erhoeht, var(--zustand-hover)); color: var(--text-sekundaer); }
+.chat-doc-preview { flex: none; display: grid; place-items: center; width: 44px; height: 56px; overflow: hidden; border-radius: 6px; background: var(--flaeche-erhoeht); color: var(--text-sekundaer); }
 .chat-doc-page { display: grid; place-items: center; gap: 3px; color: var(--text-primaer); }
 .chat-doc-page svg { width: 20px; height: 20px; }
 .chat-doc-page i { padding: 1px 4px; border-radius: 4px; background: var(--flaeche-flaeche); color: var(--text-sekundaer); font: 600 8px/1.2 var(--font, inherit); font-style: normal; letter-spacing: .04em; }
@@ -294,15 +317,19 @@
 /* ------------------------------------------------------------------ Cards (02.*) */
 .chat-card {
   position: relative; display: flex; flex-direction: column; gap: var(--karte-gap); width: var(--bubble); max-width: 100%; padding: var(--karte-innen);
-  background: var(--flaeche-erhoeht); border-radius: var(--radius-karte-gross); color: var(--text-primaer); font: var(--t-text); letter-spacing: var(--ls);
+  background: var(--flaeche-erhoeht); border-radius: var(--radius-blase); color: var(--text-primaer); font: var(--t-text); letter-spacing: var(--ls);
 }
-.chat-card:after { content: ""; position: absolute; inset: 0; border: 1px solid var(--linie-fein); border-radius: inherit; pointer-events: none; }
+.chat-card:after { content: ""; position: absolute; inset: 0; border: 1px solid var(--blase-linie); border-top-color: var(--blase-linie-oben); border-bottom-color: var(--blase-linie-unten); border-radius: inherit; pointer-events: none; }
+/* Every other card in the chat (approvals, questions, weather, places, products): the bubble's corner and line, their build stays. Deliberately weak selectors, so that the rules for the cards of one answer keep their tight corners. */
+:where(#chatColumn) :is(.approval-card, .approval-card.batch-card, .blk-card, .prod-strip .blk-prod__open, .prod-strip > .blk-all) { border-radius: var(--radius-blase); outline: 1px solid var(--blase-linie-oben); outline-offset: -1px; }
+#chatColumn :is(.prod-strip .blk-prod__open, .prod-strip > .blk-all, .approval-card):focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 2px; }
 /* A card with one thing to do (sign in, open, connect, an error, a file): tile, title, one grey line, one quiet pill. */
 .chat-card:is(.narrow, .row, .status, .hint) { max-width: min(100%, var(--karte-breite)); }
 .chat-card.row { flex-direction: row; align-items: center; gap: var(--karte-gap); }
 .chat-card.row.chat-doc { width: auto; min-width: min(346px, 100%); } /* a file is as wide as its name */
-.chat-doc-line { position: relative; display: flex; width: fit-content; min-width: min(346px, 100%); max-width: 100%; }
-.chat-doc-line > .chat-card.row.chat-doc { flex: 1; min-width: 0; }
+/* The line holds the group's corners (above), its card takes them over. */
+.chat-doc-line { position: relative; display: flex; border-radius: var(--radius-blase); width: fit-content; min-width: min(346px, 100%); max-width: 100%; }
+.chat-doc-line > .chat-card.row.chat-doc { flex: 1; min-width: 0; border-radius: inherit; }
 .chat-doc-line > .chat-card.row.chat-doc:not(:last-child) { padding-right: 56px; }
 .chat-doc-save { position: absolute; right: 12px; top: 50%; translate: 0 -50%; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; color: var(--text-sekundaer); }
 .chat-doc-save:hover { background: var(--zustand-hover); color: var(--text-primaer); }

@@ -1,18 +1,28 @@
 /* File preview window (core/file-preview.js): one dialog for pictures, PDF, video, audio, text, Markdown, CSV, JSON and HTML source.
    Values come from tokens.css; the window itself is the shared .dialog. */
-.fp-dialog.chat-media-dialog { width: min(820px, 94vw); padding: 23px 25px; display: flex; flex-direction: column; gap: 18px; }
-.fp-dialog.chat-text-dialog { width: min(920px, 94vw); }
-.fp-dialog:focus { outline: none; }
-.chat-preview { display: flex; min-height: 100px; align-items: center; justify-content: center; }
-.chat-preview img, .chat-preview video { max-width: 100%; max-height: 70dvh; border-radius: var(--radius-menue); object-fit: contain; }
-.chat-preview audio { width: 100%; }
-.chat-preview:is(.fp-text, .fp-json, .fp-html, .fp-markdown, .fp-csv, .fp-tsv) { display: block; width: 100%; min-height: 0; }
+.modal.fp-layer { padding: 0; }
+.modal .dialog.fp-dialog.chat-media-dialog { width: 100%; max-width: 100%; height: 100%; max-height: 100%; margin: 0; padding: 0; gap: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: 0; background: var(--flaeche-vorschau); box-shadow: none; }
+.dialog.fp-dialog, .dialog.fp-dialog:focus, .dialog.fp-dialog:focus-visible { outline: none; }
+.modal .dialog.fp-dialog > .dialog-header { position: static; flex: none; min-height: 48px; margin: 0; padding: 8px 12px 8px 16px; gap: 10px; border-bottom: 1px solid var(--blase-linie-unten); border-radius: 0; background: none; }
+.modal .dialog.fp-dialog > .dialog-header h2 { overflow: hidden; font: var(--t-text-betont); letter-spacing: var(--ls); text-overflow: ellipsis; white-space: nowrap; }
+.fp-kind { display: flex; flex: none; color: var(--text-sekundaer); }
+.fp-download { display: grid; place-items: center; width: var(--abstand-32); height: var(--abstand-32); border-radius: 50%; color: var(--foreground); }
+.fp-download:hover { background: var(--default-soft); }
+.modal .dialog.fp-dialog > .dialog-header > .close { margin: 0; background: none; }
+.modal .dialog.fp-dialog > .dialog-header > .close:hover { background: var(--default-soft); }
+/* The Mac app's window has its traffic lights over the top left corner: the bar starts beside them. */
+:root[data-native="mac"] .modal .dialog.fp-dialog > .dialog-header { padding-left: 96px; }
+.chat-preview { display: flex; flex: 1 1 0; min-height: 0; overflow: auto; align-items: center; justify-content: center; padding: 24px; }
+.chat-preview img, .chat-preview video { max-width: 100%; max-height: 100%; min-width: 0; min-height: 0; border-radius: var(--radius-menue); object-fit: contain; }
+.chat-preview audio { width: min(560px, 100%); }
+/* Text, code and tables: one column in the middle that scrolls inside the window ("safe": a long one starts at its top). */
+.chat-preview:is(.fp-text, .fp-json, .fp-html, .fp-markdown, .fp-csv, .fp-tsv) { flex-direction: column; justify-content: safe center; align-items: stretch; width: min(920px, 100%); margin-inline: auto; padding: 24px; }
 .chat-preview .code-block { max-width: 100%; }
 .chat-preview .code-block__code { max-height: 62dvh; overflow: auto; }
-.chat-preview.fp-pdf { display: block; width: 100%; }
-.fp-frame { display: block; width: 100%; height: 66dvh; border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-menue); background: var(--background); }
+.chat-preview.fp-pdf { flex-direction: column; align-items: center; }
+.fp-frame { display: block; flex: 1; width: min(920px, 100%); min-height: 0; border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-menue); background: var(--background); }
 .fp-note { margin: 8px 0 0; }
-.fp-markdown { max-height: 66dvh; overflow: auto; padding: 4px 2px; }
+.fp-markdown { min-height: 0; overflow: auto; padding: 4px 2px; }
 .fp-table-wrap { max-height: 62dvh; overflow: auto; border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-menue); }
 .fp-table { width: 100%; border-collapse: collapse; font: var(--t-text); font-size: var(--fs-klein); }
 .fp-table th, .fp-table td { padding: 6px 12px; text-align: start; vertical-align: top; border-bottom: var(--border-width, 1px) solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -65,13 +75,12 @@
   .fp-site b { display: none; }
   .fp-paper { inset: 0; border-radius: 0; }
 }
-.fp-dialog .dialog-footer { justify-content: flex-start; flex-wrap: wrap; }
+.modal .dialog.fp-dialog > .dialog-footer { position: static; flex: none; flex-wrap: wrap; justify-content: center; gap: 8px 16px; margin: 0; padding: 4px 16px 16px; border-radius: 0; background: none; }
+.fp-caption { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 8px; min-width: 0; color: var(--text-sekundaer); font: var(--t-mini); letter-spacing: var(--ls); text-align: center; overflow-wrap: anywhere; }
 .fp-pager, .fp-actions { display: inline-flex; align-items: center; gap: 8px; }
 .fp-actions { margin-inline-start: auto; }
 .fp-actions .btn svg { margin-inline-start: 4px; vertical-align: -2px; }
 .fp-actions [data-slow="true"] { opacity: .6; } /* only a slow fetch dims "Öffnen mit"; no busy cursor */
 .fp-app-icon { width: 16px; height: 16px; flex: none; object-fit: contain; }
-@media (max-width: 620px) {
-  .fp-dialog .dialog-header { flex-wrap: wrap; }
-  .fp-actions { order: 1; flex: 1 0 100%; flex-wrap: wrap; }
-}
+/* Narrow screens: the actions get their own line, nothing is squeezed. */
+@media (max-width: 620px) { .modal .dialog.fp-dialog > .dialog-header { flex-wrap: wrap; } .fp-actions:has([data-fp]) { order: 1; flex: 1 0 100%; flex-wrap: wrap; justify-content: flex-end; } }

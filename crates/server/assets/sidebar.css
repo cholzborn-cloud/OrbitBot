@@ -105,12 +105,15 @@ body.sb-dragging, body.sb-dragging * { cursor: grabbing !important; }
 .side .sb-foot::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 28px; background: linear-gradient(to top, var(--flaeche-seitenleiste), transparent); pointer-events: none; }
 .side .sb-profile {
   display: flex; align-items: center; gap: calc(2.5 * var(--spacing)); flex: 0 1 auto; min-width: 0; height: 36px; margin: 0 auto 0 0; padding: 0 var(--spacing);
-  border: 0; border-radius: var(--radius-voll); background: var(--flaeche-erhoeht); box-shadow: var(--schatten-karte-leise); color: var(--text-primaer); text-align: left; cursor: default;
-  transition: background-color var(--orbit-dur) var(--orbit-ease);
+  border: 0; border-radius: var(--radius-voll); background: transparent; color: var(--text-primaer); text-align: left; cursor: default;
+  transition: color var(--orbit-dur) var(--orbit-ease);
 }
 .side .sb-profile:has(.sb-profile-name:not(:empty)) { padding-right: var(--abstand-12); }
-/* The foot is white and turns grey under the pointer. */
-@media (hover: hover) { .side .sb-profile:hover, .side .sb-plugins:hover { background: color-mix(in oklab, var(--text-primaer) 9%, var(--flaeche-erhoeht)); } }
+/* No surface around the name, not even under the pointer or with its menu open: only the words turn grey. */
+.side .sb-profile[aria-expanded="true"] { color: var(--text-sekundaer); }
+@media (hover: hover) { .side .sb-profile:hover { color: var(--text-sekundaer); } }
+/* The round button beside it is white and turns grey under the pointer. */
+@media (hover: hover) { .side .sb-plugins:hover { background: color-mix(in oklab, var(--text-primaer) 9%, var(--flaeche-erhoeht)); } }
 .side .sb-profile-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--t-text); }
 .side .sb-avatar { display: block; width: 36px; height: 36px; flex: none; border-radius: 50%; overflow: hidden; }
 .side .sb-avatar .avatar-circle { width: 100%; height: 100%; font: var(--t-mini-betont, var(--t-mini)); letter-spacing: 0; }
@@ -162,6 +165,10 @@ body.mini .side .sb-cat-rest::after { content: ""; width: 32px; height: 1px; bac
 body.mini .side .sb-foot { flex-direction: column-reverse; gap: 6px; padding-inline: 0; }
 body.mini .side .sb-profile { flex: none; width: 44px; height: 44px; justify-content: center; margin: 0; padding: 0; }
 body.mini .side .sb-profile:has(.sb-profile-name) { padding: 0; }
+/* The small rail has no words: the figure itself steps back. */
+body.mini .side .sb-avatar { transition: opacity var(--orbit-dur) var(--orbit-ease); }
+body.mini .side .sb-profile[aria-expanded="true"] .sb-avatar { opacity: .7; }
+@media (hover: hover) { body.mini .side .sb-profile:hover .sb-avatar { opacity: .7; } }
 
 
 :root[data-motion="reduce"] .side .sb-sep::after, :root[data-motion="reduce"] .side *, :root[data-motion="reduce"] .sb-menu { transition: none !important; }

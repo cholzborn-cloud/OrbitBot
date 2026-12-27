@@ -5,8 +5,8 @@
    (spinner instead of the icon) and [data-invalid="true"] (danger border, error as the size line).
    Built by core/chat-attachment.js. */
 .chat-attachment {
-  position: relative; flex-shrink: 0; border: 1px solid var(--linie-fein); border-radius: var(--radius-blase-antwort); /* the hairline of every chat card; a file chip is one step smaller than a card */
-  background-color: var(--flaeche-erhoeht); color: var(--foreground); outline: none; text-decoration: none;
+  position: relative; flex-shrink: 0; border: 1px solid var(--blase-linie); border-top-color: var(--blase-linie-oben); border-bottom-color: var(--blase-linie-unten); border-radius: var(--radius-blase-antwort); /* the bubble's line; a file chip is one step smaller than a card */
+  background: linear-gradient(var(--blase-oben), var(--blase-unten)) border-box; color: var(--foreground); outline: none; text-decoration: none;
 }
 .chat-attachment[data-variant="media"] { width: calc(var(--spacing) * 16); height: calc(var(--spacing) * 16); overflow: hidden; }
 .chat-attachment[data-variant="file"] {
