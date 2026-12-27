@@ -82,7 +82,12 @@
 .chat-sender .orbi, .chat-sender .orbi svg { width: 20px; height: 20px; }
 .chat-entry { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; max-width: min(var(--bubble), 100%); }
 .from-user > .chat-entry, .chat-entry.from-user { align-items: flex-end; }
-.chat-entry-in { animation: orbit-up var(--orbit-dur-slow) var(--orbit-ease-out) both; }
+/* A new message: your own rises from the input bar, an answer comes from below left. While the column itself glides
+   (chat.js startGlide) only the fade and the scale are left to the bubble. */
+.chat-entry-in { --entry-y: 6px; --entry-s: .985; transform-origin: bottom left; animation: chat-entry var(--orbit-dur-slow) var(--orbit-ease-out) both; }
+.chat-entry-in.from-user, .from-user .chat-entry-in { --entry-y: 12px; --entry-s: .97; transform-origin: bottom right; }
+#chatColumn.is-carried .chat-entry-in { --entry-y: 0px; }
+@keyframes chat-entry { from { opacity: 0; translate: 0 var(--entry-y); scale: var(--entry-s); } }
 
 .chat-bubble {
   position: relative; display: flex; flex-direction: column; gap: 6px; max-width: 100%; min-width: 0; padding: var(--abstand-8) calc(3.5 * var(--spacing));

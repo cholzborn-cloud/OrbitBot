@@ -479,6 +479,36 @@ function build() {
   window.addEventListener('orbit:open-message', event => focusMessage(event.detail?.message));
 }
 
+/** The feed makes room for a new message gliding, not in a jump (render). The column is only translated, never the scroll:
+ *  reading spots, the pinned end and the user's own scrolling stay as they are. */
+const GLIDE_MAX = 240; // further than this it is a new screen, not a step: it is just there
+let glide = null; // { move } while the column is on its way; `move` is null while it still holds
+/** Ends a running glide and says how far the column still had to go, so that a redraw carries on from there. */
+function stopGlide() {
+  if (!glide) return 0;
+  const column = $('#chatColumn'), left = parseFloat(getComputedStyle(column).translate.split(' ')[1]) || 0;
+  glide.move?.cancel(); glide = null;
+  column.style.removeProperty('translate');
+  column.classList.remove('is-carried');
+  return left;
+}
+/** `hold`: a new message just came in; drawing it can take a while (a long chat in WebKit), so the column stands where it
+ *  was until the next frame, or most of the way would be over before it is seen. */
+function startGlide(by, hold = false) {
+  if (Math.abs(by) < 1 || Math.abs(by) > GLIDE_MAX || reducedMotion()) return;
+  const column = $('#chatColumn'), mine = glide = { move: null };
+  column.classList.add('is-carried'); // the new bubble rides along: its own way up would add to it
+  const go = () => {
+    if (glide !== mine) return;
+    column.style.removeProperty('translate');
+    mine.move = column.animate({ translate: [`0 ${by}px`, '0 0'] }, { duration: ms(220), easing: curve('orbit-ease-out'), fill: 'forwards' }); // forwards: WebKit otherwise can show the start again in the last frame
+    mine.move.finished.then(() => { if (glide === mine) { mine.move.cancel(); glide = null; column.classList.remove('is-carried'); } }, () => {});
+  };
+  if (!hold) { go(); return; }
+  column.style.setProperty('translate', `0 ${by}px`);
+  requestAnimationFrame(go);
+}
+
 /** The end of the chat stands clear of the input bar and of the cart pill above it. `moves`: the pill just came or went, so the feed glides. */
 const PILL_ROOM = 38;
 function fitFeed(moves = false) {
@@ -2054,6 +2084,7 @@ function render(options = {}) {
   if (heldRender) { options = mergeRender(heldRender, options); heldRender = null; }
   const feed = $('#chatFeed'), column = $('#chatColumn'); if (!feed || !column) return;
   bindHandoffLines(column);
+  const carried = stopGlide(); // before anything is measured
   const cur = current(), previousHeight = feed.scrollHeight, previousTop = feed.scrollTop;
   // Following stops only when the user scrolls up themselves (see onScroll), never because the
   // feed happened to be off the bottom for a moment while it was rebuilt.
@@ -2064,6 +2095,12 @@ function render(options = {}) {
   // Switching to another Orbi or group is a clean cut: nothing of the chat that was shown (typed card values, focus, a playing video,
   // a live line fading out, a card collapsing) is carried over to the new one.
   const same = !!cur && shownKey === cur.key;
+  // A new message of a chat that shows its end: the older ones glide up to make room.
+  const glides = same && stick && !!options.smooth && !options.preserveOlder && !options.atTop && !unreadPill?.gliding && previousHeight - previousTop - feed.clientHeight < NEAR_BOTTOM;
+  // How far the chat moves is read off its last message: the scroll alone would not say it when old messages go at the top.
+  const last = same && (glides || carried) ? [...column.querySelectorAll('[data-message-id]')].at(-1) : null;
+  const lastTop = () => (last?.isConnected ? last : last && column.querySelector(`[data-message-id="${CSS.escape(last.dataset.messageId)}"]`))?.getBoundingClientRect().top;
+  const was = lastTop();
   if (!same) lostSpot = null; // a card answered in the chat that was shown: its focus spot does not carry over
   // `atTop`: "Load older messages" pressed with the keyboard, the view stays at the top with the focused button (no reading
   // spot further down pulls it away, neither here nor when the column grows later).
@@ -2159,7 +2196,15 @@ function render(options = {}) {
   };
   place();
   placeMenu?.();
-  requestAnimationFrame(() => { if (activeKey === cur.key) place(true); placeMenu?.(); });
+  // `carried`: a redraw while the column still glided (the live line, a second message) carries on from there.
+  const travelled = from => (glides && !messageMenu ? (from - (lastTop() ?? from)) : 0);
+  startGlide((same ? carried : 0) + travelled(was), glides);
+  requestAnimationFrame(() => {
+    if (activeKey !== cur.key) return;
+    const late = stopGlide(), before = lastTop();
+    place(true); placeMenu?.();
+    startGlide(late + travelled(before), glides); // late layout (fonts, a card that measures itself) is part of the same way
+  });
 }
 /** Cards and lines are drawn anew when they change, so a live region around the chat would read them again.
  *  Instead one small status line says each new Orbi message once, after the message has settled. */
@@ -3381,7 +3426,7 @@ async function feedSubmit(event) {
  *  is in sight. Further up nothing pulls the reader down: the round button above the input bar leads back
  *  (core/unread-pill.js), and it shows exactly then. */
 let userScrollAt = 0, layoutAt = 0, shownHeight = 0, focusMovedAt = 0;
-const userScroll = () => { userScrollAt = Date.now(); tapped = null; };
+const userScroll = () => { userScrollAt = Date.now(); tapped = null; stopGlide(); };
 /** The feed was rebuilt or a card changed size: a scroll right after it is a jump, not the user. */
 const layoutChanged = () => { layoutAt = Date.now(); };
 function onScroll() {
@@ -3391,6 +3436,7 @@ function onScroll() {
   const jump = Date.now() - layoutAt < 400 || feed.scrollHeight !== shownHeight;
   shownHeight = feed.scrollHeight;
   if (unreadPill?.gliding) return;
+  if (glide && Date.now() - userScrollAt > 800) return; // the scroll of a new message while the column still glides
   if (Date.now() - userScrollAt > 800 && (jump || atBottom)) { // not the user: stay at the very end if they were there
     if (distance > 1 && seen.get(activeKey) !== false && !loadingOlder && !holdTap()) feed.scrollTop = feed.scrollHeight;
     return;
