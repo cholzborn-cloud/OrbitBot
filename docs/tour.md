@@ -67,20 +67,20 @@ The pictures above come from one session. The examples below show the interface 
 ## Good to know
 
 - **Each Orbi has its own job.** Your main Orbi hands work out and brings the results together. Ask another one for something
-  larger that is clearly not its job, and it says who does that. One click on the card passes the job on, or choose
-  **Mach du das** (you do it) and it does it itself. Short questions every Orbi answers. With a single Orbi, or without a
-  main Orbi, nothing changes.
+  larger that is clearly not its job, and it says who does that. One click on the card passes the job on, or you
+  let it do the job itself. Short questions every Orbi answers. With a single Orbi, or without a main Orbi, nothing changes.
 - **How many work at once.** **Settings → General → Working at once** sets how many Orbis work at the same time; the others
   wait. OrbitBot recommends a number for the computer your Orbis run on and warns when yours is very high, but you can
   keep it. It counts right away, and nobody who is working is stopped.
 - **Files in the chat.** A document, picture, sound or video an Orbi made comes as a card in the chat and stands in the
   library on the right. If it lies on your Mac, a click in the Mac app opens the original, not a copy; a few old formats are
-  only shown in Finder. A browser cannot open such a file and says so. Files that are only mentioned stay a small chip.
+  only shown in Finder. A browser cannot open such a file and says so. Scripts, plain text and
+  files that are only mentioned stay a small chip.
 - **Storage.** What is yours on the Mac stays there. An Orbi can move a large finished file, up to 20 GB, to
   `OrbitBot/<name of the Orbi>` in your home folder. Its own copy goes only after the Mac has confirmed the file, and a Mac
   that is off gets it later. Temporary files stay until space runs short.
-- **The right side.** **Activity** shows the Orbi's job, its computer and its browser. **Library** holds the files of the chat, by day, with
-  a search. The button beside the tabs sorts by date, name, kind or size and filters by time and kind.
+- **The right side.** **Activity** shows the Orbi's job, its computer and its browser. **Library** holds the files of the
+  chat, by day, with a search. The button beside the tabs sorts by date, name, kind or size and filters by time and kind.
 - **Apps of your Mac.** **Settings → Plugins → Mac** lists eight apps by Apple: Calendar, Reminders, Contacts, Mail, Notes,
   Messages, Photos and Music. Orbis can use other apps too; macOS asks the first time.
 
