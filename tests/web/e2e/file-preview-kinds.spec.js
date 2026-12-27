@@ -42,7 +42,8 @@ for (const theme of ['light', 'dark']) {
     await request.put('/api/settings', { data: { theme } });
     try {
       const errors = [];
-      page.on('pageerror', error => errors.push(error.message));
+      // The browser puts a size change off to the next frame; WebKit reports that as an error, nothing fails.
+      page.on('pageerror', error => { if (!/^ResizeObserver loop/.test(error.message)) errors.push(error.message); });
       await page.emulateMedia({ colorScheme: theme });
       await open(page);
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/cards-${theme}.png` });

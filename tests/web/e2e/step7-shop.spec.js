@@ -35,8 +35,9 @@ const decide = async (request, id, decision) => {
   return request.post(`/api/orders/${id}/pay`, { data: { ...PAY, totalCents } });
 };
 async function answerHandoff(request, option) {
-  const [card] = (await cards(request, c => c.kind === 'handoff' && c.orderId && c.picked == null)).slice(-1);
-  expect(card).toBeTruthy();
+  // The order is paying a moment before its card for the user is in the chat.
+  let card;
+  await expect.poll(async () => { [card] = (await cards(request, c => c.kind === 'handoff' && c.orderId && c.picked == null)).slice(-1); return !!card; }).toBe(true);
   const text = option === 0 ? 'Erledigt' : 'Gerade nicht';
   await request.post(`/api/bots/${bot.id}/messages`, { data: { text, answer: { messageId: card.id, option } } });
   // "Fertig" gives the Orbi back and wakes it with an [event]; let that turn end before the test plays the Orbi.
