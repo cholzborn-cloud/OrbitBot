@@ -11,7 +11,7 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 const HOST: &str = "https://huggingface.co";
@@ -38,7 +38,7 @@ pub struct Model {
 
 /// GGUF files by handy-computer for transcribe.cpp, all `Q8_0`. Parakeet TDT 0.6B v3 is left out on purpose:
 /// Parakeet Ultra is the same model trained further, as large, with the same languages and fewer mistakes.
-pub const MODELS: [Model; 3] = [
+pub static MODELS: [Model; 3] = [
     Model {
         id: "parakeet-ultra",
         name: "Parakeet Ultra",
@@ -210,11 +210,14 @@ impl Store {
         let home = self.folder.parent().unwrap_or(&self.folder);
         // Unknown space stops nothing here: the download checks again.
         let free = host::free_space(home).unwrap_or(u64::MAX);
-        let seen = MODELS.map(|model| {
-            let (state, loaded, error) = self.state(&model);
-            let fits = state == "ready" || free >= model.size.saturating_sub(loaded) + RESERVE;
-            (model, state, loaded, error, fits)
-        });
+        let seen: Vec<_> = MODELS
+            .iter()
+            .map(|model| {
+                let (state, loaded, error) = self.state(model);
+                let fits = state == "ready" || free >= model.size.saturating_sub(loaded) + RESERVE;
+                (model, state, loaded, error, fits)
+            })
+            .collect();
         let best = recommend(memory(), |model| {
             seen.iter()
                 .any(|(other, _, _, _, fits)| other.id == model.id && *fits)
@@ -319,7 +322,7 @@ impl Store {
             )
             .into());
         }
-        speech_worker::stop();
+        speech_worker::stop(Some(&file));
         gone(&file)?;
         gone(&self.part(model))
     }
@@ -482,6 +485,7 @@ mod tests {
     use super::*;
     use std::io::{BufRead as _, BufReader};
     use std::net::TcpListener;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn folder(name: &str) -> PathBuf {
@@ -494,13 +498,17 @@ mod tests {
 
     /// A model of 300,000 bytes with the right or a wrong checksum.
     fn model(body: &[u8], right: bool) -> Model {
-        let file = std::env::temp_dir().join(format!("orbitbot-sum-{}-{right}", body.len()));
+        static NUMBER: AtomicUsize = AtomicUsize::new(0);
+        let number = NUMBER.fetch_add(1, Ordering::SeqCst);
+        let file =
+            std::env::temp_dir().join(format!("orbitbot-sum-{}-{number}", std::process::id()));
         fs::write(&file, body).unwrap();
-        let sum = provision::checksum(&file).unwrap();
+        let sum: &'static str = provision::checksum(&file).unwrap().leak();
+        let _ = fs::remove_file(&file);
         Model {
             file: "small.gguf",
             size: body.len() as u64,
-            sha256: if right { sum.leak() } else { "00" },
+            sha256: if right { sum } else { "00" },
             ..MODELS[0]
         }
     }

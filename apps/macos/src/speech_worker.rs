@@ -116,9 +116,15 @@ fn ask(
     }
 }
 
-/// Ends the helper process, if one runs.
-pub fn stop() {
-    *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+/// Ends the helper process, if one runs; with a model only one that has loaded it.
+pub fn stop(model: Option<&Path>) {
+    let mut slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    if slot
+        .as_ref()
+        .is_some_and(|worker| model.is_none_or(|model| worker.model == model))
+    {
+        *slot = None;
+    }
 }
 
 /// Turns a recording into what the models hear: 16 kHz, one channel, 16 bit.
@@ -273,7 +279,7 @@ mod tests {
         slot.as_mut().unwrap().child.wait().unwrap();
         drop(slot);
         assert_eq!(ask(&good, model, wav, None, long), Ok("Hallo.".into()));
-        stop();
+        stop(None);
         let crash = script("crash", "read -r line; kill -ABRT $$");
         assert!(ask(&crash, model, wav, None, long).is_err());
         assert!(WORKER.lock().unwrap().is_none());
@@ -283,7 +289,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(5));
         let error = script("error", "read -r line; echo '{\"error\":\"no\"}'");
         assert_eq!(ask(&error, model, wav, None, long), Err("no".into()));
-        stop();
+        stop(None);
         for file in [good, crash, hang, error] {
             let _ = std::fs::remove_file(file);
         }

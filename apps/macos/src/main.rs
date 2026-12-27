@@ -822,7 +822,7 @@ fn dictation_model(
     match (action.as_str(), speech_models::find(&id)) {
         ("use", None) if id == "apple" => {
             update_prefs(&state, |prefs| prefs.speech_model.clear())?;
-            speech_worker::stop();
+            speech_worker::stop(None);
         }
         ("use", Some(model)) if store.ready(model).is_some() => {
             update_prefs(&state, |prefs| prefs.speech_model = id)?;
