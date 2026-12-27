@@ -32,7 +32,7 @@ export function noticeFor(event, prefs, seen, _names) {
 
 /** A card in a chat that waits for the user's answer. */
 export const waitsForUser = card => !!card && ['question', 'handoff', 'approval', 'batch', 'draft', 'secureForm', 'payCard', 'connect'].includes(card.kind)
-  && card.picked == null && card.answer == null && !card.skipped && !card.confirmed && (!card.status || ['pending', 'draft'].includes(card.status));
+  && !card.next && card.picked == null && card.answer == null && !card.skipped && !card.confirmed && (!card.status || ['pending', 'draft'].includes(card.status));
 
 /** The body of the notification for an open card in a chat (a question, handoff or approval).
  *  An overwrite card (`card.overwrite`) keeps the reason `loeschen` and its label "Endgültig

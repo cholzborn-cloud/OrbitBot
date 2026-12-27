@@ -57,6 +57,9 @@ const HELP: &str = r#"botctl: tools for Orbis.
                                                     play there; up to 25 MB each, 10 per message)
   botctl say --show --file PATH                     Also show a picture you took to check your work,
                                                     or a file the chat has already (renamed, once more)
+  … say --final / show … --next '{"title":"…","options":["A","B"]}'
+                                                    After a larger result only: 2 or 3 next steps as a
+                                                    quiet card under it. Silent if unanswered
   botctl show FILE.json [FILE.json…] --text "<1-2 sentences>" [--text-after "<text>"]
                                                     Show cards (products, flights, hotels, weather, places,
                                                     map, table, grid, calendar or a status line) as your result;
@@ -725,6 +728,25 @@ fn wants_help(args: &[String]) -> bool {
         .any(|a| *a == "--help" || *a == "-h")
 }
 
+/// `--next '{"title":…,"options":[…]}'`: the "how do we go on" card that goes with a result.
+fn next_card(args: &mut Vec<String>) -> Result<Option<Value>, String> {
+    let Some(raw) = flag(args, "--next") else {
+        return Ok(None);
+    };
+    serde_json::from_str(&raw).map(Some).map_err(|e| {
+        format!("Nicht gesendet: --next braucht JSON ({e}), etwa --next '{{\"title\":\"…\",\"options\":[\"A\",\"B\"]}}'")
+    })
+}
+
+/// What became of `--next`, as the last words of the reply.
+fn next_note(reply: &Value) -> String {
+    match reply["next"].as_str() {
+        None => String::new(),
+        Some("shown") => " Die Weiter-Karte steht darunter; beende deinen Turn.".into(),
+        Some(why) => format!(" {why}"),
+    }
+}
+
 /// Takes a `--switch` without value out of `args`.
 fn take_switch(args: &mut Vec<String>, name: &str) -> bool {
     let found = args.iter().position(|a| a == name);
@@ -1151,6 +1173,7 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             let show = take_switch(&mut args, "--show");
             // `--here`: in a task from another Orbi, one short sentence in your own chat.
             let here = take_switch(&mut args, "--here");
+            let next = next_card(&mut args)?;
             // `--file PATH` (repeatable): the file is uploaded and shown in the chat (images,
             // videos and audio play right there).
             let mut paths = Vec::new();
@@ -1170,16 +1193,19 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             for path in &paths {
                 ids.push(upload(path)?);
             }
-            let reply = api(
-                "POST",
-                "/say",
-                Some(
-                    json!({ "text": text, "attachments": ids, "final": is_final, "show": show, "here": here }),
-                ),
-            )?;
+            let mut body = json!({ "text": text, "attachments": ids, "final": is_final, "show": show, "here": here });
+            if let Some(next) = next {
+                if !is_final {
+                    return Err(
+                        "Nicht gesendet: `--next` gehört nur an `botctl say --final`.".into(),
+                    );
+                }
+                body["next"] = next;
+            }
+            let reply = api("POST", "/say", Some(body))?;
             // A held or kept text is no error: the server says why, so the Orbi does not retry.
             if let Some(message) = reply["message"].as_str() {
-                return ok(message.into());
+                return ok(format!("{message}{}", next_note(&reply)));
             }
             let mut sent = if ids.is_empty() {
                 "Gesendet.".to_string()
@@ -1194,6 +1220,7 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             if is_final {
                 sent.push_str(FINAL_SENT);
             }
+            sent.push_str(&next_note(&reply));
             ok(sent)
         }
         ["show", ..] => {
@@ -1203,6 +1230,7 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             let text = flag(&mut args, "--text");
             let after = flag(&mut args, "--text-after");
             let replace = take_switch(&mut args, "--replace");
+            let next = next_card(&mut args)?;
             let mut paths = Vec::new();
             while let Some(path) = flag(&mut args, "--file") {
                 paths.push(path);
@@ -1230,9 +1258,13 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
                 texts::repair_json(card);
                 upload_card_files(card, &mut upload)?;
             }
-            let body = show_body(list, text, after, replace);
+            let mut body = show_body(list, text, after, replace);
+            if let Some(next) = next {
+                body["next"] = next;
+            }
             let reply = api("POST", "/show", Some(body))?;
-            ok(reply["message"].as_str().unwrap_or("Karte gezeigt.").into())
+            let said = reply["message"].as_str().unwrap_or("Karte gezeigt.");
+            ok(format!("{said}{}", next_note(&reply)))
         }
         ["weather", ..] => {
             let days = flag(&mut args, "--days");

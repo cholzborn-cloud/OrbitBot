@@ -68,3 +68,7 @@ The maintainer wants a more proactive Orbi that stays thrifty.
   message of the user (was 30). Night quiet and "never twice" stay.
 - Orbis book their own wake-ups with one-time routines (point 9) and use check scripts (ADR 39) so a model only runs
   when there is something new. The prompts say so. In a check-in still only asking and looking, never acting.
+
+## Note 2026-12-27: the "how do we go on" card
+
+A question card marked `next` ([ADR 18](0018-one-card-for-every-question.md)) is no occasion.

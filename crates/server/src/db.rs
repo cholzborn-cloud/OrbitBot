@@ -2314,7 +2314,7 @@ impl Db {
     pub fn asked_since(&self, bot_id: &str, id: i64) -> bool {
         self.c()
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM messages WHERE bot_id = ? AND id > ? AND json_extract(card, '$.kind') = 'question')",
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE bot_id = ? AND id > ? AND json_extract(card, '$.kind') = 'question' AND json_extract(card, '$.next') IS NOT 1)",
                 params![bot_id, id],
                 |r| r.get(0),
             )

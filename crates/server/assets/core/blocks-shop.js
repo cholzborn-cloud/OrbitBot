@@ -69,11 +69,12 @@ function products(card, view) {
   /** No photo at all: a list to read, no empty boxes. */
   const row = (p, i) => `<li class="blk-prod blk-prod--line"${sells(p) ? ` data-url="${esc(p.url)}"` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(t(`${p.name} ansehen`, `View ${p.name}`))} · ${esc(p.shop)} · ${esc(p.price)}">${shopMark(p)}
       <span class="blk-prod__text"><span class="blk-prod__name" title="${esc(p.name)}">${esc(p.name)}</span><span class="blk-prod__kind">${[p.rating != null ? stars(p.rating) : '', esc(p.note || p.kind || p.shop)].filter(Boolean).join(' ')}</span></span><span class="blk-prod__note">${costOf(p)}</span></button>${actButton(p, i, 'prod-add prod-add--small')}</li>`;
-  const more = moreButton(items, view), hits = items.length > 1 ? `<span class="blk-sub">${items.length} ${t('Treffer', 'results')}</span>` : '';
-  const body = !photos ? `<ul class="blk-list prod-list">${shown.map(row).join('')}</ul>${more}`
-    : `<div class="prod-row"><div class="blk-grid prod-strip${shown.length > 1 && shown.some(p => p.name.length > LONG_NAME) ? ' has-long' : ''}" role="list" aria-label="${items.length} ${t('Treffer', 'results')}">${shown.map(tile).join('')}${more}</div>
+  // No heading over products, also on old cards: what there is to say stands in the message. A title is only read out.
+  const more = moreButton(items, view), label = [card.title, `${items.length} ${t('Treffer', 'results')}`].filter(Boolean).map(esc).join(' · ');
+  const body = !photos ? `<ul class="blk-list prod-list" aria-label="${label}">${shown.map(row).join('')}</ul>${more}`
+    : `<div class="prod-row"><div class="blk-grid prod-strip${shown.length > 1 && shown.some(p => p.name.length > LONG_NAME) ? ' has-long' : ''}" role="list" aria-label="${label}">${shown.map(tile).join('')}${more}</div>
       <button type="button" class="mv-round prod-go" data-go="-1" tabindex="-1" aria-hidden="true" hidden>${svg('chevl', 15)}</button><button type="button" class="mv-round prod-go prod-go--next" data-go="1" tabindex="-1" aria-hidden="true" hidden>${svg('chevr', 15)}</button></div>`;
-  return `<div class="blk-card prod-card${photos ? ' prod-card--tiles' : ''}" data-rev="${esc(card.rev ?? '')}">${card.title ? head(esc(card.title), '', hits) : ''}${body}</div>`;
+  return `<div class="blk-card prod-card${photos ? ' prod-card--tiles' : ''}" data-rev="${esc(card.rev ?? '')}">${body}</div>`;
 }
 /** Whether `host` still shows this version of the card: the Orbi may have replaced it (`botctl show --replace`) while its window was open. */
 const isOf = (host, card) => host.querySelector('.prod-card')?.dataset.rev === String(card.rev ?? '');

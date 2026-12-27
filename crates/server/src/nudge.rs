@@ -550,7 +550,8 @@ impl Finder<'_> {
                     _ => false,
                 };
                 // What a check-in itself asked is not asked for again.
-                (open && card["nudge"].is_null()).then(|| OpenCard {
+                // Nor is the "how do we go on" card: it never reminds anyone.
+                (open && card["nudge"].is_null() && card["next"] != true).then(|| OpenCard {
                     id,
                     kind: kind.to_string(),
                     text: ["question", "subject", "text"]

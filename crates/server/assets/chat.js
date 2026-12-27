@@ -1451,6 +1451,8 @@ function questionGroupHtml(group, closedBefore) {
   // Questions the person never answered (a message in the chat closed them, nothing picked or skipped) leave no card behind:
   // a new Orbi's onboarding questions would otherwise stay as a grey "Deine Antworten - Im Chat beantwortet" card.
   if (sent && items.every(item => !questionDone(item.card) && item.card.skipped !== true)) return '';
+  // Nor does a dismissed "how do we go on" card (`botctl question` with next).
+  if (sent && items.every(item => item.card.next && item.card.picked == null && item.card.answer == null)) return '';
   const key = `${activeKey}:${first.id}`, state = groupSteps.get(key) || createState(); groupSteps.set(key, state);
   state.step = Math.min(state.step, items.length - 1);
   const questions = normalizeQuestions(items.map(questionOf));
@@ -1465,7 +1467,7 @@ function questionGroupHtml(group, closedBefore) {
   const noAnswer = question => byId.get(question.id)?.skipped !== true ? t('Im Chat beantwortet', 'Answered in the chat')
     : isConfirmation(question) ? t('Nein', 'No') : t('Übersprungen', 'Skipped');
   return approvalCardHtml(questions, view, {
-    id: `q${first.id}`, className: `chat-question${sent ? ' answered' : ''}`, dismissable: questions.every(question => question.allowSkip), done, noAnswer,
+    id: `q${first.id}`, className: `chat-question${sent ? ' answered' : ''}`, variant: first.card.next ? 'tertiary' : 'default', dismissable: questions.every(question => question.allowSkip), done, noAnswer,
     title: question => inlineMarkdown(question.title), customAttrs: question => ` data-keep="answer:${esc(question.id)}"`,
     attrs: ` data-message-id="${esc(first.id)}" data-question-group="${items.map(item => esc(item.id)).join(',')}"`,
   });
@@ -1497,7 +1499,7 @@ function blocksFor(list, cur) {
     const flush = () => { if (streak.length) { groups.set(String(streak[0].id), streak); streak.forEach(item => grouped.add(String(item.id))); } streak = []; };
     for (const message of list) {
       if (isHidden(message)) continue;
-      if (message.card?.kind === 'question' && !message.text) streak.push(message); else flush();
+      if (message.card?.kind === 'question' && !message.card.next && !message.text) streak.push(message); else flush();
     }
     flush();
   }
@@ -3425,6 +3427,8 @@ async function sendQuestionGroup(first, items, questions, { answers }) {
   try {
     const sent = await act(api(`bots/${first.botId}/messages`, 'POST', { answers: body, clientId: answerKey(scope, body) }, true));
     answerKeys.delete(scope);
+    // A dismissed next card: the card comes back, no message and no run.
+    if (sent.role !== 'user') { undoWorking(); upsert(sent, 'bot'); return; }
     answerMessages.add(String(sent.id)); if (state) Object.assign(state, { step: 0, sent: false }); upsert(sent, 'bot', true);
   } catch (error) { if (error.code === 'client_id_reused') answerKeys.delete(scope); if (state) state.sent = false; undoWorking(); focusBack(spot); }
 }
