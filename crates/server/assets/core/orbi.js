@@ -381,7 +381,7 @@ export function liven(figure, kind = 'glance', delay = 0) {
 }
 
 /** The joyful hop of a `done` figure starts `seconds` later: its row is still on the way up. */
-export function holdJoy(figure, seconds) { if (figure?.state === 'done') figure.b.hold = seconds; }
+export function holdJoy(figure, seconds) { if (figure?.state === 'done' && !figure.b.started) figure.b.hold = seconds; } // never once it has begun
 
 function stopAct(figure) {
   if (!figure.act) return;

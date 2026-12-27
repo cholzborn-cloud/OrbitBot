@@ -492,20 +492,22 @@ function build() {
  *  reading spots, the pinned end and the user's own scrolling stay as they are. */
 const GLIDE_MAX = 240; // further than this it is a new screen, not a step: it is just there
 let glide = null; // { move } while the column is on its way; `move` is null while it still holds
-/** Ends a running glide and says how far the column still had to go, so that a redraw carries on from there. */
-function stopGlide() {
+/** Ends a running glide and says how far the column still had to go, so that a redraw carries on from there.
+ *  `redraw`: the bubbles stay marked as carried, or their own way up would be measured into the next step. */
+function stopGlide(redraw = false) {
   if (!glide) return 0;
   const column = $('#chatColumn'), left = parseFloat(getComputedStyle(column).translate.split(' ')[1]) || 0;
   glide.move?.cancel(); glide = null;
   column.style.removeProperty('translate');
-  column.classList.remove('is-carried');
+  if (!redraw) column.classList.remove('is-carried');
   return left;
 }
 /** `hold`: a new message just came in; drawing it can take a while (a long chat in WebKit), so the column stands where it
  *  was until the next frame, or most of the way would be over before it is seen. */
 function startGlide(by, hold = false) {
-  if (Math.abs(by) < 1 || Math.abs(by) > GLIDE_MAX || reducedMotion()) return;
-  const column = $('#chatColumn'), mine = { move: null };
+  const column = $('#chatColumn');
+  if (Math.abs(by) < 1 || Math.abs(by) > GLIDE_MAX || reducedMotion()) { column.classList.remove('is-carried'); return; }
+  const mine = { move: null };
   glide = mine;
   column.classList.add('is-carried'); // the new bubble rides along: its own way up would add to it
   const go = () => {
@@ -2098,7 +2100,7 @@ function render(options = {}) {
   if (heldRender) { options = mergeRender(heldRender, options); heldRender = null; }
   const feed = $('#chatFeed'), column = $('#chatColumn'); if (!feed || !column) return;
   bindHandoffLines(column);
-  const carried = stopGlide(); // before anything is measured
+  const carried = stopGlide(true); // before anything is measured
   const cur = current(), previousHeight = feed.scrollHeight, previousTop = feed.scrollTop;
   // Following stops only when the user scrolls up themselves (see onScroll), never because the
   // feed happened to be off the bottom for a moment while it was rebuilt.
@@ -2230,7 +2232,7 @@ function render(options = {}) {
   startGlide((same ? carried : 0) + travelled(was), comes);
   requestAnimationFrame(() => {
     if (activeKey !== cur.key) return;
-    const late = stopGlide(), before = lastTop();
+    const late = stopGlide(true), before = lastTop();
     place(true); placeMenu?.();
     startGlide(late + travelled(before), comes); // late layout (fonts, a card that measures itself) is part of the same way
   });
@@ -3525,7 +3527,7 @@ function apply(value) {
   else if (value.type === 'status') {
     const state = live.get(value.botId) || {}, whatWorking = !!(state.working ?? botById(value.botId)?.working);
     // Still working after the answer: only a new step or a new turn brings the line back, a plain "Denkt nach" does not.
-    if (!value.working || value.turn && value.turn !== state.turn || value.status && value.status !== THINKING) answered.delete(value.botId);
+    if (!value.working || value.turn && state.turn != null && value.turn !== state.turn || value.status && value.status !== THINKING) answered.delete(value.botId);
     live.set(value.botId, { ...state, working: value.working, status: value.status, groupId: value.groupId ?? null, turn: value.turn ?? (value.working ? state.turn : null) });
     if (current()?.type === 'bot' && current()?.chat.id === value.botId || current()?.type === 'group' && current()?.chat.members.includes(value.botId)) {
       if (!(value.working && state.working && updateLive(value.botId, serverText(value.status) || t('Denkt nach', 'Thinking')))) scheduleRender();

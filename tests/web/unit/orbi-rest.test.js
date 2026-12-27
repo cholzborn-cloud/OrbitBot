@@ -187,6 +187,17 @@ test('the hop crouches clearly, goes high, and waits while its row is still on t
   expect(Math.min(...poses.map(pose => pose.sy))).toBeLessThan(.9);
 }, 20000);
 
+test('a hop that has begun is not set back', async () => {
+  const figure = mount(add(''));
+  setState(figure, 'done');
+  await wait(300);
+  const before = figure.pose.y;
+  holdJoy(figure, .4);
+  await wait(60);
+  expect(before).toBeLessThan(-1);
+  expect(figure.pose.y).not.toBe(0);
+}, 20000);
+
 test('the open Orbi blinks more often than the rest, every fifth time twice', async () => {
   const open = add('data-state="blick"'), other = add('');
   const figure = mount(open);
