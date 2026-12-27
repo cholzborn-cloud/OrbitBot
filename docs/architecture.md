@@ -179,7 +179,7 @@ the Orbi is no longer paused, and its queued turns and the continuation the paus
 Only work the user stopped stays stopped (maintainer decision). A pause and a usage limit put a
 turn that a continuation cannot quote back into the queue as it is; a routine run stays open until
 the turn that carries it ends. A paused routine that runs on never buys on a grant. Paused routines, mail triggers
-and the Mac app's “Pause Mac access” are stored and stay paused. `recover`
+and the Mac app's pause of Mac access are stored and stay paused. `recover`
 also closes the run of every routine discussion whose turns all ended. Starting a group
 discussion (a message, the introductions, a routine) and stopping the group share one
 lock, so a stop covers either all first turns or none.
@@ -650,8 +650,13 @@ runs programs directly as the server account.
 `connection.rs` opens an SSH tunnel and checks `/healthz` before loading the shared web UI
 on loopback. A fresh installation can open onboarding before setup finishes. On connection,
 the app updates an older local VM server automatically and offers an update for a remote
-server. The menu offers **Pause Mac access** and **Mac log**. The pause survives
-an app restart. It also ends what is running (the command's process group, a file being sent,
+server. The settings switch Mac access off and on (commands `mac_access_paused`/`set_mac_access_paused`); switching it on again
+asks in a macOS dialog, because any script of the page can call the command. The pause survives
+an app restart, and a pause that cannot be saved or lifted is reported. A log of the kind of each access lies in the app's folder (`Mac-Protokoll.log`).
+
+The menu bar shows the figure of the main Orbi as a template image (`icons/tray`, drawn by `make-tray-icons.mjs`) and a
+menu with: open OrbitBot, a new message to the main Orbi, the open approvals with their number, the last active Orbis,
+settings, check for updates, quit. The app asks `/api/bots` and `/api/approvals` through the tunnel for it (`src/tray.rs`). It also ends what is running (the command's process group, a file being sent,
 a Cua Driver call, typed text); a program that a finished command left in the background runs
 on. Quitting stops a running command too, with `SIGTERM` and half a second before `SIGKILL`. `Info.plist` names why the app asks for Apple events, calendar, reminders and contacts:
 `mac run` children act in the app's name, and macOS refuses them without asking otherwise. See [Install](install.md#with-the-macos-app) for setup and removal.
@@ -663,7 +668,7 @@ its connection commands plus the native ones; `capabilities/server.json` lets on
 `set_open_at_login`, `set_background_work`, `app_update_status`/`app_update_check`/`app_update_auto`/`app_update_install`
 (a newer version of the app, `src/update.rs`, [ADR 42](adr/0042-the-app-updates-itself.md): none of them takes a version, an
 address or a path), `notify`, `change_server`, `map_apps` (the map apps of this Mac with their icons, for "In Karten öffnen"), `file_open_with_apps`/`file_open_with`/`file_thumbnail` ("Öffnen mit" and the macOS thumbnail of an attachment, [ADR 25](adr/0025-open-files-on-the-mac.md): they take only an attachment id and an app of the list handed out before, `src/files.rs`), `get_app_icon`/`set_app_icon`
-(the Dock icon, dark or light) and `get_app_theme`/`set_app_theme` (dark, light or system, mirrored
+(the app icon is fixed to the light one; both answer "light" for older pages), `mac_apps`/`mac_app_connect` (the apps of this Mac with icon and permission for "Plugins > Mac", `src/mac_apps.rs`: only an id of a fixed list; macOS tells the state of "Automation" only for a running app, so the last answer is kept and marked `lastSeen`), `dictation_state`/`dictation_install`/`dictation_remove`/`dictation_transcribe {audio, mime, lang}` (Apple's speech recognition, on the device only, `src/dictation.rs`; the answer is `{text}`, with `partial` and `notice` when only a part of the recording became text), `mac_access_paused`/`set_mac_access_paused {paused}` (the answer is `{paused}`, with `declined` when the question to switch it on again was not answered with "Allow") and `get_app_theme`/`set_app_theme` (dark, light or system, mirrored
 from OrbitBot's settings for the setup window and the permission helper), `set_app_language`
 (German or English for the menu bar and the app's own dialogs; every input is checked against a
 fixed list), plus the window
@@ -735,7 +740,7 @@ not Rust dependencies or a cloud transcription service. See [Deploy](deploy.md).
 - An Orbi with Mac access runs commands as the user of the Mac. Commands, paths and clicks that go to OrbitBot itself are
   refused, and the user routes want the login key ([ADR 35](adr/0035-orbitbot-is-the-users.md)). A command that hides
   what it does can still use the user's or the app's SSH key, read the data of a browser that is signed in to
-  OrbitBot, or take the place of the tunnel. This cannot be fixed inside OrbitBot; pause Mac access, or use a
+  OrbitBot, or take the place of the tunnel. This cannot be fixed inside OrbitBot; switch Mac access off, or use a
   separate macOS account.
 - The Mac app's bridge socket accepts `/mac/*` only from the process of its own SSH tunnel; `/screen` stays open for
   `botctl` on this Mac. Another program of the same user can still get through that tunnel's process or take the

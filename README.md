@@ -83,7 +83,7 @@ update it and remove it.
 
 - **This is an early beta.** It works every day for its author. Few other people have tried it.
 - **Approvals lower the risk, they do not remove it.** Use a separate server and keep valuable data off it. While the Mac app
-  is open, Orbis can also run commands and use files on that Mac. This is on from the start; **Pause Mac access** in its menu stops it.
+  is open, Orbis can also run commands and use files on that Mac. This is on from the start; the switch **Orbis may use this Mac** in the settings stops it.
 - **All Orbis share your login.** A provider can limit or close a subscription account. An API key is the safer choice.
 - **OrbitBot is free, the AI is not.** Every answer uses your plan or your API credit.
 - **Much of the code was written with AI.** The decisions are in [docs/adr](docs/adr), the checks in

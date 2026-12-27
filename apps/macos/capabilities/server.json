@@ -32,6 +32,14 @@
     "allow-file-open-with",
     "allow-file-thumbnail",
     "allow-map-apps",
+    "allow-mac-apps",
+    "allow-mac-app-connect",
+    "allow-dictation-state",
+    "allow-dictation-install",
+    "allow-dictation-remove",
+    "allow-dictation-transcribe",
+    "allow-mac-access-paused",
+    "allow-set-mac-access-paused",
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize"
   ]
