@@ -95,6 +95,8 @@ const APPROVAL_LINES = {
   'Bedient ein Programm, das andere Programme starten kann': 'Uses an app that can start other apps',
   'Öffnet etwas auf deinem Mac': 'Opens something on your Mac',
   'Tippt in ein Programm, das OrbitBot nicht kennt': 'Types into an app OrbitBot does not know',
+  'Führt ein Skript aus, das OrbitBot nicht lesen kann': 'Runs a script OrbitBot cannot read',
+  'Die alte Fassung lässt sich nicht vorher sichern.': 'The old version cannot be saved first.',
   // mac.rs, macrun.rs, ui_step.rs: commands and clicks on the Mac
   'Löscht am Papierkorb vorbei': 'Deletes without the Trash', 'Überschreibt und löscht endgültig': 'Overwrites and deletes permanently',
   'Löscht ein Laufwerk': 'Erases a drive', 'Skript löscht endgültig': 'Script deletes permanently',
