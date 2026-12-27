@@ -6,7 +6,7 @@
 //! `runner`.
 
 use super::App;
-use super::chat_run::{BUDGET_SPENT, Gate, held};
+use super::chat_run::{BUDGET_SPENT, Gate, MORE_CARDS, held};
 use crate::chat::budget::{self, Decision};
 use crate::chat::narration;
 use crate::db::{Attachment, GroupMessage, Message, Report};
@@ -120,8 +120,9 @@ impl App {
         Some(m)
     }
 
-    /// Puts `botctl show` cards on the Orbi's bubble of this turn in a group. `None`: it has
-    /// posted no bubble yet.
+    /// Puts `botctl show` cards on the Orbi's bubble of this turn in a group; what no longer fits
+    /// ([`crate::cards::MAX_CARDS`]) goes into further bubbles after it. Returns the bubbles and how
+    /// many cards found no place (one could not be saved). `None`: it has posted no bubble yet.
     pub(crate) fn add_group_cards(
         &self,
         bot_id: &str,
@@ -129,20 +130,38 @@ impl App {
         turn: i64,
         list: Vec<Value>,
         replace: bool,
-    ) -> Option<i64> {
+    ) -> Option<(Vec<i64>, usize)> {
         let mut m = self.db.group_bubble_since(group, bot_id, turn)?;
-        for one in list {
-            if let Some(next) = crate::cards::add_to(m.card.as_ref(), one, replace) {
+        let mut ids = vec![m.id];
+        let mut rest = list.into_iter();
+        while let Some(one) = rest.next() {
+            if let Some(next) = crate::cards::add_to(m.card.as_ref(), one.clone(), replace) {
                 m.card = Some(next);
+                continue;
             }
+            self.store_group_cards(&mut m);
+            let kind = m.msg_kind.clone();
+            let more = self.post_group(bot_id, group, MORE_CARDS, &[], kind.as_deref(), None);
+            let Some(next) = more else {
+                return Some((ids, rest.len() + 1));
+            };
+            m = next;
+            ids.push(m.id);
+            m.card = crate::cards::add_to(None, one, false);
         }
-        let card = self.vault.mask_json(m.card.as_ref()?);
+        self.store_group_cards(&mut m);
+        Some((ids, 0))
+    }
+
+    fn store_group_cards(&self, m: &mut GroupMessage) {
+        let Some(card) = m.card.as_ref().map(|card| self.vault.mask_json(card)) else {
+            return;
+        };
         self.db
             .set_group_card(m.id, &card)
             .report("store a shown card");
         m.card = Some(card);
-        self.push_group_message(&m);
-        Some(m.id)
+        self.push_group_message(m);
     }
 
     fn push_group(&self, group: &str) {
@@ -606,5 +625,44 @@ mod tests {
             assert_eq!(said(&app), count, "{text}");
             assert!(app.db.held_says(root).is_empty());
         }
+    }
+
+    fn grids(n: usize) -> Vec<serde_json::Value> {
+        (0..n)
+            .map(|i| {
+                serde_json::json!({ "kind": "block", "v": 1, "type": "grid", "columns": ["a"], "rows": [[i.to_string()]] })
+            })
+            .collect()
+    }
+
+    /// The first cell of every card in the group, message by message.
+    fn cells(app: &App, group: &str) -> Vec<Vec<String>> {
+        app.db
+            .group_messages(group, i64::MAX, 50)
+            .iter()
+            .map(|m| crate::cards::blocks_of(m.card.as_ref()))
+            .filter(|cards| !cards.is_empty())
+            .map(|cards| {
+                cards
+                    .iter()
+                    .map(|c| c["rows"][0][0].as_str().unwrap().to_string())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// More cards than one message carries go on in further messages, in order, none is dropped.
+    #[tokio::test]
+    async fn cards_past_the_limit_of_a_group_message_go_into_further_ones() {
+        let (app, group, one, _) = request_scene();
+        app.gate_group_say(&one, "Hier sind sie.", &[], true);
+        let turn = app.with_run(&one, |r| r.turn);
+        let _ = app.add_group_cards(&one, &group, turn, grids(15), false);
+        let _ = app.add_group_cards(&one, &group, turn, grids(30), false);
+        let shown = cells(&app, &group);
+        let sizes: Vec<usize> = shown.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [20, 20, 5]);
+        let expected: Vec<String> = (0..15).chain(0..30).map(|i| i.to_string()).collect();
+        assert_eq!(shown.concat(), expected);
     }
 }

@@ -38,6 +38,8 @@ pub enum Gate {
     Refused { code: &'static str, message: String },
 }
 
+/// Above the cards that did not fit into the message before.
+pub(super) const MORE_CARDS: &str = "Weitere Ergebnisse:";
 pub(super) const BUDGET_SPENT: &str = "Nicht gesendet: Zu dieser Anfrage hast du schon genug Zwischenmeldungen geschickt. Dein Text ist gespeichert und geht am Ende raus, falls du kein Ergebnis schickst. Schick das Ergebnis mit `botctl say --final`.";
 const NARRATION: &str = "Nicht gesendet: Das war nur eine Ankündigung oder eine Wiederholung. Melde dich, wenn es etwas Neues gibt, und schick das Ergebnis mit `botctl say --final`.";
 const LOOKS_UNFINISHED: &str = "Nicht gesendet: Der Text klingt, als wäre die Arbeit noch offen. Mach sie fertig und schick dann das Ergebnis mit `--final`. Ist sie wirklich fertig, schick denselben Text noch einmal.";
@@ -1362,8 +1364,8 @@ impl App {
     /// joins the bubble's text as a new paragraph; with `replace` each card takes the place of
     /// the last card of its type and `text` replaces the bubble's text (a correction). A card
     /// that no longer fits ([`cards::MAX_CARDS`], [`cards::MAX_STACK_BYTES`]) starts a new final
-    /// bubble of the request with the cards after it. Returns the ids of the changed messages and
-    /// how many cards found no place (only outside a request).
+    /// bubble with the cards after it. Returns the ids of the changed messages and how many cards
+    /// found no place (a bubble could not be saved).
     pub fn add_shown_cards(
         self: &Arc<Self>,
         bot_id: &str,
@@ -1404,7 +1406,7 @@ impl App {
             // sentence of this show goes with the first bubble that took a card of it: the old
             // one if a card fit there, else the new one. Never into both.
             let took_one = card != message.card || current != id;
-            let words = if took_one || request.is_none() {
+            let words = if took_one {
                 self.store_shown(current, card.take(), changed_text.take(), replace);
                 text.take();
                 None
@@ -1412,12 +1414,16 @@ impl App {
                 changed_text.take();
                 text.take()
             };
-            let Some(request) = request else {
-                lost += 1;
-                continue;
+            let words = words.unwrap_or_else(|| MORE_CARDS.into());
+            let posted = match request {
+                Some(id) => self.post_request_bubble(bot_id, id, &words, &[], "final"),
+                None => self
+                    .db
+                    .add_message(bot_id, "bot", &words, None, false, None)
+                    .report("save a further card message")
+                    .inspect(|m| self.push_message(m)),
             };
-            let words = words.unwrap_or_else(|| "Weitere Ergebnisse:".into());
-            let Some(m) = self.post_request_bubble(bot_id, request, &words, &[], "final") else {
+            let Some(m) = posted else {
                 lost += 1;
                 continue;
             };

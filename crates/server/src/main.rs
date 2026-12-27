@@ -6030,6 +6030,7 @@ async fn edit_secret(
     if let Some(entry) = app.db.vault_entry(&id) {
         app.refuse_card_data(&entry.kind)?;
     }
+    let shown = shop::order::address_text(&app, &id);
     let entry = app
         .vault
         .save(
@@ -6040,6 +6041,9 @@ async fn edit_secret(
             &v["values"],
         )
         .map_err(vault::save_error)?;
+    if entry.kind == "address" && shop::order::address_text(&app, &id) != shown {
+        shop::pay_b::address_edited(&app, &entry);
+    }
     Ok(Json(json!(entry)))
 }
 

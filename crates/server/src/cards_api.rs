@@ -9,6 +9,7 @@ use crate::cards::{self, CardError, Producer};
 use crate::error::ApiError;
 use crate::runner::chat_run::Gate;
 use crate::{AppState, Caller, Res};
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::{Json, Router, routing::post};
@@ -18,8 +19,16 @@ const NOT_HERE: &str = "Die Karte ist nicht gezeigt: Karten gibt es nur im Einze
 
 /// The routes, merged into `/api/orbi`.
 pub fn orbi_routes() -> Router<AppState> {
-    Router::new().route("/show", post(show))
+    // Room for the cards of `MAX_SHOW_BYTES` and the rest of the request around them.
+    let room = axum::extract::DefaultBodyLimit::max(2 * MAX_SHOW_BYTES);
+    Router::new().route("/show", post(show).layer(room))
 }
+
+/// The most data of one show, all its cards together.
+const MAX_SHOW_BYTES: usize = 2 * 1024 * 1024;
+const TOO_MUCH: &str = "Karte nicht gezeigt: Alle Karten zusammen sind größer als 2 MB. Verteil sie auf mehrere `botctl show`.";
+/// The longest text above or under a card, in characters.
+const MAX_SHOW_TEXT: usize = 2_000;
 
 fn refused(error: CardError) -> ApiError {
     let status = if error.code == "card_kind_reserved" {
@@ -43,14 +52,15 @@ fn checked(v: &Value) -> Result<Vec<Value>, ApiError> {
         }
         None => vec![&v["card"]],
     };
-    if raw.is_empty() || raw.len() > cards::MAX_CARDS {
+    if raw.is_empty() {
         return Err(ApiError::bad(
             "card_invalid",
-            format!(
-                "Karte nicht gezeigt: Schick 1 bis {} Karten auf einmal.",
-                cards::MAX_CARDS
-            ),
+            "Karte nicht gezeigt: Schick mindestens eine Karte.",
         ));
+    }
+    // Any number of cards: what one message does not carry goes into further ones. Only the size counts.
+    if serde_json::to_string(&raw).map_or(usize::MAX, |s| s.len()) > MAX_SHOW_BYTES {
+        return Err(ApiError::bad("card_invalid", TOO_MUCH));
     }
     let many = raw.len() > 1;
     let total = raw.len();
@@ -110,8 +120,17 @@ fn checked(v: &Value) -> Result<Vec<Value>, ApiError> {
 async fn show(
     State(app): State<AppState>,
     Extension(Caller(me)): Extension<Caller>,
-    Json(mut v): Json<Value>,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> Res {
+    let Json(mut v) = body.map_err(|e| {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ApiError::bad("card_invalid", TOO_MUCH)
+        } else {
+            ApiError::coded(e.status(), "card_invalid", e.body_text())
+        }
+    })?;
+    // Before anything is fetched or stored: a text is shown as it is or refused, never cut.
+    short_enough(&v)?;
     // Places first get what OpenStreetMap knows about them: their point (the map), hours, phone and
     // website; the website then gives the photos.
     let mut given = std::mem::take(&mut v);
@@ -228,7 +247,7 @@ async fn show(
         .as_str()
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .map(|t| t.chars().take(2_000).collect());
+        .map(String::from);
     let replace = v["replace"].as_bool().unwrap_or(false);
     let count = list.len();
     // The Orbi can still find a page with photos for a place that has none. Said once, before the
@@ -264,8 +283,10 @@ async fn show(
         && text.is_none()
         && app.db.group_bubble_since(group, &me, turn).is_some()
     {
-        let id = app.add_group_cards(&me, group, turn, list, replace);
-        return Ok(Json(shown(&Vec::from_iter(id), count, 0)));
+        let (ids, lost) = app
+            .add_group_cards(&me, group, turn, list, replace)
+            .unwrap_or_default();
+        return Ok(Json(shown(&ids, count, lost)));
     }
     let text = text.ok_or_else(|| {
         ApiError::bad(
@@ -296,9 +317,9 @@ async fn show(
         Gate::Failed => return Err(crate::chat_run_failed()),
     };
     if let Some(group) = group.as_deref()
-        && let Some(id) = app.add_group_cards(&me, group, turn, list.clone(), replace)
+        && let Some((ids, lost)) = app.add_group_cards(&me, group, turn, list.clone(), replace)
     {
-        return Ok(Json(shown(&[id], count, 0)));
+        return Ok(Json(shown(&ids, count, lost)));
     }
     // A group run posts into the group, not into the direct chat: no new message there.
     let id = known.or_else(|| {
@@ -326,13 +347,33 @@ async fn show(
 }
 
 /// A text under a card (`afterText` of the body for `botctl show --text-after`, or of one card):
-/// trimmed, at most 2000 characters, possibly empty (`null` is empty too: it removes the text).
+/// trimmed, its length checked by `short_enough`, possibly empty (`null` is empty too: it removes the text).
 /// `None` when it is neither a string nor `null`.
 fn after_text(v: &Value) -> Option<String> {
     match v {
         Value::Null => Some(String::new()),
-        _ => v.as_str().map(|t| t.trim().chars().take(2_000).collect()),
+        _ => v.as_str().map(|t| t.trim().to_string()),
     }
+}
+
+/// The texts above and under the cards of a show: at most [`MAX_SHOW_TEXT`] characters each.
+fn short_enough(v: &Value) -> Result<(), ApiError> {
+    let own = std::iter::once(&v["card"]).chain(v["cards"].as_array().into_iter().flatten());
+    let texts = [("text", &v["text"]), ("afterText", &v["afterText"])]
+        .into_iter()
+        .chain(own.map(|card| ("afterText", &card["afterText"])));
+    for (name, text) in texts {
+        let long = text.as_str().map_or(0, |t| t.trim().chars().count());
+        if long > MAX_SHOW_TEXT {
+            return Err(ApiError::bad(
+                "card_invalid",
+                format!(
+                    "Karte nicht gezeigt: {name} hat {long} Zeichen, höchstens {MAX_SHOW_TEXT} gehen. Kürz ihn selbst auf das Wichtigste; muss alles hinein, schick eine Datei mit `botctl say --file`."
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Names the places of the cards that have no picture, with the way to add one.
@@ -370,7 +411,7 @@ fn shown(ids: &[i64], count: usize, lost: usize) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{checked, without_photo};
+    use super::{checked, show, without_photo};
     use serde_json::json;
 
     fn grid(extra: serde_json::Value) -> serde_json::Value {
@@ -436,5 +477,64 @@ mod tests {
         assert!(line.ends_with("<!-- feature: step7 -->"), "{line}");
         assert!(module.contains("kein zusätzliches `botctl say --final`"));
         assert!(module.contains("file:"));
+    }
+
+    #[test]
+    fn any_number_of_cards_is_taken_and_only_too_much_data_refused() {
+        let many = checked(&json!({ "cards": vec![grid(json!({})); 45] })).unwrap();
+        assert_eq!(many.len(), 45);
+        assert!(checked(&json!({ "cards": [] })).is_err());
+        let big = grid(json!({ "rows": vec![["x".repeat(450)]; 200] }));
+        let error = checked(&json!({ "cards": vec![big; 30] })).unwrap_err();
+        assert_eq!(error.code, "card_invalid");
+        assert!(error.error.contains("2 MB"), "{}", error.error);
+    }
+
+    /// The outcome of a show in a direct chat, and the texts that reached it.
+    async fn shows(body: serde_json::Value) -> (Result<serde_json::Value, String>, Vec<String>) {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Ava", None, "claude", None, None, true);
+        let reply = show(
+            axum::extract::State(app.clone()),
+            axum::Extension(crate::Caller(bot.id.clone())),
+            Ok(axum::Json(body)),
+        )
+        .await;
+        let texts = app.db.messages_page(&bot.id, None, 80, None);
+        (
+            reply.map(|v| v.0).map_err(|e| e.error),
+            texts.into_iter().map(|m| m.text).collect(),
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_text_that_is_too_long_is_refused_and_never_cut() {
+        let long = "ä".repeat(2_001);
+        for body in [
+            json!({ "card": grid(json!({})), "text": long }),
+            json!({ "card": grid(json!({})), "text": "Hier.", "afterText": long }),
+            json!({ "cards": [grid(json!({})), grid(json!({ "afterText": long }))], "text": "Hier." }),
+        ] {
+            let (reply, texts) = shows(body).await;
+            let error = reply.unwrap_err();
+            assert!(error.contains("2001") && error.contains("2000"), "{error}");
+            assert!(texts.is_empty(), "nothing is posted: {texts:?}");
+        }
+        // The limit itself still fits, blanks around it do not count.
+        let full = "ä".repeat(2_000);
+        let (reply, texts) =
+            shows(json!({ "card": grid(json!({})), "text": format!("  {full}\n") })).await;
+        assert_eq!(reply.unwrap()["shown"], true);
+        assert_eq!(texts, [full]);
+    }
+
+    /// A turn without a request of the user (a routine) loses no card either.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cards_past_the_limit_go_on_without_a_request_too() {
+        let body = json!({ "cards": vec![grid(json!({})); 45], "text": "Alle." });
+        let (reply, texts) = shows(body).await;
+        let reply = reply.unwrap();
+        assert_eq!(reply["cards"], 45, "{reply}");
+        assert_eq!(texts.len(), 3, "{texts:?}");
     }
 }

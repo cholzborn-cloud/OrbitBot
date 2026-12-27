@@ -64,6 +64,13 @@ The maintainer wants a saved card to work without typing anything: "prüfnummer 
 - The CVC is not added to the mask list: 3 or 4 digits would blank out prices and years in every message. It still never reaches the chat, a log or the Orbi.
 - Side effect: a routine grant (ADR 30) with a card that has a CVC now pays shops that ask for one, instead of falling back to the pay card.
 
+## Amendment 2026-12-27
+
+A different delivery address is for that one purchase. This replaces "makes it the default" above:
+
+- An address picked or typed in the pay card, or entered in the form of a purchase, leaves the default address as it is. It becomes the default only when the user turns on "Auch für spätere Käufe nehmen". The user's own first address still is the default; the address of a first present is not.
+- The pay card always shows the address of its order. When the address changes after that (the Orbi orders the same thing again with another one, the user picks another one or edits the entry in the vault), the old pay card closes and only a new one, with a new yes, can be paid.
+
 ## Amendment 2026-12-22 (maintainer)
 
 The maintainer wants to take over the screen only in the rarest cases ("Normal muss er es immer einfügen können"). This changes D3:

@@ -1471,7 +1471,7 @@ mod tests {
             axum::extract::State(app.clone()),
             axum::extract::Path(bot.to_string()),
         );
-        crate::pause_bot(app, bot, body).await.unwrap();
+        let _ = crate::pause_bot(app, bot, body).await.unwrap();
     }
 
     /// The end of a payment lifts its own pause, never the one the user set, before it or meanwhile.
