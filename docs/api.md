@@ -522,7 +522,7 @@ Accounts are `{id,status,alias,wordId,statusReason,createdAt}`; tokens never lea
 | `DELETE /api/secrets/:id` | | `{ok}` |
 | `POST /api/secrets/:id/sites` | `{site}` | `Secret`; adds a website to a login's allowed sites ("Immer erlauben") |
 | `GET /api/secrets/:id/form-values` | | `{id,kind,name,values}` for the app's forms (ADR 31): an `address` gives every field; a `payment_card` only `holder`, `expiry`, `last4` and `brand` (the card scheme from the first digits, such as `visa`, or `null`). Other kinds answer `400 secret_kind`, a missing entry `404 secret_not_found`. Never for Orbis (`botctl app`: Never) |
-| `POST /api/secure-forms/:id` | `{values}` | Updated card with `status:"saved"` and `entryId`; no values enter chat history. A form from a purchase carries `shop`, `prefillId` (an address the app fills in from `form-values`) and `wake:{idemKey}`: after saving, an address becomes the default address (meta `vault.defaultAddress`) and the Orbi is woken with an `[event]` to order again with the same `idemKey` |
+| `POST /api/secure-forms/:id` | `{values}` | Updated card with `status:"saved"` and `entryId`; no values enter chat history. A form from a purchase carries `shop`, `prefillId` (an address the app fills in from `form-values`) and `wake:{idemKey}`: after saving, the user's own first address becomes the default address (meta `vault.defaultAddress`; `-` while the only one belongs to a present), any other one is for this order alone, and the Orbi is woken with an `[event]` to order again with the same `idemKey` |
 
 Kinds are `login` (`url,username,password,totp`), `api_key` (`value`),
 `payment_card` (`number,holder,expiry` and an optional `cvc`, 3 or 4 digits, encrypted; `null` removes it; including saves from the [pay card](#cart-and-orders)),
@@ -1175,9 +1175,10 @@ treats an order as allowed without the card. Orbi routes (`botctl cart|order|par
   gift?, deliverBy?, last4?, url?}`, 15 minutes). With `COMPUTER=mac` it has `url` (the `checkoutUrl`, always https) and
   never `savedCard` or `savedCards`; without `url` the app opens `https://<domain>`. There is no `order:` approval card any more; one still pending from
   before is decided as before. The same `idemKey` with the same items and total returns the same order; with
-  other items or total it is refused (`order_state`). A missing address gives an address form
+  other items or total it is refused (`order_state`). With another address, gift or date it is refused too, and the pay card, if still open, closes
+  (order `cancelled`, card `replaced`): the Orbi orders with a new `idemKey`. A missing address gives an address form
   and `status:"address_missing"`; the server wakes the Orbi after saving, and it orders again with the same `idemKey`.
-  A new order for the same purchase (the same `cartId`, or the same shop, address and gift with an article of the same name)
+  A new order for the same purchase (the same `cartId`, or the same shop and gift recipient with an article of the same name, also to another address)
   closes an older pay card that is still open (order `cancelled`, card `replaced`); while that purchase is being paid it is
   refused (`order_state`).
   With `COMPUTER=mac` a new order is refused (`order_state`) while the user is paying another one of this Orbi.
@@ -1263,12 +1264,13 @@ User routes (app and `botctl app`):
   (path A). The Orbi's `paid`, `declined` or `failed` report closes the pay card. Saved card details
   stay encrypted in the vault ([ADR 31 amendment](adr/0031-pay-card-in-chat.md#amendment-2026-12-11-maintainer)).
   For an Orbi the bridge class is `Never`.
-- `POST /api/orders/{id}/address` `{addressEntry} | {address:{name, street, zip, city, country?}}`: the user picked
+- `POST /api/orders/{id}/address` `{addressEntry, makeDefault?} | {address:{name, street, zip, city, country?}, makeDefault?}`: the user picked
   another saved address in the pay card, or typed a new one there ("Neue Adresse"). The Orbi already typed the old
   address into the shop, so the order is cancelled (only from `awaiting_approval`, under the pay card's lock, else
   `order_state` 409) and the pay card shows `readdress`. A typed address is saved as "Lieferadresse" (or "Lieferadresse
-  2" …, country `DE` by default); either address becomes the default and the Orbi is woken to check out again with it and
-  a new `idemKey`. The same address answers `{unchanged:true}`; an unknown entry `pay_address_gone`,
+  2" …, country `DE` by default). It is for this purchase alone, the default address stays; only `makeDefault: true` (the
+  card's switch "Auch für spätere Käufe nehmen") makes it the default. The Orbi is woken to check out again with it and
+  a new `idemKey`. The same happens when `PATCH /api/secrets/:id` changes the address an open pay card shows. The same address answers `{unchanged:true}`; an unknown entry `pay_address_gone`,
   a missing field or no address at all `pay_address_invalid`. Answer `{status:"cancelled"}`. For an Orbi the bridge class is `Never`.
 - `POST /api/orders/{id}/confirm-paid` ("Ja, wurde bezahlt"): the user says an `unknown` order was paid. It becomes
   `paid` (actor `user` in `order_events`, `confirmedByUser`), the order block and the pay card follow, what was bought

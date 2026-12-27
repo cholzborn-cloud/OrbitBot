@@ -62,8 +62,9 @@ const PAY_STATES = {
   replaced: () => t('Ersetzt, neue Karte unten', 'Replaced, new card below'),
   unknown: () => t('Unklar, ob bezahlt. Prüf Bank oder Bestellmail.', 'Unclear whether paid. Check your bank or order mail.'), failed: () => t('Nicht abgeschickt, nichts bezahlt', 'Not sent, nothing paid'),
 };
-// payChoice: the card picked in a pay card (entry id or 'new'); payNoSave: new cards the user does not want kept.
-const payErrors = new Map(), payChoice = new Map(), payNoSave = new Set(), payAddressBusy = new Set(), payOpen = new Map(), payNewAddress = new Set();
+// payChoice: the card picked in a pay card (entry id or 'new'); payNoSave: new cards the user does not want kept;
+// payDefaultAddress: pay cards whose typed address the user wants for later purchases too.
+const payErrors = new Map(), payChoice = new Map(), payNoSave = new Set(), payAddressBusy = new Set(), payOpen = new Map(), payNewAddress = new Set(), payDefaultAddress = new Set();
 // What the user chose and typed for the card while giving a new address: the Orbi sends a new pay card for it, which
 // starts with the same card (or the typed card fields). Only in this page's memory, never sent; dropped after 30 minutes.
 let payCarry = null;
@@ -1126,7 +1127,7 @@ function payCardHtml(message, card, id) {
   const codeField = saved && !saved.hasCvc ? `<div class="chat-pay-form inset">${field('cvc', t('Prüfnummer', 'Security code'), 'password', 'off', ' inputmode="numeric" maxlength="4" spellcheck="false"')}<small class="chat-pay-note">${t('Wird verschlüsselt mit der Karte gespeichert.', 'Saved encrypted with the card.')}</small></div>` : '';
   // A new address is typed right here; this order then closes and the Orbi checks out again with it.
   const name = card.address ? esc(card.address.split(',')[0]) : '';
-  const addressFields = `<div class="chat-pay-form inset">${field('name', t('Vor- und Nachname', 'Full name'), 'text', 'name', name ? ` value="${name}"` : '')}${field('street', t('Straße und Hausnummer', 'Street and number'), 'text', 'street-address')}<div class="chat-pay-pair">${field('zip', t('PLZ', 'Zip'), 'text', 'postal-code', ' inputmode="numeric" maxlength="10"')}${field('city', t('Ort', 'City'), 'text', 'address-level2')}</div></div>`;
+  const addressFields = `<div class="chat-pay-form inset">${field('name', t('Vor- und Nachname', 'Full name'), 'text', 'name', name ? ` value="${name}"` : '')}${field('street', t('Straße und Hausnummer', 'Street and number'), 'text', 'street-address')}<div class="chat-pay-pair">${field('zip', t('PLZ', 'Zip'), 'text', 'postal-code', ' inputmode="numeric" maxlength="10"')}${field('city', t('Ort', 'City'), 'text', 'address-level2')}</div><div class="chat-pay-keep"><span id="pa${id}">${t('Auch für spätere Käufe nehmen', 'Use for later purchases too')}</span><button type="button" class="toggle" role="switch" aria-checked="${payDefaultAddress.has(String(message.id))}" aria-labelledby="pa${id}" data-pay-default></button></div></div>`;
   // One quiet block: where it goes, how it is paid, what it costs.
   // A new address is typed right under its row, inside the box. The card stays choosable: it goes on to the pay card
   // the Orbi sends for the new address (payCarry).
@@ -1271,7 +1272,7 @@ async function submitPay(form, message) {
     if (Object.values(address).some(v => !v)) { payErrors.set(key, t('Name, Straße, PLZ und Ort fehlen noch.', 'Name, street, zip and city are still missing.')); render(); return; }
     const picked = payPicked(message);
     const carry = { at: Date.now(), chat: activeKey, after: message.id, choice: picked ? picked.entryId : 'new', noSave: payNoSave.has(key), values: { number: value('number'), expiry: value('expiry'), holder: value('holder') } };
-    await changeAddress(message, { address }, `${address.name}, ${address.street}, ${address.zip} ${address.city}`);
+    await changeAddress(message, payDefaultAddress.has(key) ? { address, makeDefault: true } : { address }, `${address.name}, ${address.street}, ${address.zip} ${address.city}`);
     if (message.card.status === 'readdress') payCarry = carry;
     form.querySelectorAll('[data-pay]').forEach(input => { input.value = ''; });
     return;
@@ -2984,7 +2985,7 @@ const siteHost = card => card.site ? String(card.site).replace(/^https?:\/\//i, 
 function secureMeta(card) {
   const name = String(card.secretName || ''), kind = card.secretKind;
   if (kind === 'login') return { icon: 'key', title: ((site) => t(`Bei ${site} anmelden`, `Sign in to ${site}`))(readableSiteName(name, card.site)), note: t('Wird verschlüsselt im Tresor gespeichert. Dein Orbi sieht das Passwort nie.', 'Stored encrypted in the vault. Your Orbi never sees the password.') };
-  if (kind === 'address') return { icon: 'mappin', title: card.shop ? t(`Lieferadresse für ${card.shop}`, `Delivery address for ${card.shop}`) : card.label || t(`Adresse ${name}`, `Address ${name}`), note: t('Wird im Tresor gespeichert und bei späteren Käufen von selbst genommen.', 'Stored in the vault and used by itself for later purchases.') };
+  if (kind === 'address') return { icon: 'mappin', title: card.shop ? t(`Lieferadresse für ${card.shop}`, `Delivery address for ${card.shop}`) : card.label || t(`Adresse ${name}`, `Address ${name}`), note: t('Wird im Tresor gespeichert. Bei späteren Käufen gilt weiter deine Standardadresse; das ist die erste, die du einträgst.', 'Stored in the vault. Later purchases keep using your default address, the first one you enter.') };
   if (kind === 'payment_card') return { icon: 'card', title: card.label || t(`Karte ${name}`, `Card ${name}`), note: t('Wird verschlüsselt im Tresor gespeichert. Dein Orbi sieht die Kartennummer nie.', 'Stored encrypted in the vault. Your Orbi never sees the card number.') };
   if (kind === 'note') return { icon: 'fileText', title: card.label || name, note: t('Wird verschlüsselt im Tresor gespeichert.', 'Stored encrypted in the vault.') };
   return { icon: 'key', title: card.label || name, note: t('Wird verschlüsselt im Tresor gespeichert. Dein Orbi sieht den Wert nie.', 'Stored encrypted in the vault. Your Orbi never sees the value.') };
@@ -3119,6 +3120,13 @@ async function feedClick(event) {
     const key = String(keep.closest('[data-message-id]')?.dataset.messageId), on = payNoSave.has(key);
     if (on) payNoSave.delete(key); else payNoSave.add(key);
     keep.setAttribute('aria-checked', String(on));
+    return;
+  }
+  const byDefault = event.target.closest('[data-pay-default]');
+  if (byDefault) {
+    const key = String(byDefault.closest('[data-message-id]')?.dataset.messageId), on = !payDefaultAddress.delete(key);
+    if (on) payDefaultAddress.add(key);
+    byDefault.setAttribute('aria-checked', String(on));
     return;
   }
   const remove = event.target.closest('[data-remove-file]'); if (remove) return;

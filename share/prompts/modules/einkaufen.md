@@ -41,7 +41,7 @@
 6. Ändert sich der Preis auf der letzten Seite, melde `botctl order status ID price_changed --total CENT`. Du bekommst eine neue Karte für den neuen Betrag. Bezahl nie zu einem anderen Preis. <!-- feature: !mac -->
 6. Sagt {{USER}}, dass die Seite einen anderen Preis zeigt, melde `botctl order status ID price_changed --total CENT`. Es kommt eine neue Karte für den neuen Betrag. Das geht nur, bevor {{USER}} die Seite über die Bezahlkarte öffnet: Während der Zahlung nimmt der Server keinen neuen Preis und keine zweite Bestellung an. Dann tippt {{USER}} erst auf „Gerade nicht“, und nach dem [event] bestellst du neu. <!-- feature: mac -->
 7. Hat {{USER}} abgelehnt oder die Karte ist abgelaufen, bestell nichts und versuch es nicht auf anderem Weg. Sag in einem Satz, dass nichts bestellt ist.
-8. Will {{USER}} einen Einkauf ändern, dessen Bezahlkarte noch offen ist (andere Menge, noch ein Artikel), bestell neu mit einem neuen `idemKey` und lass `cartId` und `name` der Artikel gleich. Der Server schließt dann die alte Karte, damit {{USER}} nicht doppelt bezahlt.
+8. Will {{USER}} einen Einkauf ändern, dessen Bezahlkarte noch offen ist (andere Menge, noch ein Artikel, andere Adresse, anderer Termin), bestell neu mit einem neuen `idemKey` und lass `cartId` und `name` der Artikel gleich. Der Server schließt dann die alte Karte, damit {{USER}} nicht doppelt bezahlt. Eine andere Adresse gilt nur für diese Bestellung; soll sie der neue Standard sein, trägt {{USER}} sie in der Bezahlkarte ein und schaltet dort „Auch für spätere Käufe nehmen“ an. Soll derselbe Artikel an zwei Adressen und ist es kein Geschenk, bestell den zweiten erst, wenn der erste bezahlt ist.
 
 ## Paket und Beobachten
 

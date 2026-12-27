@@ -19,6 +19,9 @@ const CARD_FIELDS: &[&str] = &["number", "holder", "expiry", "cvc"];
 
 /// The meta key of the address used for purchases without asking (ADR 31 D4).
 pub const DEFAULT_ADDRESS: &str = "vault.defaultAddress";
+/// The value of [`DEFAULT_ADDRESS`] while the only saved address belongs to a present: the next
+/// purchase does not take it by itself.
+pub const NO_DEFAULT_ADDRESS: &str = "-";
 /// The payment card the pay card offers first: the one last paid with or saved.
 pub const DEFAULT_CARD: &str = "vault.defaultCard";
 
@@ -903,6 +906,31 @@ impl crate::runner::App {
         }))
     }
 
+    /// The address `id` was saved from a purchase: it is for that order alone. Only the user's own
+    /// first address becomes the default; the one that was taken by itself so far stays it.
+    pub(crate) fn address_from_purchase(&self, id: &str, gift: bool) {
+        let default = self.db.meta(DEFAULT_ADDRESS);
+        let others: Vec<String> = self
+            .db
+            .vault_entries()
+            .into_iter()
+            .filter(|e| e.kind == "address" && e.id != id)
+            .map(|e| e.id)
+            .collect();
+        let only_presents = default.as_deref() == Some(NO_DEFAULT_ADDRESS);
+        let next = match others.as_slice() {
+            _ if default.is_some_and(|d| others.contains(&d)) => return,
+            [] if gift => NO_DEFAULT_ADDRESS,
+            [] => id,
+            _ if only_presents && !gift => id,
+            [one] if !only_presents => one.as_str(),
+            _ => return,
+        };
+        self.db
+            .set_meta(DEFAULT_ADDRESS, next)
+            .report("keep the default address");
+    }
+
     pub fn fill_secure_form(
         self: &std::sync::Arc<Self>,
         message_id: i64,
@@ -979,10 +1007,11 @@ impl crate::runner::App {
         if name.eq_ignore_ascii_case(crate::onepassword::TOKEN_SECRET) {
             self.onepassword_after_save(&message.bot_id);
         }
-        // A form from a purchase (ADR 31 D5): the address becomes the default, and the Orbi goes on by itself.
+        // A form from a purchase (ADR 31 D5): the Orbi goes on by itself. The user's own first address
+        // becomes the default; any other one is for this order alone.
         if let Some(key) = wake["idemKey"].as_str() {
             if kind == "address" {
-                let _ = self.db.set_meta(DEFAULT_ADDRESS, &saved.id);
+                self.address_from_purchase(&saved.id, wake["gift"] == true);
             }
             crate::shop::pay_a::wake(
                 self,

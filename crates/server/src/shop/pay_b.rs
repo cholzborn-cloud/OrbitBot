@@ -413,7 +413,8 @@ fn keep_card(app: &App, keep: Keep, last4: &str) {
 /// `POST /api/orders/{id}/address`: the user picked another saved address (`addressEntry`) or typed
 /// a new one (`address: {name, street, zip, city, country?}`) in the pay card. The Orbi already typed
 /// the old address into the shop, so this order cannot just switch: it is cancelled, the address is
-/// saved and becomes the default, and the Orbi checks out again with it.
+/// saved, and the Orbi checks out again with it. It is for this purchase alone; only `makeDefault:
+/// true` (the user's own switch) makes it the default address.
 pub fn change_address(app: &Arc<App>, id: &str, v: &Value) -> Result<Value, ApiError> {
     let order = app
         .db
@@ -459,34 +460,12 @@ pub fn change_address(app: &Arc<App>, id: &str, v: &Value) -> Result<Value, ApiE
     if wanted.as_ref().map(|e| e.id.as_str()) == order.address_entry.as_deref() {
         return Ok(json!({ "status": order.status, "unchanged": true }));
     }
-    // Only from `awaiting_approval`, under the same lock as the pay card's approval: a "bezahlen"
-    // that got there first wins, and this answers `order_state`.
-    let cancelled = {
-        let _ops = app
-            .card_ops
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        app.db.order_move(
-            id,
-            &Move {
-                from: &["awaiting_approval"],
-                to: "cancelled",
-                actor: "user",
-                detail: "another address".into(),
-                finished: true,
-                ..Default::default()
-            },
-        )?
-    };
-    if !cancelled {
+    if !close_for_address(app, &order)? {
         return Err(conflict(
             "order_state",
             "Diese Bestellung wird schon bezahlt.",
         ));
     }
-    // The card says what happens next instead of a bare "Abgebrochen".
-    close_pay_card(app, &order, "readdress");
-    refreshed(app, id);
     let shop = &order.shop_name;
     let entry = match wanted {
         Some(entry) => entry,
@@ -510,7 +489,10 @@ pub fn change_address(app: &Arc<App>, id: &str, v: &Value) -> Result<Value, ApiE
                 "city": typed("city"), "country": country,
             });
             match app.vault.save(&app.db, None, &name, "address", &values) {
-                Ok(entry) => entry,
+                Ok(entry) => {
+                    app.address_from_purchase(&entry.id, order.gift.is_some());
+                    entry
+                }
                 Err(e) => {
                     // The order is closed already: the Orbi tells the user instead of leaving them waiting.
                     super::pay_a::wake(
@@ -525,10 +507,59 @@ pub fn change_address(app: &Arc<App>, id: &str, v: &Value) -> Result<Value, ApiE
             }
         }
     };
-    let _ = app.db.set_meta(crate::vault::DEFAULT_ADDRESS, &entry.id);
-    // The closed card names the address the purchase goes to now.
+    if v["makeDefault"] == true {
+        app.db.set_meta(crate::vault::DEFAULT_ADDRESS, &entry.id)?;
+    }
+    order_again(app, &order, &entry);
+    Ok(json!({ "status": "cancelled" }))
+}
+
+/// The address `entry` was changed in the vault: an open pay card still shows the old one, and the
+/// Orbi typed the old one into the shop. The card closes and the Orbi checks out again.
+pub fn address_edited(app: &Arc<App>, entry: &crate::db::VaultEntry) {
+    for order in app.db.orders_in(&["awaiting_approval"]) {
+        if order.address_entry.as_deref() == Some(entry.id.as_str())
+            && order.approval_id.is_none()
+            && close_for_address(app, &order).report("close a pay card") == Some(true)
+        {
+            order_again(app, &order, entry);
+        }
+    }
+}
+
+/// Cancels an open order because its address changed. Only from `awaiting_approval`, under the same
+/// lock as the pay card's approval: a "bezahlen" that got there first wins, and this is `false`.
+fn close_for_address(app: &App, order: &Order) -> crate::db::DbResult<bool> {
+    let cancelled = {
+        let _ops = app
+            .card_ops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        app.db.order_move(
+            &order.id,
+            &Move {
+                from: &["awaiting_approval"],
+                to: "cancelled",
+                actor: "user",
+                detail: "another address".into(),
+                finished: true,
+                ..Default::default()
+            },
+        )?
+    };
+    if cancelled {
+        // The card says what happens next instead of a bare "Abgebrochen".
+        close_pay_card(app, order, "readdress");
+        refreshed(app, &order.id);
+    }
+    Ok(cancelled)
+}
+
+/// The closed card names the address the purchase goes to now, and the Orbi checks out with it.
+fn order_again(app: &Arc<App>, order: &Order, entry: &crate::db::VaultEntry) {
+    let shop = &order.shop_name;
     let text = super::order::address_text(app, &entry.id);
-    for mut message in app.db.order_cards(&order, "payCard") {
+    for mut message in app.db.order_cards(order, "payCard") {
         let Some(card) = message.card.as_mut() else {
             continue;
         };
@@ -547,7 +578,6 @@ pub fn change_address(app: &Arc<App>, id: &str, v: &Value) -> Result<Value, ApiE
             entry.name, entry.name
         ),
     );
-    Ok(json!({ "status": "cancelled" }))
 }
 
 /// The pay card of an order gets a new state (no card value, at most the last four digits).
@@ -1168,11 +1198,9 @@ mod tests {
         item["items"] = json!([{"name": "Tee", "qty": 1}]);
         let mut shop = body("k3");
         shop["checkoutUrl"] = json!("https://other.example/checkout");
-        let mut office = body("k4");
-        office["addressEntry"] = json!("Büro");
-        let mut gift = body("k5");
+        let mut gift = body("k4");
         gift["gift"] = json!({"recipient": "Oma"});
-        for v in [item, shop, office, gift] {
+        for v in [item, shop, gift] {
             ordered(&app, &bot, &v).await;
             assert_eq!(
                 app.db.order(&first).unwrap().status,
@@ -1181,7 +1209,7 @@ mod tests {
             );
         }
         // The same row of the cart is the same purchase, also under another name and address.
-        let mut row = body("k6");
+        let mut row = body("k5");
         row["items"] = json!([{"name": "Bohnen", "qty": 2, "cartId": 7}]);
         row["addressEntry"] = json!("Büro");
         ordered(&app, &bot, &row).await;
@@ -1330,13 +1358,16 @@ mod tests {
         let before = events(&app, &bot);
         change_address(&app, id, &json!({"addressEntry": office})).unwrap();
         assert_eq!(app.db.order(id).unwrap().status, "cancelled");
-        assert_eq!(app.db.meta(crate::vault::DEFAULT_ADDRESS), Some(office));
+        assert_eq!(
+            app.db.meta(crate::vault::DEFAULT_ADDRESS),
+            Some(home.clone())
+        );
         assert_eq!(events(&app, &bot), before + 1, "the Orbi checks out again");
         assert_eq!(
             change_address(&app, id, &json!({})).unwrap_err().code,
             "order_state"
         );
-        // "Neue Adresse": typed in the pay card, saved, made the default, and the Orbi checks out again.
+        // "Neue Adresse": typed in the pay card, saved for this order, and the Orbi checks out again.
         let next = super::super::order::create(&app, &bot, &body("a2"))
             .await
             .unwrap();
@@ -1357,9 +1388,183 @@ mod tests {
         assert_eq!(app.db.order(next).unwrap().status, "cancelled");
         let saved = app.db.vault_entry_by_name("Lieferadresse").unwrap();
         assert_eq!(app.vault.values(&saved).unwrap()["city"], "Berlin");
-        assert_eq!(app.db.meta(crate::vault::DEFAULT_ADDRESS), Some(saved.id));
+        assert_eq!(app.db.meta(crate::vault::DEFAULT_ADDRESS), Some(home));
         assert_eq!(events(&app, &bot), before + 1);
         let all = serde_json::to_string(&app.db.messages_page(&bot, None, 80, None)).unwrap();
         assert!(all.contains("Neuweg 3, 10115 Berlin"), "{all}");
+    }
+
+    fn address(street: &str) -> Value {
+        json!({"name": "Anna", "street": street, "zip": "80331", "city": "München", "country": "DE"})
+    }
+
+    /// The state the pay card of an order shows, and the address on it.
+    fn shown(app: &App, bot: &str, order: &str) -> (String, String) {
+        let card = app
+            .db
+            .messages_page(bot, None, 80, None)
+            .into_iter()
+            .filter_map(|m| m.card)
+            .find(|c| c["kind"] == "payCard" && c["orderId"] == order)
+            .unwrap();
+        let text = |key: &str| card[key].as_str().unwrap_or_default().to_string();
+        (text("status"), text("address"))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_one_time_address_never_becomes_the_default() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let home = with_address(&app);
+        let _ = app.db.set_meta(crate::vault::DEFAULT_ADDRESS, &home);
+        let default = || app.db.meta(crate::vault::DEFAULT_ADDRESS);
+        // A present to somewhere else: its address comes from a form.
+        let mut gift = body("g1");
+        gift["gift"] = json!({"recipient": "Oma"});
+        gift["addressEntry"] = json!("Oma");
+        let form = super::super::order::create(&app, &bot, &gift)
+            .await
+            .unwrap();
+        assert_eq!(form["status"], "address_missing");
+        app.fill_secure_form(form["messageId"].as_i64().unwrap(), &address("Omaweg 5"))
+            .unwrap();
+        assert_eq!(default().as_deref(), Some(home.as_str()), "form");
+        let gift = ordered(&app, &bot, &gift).await;
+        assert!(shown(&app, &bot, &gift).1.contains("Omaweg 5"));
+        // Another saved address, then a typed one in the pay card.
+        let oma = app.db.vault_entry_by_name("Oma").unwrap().id;
+        let picked = ordered(&app, &bot, &body("k1")).await;
+        change_address(&app, &picked, &json!({"addressEntry": oma})).unwrap();
+        assert_eq!(default().as_deref(), Some(home.as_str()), "picked");
+        let new = ordered(&app, &bot, &body("k2")).await;
+        change_address(&app, &new, &json!({"address": address("Neuweg 3")})).unwrap();
+        assert_eq!(default().as_deref(), Some(home.as_str()), "typed");
+        // The next purchase goes home again.
+        let next = ordered(&app, &bot, &body("k3")).await;
+        assert!(shown(&app, &bot, &next).1.contains("Weg 1, 80331"));
+        // Only the user's own word makes it the default.
+        let wish = json!({"address": address("Umzugsweg 9"), "makeDefault": true});
+        change_address(&app, &next, &wish).unwrap();
+        let entry = app.db.vault_entry(&default().unwrap()).unwrap();
+        assert_eq!(app.vault.values(&entry).unwrap()["street"], "Umzugsweg 9");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_address_of_a_first_present_is_not_taken_for_the_next_purchase() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let mut gift = body("g1");
+        gift["gift"] = json!({"recipient": "Oma"});
+        gift["addressEntry"] = json!("Oma");
+        let form = super::super::order::create(&app, &bot, &gift)
+            .await
+            .unwrap();
+        app.fill_secure_form(form["messageId"].as_i64().unwrap(), &address("Omaweg 5"))
+            .unwrap();
+        ordered(&app, &bot, &gift).await;
+        let own = super::super::order::create(&app, &bot, &body("k1")).await;
+        assert_eq!(own.unwrap_err().code, "order_invalid");
+        // The user's own first address is the default from then on.
+        let mut own = body("k1");
+        own["addressEntry"] = json!("Zuhause");
+        let form = super::super::order::create(&app, &bot, &own).await.unwrap();
+        assert_eq!(form["status"], "address_missing");
+        app.fill_secure_form(form["messageId"].as_i64().unwrap(), &address("Weg 1"))
+            .unwrap();
+        let next = ordered(&app, &bot, &body("k1")).await;
+        assert!(shown(&app, &bot, &next).1.contains("Weg 1"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_same_key_with_another_address_closes_the_old_pay_card() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let home = with_address(&app);
+        let _ = app.db.set_meta(crate::vault::DEFAULT_ADDRESS, &home);
+        app.vault
+            .save(&app.db, None, "Büro", "address", &address("Platz 2"))
+            .unwrap();
+        // A saved address, and one that nobody saved yet.
+        for (key, name) in [("k1", "Büro"), ("k2", "Garten")] {
+            let old = ordered(&app, &bot, &body(key)).await;
+            // The same request once more changes nothing, also when it names the same address.
+            let mut again = body(key);
+            again["addressEntry"] = json!("Zuhause");
+            assert_eq!(ordered(&app, &bot, &again).await, old);
+            again["addressEntry"] = json!(name);
+            let err = super::super::order::create(&app, &bot, &again)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "order_state");
+            assert!(err.error.contains("neuen idemKey"), "{}", err.error);
+            assert_eq!(app.db.order(&old).unwrap().status, "cancelled");
+            assert_eq!(shown(&app, &bot, &old).0, "replaced");
+            assert_eq!(
+                pay(&app, &old, &typed(1290)).await.unwrap_err().code,
+                "order_state"
+            );
+        }
+        // Once it is being paid nothing is closed, and nothing new is asked for.
+        let paying = ordered(&app, &bot, &body("k3")).await;
+        step(&app, &paying, "awaiting_approval", "approved");
+        let mut late = body("k3");
+        late["addressEntry"] = json!("Büro");
+        let err = super::super::order::create(&app, &bot, &late)
+            .await
+            .unwrap_err();
+        assert!(!err.error.contains("neuen idemKey"), "{}", err.error);
+        assert_eq!(app.db.order(&paying).unwrap().status, "approved");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_key_with_another_address_leaves_one_card_to_pay() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let home = with_address(&app);
+        let _ = app.db.set_meta(crate::vault::DEFAULT_ADDRESS, &home);
+        app.vault
+            .save(&app.db, None, "Büro", "address", &address("Platz 2"))
+            .unwrap();
+        let old = ordered(&app, &bot, &body("k1")).await;
+        let mut office = body("k2");
+        office["addressEntry"] = json!("Büro");
+        let new = ordered(&app, &bot, &office).await;
+        assert_eq!(app.db.order(&old).unwrap().status, "cancelled");
+        assert_eq!(shown(&app, &bot, &old).0, "replaced");
+        assert!(shown(&app, &bot, &new).1.contains("Platz 2"));
+        // Two presents of the same article to two people stay two.
+        for (key, who) in [("g1", "Oma"), ("g2", "Opa")] {
+            let mut gift = body(key);
+            gift["gift"] = json!({"recipient": who});
+            ordered(&app, &bot, &gift).await;
+        }
+        assert_eq!(app.db.orders_open(&bot).unwrap().len(), 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_address_edited_in_the_vault_closes_the_card_that_shows_the_old_one() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let home = with_address(&app);
+        let edit = |values: Value| {
+            crate::edit_secret(
+                axum::extract::State(app.clone()),
+                axum::extract::Path(home.clone()),
+                axum::Json(json!({"name": "Zuhause", "kind": "address", "values": values})),
+            )
+        };
+        let old = ordered(&app, &bot, &body("k1")).await;
+        let before = events(&app, &bot);
+        // A phone number is not on the card.
+        assert!(edit(json!({"phone": "030 1"})).await.is_ok());
+        assert_eq!(app.db.order(&old).unwrap().status, "awaiting_approval");
+        assert!(edit(address("Neuweg 3")).await.is_ok());
+        assert_eq!(app.db.order(&old).unwrap().status, "cancelled");
+        let (state, text) = shown(&app, &bot, &old);
+        assert_eq!(state, "readdress");
+        assert!(text.contains("Neuweg 3"), "{text}");
+        assert_eq!(events(&app, &bot), before + 1, "the Orbi checks out again");
+        let new = ordered(&app, &bot, &body("k2")).await;
+        assert!(shown(&app, &bot, &new).1.contains("Neuweg 3"));
     }
 }

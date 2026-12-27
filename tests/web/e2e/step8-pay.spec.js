@@ -122,7 +122,7 @@ test('pay card: the kept card is picked already and pays with its saved security
 });
 
 // Maintainer, 2026-12-11: "neue adresse funktioniert nirgends". It is typed right in the pay card now.
-test('pay card: a new address typed in the card closes the order and becomes the default @step8', async ({ page, request }) => {
+test('pay card: a new address typed in the card closes the order and is for this purchase alone @step8', async ({ page, request }) => {
   test.setTimeout(120000);
   await idle(request);
   const out = await runAsOrbi(request, [orbiCall('orders', orderBody(`pay-addr-${Date.now()}`)), 'echo END'].join('\n'));
@@ -139,8 +139,17 @@ test('pay card: a new address typed in the card closes the order and becomes the
   await card.locator('[data-pay="street"]').fill('Neuweg 3');
   await card.locator('[data-pay="zip"]').fill('10117');
   await card.locator('[data-pay="city"]').fill('Berlin-Mitte');
+  // Off: the address is for this purchase alone. Only the user's switch makes it the default.
+  const later = card.getByRole('switch', { name: 'Auch für spätere Käufe nehmen' });
+  await expect(later).toHaveAttribute('aria-checked', 'false');
+  await later.click();
+  await expect(later).toHaveAttribute('aria-checked', 'true');
   await shot(page, 'bezahlkarte-neue-adresse');
+  await later.press('Space');
+  await expect(later).toHaveAttribute('aria-checked', 'false');
+  const sent = page.waitForRequest(r => r.url().endsWith(`/orders/${order.id}/address`));
   await card.getByRole('button', { name: 'Adresse übernehmen' }).click();
+  expect((await sent).postDataJSON()).not.toHaveProperty('makeDefault');
   const closed = page.locator(`.chat-pay[data-message-id="${id}"]`);
   await expect(closed).toHaveAttribute('data-status', 'readdress');
   await expect(closed).toContainText('Neuweg 3');
