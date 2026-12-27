@@ -64,7 +64,7 @@ const BLINK = [2.9, 12.0, 15.8, 18.5], BLINK_DURATION = .17;
 // Waiting sways three times, 20 s apart, then stands still (SWAY = one sway there and back, in seconds).
 const SWAY = 3.4, SWAY_EVERY = 20, SWAY_ROUNDS = 3;
 const JOY = 2; // seconds from `done` to standing still again
-const HOP = 7; // height of the joyful hop, in the units of workTarget (about a tenth of the figure)
+const HOP = 14; // height of the joyful hop, in the units of workTarget (about a fifth of the figure)
 const WORK_DURATION = SEQUENCE.reduce((sum, step) => sum + step.d, 0);
 
 function workTarget(now) {
@@ -107,7 +107,7 @@ class Behavior extends O.Behavior {
     this.restUntil = 0;
   }
 
-  setState(state) { super.setState(state); this.restUntil = 0; }
+  setState(state) { super.setState(state); this.restUntil = 0; this.hold = 0; }
 
   still() {
     return { es: 1, flipX: 0, flipY: 0, happy: 0, ...super.still() };
@@ -137,7 +137,7 @@ class Behavior extends O.Behavior {
       this.sy = { v: p.ly, vel: 0 };
       this.st = { v: p.tilt, vel: 0 };
     }
-    const t = now - this.t0;
+    const t = now - this.t0 - (this.hold || 0);
     let lx = 0, ly = 0, tilt = 0, es = 1, x = 0, y = 0, sx = 1, sy = 1, k = 10;
     let springy = true, resp = .15, damp = .75, yawTarget = 0, happyTarget = 0, blinkTarget = 0, flipTarget = 0;
     let restAt = 0; // set once the animation has nothing more to do until then
@@ -156,10 +156,11 @@ class Behavior extends O.Behavior {
       // Done: a short crouch, one small hop with ^^ eyes and a soft landing, then it rests again.
       resp = .3; damp = .8;
       happyTarget = t > .12 && t < 1.45 ? 1 : 0;
-      if (t < .12) { sy = .9; sx = 1.06; }
+      if (t < 0) {} // held back while its row is still on the way (holdJoy)
+      else if (t < .12) { sy = .84; sx = 1.1; }
       else if (t < .54) { y = -HOP * Math.sin(((t - .12) / .42) * Math.PI); sy = 1.03; sx = .98; }
-      else if (t < .66) { sy = .94; sx = 1.04; }
-      ly = t < 1.45 ? -.15 : 0;
+      else if (t < .66) { sy = .9; sx = 1.07; }
+      ly = t >= 0 && t < 1.45 ? -.15 : 0;
       if (t > JOY) restAt = Infinity;
     }
     const ease = (v, target, rate) => v + (target - v) * (1 - Math.exp(-rate * dt));
@@ -316,7 +317,7 @@ function happyEye(box, max) {
 
 function draw(figure, pose) {
   figure.pose = pose;
-  const body = colorOf(figure), calm = figure.calm ?? 1, fast = figure.size <= 100;
+  const body = colorOf(figure), calm = (figure.calm ?? 1) * (1 - (pose.face || 0)), fast = figure.size <= 100;
   const es = Math.min(pose.es ?? 1, RICH.has(figure.state) ? esLimit(figure.shape) : 1);
   let geometry = eyeGeometry(figure.shape, fast, pose, calm, 1, es);
   if (RICH.has(figure.state) && !pose.flipX && pose.blink < .5) {
@@ -366,15 +367,21 @@ function morphHtml(figure) {
 
 // Idle life: every few seconds ONE resting figure in sight blinks or glances aside. Between two of these nothing
 // is drawn.
-const BLINK_TIME = .17, GLANCE_TIME = 1.3, life = { next: 0 };
+const BLINK_TIME = .17, BLINK_GAP = .12, GLANCE_TIME = 1.3, YES_TIME = BLINK_TIME, DROP_TIME = 1.1, SQUASH_TIME = .12, life = { next: 0, open: 0 };
+// `yes` and `drop` answer something the person just did: they also play while the figure works or the pointer is on it.
+const ANSWERS = new Set(['yes', 'drop']);
+const LENGTH = { blink: BLINK_TIME, double: 2 * BLINK_TIME + BLINK_GAP, glance: GLANCE_TIME, yes: YES_TIME, drop: DROP_TIME };
 const resting = figure => (figure.state === 'normal' || figure.state === 'blick' || figure.b.restUntil === Infinity) && !figure.follow && !figure.morph;
 
 /** Lets a resting figure blink or glance once, now or in `delay` seconds. Ends by itself; a new state or the
  *  pointer over it ends it at once; nothing happens with reduced motion. */
 export function liven(figure, kind = 'glance', delay = 0) {
-  if (!figure || reduced() || !resting(figure)) return;
+  if (!figure || reduced() || !ANSWERS.has(kind) && !resting(figure)) return;
   figure.act = { kind, delay, from: null, side: Math.random() < .5 ? -1 : 1 };
 }
+
+/** The joyful hop of a `done` figure starts `seconds` later: its row is still on the way up. */
+export function holdJoy(figure, seconds) { if (figure?.state === 'done') figure.b.hold = seconds; }
 
 function stopAct(figure) {
   if (!figure.act) return;
@@ -391,6 +398,13 @@ function pickOne(now) {
     const r = figure.el.getBoundingClientRect();
     return r.width && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
   });
+  // The open Orbi (its row and the chat head) is the one the person is with: it blinks more often, now and then twice.
+  const open = seen.filter(figure => figure.state === 'blick');
+  if (open.length && Math.random() < .4) {
+    const kind = ++life.open % 5 ? 'blink' : 'double';
+    open.forEach(figure => liven(figure, kind));
+    return;
+  }
   const figure = seen[Math.floor(Math.random() * seen.length)];
   if (figure) liven(figure, Math.random() < .7 ? 'blink' : 'glance');
 }
@@ -402,9 +416,18 @@ function perform(figure, pose, now) {
   act.from ??= now + act.delay;
   const t = now - act.from;
   if (t < 0) return pose;
-  const length = act.kind === 'blink' ? BLINK_TIME : GLANCE_TIME;
+  const length = LENGTH[act.kind];
   if (t >= length) { figure.act = null; return pose; }
-  if (t < BLINK_TIME) pose.blink = Math.max(pose.blink || 0, Math.sin((t / BLINK_TIME) * Math.PI));
+  if (act.kind === 'drop') {
+    // Set down: a short squash, and it looks at the person who put it there.
+    if (t < SQUASH_TIME) { const down = Math.sin((t / SQUASH_TIME) * Math.PI); pose.sy = (pose.sy ?? 1) * (1 - .08 * down); pose.sx = (pose.sx ?? 1) * (1 + .05 * down); }
+    const u = Math.min(1, t / .15, (length - t) / .3);
+    pose.face = u * u * (3 - 2 * u);
+    return pose;
+  }
+  const again = act.kind === 'double' ? t - BLINK_TIME - BLINK_GAP : -1;
+  const shut = t < BLINK_TIME ? t : again >= 0 && again < BLINK_TIME ? again : -1;
+  if (shut >= 0) pose.blink = Math.max(pose.blink || 0, Math.sin((shut / BLINK_TIME) * Math.PI));
   if (act.kind === 'glance') {
     // There, hold, back: a quarter of the time each way, eased at both ends.
     const u = t / length, away = Math.min(1, Math.min(u, 1 - u) / .25), way = away * away * (3 - 2 * away);
@@ -432,7 +455,7 @@ O.subscribe(now => {
     }
     if (figure.host) figure.follow = overHost(figure.host);
     const calm = figure.calm ?? 1;
-    if (figure.follow) stopAct(figure);
+    if (figure.follow && !ANSWERS.has(figure.act?.kind)) stopAct(figure);
     const rested = figure.pose && off(figure.pose) < .005;
     // An idle figure is skipped only once the gaze is back in its rest look (after the pointer left or a status animation ended).
     if ((figure.state === 'normal' || figure.state === 'blick') && !figure.act && !figure.follow && !figure.morph && calm > .995 && rested) continue;

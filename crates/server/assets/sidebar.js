@@ -6,7 +6,7 @@ import { $, closePops, confirmDialog, esc, measure, modal, flyTo, ghost, avatar,
 import { svg } from './core/icons.js';
 import { serverText, t } from './core/i18n.js';
 import { plainPreview } from './core/markdown.js';
-import { mountAll, setState } from './core/orbi.js';
+import { mountAll, setState, holdJoy, liven } from './core/orbi.js';
 import { groupFigure, lookOf, openEditor, openGroupEditor, orbOf, showContextMenu } from './orbis.js';
 import { openContextMenu } from './core/context-menu.js';
 import { appUpdates, isLooking, onAppUpdates, openUpdate, startAppUpdates, updateLabel } from './core/app-update.js';
@@ -518,6 +518,13 @@ function render() {
   if (noFlip) noFlip = false;
   else if (landing || order !== flownOrder) flyTo(side, before, false, { skip: new Set(arriving), spring: landing?.id });
   flownOrder = order;
+  // An Orbi whose row moves up with its answer hops once it has mostly arrived.
+  for (const row of side.querySelectorAll('[data-flip]')) {
+    const from = before.get(row.dataset.flip), figure = from && row.querySelector('.orbi')?._orbi;
+    if (figure?.state === 'done' && row.getAnimations().length) holdJoy(figure, ms(200) / 1000);
+  }
+  // Set down: its figures answer once the flight is over.
+  if (landing) side.querySelectorAll(`[data-flip="${CSS.escape(landing.id)}"] .orbi`).forEach(o => liven(o._orbi, 'drop', ms(280) / 1000));
   // What was thrown stays a solid card until it has landed: it crosses other rows.
   const thrown = landing && side.querySelector(`[data-flip="${CSS.escape(landing.id)}"]`);
   const flying = thrown?.getAnimations();

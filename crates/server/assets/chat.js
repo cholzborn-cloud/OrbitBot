@@ -4,7 +4,7 @@ import { brandLogo, svg } from './core/icons.js';
 import { batchCardHtml, batchEvent, createBatchState, syncBatchCard } from './core/batch-card.js';
 import { approvalCardHtml, clickAction, createState, focusQuestion, isConfirmation, keyAction, normalizeQuestions, optionOf, reduce, syncCard } from './core/approval-card.js';
 import { detectLanguage, lang, serverText, speak, t } from './core/i18n.js';
-import { mountAll, orb, O, setState } from './core/orbi.js';
+import { mountAll, orb, O, setState, liven } from './core/orbi.js';
 import { HARNESS_LABELS, approvalMode, approvalModeItems, canAlwaysAllow, groupModels } from './core/models.js';
 import { loadAuth, openLogin } from './login.js';
 import { dictationSource, refreshMacDictation, macDictationProblem, transcribeOnMac } from './core/dictation.js';
@@ -146,6 +146,15 @@ const collapsing = new Map();
 const SETTLE_MS = 500; // how long a card that was just decided counts as settling (its height, its tick)
 const CARDS = ':is(.chat-card, .approval-card)[data-message-id]';
 /** What a card waits for: the user ('open'), something on its way ('busy': sending, paying) or nothing any more ('done'). */
+/** A still copy of what a card says, to fade out when the card changes. Not of one with typed values. */
+function contentGhost(card) {
+  const content = card.matches('.approval-card') && !card.querySelector('input, textarea, select') && card.querySelector(':scope > .approval-card__content');
+  if (!content) return null;
+  const copy = ghost(content, card);
+  for (const el of [copy, ...copy.querySelectorAll('*')]) for (const name of ['id', 'data-approval', 'data-focus-key']) el.removeAttribute(name);
+  copy.classList.add('card-ghost');
+  return copy;
+}
 const stateOf = card => { const result = card.querySelector('.chat-result'); return !result ? (card.matches('.batch-card[data-done]') ? 'done' : 'open') : result.hasAttribute('data-busy') ? 'busy' : 'done'; };
 const messages = new Map(), loaded = new Set(), hasMore = new Map(), drafts = loadDrafts(), replies = new Map(), attachments = new Map();
 /** The unsent text of chat `key`; it is kept in this browser too, so a reload does not lose it. An empty text removes it. */
@@ -822,6 +831,7 @@ function renderHeader() {
     $('#chatAvatarNew').dataset.look = `${cur.key}|${look}`;
     $('#chatAvatarNew').innerHTML = avatar(cur.chat, cur.type, 28);
     mountAll(pill);
+    if (cur.type === 'bot') liven($('#chatAvatarNew .orbi')?._orbi, 'glance', .2); // the Orbi of the chat just opened looks up once
   }
   if (cur.type === 'bot') { view.dataset.color = colorOf(cur.chat); view.removeAttribute('data-group'); }
   else { view.removeAttribute('data-color'); view.dataset.group = ''; }
@@ -2119,7 +2129,7 @@ function render(options = {}) {
   const menuSpot = feedMenuSpot(column); // a menu open on a button in the feed (see keepFeedMenu)
   // A card that was just answered, allowed, sent or saved shrinks to its short form smoothly, and its tick pops.
   const openCards = new Map();
-  if (same) for (const el of column.querySelectorAll(CARDS)) { const state = stateOf(el); if (state !== 'done') openCards.set(el.dataset.messageId, { state, height: el.offsetHeight }); }
+  if (same) for (const el of column.querySelectorAll(CARDS)) { const state = stateOf(el); if (state !== 'done') openCards.set(el.dataset.messageId, { state, height: el.offsetHeight, content: reducedMotion() ? null : contentGhost(el) }); }
   const leaving = same && loaded.has(cur.key) && !reducedMotion() ? [...column.querySelectorAll('.chat-live[data-live]')].filter(el => !(el.dataset.bots?.split(' ') || [el.dataset.live]).some(id => answered.has(id))).map(el => ({ id: el.dataset.live, ghost: ghostOf(ghost(el, column)) })) : []; // not where the answer now stands // the live line fades out instead of vanishing
   liveSwap = leaving.length > 0;
   if (!same) closeMessageMenu(); // in the same chat the menu of a message stays through a redraw, see below
@@ -2164,24 +2174,34 @@ function render(options = {}) {
   seen.set(cur.key, stick);
   const placeMenu = keepFeedMenu(column, menuSpot, same);
   restore(column, kept, find);
+  let allowed = false; // a yes came back from the server: the Orbi in the head answers it
   if (!reducedMotion()) find(CARDS).forEach(el => {
     const id = el.dataset.messageId, before = openCards.get(id), state = stateOf(el);
     if (state === 'open') return;
-    if (before && before.state !== state) collapsing.set(id, { what: before.height, at: Date.now() });
+    const changed = before && before.state !== state;
+    if (changed) collapsing.set(id, { what: before.height, at: Date.now() });
+    if (changed && state === 'done' && el.matches('.approval-card') && el.querySelector('.chat-result:not(.off) svg')) allowed = true;
     const c = collapsing.get(id), now = el.offsetHeight;
     if (!c) return;
     el.classList.add('is-settling');
     el.style.setProperty('--age', `${Date.now() - c.at}ms`);
-    if (c.what < now + 4 || Date.now() - c.at >= ms(280)) return;
+    if (changed && before.content) { // what was asked fades out over what stands there now, never an empty card
+      el.style.position = 'relative';
+      el.append(before.content);
+      const gone = before.content.animate({ opacity: [1, 0] }, { duration: ms(100), easing: curve('orbit-ease'), fill: 'forwards' });
+      gone.finished.then(() => before.content.remove(), () => before.content.remove());
+    }
+    if (c.what < now + 4 || Date.now() - c.at >= ms(220)) return;
     const delay = -(Date.now() - c.at); // a re-render mid-collapse continues it
     el.style.overflow = 'hidden';
-    const move = el.animate({ height: [`${c.what}px`, `${now}px`] }, { duration: ms(280), delay, easing: curve('orbit-ease-out') });
-    el.querySelector('.approval-card__content')?.animate({ opacity: [0, 1] }, { duration: ms(220), delay, easing: curve('orbit-ease-out') });
+    const move = el.animate({ height: [`${c.what}px`, `${now}px`] }, { duration: ms(220), delay, easing: curve('orbit-ease-out') });
+    el.querySelector(':scope > .approval-card__content:not(.card-ghost)')?.animate({ opacity: [0, 1] }, { duration: ms(220), delay, easing: curve('orbit-ease-out') });
     move.finished.then(() => { el.style.overflow = ''; }, () => { el.style.overflow = ''; });
   });
   for (const [id, c] of collapsing) if (Date.now() - c.at >= ms(SETTLE_MS)) collapsing.delete(id);
   for (const { id, ghost } of leaving) if (!column.querySelector(`.chat-live[data-live="${CSS.escape(id)}"]`)) ghostFadeOut(ghost, column); // "wartet" -> "works" swaps in place, no ghost
   mountAll(column); renderHeader(); renderComposer();
+  if (allowed) liven($('#chatAvatarNew .orbi')?._orbi, 'yes', .2); // as the tick comes up
   // After every swap of old elements back into the feed (players, thumbnails) and after renderComposer, so the
   // message box it may fall back to is on or off as this render left it.
   placeFocus(column, kept.spot);

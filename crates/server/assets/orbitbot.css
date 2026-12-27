@@ -778,8 +778,8 @@ html[data-motion="reduce"] .loading-bar.indeterminate i { animation: none !impor
 /* The hand-over to the restart: the pill turns blue and stays so. */
 .up-blue { transition: opacity var(--orbit-dur-slow) var(--orbit-ease-out); }
 .update-pill[data-state="install"] .up-blue { opacity: 1; }
-.update-pill .up-text, .update-pill .up-text small { transition: color var(--orbit-dur-slow) var(--orbit-ease); }
-.update-pill[data-state="install"] :is(.up-text, .up-text small) { color: var(--white); }
+.update-pill .up-content .up-text, .update-pill .up-content .up-text small { transition: color var(--orbit-dur-slow) var(--orbit-ease); }
+.update-pill[data-state="install"] .up-content :is(.up-text, .up-text small) { color: var(--white); }
 .up-content > :not(.up-fill, .up-blue) { position: relative; }
 .up-fig { display: grid; place-items: center; flex: none; width: 40px; height: 40px; }
 .up-text { display: flex; flex-direction: column; flex: 1; min-width: 0; font: var(--t-text-betont); line-height: 1.3; overflow-wrap: anywhere; }

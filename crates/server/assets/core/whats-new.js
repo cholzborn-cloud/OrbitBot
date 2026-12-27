@@ -50,6 +50,7 @@ function play(picture) {
   come(all('.wn-wave i'), { scale: '1 .3' }, { scale: '1 1' }, 280, 20);
   come(all('.wn-pic-apps li'), { opacity: 0, scale: .94 }, { opacity: 1, scale: 1 }, 220, 40);
   come(all('.wn-pic-say > p'), { opacity: 0, scale: .95 }, { opacity: 1, scale: 1 }, 220, 0);
+  come(all('.wn-pic-icon'), { opacity: 0, scale: .9 }, { opacity: 1, scale: 1 }, 280, 0);
   const speaker = picture.querySelector('.wn-pic-say > .orbi')?._orbi;
   if (speaker) liven(speaker, 'glance', .2);
 }
