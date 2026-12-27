@@ -2978,8 +2978,10 @@ impl App {
         // Last, so that on a contradiction the user's own words win.
         system.push_str(&prompt::own_instructions(&user, &self.own_instructions()));
         let job = bot.job.as_deref().unwrap_or("noch nicht festgelegt");
+        // In the part, not only in the prompt: a kept session hears of a new main Orbi or job.
+        let duty = prompt::duty(&user, &botctl, bot, &team, group.is_some());
         let you = format!(
-            "- Name: {}\n- Job: {job}\n- Haupt-Orbi: {}\n- Deine Gruppen: {}",
+            "- Name: {}\n- Job: {job}\n- Haupt-Orbi: {}\n- Deine Gruppen: {}{duty}",
             bot.name,
             if bot.primary { "ja" } else { "nein" },
             if names.is_empty() {
@@ -3440,7 +3442,12 @@ impl App {
                 );
             }
             let team: Vec<String> = self.db.bots().into_iter().map(|b| b.name).collect();
-            if let Some(line) = prompt::team_line(&msg.text, &bot.name, &team) {
+            let said = if msg.card_answer {
+                prompt::answers_only(&msg.text)
+            } else {
+                msg.text.clone()
+            };
+            if let Some(line) = prompt::team_line(&said, &bot.name, &team) {
                 prompt = prompt::with_line(&prompt, &line);
             }
         }
@@ -10000,6 +10007,53 @@ mod tests {
         });
         app.lift_limit(&bot.id, i64::MAX);
         assert!(app.db.messages_with_offer(&bot.id).is_empty());
+    }
+
+    #[tokio::test]
+    async fn duties_and_the_team_list_follow_creating_renaming_and_deleting() {
+        let app = test_app();
+        let main = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let team_of = |app: &Arc<App>| {
+            let (system, parts) = app.system_prompt(&app.db.bot(&main.id).unwrap(), None, None);
+            let you = parts
+                .iter()
+                .find(|(name, _)| *name == "you")
+                .unwrap()
+                .1
+                .clone();
+            let team = parts
+                .iter()
+                .find(|(name, _)| *name == "team")
+                .unwrap()
+                .1
+                .clone();
+            assert_eq!(
+                system.contains("Zuständigkeit: "),
+                you.contains("Zuständigkeit: ")
+            );
+            (you, team)
+        };
+        assert!(!team_of(&app).0.contains("Zuständigkeit"));
+        let code = app
+            .db
+            .create_bot("Coding", Some("Programmieren"), "claude", None, None, false);
+        let (you, team) = team_of(&app);
+        assert!(
+            you.contains("Du koordinierst") && team.contains("Coding"),
+            "{you} {team}"
+        );
+        app.db
+            .conn()
+            .execute("UPDATE bots SET name = 'Ada' WHERE id = ?1", [&code.id])
+            .unwrap();
+        let team = team_of(&app).1;
+        assert!(team.contains("Ada") && !team.contains("Coding"), "{team}");
+        app.db.delete_bot(&code.id).unwrap();
+        let (you, team) = team_of(&app);
+        assert!(
+            !you.contains("Zuständigkeit") && !team.contains("Ada"),
+            "{you} {team}"
+        );
     }
 
     #[tokio::test]
