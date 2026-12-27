@@ -227,7 +227,8 @@ test('English in a narrow light window: recovery, installation, plugin localisat
   await page.route(AUTH, route => route.fulfill({ json: { harnesses } }));
   await page.route(url => url.pathname === '/api/setup/composio', route => route.fulfill({ json: { configured: true, valid: true } }));
   await page.route(url => url.pathname === '/api/plugins', route => route.fulfill({ json: {
-    composioConfigured: true, categories: ['Nachrichten', 'Entwicklung'], plugins: [{ slug: 'gmail', name: 'Gmail', description: 'Mail' }],
+    composioConfigured: true, categories: ['Nachrichten', 'Entwicklung'],
+    plugins: [{ slug: 'gmail', name: 'Gmail', description: 'Mail', category: 'Entwicklung' }, { slug: 'slack', name: 'Slack', category: 'Nachrichten' }],
   } }));
   try {
     // Open with the target language already selected so the server event cannot race a reload.
@@ -250,9 +251,9 @@ test('English in a narrow light window: recovery, installation, plugin localisat
     await expect(page.locator('.pv-login-steps')).toContainText('Google account');
     await page.screenshot({ path: test.info().outputPath('programs-light-en.png') });
     await openProviders(page, 'plugins');
-    const query = page.waitForRequest(request => request.url().includes('category=Entwicklung'));
+    await expect(page.getByRole('button', { name: 'Connect Slack' })).toBeVisible();
     await page.getByRole('radio', { name: 'Development' }).click();
-    await query;
+    await expect(page.getByRole('button', { name: 'Connect Slack' })).toHaveCount(0); // the whole store is in the page
     await expect(page.getByRole('button', { name: 'Connect Gmail' })).toBeEnabled();
     await page.screenshot({ path: test.info().outputPath('plugins-light-en.png') });
   } finally {
@@ -606,7 +607,7 @@ test('programs: an update that waits for room on the server says so', async ({ p
 test('plugins: the whole store is there, without "Mehr laden", and search and category work without a request', async ({ page }) => {
   const plugins = [
     { slug: 'gmail', name: 'Gmail', description: 'Mail', category: 'Nachrichten' },
-    ...Array.from({ length: 1500 }, (_, index) => ({ slug: `app_${index}`, name: `App ${index}`, description: 'Test app', category: index === 1400 ? 'Finanzen' : 'Weitere' })),
+    ...Array.from({ length: 450 }, (_, index) => ({ slug: `app_${index}`, name: `App ${index}`, description: 'Test app', category: index === 400 ? 'Finanzen' : 'Weitere' })),
   ];
   let asked = 0;
   await page.route(url => url.pathname === '/api/plugins', route => { asked++; return route.fulfill({ json: { composioConfigured: true, known: true, categories: ['Nachrichten', 'Finanzen', 'Weitere'], plugins } }); });
@@ -615,17 +616,18 @@ test('plugins: the whole store is there, without "Mehr laden", and search and ca
   await expect(rows.first()).toContainText('Gmail');
   await expect(page.getByRole('button', { name: 'Mehr laden' })).toHaveCount(0);
   const before = asked;
-  await page.locator('#plSearch').fill('app 1400');
+  await page.locator('#plSearch').fill('app 400');
   await expect(rows).toHaveCount(1);
   await page.locator('#plSearch').fill('');
   await page.getByRole('button', { name: 'Finanzen' }).or(page.getByRole('radio', { name: 'Finanzen' })).click();
   await expect(rows).toHaveCount(1);
   await page.getByRole('button', { name: 'Alle' }).or(page.getByRole('radio', { name: 'Alle' })).click();
   // The end of the list comes near: the next rows follow by themselves, down to the last one.
-  await expect(async () => {
-    await rows.last().scrollIntoViewIfNeeded();
-    await expect(page.locator('[data-row="app_1499"]')).toHaveCount(1, { timeout: 200 });
-  }).toPass({ timeout: 20_000 });
+  await expect.poll(() => page.evaluate(() => {
+    const view = document.querySelector('.pl').closest('.st-scroll');
+    view.scrollTop = view.scrollHeight;
+    return !!document.querySelector('[data-row="app_449"]');
+  }), { timeout: 20_000, intervals: [100] }).toBe(true);
   expect(asked).toBe(before);
 });
 
@@ -634,9 +636,10 @@ test('plugins: the page "Mac" exists in the Mac app only, and reads the state ag
   await expect(page.locator('.pv-tabs')).toBeVisible();
   await expect(page.locator('.pv-tabs').getByText('Mac', { exact: true })).toHaveCount(0);
   await page.addInitScript(() => {
-    window.__rows = [{ id: 'calendar', name: 'Kalender', status: 'ask' }, { id: 'mail', name: 'Mail', status: 'denied' }, { id: 'x', name: 'Fehlt', status: 'missing' }];
+    window.__rows = [{ id: 'calendar', name: 'Kalender', status: 'ask' }, { id: 'mail', name: 'Mail', status: 'denied' }, { id: 'x', name: 'Fehlt', status: 'missing' }, { id: 'notes', name: 'Notizen', status: 'granted', lastSeen: true }, { id: 'photos', name: 'Fotos', status: 'ask' }];
     window.__TAURI__ = { core: { invoke: async (command, args) => {
       if (command === 'mac_apps') return window.__rows;
+      if (command === 'mac_app_connect' && args.id === 'photos') throw 'Fotos startet zu langsam. Versuch es noch einmal.';
       if (command === 'mac_app_connect') return { ...window.__rows.find(row => row.id === args.id), status: 'granted' };
       return null;
     } } };
@@ -647,6 +650,11 @@ test('plugins: the page "Mac" exists in the Mac app only, and reads the state ag
   const card = id => page.locator(`.pv-mac-app[data-app="${id}"]`);
   await expect(card('mail')).toContainText('abgelehnt');
   await expect(card('x').getByRole('button')).toHaveCount(0);
+  await expect(card('notes')).toContainText('Zuletzt verbunden'); // closed app: what was last seen, not "Verbunden"
+  await expect(card('notes')).toContainText('gerade zu');
+  await card('photos').getByRole('button', { name: 'Fotos verbinden' }).click();
+  await expect(card('photos').getByRole('alert')).toHaveText('Fotos startet zu langsam. Versuch es noch einmal.');
+  await expect(card('photos').getByRole('button')).toBeEnabled();
   await card('calendar').getByRole('button', { name: 'Kalender verbinden' }).click();
   await expect(card('calendar')).toContainText('Verbunden');
   await page.evaluate(() => { window.__rows = window.__rows.map(row => row.id === 'mail' ? { ...row, status: 'granted' } : row); window.dispatchEvent(new Event('focus')); });

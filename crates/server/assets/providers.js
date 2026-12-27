@@ -595,14 +595,17 @@ function mountMacApps(container) {
   root.innerHTML = `<p class="st-load" role="status">${loadingRing()}${t('Wird geladen …', 'Loading …')}</p>`;
   container.append(root);
   let rows = null, seq = 0, busy = '', error = '';
+  const failed = {}; // id -> why "Verbinden" did not work, shown on its card
 
   const card = app => {
     const icon = /^data:image\//.test(app.icon || '') ? `<img src="${esc(app.icon)}" alt="">` : `<span class="pv-mac-blank" aria-hidden="true">${esc((app.name || '?').charAt(0))}</span>`;
     const status = MAC_TEXT[app.status] ? app.status : 'ask';
+    // `lastSeen`: the app is closed, so this is what was last seen, not what holds for sure.
+    const note = !app.lastSeen ? MAC_TEXT[status] : status === 'granted' ? t('Die App ist gerade zu.', 'The app is closed just now.') : `${t('Die App ist gerade zu.', 'The app is closed just now.')} ${MAC_TEXT[status]}`;
     let control = '';
-    if (status === 'granted') control = `<span class="pv-mac-done">${svg('check', 14)}${t('Verbunden', 'Connected')}</span>`;
+    if (status === 'granted') control = app.lastSeen ? `<span class="pv-mac-done pv-mac-last">${t('Zuletzt verbunden', 'Connected last time')}</span>` : `<span class="pv-mac-done">${svg('check', 14)}${t('Verbunden', 'Connected')}</span>`;
     else if (status !== 'missing') control = `<button type="button" class="btn small" data-mac="${esc(app.id)}" aria-label="${esc(t(`${app.name} verbinden`, `Connect ${app.name}`))}" ${busy === app.id ? 'disabled aria-busy="true"' : ''}>${busy === app.id ? loadingRing(14) : status === 'denied' ? t('Erneut erlauben', 'Allow again') : t('Verbinden', 'Connect')}</button>`;
-    return `<li class="pv-mac-app" data-app="${esc(app.id)}" data-status="${status}">${icon}<b title="${esc(app.name)}">${esc(app.name)}</b><small>${MAC_TEXT[status]}</small>${control}</li>`;
+    return `<li class="pv-mac-app" data-app="${esc(app.id)}" data-status="${status}">${icon}<b title="${esc(app.name)}">${esc(app.name)}</b><small>${note}</small>${failed[app.id] ? `<small class="pv-error" role="alert">${esc(failed[app.id])}</small>` : ''}${control}</li>`;
   };
   function render() {
     const focused = document.activeElement?.closest?.('[data-mac]')?.dataset.mac;
@@ -626,13 +629,14 @@ function mountMacApps(container) {
   root.addEventListener('click', async event => {
     const id = event.target.closest('[data-mac]')?.dataset.mac;
     if (!id || busy) return;
-    busy = id; error = ''; render();
+    busy = id; error = ''; delete failed[id]; render();
     try {
       const row = await nativeInvoke('mac_app_connect', { id });
       seq++; // a read started before this answer is older
       rows = rows.map(app => app.id === id ? row : app);
     } catch (failure) {
-      error = germanError(failure);
+      // The Mac app answers with a sentence in the user's language.
+      failed[id] = typeof failure === 'string' && failure ? failure : germanError(failure);
     }
     busy = ''; render();
   });
