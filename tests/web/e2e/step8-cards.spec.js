@@ -72,7 +72,7 @@ test('every card type from any source, and every button does something @step8', 
   for (const type of Object.keys(CARDS)) {
     const host = page.locator(`.blk--${type}`).last();
     await expect(host, type).toBeVisible();
-    await expect(host, type).not.toContainText('Karte nicht darstellbar');
+    await expect(host, type).not.toContainText('Diese Karte lässt sich nicht anzeigen');
     for (const link of await host.locator('a').all()) {
       expect(await link.getAttribute('href'), type).toMatch(/^https:\/\//);
       expect(await link.getAttribute('target'), type).toBe('_blank');

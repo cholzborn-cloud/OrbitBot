@@ -87,7 +87,7 @@ test('when the app refuses, the page says why and the button stays', async ({ pa
   await page.getByRole('alertdialog', { name: 'Update bereit' }).getByRole('button', { name: 'Aktualisieren' }).click();
   const failed = page.getByRole('alertdialog', { name: 'Das Update hat nicht geklappt' });
   await expect(failed).toContainText('weil sich dein Server von hier nicht aktualisieren lässt');
-  await expect(failed.getByRole('button', { name: 'Erneut' })).toBeVisible();
+  await expect(failed.getByRole('button', { name: 'Erneut versuchen' })).toBeVisible();
   await failed.getByRole('button', { name: 'Schließen' }).click();
   await expect(failed).toBeHidden();
   await expect(page.locator('#sbUpdate')).toBeVisible();
@@ -176,7 +176,7 @@ test('a download that fails after the pill was closed keeps the button, and "Ern
   const failed = page.getByRole('alertdialog', { name: 'Das Update hat nicht geklappt' });
   await expect(failed).toContainText('Das Laden ist abgebrochen.');
   await page.evaluate(() => { window.hold = true; });
-  await failed.getByRole('button', { name: 'Erneut' }).click();
+  await failed.getByRole('button', { name: 'Erneut versuchen' }).click();
   await expect(page.getByRole('alertdialog', { name: 'Suche …' })).toBeVisible();
   await page.evaluate(() => { window.update = { state: 'downloading', version: '0.5.99', percent: 10 }; });
   await expect(page.getByRole('alertdialog', { name: 'Neue Version wird geladen' })).toContainText('10 %');
