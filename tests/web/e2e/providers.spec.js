@@ -619,9 +619,10 @@ test('plugins: the whole store is there, without "Mehr laden", and search and ca
   await page.locator('#plSearch').fill('app 400');
   await expect(rows).toHaveCount(1);
   await page.locator('#plSearch').fill('');
-  await page.getByRole('button', { name: 'Finanzen' }).or(page.getByRole('radio', { name: 'Finanzen' })).click();
+  // Exact: a sidebar row that says "Alles klar" is a button named like that too.
+  await page.getByRole('radio', { name: 'Finanzen', exact: true }).click();
   await expect(rows).toHaveCount(1);
-  await page.getByRole('button', { name: 'Alle' }).or(page.getByRole('radio', { name: 'Alle' })).click();
+  await page.getByRole('radio', { name: 'Alle', exact: true }).click();
   // The end of the list comes near: the next rows follow by themselves, down to the last one.
   await expect.poll(() => page.evaluate(() => {
     const view = document.querySelector('.pl').closest('.st-scroll');

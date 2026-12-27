@@ -26,7 +26,7 @@ async function start(page, update, { theme = 'light', mini = false, install = ''
       if (command.startsWith('app_update') && !window.update) throw new Error(`Command ${command} not found`);
       if (command === 'app_update_status') return window.update;
       // Like the app, a check stays open while it downloads (`window.hold`, ended with `window.finish()`).
-      if (command === 'app_update_check') { await new Promise(done => { if (window.hold) window.finish = done; else setTimeout(done, 300); }); return window.update; }
+      if (command === 'app_update_check') { await new Promise(done => { if (window.hold) window.finish = done; else setTimeout(done, 300); }); if (window.found) window.update = window.found; return window.update; }
       if (command === 'app_update_auto') { window.auto = args.enabled; return { enabled: args.enabled }; }
       if (command === 'app_update_install' && error) throw error;
       return null;
@@ -123,14 +123,18 @@ test('the settings look by hand and switch the look by itself off', async ({ pag
   await expect(page.locator('#sbUpdate')).toBeHidden();
   await page.evaluate(() => dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'general', anchor: 'app' } })));
   const row = page.locator('.st-update');
+  await page.evaluate(() => { window.hold = true; }); // the look stays open until it was seen
   await row.getByRole('button', { name: 'Nach Updates suchen' }).click();
   await expect(row).toContainText('Suche nach Updates');
+  await page.waitForFunction(() => window.finish);
+  await page.evaluate(() => { window.hold = false; window.finish(); });
   await expect(row).toContainText('OrbitBot ist auf dem neuesten Stand.');
   await page.getByRole('switch', { name: 'Updates automatisch laden' }).click({ force: true });
   await expect.poll(() => page.evaluate(() => window.auto)).toBe(false);
   await motionDone(page);
   await shot(page, 'update-einstellungen');
-  await page.evaluate(status => { window.update = status; }, ready);
+  // Only the next look finds it: the page's own status read a second after the first look must not change the button first.
+  await page.evaluate(status => { window.found = status; }, ready);
   await row.getByRole('button', { name: 'Nach Updates suchen' }).click();
   await row.getByRole('button', { name: 'Aktualisieren' }).click();
   await expect(page.getByRole('alertdialog', { name: 'Update bereit' })).toBeVisible();

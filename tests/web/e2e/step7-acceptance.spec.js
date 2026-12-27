@@ -420,7 +420,7 @@ test('12 tisch: the table block, Tisch anfragen sends the request, then the line
   await runAsOrbi(request, [orbiCall('show', { card: table, text: 'Ich habe 19:00 Uhr für zwei Personen vorbereitet.' }), orbiCall('question', { title: 'Soll es drinnen oder draußen sein?', options: ['Drinnen', 'Draußen'] }), 'echo END'].join('\n'));
   await openChat(page);
   await expect(lastBlock(page, 'table')).toContainText('Taberna Sal Grosso');
-  await expect(page.getByText('Soll es drinnen oder draußen sein?')).toBeVisible(); // the last message of the run is drawn: the chat has stopped redrawing
+  await expect(page.locator('#chatColumn').getByText('Soll es drinnen oder draußen sein?')).toBeVisible(); // the last message of the run is drawn: the chat has stopped redrawing
   await both(page, 'accept-tisch');
   await lastBlock(page, 'table').locator('.blk-note__in').fill('Fensterplatz');
   await lastBlock(page, 'table').getByRole('button', { name: 'Tisch anfragen' }).click();

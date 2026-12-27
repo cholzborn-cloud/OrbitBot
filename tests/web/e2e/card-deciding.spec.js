@@ -121,6 +121,7 @@ test('reduced motion: a decided card and a flipped switch are there at once', as
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const { bot, message, send, box } = await open(page, request, 'Ruhka', { ...base, approvalId: 505 });
   const running = () => page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running' && a.effect.getComputedTiming().duration > 1 && a.effect.getComputedTiming().iterations !== Infinity).length);
+  const { notifications, sound } = await (await request.get('/api/settings')).json(); // the flipped switch changes these
   try {
     await page.route('**/api/approvals/*', route => route.fulfill({ json: {} }));
     await box.locator('[data-approval="allow"]').click();
@@ -129,10 +130,16 @@ test('reduced motion: a decided card and a flipped switch are there at once', as
     await expect(box.locator('.chat-result')).toBeVisible();
     expect(await running()).toBe(0);
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: {}, cancelable: true })));
-    const flip = page.locator('.switch:visible').first();
+    // Named: the first switch of the page is "Weniger Bewegung", which would stay on for every later spec.
+    const flip = page.locator('.switch:has(input[data-toggle="notify"])');
     await expect(flip).toBeVisible();
     await page.waitForTimeout(500);
+    const saved = page.waitForResponse(response => response.url().endsWith('/api/settings') && response.request().method() !== 'GET');
     await flip.click();
     expect(await running()).toBe(0);
-  } finally { await request.delete(`/api/bots/${bot.id}`); }
+    await saved;
+  } finally {
+    await request.put('/api/settings', { data: { notifications, sound } });
+    await request.delete(`/api/bots/${bot.id}`);
+  }
 });
