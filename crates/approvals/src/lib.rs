@@ -34,6 +34,8 @@ mod tests_leaving;
 #[cfg(test)]
 mod tests_logins;
 #[cfg(test)]
+mod tests_sends;
+#[cfg(test)]
 mod tests_spelling;
 #[cfg(test)]
 mod tests_step7;
@@ -61,11 +63,14 @@ pub use macrun::{
     mac_write_check,
 };
 pub use own::{MacFolders, reaches_orbitbot, tool_reaches_orbitbot, ui_reaches_orbitbot};
-pub use private::sends_to;
 pub use private::{
     Carried, Packed, Source, carried_files, classify_mac_pull, classify_mac_ui_private,
     holds_logins, is_archive, mac_ui_apps_of, mac_ui_targets, sends_logins, sent_archives,
     sent_folders, with_login_files, with_logins, with_unread_archive,
+};
+pub use private::{
+    goes_online, is_private_load, loads_with, private_load, private_script, reads_private,
+    sends_to, written_scripts,
 };
 pub use scripts::{
     Inner, MOST_SCRIPT, NO_SCRIPT, ScriptStart, inline_script, inner_commands, runs_after_others,

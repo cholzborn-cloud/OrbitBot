@@ -3190,6 +3190,7 @@ impl App {
         // Delegated work runs in its own harness session, so it never grows the context of the
         // Orbi's own task; `bot.session_id` is the session of this turn.
         let peer = serving.is_some();
+        let mut new_task = false;
         if peer {
             // One session per task: work for one chat must not colour the work for another. Saved,
             // so a restart goes on in the same session.
@@ -3199,6 +3200,7 @@ impl App {
                 .to_string();
             let key = format!("peer_root:{}", bot.id);
             let same = self.db.meta(&key).as_deref() == Some(root.as_str());
+            new_task = !same;
             if !same {
                 self.db
                     .set_meta(&key, &root)
@@ -3247,6 +3249,8 @@ impl App {
                 }
             }
         }
+        // What was read while working for another Orbi ends with that task.
+        self.context_begins(&bot.id, peer, new_task);
         // Start with the newest login of the program, in case another Orbi renewed it.
         {
             let (app, harness) = (self.clone(), bot.harness.clone());

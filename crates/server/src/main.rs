@@ -9402,6 +9402,14 @@ async fn check_tool(
         &step,
         false,
     );
+    // A file written with a tool may be a script a later command starts.
+    if let Some(path) = v["tool_input"]["file_path"].as_str()
+        && let Some(text) = v["tool_input"]["content"]
+            .as_str()
+            .or_else(|| v["tool_input"]["new_string"].as_str())
+    {
+        app.note_written(&me, path, text);
+    }
     let risk = match batch_shell_command(tool_name, &v["tool_input"]) {
         Some(command) => app.after_private(&me, &command, risk),
         None => risk,
