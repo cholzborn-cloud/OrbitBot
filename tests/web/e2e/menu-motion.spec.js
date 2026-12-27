@@ -146,6 +146,13 @@ test('chat: header menu, composer menus, model picker, mentions, message menu', 
   await page.locator('#chatInput').press('Enter');
   const bubble = page.locator('#chatColumn [data-message-id]').first();
   await expect(bubble).toBeVisible();
+  // The Orbi's answer (here: that it is not signed in) moves the sent message: a right-click aimed before it arrived would
+  // land in empty space. Wait until the message has stood still for a second.
+  await expect.poll(async () => {
+    const before = await bubble.boundingBox();
+    await page.waitForTimeout(1000);
+    return Math.abs((await bubble.boundingBox()).y - before.y);
+  }, { timeout: 20_000 }).toBeLessThan(1);
   await moves(page, 'Nachricht Rechtsklick', () => bubble.click({ button: 'right' }), () => escapeLess(page));
   await bubble.click({ button: 'right' });
   await moves(page, 'Emoji-Auswahl', clickOn(page.locator('#chatMessageMenu [data-more-emoji]')), () => escapeLess(page));
@@ -166,6 +173,7 @@ test('by key too: menus, submenu, select list, search and the typed @ list move,
   await moves(page, 'Taste: Untermenü', key('ArrowRight'), key('ArrowLeft'));
   await page.keyboard.press('Escape');
   await moves(page, 'Taste: Orbi-Menü', key('Enter', '#chatMore'), key('Escape'));
+  await moves(page, 'Taste: Modellwahl', key('Enter', '#chatModel'), key('Escape'));
 
   // Keys never wait for the movement: the arrow pressed right behind Enter moves the mark.
   await page.locator('#sbNew').focus();
@@ -195,9 +203,33 @@ test('by key too: menus, submenu, select list, search and the typed @ list move,
   await page.keyboard.press('Escape');
 
   await moves(page, 'Taste: Suche', key('ControlOrMeta+k'), key('Escape'));
+  // Enter pressed right behind the key that opened: it takes the row, while the list still moves.
   await page.keyboard.press('ControlOrMeta+k');
-  await page.keyboard.type('nov');
-  await expect(page.locator('.command__container input')).toHaveValue('nov');
+  await page.keyboard.type('Nova');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#pill')).toContainText('Nova');
+
+  await expect(page.locator('.popover, .command__container')).toHaveCount(0);
+  await page.locator('#chatInput').focus();
+  await page.keyboard.type('@');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#chatInput')).toHaveValue(/^@\S+ $/);
+  await page.locator('#chatInput').fill('');
+
+  await settings(page, 'general');
+  await expect(select).toBeVisible();
+  await page.waitForTimeout(400);
+  const was = (await select.textContent()).trim();
+  await select.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(select).not.toHaveText(was);
+  await select.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  await expect(select).toHaveText(was);
 });
 
 test('every select list and picker in every settings page', async ({ page }) => {
