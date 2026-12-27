@@ -1,10 +1,10 @@
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import orbiCoreSource from '../../../crates/server/assets/orbicore.js?raw';
 
 const script = document.createElement('script');
 script.textContent = `${orbiCoreSource};window.OrbiCore = OrbiCore;`;
 document.head.append(script);
-const { mount, setState } = await import('../../../crates/server/assets/core/orbi.js');
+const { liven, mount, setState } = await import('../../../crates/server/assets/core/orbi.js');
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 /** How often the picture of a figure is replaced within `ms`. */
@@ -20,7 +20,14 @@ const add = attributes => {
   document.body.insertAdjacentHTML('beforeend', `<span class="orbi" data-orbi="strobi" data-size="96" ${attributes}></span>`);
   return document.body.lastElementChild;
 };
-afterEach(() => { document.body.innerHTML = ''; });
+/** The picture of a figure without its own clip path id. */
+const picture = element => element.innerHTML.replace(/oc\d+/g, 'oc');
+/** As if the window were minimised: the engine draws nothing while document.hidden is true. */
+const hide = () => Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+const show = () => { delete document.hidden; };
+// The test runs in a frame, which may or may not have the focus: every test says whether the figures may blink by themselves.
+beforeEach(() => { vi.spyOn(document, 'hasFocus').mockReturnValue(false); });
+afterEach(() => { show(); vi.restoreAllMocks(); document.body.innerHTML = ''; });
 
 test('a figure that follows the pointer is not redrawn while the pointer rests', async () => {
   const element = add('data-follow');
@@ -36,4 +43,87 @@ test('a working figure keeps moving', async () => {
   const element = add('');
   setState(mount(element), 'working');
   expect(await redraws(element, 800)).toBeGreaterThan(5);
+});
+
+test('the figure of the open chat rests like the others', async () => {
+  const element = add('data-state="blick"');
+  mount(element);
+  await wait(1000);
+  expect(await redraws(element, 500)).toBe(0);
+});
+
+test('now and then one resting figure in sight blinks and is still again afterwards', async () => {
+  const figures = [add('data-state="blick"'), add('')];
+  for (const element of figures) mount(element);
+  document.hasFocus.mockReturnValue(true);
+  vi.spyOn(Math, 'random').mockReturnValue(0); // every 4 s, the first figure in sight, a blink
+  const counts = figures.map(() => 0);
+  const observers = figures.map((element, i) => {
+    const observer = new MutationObserver(records => { counts[i] += records.length; });
+    observer.observe(element, { childList: true });
+    return observer;
+  });
+  await wait(9000);
+  observers.forEach(observer => { observer.disconnect(); });
+  expect(counts[0]).toBeGreaterThan(3);
+  expect(counts[0]).toBeLessThan(60); // at most three blinks, not a running loop
+  expect(counts[1]).toBe(0); // never two at once
+  document.hasFocus.mockReturnValue(false);
+  await wait(300);
+  expect(await redraws(figures[0], 500)).toBe(0);
+}, 20000);
+
+test('a glance ends by itself, and a new state ends it at once', async () => {
+  const element = add('');
+  const figure = mount(element), rest = picture(element);
+  liven(figure);
+  await wait(400);
+  expect(picture(element)).not.toBe(rest);
+  await wait(1300);
+  expect(picture(element)).toBe(rest);
+  expect(await redraws(element, 300)).toBe(0);
+  liven(figure);
+  await wait(300);
+  setState(figure, 'working');
+  expect(figure.act).toBeNull();
+  liven(figure);
+  expect(figure.act).toBeNull(); // a working figure has no idle life
+});
+
+test('nothing blinks or glances with reduced motion', async () => {
+  document.documentElement.dataset.motion = 'reduce';
+  const element = add('');
+  liven(mount(element));
+  expect(await redraws(element, 500)).toBe(0);
+  delete document.documentElement.dataset.motion;
+});
+
+test('a waiting figure sways and then rests until its next round', async () => {
+  const element = add('');
+  setState(mount(element), 'waiting');
+  expect(await redraws(element, 1500)).toBeGreaterThan(20);
+  await wait(3500);
+  expect(await redraws(element, 800)).toBe(0);
+}, 20000);
+
+test('a waiting figure whose window was hidden in the middle of a sway still ends straight', async () => {
+  const straight = add(''), hidden = add('');
+  setState(mount(straight), 'waiting');
+  setState(mount(hidden), 'waiting');
+  await wait(800);
+  hide();
+  await wait(4000);
+  show();
+  await wait(2500);
+  expect(picture(hidden)).toBe(picture(straight));
+  expect(await redraws(hidden, 500)).toBe(0);
+}, 20000);
+
+test('a hidden window draws nothing, not even a working figure', async () => {
+  const element = add('');
+  setState(mount(element), 'working');
+  await wait(300);
+  hide();
+  await wait(100);
+  expect(await redraws(element, 500)).toBe(0);
 });

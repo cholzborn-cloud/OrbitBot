@@ -46,7 +46,8 @@ const reduced = () => document.documentElement.dataset.motion === 'reduce'
 // The bundled engine (orbicore.js) only knows normal, lebendig, blick and schlaeft. The three status
 // animations are a port of the old Orbit app (orbi/behavior.ts stepRich + orbi/arbeit.ts): the same fixed
 // working loop for every Orbi (same time = same movement), a slow sway while waiting for the person,
-// and the ^^ eyes with a short lean back when a run is done.
+// and the ^^ eyes with a short lean back when a run is done. Waiting comes to rest again (restUntil), so that
+// an approval nobody answers does not keep the frame loop drawing for hours.
 const RICH = new Set(['working', 'waiting', 'done']);
 const REASON = { lx: 0, ly: 0, yaw: 0, tilt: 0, es: 1, sy: 1, y: 0, blink: 0, flipX: 0 };
 const READ = { d: 1.5, lx: -.55, lx2: .6, ly: .55, es: 1.22, sy: .93, tilt: -3 };
@@ -60,6 +61,8 @@ const SEQUENCE = [
   { d: .7, lx: -.3, ly: -.3, yaw: 8 }, { d: .9, ly: -.05, es: 1.1 },
 ];
 const BLINK = [2.9, 12.0, 15.8, 18.5], BLINK_DURATION = .17;
+// Waiting sways three times, 20 s apart, then stands still (SWAY = one sway there and back, in seconds).
+const SWAY = 3.4, SWAY_EVERY = 20, SWAY_ROUNDS = 3;
 const WORK_DURATION = SEQUENCE.reduce((sum, step) => sum + step.d, 0);
 
 function workTarget(now) {
@@ -79,6 +82,10 @@ function workTarget(now) {
   return REASON;
 }
 
+/** How far a pose is from standing still and straight (the sum of everything that moves it). */
+const off = p => Math.abs(p.lx) + Math.abs(p.ly) + Math.abs(p.tilt) + Math.abs(p.x || 0) + Math.abs(p.y || 0) + Math.abs(p.happy || 0)
+  + Math.abs((p.sx ?? 1) - 1) + Math.abs((p.sy ?? 1) - 1) + Math.abs((p.es || 1) - 1) + Math.abs(p.blink || 0);
+
 /** Damped spring in small steps (OrbiBehavior.spring). */
 function spring(s, target, dt, response, damping) {
   const omega = (2 * Math.PI) / response;
@@ -95,7 +102,10 @@ class Behavior extends O.Behavior {
     super(state);
     this.st = { v: 0, vel: 0 };
     this.yaw = 0;
+    this.restUntil = 0;
   }
+
+  setState(state) { super.setState(state); this.restUntil = 0; }
 
   still() {
     return { es: 1, flipX: 0, flipY: 0, happy: 0, ...super.still() };
@@ -112,6 +122,8 @@ class Behavior extends O.Behavior {
       p.x *= 1 - settle;
       p.flipX = 0;
       p.flipY = (p.flipY ?? 0) * (1 - settle);
+      // The open chat rests like every other figure; a blink now and then comes from the idle life below.
+      if (this.state === 'blick' && !mouse) { p.y = 0; p.blink = 0; }
       return p;
     }
     this.last = now;
@@ -126,15 +138,18 @@ class Behavior extends O.Behavior {
     const t = now - this.t0;
     let lx = 0, ly = 0, tilt = 0, es = 1, x = 0, y = 0, sx = 1, sy = 1, k = 10;
     let springy = true, resp = .15, damp = .75, yawTarget = 0, happyTarget = 0, blinkTarget = 0, flipTarget = 0;
+    let restAt = 0; // set once the animation has nothing more to do until then
     if (this.state === 'working') {
       const z = workTarget(now);
       ({ lx, ly, tilt, es, y, sy } = z);
       yawTarget = z.yaw; flipTarget = z.flipX; blinkTarget = z.blink; sx = 1 + (1 - z.sy) * .6;
       resp = .24; damp = .8;
     } else if (this.state === 'waiting') {
-      // Waiting for the person: slow sway side to side, looking after it.
-      const phase = (t * 2 * Math.PI) / 6.7;
-      x = Math.sin(phase) * 5; tilt = Math.sin(phase) * 2.5; lx = Math.cos(phase) * .9; k = 5; springy = false;
+      // Waiting for the person: a slow sway there and back, a few times, then it stands still and looks at them.
+      const round = Math.floor(t / SWAY_EVERY), u = (t - round * SWAY_EVERY) / SWAY;
+      const sway = round < SWAY_ROUNDS && u < 1 ? Math.sin(u * 2 * Math.PI) * Math.sin(u * Math.PI) : 0;
+      x = sway * 5; tilt = sway * 2.5; lx = sway * .9; k = 8; springy = false;
+      if (round >= SWAY_ROUNDS) restAt = Infinity; else if (u >= 1) restAt = this.t0 + (round + 1) * SWAY_EVERY;
     } else {
       // Done (Krobot, about 6.5 s): eyes turn into ^^ and stay, mid-way the head leans back and looks up, then the eyes open again.
       resp = .4; damp = .8;
@@ -159,6 +174,14 @@ class Behavior extends O.Behavior {
     p.flipX = flipTarget; p.flipY = this.yaw; p.pitch = 0; p.sleep = 0;
     p.happy = ease(p.happy ?? 0, happyTarget, 14);
     p.blink = ease(p.blink, blinkTarget, this.state === 'working' ? 40 : 60);
+    // Rest only once the picture really is the rest picture: a hidden window skips frames, and the few steps after
+    // it must not leave the figure leaning or with half closed eyes.
+    this.restUntil = 0;
+    if (restAt && off({ ...p, lx: p.lx - lx, ly: p.ly - ly, tilt: p.tilt - tilt }) < .02 && Math.abs(this.yaw) < .2) {
+      Object.assign(p, { lx, ly, tilt, es, x: 0, y: 0, sx: 1, sy: 1, happy: 0, blink: 0, flipY: 0 });
+      this.yaw = 0;
+      this.restUntil = restAt;
+    }
     this.settled = false;
     this.untilNext = .03;
     return p;
@@ -238,6 +261,7 @@ export function setState(figure, state) {
   if (figure.state === state) return;
   const smooth = RICH.has(state) || RICH.has(figure.state);
   figure.state = state;
+  figure.act = null;
   figure.b.setState(state);
   // Into or out of a status animation the frame loop carries on from the current pose; otherwise redraw at once.
   if (!smooth || reduced() || !figure.el.isConnected) { figure.pose = figure.b.still(); draw(figure, figure.pose); }
@@ -338,31 +362,85 @@ function morphHtml(figure) {
   return `<g fill="${c}">${parts(from.back, 1 - e)}${parts(to.back, e)}<path d="${d}"/><g clip-path="url(#${figure.id})" fill="${eyeOf(c)}">${parts(from.eyes, 1 - e)}${parts(to.eyes, e)}</g>${parts(from.front, 1 - e)}${parts(to.front, e)}</g>`;
 }
 
+// Idle life: every few seconds ONE resting figure in sight blinks or glances aside. Between two of these nothing
+// is drawn.
+const BLINK_TIME = .17, GLANCE_TIME = 1.3, life = { next: 0 };
+const resting = figure => (figure.state === 'normal' || figure.state === 'blick' || figure.b.restUntil === Infinity) && !figure.follow && !figure.morph;
+
+/** Lets a resting figure blink or glance once, now or in `delay` seconds. Ends by itself; a new state or the
+ *  pointer over it ends it at once; nothing happens with reduced motion. */
+export function liven(figure, kind = 'glance', delay = 0) {
+  if (!figure || reduced() || !resting(figure)) return;
+  figure.act = { kind, delay, from: null, side: Math.random() < .5 ? -1 : 1 };
+}
+
+function stopAct(figure) {
+  if (!figure.act) return;
+  figure.act = null;
+  figure.b.restUntil = 0; // one more step draws the figure without it
+}
+
+function pickOne(now) {
+  if (now < life.next) return;
+  life.next = now + 4 + Math.random() * 5;
+  if (!document.hasFocus()) return;
+  const seen = [...figures].filter(figure => {
+    if (!figure.el.isConnected || !resting(figure) || figure.act || figure.el.checkVisibility?.({ visibilityProperty: true }) === false) return false;
+    const r = figure.el.getBoundingClientRect();
+    return r.width && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+  });
+  const figure = seen[Math.floor(Math.random() * seen.length)];
+  if (figure) liven(figure, Math.random() < .7 ? 'blink' : 'glance');
+}
+
+/** Lays the running blink or glance over a pose; drops it once it is over. */
+function perform(figure, pose, now) {
+  const act = figure.act;
+  if (!act) return pose;
+  act.from ??= now + act.delay;
+  const t = now - act.from;
+  if (t < 0) return pose;
+  const length = act.kind === 'blink' ? BLINK_TIME : GLANCE_TIME;
+  if (t >= length) { figure.act = null; return pose; }
+  if (t < BLINK_TIME) pose.blink = Math.max(pose.blink || 0, Math.sin((t / BLINK_TIME) * Math.PI));
+  if (act.kind === 'glance') {
+    // There, hold, back: a quarter of the time each way, eased at both ends.
+    const u = t / length, away = Math.min(1, Math.min(u, 1 - u) / .25), way = away * away * (3 - 2 * away);
+    pose.lx += act.side * .55 * way; pose.tilt += act.side * 3 * way;
+  }
+  return pose;
+}
+
 O.trackPointer();
 O.subscribe(now => {
   // Two passes: first every rect is read and every pose computed, then all figures draw. Drawing
   // replaces the SVG, so a read after a draw would force a layout once per figure and frame.
   const draws = [];
+  if (!reduced()) pickOne(now);
   for (const figure of figures) {
     if (!figure.el.isConnected) {
       figures.delete(figure);
       continue;
     }
     if (reduced()) {
+      figure.act = null;
       const still = figure.b.still();
       if (figure.pose?.blink !== still.blink || figure.pose?.lx !== still.lx) draws.push([figure, still]);
       continue;
     }
     if (figure.host) figure.follow = overHost(figure.host);
     const calm = figure.calm ?? 1;
-    const rested = figure.pose && Math.abs(figure.pose.lx) + Math.abs(figure.pose.ly) + Math.abs(figure.pose.tilt) + Math.abs(figure.pose.x || 0) + Math.abs(figure.pose.happy || 0) + Math.abs((figure.pose.es || 1) - 1) < .005;
+    if (figure.follow) stopAct(figure);
+    const rested = figure.pose && off(figure.pose) < .005;
     // An idle figure is skipped only once the gaze is back in its rest look (after the pointer left or a status animation ended).
-    if (figure.state === 'normal' && !figure.follow && !figure.morph && calm > .995 && rested) continue;
+    if ((figure.state === 'normal' || figure.state === 'blick') && !figure.act && !figure.follow && !figure.morph && calm > .995 && rested) continue;
+    // A status animation that has come to rest (or pauses until its next round) is not drawn either.
+    if (!figure.act && !figure.morph && figure.b.restUntil > now && calm < .005) continue;
     const mouse = figure.follow ? O.mouseLook(figure.el.getBoundingClientRect()) : null;
     // Status animations own the whole pose; the Figma rest gaze is only for the idle look.
     figure.calm = calm + (((mouse || RICH.has(figure.state)) ? 0 : 1) - calm) * 0.12;
     figure.clock = now;
-    draws.push([figure, { ...figure.b.step(now, mouse) }]);
+    draws.push([figure, perform(figure, { ...figure.b.step(now, mouse) }, now)]);
   }
   for (const [figure, pose] of draws) draw(figure, pose);
 }, { maxFps: 60 });
