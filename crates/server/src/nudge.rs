@@ -52,7 +52,6 @@ const INVESTING: &[&str] = &[
     "broker",
     "fonds",
     "trading",
-    "stock",
 ];
 /// An appointment with one of these words is something that runs out.
 const RUNS_OUT: &[&str] = &[
@@ -479,18 +478,9 @@ fn look_text(app: &App, clock: &Clock, services: &[Service]) -> String {
         .unwrap_or(clock.ms - DAY);
     let mut parts = Vec::new();
     for (kind, what) in [
-        (
-            "calendar",
-            "Termine heute bis übermorgen: Überschneidungen, Vorbereitung, Ablaufendes",
-        ),
-        (
-            "mail",
-            "Mails von Menschen, die noch auf eine Antwort warten, und Fristen; neu seit",
-        ),
-        (
-            "tasks",
-            "Aufgaben, die überfällig oder heute oder morgen fällig sind",
-        ),
+        ("calendar", "Termine von jetzt bis morgen Abend"),
+        ("mail", "neue Mails seit"),
+        ("tasks", "Aufgaben, die heute oder morgen fällig sind"),
         ("chat", "unbeantwortete Nachrichten seit"),
     ] {
         let names = names(kind);
@@ -504,7 +494,7 @@ fn look_text(app: &App, clock: &Clock, services: &[Service]) -> String {
         });
     }
     format!(
-        "Verbundene Apps, jetzt einmal kurz und nur lesend mit `botctl plugin run`: {}. Es zählt nur, was eine Vorbereitung, eine Antwort oder eine Entscheidung braucht oder bald abläuft. Hat ein Termin von heute eine Uhrzeit und braucht er etwas, merk dir eine Erinnerung davor vor.",
+        "Verbundene Apps, jetzt einmal kurz und nur lesend mit `botctl plugin run`: {}. Es zählt nur, was eine Vorbereitung, eine Antwort oder eine Entscheidung braucht oder bald abläuft. Sieh auch auf Überschneidungen, Überfälliges und ältere Mails von Menschen, die noch auf eine Antwort warten. Hat ein Termin von heute eine Uhrzeit und braucht er etwas, merk dir eine Erinnerung davor vor.",
         parts.join("; ")
     )
 }
