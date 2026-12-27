@@ -135,6 +135,7 @@ fn places_no_card_points_at() {
     for bad in [
         "/Users/a/.ssh/x.pdf",
         "/Users/a/Library/x.pdf",
+        "/Users/a/library/x.pdf",
         "/Users/a/.orbitbot-mac/data/x.pdf",
         "x.pdf",
     ] {

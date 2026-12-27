@@ -4421,8 +4421,15 @@ impl App {
                     self.closing_is_news(&id, msg, group.as_deref(), request_id, text)
                 });
             // The files the closing text names are there with it (ADR 43).
+            // Only for a text that will be posted (the arm below): a discarded one makes no file.
+            let posts_closing = closing_news
+                || user_turn
+                    && (!shown
+                        || (!card
+                            && (self.request_lacks_result(&id, request_id, group.as_deref())
+                                || !gave_final)));
             let closing_files = match &last_text {
-                Some(text) if serving.is_none() && errors.is_empty() => {
+                Some(text) if posts_closing && serving.is_none() && errors.is_empty() => {
                     crate::result_files::before_post(self, &id, text, Vec::new()).await
                 }
                 _ => Vec::new(),
