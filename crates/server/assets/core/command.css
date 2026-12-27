@@ -10,21 +10,21 @@
 
 /* Height follows the visual viewport (set by command.js), so an on-screen keyboard never covers the dialog. */
 .command__backdrop { position: fixed; inset: 0; z-index: 70; display: flex; align-items: flex-start; justify-content: center; width: 100%; height: var(--visual-viewport-height, 100dvh); }
-.command__backdrop[data-entering="true"] { animation: command-fade-in .15s var(--ease-out); will-change: opacity; }
-.command__backdrop[data-exiting="true"] { animation: command-fade-out .1s var(--ease-out) forwards; will-change: opacity; }
+.command__backdrop[data-entering="true"] { animation: command-fade-in var(--orbit-dur) var(--orbit-ease); will-change: opacity; }
+.command__backdrop[data-exiting="true"] { animation: command-fade-out calc(100ms * var(--orbit-tempo)) var(--orbit-ease) forwards; will-change: opacity; }
 .command__backdrop--transparent { background-color: transparent; }
 .command__backdrop--opaque, .command__backdrop--blur { background-color: color-mix(in oklab, var(--black) 50%, transparent); }
 :root:not([data-theme="light"]) :is(.command__backdrop--opaque, .command__backdrop--blur) { background-color: color-mix(in oklab, var(--black) 60%, transparent); }
 .command__backdrop--blur { backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
 
 .command__container { display: flex; align-items: flex-start; justify-content: center; width: 100%; height: var(--visual-viewport-height, 100dvh); padding-top: 15vh; padding-inline: calc(var(--spacing) * 4); pointer-events: none; }
-.command__container[data-entering="true"] { animation: command-container-in .2s cubic-bezier(.25, .46, .45, .94); will-change: opacity, transform; }
-.command__container[data-exiting="true"] { animation: command-container-out .1s cubic-bezier(.25, .46, .45, .94) forwards; will-change: opacity, transform; }
+.command__container[data-entering="true"] { animation: command-container-in var(--orbit-dur-slow) var(--orbit-ease-out); will-change: opacity, transform; }
+.command__container[data-exiting="true"] { animation: command-container-out calc(100ms * var(--orbit-tempo)) var(--orbit-ease-out) forwards; will-change: opacity, transform; }
 
 .command__dialog {
   position: relative; display: flex; flex-direction: column; overflow: hidden; pointer-events: auto; outline: none;
   border-radius: calc(var(--radius) * 2); background-color: var(--overlay); color: var(--overlay-foreground); box-shadow: var(--overlay-shadow);
-  font-family: var(--font); interpolate-size: allow-keywords; transition: height .2s cubic-bezier(.16, 1, .3, 1);
+  font-family: var(--font); interpolate-size: allow-keywords; transition: height var(--orbit-dur-slow) var(--orbit-ease-out);
 }
 .command__dialog--sm { width: 100%; max-width: 24rem; max-height: min(80vh, 300px); }
 .command__dialog--md { width: 100%; max-width: 32rem; max-height: min(80vh, 356px); }
@@ -79,6 +79,8 @@
 }
 .command__footer .kbd { height: calc(var(--spacing) * 5); padding-inline: calc(var(--spacing) * 1.5); font-size: var(--text-xs); line-height: var(--text-xs--line-height); }
 
+/* Opened from the keyboard (search.js): there at once. */
+.search-command[data-instant], .search-command[data-instant] :is(.command__backdrop, .command__container) { animation-duration: 1ms !important; }
 /* Reduced motion: no fade, zoom, slide or height animation. */
 :is([data-reduce-motion="true"], [data-reduce-motion="true"] *):is(.command__backdrop, .command__container) { animation: none; }
 :is([data-reduce-motion="true"], [data-reduce-motion="true"] *).command__dialog { transition-property: none; }

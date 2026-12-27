@@ -107,7 +107,7 @@
 .lg-stage > .lg-logo { position: relative; z-index: 1; width: 68px; height: 68px; border-radius: 20px; background: var(--flaeche-erhoeht); box-shadow: 0 0 0 var(--border-width) var(--linie-fein), 0 10px 24px -12px rgb(0 0 0 / .35); }
 .lg-stage > .lg-logo > svg { width: 34px; height: 34px; }
 .lg-halo { position: absolute; top: 50%; left: 50%; width: 96px; height: 96px; margin: -48px 0 0 -48px; border-radius: 30px; background: color-mix(in srgb, var(--accent) 12%, transparent); transition: background-color var(--orbit-dur-slow) var(--orbit-ease), transform var(--orbit-dur-slow) var(--orbit-ease-out); }
-.lg-stage:is([data-stage="preparing"], [data-stage="waiting"], [data-stage="checking"]) > .lg-halo { animation: lg-breathe 2.2s ease-in-out infinite; }
+.lg-stage:is([data-stage="preparing"], [data-stage="waiting"], [data-stage="checking"]) > .lg-halo { animation: lg-breathe calc(2200ms * var(--orbit-tempo)) ease-in-out 4; }
 .lg-stage[data-stage="done"] > .lg-halo { background: color-mix(in srgb, var(--status-erfolg) 18%, transparent); }
 .lg-stage[data-stage="failed"] > .lg-halo { background: color-mix(in srgb, var(--status-gefahr) 16%, transparent); }
 .lg-badge { position: absolute; z-index: 2; right: 14px; bottom: 6px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--status-erfolg); color: #fff; box-shadow: 0 0 0 3px var(--flaeche-erhoeht); opacity: 0; transform: scale(.8); transition: opacity var(--orbit-dur) var(--orbit-ease), transform var(--orbit-dur-slow) var(--orbit-ease-spring); }

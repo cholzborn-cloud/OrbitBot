@@ -10,7 +10,7 @@
   height: calc(var(--spacing) * 8); margin: 0; padding: 0 calc(var(--spacing) * 3); border: 0; border-radius: var(--radius-bedien);
   background: transparent; color: var(--muted); font: var(--font-weight-medium) var(--text-sm)/var(--text-sm--line-height) var(--font);
   text-align: center; white-space: nowrap; cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent; user-select: none;
-  transition: color .15s var(--ease-smooth), background-color .15s var(--ease-smooth), box-shadow .15s var(--ease-out), opacity .15s var(--ease-smooth);
+  transition: color var(--orbit-dur) var(--orbit-ease), background-color var(--orbit-dur) var(--orbit-ease), box-shadow var(--orbit-dur) var(--orbit-ease), opacity var(--orbit-dur) var(--orbit-ease);
 }
 .segment__item--sm { height: calc(var(--spacing) * 7); padding-inline: calc(var(--spacing) * 2.25); font: var(--t-klein-mittel); }
 .segment__item--lg { height: calc(var(--spacing) * 10); padding-inline: calc(var(--spacing) * 4); }
@@ -27,14 +27,14 @@
 .segment__indicator {
   position: absolute; top: 0; left: 0; z-index: -1; display: block; width: 100%; height: 100%;
   border-radius: var(--radius-bedien); background-color: var(--zustand-ausgewaehlt);
-  transition: translate .25s var(--ease-out-fluid), width .25s var(--ease-out-fluid), height .25s var(--ease-out-fluid);
+  transition: translate var(--orbit-dur-slow) var(--orbit-ease-out), width var(--orbit-dur-slow) var(--orbit-ease-out), height var(--orbit-dur-slow) var(--orbit-ease-out);
 }
 .segment__indicator--ghost { background-color: var(--accent); }
 
 /* Optional divider at the start of an item; hidden on the first item and next to the chosen one. */
 .segment__separator {
   position: absolute; top: 25%; inset-inline-start: 0; width: 1px; height: 50%; border-radius: 4px; pointer-events: none;
-  background-color: color-mix(in oklab, var(--muted) 25%, transparent); transition: opacity .15s var(--ease-smooth);
+  background-color: color-mix(in oklab, var(--muted) 25%, transparent); transition: opacity var(--orbit-dur) var(--orbit-ease);
 }
 .segment__item:first-of-type > .segment__separator { display: none; }
 .segment__item[data-selected="true"] .segment__separator, .segment__item[data-selected="true"] + .segment__item .segment__separator { opacity: 0; }

@@ -31,7 +31,7 @@
 .chat-top .identity:before {
   content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit;
   background: var(--flaeche-erhoeht); box-shadow: inset 0 0 0 var(--border-width) var(--linie-stark);
-  transition: right var(--orbit-dur-gleiten) var(--orbit-ease-out), background-color var(--orbit-dur) var(--orbit-ease), box-shadow var(--orbit-dur) var(--orbit-ease);
+  transition: right var(--orbit-dur-slow) var(--orbit-ease-out), background-color var(--orbit-dur) var(--orbit-ease), box-shadow var(--orbit-dur) var(--orbit-ease);
 }
 .chat-top .identity:hover { background: none; }
 .chat-top .identity:hover:before, .chat-top .identity[aria-expanded="true"]:before { background: var(--zustand-hover); box-shadow: inset 0 0 0 1px var(--linie-stark); }
@@ -39,7 +39,7 @@
 .chat-top .round.glass { background: var(--flaeche-erhoeht); box-shadow: inset 0 0 0 var(--border-width) var(--linie-stark); }
 .chat-top .round.glass:hover { background: var(--zustand-ausgewaehlt-hover); }
 /* Old Orbit app KopfPille: on hover the pill grows 24 px to the right and a small chevron slides in
-   from behind the name (fill 340 ms, chevron 260 ms after 60 ms, same curve, so it reads as one move). */
+   from behind the name (fill and chevron at 220 ms, the chevron 60 ms later, same curve, so it reads as one move). */
 .chat-top .identity:hover:before, .chat-top .identity:focus-visible:before { right: -24px; }
 .chat-top .identity-arrow {
   position: absolute; top: 0; bottom: 0; left: 100%; display: flex; align-items: center; margin-left: -6px; padding-right: 6px;

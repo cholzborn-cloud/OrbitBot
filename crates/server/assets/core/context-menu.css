@@ -17,9 +17,9 @@
 @keyframes context-menu-sub-right { from { opacity: 0; transform: translateX(-4px); } }
 @keyframes context-menu-sub-left { from { opacity: 0; transform: translateX(4px); } }
 @keyframes context-menu-sub-exit { to { opacity: 0; } }
-.popover.context-menu__popover--sub[data-entering="true"] { animation: context-menu-sub-right .15s var(--ease-out-quint); }
+.popover.context-menu__popover--sub[data-entering="true"] { animation: context-menu-sub-right var(--orbit-dur) var(--orbit-ease-out); }
 .popover.context-menu__popover--sub[data-entering="true"][data-placement="left"] { animation-name: context-menu-sub-left; }
-.popover.context-menu__popover--sub[data-exiting="true"] { animation: context-menu-sub-exit .1s var(--ease-out-quint) forwards; }
+.popover.context-menu__popover--sub[data-exiting="true"] { animation: context-menu-sub-exit calc(100ms * var(--orbit-tempo)) var(--orbit-ease-out) forwards; }
 .context-menu__popover--sub[data-placement="over"] { display: flex; flex-direction: column; }
 .context-menu__popover--sub[data-placement="over"] > :not(.menu) { order: 1; } /* a word of explanation goes below the rows */
 
@@ -53,10 +53,10 @@
 .menu-item--back { color: var(--muted); }
 .menu-item--back [data-slot="label"] { font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: var(--font-weight-medium); }
 
-.context-menu__menu .menu-item[aria-checked="true"] [data-slot="menu-item-indicator--checkmark"] { transition: opacity .1s linear; }
+.context-menu__menu .menu-item[aria-checked="true"] [data-slot="menu-item-indicator--checkmark"] { transition: opacity calc(100ms * var(--orbit-tempo)) linear; }
 .context-menu__menu [data-slot="menu-item-indicator--dot"] { width: calc(var(--spacing) * 2); height: calc(var(--spacing) * 2); border-radius: 9999px; background-color: currentColor; opacity: 0; scale: .7; }
 .context-menu__menu .menu-item[aria-checked="true"] [data-slot="menu-item-indicator--dot"] { opacity: 1; scale: 1; }
-.context-menu__menu .menu-item[data-selection-mode="multiple"] [data-slot="menu-item-indicator--dot"] { transition: opacity .25s cubic-bezier(.4, 0, .2, 1), scale .25s cubic-bezier(.4, 0, .2, 1); }
+.context-menu__menu .menu-item[data-selection-mode="multiple"] [data-slot="menu-item-indicator--dot"] { transition: opacity var(--orbit-dur-slow) var(--orbit-ease), scale var(--orbit-dur-slow) var(--orbit-ease-out); }
 .context-menu__menu .menu-item--danger :is(.menu-item__indicator, [data-slot="label"]) { color: var(--danger); }
 /* Keyboard focus as in the model picker: the fill and a thin ring inside the row. */
 .context-menu__menu .menu-item[data-focus-visible="true"] { background-color: var(--default); box-shadow: inset 0 0 0 2px var(--focus); }

@@ -13,7 +13,7 @@
   background-color: var(--button-bg); color: var(--button-fg); font: var(--font-weight-medium) var(--text-sm)/var(--text-sm--line-height) var(--font);
   white-space: nowrap; cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent; user-select: none;
   transform-origin: 50% center;
-  transition: transform .25s var(--ease-smooth), background-color .1s var(--ease-out), box-shadow .1s var(--ease-out);
+  transition: transform var(--orbit-dur-slow) var(--orbit-ease-out), background-color calc(100ms * var(--orbit-tempo)) var(--orbit-ease), box-shadow calc(100ms * var(--orbit-tempo)) var(--orbit-ease);
 }
 .button svg { width: 20px; height: 20px; margin-inline: -2px; flex-shrink: 0; pointer-events: none; }
 .button--sm { height: calc(var(--spacing) * 9); padding-inline: calc(var(--spacing) * 3); }
@@ -57,7 +57,7 @@
 .pressable-feedback__highlight {
   position: absolute; inset: 0; z-index: 0; border-radius: inherit; pointer-events: none;
   background-color: var(--pressable-feedback-highlight-color, currentColor); opacity: 0;
-  transition: opacity .15s var(--ease-smooth);
+  transition: opacity var(--orbit-dur) var(--orbit-ease);
 }
 @media (hover: hover) {
   :is(.pressable-feedback, .button, [data-pressable]):hover > .pressable-feedback__highlight,
@@ -83,7 +83,7 @@
 iframe[data-under-popover="true"] { visibility: hidden; } /* core/popover.js: the Mac's PDF view under a popover would take the mouse */
 .popover__dialog { padding: calc(var(--spacing) * 4); outline: none; }
 .popover__heading { font-weight: var(--font-weight-medium); }
-.popover__trigger { cursor: var(--cursor-interactive); transition: color .15s var(--ease-smooth), background-color .15s var(--ease-smooth), box-shadow .15s var(--ease-out); }
+.popover__trigger { cursor: var(--cursor-interactive); transition: color var(--orbit-dur) var(--orbit-ease), background-color var(--orbit-dur) var(--orbit-ease), box-shadow var(--orbit-dur) var(--orbit-ease); }
 
 /* ------------------------------------------------------------------ menu and list box (same row anatomy) */
 .menu, .list-box { position: relative; display: flex; flex-direction: column; gap: var(--spacing); width: 100%; padding: var(--spacing); overflow: clip; outline: none; }
@@ -97,7 +97,7 @@ iframe[data-under-popover="true"] { visibility: hidden; } /* core/popover.js: th
   min-height: var(--menu-row-height); padding: var(--menu-row-padding); border-radius: var(--menu-row-radius);
   color: var(--foreground); font-size: var(--text-sm); line-height: var(--text-sm--line-height); text-align: start;
   cursor: var(--cursor-interactive); outline: none; -webkit-tap-highlight-color: transparent;
-  transition: transform .25s var(--ease-out-quart), box-shadow .15s var(--ease-out), background-color .15s var(--ease-smooth);
+  transition: transform var(--orbit-dur-slow) var(--orbit-ease-out), box-shadow var(--orbit-dur) var(--orbit-ease), background-color var(--orbit-dur) var(--orbit-ease);
 }
 .menu-item > svg, .list-box-item > svg { flex-shrink: 0; width: var(--groesse-symbol-menue); height: var(--groesse-symbol-menue); color: var(--muted); }
 .menu-item [data-slot="label"], .list-box-item [data-slot="label"] { min-width: 0; max-width: 100%; overflow-wrap: break-word; pointer-events: none; user-select: none; }
@@ -117,7 +117,7 @@ iframe[data-under-popover="true"] { visibility: hidden; } /* core/popover.js: th
 .menu-item__indicator { color: var(--muted); }
 .list-box-item:has(.list-box-item__indicator) { padding-inline-end: calc(var(--spacing) * 13); } /* the word keeps its distance to the check */
 .list-box-item__indicator { color: var(--accent-app); position: absolute; inset-inline-end: calc(var(--spacing) * 3); top: 50%; translate: 0 -50%; }
-.menu-item__indicator svg, .list-box-item__indicator svg { width: 12px; height: 12px; stroke-width: 2.5; stroke-dasharray: 22; stroke-dashoffset: 22; opacity: 0; transition: stroke-dashoffset .25s linear, opacity .1s linear; }
+.menu-item__indicator svg, .list-box-item__indicator svg { width: 12px; height: 12px; stroke-width: 2.5; stroke-dasharray: 22; stroke-dashoffset: 22; opacity: 0; transition: stroke-dashoffset var(--orbit-dur-slow) linear, opacity calc(100ms * var(--orbit-tempo)) linear; }
 .menu-item[data-selected="true"] .menu-item__indicator svg, .menu-item[aria-checked="true"] .menu-item__indicator svg,
 .list-box-item[data-selected="true"] .list-box-item__indicator svg, .list-box-item[aria-selected="true"] .list-box-item__indicator svg { stroke-dashoffset: 0; opacity: 1; }
 .menu-item__indicator--submenu { margin-inline-start: auto; color: var(--muted); }

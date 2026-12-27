@@ -192,8 +192,9 @@ async function loadLibrary() {
   if (root?.classList.contains('open')) render();
 }
 
-export function openSearch() {
+export function openSearch(instant = false) {
   build();
+  root.toggleAttribute('data-instant', instant);
   clearTimeout(closeTimer);
   query = '';
   messageHits = null;
@@ -287,7 +288,7 @@ document.addEventListener('click', event => {
   if (!event.target.closest('#openSearch')) return;
   event.preventDefault();
   event.stopImmediatePropagation();
-  openSearch();
+  openSearch(event.detail === 0); // Enter or Space on the button
 }, true);
 
 async function openChatNumber(number) {
@@ -308,7 +309,7 @@ document.addEventListener('keydown', event => {
   } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault();
     event.stopImmediatePropagation();
-    openSearch();
+    openSearch(true);
   }
 }, true);
 

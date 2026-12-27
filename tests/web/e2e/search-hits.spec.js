@@ -117,3 +117,15 @@ test('a hit of a member folded into the routing line opens it', async ({ page, r
     await request.delete(`/api/bots/${other.id}`);
   }
 });
+
+test('⌘K opens the search at once, a click lets it come in', async ({ page }) => {
+  const entering = () => page.evaluate(() => Math.max(0, ...document.getAnimations().filter(a => a.effect.target?.closest?.('#globalSearch') && a.playState === 'running').map(a => a.effect.getComputedTiming().duration)));
+  await page.evaluate(() => document.documentElement.style.setProperty('--orbit-tempo', '8'));
+  await page.keyboard.press('ControlOrMeta+k');
+  await expect(page.locator('#globalSearchInput')).toBeVisible();
+  expect(await entering()).toBeLessThanOrEqual(1);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#globalSearch')).not.toHaveClass(/\bopen\b/);
+  await page.locator('#openSearch').click();
+  expect(await entering()).toBeGreaterThan(1000);
+});
