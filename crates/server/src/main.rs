@@ -77,6 +77,7 @@ mod place;
 mod place_details;
 mod plugins;
 mod product_page;
+mod product_variants;
 mod programs;
 mod prompt;
 mod recordings;
@@ -1449,6 +1450,11 @@ static WEB_ASSETS: &[(&str, &str, &[u8])] = &[
         "/assets/core/product-window.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../assets/core/product-window.js"),
+    ),
+    (
+        "/assets/core/product-variants.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/core/product-variants.js"),
     ),
     (
         "/assets/core/cart.js",

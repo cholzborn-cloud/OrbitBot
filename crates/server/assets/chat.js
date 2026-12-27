@@ -419,7 +419,7 @@ function build() {
       if (action.type === 'cartQty') await askCart(key, () => api(`bots/${bot}/cart/${action.item}`, 'PATCH', { qty: action.qty }, true));
       else if (action.type === 'cartClear') await askCart(key, () => api(`bots/${bot}/cart`, 'DELETE', undefined, true));
       else if (action.type === 'orderPaid') await api(`orders/${action.order}/confirm-paid`, 'POST', {}, true).catch(error => { if (error.status !== 409) throw error; }); // said already, in another window
-      else if (action.type === 'cartAdd') await askCart(key, () => api(`bots/${bot}/cart`, 'POST', { message: action.message, card: action.card, item: action.item, offer: action.offer ?? undefined, url: action.url, price: action.price }, true));
+      else if (action.type === 'cartAdd') await askCart(key, () => api(`bots/${bot}/cart`, 'POST', { message: action.message, card: action.card, item: action.item, offer: action.offer ?? undefined, variant: action.variant, label: action.label, url: action.url, price: action.price }, true));
       return true;
     } catch (error) {
       // The Orbi may have changed the cart meanwhile: what is really in it is asked for anew.
