@@ -13,6 +13,9 @@ async function start(page) {
   return errors;
 }
 
+// The choice is stored on the shared server: a failed test must not leave it on the Mac.
+test.afterEach(async ({ page }) => { await page.request.put('/api/settings', { data: { dictationOn: 'server' } }); });
+
 test('Nutzung: what is left per program with its renewal, and an honest line without figures', async ({ page }) => {
   await page.route('**/api/provider-limits', route => route.fulfill(json({ providers: [
     { harness: 'claude', windows: [{ kind: 'session', label: '', usedPercent: 25, resetsAt: Date.now() + 3 * 3_600_000 }], limitedUntil: null },
@@ -101,10 +104,11 @@ for (const [name, state] of [['ready', { supported: true, state: 'ready' }], ['p
     const errors = await start(page);
     await page.locator('#chatInput').fill('');
     await page.locator('#chatMic').click();
-    await page.locator('[data-dictation-ok]').click();
+    if (state.state !== 'error') await page.locator('[data-dictation-ok]').click();
     if (state.state === 'error') {
+      // Said before anyone speaks: nothing is recorded.
       await expect(page.locator('#chatError')).toContainText('Kein Sprachmodell');
-      await expect(page.locator('#chatError [data-dictation-again]')).toBeVisible();
+      await expect(page.locator('#chatForm')).not.toHaveClass(/\bdictation\b/);
       await page.locator('#chatError [data-dictation-settings]').click();
       await expect(page.locator('#settingsWindow.open')).toBeVisible();
     } else if (state.partial) {
@@ -144,4 +148,46 @@ test('"Das bist du" and one Orbi: the new sentences, and what stands in without 
   await expect(one).toHaveCount(0);
   await expect(page.locator('#settingsWindow')).toHaveClass(/\bopen\b/);
   expect(errors).toEqual([]);
+});
+
+test('"Das bist du" folds the other topics under "Mehr"; a changed memory shows its own entries again', async ({ page }) => {
+  const [bot] = await (await page.request.get('/api/bots')).json();
+  const last = { text: '## Über dich\nDu studierst.\n\n## Offene Punkte\n- Ticket buchen', now: '', orbis: [{ botId: bot.id, line: 'Sortiert die Post.', keyword: '', text: 'Alter Satz.' }], at: 1000, readAt: 1000, model: 'claude-sonnet-5-6', harness: 'claude' };
+  await page.route('**/api/memory/summary', route => route.fulfill(json({ running: false, startedAt: null, error: null, last })));
+  await page.route(`**/api/bots/${bot.id}/memory`, route => route.fulfill(json({ text: '# MEMORY\n- Neuer Eintrag', user: '', changedAt: 2000 })));
+  await start(page);
+  await settings(page, 'knowledge');
+  await page.locator('[data-action="memory-summary-last"]').click();
+  const portrait = page.getByRole('dialog', { name: 'Das bist du' });
+  await expect(portrait.getByText('Ticket buchen')).toBeHidden();
+  await portrait.locator('.st-details > summary').click();
+  await expect(portrait.getByText('Ticket buchen')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.locator(`[data-memory-bot="${bot.id}"]`).click();
+  const one = page.getByRole('dialog', { name: `Gedächtnis von ${bot.name}` });
+  await expect(one.locator('.st-know b').first()).toHaveText('Neuer Eintrag');
+  await expect(one).not.toContainText('Alter Satz.');
+});
+
+test('a second try keeps the recording and a new one asks first', async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream;
+    window.MediaRecorder = class { constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; } start() { this.state = 'recording'; } stop() { this.state = 'inactive'; this.ondataavailable({ data: new Blob(['x']) }); this.onstop(); } };
+  });
+  await page.route('**/api/state', async route => { const res = await route.fetch(); return route.fulfill({ response: res, json: { ...await res.json(), speech: true } }); });
+  const answers = [{ status: 200, body: { text: 'Hallo', partial: true } }, { status: 500, body: { error: 'x' } }, { status: 200, body: { text: 'Hallo Welt' } }];
+  await page.route('**/api/transcribe', route => { const next = answers.shift(); return route.fulfill({ status: next.status, contentType: 'application/json', body: JSON.stringify(next.body) }); });
+  await start(page);
+  const input = page.locator('#chatInput');
+  await page.locator('#chatMic').click();
+  await page.locator('[data-dictation-ok]').click();
+  await expect(input).toHaveValue('Hallo');
+  await page.locator('#chatMic').click();
+  const ask = page.getByRole('alertdialog', { name: 'Letzte Aufnahme verwerfen?' });
+  await expect(ask).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.locator('[data-dictation-again]').click();
+  await expect(page.locator('#chatError')).toContainText('Deine Aufnahme ist noch da.');
+  await page.locator('[data-dictation-again]').click();
+  await expect(input).toHaveValue('Hallo Welt');
 });

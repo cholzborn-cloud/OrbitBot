@@ -16,7 +16,7 @@ const UNKNOWN = t('Unbekannt', 'Unknown');
 const categoryLabel = value => t(value, ({ Nachrichten: 'Messages', Planung: 'Planning', Dateien: 'Files', Wissen: 'Knowledge', Entwicklung: 'Development', Musik: 'Music', 'Geschäft': 'Business', Finanzen: 'Finance', Weitere: 'More' })[value] || value);
 
 const S = {
-  view: 'list', slug: null, tab: 'all', q: '', category: 'Alle',
+  view: 'list', slug: null, kind: null, tab: 'all', q: '', category: 'Alle',
   configured: null, categories: [],
   list: [], loaded: false, loading: false, error: '',
   // The whole store, kept for as long as the app is open: it shows at once on every visit.
@@ -41,7 +41,13 @@ const enc = encodeURIComponent;
 const isConnected = plugin => plugin?.connectionStatus === 'connected';
 const scroller = () => root?.closest('.st-scroll');
 const mounted = () => !!root?.isConnected;
-const findPlugin = slug => S.list.find(item => item.slug === slug) || S.catalog?.find(item => item.slug === slug) || (S.detail?.slug === slug ? S.detail : null);
+// An own server may carry the name of an app: `kind` ('app' or 'mcp') says which one, without it the first fits.
+const isKind = (item, kind) => !kind || !!item.custom === (kind === 'mcp');
+const findPlugin = (slug, kind = 'app') => {
+  const fits = item => item.slug === slug && isKind(item, kind);
+  return S.list.find(fits) || S.catalog?.find(fits) || (S.detail && fits(S.detail) ? S.detail : null);
+};
+const kindQuery = () => S.kind ? `?kind=${S.kind}` : '';
 const nameOf = slug => findPlugin(slug)?.name || slug;
 
 
@@ -81,8 +87,8 @@ const keyOf = plugin => `${plugin.custom ? 'mcp' : 'app'}:${plugin.slug}`;
 
 /** A store row: the whole row opens the detail, the control on the right stays clickable. */
 function row(plugin, text, end) {
-  const error = S.rowErrors[plugin.slug];
-  return `<div class="st-row pl-row" data-row="${esc(plugin.slug)}" data-key="${esc(keyOf(plugin))}"><button type="button" class="pl-open" data-open="${esc(plugin.slug)}" aria-label="${t(`${esc(plugin.name)} öffnen`, `Open ${esc(plugin.name)}`)}"></button>${logo(plugin)}<span class="st-text"><b>${esc(plugin.name)}</b>${text ? `<small>${esc(text)}</small>` : ''}${error ? `<small class="pl-row-error" role="alert">${esc(error)}</small>` : ''}</span><span class="st-end">${end}</span></div>`;
+  const error = plugin.custom ? '' : S.rowErrors[plugin.slug];
+  return `<div class="st-row pl-row" data-row="${esc(plugin.slug)}" data-key="${esc(keyOf(plugin))}"><button type="button" class="pl-open" data-open="${esc(plugin.slug)}" data-kind="${plugin.custom ? 'mcp' : 'app'}" aria-label="${t(`${esc(plugin.name)} öffnen`, `Open ${esc(plugin.name)}`)}"></button>${logo(plugin)}<span class="st-text"><b>${esc(plugin.name)}</b>${text ? `<small>${esc(text)}</small>` : ''}${error ? `<small class="pl-row-error" role="alert">${esc(error)}</small>` : ''}</span><span class="st-end">${end}</span></div>`;
 }
 
 function waitHint(slug) {
@@ -329,11 +335,11 @@ function statusLine(entry, connected, active) {
 function renderDetailBody() {
   const entry = S.detail;
   const back = `<button type="button" class="pl-back" data-action="back">${svg('chevl', 16)}${S.tab === 'verbunden' ? t('Verbunden', 'Connected') : 'Plugins'}</button>`;
-  if (!entry) return back + (S.detailError ? errorBand(S.detailError, 'detail-retry') : `<div class="pl-detail-header">${logo({ name: S.slug, slug: S.slug }, 'large')}<span class="st-text"><b>${esc(nameOf(S.slug))}</b></span></div>${isWaiting(t('Wird geladen …', 'Loading …'))}`);
+  if (!entry) return back + (S.detailError ? errorBand(S.detailError, 'detail-retry') : `<div class="pl-detail-header">${logo({ name: S.slug, slug: S.slug }, 'large')}<span class="st-text"><b>${esc(findPlugin(S.slug, S.kind)?.name || S.slug)}</b></span></div>${isWaiting(t('Wird geladen …', 'Loading …'))}`);
   const accounts = Array.isArray(entry.accounts) ? entry.accounts : [];
   const active = accounts.filter(account => account.status === 'ACTIVE');
   const connected = entry.custom || entry.noAuth || isConnected(entry) || active.length > 0;
-  const waiting = S.pending?.slug === entry.slug;
+  const waiting = !entry.custom && S.pending?.slug === entry.slug;
   const busy = S.busy.has(entry.slug);
   const button = entry.custom ? `<button type="button" class="btn danger quiet" data-action="remove-server">${t('Entfernen', 'Remove')}</button>`
     : entry.noAuth ? ''
@@ -364,7 +370,7 @@ function renderDetailBody() {
 
   return back + `<div class="pl-detail-header">${logo(entry, 'large')}<span class="st-text"><h1>${esc(entry.name)}</h1>${statusLine(entry, connected, active)}</span>${button}</div>`
     + (description ? `<p class="pl-description">${esc(description)}</p>` : '')
-    + (error ? errorBand(error, '', 'dismiss-error') : '') + notice() + waitHint(entry.slug)
+    + (error ? errorBand(error, '', 'dismiss-error') : '') + notice() + (entry.custom ? '' : waitHint(entry.slug))
     + accountRows + setupRows + section(t('Aktionen · was Orbis ohne Nachfrage dürfen', 'Actions · what Orbis may do without asking'), tools);
 }
 
@@ -373,7 +379,7 @@ async function loadDetail(slug = S.slug) {
   S.detailError = '';
   paint();
   try {
-    const entry = await api(`plugins/${enc(slug)}`, 'GET', undefined, true);
+    const entry = await api(`plugins/${enc(slug)}${kindQuery()}`, 'GET', undefined, true);
     if (seq !== detailSeq) return;
     S.detail = entry;
   } catch (error) {
@@ -385,7 +391,7 @@ async function loadDetail(slug = S.slug) {
 async function loadActions(slug = S.slug) {
   const seq = ++actionsSeq; // its own number: reloading the detail (e.g. after Trennen) must not drop this answer
   try {
-    const [result, rules] = await Promise.all([api(`plugins/${enc(slug)}/actions`, 'GET', undefined, true), api('approval-rules', 'GET', undefined, true).catch(() => [])]);
+    const [result, rules] = await Promise.all([api(`plugins/${enc(slug)}/actions${kindQuery()}`, 'GET', undefined, true), api('approval-rules', 'GET', undefined, true).catch(() => [])]);
     if (seq !== actionsSeq || S.slug !== slug) return;
     S.actions = result.actions || [];
     S.rules = rules || [];
@@ -396,13 +402,13 @@ async function loadActions(slug = S.slug) {
   if (seq === actionsSeq && S.slug === slug) paint();
 }
 
-export function openDetail(slug) {
+export function openDetail(slug, kind = null) {
   if (S.view === 'list') {
     listScroll = scroller()?.scrollTop || 0;
     const list = root?.querySelector('.pl-list');
     listAnchor = firstRow(scroller(), list);
   }
-  Object.assign(S, { view: 'detail', slug, detail: null, actions: null, actionsError: '', allActions: false, notice: '' });
+  Object.assign(S, { view: 'detail', slug, kind, detail: null, actions: null, actionsError: '', allActions: false, notice: '' });
   delete S.rowErrors[slug];
   paint(true);
   if (scroller()) scroller().scrollTop = 0;
@@ -412,15 +418,15 @@ export function openDetail(slug) {
 }
 
 function backToList() {
-  const slug = S.slug;
+  const slug = S.slug, kind = S.kind;
   closePops();
-  Object.assign(S, { view: 'list', slug: null, detail: null, actions: null, notice: '' });
+  Object.assign(S, { view: 'list', slug: null, kind: null, detail: null, actions: null, notice: '' });
   detailSeq++; actionsSeq++;
   paint(true);
   if (scroller()) scroller().scrollTop = listScroll;
   const row = listAnchor && listElement?._rows?.get(listAnchor.key);
   if (row?.isConnected) scroller().scrollTop += row.getBoundingClientRect().top - listAnchor.top;
-  root?.querySelector(`[data-open="${CSS.escape(slug || '')}"]`)?.focus({ preventScroll: true });
+  root?.querySelector(`[data-open="${CSS.escape(slug || '')}"]${kind ? `[data-kind="${kind}"]` : ''}`)?.focus({ preventScroll: true });
   reloadList();
 }
 
@@ -532,7 +538,7 @@ async function checkPending() {
 
 function finished(slug, text) {
   // The row says "Verbunden" at once; the reload below asks Composio.
-  const entry = S.catalog?.find(item => item.slug === slug);
+  const entry = S.catalog?.find(item => item.slug === slug && !item.custom);
   if (entry) entry.connectionStatus = 'connected';
   if (!mounted()) { toast(text); return; }
   S.notice = text;
@@ -663,7 +669,8 @@ function focusSelector(body) {
 function controlSelector(element) {
   if (element.id) return `#${CSS.escape(element.id)}`;
   const attribute = ['data-connect', 'data-open', 'data-action', 'data-disconnect-account', 'data-disconnect-plugin', 'data-access'].find(name => element.hasAttribute(name));
-  return attribute ? `[${attribute}="${CSS.escape(element.getAttribute(attribute))}"]` : null;
+  if (!attribute) return null;
+  return `[${attribute}="${CSS.escape(element.getAttribute(attribute))}"]${element.dataset.kind ? `[data-kind="${element.dataset.kind}"]` : ''}`;
 }
 
 function setCategory(value) {
@@ -685,7 +692,7 @@ function onClick(event) {
   const disconnectPlugin = target.closest('[data-disconnect-plugin]');
   if (disconnectPlugin) { disconnect(disconnectPlugin.dataset.disconnectPlugin, null); return; }
   const open = target.closest('[data-open]');
-  if (open) { openDetail(open.dataset.open); return; }
+  if (open) { openDetail(open.dataset.open, open.dataset.kind); return; }
   const access = target.closest('[data-access]');
   if (access) { openAccessMenu(access); return; }
   const account = target.closest('[data-disconnect-account]');
@@ -746,7 +753,7 @@ export function mountPluginStore(container, options = {}) {
   const tab = options.connected ? 'verbunden' : 'all';
   if (tab !== S.tab) Object.assign(S, { tab, rowErrors: {} });
   if (options.connected) S.q = '';
-  Object.assign(S, { view: 'list', slug: null, detail: null, notice: '', configured: tab === 'all' ? S.catalogConfigured : null, list: [], loaded: false, error: '' });
+  Object.assign(S, { view: 'list', slug: null, kind: null, detail: null, notice: '', configured: tab === 'all' ? S.catalogConfigured : null, list: [], loaded: false, error: '' });
   paint(true);
   reloadList();
   return { refresh(configured) {

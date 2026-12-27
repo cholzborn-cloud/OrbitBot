@@ -490,16 +490,12 @@ fn nothing_is_written_over_a_change_while_switched_off_or_for_a_deleted_orbi() {
 
     std::fs::write(app.care_file(&id), FILE).unwrap();
     app.db
-        .set_meta(
-            "settings",
-            &json!({"memoryCare": false, "setupDone": true}).to_string(),
-        )
-        .unwrap();
-    assert!(!finish(&app, &id, FILE));
-    assert_eq!(app.care_next(true), None, "off: nothing runs");
-    app.db
         .set_meta("settings", &json!({"setupDone": true}).to_string())
         .unwrap();
+    app.db.set_meta("checkin_enabled", "0").unwrap();
+    assert!(!finish(&app, &id, FILE));
+    assert_eq!(app.care_next(true), None, "\"Proaktiv\" off: nothing runs");
+    app.db.set_meta("checkin_enabled", "1").unwrap();
     assert_eq!(
         app.care_next(true).map(|due| due.0),
         Some(id.clone()),

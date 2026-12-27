@@ -7,7 +7,7 @@ import { detectLanguage, lang, serverText, speak, t } from './core/i18n.js';
 import { mountAll, orb, O } from './core/orbi.js';
 import { HARNESS_LABELS, approvalMode, approvalModeItems, canAlwaysAllow, groupModels } from './core/models.js';
 import { loadAuth, openLogin } from './login.js';
-import { dictationSource, refreshMacDictation, transcribeOnMac } from './core/dictation.js';
+import { dictationSource, refreshMacDictation, macDictationProblem, transcribeOnMac } from './core/dictation.js';
 import { EFFORT, PROGRAM, closeModelPicker, loadProgramModels, modelCache, modelLabel, modelLogo, mountModelPicker, saveEffort, startEffort } from './core/model-picker.js';
 import { namesAsMentions, pillify } from './core/mentions.js';
 import { bindMarkdown, inlineMarkdown, markdownHtml, plainPreview } from './core/markdown.js';
@@ -2677,6 +2677,12 @@ function dictationFailed() {
   element.innerHTML = `<span>${esc(unheard.reason)} ${t('Deine Aufnahme ist noch da.', 'Your recording is still here.')}</span> <button type="button" class="btn small" data-dictation-again>${t('Nochmal versuchen', 'Try again')}</button>${unheard.settings ? `<button type="button" class="btn small" data-dictation-settings>${t('Einstellungen', 'Settings')}</button>` : ''}<button type="button" class="btn small quiet" data-dictation-drop>${t('Verwerfen', 'Discard')}</button>`;
   element.hidden = false;
 }
+function dictationUnready(problem) {
+  const element = $('#chatError');
+  clearTimeout(element._timer);
+  element.innerHTML = `<span>${esc(problem)}</span> <button type="button" class="btn small" data-dictation-settings>${t('Einstellungen', 'Settings')}</button>`;
+  element.hidden = false;
+}
 function dropUnheard() { if (!unheard) return; unheard = null; hideChatError(); }
 /** The recording as text at the end of the draft of chat `key`. */
 async function transcribe(blob, key) {
@@ -2694,8 +2700,10 @@ async function transcribe(blob, key) {
       result = await response.json().catch(() => ({}));
       if (!response.ok) throw failure(response, result);
     }
-    dropUnheard();
     const input = $('#chatInput'), text = String(result.text || '').trim();
+    // A second try that gives nothing does not throw the kept recording away.
+    if (!text && !result.partial && unheard?.blob === blob) throw new Error(t('Ich habe nichts verstanden.', 'I did not catch that.'));
+    dropUnheard();
     if (text && key !== activeKey) setDraft(key, joinDictation(without(drafts.get(key)), text));
     else if (text) {
       input.value = joinDictation(without(input.value), text); setDraft(activeKey, input.value);
@@ -2710,7 +2718,7 @@ async function transcribe(blob, key) {
     input.focus(); input.setSelectionRange(input.value.length, input.value.length);
   } catch (error) {
     dictation = null; dictationMode(null);
-    unheard = { blob, key, settings: !!error?.dictationSettings, reason: error?.dictationSettings ? error.message : germanError(error, t('Das Diktat hat nicht geklappt.', 'Dictation did not work.')) };
+    unheard = { blob, key, partial: earlier, settings: !!error?.dictationSettings, reason: error?.dictationSettings ? error.message : germanError(error, t('Das Diktat hat nicht geklappt.', 'Dictation did not work.')) };
     dictationFailed();
   }
 }
@@ -2731,6 +2739,14 @@ async function toggleRecording() {
   if (dictation || micStarting) return; // still transcribing, or the microphone is on its way
   if (!speechReady()) return chatError(t('Spracheingabe ist noch nicht installiert. Du findest sie in den Einstellungen.', 'Voice input is not installed yet. You can find it in Settings.'));
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return chatError(t('Hier ist keine Audioaufnahme möglich.', 'Audio recording is not possible here.'));
+  micStarting = true;
+  try {
+    // Said before anyone speaks: this Mac is chosen and cannot dictate.
+    const problem = dictationSource(serverSpeech()) === 'mac' ? await macDictationProblem() : null;
+    if (problem) return dictationUnready(problem);
+    // A kept recording only goes when the user says so.
+    if (unheard && !await confirmDialog({ title: t('Letzte Aufnahme verwerfen?', 'Discard the last recording?'), text: t('Sie wurde noch nicht ganz in Text umgewandelt.', 'It has not been fully turned into text yet.'), confirm: t('Verwerfen und neu aufnehmen', 'Discard and record again'), danger: true })) return;
+  } finally { micStarting = false; }
   const key = activeKey; // the text belongs to the chat the microphone was pressed in, also after a switch
   let stream;
   micStarting = true;

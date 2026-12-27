@@ -718,7 +718,7 @@ function mountServers(container) {
   };
   container.addEventListener('click', async event => {
     const open = event.target.closest('[data-server-open]');
-    if (open) { openDetail(open.dataset.serverOpen); return; }
+    if (open) { openDetail(open.dataset.serverOpen, 'mcp'); return; }
     const edit = event.target.closest('[data-server-edit]');
     if (edit) {
       const server = servers.find(entry => entry.id === edit.dataset.serverEdit);

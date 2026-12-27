@@ -481,6 +481,14 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         }
         app.db.set_meta("settings", &settings.to_string())?;
     }
+    if app.db.meta("notices_unified").is_none() {
+        if app.db.meta("settings").is_some() {
+            let mut settings = app.settings();
+            settings::unify_notices(&mut settings);
+            app.db.set_meta("settings", &settings.to_string())?;
+        }
+        app.db.set_meta("notices_unified", "1")?;
+    }
     // Setup creates the first Orbi as primary, once. Later, zero Orbis is a valid state.
     if app.db.meta("setup").is_none() {
         if app.db.bots().is_empty() {
@@ -2632,7 +2640,7 @@ async fn list_messages(
 async fn bot_memory(State(app): State<AppState>, Path(id): Path<String>) -> Res {
     need_bot(&app, &id)?;
     Ok(Json(
-        json!({ "text": app.memory_text(&id), "user": app.user_text() }),
+        json!({ "text": app.memory_text(&id), "user": app.user_text(), "changedAt": app.memory_changed_at(&id) }),
     ))
 }
 
@@ -5515,6 +5523,8 @@ struct PluginQuery {
     plugin: Option<String>,
     #[serde(rename = "accountId")]
     account_id: Option<String>,
+    /// "app" or "mcp": which of two plugins with one name is meant.
+    kind: Option<String>,
 }
 
 /// Runs blocking plugin work (Composio and MCP calls) off the async runtime.
@@ -5546,12 +5556,20 @@ async fn plugin_suggestions(State(app): State<AppState>) -> Res {
     blocking(move || app.plugin_suggestions()).await
 }
 
-async fn plugin_detail(State(app): State<AppState>, Path(slug): Path<String>) -> Res {
-    blocking(move || app.plugin_detail(&slug)).await
+async fn plugin_detail(
+    State(app): State<AppState>,
+    Path(slug): Path<String>,
+    Query(query): Query<PluginQuery>,
+) -> Res {
+    blocking(move || app.plugin_detail_of(&slug, query.kind.as_deref())).await
 }
 
-async fn plugin_actions(State(app): State<AppState>, Path(slug): Path<String>) -> Res {
-    blocking(move || app.plugin_actions(&slug)).await
+async fn plugin_actions(
+    State(app): State<AppState>,
+    Path(slug): Path<String>,
+    Query(query): Query<PluginQuery>,
+) -> Res {
+    blocking(move || app.plugin_actions_of(&slug, query.kind.as_deref())).await
 }
 
 async fn plugin_status(
@@ -5559,12 +5577,19 @@ async fn plugin_status(
     Path(slug): Path<String>,
     Query(query): Query<PluginQuery>,
 ) -> Res {
-    blocking(move || app.plugin_status(&slug, query.account_id.as_deref())).await
+    blocking(move || {
+        app.plugin_status_of(&slug, query.account_id.as_deref(), query.kind.as_deref())
+    })
+    .await
 }
 
-async fn plugin_accounts(State(app): State<AppState>, Path(slug): Path<String>) -> Res {
+async fn plugin_accounts(
+    State(app): State<AppState>,
+    Path(slug): Path<String>,
+    Query(query): Query<PluginQuery>,
+) -> Res {
     blocking(move || {
-        app.plugin_detail(&slug)
+        app.plugin_detail_of(&slug, query.kind.as_deref())
             .map(|detail| json!({"accounts":detail["accounts"]}))
     })
     .await
