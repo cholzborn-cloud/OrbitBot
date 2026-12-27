@@ -692,6 +692,7 @@ fn settings_sentence(body: &serde_json::Value, german: bool) -> String {
         .as_object()
         .into_iter()
         .flatten()
+        .filter(|(key, _)| key.as_str() != "orbiCategoriesBase")
         .map(|(key, value)| {
             let label = match key.as_str() {
                 "language" => pick("Sprache", "Language"),
@@ -707,6 +708,7 @@ fn settings_sentence(body: &serde_json::Value, german: bool) -> String {
                 "defaultHarness" => pick("Programm für neue Orbis", "Program for new Orbis"),
                 "brain" => pick("Brain-Ordner", "Brain folder"),
                 "sidebar" => pick("Seitenleiste", "Sidebar"),
+                "orbiCategories" => pick("Kategorien in der Seitenleiste", "Sidebar categories"),
                 _ => pick("eine weitere", "one more"),
             };
             let word = match (key.as_str(), value.as_str()) {
@@ -1211,6 +1213,11 @@ mod tests {
         assert_eq!(
             card_sentence("PUT", "/settings", None, br#"{"theme":"light"}"#, false).unwrap(),
             "Changes the setting Appearance to Light"
+        );
+        let body = br#"{"orbiCategories":[],"orbiCategoriesBase":[]}"#;
+        assert_eq!(
+            card_sentence("PUT", "/settings", None, body, true).unwrap(),
+            "Ändert die Einstellung Kategorien in der Seitenleiste"
         );
     }
 

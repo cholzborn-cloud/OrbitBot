@@ -1258,6 +1258,8 @@ impl Db {
         crate::operate::ledger::migrate(&c)?;
         // The occasions the server already reminded of (ADR 40).
         crate::nudge::migrate(&c)?;
+        // Where a turn comes from: after every table it marks.
+        crate::outside::migrate(&c)?;
         let db = Db(Mutex::new(c));
         db.migrate_looks();
         db.migrate_unknown_figures();
@@ -4751,6 +4753,11 @@ impl Db {
     pub fn relink_delegation(&self, id: i64, message_id: i64) -> DbResult<()> {
         self.c().execute(
             "UPDATE delegations SET message_id = ?1, status = 'queued' WHERE id = ?2 AND status IN ('queued', 'running')",
+            params![message_id, id],
+        )?;
+        self.c().execute(
+            "UPDATE messages SET outside = 1 WHERE id = ?1 AND EXISTS (SELECT 1 FROM delegations d
+               JOIN outside_ids o ON o.id = d.turn_id WHERE d.id = ?2)",
             params![message_id, id],
         )?;
         Ok(())

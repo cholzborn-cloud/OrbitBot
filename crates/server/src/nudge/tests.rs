@@ -738,6 +738,26 @@ async fn appointments_have_a_cap_of_their_own() {
 }
 
 #[tokio::test]
+async fn a_title_of_short_words_is_compared_whole() {
+    for (instruction, said) in [("Mach eine Kopie", true), ("Erinnere an die OP", false)] {
+        let t = Test::new();
+        let card = json!({"kind": "block", "type": "calendar", "rev": 1, "items": [
+            {"date": "2030-06-03", "from": "16:00", "title": "OP"},
+        ]});
+        t.message(&t.orbi, "bot", "", Some(card), at(1, 9, 0).ms);
+        let patch = RoutinePatch {
+            once_at: Some(Some(at(3, 15, 30).ms)),
+            ..Default::default()
+        };
+        t.app
+            .db
+            .add_routine(&t.orbi.id, "Später", instruction, patch)
+            .unwrap();
+        assert_eq!(t.look(&at(3, 15, 30)).await, said, "{instruction}");
+    }
+}
+
+#[tokio::test]
 async fn an_appointment_with_its_own_reminder_is_not_said_twice() {
     let t = Test::new();
     let card = json!({"kind": "block", "type": "calendar", "rev": 1, "items": [

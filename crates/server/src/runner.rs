@@ -45,7 +45,7 @@ mod mission_hold;
 pub mod mission_run;
 #[path = "relay.rs"]
 mod relay;
-pub(crate) use relay::RelayAsk;
+pub(crate) use relay::{RelayAsk, users_alone_from_outside};
 #[path = "run_slots.rs"]
 mod run_slots;
 #[path = "setup_wait.rs"]
@@ -340,6 +340,9 @@ pub(crate) struct Nudge {
 /// An Orbi that waits for the Mac: the order it served (if any) and since when (package B3).
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MacWait {
+    /// The waiting run came from outside (`outside.rs`).
+    #[serde(default)]
+    pub outside: bool,
     pub order: Option<i64>,
     pub since: i64,
     /// The turn that waits says its result only with `botctl say` (`ends_unseen`).
@@ -4262,6 +4265,9 @@ impl App {
                             Some("queued"),
                         );
                         if let Some(continuation) = continuation.report("queue the continuation") {
+                            self.db
+                                .inherit_outside(continuation.id, msg.id)
+                                .report("keep where an order came from");
                             // The delegation goes on with the continuation.
                             if let Some(d) = serving {
                                 self.db
@@ -4916,6 +4922,9 @@ impl App {
             )
             .report("queue the continuation after a limit")
         {
+            self.db
+                .inherit_outside(continuation.id, msg.id)
+                .report("keep where an order came from");
             if let Some(d) = serving {
                 self.db
                     .relink_delegation(d, continuation.id)
@@ -4978,6 +4987,9 @@ impl App {
                     )
                     .report("tell an asker about a limit")
                 {
+                    self.db
+                        .inherit_outside(event.id, d.turn_id)
+                        .report("keep where an order came from");
                     self.push_message(&event);
                     self.enqueue(event);
                 }
@@ -7272,6 +7284,9 @@ impl App {
                     );
                     if let Some(continuation) = continuation.report("queue a restart continuation")
                     {
+                        self.db
+                            .inherit_outside(continuation.id, m.id)
+                            .report("keep where an order came from");
                         if let Some(d) = &delegation {
                             self.db
                                 .relink_delegation(d.id, continuation.id)

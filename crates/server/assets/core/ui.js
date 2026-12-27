@@ -53,6 +53,7 @@ const ERROR_CODES = {
   command_asks: t('Der abgelehnte Befehl fragt dich selbst, sobald der Orbi den Grund nennt.', 'The refused command asks you itself once the Orbi gives the reason.'),
   batch_relayed: t('Im Auftrag eines anderen Orbis gibt es keine Sammelkarte.', 'There is no batch card for another Orbi’s order.'),
   batch_why: t('Beim Löschen fehlt, was gelöscht wird und warum.', 'A deletion is missing what is deleted and why.'),
+  categories_changed: t('Die Kategorien wurden gerade woanders geändert. Versuch es noch einmal.', 'The categories were just changed somewhere else. Please try again.'),
   folder_busy: t('Es werden gerade zu viele Ordner hochgeladen. Warte kurz und versuch es noch einmal.', 'Too many folders are uploading right now. Wait a moment and try again.'),
   upload_unknown: t('Das Hochladen des Ordners wurde beendet. Wähle den Ordner noch einmal.', 'The folder upload has ended. Choose the folder again.'),
   attachment_is_folder: t('Ein Ordner lässt sich nicht herunterladen.', 'A folder cannot be downloaded.'),
@@ -322,7 +323,9 @@ export function germanError(error, fallback = t('Das hat nicht geklappt. Versuch
     [/cannot use this model|model .{0,60}(not recognized|not found|does not exist)/i, t('Dieses Modell gibt es in diesem Programm gerade nicht. Wähle unten im Chat ein anderes Modell.', 'This program does not offer this model right now. Choose another model at the bottom of the chat.')],
     [/failed to fetch|networkerror|load failed|network|offline|unreachable|ECONNREFUSED/i, t('Gerade klappt die Verbindung nicht. Prüf kurz dein Netz und versuch es gleich nochmal.', 'The connection is not working right now. Check your network and try again in a moment.')],
     [/group is working/i, t('Das geht gerade nicht, weil die Gruppe noch arbeitet. Halte sie an oder warte kurz.', 'This is not possible right now because the group is still working. Stop it or wait a moment.')],
-    [/is working|\bbusy\b|already running|queued/i, t('Das geht gerade nicht, weil der Orbi noch arbeitet. Halte ihn an oder warte kurz.', 'This is not possible right now because the Orbi is still working. Stop it or wait a moment.')],
+    [/is working|already running|queued/i, t('Das geht gerade nicht, weil der Orbi noch arbeitet. Halte ihn an oder warte kurz.', 'This is not possible right now because the Orbi is still working. Stop it or wait a moment.')],
+    // "busy" comes from programs and the system (a sign-in, a locked file) and says nothing about an Orbi.
+    [/\bbusy\b/i, t('Gerade ist noch etwas anderes im Gange. Versuch es gleich noch einmal.', 'Something else is still going on. Please try again in a moment.')],
     [/stale|version is required|conflict/i, t('Das wurde gerade woanders geändert. Versuch es noch einmal.', 'This was just changed somewhere else. Please try again.')],
     [/already decided/i, t('Das wurde schon entschieden.', 'This has already been decided.')],
     [/timed? ?out|zeitlimit/i, t('Das hat zu lange gedauert. Versuch es noch einmal.', 'That took too long. Please try again.')],

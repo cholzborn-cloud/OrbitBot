@@ -978,6 +978,9 @@ impl App {
                 .db
                 .add_message(&a.bot_id, "event", &text, None, false, Some("queued"));
             if let Some(m) = m.report("queue an approval answer") {
+                self.db
+                    .outside_of_approval(m.id, a.id)
+                    .report("keep where an approval came from");
                 // The Orbi may ask the same again before it hears of this.
                 if status == "allowed"
                     && can_be_taken_up(&a)

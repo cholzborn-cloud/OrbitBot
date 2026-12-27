@@ -320,9 +320,12 @@ impl App {
         risk: &Risk,
         content: &str,
     ) -> bool {
-        let Risk::Ask { reason, .. } = risk else {
+        let Risk::Ask { reason, kind, .. } = risk else {
             return true;
         };
+        if crate::runner::users_alone_from_outside(kind) && self.outside_run(bot_id) {
+            return false;
+        }
         // Nobody asked for a check-in: it reminds and asks, no mode lets it act (ADR 40).
         if self.nudging(bot_id) {
             return false;

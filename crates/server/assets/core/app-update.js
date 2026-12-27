@@ -1,7 +1,7 @@
 // A newer version of the Mac app (ADR 42): what the app knows about it, and the question before it restarts into it.
 // The app looks, loads and checks by itself; this page only asks how far it is. In a browser, and in a Mac app from
 // before 0.5.13, there is nothing to ask: `appUpdates()` stays null.
-import { hasNative, nativeInvoke, toast } from './app.js';
+import { hasNative, nativeInvoke, store, toast } from './app.js';
 import { closeButton, curve, esc, modal, ms, reducedMotion } from './ui.js';
 import { t } from './i18n.js';
 import { mountAll } from './orbi.js';
@@ -9,18 +9,20 @@ import { mainFigure, openWhatsNew, RELEASE } from './whats-new.js';
 
 const CALM_MS = 60_000, BUSY_MS = 1000;
 let known = null; // { state, version, percent, notes, error }
-let looking = false; // the user pressed "Nach Updates suchen"
+let looking = null; // the running look by hand
 let timer = 0;
 const listeners = new Set();
 
 export const appUpdates = () => known;
-export const isLooking = () => looking;
+export const isLooking = () => !!looking;
 export function onAppUpdates(listener) { listeners.add(listener); return () => listeners.delete(listener); }
+
+const notify = () => { for (const listener of listeners) listener(known); };
 
 function learn(next) {
   if (JSON.stringify(next) === JSON.stringify(known)) return;
   known = next;
-  for (const listener of listeners) listener(known);
+  notify();
 }
 
 /** Learns what the app answered; true once when it had to put the version from before back. */
@@ -46,30 +48,32 @@ export function startAppUpdates() {
   window.addEventListener('orbit:check-updates', () => lookForUpdate(true)); // the menu of the Mac app
 }
 
+/** One look at a time, whoever asks: resolves with '' or the sentence why nothing could be found out. */
+function look() {
+  looking ??= (async () => {
+    await null; // `looking` is set before anyone is told
+    notify();
+    read(); // a found version loads at once: show how far it is
+    try { learnStatus(await nativeInvoke('app_update_check')); return ''; }
+    catch (error) { return sentence(error, t('Die Suche nach Updates hat nicht geklappt. Versuch es nochmal.', 'Looking for updates did not work. Please try again.')); }
+    finally { looking = null; notify(); }
+  })();
+  return looking;
+}
+
 /** Looks now. `tell` answers in a window (the menu of the Mac app); in the settings the row says it. Returns whether the look worked. */
 export async function lookForUpdate(tell = false) {
-  if (looking) return false;
-  looking = true;
-  for (const listener of listeners) listener(known);
-  read(); // a found version loads at once: show how far it is
-  try {
-    learnStatus(await nativeInvoke('app_update_check'));
-    if (tell) {
-      if (known?.state === 'error') toast(known.error, true);
-      else if (known?.state === 'ready' || known?.state === 'move') openUpdate();
-      else if (known?.state === 'none') modal({
-        title: t('OrbitBot ist auf dem neuesten Stand', 'OrbitBot is up to date'), text: t(`Du nutzt Version ${RELEASE.version}.`, `You are using version ${RELEASE.version}.`),
-        foot: '<button type="button" class="btn primary" data-close>OK</button>', start: '.dialog-footer [data-close]',
-      });
-    }
-    return true;
-  } catch (error) {
-    toast(sentence(error, t('Die Suche nach Updates hat nicht geklappt. Versuch es nochmal.', 'Looking for updates did not work. Please try again.')), true);
-    return false;
-  } finally {
-    looking = false;
-    for (const listener of listeners) listener(known);
+  const problem = await look();
+  if (problem) toast(problem, true);
+  else if (tell) {
+    if (known?.state === 'error') toast(known.error, true);
+    else if (known?.state === 'ready' || known?.state === 'move') openUpdate();
+    else if (known?.state === 'none') modal({
+      title: t('OrbitBot ist auf dem neuesten Stand', 'OrbitBot is up to date'), text: t(`Du nutzt Version ${RELEASE.version}.`, `You are using version ${RELEASE.version}.`),
+      foot: '<button type="button" class="btn primary" data-close>OK</button>', start: '.dialog-footer [data-close]',
+    });
   }
+  return !problem;
 }
 
 /** The words of the button while a version is on its way or ready. */
@@ -137,15 +141,20 @@ function shrink(layer) {
   return element.animate(clips(element, from).reverse(), options).finished;
 }
 
-/** What the pill says for what the app knows. `failed` is a sentence once something did not work. `share` is the real
- *  share of the download (0..1), null while its size is unknown, undefined while nothing runs. */
-function content(update, step, failed) {
+/** Quitting stops what Orbis do on this Mac and the server running on it. */
+const working = () => store.get().bots.filter(bot => bot.working && !bot.paused).length;
+
+/** What the pill says for what the app knows, null when there is nothing to say. `failed` is a sentence once something
+ *  did not work. `share` is the real share of the download (0..1), null while its size is unknown, undefined while
+ *  nothing runs. */
+function content(update, step, failed, searching) {
   const action = (words, attrs) => `<button type="button" class="btn primary up-go" ${attrs}>${esc(words)}</button>`;
+  if (step === 'install') return { key: 'install', title: t('OrbitBot wird aktualisiert …', 'Updating OrbitBot …'), label: t('Startet neu', 'Restarting'), share: null, locked: true };
+  if (searching) return { key: 'searching', title: t('Suche …', 'Looking …'), label: t('Suche …', 'Looking …'), share: null };
   if (failed != null) {
     return { key: 'failed', title: t('Das Update hat nicht geklappt', 'The update did not work'), label: t('Update gescheitert', 'Update failed'), detail: failed,
       action: action(t('Erneut', 'Retry'), 'data-retry') };
   }
-  if (step === 'install') return { key: 'install', title: t('OrbitBot wird aktualisiert …', 'Updating OrbitBot …'), label: t('Startet neu', 'Restarting'), share: null, locked: true };
   if (update?.state === 'move') {
     return { key: 'move', title: update.foreign ? t('Update nicht möglich', 'Update not possible') : t('OrbitBot verschieben', 'Move OrbitBot'),
       label: t(`${update.version} ist da`, `${update.version} is here`),
@@ -153,12 +162,18 @@ function content(update, step, failed) {
         : t('Zieh OrbitBot in den Ordner „Programme“ und öffne es dort.', 'Drag OrbitBot into the “Applications” folder and open it there.') };
   }
   if (update?.state === 'ready') {
-    return { key: 'ready', title: t('Update bereit', 'Update ready'), label: t(`${update.version} ist da`, `${update.version} is here`), notes: !!update.notes?.length,
+    const restarts = t('Startet kurz neu', 'Restarts briefly'), busy = step === 'ask' ? working() : 0;
+    if (busy) {
+      const words = t(`${busy} ${busy === 1 ? 'Orbi arbeitet' : 'Orbis arbeiten'} noch`, `${busy} ${busy === 1 ? 'Orbi is' : 'Orbis are'} still working`);
+      return { key: 'working', title: words, label: words, detail: restarts, action: action(t('Trotzdem', 'Anyway'), 'data-force') };
+    }
+    return { key: 'ready', title: t('Update bereit', 'Update ready'), label: t(`${update.version} ist da`, `${update.version} is here`), detail: restarts, notes: !!update.notes?.length,
       action: action(t('Aktualisieren', 'Update'), 'data-go') };
   }
   if (update?.state === 'downloading') {
     return { key: 'downloading', title: t('Neue Version wird geladen', 'Loading the new version'), label: t('Wird geladen', 'Downloading'), share: update.percent / 100 };
   }
+  if (update?.state !== 'preparing') return null;
   return { key: 'preparing', title: t('Neue Version wird geladen', 'Loading the new version'), label: t('Wird vorbereitet', 'Getting ready'), share: null };
 }
 
@@ -167,12 +182,13 @@ const COMING = ['downloading', 'preparing', 'ready', 'move'];
 /** Opens the pill (or brings the open one up to date). Resolves once it is closed or an install did not work. */
 export function openUpdate({ failed = null } = {}) {
   const update = known;
-  if (failed == null && !COMING.includes(update?.state)) return Promise.resolve();
+  if (failed == null && !COMING.includes(update?.state) && update?.state !== 'error') return Promise.resolve();
   if (card?.ctl.layer.isConnected) { card.show(failed); return card.done; }
-  let step = '', error = failed, shown = '', stop = () => {}, settle;
+  let step = '', error = failed ?? (update?.state === 'error' ? update.error : null), retrying = false, shown = '', stop = () => {}, settle;
   const done = new Promise(resolve => { settle = resolve; });
   const from = source();
-  const first = content(update, step, error);
+  const searching = () => (retrying || isLooking()) && !COMING.includes(known?.state);
+  const first = content(update, step, error, searching());
   const ctl = modal({
     title: first.title, className: 'anchored update-pill', layerClass: 'up-layer', role: 'alertdialog',
     body: `<div class="up-content"><span class="up-fill"><i></i></span><span class="up-blue" aria-hidden="true"></span>
@@ -186,7 +202,8 @@ export function openUpdate({ failed = null } = {}) {
   const heading = find('h2'), text = find('.up-text'), aside = find('.up-side'), fill = find('.up-fill');
   mountAll(element);
   function draw() {
-    const next = content(known, step, error);
+    const next = content(known, step, error, searching());
+    if (!next) { ctl.close(); return; }
     heading.textContent = next.title;
     find('.up-x').hidden = !!next.locked;
     ctl.lock(!!next.locked);
@@ -199,15 +216,17 @@ export function openUpdate({ failed = null } = {}) {
       if (running) fill.setAttribute(name, value); else fill.removeAttribute(name);
     }
     if (next.share != null) fill.setAttribute('aria-valuenow', Math.round(next.share * 100)); else fill.removeAttribute('aria-valuenow');
-    if (shown === next.key) { // only the progress moved
+    const view = [next.key, next.title, next.detail].join('\n');
+    if (shown === view) { // only the progress moved
       if (next.share != null) aside.textContent = percent(next.share);
       return;
     }
-    shown = next.key;
+    shown = view;
     const name = next.notes ? `<button type="button" class="up-news" title="${esc(t('Was ist neu?', 'What is new?'))}">${esc(next.label)}</button>` : `<b>${esc(next.label)}</b>`;
     text.innerHTML = `${name}${next.detail ? `<small>${esc(next.detail)}</small>` : ''}`;
     aside.innerHTML = next.action || (next.share != null ? esc(percent(next.share)) : '');
-    (aside.querySelector('button') || (next.locked ? element : find('.up-x')))?.focus?.({ preventScroll: true });
+    // Not on "Anyway": a second Enter or click must not restart over working Orbis.
+    ((next.key !== 'working' && aside.querySelector('button')) || (next.locked ? element : find('.up-x')))?.focus?.({ preventScroll: true });
   }
   const percent = share => t(`${Math.round(share * 100)} %`, `${Math.round(share * 100)}%`);
   async function install() {
@@ -225,20 +244,53 @@ export function openUpdate({ failed = null } = {}) {
       settle();
     }
   }
+  /** Restarts, but says first who is still at work. */
+  function go() {
+    error = null;
+    if (step !== 'ask' && working()) { step = 'ask'; draw(); return; }
+    install();
+  }
+  function retry() {
+    retrying = true;
+    error = null;
+    draw();
+    look().then(problem => {
+      retrying = false;
+      if (!element.isConnected) return;
+      error = problem || (known?.state === 'error' ? known.error : null);
+      draw();
+    });
+  }
+  // Nor may that second press hand it the keyboard, for the Enter that might follow.
+  element.addEventListener('mousedown', event => { if (event.detail > 1 && event.target.closest('[data-force]')) event.preventDefault(); });
   element.addEventListener('click', event => {
-    if (event.target.closest('[data-go]')) install();
+    if (event.target.closest('[data-go]')) go();
+    // "Anyway" stands where "Update" was: the second click of a double click must not answer it.
+    else if (event.target.closest('[data-force]')) { if (event.detail < 2) install(); }
     else if (event.target.closest('.up-news')) openWhatsNew({ version: known.version, notes: known.notes });
     else if (event.target.closest('[data-retry]')) {
       // A version that lies ready is installed again, else the app looks and loads anew.
-      if (known?.state === 'ready') install();
-      else { error = null; lookForUpdate().then(worked => { if (worked && known?.state === 'none') ctl.close(); }); }
+      if (known?.state === 'ready') go(); else retry();
     }
   });
-  stop = onAppUpdates(state => {
+  const stopUpdates = onAppUpdates(state => {
     if (step === 'install') return;
-    if (error == null && state?.state === 'error' && state.error) error = state.error;
-    if (error != null || COMING.includes(state?.state)) draw();
+    // While the app looks, it still reports the old failure; a version on its way ends it.
+    if (COMING.includes(state?.state)) error = null;
+    else if (retrying) return;
+    else if (!isLooking()) {
+      if (state?.state === 'error') error = state.error;
+      else if (shown.startsWith('searching')) error = null;
+    }
+    if (state?.state !== 'ready') step = '';
+    draw();
   });
+  const stopStore = store.subscribe(() => {
+    if (step !== 'ask') return;
+    if (!working()) step = '';
+    draw();
+  });
+  stop = () => { stopUpdates(); stopStore(); };
   draw();
   place(element, from);
   if (reducedMotion()) element.parentElement.animate({ opacity: [0, 1] }, { duration: 160 });
