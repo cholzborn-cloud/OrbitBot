@@ -139,6 +139,8 @@ struct Run {
     /// What the Orbi did through `botctl` in this run that the turn contract checks:
     /// `show` (a block card) and `mac` (any call to the Mac).
     acts: Vec<&'static str>,
+    /// Whether the approval hook of this run has asked (`check_tool`).
+    hook_asked: adapters::Asked,
 }
 
 /// The abort reason of a turn that a new message of the user cut off: that message runs at once.
@@ -3597,6 +3599,7 @@ impl App {
 
         loop {
             let (abort_tx, abort_rx) = watch::channel(None);
+            let hook_asked = adapters::Asked::default();
             {
                 let mut state = self.state();
                 let current = state.entry(bot.id.clone()).or_default();
@@ -3645,6 +3648,7 @@ impl App {
                     request_id,
                     refused: refused_all.clone(),
                     acts: Vec::new(),
+                    hook_asked: hook_asked.clone(),
                 });
             }
             self.init_bot_files(&bot);
@@ -3823,6 +3827,7 @@ impl App {
                 env,
                 state_dir: state_dir.clone(),
                 hook: hook.clone(),
+                hook_asked,
                 on_mac: self.on_mac(),
             };
 
@@ -5502,6 +5507,37 @@ impl App {
     }
 
     /// The program the Orbi runs right now: a group or a routine may have another one.
+    /// The approval hook of the running turn works: it just asked.
+    pub fn hook_asked(&self, bot_id: &str) {
+        self.with_run(bot_id, |run| run.hook_asked.store(true, Ordering::SeqCst));
+    }
+
+    /// Whether a tool call changes a file that decides whether tools are checked (`adapters::guard`).
+    pub fn changes_check(
+        &self,
+        bot_id: &str,
+        tool: &str,
+        input: &Value,
+        cwd: Option<&str>,
+    ) -> bool {
+        let workspace = self.pc.run_workspace(bot_id);
+        let home = match self.pc.own_root(bot_id) {
+            Some(root) => format!("{root}/home"),
+            None if self.pc.shares_home() => std::env::var("HOME").unwrap_or_else(|_| "/~".into()),
+            // Over SSH only `~` is known, not the folder it stands for.
+            None => "/~".into(),
+        };
+        let state_dir = self.pc.bot_dir(&self.bot_dir(bot_id), bot_id);
+        let files = crate::approvals::MacFolders {
+            closed: adapters::guard::files(&workspace, &home, &state_dir),
+            open: Vec::new(),
+            home,
+            cwd: cwd.map_or(workspace, String::from),
+            exact: true,
+        };
+        files.changed_by(tool, input, &self.pc.botctl())
+    }
+
     pub fn running_harness(&self, bot_id: &str) -> Option<String> {
         let state = self.state();
         Some(state.get(bot_id)?.run.as_ref()?.harness.clone())
@@ -8019,6 +8055,7 @@ impl App {
             request_id: None,
             refused: Vec::new(),
             acts: Vec::new(),
+            hook_asked: Default::default(),
         });
     }
 
@@ -8394,6 +8431,7 @@ mod tests {
             request_id: None,
             refused: Vec::new(),
             acts: Vec::new(),
+            hook_asked: Default::default(),
         });
         (app, bot, sender)
     }

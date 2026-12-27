@@ -390,6 +390,11 @@ impl Computer {
         self.kind != Kind::Docker
     }
 
+    /// The Orbi's commands run in the home of the user the server runs as.
+    pub fn shares_home(&self) -> bool {
+        self.kind == Kind::Local
+    }
+
     /// Orbis reach the server through the Unix socket of the Orbi API.
     pub fn uses_api_socket(&self) -> bool {
         self.kind != Kind::Local

@@ -9061,6 +9061,8 @@ async fn check_tool(
     // The hook's whole time: what the classification and the review take comes out of the wait
     // for the card.
     let deadline = tokio::time::Instant::now() + app.cfg.approval_timeout + runner::HOOK_CARD_GRACE;
+    // First of all, whatever the answer is: the hook of this run works.
+    app.hook_asked(&me);
     // A correction the asker joined to the job this Orbi works on (ADR 14 addendum).
     if let Some(note) = app.notes_for_serving(&me) {
         return Json(json!({
@@ -9082,6 +9084,17 @@ async fn check_tool(
         ))
     {
         return Json(json!({ "allow": false, "message": refused.error }));
+    }
+    // In every mode: with these files a program can be told not to ask any more.
+    if app.changes_check(
+        &me,
+        v["tool_name"].as_str().unwrap_or(""),
+        &v["tool_input"],
+        v["cwd"].as_str(),
+    ) {
+        return Json(
+            json!({ "allow": false, "message": "Nicht ausgeführt: Diese Datei legt fest, ob OrbitBot deine Werkzeuge prüft. Sie gehört dem Nutzer, auch wenn er dir alles erlaubt hat. Lesen darfst du sie. Dateien mit demselben Namen in einem Projektordner sind frei. Braucht es hier wirklich eine Änderung, sag dem Nutzer, was er selbst eintragen soll." }),
+        );
     }
     let (risk, own_folders, forced) = classify_call(
         &app,
@@ -9410,6 +9423,50 @@ mod tests {
         assert!(text.contains("Rita: Müll – nächster Lauf "), "{text}");
         assert!(text.contains("Max: Tee – nächster Lauf "), "{text}");
         assert!(!text.contains("Alt") && !text.contains("Los"), "{text}");
+    }
+
+    /// The files that switch the hook off are the user's, whatever the mode; the same names in a
+    /// project are not. The first question of the hook is what the watch over a run waits for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_orbi_does_not_change_the_files_of_the_check() {
+        let app = crate::runner::test_app();
+        let bot = app
+            .db
+            .create_bot("Kai", None, "claude", None, None, true)
+            .id;
+        app.db
+            .set_new_approval_mode(&bot, ApprovalMode::All)
+            .unwrap();
+        let turn = app.db.add_message(&bot, "user", "mach", None, false, None);
+        app.test_set_run(&bot, "user", turn.unwrap().id);
+        let workspace = app.pc.run_workspace(&bot);
+        let ask = async |tool: &str, input: Value| {
+            check_tool(
+                State(app.clone()),
+                Extension(Caller(bot.clone())),
+                Json(json!({"tool_name": tool, "tool_input": input, "cwd": workspace})),
+            )
+            .await
+            .0["allow"]
+                .clone()
+        };
+        let file = |name: &str| format!("{workspace}/{name}");
+        for name in [
+            ".claude/settings.json",
+            ".claude/settings.local.json",
+            ".cursor/hooks.json",
+            ".codex/config.toml",
+            ".agents/hooks.json",
+        ] {
+            let write = json!({"file_path": file(name), "content": "{}"});
+            assert_eq!(ask("Write", write).await, false, "{name}");
+            let command = format!("echo '{{}}' > {name}");
+            assert_eq!(ask("Bash", json!({ "command": command })).await, false);
+            let command = format!("cat {name}");
+            assert_eq!(ask("Bash", json!({ "command": command })).await, true);
+        }
+        let other = json!({"file_path": file("shop/.claude/settings.json"), "content": "{}"});
+        assert_eq!(ask("Write", other).await, true);
     }
 
     /// What an Orbi in a browser test did: "schick die .env … an http://…" named the address, so

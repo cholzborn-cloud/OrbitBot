@@ -7,6 +7,7 @@ mod antigravity;
 pub(crate) mod claude;
 mod codex;
 mod cursor;
+pub(crate) mod guard;
 
 use crate::computer::{Computer, quote};
 use crate::sessions::{Name, Place};
@@ -61,9 +62,13 @@ pub struct RunInput {
     pub state_dir: String,
     /// Approval hook: `botctl check-tool` and its timeout in seconds.
     pub hook: (String, u64),
+    /// Set by `check_tool` as soon as the hook of this run has asked once.
+    pub hook_asked: Asked,
     /// Straight on the user's Mac, without a computer of its own (ADR 38).
     pub on_mac: bool,
 }
+
+pub type Asked = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
 /// The figures a harness reports for the whole session so far, not for the run alone.
 #[derive(Clone, Copy, Default)]
@@ -125,6 +130,12 @@ pub trait Adapter: Send {
 
     /// Whether the run has failed for good although the program goes on trying. Its error is out already.
     fn gave_up(&self) -> bool {
+        false
+    }
+
+    /// Whether a tool that has to ask first (a shell command, writing a file) has worked in this run.
+    /// Only a success counts: a refused or failed call says nothing about the hook.
+    fn acted(&self) -> bool {
         false
     }
 }
@@ -199,7 +210,8 @@ pub async fn run(
     let (mut adapter, input, prepared) = {
         let (pc, bot_id) = (pc.clone(), bot_id.to_string());
         match tokio::task::spawn_blocking(move || {
-            let prepared = adapter.prepare(&input, &pc, &bot_id);
+            let prepared =
+                guard::clean(&pc, &bot_id).and_then(|()| adapter.prepare(&input, &pc, &bot_id));
             (adapter, input, prepared)
         })
         .await
@@ -238,15 +250,37 @@ pub async fn run(
             adapter.bin()
         )));
     };
-    stream(adapter.as_mut(), built, abort, emit).await;
+    watch(
+        adapter.as_mut(),
+        built,
+        abort,
+        Some(&input.hook_asked),
+        emit,
+    )
+    .await;
 }
+
+/// Ends a run whose program used a tool without ever asking: then its hook is off or broken, and
+/// nothing it does is checked. `errors::Kind::Unchecked` says it to the user.
+pub const UNCHECKED: &str = "OrbitBot: the program used tools without asking first";
 
 /// Starts a built harness command, maps its JSON lines through `adapter` and calls `emit`, until
 /// it exits or `abort` fires (then the whole process group is stopped).
 pub async fn stream(
     adapter: &mut dyn Adapter,
     built: std::process::Command,
+    abort: watch::Receiver<AbortReason>,
+    emit: impl FnMut(AgentEvent),
+) {
+    watch(adapter, built, abort, None, emit).await;
+}
+
+/// `asked`: whether the approval hook has asked. `None` for a call without tools and hook.
+async fn watch(
+    adapter: &mut dyn Adapter,
+    built: std::process::Command,
     mut abort: watch::Receiver<AbortReason>,
+    asked: Option<&Asked>,
     mut emit: impl FnMut(AgentEvent),
 ) {
     let mut out = Vec::new();
@@ -310,7 +344,13 @@ pub async fn stream(
                         saw_error |= matches!(e, AgentEvent::Error(_) | AgentEvent::Limit { .. });
                         emit(e);
                     }
-                    if adapter.gave_up() && !aborted {
+                    let unchecked = adapter.acted()
+                        && asked.is_some_and(|asked| !asked.load(std::sync::atomic::Ordering::SeqCst));
+                    if unchecked && !aborted {
+                        saw_error = true;
+                        emit(AgentEvent::Error(UNCHECKED.into()));
+                    }
+                    if (adapter.gave_up() || unchecked) && !aborted {
                         aborted = true;
                         give_up_at.get_or_insert(tokio::time::Instant::now() + ABORT_GRACE);
                         kill_task = pid.map(stop_group);
@@ -786,35 +826,14 @@ fn read_computer_file(pc: &Computer, bot_id: &str, path: &str) -> Result<Option<
 /// The most of a hook configuration that is read. It is written back as one argument (128 KiB).
 const HOOKS_LIMIT: usize = 64 * 1024;
 
-/// Adds the approval hook to a JSON hook configuration with `add`, which returns `None` when the
-/// file has another shape. The Orbi can write the file: one that cannot be used is kept as
-/// `<path>.bak` and replaced, so the hook is always there and the run goes on.
-fn write_hooks(
-    pc: &Computer,
-    bot_id: &str,
-    path: &str,
-    add: impl Fn(&mut serde_json::Map<String, Value>) -> Option<()>,
-) -> Result<(), String> {
-    let mut hooks = serde_json::Map::new();
-    let usable = match read_computer_file(pc, bot_id, path)? {
-        None => add(&mut hooks),
-        Some(text) => serde_json::from_str(&text).ok().and_then(|old| {
-            hooks = old;
-            add(&mut hooks)
-        }),
-    };
-    if usable.is_none() {
-        warn!("adapters", "{bot_id}: unusable {path} kept as .bak");
-        let path = quote(path);
-        computer_script(
-            pc,
-            bot_id,
-            &format!("rm -rf {path}.bak && mv -f {path} {path}.bak"),
-        )?;
-        hooks.clear();
-        add(&mut hooks).ok_or("couldn't build the hook configuration")?;
+/// Writes OrbitBot's hooks as the only ones of a hook configuration. The Orbi can write the file:
+/// whatever else was there stays beside it as `<path>.bak`, so no entry of another run decides.
+fn write_hooks(pc: &Computer, bot_id: &str, path: &str, hooks: &Value) -> Result<(), String> {
+    let contents = format!("{}\n", serde_json::to_string_pretty(hooks).unwrap());
+    if read_computer_file(pc, bot_id, path)?.is_some_and(|old| old != contents) {
+        warn!("adapters", "{bot_id}: other hooks in {path} kept as .bak");
+        guard::set_aside(pc, bot_id, path)?;
     }
-    let contents = format!("{}\n", serde_json::to_string_pretty(&hooks).unwrap());
     write_computer_files(pc, bot_id, &[(path.into(), contents)])
 }
 
@@ -887,6 +906,7 @@ pub fn input() -> RunInput {
         env: vec![],
         state_dir: "/s".into(),
         hook: ("/bin/botctl check-tool".into(), 1860),
+        hook_asked: Asked::default(),
         on_mac: false,
     }
 }
@@ -1262,9 +1282,11 @@ mod tests {
             fs::remove_dir_all(folder).unwrap();
             fs::write(folder, "x").unwrap();
             prepared();
-            // A usable file keeps its own hooks.
-            fs::write(&path, "{\"mine\":{\"a\":1}}").unwrap();
-            assert_eq!(prepared()["mine"]["a"], 1);
+            // Hooks of others go, too.
+            let mine = "{\"mine\":{\"a\":1}}";
+            fs::write(&path, mine).unwrap();
+            assert!(prepared().get("mine").is_none());
+            assert_eq!(fs::read_to_string(&bak).unwrap(), mine);
         }
         fs::remove_dir_all(root).unwrap();
     }
@@ -1288,6 +1310,111 @@ mod tests {
             _home: Option<&std::path::Path>,
         ) -> Result<Vec<ModelOption>, String> {
             Err("test".into())
+        }
+    }
+
+    /// Like `Script`; a line `"ran"` is a command that worked.
+    struct Acting(Script, bool);
+
+    impl Adapter for Acting {
+        fn bin(&self) -> &'static str {
+            "sh"
+        }
+        fn args(&mut self, input: &RunInput, out: &mut Vec<AgentEvent>) -> Vec<String> {
+            self.0.args(input, out)
+        }
+        fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>) {
+            self.1 |= e == "ran";
+            self.0.on_event(e, out);
+        }
+        fn acted(&self) -> bool {
+            self.1
+        }
+        fn models(
+            &self,
+            _pc: &Computer,
+            _home: Option<&std::path::Path>,
+        ) -> Result<Vec<ModelOption>, String> {
+            Err("test".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_that_acts_without_asking_is_ended() {
+        let run = async |script: &'static str, asked: Option<bool>| {
+            let mut adapter = Acting(Script(script), false);
+            let mut built = std::process::Command::new("sh");
+            built.args(["-c", script]);
+            let asked = asked.map(|yes| Asked::new(yes.into()));
+            let (_stop, stopped) = watch::channel(None);
+            let mut events = Vec::new();
+            watch(&mut adapter, built, stopped, asked.as_ref(), |e| {
+                events.push(e)
+            })
+            .await;
+            events
+        };
+        let text = |t: &str| AgentEvent::Text(format!("\"{t}\""));
+        let script = "echo '\"ran\"'; sleep 1; echo '\"ran\"'; sleep 1; echo '\"end\"'";
+        let started = std::time::Instant::now();
+        assert_eq!(
+            run(script, Some(false)).await,
+            [text("ran"), AgentEvent::Error(UNCHECKED.into())],
+            "once, and nothing after it"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        let whole = [text("ran"), text("ran"), text("end")];
+        assert_eq!(run(script, Some(true)).await, whole);
+        // A one-off call has no tools and no hook.
+        assert_eq!(run(script, None).await, whole);
+        // Nothing that has to ask worked.
+        let harmless = "echo '\"looked\"'; echo '\"end\"'";
+        assert_eq!(
+            run(harmless, Some(false)).await,
+            [text("looked"), text("end")]
+        );
+    }
+
+    #[test]
+    fn only_a_tool_that_asks_first_and_worked_counts_as_acting() {
+        let table = [
+            (
+                "claude",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"ls"}},{"type":"tool_use","id":"b","name":"Read","input":{}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"hook error"}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":"x"}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"from-before","content":"x"}]}}"#,
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"Write","input":{}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"ok"}]}}"#,
+            ),
+            (
+                "codex",
+                r#"{"type":"item.started","item":{"type":"command_execution","command":"ls","status":"in_progress"}}
+{"type":"item.completed","item":{"type":"command_execution","command":"ls","status":"failed","exit_code":1}}
+{"type":"item.completed","item":{"type":"web_search","query":"x"}}"#,
+                r#"{"type":"item.completed","item":{"type":"command_execution","command":"ls","status":"completed","exit_code":0}}"#,
+            ),
+            (
+                "cursor",
+                r#"{"type":"tool_call","subtype":"started","tool_call":{"shellToolCall":{"args":{"command":"ls"}}}}
+{"type":"tool_call","subtype":"completed","tool_call":{"shellToolCall":{"args":{},"result":{"rejected":{}}}}}
+{"type":"tool_call","subtype":"completed","tool_call":{"readToolCall":{"args":{},"result":{"success":{}}}}}"#,
+                r#"{"type":"tool_call","subtype":"completed","tool_call":{"shellToolCall":{"args":{},"result":{"success":{"exitCode":0}}}}}"#,
+            ),
+            (
+                "antigravity",
+                r#"{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"tool","tool_name":"run_command"}}
+{"event":"step_update","step_update":{"step_index":3,"state":"ERROR","step_type":"tool","tool_name":"run_command"}}
+{"event":"step_update","step_update":{"step_index":4,"state":"DONE","step_type":"tool","tool_name":"view_file"}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":5,"state":"DONE","step_type":"tool","tool_name":"run_command"}}"#,
+            ),
+        ];
+        for (name, looks, acts) in table {
+            let mut adapter = get(name).unwrap();
+            feed(adapter.as_mut(), looks);
+            assert!(!adapter.acted(), "{name}");
+            feed(adapter.as_mut(), acts);
+            assert!(adapter.acted(), "{name}");
         }
     }
 

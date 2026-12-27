@@ -34,6 +34,8 @@ pub enum Kind {
     Unknown,
     /// Straight on a Mac: the path of the data folder is too long for the sandbox.
     PathTooLong,
+    /// The program used a tool without its approval hook, so the run was ended.
+    Unchecked,
 }
 
 /// The text `on_mac.rs` puts in front of `Kind::AppMoved`.
@@ -80,6 +82,10 @@ pub const PATH_TOO_LONG: &str = "Der Ordner von OrbitBot hat einen zu langen Nam
 /// The kind of failure the error texts of a run describe. The first match wins, from the most
 /// specific to the least.
 pub fn classify(errors: &[String]) -> Kind {
+    // OrbitBot ended the run itself: what the program says after that does not matter.
+    if errors.iter().any(|e| e == crate::adapters::UNCHECKED) {
+        return Kind::Unchecked;
+    }
     if auth::looks_like_auth_failure(errors.iter().map(String::as_str)) {
         return Kind::Auth;
     }
@@ -262,6 +268,11 @@ pub fn shown(kind: Kind, harness: &str, english: bool) -> (String, &'static str)
             "Auf diesem Mac kann ich nicht arbeiten: Der Ordner von OrbitBot liegt zu tief, sein Pfad ist zu lang. Warten hilft nicht. Nötig ist ein kürzerer Ort oder ein Benutzer mit kürzerem Namen, oder du nutzt einen eigenen Server.".to_string(),
             "I cannot work on this Mac: the folder of OrbitBot lies too deep, its path is too long. Waiting does not help. It needs a shorter place or a user with a shorter name, or use a server of your own.".to_string(),
             "retry",
+        ),
+        Kind::Unchecked => (
+            format!("Ich habe zur Sicherheit angehalten: {name} hat einen Schritt ausgeführt, ohne dass OrbitBot ihn vorher prüfen konnte. Schau kurz nach, was schon geschehen ist. Aktualisiere {name} oder wähl unten im Chat ein anderes Programm."),
+            format!("I stopped to be safe: {name} took a step before OrbitBot could check it. Have a quick look at what already happened. Update {name} or choose another program at the bottom of the chat."),
+            "model",
         ),
         Kind::Unknown => (
             // The raw text is in the Orbi's work log (`botctl log`), which the app does not show:
