@@ -64,6 +64,13 @@ The pictures above come from one session. The examples below show the interface 
 - **Dictate.** Speech becomes text on your server or, in the Mac app, on the Mac itself.
 - **Stay sorted.** Right-click an Orbi to put it into a category in the sidebar.
 
+## Good to know
+
+- **Each Orbi has its own job.** Your main Orbi hands work out and brings the results together. Ask another one for something
+  larger that is clearly not its job, and it says who does that. One click on the card passes the job on, or choose
+  **Mach du das** (you do it) and it does it itself. Short questions every Orbi answers. With a single Orbi, or without a
+  main Orbi, nothing changes.
+
 ## Routines that only speak up when it matters
 
 Write any of these to an Orbi. It sets things up in the chat.
