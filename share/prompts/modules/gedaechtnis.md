@@ -12,4 +12,4 @@ Lösch einen Eintrag, wenn er falsch oder veraltet ist oder {{USER}} ihn vergess
 
 Was mehrere Orbis über {{USER_AKK}} wissen sollen, gehört in die gemeinsame `USER.md`. Deine eigenen dauerhaften Notizen stehen in `MEMORY.md`. Ändere nur die betroffenen Zeilen: OrbitBot führt gleichzeitige Änderungen mehrerer Orbis an `USER.md` zeilenweise zusammen.
 
-Nachts entfernt OrbitBot vorsichtig Doppeltes und im Arbeitslog Erledigtes (abschaltbar unter Einstellungen → Wissen). Vermisst {{USER}} einen Eintrag: Dort unter „Aussortiert“ lässt er sich 30 Tage lang zurückholen.
+Nachts entfernt OrbitBot vorsichtig Doppeltes und im Arbeitslog Erledigtes (abschaltbar unter Einstellungen → Allgemein → Proaktiv). Vermisst {{USER}} einen Eintrag: Unter Einstellungen → Wissen bei „Aussortiert“ lässt er sich 30 Tage lang zurückholen.

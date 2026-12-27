@@ -278,7 +278,7 @@ struct Stand {
     left: Mutex<Option<Instant>>,
 }
 
-const PAUSED: &str = r#"{"error":"Der Mac-Zugriff ist pausiert. Du kannst ihn in den Einstellungen unter „Mac und Diktieren“ wieder einschalten."}"#;
+const PAUSED: &str = r#"{"error":"Der Mac-Zugriff ist pausiert. Du kannst ihn in den Einstellungen unter „Allgemein“ wieder einschalten."}"#;
 
 fn stand(socket: &Path, mode: Mac) -> Arc<Stand> {
     let stand = Arc::new(Stand {
