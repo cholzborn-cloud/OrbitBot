@@ -3,10 +3,8 @@
    (13 px, darker grey). Pictures and maps run to the edge of the card. Colour comes from the Orbi; red is for what went wrong.
    Same surface, radius, type and buttons as the app's chat cards (chat.css .chat-card); only tokens from core/tokens.css. */
 .blk { margin-top: 8px; width: 100%; max-width: var(--bubble, 560px); min-width: 0; font-size: var(--fs-chat, var(--text-sm)); }
-/* Product carousels share the right edge of the chat column. Plain product lists use the standard card width. */
-.blk--products:has(> .prod-card--tiles) { max-width: 100%; }
-/* Inside an answer of several cards the row has their width and scrolls in it, so all right edges line up. */
-.blk-stack > .blk--products:has(> .prod-card--tiles), #chatColumn > [data-same-request] > .blk--products:has(> .prod-card--tiles) { max-width: var(--bubble, 560px); }
+/* A product row has the width of every other card, also when it stands alone: it scrolls in it and never turns
+   narrower when a second card comes in. */
 /* A table as wide as its text needs, from the normal card width up to the chat column: long cells wrap less. */
 .blk--grid { width: fit-content; min-width: min(var(--bubble, 560px), 100%); max-width: 100%; }
 .blk--line { width: auto; }
