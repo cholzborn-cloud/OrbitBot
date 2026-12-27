@@ -201,8 +201,8 @@ const HELP: &str = r#"botctl: tools for Orbis.
   botctl mac run CMD [--cwd DIR] [--timeout S] [--why TEXT]  Run a command on the user's Mac (stdout, stderr, exit code)
   botctl mac pull MAC_PATH [SANDBOX_PATH]           Copy a Mac file into your sandbox
   botctl mac push SANDBOX_PATH MAC_PATH [--overwrite] [--why TEXT]
-  botctl mac move SANDBOX_PATH [MAC_PATH]          Move a finished large file to the Mac (checked, up to 20 GB)
                                                     Copy a sandbox file to the Mac
+  botctl mac move SANDBOX_PATH [MAC_PATH]           Move a finished large file to the Mac (checked, up to 20 GB)
   botctl mac steps '{"app":"NAME","steps":[…]}'      Up to 10 known clicks and inputs in one window of a Mac app
                                                     (click, type, key, scroll, wait; `botctl mac steps` shows the fields)
   botctl mac operate "<goal>" --app NAME [--window TITLE] [--value name=text]…
@@ -979,7 +979,8 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
         }
         // What the Orbi does right now, for the live line. It never fails, so that it can stand
         // before the command it announces (`botctl task now "…" && …`).
-        ["task", "now", sentence] => {
+        ["task", "now"] => {
+            let sentence = args[2..].join(" ");
             let shown = api("POST", "/task/note", Some(json!({ "now": sentence })))
                 .is_ok_and(|reply| reply["shown"] == true);
             ok(if shown {

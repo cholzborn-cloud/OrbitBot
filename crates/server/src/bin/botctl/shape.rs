@@ -110,11 +110,16 @@ fn shape(first: &[&str]) -> Option<Shape> {
                 "--no-then",
             ],
         ),
-        ["say", ..] => shape(1, ANY, &["--file"], &["--final", "--show", "--here"]),
+        ["say", ..] => shape(
+            1,
+            ANY,
+            &["--file", "--next"],
+            &["--final", "--show", "--here"],
+        ),
         ["show", ..] => shape(
             1,
             ANY,
-            &["--text", "--text-after", "--file"],
+            &["--text", "--text-after", "--file", "--next"],
             &["--replace"],
         ),
         ["weather", ..] => shape(1, ANY, &["--days", "--day"], &[]),

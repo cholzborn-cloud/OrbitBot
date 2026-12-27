@@ -181,7 +181,9 @@ const CALLS: &[Call] = &[
     (&["say", "--final", "Hallo"], "POST /api/orbi/say", &[r#""final":true"#]),
     (&["say", "--final", "--next", r#"{"title":"Qq","options":["Aa","Bb"]}"#, "Hallo"], "POST /api/orbi/say", &["next", "Qq"]),
     (&["show", "card.json", "--next", r#"{"title":"Qq","options":["Aa","Bb"]}"#], "POST /api/orbi/show", &["next", "Qq"]),
-    (&["task", "now", "Ich suche"], "POST /api/orbi/task/", &["Ich suche"]),
+    (&["task", "now", "Ich suche"], "POST /api/orbi/task/note", &["Ich suche"]),
+    // Without quotes too: it stands before `&&` and must not stop the command after it.
+    (&["task", "now", "Ich", "suche"], "POST /api/orbi/task/note", &["Ich suche"]),
     (&["say", "--here", "Hallo"], "POST /api/orbi/say", &[r#""here":true"#]),
     (&["say", "--show", "--file", "p.png"], "POST /api/orbi/say", &[r#""show":true"#]),
     (&["show", "card.json", "--text", "Tt", "--text-after", "Aa", "--replace"], "POST /api/orbi/show", &["Tt", "Aa", r#""replace":true"#]),
@@ -232,6 +234,7 @@ const CALLS: &[Call] = &[
     (&["finish", "--cancel", "Rr"], "POST /api/orbi/mission/finish", &["cancelled", "Rr"]),
     (&["mac", "run", "ls", "--cwd", "/tmp", "--timeout", "30", "--why", "Ww"], "POST /api/orbi/mac/", &["ls", "/tmp", "30", "Ww"]),
     (&["mac", "push", "p.png", "~/p.png", "--overwrite", "--why", "Ww"], "/api/orbi/mac/", &["Ww"]),
+    (&["mac", "move", "p.png"], "/api/orbi/mac/move", &["p.png"]),
     (&["mac", "pull", "~/p.png"], "/api/orbi/mac/", &[]),
     (&["mac", "operate", "Ziel", "--app", "Finder", "--window", "Ww", "--value", "n=v"], "/api/orbi/mac/", &["Finder", "Ww", r#""n":"v""#]),
     (&["mac", "steps", r#"{"app":"Finder"}"#], "/api/orbi/mac/", &["Finder"]),
@@ -276,6 +279,10 @@ fn an_unknown_switch_is_an_error_and_nothing_is_sent() {
     let dir = scratch();
     let mut wrong = Vec::new();
     for (args, ..) in CALLS {
+        // The live line stands before `&&`: whatever is wrong with it, the command after it runs.
+        if args.starts_with(&["task", "now"]) {
+            continue;
+        }
         let mut args = args.to_vec();
         // Words after `--` belong to the command that `secret run` starts.
         let at = args.iter().position(|a| *a == "--").unwrap_or(args.len());
