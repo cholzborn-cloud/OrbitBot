@@ -736,7 +736,13 @@ test('plugins: an own server with the name of an app, many new apps and the focu
   const button = page.getByRole('button', { name: 'old_30 verbinden' });
   await button.scrollIntoViewIfNeeded();
   await button.focus();
-  const top = (await button.boundingBox()).y;
+  // Rows get their real height as they come on screen: measure once the list rests.
+  let top;
+  await expect(async () => {
+    top = (await button.boundingBox()).y;
+    await page.waitForTimeout(200);
+    expect((await button.boundingBox()).y).toBe(top);
+  }).toPass();
   release();
   await expect(page.locator('[data-row="new_0"]')).toHaveCount(1);
   await expect(button).toBeFocused();

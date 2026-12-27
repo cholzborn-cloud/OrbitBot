@@ -116,17 +116,20 @@ test.afterAll(async ({ request }) => {
 
 test('choosing a color changes picture, price and link; sold out cannot be bought', async ({ page, request }) => {
   const problems = [];
-  page.on('console', m => { if (/Content Security Policy|Refused to/.test(m.text())) problems.push(m.text()); });
+  // Playwright's own style for a screenshot is refused in WebKit: not a problem of the app.
+  let shooting = false;
+  const picture = async name => { shooting = true; await page.screenshot({ path: shot(name, 'dark') }); shooting = false; };
+  page.on('console', m => { if (!shooting && /Content Security Policy|Refused to/.test(m.text())) problems.push(m.text()); });
   page.on('pageerror', error => problems.push(error.message));
   await openChat(page);
   await expect(page.locator('.blk--products').last().locator('.prod-more')).toHaveText(['3 Farben', '3 Farben', '2 Farben']);
-  await page.screenshot({ path: shot('karte', 'dark') });
+  await picture('karte');
   const view = await openProduct(page, 'Tune 730BT');
   await expect(view.getByRole('radiogroup', { name: 'Farbe' })).toBeVisible();
   await expect(view.getByRole('radio', { name: 'Weiß' })).toHaveAttribute('aria-checked', 'true');
   await expect(view.locator('.pw-price')).toContainText('57,99 €');
   await expect(view.getByRole('radio', { name: 'Schwarz, ausverkauft' })).toHaveClass(/is-out/);
-  await page.screenshot({ path: shot('kopfhoerer', 'dark') });
+  await picture('kopfhoerer');
 
   // The keyboard goes from one color to the next and chooses it.
   await view.getByRole('radio', { name: 'Weiß' }).focus();
