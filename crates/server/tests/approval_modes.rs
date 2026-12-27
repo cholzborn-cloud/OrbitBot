@@ -52,7 +52,7 @@ fn hook(tool: &str, input: Value) -> String {
 fn send(to: &str) -> String {
     hook(
         "Bash",
-        json!({ "command": format!("# warum: Anna soll Bescheid wissen.\nosascript -e 'tell application \"Messages\" to send \"hi\" to buddy \"{to}\"'") }),
+        json!({ "command": format!("# warum: Anna soll Bescheid wissen.\nmail -s hi {to}@example.com </dev/null") }),
     )
 }
 
@@ -80,22 +80,22 @@ fn deny(server: &Server, card: i64) {
 #[test]
 fn the_hook_asks_the_reviewer_and_stops_one_that_hangs() {
     let (server, a) = server();
-    script(&server, &a, "allow", &[send("old/a")]);
+    script(&server, &a, "allow", &[send("old-a")]);
     let out = lines(&server, &a, "allow", 1);
     assert!(out[0].starts_with("0|"), "{out:?}");
     let prompt = server.control("review.prompt");
-    assert!(prompt.contains("old/a"), "out={out:?} prompt={prompt}");
+    assert!(prompt.contains("old-a"), "out={out:?} prompt={prompt}");
     server.wait_idle(&a);
 
     server.write_control("review.answer", "ask");
-    script(&server, &a, "ask", &[send("old/b")]);
+    script(&server, &a, "ask", &[send("old-b")]);
     deny(&server, pending_card(&server, &a));
     let out = lines(&server, &a, "ask", 1);
     assert!(out[0].starts_with("2|"), "{out:?}");
     server.wait_idle(&a);
 
     server.write_control("review.hang", "");
-    script(&server, &a, "hang", &[send("old/c")]);
+    script(&server, &a, "hang", &[send("old-c")]);
     let card = pending_card(&server, &a);
     let pid = server.wait_control("review.pid");
     wait_for(
@@ -287,11 +287,11 @@ fn a_resumed_session_learns_a_changed_mode() {
 #[test]
 fn the_reviewers_model_is_chosen_once_for_several_reviews() {
     let (server, a) = server();
-    script(&server, &a, "one", &[send("old/1")]);
+    script(&server, &a, "one", &[send("old-1")]);
     lines(&server, &a, "one", 1);
     server.wait_idle(&a);
     let before = server.control("auth.calls").lines().count();
-    script(&server, &a, "two", &[send("old/2")]);
+    script(&server, &a, "two", &[send("old-2")]);
     lines(&server, &a, "two", 1);
     server.wait_idle(&a);
     assert_eq!(server.control("auth.calls").lines().count(), before);

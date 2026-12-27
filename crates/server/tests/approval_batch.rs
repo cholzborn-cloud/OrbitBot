@@ -163,7 +163,7 @@ fn exits(lines: &[String]) -> Vec<&str> {
 
 /// A step the reviewer judges in "Auto" (a deletion always gets its card there).
 fn send(to: &str) -> String {
-    format!("osascript -e 'tell application \"Messages\" to send \"hi\" to buddy \"{to}\"'")
+    format!(format!("mail -s hi {to}@example.com </dev/null"))
 }
 
 #[test]

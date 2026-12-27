@@ -1243,6 +1243,12 @@ fn a_linked_folder_is_judged_by_where_it_leads() {
         "mac-aws.sh",
         "botctl mac run 'cat credentials' --cwd '/tmp/projekt' --why 'Ich brauche den Zugang.'",
     );
+    // "Auto" reads private files without a card (0.5.15).
+    let asks = s.server.patch(
+        &format!("/api/bots/{}", s.ava),
+        json!({"approvalMode": "ask"}),
+    );
+    assert_eq!(asks.status, 200, "{}", asks.body);
     s.server.send_text(&s.ava, "mac-e2e-aws");
     let asked = wait_for("the card", Duration::from_secs(30), || {
         cards(&s.server, &s.ava).pop()

@@ -394,6 +394,9 @@ fn a_mac_that_leaves_while_the_card_is_open_wakes_the_orbi_later() {
     stand(&socket, Mac::Works);
     let server = Server::start_ready_with(30, &[("MAC_SOCKET_DIR", dir.to_str().unwrap())]);
     let a = id(&server.primary());
+    // "Auto" replaces a file without a card (0.5.15).
+    let asks = server.patch(&format!("/api/bots/{a}"), json!({"approvalMode": "ask"}));
+    assert_eq!(asks.status, 200, "{}", asks.body);
     try_it(
         &server,
         &a,
