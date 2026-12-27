@@ -28,6 +28,11 @@ everything "except buying and so on", computer use and permanent deletion includ
   fragen" rules, a saved login on a website it is not saved for, commands and script files OrbitBot cannot read, and
   whatever keeps running or opens the Mac (start items, shell start files, SSH access, typing into a terminal, opening
   a script or program). "Auto" asks all of these too.
+- **A run that data from outside started** (mail, webhook, check script) is held tighter in `auto` and `all`: sending,
+  a way out of the Mac sandbox and replacing a file are cards, and whatever would go ahead unasked goes to the
+  reviewer first (since 0.5.15).
+- **After private data was read**, a shell command that sends to a computer or person the user did not name counts as a
+  message until the user writes again (since 0.5.15): `auto` has it reviewed or asks, `all` lets it go.
 - **Deleting an Orbi** is one card for both routes, `botctl orbi remove` and `botctl app DELETE
   /bots/{id}` (2026-12-22). This ends the free deletion of 2026-12-02: the mode decides as for every
   other deletion, and what the user already allowed for this request needs no second card.
@@ -47,7 +52,7 @@ everything "except buying and so on", computer use and permanent deletion includ
   and `all` fill it without a card. A foreign site keeps its card as before.
 - **A way out of the Mac sandbox** ([ADR 38](0038-straight-on-the-mac.md)) gets the card in `ask` only since 0.5.15.
 - **Login details that leave the computer** always get the card in `ask` and in `auto`: the reviewer is not asked, and nothing the user
-  wrote covers it ([ADR 16](0016-one-approval-per-request.md), "what covers nothing", 2026-12-24). `all` stays as it is: no card.
+  wrote covers it ([ADR 16](0016-one-approval-per-request.md), "what covers nothing", 2026-12-24). `all` stays as it is: no card, except in a run from outside.
 - **A reply to a mail stays a draft in every mode**, on every send route: `botctl send`,
   `botctl plugin run` and connector calls through the hook. A mail tool that names the thread or
   message it goes to counts as a reply ([ADR 29](0029-step-7-scope.md) D6).
@@ -59,8 +64,8 @@ everything "except buying and so on", computer use and permanent deletion includ
 
 ## Consequences
 
-- In `all`, a login on a site its vault entry does not list and a 1Password read go ahead without a card. The app says
-  so where the mode is chosen.
+- In `all`, a 1Password read goes ahead without a card. A login on a website it is not saved for asks, also one
+  reached by a redirect, and nothing is remembered without the user's yes (since 0.5.15).
 - A reviewer call costs a few seconds and a little of the user's plan.
 
 - Where the mode is chosen (2026-12-26): in Settings, Approvals: one dropdown for the default, and a row only for an Orbi with its own mode (added by hand, 2026-12-27). The plus menu of the chat holds only files, folders,

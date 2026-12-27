@@ -800,3 +800,22 @@ async fn after_private_data_was_read_a_stranger_is_looked_at() {
         .unwrap();
     assert_eq!(kind(send), None);
 }
+
+#[tokio::test]
+async fn what_nobody_could_read_asks_in_alles_erlauben_too() {
+    use crate::approvals::{Escape, unclear_card, with_escape};
+    let app = test_app();
+    let id = orbi(&app, ApprovalMode::All);
+    let unread = unclear_card("zahl $(x)");
+    for risk in [
+        unread.clone(),
+        with_escape(unread.clone(), Some(Escape::Script), "zahl $(x)"),
+        with_escape(unread.clone(), Some(Escape::Later), "zahl $(x)"),
+        crate::approvals::merge([unread, risk(RiskReason::Delete, "mac_run", "Löschen")]),
+    ] {
+        assert!(card_for(&app, &id, &risk).await, "{risk:?}");
+        let card = app.db.pending_approvals(Some(&id))[0].id;
+        app.db.decide_approval(card, "denied").unwrap();
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
