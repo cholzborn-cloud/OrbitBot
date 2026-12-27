@@ -1,0 +1,17 @@
+/* Settings > "Diktieren" (dictation-page.js): the speech models of this Mac as rows of a card. */
+.dm-row { align-items: flex-start; }
+.dm-row > .st-end { min-height: 36px; }
+.dm-row .st-text > b { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font: var(--t-text-betont); }
+.dm-row .st-text > .dm-use { color: var(--text-primaer); text-wrap: pretty; }
+.dm-row .st-text > .dm-problem { color: var(--status-gefahr-text); }
+.dm-progress { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.dm-progress > small, .dm-live > small { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); font-variant-numeric: tabular-nums; }
+.dm-live { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.dm-live > .chat-wave { justify-content: flex-start; }
+.dm-wait { display: inline-flex; align-items: center; gap: 8px; }
+.dm-heard { margin: 8px 0 2px; font: var(--t-chat); letter-spacing: var(--ls); color: var(--text-primaer); overflow-wrap: anywhere; }
+.dm-credits a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+@container (max-width: 520px) {
+  .dm-row { flex-wrap: wrap; }
+  .dm-row > .st-end { width: 100%; max-width: 100%; justify-content: flex-end; }
+}

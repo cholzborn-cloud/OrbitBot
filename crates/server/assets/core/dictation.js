@@ -1,6 +1,6 @@
 // Dictation has two places: the server (speech input installed there) and this Mac (the Mac app's own recognition).
 // Settings > "Diktieren" chooses; the chat asks dictationSource() which one to use. A browser only knows the server.
-import { hasNative, nativeInvoke, store } from './app.js';
+import { hasNative, nativeInvoke, store, toast } from './app.js';
 import { t } from './i18n.js';
 
 let mac = null; // {supported, state: 'absent'|'installing'|'ready'|'error', progress, error}; null: not asked or unknown
@@ -20,12 +20,14 @@ export async function macDictationProblem() {
   return macReady() ? null : mac?.error || t('Diktieren auf diesem Mac ist noch nicht eingerichtet.', 'Dictation on this Mac is not set up yet.');
 }
 
+// The numbers of a running download are no change of the state: the chat need not follow every megabyte.
+const known = state => JSON.stringify(state, (key, value) => (key === 'loaded' || key === 'free' ? undefined : value));
 /** Asks the Mac app again; a Mac app without the command (or no Mac) leaves null. */
 export async function refreshMacDictation() {
   if (!hasNative()) return null;
-  const before = JSON.stringify(mac);
+  const before = known(mac);
   try { mac = await nativeInvoke('dictation_state'); } catch { mac = null; }
-  if (JSON.stringify(mac) !== before) window.dispatchEvent(new CustomEvent('orbit:dictation'));
+  if (known(mac) !== before) window.dispatchEvent(new CustomEvent('orbit:dictation'));
   return mac;
 }
 
@@ -43,10 +45,17 @@ const base64 = blob => new Promise((resolve, reject) => {
   reader.onerror = () => reject(reader.error);
   reader.readAsDataURL(blob);
 });
-/** `{text, partial?, notice?}` of a recording, recognised on this Mac (partial: only a part came through). Waits for the Mac's state; throws if it cannot do it. */
+/** `{text, by?, partial?, notice?, fallback?}` of a recording, recognised on this Mac. `partial`: only a part came through;
+ *  `by`: the model that did it; `fallback`: a sentence that Apple stood in for the chosen model, and why. */
+export async function recognizeOnMac(blob, lang) {
+  const answer = await nativeInvoke('dictation_transcribe', { audio: await base64(blob), mime: blob.type || 'audio/webm', lang });
+  return { ...answer, text: String(answer?.text || '') };
+}
+/** The same for the chat: waits for the Mac's state, throws if it cannot do it, and says when Apple stood in. */
 export async function transcribeOnMac(blob, lang) {
   const problem = await macDictationProblem();
   if (problem) throw Object.assign(new Error(problem), { dictationSettings: true });
-  const answer = await nativeInvoke('dictation_transcribe', { audio: await base64(blob), mime: blob.type || 'audio/webm', lang });
-  return { ...answer, text: String(answer?.text || '') };
+  const answer = await recognizeOnMac(blob, lang);
+  if (answer.fallback) toast(answer.fallback, true);
+  return answer;
 }
