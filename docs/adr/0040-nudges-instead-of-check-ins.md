@@ -82,3 +82,10 @@ mail routines, so two model looks a day were all there was for connected apps.
 - After three messages of its own a day only appointments still come.
 - Occasions and noted reminders about money put into something are dropped.
 - Such a message carries `byItself`, and the chat says so in one quiet line.
+- Apple Calendar and Reminders of a connected Mac are read every two hours through the Mac bridge
+  (`nudge/mac_calendar.js`, EventKit), only with a permission the user already gave: the script asks for its state
+  and never requests one. Subscribed and holiday calendars stay out. A paused or sleeping Mac is skipped. The same
+  appointment in Apple and Google is one.
+- Changes the note above: while the user is writing, an appointment interrupts only 15 minutes or less before it,
+  and never while another Orbi still owes a part of the answer.
+

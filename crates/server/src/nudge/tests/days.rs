@@ -55,6 +55,39 @@ fn google_events_become_calendar_items() {
 }
 
 #[test]
+fn apple_and_google_appointments_are_said_once() {
+    let t = Test::new();
+    let start = |hour, minute| at(4, hour, minute).ms / 1000;
+    let printed = json!({"items": [
+        {"title": "Zahnarzt", "start": start(15, 0), "end": start(16, 0), "allDay": false},
+        {"title": "Nachhilfe", "start": start(15, 30), "end": start(17, 0), "allDay": false},
+    ]});
+    let items = apps::mac_items(&printed.to_string()).unwrap();
+    assert_eq!(items[0]["from"], "15:00");
+    assert_eq!(apps::mac_items(r#"{"denied":true}"#), Some(Vec::new()));
+    assert_eq!(apps::mac_items("osascript: error"), None);
+    let saved = json!({"at": at(3, 8, 0).ms, "items": items});
+    t.app
+        .db
+        .set_meta(apps::MAC_EVENTS_KEY, &saved.to_string())
+        .unwrap();
+    calendar(
+        &t,
+        &[event("Zahnarzt", (4, 15, 0), (4, 16, 0))],
+        at(3, 8, 0).ms,
+    );
+    let due = json!({"at": at(3, 8, 0).ms, "items": [{"date": "2030-06-04", "title": "Buch zurückgeben"}]});
+    t.app
+        .db
+        .set_meta(apps::MAC_DUE_KEY, &due.to_string())
+        .unwrap();
+    let texts: Vec<String> = t.found(&at(3, 8, 0)).into_iter().map(|o| o.text).collect();
+    assert_eq!(texts.len(), 2, "{texts:#?}");
+    assert!(texts[0].contains("Nachhilfe"), "{texts:#?}");
+    assert!(texts[1].contains("Buch zurückgeben"), "{texts:#?}");
+}
+
+#[test]
 fn only_a_mail_of_a_person_that_asks_and_waits_is_an_occasion() {
     let now = at(3, 8, 0).ms;
     let ago = |hours: i64| now - hours * HOUR;
