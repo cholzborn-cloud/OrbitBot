@@ -161,6 +161,76 @@ pub fn script_starts_of(command: &str) -> Vec<ScriptStart> {
     found
 }
 
+/// What `command` hands to a shell from AppleScript (`do shell script`) or starts from code, to
+/// be judged like direct commands.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Inner {
+    pub commands: Vec<String>,
+    /// An AppleScript command that is not written out.
+    pub unread: bool,
+    /// A command of other code that is only known when it runs.
+    pub unsure: bool,
+}
+
+pub fn inner_commands(command: &str) -> Inner {
+    let mut found = Inner::default();
+    if command.len() > bash::MAX_INPUT
+        || ![
+            "hell",
+            "system",
+            "subprocess",
+            "popen",
+            "check_",
+            "exec",
+            "spawn",
+            "`",
+        ]
+        .iter()
+        .any(|word| command.contains(word))
+    {
+        return found;
+    }
+    let _session = bash::Session::start();
+    let (mut apple, mut code) = (Vec::new(), Vec::new());
+    for segment in bash::segments(&bash::strip_data_heredocs(command)) {
+        let tokens = bash::tokenize(bash::strip_keywords(&segment));
+        let words = macrun::strip_wrappers(&tokens).words;
+        let Some((head, rest)) = words.split_first() else {
+            continue;
+        };
+        let name = head.rsplit('/').next().unwrap_or(head);
+        if name == "osascript" {
+            apple.extend(rest.iter().cloned());
+        } else if bash::interpreter(name)
+            && let Some(text) = macrun::given_code(rest)
+        {
+            code.push((name.to_string(), text.clone()));
+        }
+    }
+    for script in bash::started_scripts(command) {
+        match script.reader {
+            Reader::AppleScript => apple.push(script.text),
+            Reader::Code => code.push(("python3".to_string(), script.text)),
+            _ => {}
+        }
+    }
+    for text in apple {
+        let inner = super::mac::shell_commands(&text);
+        found.unread |= inner.unread;
+        found.commands.extend(inner.commands);
+    }
+    for (name, text) in code {
+        let inner = macrun::code_commands(&name, &text);
+        found.unsure |= inner.unsure;
+        found.commands.extend(inner.commands);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    found
+        .commands
+        .retain(|command| seen.insert(command.clone()));
+    found
+}
+
 /// The scripts `command` writes itself and then starts, each as a command of its own.
 pub fn written_texts(command: &str) -> Vec<String> {
     let _session = bash::Session::start();
@@ -194,6 +264,13 @@ fn before(command: &str, start: &ScriptStart) -> (Result<Option<String>, ()>, bo
                     _ => Err(()),
                 };
             }
+            // These change no file that could be the script.
+            Some((head, _))
+                if [
+                    "echo", "ls", "pwd", "date", "export", "set", "true", "sleep",
+                ]
+                .contains(&head.as_str())
+                    && !segment.contains(['>', '`', '$']) => {}
             _ => other = true,
         }
     }
@@ -432,6 +509,57 @@ mod tests {
 }
 
 #[cfg(test)]
+mod inner_tests {
+    use super::inner_commands;
+
+    #[test]
+    fn what_code_and_applescript_start_is_found_or_said_to_be_open() {
+        for (command, found, unsure) in [
+            (
+                r#"python3 -c "import subprocess; subprocess.run(['sh','/tmp/x'])""#,
+                "sh /tmp/x",
+                false,
+            ),
+            (
+                r#"python3 -c "import os; os.system('rm -rf ~/a')""#,
+                "rm -rf ~/a",
+                false,
+            ),
+            (
+                r#"python3 -c "import os; os.popen('sh /tmp/x').read()""#,
+                "sh /tmp/x",
+                false,
+            ),
+            (
+                r#"node -e "require('child_process').spawnSync('sh', ['/tmp/x'])""#,
+                "sh /tmp/x",
+                false,
+            ),
+            (
+                r#"node -e "require('child_process').exec('sh /tmp/x')""#,
+                "sh /tmp/x",
+                false,
+            ),
+            (r#"ruby -e 'system "sh /tmp/x"'"#, "sh /tmp/x", false),
+            (r#"perl -e 'print `sh /tmp/x`'"#, "sh /tmp/x", false),
+            (r#"python3 -c "import os; os.system(cmd)""#, "", true),
+            (
+                r#"python3 -c "import subprocess; subprocess.run(['sh', path])""#,
+                "",
+                true,
+            ),
+        ] {
+            let inner = inner_commands(command);
+            assert_eq!(inner.commands.join(";"), found, "{command}");
+            assert_eq!(inner.unsure, unsure, "{command}");
+        }
+        for command in ["python3 -c 'print(1)'", "grep system( datei", "exec ls"] {
+            assert_eq!(inner_commands(command), Default::default(), "{command}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod backup_tests {
     use crate::{MacOverwrite, classify_mac_overwrite, mac_backup_script, mac_write_check};
 
@@ -447,10 +575,70 @@ mod backup_tests {
     }
 
     #[test]
-    fn what_a_command_replaces_is_kept_in_the_trash_first() {
+    fn old_copies_go_and_a_download_never_asks() {
+        let home = std::env::temp_dir().join(format!("orbit-limits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("Downloads/full")).unwrap();
+        let root = home.join(crate::BACKUP_FOLDER);
+        let count = || -> usize {
+            std::fs::read_dir(&root).map_or(0, |days| {
+                days.map(|day| std::fs::read_dir(day.unwrap().path()).unwrap().count())
+                    .sum()
+            })
+        };
+        let script = |command: &str, save: bool, free: &[String]| {
+            let check = match classify_mac_overwrite(command) {
+                MacOverwrite::Check(check) => check,
+                _ => mac_write_check(command).unwrap(),
+            };
+            mac_backup_script(&check, free, save)
+        };
+        for version in 0..8 {
+            std::fs::write(home.join("a.txt"), format!("v{version}")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            assert_eq!(run(&home, &script("echo x > a.txt", true, &[])), Some(0));
+        }
+        assert_eq!(count(), 5, "five versions of a file");
+        std::fs::create_dir_all(root.join("2020-01-01")).unwrap();
+        std::fs::write(root.join("2020-01-01/old"), "o").unwrap();
+        std::fs::write(home.join("b.txt"), "b".repeat(9_000)).unwrap();
+        assert_eq!(run(&home, &script("echo x > b.txt", true, &[])), Some(0));
+        assert!(!root.join("2020-01-01").exists(), "older than 30 days");
+        // The same script with room for 8 KB instead of 2 GB: the oldest go first.
+        let small = script("echo x > b.txt", true, &[]).replace("2097152", "24");
+        for _ in 0..3 {
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            assert_eq!(run(&home, &small), Some(0));
+        }
+        assert!(count() < 4, "{}", count());
+        // More than fits in all cannot be kept, and that is said before the run.
+        let small = script("echo x > b.txt", false, &[]).replace("2097152", "4");
+        assert_eq!(run(&home, &small), Some(8));
+        // Downloads: copied when it works, never a card and never a failure.
+        let free = ["~/Downloads/".to_string()];
+        std::fs::write(home.join("Downloads/c.txt"), "c").unwrap();
+        assert_eq!(
+            run(&home, &script("echo x > Downloads/c.txt", false, &free)),
+            Some(1)
+        );
+        let before = count();
+        assert_eq!(
+            run(&home, &script("echo x > Downloads/c.txt", true, &free)),
+            Some(0)
+        );
+        assert_eq!(count(), before + 1);
+        assert_eq!(
+            run(&home, &script("rsync -a d/ Downloads/full/", true, &free)),
+            Some(0)
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn what_a_command_replaces_is_kept_aside_first() {
         let home = std::env::temp_dir().join(format!("orbit-keep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        for dir in [".Trash", "d", "own", "full/sub"] {
+        for dir in ["d", "own", "full/sub"] {
             std::fs::create_dir_all(home.join(dir)).unwrap();
         }
         for file in ["a.txt", "b.txt", "d/a.txt", "own/o.txt"] {
@@ -461,7 +649,14 @@ mod backup_tests {
             "{}/",
             home.join("own").canonicalize().unwrap().display()
         )];
-        let kept = || std::fs::read_dir(home.join(".Trash")).unwrap().count();
+        let root = home.join(crate::BACKUP_FOLDER);
+        let kept = || -> usize {
+            let Ok(days) = std::fs::read_dir(&root) else {
+                return 0;
+            };
+            days.map(|day| std::fs::read_dir(day.unwrap().path()).unwrap().count())
+                .sum()
+        };
         // (command, what the look says, copies it leaves)
         for (command, says, copies) in [
             (": > a.txt", 0, 1),

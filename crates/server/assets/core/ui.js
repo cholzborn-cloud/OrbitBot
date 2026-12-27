@@ -59,7 +59,6 @@ const ERROR_CODES = {
   attachment_is_folder: t('Ein Ordner lässt sich nicht herunterladen.', 'A folder cannot be downloaded.'),
   draft_attachment_folder: t('Ein Ordner kann nicht mit einer Nachricht nach außen gehen. Sende einzelne Dateien.', 'A folder cannot go out with a message. Send single files.'),
   relayed_private: t('Ein anderer Orbi hat darum gebeten. Das geht erst, wenn du es im Chat erlaubst.', 'Another Orbi asked for this. It only works once you allow it in the chat.'),
-  backup_failed: t('Die alte Fassung der Datei ließ sich nicht sichern, darum ist nichts passiert.', 'The old version of the file could not be saved, so nothing happened.'),
   outside_run: t('Das hat eine Mail oder ein Dienst von außen angestoßen. Andere Chats bleiben dabei zu.', 'A mail or an outside service started this. Other chats stay closed for it.'),
   nudge_only_reads: t('Beim Nachhaken schaut dein Orbi nur nach und fragt. Schreib ihm, wenn er etwas tun soll.', 'When your Orbi checks in, it only looks and asks. Write to it if it should do something.'),
   // Input and state

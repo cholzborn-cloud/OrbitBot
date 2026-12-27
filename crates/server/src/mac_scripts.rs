@@ -72,49 +72,155 @@ async fn read(app: &App, command: &str, start: &ScriptStart, cwd: Option<&str>) 
     }
 }
 
+/// Scripts that start scripts are followed this far; beyond it the text counts as unread.
+const MOST_DEEP: usize = 4;
+const MOST_TEXTS: usize = 16;
+
+/// A text the command runs beside itself.
+struct Text {
+    command: String,
+    /// Exactly this text runs: it stands in the command and is no file that may change.
+    sure: bool,
+    /// The script files that led here: one of them again is a loop.
+    from: Vec<String>,
+}
+
+/// What a text runs, collected while the command is followed.
+#[derive(Default)]
+struct Follow {
+    texts: Vec<Text>,
+    /// Files that are no script, or not there: they matter when the command leaves the sandbox.
+    programs: bool,
+    unread: bool,
+    /// Code starts a command that is only known when it runs.
+    unsure: bool,
+}
+
+impl Follow {
+    /// The texts `command` holds itself: what it writes and starts, and what it hands to a shell.
+    fn held(&mut self, command: &str, sure: bool, from: &[String]) {
+        let inner = approvals::inner_commands(command);
+        self.unread |= inner.unread;
+        self.unsure |= inner.unsure;
+        for command in approvals::written_texts(command)
+            .into_iter()
+            .chain(inner.commands)
+        {
+            self.texts.push(Text {
+                command,
+                sure,
+                from: from.to_vec(),
+            });
+        }
+    }
+
+    /// The script files `command` starts. `run` is the command that will run, where a file can be
+    /// replaced by its text; `base` what it is judged as.
+    async fn files(
+        &mut self,
+        app: &App,
+        command: &str,
+        cwd: Option<&str>,
+        from: &[String],
+        mut run: Option<(&mut String, &mut String)>,
+    ) {
+        for start in approvals::script_starts_of(command) {
+            if from.contains(&start.path) {
+                self.unread = true;
+                continue;
+            }
+            match read(app, command, &start, cwd).await {
+                Read::Text(text) => {
+                    let mut sure = false;
+                    let mut judged_in_place = false;
+                    if let Some((run, base)) = &mut run
+                        && let Some(inlined) = approvals::inline_script(run, &start, &text)
+                    {
+                        sure = true;
+                        **run = inlined;
+                        if start.is_applescript(&text) {
+                            **base = (**run).clone();
+                            judged_in_place = true;
+                        }
+                    }
+                    let mut chain = from.to_vec();
+                    chain.push(start.path.clone());
+                    if !judged_in_place {
+                        self.texts.push(Text {
+                            command: start.as_command(&text),
+                            sure,
+                            from: chain,
+                        });
+                    } else {
+                        self.held(
+                            run.as_ref().map_or("", |(run, _)| run.as_str()),
+                            true,
+                            &chain,
+                        );
+                    }
+                }
+                // A program of one's own is no script, unless it is to run outside the sandbox.
+                Read::Missing => self.programs = true,
+                Read::Binary if start.by_path() => self.programs = true,
+                Read::Not if !start.looks_like_script() => self.programs = true,
+                Read::Binary | Read::Not => self.unread = true,
+            }
+        }
+    }
+}
+
 /// `mac_run_risk_in` of `command` and of every script it starts.
 pub(crate) async fn judge(app: &App, command: &str, cwd: Option<&str>) -> Result<Judged, ApiError> {
     let mut run = command.to_string();
-    // Texts to judge beside the command; the flag says whether exactly this text runs.
-    let mut texts: Vec<(String, bool)> = approvals::written_texts(command)
-        .into_iter()
-        .map(|text| (text, true))
-        .collect();
-    // Files that are no script, or not there: they matter when the command leaves the sandbox.
-    let mut programs = false;
-    let mut unread = false;
     // What the command itself is judged as: with AppleScript in place of its file.
     let mut base = command.to_string();
-    for start in approvals::script_starts_of(command) {
-        match read(app, command, &start, cwd).await {
-            Read::Text(text) => {
-                let inlined = approvals::inline_script(&run, &start, &text);
-                let sure = inlined.is_some();
-                if let Some(inlined) = inlined {
-                    run = inlined;
-                }
-                match sure && start.is_applescript(&text) {
-                    true => base = run.clone(),
-                    false => texts.push((start.as_command(&text), sure)),
-                }
-            }
-            // A program of one's own is no script, unless it is to run outside the sandbox.
-            Read::Missing => programs = true,
-            Read::Binary if start.by_path() => programs = true,
-            Read::Not if !start.looks_like_script() => programs = true,
-            Read::Binary | Read::Not => unread = true,
-        }
-    }
+    let mut follow = Follow::default();
+    follow.held(command, true, &[]);
+    follow
+        .files(app, command, cwd, &[], Some((&mut run, &mut base)))
+        .await;
     let (mut risk, folder) = mac_run_risk_in(app, &base, cwd).await?;
     let mut given = vec![base];
-    for (text, sure) in texts {
+    let mut at = 0;
+    while at < follow.texts.len() {
+        if at >= MOST_TEXTS {
+            follow.unread = true;
+            break;
+        }
+        let Text {
+            command: text,
+            sure,
+            from,
+        } = std::mem::replace(
+            &mut follow.texts[at],
+            Text {
+                command: String::new(),
+                sure: true,
+                from: Vec::new(),
+            },
+        );
+        at += 1;
         let found = Box::pin(mac_run_risk(app, &text, folder.as_deref())).await?;
         // What gets out of the sandbox from a file that may change until it runs was not judged.
-        unread |= !sure && approvals::leaves_sandbox(&found);
+        follow.unread |= !sure && approvals::leaves_sandbox(&found);
         risk = approvals::merge([risk, found]);
+        if from.len() < MOST_DEEP {
+            follow.held(&text, sure, &from);
+            follow
+                .files(app, &text, folder.as_deref(), &from, None)
+                .await;
+        } else {
+            follow.unread |= !approvals::script_starts_of(&text).is_empty();
+        }
         given.push(text);
     }
-    unread |= programs && approvals::leaves_sandbox(&risk);
+    if follow.unsure {
+        if risk == approvals::Risk::Free {
+            risk = approvals::mac_unsure_card(command);
+        }
+        risk = approvals::unsure(risk);
+    }
+    let unread = follow.unread || follow.programs && approvals::leaves_sandbox(&risk);
     Ok(Judged {
         risk,
         folder,

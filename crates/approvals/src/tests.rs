@@ -1369,14 +1369,15 @@ fn overwriting_a_file_on_the_mac_is_found_by_a_check_the_mac_runs() {
         match classify_mac_overwrite(command) {
             MacOverwrite::Nothing => Some(false),
             MacOverwrite::Unknown => None,
-            MacOverwrite::Check(script) => Some(
-                Command::new("sh")
+            MacOverwrite::Check(script) => {
+                let code = Command::new("sh")
                     .args(["-c", &script])
                     .current_dir(&dir)
                     .status()
                     .unwrap()
-                    .success(),
-            ),
+                    .code();
+                (code != Some(9)).then(|| code == Some(0))
+            }
         }
     };
     // Redirects and tee onto an existing path.
@@ -1498,23 +1499,105 @@ fn overwriting_a_file_on_the_mac_is_found_by_a_check_the_mac_runs() {
     ] {
         assert_eq!(replaces(command), Some(false), "{command}");
     }
+    // The names these replace are read from the address, the link or the archive (2026-12-27):
+    // only what exists counts.
+    std::fs::write(dir.join("a.txt-quelle"), "neu").unwrap();
+    let tar = |args: &[&str]| {
+        assert!(
+            Command::new("tar")
+                .args(args)
+                .current_dir(&dir)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    tar(&["-cf", "mit.tar", "da.txt"]);
+    tar(&["-cf", "ohne.tar", "a.txt-quelle"]);
+    std::fs::rename(dir.join("a.txt-quelle"), dir.join("ziel/a.txt-quelle")).unwrap();
+    for (command, expected) in [
+        ("curl -O https://x.example/da.txt", true),
+        ("curl -sSLO https://x.example/da.txt?x=1", true),
+        ("curl -sSLO https://x.example/frisch.txt", false),
+        (
+            "curl --remote-name-all https://x.example/a https://x.example/da.txt",
+            true,
+        ),
+        ("curl -OJ https://x.example/da.txt", false),
+        ("curl -O --output-dir ziel https://x.example/x", true),
+        ("sh -c 'curl -O https://x.example/frisch'", false),
+        ("ln -sf neu da.txt", true),
+        ("ln -f neu frisch", false),
+        ("ln -sfn quelle/x ziel", true),
+        ("tar -xf mit.tar", true),
+        ("nohup tar -x -f mit.tar", true),
+        ("tar xf ohne.tar", false),
+        ("tar -xf mit.tar -C ziel", false),
+    ] {
+        assert_eq!(replaces(command), Some(expected), "{command}");
+    }
+    // Code and `-i`: what Perl, Ruby, Python and Node change (2026-12-27).
+    std::fs::write(dir.join("leer"), "").unwrap();
+    for (command, expected) in [
+        ("perl -i -pe 's/a/b/' da.txt", true),
+        ("perl -pi -e 's/a/b/' da.txt", true),
+        ("perl -i.bak -pe 's/a/b/' frisch.txt", false),
+        ("ruby -i -pe '$_.upcase!' da.txt", true),
+        ("perl -Ilib -e 'print 1' da.txt", false),
+        (r#"python3 -c "open('da.txt','w').write('x')""#, true),
+        (r#"python3 -c "open('frisch.txt','w').write('x')""#, false),
+        (r#"python3 -c "print(open('da.txt').read())""#, false),
+        (r#"python3 -c "open('da.txt','a').write('x')""#, false),
+        (
+            r#"python3 -c "import shutil; shutil.copy('x', 'da.txt')""#,
+            true,
+        ),
+        (
+            r#"python3 -c "from pathlib import Path; Path('da.txt').write_text('x')""#,
+            true,
+        ),
+        (r#"ruby -e "File.write('da.txt', 'x')""#, true),
+        (
+            r#"node -e "require('fs').writeFileSync('da.txt', 'x')""#,
+            true,
+        ),
+        (r#"perl -e "open(F, '>', 'da.txt')""#, true),
+        (r#"osascript -e 'do shell script "cp leer da.txt"'"#, true),
+        (
+            r#"osascript -e 'do shell script "cp leer frisch.txt"'"#,
+            false,
+        ),
+    ] {
+        assert_eq!(replaces(command), Some(expected), "{command}");
+    }
+    for command in [
+        r#"python3 -c "open(name,'w').write('x')""#,
+        r#"node -e "require('fs').writeFileSync(target, 'x')""#,
+    ] {
+        assert_eq!(replaces(command), None, "{command}");
+    }
+    // A real archive: only an entry that is there counts.
+    let zip = |name: &str, entry: &str| {
+        assert!(
+            Command::new("zip")
+                .args(["-q", name, entry])
+                .current_dir(&dir)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    zip("mit.zip", "da.txt");
+    std::fs::write(dir.join("nur-im-zip"), "x").unwrap();
+    zip("ohne.zip", "nur-im-zip");
+    std::fs::remove_file(dir.join("nur-im-zip")).unwrap();
+    assert_eq!(replaces("unzip -o mit.zip"), Some(true));
+    assert_eq!(replaces("unzip -o ohne.zip"), Some(false));
+    assert_eq!(replaces("unzip -o mit.zip -d ziel"), Some(false));
+    assert_eq!(replaces("unzip -o fehlt.zip"), None);
     // What cannot be read from the text always asks: no check, a card.
     for command in [
-        "curl -O https://x.example/a.txt",
-        "curl -sSLO https://x.example/a.txt",
-        "curl --remote-name https://x.example/a.txt",
-        "curl --remote-name-all https://x.example/a https://x.example/b",
-        "ln -sf neu da.txt",
-        "ln -f neu da.txt",
-        "ln -sfn neu da.txt",
-        "ln --force -s neu da.txt",
-        "unzip -o a.zip",
-        "unzip -qo a.zip -d ziel",
         "tar -xzf a.tgz",
-        "tar -x -f a.tar",
-        "tar --extract -f a.tar",
-        "tar xzf a.tgz",
-        "tar -xzf a.tgz -C \"$(mktemp -d)\"",
         "find . -name '*.txt' -exec cp {} ziel \\;",
         "find . -execdir mv {} x +",
         "find . -exec tee x \\;",
@@ -1522,8 +1605,6 @@ fn overwriting_a_file_on_the_mac_is_found_by_a_check_the_mac_runs() {
         "find . -exec sed -i s/a/b/ {} +",
         "find . -ok cp {} x \\;",
         "find . -exec sh -c 'cp \"$1\" x' _ {} \\;",
-        "nohup tar -xf a.tar",
-        "sh -c 'curl -O https://x.example/a'",
     ] {
         assert_eq!(replaces(command), None, "{command}");
     }
