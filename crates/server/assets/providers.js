@@ -3,7 +3,7 @@
 //   Plugins → Plugins    — the Composio key in visible steps, then the plugin store (plugins.js)
 //   Plugins → Verbunden  — connected accounts and own MCP servers (GET/POST/DELETE /api/mcp); "+" adds a server
 // Setup (onboarding.js) uses the same building blocks: mountPrograms and mountComposio.
-import { api, can, onThisMac, putSavedBot, saveSettings, store, toast, showFailure } from './core/app.js';
+import { api, can, hasNative, nativeInvoke, onThisMac, putSavedBot, saveSettings, store, toast, showFailure } from './core/app.js';
 import { confirmDialog, dropdownHtml, esc, germanError, loadingBar, loadingRing, modal, pillTabs, setBar, setBusy, statusText } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { lang, t } from './core/i18n.js';
@@ -21,6 +21,8 @@ const PROVIDER = {
   cursor: { maker: 'Cursor', url: 'https://cursor.com/dashboard?tab=integrations', prefix: '' },
 };
 const TABS = [['plugins', 'Plugins'], ['connected', t('Verbunden', 'Connected')]];
+/** The Mac's own apps (Calendar, Reminders …) exist only in the Mac app: a browser has no such page. */
+const tabsHere = () => hasNative() ? [...TABS, ['mac', 'Mac']] : TABS;
 const COMPOSIO_URL = 'https://dashboard.composio.dev';
 
 const usable = entry => entry?.state === 'ok' || entry?.via === 'key';
@@ -50,8 +52,8 @@ function ways(id) {
   return `<div class="pv-ways">${way('data-login', t('Konto', 'Account'), t('Melde dich im Browser mit deinem Claude-Konto an.', 'Sign in with your Claude account in your browser.'))}${way('data-key-edit', t('API-Schlüssel', 'API key'), t('Füge einen Schlüssel aus der Anthropic Console ein.', 'Paste a key from the Anthropic Console.'))}</div>`;
 }
 
-function disclosure(name, label, panel, expanded) {
-  return `<button type="button" class="btn small pv-toggle" aria-label="${esc(`${label} · ${name}`)}" aria-controls="${esc(panel)}" aria-expanded="${expanded}">${label}${svg('chevd', 14)}</button>`;
+function disclosure(name, label, panel, expanded, call = false) {
+  return `<button type="button" class="btn small pv-toggle${call ? ' pv-cta' : ''}" aria-label="${esc(`${label} · ${name}`)}" aria-controls="${esc(panel)}" aria-expanded="${expanded}">${label}${svg('chevd', 14)}</button>`;
 }
 
 /** Plain status of one program. */
@@ -203,6 +205,15 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
     return (usable(entry) ? facts(id, entry) : '') + help + (actions.length ? `<div class="pv-actions">${actions.join('')}</div>` : '');
   }
 
+  /** The one row whose button is blue: the sign-in that broke, else the first sign-in while no program works. While a
+   *  panel is open, its own button is the step. */
+  function nextStep() {
+    if (S.expanded) return null;
+    const open = ids().filter(id => entryOf(id).state !== 'missing' && !usable(entryOf(id)));
+    return ids().find(id => entryOf(id).keyInvalid || entryOf(id).reason === 'expired')
+      ?? (ids().some(id => usable(entryOf(id))) ? null : open.find(id => entryOf(id).state === 'login') ?? null);
+  }
+
   function programRow(id) {
     const entry = entryOf(id), name = harnessName(id), expanded = S.expanded === id && !entry.installing;
     const kind = entry.keyInvalid ? 'danger' : usable(entry) ? 'ok' : entry.reason === 'expired' || held(entry) ? 'needs' : 'off';
@@ -214,8 +225,9 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
     else if (entry.canLogin) action = entry.reason === 'expired' ? t('Neu anmelden', 'Sign in again') : t('Anmelden', 'Sign in');
     else action = t('Einrichten', 'Set up');
     const panel = `pvPanel-${compact ? 'setup-' : ''}${id}`;
-    return `<div class="st-program pv-program" data-program-row="${esc(id)}">
-      <div class="st-row">${logo(id)}<span class="st-text"><b>${esc(name)}</b>${statusText(kind, programStatus(entry))}${S.notice?.id === id ? `<small class="pv-note" role="status">${esc(S.notice.text)}${S.notice.link ? ` <a href="${esc(S.notice.link)}" target="_blank" rel="noopener noreferrer">${t('Bei Claude widerrufen', 'Revoke at Claude')}</a>` : ''}</small>` : ''}</span><span class="st-end">${entry.installing ? loadingBar() : disclosure(name, action, panel, expanded)}</span></div>
+    const calls = id === nextStep();
+    return `<div class="st-program pv-program" data-program-row="${esc(id)}" data-state="${kind}">
+      <div class="st-row">${logo(id)}<span class="st-text"><b>${esc(name)}</b>${statusText(kind, programStatus(entry))}${S.notice?.id === id ? `<small class="pv-note" role="status">${esc(S.notice.text)}${S.notice.link ? ` <a href="${esc(S.notice.link)}" target="_blank" rel="noopener noreferrer">${t('Bei Claude widerrufen', 'Revoke at Claude')}</a>` : ''}</small>` : ''}</span><span class="st-end">${entry.installing ? loadingBar() : disclosure(name, action, panel, expanded, calls)}</span></div>
       <div class="pv-panel" id="${esc(panel)}" ${expanded ? '' : 'hidden'}>${expanded ? programPanel(id, entry) : ''}</div>
     </div>`;
   }
@@ -232,13 +244,14 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
   function render() {
     const focused = document.activeElement?.closest('[data-program-row]');
     const previous = root.contains(focused) ? focused.dataset.programRow : null;
+    const typing = previous && document.activeElement.matches('[data-key-form] input'); // a repaint must not take the key field away
     root.innerHTML = `${updateNote()}${S.error ? `<p class="pv-error" role="alert">${esc(S.error)}</p>` : ''}
       ${S.unchecked ? `<p class="pv-error" role="alert">${t('Die Programme ließen sich gerade nicht prüfen.', 'The programs could not be checked just now.')} <button type="button" class="st-link" data-check-again>${t('Erneut versuchen', 'Try again')}</button></p>` : ''}
       <div class="card st-programs"${S.unchecked && !S.auth ? ' hidden' : ''}>${S.auth ? ids().map(programRow).join('') : `<p class="st-load" role="status">${loadingRing()}${t('Programme werden geprüft …', 'Checking programs …')}</p>`}</div>`;
     // A pasted key stays in its field over a repaint and after the field was closed for another action.
     root.querySelectorAll('[data-key-form]').forEach(form => { if (S.drafts[form.dataset.keyForm]) form.querySelector('input').value = S.drafts[form.dataset.keyForm]; });
     ids().forEach(showProgress);
-    if (previous) root.querySelector(`[data-program-row="${CSS.escape(previous)}"] .pv-toggle`)?.focus({ preventScroll: true });
+    if (previous) root.querySelector(`[data-program-row="${CSS.escape(previous)}"] ${typing ? '[data-key-form] input' : '.pv-toggle'}`)?.focus({ preventScroll: true });
   }
 
   /** The share of a program that is being loaded, without a repaint of the other rows. */
@@ -335,7 +348,8 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
     if (login) {
       if (S.loginOpen) return; // a double click opens one sign-in, not two
       S.loginOpen = true;
-      const ok = await openLogin(login).finally(() => { S.loginOpen = false; });
+      const onKey = PROVIDER[login] ? () => { S.expanded = login; S.editing = true; S.keyError = ''; render(); root.querySelector('[data-key-form] input')?.focus(); } : undefined;
+      const ok = await openLogin(login, { onKey }).finally(() => { S.loginOpen = false; });
       await refresh(login);
       // Only a program that works now counts: Google can hold a signed-in account back (held()).
       if (ok && usable(S.auth?.[login])) toast(t(`${harnessName(login)} ist angemeldet`, `${harnessName(login)} is signed in`));
@@ -565,6 +579,77 @@ function mountComposioSettings(container, refreshStore) {
   };
 }
 
+// ---------------------------------------------------------------- Mac
+
+const MAC_TEXT = {
+  granted: t('Deine Orbis dürfen es nutzen.', 'Your Orbis may use it.'),
+  ask: t('Noch nicht verbunden.', 'Not connected yet.'),
+  denied: t('In den Systemeinstellungen abgelehnt.', 'Declined in System Settings.'),
+  missing: t('Auf diesem Mac nicht vorhanden.', 'Not on this Mac.'),
+};
+
+/** The Mac's apps with their real icons (mac_apps) and a button that asks for the permission
+ *  (mac_app_connect). The state is read when the page opens and whenever the window comes back. */
+function mountMacApps(container) {
+  const root = document.createElement('div');
+  root.className = 'pv-mac';
+  root.innerHTML = `<p class="st-load" role="status">${loadingRing()}${t('Wird geladen …', 'Loading …')}</p>`;
+  container.append(root);
+  let rows = null, seq = 0, busy = '', error = '';
+  const failed = {}; // id -> why "Verbinden" did not work, shown on its card
+
+  const card = app => {
+    const icon = /^data:image\//.test(app.icon || '') ? `<img src="${esc(app.icon)}" alt="">` : `<span class="pv-mac-blank" aria-hidden="true">${esc((app.name || '?').charAt(0))}</span>`;
+    const status = MAC_TEXT[app.status] ? app.status : 'ask';
+    // `lastSeen`: the app is closed, so this is what was last seen, not what holds for sure.
+    const note = !app.lastSeen ? MAC_TEXT[status] : status === 'granted' ? t('Die App ist gerade zu.', 'The app is closed just now.') : `${t('Die App ist gerade zu.', 'The app is closed just now.')} ${MAC_TEXT[status]}`;
+    let control = '';
+    if (status === 'granted') control = app.lastSeen ? `<span class="pv-mac-done pv-mac-last">${t('Zuletzt verbunden', 'Connected last time')}</span>` : `<span class="pv-mac-done">${svg('check', 14)}${t('Verbunden', 'Connected')}</span>`;
+    else if (status !== 'missing') control = `<button type="button" class="btn small" data-mac="${esc(app.id)}" aria-label="${esc(t(`${app.name} verbinden`, `Connect ${app.name}`))}" ${busy === app.id ? 'disabled aria-busy="true"' : ''}>${busy === app.id ? loadingRing(14) : status === 'denied' ? t('Erneut erlauben', 'Allow again') : t('Verbinden', 'Connect')}</button>`;
+    return `<li class="pv-mac-app" data-app="${esc(app.id)}" data-status="${status}">${icon}<b title="${esc(app.name)}">${esc(app.name)}</b><small>${note}</small>${failed[app.id] ? `<small class="pv-error" role="alert">${esc(failed[app.id])}</small>` : ''}${control}</li>`;
+  };
+  function render() {
+    const focused = document.activeElement?.closest?.('[data-mac]')?.dataset.mac;
+    root.innerHTML = `${error ? `<p class="pv-error" role="alert">${esc(error)}</p>` : ''}${rows?.length ? `<ul class="pv-mac-grid">${rows.map(card).join('')}</ul>` : ''}`;
+    if (focused) root.querySelector(`[data-mac="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  }
+  async function read() {
+    const mine = ++seq;
+    try {
+      const result = await nativeInvoke('mac_apps');
+      if (mine !== seq) return;
+      rows = result || [];
+      error = '';
+    } catch {
+      if (mine !== seq) return;
+      // An older Mac app does not have the command yet.
+      error = t('Diese Seite braucht die neue Version der Mac-App. Aktualisiere OrbitBot.', 'This page needs the new version of the Mac app. Update OrbitBot.');
+    }
+    render();
+  }
+  root.addEventListener('click', async event => {
+    const id = event.target.closest('[data-mac]')?.dataset.mac;
+    if (!id || busy) return;
+    busy = id; error = ''; delete failed[id]; render();
+    try {
+      const row = await nativeInvoke('mac_app_connect', { id });
+      seq++; // a read started before this answer is older
+      rows = rows.map(app => app.id === id ? row : app);
+    } catch (failure) {
+      // The Mac app answers with a sentence in the user's language.
+      failed[id] = typeof failure === 'string' && failure ? failure : germanError(failure);
+    }
+    busy = ''; render();
+  });
+  const back = () => {
+    if (!root.isConnected) { window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back); return; }
+    if (!document.hidden && !busy) read();
+  };
+  window.addEventListener('focus', back);
+  document.addEventListener('visibilitychange', back);
+  read();
+}
+
 // ---------------------------------------------------------------- Eigene Server (MCP)
 
 const MCP_ERRORS = {
@@ -792,15 +877,23 @@ export function mountProviders(container, tab = 'plugins') {
   }
   const revealComposio = tab === 'composio';
   if (tab === 'servers') tab = 'connected'; // the old tab id
-  if (!TABS.some(([id]) => id === tab)) tab = 'plugins';
-  container.innerHTML = `<header class="pv-header"><h1>Plugins</h1><p>${t('Verbinde Apps über Composio oder füge eigene MCP-Server hinzu. Alle Orbis können sie nutzen.', 'Connect apps through Composio or add your own MCP servers. All Orbis can use them.')}</p><div class="pv-tabs"></div></header><div class="pv-body" role="tabpanel"></div>`;
+  if (!tabsHere().some(([id]) => id === tab)) tab = 'plugins';
+  const intro = {
+    mac: t('Diese Apps auf deinem Mac dürfen deine Orbis nutzen.', 'Your Orbis may use these apps on your Mac.'),
+    other: t('Verbinde Apps über Composio oder füge eigene MCP-Server hinzu. Alle Orbis können sie nutzen.', 'Connect apps through Composio or add your own MCP servers. All Orbis can use them.'),
+  };
+  container.innerHTML = `<header class="pv-header"><h1>Plugins</h1><p>${intro.other}</p><div class="pv-tabs"></div></header><div class="pv-body" role="tabpanel"></div>`;
   const body = container.querySelector('.pv-body');
   const show = value => {
     tab = value;
+    container.querySelector('.pv-header > p').textContent = value === 'mac' ? intro.mac : intro.other;
+    const addServer = container.querySelector('.pv-tabs > .btn');
+    if (addServer) addServer.hidden = value === 'mac';
     body.replaceChildren();
-    body.setAttribute('aria-label', TABS.find(([id]) => id === value)[1]);
+    body.setAttribute('aria-label', tabsHere().find(([id]) => id === value)[1]);
     const holder = document.createElement('div');
     body.append(holder);
+    if (value === 'mac') { mountMacApps(holder); return null; }
     holder.addEventListener('orbit:mcp-removed', () => { if (tab === 'connected') show(tab); }); // removed on its detail page
     const storeView = mountPluginStore(holder, { embedded: true, connected: value === 'connected' });
     if (value !== 'connected') {
@@ -819,7 +912,7 @@ export function mountProviders(container, tab = 'plugins') {
     body.append(own);
     return mountServers(own);
   };
-  const tabs = pillTabs({ items: TABS.map(([value, label]) => ({ value, label })), value: tab, label: t('Bereich', 'Section'), onChange: show });
+  const tabs = pillTabs({ items: tabsHere().map(([value, label]) => ({ value, label })), value: tab, label: t('Bereich', 'Section'), onChange: show });
   const add = document.createElement('button');
   Object.assign(add, { type: 'button', className: 'btn', innerHTML: `${svg('plus', 16)}${t('Eigenen MCP-Server hinzufügen', 'Add your own MCP server')}` });
   add.addEventListener('click', async () => {
@@ -828,6 +921,7 @@ export function mountProviders(container, tab = 'plugins') {
     tabs.setValue('connected');
     show('connected').check(added); // a new server says at once whether it answers
   });
+  add.hidden = tab === 'mac';
   container.querySelector('.pv-tabs').append(tabs, add);
   page = { container, mode: 'plugins', tabs, show, tab: () => tab };
   show(tab);
@@ -844,7 +938,7 @@ export function showProvidersTab(tab) {
     return true;
   }
   if (tab === page.tab()) return showPluginList() !== null;
-  if (!TABS.some(([id]) => id === tab)) return false;
+  if (!tabsHere().some(([id]) => id === tab)) return false;
   page.tabs.setValue(tab);
   page.show(tab);
   return true;

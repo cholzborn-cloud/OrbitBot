@@ -227,7 +227,8 @@ test('English in a narrow light window: recovery, installation, plugin localisat
   await page.route(AUTH, route => route.fulfill({ json: { harnesses } }));
   await page.route(url => url.pathname === '/api/setup/composio', route => route.fulfill({ json: { configured: true, valid: true } }));
   await page.route(url => url.pathname === '/api/plugins', route => route.fulfill({ json: {
-    composioConfigured: true, categories: ['Nachrichten', 'Entwicklung'], plugins: [{ slug: 'gmail', name: 'Gmail', description: 'Mail' }],
+    composioConfigured: true, categories: ['Nachrichten', 'Entwicklung'],
+    plugins: [{ slug: 'gmail', name: 'Gmail', description: 'Mail', category: 'Entwicklung' }, { slug: 'slack', name: 'Slack', category: 'Nachrichten' }],
   } }));
   try {
     // Open with the target language already selected so the server event cannot race a reload.
@@ -250,9 +251,9 @@ test('English in a narrow light window: recovery, installation, plugin localisat
     await expect(page.locator('.pv-login-steps')).toContainText('Google account');
     await page.screenshot({ path: test.info().outputPath('programs-light-en.png') });
     await openProviders(page, 'plugins');
-    const query = page.waitForRequest(request => request.url().includes('category=Entwicklung'));
+    await expect(page.getByRole('button', { name: 'Connect Slack' })).toBeVisible();
     await page.getByRole('radio', { name: 'Development' }).click();
-    await query;
+    await expect(page.getByRole('button', { name: 'Connect Slack' })).toHaveCount(0); // the whole store is in the page
     await expect(page.getByRole('button', { name: 'Connect Gmail' })).toBeEnabled();
     await page.screenshot({ path: test.info().outputPath('plugins-light-en.png') });
   } finally {
@@ -601,4 +602,83 @@ test('programs: an update that waits for room on the server says so', async ({ p
   await expect(page.locator('#connection')).toHaveText(/Live/);
   await openProviders(page);
   await expect(page.locator('[data-update-waits]')).toContainText('nur 1 GB frei, es braucht 6 GB');
+});
+
+test('plugins: the whole store is there, without "Mehr laden", and search and category work without a request', async ({ page }) => {
+  const plugins = [
+    { slug: 'gmail', name: 'Gmail', description: 'Mail', category: 'Nachrichten' },
+    ...Array.from({ length: 450 }, (_, index) => ({ slug: `app_${index}`, name: `App ${index}`, description: 'Test app', category: index === 400 ? 'Finanzen' : 'Weitere' })),
+  ];
+  let asked = 0;
+  await page.route(url => url.pathname === '/api/plugins', route => { asked++; return route.fulfill({ json: { composioConfigured: true, known: true, categories: ['Nachrichten', 'Finanzen', 'Weitere'], plugins } }); });
+  await openProviders(page, 'plugins');
+  const rows = page.locator('.pl-list > .pl-row');
+  await expect(rows.first()).toContainText('Gmail');
+  await expect(page.getByRole('button', { name: 'Mehr laden' })).toHaveCount(0);
+  const before = asked;
+  await page.locator('#plSearch').fill('app 400');
+  await expect(rows).toHaveCount(1);
+  await page.locator('#plSearch').fill('');
+  await page.getByRole('button', { name: 'Finanzen' }).or(page.getByRole('radio', { name: 'Finanzen' })).click();
+  await expect(rows).toHaveCount(1);
+  await page.getByRole('button', { name: 'Alle' }).or(page.getByRole('radio', { name: 'Alle' })).click();
+  // The end of the list comes near: the next rows follow by themselves, down to the last one.
+  await expect.poll(() => page.evaluate(() => {
+    const view = document.querySelector('.pl').closest('.st-scroll');
+    view.scrollTop = view.scrollHeight;
+    return !!document.querySelector('[data-row="app_449"]');
+  }), { timeout: 20_000, intervals: [100] }).toBe(true);
+  expect(asked).toBe(before);
+});
+
+test('plugins: the page "Mac" exists in the Mac app only, and reads the state again when the window comes back', async ({ page }) => {
+  await openProviders(page, 'plugins');
+  await expect(page.locator('.pv-tabs')).toBeVisible();
+  await expect(page.locator('.pv-tabs').getByText('Mac', { exact: true })).toHaveCount(0);
+  await page.addInitScript(() => {
+    window.__rows = [{ id: 'calendar', name: 'Kalender', status: 'ask' }, { id: 'mail', name: 'Mail', status: 'denied' }, { id: 'x', name: 'Fehlt', status: 'missing' }, { id: 'notes', name: 'Notizen', status: 'granted', lastSeen: true }, { id: 'photos', name: 'Fotos', status: 'ask' }];
+    window.__TAURI__ = { core: { invoke: async (command, args) => {
+      if (command === 'mac_apps') return window.__rows;
+      if (command === 'mac_app_connect' && args.id === 'photos') throw 'Fotos startet zu langsam. Versuch es noch einmal.';
+      if (command === 'mac_app_connect') return { ...window.__rows.find(row => row.id === args.id), status: 'granted' };
+      return null;
+    } } };
+  });
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText(/Live/);
+  await openProviders(page, 'mac');
+  const card = id => page.locator(`.pv-mac-app[data-app="${id}"]`);
+  await expect(card('mail')).toContainText('abgelehnt');
+  await expect(card('x').getByRole('button')).toHaveCount(0);
+  await expect(card('notes')).toContainText('Zuletzt verbunden'); // closed app: what was last seen, not "Verbunden"
+  await expect(card('notes')).toContainText('gerade zu');
+  await card('photos').getByRole('button', { name: 'Fotos verbinden' }).click();
+  await expect(card('photos').getByRole('alert')).toHaveText('Fotos startet zu langsam. Versuch es noch einmal.');
+  await expect(card('photos').getByRole('button')).toBeEnabled();
+  await card('calendar').getByRole('button', { name: 'Kalender verbinden' }).click();
+  await expect(card('calendar')).toContainText('Verbunden');
+  await page.evaluate(() => { window.__rows = window.__rows.map(row => row.id === 'mail' ? { ...row, status: 'granted' } : row); window.dispatchEvent(new Event('focus')); });
+  await expect(card('mail')).toContainText('Verbunden');
+});
+
+test('sign-in that fails: the real reason, one new try, or the own key', async ({ page }) => {
+  let started = 0;
+  await page.route(AUTH, route => route.fulfill({ json: { harnesses: [{ id: 'claude', state: 'login', canLogin: true }] } }));
+  await page.route('**/api/harnesses/claude/login', route => { started++; return route.fulfill({ json: { id: `fail${started}` } }); });
+  await page.route('**/api/logins/**', route => route.fulfill({ json: route.request().method() === 'DELETE' ? {} : { status: 'failed', error: 'exit status 7: callback rejected' } }));
+  await openProviders(page);
+  const claude = page.locator('[data-program-row="claude"]');
+  await startClaude(page);
+  const dialog = page.getByRole('dialog', { name: 'Claude Code anmelden' });
+  await expect(dialog).toContainText('callback rejected', { timeout: 10_000 });
+  await dialog.getByRole('button', { name: 'Erneut versuchen' }).click();
+  await expect.poll(() => started).toBe(2);
+  await expect(dialog).toHaveCount(1);
+  await expect(dialog).toContainText('callback rejected', { timeout: 10_000 });
+  // Three buttons: none may stick out of the dialog.
+  expect(await dialog.evaluate(element => { const box = element.getBoundingClientRect(); return [...element.querySelectorAll('.dialog-footer .btn')].filter(button => !button.hidden).every(button => { const own = button.getBoundingClientRect(); return own.left >= box.left && own.right <= box.right; }); })).toBe(true);
+  if (process.env.SHOTS_DIR) await dialog.screenshot({ path: `${process.env.SHOTS_DIR}/anmeldung-fehler.png` });
+  await dialog.getByRole('button', { name: 'Eigenen Schlüssel nutzen' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(claude.locator('[data-key-form] input')).toBeFocused();
 });

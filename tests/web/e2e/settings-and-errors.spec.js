@@ -506,22 +506,21 @@ test('Plugins: Composio setup stays on the same page and is never a plugin', asy
   expect(errors).toEqual([]);
 });
 
-test('a plugin category with nothing on the first page goes on to the next one', async ({ page }) => {
+// The whole store is in the page (0.5.15): a category needs no request, and there is no "Mehr laden".
+test('a plugin category filters the whole store and says so when nothing is in it', async ({ page }) => {
   await page.goto('/');
   await page.route(url => url.pathname === '/api/setup/composio', route => route.fulfill(json({ configured: true, valid: true })));
-  await page.route(url => url.pathname === '/api/plugins', route => {
-    const query = new URL(route.request().url()).searchParams, music = query.get('category') === 'Musik', late = query.get('cursor') === 'two';
-    const app = (slug, name) => ({ slug, name, description: name, categories: [] });
-    return route.fulfill(json({ composioConfigured: true, categories: ['Musik'], nextCursor: late ? null : 'two', plugins: music ? (late ? [app('spotify', 'Spotify')] : []) : [app('gmail', 'Gmail')] }));
-  });
+  await page.route(url => url.pathname === '/api/plugins', route => route.fulfill(json({ composioConfigured: true, known: true, categories: ['Musik', 'Design'], nextCursor: null, plugins: [
+    { slug: 'gmail', name: 'Gmail', description: 'Mail', category: 'Nachrichten' },
+    { slug: 'spotify', name: 'Spotify', description: 'Music', category: 'Musik' },
+  ] })));
   await settings(page, 'plugins');
   const content = page.locator('.st-content');
   await content.getByRole('radio', { name: 'Musik' }).click();
-  await expect(content.getByText('Bisher ist nichts Passendes dabei.')).toBeVisible();
-  await expect(content).not.toContainText('gibt es noch keine Plugins');
-  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/plugins-category.png` });
-  await content.getByRole('button', { name: 'Mehr laden' }).click();
   await expect(content.getByText('Spotify', { exact: true }).first()).toBeVisible();
+  await expect(content.getByText('Gmail', { exact: true })).toHaveCount(0);
+  await content.getByRole('radio', { name: 'Design' }).click();
+  await expect(content.getByText('In „Design“ gibt es noch keine Plugins.')).toBeVisible();
   await expect(content.getByRole('button', { name: 'Mehr laden' })).toHaveCount(0);
 });
 

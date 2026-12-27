@@ -417,7 +417,10 @@ the last use when no run goes on, when the Orbi is stopped and with the server.
 
 ## Plugins and custom MCP
 
-`plugins.rs` uses Composio v3.1 over rustls. The installation generates one random
+`plugins.rs` uses Composio v3.1 over rustls. The Plugins page gets the whole catalogue in one
+list, kept in `DATA_DIR/plugin-catalogue.json` (shown at once, then refreshed); the page draws only
+the rows near the screen. A plugin's category comes from a list of well-known apps, then from
+Composio's own categories, then from whole words of name and description, else "Weitere". The installation generates one random
 `composio_user_id` in SQLite and the Composio key comes only from `composio.value` in the
 vault. `PUT /api/setup/composio` checks a new key against Composio before storing it.
 Account listing asks Composio only for that user id; an account that names another user is
