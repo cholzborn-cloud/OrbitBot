@@ -1101,12 +1101,13 @@ export function measure(root) {
   return positions;
 }
 
-export function flyTo(root, previous, text = false) {
+export function flyTo(root, previous, text = false, { skip, spring } = {}) {
   if (reducedMotion()) return;
   const elements = [...root.querySelectorAll('[data-flip]')];
   elements.forEach(element => element.getAnimations?.().forEach(animation => animation.cancel()));
   for (const element of elements) {
     const id = element.dataset.flip;
+    if (skip?.has(id)) continue; // its own entrance
     const old = previous.get(id);
     if (!old) {
       element.animate?.({ opacity: [0, 1] }, { duration: ms(DURATION * .8), delay: ms(80), easing: curve('orbit-ease-out'), fill: 'backwards' });
@@ -1118,10 +1119,12 @@ export function flyTo(root, previous, text = false) {
     const scale = element.hasAttribute('data-flip-scale') && current.width > 0 && current.height > 0;
     const sx = scale ? old.width / current.width : 1, sy = scale ? old.height / current.height : 1;
     if (Math.abs(dx) < .5 && Math.abs(dy) < .5 && Math.abs(sx - 1) < .005 && Math.abs(sy - 1) < .005) continue;
+    // What was let go of by hand has momentum: it settles on a spring, over its neighbours.
+    const thrown = id === spring;
     element.animate?.([
-      { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` },
-      { transform: 'none' },
-    ], { duration: ms(DURATION), easing: curve('orbit-ease-out') });
+      { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, ...(thrown ? { zIndex: 2 } : {}) },
+      { transform: 'none', ...(thrown ? { zIndex: 2 } : {}) },
+    ], { duration: ms(DURATION), easing: curve(thrown ? 'orbit-ease-spring' : 'orbit-ease-out') });
   }
   if (text) root.querySelectorAll('[data-flip-text]').forEach(element => element.animate?.(
     { opacity: [0, 1] }, { duration: ms(220), delay: ms(90), easing: curve('orbit-ease-out'), fill: 'backwards' },

@@ -210,3 +210,60 @@ test('a second right click closes a context menu, wherever it lands, and free he
   await page.locator('#pill').click({ button: 'right' });
   await expect(menu).toBeVisible();
 });
+
+test('a category folds with copies that leave nothing behind, however fast it is clicked', async ({ page }) => {
+  await start(page, two());
+  await header(page, 'Arbeit').click();
+  await expect(page.locator('#sbList [data-fold="work"]')).toHaveCount(1); // the row slips away under its heading
+  await expect(row(page, 'Fina')).toHaveCount(0);
+  for (let i = 0; i < 9; i += 1) await header(page, 'Arbeit').click();
+  await motionDone(page);
+  await expect(page.locator('#sbList [aria-hidden="true"][inert]')).toHaveCount(0);
+  await expect(row(page, 'Fina')).toHaveCount(1); // ten clicks: open again
+  await header(page, 'Arbeit').press('Enter'); // the keyboard folds at once
+  await expect(row(page, 'Fina')).toHaveCount(0);
+  await expect(page.locator('#sbList [data-fold]')).toHaveCount(0);
+});
+
+test('a dragged Orbi hangs at the pointer as its own row and flies home when it is not dropped', async ({ page }) => {
+  await start(page, two());
+  const box = await row(page, 'Taro').boundingBox();
+  await page.mouse.move(box.x + 60, box.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 90, box.y + 40, { steps: 4 });
+  const copy = page.locator('#sidebar > .sb-ghost');
+  await expect(copy).toHaveClass(/sb-row.*lifted/);
+  await expect(copy.locator('.sb-txt b')).toHaveText('Taro');
+  await expect.poll(async () => Math.round((await copy.boundingBox()).x - box.x)).toBeGreaterThanOrEqual(25); // it follows the pointer 1:1; lifted to 1.02 its edge stands a little further out
+  await page.mouse.move(box.x + 500, box.y + 40, { steps: 4 }); // beside the sidebar: no target
+  await page.mouse.up();
+  await expect(copy).toHaveCount(0);
+  await expect(page.locator('#sbList .dragging')).toHaveCount(0);
+});
+
+test('an Orbi is glad after an answer, not after an error or a stop', async ({ page }) => {
+  await page.addInitScript(() => { window.EventSource = class { constructor() { window.__stream = this; } close() {} }; });
+  await page.request.put('/api/settings', { data: { orbiCategories: [], sidebar: { width: 335, collapsed: false } } });
+  await page.goto('/');
+  await expect(page.locator('.sb-row').first()).toBeVisible();
+  const figure = row(page, 'Taro').locator('.orbi');
+  const send = events => page.evaluate(events => { for (const event of events) window.__stream.onmessage({ data: JSON.stringify(event) }); }, events);
+  const working = on => ({ type: 'status', botId: bots.Taro, working: on });
+  const answer = (id, extra) => ({ type: 'message', message: { id, botId: bots.Taro, role: 'bot', text: 'Fertig.', at: Date.now(), msgKind: 'final', ...extra } });
+  const joys = () => page.evaluate(() => window.__joys);
+  await page.evaluate(() => { window.__joys = []; window.addEventListener('orbit:orbi-joy', event => window.__joys.push(event.detail.botId)); });
+
+  await send([working(true), answer(901, { error: true }), working(false)]);
+  await send([working(true), working(false)]); // no answer at all
+  await page.evaluate(botId => window.dispatchEvent(new CustomEvent('orbit:run-stopped', { detail: { botId } })), bots.Taro);
+  await send([working(true)]);
+  await page.evaluate(botId => window.dispatchEvent(new CustomEvent('orbit:run-stopped', { detail: { botId } })), bots.Taro);
+  await send([answer(902), working(false)]);
+  expect(await joys()).toEqual([]);
+  await expect(figure).not.toHaveAttribute('data-state', 'done');
+
+  await send([working(true), answer(903), working(true), working(false)]);
+  await expect(figure).toHaveAttribute('data-state', 'done');
+  expect(await joys()).toEqual([bots.Taro]);
+  await expect(figure).toHaveAttribute('data-state', 'normal', { timeout: 4000 });
+});

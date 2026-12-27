@@ -65,7 +65,11 @@ body.mini .side .sb-sep::after { opacity: 1; }
 .side .sb-cat-end:empty { display: none; }
 .side .sb-cat.drop { background: color-mix(in oklab, var(--accent-app) 16%, transparent); color: var(--text-primaer); box-shadow: inset 0 0 0 1px var(--accent-app); }
 .side .sb-row.dragging, .side .sb-cat.dragging { opacity: .45; }
-.sb-ghost { position: fixed; left: 0; top: 0; z-index: 80; pointer-events: none; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 6px 12px; border-radius: var(--radius-voll); background: var(--overlay); color: var(--overlay-foreground); box-shadow: var(--overlay-shadow); font: var(--t-klein); }
+/* The copy in the hand: the row or heading itself, a little larger, its shadow coming with the lift. */
+.side .sb-ghost.sb-ghost { position: fixed; left: 0; top: 0; z-index: 80; margin: 0; pointer-events: none; background: var(--overlay); color: var(--overlay-foreground); transition: scale var(--orbit-dur) var(--orbit-ease-out); }
+.side .sb-ghost::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: var(--overlay-shadow); opacity: 0; transition: opacity var(--orbit-dur) var(--orbit-ease-out); }
+.side .sb-ghost.lifted { scale: 1.02; }
+.side .sb-ghost.lifted::after { opacity: 1; }
 body.sb-dragging, body.sb-dragging * { cursor: grabbing !important; }
 /* "Archiviert" (settings `archived`): one quiet row under the list while chats are archived; it opens their list. */
 .side .sb-archive { height: 48px; margin-top: 4px; padding-block: 6px; color: var(--text-sekundaer); }

@@ -2,7 +2,7 @@
 // reorder, "Neu" menu, plugins and profile. Full width or mini (88 px).
 import { api, botById, changeSidebar, hasNative, nav, onServerEvent, saveSettings, selectChat, stateIsLoaded, store, toast } from './core/app.js';
 import { isArchivedIn, useNewestMessage, withArchive } from './core/archive.js';
-import { $, closePops, confirmDialog, esc, measure, modal, flyTo, avatar, reducedMotion, ms, curve } from './core/ui.js';
+import { $, closePops, confirmDialog, esc, measure, modal, flyTo, ghost, avatar, reducedMotion, ms, curve } from './core/ui.js';
 import { svg } from './core/icons.js';
 import { serverText, t } from './core/i18n.js';
 import { plainPreview } from './core/markdown.js';
@@ -24,8 +24,23 @@ const touched = new Map();
 const touch = key => touched.set(key, (touched.get(key) || 0) + 1);
 // Orbis that just finished a run (id -> end of the short done animation). Like the old app, only a real finish
 // counts: not a stop, an error or a question card.
-const DONE_MS = 7000;
+const DONE_MS = 2200; // as long as the hop and its ^^ eyes (core/orbi.js)
 const done = new Map(), whatWorking = new Set();
+// `whatWorking` is also filled while painting; `running` only by events. `landed`: this run posted its final answer.
+const running = new Set(), landed = new Set(), stopped = new Set();
+/** A run that ended after its answer: the Orbi is glad, in the sidebar and wherever else it is shown. */
+function finished(botId) {
+  running.delete(botId);
+  const answered = landed.delete(botId);
+  if (!whatWorking.delete(botId) || needsYou(botId) || !answered || stopped.has(botId)) return;
+  done.set(botId, Date.now() + DONE_MS);
+  setTimeout(() => { if ((done.get(botId) || 0) <= Date.now()) done.delete(botId); schedule(); }, DONE_MS + 50);
+  window.dispatchEvent(new CustomEvent('orbit:orbi-joy', { detail: { botId } }));
+}
+function heard(botId, message) {
+  if (message.error) landed.delete(botId);
+  else if (message.msgKind === 'final') landed.add(botId);
+}
 
 const time = value => (value ? new Date(value).getTime() || 0 : 0);
 const keyOf = (type, id) => `${type}:${id}`;
@@ -119,7 +134,10 @@ function moveCategory(id, other) {
 }
 /** One place up or down. */
 const stepCategory = (id, step) => moveCategory(id, categories()[categories().findIndex(category => category.id === id) + step]?.id);
-function toggleCategory(id) {
+let folding = null; // the category that was just opened or closed: its rows slip under the heading or come out of it
+function toggleCategory(id, instant = false) {
+  if (instant) noFlip = true;
+  else folding = id;
   const collapsed = !categories().find(category => category.id === id)?.collapsed;
   editCategories(list => list.map(category => category.id === id ? { ...category, collapsed } : category));
 }
@@ -309,6 +327,7 @@ function offsetIn(root, element) {
  * The ONE selection highlight of the sidebar: a pinned tile and a list row are chosen by the same element, which glides (translate and
  * scale only) from the old choice to the new one wherever they are. Rows scroll under it: it follows the scroll and is clipped to the list.
  */
+let typed = false;
 function placeSelect(instant) {
   const side = $('#sidebar'), slider = $('#sbSelect');
   if (!side || !slider) return;
@@ -320,6 +339,8 @@ function placeSelect(instant) {
   if (isRow) y -= scroller.scrollTop;
   const width = target.offsetWidth, height = target.offsetHeight;
   const key = `${width}|${height}|${x}|${y}`;
+  if (typed && slider.dataset.chat !== target.dataset.key) instant = true;
+  slider.dataset.chat = target.dataset.key;
   if (slider.dataset.key !== key) {
     const was = slider.classList.contains('on') && slider.dataset.key;
     let from = null;
@@ -336,7 +357,7 @@ function placeSelect(instant) {
       slider.animate([
         { transform: `translate(${from.x}px, ${from.y}px) scale(${from.sx}, ${from.sy})` },
         { transform: `translate(${x}px, ${y}px)` },
-      ], { duration: ms(340), easing: curve('orbit-ease-out') });
+      ], { duration: ms(280), easing: curve('orbit-ease-out') });
     }
   }
   slider.classList.toggle('appear', !slider.classList.contains('on'));
@@ -363,7 +384,8 @@ function paintHeader(category, items) {
     el.dataset.flip = `cat-${category.id}`;
     el.innerHTML = `<span class="sb-cat-chev" aria-hidden="true">${category.id ? svg('chevd', 12) : ''}</span><span class="sb-cat-name"></span><span class="sb-cat-short" aria-hidden="true"></span><span class="sb-cat-end"></span>`;
     if (category.id) {
-      el.addEventListener('click', () => { closePops(); toggleCategory(category.id); });
+      // Enter and Space press the heading too (a click without a pointer): the keyboard gets no motion.
+      el.addEventListener('click', event => { closePops(); toggleCategory(category.id, event.detail === 0); });
       el.addEventListener('contextmenu', event => {
         event.preventDefault();
         categoryMenu(category.id, !event.clientX && !event.clientY ? el : { x: event.clientX, y: event.clientY });
@@ -371,6 +393,7 @@ function paintHeader(category, items) {
       el.addEventListener('keydown', event => {
         if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
           event.preventDefault();
+          noFlip = true;
           stepCategory(category.id, event.key === 'ArrowUp' ? -1 : 1);
         }
       });
@@ -426,11 +449,22 @@ function render() {
   if (sections.length && rest.length) nodes.push({ header: { id: '', name: t('Weitere', 'Others') }, items: rest });
   for (const entry of rest) { nodes.push({ entry, cat: '' }); shownRows.push(entry); }
   const listKeys = new Set(shownRows.map(entry => entry.key));
+  const fold = folding !== null && !noFlip && !reducedMotion() ? folding : null;
+  folding = null;
+  if (fold !== null) listBox.querySelectorAll(`[data-fold="${CSS.escape(fold)}"]`).forEach(el => el.remove());
+  // Copies are made while every row still stands where it stood.
+  const leaving = fold === null ? [] : [...rows].filter(([key, el]) => !listKeys.has(key) && el.dataset.cat === fold).map(([, el]) => {
+    const copy = still(ghost(el, listBox));
+    copy.dataset.fold = fold;
+    return copy;
+  });
   for (const [key, el] of rows) if (!listKeys.has(key)) { el.remove(); rows.delete(key); }
   const headerKeys = new Set(nodes.filter(node => node.header).map(node => node.header.id));
   for (const [id, el] of headers) if (!headerKeys.has(id)) { el.remove(); headers.delete(id); }
+  const arriving = [];
   nodes.forEach((node, index) => {
     let el;
+    if (fold !== null && node.entry && node.cat === fold && !rows.has(node.entry.key)) arriving.push(`row-${node.entry.key}`);
     if (node.header) el = paintHeader(node.header, node.items);
     else {
       const { entry } = node;
@@ -452,12 +486,18 @@ function render() {
     // Move only when needed: re-inserting a focused row would drop keyboard focus.
     if (listBox.children[index] !== el) listBox.insertBefore(el, listBox.children[index] || null);
   });
+  // At the end of the list, so that the places the rows are put in (`children[index]`) stay right.
+  for (const copy of leaving) {
+    listBox.append(copy);
+    const away = copy.animate([{ opacity: 1, translate: '0 0' }, { opacity: 0, translate: '0 -8px' }], { duration: ms(150), easing: curve('orbit-ease-out'), fill: 'forwards' });
+    away.finished.then(() => copy.remove(), () => copy.remove());
+  }
   if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
   const archiveRow = $('#sbArchive');
   archiveRow.hidden = !archived.length;
   archiveRow.querySelector('small').textContent = archived.length ? t(`${archived.length} ${archived.length === 1 ? 'Chat' : 'Chats'}`, `${archived.length} ${archived.length === 1 ? 'chat' : 'chats'}`) : '';
   archiveRow.setAttribute('aria-label', t(`Archiviert, ${archived.length} ${archived.length === 1 ? 'Chat' : 'Chats'}`, `Archived, ${archived.length} ${archived.length === 1 ? 'chat' : 'chats'}`));
-  placeSelect(false);
+  placeSelect(noFlip);
   $('#sbEmpty').hidden = !stateIsLoaded() || store.get().bots.length > 0; // the empty start value before the first state is not "no Orbis"
 
   const name = userName();
@@ -469,7 +509,24 @@ function render() {
   $('#sbProfile').title = [name, t('Profil und Einstellungen', 'Profile and settings')].filter(Boolean).join(' · ');
 
   mountAll(side);
-  if (noFlip) noFlip = false; else flyTo(side, before);
+  const landing = flight;
+  flight = null;
+  if (landing) before.set(landing.id, landing.rect);
+  if (noFlip) noFlip = false;
+  else flyTo(side, before, false, { skip: new Set(arriving), spring: landing?.id });
+  arriving.forEach((id, i) => listBox.querySelector(`[data-flip="${CSS.escape(id)}"]`)?.animate(
+    [{ opacity: 0, translate: '0 -8px' }, { opacity: 1, translate: '0 0' }],
+    { duration: ms(220), delay: ms(25 * Math.min(i, 5)), easing: curve('orbit-ease-out'), fill: 'backwards' },
+  ));
+}
+
+/** A copy of a row or heading that only is seen: no query, screen reader or later paint takes it for the real one. */
+function still(copy) {
+  for (const name of ['data-flip', 'data-key', 'data-cat', 'data-follow-host', 'aria-current', 'aria-label', 'aria-expanded', 'title', 'id', 'role']) copy.removeAttribute(name);
+  copy.querySelectorAll('.orbi').forEach(figure => figure.removeAttribute('data-orbi')); // it holds its pose (mountAll)
+  copy.setAttribute('aria-hidden', 'true');
+  copy.setAttribute('inert', '');
+  return copy;
 }
 
 let frame = 0, noFlip = false; // noFlip: the sidebar toggle glides as a whole (layoutGlide in ui.js), so the list must not FLIP on top of it
@@ -478,6 +535,18 @@ const schedule = () => { paintTitle(); if (!frame && !drag) frame = requestAnima
 /* Dragging an Orbi onto a category, or a heading to another place. Pointer events (the Mac's web view drags badly
    with HTML5), from 6 px on; Escape cancels; the list holds still meanwhile and the click that follows is swallowed. */
 let drag = null;
+let flight = null; // { id, rect }: where a dropped row or heading flies from (render)
+
+/** The copy glides to `to` (its box), for the glide back and into a closed category. */
+function glide(copy, to, end, after) {
+  const from = copy.getBoundingClientRect();
+  const animation = copy.animate([
+    { translate: copy.style.translate, scale: getComputedStyle(copy).scale, opacity: 1 },
+    { translate: `${to.left}px ${to.top + (to.height - from.height) / 2}px`, ...end },
+  ], { duration: ms(220), easing: curve('orbit-ease-out'), fill: 'forwards' });
+  const done = () => { copy.remove(); after?.(); };
+  animation.finished.then(done, done);
+}
 /** Eats the click that a release brings right after it. */
 function swallowClick() {
   const swallow = click => { click.stopPropagation(); click.preventDefault(); };
@@ -503,7 +572,8 @@ function startDrag(event) {
   const botId = item.classList.contains('sb-row') ? (item.dataset.key?.startsWith('bot:') ? item.dataset.key.slice(4) : '') : null;
   if (botId === '') return; // a group belongs to no category
   const start = { x: event.clientX, y: event.clientY };
-  let ghost = null, over = null;
+  const box = item.getBoundingClientRect(), grip = { x: start.x - box.left, y: start.y - box.top };
+  let held = null, over = null;
   const mark = id => {
     if (id === over) return;
     over = id;
@@ -513,22 +583,33 @@ function startDrag(event) {
     if (!drag && Math.hypot(next.clientX - start.x, next.clientY - start.y) < 6) return;
     if (!drag) {
       drag = item;
-      ghost = document.createElement('div');
-      ghost.className = 'sb-ghost';
-      ghost.textContent = botId ? item.querySelector('b')?.textContent || item.title : item.title;
-      document.body.append(ghost);
+      document.querySelectorAll('.sb-ghost').forEach(copy => copy.remove()); // one still on its way back
+      // The row itself is lifted off the list. It stays inside the sidebar, whose rules dress it.
+      held = still(item.cloneNode(true));
+      held.classList.add('sb-ghost');
+      held.style.width = `${box.width}px`;
+      held.style.height = `${box.height}px`;
+      $('#sidebar').append(held);
       item.classList.add('dragging');
       document.body.classList.add('sb-dragging');
+      if (!reducedMotion()) { held.getBoundingClientRect(); held.classList.add('lifted'); }
     }
-    ghost.style.translate = `${next.clientX + 12}px ${next.clientY + 8}px`;
+    held.style.translate = `${next.clientX - grip.x}px ${next.clientY - grip.y}px`;
     mark(dropTarget(next.clientX, next.clientY));
   };
   const end = up => {
     removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end); removeEventListener('keydown', key, true);
     if (!drag) return;
     const target = up?.type === 'pointerup' ? dropTarget(up.clientX, up.clientY) : null;
-    ghost.remove(); mark(null); item.classList.remove('dragging'); document.body.classList.remove('sb-dragging');
+    mark(null); document.body.classList.remove('sb-dragging');
     drag = null;
+    const drops = target !== null && (botId ? true : target !== '' && target !== item.dataset.cat);
+    const closed = drops && botId && categories().find(category => category.id === target)?.collapsed;
+    const put = () => item.classList.remove('dragging');
+    if (reducedMotion()) { held.remove(); put(); }
+    else if (closed) { glide(held, headers.get(target).getBoundingClientRect(), { scale: '.9', opacity: 0 }); put(); }
+    else if (drops) { flight = { id: item.dataset.flip, rect: held.getBoundingClientRect() }; held.remove(); put(); }
+    else glide(held, item.getBoundingClientRect(), { scale: '1', opacity: 1 }, put);
     if (up) swallowClick(); else swallowClickAfterRelease(); // Escape: the button is still down
     if (target !== null) {
       if (botId) assign(botId, target);
@@ -583,6 +664,7 @@ function onEvent(value) {
   if (value.type === 'message' && value.message) {
     const message = value.message, key = keyOf('bot', message.botId);
     touch(key);
+    if (message.role === 'bot') heard(message.botId, message);
     if (!HIDDEN_ROLES.has(message.role) && !message.cardAnswer && !message.statusAsk) { last.set(key, Math.max(last.get(key) || 0, time(message.at) || Date.now())); roles.set(key, message.role); }
     if (message.role === 'bot' && openCard(message.card)) { needs.add(message.botId); done.delete(message.botId); }
     else if ((message.role === 'user' && !message.statusAsk) || (message.card && !openCard(message.card))) needs.delete(message.botId);
@@ -590,17 +672,18 @@ function onEvent(value) {
   } else if (value.type === 'groupMessage' && value.message) {
     const message = value.message, key = keyOf('group', message.groupId);
     touch(key);
+    if (message.sender != null) heard(message.sender, message);
     if (message.kind !== 'status_answer' && message.kind !== 'status_ask') last.set(key, time(message.at) || Date.now());
     if (message.kind !== 'status_answer' && message.kind !== 'status_ask') previews.set(key, groupPreview(message)); // a status answer is not the news of the chat
     if (!isCurrent(key) && message.sender != null) groupUnread.add(message.groupId); // sender null is the user
     schedule();
   } else if (value.type === 'status' && value.botId) {
-    if (value.working) { whatWorking.add(value.botId); done.delete(value.botId); }
-    else if (whatWorking.delete(value.botId) && !needsYou(value.botId)) {
-      const id = value.botId;
-      done.set(id, Date.now() + DONE_MS);
-      setTimeout(() => { if ((done.get(id) || 0) <= Date.now()) done.delete(id); schedule(); }, DONE_MS + 50);
-    }
+    const id = value.botId;
+    if (value.working) {
+      if (!running.has(id)) { running.add(id); landed.delete(id); stopped.delete(id); }
+      whatWorking.add(id);
+      done.delete(id);
+    } else finished(id);
     schedule();
   } else if (value.type === 'approval' && value.approval?.botId) {
     touch(keyOf('bot', value.approval.botId));
@@ -844,12 +927,16 @@ function init() {
   });
   $('#mobileScrim')?.addEventListener('click', () => document.body.classList.remove('nav-open'));
   onServerEvent(onEvent);
+  window.addEventListener('orbit:run-stopped', event => { if (event.detail?.botId) stopped.add(event.detail.botId); });
+  // How the last thing was chosen: a chat picked by keyboard (⌘1–9, the search) takes the highlight there at once.
+  addEventListener('keydown', () => { typed = true; }, true);
+  addEventListener('pointerdown', () => { typed = false; }, true);
   window.addEventListener('orbit:toggle-pin', event => { if (event.detail?.key) togglePin(event.detail.key); });
   window.addEventListener('orbit:archive', event => { if (event.detail?.key) setArchived(event.detail.key, event.detail.archive !== false); });
   window.addEventListener('orbit:theme', schedule);
   // The stream was down or lagged: previews, open-card marks and working state may be stale.
   window.addEventListener('orbit:resync', () => {
-    loaded.clear(); needs.clear(); asks.clear(); whatWorking.clear(); last.clear(); previews.clear(); roles.clear();
+    loaded.clear(); needs.clear(); asks.clear(); whatWorking.clear(); running.clear(); landed.clear(); last.clear(); previews.clear(); roles.clear();
     const state = store.get();
     [...state.bots.map(bot => ({ type: 'bot', key: keyOf('bot', bot.id), id: bot.id })),
       ...state.groups.map(group => ({ type: 'group', key: keyOf('group', group.id), id: group.id }))].forEach(loadLast);
