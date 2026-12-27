@@ -9,7 +9,7 @@ AI programs real access to a computer.
 ## Requirements
 
 - For an always-on installation, use a dedicated Ubuntu 24.04 server. The server bundles
-  target x86-64 and arm64. Without a server, OrbitBot runs on a Mac with Apple silicon, directly on it or in a
+  target x86-64 and arm64 (ARM is tested only in the Mac's own VM). Without a server, OrbitBot runs on a Mac with Apple silicon, directly on it or in a
   private Ubuntu VM: see [With the macOS app](#with-the-macos-app).
 - The server should have 20 GB of free disk space (the installer stops below 10 GB) and 4 GB of memory or more: each Orbi may use
   up to 2 GB, and two work at the same time unless you choose another number under **Settings → General → Working at
@@ -20,7 +20,7 @@ AI programs real access to a computer.
 
   | Program | Account | How well tested |
   | --- | --- | --- |
-  | Claude Code | Claude subscription or Anthropic API key | Best, used every day |
+  | Claude Code | Claude subscription or Anthropic API key | Best tested; signing in with an account is not fully checked yet |
   | Codex | ChatGPT subscription or OpenAI API key | Used with a real account, less often |
   | Cursor | Cursor account | Used with a real account, less often |
   | Antigravity | Google account | Checked once with a real account |

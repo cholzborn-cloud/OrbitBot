@@ -9,7 +9,8 @@
       "*.config.js",
       "!**/novnc.min.js",
       "!**/orbicore.js",
-      "!**/*.svg"
+      "!**/*.svg",
+      "!**/shop-pages/hostile.html"
     ]
   },
   "formatter": { "enabled": false },
