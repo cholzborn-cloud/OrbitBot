@@ -73,6 +73,9 @@ The pictures above come from one session. The examples below show the interface 
 - **How many work at once.** **Settings → General → Working at once** sets how many Orbis work at the same time; the others
   wait. OrbitBot recommends a number for the computer your Orbis run on and warns when yours is very high, but you can
   keep it. It counts right away, and nobody who is working is stopped.
+- **Files in the chat.** A document, picture, sound or video an Orbi made comes as a card in the chat and stands in the
+  library on the right. If it lies on your Mac, a click in the Mac app opens the original, not a copy; a few old formats are
+  only shown in Finder. A browser cannot open such a file and says so. Files that are only mentioned stay a small chip.
 
 ## Routines that only speak up when it matters
 
