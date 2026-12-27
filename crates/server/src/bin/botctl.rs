@@ -525,7 +525,11 @@ fn find_text(found: &Value) -> String {
             let at = h["at"]
                 .as_i64()
                 .and_then(chrono::DateTime::from_timestamp_millis)
-                .map(|t| t.with_timezone(&chrono::Local).format("%d.%m.%Y").to_string())
+                .map(|t| {
+                    t.with_timezone(&chrono::Local)
+                        .format("%d.%m.%Y")
+                        .to_string()
+                })
                 .unwrap_or_default();
             let mut line = format!(
                 "- {} von {} ({at}): {}",
@@ -898,7 +902,9 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             let id = args[2].clone();
             let words = args[3..].join(" ");
             let file = api("POST", "/find/copy", Some(json!({ "attachment": id })))?;
-            let new = file["id"].as_str().ok_or("Die Datei ließ sich nicht kopieren.")?;
+            let new = file["id"]
+                .as_str()
+                .ok_or("Die Datei ließ sich nicht kopieren.")?;
             let text = if words.trim().is_empty() {
                 "Hier ist es."
             } else {
@@ -909,7 +915,10 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
                 "/say",
                 Some(json!({ "text": text, "attachments": [new] })),
             )?;
-            ok(reply["message"].as_str().unwrap_or("Gesendet, mit dem Bild im Chat.").into())
+            ok(reply["message"]
+                .as_str()
+                .unwrap_or("Gesendet, mit dem Bild im Chat.")
+                .into())
         }
         ["find", ..] => {
             let limit = flag(&mut args, "--limit")

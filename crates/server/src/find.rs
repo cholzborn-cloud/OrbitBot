@@ -370,7 +370,14 @@ mod tests {
             )
             .unwrap();
         app.db
-            .add_message(&milo.id, "bot", "Der Anstecker ist unterwegs.", None, false, None)
+            .add_message(
+                &milo.id,
+                "bot",
+                "Der Anstecker ist unterwegs.",
+                None,
+                false,
+                None,
+            )
             .unwrap();
 
         let hits = app
@@ -394,7 +401,14 @@ mod tests {
         let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
         app.vault.add_temp_mask("geheimwort-9731");
         app.db
-            .add_message(&bot.id, "user", "Passwort geheimwort-9731 merken", None, false, None)
+            .add_message(
+                &bot.id,
+                "user",
+                "Passwort geheimwort-9731 merken",
+                None,
+                false,
+                None,
+            )
             .unwrap();
         let text = app.find_everything("Passwort merken", 8).unwrap()[0]["text"].to_string();
         assert!(!text.contains("9731"), "{text}");

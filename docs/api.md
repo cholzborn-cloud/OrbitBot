@@ -804,7 +804,9 @@ token's Orbi.
 | `POST /mission/steps` `{step}` | `botctl step add "<title>[ @Orbi][ #kind]"`. `{mission, step, text}` |
 | `POST /mission/steps/:position` `{action:"start"\|"done"\|"fail"\|"skip", proof?:{kind,value}, reason?}` | `botctl step start\|done\|fail\|skip N`; `proof` only with `done` (kinds `file url text command screenshot`; the server alone sets `delegation` and `user_confirmed`), `reason` is required for `fail` and `skip`. `botctl step done --file|--screenshot` checks the local path first (it exists, is a file, is not empty) and sends nothing otherwise. `{mission, step, text}` |
 | `POST /mission/finish` `{outcome?:"done"\|"failed"\|"cancelled", reason?}` | `botctl finish [--failed "<reason>" \| --cancel "<reason>"]`; `done` only passes when every step has its proof, else `409 mission_open` lists what is missing. `{mission, text}` |
-| `GET /history?before=&limit=&q=&chat=` | `botctl history [--search TEXT] [--before ID] [--limit N] [--chat direct\|GROUP]`; default is the chat of the turn, `404` for a group the Orbi is not in. In a group turn `task/note` stays empty |
+| `GET /history?before=&limit=&q=&chat=&orbi=` | `botctl history [--search TEXT] [--before ID] [--limit N] [--chat direct\|GROUP] [--orbi NAME]`; default is the chat of the turn, `404` for a group the Orbi is not in. `orbi` (name or id) reads that Orbi's direct chat (one user, [ADR 24](adr/0024-orbis-use-the-app.md)); a relayed turn needs the user's card, a check-in is refused (`nudge_only_reads`), an unknown name is `404`. In a group turn `task/note` stays empty |
+| `GET /find?q=&limit=1..30` | `botctl find "<words>" [--limit N]`: searches orders (with their pictures), result cards and messages of all direct chats and groups, file names and work logs of every Orbi. `{hits:[{kind,orbi,group,at,text,pictures:[attachment id],links:[picture URL],message}]}`, best match first (more matching words, then with a picture, then newest), default 8. Words of one to three letters only count when there is nothing longer. Vault values are masked; memory files and the vault are not searched. A relayed turn needs the user's card, a check-in is refused. An empty `q` is `400 query_invalid` |
+| `POST /find/copy` `{attachment}` | `botctl find show ID ["sentence"]`: copies another Orbi's file into the caller's files and returns the Attachment (then `say` shows it). Same gates as `find`; a folder or an unknown id is refused |
 | `GET /log?limit=` | `botctl log [--limit N]` |
 | `POST /ask` `{to,text,new?,step?,say?,wait?}` | `botctl ask`; `Delegation` plus `message` (the text botctl prints). Waits up to `ASK_WAIT_SECS` (default 90, at most 110) only while the other Orbi is free; `wait: false` (`botctl ask --no-wait`) never waits, so an Orbi can ask several Orbis at the same time; a busy Orbi, a loop in the chain or a longer job returns the open delegation at once and the answer comes later as one `[task done]` turn. The same call in the same turn returns the same delegation. Without `new: true`, an ask while the same Orbi still works on an open delegation of the caller's task joins that one at once without waiting (`joined: true`, the message names it; the answer still arrives only once); `botctl ask --new` sets `new` for a genuinely different job. `say` is one sentence for the user's handoff line (cut to 200 characters, secrets masked); it is no part of the idempotency key, and a joined ask keeps the sentence of the first. `409 delegation_limit` past the chain limits `step` (a number from 1) ties the delegation to that step of the chat's open mission and appends the answer format to the text; without it the server picks the one fitting step of a plan mission, or links a plain ask quietly to step 1 of a minimal mission (no answer format, same text and join as before; step 6 phase 2) |
 | `GET /delegations`, `GET /delegations/:id` | `botctl delegations`, `botctl ask --status N`; only the caller's own delegations; reading a finished answer as the asker counts as its delivery |
@@ -1016,6 +1018,21 @@ Orbi; group attachments to a member. At most 20 per message. An emoji is 1–8 c
 without letters, digits or spaces.
 
 ### Usage
+
+### Provider limits
+
+`GET /api/provider-limits` returns `{providers:[{harness, windows:[{kind, label, usedPercent, resetsAt}], limitedUntil}]}`
+for `claude`, `codex`, `antigravity` and `cursor`. `kind` is `session`, `week`, `month` or `other`; `label` follows the
+language setting; `resetsAt` and `limitedUntil` are milliseconds. `limitedUntil` is set while a usage limit holds an
+Orbi of that program. Only what a program reported itself is kept: the `rate_limit_event` of Claude Code's stream and
+the `rate_limits` of Codex's session file (read after each run). A program that reported nothing has `windows: []`;
+nothing is estimated and no login is read for it. Antigravity and Cursor report no windows. A window whose time has
+passed is left out. Bridge class: free.
+
+When a limit holds a direct chat and another signed-in program has room, the limit line's card gets
+`next: {harness, model, effort, label}`: the next program in the order above with a model about as strong. "Weiter"
+sends `PATCH /api/bots/:id` with these fields; that ends the hold and the queued continuation runs once. Without a
+click nothing changes. The server removes `next` when the wait is over.
 
 `GET /api/usage?from=<ms>&to=<ms>` returns `{runs:[UsageRun],providers:[UsageProvider]}`;
 with `&runs=false` only `providers`.

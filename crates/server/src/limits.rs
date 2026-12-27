@@ -294,10 +294,16 @@ impl App {
     /// the programs for their sign-in and their models.
     pub fn next_offer(&self, bot: &Bot) -> Option<Value> {
         let mut auth = self.harnesses_auth_known();
-        if auth["cached"] != true {
+        // Unit tests never ask the programs installed on the machine that runs them.
+        if auth["cached"] != true && !cfg!(test) {
             auth = self.harnesses_auth();
         }
         self.add_key_state(&mut auth);
+        self.offer_from(bot, &auth)
+    }
+
+    /// `next_offer` with the sign-in states `auth` (`GET /harnesses/auth`).
+    fn offer_from(&self, bot: &Bot, auth: &Value) -> Option<Value> {
         let held = self.limited_programs();
         for program in next_programs(&bot.harness) {
             let signed_in = auth["harnesses"].as_array().is_some_and(|list| {
@@ -407,6 +413,34 @@ mod tests {
         assert_eq!(pick("claude-haiku-5-5"), "gpt-6-luna");
         assert_eq!(next_programs("claude"), ["codex", "antigravity", "cursor"]);
         assert_eq!(next_programs("cursor"), ["claude", "codex", "antigravity"]);
+    }
+
+    #[tokio::test]
+    async fn only_a_signed_in_program_with_room_is_offered() {
+        let app = crate::runner::test_app();
+        let mut bot = app.db.create_bot("Orbi", None, "codex", None, None, true);
+        bot.model = Some("gpt-6.2-astra".into());
+        let auth = |state: &str| json!({"harnesses":[{"id":"claude","state":state}]});
+        assert_eq!(app.offer_from(&bot, &auth("login")), None);
+        let offer = app.offer_from(&bot, &auth("ok")).unwrap();
+        assert_eq!(offer["harness"], "claude");
+        assert_eq!(tier(offer["model"].as_str().unwrap()), 3);
+        assert!(
+            offer["label"]
+                .as_str()
+                .unwrap()
+                .starts_with("Claude Code · ")
+        );
+        app.note_limit_windows(
+            "claude",
+            &[Window {
+                kind: "session".into(),
+                scope: String::new(),
+                used_percent: 100.0,
+                resets_at: None,
+            }],
+        );
+        assert_eq!(app.offer_from(&bot, &auth("ok")), None, "claude is full");
     }
 
     #[tokio::test]

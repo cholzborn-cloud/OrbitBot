@@ -191,7 +191,7 @@ async fn a_day_has_a_limit_and_the_next_one_starts_anew() {
         assert!(t.look(&at(3, hour, 0)).await, "run {n}");
         t.went_well();
     }
-    t.question("Noch eine?", at(3, 11, 0).ms);
+    t.question("Noch eine?", at(3, 17, 30).ms);
     assert_eq!(RUNS_A_DAY, 10);
     for hour in 18..21 {
         assert!(!t.look(&at(3, hour, 0)).await, "{hour}:00");
@@ -219,7 +219,10 @@ async fn never_in_the_middle_of_a_conversation_or_of_work() {
     t.question("Welche Farbe?", at(3, 1, 0).ms);
     let wrote = t.message(&other, "user", "Hallo Toni", None, at(3, 9, 50).ms);
     assert!(!t.look(&at(3, 10, 0)).await, "the user writes with Toni");
-    assert!(t.look(&at(3, 10, 6)).await, "a quarter of an hour is enough");
+    assert!(
+        t.look(&at(3, 10, 6)).await,
+        "a quarter of an hour is enough"
+    );
     let _ = wrote;
 
     let t = Test::new();

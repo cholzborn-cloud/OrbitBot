@@ -9888,6 +9888,48 @@ mod tests {
         );
     }
 
+    /// "Weiter" on a full limit: the program changes, the offer leaves the line and the held order
+    /// goes on exactly once.
+    #[tokio::test]
+    async fn switching_the_program_goes_on_with_the_held_order_once() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "codex", None, None, true);
+        app.hold_drain(&bot.id);
+        let order = app
+            .db
+            .add_message(
+                &bot.id,
+                "user",
+                "Schreib den Bericht",
+                None,
+                false,
+                Some("done"),
+            )
+            .unwrap();
+        app.test_hold_for_limit(&bot, &order);
+        let line = |app: &Arc<App>| {
+            app.db
+                .messages_page(&bot.id, None, 20, None)
+                .into_iter()
+                .find(|m| m.card.as_ref().is_some_and(|c| c["kind"] == "line"))
+                .unwrap()
+        };
+        app.update_card(line(&app).id, |card| {
+            card["next"] = json!({"harness": "claude", "model": "claude-sonnet-5-6"});
+            true
+        });
+        app.release_limit(&bot.id);
+        assert!(line(&app).card.unwrap().get("next").is_none());
+        let goes_on = app
+            .db
+            .messages_page(&bot.id, None, 20, None)
+            .into_iter()
+            .filter(|m| m.role == "event")
+            .count();
+        assert_eq!(goes_on, 1);
+        assert!(!app.limited(&bot.id));
+    }
+
     #[tokio::test]
     async fn a_newly_connected_plugin_reaches_a_running_session() {
         let app = test_app();
