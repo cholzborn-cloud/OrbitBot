@@ -10,6 +10,7 @@
 //! - A job is a small file beside it, so it survives a restart and waits for the Mac.
 
 use crate::attachments::open_plain;
+use crate::db::Report;
 use crate::error::ApiError;
 use crate::runner::{App, lock};
 use crate::sandbox::at;
@@ -396,11 +397,10 @@ fn delivered(app: &App, job: &Job) {
         tell(
             app,
             &job.bot,
-            &app.tr(
+            app.tr(
                 &format!("„{name}“ ist jetzt auf deinem Mac: [{name}](datei:{path})"),
                 &format!("“{name}” is on your Mac now: [{name}](datei:{path})"),
-            )
-            .to_string(),
+            ),
         );
     }
     info!(
