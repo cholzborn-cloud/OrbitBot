@@ -79,8 +79,6 @@
 }
 .command__footer .kbd { height: calc(var(--spacing) * 5); padding-inline: calc(var(--spacing) * 1.5); font-size: var(--text-xs); line-height: var(--text-xs--line-height); }
 
-/* Opened from the keyboard (search.js): there at once. */
-.search-command[data-instant], .search-command[data-instant] :is(.command__backdrop, .command__container) { animation-duration: 1ms !important; }
 /* Reduced motion: no fade, zoom, slide or height animation. */
 :is([data-reduce-motion="true"], [data-reduce-motion="true"] *):is(.command__backdrop, .command__container) { animation: none; }
 :is([data-reduce-motion="true"], [data-reduce-motion="true"] *).command__dialog { transition-property: none; }

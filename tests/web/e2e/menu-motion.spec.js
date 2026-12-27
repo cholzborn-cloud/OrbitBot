@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { openRoutines } from './helpers.js';
 
-// Every menu, select list, picker and small window that folds out of a button grows in and fades out. Each one is opened
-// and closed with a real pointer, and the movement must be there to see: an animation of real length, half way through it
+// Every menu, select list, picker and small window that folds out of a button grows in and fades out, by pointer and by
+// key alike. Each one is opened and closed, and the movement must be there to see: an animation of real length, half way through it
 // half opaque. A menu added without it fails here (or in tests/web/unit/structure.test.js, if it is built by hand).
 
 const POPUPS = '.popover, .chat-mentions, .command__container';
@@ -156,6 +156,50 @@ test('search opens and closes moving', async ({ page }) => {
   await moves(page, 'Suche', clickOn(page.locator('#openSearch')), () => page.mouse.click(20, 880));
 });
 
+test('by key too: menus, submenu, select list, search and the typed @ list move, and take keys at once', async ({ page }) => {
+  await start(page);
+  const key = (name, target) => async () => { if (target) await page.locator(target).focus(); await page.keyboard.press(name); };
+  await moves(page, 'Taste: Neu', key('Enter', '#sbNew'), key('Escape'));
+  await page.locator('#sbProfile').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#sbProfileMenu [data-key="more"]').focus();
+  await moves(page, 'Taste: Untermenü', key('ArrowRight'), key('ArrowLeft'));
+  await page.keyboard.press('Escape');
+  await moves(page, 'Taste: Orbi-Menü', key('Enter', '#chatMore'), key('Escape'));
+
+  // Keys never wait for the movement: the arrow pressed right behind Enter moves the mark.
+  await page.locator('#sbNew').focus();
+  await page.keyboard.press('Enter');
+  const first = await page.evaluate(() => document.activeElement.textContent);
+  await page.keyboard.press('ArrowDown');
+  expect(await page.evaluate(() => document.activeElement.textContent)).not.toBe(first);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.popover')).toHaveCount(0);
+
+  const list = page.locator('#chatMentions');
+  await moves(page, 'Taste: @-Liste', async () => { await page.locator('#chatInput').focus(); await page.keyboard.type('@'); }, null);
+  await expect.poll(() => list.evaluate(el => el.getAnimations().length)).toBe(0);
+  await page.keyboard.type('N');
+  await expect(list).toBeVisible();
+  expect(await list.evaluate(el => el.getAnimations().length), 'typing on animates the open list again').toBe(0);
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await expect(list).toBeHidden();
+  await moves(page, 'Taste: @-Liste, mit Enter gewählt', key('@'), key('Enter'));
+  await expect(page.locator('#chatInput')).toHaveValue(/^@\S+ $/);
+
+  await settings(page, 'general');
+  const select = page.locator('#settingsContent .select__trigger:visible').first();
+  await select.focus();
+  await moves(page, 'Taste: Auswahlliste', key('Enter'), key('Escape'));
+  await page.keyboard.press('Escape');
+
+  await moves(page, 'Taste: Suche', key('ControlOrMeta+k'), key('Escape'));
+  await page.keyboard.press('ControlOrMeta+k');
+  await page.keyboard.type('nov');
+  await expect(page.locator('.command__container input')).toHaveValue('nov');
+});
+
 test('every select list and picker in every settings page', async ({ page }) => {
   test.setTimeout(120_000);
   await start(page);
@@ -237,6 +281,10 @@ test('reduced motion: the app setting and the system both still the menus', asyn
     const opened = await watch(page, clickOn(page.locator('#sbNew')));
     expect(opened.duration, name).toBeLessThanOrEqual(1);
     await page.locator('#sbNew').click();
+    await page.locator('#sbNew').focus();
+    const byKey = await watch(page, () => page.keyboard.press('Enter'));
+    expect(byKey.duration, `${name}, by key`).toBeLessThanOrEqual(1);
+    await page.keyboard.press('Escape');
     await unset();
   }
 });

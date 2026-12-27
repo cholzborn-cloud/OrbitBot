@@ -23,21 +23,13 @@ function hideFramesUnder(entry) {
 function showFrame(frame) { covering.delete(frame); delete frame.dataset.underPopover; }
 const releaseFrames = entry => { for (const [frame, by] of [...covering]) if (by.delete(entry) && !by.size) showFrame(frame); };
 let keyboardModality = false;
-// Whether what opens or closes now comes from a key: it then stands at once. A pointer that moves ends that (a submenu or a
-// preview under a resting hand after typing must grow like any other), while the focus ring above waits for a press.
-let byKey = false, pointerAt = '';
-addEventListener('pointermove', event => {
-  const at = `${event.clientX} ${event.clientY}`;
-  if (at !== pointerAt) byKey = false; // a page moving under a resting pointer is no movement
-  pointerAt = at;
-}, { capture: true, passive: true });
 addEventListener('keydown', event => {
   if (event.metaKey || event.ctrlKey) return;
-  keyboardModality = byKey = true;
+  keyboardModality = true;
   document.documentElement.dataset.keyboardInput = '';
 }, true);
 addEventListener('pointerdown', () => {
-  keyboardModality = byKey = false;
+  keyboardModality = false;
   delete document.documentElement.dataset.keyboardInput;
 }, true);
 
@@ -143,8 +135,6 @@ export function openPopover(content, anchor, options = {}) {
   document.body.append(el);
   if (anchor?.setAttribute) anchor.setAttribute('aria-expanded', 'true');
   placePopover(el, anchor, options);
-  // The keyboard wants it now: the same animation, a millisecond long, so the clean-up at its end still runs.
-  if (byKey) el.dataset.instant = '';
   if (!reduced()) {
     el.dataset.entering = 'true';
     el.addEventListener('animationend', function entered(event) { if (event.target !== el) return; delete el.dataset.entering; el.removeEventListener('animationend', entered); });
@@ -181,7 +171,6 @@ export function openPopover(content, anchor, options = {}) {
     onClose?.();
     if (reduced()) { el.remove(); return; }
     delete el.dataset.entering;
-    el.toggleAttribute('data-instant', byKey);
     el.dataset.exiting = 'true';
     // What is fading is gone already: no screen reader and no key finds its rows any more.
     el.inert = true;
@@ -213,8 +202,8 @@ export function foldPanel(el, shown) {
   delete el.dataset.exiting;
   if (shown) el.hidden = false;
   const token = {};
-  el._fold = token; // before the instant path too: an exit still on its way must not hide what was shown again
-  if (byKey || reduced()) { el.hidden = !shown; return; }
+  el._fold = token; // before the reduced-motion path too: an exit still on its way must not hide what was shown again
+  if (reduced()) { el.hidden = !shown; return; }
   el.dataset[move] = 'true';
   const done = () => {
     if (el._fold !== token) return; // turned around meanwhile
