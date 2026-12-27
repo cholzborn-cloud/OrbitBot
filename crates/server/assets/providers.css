@@ -101,6 +101,8 @@
 
 /* ---------------------------------------------------------------- Sign-in window (login.js) */
 .lg-signin { text-align: center; }
+.lg-signin .lg-why > summary { margin-inline: auto; }
+.lg-signin .lg-why > p { margin: 0; font: var(--t-klein); color: var(--text-sekundaer); overflow-wrap: anywhere; }
 .lg-signin .dialog-header { justify-content: space-between; }
 .lg-signin .dialog-header > h2 { text-align: left; }
 .lg-stage { position: relative; display: grid; place-items: center; align-self: center; width: 112px; height: 104px; margin: 2px auto 0; }
