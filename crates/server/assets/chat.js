@@ -472,8 +472,9 @@ function build() {
     if (unreadPill?.gliding) return; // on its way down: it follows the end by itself
     if (holdTap()) return;
     if (activeKey && seen.get(activeKey) === false) { keepReading(feed, $('#chatColumn'), activeKey); showFoot(feed); return; } // reading further up: the spot stays
-    if (!activeKey || loadingOlder || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 2) return;
-    feed.scrollTop = feed.scrollHeight; // pinned at once: a smooth chase lags and jitters while cards grow
+    const end = feedEnd(feed);
+    if (!activeKey || loadingOlder || Math.abs(end - feed.scrollTop) < 2) return;
+    feed.scrollTop = end; // pinned at once: a smooth chase lags and jitters while cards grow
   }).observe($('#chatColumn'));
   new ResizeObserver(() => fitFeed()).observe($('#chatComposer'));
   // Another width (window, panel, the name of another model) changes how much text fits beside the buttons.
@@ -494,6 +495,13 @@ function build() {
 /** The feed makes room for a new message gliding, not in a jump (render). The column is only translated, never the scroll:
  *  reading spots, the pinned end and the user's own scrolling stay as they are. */
 const GLIDE_MAX = 240; // further than this it is a new screen, not a step: it is just there
+/** The scroll that shows the end of the chat. While the column glides it is moved down, and the browser counts that as height:
+ *  a way longer than the padding below would then scroll past the end and back. The layout knows no translate. */
+function feedEnd(feed) {
+  const end = feed.scrollHeight - feed.clientHeight, column = $('#chatColumn');
+  if (getComputedStyle(column).translate === 'none') return end;
+  return Math.max(0, Math.min(end, column.offsetTop + column.offsetHeight + parseFloat(getComputedStyle(feed).paddingBottom) - feed.clientHeight));
+}
 let glide = null; // { move } while the column is on its way; `move` is null while it still holds
 /** Ends a running glide and says how far the column still had to go, so that a redraw carries on from there.
  *  `redraw`: the bubbles stay marked as carried, or their own way up would be measured into the next step. */
@@ -526,11 +534,19 @@ function startGlide(by, hold = false) {
 
 /** The end of the chat stands clear of the input bar and of the cart pill above it. `moves`: the pill just came or went, so the feed glides. */
 const PILL_ROOM = 38;
+/** The field empties the moment you send, the message comes a little later. Until it is drawn the feed keeps the room it had:
+ *  otherwise the chat falls by the lines that left the field, only to rise again for the message. { key, item, height } */
+let sentRoom = null;
+function makeRoom(feed) {
+  if (sentRoom && !(sentRoom.key === activeKey && sentRoom.item.sending && outbox.get(sentRoom.key)?.includes(sentRoom.item))) sentRoom = null;
+  const room = `${Math.max($('#chatComposer').offsetHeight, sentRoom?.height || 0) + 24 + (cartPill?.shown ? PILL_ROOM : 0)}px`;
+  if (feed.style.paddingBottom !== room) feed.style.paddingBottom = room;
+}
 function fitFeed(moves = false) {
-  const feed = $('#chatFeed'), atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < NEAR_BOTTOM && seen.get(activeKey) !== false, before = feed.scrollTop;
-  feed.style.paddingBottom = `${$('#chatComposer').offsetHeight + 24 + (cartPill?.shown ? PILL_ROOM : 0)}px`;
+  const feed = $('#chatFeed'), atBottom = feedEnd(feed) - feed.scrollTop < NEAR_BOTTOM && seen.get(activeKey) !== false, before = feed.scrollTop;
+  makeRoom(feed);
   if (!atBottom) return;
-  layoutChanged(); feed.scrollTop = feed.scrollHeight;
+  layoutChanged(); feed.scrollTop = feedEnd(feed);
   const by = feed.scrollTop - before;
   if (moves && by && !reducedMotion()) $('#chatColumn').animate({ translate: [`0 ${by}px`, '0 0'] }, { duration: ms(280), easing: curve('orbit-ease-out') });
 }
@@ -2264,6 +2280,7 @@ function render(options = {}) {
   // frame for late layout (fonts, cards that measure themselves). A menu kept open on a feed button
   // follows its button each time, after the scroll is final (this frame callback runs after restore's).
   layoutChanged();
+  makeRoom(feed); // the room of the field you sent from goes with the message, in the same way
   const place = late => {
     if (late && stick && seen.get(cur.key) === false) { keepReading(feed, column, cur.key); return; } // the user scrolled up since: theirs wins
     if (unreadPill?.gliding) { if (!options.bottom) return; unreadPill.stop(); }
@@ -2712,6 +2729,7 @@ async function sendCurrent(event) {
   const body = base && sameContent(base, fresh) ? { ...fresh, clientId: base.clientId } : fresh;
   const item = { body, files, reply };
   outbox.set(cur.key, [...(outbox.get(cur.key) || []).filter(entry => entry !== edit), item]);
+  sentRoom = { key: cur.key, item, height: $('#chatComposer').offsetHeight };
   const sent = deliver(cur, item); // store before clearing the composer, even if the page is reloaded mid-request
   if (edit && edit.body.clientId !== body.clientId) forgetSend(edit.body.clientId);
   $('#chatSend').disabled = true; hideChatError();
@@ -3533,7 +3551,7 @@ const userScroll = () => { userScrollAt = Date.now(); tapped = null; stopGlide()
 /** The feed was rebuilt or a card changed size: a scroll right after it is a jump, not the user. */
 const layoutChanged = () => { layoutAt = Date.now(); };
 function onScroll() {
-  const feed = $('#chatFeed'), distance = feed.scrollHeight - feed.scrollTop - feed.clientHeight, atBottom = distance < NEAR_BOTTOM;
+  const feed = $('#chatFeed'), distance = feedEnd(feed) - feed.scrollTop, atBottom = distance < NEAR_BOTTOM;
   // A scroll with steady content and no input came from the browser on the user's behalf (find in
   // page, a link to a message, scrollIntoView, assistive tech): it counts like the user's own.
   const jump = Date.now() - layoutAt < 400 || feed.scrollHeight !== shownHeight;
@@ -3541,7 +3559,7 @@ function onScroll() {
   if (unreadPill?.gliding) return;
   if (glide && Date.now() - userScrollAt > 800) return; // the scroll of a new message while the column still glides
   if (Date.now() - userScrollAt > 800 && (jump || atBottom)) { // not the user: stay at the very end if they were there
-    if (distance > 1 && seen.get(activeKey) !== false && !loadingOlder && !holdTap()) feed.scrollTop = feed.scrollHeight;
+    if (distance > 1 && seen.get(activeKey) !== false && !loadingOlder && !holdTap()) feed.scrollTop = feedEnd(feed);
     return;
   }
   following = '';
