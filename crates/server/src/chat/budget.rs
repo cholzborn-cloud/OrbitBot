@@ -121,11 +121,11 @@ mod tests {
     #[test]
     fn user_after_final_does_not_affect_interims() {
         assert_eq!(
-            decide(1, false, false, Some(7), true, false),
+            decide(MAX_INTERIMS - 1, false, false, Some(7), true, false),
             Decision::Post
         );
         assert_eq!(
-            decide(2, false, false, Some(7), true, false),
+            decide(MAX_INTERIMS, false, false, Some(7), true, false),
             Decision::Hold(HoldReason::BudgetSpent)
         );
     }

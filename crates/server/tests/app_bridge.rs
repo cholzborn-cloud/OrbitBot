@@ -161,7 +161,7 @@ fn the_bridge_keeps_other_chats_vault_headers_and_webhook_keys_from_an_orbi() {
         "join.sh",
         &format!("botctl app PATCH /groups/{g} '{{\"members\":[\"{b}\",\"{c}\",\"{a}\"]}}'\n"),
     );
-    server.send_text(&a, "job:relayscript:guard:silent");
+    server.send_text(&a, "job:relayscript:guard:reply:ok");
     let lines: Vec<String> = wait_for("nine bridge calls", Duration::from_secs(40), || {
         let out = server.control(&format!("{a}.guard"));
         (out.lines().count() >= 9).then(|| out.lines().map(String::from).collect())
@@ -197,6 +197,7 @@ fn the_bridge_keeps_other_chats_vault_headers_and_webhook_keys_from_an_orbi() {
     let routines = routines.as_array().unwrap();
     assert_eq!(routines.len(), 1, "{routines:?}");
     assert_eq!(routines[0]["instruction"], "x");
+    server.wait_idle(&a);
     // A non-member cannot add itself to a group without a card: the call waits, nothing changes.
     server.send_text(&a, "job:relayscript:join:silent");
     let card = wait_for("the group card", Duration::from_secs(30), || {

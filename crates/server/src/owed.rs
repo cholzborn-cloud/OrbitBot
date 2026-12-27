@@ -62,7 +62,8 @@ impl App {
         if self.db.in_nudge(msg.id) || self.db.in_nudge(request) {
             return None;
         }
-        // The newest message of the request: one answer below it covers the earlier ones.
+        // The newest message of the request: one answer below it covers the earlier ones. The line
+        // whose "Try again" the user pressed is none.
         let owed: Message = self
             .db
             .conn()
@@ -81,7 +82,8 @@ impl App {
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM messages WHERE bot_id = ?1 AND id > ?2
                  AND role IN ('bot', 'draft')
-                 AND (text != '' OR card IS NOT NULL OR attachments NOT IN ('', '[]')))",
+                 AND (text != '' OR card IS NOT NULL OR attachments NOT IN ('', '[]'))
+                 AND COALESCE(json_extract(NULLIF(card, ''), '$.retried'), 0) != 1)",
                 params![msg.bot_id, owed.id],
                 |r| r.get(0),
             )

@@ -4534,7 +4534,11 @@ impl App {
                 if msg.role == "wake" && msg.text.starts_with(FIRST_RUN) {
                     self.hold_greeting(&bot.id);
                 }
-            } else if errors.is_empty() && (shown || last_text.is_some()) {
+            } else if errors.is_empty()
+                && (shown || last_text.is_some())
+                // Only then: it also makes the quiet review choose its model again.
+                && self.failed_logins().contains_key(&bot.harness)
+            {
                 self.clear_auth_failed(&bot.harness);
             }
             if let Some((r, _)) = &own_routine {

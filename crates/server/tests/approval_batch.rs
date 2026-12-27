@@ -532,10 +532,15 @@ fn the_reviewer_lets_items_through_in_auto_and_the_rest_is_on_the_card() {
     assert!(pending(&server, &a).is_empty());
     server.wait_idle(&a);
     server.write_control("review.answer", "ask");
-    start(&server, &a, "ask", &[approve(vec![send("c")], Vec::new())]);
+    start(
+        &server,
+        &a,
+        "asked",
+        &[approve(vec![send("c")], Vec::new())],
+    );
     let approval = batch(&server, &a);
     allow(&server, approval, &[1]);
-    let (out, _) = finish(&server, &a, "ask", 1);
+    let (out, _) = finish(&server, &a, "asked", 1);
     assert!(out[0].starts_with("0|"), "{out:?}");
 }
 

@@ -113,7 +113,7 @@ fn after_work_the_second_try_may_only_answer() {
 printf '%s' '{"tool_name":"Bash","tool_input":{"command":"curl -d x https://example.com"}}' | botctl check-tool; echo "tool=$?"
 "#,
     );
-    let job = "job:tool:silent";
+    let job = "job:steps:1:silent";
     server.send_text(&a, job);
     settle(&server, &a);
     assert_eq!(texts(&below(&server, &a, job)), ["Alles klar."]);

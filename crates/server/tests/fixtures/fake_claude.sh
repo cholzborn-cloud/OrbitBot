@@ -350,7 +350,8 @@ run_job() {
     askhang:*)
       # askhang:NAME:JOB: asks without waiting, then keeps its turn open until it is stopped.
       rest=${1#askhang:}
-      botctl ask --no-wait "${rest%%:*}" "job:${rest#*:}" > /dev/null 2>&1
+      out=$(botctl ask --no-wait "${rest%%:*}" "job:${rest#*:}" 2>&1)
+      printf '%s|%s\n' "$?" "$(printf '%s' "$out" | tr '\n' ' ')" >> "$control/$bot.asks"
       run_job hang
       ;;
     asknewt:*)
@@ -800,7 +801,8 @@ case "$heard_text" in
     if [ -n "$quiet" ]; then
       printf '%s\n---\n' "$prompt" >> "$control/$bot.nudges"
     else
-      run_job "$(printf '%s\n' "$prompt" | sed '/(gestoppt, keine neue Freigabe):$/,/^$/{/^„/d;}' | sed -n 's/^.*job:\([^ ]*\).*$/\1/p' | tail -n 1)"
+      # The order another Orbi still works on is only quoted, too (`askhang`).
+      run_job "$(printf '%s\n' "$prompt" | sed -e '/(gestoppt, keine neue Freigabe):$/,/^$/{/^„/d;}' -e '/^„job:askhang:/d' | sed -n 's/^.*job:\([^ ]*\).*$/\1/p' | tail -n 1)"
     fi
     ;;
   "[group]"*"</earlier_history>"*group-approve*)

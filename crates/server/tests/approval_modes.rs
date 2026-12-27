@@ -32,7 +32,7 @@ fn script(server: &Server, bot: &str, name: &str, calls: &[String]) {
         text.push_str(&format!("r {call}\n"));
     }
     server.write_control(&format!("{name}.sh"), &text);
-    server.send_text(bot, &format!("job:relayscript:{name}:silent"));
+    server.send_text(bot, &format!("job:relayscript:{name}:reply:ok"));
 }
 
 fn lines(server: &Server, bot: &str, name: &str, count: usize) -> Vec<String> {
@@ -88,9 +88,9 @@ fn the_hook_asks_the_reviewer_and_stops_one_that_hangs() {
     server.wait_idle(&a);
 
     server.write_control("review.answer", "ask");
-    script(&server, &a, "ask", &[send("old-b")]);
+    script(&server, &a, "asked", &[send("old-b")]);
     deny(&server, pending_card(&server, &a));
-    let out = lines(&server, &a, "ask", 1);
+    let out = lines(&server, &a, "asked", 1);
     assert!(out[0].starts_with("2|"), "{out:?}");
     server.wait_idle(&a);
 
@@ -311,9 +311,9 @@ fn removing_an_orbi_asks_like_the_app_bridge() {
     let exists = |server: &Server| server.bots().iter().any(|bot| bot["id"] == b.as_str());
 
     set_mode(&server, &a, "ask");
-    script(&server, &a, "ask", &[remove(&server)]);
+    script(&server, &a, "asked", &[remove(&server)]);
     deny(&server, pending_card(&server, &a));
-    let out = lines(&server, &a, "ask", 1);
+    let out = lines(&server, &a, "asked", 1);
     assert!(!out[0].starts_with("0|") && exists(&server), "{out:?}");
     server.wait_idle(&a);
 

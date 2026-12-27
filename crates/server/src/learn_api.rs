@@ -667,6 +667,12 @@ mod tests {
     async fn the_login_card_has_always_allow_off_and_expires_with_no_rule() {
         let app = crate::runner::test_app();
         let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        // In "Auto" a login on its own website goes through.
+        let ask = crate::db::BotPatch {
+            approval_mode: Some(crate::approval_review::ApprovalMode::Ask),
+            ..Default::default()
+        };
+        app.db.update_bot(&bot.id, ask).unwrap();
         let login = OpLogin {
             title: "otto.de".into(),
             vault: "OrbitBot".into(),
