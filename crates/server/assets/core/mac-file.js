@@ -1,7 +1,7 @@
 // Files of a chat that lie on the user's Mac (ADR 43): which chip belongs to which card, and what a press does.
 import { t } from './i18n.js';
 
-const DATEI = /\[([^\]\n]*)\]\(datei:((?:[^()\n]|\([^()\n]*\))+)\)/g;
+const DATEI = /^\[([^\]\n]*)\]\(datei:((?:[^()\n]|\([^()\n]*\))+)\)$/;
 /** A path without the line number behind its file name; `26:27/a.pdf` stays whole. */
 export const withoutLine = path => path.replace(/(\.[A-Za-z0-9]{1,8}):\d+(?::\d+)?$/, '$1');
 // Umlauts have two spellings (NFC, NFD); the Mac takes both.
@@ -19,27 +19,21 @@ export function fileOfPath(named, files) {
   return files.find(file => same(file.name) === baseName(path)) || null;
 }
 
-/** The text of a message without the chips whose file the message already shows as a card: a chip that
- *  is all a line says goes with its line, one inside a sentence becomes its name. Code blocks stay. */
+/** The text of a message without the lines that are only the chip of a file it already shows as a card.
+ *  A chip inside a sentence stays (it opens that file), so do code blocks. */
 export function withoutCardChips(text, files) {
   if (!files?.length || !text) return text;
-  const name = (all, label, path) => (fileOfPath(path, files) ? label.trim() || baseName(path) : all);
   let fenced = false, changed = false;
-  const lines = [];
-  for (const line of text.split('\n')) {
+  const lines = text.split('\n').filter(line => {
     if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
-    if (fenced) { lines.push(line); continue; }
+    if (fenced) return true;
     // What is left of the line once a list marker, emphasis and a full stop are gone.
     const only = line.trim().replace(/^([-*+]|\d+[.)])\s+/, '').replace(/^(\*\*|__)|(\*\*|__)$/g, '').replace(/[.,;:]$/, '');
-    const link = only.match(new RegExp(`^${DATEI.source}$`));
-    const code = only.match(/^`([^`]+)`$/);
-    const bare = only.match(/^((?:~\/|\/)\S+)$/);
-    const path = link?.[2] ?? code?.[1] ?? bare?.[1];
-    if (path && fileOfPath(path, files)) { changed = true; continue; }
-    const next = line.replace(DATEI, name).replace(/`([^`\n]+)`/g, (all, inner) => (/[/.]/.test(inner) && fileOfPath(inner, files) ? baseName(inner) : all));
-    changed ||= next !== line;
-    lines.push(next);
-  }
+    const path = only.match(DATEI)?.[2] ?? only.match(/^`([^`]+)`$/)?.[1] ?? only.match(/^((?:~\/|\/)\S+)$/)?.[1];
+    if (!path || !fileOfPath(path, files)) return true;
+    changed = true;
+    return false;
+  });
   return changed ? lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() : text;
 }
 
