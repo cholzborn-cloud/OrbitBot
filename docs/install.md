@@ -12,7 +12,8 @@ AI programs real access to a computer.
   target x86-64 and arm64. Without a server, OrbitBot runs on a Mac with Apple silicon, directly on it or in a
   private Ubuntu VM: see [With the macOS app](#with-the-macos-app).
 - The server should have 20 GB of free disk space (the installer stops below 10 GB) and 4 GB of memory or more: each Orbi may use
-  up to 2 GB, and two work at the same time. The browser of an Orbi takes about 1 GB of that and is closed when the
+  up to 2 GB, and two work at the same time unless you choose another number under **Settings → General → Working at
+  once**. The browser of an Orbi takes about 1 GB of that and is closed when the
   Orbi has rested for two hours. Port 7420 must be free.
 - At least one supported program account: Claude Code, Codex, Cursor or Antigravity. You sign in from
   the UI after the install.

@@ -70,6 +70,9 @@ The pictures above come from one session. The examples below show the interface 
   larger that is clearly not its job, and it says who does that. One click on the card passes the job on, or choose
   **Mach du das** (you do it) and it does it itself. Short questions every Orbi answers. With a single Orbi, or without a
   main Orbi, nothing changes.
+- **How many work at once.** **Settings → General → Working at once** sets how many Orbis work at the same time; the others
+  wait. OrbitBot recommends a number for the computer your Orbis run on and warns when yours is very high, but you can
+  keep it. It counts right away, and nobody who is working is stopped.
 
 ## Routines that only speak up when it matters
 
