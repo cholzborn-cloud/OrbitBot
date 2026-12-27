@@ -96,8 +96,13 @@ Write any of these to an Orbi. It sets things up in the chat.
 - **Hand the result on.** "Every Monday, look for offers and pass the result to Bea to check them." Up to three
   Orbis, one after the other.
 - **Follow-ups.** "Remind me on Friday if the landlord has not answered." With **Proactive** switched on, your main
-  Orbi also speaks up by itself when something is open or coming up, and about half an hour before an appointment that stands on a calendar card in its chat:
-  between 8:00 and 21:00, ten times a day at most plus four for appointments. It only looks and asks then.
+  Orbi also speaks up by itself between 8:00 and 21:00: when something is open, when two appointments overlap or
+  something runs out tomorrow, when a mail with a question has no answer, and about half an hour before an appointment it
+  knows of. After three such messages a day only appointments still come. It only looks, asks and reminds then, and
+  **Reached out on its own** stands above the message.
+- **What it looks at.** With Google Calendar and Gmail connected through Composio, the server looks twice a day at your main
+  calendar and your mails, without a model. Other calendars of the account are not read that way. Other connected apps the
+  Orbi looks at itself.
 - **A tidier memory.** At night OrbitBot removes a line that stands twice in a row and finished steps from the work log.
   Under **Settings → Knowledge → Removed** you can bring them back for 30 days. The tidying goes off with **Proactive**
   under **Settings → General**.
