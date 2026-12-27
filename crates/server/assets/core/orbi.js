@@ -337,7 +337,8 @@ function draw(figure, pose) {
     const progress = ((figure.clock / O.SLEEP_PERIOD + offset) % 1 + 1) % 1;
     return `<text x="${x}" y="${r2(y + 6 - 10 * progress)}" font-size="${size}" font-weight="600" fill="#aab4c4" fill-opacity="${r2(.75 * Math.sin(Math.PI * progress))}">z</text>`;
   }).join('');
-  const html = `<svg width="${figure.size}" height="${figure.size}" viewBox="10 10 80 80"><defs><clipPath id="${figure.id}"><path d="${figure.morph?.d || geometry.head}"/></clipPath></defs><g transform="${transform}"><g transform="translate(50 50) scale(${r2(ES * centre[2])}) translate(${r2(-at[0])} ${r2(-at[1])})">${inner}</g></g>${sleeping}</svg>`;
+  // overflow: a hop, a sway or a stretch leaves the box for a moment; cut off at its edge it looks broken.
+  const html = `<svg width="${figure.size}" height="${figure.size}" viewBox="10 10 80 80" overflow="visible"><defs><clipPath id="${figure.id}"><path d="${figure.morph?.d || geometry.head}"/></clipPath></defs><g transform="${transform}"><g transform="translate(50 50) scale(${r2(ES * centre[2])}) translate(${r2(-at[0])} ${r2(-at[1])})">${inner}</g></g>${sleeping}</svg>`;
   // A figure that follows the pointer is drawn on every frame. While nothing moves the picture is the same, and
   // replacing it anyway kept a whole processor core busy for as long as the app was open.
   if (html === figure.html) return;

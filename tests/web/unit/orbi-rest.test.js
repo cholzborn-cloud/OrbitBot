@@ -139,6 +139,7 @@ test('a done figure hops with happy eyes and then stands still', async () => {
     top = Math.min(top, element._orbi.pose.y);
   }
   expect(top).toBeLessThan(-4);
+  expect(getComputedStyle(element.querySelector('svg')).overflow).toBe('visible'); // or the top of a tall form is cut off
   expect(element.querySelector('[stroke-linecap="round"]')).not.toBeNull(); // the ^^ eyes
   await wait(2200);
   expect(await redraws(element, 500)).toBe(0);
