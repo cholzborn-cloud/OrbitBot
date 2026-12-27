@@ -889,6 +889,18 @@ fn contains_pattern(query: &str) -> String {
     }
 }
 
+/// `Db::submission`: ?1 chat, ?2 bare id. Two ranges of the key's index ('/' follows '.').
+fn submission_sql(chat: &crate::mission::ChatRef) -> &'static str {
+    match chat {
+        crate::mission::ChatRef::Direct(_) => {
+            "SELECT id, client_id FROM messages WHERE bot_id=?1 AND client_id=?2 UNION ALL SELECT id, client_id FROM messages WHERE bot_id=?1 AND client_id>=?2||'.' AND client_id<?2||'/'"
+        }
+        crate::mission::ChatRef::Group(_) => {
+            "SELECT id, client_id FROM group_messages WHERE group_id=?1 AND client_id=?2 UNION ALL SELECT id, client_id FROM group_messages WHERE group_id=?1 AND client_id>=?2||'.' AND client_id<?2||'/'"
+        }
+    }
+}
+
 /// What a group chat leaves outside its own rows: the hidden turns of its members with the user's
 /// words, texts the gate held back, and what `sessions::clear` takes. A turn that still waits for
 /// another Orbi stays: its answer looks it up.
@@ -2501,17 +2513,9 @@ impl Db {
         chat: &crate::mission::ChatRef,
         id: &str,
     ) -> DbResult<Option<(i64, String)>> {
-        let sql = match chat {
-            crate::mission::ChatRef::Direct(_) => {
-                "SELECT id, client_id FROM messages WHERE bot_id=?1 AND (client_id=?2 OR substr(client_id,1,length(?2)+1)=?2||'.')"
-            }
-            crate::mission::ChatRef::Group(_) => {
-                "SELECT id, client_id FROM group_messages WHERE group_id=?1 AND (client_id=?2 OR substr(client_id,1,length(?2)+1)=?2||'.')"
-            }
-        };
         Ok(self
             .c()
-            .query_row(sql, params![chat.id(), id], |row| {
+            .query_row(submission_sql(chat), params![chat.id(), id], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })
             .optional()?)
@@ -5335,6 +5339,51 @@ mod tests {
         .unwrap();
         db.migrate_models_5_6();
         assert_eq!(model(&opus), "claude-opus-5-5[1m]");
+    }
+
+    /// Every send looks for its key first: in a long chat, too, that must not read the whole chat.
+    #[test]
+    fn a_send_finds_its_key_without_reading_the_chat() {
+        use crate::mission::ChatRef;
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let bot = db.create_bot("Ava", None, "claude", None, None, true);
+        for (chat, table, of) in [
+            (ChatRef::Direct(bot.id.clone()), "messages", "bot_id"),
+            (ChatRef::Group("g".into()), "group_messages", "group_id"),
+        ] {
+            let sql = format!("EXPLAIN QUERY PLAN {}", submission_sql(&chat));
+            let c = db.conn();
+            let mut plan = c.prepare(&sql).unwrap();
+            let steps: Vec<String> = plan
+                .query_map(params![chat.id(), "k1"], |r| r.get(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .filter(|step: &String| step.contains(table))
+                .collect();
+            let by_key = |step: &String| step.contains(&format!("({of}=? AND client_id"));
+            assert!(!steps.is_empty() && steps.iter().all(by_key), "{steps:?}");
+        }
+        let chat = ChatRef::Direct(bot.id.clone());
+        let saved = |key: &str| {
+            let id = db
+                .add_message(&bot.id, "user", "x", None, false, None)
+                .unwrap()
+                .id;
+            db.conn()
+                .execute(
+                    "UPDATE messages SET client_id=? WHERE id=?",
+                    params![key, id],
+                )
+                .unwrap();
+            Some((id, key.to_string()))
+        };
+        let (old, new, near) = (saved("k1"), saved("k2.f1"), saved("k22.f2"));
+        assert_eq!(db.submission(&chat, "k1").unwrap(), old);
+        assert_eq!(db.submission(&chat, "k2").unwrap(), new);
+        assert_eq!(db.submission(&chat, "k22").unwrap(), near);
+        for other in ["k", "k2.f", "k3", "k1.f1"] {
+            assert_eq!(db.submission(&chat, other).unwrap(), None, "{other}");
+        }
     }
 
     #[test]

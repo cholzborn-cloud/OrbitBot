@@ -280,6 +280,8 @@ struct BotState {
     deleting: bool,
     resetting: bool,
     paused: bool,
+    /// The user paused the Orbi with the button: the end of a payment leaves that pause alone.
+    user_paused: bool,
     /// The pause is a screen takeover by the user (`POST /bots/:id/takeover`), not a plain pause.
     takeover: bool,
     /// Set once per pause by whichever path queues the single resume turn.
@@ -295,6 +297,9 @@ struct BotState {
     /// A turn has left the queue and its `run_one` has not finished. Only then does a Stop
     /// cover the turn that is about to register; a turn still queued is dropped instead.
     popped: bool,
+    /// The turn that left the queue last came as far as its program. Before that a pause puts it
+    /// back as it was (`put_back`).
+    begun: bool,
     /// The turn from leaving the queue until its final status is written (after `run` is gone
     /// and `popped` is cleared). The shutdown waits for it, and a retry never queues it again.
     in_flight: Option<i64>,
@@ -314,6 +319,15 @@ struct BotState {
     told: i64,
     /// Of these, the newest it wrote to the user about afterwards: no turn of its own any more.
     told_answered: i64,
+}
+
+/// What building the prompt of a turn uses up: a turn put back before its program ran needs it
+/// again (`App::put_back`).
+struct BeforeTurn {
+    told: i64,
+    waited: bool,
+    unbegun: bool,
+    stopped: Option<String>,
 }
 
 /// A cut turn as it waits again. It is the same message, so it keeps its origin, its
@@ -2584,6 +2598,7 @@ impl App {
                 let m = st.get_mut(&bot_id).and_then(|s| {
                     let m = s.queue.pop_front();
                     s.popped = m.is_some();
+                    s.begun = false;
                     s.in_flight = m.as_ref().map(|m| m.id);
                     s.taken.clone_from(&m);
                     m
@@ -3139,6 +3154,7 @@ impl App {
                 .and_then(|d| d.origin.clone())
                 .filter(|g| self.db.group(g).is_some())
         };
+        let as_queued = self.before_turn(msg);
         // In a group the Orbi runs with the group's model and session, apart from its direct chat.
         // Delegated work for a group keeps the Orbi's own.
         let member_of = group.clone().filter(|_| serving.is_none());
@@ -3632,6 +3648,19 @@ impl App {
                 if self.closing.load(Ordering::SeqCst) {
                     abort_tx.send_replace(Some("shutdown"));
                 }
+                // A pause or a takeover that came after the turn left the queue: it waits again.
+                let paused = current.paused && abort_tx.borrow().is_none();
+                if paused && attempt == 0 {
+                    self.put_back(current, msg, serving, &as_queued);
+                    return RunEnd {
+                        not_started: true,
+                        ..RunEnd::default()
+                    };
+                }
+                if paused {
+                    abort_tx.send_replace(Some("paused"));
+                    current.pause_cut_run = true;
+                }
                 // The user wrote again before this turn started: that message goes first.
                 let must_run = std::mem::take(&mut current.must_run);
                 if abort_tx.borrow().is_none() && !must_run && current.newer_words(msg) {
@@ -3650,7 +3679,7 @@ impl App {
                     request: request.clone(),
                     turn: msg.id,
                     serving,
-                    taken_over: false,
+                    taken_over: paused && current.takeover,
                     followup: followup.as_ref().map(|d| d.id),
                     said: Vec::new(),
                     asked: false,
@@ -3879,7 +3908,15 @@ impl App {
             // Only now: a restart during the preparation leaves the turn queued, so it runs again
             // instead of being reported as interrupted. A turn already done (stopped by hand, or a
             // second copy of one that finished) never starts.
-            let mut abort_reason = *abort_rx.borrow();
+            let mut abort_reason = {
+                // One step with a pause: it cuts a turn that has begun or puts it back.
+                let mut state = self.state();
+                let reason = *abort_rx.borrow();
+                if let Some(s) = state.get_mut(&id) {
+                    s.begun |= reason.is_none();
+                }
+                reason
+            };
             let not_started = matches!(&prepared, Ok(Ok(())))
                 && abort_reason.is_none()
                 && self.db.start_turn(msg.id).report("mark a message running") != Some(true);
@@ -4071,6 +4108,21 @@ impl App {
                 .map(|r| (r.draft, r.shown, r.card, r.said, r.refused, r.acts))
                 .unwrap_or_default();
             if not_started && attempt == 0 {
+                return RunEnd {
+                    not_started: true,
+                    ..RunEnd::default()
+                };
+            }
+            // Paused before its program ran: nothing of the turn happened, it waits again.
+            if aborted_before_start
+                && attempt == 0
+                && !group_turn
+                && *abort_rx.borrow() == Some("paused")
+                && let Some(s) = self.state().get_mut(&id)
+                && !s.stop_requested
+                && !s.deleting
+            {
+                self.put_back(s, msg, serving, &as_queued);
                 return RunEnd {
                     not_started: true,
                     ..RunEnd::default()
@@ -6201,6 +6253,7 @@ impl App {
             }
             current.paused = paused;
             if !paused {
+                current.user_paused = false;
                 ended_takeover = current.takeover;
                 current.takeover = false;
             }
@@ -6261,6 +6314,32 @@ impl App {
         true
     }
 
+    /// "Pausieren" and "Fortsetzen" by the user.
+    pub fn pause_by_user(self: &Arc<Self>, bot_id: &str, paused: bool) -> bool {
+        if paused && self.db.bot(bot_id).is_some() {
+            // First, so that a payment ending right now does not lift this pause.
+            let mut state = self.state();
+            state.entry(bot_id.into()).or_default().user_paused = true;
+        }
+        self.pause(bot_id, paused)
+    }
+
+    /// Ends the pause a payment set, with the takeover of its screen. One the user set, before the
+    /// payment or meanwhile, stays until "Fortsetzen".
+    pub fn end_payment_pause(self: &Arc<Self>, bot_id: &str) {
+        let kept = {
+            let mut state = self.state();
+            let users = state.get_mut(bot_id).filter(|s| s.user_paused);
+            users.map(|s| s.takeover = false).is_some()
+        };
+        if !kept {
+            self.pause(bot_id, false);
+            return;
+        }
+        self.reconcile_mission_hold(bot_id);
+        self.push_bot(bot_id);
+    }
+
     /// Whether the Orbi is paused (tests of the pay paths).
     #[cfg(test)]
     pub(crate) fn is_paused(&self, bot_id: &str) -> bool {
@@ -6270,9 +6349,9 @@ impl App {
     /// A plain pause cut this turn off: it waits in the queue and goes on with "Fortsetzen",
     /// whether the user or background work started it. A group turn queues itself again, a turn
     /// of a delegation ended with the pause, and a takeover, a lesson and a long task's note
-    /// queue their own continuation. Only the work for another Orbi waits here through a
-    /// takeover (`taken_over`), too: what the takeover queues belongs to the direct chat, and
-    /// nobody but this turn knows the job.
+    /// queue their own continuation. Only the work for another Orbi (`taken_over`) and the run of
+    /// a routine wait here through a takeover, too: what the takeover queues belongs to the direct
+    /// chat, and nobody but this turn knows the job.
     fn keep_paused_turn(
         &self,
         bot_id: &str,
@@ -6305,11 +6384,53 @@ impl App {
         let Some(s) = state.get_mut(bot_id) else {
             return false;
         };
-        if s.takeover || std::mem::replace(&mut s.resume_claimed, true) {
+        // The run of a routine hangs on this turn, unless its note went on with a continuation:
+        // nothing else could end it and hand its result on.
+        if (s.takeover || s.resume_claimed) && self.db.routine_of_message(msg.id).is_none() {
             return false;
         }
+        s.resume_claimed = true;
         s.requeue(&self.db, msg);
         true
+    }
+
+    fn before_turn(&self, msg: &Message) -> BeforeTurn {
+        let stopped = self.db.meta(&stopped_key(&msg.bot_id));
+        let state = self.state();
+        let s = state.get(&msg.bot_id);
+        BeforeTurn {
+            told: s.map_or(0, |s| s.told),
+            waited: s.is_some_and(|s| s.waited.contains(&msg.id)),
+            unbegun: s.is_some_and(|s| s.unbegun.contains(&msg.id)),
+            stopped: stopped.filter(|note| !note.is_empty()),
+        }
+    }
+
+    /// A pause met this turn before its program ran: it waits at the front of the queue as if it
+    /// had never left it, also with what its prompt already used up. It goes on by itself, so no
+    /// end of a takeover wakes the Orbi as well.
+    fn put_back(&self, s: &mut BotState, msg: &Message, serving: Option<i64>, before: &BeforeTurn) {
+        s.told = before.told;
+        if before.waited {
+            s.waited.insert(msg.id);
+        }
+        if before.unbegun {
+            s.unbegun.insert(msg.id);
+        }
+        // A stop since then would have ended this turn.
+        if let Some(note) = &before.stopped {
+            self.db
+                .set_meta(&stopped_key(&msg.bot_id), note)
+                .report("keep the stop note");
+        }
+        s.resume_claimed = true;
+        // Corrections count as delivered once the prompt has them: only a turn that goes on
+        // hears them again.
+        if serving.is_some_and(|d| !self.db.corrections(d).is_empty()) {
+            s.requeue(&self.db, msg);
+        } else {
+            s.queue.push_front(msg.clone());
+        }
     }
 
     /// Marks the pause as a screen takeover, so every window shows it after a reload.
@@ -6329,6 +6450,7 @@ impl App {
         }
         if let Some(current) = self.state().get_mut(bot_id) {
             current.takeover = false;
+            current.user_paused = false;
         }
         self.reconcile_mission_hold(bot_id);
         self.push_bot(bot_id);
@@ -6380,10 +6502,19 @@ impl App {
             // Only work that is running or waiting has something to wake up for.
             let busy = current.run.is_some() || !current.queue.is_empty() || current.pause_cut_run;
             // Given back before the cut work for another Orbi has ended: that turn goes on itself.
-            let own = current
-                .run
-                .as_ref()
-                .is_some_and(|run| run.taken_over && run.serving.is_some());
+            // So does the run of a routine, and a turn that has not begun yet.
+            let routine = current.pause_cut_run
+                && current
+                    .taken
+                    .as_ref()
+                    .filter(|turn| current.in_flight == Some(turn.id) && turn.role != "group")
+                    .is_some_and(|turn| self.db.routine_of_message(turn.id).is_some());
+            let own = routine
+                || current.popped && !current.begun
+                || current
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.taken_over && run.serving.is_some());
             let claimed = std::mem::replace(&mut current.resume_claimed, true) || own;
             (!claimed, busy)
         };
@@ -6497,6 +6628,7 @@ impl App {
             let mut st = self.state();
             if let Some(s) = st.get_mut(bot_id) {
                 held = paying && s.paused;
+                s.user_paused = false;
                 if !held {
                     s.paused = false;
                     s.takeover = false;

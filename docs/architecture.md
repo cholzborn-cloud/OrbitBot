@@ -179,7 +179,8 @@ flight from leaving the queue until its final status: the shutdown waits for it,
 resumed turn never buys on a purchase grant. The pause of an
 Orbi (`POST /api/bots/:id/pause`, also a screen takeover) is kept only in memory: after a restart
 the Orbi is no longer paused, and its queued turns and the continuation the pause left run on.
-Only work the user stopped stays stopped (maintainer decision). A pause and a usage limit put a
+Only work the user stopped stays stopped (maintainer decision). A pause that meets a turn between the queue and
+its program puts it back unchanged (`put_back`), so it runs once, as new work, when the Orbi goes on. A pause and a usage limit put a
 turn that a continuation cannot quote back into the queue as it is; a routine run stays open until
 the turn that carries it ends. A paused routine that runs on never buys on a grant. Paused routines, mail triggers
 and the Mac app's pause of Mac access are stored and stay paused. `recover`
@@ -730,7 +731,8 @@ same-origin `Origin` header. The UI is view-only until takeover starts and disco
 
 Takeover holds even an idle Orbi and interrupts only the harness process, not the desktop,
 browser or VNC server. Stop and shutdown override pause. Finishing reuses a queued long-task
-continuation or creates one `[event]`, and settles an open handoff without a second turn.
+continuation or creates one `[event]`, and settles an open handoff without a second turn. Work for
+another Orbi and the run of a routine go on themselves instead, so their result still reaches the next one.
 
 ## SSH computer and optional speech input
 
