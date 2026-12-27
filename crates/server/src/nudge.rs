@@ -52,7 +52,6 @@ const INVESTING: &[&str] = &[
     "broker",
     "fonds",
     "trading",
-    "stock",
 ];
 /// An appointment with one of these words is something that runs out.
 const RUNS_OUT: &[&str] = &[
@@ -412,7 +411,11 @@ fn run_seen(app: &Arc<App>, clock: &Clock, seen: apps::Seen) {
         .filter(|key| !services.is_empty() && !app.db.nudged(key));
     let mut found = seen.found;
     found.extend(occasions(app, &primary, clock, look.is_some()));
-    found.retain(|occasion| !app.db.nudged(&occasion.key) && !investing(&occasion.text));
+    // A shop may be called "Depot": orders and parcels are never money put into something.
+    found.retain(|occasion| {
+        let goods = occasion.key.starts_with("order:") || occasion.key.starts_with("parcel:");
+        !app.db.nudged(&occasion.key) && (goods || !investing(&occasion.text))
+    });
     found.truncate(MOST);
     if let Some(key) = look {
         found.push(Occasion {
@@ -479,18 +482,9 @@ fn look_text(app: &App, clock: &Clock, services: &[Service]) -> String {
         .unwrap_or(clock.ms - DAY);
     let mut parts = Vec::new();
     for (kind, what) in [
-        (
-            "calendar",
-            "Termine heute bis übermorgen: Überschneidungen, Vorbereitung, Ablaufendes",
-        ),
-        (
-            "mail",
-            "Mails von Menschen, die noch auf eine Antwort warten, und Fristen; neu seit",
-        ),
-        (
-            "tasks",
-            "Aufgaben, die überfällig oder heute oder morgen fällig sind",
-        ),
+        ("calendar", "Termine von jetzt bis morgen Abend"),
+        ("mail", "neue Mails seit"),
+        ("tasks", "Aufgaben, die heute oder morgen fällig sind"),
         ("chat", "unbeantwortete Nachrichten seit"),
     ] {
         let names = names(kind);
@@ -504,7 +498,7 @@ fn look_text(app: &App, clock: &Clock, services: &[Service]) -> String {
         });
     }
     format!(
-        "Verbundene Apps, jetzt einmal kurz und nur lesend mit `botctl plugin run`: {}. Es zählt nur, was eine Vorbereitung, eine Antwort oder eine Entscheidung braucht oder bald abläuft. Hat ein Termin von heute eine Uhrzeit und braucht er etwas, merk dir eine Erinnerung davor vor.",
+        "Verbundene Apps, jetzt einmal kurz und nur lesend mit `botctl plugin run`: {}. Es zählt nur, was eine Vorbereitung, eine Antwort oder eine Entscheidung braucht oder bald abläuft. Sieh auch auf Überschneidungen, Überfälliges und ältere Mails von Menschen, die noch auf eine Antwort warten. Hat ein Termin von heute eine Uhrzeit und braucht er etwas, merk dir eine Erinnerung davor vor.",
         parts.join("; ")
     )
 }
@@ -1058,7 +1052,7 @@ impl Finder<'_> {
 
     /// The entries of `day` in the newest calendar card of the primary Orbi that names it, or in
     /// what the server read later, with when that was.
-    fn calendar(&self, day: NaiveDate) -> Option<(Vec<Event>, i64)> {
+    fn calendar(&self, day: NaiveDate, server: bool) -> Option<(Vec<Event>, i64)> {
         let date = day.format("%Y-%m-%d").to_string();
         let of_day = |items: Vec<&Value>| -> Vec<Event> {
             items
@@ -1076,6 +1070,7 @@ impl Finder<'_> {
             .app
             .db
             .meta(apps::EVENTS_KEY)
+            .filter(|_| server)
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         let read_at = read["at"]
@@ -1111,7 +1106,7 @@ impl Finder<'_> {
             (self.clock.day.succ_opt(), "Morgen"),
         ] {
             let Some(day) = day else { continue };
-            let Some((items, _)) = self.calendar(day) else {
+            let Some((items, _)) = self.calendar(day, true) else {
                 continue;
             };
             let spans: Vec<(i64, i64, &Event)> = items
@@ -1143,7 +1138,7 @@ impl Finder<'_> {
         let Some(day) = self.clock.day.succ_opt() else {
             return Vec::new();
         };
-        let Some((items, _)) = self.calendar(day) else {
+        let Some((items, _)) = self.calendar(day, true) else {
             return Vec::new();
         };
         items
@@ -1210,7 +1205,7 @@ impl Finder<'_> {
 
     /// An appointment that starts in about half an hour.
     fn soon(&self) -> Vec<Occasion> {
-        let Some((items, at)) = self.calendar(self.clock.day) else {
+        let Some((items, at)) = self.calendar(self.clock.day, false) else {
             return Vec::new();
         };
         items
@@ -1236,7 +1231,7 @@ impl Finder<'_> {
         let Some(day) = self.clock.day.succ_opt().filter(|_| self.clock.hour >= 16) else {
             return Vec::new();
         };
-        let Some((items, at)) = self.calendar(day) else {
+        let Some((items, at)) = self.calendar(day, true) else {
             return Vec::new();
         };
         let items: Vec<String> = items
@@ -1609,7 +1604,7 @@ impl Db {
         let read = || -> rusqlite::Result<Vec<_>> {
             c.prepare(
                 "SELECT x.id, x.owner_bot, x.title FROM missions x
-                 WHERE x.status = 'done' AND x.chat_kind = 'bot' AND x.finished_at BETWEEN ? AND ?
+                 WHERE x.status = 'done' AND x.chat_kind = 'direct' AND x.finished_at BETWEEN ? AND ?
                    AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.bot_id = x.chat_id
                      AND m.role = 'user' AND m.created_at >= x.finished_at)
                  ORDER BY x.finished_at DESC LIMIT 2",
