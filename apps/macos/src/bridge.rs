@@ -244,6 +244,51 @@ const CONFINED: &str = r#"(deny lsopen appleevent-send job-creation hid-control)
 const APP_DIR: &str = "Library/Application Support/OrbitBot";
 const BACKUPS: &str = "Sicherungen";
 
+/// The keys the app opens servers with. No Orbi needs them, wherever its server is: with them a
+/// server elsewhere could change what it runs on. The app reads them itself, outside of the bridge.
+const KEYS: &str = "ssh";
+
+fn keys_folder() -> Option<PathBuf> {
+    Some(crate::connection::app_dir().ok()?.join(KEYS))
+}
+
+/// Whether a path of a request lies in the folder of the keys.
+fn holds_keys(path: &Path) -> bool {
+    keys_folder().is_some_and(|keys| inside(path, &keys))
+}
+
+/// Whether a request names that folder. Commands for a server elsewhere run without a sandbox, so
+/// this reads their text; one that hides the name gets past it (docs/legal.md).
+fn names_keys(request: &Value) -> bool {
+    match request {
+        Value::String(text) => {
+            let plain = percent_decode(text).unwrap_or_default();
+            let plain: String = [text.as_str(), "\n", &plain]
+                .concat()
+                .to_lowercase()
+                .chars()
+                .filter(|c| !['"', '\'', '\\'].contains(c))
+                .collect();
+            let app = APP_DIR.to_lowercase();
+            let app = app.trim_start_matches("library/");
+            plain.contains(&format!("{app}/{KEYS}"))
+                || plain.contains(app) && plain.contains("id_ed25519")
+                || expand(text.trim().trim_start_matches("file://"))
+                    .is_ok_and(|path| holds_keys(&path))
+        }
+        Value::Array(list) => list.iter().any(names_keys),
+        Value::Object(map) => map.values().any(names_keys),
+        _ => false,
+    }
+}
+
+/// The rule for every command that runs in a sandbox anyway: the keys are neither read nor changed.
+fn keep_keys(home: &Path) -> String {
+    let app = pattern(&real_folder(home).join(APP_DIR).to_string_lossy(), true);
+    let keys = pattern(KEYS, true);
+    format!("(deny file-read* file-write* file-link (regex #\"^{app}/{keys}(/|$)\"))\n")
+}
+
 fn backups_folder(home: &Path) -> PathBuf {
     real_folder(home).join(APP_DIR).join(BACKUPS)
 }
@@ -824,6 +869,9 @@ fn route(
             {
                 return Err(closed());
             }
+            if names_keys(&request) {
+                return Err(closed());
+            }
             // The server closes its end when the user presses Stop or its request ends.
             let left = || gone(stream);
             match head.path.as_str() {
@@ -990,8 +1038,12 @@ fn shell(
             let (rules, params) = starts.map(Starts::rules).unwrap_or_default();
             let mut sandbox = Command::new("/usr/bin/sandbox-exec");
             let processes = if native { PRIVATE } else { ELSEWHERE };
+            let keys = match kept {
+                Some(home) => keep_keys(home),
+                None => home().map(|home| keep_keys(&home)).unwrap_or_default(),
+            };
             let copies = kept.map(keep_backups).unwrap_or_default();
-            sandbox.args(["-p", &format!("{CLOSED}{processes}{rules}{copies}")]);
+            sandbox.args(["-p", &format!("{CLOSED}{processes}{rules}{copies}{keys}")]);
             for param in [root].iter().chain(&params) {
                 sandbox.arg("-D").arg(param);
             }
@@ -1064,7 +1116,7 @@ fn run(
         Some(cwd) if !cwd.trim().is_empty() => expand(cwd)?,
         _ => home()?,
     };
-    if own.is_some_and(|own| inside(&cwd, own)) {
+    if own.is_some_and(|own| inside(&cwd, own)) || holds_keys(&cwd) {
         return Err(closed());
     }
     if !cwd.is_dir() {
@@ -1216,7 +1268,7 @@ fn run_shell(
 fn read_file(request: &Value, own: Option<&Path>) -> Result<Response, Failure> {
     let path = expand(request["path"].as_str().ok_or("path is required")?)?;
     // Before opening, so the answer does not even tell whether the file exists.
-    if own.is_some_and(|own| inside(&path, own)) {
+    if own.is_some_and(|own| inside(&path, own)) || holds_keys(&path) {
         return Err(closed());
     }
     let file = File::open(&path).map_err(|error| {
@@ -1227,8 +1279,8 @@ fn read_file(request: &Value, own: Option<&Path>) -> Result<Response, Failure> {
         };
         Failure(status, format!("{}: {error}", path.display()))
     })?;
-    if let Some(own) = own {
-        checked(&file, own)?;
+    for folder in own.map(Path::to_path_buf).into_iter().chain(keys_folder()) {
+        checked(&file, &folder)?;
     }
     let metadata = file.metadata().map_err(|error| error.to_string())?;
     if !metadata.is_file() {
@@ -1262,7 +1314,7 @@ fn write_file(stream: &mut UnixStream, head: &Head, access: &Access) -> Result<V
         .transpose()?
         .map(|home| Starts::new(&home));
     // The copies of replaced files are not written over, whoever asks.
-    if inside(&path, &backups_folder(&home()?)) {
+    if inside(&path, &backups_folder(&home()?)) || holds_keys(&path) {
         return Err(closed());
     }
     let own = access.closed();
@@ -2388,6 +2440,81 @@ mod tests {
     }
 
     #[test]
+    fn the_keys_of_the_app_are_closed_whatever_server_is_connected() {
+        let keys = keys_folder().unwrap();
+        fs::create_dir_all(&keys).unwrap();
+        let key = keys.join("id_ed25519");
+        fs::write(&key, "GEHEIM").unwrap();
+        let dir = temp_dir("keys");
+        fs::create_dir_all(dir.join("free")).unwrap();
+        let link = dir.join("free/link");
+        std::os::unix::fs::symlink(&key, &link).unwrap();
+        let app = keys.parent().unwrap().display().to_string();
+        // Nothing of a server on this Mac is there, so commands have no sandbox.
+        let elsewhere = Access {
+            peer: std::process::id(),
+            native: false,
+            own: None,
+        };
+        let refused = |path: &str, body: Value| {
+            let (status, answer) = ask(&elsewhere, &dir, path, &body);
+            assert!(!answer.to_string().contains("GEHEIM"));
+            status == 403 && answer["error"] == closed().1
+        };
+        for path in [&key, &link] {
+            assert!(refused("/mac/read", json!({ "path": path })));
+        }
+        assert!(refused("/mac/run", json!({"command": "ls", "cwd": keys})));
+        for command in [
+            format!("cat '{app}/ssh/id_ed25519'"),
+            format!("cat {}/SSH/*", app.replace(' ', "\\ ")),
+            format!("cd \"{app}\" && cat */id_ed25519"),
+        ] {
+            assert!(
+                refused("/mac/run", json!({ "command": command })),
+                "{command}"
+            );
+            assert!(refused(
+                "/screen",
+                json!({"action": "fly", "text": command})
+            ));
+        }
+        let urls = json!([format!("file://{}/ssh", app.replace(' ', "%20"))]);
+        assert!(refused(
+            "/mac/ui",
+            json!({"tool": "launch_app", "args": {"urls": urls}})
+        ));
+        let query = format!(
+            "path={}&overwrite=1",
+            key.display().to_string().replace(' ', "%20")
+        );
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        client.write_all(b"x").unwrap();
+        let head = Head {
+            method: "POST".into(),
+            path: "/mac/write".into(),
+            query,
+            content_length: 1,
+            rest: Vec::new(),
+        };
+        assert_eq!(
+            write_file(&mut server, &head, &elsewhere).unwrap_err(),
+            closed()
+        );
+        assert_eq!(fs::read_to_string(&key).unwrap(), "GEHEIM");
+        // The rest of the Mac, the user's own keys and the app's other files are as before.
+        for command in ["ls ~/.ssh", "echo id_ed25519"] {
+            assert!(!names_keys(&json!({ "command": command })), "{command}");
+        }
+        assert!(!names_keys(
+            &json!({"command": format!("cp ~/.ssh/config '{app}/Sicherungen/a'")})
+        ));
+        for dir in [keys, dir] {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
     fn the_folder_is_closed_to_a_server_elsewhere_from_the_moment_it_is_there() {
         let (dir, own) = own_folder("closed-elsewhere");
         let key = own.join("data/login.key");
@@ -2649,6 +2776,19 @@ mod tests {
             // With and without the user's yes to leave the sandbox.
             for starts in [Some(&starts), None] {
                 assert_ne!(run(&command, Some(&home), starts), 0, "{command}");
+            }
+        }
+        // The keys are not even read, by no command.
+        fs::create_dir_all(home.join(APP_DIR).join(KEYS)).unwrap();
+        fs::write(home.join(APP_DIR).join("ssh/id"), "GEHEIM").unwrap();
+        for command in [
+            "cat Library/Application\\ Support/OrbitBot/ssh/id",
+            "cat library/app*/orbitbot/SSH/id",
+            "echo x > Library/Application\\ Support/OrbitBot/ssh/new",
+            "ln Library/Application\\ Support/OrbitBot/ssh/id second",
+        ] {
+            for starts in [Some(&starts), None] {
+                assert_ne!(run(command, Some(&home), starts), 0, "{command}");
             }
         }
         // Reading them, and everything else the app keeps, is as before.
