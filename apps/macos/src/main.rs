@@ -1101,6 +1101,50 @@ fn file_open_with(
     open().map_err(|error| files::reason(&error, lang::english()))
 }
 
+/// A card of a file that lies on this Mac (ADR 43): opens the original with its usual program, or
+/// shows it in Finder. Only an attachment id comes in; the path comes from the server over the
+/// tunnel and is checked here.
+#[tauri::command(async)]
+fn file_original(
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    reveal: bool,
+) -> Result<Value, String> {
+    guard(&webview, &state, "file_original")?;
+    let open = || -> Result<bool, String> {
+        let port = state
+            .connections
+            .port()
+            .ok_or("Der Server ist nicht verbunden")?;
+        let path = files::original(port, &id, state.connections.login().as_deref())?;
+        let home = std::env::var("HOME").map_err(|_| "Interner Fehler")?;
+        let file = files::check_original(&path, std::path::Path::new(&home))?;
+        let name = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let app = if reveal || !files::opens_in_place(name) {
+            None
+        } else {
+            let apps = files::apps_for(&file)?;
+            apps.iter().find(|a| a.default).or(apps.first()).cloned()
+        };
+        let shown = app.is_none();
+        files::perform(&match app {
+            Some(app) => files::Choice::App {
+                app: app.path,
+                file,
+            },
+            None => files::Choice::Finder(file),
+        })?;
+        Ok(shown)
+    };
+    open()
+        .map(|revealed| json!({ "revealed": revealed }))
+        .map_err(|error| files::reason(&error, lang::english()))
+}
+
 /// The map apps of this Mac with their icons, for "Karten ▾" on the page of a place. The page opens them by link.
 #[tauri::command(async)]
 fn map_apps(
@@ -1691,6 +1735,7 @@ fn main() {
             file_open_with_apps,
             file_open_with,
             file_thumbnail,
+            file_original,
             map_apps,
             mac_apps,
             mac_app_connect,

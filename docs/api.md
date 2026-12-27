@@ -87,6 +87,7 @@ Codes the web app and the Mac app map to German sentences:
 | `send_unclear` | 504 | A draft, `POST /api/orbi/send` or a message or post through `POST /api/orbi/plugins/run`: the connection broke off, timed out or ended in a server error (5xx) after the message was handed over, so it may have been sent. Check the Sent folder; an Orbi must not send it again |
 | `mailbox_unclear` | 409 | A mail that names no mailbox while several are connected: nothing was sent. An Orbi names one with `--account ID`; a draft card then carries the mailbox in `sender` and can be sent. In a background turn (a routine) the answer is a draft card for the user instead of this error. Two accounts of one address are one mailbox |
 | `mailbox_gone` | 502 | The mailbox a draft names is not connected any more. It never goes out from another one; the same address connected again works |
+| `file_only_on_mac` | 409 | `GET /api/attachments/{id}`: the card only points at a file on the user's Mac |
 | `file_already_shown` | 409 | `POST /api/orbi/say` with a text and only files the chat shows already (same content): nothing was posted. `show:true` sends them on purpose, also under a new name |
 | `run_unclear` | 504 | `POST /api/orbi/plugins/run`: a payment broke off the same way and may have gone through. Look first, do not run it again |
 | `not_saved` | 500 | `POST /api/orbi/say` or a card: the message could not be saved (a full disk) and is not in the chat. Send the same text again |
@@ -1073,6 +1074,7 @@ what the run added, and `null` for the first run of a session that is older than
 | `GET /api/bots/:id/attachments` | | `[Attachment]`, newest first |
 | `POST /api/bots/:id/attachments` | `?name=<encoded filename>`; raw file bytes and their `Content-Type` | `201 Attachment`; stored in that Orbi's workspace |
 | `GET /api/attachments/:id` | optional `Range: bytes=a-b` | Original bytes with stored content type and safe `Content-Disposition` (inline for images, video, audio and PDF) and `Content-Security-Policy: sandbox; default-src 'none'` (a PDF without `sandbox`, which Safari and Chrome need to show it in a frame); a single byte range answers `206` with `Content-Range`, so browsers can play videos |
+| `GET /api/attachments/:id/original` | | `{path}`: where on the user's Mac the original of a card lies ([ADR 43](adr/0043-result-files-as-cards.md)); `404` for a file without one. Read by the Mac app, which checks the file itself |
 | `DELETE /api/attachments/:id` | | `{ok}`; later message copies retain their metadata; a folder is removed with everything in it |
 | `POST /api/bots/:id/folders` | `?name=<folder name>` (a plain name, like a filename) | `201 {uploadId}`; opens a folder upload |
 | `PUT /api/bots/:id/folders/:upload/files` | `?path=<relative path with />`; the file's raw bytes (at most 25 MB, may be empty) | `{stored}`; `false` for a path the server leaves out (see below) |
@@ -1092,7 +1094,11 @@ and cannot go out in a draft (`400 draft_attachment_folder`). In a group, the ot
 `folder_name_invalid`, `folder_path_invalid`, `folder_empty` (400), `folder_too_many_files`, `folder_too_large` (413),
 `folder_path_exists` (409), `folder_still_writing` (409, `done` before the answers of all files), `folder_busy` (429, 16 open uploads, 2 per Orbi), `upload_unknown` (404, also for another Orbi's upload).
 
-**Attachment** is `{id,botId,name,mediaType,size,files?,createdAt}`. A missing or generic
+**Attachment** is `{id,botId,name,mediaType,size,files?,createdAt,macPath?,onlyOnMac?}`.
+`macPath` is where the original lies on the user's Mac, `onlyOnMac` that the server holds no bytes of it
+(`GET /api/attachments/:id` answers `409 file_only_on_mac`, `DELETE` removes the entry only). The server sets
+both itself, after a turn, from the paths the Orbi's chat messages name
+([ADR 43](adr/0043-result-files-as-cards.md)); the changed message and an `attachment` event follow. A missing or generic
 (`application/octet-stream`) `Content-Type` of an upload is replaced by the type of the file name (`text.rs::media_type_for`): `.diff` and `.patch`
 are `text/x-diff`, `.tsv` is `text/tab-separated-values`, source files and settings files are `text/plain`, office files get their real types.
 The chat opens text types (`text/plain`, `text/markdown`, `text/csv`, `text/tab-separated-values`, `text/x-diff`,

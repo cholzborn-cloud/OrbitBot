@@ -122,6 +122,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/bots/{id}/folders/{upload}/done", Free),
     ("DELETE", "/bots/{id}/folders/{upload}", Free),
     ("GET", "/attachments/{id}", Free),
+    ("GET", "/attachments/{id}/original", Free),
     (
         "GET",
         "/map",
@@ -408,6 +409,7 @@ pub fn for_caller(
         | ("PUT", "/bots/{id}/folders/{upload}/files")
         | ("DELETE", "/bots/{id}/folders/{upload}")
         | ("GET" | "DELETE", "/attachments/{id}")
+        | ("GET", "/attachments/{id}/original")
         | ("GET", "/orders/{id}")
         | ("DELETE", "/parcels/{id}" | "/watches/{id}")
             if !own =>

@@ -69,6 +69,16 @@ pub struct Attachment {
     pub files: Option<i64>,
     #[serde(rename = "createdAt")]
     pub created_at: i64,
+    /// Where the original lies on the user's Mac (ADR 43). Shown in the chat, never sent back.
+    #[serde(default, rename = "macPath", skip_serializing_if = "Option::is_none")]
+    pub mac_path: Option<String>,
+    /// The server holds no bytes: the card is only a pointer to the file on the Mac.
+    #[serde(
+        default,
+        rename = "onlyOnMac",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub only_on_mac: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -734,6 +744,8 @@ fn attachment_row(r: &Row) -> rusqlite::Result<Attachment> {
         size: r.get("size")?,
         files: r.get("files")?,
         created_at: r.get("created_at")?,
+        mac_path: r.get("mac_path")?,
+        only_on_mac: r.get::<_, Option<bool>>("only_mac")?.unwrap_or(false),
     })
 }
 
@@ -1138,6 +1150,8 @@ impl Db {
             ("group_messages", "reactions TEXT NOT NULL DEFAULT '[]'"),
             ("group_messages", "attachments TEXT NOT NULL DEFAULT '[]'"),
             ("attachments", "files INTEGER"),
+            ("attachments", "mac_path TEXT"),
+            ("attachments", "only_mac INTEGER"),
             ("routines", "once_at INTEGER"),
             ("routines", "catch_up INTEGER NOT NULL DEFAULT 1"),
             ("routines", "webhook_key TEXT"),
@@ -3651,6 +3665,116 @@ impl Db {
         found(self.attachment(id))
     }
 
+    /// A card for a file that lies only on the Mac (ADR 43): no bytes on the server.
+    pub fn add_mac_attachment(
+        &self,
+        id: &str,
+        bot_id: &str,
+        name: &str,
+        media_type: &str,
+        size: i64,
+        mac_path: &str,
+    ) -> DbResult<Attachment> {
+        self.c().execute(
+            "INSERT INTO attachments (id, bot_id, name, media_type, size, mac_path, only_mac, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+            params![id, bot_id, name, media_type, size, mac_path, now()],
+        )?;
+        found(self.attachment(id))
+    }
+
+    pub fn set_mac_path(&self, id: &str, mac_path: &str) -> DbResult<()> {
+        self.c().execute(
+            "UPDATE attachments SET mac_path = ? WHERE id = ?",
+            params![mac_path, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_message_files(&self, id: i64, files: &[Attachment]) -> DbResult<()> {
+        self.c().execute(
+            "UPDATE messages SET attachments = ? WHERE id = ?",
+            params![serde_json::to_string(files)?, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_group_message_files(&self, id: i64, files: &[Attachment]) -> DbResult<()> {
+        self.c().execute(
+            "UPDATE group_messages SET attachments = ? WHERE id = ?",
+            params![serde_json::to_string(files)?, id],
+        )?;
+        Ok(())
+    }
+
+    /// The Orbi's own chat messages after the message `after`.
+    pub fn bot_messages_after(&self, bot_id: &str, after: i64) -> Vec<Message> {
+        let c = self.c();
+        let Ok(mut statement) = c.prepare(
+            "SELECT * FROM messages WHERE bot_id = ? AND id > ? AND role = 'bot' ORDER BY id",
+        ) else {
+            return Vec::new();
+        };
+        statement
+            .query_map(params![bot_id, after], message_row)
+            .map(|rows| rows.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
+    /// The files the Orbi's own chat bubbles show since `since` (milliseconds).
+    pub fn chat_files_of(&self, bot_id: &str, since: i64) -> Vec<Attachment> {
+        let c = self.c();
+        let Ok(mut statement) = c.prepare(
+            "SELECT * FROM messages WHERE bot_id = ? AND role = 'bot' AND created_at >= ? AND attachments != '[]'",
+        ) else {
+            return Vec::new();
+        };
+        statement
+            .query_map(params![bot_id, since], message_row)
+            .map(|rows| {
+                rows.filter_map(Result::ok)
+                    .flat_map(|m| m.attachments)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The newest message of the chat, hidden check-in wakes aside.
+    pub fn last_message_of(&self, bot_id: &str) -> Option<i64> {
+        self.c()
+            .query_row(
+                "SELECT MAX(id) FROM messages WHERE bot_id = ? AND role != 'checkin' AND card_answer = 0",
+                [bot_id],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten()
+    }
+
+    pub fn last_group_message(&self, group_id: &str) -> Option<i64> {
+        self.c()
+            .query_row(
+                "SELECT MAX(id) FROM group_messages WHERE group_id = ?",
+                [group_id],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten()
+    }
+
+    /// The group bubbles an Orbi wrote since `since` (milliseconds).
+    pub fn group_messages_of(&self, bot_id: &str, since: i64) -> Vec<GroupMessage> {
+        let c = self.c();
+        let Ok(mut statement) = c.prepare(
+            "SELECT * FROM group_messages WHERE sender = ? AND created_at >= ? ORDER BY id",
+        ) else {
+            return Vec::new();
+        };
+        statement
+            .query_map(params![bot_id, since], group_message_row)
+            .map(|rows| rows.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
     pub fn attachment(&self, id: &str) -> Option<Attachment> {
         self.c()
             .query_row(
@@ -5726,6 +5850,8 @@ mod tests {
             size: 1,
             files: None,
             created_at: 0,
+            mac_path: None,
+            only_on_mac: false,
         }
     }
 

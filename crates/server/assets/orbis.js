@@ -8,6 +8,7 @@ export { onServerEvent, selectChat };
 import { $, $$, setBusy, closeButton, esc, confirmDialog, modal, germanError, closePops, loadingRing } from './core/ui.js';
 import { closeMenuAt, openContextMenu } from './core/context-menu.js';
 import { extensionOf, fileSizeLabel, fileThumbnailHtml, forgetThumbnails, observeFileThumbnails, openFilePreview, previewKind } from './core/file-preview.js';
+import { openOnMac } from './core/mac-file.js';
 import { segmentHtml, hydrateSegment } from './core/segment.js';
 import { switchHtml } from './core/cell-switch.js';
 import { createCheckboxButtonGroup } from './core/checkbox-button-group.js';
@@ -642,7 +643,9 @@ function buildPanel() {
     if (button.hasAttribute('data-file-retry')) loadFiles(panelBotId);
     else if (button.dataset.fileDelete) deleteAttachment(button.dataset.fileDelete);
     else if (button.dataset.fileOpen) {
-      const files = filePanel.visible.filter(file => file.mediaType !== 'inode/directory');
+      // The original of a file that lies on the user's Mac opens there (ADR 43).
+      if (openOnMac(filePanel.visible.find(file => String(file.id) === button.dataset.fileOpen), nativeFiles() || { toast })) return;
+      const files = filePanel.visible.filter(file => file.mediaType !== 'inode/directory' && !file.onlyOnMac);
       openFilePreview({ files, index: files.findIndex(file => String(file.id) === button.dataset.fileOpen), native: nativeFiles() });
     }
   };
@@ -792,7 +795,7 @@ async function loadFiles(id) {
     panel.tiles = new Map(files.map(file => [file.id, panel.tiles?.get(file.id) || fileTile(file)]));
     panel.files = files;
     renderFiles();
-    panel.stop = observeFileThumbnails(root, files, { native: nativeFiles() });
+    panel.stop = observeFileThumbnails(root, files.filter(file => !file.onlyOnMac), { native: nativeFiles() });
   } catch (error) {
     if (seq !== panel.sequence || filePanel !== panel) return;
     panel.stop?.(); panel.files = null;
@@ -803,7 +806,9 @@ async function loadFiles(id) {
 }
 
 async function deleteAttachment(id) {
-  const yes = await question({ title: t('Datei löschen?', 'Delete file?'), text: t('Die Datei wird gelöscht. Nachrichten, in denen du sie schon verschickt hast, bleiben, wie sie sind.', 'The file will be deleted. Messages where you already sent it stay as they are.'), confirm: t('Löschen', 'Delete') });
+  // A card of a file on the Mac is only a pointer: the file itself is never touched.
+  const onlyOnMac = filePanel?.files?.find(file => String(file.id) === String(id))?.onlyOnMac;
+  const yes = await question({ title: t('Datei löschen?', 'Delete file?'), text: onlyOnMac ? t('Nur der Eintrag wird entfernt. Die Datei bleibt auf deinem Mac.', 'Only the entry is removed. The file stays on your Mac.') : t('Die Datei wird gelöscht. Nachrichten, in denen du sie schon verschickt hast, bleiben, wie sie sind.', 'The file will be deleted. Messages where you already sent it stay as they are.'), confirm: t('Löschen', 'Delete') });
   if (!yes) return;
   // The confirmed button disappears with its tile: focus moves to the next file (or the one before, or the filter).
   const ids = [...document.querySelectorAll('#orbFiles [data-file-delete]')].map(button => button.dataset.fileDelete);

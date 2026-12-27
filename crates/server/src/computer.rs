@@ -2146,6 +2146,8 @@ mod tests {
             size: 5,
             files: None,
             created_at: 0,
+            mac_path: None,
+            only_on_mac: false,
         };
         let folder = crate::db::Attachment {
             id: "folder".into(),

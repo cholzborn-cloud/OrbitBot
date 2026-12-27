@@ -283,6 +283,7 @@ const ERROR_CODES = {
   send_unclear: t('Unklar, ob gesendet. Schau erst in deinen Gesendet-Ordner, bevor du es noch einmal sendest.', 'Unclear whether it was sent. Check your Sent folder before you send it again.'),
   mailbox_unclear: t('Noch nicht gesendet: Du hast mehrere Postfächer verbunden. Unter „Von“ steht, von welchem die Nachricht rausgeht. Passt das, sende noch einmal.', 'Not sent yet: you have connected several mailboxes. “From” says which one the message goes out from. If that is right, send again.'),
   mailbox_gone: t('Dieses Postfach ist nicht mehr verbunden. Verbinde es unter Einstellungen → Plugins neu und sende dann noch einmal.', 'This mailbox is not connected any more. Connect it again under Settings → Plugins, then send again.'),
+  file_only_on_mac: t('Diese Datei liegt nur auf deinem Mac. Öffne sie in der OrbitBot-App auf dem Mac.', 'This file is only on your Mac. Open it in the OrbitBot app on the Mac.'),
   file_already_shown: t('Diese Datei steht schon im Chat.', 'This file is already in the chat.'),
   not_saved: t('Der Server konnte die Nachricht nicht speichern. Versuch es noch einmal.', 'The server could not save the message. Please try again.'),
   turn_over: t('Diese Arbeit wurde gerade beendet.', 'This work was just ended.'),
