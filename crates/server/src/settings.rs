@@ -109,7 +109,7 @@ pub fn preferences(settings: &Value) -> String {
             "Antwortlänge: Länger. Antworte ausführlich: Nenne zuerst das Ergebnis, erkläre dann Begründung, Hintergründe und relevante Details in mehreren Absätzen; lange Teile beginnen mit einem **fetten** Stichwort. Nutze passende Beispiele; Listen sind erlaubt, wenn sie helfen. Lass nichts Wichtiges weg, aber ohne Füllsätze."
         }
         _ => {
-            "Antwortlänge: Standard. Nenne zuerst das Ergebnis. Meist reichen 20 bis 80 Wörter. Nur wenn es wirklich nötig ist, etwa bei mehreren Themen oder einer Erklärung, bis zu 300, in kurzen Absätzen. Längeres gehört in eine Datei oder Karte, die Blase nennt das Wichtigste daraus."
+            "Antwortlänge: Standard. Nenne zuerst das Ergebnis. Eine kleine Frage bekommt einen Satz, sonst reichen meist 20 bis 80 Wörter. Nur wenn es wirklich nötig ist, etwa bei mehreren Themen oder einer Erklärung, bis zu 300, in kurzen Absätzen. Längeres gehört in eine Datei oder Karte, die Blase nennt das Wichtigste daraus."
         }
     };
     let mut text = format!(
