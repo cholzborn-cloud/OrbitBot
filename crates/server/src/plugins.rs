@@ -718,8 +718,27 @@ impl App {
     }
 
     /// One plugin for the store's detail page: entry and accounts.
+    /// The own MCP server a plugin address means. An own server may carry the name of an app:
+    /// `kind` ("app" or "mcp") says which one; without it the own server wins, as it always did.
+    fn own_server(&self, plugin: &str, kind: Option<&str>) -> Result<Option<McpServer>, ApiError> {
+        if kind == Some("app") {
+            return Ok(None);
+        }
+        match self.db.mcp_server(plugin) {
+            None if kind == Some("mcp") => {
+                Err(ApiError::not_found("not_found", "MCP server not found"))
+            }
+            server => Ok(server),
+        }
+    }
+
+    #[cfg(test)]
     pub fn plugin_detail(&self, plugin: &str) -> Result<Value, ApiError> {
-        if let Some(server) = self.db.mcp_server(plugin) {
+        self.plugin_detail_of(plugin, None)
+    }
+
+    pub fn plugin_detail_of(&self, plugin: &str, kind: Option<&str>) -> Result<Value, ApiError> {
+        if let Some(server) = self.own_server(plugin, kind)? {
             return Ok(json!({
                 "slug":server.name, "name":server.name, "description":"Custom MCP server",
                 "kind":server.kind, "category":"Entwicklung", "custom":true, "id":server.id,
@@ -740,9 +759,14 @@ impl App {
         Ok(entry)
     }
 
-    /// The plugin's tools with what an Orbi may do without asking ("allowed") or only after a card ("ask").
+    #[cfg(test)]
     pub fn plugin_actions(&self, plugin: &str) -> Result<Value, ApiError> {
-        let custom = self.db.mcp_server(plugin).is_some();
+        self.plugin_actions_of(plugin, None)
+    }
+
+    /// The plugin's tools with what an Orbi may do without asking ("allowed") or only after a card ("ask").
+    pub fn plugin_actions_of(&self, plugin: &str, kind: Option<&str>) -> Result<Value, ApiError> {
+        let custom = self.own_server(plugin, kind)?.is_some();
         let tools = if custom {
             let result = self.plugin_tools(plugin)?;
             result["tools"].as_array().cloned().unwrap_or_default()
@@ -1058,14 +1082,29 @@ impl App {
             })
     }
 
-    /// Polled by the app after the browser sign-in: `connected`, `pending`, `failed` or `none`.
+    #[cfg(test)]
     pub fn plugin_status(
         self: &Arc<Self>,
         plugin: &str,
         account_id: Option<&str>,
     ) -> Result<Value, ApiError> {
+        self.plugin_status_of(plugin, account_id, None)
+    }
+
+    /// Polled by the app after the browser sign-in: `connected`, `pending`, `failed` or `none`.
+    pub fn plugin_status_of(
+        self: &Arc<Self>,
+        plugin: &str,
+        account_id: Option<&str>,
+        kind: Option<&str>,
+    ) -> Result<Value, ApiError> {
         // An account is always one of the app, also when an own server has the app's name.
-        if let Some(server) = self.db.mcp_server(plugin).filter(|_| account_id.is_none()) {
+        let kind = if account_id.is_some() {
+            Some("app")
+        } else {
+            kind
+        };
+        if let Some(server) = self.own_server(plugin, kind)? {
             return Ok(json!({"connectionStatus":self.mcp_status(&server)}));
         }
         safe_slug(plugin)?;
@@ -2444,7 +2483,7 @@ fn composio_failure(status: reqwest::StatusCode, message: String) -> ApiError {
     }
 }
 
-fn composio_needs_setup(error: &ApiError) -> bool {
+pub(crate) fn composio_needs_setup(error: &ApiError) -> bool {
     matches!(error.code, "composio_key_missing" | "composio_key_rejected")
 }
 

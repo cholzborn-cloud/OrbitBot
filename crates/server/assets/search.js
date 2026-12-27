@@ -6,6 +6,7 @@ import { approvalLabel } from './core/approval-text.js';
 import { plainPreview } from './core/markdown.js';
 import { excerpt, phraseMarks, score } from './core/search-text.js';
 import { mountAll } from './core/orbi.js';
+import { macDictation } from './core/dictation.js';
 import { createCommand } from './core/command.js';
 import { groupFigure, orbOf } from './orbis.js';
 import { MOD, chatOrder } from './sidebar.js';
@@ -16,7 +17,7 @@ const ORDER = ['orbi', 'group', 'area', 'routine', 'action', 'setting'];
 const LIMIT = { orbi: 5, group: 4, routine: 4, action: 4, setting: 6, area: 3 };
 const SETTINGS = [
   [t('Allgemein', 'General'), 'general', '', 'settings', 'App Einstellungen General'],
-  [t('Sprache', 'Language'), 'general', 'app', 'globe', 'Deutsch Englisch language'],
+  [t('Sprache', 'Language'), 'general', 'look', 'globe', 'Deutsch Englisch language'],
   [t('Benachrichtigungen', 'Notifications'), 'general', 'notifications', 'bell', 'Mitteilungen Ton Hinweise Sound alerts'],
   [t('Proaktiv', 'Proactive'), 'general', 'notifications', 'clock', 'Check-in Koordinator meldet sich Eigenständig melden Nachhaken erinnern Erinnerung automatically remind follow up'],
   [t('Darstellung', 'Appearance'), 'general', 'look', 'palette', 'Aussehen Thema Hell Dunkel Design Appearance theme'],
@@ -38,15 +39,18 @@ const SETTINGS = [
   ...(hasNative() ? [[t('Mac-Freigaben', 'Mac permissions'), 'workspace', 'mac-access', 'lock', 'Bildschirm Bedienungshilfen Mikrofon Mitteilungen Festplattenvollzugriff Kalender Kontakte Erinnerung Automation permissions calendar contacts reminders']] : []),
   [t('Diktieren', 'Dictation'), 'workspace', 'speech', 'mic', 'Spracheingabe Mikrofon Sprechen Transkription Voice input'],
   [t('Freigaben', 'Approvals'), 'security', 'mode', 'shield', 'Nachfragen Auto Alles erlauben Standard Modus Stufe Erlaubnisse Security ask allow everything default mode'],
-  [t('Ausnahmen: hier immer fragen', 'Exceptions: always ask here'), 'security', 'rules', 'shield', 'Regeln Vorher fragen bei Freigaben rules ask first approvals'],
+  [t('Immer nachfragen', 'Always ask'), 'security', 'rules', 'shield', 'Ausnahmen Regeln Vorher fragen bei Freigaben exceptions rules ask first approvals'],
+  [t('Bei diesen Apps immer fragen', 'Always ask for these apps'), 'security', 'apps', 'plug', 'App Regel Ausnahme app rule exception'],
+  [t('Kauflimits für Routinen', 'Routine purchase limits'), 'security', 'limits', 'wallet', 'Kaufen Bezahlen Geld Limit purchase buy pay money'],
+  ...(hasNative() ? [[t('Orbis dürfen diesen Mac nutzen', 'Orbis may use this Mac'), 'general', 'app', 'desktop', 'Mac Zugriff pausieren Steuerung access pause control']] : []),
   [t('Tresor', 'Vault'), 'vault', 'vault', 'lock', 'Geheimnisse Zugangsdaten Passwörter Vault öffnen open'],
 ];
 const PANELS = [['activity', t('Übersicht', 'Overview'), 'clock', 'Details'], ['bibliothek', t('Dateien', 'Files'), 'image', 'Bibliothek Library Dokumente Bilder Links'], ['memory', t('Gedächtnis', 'Memory'), 'note'], ['computer', t('Arbeitsrechner', 'Work computer'), 'screen']];
 /** What this server has: without its own computer, without dictation, the entries for them are gone (`can`, GET /api/state). */
 const panels = () => PANELS.filter(([panel]) => panel !== 'computer' || can('liveScreen'));
 const settingsEntries = () => [
-  ...SETTINGS.filter(([, , anchor]) => anchor !== 'speech' || can('speech')),
-  ...(onThisMac() ? [[t('Was auf diesem Mac anders ist', 'What is different on this Mac'), 'workspace', 'this-mac', 'desktop', 'Diktieren Live-Bildschirm Vormachen 1Password Bezahlen Dictation live screen teach pay']] : []),
+  ...SETTINGS.filter(([, , anchor]) => anchor !== 'speech' || can('speech') || macDictation()?.supported),
+  ...(onThisMac() ? [[t('Was auf diesem Mac anders ist', 'What is different on this Mac'), 'workspace', 'this-mac', 'desktop', `${macDictation()?.supported ? '' : 'Diktieren Dictation '}Live-Bildschirm Vormachen 1Password Bezahlen live screen teach pay`]] : []),
 ];
 const HIDDEN_ROLES = new Set(['wake', 'event', 'group', 'checkin']);
 

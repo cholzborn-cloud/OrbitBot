@@ -943,6 +943,12 @@ impl App {
         {
             features.push(crate::prompt::OLD_IMAGE);
         }
+        if known
+            .iter()
+            .any(|features| !features.iter().any(|f| f == "botctl515"))
+        {
+            features.push(crate::prompt::BEFORE_515);
+        }
         features
     }
 

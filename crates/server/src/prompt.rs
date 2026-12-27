@@ -138,6 +138,10 @@ pub const MAC: &str = "mac";
 /// that name them are gated with `!altbild`, and what to say instead with `altbild`.
 pub const OLD_IMAGE: &str = "altbild";
 
+/// Like [`OLD_IMAGE`], for the commands that came with 0.5.15 (`botctl find`, `history --orbi`):
+/// their lines are gated with `!vor515`.
+pub const BEFORE_515: &str = "vor515";
+
 /// A block of lines: between `<!-- nur: GATE -->` and `<!-- /nur -->`, each on a line of its own.
 const BLOCK_START: &str = "<!-- nur: ";
 const BLOCK_END: &str = "<!-- /nur -->";
@@ -3306,7 +3310,10 @@ mod tests {
                 "<!-- nur: !altbild -->" | BLOCK_END => open = true,
                 "<!-- nur: altbild -->" => open = false,
                 _ if line.ends_with("<!-- feature: altbild -->") => {}
-                _ if open => kept.push(line.replace(" <!-- feature: !altbild -->", "")),
+                _ if open => kept.push(
+                    line.replace(" <!-- feature: !altbild -->", "")
+                        .replace(" <!-- feature: !vor515 -->", ""),
+                ),
                 _ => {}
             }
         }
@@ -3338,7 +3345,15 @@ mod tests {
             }
             text
         };
-        let (old, new) = (all(&["step7", OLD_IMAGE]), all(&["step7"]));
+        let (old, new) = (all(&["step7", OLD_IMAGE, BEFORE_515]), all(&["step7"]));
+        // The image of 0.5.12 to 0.5.14: all of the above, but no search.
+        let last = all(&["step7", BEFORE_515]);
+        assert!(!last.contains("botctl find") && last.contains("routine list --all"));
+        assert!(new.contains("botctl find") && !old.contains("botctl find"));
+        // A time named in the chat becomes a wake-up, on every image.
+        for text in [&old, &new] {
+            assert!(text.contains("etwas mit fester Uhrzeit"));
+        }
         for word in NEW {
             assert!(!old.contains(word), "{word}");
             assert!(new.contains(word), "{word}");

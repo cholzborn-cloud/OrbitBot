@@ -667,6 +667,8 @@ async function openMemory(botId) {
       applyCss(dialog.card);
       mountAll(dialog.card);
     }
+    // The summary's text only while nothing changed in the memory since it was read; else the entries themselves.
+    const fresh = known?.text && !(result.changedAt > (summary.last.readAt ?? summary.last.at));
     const own = memoryEntries(result.text);
     const about = memoryEntries(result.user);
     const count = own.length + about.length;
@@ -674,11 +676,11 @@ async function openMemory(botId) {
     const plain = entry => dated(entry.title).title;
     const open = own.filter(entry => entry.sub !== done), finished = own.filter(entry => entry.sub === done).reverse();
     const line = (icon, title, text = '') => `<li class="st-know"><span class="st-know-icon" aria-hidden="true">${svg(icon, 16)}</span><div><b>${esc(title)}</b>${text ? `<p>${esc(text)}</p>` : ''}</div></li>`;
-    const lines = (known?.text ? line('sparkle', t(`Das weiß ${name}`, `What ${name} knows`), known.text)
+    const lines = (fresh ? line('sparkle', t(`Das weiß ${name}`, `What ${name} knows`), known.text)
       : open.slice(0, 2).map(entry => line(skillIcon(plain(entry)) || 'sparkle', plain(entry))).join(''))
       + (about.length ? line('shield', t('Über dich', 'About you'), about.slice(0, 3).map(plain).join(' · ')) : '')
       + (finished.length ? line('check', t(`Zuletzt: ${plain(finished[0])}`, `Lately: ${plain(finished[0])}`), finished[1] ? t(`Davor: ${plain(finished[1])}`, `Before that: ${plain(finished[1])}`) : '') : '');
-    box.innerHTML = (lines ? `<ul class="st-knows">${lines}</ul>` : `<p class="st-hint-text">${t(`${name} hat sich noch nichts gemerkt. Sag im Chat zum Beispiel: Merk dir, dass ich vegetarisch esse.`, `${name} has not remembered anything yet. Say in the chat, for example: Remember that I eat vegetarian.`)}</p>`)
+    box.innerHTML = (lines ? `<ul class="st-knows">${lines}</ul>` : `<p class="st-hint-text">${t(`${esc(name)} hat sich noch nichts gemerkt. Sag im Chat zum Beispiel: Merk dir, dass ich vegetarisch esse.`, `${esc(name)} has not remembered anything yet. Say in the chat, for example: Remember that I eat vegetarian.`)}</p>`)
       + (count ? `<details class="st-details"><summary>${svg('chevr', 16)}<span>${t('Einzelne Einträge', 'Single entries')}</span><i>${number(count)}</i></summary><div class="st-details-body">${entryGroup(t(`Das hat sich ${name} gemerkt`, `What ${name} remembers`), own)}${entryGroup(t('Über dich (wissen alle Orbis)', 'About you (all Orbis know this)'), about)}</div></details>` : '');
   } catch (error) {
     box.innerHTML = `<p class="st-hint-text" role="alert">${esc(germanError(error, t('Das Gedächtnis konnte nicht geladen werden.', 'The memory could not be loaded.')))}</p>`;
@@ -838,15 +840,16 @@ function summaryTopics(text) {
 }
 
 /** The last summary as a portrait of the user: who they are in a few sentences, what matters now, and a line per Orbi.
- *  A summary from before `now` and `orbis` keeps its other topics below, and the Orbis show their jobs. */
+ *  The other topics are folded away below the Orbis. A summary from before `orbis` shows their jobs. */
 function openSummaryResult(last) {
   const made = [last.at ? t(`Erstellt am ${summaryDate(last.at)}`, `Created on ${summaryDate(last.at)}`) : '', last.model ? t(`mit ${modelName({ id: last.model })}`, `with ${modelName({ id: last.model })}`) : ''].filter(Boolean).join(' ');
   const topics = summaryTopics(last.text);
   const you = topics.find(topic => /über dich|about you/i.test(topic.title));
-  const fresh = !!(last.now || last.orbis?.length);
   const prose = body => `<div class="st-summary-body">${markdownHtml(body.trim())}</div>`;
-  const rest = (you && !fresh ? topics.filter(topic => topic !== you) : you ? [] : topics)
+  const rest = topics.filter(topic => topic !== you)
     .map(({ title, body }) => `<section>${title ? `<h2>${esc(title)}</h2>` : ''}${prose(body)}</section>`).join('');
+  // A summary without any of the parts above has nothing else to show: its text stays open.
+  const more = rest && (you || last.now) ? `<details class="st-details"><summary>${svg('chevr', 16)}<span>${t('Mehr', 'More')}</span></summary><div class="st-details-body">${rest}</div></details>` : rest;
   const rows = bots().map(bot => {
     const line = String(last.orbis?.find(entry => entry.botId === bot.id)?.line || '');
     const job = String(bot.job || '').trim();
@@ -856,7 +859,7 @@ function openSummaryResult(last) {
   }).join('');
   const dialog = modal({
     title: t('Das bist du', 'This is you'), className: 'st-summary',
-    body: `<div class="st-summary-scroll">${you ? `<div class="st-you">${prose(you.body)}</div>` : ''}${last.now ? `<p class="st-now">${esc(last.now)}</p>` : ''}${rows ? `<ul class="st-portrait">${rows}</ul>` : ''}${rest}${!topics.length && !last.now ? `<p class="st-hint-text">${t('Noch nichts gemerkt.', 'Nothing remembered yet.')}</p>` : ''}</div>`,
+    body: `<div class="st-summary-scroll">${you ? `<div class="st-you">${prose(you.body)}</div>` : ''}${last.now ? `<p class="st-now">${esc(last.now)}</p>` : ''}${rows ? `<ul class="st-portrait">${rows}</ul>` : ''}${more}${!topics.length && !last.now ? `<p class="st-hint-text">${t('Noch nichts gemerkt.', 'Nothing remembered yet.')}</p>` : ''}</div>`,
     foot: `${made ? `<span class="st-summary-meta">${esc(made)}</span>` : ''}<button type="button" class="btn" data-copy-summary>${svg('copy', 14)} ${t('Kopieren', 'Copy')}</button><button type="button" class="btn primary" data-close>${t('Fertig', 'Done')}</button>`,
   });
   mountAll(dialog.card);
@@ -1196,7 +1199,7 @@ function browserRow() {
 /** What a server or an own computer for the Orbis has and OrbitBot straight on the Mac does not: only what `can` says is missing. */
 function thisMacSection() {
   const missing = [
-    can('liveScreen') ? '' : t('Zusehen und Vormachen', 'Live screen, teaching a task'), can('speech') ? '' : t('Diktieren', 'dictation'),
+    can('liveScreen') ? '' : t('Zusehen und Vormachen', 'Live screen, teaching a task'), can('speech') || cache.dictation?.supported ? '' : t('Diktieren', 'dictation'),
     '1Password', can('commandServers') ? '' : t('Plugins mit eigenem Programm', 'plugins with a program of their own'),
   ].filter(Boolean).join(', ');
   return section(t('Direkt auf diesem Mac', 'Directly on this Mac'), card(
@@ -1455,7 +1458,6 @@ async function saveToggle(key, value) {
   else if (key === 'checkin.enabled') {
     // Proactive is also the nightly tidying of memory (the removed entries stay under Wissen).
     cache.checkin = await ask('checkin', 'PUT', { enabled: value });
-    await updateSettings({ memoryCare: value });
   } else if (key.startsWith('except.')) await setException(key.slice(7), value);
   else await updateSettings({ [key]: value });
 }
@@ -1495,10 +1497,9 @@ async function onClick(event) {
     if (!item || !await revokeGrant(item.routine) || currentPage !== 'security') return;
     await loadPage('security').catch(() => {});
     if (currentPage !== 'security') return;
-    // The confirmed button is gone with its row: focus the next limit, else the section heading.
-    const heading = content.querySelector('[data-anchor="limits"] h2');
+    // The confirmed button is gone with its row: focus the next limit, else the line that unfolds them.
     const next = neighbour && content.querySelector(`[data-revoke-grant="${CSS.escape(neighbour)}"]`);
-    if (next) next.focus(); else if (heading) { heading.tabIndex = -1; heading.focus(); }
+    (next || content.querySelector('#sec-limits') || content.querySelector('#sec-rules'))?.focus();
     return;
   }
   const setting = event.target.closest('[data-setting]');

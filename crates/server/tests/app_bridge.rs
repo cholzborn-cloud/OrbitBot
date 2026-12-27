@@ -56,11 +56,11 @@ fn an_orbi_makes_a_group_but_never_decides_or_speaks_for_the_user() {
         (&lines[1], "Freigaben"),
         (&lines[2], "Tresor"),
         (&lines[3], "Namen des Nutzers"),
-        (&lines[4], "privat"),
+        (&lines[4], "Einzelchat eines anderen Orbis"),
         (&lines[5], "gibt es in der App nicht"),
         (&lines[7], "erste Ansprechpartner"),
         (&lines[8], "gibt es in der App nicht"),
-        (&lines[9], "botctl history"),
+        (&lines[9], "botctl find"),
     ] {
         assert!(line.starts_with("1|") && line.contains(word), "{line}");
     }

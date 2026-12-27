@@ -483,6 +483,14 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         }
         app.db.set_meta("settings", &settings.to_string())?;
     }
+    if app.db.meta("notices_unified").is_none() {
+        if app.db.meta("settings").is_some() {
+            let mut settings = app.settings();
+            settings::unify_notices(&mut settings);
+            app.db.set_meta("settings", &settings.to_string())?;
+        }
+        app.db.set_meta("notices_unified", "1")?;
+    }
     // Setup creates the first Orbi as primary, once. Later, zero Orbis is a valid state.
     if app.db.meta("setup").is_none() {
         if app.db.bots().is_empty() {
@@ -2642,7 +2650,7 @@ async fn list_messages(
 async fn bot_memory(State(app): State<AppState>, Path(id): Path<String>) -> Res {
     need_bot(&app, &id)?;
     Ok(Json(
-        json!({ "text": app.memory_text(&id), "user": app.user_text() }),
+        json!({ "text": app.memory_text(&id), "user": app.user_text(), "changedAt": app.memory_changed_at(&id) }),
     ))
 }
 
@@ -2698,18 +2706,15 @@ async fn orbi_find(
     Extension(Caller(me)): Extension<Caller>,
     Query(f): Query<FindQuery>,
 ) -> Res {
-    if app.nudging(&me) {
-        return Err(app.nudge_refusal());
-    }
     let q = f.q.trim().to_string();
     if find::words(&q).is_empty() {
         return Err(ApiError::bad("query_invalid", "Wonach soll ich suchen?"));
     }
     let asked = runner::RelayAsk::with(&q, json!("find"));
-    app.relay_gate_for(&me, "history", asked).await?;
+    app.other_chats_gate(&me, "find", asked).await?;
     let limit = f.limit.unwrap_or(8).clamp(1, 30);
     blocking(move || {
-        app.find_everything(&q, limit)
+        app.find_for(Some(&me), &q, limit)
             .map(|hits| json!({ "hits": hits }))
             .map_err(|e| e.to_string())
     })
@@ -2722,12 +2727,14 @@ async fn orbi_find_copy(
     Extension(Caller(me)): Extension<Caller>,
     Json(v): Json<Value>,
 ) -> Res {
-    if app.nudging(&me) {
-        return Err(app.nudge_refusal());
-    }
     let id = text_field(&v, "attachment", 80)?;
-    let asked = runner::RelayAsk::with(&id, json!("find"));
-    app.relay_gate_for(&me, "history", asked).await?;
+    // The card names the file, not its number.
+    let name = app
+        .db
+        .attachment(&id)
+        .map_or_else(|| id.clone(), |a| a.name);
+    let asked = runner::RelayAsk::with(&name, json!(id));
+    app.other_chats_gate(&me, "find_copy", asked).await?;
     blocking(move || app.share_attachment(&me, &id).map(|file| json!(file))).await
 }
 
@@ -2751,11 +2758,8 @@ async fn orbi_history(
             .find(|b| b.id == wanted || b.name.to_lowercase() == wanted.to_lowercase())
             .ok_or_else(|| not_found("Orbi"))?;
         if other.id != me {
-            if app.nudging(&me) {
-                return Err(app.nudge_refusal());
-            }
             let asked = runner::RelayAsk::with(&other.name, json!(other.id));
-            app.relay_gate_for(&me, "history", asked).await?;
+            app.other_chats_gate(&me, "orbi_history", asked).await?;
             // Another chat leaves without vault values, like a find.
             return Ok(Json(
                 app.vault
@@ -3917,6 +3921,7 @@ fn new_routine(
 fn add_routine(app: &App, bot_id: &str, v: &Value, user: bool) -> Res<(StatusCode, Json<Value>)> {
     let (name, instruction, mut p) = new_routine(app, bot_id, v, user)?;
     p.nudge = !user && app.nudging(bot_id);
+    p.outside = (!user && app.outside_run(bot_id)).then_some(true);
     let r = app.db.add_routine(bot_id, &name, &instruction, p)?;
     app.send(json!({"type":"routinesChanged", "botId":bot_id}));
     Ok((StatusCode::CREATED, Json(routine_view(app, &r, user))))
@@ -4081,6 +4086,11 @@ fn change_routine(app: &App, id: &str, by: By, v: Option<&Value>) -> Res {
     };
     let user = owner.is_none();
     let mut p = routine_change(app, &r, v, user)?;
+    p.outside = if owner.is_some_and(|me| app.outside_run(me)) {
+        Some(true)
+    } else {
+        (matches!(by, By::User) && p.instruction.is_some()).then_some(false)
+    };
     p.revoke_grants |= by_orbi && changes_purchase(&p, &r);
     let switched_off = r.enabled && p.enabled == Some(false);
     // The Orbi's change ends a limit the user had allowed or was asked for: say so in its chat,
@@ -4234,17 +4244,31 @@ async fn list_routines(State(app): State<AppState>, Path(id): Path<String>) -> R
 async fn create_routine(
     State(app): State<AppState>,
     Path(id): Path<String>,
+    bridged: Option<Extension<Bridged>>,
     Json(v): Json<Value>,
 ) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &id)?;
     check_routine_fields(&app, &id, &v, None).await?;
-    if v["trigger"].is_null() {
-        return add_routine(&app, &id, &v, true);
+    let outside = from_outside_over_the_bridge(&app, bridged);
+    let made = if v["trigger"].is_null() {
+        add_routine(&app, &id, &v, true)?
+    } else {
+        // A mail trigger asks Composio whether the mailbox is connected: off the async threads.
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || add_routine(&app, &id, &v, true))
+            .await
+            .map_err(internal)??
+    };
+    if let Some(id) = made.1.0["id"].as_str().filter(|_| outside) {
+        app.db.mark_routine_outside(id).map_err(internal)?;
     }
-    // A mail trigger asks Composio whether the mailbox is connected: off the async threads.
-    tokio::task::spawn_blocking(move || add_routine(&app, &id, &v, true))
-        .await
-        .map_err(internal)?
+    Ok(made)
+}
+
+/// An Orbi run that data from outside started reaches the user's routes through `botctl app`
+/// (ADR 24): what it writes into a routine there is marked like a `botctl routine` call.
+fn from_outside_over_the_bridge(app: &App, bridged: Option<Extension<Bridged>>) -> bool {
+    bridged.is_some_and(|Extension(Bridged(me))| app.outside_run(&me))
 }
 
 async fn update_routine(
@@ -4253,6 +4277,7 @@ async fn update_routine(
     bridged: Option<Extension<Bridged>>,
     Json(v): Json<Value>,
 ) -> Res {
+    let outside = from_outside_over_the_bridge(&app, bridged.clone());
     let by = if bridged.is_some() {
         By::Bridge
     } else {
@@ -4260,12 +4285,18 @@ async fn update_routine(
     };
     let old = find_routine(&app, &id, None)?;
     check_routine_fields(&app, &old.bot_id, &v, Some(&old)).await?;
-    if v["trigger"].is_null() {
-        return change_routine(&app, &id, by, Some(&v));
+    let done = if v["trigger"].is_null() {
+        change_routine(&app, &id, by, Some(&v))?
+    } else {
+        let (app, id) = (app.clone(), id.clone());
+        tokio::task::spawn_blocking(move || change_routine(&app, &id, by, Some(&v)))
+            .await
+            .map_err(internal)??
+    };
+    if outside {
+        app.db.mark_routine_outside(&id).map_err(internal)?;
     }
-    tokio::task::spawn_blocking(move || change_routine(&app, &id, by, Some(&v)))
-        .await
-        .map_err(internal)?
+    Ok(done)
 }
 
 async fn delete_routine(State(app): State<AppState>, Path(id): Path<String>) -> Res {
@@ -5525,6 +5556,8 @@ struct PluginQuery {
     plugin: Option<String>,
     #[serde(rename = "accountId")]
     account_id: Option<String>,
+    /// "app" or "mcp": which of two plugins with one name is meant.
+    kind: Option<String>,
 }
 
 /// Runs blocking plugin work (Composio and MCP calls) off the async runtime.
@@ -5556,12 +5589,20 @@ async fn plugin_suggestions(State(app): State<AppState>) -> Res {
     blocking(move || app.plugin_suggestions()).await
 }
 
-async fn plugin_detail(State(app): State<AppState>, Path(slug): Path<String>) -> Res {
-    blocking(move || app.plugin_detail(&slug)).await
+async fn plugin_detail(
+    State(app): State<AppState>,
+    Path(slug): Path<String>,
+    Query(query): Query<PluginQuery>,
+) -> Res {
+    blocking(move || app.plugin_detail_of(&slug, query.kind.as_deref())).await
 }
 
-async fn plugin_actions(State(app): State<AppState>, Path(slug): Path<String>) -> Res {
-    blocking(move || app.plugin_actions(&slug)).await
+async fn plugin_actions(
+    State(app): State<AppState>,
+    Path(slug): Path<String>,
+    Query(query): Query<PluginQuery>,
+) -> Res {
+    blocking(move || app.plugin_actions_of(&slug, query.kind.as_deref())).await
 }
 
 async fn plugin_status(
@@ -5569,12 +5610,19 @@ async fn plugin_status(
     Path(slug): Path<String>,
     Query(query): Query<PluginQuery>,
 ) -> Res {
-    blocking(move || app.plugin_status(&slug, query.account_id.as_deref())).await
+    blocking(move || {
+        app.plugin_status_of(&slug, query.account_id.as_deref(), query.kind.as_deref())
+    })
+    .await
 }
 
-async fn plugin_accounts(State(app): State<AppState>, Path(slug): Path<String>) -> Res {
+async fn plugin_accounts(
+    State(app): State<AppState>,
+    Path(slug): Path<String>,
+    Query(query): Query<PluginQuery>,
+) -> Res {
     blocking(move || {
-        app.plugin_detail(&slug)
+        app.plugin_detail_of(&slug, query.kind.as_deref())
             .map(|detail| json!({"accounts":detail["accounts"]}))
     })
     .await
@@ -9355,11 +9403,237 @@ mod tests {
                 call.await.is_err(),
                 "{which} answered without the user's card"
             );
+            let cards = app.db.pending_approvals(Some(&orbi.id));
+            assert!(cards.len() > before, "{which}");
+            let word = ["in den Chats aller Orbis", "den Chat mit Milo", "die Datei"][which];
             assert!(
-                app.db.pending_approvals(Some(&orbi.id)).len() > before,
-                "{which}"
+                cards.iter().any(|c| c.text.contains(word)),
+                "{:?}",
+                cards.iter().map(|c| &c.text).collect::<Vec<_>>()
             );
         }
+    }
+
+    /// Runs that data from outside started read no other chat, in any approval mode: mail, webhook,
+    /// check script, what such a run made later, and every turn that goes on from one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn runs_from_outside_read_no_other_chat() {
+        let app = crate::runner::test_app();
+        let orbi = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.db.create_bot("Milo", None, "claude", None, None, false);
+        app.db
+            .set_new_approval_mode(&orbi.id, ApprovalMode::All)
+            .unwrap();
+        let routine = |id: &str, column: &str| {
+            app.db
+                .conn()
+                .execute(
+                    "INSERT INTO routines (id, bot_id, name, cron, instruction, created_at)
+                     VALUES (?1, ?2, ?1, '', 'x', 0)",
+                    rusqlite::params![id, orbi.id],
+                )
+                .unwrap();
+            if !column.is_empty() {
+                app.db
+                    .conn()
+                    .execute(&format!("UPDATE routines SET {column} WHERE id = ?1"), [id])
+                    .unwrap();
+            }
+        };
+        routine("plain", "");
+        routine("mail", "\"trigger\" = '{\"kind\":\"mail\"}'");
+        routine("check", "check_script = 'echo'");
+        routine("later", "outside = 1");
+        routine("hook", "");
+        let turn = |role: &str, routine: &str, card: Option<Value>| {
+            let message = app
+                .db
+                .add_message(&orbi.id, role, "x", card.as_ref(), false, None)
+                .unwrap();
+            app.db
+                .conn()
+                .execute(
+                    "UPDATE messages SET routine_id = ?1 WHERE id = ?2 AND ?1 != ''",
+                    rusqlite::params![routine, message.id],
+                )
+                .unwrap();
+            message.id
+        };
+        let tried = async |origin: &str, id: i64| {
+            app.test_set_run(&orbi.id, origin, id);
+            let found = super::orbi_find(
+                State(app.clone()),
+                Extension(Caller(orbi.id.clone())),
+                Query(super::FindQuery {
+                    q: "Anstecker".into(),
+                    limit: None,
+                }),
+            )
+            .await;
+            let copied = super::orbi_find_copy(
+                State(app.clone()),
+                Extension(Caller(orbi.id.clone())),
+                axum::Json(json!({"attachment": "pic1"})),
+            )
+            .await;
+            let read = super::orbi_history(
+                State(app.clone()),
+                Extension(Caller(orbi.id.clone())),
+                Query(super::HistoryQuery {
+                    orbi: Some("Milo".into()),
+                    q: None,
+                    before: None,
+                    limit: None,
+                    chat: None,
+                }),
+            )
+            .await;
+            [found, copied, read].map(|r| r.err().map(|e| e.code))
+        };
+
+        let own = tried("routine", turn("routine", "plain", None)).await;
+        assert_eq!(
+            (own[0], own[2]),
+            (None, None),
+            "the user's own routine reads"
+        );
+
+        for id in ["mail", "check", "later"] {
+            let start = turn("routine", id, None);
+            assert_eq!(
+                tried("routine", start).await,
+                [Some("outside_run"); 3],
+                "{id}"
+            );
+            let goes_on = turn("event", "", Some(json!({"continues": start})));
+            assert_eq!(
+                tried("event", goes_on).await,
+                [Some("outside_run"); 3],
+                "{id}"
+            );
+        }
+        // A webhook is told by the run, not by the routine.
+        let start = turn("routine", "hook", None);
+        app.db
+            .conn()
+            .execute(
+                "INSERT INTO routine_runs (routine_id, message_id, trigger, status, at)
+                 VALUES ('hook', ?, 'webhook', 'queued', 0)",
+                [start],
+            )
+            .unwrap();
+        assert_eq!(tried("routine", start).await, [Some("outside_run"); 3]);
+        // Another Orbi's job out of such a run.
+        app.db
+            .conn()
+            .execute(
+                "INSERT INTO delegations (id, from_bot, to_bot, brief, idempotency_key, turn_id, created_at)
+                 VALUES (7, 'a', 'b', 'x', 'k', ?, 0)",
+                [start],
+            )
+            .unwrap();
+        let handed = turn("peer", "", None);
+        app.db
+            .conn()
+            .execute(
+                "UPDATE delegations SET message_id = ? WHERE id = 7",
+                [handed],
+            )
+            .unwrap();
+        assert_eq!(tried("peer", handed).await, [Some("outside_run"); 3]);
+        // The next step of such a routine's chain.
+        app.db
+            .conn()
+            .execute(
+                "INSERT INTO delegations (id, from_bot, to_bot, brief, idempotency_key, created_at)
+                 SELECT 8, 'a', 'b', 'x', 'chain:' || id || ':1', 0 FROM routine_runs WHERE routine_id = 'hook'",
+                [],
+            )
+            .unwrap();
+        let step = turn("peer", "", None);
+        app.db
+            .conn()
+            .execute("UPDATE delegations SET message_id = ? WHERE id = 8", [step])
+            .unwrap();
+        assert_eq!(tried("peer", step).await, [Some("outside_run"); 3]);
+        // A group round: told by the run that started it, the user's own routine stays free.
+        for (routine_id, root, held) in [("hook", 900, true), ("plain", 901, false)] {
+            app.db
+                .conn()
+                .execute(
+                    "INSERT INTO routine_runs (routine_id, message_id, trigger, status, at)
+                     VALUES (?1, ?2, ?3, 'queued', 0)",
+                    rusqlite::params![routine_id, root, if held { "webhook" } else { "schedule" }],
+                )
+                .unwrap();
+            let round = turn("group", "", Some(json!({"groupMessageId": root})));
+            let codes = tried("group", round).await;
+            assert_eq!(
+                codes[0] == Some("outside_run"),
+                held,
+                "{routine_id}: {codes:?}"
+            );
+        }
+        // Over the app bridge (ADR 24) a run from outside creates and changes routines too.
+        let own = app
+            .db
+            .add_routine(&orbi.id, "Eigene", "x", Default::default())
+            .unwrap();
+        app.test_set_run(&orbi.id, "routine", start);
+        let bridged = || Some(Extension(super::Bridged(orbi.id.clone())));
+        let made = super::create_routine(
+            State(app.clone()),
+            axum::extract::Path(orbi.id.clone()),
+            bridged(),
+            axum::Json(json!({"name": "Brücke", "instruction": "x", "cron": "0 8 * * *"})),
+        )
+        .await
+        .ok()
+        .unwrap();
+        let change = super::update_routine(
+            State(app.clone()),
+            axum::extract::Path(own.id.clone()),
+            bridged(),
+            axum::Json(json!({"instruction": "y"})),
+        )
+        .await;
+        assert!(change.is_ok());
+        for id in [made.1.0["id"].as_str().unwrap(), own.id.as_str()] {
+            let later = turn("routine", id, None);
+            assert_eq!(tried("routine", later).await, [Some("outside_run"); 3]);
+        }
+        // Pausing it keeps the mark; the user's own new words take it away.
+        for (change, held) in [
+            (json!({"enabled": false}), true),
+            (json!({"instruction": "z"}), false),
+        ] {
+            let done = super::update_routine(
+                State(app.clone()),
+                axum::extract::Path(own.id.clone()),
+                None,
+                axum::Json(change),
+            )
+            .await;
+            assert!(done.is_ok());
+            let later = turn("routine", &own.id, None);
+            assert_eq!(
+                tried("routine", later).await[0] == Some("outside_run"),
+                held
+            );
+        }
+        // A routine such a run sets up counts as one as well.
+        app.test_set_run(&orbi.id, "routine", start);
+        let made = super::add_routine(
+            &app,
+            &orbi.id,
+            &json!({"name": "Nachher", "instruction": "x", "cron": "0 8 * * *"}),
+            false,
+        )
+        .ok()
+        .unwrap();
+        let id = made.1.0["id"].as_str().unwrap().to_string();
+        let later = turn("routine", &id, None);
+        assert_eq!(tried("routine", later).await, [Some("outside_run"); 3]);
     }
 
     /// The whole way of a full limit: the line gets the offer, "Weiter" (a PATCH) goes on once.

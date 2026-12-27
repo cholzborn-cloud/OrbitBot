@@ -13,7 +13,7 @@ const ENTRIES = [
 ];
 
 async function openKnowledge(page, request, settings = {}) {
-  await request.put('/api/settings', { data: { setupDone: true, name: 'Test', memoryCare: true, ...settings } });
+  await request.put('/api/settings', { data: { setupDone: true, name: 'Test', ...settings } });
   await page.goto('/');
   await expect(page.locator('#connection')).toHaveText(/Live/);
   await page.locator('#sbProfile').click();
@@ -31,9 +31,9 @@ test('the upkeep has no switch of its own: "Proaktiv" switches it', async ({ pag
   const before = await toggle.isChecked();
   await toggle.evaluate(input => input.click());
   await expect(toggle).toBeChecked({ checked: !before });
-  await expect.poll(async () => (await (await request.get('/api/settings')).json()).memoryCare).toBe(!before);
+  await expect.poll(async () => (await (await request.get('/api/checkin')).json()).enabled).toBe(!before);
   await toggle.evaluate(input => input.click());
-  await request.put('/api/settings', { data: { memoryCare: true } });
+  await request.put('/api/checkin', { data: { enabled: before } });
 });
 
 test('removed entries are listed and one comes back', async ({ page, request }) => {
