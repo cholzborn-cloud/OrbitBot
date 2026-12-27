@@ -2,10 +2,10 @@
 // The app looks, loads and checks by itself; this page only asks how far it is. In a browser, and in a Mac app from
 // before 0.5.13, there is nothing to ask: `appUpdates()` stays null.
 import { hasNative, nativeInvoke, toast } from './app.js';
-import { curve, esc, glideHeight, modal, ms, reducedMotion, setBar } from './ui.js';
+import { closeButton, curve, esc, modal, ms, reducedMotion } from './ui.js';
 import { t } from './i18n.js';
 import { mountAll } from './orbi.js';
-import { notesList, RELEASE } from './whats-new.js';
+import { mainFigure, openWhatsNew, RELEASE } from './whats-new.js';
 
 const CALM_MS = 60_000, BUSY_MS = 1000;
 let known = null; // { state, version, percent, notes, error }
@@ -81,12 +81,13 @@ export function updateLabel(update = known) {
   return '';
 }
 
-/* The card. One window for the whole update: it grows out of the blue button, carries the question, the progress, the
-   restart and an error, and goes back into the button when it closes. */
+/* The pill. One small window for the whole update: it grows out of the blue button and lies over the sidebar's foot,
+   carries the question, fills itself with the download, says when the app restarts or what went wrong, and goes back
+   into the button. Closing it never stops the download. */
 
-let card = null; // { ctl, show, done } of the open card
+let card = null; // { ctl, show, done } of the open pill
 
-/** The button in the sidebar, when it can be seen: the card grows out of it and goes back into it. */
+/** The button in the sidebar, when it can be seen: the pill grows out of it and goes back into it. */
 function source(own = null) {
   const button = document.querySelector('#sbUpdate');
   const box = button?.getBoundingClientRect();
@@ -97,79 +98,73 @@ function source(own = null) {
   return button.contains(top) ? box : null;
 }
 
-/** The card stands over its button and covers it: left of its right end, its foot at the button's foot. Without a
- *  visible button (the settings window) it stands in the corner where the button lives. */
+/** As wide as the sidebar, centred on the button's line; without a visible button in the corner where it lives. */
 function place(element, from) {
-  const width = element.offsetWidth, right = from ? from.right + 8 : 8 + width;
-  element.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, right - width))}px`;
-  element.style.bottom = `${Math.max(8, from ? innerHeight - from.bottom - 8 : 16)}px`;
+  const side = document.querySelector('.side')?.getBoundingClientRect();
+  const width = Math.min(innerWidth - 16, Math.max(320, from && side ? side.width - 16 : 0));
+  element.style.width = `${width}px`;
+  element.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, from && side ? side.left + 8 : 8))}px`;
+  element.style.bottom = `${Math.max(8, from ? innerHeight - from.bottom - 12 : 16)}px`;
 }
 
-/** From the button's circle, blue, to the whole card. */
-function frames(element, from) {
+// The clip reaches 48 px past the pill at the end, so that its shadow grows along with it.
+function clips(element, from) {
   const to = element.getBoundingClientRect();
-  const inset = [from.top - to.top, to.right - from.right, to.bottom - from.bottom, from.left - to.left].map(value => `${Math.max(0, value)}px`).join(' ');
-  const blue = getComputedStyle(element).getPropertyValue('--accent-app').trim() || 'currentColor';
-  return [
-    { clipPath: `inset(${inset} round ${from.width / 2}px)`, backgroundColor: blue },
-    { clipPath: 'inset(0px 0px 0px 0px round 24px)', backgroundColor: getComputedStyle(element).backgroundColor },
-  ];
+  const inset = [from.top - to.top, to.right - from.right, to.bottom - from.bottom, from.left - to.left].map(value => `${value}px`).join(' ');
+  return [{ clipPath: `inset(${inset} round ${from.width / 2}px)` }, { clipPath: 'inset(-48px round 60px)' }];
 }
+
+const parts = element => [...element.querySelectorAll('.up-content > :not(.up-fill, .up-blue), .dialog-header > .x')];
 
 function grow(element, from) {
-  element.animate(frames(element, from), { duration: ms(420), easing: curve('orbit-ease-out') });
-  for (const child of element.children) child.animate({ opacity: [0, 1] }, { duration: ms(220), delay: ms(120), easing: 'ease-out', fill: 'backwards' });
+  const options = { duration: ms(420), easing: curve('orbit-ease-out') };
+  element.animate(clips(element, from), options);
+  element.querySelector('.up-blue').animate({ opacity: [1, 0] }, { ...options, easing: 'ease-out' });
+  for (const part of parts(element)) part.animate({ opacity: [0, 1] }, { duration: ms(200), delay: ms(140), easing: 'ease-out', fill: 'backwards' });
 }
 
-/** The way back into the button; without a visible button the card just fades. */
+/** The way back into the button. */
 function shrink(layer) {
   layer.style.display = 'block';
   layer.style.pointerEvents = 'none';
   const element = layer.firstElementChild, from = source(layer);
-  // Reduced motion: the card only fades, nothing grows or shrinks. A fixed length, the tempo is zero there.
+  // Reduced motion: it only fades, nothing grows or shrinks. A fixed length, the tempo is zero there.
   if (reducedMotion()) return layer.animate({ opacity: [1, 0] }, { duration: 120, fill: 'forwards' }).finished;
+  if (!from) return layer.animate({ opacity: [1, 0] }, { duration: ms(160), fill: 'forwards' }).finished;
   const options = { duration: ms(260), easing: curve('orbit-ease-out'), fill: 'forwards' };
-  if (!from) return layer.animate({ opacity: [1, 0] }, options).finished;
-  for (const child of element.children) child.animate({ opacity: [1, 0] }, { ...options, duration: ms(100) });
-  return element.animate(frames(element, from).reverse(), options).finished;
+  for (const part of parts(element)) part.animate({ opacity: [1, 0] }, { ...options, duration: ms(100) });
+  element.querySelector('.up-blue').animate({ opacity: [0, 1] }, options);
+  return element.animate(clips(element, from).reverse(), options).finished;
 }
 
-// The Orbi that comes along: busy while it loads and restarts, happy once it is there.
-const head = (text, state) => `<div class="up-head"><span class="orbi" data-orbi="nova" data-size="72" data-state="${state}"></span><p>${esc(text)}</p></div>`;
-const bar = (label, share) => `<div class="up-progress"><div class="loading-bar${share == null ? ' indeterminate' : ''}" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100"><i></i></div><p>${esc(label)}</p></div>`;
-const button = (words, kind, attrs) => `<button type="button" class="btn ${kind}" ${attrs}>${esc(words)}</button>`;
-
-/** What the card says for what the app knows. `failed` is a sentence once an install did not work. */
+/** What the pill says for what the app knows. `failed` is a sentence once something did not work. `share` is the real
+ *  share of the download (0..1), null while its size is unknown, undefined while nothing runs. */
 function content(update, step, failed) {
-  const later = button(t('Nicht jetzt', 'Not now'), 'quiet', 'data-close');
+  const action = (words, attrs) => `<button type="button" class="btn primary up-go" ${attrs}>${esc(words)}</button>`;
   if (failed != null) {
-    return { key: 'failed', title: t('Das Update hat nicht geklappt', 'The update did not work'), body: head(failed, 'waiting'),
-      foot: `${update?.state === 'ready' ? button(t('Nochmal versuchen', 'Try again'), 'quiet', 'data-retry') : ''}${button('OK', 'primary', 'data-close')}` };
+    return { key: 'failed', title: t('Das Update hat nicht geklappt', 'The update did not work'), label: t('Update gescheitert', 'Update failed'), detail: failed,
+      action: action(t('Erneut', 'Retry'), 'data-retry') };
   }
-  if (step === 'install') {
-    return { key: 'install', title: t('OrbitBot wird aktualisiert …', 'Updating OrbitBot …'), locked: true,
-      body: `${head(t('Die App schließt sich gleich und öffnet sich von selbst wieder.', 'The app closes in a moment and opens again by itself.'), 'working')}${bar(t('Neustart …', 'Restarting …'), null)}`, foot: '' };
-  }
+  if (step === 'install') return { key: 'install', title: t('OrbitBot wird aktualisiert …', 'Updating OrbitBot …'), label: t('Startet neu', 'Restarting'), share: null, locked: true };
   if (update?.state === 'move') {
     return { key: 'move', title: update.foreign ? t('Update nicht möglich', 'Update not possible') : t('OrbitBot verschieben', 'Move OrbitBot'),
-      body: `${head(update.foreign ? t(`Version ${update.version} ist da. Dein Konto darf OrbitBot auf diesem Mac nicht ersetzen. Melde dich mit dem Konto an, das es installiert hat, oder lade die neue Version von GitHub.`, `Version ${update.version} is here. Your account may not replace OrbitBot on this Mac. Sign in with the account that installed it, or download the new version from GitHub.`) : t(`Version ${update.version} ist da. Beende OrbitBot, zieh es in den Ordner „Programme“ und öffne es dort. Dann kann es sich aktualisieren.`, `Version ${update.version} is here. Quit OrbitBot, drag it into the “Applications” folder and open it there. Then it can update itself.`), 'waiting')}`,
-      foot: button('OK', 'primary', 'data-close') };
+      label: t(`${update.version} ist da`, `${update.version} is here`),
+      detail: update.foreign ? t('Dein Konto darf OrbitBot hier nicht ersetzen. Nutze das Konto, das es installiert hat.', 'Your account may not replace OrbitBot here. Use the account that installed it.')
+        : t('Zieh OrbitBot in den Ordner „Programme“ und öffne es dort.', 'Drag OrbitBot into the “Applications” folder and open it there.') };
   }
   if (update?.state === 'ready') {
-    return { key: 'ready', title: t('Update bereit', 'Update ready'),
-      body: `${head(t(`OrbitBot startet kurz neu und bringt App und Server auf Version ${update.version}. Deine Orbis und Chats sind danach genau da, wo du sie gelassen hast.`, `OrbitBot restarts briefly and brings the app and the server to version ${update.version}. Your Orbis and chats are then exactly where you left them.`), 'blick')}${update.notes?.length ? notesList(update.notes) : ''}`,
-      foot: `${later}${button(t('Aktualisieren', 'Update'), 'primary', 'data-go')}` };
+    return { key: 'ready', title: t('Update bereit', 'Update ready'), label: t(`${update.version} ist da`, `${update.version} is here`), notes: !!update.notes?.length,
+      action: action(t('Aktualisieren', 'Update'), 'data-go') };
   }
-  // downloading or preparing
-  const share = update?.state === 'downloading' ? update.percent / 100 : null;
-  return { key: update?.state === 'preparing' ? 'preparing' : 'downloading', title: t('Neue Version wird geladen', 'Loading the new version'), share,
-    body: `${head(t('Du kannst die Karte schließen, das Laden läuft weiter.', 'You can close this card, the download goes on.'), 'working')}${bar(updateLabel(update), share)}`,
-    foot: '' }; // closing is the X and Escape
+  if (update?.state === 'downloading') {
+    return { key: 'downloading', title: t('Neue Version wird geladen', 'Loading the new version'), label: t('Wird geladen', 'Downloading'), share: update.percent / 100 };
+  }
+  return { key: 'preparing', title: t('Neue Version wird geladen', 'Loading the new version'), label: t('Wird vorbereitet', 'Getting ready'), share: null };
 }
 
 const COMING = ['downloading', 'preparing', 'ready', 'move'];
 
-/** Opens the card (or brings the open one up to date). Resolves once it is closed or an install did not work. */
+/** Opens the pill (or brings the open one up to date). Resolves once it is closed or an install did not work. */
 export function openUpdate({ failed = null } = {}) {
   const update = known;
   if (failed == null && !COMING.includes(update?.state)) return Promise.resolve();
@@ -179,37 +174,48 @@ export function openUpdate({ failed = null } = {}) {
   const from = source();
   const first = content(update, step, error);
   const ctl = modal({
-    title: first.title, className: 'anchored update-card', layerClass: 'up-layer', role: 'alertdialog', closable: true,
-    body: '<div class="up-content"></div>', foot: '<span></span>', leave: shrink,
+    title: first.title, className: 'anchored update-pill', layerClass: 'up-layer', role: 'alertdialog',
+    body: `<div class="up-content"><span class="up-fill"><i></i></span><span class="up-blue" aria-hidden="true"></span>
+      <span class="up-fig" aria-hidden="true">${mainFigure(36)}</span><span class="up-text"></span><span class="up-side"></span>
+      ${closeButton({ className: 'up-x', attrs: 'data-close' })}</div>`,
+    start: '.up-go', leave: shrink,
     onClose: () => { card = null; stop(); settle(); },
   });
-  const element = ctl.card, body = element.querySelector('.up-content'), foot = element.querySelector('.dialog-footer');
-  const heading = element.querySelector('h2');
-  function draw(next = content(known, step, error)) {
+  const element = ctl.card, find = selector => element.querySelector(selector);
+  find('.dialog-header > .x').remove(); // the pill has its own X; Escape and a click beside it still close
+  const heading = find('h2'), text = find('.up-text'), aside = find('.up-side'), fill = find('.up-fill');
+  mountAll(element);
+  function draw() {
+    const next = content(known, step, error);
     heading.textContent = next.title;
-    heading.title = next.title;
+    find('.up-x').hidden = !!next.locked;
     ctl.lock(!!next.locked);
-    foot.hidden = !next.foot;
-    const same = shown === next.key;
-    if (same && next.share != null) { // only the progress moved
-      setBar(body.querySelector('.loading-bar'), next.share);
-      body.querySelector('.up-progress p').textContent = updateLabel(known);
+    element.dataset.state = next.key;
+    // The fill is the progress bar, only while something runs.
+    const running = next.share !== undefined;
+    fill.classList.toggle('indeterminate', next.share === null);
+    fill.style.setProperty('--share', next.share ?? 0);
+    for (const [name, value] of [['role', 'progressbar'], ['aria-label', next.label], ['aria-valuemin', '0'], ['aria-valuemax', '100']]) {
+      if (running) fill.setAttribute(name, value); else fill.removeAttribute(name);
+    }
+    if (next.share != null) fill.setAttribute('aria-valuenow', Math.round(next.share * 100)); else fill.removeAttribute('aria-valuenow');
+    if (shown === next.key) { // only the progress moved
+      if (next.share != null) aside.textContent = percent(next.share);
       return;
     }
-    const change = () => {
-      body.innerHTML = next.body;
-      mountAll(body);
-      foot.innerHTML = next.foot;
-      if (next.share != null) setBar(body.querySelector('.loading-bar'), next.share);
-    };
-    if (shown) glideHeight(element, change); else change();
     shown = next.key;
-    (foot.querySelector('.btn.primary') || foot.querySelector('.btn') || element).focus?.({ preventScroll: true });
+    const name = next.notes ? `<button type="button" class="up-news" title="${esc(t('Was ist neu?', 'What is new?'))}">${esc(next.label)}</button>` : `<b>${esc(next.label)}</b>`;
+    text.innerHTML = `${name}${next.detail ? `<small>${esc(next.detail)}</small>` : ''}`;
+    aside.innerHTML = next.action || (next.share != null ? esc(percent(next.share)) : '');
+    (aside.querySelector('button') || (next.locked ? element : find('.up-x')))?.focus?.({ preventScroll: true });
   }
+  const percent = share => t(`${Math.round(share * 100)} %`, `${Math.round(share * 100)}%`);
   async function install() {
     step = 'install';
     error = null;
     draw();
+    if (!reducedMotion()) find('.up-fig').animate([{ translate: '0 0', scale: '1 1' }, { translate: '0 3px', scale: '1.12 .86', offset: .18 }, { translate: '0 -26px', scale: '.94 1.08', offset: .5 },
+      { translate: '0 0', scale: '1.1 .9', offset: .8 }, { translate: '0 0', scale: '1 1' }], { duration: ms(700), easing: 'ease-out' });
     try { await nativeInvoke('app_update_install'); } // the app quits: this page does not hear the end
     catch (problem) {
       step = '';
@@ -219,15 +225,21 @@ export function openUpdate({ failed = null } = {}) {
       settle();
     }
   }
-  foot.addEventListener('click', event => {
-    if (event.target.closest('[data-go], [data-retry]')) install();
+  element.addEventListener('click', event => {
+    if (event.target.closest('[data-go]')) install();
+    else if (event.target.closest('.up-news')) openWhatsNew({ version: known.version, notes: known.notes });
+    else if (event.target.closest('[data-retry]')) {
+      // A version that lies ready is installed again, else the app looks and loads anew.
+      if (known?.state === 'ready') install();
+      else { error = null; lookForUpdate().then(worked => { if (worked && known?.state === 'none') ctl.close(); }); }
+    }
   });
   stop = onAppUpdates(state => {
     if (step === 'install') return;
     if (error == null && state?.state === 'error' && state.error) error = state.error;
     if (error != null || COMING.includes(state?.state)) draw();
   });
-  draw(first);
+  draw();
   place(element, from);
   if (reducedMotion()) element.parentElement.animate({ opacity: [0, 1] }, { duration: 160 });
   else if (from) grow(element, from);

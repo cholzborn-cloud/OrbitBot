@@ -10,7 +10,7 @@ import { mountAll, setState } from './core/orbi.js';
 import { groupFigure, lookOf, openEditor, openGroupEditor, orbOf, showContextMenu } from './orbis.js';
 import { openContextMenu } from './core/context-menu.js';
 import { appUpdates, onAppUpdates, openUpdate, startAppUpdates, updateLabel } from './core/app-update.js';
-import { openWhatsNew, RELEASE } from './core/whats-new.js';
+import { openWhatsNew, RELEASE, setMainFigure } from './core/whats-new.js';
 import { badgeText, titleWith, unreadLabel, unreadOf } from './core/unread.js';
 
 /** The shortcut key as the person's system names it. */
@@ -788,6 +788,7 @@ function build() {
   $('#sbPlugins').addEventListener('click', () => openSettings('providers', 'plugins'));
   $('#sbUpdate').addEventListener('click', () => openUpdate()); // while it loads, the card shows how far it is
   onAppUpdates(paintUpdate);
+  setMainFigure(size => { const main = store.get().bots.find(bot => bot.primary); return main ? orbOf(main, size) : ''; });
   startAppUpdates();
 }
 

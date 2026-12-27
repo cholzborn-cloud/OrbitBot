@@ -523,9 +523,9 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
 .dialog, .dialog:focus, .dialog:focus-visible { outline: 1px solid var(--dialog-line); outline-offset: 0; } /* outside the card: the sticky header and foot cannot cover it */
 .modal.open > .dialog { animation: dialog-in var(--orbit-dur-leiste) var(--orbit-ease-spring) both; transform-origin: center; }
 /* The card settles into place and its parts follow one after the other, quickly: title, content, buttons. */
-.modal.open > .dialog:not(.free, .blk-dialog) > :not(.dialog-header) { animation: dialog-part var(--orbit-dur-leiste) var(--orbit-ease-out) backwards; animation-delay: calc(40ms * var(--orbit-tempo)); }
-.modal.open > .dialog:not(.free, .blk-dialog) > :nth-child(3) { animation-delay: calc(70ms * var(--orbit-tempo)); }
-.modal.open > .dialog:not(.free, .blk-dialog) > :nth-child(n + 4) { animation-delay: calc(100ms * var(--orbit-tempo)); }
+.modal.open > .dialog:not(.free, .blk-dialog, .update-pill, .wn-pages) > :not(.dialog-header) { animation: dialog-part var(--orbit-dur-leiste) var(--orbit-ease-out) backwards; animation-delay: calc(40ms * var(--orbit-tempo)); }
+.modal.open > .dialog:not(.free, .blk-dialog, .update-pill, .wn-pages) > :nth-child(3) { animation-delay: calc(70ms * var(--orbit-tempo)); }
+.modal.open > .dialog:not(.free, .blk-dialog, .update-pill, .wn-pages) > :nth-child(n + 4) { animation-delay: calc(100ms * var(--orbit-tempo)); }
 @keyframes dialog-in { from { transform: translateY(10px) scale(.95); } to { transform: none; } }
 @keyframes dialog-part { from { opacity: 0; translate: 0 6px; } }
 :root[data-motion="reduce"] .modal.open > .dialog, :root[data-motion="reduce"] .modal.open > .dialog > * { animation: none !important; }
@@ -538,8 +538,6 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
 /* A tall dialog scrolls its middle only: the header and the buttons stay (sticky, over the card's padding). */
 .dialog > :is(.dialog-header, .dialog-footer) { flex: none; } /* in a tall dialog the middle gives way, never the title row */
 .dialog .dialog-header { display: flex; align-items: center; gap: 10px; min-height: 32px; position: sticky; top: calc(-1 * var(--dialog-pad)); z-index: 2; margin: calc(-1 * var(--dialog-pad)) calc(-1 * var(--dialog-pad)) 0; padding: 22px var(--dialog-pad) 6px; border-radius: var(--dialog-radius) var(--dialog-radius) 0 0; background: var(--flaeche-erhoeht); }
-/* A soft glow of the app colour under the title: every dialog looks like it belongs to the app. */
-.dialog:not(.free, .blk-dialog) > .dialog-header { background: linear-gradient(to bottom, color-mix(in oklab, var(--accent-app) 9%, var(--flaeche-erhoeht)), var(--flaeche-erhoeht)); }
 .dialog-header > .close {
   width: var(--abstand-32); height: var(--abstand-32);
   margin: calc(-1 * var(--menu-row-gap)) -4px calc(-1 * var(--menu-row-gap)) 0;
@@ -701,49 +699,77 @@ html[data-motion="reduce"] .loading-bar.indeterminate i { animation: none !impor
 .dialog h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .dialog .dialog-header > .x { flex: none; }
 
-/* ---------------------------------------------------------------- what's new: an Orbi stage, one highlight, a calm list */
-.dialog.wn-new.wide { max-width: min(560px, 94vw); max-height: min(92dvh, 820px); }
-.dialog.wn-new > .dialog-header { border-bottom: 1px solid transparent; background-clip: padding-box; transition: border-color var(--orbit-dur) var(--orbit-ease); }
-.dialog.wn-new.scrolled > .dialog-header { border-color: var(--linie-fein); }
-.wn-hero { display: flex; align-items: flex-end; justify-content: center; gap: 14px; min-height: 76px; flex: none; }
-.wn-hero .orbi { animation: wn-pop calc(420ms * var(--orbit-tempo)) var(--orbit-ease-spring) backwards; }
-.wn-hero .orbi:nth-child(2) { animation-delay: 50ms; } .wn-hero .orbi:nth-child(3) { animation-delay: 100ms; }
-.wn-hero .orbi:nth-child(4) { animation-delay: 150ms; } .wn-hero .orbi:nth-child(5) { animation-delay: 200ms; }
-@keyframes wn-pop { from { opacity: 0; transform: translateY(12px) scale(.9); } }
-.dialog.wn-new > .wn-date { margin: -12px 0 0; text-align: center; color: var(--muted); font: var(--t-klein); flex: none; }
-.dialog.wn-new .wn-list { display: flex; flex-direction: column; gap: 18px; flex: none; }
-.dialog.wn-new .wn-list > li { display: flex; align-items: flex-start; gap: 14px; padding: 0 16px; }
-.dialog.wn-new .wn-list b { font: var(--t-text-betont); }
-.dialog.wn-new .wn-list small { line-height: 1.45; }
-.dialog.wn-new .wn-list .wn-sign { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--default-soft); }
-.dialog.wn-new .wn-sign > svg { margin: 0; color: var(--text-primaer); }
-.dialog.wn-new .wn-list > li.wn-lead { gap: 16px; padding: 18px 16px; border-radius: 20px; background: color-mix(in oklab, var(--accent-app) 9%, var(--flaeche-erhoeht)); }
-.dialog.wn-new .wn-lead b { font-size: var(--text-base); }
-.dialog.wn-new .wn-lead .wn-sign { width: 44px; height: 44px; background: var(--accent-app); }
-.dialog.wn-new .wn-lead .wn-sign > svg { color: var(--white); }
-.dialog.wn-new > .dialog-footer > .btn { flex: 1; }
-:root[data-motion="reduce"] .wn-hero .orbi { animation: none; }
-@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .wn-hero .orbi { animation: none; } }
+/* ---------------------------------------------------------------- what's new (core/whats-new.js): one page per note, a picture
+   on top, one sentence below, dots and "next". */
+.dialog.wn-pages.wide { --dialog-pad: 12px; max-width: min(440px, 94vw); gap: 0; }
+.dialog.wn-pages > .dialog-header { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; min-height: 0; overflow: hidden; clip-path: inset(50%); }
+.wn-pages > .close.wn-x { position: absolute; top: 24px; right: 24px; z-index: 2; width: 32px; height: 32px; background: var(--flaeche-erhoeht); color: var(--text-primaer); box-shadow: var(--schatten-karte-leise); }
+.wn-stage { flex: none; height: min(340px, 46dvh); border-radius: 20px; background: var(--default-soft); overflow: hidden; }
+.wn-track { display: flex; transition: translate calc(360ms * var(--orbit-tempo)) var(--orbit-ease-out); }
+.wn-stage .wn-track { height: 100%; }
+.wn-track > .wn-pane { flex: 0 0 100%; min-width: 0; }
+.wn-stage .wn-pane { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; padding: 16px; overflow: hidden; }
+.wn-words { flex: none; overflow: hidden; margin: 18px 16px 8px; }
+.wn-kicker { margin: 0 0 6px; font: var(--t-klein); font-weight: var(--font-weight-semibold); color: var(--accent-app); }
+.wn-words h3 { margin: 0; font-size: var(--text-xl); font-weight: var(--font-weight-semibold); line-height: 1.3; letter-spacing: -.01em; text-wrap: balance; overflow-wrap: anywhere; }
+.wn-words .wn-pane > p { margin: 8px 0 0; font: var(--t-klein); line-height: 1.45; color: var(--text-sekundaer); overflow-wrap: anywhere; }
+.wn-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; padding: 8px 4px 4px 12px; }
+.wn-dots { display: flex; flex-wrap: wrap; }
+.wn-dots button { display: grid; place-items: center; min-width: 16px; height: 24px; padding: 0 3px; border: 0; border-radius: 8px; background: transparent; }
+.wn-dots i { width: 7px; height: 7px; border-radius: var(--radius-voll); background: var(--linie-stark); transition: width var(--orbit-dur-slow) var(--orbit-ease-out), background-color var(--orbit-dur-slow); }
+.wn-dots [aria-current] i { width: 22px; background: var(--text-primaer); }
+/* the pictures */
+.wn-pic-list { width: min(300px, 100%); padding: 10px 12px; border-radius: 16px; background: var(--flaeche-seitenleiste); box-shadow: var(--schatten-karte-leise); }
+.wn-pic-list > p { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 4px; font: var(--t-mini); font-weight: var(--font-weight-semibold); color: var(--text-sekundaer); }
+.wn-pic-list > p > i { margin-left: auto; display: grid; place-items: center; min-width: 18px; height: 18px; border-radius: var(--radius-voll); background: var(--accent-app); color: var(--white); font-style: normal; }
+.wn-pic-row { display: flex; align-items: center; gap: 12px; padding: 8px 4px; }
+.wn-pic-row > span:last-child { display: flex; flex-direction: column; min-width: 0; }
+.wn-pic-row small { font: var(--t-klein); color: var(--text-sekundaer); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wn-pic-voice { display: flex; align-items: center; gap: 18px; }
+.wn-mic { display: grid; place-items: center; flex: none; width: 76px; height: 76px; border-radius: 50%; background: var(--accent-app); color: var(--white); }
+.wn-wave { display: flex; align-items: center; gap: 5px; height: 72px; }
+.wn-wave i { width: 6px; height: 22px; border-radius: 9px; background: var(--text-primaer); }
+.wn-wave i:nth-child(3n) { height: 44px; } .wn-wave i:nth-child(4n+2) { height: 66px; } .wn-wave i:nth-child(5n) { height: 32px; } .wn-wave i:first-child, .wn-wave i:last-child { height: 14px; }
+.wn-heard { margin: 0; padding: 12px 18px; border-radius: var(--radius-voll); background: var(--flaeche-erhoeht); font: var(--t-text); }
+.wn-pic-apps { display: grid; grid-template-columns: repeat(2, 104px); gap: 14px; margin: 0; padding: 0; list-style: none; }
+.wn-pic-apps li { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; height: 104px; border-radius: 22px; background: var(--flaeche-erhoeht); box-shadow: var(--schatten-karte-leise); font: var(--t-mini); }
+.wn-pic-apps img, .wn-app-icon { width: 52px; height: 52px; }
+.wn-app-icon { display: grid; place-items: center; border-radius: 14px; background: var(--default-soft); font: var(--t-titel); }
+.wn-pic-say { display: flex; align-items: flex-end; gap: 10px; padding: 0 8px; }
+.wn-pic-say > .orbi { flex: none; }
+.wn-pic-say > p { margin: 0; max-width: 240px; padding: 14px 18px; border-radius: 22px 22px 22px 6px; background: var(--flaeche-erhoeht); box-shadow: var(--schatten-karte-leise); font: var(--t-text); line-height: 1.45; }
+.wn-pic-icon { color: var(--text-primaer); }
+:root[data-motion="reduce"] .wn-track { transition: none; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .wn-track { transition: none; } }
 
-/* ---------------------------------------------------------------- the update card (core/app-update.js): anchored over its button,
-   it grows out of it. The layer does not dim; its shadow is a filter there, which follows the clipped shape. */
-.modal.up-layer { display: block; padding: 0; background: transparent; filter: drop-shadow(0 12px 28px color-mix(in oklab, var(--black) 26%, transparent)) drop-shadow(0 2px 6px color-mix(in oklab, var(--black) 16%, transparent)); }
+/* ---------------------------------------------------------------- the update pill (core/app-update.js): lies over the sidebar's
+   foot, grows out of the blue button and fills itself with the download. The layer does not dim. */
+.modal.up-layer { display: block; padding: 0; background: transparent; }
 .modal.open.up-layer { animation: none; }
-.modal.up-layer > .dialog.update-card {
-  --dialog-pad: 20px; --dialog-radius: 24px; position: absolute; width: min(344px, calc(100vw - 16px)); max-height: calc(100dvh - 24px); gap: 14px;
-  box-shadow: none; outline: 1px solid var(--dialog-line);
+.modal.up-layer > .dialog.update-pill {
+  position: absolute; display: block; min-height: 60px; max-height: none; padding: 0; overflow: visible; border-radius: 30px;
+  box-shadow: var(--schatten-dialog); outline: 1px solid var(--dialog-line);
 }
-.modal.up-layer > .dialog.update-card, .modal.up-layer > .dialog.update-card > * { animation: none; }
-.dialog.update-card > .dialog-header { background: none; }
-.up-content { display: flex; flex-direction: column; gap: 14px; }
-.up-content > p, .up-head p { font: var(--t-klein); line-height: 1.45; color: var(--text-sekundaer); overflow-wrap: anywhere; margin: 0; }
-.up-head { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
-.up-head > .orbi { flex: none; }
-.up-progress { display: flex; flex-direction: column; gap: 8px; }
-.up-progress .loading-bar { height: 6px; }
-.up-progress .loading-bar i { background: var(--accent-app); }
-.up-progress p { color: var(--muted); font: var(--t-klein); font-variant-numeric: tabular-nums; margin: 0; }
-.up-content .wn-list { gap: 8px; max-height: 190px; overflow-y: auto; }
-.up-content .wn-list small { font: var(--t-mini); color: var(--muted); }
-.dialog.update-card > .dialog-footer > .btn { flex: 1; }
+.modal.up-layer > .dialog.update-pill { animation: none; }
+.dialog.update-pill > .dialog-header { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; min-height: 0; overflow: hidden; clip-path: inset(50%); }
+.up-content { display: flex; align-items: center; gap: 8px; min-height: 60px; padding: 8px; }
+.up-fill, .up-blue { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
+.up-fill, .up-blue { border-radius: 30px; }
+.up-blue { background: var(--accent-app); opacity: 0; }
+.up-fill i { position: absolute; inset: 0; background: color-mix(in oklab, var(--accent-app) 22%, transparent); transform-origin: left; transform: scaleX(var(--share, 0)); transition: transform var(--orbit-dur-slow) linear; }
+.up-fill.indeterminate i { transform: none; width: 40%; transition: none; animation: up-slide 1.4s ease-in-out infinite; }
+.update-pill[data-state="install"] .up-fill.indeterminate i { width: 100%; animation: none; }
+@keyframes up-slide { from { translate: -100% 0; } to { translate: 250% 0; } }
+.up-content > :not(.up-fill, .up-blue) { position: relative; }
+.up-fig { display: grid; place-items: center; flex: none; width: 40px; height: 40px; }
+.up-text { display: flex; flex-direction: column; flex: 1; min-width: 0; font: var(--t-text-betont); line-height: 1.3; overflow-wrap: anywhere; }
+.up-text small { font: var(--t-mini); line-height: 1.35; color: var(--text-sekundaer); }
+.up-news { align-self: flex-start; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; text-align: left; }
+@media (hover: hover) { .up-news:hover { text-decoration: underline; } }
+.up-side { flex: none; display: flex; align-items: center; font: var(--t-text-betont); font-variant-numeric: tabular-nums; }
+.up-side .btn { height: 40px; padding: 0 12px; border-radius: var(--radius-voll); }
+.up-content > .close.up-x { flex: none; width: 28px; height: 28px; background: var(--default-soft); color: var(--text-primaer); }
+.up-content > .close.up-x[hidden] { display: none; }
+:root[data-motion="reduce"] .up-fill.indeterminate i { animation: none; width: 100%; opacity: .5; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .up-fill.indeterminate i { animation: none; width: 100%; opacity: .5; } }
 .side .sb-update:not(.ready) { cursor: pointer; }
