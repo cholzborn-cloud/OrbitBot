@@ -26,7 +26,8 @@ async function shows(page, selector, on) {
   if (on) await expect(seen).toHaveAttribute('data-selected', /.*/);
   else await expect(seen).not.toHaveAttribute('data-selected');
 }
-const press = (page, selector) => page.locator(selector).evaluate(input => input.click());
+// Found and pressed in one go, like a person: the list may be drawn anew at any moment, and a node replaced in between hears nothing.
+const press = (page, selector) => page.evaluate(target => document.querySelector(target).click(), selector);
 
 test.beforeEach(async ({ request, page }) => {
   // As in menu-motion.spec.js: MENU_ASSETS serves the checkout's files over a server built earlier.
@@ -124,4 +125,21 @@ test('a routine switch: the last press counts, a failure moves it back', async (
   await expect.poll(() => held.length).toBe(3);
   await held[2].fail();
   await shows(page, selector, true);
+});
+
+test('a finished one-time routine stays off and asks for a new time', async ({ page, request }) => {
+  const bot = (await (await request.get('/api/bots')).json())[0];
+  for (const routine of await (await request.get(`/api/bots/${bot.id}/routines`)).json()) await request.delete(`/api/routines/${routine.id}`);
+  const made = await (await request.post(`/api/bots/${bot.id}/routines`, { data: { name: 'Blumen', instruction: 'Gieße die Blumen.', cron: '0 8 * * *' } })).json();
+  await page.route(/\/api\/(bots\/[^/]+\/)?routines(\?|$)/, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: (await response.json()).map(item => (item.id === made.id ? { ...item, enabled: false, onceAt: 1 } : item)) });
+  });
+  await start(page);
+  await openRoutines(page);
+  const selector = `input[data-toggle="${made.id}"]`;
+  await shows(page, selector, false);
+  await press(page, selector);
+  await expect(page.getByRole('dialog')).toHaveCount(2);
+  await shows(page, selector, false);
 });
