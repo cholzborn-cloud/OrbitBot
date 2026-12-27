@@ -45,7 +45,7 @@ const SETTINGS = [
   ...(hasNative() ? [[t('Orbis dürfen diesen Mac nutzen', 'Orbis may use this Mac'), 'general', 'app', 'desktop', 'Mac Zugriff pausieren Steuerung access pause control']] : []),
   [t('Tresor', 'Vault'), 'vault', 'vault', 'lock', 'Geheimnisse Zugangsdaten Passwörter Vault öffnen open'],
 ];
-const PANELS = [['activity', t('Übersicht', 'Overview'), 'clock', 'Details'], ['bibliothek', t('Dateien', 'Files'), 'image', 'Bibliothek Library Dokumente Bilder Links'], ['memory', t('Gedächtnis', 'Memory'), 'note'], ['computer', t('Arbeitsrechner', 'Work computer'), 'screen']];
+const PANELS = [['activity', t('Aktivität', 'Activity'), 'clock', 'Details Übersicht Overview'], ['bibliothek', t('Bibliothek', 'Library'), 'image', 'Dateien Files Dokumente Bilder Links'], ['memory', t('Gedächtnis', 'Memory'), 'note'], ['computer', t('Arbeitsrechner', 'Work computer'), 'screen']];
 /** What this server has: without its own computer, without dictation, the entries for them are gone (`can`, GET /api/state). */
 const panels = () => PANELS.filter(([panel]) => panel !== 'computer' || can('liveScreen'));
 const settingsEntries = () => [

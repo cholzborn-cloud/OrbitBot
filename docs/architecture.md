@@ -628,7 +628,8 @@ and Gravity UI Icons 2.24.0 vendored in `core/icons.js`.
   (older servers kept the Orbi look there; it is migrated and removed).
 - Screens: `sidebar.js` (pins, chat list, archived chats, Neu and profile menus), `chat.js` (header, messages,
   cards, composer), `orbis.js` (right-click menus, Orbi and group editors, right panel with
-  Übersicht, which begins with the job of the Orbi, Dateien and Computer/live screen), `settings.js`
+  Aktivität, which begins with the job of the Orbi, and Bibliothek with the files of the chat: the page
+  searches, sorts and filters the whole list itself; and Computer/live screen), `settings.js`
   (seven settings pages plus the Tresor), `search.js` (⌘K), `routines.js` (overview of all routines,
   change form, run history), `skills.js` (skill editor; the list is the Skills page in the settings) and
   `onboarding.js` (first-run setup). `orbitbot.js` only starts the app.
