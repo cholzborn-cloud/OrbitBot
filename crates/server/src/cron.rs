@@ -609,10 +609,14 @@ fn make_space(app: &Arc<App>) {
     }
     let app = app.clone();
     tokio::task::spawn_blocking(move || {
-        // Skipped because an Orbi works: the next tick looks again.
-        if look_and_tidy(&app) {
-            LOOKED.store(now, Relaxed);
-        }
+        // Skipped because an Orbi works: again soon, but not with every tick, as a look can
+        // start a container.
+        let looked = if look_and_tidy(&app) {
+            now
+        } else {
+            now - SPACE_EVERY_MS + 5 * 60 * 1000
+        };
+        LOOKED.store(looked, Relaxed);
         TIDYING.store(false, Relaxed);
     });
 }

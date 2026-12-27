@@ -256,12 +256,15 @@ async fn a_wrong_checksum_never_deletes() {
     lock(&rig.mac).faults.wrong_sum = true;
     let _mac = connect(&rig.app, &rig.mac);
     let job = rig.job(&file);
-    for _ in 0..TRIES + 1 {
+    for _ in 0..TRIES {
         rig.pass().await;
     }
     assert_eq!(rig.now(&job).state, State::Failed);
     assert!(file.exists() && rig.arrived().is_none());
-    assert!(!rig.link(&job).exists(), "the file has its own name");
+    assert!(
+        rig.link(&job).exists(),
+        "a failed job keeps its second name"
+    );
     // A second call tries again.
     lock(&rig.mac).faults.wrong_sum = false;
     let again = rig.job(&file);
@@ -320,11 +323,121 @@ async fn a_failed_job_keeps_the_only_copy() {
     let _mac = connect(&rig.app, &rig.mac);
     let job = rig.job(&file);
     fs::remove_file(&file).unwrap();
-    for _ in 0..TRIES + 1 {
+    for _ in 0..TRIES {
         rig.pass().await;
     }
     assert_eq!(rig.now(&job).state, State::Failed);
     assert!(rig.link(&job).exists(), "it was the only copy");
+    // A second call finds it although the file is gone from the work folder.
+    lock(&rig.mac).faults.wrong_sum = false;
+    let again = rig.job(&file);
+    assert_eq!(
+        (again.id.as_str(), again.note.as_str()),
+        (job.id.as_str(), "")
+    );
+    rig.pass().await;
+    assert_eq!(rig.now(&job).state, State::Done);
+    assert!(rig.arrived().is_some());
+}
+
+#[tokio::test]
+async fn a_failed_file_is_told_put_back_and_tried_again_and_never_deleted() {
+    let rig = rig();
+    let bot = rig
+        .app
+        .db
+        .create_bot("Orbi", None, "none", None, None, true);
+    let file = rig.file("film.mp4", 100);
+    let content = fs::read(&file).unwrap();
+    lock(&rig.mac).faults.wrong_sum = true;
+    let _mac = connect(&rig.app, &rig.mac);
+    let job = create(
+        &rig.app,
+        &bot.id,
+        file.to_str().unwrap(),
+        "~/OrbitBot/Test/out.bin",
+    )
+    .unwrap();
+    fs::remove_file(&file).unwrap();
+    for _ in 0..TRIES {
+        rig.pass().await;
+    }
+    let failed = rig.now(&job);
+    assert_eq!(failed.state, State::Failed);
+    assert!(failed.retry_at > now(), "tried again, not forgotten");
+    assert_eq!(fs::read(&file).unwrap(), content, "back at its place");
+    let said = || -> Vec<String> {
+        rig.app
+            .db
+            .conn()
+            .prepare("SELECT text FROM messages WHERE bot_id = ?1 ORDER BY id")
+            .unwrap()
+            .query_map([&bot.id], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(said().len(), 1, "{:?}", said());
+    assert!(said()[0].contains("film.mp4") && said()[0].contains("nicht gelöscht"));
+    // The day is over and the Mac is fine again.
+    lock(&rig.mac).faults.wrong_sum = false;
+    rig.pass().await;
+    assert_eq!(rig.now(&job).state, State::Done);
+    assert_eq!(rig.arrived().unwrap(), content);
+    assert_eq!(said().len(), 2, "{:?}", said());
+    assert!(said()[1].contains("jetzt auf deinem Mac"));
+}
+
+#[test]
+fn every_computer_names_its_work_folder_and_tmp_its_own_way() {
+    let dir = crate::runner::test_dir().canonicalize().unwrap();
+    let docker =
+        crate::computer::Computer::parse("docker", String::new(), PathBuf::new(), 0).unwrap();
+    let app = crate::runner::test_app_on(dir.join("docker"), docker);
+    let bots = app.cfg.data_dir.join("bots").join(BOT);
+    for (seen, below) in [
+        ("/orbitbot/workspace/a/b.mp4", "workspace/a/b.mp4"),
+        ("/orbitbot/tmp/c.mp4", "tmp/c.mp4"),
+    ] {
+        assert_eq!(
+            locate(&app, BOT, seen).unwrap(),
+            (bots.clone(), below.into())
+        );
+    }
+    for refused in [
+        "/orbitbot/attachments/x",
+        "/orbitbot/MEMORY.md",
+        "/orbitbot/home/x",
+        "/orbitbot/workspace",
+        "/etc/hosts",
+    ] {
+        assert!(locate(&app, BOT, refused).is_err(), "{refused}");
+    }
+
+    let mut mac =
+        crate::computer::Computer::parse("local", String::new(), PathBuf::new(), 0).unwrap();
+    mac.kind = crate::computer::Kind::Mac;
+    mac.mac = crate::computer::MacRoots::open(
+        &dir.join("mac"),
+        &dir.join("programs"),
+        &dir.join("tmproot"),
+    )
+    .unwrap();
+    let app = crate::runner::test_app_on(dir.join("mac"), mac);
+    let own = app.bot_dir(BOT);
+    let workspace = own.join("workspace/v.mp4");
+    assert_eq!(
+        locate(&app, BOT, workspace.to_str().unwrap()).unwrap(),
+        (own.clone(), "workspace/v.mp4".into())
+    );
+    let tmp = app.pc.mac.tmp.join(BOT).join("t.mp4");
+    assert_eq!(
+        locate(&app, BOT, tmp.to_str().unwrap()).unwrap(),
+        (app.pc.mac.tmp.clone(), format!("{BOT}/t.mp4"))
+    );
+    let other = app.pc.mac.tmp.join("b2/t.mp4");
+    assert!(locate(&app, BOT, other.to_str().unwrap()).is_err());
+    assert!(locate(&app, BOT, own.join("attachments/x").to_str().unwrap()).is_err());
 }
 
 #[tokio::test]

@@ -363,6 +363,12 @@ fn finish(request: &Value, access: &Access, paused: &dyn Fn() -> bool) -> Result
         match super::link_new(&target.part, &name, |from, to| fs::hard_link(from, to)) {
             Ok(()) => {
                 let _ = fs::remove_file(&target.part);
+                // The name, too, on the disk: the server deletes its copy after this answer.
+                if let Some(folder) = name.parent() {
+                    File::open(folder)
+                        .and_then(|folder| folder.sync_all())
+                        .map_err(|error| error.to_string())?;
+                }
                 return done(&name);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}

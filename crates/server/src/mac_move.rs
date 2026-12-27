@@ -4,7 +4,9 @@
 //! The rules that keep the only copy safe:
 //! - When the job is made, the file gets a second name (a hard link) in `DATA_DIR/outgoing`, out
 //!   of the Orbi's reach. Removing or swapping the file in the work folder loses nothing.
-//! - That second name goes only when the file has another name or the Mac has confirmed it.
+//! - That second name goes only once the Mac has confirmed the file. A job that gave up keeps it:
+//!   the file may be a temporary one that is tidied later. It is put back where it was, the user is
+//!   told in the chat once, and the server tries again every day. Nothing is deleted by age.
 //! - A job is a small file beside it, so it survives a restart and waits for the Mac.
 
 use crate::attachments::open_plain;
@@ -30,6 +32,8 @@ pub const MAX_MOVE: u64 = 20_000_000_000;
 const CHUNK: usize = 4 * 1024 * 1024;
 /// Failed tries before a job gives up (the file stays).
 const TRIES: u32 = 3;
+/// A job that gave up is tried again after this, and one that still waits after it is told.
+const AGAIN: i64 = 24 * 60 * 60;
 /// Finished jobs are forgotten after this.
 const FORGET_AFTER: i64 = 30 * 24 * 60 * 60;
 
@@ -91,6 +95,10 @@ pub struct Job {
     /// Why it has not arrived, in words for the Orbi.
     pub note: String,
     failures: u32,
+    /// The arrival was told already (`delivered`): a job can be verified more than once.
+    told: bool,
+    /// The user was told in the chat that it has not arrived.
+    warned: bool,
     retry_at: i64,
     created: i64,
 }
@@ -224,15 +232,24 @@ pub fn create(app: &App, bot: &str, shown: &str, target: &str) -> Result<Job, Ap
     let (base, rel) = locate(app, bot, shown)?;
     let known = jobs(data);
     let same = |job: &&Job| job.bot == bot && job.base == base && job.rel == rel;
+    let revive = |job: &Job| -> Result<Job, ApiError> {
+        let mut job = job.clone();
+        if job.state == State::Failed {
+            job.state = State::Waiting;
+            (job.failures, job.retry_at, job.note) = (0, 0, String::new());
+            save(data, &job).map_err(failed)?;
+        }
+        Ok(job)
+    };
     let Ok((file, _, _)) = open_source(&base, &rel) else {
-        // Already gone because it has arrived?
-        if let Some(done) = known
-            .iter()
-            .rev()
-            .filter(same)
-            .find(|j| j.state == State::Done)
-        {
-            return Ok(done.clone());
+        // Already gone: it may have arrived, or the server still holds it.
+        for job in known.iter().rev().filter(same) {
+            if job.state == State::Done {
+                return Ok(job.clone());
+            }
+            if link_of(data, &job.id).is_file() {
+                return revive(job);
+            }
         }
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -250,13 +267,7 @@ pub fn create(app: &App, bot: &str, shown: &str, target: &str) -> Result<Job, Ap
         let of_this_file = fs::symlink_metadata(link_of(data, &job.id))
             .is_ok_and(|m| m.ino() == stamp.ino && m.dev() == stamp.dev);
         if of_this_file && job.target == target && job.state != State::Done {
-            let mut job = job.clone();
-            if job.state == State::Failed {
-                job.state = State::Waiting;
-                (job.failures, job.retry_at) = (0, 0);
-            }
-            save(data, &job).map_err(failed)?;
-            return Ok(job);
+            return revive(job);
         }
     }
     fs::create_dir_all(folder(data)).map_err(failed)?;
@@ -287,6 +298,8 @@ pub fn create(app: &App, bot: &str, shown: &str, target: &str) -> Result<Job, Ap
         path: None,
         note: String::new(),
         failures: 0,
+        told: false,
+        warned: false,
         retry_at: 0,
         created: now(),
     };
@@ -325,32 +338,46 @@ pub fn kick(app: &Arc<App>) {
 /// One pass over every job that is due.
 pub async fn run_due(app: &Arc<App>) {
     let data = app.cfg.data_dir.clone();
-    for job in jobs(&data) {
+    for mut job in jobs(&data) {
+        if job.state != State::Done {
+            let warned = job.warned;
+            warn_user(app, &mut job);
+            if job.warned != warned {
+                keep(&data, &job);
+            }
+        }
         if job.retry_at > now() {
             continue;
+        }
+        if job.state == State::Failed {
+            job.state = State::Waiting;
+            (job.failures, job.note) = (0, String::new());
         }
         match job.state {
             State::Waiting => {
                 let mut job = transfer(app, job).await;
+                warn_user(app, &mut job);
                 keep(&data, &job);
                 if job.state == State::Verified {
-                    delivered(&job);
+                    if !job.told {
+                        delivered(app, &job);
+                        job.told = true;
+                        keep(&data, &job);
+                    }
                     job = release(app, job).await;
                     keep(&data, &job);
                 }
             }
             State::Verified => {
-                let job = release(app, job).await;
+                let mut job = release(app, job).await;
+                warn_user(app, &mut job);
                 keep(&data, &job);
             }
-            State::Done | State::Failed => {
-                if now() - job.created > FORGET_AFTER {
-                    release_link(&data, &job.id);
-                    if !link_of(&data, &job.id).exists() {
-                        let _ = fs::remove_file(folder(&data).join(format!("{}.json", job.id)));
-                    }
-                }
+            // Its link went with the file; a failed one stays, it may hold the only copy.
+            State::Done if now() - job.created > FORGET_AFTER => {
+                let _ = fs::remove_file(folder(&data).join(format!("{}.json", job.id)));
             }
+            State::Done | State::Failed => {}
         }
     }
 }
@@ -362,26 +389,98 @@ fn keep(data: &Path, job: &Job) {
 }
 
 /// The one place where "the file is on the Mac now" happens: what a file card in the chat hangs on.
-fn delivered(job: &Job) {
+fn delivered(app: &App, job: &Job) {
+    // Who was told that it is missing hears that it arrived.
+    if job.warned {
+        let (name, path) = (name_of(job), job.path.clone().unwrap_or_default());
+        tell(
+            app,
+            &job.bot,
+            &app.tr(
+                &format!("„{name}“ ist jetzt auf deinem Mac: [{name}](datei:{path})"),
+                &format!("“{name}” is on your Mac now: [{name}](datei:{path})"),
+            )
+            .to_string(),
+        );
+    }
     info!(
         "mac_move",
         "Orbi {}: {} bytes are on the Mac", job.bot, job.size
     );
 }
 
-/// Drops the server's second name only while the file has another one. Else it is the only copy.
-fn release_link(data: &Path, id: &str) {
-    let link = link_of(data, id);
-    if fs::symlink_metadata(&link).is_ok_and(|m| m.nlink() > 1) {
-        let _ = fs::remove_file(link);
+fn give_up(mut job: Job, why: &str) -> Job {
+    job.state = State::Failed;
+    job.note = why.into();
+    job.retry_at = now() + AGAIN;
+    job
+}
+
+/// Given up, and no new try on its own: repeating would undo what the user did on the Mac.
+fn give_up_for_good(job: Job, why: &str) -> Job {
+    Job {
+        retry_at: i64::MAX,
+        ..give_up(job, why)
     }
 }
 
-fn give_up(data: &Path, mut job: Job, why: &str) -> Job {
-    job.state = State::Failed;
-    job.note = why.into();
-    release_link(data, &job.id);
-    job
+fn name_of(job: &Job) -> String {
+    Path::new(&job.rel)
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
+
+/// A message of the Orbi's chat from the server itself.
+fn tell(app: &App, bot: &str, text: &str) {
+    if app.db.bot(bot).is_none() {
+        return;
+    }
+    if let Some(message) = app
+        .db
+        .add_message(bot, "bot", text, None, true, None)
+        .report("tell about a file for the Mac")
+    {
+        app.push_message(&message);
+    }
+}
+
+/// Makes a file that has not arrived visible: once a message in the chat, and the file back at
+/// its place when the work folder lost it meanwhile. Nothing is replaced.
+fn warn_user(app: &App, job: &mut Job) {
+    let failed = job.state == State::Failed;
+    let waits_long = job.state == State::Waiting && now() - job.created >= AGAIN;
+    if job.warned || !(failed || waits_long) {
+        return;
+    }
+    let link = link_of(&app.cfg.data_dir, &job.id);
+    if failed
+        && link.is_file()
+        && let Ok((dir, name)) = at::parent(&job.base, &job.rel, true)
+        && at::open(&dir, &name, at::O_RDONLY | at::O_NONBLOCK, 0).is_err()
+    {
+        // `hard_link` fails on a name that is taken, also by a link.
+        let _ = fs::hard_link(&link, job.base.join(&job.rel));
+    }
+    let (name, why) = (name_of(job), job.note.clone());
+    let again = if job.retry_at == i64::MAX {
+        String::new()
+    } else {
+        app.tr(
+            " Ich versuche es von selbst wieder.",
+            " I will try again on my own.",
+        )
+        .to_string()
+    };
+    let text = format!(
+        "{} {why} {}{again}",
+        app.tr(
+            &format!("„{name}“ ist noch nicht auf deinem Mac."),
+            &format!("“{name}” is not on your Mac yet."),
+        ),
+        app.tr("Die Datei ist nicht gelöscht.", "The file is not deleted."),
+    );
+    tell(app, &job.bot, &text);
+    job.warned = true;
 }
 
 fn later(mut job: Job, seconds: i64, why: &str) -> Job {
@@ -390,22 +489,22 @@ fn later(mut job: Job, seconds: i64, why: &str) -> Job {
     job
 }
 
-fn count(data: &Path, mut job: Job, why: &str) -> Job {
+fn count(mut job: Job, why: &str) -> Job {
     job.failures += 1;
     job.sha1 = None;
     if job.failures >= TRIES {
-        return give_up(data, job, why);
+        return give_up(job, why);
     }
     later(job, 60, why)
 }
 
-fn mac_said(data: &Path, job: Job, error: mac::MacError) -> Job {
+fn mac_said(job: Job, error: mac::MacError) -> Job {
     match error {
         mac::MacError::NotConnected => later(job, 0, "Der Mac ist nicht verbunden."),
         mac::MacError::Timeout | mac::MacError::Io(_) => {
             later(job, 0, "Die Verbindung zum Mac ist abgebrochen.")
         }
-        mac::MacError::TooLarge => give_up(data, job, "Die Datei ist zu groß."),
+        mac::MacError::TooLarge => give_up(job, "Die Datei ist zu groß."),
         mac::MacError::Bridge(404, m) if m == "Unknown bridge request" => later(
             job,
             60 * 60,
@@ -413,8 +512,15 @@ fn mac_said(data: &Path, job: Job, error: mac::MacError) -> Job {
         ),
         mac::MacError::Bridge(507, _) => later(job, 10 * 60, "Der Mac ist fast voll."),
         mac::MacError::Bridge(403, m) if mac::is_pause(&m) => later(job, 0, &m),
-        mac::MacError::Bridge(403 | 404, m) => give_up(data, job, &m),
-        mac::MacError::Bridge(_, m) => count(data, job, &m),
+        // A place that stays closed. Any other 403 (a tunnel that is just being rebuilt) passes.
+        mac::MacError::Bridge(403, m)
+            if m.starts_with("OrbitBot's own folder") || m.starts_with("Was dort liegt") =>
+        {
+            give_up(job, &m)
+        }
+        mac::MacError::Bridge(403, m) => later(job, 60, &m),
+        mac::MacError::Bridge(404, m) => give_up(job, &m),
+        mac::MacError::Bridge(_, m) => count(job, &m),
     }
 }
 
@@ -469,7 +575,7 @@ async fn transfer(app: &Arc<App>, mut job: Job) -> Job {
     let data = app.cfg.data_dir.clone();
     let link = link_of(&data, &job.id);
     let Ok(stamp) = open_plain(&link).and_then(|file| Stamp::of(&file)) else {
-        return give_up(&data, job, "Die Datei ist nicht mehr da.");
+        return give_up(job, "Die Datei ist nicht mehr da.");
     };
     let dir = &app.cfg.mac_socket_dir;
     let socket = match &job.mac {
@@ -486,10 +592,10 @@ async fn transfer(app: &Arc<App>, mut job: Job) -> Job {
                 (job.stamp, job.sha1, job.size) = (Some(stamp), Some(sum), stamp.size);
             }
             Some(Ok(_)) => return later(job, 30, "Die Datei wird noch geschrieben."),
-            _ => return count(&data, job, "Die Datei lässt sich nicht lesen."),
+            _ => return count(job, "Die Datei lässt sich nicht lesen."),
         }
         if job.size > MAX_MOVE {
-            return give_up(&data, job, "Die Datei ist größer als 20 GB.");
+            return give_up(job, "Die Datei ist größer als 20 GB.");
         }
         keep(&data, &job);
     }
@@ -505,7 +611,7 @@ async fn transfer(app: &Arc<App>, mut job: Job) -> Job {
         None => crate::refuse_unread_brain_write(app, note),
     };
     if let Err(error) = guarded {
-        return give_up(&data, job, &error.error);
+        return give_up(job, &error.error);
     }
     let size = job.size;
     let sum = job.sha1.clone().unwrap_or_default();
@@ -518,7 +624,7 @@ async fn transfer(app: &Arc<App>, mut job: Job) -> Job {
     }
     let answer = match send(app, &socket, &begin, patience(size)).await {
         Ok(answer) => answer,
-        Err(error) => return mac_said(&data, job, error),
+        Err(error) => return mac_said(job, error),
     };
     job.mac = Some(socket.clone());
     keep(&data, &job);
@@ -526,7 +632,7 @@ async fn transfer(app: &Arc<App>, mut job: Job) -> Job {
         return verified(job, &answer);
     }
     let Ok(file) = open_plain(&link).map(Arc::new) else {
-        return count(&data, job, "Die Datei lässt sich nicht lesen.");
+        return count(job, "Die Datei lässt sich nicht lesen.");
     };
     let mut offset = answer["offset"].as_u64().unwrap_or(0);
     let path = crate::text::percent_encode(&job.target);
@@ -567,10 +673,10 @@ async fn transfer(app: &Arc<App>, mut job: Job) -> Job {
                 stuck = if there > offset { 0 } else { stuck + 1 };
                 offset = there;
                 if stuck > 2 {
-                    return count(&data, job, "Die Übertragung kommt nicht voran.");
+                    return count(job, "Die Übertragung kommt nicht voran.");
                 }
             }
-            Err(error) => return mac_said(&data, job, error),
+            Err(error) => return mac_said(job, error),
         }
     }
     if open_plain(&link).and_then(|file| Stamp::of(&file)).ok() != job.stamp {
@@ -586,8 +692,8 @@ async fn transfer(app: &Arc<App>, mut job: Job) -> Job {
     });
     match send(app, &socket, &finish, patience(size)).await {
         Ok(answer) if answer["done"] == true => verified(job, &answer),
-        Ok(_) => count(&data, job, "Der Mac hat die Datei nicht bestätigt."),
-        Err(error) => mac_said(&data, job, error),
+        Ok(_) => count(job, "Der Mac hat die Datei nicht bestätigt."),
+        Err(error) => mac_said(job, error),
     }
 }
 
@@ -616,8 +722,7 @@ async fn release(app: &Arc<App>, mut job: Job) -> Job {
     match send(app, &socket, &check, patience(job.size)).await {
         Ok(answer) if answer["done"] == true => {}
         Ok(_) => {
-            return give_up(
-                &data,
+            return give_up_for_good(
                 job,
                 "Die Kopie auf dem Mac liegt nicht mehr an ihrem Ort; die Datei bleibt beim Orbi.",
             );
