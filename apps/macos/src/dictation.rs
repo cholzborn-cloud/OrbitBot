@@ -298,7 +298,7 @@ fn join(parts: &[Part]) -> String {
         .join(" ")
 }
 
-/// Whether at least half of `old` is said again in `new`.
+/// Whether more than two thirds of `old` are said again in `new`.
 fn repeats(old: &[Part], new: &[String]) -> bool {
     let old = words(&join(old));
     let mut left = new.to_vec();
@@ -309,7 +309,14 @@ fn repeats(old: &[Part], new: &[String]) -> bool {
             at.map(|at| left.swap_remove(at)).is_some()
         })
         .count();
-    found * 2 >= old.len()
+    found * 3 > old.len() * 2
+}
+
+/// Whether every part has a time and each begins after the one before. If not, the times start over with
+/// every sentence and tell nothing.
+fn timed(parts: &[Part]) -> bool {
+    parts.iter().all(|part| part.start.is_some())
+        && parts.windows(2).all(|pair| pair[0].start < pair[1].start)
 }
 
 /// Adds what macOS heard. It may give only the new sentence, or everything again from an earlier point, then
@@ -322,7 +329,7 @@ fn fold(parts: &mut Vec<Part>, new: Part) {
         return;
     }
     if let Some(start) = new.start
-        && parts.iter().all(|part| part.start.is_some())
+        && timed(parts)
     {
         let from = parts
             .iter()
@@ -831,6 +838,16 @@ mod tests {
         assert_eq!(
             said(&[(one, "Hallo Bea."), (one, "Bis morgen.")]),
             "Hallo Bea. Bis morgen."
+        );
+        // Times that start over: the last sentence again takes nothing away.
+        assert_eq!(
+            said(&[(one, "Ich komme."), (one, "Bis dann."), (one, "Bis dann.")]),
+            "Ich komme. Bis dann."
+        );
+        // Two short sentences with one word in common.
+        assert_eq!(
+            said(&[(one, "Hallo Bea."), (one, "Ja, Bea.")]),
+            "Hallo Bea. Ja, Bea."
         );
         // The last one again, or nothing at all.
         assert_eq!(said(&[(None, "A."), (None, "B."), (None, "B.")]), "A. B.");
