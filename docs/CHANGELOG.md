@@ -1,8 +1,52 @@
 # Changelog
 
-## [0.5.14] - 2026-12-27
+## [0.5.15] - 2026-12-27
 
 The first public version. What OrbitBot is and what came before is in the sections below.
+
+### Asks less, and what that means
+
+- *Auto* no longer asks for everyday work, also not for reading private data, changing your files or steering apps. A card
+  stays for money, deleting for good, publishing, login details that leave the computer, a saved login on another site and
+  your *Always ask* rules. Deleting or publishing that you asked for yourself needs no card. A second AI still looks at a few steps, such as messages to others and ways out of the Mac's lock
+- A saved login on its own site is filled without a card in *Auto* and *Allow everything*
+- The vault can keep the security code of a card, encrypted, if you enter it. Every purchase still needs your approval, or a
+  routine with a limit you approved (no shop is enabled for that yet)
+
+### Added
+
+- Ask any Orbi about something another one did: it searches orders, results, chats and files and shows the picture. Runs
+  that a mail, a webhook or a check script started cannot read other chats
+- Mac: **Settings → Plugins → Mac** connects Calendar, Mail, Notes and other apps, each with one click and the question of macOS
+- Mac: dictation can run on the Mac, with Apple's on-device recognition, instead of the server. New and not yet tried with
+  real speech
+- Sidebar categories for your Orbis: right-click an Orbi, then move or fold the categories
+- When a usage limit is full, one tap on **Continue** goes on with another signed-in program (direct chats). Usage shows
+  what is left where a program reports it; Cursor and Antigravity report nothing
+- A new window *This is you* for the summary of all Orbis, and a new memory window for each Orbi
+
+### Changed
+
+- With **Proactive** on, the main Orbi looks more often (up to ten times a day) and tells you about an appointment that
+  stands on a calendar card in its chat, about half an hour before. Orbis are told to set a reminder when you name an appointment in a chat. Night quiet stays. Proactive now
+  also switches the nightly memory tidying
+- Orbis use your connected plugins before the browser or the Mac
+- Approval cards say in one sentence what would happen, where OrbitBot can read the step; the command is under Details.
+  *Always ask* rules now hold whatever the reason for the card; a step hidden in a script file is not recognised
+- Settings are shorter: Appearance is part of General, one switch for all notifications, the approval modes are a dropdown
+  and a change of the default moves every Orbi you did not set by hand
+- Plugins are there at once, all of them, sorted into categories. Programs and signing in look new
+- Mac: the menu bar shows your main Orbi, open approvals and the recent Orbis. **Pause Mac access** is now the switch
+  **Orbis may use this Mac** under **Settings → General**; the Mac log is no longer in the menu
+- Mac: the app looks for updates every two hours and when you open it. The update is a small pill at the blue button that
+  says when Orbis are still working
+- *What is new* shows one news per page. Lists and menus have more room
+
+### Fixed
+
+- A second right-click closes every context menu
+- Mac: a permission for Automation is shown as allowed
+- Saved card details are filled more reliably when a field appears late or reformats the date (checked on test forms)
 
 ### Changed
 

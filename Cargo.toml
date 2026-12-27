@@ -3,7 +3,7 @@ members = ["crates/approvals", "crates/server"]
 resolver = "3"
 
 [workspace.package]
-version = "0.5.14"
+version = "0.5.15"
 edition = "2024"
 rust-version = "1.90"
 license = "Apache-2.0"

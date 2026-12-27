@@ -585,7 +585,7 @@ delegation and one for every write.
 `{"path":null}` when the user cancels (any other failure is `502`). It saves nothing: the app then sends `PUT /api/settings {"brain":path}`.
 `503 brain_offline` without a connected Mac. Only one dialog is open at a time: a second call while one is open is `409 brain_pick_open`.
 
-The settings show the connected folder read-only (Einstellungen → Wissen → Brain → `Notizen ansehen`). Both
+The settings show the connected folder read-only (Einstellungen → Wissen → Second Brain → `Notizen ansehen`). Both
 user routes run the same scripts on the Mac as the Orbi routes; the text is the user's own and is not masked. Without a
 folder they answer `409 brain_memory_mode`, without a Mac `503 brain_offline`; the other errors are those of
 `/api/orbi/brain/read`. Orbis never reach them through `botctl app`; they use `botctl brain`.
@@ -966,7 +966,7 @@ are appended to every Orbi's system prompt as the last section, so on a contradi
 user's words win. Changing them sends an `instructions` event.
 
 - **Settings**: `{name,occupation,language,replyLength,theme,accent,reduceMotion,sound,
-  defaultHarness,approvalMode,notifications,pins,archived,orbiCategories,sidebar,brain,memoryCare,dictationOn,setupDone}`. `dictationOn` (`server`, `mac` or `null`: not chosen yet) says where the chat recognises dictation; with `mac` a recording is never sent to the server. `memoryCare` (default `true`) is the nightly upkeep of `MEMORY.md` and `USER.md` (ADR 41). `approvalMode` (`ask`, `auto` or `all`, default `auto`) is what a new Orbi copies; changing it moves every Orbi whose `approvalModeOwn` is `false` (each is pushed again). `language` is `de` or `en` (the app language: Orbis reply in the language of the user's latest message and fall back to it only when that is unclear); `replyLength` is `short`,
+  defaultHarness,approvalMode,notifications,pins,archived,orbiCategories,sidebar,brain,dictationOn,setupDone}`. `dictationOn` (`server`, `mac` or `null`: not chosen yet) says where the chat recognises dictation; with `mac` a recording is never sent to the server. The nightly upkeep of `MEMORY.md` and `USER.md` (ADR 41) follows the check-in switch. `approvalMode` (`ask`, `auto` or `all`, default `auto`) is what a new Orbi copies; changing it moves every Orbi whose `approvalModeOwn` is `false` (each is pushed again). `language` is `de` or `en` (the app language: Orbis reply in the language of the user's latest message and fall back to it only when that is unclear); `replyLength` is `short`,
   `medium` or `long`; `theme` is `system`, `dark` or `light`; `accent` is `#rrggbb`;
   `reduceMotion` is `system`, `on` or `off`. `defaultHarness` is the program new Orbis start
   with (`claude`, `codex`, `cursor`, `antigravity`) or `null` for the server default;

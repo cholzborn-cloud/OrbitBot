@@ -32,6 +32,11 @@ These parts work against test fixtures. A check with real accounts is missing or
   [41](adr/0041-memory-upkeep.md)).
 - [ ] Parcel tracking with a real DHL key, 1Password on the server, flight status.
 - [ ] Attachments on a computer reached over SSH.
+- [ ] Dictation on the Mac with real speech and the permission window of macOS.
+- [ ] Connecting Mac apps with the real questions of macOS, in the signed app.
+- [ ] Usage limits and **Continue** with real accounts.
+- [ ] The full plugin catalogue with a real Composio account.
+- [ ] Filling saved logins and cards on real websites.
 - [ ] A server with an ARM processor, apart from the private VM on the Mac.
 - [ ] Long work that runs into a provider's usage limit, and work that waits for the Mac.
 

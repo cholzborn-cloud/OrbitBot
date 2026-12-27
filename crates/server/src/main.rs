@@ -7410,7 +7410,7 @@ async fn need_mac(app: &App, me: &str) -> Res<()> {
             }
             // Only the user ends that, so there is nothing to wait for here.
             mac::Presence::Paused => {
-                let text = "Der Mac-Zugriff ist pausiert. Nur der Nutzer schaltet ihn in den Einstellungen unter „Mac und Diktieren“ wieder ein.";
+                let text = "Der Mac-Zugriff ist pausiert. Nur der Nutzer schaltet ihn in den Einstellungen unter „Allgemein“ wieder ein.";
                 let paused = mac::MacError::Bridge(403, text.into());
                 return Err(mac_failed(app, me, paused, false));
             }
