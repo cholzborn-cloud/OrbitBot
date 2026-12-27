@@ -233,6 +233,19 @@ The usual values of an installation: `<orbitbot-port>` is `7420`, `<data-dir>` i
    Log lines read `LEVEL subsystem: text` (`INFO`, `WARN`, `ERROR`); filter with
    `journalctl -u orbitbotd.service | grep -E 'WARN|ERROR'`.
 
+8. **Optional: close your provider's internal addresses.** The containers of the Orbis use the network like the
+   server does, so they reach other machines in its private network and, at most cloud providers, the metadata
+   service at `169.254.169.254`, which may hand out setup data or keys of the server. `ufw` does not filter
+   containers. OrbitBot does not change this by itself, because some providers answer name lookups at the same
+   address (Google Cloud does). Where yours does not, close it and try whether an Orbi still opens a website:
+
+   ```sh
+   sudo iptables -I DOCKER-USER -d 169.254.169.254 -j REJECT
+   ```
+
+   The rule is gone after a restart unless you save it, for example with `iptables-persistent`. For a private network
+   add a line with its range, and leave out what the Orbis should reach.
+
 ## Use SSH as the computer
 
 A second Linux account on the same VPS is enough to test SSH; a second VPS works the
