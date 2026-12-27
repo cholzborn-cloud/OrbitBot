@@ -192,7 +192,14 @@ impl Db {
                      r.outside = 1 OR r.\"trigger\" IS NOT NULL OR r.check_script IS NOT NULL
                      OR EXISTS (SELECT 1 FROM routine_runs w WHERE w.routine_id = r.id
                                   AND w.trigger = 'webhook'
-                                  AND w.message_id IN (m.id, json_extract(m.card, '$.groupMessageId')))))",
+                                  AND w.message_id IN (m.id, json_extract(m.card, '$.groupMessageId')))))
+                 -- A step of a routine's chain carries what the run before it read.
+                 OR EXISTS (SELECT 1 FROM turns JOIN messages m ON m.id = turns.id
+                   JOIN delegations d ON d.id = m.delegation_id OR d.message_id = m.id OR d.reply_message_id = m.id
+                   JOIN routine_runs rr ON d.idempotency_key LIKE 'chain:' || rr.id || ':%'
+                   JOIN routines r ON r.id = rr.routine_id
+                   WHERE m.role NOT IN ('user', 'bot') AND (rr.trigger = 'webhook' OR r.outside = 1
+                     OR r.\"trigger\" IS NOT NULL OR r.check_script IS NOT NULL))",
             )
             .and_then(|mut s| s.query_row([id], |r| r.get(0)))
             .unwrap_or(true)

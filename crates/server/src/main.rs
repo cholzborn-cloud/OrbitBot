@@ -9441,6 +9441,21 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tried("peer", handed).await, [Some("outside_run"); 3]);
+        // The next step of such a routine's chain.
+        app.db
+            .conn()
+            .execute(
+                "INSERT INTO delegations (id, from_bot, to_bot, brief, idempotency_key, created_at)
+                 SELECT 8, 'a', 'b', 'x', 'chain:' || id || ':1', 0 FROM routine_runs WHERE routine_id = 'hook'",
+                [],
+            )
+            .unwrap();
+        let step = turn("peer", "", None);
+        app.db
+            .conn()
+            .execute("UPDATE delegations SET message_id = ? WHERE id = 8", [step])
+            .unwrap();
+        assert_eq!(tried("peer", step).await, [Some("outside_run"); 3]);
         // A routine such a run sets up counts as one as well.
         app.test_set_run(&orbi.id, "routine", start);
         let made = super::add_routine(
