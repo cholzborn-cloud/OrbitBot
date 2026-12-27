@@ -305,8 +305,10 @@
 }
 .chat-card:after { content: ""; position: absolute; inset: 0; border: 1px solid var(--blase-linie); border-top-color: var(--blase-linie-oben); border-bottom-color: var(--blase-linie-unten); border-radius: inherit; pointer-events: none; }
 /* Every other card in the chat (approvals, questions, weather, places, products): the bubble's corner and line, their build stays. Deliberately weak selectors, so that the rules for the cards of one answer keep their tight corners. */
-:where(#chatColumn) :is(.approval-card, .approval-card.batch-card, .blk-card, .prod-strip .blk-prod__open, .prod-strip > .blk-all) { border-radius: var(--radius-blase); outline: 1px solid var(--blase-linie-oben); outline-offset: -1px; }
-#chatColumn :is(.prod-strip .blk-prod__open, .prod-strip > .blk-all, .approval-card):focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 2px; }
+:where(#chatColumn) :is(.approval-card, .approval-card.batch-card, .blk-card, .prod-strip .blk-prod__open, .prod-strip > .blk-all) { border-radius: var(--radius-blase); }
+/* Their own hairline gets the bubble's colours; "show all" at the end of a product row has none of its own. */
+:where(#chatColumn) :is(.approval-card, .blk-card, .prod-strip .blk-prod__open)::after { border-color: var(--blase-linie); border-top-color: var(--blase-linie-oben); border-bottom-color: var(--blase-linie-unten); }
+:where(#chatColumn) .prod-strip > .blk-all:not(:focus-visible) { outline: 1px solid var(--blase-linie-oben); outline-offset: -1px; }
 /* A card with one thing to do (sign in, open, connect, an error, a file): tile, title, one grey line, one quiet pill. */
 .chat-card:is(.narrow, .row, .status, .hint) { max-width: min(100%, var(--karte-breite)); }
 .chat-card.row { flex-direction: row; align-items: center; gap: var(--karte-gap); }
