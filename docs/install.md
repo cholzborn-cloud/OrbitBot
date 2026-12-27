@@ -12,7 +12,8 @@ AI programs real access to a computer.
   target x86-64 and arm64. Without a server, OrbitBot runs on a Mac with Apple silicon, directly on it or in a
   private Ubuntu VM: see [With the macOS app](#with-the-macos-app).
 - The server should have 20 GB of free disk space (the installer stops below 10 GB) and 4 GB of memory or more: each Orbi may use
-  up to 2 GB, and two work at the same time. The browser of an Orbi takes about 1 GB of that and is closed when the
+  up to 2 GB, and two work at the same time unless you choose another number under **Settings → General → Working at
+  once**. The browser of an Orbi takes about 1 GB of that and is closed when the
   Orbi has rested for two hours. Port 7420 must be free.
 - At least one supported program account: Claude Code, Codex, Cursor or Antigravity. You sign in from
   the UI after the install.
@@ -103,8 +104,8 @@ choose **Try again**, it starts over and your data is kept.
 Sign in to your AI program during setup. While the app is connected, Orbis can run commands
 and use files on this Mac, as you: an Orbi with this access can in the worst case take over your server, because the key
 to it is on this Mac ([Security](legal.md#security-read-this-first)). To let them also see the screen and click, grant Screen Recording
-and Accessibility when prompted. Single apps such as Calendar, Mail or Notes you can connect under
-**Settings → Plugins → Mac**. **Settings → General → Orbis may use this Mac** pauses all access. Pausing also stops the
+and Accessibility when prompted. Eight apps by Apple, such as Calendar, Mail or Notes, you can connect under
+**Settings → Plugins → Mac**; for any other app macOS asks when an Orbi first uses it. **Settings → General → Orbis may use this Mac** pauses all access. Pausing also stops the
 command, file transfer or screen action that is running; quitting OrbitBot does the same. A program that an already finished command
 left in the background keeps running. The first time an Orbi reaches into an app such as Notes, Reminders or Calendar,
 macOS asks whether OrbitBot may. If the connection fails, choose **Try again** or
