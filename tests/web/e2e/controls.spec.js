@@ -153,12 +153,13 @@ test('the language menu filters both names, restores focus and changes the langu
     const search = menu.getByRole('searchbox');
     await expect(search).toBeFocused();
     await expect(menu.getByRole('option')).toHaveText(['System befolgen', 'Deutsch', 'Englisch']);
-    const system = menu.getByRole('option', { name: 'System befolgen' });
-    const divider = () => system.evaluate(row => getComputedStyle(row, '::after').height);
-    expect(await divider()).toBe('1px');
+    // Menus have no dividing lines, neither on the whole list nor on a filtered one.
+    const lines = () => menu.getByRole('option').evaluateAll(rows => rows.filter(row => getComputedStyle(row, '::after').height === '1px'
+      || getComputedStyle(row).borderTopWidth !== '0px' || getComputedStyle(row).borderBottomWidth !== '0px').length);
+    expect(await lines()).toBe(0);
     await search.fill('sys');
     await expect(menu.getByRole('option')).toHaveCount(1);
-    expect(await divider()).not.toBe('1px');
+    expect(await lines()).toBe(0);
     await search.fill('xyz');
     await expect(menu.getByRole('status')).toHaveText('Keine Treffer');
     await menu.getByRole('button', { name: 'Suche leeren' }).click();

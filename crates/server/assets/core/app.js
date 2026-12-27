@@ -511,7 +511,8 @@ export function applyAppSettings(value) {
     languageFilled = true;
     api('settings', 'PUT', { language: lang }, true).then(applyAppSettings).catch(() => { languageFilled = false; });
   }
-  store.set({ appSettings: value, pins: Array.isArray(value.pins) ? value.pins : null, archived: archiveOf(value), categories: Array.isArray(value.orbiCategories) ? value.orbiCategories : [] });
+  serverSide = { categories: Array.isArray(value.orbiCategories) ? value.orbiCategories : [], pins: Array.isArray(value.pins) ? value.pins : null };
+  store.set({ appSettings: value, archived: archiveOf(value), ...shownSide() });
   applySettings({ theme: value.theme || 'dark', reduceMotion: motionValue(value.reduceMotion), accent: DEFAULT_ACCENT });
   const sidebar = value.sidebar;
   if (!sidebar) return;
@@ -532,6 +533,41 @@ export async function saveSettings(patch, quiet = false) {
     : await send(patch);
   applyAppSettings(saved);
   return saved;
+}
+
+/* The sidebar categories, and the pins that move with them. A change is a function over `{categories, pins}` that may run
+   more than once (it names ids and values, never "flip" or "one up"). Shown is the server's state with the changes still on
+   their way on top; they are sent one after another, each with the list it was made on (`orbiCategoriesBase`), so no
+   other window or device is overwritten: the server answers 409 and the change is made again on the new list. */
+let serverSide = { categories: [], pins: null };
+const pending = [];
+const shownSide = () => pending.reduce((state, change) => change(state), serverSide);
+
+async function sendSidebar(change) {
+  for (let tries = 1; ; tries += 1) {
+    const next = change(serverSide);
+    if (JSON.stringify(next) === JSON.stringify(serverSide)) return;
+    const body = { orbiCategories: next.categories, orbiCategoriesBase: serverSide.categories };
+    if (next.pins !== serverSide.pins) body.pins = next.pins;
+    try { applyAppSettings(await api('settings', 'PUT', body, true)); return; }
+    catch (error) {
+      if (error.code !== 'categories_changed' || tries === 3) throw error;
+      applyAppSettings(await api('settings', 'GET', undefined, true));
+    }
+  }
+}
+
+/** Shows the change at once and saves it after the ones before it; a refused one is taken back and said. */
+export async function changeSidebar(change) {
+  pending.push(change);
+  store.set(shownSide());
+  if (pending.length > 1) return; // the running send goes on with it
+  while (pending.length) {
+    try { await sendSidebar(pending[0]); }
+    catch (error) { toast(germanError(error), true); }
+    pending.shift();
+    store.set(shownSide());
+  }
 }
 
 let navTimer = 0;

@@ -25,7 +25,8 @@ async function start(page, update, { theme = 'light', mini = false, install = ''
       if (command === 'app_status') return { openAtLogin: false, backgroundWork: true, server: 'root@example', ...(window.update && { updates: { version: '0.5.13', auto: window.auto } }) };
       if (command.startsWith('app_update') && !window.update) throw new Error(`Command ${command} not found`);
       if (command === 'app_update_status') return window.update;
-      if (command === 'app_update_check') { await new Promise(done => { setTimeout(done, 300); }); return window.update; }
+      // Like the app, a check stays open while it downloads (`window.hold`, ended with `window.finish()`).
+      if (command === 'app_update_check') { await new Promise(done => { if (window.hold) window.finish = done; else setTimeout(done, 300); }); return window.update; }
       if (command === 'app_update_auto') { window.auto = args.enabled; return { enabled: args.enabled }; }
       if (command === 'app_update_install' && error) throw error;
       return null;
@@ -154,4 +155,44 @@ test('"Nach Updates suchen" in the menu of the app always gets an answer', async
   await expect(answer).toBeHidden();
   await page.evaluate(status => { window.update = status; dispatchEvent(new CustomEvent('orbit:check-updates')); }, ready);
   await expect(page.getByRole('alertdialog', { name: 'Update bereit' })).toBeVisible();
+});
+
+const broken = { state: 'error', version: '0.5.99', error: 'Das Laden ist abgebrochen.' };
+
+test('a download that fails after the pill was closed keeps the button, and "Erneut" shows the new one', async ({ page }) => {
+  await start(page, { state: 'downloading', version: '0.5.99', percent: 45 });
+  const button = page.locator('#sbUpdate');
+  await button.click();
+  await page.locator('.update-pill .up-x').click();
+  await expect(page.locator('.update-pill')).toBeHidden();
+  await page.evaluate(status => { window.update = status; }, broken);
+  await expect(button).toHaveClass(/failed/);
+  await expect(button).toHaveAccessibleName('Update gescheitert');
+  await button.click();
+  const failed = page.getByRole('alertdialog', { name: 'Das Update hat nicht geklappt' });
+  await expect(failed).toContainText('Das Laden ist abgebrochen.');
+  await page.evaluate(() => { window.hold = true; });
+  await failed.getByRole('button', { name: 'Erneut' }).click();
+  await expect(page.getByRole('alertdialog', { name: 'Suche …' })).toBeVisible();
+  await page.evaluate(() => { window.update = { state: 'downloading', version: '0.5.99', percent: 10 }; });
+  await expect(page.getByRole('alertdialog', { name: 'Neue Version wird geladen' })).toContainText('10 %');
+  await page.evaluate(status => { window.update = status; window.finish(); }, ready);
+  await expect(page.getByRole('alertdialog', { name: 'Update bereit' })).toContainText('Startet kurz neu');
+  expect(await calls(page)).not.toContain('app_update_install');
+});
+
+test('working Orbis are named before the restart, and "Trotzdem" restarts', async ({ page }) => {
+  await start(page, ready);
+  await page.evaluate(async () => {
+    const { store } = await import('/core/app.js');
+    store.set({ bots: store.get().bots.map(bot => ({ ...bot, working: true })) });
+  });
+  await page.locator('#sbUpdate').click();
+  const dialog = page.locator('.update-pill');
+  await dialog.getByRole('button', { name: 'Aktualisieren' }).dblclick();
+  await expect(dialog).toContainText(/(arbeitet|arbeiten) noch/);
+  await expect(dialog.getByRole('button', { name: 'Schließen' })).toBeFocused();
+  expect(await calls(page)).not.toContain('app_update_install');
+  await dialog.getByRole('button', { name: 'Trotzdem' }).click();
+  await expect.poll(() => calls(page)).toContain('app_update_install');
 });

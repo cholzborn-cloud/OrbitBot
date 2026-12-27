@@ -101,6 +101,95 @@ test('the narrow sidebar shows the headings short and inside its edges', async (
   expect(fits).toBe(true);
 });
 
+/** Every save from the page goes through `gate` first. */
+const onSave = (page, gate) => page.route('**/api/settings', async route => {
+  if (route.request().method() === 'PUT') await gate(route); else await route.fallback();
+});
+
+test('a change from another device in between is kept: the save is made again on the new list', async ({ page }) => {
+  await start(page, two());
+  let once = true;
+  await onSave(page, async route => {
+    if (once) {
+      once = false;
+      await page.request.put('/api/settings', { data: { orbiCategories: [two()[0], { ...two()[1], name: 'Uni' }] } });
+    }
+    await route.fallback();
+  });
+  await header(page, 'Arbeit').click();
+  await expect.poll(async () => (await stored(page)).map(category => [category.name, category.collapsed])).toEqual([['Arbeit', true], ['Uni', false]]);
+  await expect(page.locator('#sbList button.sb-cat .sb-cat-name')).toHaveText(['Arbeit', 'Uni']);
+});
+
+test('quick clicks are saved one after another, and another settings change does not undo them', async ({ page }) => {
+  await start(page, two());
+  let release, sent = 0;
+  const held = new Promise(resolve => { release = resolve; });
+  await onSave(page, async route => { sent += 1; await held; await route.fallback(); });
+  await header(page, 'Arbeit').click();
+  await header(page, 'Schule').click();
+  await header(page, 'Arbeit').click();
+  await header(page, 'Arbeit').click();
+  await page.request.put('/api/settings', { data: { theme: 'dark' } }); // its event carries the old list
+  await expect(page.locator('html')).toHaveClass(/dark/);
+  await expect(header(page, 'Arbeit')).toHaveAttribute('aria-expanded', 'false');
+  await expect(header(page, 'Schule')).toHaveAttribute('aria-expanded', 'false');
+  expect(sent).toBe(1);
+  release();
+  await expect.poll(async () => (await stored(page)).map(category => category.collapsed)).toEqual([true, true]);
+  await page.request.put('/api/settings', { data: { theme: 'light' } });
+});
+
+test('a refused new category leaves nothing behind, and its Orbi stays where it was', async ({ page }) => {
+  await start(page, []);
+  await onSave(page, route => route.fulfill({ status: 400, json: { error: 'orbiCategories must be a list', code: 'bad_request' } }));
+  await rowMenu(page, 'Taro');
+  await item(page, 'Neue Kategorie …').click();
+  await page.getByRole('dialog', { name: 'Neue Kategorie' }).getByRole('textbox').fill('Privat');
+  await page.getByRole('button', { name: 'Anlegen' }).click();
+  await expect(page.locator('#toast')).toBeVisible();
+  await expect(page.locator('#sbList button.sb-cat')).toHaveCount(0);
+  await expect(row(page, 'Taro')).toBeVisible();
+  expect(await stored(page)).toEqual([]);
+});
+
+test('a heading keeps the keyboard focus while it moves up and down', async ({ page }) => {
+  await start(page, two());
+  await header(page, 'Schule').focus();
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect.poll(() => names(page)).toEqual(['Schule', 'Arbeit']);
+  await expect(header(page, 'Schule')).toBeFocused();
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect.poll(() => names(page)).toEqual(['Arbeit', 'Schule']);
+  await expect(header(page, 'Schule')).toBeFocused();
+});
+
+test('Escape ends a drag, and letting go afterwards opens nothing', async ({ page }) => {
+  await start(page, two());
+  const current = () => page.locator('#sbList .sb-row[aria-current]').getAttribute('aria-label');
+  await row(page, 'Orbi').click();
+  const before = await current();
+  const box = await row(page, 'Taro').boundingBox();
+  await page.mouse.move(box.x + 60, box.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 60, box.y + 30, { steps: 4 });
+  await expect(page.locator('.sb-ghost')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.sb-ghost')).toHaveCount(0);
+  await page.waitForTimeout(150);
+  await page.mouse.move(box.x + 60, box.y + 12);
+  await page.mouse.up();
+  await page.waitForTimeout(150);
+  expect(await current()).toBe(before);
+  await row(page, 'Taro').click(); // the next real click counts
+  await expect(row(page, 'Taro')).toHaveAttribute('aria-current', 'true');
+});
+
+test('the short heading keeps an emoji and a flag whole', async ({ page }) => {
+  await start(page, [{ id: 'a', name: '👨‍👩‍👧 Familie', botIds: [] }, { id: 'b', name: '🇩🇪 Deutsch', botIds: [] }], { mini: true });
+  await expect(page.locator('#sbList button.sb-cat .sb-cat-short')).toHaveText(['👨‍👩‍👧', '🇩🇪']);
+});
+
 test('a second right click closes a context menu, wherever it lands, and free header room opens none', async ({ page }) => {
   await start(page, []);
   const menu = page.locator('.popover');

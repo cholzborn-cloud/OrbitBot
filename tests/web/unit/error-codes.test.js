@@ -34,6 +34,11 @@ describe('germanError maps every server error code', () => {
     });
   }
 
+  it('"busy" from a program says nothing about an Orbi', () => {
+    expect(germanError('Resource busy (os error 16)', FALLBACK)).toBe('Gerade ist noch etwas anderes im Gange. Versuch es gleich noch einmal.');
+    expect(germanError('Orbi is working', FALLBACK)).toMatch(/weil der Orbi noch arbeitet/);
+  });
+
   it('an unknown code still falls back to the text rules', () => {
     expect(germanError({ message: 'Name is required', code: 'something_new' }, FALLBACK)).toBe('Bitte gib einen Namen ein.');
     expect(germanError({ message: 'garbled', code: 'something_new' }, FALLBACK)).toBe(FALLBACK);

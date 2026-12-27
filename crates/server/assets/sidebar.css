@@ -121,6 +121,9 @@ body.sb-dragging, body.sb-dragging * { cursor: grabbing !important; }
 .side .sb-update.ready { background: var(--accent-app); color: var(--white); transition: filter var(--orbit-dur) var(--orbit-ease), scale var(--orbit-dur) var(--orbit-ease-out); animation: sb-content-in var(--orbit-dur) var(--orbit-ease) both; }
 @media (hover: hover) { .side .sb-update.ready:hover { filter: brightness(1.08); } }
 .side .sb-update.ready:active { scale: .95; }
+.side .sb-update.failed { background: color-mix(in oklab, var(--text-primaer) 8%, transparent); color: var(--warning-soft-foreground); }
+@media (hover: hover) { .side .sb-update.failed:hover { background: color-mix(in oklab, var(--text-primaer) 12%, transparent); } }
+.side .sb-update.failed svg { width: 18px; height: 18px; }
 .side .sb-update circle { fill: none; stroke: color-mix(in oklab, var(--text-primaer) 14%, transparent); stroke-width: 2.5; }
 .side .sb-update circle.done { stroke: var(--accent-app); stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; transition: stroke-dasharray var(--orbit-dur) linear; }
 .side .sb-update:not(.ready) svg { width: 30px; height: 30px; }
