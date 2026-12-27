@@ -55,6 +55,18 @@ fn what(
             "send login details to an address",
         );
     }
+    if let Some(host) = action["login"].as_str() {
+        return said(
+            format!("sich mit deinem gespeicherten Login auf {host} anmelden"),
+            format!("sign in on {host} with your saved login"),
+        );
+    }
+    if let Some(host) = action["login_foreign"].as_str() {
+        return said(
+            format!("deinen Login auf {host} eintragen, für diese Seite ist er nicht gespeichert"),
+            format!("fill your login into {host}, a site it is not saved for"),
+        );
+    }
     if kind == "login" {
         return said(
             "gespeicherte Anmeldedaten auf einer anderen Seite eintragen",

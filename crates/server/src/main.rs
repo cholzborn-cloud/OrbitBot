@@ -5951,6 +5951,36 @@ async fn orbi_browser_login(
             .map_err(bad)
         }
     };
+    // "Nachfragen": the user's own login on its own site waits for a card too (0.5.15). The other
+    // modes fill it, and a foreign site has its card below.
+    let asking = app
+        .db
+        .bot(&me)
+        .is_some_and(|bot| bot.approval_mode == approval_review::ApprovalMode::Ask);
+    if asking
+        && app.relayed_turn(&me).is_none()
+        && let Some(host) = app.own_login_host(&name, url.as_deref())
+    {
+        let risk = approvals::Risk::Ask {
+            reason: approvals::RiskReason::Credentials,
+            kind: "login_own".into(),
+            text: format!("Dein Login auf {host} eintragen?"),
+            detail: None,
+        };
+        let extra = json!({ (approval_review::ACTION): { "login": host } });
+        match app
+            .approval_with(&me, &risk, app.cfg.approval_timeout.min(BOTCTL_WAIT), extra)
+            .await
+        {
+            Some(true) => {}
+            Some(false) => {
+                return Ok(Json(denied_reply(
+                    "Abgelehnt. Trag diesen Login nicht ein.",
+                )));
+            }
+            None => return Ok(Json(pending_reply())),
+        }
+    }
     let (entry_id, site) = match login(None).await? {
         vault::Login::Done(value) => return Ok(Json(value)),
         vault::Login::Foreign { entry_id, site } => (entry_id, site),
@@ -5991,7 +6021,7 @@ async fn orbi_browser_login(
             "Diese Website ({site}) ist für den Eintrag nicht gespeichert. „Immer erlauben“ fügt sie dem Eintrag hinzu."
         )),
     };
-    let extra = json!({"secretId": entry_id, "site": site});
+    let extra = json!({"secretId": entry_id, "site": site, (approval_review::ACTION): { "login_foreign": host }});
     let decision = app
         .approval_with(&me, &risk, app.cfg.approval_timeout.min(BOTCTL_WAIT), extra)
         .await;
@@ -10067,6 +10097,50 @@ mod tests {
             assert!(needs_why(&risk), "{risk:?}");
             let refused = mac_gate(&app, &bot.id, &risk, None, None).await;
             assert_eq!(refused.is_none(), passes, "{mode:?} {answer}");
+        }
+    }
+
+    /// The user's own login on its own site: "Nachfragen" asks first, the other modes do not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_saved_login_on_its_own_site_waits_for_a_card_only_in_ask() {
+        use approval_review::ApprovalMode;
+        for (mode, asks) in [
+            (ApprovalMode::Ask, true),
+            (ApprovalMode::Auto, false),
+            (ApprovalMode::All, false),
+        ] {
+            let app = crate::runner::test_app();
+            let values = json!({"url": "https://shop.example", "username": "a@example.com",
+                "password": "test-only"});
+            app.vault
+                .save(&app.db, None, "Shop", "login", &values)
+                .unwrap();
+            let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+            app.db.set_new_approval_mode(&bot.id, mode).unwrap();
+            app.pretend_run(&bot.id);
+            let (state, me, id) = (app.clone(), bot.id.clone(), bot.id.clone());
+            let call = tokio::spawn(async move {
+                let body = Json(json!({"name": "Shop"}));
+                orbi_browser_login(State(state), Extension(Caller(me)), body)
+                    .await
+                    .is_ok()
+            });
+            let mut card = None;
+            for _ in 0..100 {
+                card = app.db.pending_approvals(Some(&id)).pop();
+                if card.is_some() || call.is_finished() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert_eq!(card.is_some(), asks, "{mode:?}");
+            if let Some(card) = card {
+                assert_eq!(card.kind, "login_own");
+                app.decide(card.id, "denied").unwrap();
+                assert!(call.await.unwrap());
+            } else {
+                call.abort();
+            }
         }
     }
 

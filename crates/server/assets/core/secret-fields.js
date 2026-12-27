@@ -14,7 +14,7 @@ export const SECRET_FIELDS = {
   value: [t('Wert', 'Value'), 'password'],
   number: [t('Kartennummer', 'Card number'), 'password', 'cc-number'],
   expiry: [t('Gültig bis (MM/JJ)', 'Valid until (MM/YY)'), 'text', 'cc-exp'],
-  cvc: [t('Prüfnummer (optional, wird gespeichert)', 'Security code (optional, gets saved)'), 'password', 'cc-csc'],
+  cvc: [t('Prüfnummer, wird gespeichert (optional)', 'Security code, gets saved (optional)'), 'password', 'cc-csc'],
   holder: [t('Name auf der Karte', 'Name on the card'), 'text', 'cc-name'],
   name: [t('Vor- und Nachname', 'Full name'), 'text', 'name'],
   street: [t('Straße und Hausnummer', 'Street and number'), 'text', 'street-address'],

@@ -755,6 +755,21 @@ impl crate::runner::App {
         )
     }
 
+    /// The host of a saved login that would be filled on its own site: `None` for another entry,
+    /// an unsaved site or a foreign page (those have their own way).
+    pub fn own_login_host(&self, name: &str, url: Option<&str>) -> Option<String> {
+        let entry = self.db.vault_entry_by_name(name)?;
+        if entry.kind != "login" {
+            return None;
+        }
+        let values = self.vault.values(&entry).ok()?;
+        let saved = values["url"].as_str().filter(|url| !url.is_empty())?;
+        match login_url(saved, values["sites"].as_str().unwrap_or(""), url).ok()? {
+            LoginSite::Allowed(url) => Some(host_of(&url)),
+            LoginSite::Foreign { .. } => None,
+        }
+    }
+
     /// Opens `url`, fills the login of `entry` and sends it (`browser_form::login`).
     fn fill_login(
         &self,
