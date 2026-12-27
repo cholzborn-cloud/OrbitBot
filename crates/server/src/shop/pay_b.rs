@@ -1211,13 +1211,25 @@ mod tests {
         // A bad code is refused without being repeated.
         let error = app
             .vault
-            .save(&app.db, Some(&old.id), "Old", "payment_card", &json!({"cvc":"12a"}))
+            .save(
+                &app.db,
+                Some(&old.id),
+                "Old",
+                "payment_card",
+                &json!({"cvc":"12a"}),
+            )
             .err()
             .unwrap();
         assert!(!error.contains("12a"), "{error}");
         // It can be taken away again.
         app.vault
-            .save(&app.db, Some(&old.id), "Old", "payment_card", &json!({"cvc":null}))
+            .save(
+                &app.db,
+                Some(&old.id),
+                "Old",
+                "payment_card",
+                &json!({"cvc":null}),
+            )
             .unwrap();
         assert!(card_of(&app, &json!({"savedCard":old.id})).is_err());
     }

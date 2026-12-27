@@ -344,6 +344,12 @@ pub struct Approval {
     pub bot_id: String,
     #[serde(rename = "messageId")]
     pub message_id: Option<i64>,
+    /// The chat that shows the card, like in a `message` event: a group's id for work in a group,
+    /// else the Orbi's own.
+    #[serde(rename = "chatType")]
+    pub chat_type: &'static str,
+    #[serde(rename = "chatId")]
+    pub chat_id: String,
     pub reason: String,
     pub kind: String,
     pub text: String,
@@ -809,9 +815,14 @@ fn delegation_row(r: &Row) -> rusqlite::Result<Delegation> {
 fn approval_row(r: &Row) -> rusqlite::Result<Approval> {
     let reason: String = r.get("reason")?;
     let kind: String = r.get("kind")?;
+    let bot_id: String = r.get("bot_id")?;
+    let chat: Option<String> = r.get("chat")?;
+    let group = chat.as_deref().and_then(|chat| chat.strip_prefix("group:"));
     Ok(Approval {
         id: r.get("id")?,
-        bot_id: r.get("bot_id")?,
+        chat_type: if group.is_some() { "group" } else { "bot" },
+        chat_id: group.map_or_else(|| bot_id.clone(), String::from),
+        bot_id,
         message_id: r.get("message_id")?,
         // A login from 1Password is asked every time (D14).
         // A card a worker shows for another Orbi's request (relay) has no rule either.

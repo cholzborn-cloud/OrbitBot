@@ -10038,7 +10038,7 @@ mod tests {
         let risk = approvals::classify_mac_run("rm -rf ~/x");
         for (mode, answer, passes) in [
             (ApprovalMode::All, "ask", true),
-            (ApprovalMode::Auto, "allow", true),
+            (ApprovalMode::Auto, "allow", false),
             (ApprovalMode::Auto, "ask", false),
             (ApprovalMode::Ask, "allow", false),
         ] {

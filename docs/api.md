@@ -203,12 +203,12 @@ nothing of this applies.
 - **Token of a run**: `ORBITBOT_TOKEN_FILE` names a file in the Orbi's own folder (`run/<random>.token`, mode 0600). It is
   removed after the run, and at the next start after a crash.
 - **Ways out of the sandbox**: the Mac app runs `POST /api/orbi/mac/run` and `push` in a sandbox that starts no other program,
-  sends no script to one and changes no file that runs later. What needs more gets a card that says so, in every approval mode:
+  sends no script to one and changes no file that runs later. What needs more gets a card in `ask`; `auto` and `all` decide as [ADR 38](adr/0038-straight-on-the-mac.md) says:
   - `mac_escape:<reason>`, the strict card: `osascript`, `automator`, `shortcuts` and `open` with a target nobody can judge
     from the text (a script, a document, a folder, a variable), start items, timers and login items
     (`~/Library/LaunchAgents`, `launchctl`, `crontab`, `at`), files a new Terminal window runs (`.zshrc` and its like, `~/.ssh`),
     an open terminal (`tmux send-keys`, `ssh localhost`), and windows of the Terminal, the Finder, Shortcuts, Automator,
-    Spotlight, System Settings or a code editor. No rule, no earlier card and no words of the user waive it, `alwaysAllow`
+    Spotlight, System Settings or a code editor. No rule, no earlier card and no words of the user waive it (only the mode), `alwaysAllow`
     is false, and it is asked alone (never on a batch card).
   - `mac_app:<name>:<reason>`, a normal card: a plain `osascript` whose only targets are known apps without a way to run
     code (Notes, Calendar, Reminders, Mail, Music and the like), `open` with a web address, or a document in a named
@@ -228,11 +228,12 @@ nothing of this applies.
 Every Bot carries `approvalModeOwn` (read only): `true` when the user chose its mode by hand (`PATCH`), or a new Orbi got another mode than the default or was made by such an Orbi. A change of the default leaves it alone.
 
 Every Bot carries `approvalMode`: `ask` (every risky action makes a card, all nine reasons),
-`auto` (what would make a card goes to a small reviewer model first; it asks only when the
-action is clearly harmful and clearly unwanted, and also when it takes over 12 seconds, fails
-or answers anything unreadable) or `all` (no card, no reviewer). Money, `order:` and `grant:`
-cards, "Erst fragen" rules, commands the server cannot read (`bash:unklar`, `mac_run:unklar`) and
-[ways out of the sandbox](#straight-on-the-mac) on a Mac (`mac_escape:`) get the card in every mode. An Orbi created by another Orbi gets the stricter of its creator's
+`auto` (everyday work runs; deleting for good, publishing, money and logins that leave the computer make a card; a small
+reviewer model looks at messages, ways out of the sandbox and relayed work and refuses only what is clearly harmful and
+unwanted, and the card also comes when it takes over 12 seconds, fails or answers anything unreadable, see
+[ADR 33](adr/0033-approval-modes.md)) or `all` (no card, no reviewer). Money, `order:` and `grant:`
+cards, "Erst fragen" rules and commands the server cannot read (`bash:unklar`, `mac_run:unklar`) get the card in every
+mode; [ways out of the sandbox](#straight-on-the-mac) on a Mac (`mac_escape:`) only in `ask`. An Orbi created by another Orbi gets the stricter of its creator's
 mode and the setting. A change is a profile change (the
 `version` goes up, a `bot` event follows) and only the user makes it: `POST /api/orbi/bots`,
 `PATCH /api/orbi/bots/:id` and `botctl app` answer `403 app_forbidden` to any body naming
@@ -607,7 +608,7 @@ Parakeet runtime and its VPS language check are documented in [Deploy](deploy.md
 
 | Method and path | Body | Response |
 | --- | --- | --- |
-| `GET /api/approvals` | | Pending `[Approval]` of all Orbis. Through `botctl app` only the cards of the calling Orbi's own chat, and none in a relayed turn |
+| `GET /api/approvals` | | Pending `[Approval]` of all Orbis; each says in `chatType` (`bot` or `group`) and `chatId` which chat shows its card (work in a group: the group). Through `botctl app` only the cards of the calling Orbi's own chat, and none in a relayed turn |
 | `POST /api/approvals/:id` | `{decision:"allow"\|"deny"}`; a batch card (`kind:"batch"`) takes `{decision:"allow",items:[n],answers?:[{question:i,option\|options\|text\|confirm\|skip}]}` or `{decision:"deny"}` | Approval; `409` after a final decision; `400 batch_items_required` for a batch `allow` without `items`, `400 batch_item_unknown` for a number that is not on the card |
 | `GET /api/approval-rules` | | `[ApprovalRule]` |
 | `POST /api/approval-rules` | `{reason,mode:"allow"\|"ask",botId?,contains?}` | `201` ApprovalRule (an identical rule, same reason, mode, Orbi and `contains` with case ignored, is not added twice: the existing one comes back); `400 allow_rule_not_possible` for an `allow` rule with reason `geld`, `loeschen`, `nachricht`, `veroeffentlichen` or `system` |

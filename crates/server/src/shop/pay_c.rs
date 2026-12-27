@@ -83,7 +83,12 @@ impl CardValues {
             .values(&entry)
             .map_err(|_| "Die Karte lässt sich nicht lesen.".to_string())?;
         let text = |key: &str| values[key].as_str().unwrap_or_default().to_string();
-        let card = Self::new(&text("number"), &text("expiry"), &text("cvc"), &text("holder"));
+        let card = Self::new(
+            &text("number"),
+            &text("expiry"),
+            &text("cvc"),
+            &text("holder"),
+        );
         if card.number.is_empty() {
             return Err("In der Karte fehlt die Nummer.".into());
         }

@@ -719,8 +719,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_way_out_of_the_sandbox_asks_on_a_mac_in_every_mode_and_changes_nothing_elsewhere() {
+    async fn a_way_out_of_the_sandbox_follows_the_mode_on_a_mac_and_changes_nothing_elsewhere() {
         use crate::approval_review::ApprovalMode;
+        use crate::approval_review::fake::{self, FakeReviewer};
         let (mac, dir, _) = mac_app();
         let other = crate::runner::test_app();
         let words = "Mach open /tmp/x.command und launchctl load x.plist";
@@ -739,17 +740,27 @@ mod tests {
             };
             assert!(kind.starts_with("mac_escape:"), "{command}: {kind}");
             assert!(text.contains("ohne den Schutz von OrbitBot"), "{text}");
-            for mode in [ApprovalMode::All, ApprovalMode::Auto, ApprovalMode::Ask] {
+            let orbi = |mode| {
                 let bot = mac.db.create_bot("Orbi", None, "claude", None, None, true);
                 mac.db.set_new_approval_mode(&bot.id, mode).unwrap();
-                // Neither the mode nor a rule nor the user's words waive it.
-                mac.db
-                    .add_approval_rule("system", "allow", None, None)
-                    .unwrap();
-                assert!(mac.must_ask(&bot.id, &risk), "{command} {mode:?}");
-                assert_eq!(mac.allowed_without_card(&bot.id, &risk, words), None);
-                assert!(!mac.mode_allows(&bot.id, &risk).await);
-            }
+                bot.id
+            };
+            // "Nachfragen": no rule and none of the user's words waive it.
+            let asking = orbi(ApprovalMode::Ask);
+            mac.db
+                .add_approval_rule("system", "allow", None, None)
+                .unwrap();
+            assert!(mac.must_ask(&asking, &risk), "{command}");
+            assert_eq!(mac.allowed_without_card(&asking, &risk, words), None);
+            assert!(!mac.mode_allows(&asking, &risk).await);
+            let all = orbi(ApprovalMode::All);
+            assert!(mac.mode_allows(&all, &risk).await, "{command}");
+            let auto = orbi(ApprovalMode::Auto);
+            fake::set(&mac, FakeReviewer::says(r#"{"decision":"ask"}"#));
+            assert!(!mac.mode_allows(&auto, &risk).await, "{command}");
+            let auto = orbi(ApprovalMode::Auto);
+            fake::set(&mac, FakeReviewer::allow());
+            assert!(mac.mode_allows(&auto, &risk).await, "{command}");
             let same = Box::pin(crate::mac_run_risk(&other, command, None))
                 .await
                 .unwrap();
@@ -1278,6 +1289,8 @@ mod tests {
         let (app, dir, _) = mac_app();
         let asked = bridge(&app);
         let bot = working(&app);
+        let asking = crate::approval_review::ApprovalMode::Ask;
+        app.db.set_new_approval_mode(&bot, asking).unwrap();
         let sent = |command: &str| {
             let mut asked = asked.lock().unwrap();
             let sent = asked.drain(..).filter(|(_, body)| {
@@ -1481,7 +1494,7 @@ mod tests {
             .create_bot("Orbi", None, "claude", None, None, true)
             .id;
         app.db
-            .set_new_approval_mode(&bot, ApprovalMode::All)
+            .set_new_approval_mode(&bot, ApprovalMode::Ask)
             .unwrap();
         let risk = async |command: &str| {
             Box::pin(crate::mac_run_risk(&app, command, None))
@@ -1508,6 +1521,8 @@ mod tests {
         let (app, dir, _) = mac_app();
         bridge(&app);
         let bot = working(&app);
+        let asking = crate::approval_review::ApprovalMode::Ask;
+        app.db.set_new_approval_mode(&bot, asking).unwrap();
         let play = r#"osascript -e 'tell application "Music" to play'"#;
         let stop = r#"osascript -e 'tell application "Music" to pause'"#;
         let photo = r#"osascript -e 'tell application "Maps" to activate'"#;

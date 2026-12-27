@@ -2797,12 +2797,24 @@ mod tests {
             payload(&new.id),
             json!({"number":"4242424242424242","expiry":"12/99","holder":"Demo","cvc":"123"})
         );
-        assert!(!db.vault_entry(&new.id).unwrap().ciphertext.windows(3).any(|w| w == b"123"));
+        assert!(
+            !db.vault_entry(&new.id)
+                .unwrap()
+                .ciphertext
+                .windows(3)
+                .any(|w| w == b"123")
+        );
         let facts = vault.public_facts(&db, &new.id).unwrap();
         assert_eq!(facts["hasCvc"], true);
         assert!(!facts.to_string().contains("\"123\""), "{facts}");
         vault
-            .save(&db, Some(&new.id), "New", "payment_card", &json!({"cvc":null}))
+            .save(
+                &db,
+                Some(&new.id),
+                "New",
+                "payment_card",
+                &json!({"cvc":null}),
+            )
             .unwrap();
         assert!(payload(&new.id).get("cvc").is_none());
         assert_eq!(vault.public_facts(&db, &new.id).unwrap()["hasCvc"], false);

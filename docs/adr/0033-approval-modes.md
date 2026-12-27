@@ -11,15 +11,19 @@ everything "except buying and so on", computer use and permanent deletion includ
 ## Decision
 
 - Every Orbi has an `approvalMode`: `ask` ("Nachfragen"), `auto` ("Auto") or `all` ("Alles erlauben").
-  The setting `approvalMode` is the default that a new Orbi copies when it is created. It starts as
-  `auto`; existing Orbis are set to `auto` once. Changing the default never changes an existing Orbi.
+  The setting `approvalMode` is the default. It starts as `auto`. Since 0.5.15 a change of the default moves every Orbi
+  whose mode the user did not choose by hand (`approvalModeOwn`).
 - The mode belongs to the Orbi: it holds in its direct chat, in groups, routines and work for other Orbis.
 - **`ask`**: every action the rules classify as risky makes a card, for all reasons (nine since `privat`, 2026-12-22), not only
   the four of ADR 16. What the user already said or allowed for this request still needs no card.
-- **`auto`**: what the rules let through runs as before. What would make a card goes to the reviewer
-  first: one short call to a small, fast model without tools. It allows unless the action is clearly
-  harmful and clearly not what the user wants. When it says no, takes longer than 12 seconds, fails or
-  answers anything unreadable, the normal card appears.
+- **`auto`** (since 0.5.15, maintainer 2026-12-27): everyday work runs with no card and no reviewer: reading (private
+  data too), opening and steering apps, creating, changing, overwriting and moving the user's files, installing packages,
+  scripts and programs, app, account and computer settings the rules read ahead. A card stays for money, deleting for
+  good, publishing, login details that leave the computer, a saved login on a foreign site and the "Erst fragen" rules.
+  The reviewer (one short call to a small, fast model without tools) looks at messages to others, ways out of the Mac
+  sandbox, changes to accounts or security of the app, a 1Password read and work another Orbi asked for. It refuses only
+  what is clearly harmful and clearly not wanted; then, or when it takes longer than 12 seconds, fails or answers
+  anything unreadable, the card appears. The user's own words still waive deleting and publishing as before.
 - **`all`**: no card and no reviewer.
 - **Deleting an Orbi** is one card for both routes, `botctl orbi remove` and `botctl app DELETE
   /bots/{id}` (2026-12-22). This ends the free deletion of 2026-12-02: the mode decides as for every
@@ -36,6 +40,7 @@ everything "except buying and so on", computer use and permanent deletion includ
 
 - **A command the server cannot read** (too long, too deeply nested, not classified in time;
   `*:unklar`) gets the card in every mode: nothing rules out money or a rule of the user.
+- **A way out of the Mac sandbox** ([ADR 38](0038-straight-on-the-mac.md)) gets the card in `ask` only since 0.5.15.
 - **Login details that leave the computer** always get the card in `ask` and in `auto`: the reviewer is not asked, and nothing the user
   wrote covers it ([ADR 16](0016-one-approval-per-request.md), "what covers nothing", 2026-12-24). `all` stays as it is: no card.
 - **A reply to a mail stays a draft in every mode**, on every send route: `botctl send`,

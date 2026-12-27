@@ -336,6 +336,15 @@ pub fn merge(risks: impl IntoIterator<Item = Risk>) -> Risk {
     } else {
         kind.clone()
     };
+    // A real deletion beside a replaced file keeps the card also where replacing alone needs none.
+    let deletes = risks.iter().any(|risk| {
+        matches!(risk, Risk::Ask { kind, .. } if !kind.starts_with("mac_overwrite:"))
+            && risk_reasons(risk).contains(&Delete)
+    });
+    let kind = match deletes && kind.starts_with("mac_overwrite:") && !kind.ends_with('+') {
+        true => format!("{kind}+"),
+        false => kind,
+    };
     ask(*reason, kind, text, base, parts)
 }
 

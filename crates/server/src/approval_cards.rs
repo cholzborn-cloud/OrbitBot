@@ -16,9 +16,9 @@ type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + 
 /// How long an `order:` or `grant:` card waits for the user (D20).
 pub const ORDER_CARD_MINUTES: u64 = 15;
 
-/// A login read from 1Password (D14): the user decides every time. No rule, no earlier card and
-/// no word of the user waives it, and the card has no "Immer erlauben". The same holds for a way
-/// out of the sandbox on a Mac (`mac_escape:`), which no approval mode waives either.
+/// A login read from 1Password (D14): no rule, no earlier card and no word of the user waives it,
+/// and the card has no "Immer erlauben". The same holds for a way out of the sandbox on a Mac
+/// (`mac_escape:`). The approval mode decides whether there is a card at all (ADR 33).
 pub fn always_asks(kind: &str) -> bool {
     kind.starts_with("1password:") || kind.starts_with(crate::approvals::ESCAPE_KIND)
 }
@@ -445,8 +445,14 @@ impl App {
             return false;
         };
         // A command that could not be read may spend money or hit a rule: nothing rules it out.
+        // A way out of the Mac sandbox follows the mode (ADR 38, amended 0.5.15): only "Nachfragen"
+        // cards every one.
         kind.ends_with(":unklar")
             || crate::approvals::leaves_sandbox(risk)
+                && self
+                    .db
+                    .bot(bot_id)
+                    .is_none_or(|bot| bot.approval_mode == ApprovalMode::Ask)
             || crate::approvals::has_money_part(risk)
             || survives_user_message(kind)
             || self.rule_match(bot_id, risk).ask
