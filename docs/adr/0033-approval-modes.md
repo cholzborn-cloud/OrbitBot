@@ -24,7 +24,10 @@ everything "except buying and so on", computer use and permanent deletion includ
   sandbox, changes to accounts or security of the app, a 1Password read and work another Orbi asked for. It refuses only
   what is clearly harmful and clearly not wanted; then, or when it takes longer than 12 seconds, fails or answers
   anything unreadable, the card appears. The user's own words still waive deleting and publishing as before.
-- **`all`**: no card and no reviewer.
+- **`all`**: no card and no reviewer, except for what "Alles erlauben" still asks, in one sentence: money, your "Erst
+  fragen" rules, a saved login on a website it is not saved for, commands and script files OrbitBot cannot read, and
+  whatever keeps running or opens the Mac (start items, shell start files, SSH access, typing into a terminal, opening
+  a script or program). "Auto" asks all of these too.
 - **Deleting an Orbi** is one card for both routes, `botctl orbi remove` and `botctl app DELETE
   /bots/{id}` (2026-12-22). This ends the free deletion of 2026-12-02: the mode decides as for every
   other deletion, and what the user already allowed for this request needs no second card.

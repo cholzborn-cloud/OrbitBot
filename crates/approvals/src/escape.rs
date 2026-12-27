@@ -16,7 +16,7 @@ pub const ESCAPE_KIND: &str = "mac_escape:";
 /// The kind of a way out that can do lasting harm: it asks in every approval mode (`asks_in_every_mode`).
 pub const ALWAYS_KIND: &str = "mac_escape:always:";
 
-/// The kind of a card for a saved login on a website it does not belong to: it asks in every mode.
+/// The kind of a card for a login from 1Password on a website it does not belong to: it asks in every mode.
 pub const FOREIGN_LOGIN_KIND: &str = "login_foreign:";
 
 /// The kind of a card for something bounded that also needs an opening in the sandbox: a script whose
@@ -133,10 +133,12 @@ pub fn with_unread_script(risk: Risk, what: &str) -> Risk {
 }
 
 /// Whether `risk` asks in every approval mode, also in "Alles erlauben": lasting harm, a way out of
-/// the sandbox nobody can judge, and a 1Password login on a website it does not belong to.
+/// the sandbox nobody can judge, and a saved login on a website it is not saved for (the vault's
+/// card is `login`, one from 1Password `FOREIGN_LOGIN_KIND`).
 pub fn asks_in_every_mode(risk: &Risk) -> bool {
     matches!(risk, Risk::Ask { kind, .. }
-        if kind.starts_with(ALWAYS_KIND)
+        if kind == "login"
+            || kind.starts_with(ALWAYS_KIND)
             || kind.starts_with(SCRIPT_KIND)
             || kind.starts_with(FOREIGN_LOGIN_KIND))
 }

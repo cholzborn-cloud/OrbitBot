@@ -16,7 +16,7 @@ export const canAlwaysAllow = reason => !NEVER_ALLOW.includes(reason);
 export const APPROVAL_MODES = [
   { id: 'ask', icon: 'hand', label: t('Nachfragen', 'Ask'), line: t('Fragt vor jedem riskanten Schritt', 'Asks before every risky step') },
   { id: 'auto', icon: 'shieldCheck', label: 'Auto', line: t('Prüft selbst, fragt selten', 'Checks for itself, rarely asks') },
-  { id: 'all', icon: 'lockOpen', label: t('Alles erlauben', 'Allow everything'), line: t('Fragt nur bei Geld, nicht bei Logins', 'Asks only about money, not logins') },
+  { id: 'all', icon: 'lockOpen', label: t('Alles erlauben', 'Allow everything'), line: t('Fragt bei Geld und bleibenden Folgen', 'Asks about money and lasting changes') },
 ];
 /** The mode by its id; a missing or unknown one is "auto", as on the server. */
 export const approvalMode = id => APPROVAL_MODES.find(mode => mode.id === id) || APPROVAL_MODES[1];

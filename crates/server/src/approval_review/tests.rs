@@ -155,10 +155,23 @@ async fn an_ask_first_rule_wins_in_every_mode_and_skips_the_reviewer() {
 }
 
 #[tokio::test]
-async fn a_foreign_login_and_1password_pass_in_all_but_ask_in_ask() {
-    for kind in ["login", "1password:Bank", "mac_ui:x"] {
-        for (mode, card) in [(ApprovalMode::All, false), (ApprovalMode::Ask, true)] {
+async fn a_login_on_a_foreign_website_asks_in_every_mode_and_on_its_own_only_in_ask() {
+    // The kind, and whether "Auto" (with a reviewer that allows) and "Alles erlauben" make a card.
+    for (kind, auto, all) in [
+        // The vault's login on a website it is not saved for.
+        ("login", true, true),
+        // 1Password: on a website the entry does not name, and on its own.
+        ("login_foreign:1password:Bank", true, true),
+        ("1password:Bank", false, false),
+        ("mac_ui:x", false, false),
+    ] {
+        for (mode, card) in [
+            (ApprovalMode::Ask, true),
+            (ApprovalMode::Auto, auto),
+            (ApprovalMode::All, all),
+        ] {
             let app = test_app();
+            fake::set(&app, FakeReviewer::allow());
             let id = orbi(&app, mode);
             let action = risk(RiskReason::Credentials, kind, "Login");
             assert_eq!(card_for(&app, &id, &action).await, card, "{mode:?} {kind}");

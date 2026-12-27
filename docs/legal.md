@@ -15,7 +15,8 @@ This protects you:
   also reading private data, changing your files and steering apps; it still asks before deleting for good, publishing,
   spending money or letting login details leave the computer. A second AI check looks at messages to others and at what
   steps out of the Mac's lock; it runs on Claude Code or Codex, and without either you are asked. For sensitive work choose *Ask*. *Allow everything* does not ask, not even before it deletes
-  something for good.
+  something for good; it still asks about money, your exceptions, logins on other websites, scripts it cannot read and
+  whatever would keep running on your Mac.
 - **Some things always ask,** in every mode: money, what you listed under “Ask first”, what you refused in the same
   request, commands OrbitBot cannot read. Directly on the Mac, *Ask* also asks before anything runs outside the lock of macOS.
   The one exception for money will be a routine with a purchase limit you approved; no shop is enabled for that yet.

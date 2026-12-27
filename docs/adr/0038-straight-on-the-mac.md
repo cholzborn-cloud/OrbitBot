@@ -177,3 +177,15 @@ A way out of the sandbox follows the approval mode. `ask` cards every one, as be
 app without a card and asks the reviewer about `mac_escape:` ones; `all` asks nothing. Money, commands nobody can read,
 "Erst fragen" rules, deleting for good and publishing keep their cards as in [ADR 33](0033-approval-modes.md). The
 sandbox itself is unchanged: it opens only for the one command that passed the gate. This ends "no mode waives it".
+
+Security review of 0.5.15: in every mode a card comes for what keeps running or opens the Mac (start and login items,
+shell start files, `~/.ssh`, typing into a terminal, `open` of a script, installer or program) and for a script file
+that cannot be read; this also holds when the Mac works over the app's bridge. Script files (`bash x.sh`, `python3 x.py`,
+`osascript x.scpt`, up to 40 KB) are read from the Mac and judged like the command itself. A shell or AppleScript file
+that the command runs first is put into the command, so exactly the judged text runs; a file in another language or one
+that runs later stays a file and asks when it gets out of the sandbox. Not covered: a sandboxed script that is changed
+between the look and the run when it is not the first thing the command does.
+
+Before a command or `mac push --overwrite` replaces a file, the old one is copied into the user's Trash. Where that is
+not possible (a folder, more than 100 MB, a target that cannot be read from the text) "Auto" shows a card; "Alles
+erlauben" runs it. The Orbis' own work folders are left out.

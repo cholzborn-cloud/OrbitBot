@@ -590,8 +590,8 @@ function renderApprovalMode(cur) {
   const sign = $('#chatMode');
   sign.hidden = cur?.type !== 'bot' || approvalMode(cur.chat.approvalMode).id !== 'all';
   if (sign.hidden) return;
-  sign.title = t('Alles erlauben: fragt nur bei Geld', 'Allow everything: asks only about money');
-  sign.setAttribute('aria-label', t(`Freigaben von ${cur.chat.name}: Alles erlauben, fragt nur bei Geld`, `Approvals of ${cur.chat.name}: Allow everything, asks only about money`));
+  sign.title = t('Alles erlauben: fragt nur bei Geld und bleibenden Folgen', 'Allow everything: asks only about money and lasting changes');
+  sign.setAttribute('aria-label', t(`Freigaben von ${cur.chat.name}: Alles erlauben, fragt nur bei Geld und bleibenden Folgen`, `Approvals of ${cur.chat.name}: Allow everything, asks only about money and lasting changes`));
 }
 const modeSaves = new Map(); // Orbi id -> { wish, saved, busy }: the mode shown, the one the server has
 /** Shows the chosen mode at once and saves it; a failure puts the saved one back and says so. */
