@@ -371,7 +371,8 @@ function build() {
   $('#chatInput').onpaste = event => { const files = pastedFiles(event.clipboardData); if (files.length) { event.preventDefault(); addFiles(files); } };
   $('#chatInput').onselect = renderMentions;
   $('#chatInput').onfocus = renderMentions;
-  $('#chatInput').onblur = () => setTimeout(hideMentions, 120);
+  // Back in the box within that time ("+" > Erwähnen), the list just opened stays.
+  $('#chatInput').onblur = event => setTimeout(() => { if (document.activeElement !== event.target) hideMentions(); }, 120);
   $('#chatForm').onsubmit = sendCurrent;
   $('#chatFeed').addEventListener('scroll', onScroll, { passive: true });
   $('#chatColumn').addEventListener('scroll', event => { if (event.target.scrollLeft) scrolledSideways.add(event.target); }, { capture: true, passive: true });
