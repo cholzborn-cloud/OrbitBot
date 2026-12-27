@@ -1341,7 +1341,9 @@ function cardHtml(message, chat) {
     // What it hits (repository, file, folder …): in sight without a click, so two cards that read
     // the same are told apart.
     const hits = (card.target || []).map(([label, value]) => label === 'more' ? t(`+${value} weitere`, `+${value} more`) : `${TARGET_LABEL[label]?.() || label}: ${value}`).join(' · ');
-    const target = hits ? `<p class="fg-target">${esc(hits)}</p>` : '';
+    // Which files go: the sentence only says that something is deleted, two cards must still differ.
+    const files = sentence && card.reason === 'loeschen' && !card.overwrite ? deletionTitle(card.text, card.detail) : '';
+    const target = [files, hits].filter(Boolean).map(line => `<p class="fg-target">${esc(line)}</p>`).join('');
     const state = { allowed: t('Erlaubt', 'Allowed'), denied: t('Abgelehnt', 'Denied'), expired: t('Abgelaufen', 'Expired'), closed: t('Geschlossen', 'Closed') }[card.status] || esc(card.status);
     const heading = what
       ? `<span class="fg-what${long ? '' : ' full'}">${named ? esc(what).replace(/„[^“]*“|“[^”]*”/g, '<span class="fg-name">$&</span>') : esc(what)}</span>`

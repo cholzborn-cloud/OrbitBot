@@ -101,9 +101,10 @@ function itemHtml(state, item, id) {
   const textId = `${id}-t${item.n}`, whyId = `${id}-w${item.n}`, placeId = `${id}-p${item.n}`;
   const place = places(item);
   const off = state.off.has(item.n), why = item.why || item.rule;
+  const files = item.sentence && item.reason === 'loeschen' ? deletionTitle(item.text, item.detail) : '';
   const rule = item.rule ? `<span class="batch-card__meta">${t('Deine Regel: vorher fragen', 'Your rule: ask first')}</span>` : '';
   const mark = `<span class="batch-card__mark"${isLoss(item) ? ' data-loss' : ''} title="${esc(kind)}">${svg(icon, 16)}<span class="batch-card__sr">${esc(kind)}: </span></span>`;
-  const texts = `<span class="batch-card__texts"><span class="batch-card__text" id="${textId}">${breakable(said(item))}</span>${why ? `<span class="batch-card__why" id="${whyId}">${item.why ? esc(item.why) : ''}${rule}</span>` : ''}${place ? `<span class="batch-card__meta" id="${placeId}">${place}</span>` : ''}</span>`;
+  const texts = `<span class="batch-card__texts"><span class="batch-card__text" id="${textId}">${breakable(said(item))}</span>${files ? `<span class="batch-card__meta">${breakable(files)}</span>` : ''}${why ? `<span class="batch-card__why" id="${whyId}">${item.why ? esc(item.why) : ''}${rule}</span>` : ''}${place ? `<span class="batch-card__meta" id="${placeId}">${place}</span>` : ''}</span>`;
   const described = [why ? whyId : '', place ? placeId : ''].filter(Boolean).join(' ');
   const tick = `<input class="batch-card__check" type="checkbox" data-bc="item" data-n="${item.n}" aria-labelledby="${textId}"${described ? ` aria-describedby="${described}"` : ''}${off ? '' : ' checked'}${state.sending ? ' disabled' : ''}>`;
   const detail = item.sentence || (item.detail && item.detail !== item.text)

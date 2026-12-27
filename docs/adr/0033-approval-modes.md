@@ -40,6 +40,8 @@ everything "except buying and so on", computer use and permanent deletion includ
 
 - **A command the server cannot read** (too long, too deeply nested, not classified in time;
   `*:unklar`) gets the card in every mode: nothing rules out money or a rule of the user.
+- **The user's own saved login on its own site** (since 0.5.15): `ask` cards it (`login_own`, no "Immer erlauben"), `auto`
+  and `all` fill it without a card. A foreign site keeps its card as before.
 - **A way out of the Mac sandbox** ([ADR 38](0038-straight-on-the-mac.md)) gets the card in `ask` only since 0.5.15.
 - **Login details that leave the computer** always get the card in `ask` and in `auto`: the reviewer is not asked, and nothing the user
   wrote covers it ([ADR 16](0016-one-approval-per-request.md), "what covers nothing", 2026-12-24). `all` stays as it is: no card.

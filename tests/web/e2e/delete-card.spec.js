@@ -214,3 +214,21 @@ test('sending card: shows the file that goes out and says openly what it does no
     await box.screenshot({ path: 'test-results/sending-card.png' });
   } finally { await request.delete(`/api/bots/${bot.id}`); }
 });
+
+// 0.5.15: the title is the server's sentence; the command is under Details and the files stay in sight.
+test('a card with a sentence: titled by it, files in sight, command under Details', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  const bot = await (await request.post('/api/bots', { data: { name: 'Satzka', harness: 'claude' } })).json();
+  const sentence = { de: 'Satzka möchte auf deinem Mac etwas endgültig löschen', en: 'Satzka wants to delete something on your Mac for good' };
+  const card = { kind: 'approval', approvalId: 1, reason: 'loeschen', label: 'Endgültig löschen', alwaysAllow: false, status: 'pending', origin: 'user', expiresAt: null, sentence, command: 'rm ~/Downloads/alt.xlsx', text: 'Löscht endgültig: rm ~/Downloads/alt.xlsx', detail: 'Teilaktionen:\nEndgültig löschen: [["~/Downloads/alt.xlsx"]]' };
+  const message = { id: 900021, botId: bot.id, role: 'bot', text: 'Ich räume kurz auf.', card, error: false, attachments: [], reactions: [], createdAt: Date.now() };
+  await page.route(new RegExp(`/api/bots/${bot.id}/messages(\\?.*)?$`), route => route.fulfill({ json: [message] }));
+  try {
+    await page.goto(`/#bot=${bot.id}`);
+    const box = page.locator('.chat-approval');
+    await expect(box.locator('.fg-what')).toHaveText(sentence.de);
+    await expect(box.locator('.fg-target')).toContainText('alt.xlsx');
+    await box.locator('.chat-details summary').click();
+    await expect(box.locator('.chat-code-row')).toContainText('rm ~/Downloads/alt.xlsx');
+  } finally { await request.delete(`/api/bots/${bot.id}`); }
+});

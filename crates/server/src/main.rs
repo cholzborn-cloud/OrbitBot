@@ -10136,6 +10136,7 @@ mod tests {
             assert_eq!(card.is_some(), asks, "{mode:?}");
             if let Some(card) = card {
                 assert_eq!(card.kind, "login_own");
+                assert!(!card.always_allow);
                 app.decide(card.id, "denied").unwrap();
                 assert!(call.await.unwrap());
             } else {

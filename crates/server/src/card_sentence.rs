@@ -36,6 +36,16 @@ pub(crate) fn sentence(
         true => said("auf deinem Mac", "on your Mac"),
         false => said("auf dem Server", "on the server"),
     };
+    // A step with no call of its own: there is nothing to derive from, so its words are shown,
+    // named as the Orbi's.
+    if let Some(asked) = action["approve"].as_str() {
+        let asked: String = asked.split_whitespace().collect::<Vec<_>>().join(" ");
+        let asked: String = asked.chars().take(200).collect();
+        return Some(json!({
+            "de": format!("{name} bittet um Erlaubnis: „{asked}“"),
+            "en": format!("{name} asks for permission: “{asked}”"),
+        }));
+    }
     let (de, en) = what(*reason, kind, text, risk, action, &place);
     Some(json!({"de": format!("{name} möchte {de}"), "en": format!("{name} wants to {en}")}))
 }
@@ -94,10 +104,12 @@ fn what(
             format!("replace an existing file {on}"),
         );
     }
-    if let Some(found) = from_action(action, reason, place) {
-        return found;
+    let found = from_action(action, reason, place);
+    if let Some(Found { said, exact: true }) = found {
+        return said;
     }
-    // A way out of the sandbox that no command tells more about: the server's own first words.
+    // "A command" or "a script" says nothing about why the card came: the way out of the sandbox
+    // or the reason says more.
     for (start, de, en) in ESCAPES {
         if text.starts_with(start) {
             return said(de, en);
@@ -115,15 +127,32 @@ fn what(
             format!("{at} etwas einrichten, das bestehen bleibt"),
             format!("set up something {on} that stays"),
         ),
-        _ if kind.starts_with("mac_ui:") || kind.starts_with("desktop:") => said(
-            format!("{at} klicken oder tippen"),
-            format!("click or type {on}"),
-        ),
-        _ => said(
-            format!("{at} etwas am System ändern oder ein Programm ausführen"),
-            format!("change the system or run a program {on}"),
-        ),
+        _ => match found {
+            Some(found) => found.said,
+            None if kind.starts_with("mac_ui:") || kind.starts_with("desktop:") => said(
+                format!("{at} klicken oder tippen"),
+                format!("click or type {on}"),
+            ),
+            None => said(
+                format!("{at} etwas am System ändern oder ein Programm ausführen"),
+                format!("change the system or run a program {on}"),
+            ),
+        },
     }
+}
+
+/// What the action itself says. `exact`: it names what happens, not only that something runs.
+struct Found {
+    said: Said,
+    exact: bool,
+}
+
+fn exact(said: Said) -> Found {
+    Found { said, exact: true }
+}
+
+fn vague(said: Said) -> Found {
+    Found { said, exact: false }
 }
 
 /// The first words of `Escape::text` (crates/approvals) and what they say after the name.
@@ -150,25 +179,24 @@ const ESCAPES: [(&str, &str, &str); 4] = [
     ),
 ];
 
-fn from_action(action: &Value, reason: RiskReason, place: &Said) -> Option<Said> {
+fn from_action(action: &Value, reason: RiskReason, place: &Said) -> Option<Found> {
     let (at, on) = (&place.0, &place.1);
-    let text = |v: &Value| v.as_str().map(str::to_string);
     if action["mac"] == "pull" {
         let name = file_name(action["path"].as_str()?);
-        return Some(said(
+        return Some(exact(said(
             format!("die Datei „{name}“ von deinem Mac holen"),
             format!("fetch the file “{name}” from your Mac"),
-        ));
+        )));
     }
     if let Some(path) = action["push"].as_str() {
         let name = file_name(path);
-        return Some(said(
+        return Some(exact(said(
             format!("die Datei „{name}“ auf deinen Mac kopieren"),
             format!("copy the file “{name}” to your Mac"),
-        ));
+        )));
     }
-    if let Some(command) = text(&action["command"]) {
-        return Some(command_said(&command, place));
+    if let Some(command) = action["command"].as_str() {
+        return Some(command_said(command, place));
     }
     if let Some(tool) = action["hook"].as_str() {
         let input = &action["input"];
@@ -177,21 +205,27 @@ fn from_action(action: &Value, reason: RiskReason, place: &Said) -> Option<Said>
         }
         if let Some(path) = input["file_path"].as_str() {
             let name = file_name(path);
-            return Some(said(
-                format!("{at} die Datei „{name}“ ändern"),
-                format!("change the file “{name}” {on}"),
-            ));
+            let reads = ["Read", "read", "read_file", "view_file", "NotebookRead"].contains(&tool);
+            return Some(exact(match reads {
+                true => said(
+                    format!("{at} die Datei „{name}“ lesen"),
+                    format!("read the file “{name}” {on}"),
+                ),
+                false => said(
+                    format!("{at} die Datei „{name}“ ändern"),
+                    format!("change the file “{name}” {on}"),
+                ),
+            }));
         }
-        let server = tool.strip_prefix("mcp__")?.split("__").next()?;
-        let server = title(server);
-        return Some(said(
+        let server = title(tool.strip_prefix("mcp__")?.split("__").next()?);
+        return Some(vague(said(
             format!("eine Aktion mit {server} ausführen"),
             format!("run an action with {server}"),
-        ));
+        )));
     }
     if let Some(tool) = action["plugin"].as_str() {
         let service = title(tool.split('_').next().unwrap_or(tool));
-        return Some(match reason {
+        return Some(exact(match reason {
             RiskReason::Message => said(
                 format!("in {service} eine Nachricht senden"),
                 format!("send a message in {service}"),
@@ -204,40 +238,31 @@ fn from_action(action: &Value, reason: RiskReason, place: &Said) -> Option<Said>
                 format!("in {service} etwas ändern"),
                 format!("change something in {service}"),
             ),
-        });
+        }));
     }
-    if let Some(skill) = action["skill"].as_str() {
-        return Some(said(
-            format!("sich die Fähigkeit „{skill}“ merken"),
-            format!("keep the skill “{skill}”"),
-        ));
-    }
-    if !action["approve"].is_null() {
-        // The text is the Orbi's own: it stands below the title, never in it.
-        return Some(said(
-            "etwas tun und fragt dich vorher",
-            "do something and asks you first",
-        ));
-    }
-    None
+    let skill = action["skill"].as_str()?;
+    Some(exact(said(
+        format!("sich die Fähigkeit „{skill}“ merken"),
+        format!("keep the skill “{skill}”"),
+    )))
 }
 
 /// What a shell command does, when it is one plain command; else that a command or a script runs.
-fn command_said(command: &str, place: &Said) -> Said {
+fn command_said(command: &str, place: &Said) -> Found {
     let (at, on) = (&place.0, &place.1);
     let words = words(command);
     let general = || {
-        said(
+        vague(said(
             format!("{at} einen Befehl ausführen"),
             format!("run a command {on}"),
-        )
+        ))
     };
     let Some(words) = words else {
         return match command.contains("osascript") {
-            true => said(
+            true => vague(said(
                 format!("{at} ein Skript ausführen"),
                 format!("run a script {on}"),
-            ),
+            )),
             false => general(),
         };
     };
@@ -246,18 +271,18 @@ fn command_said(command: &str, place: &Said) -> Said {
     };
     match program.as_str() {
         "osascript" => script_said(&words[1..], place),
-        "open" => open_said(&words[1..], place).unwrap_or_else(general),
-        "python" | "python3" | "bash" | "sh" | "zsh" | "node" | "ruby" => said(
+        "open" => open_said(&words[1..], place).map_or_else(general, exact),
+        "python" | "python3" | "bash" | "sh" | "zsh" | "node" | "ruby" => vague(said(
             format!("{at} ein Skript ausführen"),
             format!("run a script {on}"),
-        ),
+        )),
         "brew" | "pip" | "pip3" | "npm" | "apt" | "apt-get" | "cargo"
             if words.get(1).is_some_and(|word| word == "install") =>
         {
-            said(
+            exact(said(
                 format!("{at} Programme installieren"),
                 format!("install programs {on}"),
-            )
+            ))
         }
         _ => general(),
     }
@@ -289,7 +314,7 @@ fn open_said(args: &[String], place: &Said) -> Option<Said> {
 }
 
 /// Only `osascript -e …` with one application and one statement is read; else it stays "a script".
-fn script_said(args: &[String], place: &Said) -> Said {
+fn script_said(args: &[String], place: &Said) -> Found {
     let (at, on) = (&place.0, &place.1);
     let mut lines = vec![];
     let mut args = args.iter();
@@ -327,7 +352,7 @@ fn script_said(args: &[String], place: &Said) -> Said {
     let names: Vec<(String, String)> = apps.iter().map(|app| app_name(app)).collect();
     let de: Vec<&str> = names.iter().map(|name| name.0.as_str()).collect();
     let en: Vec<&str> = names.iter().map(|name| name.1.as_str()).collect();
-    let general = match names.is_empty() || hidden || !readable {
+    let general = vague(match names.is_empty() || hidden || !readable {
         true => said(
             format!("{at} ein Skript ausführen"),
             format!("run a script {on}"),
@@ -336,7 +361,7 @@ fn script_said(args: &[String], place: &Said) -> Said {
             format!("{at} ein Skript für {} ausführen", de.join(" und ")),
             format!("run a script for {} {on}", en.join(" and ")),
         ),
-    };
+    });
     let ([(de, en)], [statement], false, true) = (&names[..], &statements[..], hidden, readable)
     else {
         return general;
@@ -362,23 +387,26 @@ fn script_said(args: &[String], place: &Said) -> Said {
     ];
     for (start, what_de, what_en) in new {
         if starts(start) {
-            return said(format!("in {de} {what_de}"), format!("{what_en} in {en}"));
+            return exact(said(
+                format!("in {de} {what_de}"),
+                format!("{what_en} in {en}"),
+            ));
         }
     }
     if starts("activate") {
-        return said(format!("{at} {de} öffnen"), format!("open {en} {on}"));
+        return exact(said(format!("{at} {de} öffnen"), format!("open {en} {on}")));
     }
     if starts("play") || starts("pause") {
-        return said(
+        return exact(said(
             format!("die Wiedergabe in {de} steuern"),
             format!("control playback in {en}"),
-        );
+        ));
     }
     if starts("get") || starts("count") {
-        return said(
+        return exact(said(
             format!("in {de} etwas nachsehen"),
             format!("look something up in {en}"),
-        );
+        ));
     }
     general
 }
@@ -533,7 +561,7 @@ mod tests {
             mac(Delete, "open -a Safari")["de"],
             "Romy möchte auf deinem Mac etwas endgültig löschen"
         );
-        // The Orbi's own words are never the title.
+        // A step with no call of its own shows the Orbi's words, named as its words.
         let action = json!({"approve": "Nur kurz aufräumen"});
         let got = sentence(
             "Romy",
@@ -543,11 +571,70 @@ mod tests {
         );
         assert_eq!(
             got.unwrap()["de"],
-            "Romy möchte etwas tun und fragt dich vorher"
+            "Romy bittet um Erlaubnis: „Nur kurz aufräumen“"
         );
         assert_eq!(
             sentence("Romy", &risk(System, "order:1", "x"), None, false),
             None
         );
+    }
+
+    /// Each reason and way out of the sandbox, with the risk the real classifier finds: the card
+    /// says why it came, not only that a command runs.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_card_says_why_it_came() {
+        let (mac, dir, _) = crate::on_mac::test_jail::mac_app();
+        for (command, de) in [
+            (
+                "launchctl load ~/x.plist",
+                "Romy möchte auf deinem Mac etwas einrichten, das später von selbst läuft",
+            ),
+            (
+                "echo x >> ~/.zshrc",
+                "Romy möchte ändern, was auf deinem Mac beim Öffnen des Terminals läuft",
+            ),
+            (
+                "tmux send-keys x Enter",
+                "Romy möchte auf deinem Mac Befehle in ein offenes Terminal eingeben",
+            ),
+            (
+                "cat ~/.ssh/id_rsa",
+                "Romy möchte private Daten von dir lesen",
+            ),
+            (
+                r#"osascript -e 'tell application "Messages" to send "hi" to buddy "x"'"#,
+                "Romy möchte eine Nachricht in deinem Namen senden",
+            ),
+            (
+                "rm -rf ~/Documents/alt",
+                "Romy möchte auf deinem Mac etwas endgültig löschen",
+            ),
+            ("npm publish", "Romy möchte etwas veröffentlichen"),
+        ] {
+            let risk = Box::pin(crate::mac_run_risk(&mac, command, None))
+                .await
+                .ok()
+                .unwrap();
+            let action = json!({"mac": "run", "command": command});
+            let got = sentence("Romy", &risk, Some(&action), true);
+            assert_eq!(
+                got.as_ref().and_then(|got| got["de"].as_str()),
+                Some(de),
+                "{command} {risk:?}"
+            );
+        }
+        let read = json!({"hook": "Read", "input": {"file_path": "/x/.env"}});
+        let got = sentence(
+            "Romy",
+            &risk(RiskReason::Private, "approve", "x"),
+            Some(&read),
+            false,
+        );
+        assert_eq!(
+            got.unwrap()["de"],
+            "Romy möchte auf dem Server die Datei „.env“ lesen"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

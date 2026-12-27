@@ -451,11 +451,10 @@ fn find_form(
         };
         // An amount may still be counting up while the page loads. The same holds for the code
         // field in a frame of its own, which often arrives after number and date.
-        if decision == Before::Fill && card_has_cvc && !scan.has("cvc") {
+        if decision == Before::Fill && !scan.has("cvc") {
             without_cvc += 1;
         }
-        let sure = (decision == Before::Fill
-            && !(without_cvc > 0 && without_cvc < LATE_ROUNDS && !scan.has("cvc")))
+        let sure = (decision == Before::Fill && (scan.has("cvc") || without_cvc >= LATE_ROUNDS))
             || dearer >= 3;
         last = Ok((scan, decision));
         if sure {
@@ -797,13 +796,15 @@ fn value_for(field: &Field, card: &CardValues, address: &Address) -> Option<(Str
         }
         "month" => Some((month, Want::Digits(vec![1, 2]))),
         "year" if field.format.as_deref() == Some("YYYY") => digits(long),
-        "year" => digits(short.to_string()),
-        "expiry" => digits(match field.format.as_deref() {
-            Some("MMYY") => format!("{month}{short}"),
-            Some("MMYYYY") => format!("{month}{long}"),
-            Some("MM/YYYY") => format!("{month}/{long}"),
-            Some("month") => format!("{long}-{month}"),
-            _ => format!("{month}/{short}"),
+        // A field may write the year out ("30" becomes "2030"); the other way round would be a
+        // cut-off value and counts as not taken.
+        "year" => Some((short.to_string(), Want::Digits(vec![2, 4]))),
+        "expiry" => Some(match field.format.as_deref() {
+            Some("MMYY") => (format!("{month}{short}"), Want::Digits(vec![4, 6])),
+            Some("MMYYYY") => (format!("{month}{long}"), Want::Digits(vec![6])),
+            Some("MM/YYYY") => (format!("{month}/{long}"), Want::Digits(vec![6])),
+            Some("month") => (format!("{long}-{month}"), Want::Digits(vec![6])),
+            _ => (format!("{month}/{short}"), Want::Digits(vec![4, 6])),
         }),
         "cvc" => digits(cvc.to_string()),
         "holder" => Some((holder.to_string(), Want::text(holder))),
@@ -841,6 +842,36 @@ impl AgentBrowser {
     }
 
     /// Runs the steps; whether all of them worked.
+    fn fill_once(
+        &mut self,
+        scan: &Scan,
+        card: &CardValues,
+        address: &Address,
+    ) -> Result<bool, String> {
+        let driver = self.driver();
+        for field in &scan.fields {
+            let Some((value, want)) = value_for(field, card, address) else {
+                continue;
+            };
+            let spot = Spot {
+                mark: &field.key,
+                path: &field.path,
+                origin: &field.origin,
+            };
+            let took = if field.select {
+                browser_form::choose(&driver, spot, &value)?
+            } else if field.format.as_deref() == Some("month") {
+                browser_form::put(&driver, spot, &value, &want)?
+            } else {
+                browser_form::write(&driver, spot, &value, &want)?
+            };
+            if !took {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn steps(&self, steps: &[Value]) -> Result<bool, String> {
         let answers = self.driver().batch(steps)?;
         Ok(answers.len() == steps.len() && answers.iter().all(browser_form::step_ok))
@@ -868,28 +899,13 @@ impl OwnBrowser for AgentBrowser {
     }
 
     fn fill(&mut self, scan: &Scan, card: &CardValues, address: &Address) -> Result<bool, String> {
-        let driver = self.driver();
-        for field in &scan.fields {
-            let Some((value, want)) = value_for(field, card, address) else {
-                continue;
-            };
-            let spot = Spot {
-                mark: &field.key,
-                path: &field.path,
-                origin: &field.origin,
-            };
-            let took = if field.select {
-                browser_form::choose(&driver, spot, &value)?
-            } else if field.format.as_deref() == Some("month") {
-                browser_form::put(&driver, spot, &value, &want)?
-            } else {
-                browser_form::write(&driver, spot, &value, &want)?
-            };
-            if !took {
-                return Ok(false);
-            }
+        if self.fill_once(scan, card, address)? {
+            return Ok(true);
         }
-        Ok(true)
+        // A page that builds its fields anew after the first value takes the marks with it. Nothing
+        // is pressed yet: the fields are found once more, on the same trusted frames.
+        let again = self.scan()?;
+        self.fill_once(&again, card, address)
     }
 
     fn ready(&mut self, scan: &Scan) -> Result<Option<Press>, String> {

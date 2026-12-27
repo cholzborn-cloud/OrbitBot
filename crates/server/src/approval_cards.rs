@@ -20,7 +20,10 @@ pub const ORDER_CARD_MINUTES: u64 = 15;
 /// and the card has no "Immer erlauben". The same holds for a way out of the sandbox on a Mac
 /// (`mac_escape:`). The approval mode decides whether there is a card at all (ADR 33).
 pub fn always_asks(kind: &str) -> bool {
-    kind.starts_with("1password:") || kind.starts_with(crate::approvals::ESCAPE_KIND)
+    kind.starts_with("1password:")
+        || kind.starts_with(crate::approvals::ESCAPE_KIND)
+        // No rule is read for the user's own login in "Nachfragen": the button would do nothing.
+        || kind == "login_own"
 }
 
 /// A click, a key or a script that does the same: the call says how, the screen says what. A yes
