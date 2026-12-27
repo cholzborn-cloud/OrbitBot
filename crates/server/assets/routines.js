@@ -804,16 +804,17 @@ function openRoutineEditor(routine, rearm = false) {
 async function toggleRoutine(routine, button) {
   if (!routine) return;
   const id = routine.id;
-  // A finished one-time routine has no moment left: switching it on asks for a new one.
-  if (onceOver(routine) && !routine.webhook) {
-    openRoutineEditor(routine, true);
-    return;
-  }
   const flip = on => {
     button.checked = on;
     button.closest('.switch')?.toggleAttribute('data-selected', on);
     button.closest('.switch__content')?.toggleAttribute('data-selected', on);
   };
+  // A finished one-time routine has no moment left: switching it on asks for a new one.
+  if (onceOver(routine) && !routine.webhook) {
+    flip(!!routine.enabled);
+    openRoutineEditor(routine, true);
+    return;
+  }
   const on = !(switches.wanted(id) ?? routine.enabled);
   flip(on); // the switch moves at once; the server answer only confirms (and a failure moves it back)
   let shown = !!routine.enabled; // what the server holds
@@ -854,7 +855,8 @@ function initRoutines() {
       window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'security', anchor: 'limits' }, cancelable: true }));
     }
     else if (hit('[data-retry]')) refreshOverview();
-    else if (hit('[data-toggle]')) toggleRoutine(find(hit('[data-toggle]').dataset.toggle), hit('[data-toggle]'));
+    // No preventDefault for the switch: that would put the checkbox back to where it was before the press.
+    else if (hit('[data-toggle]')) { toggleRoutine(find(hit('[data-toggle]').dataset.toggle), hit('[data-toggle]')); return; }
     else if (hit('[data-expand]')) {
       const id = hit('[data-expand]').dataset.expand;
       if (!expanded.delete(id)) {

@@ -26,7 +26,8 @@ async function shows(page, selector, on) {
   if (on) await expect(seen).toHaveAttribute('data-selected', /.*/);
   else await expect(seen).not.toHaveAttribute('data-selected');
 }
-const press = (page, selector) => page.locator(selector).evaluate(input => input.click());
+// Found and pressed in one go, like a person: the list may be drawn anew at any moment, and a node replaced in between hears nothing.
+const press = (page, selector) => page.evaluate(target => document.querySelector(target).click(), selector);
 
 test.beforeEach(async ({ request, page }) => {
   // As in menu-motion.spec.js: MENU_ASSETS serves the checkout's files over a server built earlier.
