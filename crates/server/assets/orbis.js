@@ -684,6 +684,12 @@ function buildPanel() {
     const list = filePanel.visible.filter(file => file.mediaType !== 'inode/directory' && !file.onlyOnMac);
     openFilePreview({ files: list, index: list.findIndex(file => String(file.id) === id), native: nativeFiles() });
   };
+  const saveFile = file => {
+    if (!file) return;
+    const link = document.createElement('a');
+    link.href = `/api/attachments/${encodeURIComponent(file.id)}`; link.download = file.name;
+    document.body.append(link); link.click(); link.remove();
+  };
   const rowMenu = createContextMenu({
     trigger: files, selector: '.oo-file', label: t('Datei', 'File'),
     items: row => {
@@ -691,10 +697,12 @@ function buildPanel() {
       if (!file) return [];
       return [{ type: 'section', title: fileInfo(file), items: [
         ...(file.mediaType === 'inode/directory' ? [] : [{ id: 'open', label: t('Öffnen', 'Open'), icon: svg('eye', 16) }]),
+        // The original on the Mac needs no download (ADR 43).
+        ...(file.mediaType === 'inode/directory' || file.onlyOnMac ? [] : [{ id: 'save', label: t('Auf den Mac laden', 'Download to Mac'), icon: svg('cloudDownload', 16) }]),
         { id: 'delete', label: t('Löschen', 'Delete'), icon: svg('trash', 16), danger: true },
       ] }];
     },
-    onAction: (action, _item, row) => action === 'open' ? openFile(row.dataset.fileId) : deleteAttachment(row.dataset.fileId),
+    onAction: (action, _item, row) => action === 'open' ? openFile(row.dataset.fileId) : action === 'save' ? saveFile(fileOf(row.dataset.fileId)) : deleteAttachment(row.dataset.fileId),
   });
   files.onclick = event => {
     const button = event.target.closest('button');
