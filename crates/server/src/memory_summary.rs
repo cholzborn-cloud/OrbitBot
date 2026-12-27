@@ -182,9 +182,17 @@ fn split_extras(answer: &str, bots: &[(String, String)]) -> (String, String, Vec
             let name = entry["name"].as_str()?.trim();
             let found = free.iter().position(|bot| bot.1 == name)?;
             let id = &free.remove(found).0;
+            let mut line = field(&entry["line"], 200);
+            // The page puts the name in front of the line itself.
+            if let Some(rest) = line
+                .strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix(' '))
+            {
+                line = rest.trim_start().to_string();
+            }
             Some(json!({
                 "botId": id,
-                "line": field(&entry["line"], 200),
+                "line": line,
                 "keyword": field(&entry["keyword"], 30),
                 "text": field(&entry["text"], 700),
             }))
@@ -581,7 +589,7 @@ mod tests {
     #[test]
     fn the_extras_are_taken_off_the_summary_and_a_broken_block_leaves_it_whole() {
         let bots = [("a".to_string(), "Nova".to_string())];
-        let answer = "## Über dich\nText\n\n```json\n{\"now\":\"Klausur\",\"orbis\":[{\"name\":\"Nova\",\"line\":\"Sortiert die Post.\",\"keyword\":\"Post\"},{\"name\":\"Fremd\"}]}\n```";
+        let answer = "## Über dich\nText\n\n```json\n{\"now\":\"Klausur\",\"orbis\":[{\"name\":\"Nova\",\"line\":\"Nova Sortiert die Post.\",\"keyword\":\"Post\"},{\"name\":\"Fremd\"}]}\n```";
         let (text, now, orbis) = super::split_extras(answer, &bots);
         assert_eq!(text, "## Über dich\nText");
         assert_eq!(now, "Klausur");

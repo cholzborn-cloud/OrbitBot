@@ -177,6 +177,13 @@ test('settings: the default is a dropdown, the Orbis show it as "Standard" or th
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-action="own-add"]')).toHaveCount(0);
   await expect(page.locator('#settingsWindow')).toHaveClass(/\bopen\b/);
+  // Also from a switch inside an open list.
+  await page.locator('#sec-rules').click();
+  await page.locator('input[data-toggle="except.loeschen"]').focus();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('input[data-toggle="except.loeschen"]')).toHaveCount(0);
+  await expect(page.locator('#sec-rules')).toBeFocused();
+  await expect(page.locator('#settingsWindow')).toHaveClass(/\bopen\b/);
   state.fail = true;
   await chooseOption(page, '#setting-approvalMode', 'ask');
   await expect(page.locator('#settingsContent > .st-error')).toBeVisible();

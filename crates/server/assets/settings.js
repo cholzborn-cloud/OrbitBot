@@ -185,11 +185,6 @@ function build() {
     event.stopImmediatePropagation();
     // In a text field Escape leaves only that field: an inline form with "Abbrechen" closes, any
     // other field loses focus. The next Escape closes the settings.
-    // In an unfolded part of the approvals Escape folds only that part.
-    const part = currentPage === 'security' && content.contains(event.target)
-      && (event.target.closest('[data-anchor]')?.querySelector('[data-action="sec-toggle"][aria-expanded="true"]')
-        || (event.target.closest('[data-anchor="orbis"]') && content.querySelector('#sec-add[aria-expanded="true"]')));
-    if (part && !event.target.closest('input')) { toggleSection(part.dataset.section); return; }
     const field = event.target.closest?.('input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"]), textarea, [contenteditable="true"]');
     if (field && root.contains(field)) {
       const cancel = field.closest('form')?.querySelector('[data-key-cancel], [data-escape-cancel]');
@@ -197,6 +192,11 @@ function build() {
       else field.blur();
       return;
     }
+    // In an unfolded part of the approvals Escape folds only that part.
+    const part = currentPage === 'security' && content.contains(event.target)
+      && (event.target.closest('[data-anchor]')?.querySelector('[data-action="sec-toggle"][aria-expanded="true"]')
+        || (event.target.closest('[data-anchor="orbis"]') && content.querySelector('#sec-add[aria-expanded="true"]')));
+    if (part) { toggleSection(part.dataset.section); return; }
     closeSettings();
   }, true);
   root.querySelector('.st-nav').addEventListener('click', event => {
@@ -852,7 +852,7 @@ function openSummaryResult(last) {
     const job = String(bot.job || '').trim();
     // The server's sentence starts with its verb, so the name leads it; a job is the user's own words and stays as written.
     const said = line ? line[0].toLocaleLowerCase(locale) + line.slice(1) : job;
-    return `<li>${orbOf(bot, 40)}<p><b>${esc(bot.name)}</b>${said ? ` <span>${esc(said)}</span>` : ''}</p></li>`;
+    return said ? `<li>${orbOf(bot, 40)}<p><b>${esc(bot.name)}</b> <span>${esc(said)}</span></p></li>` : '';
   }).join('');
   const dialog = modal({
     title: t('Das bist du', 'This is you'), className: 'st-summary',
