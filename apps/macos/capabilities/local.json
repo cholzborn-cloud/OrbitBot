@@ -43,6 +43,7 @@
     "allow-dictation-install",
     "allow-dictation-remove",
     "allow-dictation-transcribe",
+    "allow-dictation-model",
     "allow-mac-access-paused",
     "allow-set-mac-access-paused"
   ]

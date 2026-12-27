@@ -500,7 +500,7 @@ fn parse(body: &str) -> Result<Release, String> {
     Ok(release)
 }
 
-fn curl(feed: &str) -> Command {
+pub fn curl(feed: &str) -> Command {
     // Plain http only for a feed on this Mac.
     let protocols = if feed.starts_with("http://127.0.0.1:") {
         "=http"

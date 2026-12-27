@@ -16,6 +16,10 @@ tauri = { version = "2", features = ["image-png", "macos-private-api", "tray-ico
 # Native file drag for the permission helper window (CrabNebula, MIT/Apache-2.0).
 tauri-plugin-drag = "2.1"
 
+# Speech models on the Mac (speech_worker.rs): transcribe.cpp by handy-computer with ggml, linked in (MIT). Needs CMake.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+transcribe-cpp = "=0.6.0"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

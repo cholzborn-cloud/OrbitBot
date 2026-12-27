@@ -719,7 +719,7 @@ its connection commands plus the native ones; `capabilities/server.json` lets on
 `set_open_at_login`, `set_background_work`, `app_update_status`/`app_update_check`/`app_update_auto`/`app_update_install`
 (a newer version of the app, `src/update.rs`, [ADR 42](adr/0042-the-app-updates-itself.md): none of them takes a version, an
 address or a path), `notify`, `change_server`, `map_apps` (the map apps of this Mac with their icons, for "In Karten öffnen"), `file_open_with_apps`/`file_open_with`/`file_thumbnail` ("Öffnen mit" and the macOS thumbnail of an attachment, [ADR 25](adr/0025-open-files-on-the-mac.md): they take only an attachment id and an app of the list handed out before, `src/files.rs`), `get_app_icon`/`set_app_icon`
-(the app icon is fixed to the light one; both answer "light" for older pages), `mac_apps`/`mac_app_connect` (the apps of this Mac with icon and permission for "Plugins > Mac", `src/mac_apps.rs`: only an id of a fixed list; macOS tells the state of "Automation" only for a running app, so the last answer is kept and marked `lastSeen`), `dictation_state`/`dictation_install`/`dictation_remove`/`dictation_transcribe {audio, mime, lang}` (Apple's speech recognition, on the device only, `src/dictation.rs`; the answer is `{text}`, with `partial` and `notice` when only a part of the recording became text), `mac_access_paused`/`set_mac_access_paused {paused}` (the answer is `{paused}`, with `declined` when the question to switch it on again was not answered with "Allow") and `get_app_theme`/`set_app_theme` (dark, light or system, mirrored
+(the app icon is fixed to the light one; both answer "light" for older pages), `mac_apps`/`mac_app_connect` (the apps of this Mac with icon and permission for "Plugins > Mac", `src/mac_apps.rs`: only an id of a fixed list; macOS tells the state of "Automation" only for a running app, so the last answer is kept and marked `lastSeen`), `dictation_state`/`dictation_install`/`dictation_remove`/`dictation_transcribe {audio, mime, lang}` (on the device only, `src/dictation.rs`; the answer is `{text, by}`, with `partial` and `notice` when only a part of the recording became text and `fallback` when Apple stood in for a model), `dictation_model {id, action}` (`load`, `cancel`, `use` or `remove` one of the fixed speech models, `src/speech_models.rs`; `dictation_state` lists them under `models`), `mac_access_paused`/`set_mac_access_paused {paused}` (the answer is `{paused}`, with `declined` when the question to switch it on again was not answered with "Allow") and `get_app_theme`/`set_app_theme` (dark, light or system, mirrored
 from OrbitBot's settings for the setup window and the permission helper), `set_app_language`
 (German or English for the menu bar and the app's own dialogs; every input is checked against a
 fixed list), plus the window
@@ -783,8 +783,10 @@ file, runs that command and returns its stdout as text. The supplied Parakeet
 wrapper uses NVIDIA Parakeet TDT 0.6B v3 locally through ONNX Runtime. ffmpeg,
 Python, `onnx-asr` and the model cache are optional external runtime components,
 not Rust dependencies or a cloud transcription service. See [Deploy](deploy.md).
-The Mac app has a second way (setting `dictationOn`): `dictation_transcribe` runs Apple's on-device recognition and the
-server is not asked (`apps/macos/src/dictation.rs`).
+The Mac app has a second way (setting `dictationOn`): `dictation_transcribe` recognises on the Mac and the server is not
+asked. A downloaded model goes first (`speech_models.rs` has the list and the download, `speech_worker.rs` runs it with
+transcribe.cpp in a helper process), Apple's on-device recognition (`dictation.rs`) without one or when it fails
+([ADR 50](adr/0050-speech-models-on-the-mac.md)).
 
 ## Limits
 

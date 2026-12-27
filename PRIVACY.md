@@ -84,8 +84,9 @@ the oldest go first; you can delete the folder).
 
 For **Settings → Plugins → Mac** the app remembers the last answer of macOS for each app. macOS asks before OrbitBot reaches into such an app.
 
-If you choose dictation on the Mac, Apple's speech recognition runs on the device only: the recording is not sent
-anywhere and is deleted as soon as it is text.
+If you choose dictation on the Mac, a speech model you downloaded or Apple's speech recognition runs on the device only: the
+recording is not sent anywhere and is deleted as soon as it is text. The models lie in
+`~/Library/Application Support/OrbitBot/speech-models`; you delete them under **Settings → Dictation**.
 
 ## What goes to others
 
@@ -113,7 +114,7 @@ that. What a provider keeps, and whether it trains on it, depends on your plan a
 
 The setup of a server installs voice input as well: the server turns speech into text itself, in a container without network. The
 recording is deleted afterwards. The Mac app can dictate on the Mac instead, see [above](#what-stays-on-your-mac); you
-choose under **Settings → Mac and dictation**.
+choose under **Settings → Dictation**.
 
 ## Downloads and updates
 
@@ -131,6 +132,7 @@ OrbitBot does not call home. Downloads come from the usual places, which see the
   Ubuntu image, directly on the Mac only Claude Code and Codex from their makers and, if Google Chrome is installed, the browser
   driver from npm; with voice input Python packages from PyPI and the speech model from Hugging Face. A server
   installed by hand is built from source and also loads Rust and the packages it needs from crates.io.
+- on the Mac a speech model from Hugging Face, only when you click **Download** under **Settings → Dictation**.
 
 ## Logs
 

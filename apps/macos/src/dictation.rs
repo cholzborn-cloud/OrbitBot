@@ -1,9 +1,12 @@
 //! Dictation on this Mac with Apple's speech recognition (`SFSpeechRecognizer`), only on the device:
 //! the recording never leaves the Mac. There is nothing to load: "install" asks for the permission, and
 //! macOS brings the language model with its own dictation (System Settings → Keyboard).
+//! A model the user downloaded (`speech_models.rs`) goes first; Apple steps in when it fails.
 
 use crate::lang::t;
 use crate::native::{Owned, cf_string};
+use crate::speech_models::Model;
+use crate::speech_worker;
 use crate::system::{Block, BlockDescriptor, Id, Released, class, require_bundle, sel, send};
 use crate::system::{send_int, send_with, text};
 use serde_json::{Value, json};
@@ -177,7 +180,27 @@ fn judge(
     }
 }
 
-pub fn state(removed: bool, lang: &str) -> Value {
+/// The state for the page: Apple's as before, and `models` (the downloadable ones, `speech_models.rs`) and
+/// `apple`. With a downloaded model in use dictation is ready, whatever Apple says.
+pub fn state(removed: bool, lang: &str, models: Value) -> Value {
+    with_models(apple_state(removed, lang), models)
+}
+
+fn with_models(apple: Value, models: Value) -> Value {
+    let chosen = models
+        .as_array()
+        .is_some_and(|all| all.iter().any(|model| model["active"] == true));
+    let mut state = if chosen {
+        answer(true, "ready", None)
+    } else {
+        apple.clone()
+    };
+    state["apple"] = json!({"state": apple["state"], "error": apple["error"], "active": !chosen});
+    state["models"] = models;
+    state
+}
+
+fn apple_state(removed: bool, lang: &str) -> Value {
     let _pool = Pool::new();
     let Ok(status) = authorization() else {
         return answer(false, "absent", None);
@@ -647,15 +670,79 @@ pub fn sweep(folder: &std::path::Path) {
     }
 }
 
-/// Text of a recording. Waits for macOS, so never on the main thread.
+/// A downloaded model in use, and its checked file.
+pub type Engine = (&'static Model, PathBuf);
+
+/// Text of a recording as the page gets it: `{text,by,partial?,notice?,fallback?}`. With a downloaded model
+/// that one does it; if it fails, Apple does, and `fallback` says so. Waits, so never on the main thread.
 pub fn transcribe(
     audio: &str,
     mime: &str,
     lang: &str,
     removed: bool,
-) -> Result<Transcript, String> {
+    engine: Option<Engine>,
+) -> Result<Value, String> {
     let extension = extension(mime)?;
     let bytes = decode(audio)?;
+    let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    let file = Scratch::new(&bytes, extension)?;
+    drop(bytes);
+    answer_with(
+        engine.map(|(model, path)| (model.name, with_model(model, &path, &file.0, lang))),
+        || with_apple(&file.0, lang, removed),
+    )
+}
+
+fn with_model(
+    model: &Model,
+    path: &std::path::Path,
+    recording: &std::path::Path,
+    lang: &str,
+) -> Result<String, String> {
+    let sound = Scratch::new(&[], "wav")?;
+    speech_worker::wav(recording, &sound.0)?;
+    let lang = if lang.starts_with("de") { "de" } else { "en" };
+    speech_worker::transcribe(path, &sound.0, (!model.finds_language).then_some(lang))
+}
+
+/// The answer for the page from what the model said, and Apple where it failed or none is chosen.
+fn answer_with(
+    model: Option<(&str, Result<String, String>)>,
+    apple: impl FnOnce() -> Result<Transcript, String>,
+) -> Result<Value, String> {
+    let failed = match model {
+        Some((name, Ok(text))) => return Ok(json!({ "text": text, "by": name })),
+        Some((name, Err(error))) => {
+            eprintln!("Dictation with {name} failed: {error}");
+            Some(name)
+        }
+        None => None,
+    };
+    let heard = apple().map_err(|error| match failed {
+        Some(name) => format!(
+            "{name} {} {error}",
+            t("hat nicht geklappt.", "did not work.")
+        ),
+        None => error,
+    })?;
+    let mut answer = json!({ "text": heard.text, "by": "Apple" });
+    if let Some(notice) = heard.notice {
+        answer["partial"] = json!(true);
+        answer["notice"] = json!(notice);
+    }
+    if let Some(name) = failed {
+        answer["fallback"] = json!(format!(
+            "{name} {}",
+            t(
+                "hat nicht geklappt. Apple hat übernommen.",
+                "did not work. Apple took over."
+            )
+        ));
+    }
+    Ok(answer)
+}
+
+fn with_apple(file: &std::path::Path, lang: &str, removed: bool) -> Result<Transcript, String> {
     require_bundle()?;
     if removed || authorization()? == NOT_DETERMINED {
         return Err(t(
@@ -667,11 +754,10 @@ pub fn transcribe(
     if authorization()? != AUTHORIZED {
         return Err(no_permission());
     }
-    let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     // A new try: what the last one was refused for is checked again.
     *LAST_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let file = Scratch::new(&bytes, extension)?;
-    let result = recognize(&file.0, lang, bytes.len());
+    let bytes = std::fs::metadata(file).map_or(0, |file| file.len() as usize);
+    let result = recognize(file, lang, bytes);
     *LAST_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = result
         .as_ref()
         .err()
@@ -931,6 +1017,50 @@ mod tests {
     }
 
     #[test]
+    fn apple_steps_in_for_a_model_that_fails_and_only_then() {
+        let never = || -> Result<Transcript, String> { panic!("Apple is not asked") };
+        let heard = answer_with(Some(("Ultra", Ok("Hallo.".into()))), never).unwrap();
+        assert_eq!(heard, json!({"text": "Hallo.", "by": "Ultra"}));
+        let heard = answer_with(
+            Some(("Ultra", Err("crash".into()))),
+            || all("Hallo.".into()),
+        );
+        let heard = heard.unwrap();
+        assert_eq!(
+            (&heard["text"], &heard["by"]),
+            (&json!("Hallo."), &json!("Apple"))
+        );
+        assert!(heard["fallback"].as_str().unwrap().starts_with("Ultra "));
+        // Standing in is not "only a part": the chat would keep the recording.
+        assert!(heard["partial"].is_null() && heard["notice"].is_null());
+        // Both fail: one sentence names both.
+        let both = answer_with(
+            Some(("Ultra", Err("crash".into()))),
+            || Err(no_permission()),
+        );
+        let both = both.unwrap_err();
+        assert!(both.starts_with("Ultra ") && both.ends_with(&no_permission()));
+        let alone = answer_with(None, || part("Hal".into())).unwrap();
+        assert!(alone["partial"] == true && alone["fallback"].is_null());
+    }
+
+    #[test]
+    fn a_model_in_use_makes_dictation_ready_without_apple() {
+        let apple = || judge(false, false, NOT_DETERMINED, true, None);
+        let state = with_models(apple(), json!([{"id": "a", "active": true}]));
+        assert_eq!(state["state"], "ready");
+        assert_eq!(
+            state["apple"],
+            json!({"state": "absent", "error": null, "active": false})
+        );
+        let state = with_models(apple(), json!([{"id": "a", "active": false}]));
+        assert_eq!(
+            (&state["state"], &state["apple"]["active"]),
+            (&json!("absent"), &json!(true))
+        );
+    }
+
+    #[test]
     fn left_over_recordings_go_and_nothing_else() {
         let folder = std::env::temp_dir().join(format!("orbitbot-sweep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
@@ -962,6 +1092,6 @@ mod tests {
             assert!(class(name).is_ok(), "{name:?}");
         }
         assert!(recognizer("de").unwrap().is_some());
-        let _ = state(false, "en");
+        let _ = apple_state(false, "en");
     }
 }
