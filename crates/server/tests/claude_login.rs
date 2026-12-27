@@ -243,3 +243,22 @@ fn an_older_login_file_moves_to_claude_code_once_it_finds_it_there() {
     assert_eq!(holding(&server.root, "SECRET-OLD"), [login_file(&server)]);
     assert_eq!(claude(&server)["state"], "ok");
 }
+
+#[test]
+fn a_second_sign_in_tells_the_first_one_why_it_ended() {
+    let server = server();
+    let first = server.post("/api/harnesses/claude/login", json!({}));
+    assert_eq!(first.status, 200, "{}", first.body);
+    let second = server.post("/api/harnesses/claude/login", json!({}));
+    assert_eq!(second.status, 200, "{}", second.body);
+    let state = server.get(&format!(
+        "/api/logins/{}",
+        first.body["id"].as_str().unwrap()
+    ));
+    assert_eq!(state.body["status"], "failed", "{}", state.body);
+    assert_eq!(
+        state.body["error"],
+        "Die Anmeldung wurde an anderer Stelle neu gestartet."
+    );
+    server.delete("/api/harnesses/claude/login");
+}

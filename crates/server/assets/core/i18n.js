@@ -184,6 +184,8 @@ const EXACT = {
   'Darauf hat niemand rechtzeitig geantwortet.': 'Nobody answered in time.',
   // auth.rs, vault.rs
   'Die Anmeldung wurde nicht abgeschlossen.': 'The sign-in was not completed.',
+  'Die Anmeldung ist abgelaufen. Starte sie noch einmal.': 'The sign-in has expired. Start it again.',
+  'Die Anmeldung wurde an anderer Stelle neu gestartet.': 'The sign-in was started again somewhere else.',
   'Die Anmeldung hat keine Zugangsdaten hinterlassen.': 'The sign-in left no credentials.',
   'Der Code wurde nicht angenommen. Starte die Anmeldung noch einmal und nimm den neuen Code.': 'The code was not accepted. Start the sign-in again and use the new code.',
   'Die Anmeldung wurde abgebrochen.': 'The sign-in was cancelled.',

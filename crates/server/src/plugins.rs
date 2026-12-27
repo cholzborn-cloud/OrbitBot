@@ -134,10 +134,31 @@ const CATALOGUE_PAGE: usize = 1000;
 const CATALOGUE_PAGES: usize = 40;
 /// One download of the catalogue at a time.
 static CATALOGUE_REFRESH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Held only while the file is written or removed, so a key change never waits for a download.
+static CATALOGUE_FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[derive(serde::Serialize, serde::Deserialize, Default)]
+/// Tells two Composio keys apart without keeping one.
+fn key_print(key: &str) -> String {
+    use hmac::Mac;
+    let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(key.as_bytes())
+        .expect("HMAC takes a key of any length");
+    mac.update(b"plugin-catalogue");
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Catalogue {
+    /// Which Composio key this belongs to (`key_print`, never the key itself).
+    #[serde(default)]
+    key: String,
+    /// When the fetch that read these accounts began.
+    #[serde(default)]
+    accounts_ms: i64,
     /// When the toolkits were fetched.
     fetched_ms: i64,
     /// Only what a store entry needs (`trimmed_toolkit`).
@@ -547,20 +568,39 @@ impl App {
         self.cfg.data_dir.join(CATALOGUE_FILE)
     }
 
+    /// The stored catalogue, if it belongs to the key in the vault now: a key changed or removed
+    /// anywhere (setup or Tresor) makes it worthless.
     fn stored_catalogue(&self) -> Option<Catalogue> {
-        serde_json::from_slice(&std::fs::read(self.catalogue_path()).ok()?).ok()
+        let print = key_print(&self.composio_key().ok()?);
+        let stored: Catalogue =
+            serde_json::from_slice(&std::fs::read(self.catalogue_path()).ok()?).ok()?;
+        (stored.key == print).then_some(stored)
     }
 
     fn forget_catalogue(&self) {
+        let _file = CATALOGUE_FILE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         std::fs::remove_file(self.catalogue_path()).ok();
     }
 
-    /// The accounts live and, when old, the toolkits of every page. A failed page keeps the
-    /// stored catalogue as it was.
+    /// The accounts live and, when old, the toolkits of every page. A failed or short answer
+    /// keeps the stored catalogue as it was.
     fn refresh_catalogue(&self) -> Result<Catalogue, ApiError> {
+        let arrived = chrono::Utc::now().timestamp_millis();
         let _one = CATALOGUE_REFRESH
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = self.composio_key()?;
+        let stored = self.stored_catalogue();
+        // Who waited here takes what was fetched after they asked.
+        if let Some(fresh) = stored
+            .as_ref()
+            .filter(|stored| stored.accounts_ms > arrived)
+        {
+            return Ok(fresh.clone());
+        }
+        let began = chrono::Utc::now().timestamp_millis();
         let accounts = self
             .connected_accounts()?
             .iter()
@@ -569,18 +609,35 @@ impl App {
                 Some(json!({"toolkit":{"slug":toolkit}, "status":account_status(account)}))
             })
             .collect();
-        let mut catalogue = self.stored_catalogue().unwrap_or_default();
+        let mut catalogue = stored.unwrap_or_default();
+        catalogue.key = key_print(&key);
         catalogue.accounts = accounts;
-        let now = chrono::Utc::now().timestamp_millis();
-        if catalogue.toolkits.is_empty() || now - catalogue.fetched_ms >= CATALOGUE_FRESH_MS {
-            catalogue.toolkits = self.all_toolkits()?;
-            catalogue.fetched_ms = now;
+        catalogue.accounts_ms = began;
+        if catalogue.toolkits.is_empty() || began - catalogue.fetched_ms >= CATALOGUE_FRESH_MS {
+            match self.all_toolkits() {
+                Ok(toolkits) => {
+                    catalogue.toolkits = toolkits;
+                    catalogue.fetched_ms = began;
+                }
+                // The catalogue at hand is better than none; the next request tries again.
+                Err(error) if catalogue.toolkits.is_empty() || composio_needs_setup(&error) => {
+                    return Err(error);
+                }
+                Err(_) => {}
+            }
         }
         self.store_catalogue(&catalogue);
         Ok(catalogue)
     }
 
+    /// Writes the catalogue, unless the key changed while it was fetched.
     fn store_catalogue(&self, catalogue: &Catalogue) {
+        let _file = CATALOGUE_FILE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.composio_key().ok().map(|key| key_print(&key)).as_ref() != Some(&catalogue.key) {
+            return;
+        }
         let path = self.catalogue_path();
         let part = path.with_extension("json.part");
         // A store that cannot be kept is only slower the next time.
@@ -591,7 +648,14 @@ impl App {
         }
     }
 
+    /// Every page, or an error: a list that is cut short never stands in for the whole one.
     fn all_toolkits(&self) -> Result<Vec<Value>, ApiError> {
+        let short = || {
+            ApiError::upstream(
+                "composio_unreachable",
+                "Composio did not send the whole catalogue".to_string(),
+            )
+        };
         let mut toolkits = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut cursors = std::collections::HashSet::new();
@@ -602,19 +666,26 @@ impl App {
                 path.push_str(&format!("&cursor={}", crate::text::percent_encode(&cursor)));
             }
             let value = self.composio("GET", &path, None)?;
+            if value.get("items").and_then(Value::as_array).is_none() {
+                return Err(short());
+            }
             for toolkit in items(&value) {
                 if text(&toolkit, &["slug"]).is_some_and(|slug| seen.insert(slug)) {
                     toolkits.push(trimmed_toolkit(&toolkit));
                 }
             }
             match value["next_cursor"].as_str() {
-                Some(next) if !next.is_empty() && cursors.insert(next.to_string()) => {
+                Some(next) if !next.is_empty() => {
+                    if !cursors.insert(next.to_string()) {
+                        return Err(short());
+                    }
                     cursor = next.to_string();
                 }
-                _ => break,
+                _ if toolkits.is_empty() => return Err(short()),
+                _ => return Ok(toolkits),
             }
         }
-        Ok(toolkits)
+        Err(short())
     }
 
     /// Suggested plugins in a fixed order, with their connection status.
@@ -2527,7 +2598,10 @@ const CATEGORY_SLUGS: [(&str, &[&str]); 9] = [
         ],
     ),
     ("Design", &["figma", "canva", "miro"]),
-    ("Musik", &["spotify", "apple_music", "soundcloud"]),
+    (
+        "Musik",
+        &["spotify", "apple_music", "soundcloud", "youtube"],
+    ),
     (
         "Geschäft",
         &[
@@ -3827,6 +3901,18 @@ mod tests {
         assert_eq!(category("x", "X", "Read files", &crm), "Geschäft");
         let devs = json!([{"id":"developer-tools","name":"Developer Tools"}]);
         assert_eq!(category("x", "X", "", &devs), "Entwicklung");
+    }
+
+    #[test]
+    fn every_important_app_has_a_fixed_category() {
+        for slug in IMPORTANT {
+            assert!(
+                CATEGORY_SLUGS
+                    .iter()
+                    .any(|(_, slugs)| slugs.contains(&slug)),
+                "{slug} has no fixed category"
+            );
+        }
     }
 
     #[test]

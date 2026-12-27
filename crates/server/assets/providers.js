@@ -604,13 +604,14 @@ function mountMacApps(container) {
     // `lastSeen`: the app is closed, so this is what was last seen, not what holds for sure.
     const note = !app.lastSeen ? MAC_TEXT[status] : status === 'granted' ? t('Die App ist gerade zu.', 'The app is closed just now.') : `${t('Die App ist gerade zu.', 'The app is closed just now.')} ${MAC_TEXT[status]}`;
     let control = '';
+    const waits = busy ? `disabled${busy === app.id ? ' aria-busy="true"' : ''}` : ''; // one question of the Mac at a time
     if (status === 'granted') control = app.lastSeen ? `<span class="pv-mac-done pv-mac-last">${t('Zuletzt verbunden', 'Connected last time')}</span>` : `<span class="pv-mac-done">${svg('check', 14)}${t('Verbunden', 'Connected')}</span>`;
-    else if (status !== 'missing') control = `<button type="button" class="btn small" data-mac="${esc(app.id)}" aria-label="${esc(t(`${app.name} verbinden`, `Connect ${app.name}`))}" ${busy === app.id ? 'disabled aria-busy="true"' : ''}>${busy === app.id ? loadingRing(14) : status === 'denied' ? t('Erneut erlauben', 'Allow again') : t('Verbinden', 'Connect')}</button>`;
-    return `<li class="pv-mac-app" data-app="${esc(app.id)}" data-status="${status}">${icon}<b title="${esc(app.name)}">${esc(app.name)}</b><small>${note}</small>${failed[app.id] ? `<small class="pv-error" role="alert">${esc(failed[app.id])}</small>` : ''}${control}</li>`;
+    else if (status !== 'missing') control = `<button type="button" class="btn small" data-mac="${esc(app.id)}" aria-label="${esc(t(`${app.name} verbinden`, `Connect ${app.name}`))}" ${waits}>${busy === app.id ? loadingRing(14) : status === 'denied' ? t('Erneut erlauben', 'Allow again') : t('Verbinden', 'Connect')}</button>`;
+    return `<li class="pv-mac-app" tabindex="-1" data-app="${esc(app.id)}" data-status="${status}">${icon}<b title="${esc(app.name)}">${esc(app.name)}</b><small>${note}</small>${failed[app.id] ? `<small class="pv-error" role="alert">${esc(failed[app.id])}</small>` : ''}${control}</li>`;
   };
   function render() {
     const focused = document.activeElement?.closest?.('[data-mac]')?.dataset.mac;
-    root.innerHTML = `${error ? `<p class="pv-error" role="alert">${esc(error)}</p>` : ''}${rows?.length ? `<ul class="pv-mac-grid">${rows.map(card).join('')}</ul>` : ''}`;
+    root.innerHTML = `${error ? `<p class="pv-error" role="alert">${esc(error)} <button type="button" class="st-link" data-mac-again>${t('Erneut versuchen', 'Try again')}</button></p>` : ''}${rows?.length ? `<ul class="pv-mac-grid">${rows.map(card).join('')}</ul>` : ''}`;
     if (focused) root.querySelector(`[data-mac="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   }
   async function read() {
@@ -620,16 +621,20 @@ function mountMacApps(container) {
       if (mine !== seq) return;
       rows = result || [];
       error = '';
-    } catch {
+    } catch (failure) {
       if (mine !== seq) return;
-      // An older Mac app does not have the command yet.
-      error = t('Diese Seite braucht die neue Version der Mac-App. Aktualisiere OrbitBot.', 'This page needs the new version of the Mac app. Update OrbitBot.');
+      // An older Mac app does not have the command yet (Tauri: "Command mac_apps not found" or "… not allowed by ACL").
+      error = /command\b.*(not found|not allowed)|unknown command/i.test(String(failure?.message ?? failure))
+        ? t('Diese Seite braucht die neue Version der Mac-App. Aktualisiere OrbitBot.', 'This page needs the new version of the Mac app. Update OrbitBot.')
+        : germanError(failure);
     }
     render();
   }
   root.addEventListener('click', async event => {
+    if (event.target.closest('[data-mac-again]')) { read(); return; }
     const id = event.target.closest('[data-mac]')?.dataset.mac;
     if (!id || busy) return;
+    const held = document.activeElement === event.target.closest('[data-mac]');
     busy = id; error = ''; delete failed[id]; render();
     try {
       const row = await nativeInvoke('mac_app_connect', { id });
@@ -640,6 +645,11 @@ function mountMacApps(container) {
       failed[id] = typeof failure === 'string' && failure ? failure : germanError(failure);
     }
     busy = ''; render();
+    // The pressed button was locked meanwhile: the keyboard goes back to it, or to its card once it is connected.
+    if (held && (document.activeElement === document.body || !document.activeElement)) {
+      const app = root.querySelector(`.pv-mac-app[data-app="${CSS.escape(id)}"]`);
+      (app?.querySelector('button') || app)?.focus({ preventScroll: true });
+    }
   });
   const back = () => {
     if (!root.isConnected) { window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back); return; }
