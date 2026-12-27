@@ -1635,7 +1635,7 @@ function blocksFor(list, cur) {
     const user = isUser(message, type), sender = senderOf(message, type), who = user ? 'user' : `bot:${sender?.id || ''}`;
     const files = message.attachments || [];
     const text = message.text ? mentionHtml(markdown(user ? message.text : message.routine ? message.text.replace(/\s*<untrusted_data_[\s\S]*$/, '') : serverText(message.text))) : '';
-    const joins = !day && run && run.who === who && !message.replyTo;
+    const joins = !day && run && run.who === who && !message.replyTo && !message.byItself;
     const bubble = text || message.replyTo ? `<div class="chat-bubble ${user ? 'user' : 'bot'}" tabindex="0" role="group" aria-label="${t('Nachricht von', 'Message from')} ${esc(user ? t('dir', 'you') : sender?.name || message.routine || chat.name)}">${quoteHtml(message, type)}${text}</div>` : '';
     // An Orbi's pictures and files come under its text ("ein Bild unter dem Text"); the user's stay above theirs.
     const fileList = files.map(file => attachmentHtml(file, user)).join('');
@@ -1643,6 +1643,8 @@ function blocksFor(list, cur) {
     if (joins) run.items.push(entry);
     else {
       dayMark();
+      // Nobody asked for it (ADR 40): one quiet word above, no badge.
+      if (message.byItself) push(`<div class="chat-time" data-by-itself>${t('Von selbst gemeldet', 'Reached out on its own')}</div>`);
       run = { who, same: answer !== null && answer === above, shell: `chat-run ${user ? 'from-user' : 'from-bot'}`, items: [...(type === 'group' && !user && sender ? [senderHtml(sender)] : []), entry] };
       blocks.push(run);
     }

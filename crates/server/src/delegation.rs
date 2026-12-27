@@ -1135,6 +1135,10 @@ impl App {
     /// but it is the Orbi's own bubble: no line, no brief, no files of the delegation.
     pub fn user_message(&self, m: &Message) -> Value {
         let mut value = json!(m);
+        // Nobody asked for this one (ADR 40): the chat says so quietly.
+        if m.role == "bot" && m.request_id.is_some_and(|id| self.db.is_nudge_run(id)) {
+            value["byItself"] = json!(true);
+        }
         if matches!(m.role.as_str(), "sent" | "peer" | "reply")
             && let Some(d) = m.delegation_id.and_then(|id| self.db.delegation(id))
         {
