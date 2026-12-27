@@ -204,7 +204,7 @@ static FOR_ANOTHER: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::de
 impl App {
     /// Remembers that this request read private data, also when that asked nobody.
     pub(crate) fn note_private(&self, bot_id: &str, risk: &Risk) {
-        if crate::approvals::risk_reasons(risk).contains(&RiskReason::Private) {
+        if crate::approvals::reads_private(risk) {
             let peer = usize::from(crate::runner::lock(&FOR_ANOTHER).contains(bot_id));
             crate::runner::lock(&PRIVATE_READ)
                 .entry(bot_id.to_string())
@@ -212,17 +212,18 @@ impl App {
         }
     }
 
-    /// A turn of this Orbi starts. Work for another Orbi runs in a session of its own: when a new
-    /// one begins (`fresh`), what was read in the one before is in no context any more. What the
+    /// A turn of this Orbi starts (one at a time per Orbi). Work for another Orbi runs in a session
+    /// of its own per task: with a new task (`new_task`), what was read in the one before is in no
+    /// context any more. What the
     /// Orbi read in its own sessions stays, they go on.
-    pub(crate) fn context_begins(&self, bot_id: &str, for_another: bool, fresh: bool) {
+    pub(crate) fn context_begins(&self, bot_id: &str, for_another: bool, new_task: bool) {
         let mut others = crate::runner::lock(&FOR_ANOTHER);
         if !for_another {
             others.remove(bot_id);
             return;
         }
         others.insert(bot_id.to_string());
-        if fresh && let Some(read) = crate::runner::lock(&PRIVATE_READ).get_mut(bot_id) {
+        if new_task && let Some(read) = crate::runner::lock(&PRIVATE_READ).get_mut(bot_id) {
             read[1] = None;
         }
     }

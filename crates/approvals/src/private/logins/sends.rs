@@ -320,17 +320,21 @@ impl Found {
         };
         // Data for this computer leaves nobody, whatever address stands in it.
         // Not so through a proxy or another route: that computer gets it.
-        let elsewhere = [
-            "-x",
-            "--proxy",
-            "--preproxy",
-            "--connect-to",
-            "-K",
-            "--config",
-        ];
+        let elsewhere = |word: &&str| {
+            let long = [
+                "--proxy",
+                "--preproxy",
+                "--socks",
+                "--connect-to",
+                "--resolve",
+                "--config",
+            ];
+            long.iter().any(|option| word.starts_with(option))
+                || word.starts_with('-') && !word.starts_with("--") && word.contains(['x', 'K'])
+        };
         if ["curl", "curlie", "wget"].contains(&name.as_str())
             && bash::only_this_computer(&name, &rest)
-            && !rest.iter().any(|word| elsewhere.contains(word))
+            && !rest.iter().any(elsewhere)
             && !segment.contains(['$', '`'])
         {
             return;

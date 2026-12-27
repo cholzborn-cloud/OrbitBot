@@ -1023,11 +1023,14 @@ async fn what_was_read_for_another_orbi_ends_with_that_session() {
     app.context_begins(&id, true, true);
     app.note_private(&id, &read);
     assert!(watched());
-    // The same task goes on in its session.
+    // The same task goes on. A load flagged in an own turn is no new read.
     app.context_begins(&id, true, false);
     assert!(watched());
+    app.context_begins(&id, false, false);
+    let load = crate::approvals::private_load("fremd.example", "eine E-Mail-Adresse", "c".into());
+    assert!(app.allowed_without_card(&id, &load, "").is_none());
     app.context_begins(&id, true, true);
-    assert!(!watched(), "a new task, a new session");
+    assert!(!watched(), "a new task");
     // What it read in its own session stays.
     app.context_begins(&id, false, false);
     app.note_private(&id, &read);

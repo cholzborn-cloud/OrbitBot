@@ -370,6 +370,14 @@ pub fn private_load(host: &str, what: &str, detail: String) -> Risk {
     )
 }
 
+/// Whether `risk` read something private. A `private_load` alone reads nothing.
+pub fn reads_private(risk: &Risk) -> bool {
+    super::parts_of(risk).iter().any(|part| {
+        part.reason == RiskReason::Private
+            && !part.targets.iter().flatten().any(|key| key == LOADED)
+    })
+}
+
 /// Whether `risk` is or holds a `private_load`.
 pub fn is_private_load(risk: &Risk) -> bool {
     super::parts_of(risk)
