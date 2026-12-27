@@ -78,7 +78,7 @@ test('search matches visible names, filters platform-only pages and deduplicates
   await page.keyboard.press('ControlOrMeta+k');
   await page.locator('#globalSearchInput').fill('Routinen');
   await expect(page.locator('.search-hit', { hasText: 'Alle Routinen' })).toHaveCount(1);
-  for (const [query, title] of [['Neuer Skill','Neuer Skill'], ['Brain','Brain'], ['Dateien','Dateien'], ['Bibliothek','Dateien']]) {
+  for (const [query, title] of [['Neuer Skill','Neuer Skill'], ['Brain','Brain'], ['Dateien','Bibliothek'], ['Bibliothek','Bibliothek']]) {
     await page.locator('#globalSearchInput').fill(query);
     await expect(page.locator('.search-hit', { hasText: title }).first()).toBeVisible();
   }

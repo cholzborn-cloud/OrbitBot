@@ -220,7 +220,7 @@ test('a folder with one file says "1 Datei"', async ({ page }) => {
   await page.goto(`/#bot=${bot.id}`); await live(page);
   await openPanel(page);
   await page.locator('#tabs [data-t="bibliothek"]').click();
-  await expect(page.locator('.oo-file', { hasText: 'Belege' })).toContainText(/1 Datei(?!en)/);
+  await expect(page.locator('.oo-file', { hasText: 'Belege' })).toHaveAttribute('title', /1 Datei(?!en)/);
 });
 
 test('the installation of dictation outlives a short break of the connection', async ({ page }) => {
