@@ -4694,7 +4694,14 @@ impl App {
                         .as_ref()
                         .filter(|t| !chat_run::non_answer(t) && !crate::group::silent(t))
                     {
-                        self.post_closing(&id, group.as_deref(), request_id, t, msg);
+                        self.post_closing(
+                            &id,
+                            group.as_deref(),
+                            request_id,
+                            t,
+                            msg,
+                            &closing_files,
+                        );
                     }
                 }
                 _ if closing_news => {
@@ -9091,6 +9098,7 @@ mod tests {
             refused: Vec::new(),
             acts: Vec::new(),
             only_answer: false,
+            hook_asked: Default::default(),
         }
     }
 

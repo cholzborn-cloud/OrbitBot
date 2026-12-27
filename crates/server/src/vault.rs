@@ -10,7 +10,7 @@ use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 use crate::browser_form::{self, Credentials, Driver, End, OrbiBrowser};
-use crate::db::{Db, VaultEntry};
+use crate::db::{Db, Report, VaultEntry};
 
 const KINDS: [&str; 5] = ["login", "api_key", "payment_card", "note", "address"];
 
