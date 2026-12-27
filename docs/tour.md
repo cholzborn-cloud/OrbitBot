@@ -81,6 +81,8 @@ The pictures above come from one session. The examples below show the interface 
   that is off gets it later. Temporary files stay until space runs short.
 - **The right side.** **Activity** shows the Orbi's job, its computer and its browser. **Library** holds the files of the chat, by day, with
   a search. The button beside the tabs sorts by date, name, kind or size and filters by time and kind.
+- **Apps of your Mac.** **Settings → Plugins → Mac** lists eight apps by Apple: Calendar, Reminders, Contacts, Mail, Notes,
+  Messages, Photos and Music. Orbis can use other apps too; macOS asks the first time.
 
 ## Routines that only speak up when it matters
 
