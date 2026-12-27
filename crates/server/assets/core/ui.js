@@ -120,6 +120,12 @@ const ERROR_CODES = {
   routine_running: t('Diese Routine läuft gerade schon.', 'This routine is already running.'),
   orbi_working: t('Das geht gerade nicht, weil der Orbi noch arbeitet. Halte ihn an oder warte kurz.', 'This is not possible right now because the Orbi is still working. Stop it or wait a moment.'),
   mac_full: t('Auf dem Mac ist kaum noch Platz. Die Datei wurde nicht kopiert.', 'The Mac is nearly full. The file was not copied.'),
+  changed: t('Die Datei hat sich gerade geändert. Versuch es noch einmal.', 'The file has just changed. Try again.'),
+  orbi_gone: t('Diesen Orbi gibt es nicht mehr.', 'This Orbi no longer exists.'),
+  orbi_there: t('Die Datei gehört einem Orbi und wird nicht gelöscht.', 'The file belongs to an Orbi and is not deleted.'),
+  // Only an Orbi gets these two, never the app
+  card_without_photo: t('Bei der Karte fehlt ein Bild.', 'The card has no picture.'),
+  pay_card_is_the_answer: t('Die Bezahlkarte ist schon die Antwort.', 'The pay card is already the answer.'),
   // Brain
   summary_no_model: t('Für die Zusammenfassung brauchst du Claude (Sonnet) oder Codex (Sol). Melde dich unter „Programme“ an.', 'The summary needs Claude (Sonnet) or Codex (Sol). Sign in under “Programs”.'),
   summary_failed: t('Die Zusammenfassung hat nicht geklappt. Versuch es gleich noch einmal.', 'The summary did not work. Try again in a moment.'),

@@ -153,7 +153,7 @@ async fn a_new_file_on_the_mac_becomes_one_card_under_files_and_deleting_keeps_i
     let file = s.docs.join("Handyverbot Pro und Contra (1).pptx");
     let turn = s.turn(
         |_| std::fs::write(&file, "slides").unwrap(),
-        &format!("Fertig.\n\n[Handyverbot]({})", format!("datei:{TILDE}")),
+        &format!("Fertig.\n\n[Handyverbot](datei:{TILDE})"),
     );
     let cards = s.sweep(turn).await;
     assert_eq!(cards.len(), 1);

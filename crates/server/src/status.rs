@@ -154,7 +154,7 @@ fn object<'a>(rest: &[&'a str]) -> Option<Vec<&'a str>> {
             "dir" | "jetzt" | "gleich" | "mal" | "kurz" | "nun" | "dafür" | "now" | "you"
         )
     };
-    let mut rest: Vec<&str> = rest.iter().copied().skip_while(|w| filler(&w)).collect();
+    let mut rest: Vec<&str> = rest.iter().copied().skip_while(|w| filler(w)).collect();
     if let Some(and) = rest.iter().position(|w| matches!(*w, "und" | "and")) {
         rest.truncate(and);
     }

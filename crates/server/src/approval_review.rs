@@ -198,9 +198,11 @@ fn verdict_of_reasons(risk: &Risk) -> Auto {
 static PRIVATE_READ: LazyLock<Mutex<HashMap<String, [Option<i64>; 2]>>> =
     LazyLock::new(Default::default);
 
-/// The files each Orbi wrote, by name, with their text: what a later start of one runs.
-static WRITTEN: LazyLock<Mutex<HashMap<String, Vec<(String, String)>>>> =
-    LazyLock::new(Default::default);
+/// Files by name, with their text.
+type Files = Vec<(String, String)>;
+
+/// The files each Orbi wrote: what a later start of one runs.
+static WRITTEN: LazyLock<Mutex<HashMap<String, Files>>> = LazyLock::new(Default::default);
 
 /// Written files kept per Orbi, and the most text of one.
 const MOST_WRITTEN: usize = 32;

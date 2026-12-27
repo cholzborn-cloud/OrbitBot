@@ -2669,11 +2669,15 @@ impl Db {
         )?)
     }
 
+    /// The newest id of all chats. Direct and group messages share one numbering, so a mark taken
+    /// from only one of them could lie below older messages of the other.
     pub fn last_id(&self) -> i64 {
         self.c()
-            .query_row("SELECT COALESCE(MAX(id), 0) FROM messages", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT MAX(COALESCE((SELECT MAX(id) FROM messages), 0), COALESCE((SELECT MAX(id) FROM group_messages), 0))",
+                [],
+                |r| r.get(0),
+            )
             .unwrap_or(0)
     }
 

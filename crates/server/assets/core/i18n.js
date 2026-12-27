@@ -528,6 +528,9 @@ const SERVER_LINES = [
   // What an approval card says it does (crates/approvals), the command or target after it.
   [/^([\s\S]+) Die alte Fassung lässt sich nicht vorher sichern\.$/, (_, card) => `${serverText(card)} The old version cannot be saved first.`], // lib.rs old_content_is_lost
   [/^([\s\S]+) Was es genau tut, zeigt sich erst beim Ausführen\.$/, (_, card) => `${serverText(card)} What exactly it does shows only when it runs.`], // lib.rs unsure
+  // approvals: private.rs
+  [/^Startet nach dem Lesen privater Daten das Skript ([\s\S]+), das ins Netz geht$/, (_, path) => `Starts the script ${path}, which goes online, after reading private data`],
+  [/^Lädt nach dem Lesen privater Daten eine Seite bei (\S+), mitgeschickt: ([\s\S]+)$/, (_, host, what) => `Loads a page from ${host} after reading private data, sent along: ${what}`],
   [/^Schickt nach dem Lesen privater Daten etwas an ([\s\S]+)$/, (_, to) => `Sends something to ${to} after reading private data`], // server: approval_review.rs
   [/^Kurzbefehl „(.+)“ (kann Geld ausgeben|veröffentlicht|sendet in deinem Namen|löscht)$/, (_, name, does) => `Shortcut “${name}” ${SHORTCUTS[does]}`], // mac.rs
   [/^Legt Orbi „(.+)“ an$/, (_, name) => `Creates the Orbi “${name}”`],
