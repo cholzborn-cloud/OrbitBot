@@ -2,6 +2,7 @@
 // the pages Profil, Allgemein, Darstellung, Personalisierung, Programme, Plugins, Nutzung, Arbeitsumgebung,
 // Sicherheit and Tresor. Programme and Plugins (every connection, ADR 15) are providers.js. Everything is read
 // from and saved to the server API.
+import { macMoveRows } from './core/mac-moves.js';
 import { api, applyAppSettings, bindResize, can, CHROME_URL, hasNative, copyButton, macBrowser, nativeInvoke, onServerEvent, onThisMac, paysSelf, saveSettings, store, toast, readCurrent } from './core/app.js';
 import { dropdownHtml, esc, avatar, AVATAR_COLORS, AVATAR_FONTS, closePops, confirmDialog, curve, copyText, field, fieldLine, glideHeight, modal, ms, reducedMotion, germanError, plainServerLine, loadingRing, searchField, trapFocus, setBusy, watchRows } from './core/ui.js';
 import { switchHtml } from './core/cell-switch.js';
@@ -391,7 +392,7 @@ async function loadPage(page, sequence = loadSequence) {
     if (valid() && cache[key] === before) cache[key] = key === 'instructions' ? value.text : value;
   };
   if (page === 'general') {
-    await Promise.all([read('checkin', 'checkin'), read('mac', 'mac').catch(() => {}), loadNative(valid)]);
+    await Promise.all([read('checkin', 'checkin'), read('mac', 'mac').catch(() => {}), read('macMoves', 'mac-moves').catch(() => {}), loadNative(valid)]);
   } else if (page === 'profile') {
     // Name, job and picture need no server read: a failure only affects "Gemeinsame Anweisungen".
     try { await read('instructions', 'instructions'); instructionsError = ''; }
@@ -517,6 +518,24 @@ function renderProfile() {
     + renderPersonal();
 }
 
+/** Files an Orbi could not hand to the Mac yet; the user decides, nothing goes on its own. */
+function macMovesSection() {
+  const rows = macMoveRows(cache.macMoves).map(({ id, title, text, actions }) => listRow({ title, text, end: actions.map(([act, label, kind]) => button(label, `data-mac-move="${act}" data-id="${esc(id)}"`, kind)).join('') })).join('');
+  return rows ? section(t('Noch nicht auf dem Mac', 'Not on your Mac yet'), card(rows), 'mac-moves') : '';
+}
+
+async function macMove(act, id) {
+  const path = `mac-moves/${encodeURIComponent(id)}`;
+  if (act === 'delete' && !await confirmDialog({ title: t('Datei löschen?', 'Delete the file?'), text: t('Ihr Orbi ist gelöscht und sie ist nicht auf deinem Mac. Danach ist sie weg.', 'Its Orbi is deleted and it is not on your Mac. After this it is gone.'), confirm: t('Löschen', 'Delete'), danger: true })) return;
+  if (act === 'delete') await api(path, 'DELETE');
+  else if (act === 'cancel') {
+    const { name } = await api(`${path}/cancel`, 'POST');
+    toast(t(`Bleibt beim Orbi: ${name}`, `Stays with the Orbi: ${name}`));
+  }
+  else { await api(`${path}/retry`, 'POST'); toast(t('Wird gesendet, sobald der Mac verbunden ist.', 'Will be sent once your Mac is connected.')); }
+  await loadPage('general');
+}
+
 function renderGeneral() {
   const server = onThisMac()
     ? listRow({ title: t('OrbitBot läuft auf diesem Mac', 'OrbitBot runs on this Mac'), text: t('Deine Orbis arbeiten, solange er wach ist.', 'Your Orbis work while it is awake.'), end: hasNative() ? button(t('Wechseln', 'Change'), 'data-action="change-server"') : '' })
@@ -552,6 +571,7 @@ function renderGeneral() {
       + listRow({ title: t('Proaktiv', 'Proactive'), text: t('Meldet sich von selbst und räumt nachts das Gedächtnis auf. Kostet etwas Limit.', 'Reaches out on its own and tidies memory at night. Uses a little of your limit.'), end: toggleSwitch('checkin.enabled', checkin?.enabled, t('Proaktiv', 'Proactive'), !checkin) }),
     ), 'notifications')
     + section(t('App', 'App'), card(mac + server + versionRow() + updateRows()), 'app')
+    + macMovesSection()
     + section('', card(listRow({ title: t('Einstellungen zurücksetzen', 'Reset settings'), text: RESET_TEXT, end: button(t('Zurücksetzen', 'Reset'), 'data-action="reset-settings"', 'danger quiet') })), 'reset');
 }
 
@@ -1506,6 +1526,8 @@ async function pickBrain() {
 }
 
 async function onClick(event) {
+  const move = event.target.closest('[data-mac-move]');
+  if (move) { await macMove(move.dataset.macMove, move.dataset.id); return; }
   const memory = event.target.closest('[data-memory-bot]');
   if (memory) { await openMemory(memory.dataset.memoryBot); return; }
   const revoke = event.target.closest('[data-revoke-grant]');

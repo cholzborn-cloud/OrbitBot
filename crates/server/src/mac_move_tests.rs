@@ -328,6 +328,9 @@ async fn a_failed_job_keeps_the_only_copy() {
     }
     assert_eq!(rig.now(&job).state, State::Failed);
     assert!(rig.link(&job).exists(), "it was the only copy");
+    // The note put it back; gone once more, only the server holds it.
+    assert!(file.exists());
+    fs::remove_file(&file).unwrap();
     // A second call finds it although the file is gone from the work folder.
     lock(&rig.mac).faults.wrong_sum = false;
     let again = rig.job(&file);
@@ -386,6 +389,67 @@ async fn a_failed_file_is_told_put_back_and_tried_again_and_never_deleted() {
     assert_eq!(rig.arrived().unwrap(), content);
     assert_eq!(said().len(), 2, "{:?}", said());
     assert!(said()[1].contains("jetzt auf deinem Mac"));
+}
+
+#[tokio::test]
+async fn cancel_leaves_the_file_with_the_orbi_and_replaces_nothing() {
+    let rig = rig();
+    let bot = rig
+        .app
+        .db
+        .create_bot("Orbi", None, "none", None, None, true);
+    let file = rig.file("keep.mp4", 100);
+    let content = fs::read(&file).unwrap();
+    let make = || {
+        create(
+            &rig.app,
+            &bot.id,
+            file.to_str().unwrap(),
+            "~/OrbitBot/Test/out.bin",
+        )
+        .unwrap()
+    };
+    let job = make();
+    assert_eq!(cancel(&rig.app, &job.id).unwrap(), "keep.mp4");
+    assert_eq!(fs::read(&file).unwrap(), content);
+    assert!(!rig.link(&job).exists() && jobs(&rig.app.cfg.data_dir).is_empty());
+    // A worker that still holds the job does not bring it back.
+    keep(&rig.app.cfg.data_dir, &job);
+    assert!(jobs(&rig.app.cfg.data_dir).is_empty());
+    // Another file took the name meanwhile: the held one comes back beside it.
+    let job = make();
+    fs::remove_file(&file).unwrap();
+    fs::write(&file, b"newer").unwrap();
+    assert_eq!(cancel(&rig.app, &job.id).unwrap(), "keep 2.mp4");
+    assert_eq!(fs::read(&file).unwrap(), b"newer");
+    assert_eq!(fs::read(rig.work.join("keep 2.mp4")).unwrap(), content);
+    assert!(cancel(&rig.app, &job.id).is_err(), "gone");
+}
+
+#[tokio::test]
+async fn only_a_file_of_a_deleted_orbi_can_be_discarded() {
+    let rig = rig();
+    let bot = rig
+        .app
+        .db
+        .create_bot("Orbi", None, "none", None, None, true);
+    let file = rig.file("orphan.mp4", 100);
+    let job = create(
+        &rig.app,
+        &bot.id,
+        file.to_str().unwrap(),
+        "~/OrbitBot/Test/out.bin",
+    )
+    .unwrap();
+    assert!(discard(&rig.app, &job.id).is_err());
+    assert!(discard(&rig.app, "../x").is_err());
+    assert!(rig.link(&job).exists());
+    rig.app.db.delete_bot(&bot.id).unwrap();
+    assert_eq!(pending(&rig.app)[0]["orbi"], Value::Null);
+    assert!(cancel(&rig.app, &job.id).is_err(), "no Orbi to keep it");
+    assert!(rig.link(&job).exists(), "nothing goes on its own");
+    discard(&rig.app, &job.id).unwrap();
+    assert!(!rig.link(&job).exists() && pending(&rig.app).is_empty());
 }
 
 #[test]

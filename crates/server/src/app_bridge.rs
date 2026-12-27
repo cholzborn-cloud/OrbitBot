@@ -70,6 +70,14 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ),
     ("GET", "/usage", Free),
     ("GET", "/provider-limits", Free),
+    ("GET", "/mac-moves", Free),
+    ("POST", "/mac-moves/{id}/retry", Free),
+    ("POST", "/mac-moves/{id}/cancel", Free),
+    (
+        "DELETE",
+        "/mac-moves/{id}",
+        Never("Eine Datei, die noch nicht auf dem Mac ist, löscht nur der Nutzer."),
+    ),
     (
         "GET",
         "/turns/{turn}/steps",

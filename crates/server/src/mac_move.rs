@@ -340,6 +340,9 @@ pub fn kick(app: &Arc<App>) {
 pub async fn run_due(app: &Arc<App>) {
     let data = app.cfg.data_dir.clone();
     for mut job in jobs(&data) {
+        if !exists(&data, &job.id) {
+            continue;
+        }
         if job.state != State::Done {
             let warned = job.warned;
             warn_user(app, &mut job);
@@ -359,7 +362,7 @@ pub async fn run_due(app: &Arc<App>) {
                 let mut job = transfer(app, job).await;
                 warn_user(app, &mut job);
                 keep(&data, &job);
-                if job.state == State::Verified {
+                if job.state == State::Verified && exists(&data, &job.id) {
                     if !job.told {
                         delivered(app, &job);
                         job.told = true;
@@ -383,7 +386,20 @@ pub async fn run_due(app: &Arc<App>) {
     }
 }
 
+/// Held while a job file is rewritten or its names change, so a worker never brings back a job
+/// the user cancelled, or deletes a file that is being handed back.
+static JOBS: Mutex<()> = Mutex::new(());
+
+fn exists(data: &Path, id: &str) -> bool {
+    folder(data).join(format!("{id}.json")).is_file()
+}
+
 fn keep(data: &Path, job: &Job) {
+    let _one = lock(&JOBS);
+    // Cancelled or discarded meanwhile.
+    if !exists(data, &job.id) {
+        return;
+    }
     if let Err(error) = save(data, job) {
         warn!("mac_move", "Could not save the job {}: {error}", job.id);
     }
@@ -638,6 +654,9 @@ async fn transfer(app: &Arc<App>, mut job: Job) -> Job {
     let path = crate::text::percent_encode(&job.target);
     let mut stuck = 0;
     while offset < size {
+        if !exists(&data, &job.id) {
+            return job;
+        }
         let source = file.clone();
         let want = CHUNK.min(usize::try_from(size - offset).unwrap_or(CHUNK));
         let piece = blocking(move || {
@@ -687,6 +706,9 @@ async fn transfer(app: &Arc<App>, mut job: Job) -> Job {
             "Die Datei hat sich während der Übertragung geändert.",
         );
     }
+    if !exists(&data, &job.id) {
+        return job;
+    }
     let finish = json!({
         "step": "finish", "id": job.id, "path": job.target, "size": size, "sha1": sum,
     });
@@ -732,6 +754,10 @@ async fn release(app: &Arc<App>, mut job: Job) -> Job {
     let bot = job.bot.clone();
     let mut remove = job.clone();
     let removed = app.on_idle_computer(&bot, move || {
+        let _one = lock(&JOBS);
+        if !exists(&data, &remove.id) {
+            return Ok(remove);
+        }
         remove_copy(&data, &remove).map(|()| remove.state = State::Done)?;
         Ok::<_, io::Error>(remove)
     });
@@ -778,6 +804,143 @@ fn remove_copy(data: &Path, job: &Job) -> io::Result<()> {
         at::unlink(&out, &aside)?;
     }
     fs::remove_file(link)
+}
+
+// ---- What the user decides about a file that has not arrived ------------------------
+
+/// The moves that are not finished, for the settings. `orbi` is null once the Orbi is deleted.
+pub fn pending(app: &App) -> Vec<Value> {
+    jobs(&app.cfg.data_dir)
+        .into_iter()
+        .filter(|job| job.state != State::Done)
+        .map(|job| {
+            json!({
+                "id": job.id, "orbi": app.db.bot(&job.bot).map(|bot| bot.name),
+                "name": name_of(&job), "size": job.size, "state": job.state, "note": job.note,
+            })
+        })
+        .collect()
+}
+
+fn open_job(data: &Path, id: &str) -> Result<Job, ApiError> {
+    Some(id)
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .and_then(|id| job(data, id))
+        .filter(|job| job.state != State::Done)
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "Diese Übertragung gibt es nicht mehr.",
+            )
+        })
+}
+
+/// Tries now. For a deleted Orbi this is "save the file on the Mac".
+pub fn retry(app: &Arc<App>, id: &str) -> Result<(), ApiError> {
+    let data = &app.cfg.data_dir;
+    {
+        let _one = lock(&JOBS);
+        let mut job = open_job(data, id)?;
+        if job.state == State::Failed {
+            job.state = State::Waiting;
+        }
+        (job.failures, job.retry_at, job.note) = (0, 0, String::new());
+        save(data, &job).map_err(failed)?;
+    }
+    kick(app);
+    Ok(())
+}
+
+/// Stops a move; the file stays with the Orbi. Returns the name it has there.
+pub fn cancel(app: &App, id: &str) -> Result<String, ApiError> {
+    let data = &app.cfg.data_dir;
+    let _one = lock(&JOBS);
+    let job = open_job(data, id)?;
+    if app.db.bot(&job.bot).is_none() {
+        return Err(ApiError::conflict(
+            "orbi_gone",
+            "Diesen Orbi gibt es nicht mehr.",
+        ));
+    }
+    let kept = hand_back(data, &job).map_err(failed)?;
+    drop_job(data, &job.id).map_err(failed)?;
+    Ok(kept)
+}
+
+/// Removes the file of a deleted Orbi, after the user confirmed it. Never while the Orbi lives.
+pub fn discard(app: &App, id: &str) -> Result<(), ApiError> {
+    let data = &app.cfg.data_dir;
+    let _one = lock(&JOBS);
+    let job = open_job(data, id)?;
+    if app.db.bot(&job.bot).is_some() {
+        return Err(ApiError::conflict(
+            "orbi_there",
+            "Die Datei gehört einem Orbi und wird nicht gelöscht.",
+        ));
+    }
+    drop_job(data, &job.id).map_err(failed)
+}
+
+/// Makes sure the Orbi's folder holds the file the server holds, without replacing anything:
+/// at its old place, or beside it under a numbered name.
+fn hand_back(data: &Path, job: &Job) -> io::Result<String> {
+    let link = link_of(data, &job.id);
+    let ino = match open_plain(&link) {
+        Ok(kept) => kept.metadata()?.ino(),
+        // Nothing is held, so nothing can get lost.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(name_of(job)),
+        Err(error) => return Err(error),
+    };
+    // Walked without following links: a folder swapped for one does not count.
+    let there = |rel: &str| {
+        open_source(&job.base, rel)
+            .is_ok_and(|(file, ..)| file.metadata().is_ok_and(|m| m.ino() == ino))
+    };
+    at::parent(&job.base, &job.rel, true)?;
+    let rel = Path::new(&job.rel);
+    let stem = rel.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = rel
+        .extension()
+        .map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
+    for n in 1..100 {
+        let candidate = if n == 1 {
+            job.rel.clone()
+        } else {
+            rel.with_file_name(format!("{stem} {n}{ext}"))
+                .to_string_lossy()
+                .into_owned()
+        };
+        let linked = there(&candidate)
+            || match fs::hard_link(&link, job.base.join(&candidate)) {
+                Ok(()) if there(&candidate) => true,
+                Ok(()) => return Err(io::Error::other("the folder changed")),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+                Err(error) => return Err(error),
+            };
+        if linked {
+            return Ok(Path::new(&candidate)
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned()));
+        }
+    }
+    Err(io::Error::other("no free name"))
+}
+
+/// Forgets a job and the server's second name.
+fn drop_job(data: &Path, id: &str) -> io::Result<()> {
+    let gone = |result: io::Result<()>| match result {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    };
+    // `.src` is left only by a stop in the middle of `remove_copy`. It goes only as a further name of
+    // the held file, never as the only name of another one.
+    let aside = folder(data).join(format!("{id}.src"));
+    let ino = |path: &Path| fs::symlink_metadata(path).map(|m| m.ino()).ok();
+    if ino(&aside).is_some() && ino(&aside) == ino(&link_of(data, id)) {
+        fs::remove_file(aside)?;
+    }
+    gone(fs::remove_file(link_of(data, id)))?;
+    gone(fs::remove_file(folder(data).join(format!("{id}.json"))))
 }
 
 /// What `botctl mac move` says about a job.
