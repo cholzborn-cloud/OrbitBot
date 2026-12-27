@@ -98,3 +98,84 @@
 
 /* The server is away: one notice with one button, not one per part of the page. */
 .pv-body:has(.pl-body .st-error) > .pv-failed { display: none; }
+
+/* ---------------------------------------------------------------- Sign-in window (login.js) */
+.lg-signin { text-align: center; }
+.lg-signin .dialog-header { justify-content: space-between; }
+.lg-signin .dialog-header > h2 { text-align: left; }
+.lg-stage { position: relative; display: grid; place-items: center; align-self: center; width: 112px; height: 104px; margin: 2px auto 0; }
+.lg-stage > .lg-logo { position: relative; z-index: 1; width: 68px; height: 68px; border-radius: 20px; background: var(--flaeche-erhoeht); box-shadow: 0 0 0 var(--border-width) var(--linie-fein), 0 10px 24px -12px rgb(0 0 0 / .35); }
+.lg-stage > .lg-logo > svg { width: 34px; height: 34px; }
+.lg-halo { position: absolute; top: 50%; left: 50%; width: 96px; height: 96px; margin: -48px 0 0 -48px; border-radius: 30px; background: color-mix(in srgb, var(--accent) 12%, transparent); transition: background-color var(--orbit-dur-slow) var(--orbit-ease), transform var(--orbit-dur-slow) var(--orbit-ease-out); }
+.lg-stage:is([data-stage="preparing"], [data-stage="waiting"], [data-stage="checking"]) > .lg-halo { animation: lg-breathe 2.2s ease-in-out infinite; }
+.lg-stage[data-stage="done"] > .lg-halo { background: color-mix(in srgb, var(--status-erfolg) 18%, transparent); }
+.lg-stage[data-stage="failed"] > .lg-halo { background: color-mix(in srgb, var(--status-gefahr) 16%, transparent); }
+.lg-badge { position: absolute; z-index: 2; right: 14px; bottom: 6px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--status-erfolg); color: #fff; box-shadow: 0 0 0 3px var(--flaeche-erhoeht); opacity: 0; transform: scale(.8); transition: opacity var(--orbit-dur) var(--orbit-ease), transform var(--orbit-dur-slow) var(--orbit-ease-spring); }
+.lg-badge > svg { width: 16px; height: 16px; }
+.lg-stage[data-stage="done"] > .lg-badge, .lg-stage[data-stage="failed"] > .lg-badge { opacity: 1; transform: none; }
+.lg-stage[data-stage="failed"] > .lg-badge { background: var(--status-gefahr); }
+.lg-stage[data-stage="failed"] > .lg-badge > svg { display: none; }
+.lg-stage[data-stage="failed"] > .lg-badge::before { content: "!"; font: var(--t-text-betont); }
+@keyframes lg-breathe { 50% { transform: scale(1.1); opacity: .55; } }
+.lg-steps { display: flex; justify-content: center; gap: 8px; margin: 0; padding: 0; list-style: none; font: var(--t-mini); letter-spacing: var(--ls); color: var(--text-tertiaer); }
+.lg-steps > li { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 76px; }
+.lg-steps i { width: 100%; height: 4px; border-radius: 2px; background: var(--default); transition: background-color var(--orbit-dur-slow) var(--orbit-ease); }
+.lg-steps > li.done i, .lg-steps > li[aria-current] i { background: var(--accent); }
+.lg-steps > li[aria-current] { color: var(--text-primaer); font: var(--t-mini-betont); }
+.lg-stage[data-stage="done"] ~ .lg-steps i { background: var(--status-erfolg); }
+.lg-signin .lg-waiting { flex-direction: column; gap: 10px; }
+.lg-signin .lg-column { align-items: center; }
+.lg-signin .lg-text { flex: none; color: var(--text-primaer); font: var(--t-text); text-wrap: balance; }
+.lg-signin .lg-wait { justify-content: center; }
+.lg-signin .lg-code { flex-direction: column; justify-content: center; gap: 10px; padding: 16px; border-radius: var(--radius-karte); }
+.lg-signin .lg-code > span { font-size: 26px; line-height: 1.2; letter-spacing: .14em; }
+.lg-signin .lg-input { flex-direction: column; }
+.lg-signin .lg-input .field { text-align: center; }
+.lg-signin .dialog-footer { justify-content: stretch; }
+.lg-signin .dialog-footer > .btn { flex: 1; }
+.lg-signin .dialog-error { text-align: center; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .lg-halo { animation: none !important; } :root:not([data-motion="allow"]) .lg-badge { transform: none; transition: opacity 1ms; } }
+html[data-motion="reduce"] .lg-halo { animation: none !important; }
+html[data-motion="reduce"] .lg-badge { transform: none; transition: opacity 1ms; }
+
+/* ---------------------------------------------------------------- Programs: one card per program */
+.pv-programs > .st-programs { gap: 10px; overflow: visible; background: none; }
+.pv-programs > .st-programs::after { display: none; }
+.pv-programs > .st-programs > .st-load { background: var(--flaeche-erhoeht); border-radius: var(--radius-karte); }
+.pv-program { overflow: hidden; background: var(--flaeche-erhoeht); border-radius: var(--radius-karte); box-shadow: inset 0 0 0 var(--border-width) var(--linie-fein); }
+.pv-program + .pv-program { border-top: 0; }
+.pv-program > .st-row { gap: 14px; padding: 16px 18px; }
+.pv-program .st-logo { display: grid; place-items: center; flex: none; width: 46px; height: 46px; border-radius: 14px; background: var(--default-soft); }
+.pv-program .st-logo > svg { width: 26px; height: 26px; }
+.pv-program .st-text > b { font: var(--t-text-betont); }
+.pv-program[data-state="ok"] { box-shadow: inset 0 0 0 var(--border-width) color-mix(in srgb, var(--status-erfolg) 35%, transparent); }
+.pv-program[data-state="ok"] .st-logo { background: color-mix(in srgb, var(--status-erfolg) 12%, transparent); }
+.pv-toggle.pv-cta { --button-bg: var(--accent); --button-bg-hover: var(--accent-hover); --button-bg-pressed: var(--accent-hover); --button-fg: var(--accent-foreground); }
+.pv-toggle.pv-cta > svg { color: inherit; }
+.pv-program > .pv-panel:not([hidden]) { padding-left: 78px; border-top: var(--border-width) solid var(--linie-fein); padding-top: 16px; }
+.pv-login-steps { list-style: none; padding: 0; counter-reset: pv-login; gap: 10px; }
+.pv-login-steps li { position: relative; padding-left: 32px; counter-increment: pv-login; min-height: 22px; }
+.pv-login-steps li::before { content: counter(pv-login); position: absolute; left: 0; top: -1px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text-primaer); font: var(--t-mini-betont); }
+@container (max-width: 440px) {
+  .pv-program > .st-row { padding: 12px; gap: 10px; }
+  .pv-program .st-logo { width: 36px; height: 36px; border-radius: 11px; }
+  .pv-program > .pv-panel:not([hidden]) { padding-left: var(--abstand-12); }
+}
+
+/* ---------------------------------------------------------------- Plugins → Mac */
+.pv-mac { display: flex; flex-direction: column; gap: 12px; }
+.pv-mac-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.pv-mac-app { display: flex; flex-direction: column; align-items: center; gap: 10px; min-width: 0; padding: 20px 14px 14px; border-radius: var(--radius-karte); background: var(--flaeche-erhoeht); box-shadow: inset 0 0 0 var(--border-width) var(--linie-fein); text-align: center; }
+.pv-mac-app > img, .pv-mac-app > .pv-mac-blank { width: 56px; height: 56px; object-fit: contain; }
+.pv-mac-blank { display: grid; place-items: center; border-radius: 14px; background: var(--default-soft); font: var(--t-titel); color: var(--text-sekundaer); }
+.pv-mac-app > b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--t-text-betont); letter-spacing: var(--ls); }
+.pv-mac-app > small { min-height: 2.6em; font: var(--t-mini); letter-spacing: var(--ls); color: var(--text-sekundaer); text-wrap: balance; }
+.pv-mac-app > .btn, .pv-mac-app > .pv-mac-done { align-self: stretch; justify-content: center; margin-top: auto; }
+.pv-mac-done { display: inline-flex; align-items: center; gap: 6px; height: calc(var(--spacing) * 8); border-radius: var(--radius-bedien); background: color-mix(in srgb, var(--status-erfolg) 14%, transparent); font: var(--t-klein-betont); letter-spacing: var(--ls); color: var(--success-soft-foreground); }
+.pv-mac-done > svg { width: 14px; height: 14px; }
+.pv-mac-app[data-status="missing"] > img, .pv-mac-app[data-status="missing"] > b { opacity: .5; }
+.pv-mac-note { margin: 0; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+/* In the sign-in window the breathing tile says "something happens"; a second ring would compete. */
+.lg-signin .lg-waiting > .loading-ring { display: none; }
+.lg-signin .lg-input .field { flex: none; width: 100%; }
+.lg-signin:has(.lg-stage[data-stage="done"]) .dialog-footer { display: none; }

@@ -279,6 +279,28 @@ fn composio_setup_store_and_one_click_connect() {
         .collect();
     assert_eq!(slugs, [json!("gmail")]);
 
+    // The whole store in one list. `known` answers from disk, also when Composio is away.
+    let empty = server.get("/api/plugins?all=1&known=1");
+    assert_eq!(empty.body["known"], false, "{:?}", empty.body);
+    let all = server.get("/api/plugins?all=1");
+    assert_eq!(all.body["known"], true);
+    assert_eq!(all.body["nextCursor"], Value::Null);
+    let slugs: Vec<_> = all.body["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["slug"].clone())
+        .collect();
+    assert_eq!(
+        slugs,
+        [json!("gmail"), json!("googlecalendar"), json!("slack")],
+        "every page once, connected first"
+    );
+    assert_eq!(all.body["plugins"][0]["connectionStatus"], "connected");
+    assert!(!all.body.to_string().contains("never-leaves-the-server"));
+    let kept = server.get("/api/plugins?all=1&known=1");
+    assert_eq!(kept.body["plugins"], all.body["plugins"]);
+
     // Detail page and tools with access. Every Orbi may use a connected plugin.
     let detail = server.get("/api/plugins/gmail");
     assert_eq!(detail.body["connectionStatus"], "connected");
@@ -362,4 +384,7 @@ fn composio_setup_store_and_one_click_connect() {
     let removed = server.request("DELETE", "/api/setup/composio", None);
     assert_eq!(removed.body["configured"], false);
     assert_eq!(server.get("/api/plugins").body["composioConfigured"], false);
+    let gone = server.get("/api/plugins?all=1&known=1");
+    assert_eq!(gone.body["composioConfigured"], false);
+    assert_eq!(gone.body["plugins"], json!([]));
 }

@@ -602,3 +602,53 @@ test('programs: an update that waits for room on the server says so', async ({ p
   await openProviders(page);
   await expect(page.locator('[data-update-waits]')).toContainText('nur 1 GB frei, es braucht 6 GB');
 });
+
+test('plugins: the whole store is there, without "Mehr laden", and search and category work without a request', async ({ page }) => {
+  const plugins = [
+    { slug: 'gmail', name: 'Gmail', description: 'Mail', category: 'Nachrichten' },
+    ...Array.from({ length: 1500 }, (_, index) => ({ slug: `app_${index}`, name: `App ${index}`, description: 'Test app', category: index === 1400 ? 'Finanzen' : 'Weitere' })),
+  ];
+  let asked = 0;
+  await page.route(url => url.pathname === '/api/plugins', route => { asked++; return route.fulfill({ json: { composioConfigured: true, known: true, categories: ['Nachrichten', 'Finanzen', 'Weitere'], plugins } }); });
+  await openProviders(page, 'plugins');
+  const rows = page.locator('.pl-list > .pl-row');
+  await expect(rows.first()).toContainText('Gmail');
+  await expect(page.getByRole('button', { name: 'Mehr laden' })).toHaveCount(0);
+  const before = asked;
+  await page.locator('#plSearch').fill('app 1400');
+  await expect(rows).toHaveCount(1);
+  await page.locator('#plSearch').fill('');
+  await page.getByRole('button', { name: 'Finanzen' }).or(page.getByRole('radio', { name: 'Finanzen' })).click();
+  await expect(rows).toHaveCount(1);
+  await page.getByRole('button', { name: 'Alle' }).or(page.getByRole('radio', { name: 'Alle' })).click();
+  // The end of the list comes near: the next rows follow by themselves, down to the last one.
+  await expect(async () => {
+    await rows.last().scrollIntoViewIfNeeded();
+    await expect(page.locator('[data-row="app_1499"]')).toHaveCount(1, { timeout: 200 });
+  }).toPass({ timeout: 20_000 });
+  expect(asked).toBe(before);
+});
+
+test('plugins: the page "Mac" exists in the Mac app only, and reads the state again when the window comes back', async ({ page }) => {
+  await openProviders(page, 'plugins');
+  await expect(page.locator('.pv-tabs')).toBeVisible();
+  await expect(page.locator('.pv-tabs').getByText('Mac', { exact: true })).toHaveCount(0);
+  await page.addInitScript(() => {
+    window.__rows = [{ id: 'calendar', name: 'Kalender', status: 'ask' }, { id: 'mail', name: 'Mail', status: 'denied' }, { id: 'x', name: 'Fehlt', status: 'missing' }];
+    window.__TAURI__ = { core: { invoke: async (command, args) => {
+      if (command === 'mac_apps') return window.__rows;
+      if (command === 'mac_app_connect') return { ...window.__rows.find(row => row.id === args.id), status: 'granted' };
+      return null;
+    } } };
+  });
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText(/Live/);
+  await openProviders(page, 'mac');
+  const card = id => page.locator(`.pv-mac-app[data-app="${id}"]`);
+  await expect(card('mail')).toContainText('abgelehnt');
+  await expect(card('x').getByRole('button')).toHaveCount(0);
+  await card('calendar').getByRole('button', { name: 'Kalender verbinden' }).click();
+  await expect(card('calendar')).toContainText('Verbunden');
+  await page.evaluate(() => { window.__rows = window.__rows.map(row => row.id === 'mail' ? { ...row, status: 'granted' } : row); window.dispatchEvent(new Event('focus')); });
+  await expect(card('mail')).toContainText('Verbunden');
+});
