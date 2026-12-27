@@ -1571,8 +1571,8 @@ fn on_menu(app: &AppHandle, id: &str) {
             }
         }
         "tray-approvals" => {
-            if let Some(id) = tray::current().approval_of {
-                open_chat(app, &id, false);
+            if let Some(chat) = tray::current().approval_of {
+                page_event(app, "orbit:open-chat", json!({"chat": chat}));
             }
         }
         orbi if orbi.starts_with(tray::ORBI) => open_chat(app, &orbi[tray::ORBI.len()..], false),
