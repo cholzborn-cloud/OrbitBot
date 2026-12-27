@@ -515,7 +515,7 @@ pub fn run(app: &Arc<App>, order: &Order, card: CardValues, browser: &mut dyn Ow
         .order(&order.id)
         .is_none_or(|o| o.status != "approved")
     {
-        app.pause(&bot, false);
+        app.end_payment_pause(&bot);
         return;
     }
     // After a stop its computer stands still, and with it the browser.
@@ -523,11 +523,11 @@ pub fn run(app: &Arc<App>, order: &Order, card: CardValues, browser: &mut dyn Ow
     // Unpause before the screen: the live screen pauses again for the takeover, and nothing may
     // unpause after that (it would end the takeover).
     let to_screen = |why: &str| {
-        app.pause(&bot, false);
+        app.end_payment_pause(&bot);
         super::pay_b::on_screen(app, order, why);
     };
     let to_new_price = |cents: i64| {
-        app.pause(&bot, false);
+        app.end_payment_pause(&bot);
         pay_c::fall_back(
             app,
             order,
@@ -606,7 +606,7 @@ pub fn run(app: &Arc<App>, order: &Order, card: CardValues, browser: &mut dyn Ow
         == Some(true);
     if !go {
         clean(browser, &form);
-        app.pause(&bot, false);
+        app.end_payment_pause(&bot);
         return;
     }
     super::order::refreshed(app, &order.id);
@@ -623,7 +623,7 @@ pub fn run(app: &Arc<App>, order: &Order, card: CardValues, browser: &mut dyn Ow
             None,
         );
         super::pay_b::close_pay_card(app, order, "failed");
-        app.pause(&bot, false);
+        app.end_payment_pause(&bot);
         return pay_c::tell(
             app,
             &bot,
@@ -652,7 +652,7 @@ pub fn run(app: &Arc<App>, order: &Order, card: CardValues, browser: &mut dyn Ow
             app.db
                 .order_confirm(&order.id)
                 .report("confirm a path B order");
-            app.pause(&bot, false);
+            app.end_payment_pause(&bot);
             pay_c::tell(
                 app,
                 &bot,
@@ -679,7 +679,7 @@ pub fn run(app: &Arc<App>, order: &Order, card: CardValues, browser: &mut dyn Ow
             clean(browser, &form);
             pay_c::settle(app, order, "declined", "declined by the shop", None);
             super::pay_b::close_pay_card(app, order, "declined");
-            app.pause(&bot, false);
+            app.end_payment_pause(&bot);
             pay_c::line(
                 app,
                 &bot,
@@ -695,7 +695,7 @@ pub fn run(app: &Arc<App>, order: &Order, card: CardValues, browser: &mut dyn Ow
             clean(browser, &form);
             pay_c::settle(app, order, "unknown", "page stayed on the card form", None);
             super::pay_b::close_pay_card(app, order, "unknown");
-            app.pause(&bot, false);
+            app.end_payment_pause(&bot);
             pay_c::line(
                 app,
                 &bot,
@@ -1292,6 +1292,8 @@ mod tests {
         sticks: bool,
         /// The user presses "Stopp" during this step.
         stop_at: &'static str,
+        /// The user presses "Pausieren" during this step.
+        pause_at: &'static str,
     }
 
     impl Fake {
@@ -1299,6 +1301,9 @@ mod tests {
             self.log.push(name.into());
             if self.stop_at == name {
                 self.app.stop(&self.bot);
+            }
+            if self.pause_at == name {
+                tokio::runtime::Handle::current().block_on(press_pause(&self.app, &self.bot, true));
             }
         }
     }
@@ -1411,6 +1416,7 @@ mod tests {
             on: true,
             sticks: false,
             stop_at: "",
+            pause_at: "",
         }
     }
 
@@ -1456,6 +1462,69 @@ mod tests {
         assert!(!app.is_paused(&bot));
         let all = chat(&app, &bot);
         assert!(all.contains("schon auf Bezahlen geklickt"), "{all}");
+    }
+
+    /// The pause button of the app.
+    async fn press_pause(app: &Arc<App>, bot: &str, paused: bool) {
+        let body = axum::Json(json!({ "paused": paused }));
+        let (app, bot) = (
+            axum::extract::State(app.clone()),
+            axum::extract::Path(bot.to_string()),
+        );
+        crate::pause_bot(app, bot, body).await.unwrap();
+    }
+
+    /// The end of a payment lifts its own pause, never the one the user set, before it or meanwhile.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_users_own_pause_outlives_a_payment() {
+        for (before, stays) in [(true, false), (true, true), (false, true)] {
+            let app = crate::runner::test_app();
+            let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+            let order = approved_order(&app, &bot).await;
+            if before {
+                press_pause(&app, &bot, true).await;
+            }
+            let mut last = checkout();
+            if stays {
+                last.number_filled = true;
+            } else {
+                last.url = format!("{SHOP}/confirm/A-1");
+                last.fields.clear();
+            }
+            let mut browser = fake(&app, &bot, vec![checkout(), checkout(), last]);
+            if !before {
+                browser.pause_at = "click";
+            }
+            let browser = drive(&app, &order, browser).await;
+            assert_eq!(browser.clicks, 1);
+            assert!(app.is_paused(&bot), "before {before}, stays {stays}");
+            press_pause(&app, &bot, false).await;
+            assert!(!app.is_paused(&bot));
+        }
+    }
+
+    /// Pressed while the user pays on the live screen: "Erledigt" ends the takeover, not the pause.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_users_own_pause_outlives_a_payment_on_the_screen() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let order = approved_order(&app, &bot).await;
+        press_pause(&app, &bot, true).await;
+        app.pause_for_takeover(&bot, true);
+        let paying = Move {
+            from: &["approved"],
+            to: "paying",
+            actor: "server",
+            detail: "test".into(),
+            ..Default::default()
+        };
+        assert!(app.db.order_move(&order.id, &paying).unwrap());
+        super::super::pay_a::handoff_answered(&app, &bot, &order.id, true);
+        let view = app.bot_view(&app.db.bot(&bot).unwrap());
+        assert_eq!(
+            (&view["paused"], &view["takeover"]),
+            (&json!(true), &json!(false))
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
