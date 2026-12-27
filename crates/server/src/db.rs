@@ -4078,25 +4078,6 @@ impl Db {
             .unwrap_or(false)
     }
 
-    /// Whether a card that showed exactly this was allowed since `since`: a yes to a deletion
-    /// holds for what stood on it, not for the next one.
-    pub fn allowed_same_since(
-        &self,
-        bot_id: &str,
-        text: &str,
-        detail: Option<&str>,
-        since: i64,
-    ) -> bool {
-        self.c()
-            .query_row(
-                "SELECT 1 FROM approvals WHERE bot_id = ?1 AND text = ?2 AND detail IS ?3
-                 AND status = 'allowed' AND origin = 'user' AND created_at > ?4 LIMIT 1",
-                params![bot_id, text, detail, since],
-                |_| Ok(()),
-            )
-            .is_ok()
-    }
-
     /// The same for a card of exactly this kind.
     pub fn allowed_kind_since(&self, bot_id: &str, kind: &str, since: i64) -> bool {
         self.c()

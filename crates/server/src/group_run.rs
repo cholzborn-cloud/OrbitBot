@@ -1841,31 +1841,15 @@ mod tests {
         };
         let order = "schick die Mail an X und lösch ~/Downloads/x.dmg";
         let routine = app.db.add_routine(&other.id, "R", order, patch).unwrap();
-        let rm = crate::approvals::classify_mac_run("rm ~/Downloads/x.dmg");
-        let Risk::Ask {
-            reason,
-            text,
-            detail,
-            ..
-        } = &rm
-        else {
+        let rm = crate::approvals::classify_mac_run("npm publish");
+        let Risk::Ask { reason, .. } = &rm else {
             panic!("rm asks")
         };
-        // A card as the server saves it: a yes to a deletion holds for what it showed.
-        let shown = (app.on_card(text), detail.as_ref().map(|d| app.on_card(d)));
         let allow_card = || {
             std::thread::sleep(Duration::from_millis(5));
             let card = app
                 .db
-                .add_approval(
-                    &bot.id,
-                    reason.as_str(),
-                    "x",
-                    &shown.0,
-                    shown.1.as_deref(),
-                    "user",
-                    None,
-                )
+                .add_approval(&bot.id, reason.as_str(), "x", "x", None, "user", None)
                 .unwrap();
             app.db.decide_approval(card.id, "allowed").unwrap();
             std::thread::sleep(Duration::from_millis(5));

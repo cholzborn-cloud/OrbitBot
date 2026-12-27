@@ -72,7 +72,7 @@ impl App {
 
     /// Whether `risk` may go ahead without a card, with the reason as text. "Ask first" rules
     /// win; then a card the user already allowed for this reason since their last message
-    /// (one card per request, not one per command; a deletion only when a card showed the same); then the user's `quote` (only in a turn
+    /// (one card per request, not one per command; never for deleting); then the user's `quote` (only in a turn
     /// they started), which may also name paths from the Orbi's reply right before it; then
     /// "always allow" rules, which never cover sending or publishing from background work.
     /// In a check-in nothing that would ask goes ahead at all (ADR 40).
@@ -249,17 +249,11 @@ impl App {
             .into_iter()
             .filter(|reason| every || reason.asks_by_default())
             .collect();
-        // A yes to a deletion holds for what its card showed (the Orbi asks again about the
-        // same after a card that outlived the wait), never for another target.
-        let shown = !asking.contains(&crate::approvals::RiskReason::Delete)
-            || matches!(risk, Risk::Ask { detail, .. } if self.db.allowed_same_since(
-                bot_id,
-                &self.on_card(text),
-                detail.as_ref().map(|d| self.on_card(d)).as_deref(),
-                since,
-            ));
+        // A yes to a deletion holds for what its card showed and for nothing else. The same call
+        // again after a late yes is taken by its fingerprint where the card would be made
+        // (`take_late_yes`), which also tells folders and arguments apart.
         if in_request
-            && shown
+            && !asking.contains(&crate::approvals::RiskReason::Delete)
             && !refused
             && !money
             && !asking.is_empty()
@@ -1070,34 +1064,6 @@ mod tests {
     use super::super::tests::idle_run;
     use super::*;
 
-    /// An allowed card of the user that showed `risk`, as the server saves it.
-    fn allowed_card(app: &crate::App, bot_id: &str, risk: &Risk, origin: &str) -> i64 {
-        let Risk::Ask {
-            reason,
-            kind,
-            text,
-            detail,
-        } = risk
-        else {
-            unreachable!()
-        };
-        let detail = detail.as_ref().map(|detail| app.on_card(detail));
-        let card = app
-            .db
-            .add_approval(
-                bot_id,
-                reason.as_str(),
-                kind,
-                &app.on_card(text),
-                detail.as_deref(),
-                origin,
-                None,
-            )
-            .unwrap();
-        app.db.decide_approval(card.id, "allowed").unwrap();
-        card.id
-    }
-
     /// The server stopped between saving an approval and showing its card: nobody could see or
     /// answer it, and the same question asked again got a second one beside it.
     #[tokio::test]
@@ -1338,21 +1304,37 @@ mod tests {
         let mut run = idle_run();
         run.origin = "user".into();
         app.state().entry(bot.id.clone()).or_default().run = Some(run);
-        let rm = crate::approvals::classify_mac_run("rm -rf ~/x");
-        let both = crate::approvals::classify_mac_run("rm -rf ~/y; npm publish");
-        allowed_card(&app, &bot.id, &rm, "user");
-        // The deletion is covered by the card, the publication in the same command is not.
+        let rm = crate::approvals::classify_mac_run("npm publish");
+        let both = crate::approvals::classify_mac_run("npm publish; rm -rf ~/y");
+        let Risk::Ask { kind, text, .. } = &rm else {
+            unreachable!()
+        };
+        let card = app
+            .db
+            .add_approval(&bot.id, "veroeffentlichen", kind, text, None, "user", None)
+            .unwrap();
+        app.db.decide_approval(card.id, "allowed").unwrap();
+        // The publication is covered by the card, the deletion in the same command is not.
         assert!(app.allowed_without_card(&bot.id, &rm, "").is_some());
         assert!(app.allowed_without_card(&bot.id, &both, "").is_none());
-        // Nor is another target: the yes holds for what the card showed.
-        let other = crate::approvals::classify_mac_run("rm -rf ~/y");
-        assert!(app.allowed_without_card(&bot.id, &other, "").is_none());
         // A replaced file is its own question, also next to a deletion that was allowed.
         let overwrite = crate::approvals::merge([
             rm.clone(),
             crate::approvals::mac_overwrite_card("cp a ~/b", true),
         ]);
         assert!(app.allowed_without_card(&bot.id, &overwrite, "").is_none());
+        // A yes to a deletion covers no deletion, not even one that reads the same: a card
+        // names no folder.
+        let delete = crate::approvals::classify_mac_run("rm -rf build");
+        let Risk::Ask { kind, text, .. } = &delete else {
+            unreachable!()
+        };
+        let card = app
+            .db
+            .add_approval(&bot.id, "loeschen", kind, text, None, "user", None)
+            .unwrap();
+        app.db.decide_approval(card.id, "allowed").unwrap();
+        assert!(app.allowed_without_card(&bot.id, &delete, "").is_none());
     }
 
     #[test]
@@ -1425,8 +1407,15 @@ mod tests {
         let mut run = idle_run();
         run.origin = "user".into();
         app.state().entry(bot.id.clone()).or_default().run = Some(run);
-        let rm = crate::approvals::classify_mac_run("rm -rf ~/x");
-        allowed_card(&app, &bot.id, &rm, "user");
+        let rm = crate::approvals::classify_mac_run("npm publish");
+        let Risk::Ask { kind, text, .. } = &rm else {
+            unreachable!()
+        };
+        let card = app
+            .db
+            .add_approval(&bot.id, "veroeffentlichen", kind, text, None, "user", None)
+            .unwrap();
+        app.db.decide_approval(card.id, "allowed").unwrap();
         assert!(app.allowed_without_card(&bot.id, &rm, "").is_some());
         // The same task: a command nobody could read still asks, whatever was allowed before.
         let long = format!("echo {}", "a".repeat(40_000));
@@ -1551,14 +1540,26 @@ mod tests {
         let mut run = idle_run();
         run.origin = "user".into();
         app.state().entry(bot.id.clone()).or_default().run = Some(run);
-        let delete = crate::approvals::classify_mac_run("rm -rf ~/a");
-        allowed_card(&app, &bot.id, &delete, "user");
+        let delete = crate::approvals::classify_mac_run("npm publish");
+        let a = app
+            .db
+            .add_approval(
+                &bot.id,
+                "veroeffentlichen",
+                "mac_run:veroeffentlichen",
+                "x",
+                None,
+                "user",
+                None,
+            )
+            .unwrap();
+        app.db.decide_approval(a.id, "allowed").unwrap();
         assert!(app.allowed_without_card(&bot.id, &delete, "").is_some());
         for command in [
-            r#"rm -rf /host/old && agent-browser click "Jetzt kaufen""#,
-            "rm -rf /host/old && stripe --live charges create",
-            r#"rm -rf /host/old && echo '[["click","text=Jetzt kaufen"]]' | agent-browser batch --json"#,
-            r#"rm -rf /host/old && agent-browser focus "text=Jetzt kaufen" && agent-browser press Enter"#,
+            r#"npm publish && agent-browser click "Jetzt kaufen""#,
+            "npm publish && stripe --live charges create",
+            r#"npm publish && echo '[["click","text=Jetzt kaufen"]]' | agent-browser batch --json"#,
+            r#"npm publish && agent-browser focus "text=Jetzt kaufen" && agent-browser press Enter"#,
         ] {
             let risk = crate::approvals::classify_bash(command);
             assert!(crate::approvals::has_money_part(&risk), "{command}");
@@ -1585,9 +1586,23 @@ mod tests {
         run.request = said.into();
         app.state().entry(bot.id.clone()).or_default().run = Some(run);
         let rm = |path: &str| crate::approvals::classify_mac_run(&format!("rm -rf {path}"));
-        allowed_card(&app, &bot.id, &rm("~/a"), "user");
-        // The first run: the card covers the same again, the user's words their target.
-        assert!(app.allowed_without_card(&bot.id, &rm("~/a"), "").is_some());
+        let post = |path: &str| crate::approvals::classify_mac_run(&format!("npm publish {path}"));
+        let Risk::Ask {
+            reason, kind, text, ..
+        } = post("./a")
+        else {
+            unreachable!()
+        };
+        let card = app
+            .db
+            .add_approval(&bot.id, reason.as_str(), &kind, &text, None, "user", None)
+            .unwrap();
+        app.db.decide_approval(card.id, "allowed").unwrap();
+        // The first run: the card covers the rest of the request, the user's words their target.
+        assert!(
+            app.allowed_without_card(&bot.id, &post("./b"), "")
+                .is_some()
+        );
         assert!(
             app.allowed_without_card(&bot.id, &rm("~/alt"), said)
                 .is_some()
@@ -1595,7 +1610,10 @@ mod tests {
         // The same turn again after a restart may already have done it: everything asks again.
         assert!(app.db.claim_resume(order.id).unwrap());
         assert!(!app.db.claim_resume(order.id).unwrap(), "only once");
-        assert!(app.allowed_without_card(&bot.id, &rm("~/a"), "").is_none());
+        assert!(
+            app.allowed_without_card(&bot.id, &post("./b"), "")
+                .is_none()
+        );
         assert!(
             app.allowed_without_card(&bot.id, &rm("~/alt"), said)
                 .is_none()
@@ -1700,7 +1718,7 @@ mod tests {
     }
 
     #[test]
-    fn an_allowed_delete_card_covers_only_what_it_showed() {
+    fn one_allowed_card_covers_the_rest_of_the_request() {
         let app = test_app();
         let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
         let ms = || std::thread::sleep(Duration::from_millis(3));
@@ -1716,28 +1734,63 @@ mod tests {
             run.origin = origin.into();
             app.state().entry(bot.id.clone()).or_default().run = Some(run);
         };
-        let allow = |risk: &Risk, origin: &str| allowed_card(&app, &bot.id, risk, origin);
-        let rm = |path: &str| crate::approvals::classify_mac_run(&format!("rm -rf {path}"));
+        let allow = |risk: &Risk, origin: &str| {
+            let Risk::Ask {
+                reason, kind, text, ..
+            } = risk
+            else {
+                unreachable!()
+            };
+            let a = app
+                .db
+                .add_approval(&bot.id, reason.as_str(), kind, text, None, origin, None)
+                .unwrap();
+            app.db.decide_approval(a.id, "allowed").unwrap();
+        };
+        let rm = |path: &str| crate::approvals::classify_mac_run(&format!("npm publish {path}"));
         user("räum den Mac auf");
         run("user");
         assert!(app.allowed_without_card(&bot.id, &rm("~/a"), "").is_none());
         allow(&rm("~/a"), "user");
-        // Same request: the same deletion needs no second card, also in the [event] turn that
-        // carries a late decision; another target, a GUI action and another reason still ask.
-        assert!(app.allowed_without_card(&bot.id, &rm("~/a"), "").is_some());
-        assert!(app.allowed_without_card(&bot.id, &rm("~/b"), "").is_none());
+        // Same request: the next publications need no card, also in the [event] turn that
+        // carries a late decision; a GUI action and a different reason still ask.
+        assert!(app.allowed_without_card(&bot.id, &rm("~/b"), "").is_some());
         let event = |text: &str| {
             let mut run = idle_run();
             run.origin = "event".into();
             run.request = text.into();
             app.state().entry(bot.id.clone()).or_default().run = Some(run);
         };
-        let user_card = allow(&rm("~/c"), "user");
-        event(&format!("Freigabe {user_card} (x) wurde erlaubt."));
+        let user_card = app
+            .db
+            .add_approval(
+                &bot.id,
+                "veroeffentlichen",
+                "mac_run:veroeffentlichen",
+                "x",
+                None,
+                "user",
+                None,
+            )
+            .unwrap();
+        app.db.decide_approval(user_card.id, "allowed").unwrap();
+        event(&format!("Freigabe {} (x) wurde erlaubt.", user_card.id));
         assert!(app.allowed_without_card(&bot.id, &rm("~/c"), "").is_some());
         // A late decision on a routine's card, or any other event, does not inherit it.
-        let routine_card = allow(&rm("~/r"), "background");
-        event(&format!("Freigabe {routine_card} (y) wurde erlaubt."));
+        let routine_card = app
+            .db
+            .add_approval(
+                &bot.id,
+                "veroeffentlichen",
+                "mac_run:veroeffentlichen",
+                "y",
+                None,
+                "background",
+                None,
+            )
+            .unwrap();
+        app.db.decide_approval(routine_card.id, "allowed").unwrap();
+        event(&format!("Freigabe {} (y) wurde erlaubt.", routine_card.id));
         assert!(app.allowed_without_card(&bot.id, &rm("~/c"), "").is_none());
         event("Gmail ist jetzt verbunden.");
         assert!(app.allowed_without_card(&bot.id, &rm("~/c"), "").is_none());
@@ -1761,14 +1814,14 @@ mod tests {
         );
         // Background work never inherits it.
         run("routine");
-        assert!(app.allowed_without_card(&bot.id, &rm("~/a"), "").is_none());
+        assert!(app.allowed_without_card(&bot.id, &rm("~/d"), "").is_none());
         // An "ask first" rule wins.
         run("user");
         let rule = app
             .db
-            .add_approval_rule("loeschen", "ask", None, None)
+            .add_approval_rule("veroeffentlichen", "ask", None, None)
             .unwrap();
-        assert!(app.allowed_without_card(&bot.id, &rm("~/a"), "").is_none());
+        assert!(app.allowed_without_card(&bot.id, &rm("~/e"), "").is_none());
         app.db.delete_approval_rule(rule.id).unwrap();
         // Each purchase asks on its own.
         allow(&money_risk(), "user");
@@ -1785,13 +1838,12 @@ mod tests {
         run("group");
         assert!(app.allowed_without_card(&bot.id, &rm("~/b"), "").is_none());
         allow(&rm("~/b"), "user");
-        assert!(app.allowed_without_card(&bot.id, &rm("~/b"), "").is_some());
-        assert!(app.allowed_without_card(&bot.id, &rm("~/h"), "").is_none());
+        assert!(app.allowed_without_card(&bot.id, &rm("~/h"), "").is_some());
         // A background card does not count, and a new message starts over.
         run("user");
         user("und noch was");
         allow(&rm("~/f"), "background");
-        assert!(app.allowed_without_card(&bot.id, &rm("~/f"), "").is_none());
+        assert!(app.allowed_without_card(&bot.id, &rm("~/g"), "").is_none());
     }
 
     #[test]
@@ -1969,7 +2021,7 @@ mod tests {
             .db
             .add_group_message(&group, None, "@Zwei mach das", None)
             .unwrap();
-        let rm = crate::approvals::classify_mac_run("rm ~/Downloads/x.dmg");
+        let rm = crate::approvals::classify_mac_run("npm publish");
         let allowed = |text: &str| {
             let card = json!({"groupId": group, "groupMessageId": root.id, "round": 2});
             let turn = app
@@ -1982,7 +2034,19 @@ mod tests {
             app.allowed_without_card(&bot.id, &rm, "").is_some()
         };
         std::thread::sleep(Duration::from_millis(5));
-        allowed_card(&app, &bot.id, &rm, "user");
+        let card = app
+            .db
+            .add_approval(
+                &bot.id,
+                "veroeffentlichen",
+                "mac_run:veroeffentlichen",
+                "x",
+                None,
+                "user",
+                None,
+            )
+            .unwrap();
+        app.db.decide_approval(card.id, "allowed").unwrap();
         assert!(allowed("@Zwei mach das"), "the user addressed it");
         assert!(!allowed(""), "only another Orbi named it");
     }

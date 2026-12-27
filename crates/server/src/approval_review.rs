@@ -228,10 +228,11 @@ impl App {
     }
 }
 
-/// `auto_verdict` for a run that data from outside started (`outside.rs`), in "Auto" and in
-/// "Alles erlauben": what gets out of the Mac sandbox, replaces a file or sends is a card, and
-/// what would go ahead unasked is looked at by the reviewer.
-pub(crate) fn outside_verdict(risk: &Risk, verdict: Auto) -> Auto {
+/// The verdict for a run that data from outside started (`outside.rs`), in "Auto" and in "Alles
+/// erlauben": `auto_verdict`, and on top of it what gets out of the Mac sandbox, replaces a file
+/// or sends is a card, and what would go ahead unasked is looked at by the reviewer.
+pub(crate) fn outside_verdict(risk: &Risk) -> Auto {
+    let verdict = auto_verdict(risk);
     let Risk::Ask { kind, .. } = risk else {
         return Auto::Free;
     };
@@ -407,16 +408,15 @@ impl App {
         if bot.approval_mode == ApprovalMode::Ask || self.must_ask(bot_id, risk) {
             return false;
         }
-        let verdict = match bot.approval_mode {
+        let mut verdict = match bot.approval_mode {
             ApprovalMode::Auto => Some(auto_verdict(risk)),
             _ => None,
         };
         // A mail, a webhook or a check script may carry instructions: "Alles erlauben" is the
         // user's yes to their own runs only.
-        let verdict = match self.outside_run(bot_id) {
-            true => Some(outside_verdict(risk, verdict.unwrap_or(Auto::Free))),
-            false => verdict,
-        };
+        if self.outside_run(bot_id) {
+            verdict = Some(outside_verdict(risk));
+        }
         let allowed = match verdict {
             None => true,
             Some(verdict) => match verdict {

@@ -29,13 +29,14 @@ everything "except buying and so on", computer use and permanent deletion includ
   whatever keeps running or opens the Mac (start items, shell start files, SSH access, typing into a terminal, opening
   a script or program). "Auto" asks all of these too.
 - **A run that data from outside started** (mail, webhook, check script) is held tighter in `auto` and `all`: sending,
-  a way out of the Mac sandbox and replacing a file are cards, and whatever would go ahead unasked goes to the
-  reviewer first (since 0.5.15).
+  everything that is a card in `auto` is one here too, also deleting and publishing; on top, sending, a way out of
+  the Mac sandbox and replacing a file are cards, and whatever would go ahead unasked goes to the reviewer first
+  (since 0.5.15).
 - **After private data was read**, a shell command that sends to a computer or person the user did not name counts as a
   message until the user writes again (since 0.5.15): `auto` has it reviewed or asks, `all` lets it go.
 - **Deleting an Orbi** is one card for both routes, `botctl orbi remove` and `botctl app DELETE
   /bots/{id}` (2026-12-22). This ends the free deletion of 2026-12-02: the mode decides as for every
-  other deletion, and what the user already allowed for this request needs no second card.
+  other deletion; an earlier yes to another deletion does not cover it (0.5.15).
 - **Money always asks, in every mode**: anything with a money part, `order:` and `grant:` cards and the
   pay card ([ADR 31](0031-pay-card-in-chat.md)). The modes never touch purchase limits ([ADR 30](0030-routines-buy-within-limits.md)).
 - **"Vorher fragen bei" rules are the exceptions** and win in every mode. In `auto` they skip the reviewer.

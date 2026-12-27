@@ -173,6 +173,11 @@ describe('the sentences on an approval card', () => {
     expect(german.serverText(line('Eingabe bestätigen (Antwort)'))).toBe(line('Eingabe bestätigen (Antwort)'));
   });
 
+  it('the lines the server adds: an old version that cannot be kept, sending after private data', () => {
+    expect(english.serverText('Überschreibt eine vorhandene Datei: cp a b Die alte Fassung lässt sich nicht vorher sichern.')).toBe('Overwrites an existing file: cp a b The old version cannot be saved first.');
+    expect(english.serverText('Schickt nach dem Lesen privater Daten etwas an fremd.example')).toBe('Sends something to fremd.example after reading private data');
+  });
+
   it('keep whom it goes to', () => {
     expect(english.serverText('Sendet eine Nachricht in deinem Namen an a@b.de')).toBe('Sends a message in your name to a@b.de');
     expect(english.serverText('Liest private Daten (Kontakte, Fotos): sqlite3 x')).toBe('Reads private data (contacts, photos): sqlite3 x');

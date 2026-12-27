@@ -500,9 +500,8 @@ the user's name, publishing or account and security settings ([ADR 12](adr/0012-
 the server answers `400 allow_rule_not_possible` for such a rule, cards of those reasons carry
 `alwaysAllow:false` and show no “Immer erlauben”, a one-time migration deleted the old allow rules
 and the runtime ignores any left over. Ask rules work for every reason.
-One allowed card covers the rest of the user's request for that reason (not money, not a
-`mac_ui:` action) until the user writes again, also in the `[event]` turn of a late decision (a
-deletion only when an allowed card showed exactly the same); a
+One allowed card covers the rest of the user's request for that reason (not money, not deleting, not a
+`mac_ui:` action) until the user writes again, also in the `[event]` turn of a late decision; a
 full path the Orbi listed in its reply right before the user's message counts as named by that
 message ([ADR 16](adr/0016-one-approval-per-request.md)); its `botctl say --here` sentence about a
 delegation is skipped there ([ADR 23](adr/0023-chat-as-messages.md)).

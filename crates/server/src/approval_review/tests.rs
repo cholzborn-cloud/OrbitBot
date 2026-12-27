@@ -755,6 +755,9 @@ async fn a_run_from_outside_keeps_more_cards_in_auto_and_in_all() {
         (RiskReason::System, "mac_escape:system", true, false),
         (RiskReason::Delete, "mac_overwrite:loeschen", true, false),
         (RiskReason::Message, "approve", true, false),
+        // Final damage keeps its card as in "Auto".
+        (RiskReason::Delete, "mac_run", true, false),
+        (RiskReason::Publish, "mac_run", true, false),
     ] {
         for mode in [ApprovalMode::Auto, ApprovalMode::All] {
             let app = test_app();

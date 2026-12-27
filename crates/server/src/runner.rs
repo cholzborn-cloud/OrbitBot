@@ -10035,24 +10035,15 @@ mod tests {
             .add_message(&bot.id, "user", "räum auf", None, false, Some("done"))
             .unwrap();
         std::thread::sleep(Duration::from_millis(3));
-        let rm = |path: &str| crate::approvals::classify_mac_run(&format!("rm -rf {path}"));
-        let crate::approvals::Risk::Ask {
-            reason,
-            kind,
-            text,
-            detail,
-        } = rm("~/b")
-        else {
-            unreachable!()
-        };
+        let rm = |path: &str| crate::approvals::classify_mac_run(&format!("npm publish {path}"));
         let card = app
             .db
             .add_approval(
                 &bot.id,
-                reason.as_str(),
-                &kind,
-                &app.on_card(&text),
-                detail.as_ref().map(|d| app.on_card(d)).as_deref(),
+                "veroeffentlichen",
+                "mac_run:veroeffentlichen",
+                "a",
+                None,
                 "user",
                 None,
             )
