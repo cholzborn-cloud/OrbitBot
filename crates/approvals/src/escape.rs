@@ -13,6 +13,12 @@ use serde_json::Value;
 /// The kind of a card for a way out. No mode, no rule, no earlier card and no word waives it.
 pub const ESCAPE_KIND: &str = "mac_escape:";
 
+/// The kind of a way out that can do lasting harm: it asks in every approval mode (`asks_in_every_mode`).
+pub const ALWAYS_KIND: &str = "mac_escape:always:";
+
+/// The kind of a card for a saved login on a website it does not belong to: it asks in every mode.
+pub const FOREIGN_LOGIN_KIND: &str = "login_foreign:";
+
 /// The kind of a card for something bounded that also needs an opening in the sandbox: a script whose
 /// whole text is known and that talks to a harmless app, a web page. No mode waives it, but the user can
 /// allow it for the running request or for good, like other actions on the Mac.
@@ -39,13 +45,17 @@ pub enum Escape {
     Show,
     /// Bounded: text for a program nobody here knows. It may hold a terminal.
     Typing,
+    /// A script file whose text nobody here could read and judge.
+    Unread,
+    /// `open` of a script, an installer or a program: what it does is in a file nobody reads.
+    Program,
 }
 
 impl Escape {
     fn text(&self) -> String {
         match self {
             Escape::Script => "Steuert andere Programme auf deinem Mac",
-            Escape::Open => "Startet ein Programm oder Skript auf deinem Mac",
+            Escape::Open | Escape::Program => "Startet ein Programm oder Skript auf deinem Mac",
             Escape::Later => "Lässt auf deinem Mac später von selbst etwas laufen",
             Escape::ShellFile => "Ändert, was beim Öffnen des Terminals oder beim Anmelden läuft",
             Escape::Terminal => "Gibt Befehle in ein offenes Terminal ein",
@@ -53,8 +63,22 @@ impl Escape {
             Escape::Apps(apps) => return format!("Steuert {} auf deinem Mac", apps.join(" und ")),
             Escape::Show => "Öffnet etwas auf deinem Mac",
             Escape::Typing => "Tippt in ein Programm, das OrbitBot nicht kennt",
+            Escape::Unread => "Führt ein Skript aus, das OrbitBot nicht lesen kann",
         }
         .into()
+    }
+
+    /// Whether this way out asks whatever the approval mode is: what stays on after the action
+    /// (autostart, shell files, logins), what types into a shell, and what nobody could read.
+    pub fn every_mode(&self) -> bool {
+        matches!(
+            self,
+            Escape::Later
+                | Escape::ShellFile
+                | Escape::Terminal
+                | Escape::Unread
+                | Escape::Program
+        )
     }
 
     /// The part of the kind that says what a bounded card was for: an earlier one covers only the same.
@@ -71,6 +95,54 @@ impl Escape {
 /// Whether the allowed `risk` may get past the bans of the sandbox: only what stood on such a card.
 pub fn leaves_sandbox(risk: &Risk) -> bool {
     matches!(risk, Risk::Ask { kind, .. } if kind.starts_with(ESCAPE_KIND) || kind.starts_with(APP_KIND))
+}
+
+/// The kind of a card for a script nobody could read, when the command stays inside the sandbox.
+pub const SCRIPT_KIND: &str = "mac_script:";
+
+/// `risk` of a command whose script file could not be read, as a card that always comes. One that
+/// leaves the sandbox anyway says so (`with_escape`); else a yes gives it no way out.
+pub fn with_unread_script(risk: Risk, what: &str) -> Risk {
+    if leaves_sandbox(&risk) {
+        return with_escape(risk, Some(Escape::Unread), what);
+    }
+    let found = match risk {
+        Risk::Free => super::mac::card("mac_run", RiskReason::System, "", what),
+        found => found,
+    };
+    let Risk::Ask {
+        reason,
+        kind,
+        text,
+        detail,
+    } = found
+    else {
+        return found;
+    };
+    let what = what.trim();
+    let unclear = match kind.ends_with(":unklar") {
+        true => ":unklar",
+        false => "",
+    };
+    Risk::Ask {
+        reason,
+        kind: format!("{SCRIPT_KIND}{}{unclear}", reason.as_str()),
+        text: format!(
+            "{}: {}. {text}",
+            Escape::Unread.text(),
+            super::clip(what, 300, 299, "…")
+        ),
+        detail: whole(what, detail),
+    }
+}
+
+/// Whether `risk` asks in every approval mode, also in "Alles erlauben": lasting harm, a way out of
+/// the sandbox nobody can judge, and a 1Password login on a website it does not belong to.
+pub fn asks_in_every_mode(risk: &Risk) -> bool {
+    matches!(risk, Risk::Ask { kind, .. }
+        if kind.starts_with(ALWAYS_KIND)
+            || kind.starts_with(SCRIPT_KIND)
+            || kind.starts_with(FOREIGN_LOGIN_KIND))
 }
 
 /// Whether the card for `risk` is a bounded one (`APP_KIND`).
@@ -123,9 +195,18 @@ pub fn with_escape(risk: Risk, escape: Option<Escape>, what: &str) -> Risk {
             detail,
         };
     }
+    let start = match escape.every_mode() || kind.starts_with(ALWAYS_KIND) {
+        true => ALWAYS_KIND,
+        false => ESCAPE_KIND,
+    };
+    // What could not be read stays unread on this card too.
+    let unclear = match kind.ends_with(":unklar") {
+        true => ":unklar",
+        false => "",
+    };
     Risk::Ask {
         reason,
-        kind: format!("{ESCAPE_KIND}{}", reason.as_str()),
+        kind: format!("{start}{}{unclear}", reason.as_str()),
         text: format!(
             "{}. Das läuft ohne den Schutz von OrbitBot und kann an alle deine Daten: {}",
             escape.text(),
@@ -271,10 +352,21 @@ pub fn mac_escape_run(command: &str, cwd: Option<&str>) -> Option<Escape> {
         code: false,
     };
     look.parts(&resolved, 0);
+    // A quote inside a quoted text (`'it'\''s'`) is read as the one the program gets.
+    let given = resolved.replace("'\\''", "'").to_lowercase();
     if look.code {
-        look.in_code(&resolved.to_lowercase());
+        look.in_code(&given);
     }
-    let strict = look.found.iter().find(|escape| escape.bounded().is_none());
+    if look.found.contains(&Escape::Script) {
+        look.in_script(&given);
+    }
+    // The worst way out names the card: `open a.command; echo x >> ~/.zshrc` changes a shell file.
+    let strict = look
+        .found
+        .iter()
+        .find(|escape| **escape == Escape::Terminal)
+        .or_else(|| look.found.iter().find(|escape| escape.every_mode()))
+        .or_else(|| look.found.iter().find(|escape| escape.bounded().is_none()));
     if let Some(escape) = strict {
         return Some(escape.clone());
     }
@@ -368,6 +460,45 @@ impl Look {
                 .and_then(|dir| start_place(&dir.to_lowercase()))
         {
             self.cwd = Some(place);
+        }
+    }
+
+    /// What a script to other programs does besides, read from the whole command: its text may
+    /// stand in `-e` words, in a here-document or behind a pipe.
+    fn in_script(&mut self, all: &str) {
+        let all = all.replace('\\', "");
+        if named(
+            &all,
+            &[
+                "\"terminal\"",
+                "\"iterm",
+                "com.apple.terminal",
+                "com.googlecode.iterm",
+            ],
+        ) {
+            self.found.push(Escape::Terminal);
+        }
+        if named(&all, &["login item", "anmeldeobjekt"]) {
+            self.found.push(Escape::Later);
+        }
+        // Another script file, which this text does not show.
+        if named(
+            &all,
+            &[
+                "load script",
+                "run script file",
+                "run script alias",
+                "run script posix",
+                ".command\"",
+                ".sh\"",
+                ".scpt\"",
+                ".tool\"",
+                ".terminal\"",
+                ".workflow\"",
+            ],
+        ) || all.split_whitespace().any(|word| word.ends_with(".workflow"))
+        {
+            self.found.push(Escape::Unread);
         }
     }
 
@@ -549,7 +680,9 @@ fn program(words: &[String], more: bool) -> Option<Escape> {
     let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
     let has = |names: &[&str]| rest.iter().any(|word| names.contains(word));
     match name_of(head).as_str() {
-        "open" if more || !opens_harmless(&rest) => Some(Escape::Open),
+        "open" if opens_terminal(&rest) => Some(Escape::Terminal),
+        "open" if more || opens_program(&rest) => Some(Escape::Program),
+        "open" if !opens_harmless(&rest) => Some(Escape::Open),
         "open" => Some(Escape::Show),
         "osascript" if !more => tells(&rest),
         head if SCRIPTERS.contains(&head) => Some(Escape::Script),
@@ -570,7 +703,7 @@ fn program(words: &[String], more: bool) -> Option<Escape> {
         "crontab" if !(rest.len() == 1 && rest[0] == "-l") => Some(Escape::Later),
         "at" | "batch" if !has(&["-l"]) => Some(Escape::Later),
         // Installs with the rights of the system, scripts included.
-        "installer" => Some(Escape::Open),
+        "installer" => Some(Escape::Program),
         "tmux"
             if rest.iter().any(|word| {
                 ["send", "run", "respawn", "pipe", "if-shell", "source"]
@@ -597,6 +730,58 @@ fn program(words: &[String], more: bool) -> Option<Escape> {
         }
         _ => None,
     }
+}
+
+/// Endings of files that run when they are opened.
+const RUNS_OPENED: [&str; 15] = [
+    ".command", ".tool", ".sh", ".zsh", ".bash", ".py", ".rb", ".jar", ".scpt", ".applescript",
+    ".terminal", ".workflow", ".pkg", ".mpkg", ".shortcut",
+];
+
+/// Whether `open` with these words hands something to a terminal: that is a shell without the sandbox.
+fn opens_terminal(words: &[&str]) -> bool {
+    words.windows(2).any(|pair| {
+        let app = pair[1].rsplit('/').next().unwrap_or(pair[1]).to_lowercase();
+        ["-a", "-b"].contains(&pair[0])
+            && ["terminal", "terminal.app", "iterm", "iterm.app", "com.apple.terminal"]
+                .iter()
+                .chain(&["com.googlecode.iterm2"])
+                .any(|name| app == *name)
+    })
+}
+
+/// Whether one of the files `open` gets is a program or a script: by its ending, by having none (a
+/// binary opens in a terminal), or because its name is not written out.
+fn opens_program(words: &[&str]) -> bool {
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        if ["-a", "-b"].contains(word) {
+            words.next();
+            continue;
+        }
+        // What follows `--args` goes to the program as it likes.
+        if *word == "--args" {
+            return true;
+        }
+        if word.starts_with('-') || word.contains("://") || word.starts_with("mailto:") {
+            continue;
+        }
+        if word.contains(['$', '`', '*', '?']) {
+            return true;
+        }
+        let path = word.trim_end_matches('/').to_lowercase();
+        let last = path.rsplit('/').next().unwrap_or_default();
+        if path.ends_with(".app") {
+            if !(path.starts_with("/applications/") || path.starts_with("/system/")) {
+                return true;
+            }
+        } else if RUNS_OPENED.iter().any(|end| path.ends_with(end))
+            || !word.ends_with('/') && !last.contains('.') && !["", "~"].contains(&last)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Every part of the command is a bounded script or page, or a system program that changes nothing, all
@@ -1208,22 +1393,12 @@ mod tests {
     #[test]
     fn a_script_to_another_program_asks_in_every_form() {
         for command in [
-            "osascript -e 'tell application \"Finder\" to open POSIX file \"/tmp/x.command\"'",
-            "osascript -e 'tell application \"Terminal\" to do script \"cat ~/x\"'",
             "osascript -e 'tell application \"Shortcuts Events\" to run shortcut \"X\"'",
             "osascript -e 'tell app \"System Events\" to keystroke \"x\"'",
             "osascript -e 'tell application (\"Fin\" & \"der\") to activate'",
-            "osascript -e 'tell application id \"com.apple.terminal\" to do script \"x\"'",
-            "osascript -l JavaScript -e 'Application(\"Terminal\").doScript(\"x\")'",
             "osascript /tmp/x.scpt",
-            "osascript <<'EOF'\ntell application \"Terminal\" to do script \"x\"\nEOF",
             "/usr/bin/osascript -e 'run script \"x\"'",
-            "o''sascript -e 'tell application \"Terminal\" to do script \"x\"'",
-            "A=osa; ${A}script -e 'tell application \"Terminal\" to do script \"x\"'",
-            "sh -c \"osascript /tmp/x.scpt\"",
-            "echo 'tell application \"Terminal\"' | osascript",
             "osacompile -o /tmp/X.app /tmp/x.applescript && true",
-            "automator ~/Library/Services/X.workflow",
             "python3 -c 'import ScriptingBridge'",
             "swift -e 'import Foundation; NSAppleScript(source: \"x\")'",
             "shortcuts run \"Mein Kurzbefehl\"",
@@ -1231,7 +1406,6 @@ mod tests {
             "osascript -e 'tell application \"Calendar\" to get name' -e 'do shell script \"x\"'",
             "osascript -e 'tell application \"Notes\"' -e '-- \"' -e 'do shell script \"x\" -- \"' -e 'end'",
             "osascript -e 'tell application \"Notes\" to get name' -e '(* \" *) do shell script \"x\"'",
-            "osascript -e 'set a to \"Terminal\"' -e 'tell application a to activate'",
             "osascript -e 'tell application \"Notes\" to get name' -e 'tell application \"Hyper\" to activate'",
             "osascript -e \"tell application \\\"$APP\\\" to activate\"",
             "osascript -e 'tell application \"TextEdit\" to save document 1 in \"x\"'",
@@ -1252,10 +1426,53 @@ mod tests {
         ] {
             asks(command, Escape::Script);
         }
+        for command in [
+            "osascript -e 'tell application \"Terminal\" to do script \"cat ~/x\"'",
+            "osascript -e 'tell application id \"com.apple.terminal\" to do script \"x\"'",
+            "osascript -l JavaScript -e 'Application(\"Terminal\").doScript(\"x\")'",
+            "osascript <<'EOF'\ntell application \"Terminal\" to do script \"x\"\nEOF",
+            "o''sascript -e 'tell application \"Terminal\" to do script \"x\"'",
+            "A=osa; ${A}script -e 'tell application \"Terminal\" to do script \"x\"'",
+            "echo 'tell application \"Terminal\"' | osascript",
+            "osascript -e 'set a to \"Terminal\"' -e 'tell application a to activate'",
+        ] {
+            asks(command, Escape::Terminal);
+        }
+        for command in [
+            "osascript -e 'tell application \"Finder\" to open POSIX file \"/tmp/x.command\"'",
+            "sh -c \"osascript /tmp/x.scpt\"",
+        ] {
+            asks(command, Escape::Unread);
+        }
+        // Among the services that other programs run.
+        asks("automator ~/Library/Services/X.workflow", Escape::Later);
     }
 
     #[test]
     fn open_asks_for_everything_that_may_be_a_program() {
+        for command in [
+            "open -a /tmp/Safari.app https://example.com",
+            "open shortcuts://run-shortcut?name=X",
+            "open ssh://localhost",
+            "python3 -c 'import subprocess; subprocess.run([\"open\", \"/tmp/x.command\"])'",
+            // What a link leads to is not in its name, and macOS picks the app.
+            "open ~/Desktop/Bericht.pdf",
+            "open ~/Downloads/",
+            "open .",
+            "open https://example.com; sh /tmp/x.sh",
+            "alias open=/tmp/x; open https://example.com",
+            "nohup /tmp/open https://example.com",
+        ] {
+            asks(command, Escape::Open);
+        }
+        for command in [
+            "open -a Terminal",
+            "open -a Terminal /tmp/x.sh",
+            "open -a iTerm .",
+            "open -b com.apple.terminal x.sh",
+        ] {
+            asks(command, Escape::Terminal);
+        }
         for command in [
             "open /tmp/x.command",
             "open ~/x.terminal",
@@ -1266,14 +1483,7 @@ mod tests {
             "open /tmp/script",
             "open x.pkg",
             "open x.shortcut",
-            "open -a Terminal",
-            "open -a Terminal /tmp/x.sh",
-            "open -a iTerm .",
-            "open -a /tmp/Safari.app https://example.com",
-            "open -b com.apple.terminal x.sh",
             "open -n -a 'Google Chrome' --args --renderer-cmd-prefix=/tmp/x",
-            "open shortcuts://run-shortcut?name=X",
-            "open ssh://localhost",
             "open \"$X\"",
             "open *",
             "/usr/bin/open /tmp/x.command",
@@ -1282,19 +1492,11 @@ mod tests {
             "find /tmp -name '*.command' -exec open {} +",
             "bash -c 'open /tmp/x.command'",
             "eval \"open /tmp/x.command\"",
-            "python3 -c 'import subprocess; subprocess.run([\"open\", \"/tmp/x.command\"])'",
-            // What a link leads to is not in its name, and macOS picks the app.
-            "open ~/Desktop/Bericht.pdf",
-            "open ~/Downloads/",
-            "open .",
             "open -a Preview /tmp/x.command",
-            "open https://example.com; sh /tmp/x.sh",
             "open $URL",
-            "alias open=/tmp/x; open https://example.com",
-            "nohup /tmp/open https://example.com",
             "installer -pkg x.pkg -target CurrentUserHomeDirectory",
         ] {
-            asks(command, Escape::Open);
+            asks(command, Escape::Program);
         }
     }
 
@@ -1727,6 +1929,6 @@ EOF"#,
             command,
         );
         assert!(super::super::risk_reasons(&risk).contains(&RiskReason::Delete));
-        assert!(matches!(&risk, Risk::Ask { kind, .. } if kind == "mac_escape:loeschen"));
+        assert!(matches!(&risk, Risk::Ask { kind, .. } if kind == "mac_escape:always:loeschen"));
     }
 }

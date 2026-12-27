@@ -1065,7 +1065,7 @@ const DATA_SINKS: &[&str] = &[
 ];
 
 /// Programs that run the code they are given as text.
-fn interpreter(name: &str) -> bool {
+pub(super) fn interpreter(name: &str) -> bool {
     name.starts_with("python")
         || matches!(
             name,
@@ -1643,7 +1643,7 @@ pub(super) fn started_scripts(command: &str) -> Vec<StartedScript> {
 
 /// The files a command writes with a text that can be read: a here-document, `echo` or `printf`
 /// (also through `tee`), with everything that goes into the same file.
-fn written_files(command: &str) -> Vec<(String, String)> {
+pub(super) fn written_files(command: &str) -> Vec<(String, String)> {
     let mut files: Vec<(String, String)> = Vec::new();
     let mut write = |segment: &str, text: &str| {
         for path in written_paths(segment) {
@@ -1723,7 +1723,7 @@ pub(super) fn written_paths(segment: &str) -> Vec<String> {
 
 /// Every script file a command starts: `bash x.sh`, `. x.sh`, `python3 x.py`, `osascript x.scpt`,
 /// `bash < x.sh`, or the file itself as the command (then its first line names the reader).
-fn script_starts(command: &str, depth: usize, found: &mut Vec<(Option<Reader>, String, String)>) {
+pub(super) fn script_starts(command: &str, depth: usize, found: &mut Vec<(Option<Reader>, String, String)>) {
     for segment in segments(command) {
         if !spend(segment.len() / 16 + 1) {
             return;
@@ -1767,7 +1767,9 @@ fn script_starts(command: &str, depth: usize, found: &mut Vec<(Option<Reader>, S
                 "run" if matches!(name, "deno" | "bun") => continue,
                 "watch" if name == "tsx" => continue,
                 // The code is in the words, not in a file.
-                "-c" | "-e" | "-m" => break,
+                "-c" => break,
+                // For a shell `-e` and `-m` are switches, the file follows.
+                "-e" | "-m" if reader != Reader::Shell => break,
                 word if valued.contains(&word) => {
                     rest.next();
                     continue;
@@ -1785,7 +1787,7 @@ fn script_starts(command: &str, depth: usize, found: &mut Vec<(Option<Reader>, S
 
 /// Whether two words name the same file, as far as the text tells: `x.sh` and `./x.sh`, and
 /// `x.sh` after a `cd /tmp` and `/tmp/x.sh`.
-fn same_file(one: &str, other: &str) -> bool {
+pub(super) fn same_file(one: &str, other: &str) -> bool {
     let plain = |path: &str| {
         let path = path.strip_prefix("./").unwrap_or(path);
         path.replace("${HOME}/", "~/").replace("$HOME/", "~/")

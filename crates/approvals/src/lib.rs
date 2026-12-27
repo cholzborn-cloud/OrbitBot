@@ -16,6 +16,7 @@ mod macrun;
 mod own;
 mod private;
 mod said;
+mod scripts;
 mod spelling;
 mod talk;
 mod ui_step;
@@ -46,10 +47,14 @@ pub use connector::{
     BCC_KEYS, BODY_KEYS, CC_KEYS, GUEST_KEYS, SUBJECT_KEYS, TO_KEYS, argument_key, guests,
 };
 pub use cover::{COVERED, cover_secrets, cover_words, names_secret, show_hidden};
+pub use scripts::{
+    MOST_SCRIPT, NO_SCRIPT, ScriptStart, inline_script, runs_after_others, script_read_command,
+    script_starts_of, written_texts,
+};
 pub use escape::{
-    APP_KIND, ESCAPE_KIND, Escape, SYSTEM_PATH, is_bounded_escape, leaves_sandbox,
+    ALWAYS_KIND, APP_KIND, ESCAPE_KIND, Escape, FOREIGN_LOGIN_KIND, SCRIPT_KIND, asks_in_every_mode, SYSTEM_PATH, is_bounded_escape, leaves_sandbox,
     mac_app_only_writes, mac_escape_app, mac_escape_path, mac_escape_run, mac_escape_ui,
-    with_escape,
+    with_escape, with_unread_script,
 };
 pub use exact::{NotExact, exact_command, hidden_char};
 pub use looks::tool_only_looks;
@@ -327,7 +332,14 @@ pub fn merge(risks: impl IntoIterator<Item = Risk>) -> Risk {
     let unclear = risks
         .iter()
         .any(|risk| matches!(risk, Risk::Ask { kind, .. } if kind.ends_with(":unklar")));
-    let kind = if unclear {
+    // A way out that asks in every mode keeps saying so, whatever else the action does.
+    let always = risks
+        .iter()
+        .any(|risk| matches!(risk, Risk::Ask { kind, .. } if kind.starts_with(escape::ALWAYS_KIND)));
+    let kind = if always {
+        let unclear = if unclear { ":unklar" } else { "" };
+        format!("{}{}{unclear}", escape::ALWAYS_KIND, reason.as_str())
+    } else if unclear {
         bash::UNCLEAR_KIND.to_string()
     } else if gui.is_some() && !kind.starts_with("mac_ui:") {
         format!("mac_ui:{}", reason.as_str())

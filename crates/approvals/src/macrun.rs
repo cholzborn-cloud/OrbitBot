@@ -722,6 +722,11 @@ pub(super) fn strip_wrappers(words: &[String]) -> Wrapped<'_> {
     }
 }
 
+/// The shell word for the file of a script (`scripts`): `None` when its name is not written out.
+pub(super) fn script_word(path: &str) -> Option<String> {
+    path_word(path, &Cwd::Same, false)
+}
+
 /// A script that tells whether one path exists on the Mac (for `botctl mac push --overwrite`).
 pub fn mac_path_exists_script(path: &str) -> Option<String> {
     target_check(path, &Cwd::Same, false)

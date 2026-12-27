@@ -22,6 +22,8 @@ pub const ORDER_CARD_MINUTES: u64 = 15;
 pub fn always_asks(kind: &str) -> bool {
     kind.starts_with("1password:")
         || kind.starts_with(crate::approvals::ESCAPE_KIND)
+        || kind.starts_with(crate::approvals::SCRIPT_KIND)
+        || kind.starts_with(crate::approvals::FOREIGN_LOGIN_KIND)
         // No rule is read for the user's own login in "Nachfragen": the button would do nothing.
         || kind == "login_own"
 }
@@ -466,6 +468,7 @@ impl App {
                     .db
                     .bot(bot_id)
                     .is_none_or(|bot| bot.approval_mode == ApprovalMode::Ask)
+            || crate::approvals::asks_in_every_mode(risk)
             || crate::approvals::has_money_part(risk)
             || survives_user_message(kind)
             || self.rule_match(bot_id, risk).ask

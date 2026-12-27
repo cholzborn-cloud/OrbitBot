@@ -55,6 +55,7 @@ mod login;
 mod logos;
 mod mac;
 mod mac_browser;
+mod mac_scripts;
 mod mail;
 mod mail_api;
 mod map_render;
@@ -7689,15 +7690,25 @@ async fn orbi_mac_run(
     };
     app.relay_gate_for(&me, "mac_run", asked).await?;
     // The card names the real folder, and the command runs in that one: a link reads as one place
-    // and is another.
-    let (risk, folder) = mac_run_risk_in(&app, &command, request["cwd"].as_str()).await?;
-    if let Some(folder) = folder {
+    // and is another. A script file the command starts is read and judged with it.
+    let judged = mac_scripts::judge(&app, &command, request["cwd"].as_str()).await?;
+    if let Some(folder) = &judged.folder {
         request["cwd"] = json!(folder);
     }
+    let risk = judged.risk.clone();
     // The files are on the Mac: the card names them and says that it does not show them.
     let named = app.sent_files(&me, &risk, &command, None).await;
     let risk = named.judged(risk, &command);
+    // The way out of the sandbox, before a rule for an app puts its own name on the card.
+    let opening = (
+        approvals::leaves_sandbox(&risk),
+        approvals::is_bounded_escape(&risk),
+    );
     let risk = app.named_app_risk(&me, &app_rules::apps_in(&command), risk, &command, false);
+    let risk = judged.unread_on(risk);
+    // From here on the command that was judged.
+    let command = judged.command.clone();
+    request["command"] = json!(command);
     let action = approval_batch::Action::Mac {
         command: &command,
         cwd: request["cwd"].as_str(),
@@ -7725,9 +7736,10 @@ async fn orbi_mac_run(
         return Ok(stop);
     }
     // Here the user has said yes to exactly this command, if it needs an opening in the sandbox at all.
-    if approvals::leaves_sandbox(&risk) {
+    // Only a Mac with a sandbox of its own is ever asked to open one.
+    if app.on_mac() && (opening.0 || approvals::leaves_sandbox(&risk)) {
         request["escape"] = json!(true);
-        if approvals::is_bounded_escape(&risk) {
+        if opening.1 || approvals::is_bounded_escape(&risk) {
             request["command"] = json!(format!("{}{command}", approvals::SYSTEM_PATH));
         }
     }
