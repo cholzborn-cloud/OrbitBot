@@ -31,10 +31,13 @@ const DAY: i64 = 24 * HOUR;
 /// Server time in which the Orbi may write by itself: 08:00 to 20:59.
 const AWAKE: std::ops::Range<u32> = 8..21;
 /// The most runs a day, silent ones too, and the time between two of them.
-const RUNS_A_DAY: i64 = 4;
-const GAP: i64 = 2 * HOUR;
+const RUNS_A_DAY: i64 = 10;
+const GAP: i64 = 45 * MINUTE;
 /// Somebody wrote less than this ago: the user is in the middle of something.
-const TALKING: i64 = 30 * MINUTE;
+const TALKING: i64 = 15 * MINUTE;
+/// An appointment with a fixed time is said this long before it (the look comes every five
+/// minutes). It does not wait for the gap or for a quiet chat: later it would be useless.
+const AHEAD: std::ops::RangeInclusive<i64> = 1..=35;
 /// A run that could not start for this long is about what was, not about now.
 const STALE: i64 = HOUR;
 /// How many occasions one run gets; the rest waits for the next one.
@@ -59,6 +62,8 @@ struct Clock {
     ms: i64,
     day: NaiveDate,
     hour: u32,
+    /// Minutes since midnight.
+    minute: u32,
 }
 
 impl<Tz: TimeZone> From<&DateTime<Tz>> for Clock {
@@ -67,6 +72,7 @@ impl<Tz: TimeZone> From<&DateTime<Tz>> for Clock {
             ms: at.timestamp_millis(),
             day: at.date_naive(),
             hour: at.hour(),
+            minute: at.hour() * 60 + at.minute(),
         }
     }
 }
@@ -226,7 +232,7 @@ pub fn tick(app: &Arc<App>, at: &DateTime<Local>) {
     static BUSY: AtomicBool = AtomicBool::new(false);
     let clock = Clock::from(at);
     if (0..EVERY).contains(&(clock.ms - LAST.load(Ordering::Relaxed)))
-        || may_write(app, &clock).is_none()
+        || free_to_write(app, &clock).is_none()
         || BUSY.swap(true, Ordering::AcqRel)
     {
         return;
@@ -247,21 +253,26 @@ pub fn tick(app: &Arc<App>, at: &DateTime<Local>) {
     });
 }
 
-/// The primary Orbi, when it may write by itself now.
-fn may_write(app: &App, clock: &Clock) -> Option<Bot> {
+/// The primary Orbi, when a run may start at all: the hours, the daily cap, and it is free.
+fn free_to_write(app: &App, clock: &Clock) -> Option<Bot> {
     if !enabled(app) || !AWAKE.contains(&clock.hour) {
         return None;
     }
     let bots = app.db.bots();
     let primary = bots.iter().find(|bot| bot.primary)?;
-    let (runs, last) = app.db.nudge_runs(clock.day);
-    let calm = !app.is_busy(&primary.id)
-        && !app.limited(&primary.id)
-        && runs < RUNS_A_DAY
-        // A clock that was set back does not hold it up for ever.
-        && !(0..GAP).contains(&(clock.ms - last))
+    let (runs, _) = app.db.nudge_runs(clock.day);
+    let free = !app.is_busy(&primary.id) && !app.limited(&primary.id) && runs < RUNS_A_DAY;
+    free.then(|| primary.clone())
+}
+
+/// The primary Orbi, when it may write by itself now.
+fn may_write(app: &App, clock: &Clock) -> Option<Bot> {
+    let primary = free_to_write(app, clock)?;
+    let (_, last) = app.db.nudge_runs(clock.day);
+    // A clock that was set back does not hold it up for ever.
+    let calm = !(0..GAP).contains(&(clock.ms - last))
         && !app.db.talked_since(&primary.id, clock.ms - TALKING);
-    calm.then(|| primary.clone())
+    calm.then_some(primary)
 }
 
 /// The connected apps worth a look now. None outside the two times of the day, and once per time.
@@ -299,9 +310,19 @@ fn services(app: &App, clock: &Clock) -> Vec<Service> {
 
 /// Wakes the primary Orbi when there is an occasion that no run had yet.
 fn run(app: &Arc<App>, clock: &Clock, services: &[Service]) {
-    let Some(primary) = may_write(app, clock) else {
+    let Some(primary) = free_to_write(app, clock) else {
         return;
     };
+    if may_write(app, clock).is_none() {
+        // Only what has a time and cannot wait.
+        let mut due = soon(app, &primary, clock);
+        due.retain(|occasion| !app.db.nudged(&occasion.key));
+        due.truncate(MOST);
+        if !due.is_empty() {
+            wake(app, &primary, clock, &due);
+        }
+        return;
+    }
     let look = clock
         .look()
         .filter(|key| !services.is_empty() && !app.db.nudged(key));
@@ -317,6 +338,11 @@ fn run(app: &Arc<App>, clock: &Clock, services: &[Service]) {
     if found.is_empty() {
         return;
     }
+    wake(app, &primary, clock, &found);
+}
+
+/// Queues the run for these occasions.
+fn wake(app: &Arc<App>, primary: &Bot, clock: &Clock, found: &[Occasion]) {
     // The wakes of earlier days are done and silent: they are not kept.
     app.db
         .prune_checkins(now() - DAY)
@@ -324,7 +350,7 @@ fn run(app: &Arc<App>, clock: &Clock, services: &[Service]) {
     app.db
         .prune_nudges(clock.ms - 90 * DAY)
         .report("prune old occasions");
-    let mut text = wake_text(&found, &app.db.nudge_texts(clock.ms - 3 * DAY));
+    let mut text = wake_text(found, &app.db.nudge_texts(clock.ms - 3 * DAY));
     if app.db.nudge_texts(0).is_empty() {
         text.push_str("\n\nDas wäre deine erste Nachricht von selbst: Häng einmal einen kurzen Satz an, dass man das unter „Einstellungen → Allgemein → Proaktiv“ abstellen kann. Danach nie wieder.");
     }
@@ -389,6 +415,18 @@ fn look_text(app: &App, clock: &Clock, services: &[Service]) -> String {
     )
 }
 
+/// The appointments of today that start in a moment.
+fn soon(app: &App, primary: &Bot, clock: &Clock) -> Vec<Occasion> {
+    let bots = app.db.bots();
+    Finder {
+        app,
+        primary,
+        bots: &bots,
+        clock,
+    }
+    .soon()
+}
+
 /// Everything the server knows by itself, the most urgent first. `looks`: the calendar is read in the
 /// same run, so an older calendar card says nothing new.
 fn occasions(app: &App, primary: &Bot, clock: &Clock, looks: bool) -> Vec<Occasion> {
@@ -413,7 +451,8 @@ fn occasions(app: &App, primary: &Bot, clock: &Clock, looks: bool) -> Vec<Occasi
         .map(|card| card.bot.as_str())
         .chain(approvals.iter().map(String::as_str))
         .collect();
-    let mut found = find.approvals();
+    let mut found = find.soon();
+    found.extend(find.approvals());
     found.extend(find.orders());
     found.extend(find.cards(&cards));
     found.extend(find.group_questions());
@@ -919,45 +958,80 @@ impl Finder<'_> {
             .collect()
     }
 
-    /// The afternoon before: what the newest calendar card with that day says about tomorrow.
-    fn tomorrow(&self) -> Vec<Occasion> {
-        let Some(day) = self.clock.day.succ_opt().filter(|_| self.clock.hour >= 16) else {
-            return Vec::new();
-        };
+    /// The entries of `day` in the newest calendar card of the primary Orbi that names it, as
+    /// `(start, title)`, with when the card was made.
+    fn calendar(&self, day: NaiveDate) -> Option<(Vec<(String, String)>, i64)> {
         let date = day.format("%Y-%m-%d").to_string();
         let cards = self.app.db.cards_since(self.clock.ms - 14 * DAY);
         let own = cards.iter().rev().filter(|(_, bot, _, _)| self.own(bot));
         for (_, _, card, at) in own {
-            let items: Vec<String> = crate::cards::blocks_of(Some(card))
+            let items: Vec<(String, String)> = crate::cards::blocks_of(Some(card))
                 .into_iter()
                 .filter(|block| block["type"] == "calendar")
                 .flat_map(|block| block["items"].as_array().into_iter().flatten())
                 .filter(|item| item["date"] == date.as_str())
                 .map(|item| {
                     let from = item["from"].as_str().unwrap_or("ganztägig");
-                    format!(
-                        "{} „{}“",
+                    (
                         clip(from, 12),
-                        clip(item["title"].as_str().unwrap_or_default(), 80)
+                        clip(item["title"].as_str().unwrap_or_default(), 80),
                     )
                 })
                 .take(8)
                 .collect();
-            if items.is_empty() {
-                continue;
+            if !items.is_empty() {
+                return Some((items, *at));
             }
-            return vec![Occasion {
-                key: format!("tomorrow:{date}:{}", items.join("|")),
-                text: format!(
-                    "Morgen ({:02}.{:02}.) laut deiner Kalenderkarte von {}: {}. Das kann sich geändert haben.",
-                    day.day(),
-                    day.month(),
-                    when(*at),
-                    items.join(", ")
-                ),
-            }];
         }
-        Vec::new()
+        None
+    }
+
+    /// An appointment that starts in about half an hour.
+    fn soon(&self) -> Vec<Occasion> {
+        let Some((items, at)) = self.calendar(self.clock.day) else {
+            return Vec::new();
+        };
+        items
+            .into_iter()
+            .filter_map(|(from, title)| {
+                let (hour, minute) = from.split_once(':')?;
+                let start = hour.parse::<i64>().ok()? * 60 + minute.parse::<i64>().ok()?;
+                AHEAD
+                    .contains(&(start - i64::from(self.clock.minute)))
+                    .then(|| Occasion {
+                        key: format!("soon:{}:{from}:{title}", self.clock.day),
+                        text: format!(
+                            "Gleich, um {from} Uhr: „{title}“ (laut deiner Kalenderkarte von {}). Sag, was man dafür jetzt braucht.",
+                            when(at)
+                        ),
+                    })
+            })
+            .collect()
+    }
+
+    /// The afternoon before: what the newest calendar card with that day says about tomorrow.
+    fn tomorrow(&self) -> Vec<Occasion> {
+        let Some(day) = self.clock.day.succ_opt().filter(|_| self.clock.hour >= 16) else {
+            return Vec::new();
+        };
+        let Some((items, at)) = self.calendar(day) else {
+            return Vec::new();
+        };
+        let items: Vec<String> = items
+            .into_iter()
+            .map(|(from, title)| format!("{from} „{title}“"))
+            .collect();
+        let date = day.format("%Y-%m-%d");
+        vec![Occasion {
+            key: format!("tomorrow:{date}:{}", items.join("|")),
+            text: format!(
+                "Morgen ({:02}.{:02}.) laut deiner Kalenderkarte von {}: {}. Das kann sich geändert haben.",
+                day.day(),
+                day.month(),
+                when(at),
+                items.join(", ")
+            ),
+        }]
     }
 }
 

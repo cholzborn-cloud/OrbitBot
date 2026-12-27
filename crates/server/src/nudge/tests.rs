@@ -142,8 +142,8 @@ async fn a_run_that_failed_or_was_cut_off_comes_again_until_the_orbi_spoke() {
         "a check-in tells no trouble"
     );
     assert!(
-        !t.look(&at(3, 14, 0)).await,
-        "not before two hours are over"
+        !t.look(&at(3, 13, 30)).await,
+        "not before three quarters of an hour are over"
     );
     assert!(t.look(&at(3, 15, 0)).await);
     // It said something and was cut off after that: that was it.
@@ -185,13 +185,15 @@ async fn at_night_nobody_is_reminded() {
 #[tokio::test]
 async fn a_day_has_a_limit_and_the_next_one_starts_anew() {
     let t = Test::new();
-    for (n, hour) in [8, 10, 12, 14].into_iter().enumerate() {
+    // Ten runs, an hour apart (maintainer, 2026-12-27: more often, was four).
+    for (n, hour) in (8..18).enumerate() {
         t.question(&format!("Frage {n}?"), at(3, hour, 0).ms - 5 * HOUR);
         assert!(t.look(&at(3, hour, 0)).await, "run {n}");
         t.went_well();
     }
-    t.question("Noch eine?", at(3, 11, 0).ms);
-    for hour in 16..21 {
+    t.question("Noch eine?", at(3, 17, 30).ms);
+    assert_eq!(RUNS_A_DAY, 10);
+    for hour in 18..21 {
         assert!(!t.look(&at(3, hour, 0)).await, "{hour}:00");
     }
     assert!(t.look(&at(4, 8, 0)).await);
@@ -215,9 +217,12 @@ async fn never_in_the_middle_of_a_conversation_or_of_work() {
     let t = Test::new();
     let other = t.app.db.create_bot("Toni", None, "none", None, None, false);
     t.question("Welche Farbe?", at(3, 1, 0).ms);
-    let wrote = t.message(&other, "user", "Hallo Toni", None, at(3, 9, 45).ms);
+    let wrote = t.message(&other, "user", "Hallo Toni", None, at(3, 9, 50).ms);
     assert!(!t.look(&at(3, 10, 0)).await, "the user writes with Toni");
-    assert!(t.look(&at(3, 10, 16)).await);
+    assert!(
+        t.look(&at(3, 10, 6)).await,
+        "a quarter of an hour is enough"
+    );
     let _ = wrote;
 
     let t = Test::new();
@@ -682,6 +687,28 @@ fn tomorrow_comes_from_the_newest_calendar_card_and_only_in_the_afternoon() {
     );
     // The calendar itself is read in this run: the card says nothing new.
     assert_eq!(occasions(&t.app, &t.orbi, &at(3, 16, 0), true), []);
+}
+
+/// An interview at 16:00 is said at 15:30, also right after another run and while the user
+/// chats, and once.
+#[tokio::test]
+async fn an_appointment_is_said_about_half_an_hour_before() {
+    let t = Test::new();
+    let card = json!({"kind": "block", "type": "calendar", "rev": 1, "items": [
+        {"date": "2030-06-03", "from": "16:00", "title": "Vorstellungsgespräch"},
+    ]});
+    t.message(&t.orbi, "bot", "", Some(card), at(1, 9, 0).ms);
+    t.question("Welche Farbe?", at(3, 9, 0).ms);
+    assert!(t.look(&at(3, 14, 0)).await);
+    t.went_well();
+    assert!(!t.look(&at(3, 15, 15)).await, "too early");
+    t.message(&t.orbi, "user", "Kurz was", None, at(3, 15, 28).ms);
+    assert!(t.look(&at(3, 15, 30)).await, "at once, gap or not");
+    let text = t.wakes().last().unwrap().clone();
+    assert!(text.contains("Vorstellungsgespräch"), "{text}");
+    t.went_well();
+    assert!(!t.look(&at(3, 15, 40)).await, "once");
+    assert!(!t.look(&at(3, 16, 30)).await, "over");
 }
 
 #[test]

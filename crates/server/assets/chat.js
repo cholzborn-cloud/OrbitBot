@@ -1499,6 +1499,8 @@ function blocksFor(list, cur) {
     const groupCards = type === 'group' && (message.card?.kind === 'block' || message.card?.kind === 'stack');
     if (message.card && !signInCard(message) && !groupCards) {
       const card = message.card;
+      // A full usage limit with a program that has room: its offer and one button (ADR 40's line stays without it).
+      if (card.kind === 'line' && card.next) { push(`<div class="chat-run from-bot${animate}"${delay} data-card-run>${noticeHtml(message.id, `${esc(serverText(card.title))} · ${esc(serverText(card.text))}<br>${t('Weiter mit', 'Continue with')} ${esc(card.next.label)}?`, `<button class="btn" type="button" data-limit-next${busyCards.has(message.id) ? ' disabled' : ''}>${t('Weiter', 'Continue')}</button>`)}</div>`); continue; }
       if (card.kind === 'line') { push(systemHtml(card.icon, serverText(card.title), serverText(card.text), message.id, true)); continue; } // a short status line (ADR 29), like the other system lines: in the app's language
       speak(said);
       // A decided "Du bist dran" reads as the chat it was (maintainer, 2026-12-11): the Orbi's request as its
@@ -3016,6 +3018,7 @@ async function feedClick(event) {
     return;
   }
   if (!message || !entry) return;
+  if (event.target.closest('[data-limit-next]')) { await continueWithNext(message, entry); return; }
   if (entry.dataset.questionGroup) { questionGroupClick(event, entry, message); return; }
   if (event.target.closest('[data-close-card]')) { closeCard(message.id); render(); return; }
   const signIn = event.target.closest('[data-sign-in]')?.dataset.signIn;
@@ -3116,6 +3119,15 @@ function saveTyped(field) {
     if (!Object.keys(fields).length) return;
     own.running = Promise.resolve(own.running).then(() => api(`drafts/${id}`, 'PATCH', fields, true)).catch(() => {});
   }, 600);
+}
+/** "Weiter" on a full limit: only this click changes the program. The held work goes on once, with it. */
+async function continueWithNext(message, entry) {
+  if (busyCards.has(message.id)) return;
+  disableCard(entry, '[data-limit-next]');
+  busyCards.add(message.id);
+  const { harness, model, effort } = message.card.next, id = message.botId;
+  try { putSavedBot(await act(api(`bots/${id}`, 'PATCH', { harness, model, effort, version: botById(id)?.version }, true))); }
+  catch {} finally { busyCards.delete(message.id); render(); }
 }
 /** A failed sign-in: the server puts a new link on the same card. */
 async function renewConnectLink(message, entry) {

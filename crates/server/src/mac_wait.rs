@@ -339,8 +339,7 @@ mod tests {
         assert!(cut.contains("Der Server weckt dich, sobald"), "{cut}");
         let quit = "OrbitBot wurde beendet, der Befehl ist abgebrochen.";
         assert!(told(quit, true).contains("Vielleicht schon geschehen"));
-        let refused =
-            "Der Mac-Zugriff ist pausiert. Du kannst ihn im OrbitBot-Menü wieder einschalten.";
+        let refused = "Der Mac-Zugriff ist pausiert. Du kannst ihn in den Einstellungen unter „Mac und Diktieren“ wieder einschalten.";
         for (text, acts) in [(refused, true), ("Der Mac-Zugriff ist pausiert.", false)] {
             assert!(!told(text, acts).contains("Vielleicht"), "{text}");
         }
