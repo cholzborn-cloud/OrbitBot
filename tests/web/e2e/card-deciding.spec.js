@@ -121,6 +121,7 @@ test('reduced motion: a decided card and a flipped switch are there at once', as
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const { bot, message, send, box } = await open(page, request, 'Ruhka', { ...base, approvalId: 505 });
   const running = () => page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running' && a.effect.getComputedTiming().duration > 1 && a.effect.getComputedTiming().iterations !== Infinity).length);
+  const before = await (await request.get('/api/settings')).json();
   try {
     await page.route('**/api/approvals/*', route => route.fulfill({ json: {} }));
     await box.locator('[data-approval="allow"]').click();
@@ -134,5 +135,8 @@ test('reduced motion: a decided card and a flipped switch are there at once', as
     await page.waitForTimeout(500);
     await flip.click();
     expect(await running()).toBe(0);
-  } finally { await request.delete(`/api/bots/${bot.id}`); }
+  } finally {
+    await request.delete(`/api/bots/${bot.id}`);
+    await request.put('/api/settings', { data: { reduceMotion: before.reduceMotion || 'system' } }); // the flipped switch is reduced motion: it must not stay for the specs after this one
+  }
 });
