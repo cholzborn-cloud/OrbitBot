@@ -109,6 +109,14 @@ pub fn read(bots: &Value, approvals: &Value) -> Snapshot {
     }
 }
 
+/// Without a connection the menu is bare, but the figure stays.
+pub fn offline(figure: &str) -> Snapshot {
+    Snapshot {
+        figure: figure.into(),
+        ..Snapshot::default()
+    }
+}
+
 /// Asks the server; `None` if it did not answer, then the last picture stays.
 pub fn ask(port: u16, login: Option<&str>) -> Option<Snapshot> {
     let get = |path| files::get_json(port, path, login).ok();
@@ -219,6 +227,8 @@ mod tests {
         assert_eq!(found.approval_of.as_deref(), Some("a"));
         assert_eq!(read(&json!({}), &json!([])), Snapshot::default());
         assert_eq!(label("Bea & Co"), "Bea && Co");
+        let lost = offline(&found.figure);
+        assert_eq!((lost.figure.as_str(), lost.main), ("kirby", None));
     }
 
     #[test]

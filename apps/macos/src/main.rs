@@ -1120,8 +1120,18 @@ fn watch_menu_bar(app: AppHandle) {
                     Some(now) => now,
                     None => continue,
                 },
-                None => tray::Snapshot::default(),
+                None => tray::offline(&tray::current().figure),
             };
+            if now.main.is_some()
+                && state
+                    .prefs
+                    .lock()
+                    .is_ok_and(|prefs| prefs.menu_figure != now.figure)
+                && let Err(error) =
+                    update_prefs(&state, |prefs| prefs.menu_figure = now.figure.clone())
+            {
+                eprintln!("{error}");
+            }
             if now != tray::current() {
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
@@ -1624,6 +1634,14 @@ fn main() {
                 .map(|prefs| prefs.language.clone())
                 .unwrap_or_default();
             lang::set(lang::pick(&stored, &lang::system()));
+            // The figure of the last time, so the menu bar does not start with another one.
+            let figure = app
+                .state::<AppState>()
+                .prefs
+                .lock()
+                .map(|prefs| prefs.menu_figure.clone())
+                .unwrap_or_default();
+            tray::show(app.handle(), tray::offline(&figure))?;
             build_menu(app.handle())?;
             app.state::<AppState>().updates.look_back(APP_ID);
             let updates = app.handle().clone();

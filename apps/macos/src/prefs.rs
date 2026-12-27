@@ -31,6 +31,8 @@ pub struct Prefs {
     pub automation: std::collections::BTreeMap<String, bool>,
     /// The user removed dictation on this Mac (`dictation.rs`).
     pub dictation_off: bool,
+    /// The figure of the main Orbi last seen: the menu bar shows it before and without a connection.
+    pub menu_figure: String,
 }
 
 /// The server UI starts dark; so do the app's windows until the settings say otherwise.

@@ -243,7 +243,8 @@ impl Updater {
         app_id: &str,
         ready: &dyn Fn(&str, &Path) -> Result<(), String>,
     ) -> Result<(), String> {
-        let _work = self.work.try_lock().map_err(|_| busy())?;
+        // A look started by opening the app may be running: wait for it. Two clicks are kept apart by the caller.
+        let _work = self.work.lock().unwrap_or_else(|e| e.into_inner());
         let State::Ready(release) = self.state.lock().unwrap().clone() else {
             return Err(busy());
         };

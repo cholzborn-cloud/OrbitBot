@@ -225,6 +225,13 @@ struct Heard {
     result: Option<Result<String, (isize, String)>>,
 }
 
+impl Heard {
+    /// Folded in as it comes: whether macOS repeats everything or gives only the new part.
+    fn sentence(&mut self, words: &str) {
+        self.done = vec![whole(&self.done, words)];
+    }
+}
+
 static HEARD: Mutex<Option<Heard>> = Mutex::new(None);
 static CHANGED: Condvar = Condvar::new();
 static BUSY: Mutex<()> = Mutex::new(());
@@ -286,10 +293,8 @@ unsafe extern "C" fn recognized(block: *const ResultBlock, result: Id, error: Id
         let finished = flag(result, c"isFinal");
         if finished {
             heard.result = Some(Ok(whole(&heard.done, &words)));
-        } else if !send(result, c"speechRecognitionMetadata").is_null()
-            && heard.done.last() != Some(&words)
-        {
-            heard.done.push(words);
+        } else if !send(result, c"speechRecognitionMetadata").is_null() {
+            heard.sentence(&words);
         }
     }
     if heard.result.is_none() && !error.is_null() {
@@ -553,6 +558,16 @@ mod tests {
         assert_eq!(whole(&done, "Hallo Bea."), "Hallo Bea.");
         assert_eq!(whole(&done, ""), "Hallo Bea.");
         assert_eq!(whole(&[], " Nur das. "), "Nur das.");
+    }
+
+    #[test]
+    fn several_pauses_give_every_sentence_once() {
+        for parts in [["A.", "A. B.", "A. B. C."], ["A.", "B.", "C."]] {
+            let mut heard = Heard::default();
+            heard.sentence(parts[0]);
+            heard.sentence(parts[1]);
+            assert_eq!(whole(&heard.done, parts[2]), "A. B. C.", "{parts:?}");
+        }
     }
 
     #[test]
