@@ -1059,7 +1059,7 @@ pub fn decided(app: &Arc<App>, a: &Approval, status: &str) {
     let Some(grant) = app.db.grant(id) else {
         return;
     };
-    let tell = |text: String| super::pay_a::wake(app, &a.bot_id, &text);
+    let tell = |text: String| super::pay_a::wake_from(app, &a.bot_id, &text, Some(a.id));
     if status == "allowed" {
         let activated = {
             let _ops = app

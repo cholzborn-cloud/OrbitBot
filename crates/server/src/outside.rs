@@ -55,8 +55,14 @@ pub(crate) fn migrate(c: &Connection) -> rusqlite::Result<()> {
     let fresh = c
         .execute("ALTER TABLE messages ADD COLUMN outside INTEGER", [])
         .is_ok();
-    // NULL on an approval or an order from before: unknown, and that counts as outside.
-    for table in ["group_messages", "approvals", "orders"] {
+    // NULL on an approval from before: unknown, and that counts as outside.
+    for table in [
+        "group_messages",
+        "approvals",
+        "orders",
+        "parcels",
+        "missions",
+    ] {
         let _ = c.execute(
             &format!("ALTER TABLE {table} ADD COLUMN outside INTEGER"),
             [],
@@ -68,6 +74,7 @@ pub(crate) fn migrate(c: &Connection) -> rusqlite::Result<()> {
     )?;
     let link = linked("NEW");
     let now = now_of("NEW.bot_id");
+    let owner = now_of("NEW.owner_bot");
     c.execute_batch(&format!(
         "DROP TRIGGER IF EXISTS messages_outside;
          CREATE TRIGGER messages_outside AFTER INSERT ON messages BEGIN
@@ -79,7 +86,11 @@ pub(crate) fn migrate(c: &Connection) -> rusqlite::Result<()> {
                    AND json_extract(NEW.card, '$.continues') IS NULL
                    AND json_extract(NEW.card, '$.macOrder') IS NULL
                    AND json_extract(NEW.card, '$.groupMessageId') IS NULL
-                   AND {now} = 1))))
+                   -- The latest turn before this one that is not the user's own words: what
+                   -- the user wrote in between does not make an old run's follow-up theirs.
+                   AND COALESCE((SELECT outside FROM messages WHERE bot_id = NEW.bot_id
+                          AND id < NEW.id AND status IS NOT NULL
+                          AND role NOT IN ('user', 'bot', 'status') ORDER BY id DESC LIMIT 1), 0) = 1))))
            WHERE id = NEW.id;
          END;
          DROP TRIGGER IF EXISTS group_messages_outside;
@@ -94,6 +105,14 @@ pub(crate) fn migrate(c: &Connection) -> rusqlite::Result<()> {
          DROP TRIGGER IF EXISTS orders_outside;
          CREATE TRIGGER orders_outside AFTER INSERT ON orders BEGIN
            UPDATE orders SET outside = {now} WHERE id = NEW.id;
+         END;
+         DROP TRIGGER IF EXISTS parcels_outside;
+         CREATE TRIGGER parcels_outside AFTER INSERT ON parcels BEGIN
+           UPDATE parcels SET outside = {now} WHERE id = NEW.id;
+         END;
+         DROP TRIGGER IF EXISTS missions_outside;
+         CREATE TRIGGER missions_outside AFTER INSERT ON missions BEGIN
+           UPDATE missions SET outside = {owner} WHERE id = NEW.id;
          END;
          DROP TRIGGER IF EXISTS runs_outside;
          CREATE TRIGGER runs_outside AFTER INSERT ON routine_runs BEGIN {RUN_MARKS} END;
@@ -165,10 +184,27 @@ impl Db {
     /// An order event tells of a purchase that may have started outside, days ago.
     pub(crate) fn outside_of_orders(&self, id: i64, bot_id: &str) -> DbResult<()> {
         self.conn().execute(
-            "UPDATE messages SET outside = 1 WHERE id = ?1 AND EXISTS (SELECT 1 FROM orders
-               WHERE bot_id = ?2 AND outside = 1 AND created_at > ?3)",
+            "UPDATE messages SET outside = 1 WHERE id = ?1 AND (
+               EXISTS (SELECT 1 FROM orders WHERE bot_id = ?2 AND outside = 1 AND created_at > ?3)
+               OR EXISTS (SELECT 1 FROM parcels WHERE bot_id = ?2 AND outside = 1 AND created_at > ?3))",
             params![id, bot_id, crate::db::now() - 14 * 24 * 3_600_000],
         )?;
+        Ok(())
+    }
+
+    /// The reminder of a mission goes on with the run that planned it.
+    pub(crate) fn outside_of_mission(&self, id: i64, mission: i64) -> DbResult<()> {
+        self.conn().execute(
+            "UPDATE messages SET outside = 1 WHERE id = ?1
+               AND EXISTS (SELECT 1 FROM missions WHERE id = ?2 AND outside = 1)",
+            params![id, mission],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn mark_outside(&self, id: i64) -> DbResult<()> {
+        self.conn()
+            .execute("UPDATE messages SET outside = 1 WHERE id = ?", [id])?;
         Ok(())
     }
 }

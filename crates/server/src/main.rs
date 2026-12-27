@@ -3072,6 +3072,9 @@ async fn send_message(
         .and_then(|mid| app.take_handoff(mid))
     {
         let msg = app.db.submit_message(&id, &handled)?;
+        for (card, _) in &picked {
+            app.db.inherit_outside(msg.id, *card).map_err(internal)?;
+        }
         show_pick(&app);
         if tx.send(text.clone()).is_ok() {
             app.push_message(&msg);
@@ -3107,6 +3110,9 @@ async fn send_message(
             link_cards: false,
         },
     )?;
+    for (card, _) in &picked {
+        app.db.inherit_outside(msg.id, *card).map_err(internal)?;
+    }
     show_pick(&app);
     app.push_message(&msg);
     app.enqueue(msg.clone());
@@ -9478,9 +9484,47 @@ mod tests {
         assert!(app.db.outside_turn(job.message_id.unwrap()));
         stored(&app, &milo.id, "user", "", None, None);
         let again = stored(&app, &milo.id, "event", "", None, None);
-        assert!(!app.db.outside_turn(again), "not linked yet");
         app.db.relink_delegation(job.id, again).unwrap();
         assert!(app.db.outside_turn(again));
+
+        // Events that name nothing: right after the run, and after the user wrote.
+        let plain = |text: &str| {
+            app.db
+                .add_message(&orbi.id, "event", text, None, false, Some("queued"))
+                .unwrap()
+                .id
+        };
+        assert!(
+            app.db.outside_turn(plain("Paket da")),
+            "after an outside run"
+        );
+        user();
+        assert!(
+            app.db.outside_turn(plain("Teach zu Ende")),
+            "the user wrote in between"
+        );
+        let calm = app.db.create_bot("Calm", None, "claude", None, None, false);
+        let fresh = app
+            .db
+            .add_message(&calm.id, "event", "Los", None, false, Some("queued"))
+            .unwrap();
+        assert!(!app.db.outside_turn(fresh.id), "no run before it");
+        // A purchase limit the run asked for, answered later.
+        run(mail);
+        let grant = ask(None);
+        done(mail);
+        user();
+        crate::shop::pay_a::wake_from(&app, &orbi.id, "Kauflimit erlaubt", Some(grant));
+        let woke: i64 = app
+            .db
+            .conn()
+            .query_row(
+                "SELECT MAX(id) FROM messages WHERE text = 'Kauflimit erlaubt'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(app.db.outside_turn(woke));
 
         // Its routine is deleted in the middle of the run.
         app.db.delete_routine(&routine.id).unwrap();

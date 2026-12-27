@@ -46,6 +46,7 @@ impl App {
         }
         // A new miss starts the wait anew: an older one may be stale after newer user words.
         let wait = MacWait {
+            outside: self.outside_run(bot_id),
             order,
             since: crate::db::now(),
             unseen,
@@ -188,6 +189,11 @@ impl App {
                     .db
                     .add_message(&bot_id, "event", WAKE, card.as_ref(), false, Some("queued"))
                     .report("queue the wake-up after the Mac is back");
+                if let Some(wake) = wake.as_ref().filter(|_| wait.outside) {
+                    self.db
+                        .mark_outside(wake.id)
+                        .report("keep where a Mac wait came from");
+                }
                 if wake.is_none() {
                     continue;
                 }
@@ -349,6 +355,7 @@ mod tests {
     fn a_mac_that_slept_the_night_still_wakes_and_later_the_chat_says_so() {
         let app = super::super::test_app();
         let since = |hours: i64| MacWait {
+            outside: false,
             order: None,
             since: crate::db::now() - hours * 3_600_000,
             unseen: false,
@@ -371,15 +378,38 @@ mod tests {
     }
 
     #[test]
+    fn the_wake_up_of_an_outside_run_is_outside_too() {
+        let app = super::super::test_app();
+        let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+        app.hold_drain(&ava.id);
+        let wait = MacWait {
+            outside: true,
+            order: None,
+            since: crate::db::now(),
+            unseen: false,
+        };
+        app.store_mac_wait(&ava.id, wait);
+        app.wake_mac_waiters(crate::db::now());
+        let woke = app
+            .db
+            .messages_page(&ava.id, None, 1, Some(WAKE))
+            .pop()
+            .unwrap();
+        assert!(app.db.outside_turn(woke.id));
+    }
+
+    #[test]
     fn dropping_a_stale_wait_never_drops_a_newer_one_of_the_same_orbi() {
         let app = super::super::test_app();
         let now = crate::db::now();
         let stale = MacWait {
+            outside: false,
             order: None,
             since: now - MAX_WAIT_MS - 1,
             unseen: false,
         };
         let fresh = MacWait {
+            outside: false,
             order: Some(7),
             since: now,
             unseen: false,
@@ -408,6 +438,7 @@ mod tests {
             app.hold_drain(&ava.id);
             let now = crate::db::now();
             let wait = MacWait {
+                outside: false,
                 order: None,
                 since: now,
                 unseen: false,

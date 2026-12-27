@@ -16,6 +16,11 @@ use std::sync::Arc;
 
 /// Queues an [event] turn for the Orbi.
 pub(crate) fn wake(app: &Arc<App>, bot_id: &str, text: &str) {
+    wake_from(app, bot_id, text, None);
+}
+
+/// `wake` for the answer to the card `approval`.
+pub(crate) fn wake_from(app: &Arc<App>, bot_id: &str, text: &str, approval: Option<i64>) {
     if app.db.bot(bot_id).is_none() {
         return;
     }
@@ -26,6 +31,11 @@ pub(crate) fn wake(app: &Arc<App>, bot_id: &str, text: &str) {
         app.db
             .outside_of_orders(message.id, bot_id)
             .report("keep where an order came from");
+        if let Some(approval) = approval {
+            app.db
+                .outside_of_approval(message.id, approval)
+                .report("keep where an approval came from");
+        }
         app.push_message(&message);
         app.enqueue(message);
     }

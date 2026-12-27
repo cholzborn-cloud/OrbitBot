@@ -340,6 +340,9 @@ pub(crate) struct Nudge {
 /// An Orbi that waits for the Mac: the order it served (if any) and since when (package B3).
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MacWait {
+    /// The waiting run came from outside (`outside.rs`).
+    #[serde(default)]
+    pub outside: bool,
     pub order: Option<i64>,
     pub since: i64,
     /// The turn that waits says its result only with `botctl say` (`ends_unseen`).

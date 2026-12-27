@@ -203,11 +203,7 @@ mod tests {
         let db = Db::open(&path).unwrap();
         let bot = db.create_bot("Ava", None, "claude", None, None, true);
         // Nor had it the triggers of `outside.rs`, which read some of these columns.
-        for trigger in [
-            "messages_outside",
-            "runs_outside",
-            "runs_moved_outside",
-        ] {
+        for trigger in ["messages_outside", "runs_outside", "runs_moved_outside"] {
             db.conn()
                 .execute(&format!("DROP TRIGGER {trigger}"), [])
                 .unwrap();
