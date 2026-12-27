@@ -73,3 +73,20 @@ everything "except buying and so on", computer use and permanent deletion includ
   mentions and plugins; the sign for `all` stays beside the plus and opens the three modes.
 
 Several actions can be asked on one card: [ADR 34](0034-batch-approvals.md).
+
+## Amendment (draft, 2026-12-27, not yet accepted by the maintainer)
+
+The maintainer wants `auto` to let nearly everything through ("der Automodus ... muss eigentlich alles durchgeben"):
+asking stays for money, deleting for good and publishing without being told to, login details that leave the computer,
+messages to other people nobody asked for and the "Erst fragen" rules.
+
+- **After private data was read, only real sending counts.** A command is looked at when data or a file goes along
+  with a call: a body, form or upload, a writing method, a value put into an address or header, input piped to
+  another computer, `scp` or `rsync` towards it, a push, or code that does one of these. Loading a page, `git clone`,
+  a search pattern, a comment and links in a text that is only written to a file send nothing
+  (`crates/approvals/src/private/logins/sends.rs`). Before, every address in the command counted.
+  Known limit: text typed literally into the address of a plain load (`?q=…`) or into a header is not told apart
+  from a search and no longer counts.
+- **A login from 1Password on its own website** is filled in `auto` without the reviewer, like a saved login of the
+  vault. On another website it keeps its card in every mode.
+

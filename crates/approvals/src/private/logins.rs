@@ -15,6 +15,7 @@ pub(super) mod keys;
 pub(super) mod leaving;
 pub(super) mod packed;
 mod reaching;
+pub(super) mod sends;
 
 /// The four kinds of login details, each with a name of its own on the card. Whether the user asked
 /// for them is decided in `request.rs`.

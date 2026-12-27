@@ -340,9 +340,10 @@ pub fn with_login_files(risk: Risk, command: &str, files: &[String]) -> Risk {
     bash::show_command(super::merge([logins, risk]), command)
 }
 
-/// The computers and people `command` reaches, this computer left out.
+/// The computers and people `command` hands something to, this computer left out: data or a file
+/// that goes along with a call. Loading a page or writing links into a file sends nothing.
 pub fn sends_to(command: &str) -> Vec<String> {
-    logins::leaving::addresses(command)
+    logins::sends::hands_out(command)
 }
 
 /// `risk` when `command` sends an archive nobody could look into: a normal card that says so. The

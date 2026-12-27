@@ -178,13 +178,13 @@ fn verdict_of_reasons(risk: &Risk) -> Auto {
         return Auto::Card;
     }
     let sends = reasons.contains(&RiskReason::Message);
-    // A way out of the Mac sandbox that nobody can read ahead, a change to the app itself or to
-    // accounts, and a password from 1Password get a quick look.
+    // A way out of the Mac sandbox that nobody can read ahead and a change to the app itself or to
+    // accounts get a quick look. A login from 1Password on its own website is filled like one from
+    // the vault (`login_own`): it does not leave for a stranger.
     // Another Orbi's request that a worker carries out is looked at too (the confused deputy).
     let looked_at = kind.starts_with(crate::approvals::ESCAPE_KIND)
         || kind.starts_with("relay:")
         || kind == "app"
-        || kind.starts_with("1password:")
         || kind.starts_with("mac_ui:") && reasons.contains(&RiskReason::System);
     match sends || looked_at {
         true => Auto::Review,

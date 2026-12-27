@@ -128,15 +128,15 @@ pub(super) enum Reach {
 }
 
 /// A call without what starts it.
-struct Call<'a> {
-    words: &'a [String],
+pub(super) struct Call<'a> {
+    pub(super) words: &'a [String],
     /// Behind `npx`, `busybox` or `parallel`, where `leaving` does not look.
     started: bool,
     /// Its words come from a list (`xargs`, `parallel`).
-    fed: bool,
+    pub(super) fed: bool,
 }
 
-fn call(words: &[String]) -> Call<'_> {
+pub(super) fn call(words: &[String]) -> Call<'_> {
     let mut call = Call {
         words,
         started: false,
@@ -196,7 +196,7 @@ fn behind_parallel(rest: &[String]) -> &[String] {
 }
 
 /// The program of a call: `vercel@latest` is `vercel`.
-fn program(call: &Call) -> String {
+pub(super) fn program(call: &Call) -> String {
     let head = call.words.first().map(String::as_str).unwrap_or_default();
     if call.started {
         return name_of(bash::package_program(head));

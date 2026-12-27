@@ -34,6 +34,8 @@ mod tests_leaving;
 #[cfg(test)]
 mod tests_logins;
 #[cfg(test)]
+mod tests_sends;
+#[cfg(test)]
 mod tests_spelling;
 #[cfg(test)]
 mod tests_step7;

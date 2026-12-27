@@ -14,12 +14,15 @@ This protects you:
   logging in. *Auto* lets everyday work run without asking,
   also reading private data, changing your files and steering apps; it still asks before deleting for good, publishing,
   spending money or letting login details leave the computer. A second AI check looks at messages to others and at what
-  steps out of the Mac's lock; it runs on Claude Code or Codex, and without either you are asked. For sensitive work choose *Ask*. *Allow everything* does not ask, not even before it deletes
+  steps out of the Mac's lock; it runs on Claude Code or Codex, and without either you are asked. After an Orbi read
+  private data, *Auto* also has a command looked at that hands data or a file to a computer or person you did not name;
+  loading pages and writing files does not count. OrbitBot tells the two apart by the text of the command, so it can be
+  wrong. For sensitive work choose *Ask*. *Allow everything* does not ask, not even before it deletes
   something for good; it still asks about money, your exceptions, logins on other websites, scripts it cannot read and
   whatever would keep running on your Mac.
   Deleting or publishing that you asked for yourself needs no card; money and
   login details that leave the computer do (*Allow everything* lets login details go, except in a run that a mail or a
-  webhook started). A saved login on its own site is filled without a card in *Auto* and
+  webhook started). A saved login on its own site, also one from 1Password, is filled without a card in *Auto* and
   *Allow everything*; on another site every mode asks.
 - **Some things always ask,** in every mode: money, what you listed under **Always ask**, what you refused in the same
   request, commands OrbitBot cannot read. Directly on the Mac, *Ask* also asks before anything runs outside the lock of macOS.
