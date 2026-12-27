@@ -126,3 +126,20 @@ test('a routine switch: the last press counts, a failure moves it back', async (
   await held[2].fail();
   await shows(page, selector, true);
 });
+
+test('a finished one-time routine stays off and asks for a new time', async ({ page, request }) => {
+  const bot = (await (await request.get('/api/bots')).json())[0];
+  for (const routine of await (await request.get(`/api/bots/${bot.id}/routines`)).json()) await request.delete(`/api/routines/${routine.id}`);
+  const made = await (await request.post(`/api/bots/${bot.id}/routines`, { data: { name: 'Blumen', instruction: 'Gieße die Blumen.', cron: '0 8 * * *' } })).json();
+  await page.route(/\/api\/(bots\/[^/]+\/)?routines(\?|$)/, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: (await response.json()).map(item => (item.id === made.id ? { ...item, enabled: false, onceAt: 1 } : item)) });
+  });
+  await start(page);
+  await openRoutines(page);
+  const selector = `input[data-toggle="${made.id}"]`;
+  await shows(page, selector, false);
+  await press(page, selector);
+  await expect(page.getByRole('dialog')).toHaveCount(2);
+  await shows(page, selector, false);
+});
