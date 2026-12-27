@@ -571,7 +571,7 @@ are documented in [Deploy](deploy.md).
 
 ## Large files and disk space
 
-`botctl mac move` (ADR 43, `mac_move.rs`, `apps/macos/src/bridge/transfer.rs`) hands a finished file to the Mac in
+`botctl mac move` (ADR 45, `mac_move.rs`, `apps/macos/src/bridge/transfer.rs`) hands a finished file to the Mac in
 pieces of 4 MiB and deletes the Orbi's copy only after the Mac read the same size and SHA-1 from its disk. A job is a
 JSON file in `DATA_DIR/outgoing` beside a second name (hard link) of the file, so nothing the Orbi or a tidy removes
 meanwhile loses it, and it survives a restart. Straight on a Mac the app clones the file instead of taking pieces.

@@ -8639,7 +8639,7 @@ struct MacMove {
 /// How long `mac move` waits for a file before it goes on without the Orbi.
 const MOVE_WAIT: Duration = Duration::from_secs(45);
 
-/// `botctl mac move`: a finished file goes to the Mac and leaves the Orbi's computer (ADR 43).
+/// `botctl mac move`: a finished file goes to the Mac and leaves the Orbi's computer (ADR 45).
 /// The gates of a push; a move never replaces a file and never asks, so what would need a card is
 /// refused.
 async fn orbi_mac_move(

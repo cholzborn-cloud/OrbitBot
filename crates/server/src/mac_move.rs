@@ -1,4 +1,4 @@
-//! `botctl mac move` (ADR 43): a finished file of an Orbi goes to the user's Mac in pieces and the
+//! `botctl mac move` (ADR 45): a finished file of an Orbi goes to the user's Mac in pieces and the
 //! Orbi's copy is deleted only after the Mac has read the same size and checksum from its disk.
 //!
 //! The rules that keep the only copy safe:

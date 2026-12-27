@@ -1,4 +1,4 @@
-# 43. Finished large files move to the Mac; tidying waits for a short disk
+# 45. Finished large files move to the Mac; tidying waits for a short disk
 
 Date: 2026-12-27 · Status: proposed · Decided by: not yet (draft for the maintainer)
 
