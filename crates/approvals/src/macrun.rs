@@ -733,6 +733,51 @@ pub fn mac_path_exists_script(path: &str) -> Option<String> {
         .map(|check| format!("chk() {{ [ -e \"$1\" ] || [ -L \"$1\" ]; }}\n{check}\nexit 1\n"))
 }
 
+/// Bigger than this, a file is not copied aside before it is replaced.
+const MOST_SAVED: u64 = 100 * 1024 * 1024;
+
+/// `check` (`classify_mac_overwrite`, `mac_write_check`, `mac_path_exists_script`) turned into the
+/// script that keeps what would be lost in the user's Trash. With `save` it copies each existing
+/// target there and exits 0 when all are kept, 7 when one is not. Without it nothing is written: it
+/// exits 1 when nothing would be replaced, 0 when everything can be kept, 8 when something cannot
+/// (a folder, too big, not readable). Files in the folders `own` are the Orbi's work and are left out.
+pub fn mac_backup_script(check: &str, own: &[String], save: bool) -> String {
+    let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+    let skip: String = own
+        .iter()
+        .map(|dir| format!("case \"$d/\" in {}*) return 1;; esac\n", quote(dir)))
+        .collect();
+    let keep = if save {
+        "n=$((n+1)); cp -p -- \"$1\" \"$HOME/.Trash/${1##*/} (vorher $(date '+%Y-%m-%d %H.%M.%S') $$-$n)\" 2>/dev/null || bad=1"
+    } else {
+        "[ -d \"$HOME/.Trash\" ] && [ -w \"$HOME/.Trash\" ] || bad=1"
+    };
+    let chk = format!(
+        "bad=; found=; n=0\n\
+         chk() {{\n\
+         [ -e \"$1\" ] || return 1\n\
+         d=$(cd -- \"$(dirname -- \"$1\")\" 2>/dev/null && pwd -P)\n\
+         {skip}\
+         if [ -f \"$1\" ] && [ ! -s \"$1\" ]; then return 1; fi\n\
+         found=1\n\
+         if [ -f \"$1\" ] && [ -r \"$1\" ] && [ \"$(wc -c < \"$1\")\" -le {MOST_SAVED} ]; then\n\
+         {keep}\n\
+         else bad=1; fi\n\
+         return 1\n\
+         }}"
+    );
+    let end = if save {
+        "[ -n \"$bad\" ] && exit 7\nexit 0\n"
+    } else {
+        "[ -n \"$bad\" ] && exit 8\n[ -n \"$found\" ] && exit 0\nexit 1\n"
+    };
+    let body = check.replacen("chk() { [ -e \"$1\" ] || [ -L \"$1\" ]; }", &chk, 1);
+    match body.strip_suffix("exit 1\n") {
+        Some(body) => format!("{body}{end}"),
+        None => body,
+    }
+}
+
 /// "Overwrites a file": the card for a command or `mac push --overwrite` that replaces one.
 pub fn mac_overwrite_card(what: &str, sure: bool) -> Risk {
     mac::ask_overwrite(what, sure)

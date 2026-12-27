@@ -75,6 +75,11 @@ impl ScriptStart {
         }
     }
 
+    /// Whether `osascript` reads this file.
+    pub fn is_applescript(&self, text: &str) -> bool {
+        self.reader_of(text) == "osascript"
+    }
+
     /// `text` as a command of its own, for the same judgement as a direct one.
     pub fn as_command(&self, text: &str) -> String {
         let program = self.reader_of(text);
@@ -398,7 +403,10 @@ mod tests {
             ),
             // The worst way out wins.
             ("open a.command; echo x >> ~/.zshrc", true),
-            ("osascript -e 'tell application \"Notes\" to count notes'", false),
+            (
+                "osascript -e 'tell application \"Notes\" to count notes'",
+                false,
+            ),
             ("open https://example.com", false),
             ("osascript -e 'display notification \"fertig\"'", false),
             ("ls ~/Downloads", false),
@@ -420,5 +428,66 @@ mod tests {
                 assert!(kind.starts_with(ALWAYS_KIND), "{command}: {kind}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use crate::{MacOverwrite, classify_mac_overwrite, mac_backup_script, mac_write_check};
+
+    /// The exit code of `script` with `home` as the home folder.
+    fn run(home: &std::path::Path, script: &str) -> Option<i32> {
+        std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .env("HOME", home)
+            .current_dir(home)
+            .status()
+            .unwrap()
+            .code()
+    }
+
+    #[test]
+    fn what_a_command_replaces_is_kept_in_the_trash_first() {
+        let home = std::env::temp_dir().join(format!("orbit-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for dir in [".Trash", "d", "own", "full/sub"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        for file in ["a.txt", "b.txt", "d/a.txt", "own/o.txt"] {
+            std::fs::write(home.join(file), format!("old {file}")).unwrap();
+        }
+        std::fs::write(home.join("empty"), "").unwrap();
+        let own = [format!(
+            "{}/",
+            home.join("own").canonicalize().unwrap().display()
+        )];
+        let kept = || std::fs::read_dir(home.join(".Trash")).unwrap().count();
+        // (command, what the look says, copies it leaves)
+        for (command, says, copies) in [
+            (": > a.txt", 0, 1),
+            ("cp /dev/null a.txt", 0, 1),
+            ("mv b.txt a.txt", 0, 1),
+            ("cp a.txt b.txt d/", 0, 1),
+            ("echo x > new.txt", 1, 0),
+            ("echo x > empty", 1, 0),
+            // The Orbi's own work.
+            ("echo x > own/o.txt", 1, 0),
+            ("cp *.txt d/", 0, 1),
+            // A folder is not copied aside.
+            ("rsync -a d/ full/", 8, 0),
+        ] {
+            let check = match classify_mac_overwrite(command) {
+                MacOverwrite::Check(check) => check,
+                _ => mac_write_check(command).unwrap(),
+            };
+            let before = kept();
+            let looked = run(&home, &mac_backup_script(&check, &own, false));
+            assert_eq!(looked, Some(says), "{command}");
+            assert_eq!(kept(), before, "{command}: a look writes nothing");
+            let saved = run(&home, &mac_backup_script(&check, &own, true));
+            assert_eq!(saved, Some(if says == 8 { 7 } else { 0 }), "{command}");
+            assert_eq!(kept() - before, copies, "{command}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

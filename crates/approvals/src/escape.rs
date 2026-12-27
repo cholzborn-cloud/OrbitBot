@@ -73,11 +73,7 @@ impl Escape {
     pub fn every_mode(&self) -> bool {
         matches!(
             self,
-            Escape::Later
-                | Escape::ShellFile
-                | Escape::Terminal
-                | Escape::Unread
-                | Escape::Program
+            Escape::Later | Escape::ShellFile | Escape::Terminal | Escape::Unread | Escape::Program
         )
     }
 
@@ -496,7 +492,9 @@ impl Look {
                 ".terminal\"",
                 ".workflow\"",
             ],
-        ) || all.split_whitespace().any(|word| word.ends_with(".workflow"))
+        ) || all
+            .split_whitespace()
+            .any(|word| word.ends_with(".workflow"))
         {
             self.found.push(Escape::Unread);
         }
@@ -734,8 +732,21 @@ fn program(words: &[String], more: bool) -> Option<Escape> {
 
 /// Endings of files that run when they are opened.
 const RUNS_OPENED: [&str; 15] = [
-    ".command", ".tool", ".sh", ".zsh", ".bash", ".py", ".rb", ".jar", ".scpt", ".applescript",
-    ".terminal", ".workflow", ".pkg", ".mpkg", ".shortcut",
+    ".command",
+    ".tool",
+    ".sh",
+    ".zsh",
+    ".bash",
+    ".py",
+    ".rb",
+    ".jar",
+    ".scpt",
+    ".applescript",
+    ".terminal",
+    ".workflow",
+    ".pkg",
+    ".mpkg",
+    ".shortcut",
 ];
 
 /// Whether `open` with these words hands something to a terminal: that is a shell without the sandbox.
@@ -743,10 +754,16 @@ fn opens_terminal(words: &[&str]) -> bool {
     words.windows(2).any(|pair| {
         let app = pair[1].rsplit('/').next().unwrap_or(pair[1]).to_lowercase();
         ["-a", "-b"].contains(&pair[0])
-            && ["terminal", "terminal.app", "iterm", "iterm.app", "com.apple.terminal"]
-                .iter()
-                .chain(&["com.googlecode.iterm2"])
-                .any(|name| app == *name)
+            && [
+                "terminal",
+                "terminal.app",
+                "iterm",
+                "iterm.app",
+                "com.apple.terminal",
+            ]
+            .iter()
+            .chain(&["com.googlecode.iterm2"])
+            .any(|name| app == *name)
     })
 }
 

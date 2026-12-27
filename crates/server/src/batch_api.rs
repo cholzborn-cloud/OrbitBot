@@ -7,8 +7,8 @@ use crate::db::{Approval, Report};
 use crate::error::ApiError;
 use crate::{
     AppState, BOTCTL_WAIT, Caller, DENIED, PENDING, Res, apply_answer, classify_call, mac,
-    names_real_folder, need_bot, need_mac, needs_why, outbound, overwrite_risk,
-    question_card, refuse_own_app, text_field,
+    names_real_folder, need_bot, need_mac, needs_why, outbound, overwrite_risk, question_card,
+    refuse_own_app, text_field,
 };
 use axum::Json;
 use axum::extract::{Extension, State};

@@ -1723,7 +1723,11 @@ pub(super) fn written_paths(segment: &str) -> Vec<String> {
 
 /// Every script file a command starts: `bash x.sh`, `. x.sh`, `python3 x.py`, `osascript x.scpt`,
 /// `bash < x.sh`, or the file itself as the command (then its first line names the reader).
-pub(super) fn script_starts(command: &str, depth: usize, found: &mut Vec<(Option<Reader>, String, String)>) {
+pub(super) fn script_starts(
+    command: &str,
+    depth: usize,
+    found: &mut Vec<(Option<Reader>, String, String)>,
+) {
     for segment in segments(command) {
         if !spend(segment.len() / 16 + 1) {
             return;

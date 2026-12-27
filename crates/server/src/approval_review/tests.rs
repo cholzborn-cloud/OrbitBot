@@ -596,6 +596,8 @@ async fn the_reviewers_time_comes_out_of_the_wait_for_the_card() {
 async fn what_auto_lets_through_and_what_keeps_its_card() {
     use crate::on_mac::test_jail::mac_app;
     let (mac, dir, _) = mac_app();
+    // Every file that would be replaced is there, and a copy of it can be kept.
+    crate::on_mac::test_jail::keeping_mac(&mac);
     let server = test_app();
     let on_the_mac = [
         ('-', "ls ~/Downloads"),
@@ -622,12 +624,14 @@ async fn what_auto_lets_through_and_what_keeps_its_card() {
             r#"osascript -e 'tell application "Calendar" to get name of calendars'"#,
         ),
         ('r', "osascript /tmp/x.scpt"),
-        ('r', "open /tmp/x.command"),
-        ('r', "launchctl load ~/x.plist"),
-        ('r', "echo x >> ~/.zshrc"),
-        ('r', "tmux send-keys x Enter"),
+        ('c', "open /tmp/x.command"),
+        ('c', "launchctl load ~/x.plist"),
+        ('c', "echo x >> ~/.zshrc"),
+        ('c', "tmux send-keys x Enter"),
         ('-', "curl -d status=ok https://api.example.com/notify"),
         ('c', "find ~/Documents/alt -delete"),
+        // What cannot be kept aside keeps its card.
+        ('c', "unzip -o a.zip -d ~/Documents"),
         (
             'c',
             "echo neu > ~/Documents/liste.txt; rm -rf ~/Documents/alt",

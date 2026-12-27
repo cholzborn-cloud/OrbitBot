@@ -370,6 +370,19 @@ impl App {
         })
     }
 
+    /// Where the Orbis keep their own work on this Mac: nothing in there is saved before it is
+    /// replaced.
+    pub fn own_files(&self) -> Vec<String> {
+        if !self.on_mac() {
+            return Vec::new();
+        }
+        let roots = &self.pc.mac;
+        [roots.data.join("orbis"), roots.tmp.clone()]
+            .iter()
+            .map(|path| format!("{}/", path.display()))
+            .collect()
+    }
+
     /// The folders whose files a text of this Orbi can name (`chat::files::sandbox_paths`).
     pub fn own_folders(&self, bot_id: &str) -> Vec<String> {
         if !self.on_mac() {
@@ -395,6 +408,37 @@ pub mod test_jail {
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::Arc;
+
+    /// A Mac that says of every file a command would replace: it is there and can be kept.
+    pub fn keeping_mac(app: &App) {
+        use std::io::{Read, Write};
+        let dir = &app.cfg.mac_socket_dir;
+        std::fs::create_dir_all(dir).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(dir.join("m.sock")).unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let (mut data, mut chunk) = (Vec::new(), [0u8; 4096]);
+                loop {
+                    let text = String::from_utf8_lossy(&data);
+                    if text.split_once("\r\n\r\n").is_some_and(|(_, body)| {
+                        serde_json::from_str::<serde_json::Value>(body).is_ok()
+                    }) {
+                        break;
+                    }
+                    match stream.read(&mut chunk) {
+                        Ok(n) if n > 0 => data.extend_from_slice(&chunk[..n]),
+                        _ => break,
+                    }
+                }
+                let answer = serde_json::json!({"exitCode": 0, "stdout": ""}).to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+    }
 
     #[derive(Debug)]
     pub struct NoJail {
@@ -756,7 +800,11 @@ mod tests {
             assert!(!mac.mode_allows(&asking, &risk).await);
             // What stays on or types into a shell asks in "Alles erlauben" and "Auto" too.
             let every = crate::approvals::asks_in_every_mode(&risk);
-            assert_eq!(every, command != "osascript /tmp/x.scpt", "{command}: {kind}");
+            assert_eq!(
+                every,
+                command != "osascript /tmp/x.scpt",
+                "{command}: {kind}"
+            );
             let all = orbi(ApprovalMode::All);
             assert_eq!(mac.mode_allows(&all, &risk).await, !every, "{command}");
             let auto = orbi(ApprovalMode::Auto);
@@ -1232,7 +1280,9 @@ mod tests {
                 let path = head.split(' ').nth(1).unwrap_or_default().to_string();
                 let body: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                 // A script file that is looked for is not on this Mac.
-                let looked = body["command"].as_str().is_some_and(|run| run.starts_with("f="));
+                let looked = body["command"]
+                    .as_str()
+                    .is_some_and(|run| run.starts_with("f="));
                 let answer = if looked {
                     serde_json::json!({"exitCode": crate::approvals::NO_SCRIPT, "stdout": ""})
                 } else if path == "/mac/run" && body["escape"] != true {
@@ -1417,7 +1467,10 @@ mod tests {
         };
         let fine = write("fine.sh", b"echo hallo\n");
         let delete = write("delete.sh", b"rm -rf ~/Documents/a\n");
-        let start = write("start.scpt", b"do shell script \"cp x ~/Library/LaunchAgents/\"");
+        let start = write(
+            "start.scpt",
+            b"do shell script \"cp x ~/Library/LaunchAgents/\"",
+        );
         let note = write(
             "note.applescript",
             b"tell application \"Notes\" to count notes",
@@ -1429,15 +1482,40 @@ mod tests {
         for (command, card, every, runs) in [
             (format!("bash {fine}"), false, false, "bash -c 'echo hallo"),
             (format!("bash {delete}"), true, false, "bash -c 'rm -rf"),
-            (format!("osascript {start}"), true, true, "osascript -e 'do shell"),
-            (format!("osascript {note}"), true, false, "osascript -e 'tell app"),
+            (
+                format!("osascript {start}"),
+                true,
+                true,
+                "osascript -e 'do shell",
+            ),
+            (
+                format!("osascript {note}"),
+                true,
+                false,
+                "osascript -e 'tell app",
+            ),
             (format!("bash {big}"), true, true, "bash /"),
             (format!("osascript {packed}"), true, true, "osascript /"),
-            (format!("open {}/a.command", files.display()), true, true, "open /"),
+            (
+                format!("open {}/a.command", files.display()),
+                true,
+                true,
+                "open /",
+            ),
             // Not the first thing to run: it stays a file, so what gets out was not judged.
-            (format!("echo a && python3 {code}"), true, true, "echo a && python3 /"),
+            (
+                format!("echo a && python3 {code}"),
+                true,
+                true,
+                "echo a && python3 /",
+            ),
             // Nothing runs where there is nothing; made just before, it is unread.
-            (format!("bash {}/gone.sh", files.display()), false, false, "bash /"),
+            (
+                format!("bash {}/gone.sh", files.display()),
+                false,
+                false,
+                "bash /",
+            ),
             (
                 format!("git clone x r && bash {}/r/install.sh", files.display()),
                 true,
@@ -1455,7 +1533,11 @@ mod tests {
                 every,
                 "{command}: {risk:?}"
             );
-            assert!(judged.command.starts_with(runs), "{command}: {}", judged.command);
+            assert!(
+                judged.command.starts_with(runs),
+                "{command}: {}",
+                judged.command
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

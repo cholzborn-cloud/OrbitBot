@@ -47,27 +47,27 @@ pub use connector::{
     BCC_KEYS, BODY_KEYS, CC_KEYS, GUEST_KEYS, SUBJECT_KEYS, TO_KEYS, argument_key, guests,
 };
 pub use cover::{COVERED, cover_secrets, cover_words, names_secret, show_hidden};
-pub use scripts::{
-    MOST_SCRIPT, NO_SCRIPT, ScriptStart, inline_script, runs_after_others, script_read_command,
-    script_starts_of, written_texts,
-};
 pub use escape::{
-    ALWAYS_KIND, APP_KIND, ESCAPE_KIND, Escape, FOREIGN_LOGIN_KIND, SCRIPT_KIND, asks_in_every_mode, SYSTEM_PATH, is_bounded_escape, leaves_sandbox,
-    mac_app_only_writes, mac_escape_app, mac_escape_path, mac_escape_run, mac_escape_ui,
-    with_escape, with_unread_script,
+    ALWAYS_KIND, APP_KIND, ESCAPE_KIND, Escape, FOREIGN_LOGIN_KIND, SCRIPT_KIND, SYSTEM_PATH,
+    asks_in_every_mode, is_bounded_escape, leaves_sandbox, mac_app_only_writes, mac_escape_app,
+    mac_escape_path, mac_escape_run, mac_escape_ui, with_escape, with_unread_script,
 };
 pub use exact::{NotExact, exact_command, hidden_char};
 pub use looks::tool_only_looks;
 pub use macrun::{
     MacOverwrite, classify_mac_overwrite, classify_mac_run, classify_mac_run_in, classify_mac_ui,
-    classify_screen, is_mac_ui_discovery, mac_overwrite_card, mac_path_exists_script,
-    mac_write_check,
+    classify_screen, is_mac_ui_discovery, mac_backup_script, mac_overwrite_card,
+    mac_path_exists_script, mac_write_check,
 };
 pub use own::{MacFolders, reaches_orbitbot, tool_reaches_orbitbot, ui_reaches_orbitbot};
 pub use private::{
     Carried, Packed, Source, carried_files, classify_mac_pull, classify_mac_ui_private,
     holds_logins, is_archive, mac_ui_apps_of, mac_ui_targets, sends_logins, sent_archives,
     sent_folders, with_login_files, with_logins, with_unread_archive,
+};
+pub use scripts::{
+    MOST_SCRIPT, NO_SCRIPT, ScriptStart, inline_script, runs_after_others, script_read_command,
+    script_starts_of, written_texts,
 };
 use serde_json::{Value, json};
 pub use ui_step::{
@@ -333,9 +333,9 @@ pub fn merge(risks: impl IntoIterator<Item = Risk>) -> Risk {
         .iter()
         .any(|risk| matches!(risk, Risk::Ask { kind, .. } if kind.ends_with(":unklar")));
     // A way out that asks in every mode keeps saying so, whatever else the action does.
-    let always = risks
-        .iter()
-        .any(|risk| matches!(risk, Risk::Ask { kind, .. } if kind.starts_with(escape::ALWAYS_KIND)));
+    let always = risks.iter().any(
+        |risk| matches!(risk, Risk::Ask { kind, .. } if kind.starts_with(escape::ALWAYS_KIND)),
+    );
     let kind = if always {
         let unclear = if unclear { ":unklar" } else { "" };
         format!("{}{}{unclear}", escape::ALWAYS_KIND, reason.as_str())
@@ -358,6 +358,25 @@ pub fn merge(risks: impl IntoIterator<Item = Risk>) -> Risk {
         false => kind,
     };
     ask(*reason, kind, text, base, parts)
+}
+
+/// The card for a replaced file (`mac_overwrite_card`) whose old content cannot be kept: it stays a
+/// card in "Auto" too, like a real deletion (the `+` behind the kind).
+pub fn old_content_is_lost(risk: Risk) -> Risk {
+    match risk {
+        Risk::Ask {
+            reason,
+            kind,
+            text,
+            detail,
+        } if kind.starts_with("mac_overwrite:") && !kind.ends_with('+') => Risk::Ask {
+            reason,
+            kind: format!("{kind}+"),
+            text: format!("{text} Die alte Fassung lässt sich nicht vorher sichern."),
+            detail,
+        },
+        other => other,
+    }
 }
 
 /// Whether `risk` is, or contains as a part, spending money. Money is decided by its own card
