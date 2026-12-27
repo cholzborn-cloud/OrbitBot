@@ -44,7 +44,7 @@ pub fn defaults(name: &str) -> Value {
         "avatarColor": null,
         "avatarFont": null,
         "reduceMotion": "system",
-        "sound": false,
+        "sound": true,
         "defaultHarness": null,
         // Where dictation is recognised: "server" or "mac"; null: not chosen yet.
         "dictationOn": null,
@@ -64,11 +64,23 @@ pub fn defaults(name: &str) -> Value {
         // The person's own groups of Orbis in the sidebar, in their order: `{id, name, collapsed, botIds}`.
         "orbiCategories": [],
         "brain": null,
-        // The nightly upkeep of MEMORY.md and USER.md (ADR 41).
-        "memoryCare": true,
         "sidebar": {"collapsed": false, "width": 336, "panelWidth": 340},
         "setupDone": false
     })
+}
+
+/// Settings have one switch for notices since 0.5.15. Single values from before are made alike, once: anything on
+/// switches all kinds and the sound on, off means no sound either.
+pub fn unify_notices(settings: &mut Value) {
+    let notices = &settings["notifications"];
+    let kind = ["direct", "group", "routine", "approval"]
+        .iter()
+        .any(|key| notices[*key] != json!(false));
+    let on = notices["enabled"] != json!(false) && kind;
+    for key in ["enabled", "direct", "group", "routine", "approval"] {
+        settings["notifications"][key] = json!(on);
+    }
+    settings["sound"] = json!(on);
 }
 
 /// Whether the app language is German. Only `"de"` is: English is the default, also while
@@ -325,9 +337,6 @@ pub fn patch(current: &Value, patch: &Value) -> Result<Value, String> {
             json!(brain_folder(value)?)
         };
     }
-    if let Some(value) = patch.get("memoryCare") {
-        out["memoryCare"] = json!(value.as_bool().ok_or("memoryCare must be boolean")?);
-    }
     if let Some(value) = patch.get("setupDone") {
         out["setupDone"] = json!(value.as_bool().ok_or("setupDone must be boolean")?);
     }
@@ -521,6 +530,32 @@ mod tests {
             merged("X", Some(json!({"name":"A"})))["archived"],
             json!({})
         );
+    }
+
+    #[test]
+    fn old_single_notice_values_become_one_switch() {
+        for (stored, on) in [
+            (
+                json!({"sound":false,"notifications":{"direct":false}}),
+                true,
+            ),
+            (
+                json!({"sound":true,"notifications":{"enabled":false}}),
+                false,
+            ),
+            (
+                json!({"notifications":{"direct":false,"group":false,"routine":false,"approval":false}}),
+                false,
+            ),
+        ] {
+            let mut settings = merged("X", Some(stored));
+            unify_notices(&mut settings);
+            assert_eq!(settings["sound"], on);
+            for key in ["enabled", "direct", "group", "routine", "approval"] {
+                assert_eq!(settings["notifications"][key], on, "{key}");
+            }
+        }
+        assert_eq!(merged("X", None)["sound"], true);
     }
 
     #[test]

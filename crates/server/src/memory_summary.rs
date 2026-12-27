@@ -333,6 +333,11 @@ impl App {
         self.send_summary_event();
         tokio::spawn(async move {
             let outcome = running.app.write_summary(harness, &model, &prompt).await;
+            // When the files were read: a change after it makes the summary's words about them old.
+            let outcome = outcome.map(|mut summary| {
+                summary["readAt"] = json!(started);
+                summary
+            });
             running.finish(outcome);
         });
         Ok(json!({ "running": true, "startedAt": started }))

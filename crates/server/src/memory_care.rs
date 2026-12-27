@@ -990,8 +990,9 @@ pub fn start(app: Arc<App>) {
 }
 
 impl App {
+    /// One switch in the settings, "Proaktiv", for this and for the check-ins.
     fn care_on(&self) -> bool {
-        self.settings()["memoryCare"] != json!(false)
+        crate::nudge::enabled(self)
     }
 
     fn care_file(&self, owner: &str) -> PathBuf {

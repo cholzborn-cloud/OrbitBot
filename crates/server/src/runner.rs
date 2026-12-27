@@ -1608,6 +1608,19 @@ impl App {
     }
 
     /// The shared `USER.md`: what every Orbi knows about the user, for the memory page.
+    /// When the memory of an Orbi or `USER.md` was last written (ms); `null` while neither is there.
+    pub fn memory_changed_at(&self, id: &str) -> Option<i64> {
+        [
+            self.bot_dir(id).join("MEMORY.md"),
+            self.cfg.data_dir.join("USER.md"),
+        ]
+        .iter()
+        .filter_map(|file| std::fs::symlink_metadata(file).ok()?.modified().ok())
+        .filter_map(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|at| at.as_millis() as i64)
+        .max()
+    }
+
     pub fn user_text(&self) -> String {
         self.shown_text(&self.user_file())
     }

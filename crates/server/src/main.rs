@@ -481,6 +481,14 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         }
         app.db.set_meta("settings", &settings.to_string())?;
     }
+    if app.db.meta("notices_unified").is_none() {
+        if app.db.meta("settings").is_some() {
+            let mut settings = app.settings();
+            settings::unify_notices(&mut settings);
+            app.db.set_meta("settings", &settings.to_string())?;
+        }
+        app.db.set_meta("notices_unified", "1")?;
+    }
     // Setup creates the first Orbi as primary, once. Later, zero Orbis is a valid state.
     if app.db.meta("setup").is_none() {
         if app.db.bots().is_empty() {
@@ -2622,7 +2630,7 @@ async fn list_messages(
 async fn bot_memory(State(app): State<AppState>, Path(id): Path<String>) -> Res {
     need_bot(&app, &id)?;
     Ok(Json(
-        json!({ "text": app.memory_text(&id), "user": app.user_text() }),
+        json!({ "text": app.memory_text(&id), "user": app.user_text(), "changedAt": app.memory_changed_at(&id) }),
     ))
 }
 

@@ -401,12 +401,6 @@ button.vt-kind { border: 0; background: transparent; font: inherit; cursor: var(
 }
 
 /* What is new in this version (core/whats-new.js): one point per line, its name and a sentence. */
-.wn-list { display: flex; flex-direction: column; gap: 14px; margin: 0; padding: 0; list-style: none; }
-.wn-list > li { display: flex; align-items: flex-start; gap: 10px; }
-.wn-list svg { flex: none; margin-top: 3px; color: var(--muted); }
-.wn-list span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.wn-list b { font: var(--t-text-betont); color: var(--text-primaer); }
-.wn-list small { font: var(--t-klein, var(--t-text)); color: var(--muted); }
 
 @container (max-width: 340px) {
   .st-profile-header { flex-direction: column; padding: var(--abstand-16) var(--abstand-12); gap: var(--abstand-12); text-align: center; }
@@ -415,3 +409,7 @@ button.vt-kind { border: 0; background: transparent; font: inherit; cursor: var(
   .st-profile-intro b { white-space: normal; overflow-wrap: anywhere; }
   .st-avatar-choice { flex-wrap: wrap; justify-content: center; gap: var(--abstand-8); }
 }
+/* The headings of the approvals start where their rows do; the folded lines stand close together. */
+.st-section[data-anchor="orbis"] > h2 { padding: 0 16px; }
+.st-content > :is([data-anchor="apps"], [data-anchor="allowed"], [data-anchor="limits"]) { margin-top: -20px; }
+.st-orbi .st-memory-body { padding-bottom: 4px; mask-image: none; }
