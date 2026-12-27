@@ -1,6 +1,8 @@
+import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { CARDS } from './helpers/cards.js';
 import { botctlCall, runAsOrbi } from './helpers/orbi.js';
+import { rmSync, writeFileSync } from './helpers/remote.js';
 
 // Everything an Orbi puts into the chat for one request carries `data-same-request` on the block under it, so the CSS can
 // set it close to the block above. Another request, a status line and an old card without a number do not.
@@ -61,10 +63,12 @@ test('a second result card comes under the question, and nothing above moves', a
   await page.setViewportSize({ width: 1200, height: 2400 });
   await page.goto(`/#bot=${bot.id}`);
   await expect(page.locator('#connection')).toHaveText(/Live/);
+  const go = join(process.env.E2E_HOME, 'second-card'); // the second card waits until the test has measured
+  rmSync(go, { force: true });
   const running = runAsOrbi(request, [
     botctlCall('show', { card: CARDS.grid, text: 'Der Vergleich.' }),
     botctlCall('question', { question: 'Welche Farbe?', options: ['Rot', 'Blau'] }),
-    'sleep 4',
+    'n=0; while [ ! -f "$HOME/second-card" ] && [ $n -lt 80 ]; do sleep 0.2; n=$((n+1)); done',
     botctlCall('show', { card: CARDS.weather, text: 'Und das Wetter dazu.' }),
     'echo END',
   ].join('\n'));
@@ -76,12 +80,12 @@ test('a second result card comes under the question, and nothing above moves', a
   });
   await page.waitForTimeout(1500); // the entry animations are over
   const before = await order();
+  writeFileSync(go, '');
   expect(await running).not.toMatch(/HTTP=[45]/);
   await expect(page.locator('#chatColumn')).toContainText('Und das Wetter dazu.');
-  await page.waitForTimeout(800);
-  const after = await order();
-  expect(after.length).toBe(before.length + 2);
-  expect(after.slice(0, before.length)).toEqual(before);
+  await expect.poll(async () => (await order()).length).toBe(before.length + 2);
+  await expect.poll(async () => (await order()).slice(0, before.length)).toEqual(before);
+  rmSync(go, { force: true });
   await expect(page.locator('#chatColumn > .chat-run').last()).toHaveAttribute('data-same-request', '');
 });
 
