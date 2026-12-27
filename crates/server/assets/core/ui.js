@@ -3,7 +3,7 @@
 //   button({ text, art: 'primaer'|'still'|'gefahr', groesse: 'gross'|'klein', icon })  -> <button class="btn …">
 //   pillTabs({ items: [{ value, label }], value, onChange })                         -> .tabs (Alle / Verbunden)
 //   filterChips({ items, value, onChange })                                          -> .filter chips
-//   searchField({ placeholder, value, onInput })                                     -> .suchfeld
+//   searchField({ placeholder, value, onInput })                                     -> .search-field
 //   field({ label, value, placeholder, hint, size: 'large'|'small', multiline })     -> label.fld > input.field
 //   dropdown({ id, options, value, label, onChange }) / dropdownHtml(...)  the ONE dropdown (replaces every <select>) -> <orbit-dropdown>
 //   selectField(...), switchControl({ checked, label, onChange })                    -> label + dropdown / .toggle
@@ -53,7 +53,7 @@ const ERROR_CODES = {
   command_asks: t('Der abgelehnte Befehl fragt dich selbst, sobald der Orbi den Grund nennt.', 'The refused command asks you itself once the Orbi gives the reason.'),
   batch_relayed: t('Im Auftrag eines anderen Orbis gibt es keine Sammelkarte.', 'There is no batch card for another Orbi’s order.'),
   batch_why: t('Beim Löschen fehlt, was gelöscht wird und warum.', 'A deletion is missing what is deleted and why.'),
-  categories_changed: t('Die Kategorien wurden gerade woanders geändert. Versuch es noch einmal.', 'The categories were just changed somewhere else. Please try again.'),
+  categories_changed: t('Die Kategorien wurden gerade woanders geändert. Versuch es noch einmal.', 'The categories were just changed somewhere else. Try again.'),
   folder_busy: t('Es werden gerade zu viele Ordner hochgeladen. Warte kurz und versuch es noch einmal.', 'Too many folders are uploading right now. Wait a moment and try again.'),
   upload_unknown: t('Das Hochladen des Ordners wurde beendet. Wähle den Ordner noch einmal.', 'The folder upload has ended. Choose the folder again.'),
   attachment_is_folder: t('Ein Ordner lässt sich nicht herunterladen.', 'A folder cannot be downloaded.'),
@@ -62,11 +62,11 @@ const ERROR_CODES = {
   outside_run: t('Das hat eine Mail oder ein Dienst von außen angestoßen. Andere Chats bleiben dabei zu.', 'A mail or an outside service started this. Other chats stay closed for it.'),
   nudge_only_reads: t('Beim Nachhaken schaut dein Orbi nur nach und fragt. Schreib ihm, wenn er etwas tun soll.', 'When your Orbi checks in, it only looks and asks. Write to it if it should do something.'),
   // Input and state
-  bad_request: t('Da stimmt noch etwas nicht. Schau kurz drüber und versuch es nochmal.', 'Something is not quite right yet. Take a quick look and try again.'),
-  unprocessable: t('Da stimmt noch etwas nicht. Schau kurz drüber und versuch es nochmal.', 'Something is not quite right yet. Take a quick look and try again.'),
-  version_required: t('Das wurde gerade woanders geändert. Versuch es noch einmal.', 'This was just changed somewhere else. Please try again.'),
-  stale_version: t('Das wurde gerade woanders geändert. Versuch es noch einmal.', 'This was just changed somewhere else. Please try again.'),
-  conflict: t('Das wurde gerade woanders geändert. Versuch es noch einmal.', 'This was just changed somewhere else. Please try again.'),
+  bad_request: t('Da stimmt noch etwas nicht. Schau kurz drüber und versuch es noch einmal.', 'Something is not quite right yet. Take a quick look and try again.'),
+  unprocessable: t('Da stimmt noch etwas nicht. Schau kurz drüber und versuch es noch einmal.', 'Something is not quite right yet. Take a quick look and try again.'),
+  version_required: t('Das wurde gerade woanders geändert. Versuch es noch einmal.', 'This was just changed somewhere else. Try again.'),
+  stale_version: t('Das wurde gerade woanders geändert. Versuch es noch einmal.', 'This was just changed somewhere else. Try again.'),
+  conflict: t('Das wurde gerade woanders geändert. Versuch es noch einmal.', 'This was just changed somewhere else. Try again.'),
   too_large: t('Die Datei ist zu groß.', 'The file is too large.'),
   unsupported_media_type: t('Dieser Dateityp wird nicht unterstützt.', 'This file type is not supported.'),
   name_required: t('Bitte gib einen Namen ein.', 'Please enter a name.'),
@@ -122,8 +122,8 @@ const ERROR_CODES = {
   mac_full: t('Auf dem Mac ist kaum noch Platz. Die Datei wurde nicht kopiert.', 'The Mac is nearly full. The file was not copied.'),
   // Brain
   summary_no_model: t('Für die Zusammenfassung brauchst du Claude (Sonnet) oder Codex (Sol). Melde dich unter „Programme“ an.', 'The summary needs Claude (Sonnet) or Codex (Sol). Sign in under “Programs”.'),
-  summary_failed: t('Die Zusammenfassung hat nicht geklappt. Versuch es gleich noch einmal.', 'The summary did not work. Please try again in a moment.'),
-  summary_timeout: t('Die Zusammenfassung hat zu lange gedauert. Versuch es noch einmal.', 'The summary took too long. Please try again.'),
+  summary_failed: t('Die Zusammenfassung hat nicht geklappt. Versuch es gleich noch einmal.', 'The summary did not work. Try again in a moment.'),
+  summary_timeout: t('Die Zusammenfassung hat zu lange gedauert. Versuch es noch einmal.', 'The summary took too long. Try again.'),
   memory_busy: t('Der Orbi arbeitet gerade. Versuch es gleich noch einmal.', 'The Orbi is working right now. Try again in a moment.'),
   memory_entry_gone: t('Diesen Eintrag gibt es nicht mehr.', 'This entry is gone.'),
   summary_busy: t('Die Zusammenfassung wird gerade schon erstellt.', 'The summary is already being created.'),
@@ -187,7 +187,7 @@ const ERROR_CODES = {
   gift_late: t('Das Geschenk käme nach dem Wunschtermin an. Es wurde nichts bestellt.', 'The gift would arrive after the deadline. Nothing was ordered.'),
   order_invalid: t('Die Bestellung ist unvollständig oder ungültig und wurde nicht angelegt.', 'The order is incomplete or invalid and was not created.'),
   order_not_found: t('Diese Bestellung gibt es nicht.', 'This order does not exist.'),
-  order_expired: t('Die Bezahlkarte ist abgelaufen. Bitte den Orbi neu fragen.', 'The pay card has expired. Ask the Orbi again.'),
+  order_expired: t('Die Bezahlkarte ist abgelaufen. Frag den Orbi noch einmal.', 'The pay card has expired. Ask the Orbi again.'),
   pay_card_expired: t('Die Karte ist abgelaufen. Nimm eine andere Karte.', 'The card has expired. Use another card.'),
   pay_card_gone: t('Diese gespeicherte Karte lässt sich nicht verwenden. Wähl eine andere oder gib sie neu ein.', 'This saved card cannot be used. Choose another one or enter it again.'),
   pay_address_gone: t('Diese Adresse gibt es nicht mehr. Wähl eine andere.', 'This address no longer exists. Choose another one.'),
@@ -196,7 +196,7 @@ const ERROR_CODES = {
   form_name_taken: t('Unter diesem Namen liegt schon etwas im Tresor. Ändere es dort, oder lösch es dort und speicher hier noch einmal.', 'The vault already holds something under this name. Change it there, or delete it there and save here again.'),
   form_incomplete: t('Es fehlt noch etwas. Fülle alle Felder ohne „(optional)“ aus.', 'Something is still missing. Fill in every field without “(optional)”.'),
   storage_full: t('Der Speicher des Servers ist voll. Schaff dort Platz und versuch es dann noch einmal.', 'The server’s disk is full. Free some space there and try again.'),
-  orbi_stopping: t('Der Orbi hält gerade noch an. Versuch es gleich noch einmal.', 'The Orbi is still stopping. Please try again in a moment.'),
+  orbi_stopping: t('Der Orbi hält gerade noch an. Versuch es gleich noch einmal.', 'The Orbi is still stopping. Try again in a moment.'),
   pay_invalid: t('Die Kartendaten stimmen nicht. Bitte prüfen.', 'The card details are not right. Please check them.'),
   secret_kind: t('Für diesen Eintrag gibt es keine Formularwerte.', 'This entry has no form values.'),
   secret_not_found: t('Diesen Eintrag gibt es nicht mehr.', 'This entry no longer exists.'),
@@ -263,8 +263,8 @@ const ERROR_CODES = {
   composio_refused: (_name, text) => /api key|40[13]|vault entry/i.test(text)
     ? t('Composio hat diesen Schlüssel abgelehnt. Kopiere ihn unter „API Keys“ noch einmal ganz.', 'Composio rejected this key. Copy it again in full from “API Keys”.') : t('Composio hat die Anfrage abgelehnt. Prüfe den Schlüssel und versuch es noch einmal.', 'Composio refused the request. Check the key and try again.'),
   composio_not_found: (name, text) => /account/i.test(text) ? t('Dieses Konto wurde nicht gefunden.', 'This account was not found.') : t(`${name} gibt es bei Composio nicht.`, `${name} does not exist at Composio.`),
-  composio_unreachable: t('Composio ist gerade nicht erreichbar. Versuch es gleich noch einmal.', 'Composio is not reachable right now. Please try again in a moment.'),
-  no_sign_in_link: t('Composio hat keinen Anmeldelink geliefert. Versuch es noch einmal.', 'Composio did not return a sign-in link. Please try again.'),
+  composio_unreachable: t('Composio ist gerade nicht erreichbar. Versuch es gleich noch einmal.', 'Composio is not reachable right now. Try again in a moment.'),
+  no_sign_in_link: t('Composio hat keinen Anmeldelink geliefert. Versuch es noch einmal.', 'Composio did not return a sign-in link. Try again.'),
   mcp_name_invalid: t('Der Name darf nur Buchstaben, Ziffern, Bindestriche und einzelne Unterstriche enthalten, keinen Unterstrich am Ende, und nicht „composio“ heißen.', 'The name may only contain letters, digits, hyphens and single underscores, no underscore at the end, and cannot be “composio”.'),
   header_invalid: t('Jede Zusatzangabe braucht einen Namen und einen gespeicherten Schlüssel.', 'Every extra header needs a name and a saved key.'),
   mcp_tool_failed: t('Dort kommt keine passende Antwort. Prüf den Befehl oder die Adresse.', 'There is no usable answer there. Check the command or the address.'),
@@ -278,20 +278,20 @@ const ERROR_CODES = {
   import_too_long: t('Der Text ist zu lang. Schick höchstens 200 Zeilen mit je 300 Zeichen.', 'The text is too long. Send at most 200 lines of 300 characters.'),
   onepassword_invalid: t('Der Schlüssel für 1Password sieht nicht richtig aus. Kopier ihn noch einmal.', 'The 1Password key does not look right. Copy it again.'),
   // Upstream and server
-  upstream_failed: t('Der Dienst ist gerade nicht erreichbar. Versuch es gleich noch einmal.', 'The service is not reachable right now. Please try again in a moment.'),
-  unavailable: t('Der Dienst ist gerade nicht erreichbar. Versuch es gleich noch einmal.', 'The service is not reachable right now. Please try again in a moment.'),
+  upstream_failed: t('Der Dienst ist gerade nicht erreichbar. Versuch es gleich noch einmal.', 'The service is not reachable right now. Try again in a moment.'),
+  unavailable: t('Der Dienst ist gerade nicht erreichbar. Versuch es gleich noch einmal.', 'The service is not reachable right now. Try again in a moment.'),
   send_unclear: t('Unklar, ob gesendet. Schau erst in deinen Gesendet-Ordner, bevor du es noch einmal sendest.', 'Unclear whether it was sent. Check your Sent folder before you send it again.'),
   mailbox_unclear: t('Noch nicht gesendet: Du hast mehrere Postfächer verbunden. Unter „Von“ steht, von welchem die Nachricht rausgeht. Passt das, sende noch einmal.', 'Not sent yet: you have connected several mailboxes. “From” says which one the message goes out from. If that is right, send again.'),
   mailbox_gone: t('Dieses Postfach ist nicht mehr verbunden. Verbinde es unter Einstellungen → Plugins neu und sende dann noch einmal.', 'This mailbox is not connected any more. Connect it again under Settings → Plugins, then send again.'),
   file_already_shown: t('Diese Datei steht schon im Chat.', 'This file is already in the chat.'),
-  not_saved: t('Der Server konnte die Nachricht nicht speichern. Versuch es noch einmal.', 'The server could not save the message. Please try again.'),
+  not_saved: t('Der Server konnte die Nachricht nicht speichern. Versuch es noch einmal.', 'The server could not save the message. Try again.'),
   turn_over: t('Diese Arbeit wurde gerade beendet.', 'This work was just ended.'),
   orbi_deleted: t('Dieser Orbi wird gerade gelöscht.', 'This Orbi is being deleted.'),
-  upstream_timeout: t('Das hat zu lange gedauert. Versuch es noch einmal.', 'That took too long. Please try again.'),
-  timeout: t('Das hat zu lange gedauert. Versuch es noch einmal.', 'That took too long. Please try again.'),
-  upstream_rate_limited: t('Das Limit ist gerade voll. Versuch es später nochmal.', 'The limit is full for now. Please try again later.'),
-  rate_limited: t('Das Limit ist gerade voll. Versuch es später nochmal.', 'The limit is full for now. Please try again later.'),
-  internal: t('Da ist etwas schiefgelaufen. Versuch es gleich nochmal.', 'Something went wrong. Please try again in a moment.'),
+  upstream_timeout: t('Das hat zu lange gedauert. Versuch es noch einmal.', 'That took too long. Try again.'),
+  timeout: t('Das hat zu lange gedauert. Versuch es noch einmal.', 'That took too long. Try again.'),
+  upstream_rate_limited: t('Das Limit ist gerade voll. Versuch es später noch einmal.', 'The limit is full for now. Try again later.'),
+  rate_limited: t('Das Limit ist gerade voll. Versuch es später noch einmal.', 'The limit is full for now. Try again later.'),
+  internal: t('Da ist etwas schiefgelaufen. Versuch es gleich noch einmal.', 'Something went wrong. Try again in a moment.'),
 };
 
 /** Codes that only name the kind of failure; a known server text says more. */
@@ -308,7 +308,7 @@ const INPUT = 'input';
 /** True for a fixed German line of the server that a person can read as it is: no path, code or system error in it. */
 export const plainServerLine = text => knownServerLine(text) && GERMAN.test(text) && !TECHNICAL.test(text);
 
-export function germanError(error, fallback = t('Das hat nicht geklappt. Versuch es noch einmal.', 'That did not work. Please try again.'), name = t('Dieses Plugin', 'This plugin')) {
+export function germanError(error, fallback = t('Das hat nicht geklappt. Versuch es noch einmal.', 'That did not work. Try again.'), name = t('Dieses Plugin', 'This plugin')) {
   const known = ERROR_CODES[error?.code];
   // A generic code (bad_request) says less than a known input text ("Name is required"): there the rules marked
   // INPUT come first and the code's own sentence is the fallback. The broad rules (network, server, not found …)
@@ -322,16 +322,16 @@ export function germanError(error, fallback = t('Das hat nicht geklappt. Versuch
   const rules = [
     [/^Unklar, ob gesendet\./, ERROR_CODES.send_unclear], // a draft card without a code
     [/cannot use this model|model .{0,60}(not recognized|not found|does not exist)/i, t('Dieses Modell gibt es in diesem Programm gerade nicht. Wähle unten im Chat ein anderes Modell.', 'This program does not offer this model right now. Choose another model at the bottom of the chat.')],
-    [/failed to fetch|networkerror|load failed|network|offline|unreachable|ECONNREFUSED/i, t('Gerade klappt die Verbindung nicht. Prüf kurz dein Netz und versuch es gleich nochmal.', 'The connection is not working right now. Check your network and try again in a moment.')],
+    [/failed to fetch|networkerror|load failed|network|offline|unreachable|ECONNREFUSED/i, t('Gerade klappt die Verbindung nicht. Prüf kurz dein Netz und versuch es gleich noch einmal.', 'The connection is not working right now. Check your network and try again in a moment.')],
     [/group is working/i, t('Das geht gerade nicht, weil die Gruppe noch arbeitet. Halte sie an oder warte kurz.', 'This is not possible right now because the group is still working. Stop it or wait a moment.')],
     [/is working|already running|queued/i, t('Das geht gerade nicht, weil der Orbi noch arbeitet. Halte ihn an oder warte kurz.', 'This is not possible right now because the Orbi is still working. Stop it or wait a moment.')],
     // "busy" comes from programs and the system (a sign-in, a locked file) and says nothing about an Orbi.
-    [/\bbusy\b/i, t('Gerade ist noch etwas anderes im Gange. Versuch es gleich noch einmal.', 'Something else is still going on. Please try again in a moment.')],
-    [/stale|version is required|conflict/i, t('Das wurde gerade woanders geändert. Versuch es noch einmal.', 'This was just changed somewhere else. Please try again.')],
+    [/\bbusy\b/i, t('Gerade ist noch etwas anderes im Gange. Versuch es gleich noch einmal.', 'Something else is still going on. Try again in a moment.')],
+    [/stale|version is required|conflict/i, t('Das wurde gerade woanders geändert. Versuch es noch einmal.', 'This was just changed somewhere else. Try again.')],
     [/already decided/i, t('Das wurde schon entschieden.', 'This has already been decided.')],
-    [/timed? ?out|zeitlimit/i, t('Das hat zu lange gedauert. Versuch es noch einmal.', 'That took too long. Please try again.')],
+    [/timed? ?out|zeitlimit/i, t('Das hat zu lange gedauert. Versuch es noch einmal.', 'That took too long. Try again.')],
     [/not included in your|buy credits/i, t('Dieses Modell ist in deinem Abo gerade nicht enthalten. Wähle unten im Chat ein anderes Modell.', 'This model is not included in your plan right now. Choose another model at the bottom of the chat.')],
-    [/usage limit|weekly usage|rate.?limit|(hit|reached) your( [\w-]+){0,3} limit|quota|\b429\b/i, t('Das Limit ist gerade voll. Versuch es später nochmal.', 'The limit is full for now. Please try again later.')],
+    [/usage limit|weekly usage|rate.?limit|(hit|reached) your( [\w-]+){0,3} limit|quota|\b429\b/i, t('Das Limit ist gerade voll. Versuch es später noch einmal.', 'The limit is full for now. Try again later.')],
     [/payload too large|\b413\b|too large/i, t('Die Datei ist zu groß.', 'The file is too large.')],
     [/couldn'?t start|no such file|ENOENT|spawn|harness not found|uses another harness/i, t('Dieser Orbi startet gerade nicht. Schau unter Einstellungen → Programme nach.', 'This Orbi is not starting right now. Check Settings → Programs.')],
     [/at must be in the future/i, t('Der Zeitpunkt muss in der Zukunft liegen.', 'The time must be in the future.'), INPUT],
@@ -348,10 +348,10 @@ export function germanError(error, fallback = t('Das hat nicht geklappt. Versuch
     [/rejected this API key/i, t('Composio hat diesen Schlüssel abgelehnt. Kopiere ihn unter „API Keys“ noch einmal ganz.', 'Composio rejected this key. Copy it again in full from “API Keys”.')],
     [/does not look like a Composio API key/i, t('Das sieht nicht wie ein Composio-Schlüssel aus.', 'This does not look like a Composio key.'), INPUT],
     [/vault entry named `composio`|Composio HTTP 40[13]/i, t('Der Composio-Schlüssel fehlt oder gilt nicht mehr.', 'The Composio key is missing or no longer valid.')],
-    [/returned no sign-in link/i, t('Composio hat keinen Anmeldelink geliefert. Versuch es noch einmal.', 'Composio did not return a sign-in link. Please try again.')],
+    [/returned no sign-in link/i, t('Composio hat keinen Anmeldelink geliefert. Versuch es noch einmal.', 'Composio did not return a sign-in link. Try again.')],
     [/Connected account not found/i, t('Dieses Konto wurde nicht gefunden.', 'This account was not found.')],
     [/Toolkit not found|Composio HTTP 404/i, t(`${name} gibt es bei Composio nicht.`, `${name} does not exist at Composio.`)],
-    [/Composio HTTP 5\d\d|request failed/i, t('Composio ist gerade nicht erreichbar. Versuch es gleich noch einmal.', 'Composio is not reachable right now. Please try again in a moment.')],
+    [/Composio HTTP 5\d\d|request failed/i, t('Composio ist gerade nicht erreichbar. Versuch es gleich noch einmal.', 'Composio is not reachable right now. Try again in a moment.')],
     [/MCP name needs/i, t('Der Name darf nur Buchstaben, Ziffern, Bindestriche und Unterstriche enthalten.', 'The name may only contain letters, digits, hyphens and underscores.'), INPUT],
     [/require an HTTPS URL/i, t('Eine Adresse muss mit https:// beginnen.', 'An address must start with https://.'), INPUT],
     [/A command is required|command is required/i, t('Gib einen Befehl oder eine Adresse ein.', 'Enter a command or an address.'), INPUT],
@@ -360,7 +360,7 @@ export function germanError(error, fallback = t('Das hat nicht geklappt. Versuch
     [/not allowed/i, t('Das wurde nicht erlaubt.', 'This was not allowed.')],
     [/unauthori|forbidden|\b40[13]\b|token required/i, t('Das ist dir hier gerade nicht erlaubt.', 'You are not allowed to do this here right now.')],
     [/not found|\b404\b/i, t('Das gibt es nicht mehr.', 'This no longer exists.')],
-    [/(?:Fehler|Error) 5\d\d|\b50[0-4]\b/i, t('Da ist etwas schiefgelaufen. Versuch es gleich nochmal.', 'Something went wrong. Please try again in a moment.')],
+    [/(?:Fehler|Error) 5\d\d|\b50[0-4]\b/i, t('Da ist etwas schiefgelaufen. Versuch es gleich noch einmal.', 'Something went wrong. Try again in a moment.')],
   ];
   const match = rules.find(([pattern, , input]) => (!generic || input === INPUT) && pattern.test(text));
   if (match) return match[1];
@@ -403,6 +403,10 @@ export function outsideOrigin(origin = location.origin) {
 }
 
 export const loadingRing = (size = 16) => `<span class="loading-ring loading-ring-${size}" aria-hidden="true"></span>`;
+/** THE line of a list or page that still loads: the ring and a sentence. */
+export const loadingLine = (text = t('Wird geladen …', 'Loading …')) => `<p class="st-load" role="status">${loadingRing()}${esc(text)}</p>`;
+/** THE band of a list or page that did not load. `retry` and `dismiss` are the data-action names of its buttons. */
+export const errorBand = (text, retry = '', dismiss = '') => `<div class="st-error" role="alert">${svg('alert', 16)}<span>${esc(text)}</span>${retry ? `<button type="button" class="btn small" data-action="${retry}">${t('Erneut versuchen', 'Try again')}</button>` : ''}${dismiss ? closeButton({ label: t('Hinweis schließen', 'Close notice'), attrs: `data-action="${dismiss}"`, small: true }) : ''}</div>`;
 
 /** Progress bar for installs: a fraction 0–1 fills it, `null` (unknown) lets a segment run. */
 export const loadingBar = () => '<div class="loading-bar indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i></i></div>';

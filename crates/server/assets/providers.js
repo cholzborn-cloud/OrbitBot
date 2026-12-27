@@ -4,7 +4,7 @@
 //   Plugins → Verbunden  — connected accounts and own MCP servers (GET/POST/DELETE /api/mcp); "+" adds a server
 // Setup (onboarding.js) uses the same building blocks: mountPrograms and mountComposio.
 import { api, can, hasNative, nativeInvoke, onThisMac, putSavedBot, saveSettings, store, toast, showFailure } from './core/app.js';
-import { confirmDialog, dropdownHtml, esc, germanError, loadingBar, loadingRing, modal, pillTabs, setBar, setBusy, statusText } from './core/ui.js';
+import { confirmDialog, dropdownHtml, errorBand, esc, germanError, loadingBar, loadingLine, loadingRing, modal, pillTabs, setBar, setBusy, statusText } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { lang, t } from './core/i18n.js';
 import { HARNESS_ORDER, harnessName, modelName } from './core/models.js';
@@ -31,7 +31,7 @@ const held = entry => entry?.state === 'login' && entry.reason === 'verify';
 const users = id => (store.get().bots || []).filter(bot => bot.harness === id).map(bot => bot.name);
 /** How the program signed in, from `account.method` (auth.rs account_details). */
 const METHOD = {
-  claude: t('Claude-Konto', 'Claude account'), token: t('Langzeit-Token des Claude-Kontos', 'Long-lived token of the Claude account'),
+  claude: t('Claude-Konto', 'Claude account'), token: t('Dauerhafter Zugang des Claude-Kontos', 'Long-lived token of the Claude account'),
   chatgpt: t('ChatGPT-Konto', 'ChatGPT account'), apikey: t('API-Schlüssel', 'API key'), google: t('Google-Konto', 'Google account'), sso: t('Firmen-Anmeldung (SSO)', 'Company sign-in (SSO)'),
 };
 const joinNames = names => names.length > 1 ? `${names.slice(0, -1).join(', ')}${t(' und ', ' and ')}${names.at(-1)}` : names[0] || '';
@@ -169,7 +169,7 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
 
   function programPanel(id, entry) {
     if (entry.state === 'missing') {
-      if (ssh()) return `<p>${t(`Installiere ${esc(harnessName(id))} auf deinem eigenen Rechner. Öffne danach die Programme erneut.`, `Install ${esc(harnessName(id))} on your computer, then reopen Programs.`)}</p>`;
+      if (ssh()) return `<p>${t(`Installiere ${esc(harnessName(id))} auf deinem eigenen Computer. Öffne danach die Programme erneut.`, `Install ${esc(harnessName(id))} on your computer, then reopen Programs.`)}</p>`;
       const names = esc(joinNames(missing().map(harnessName)));
       return `<p>${onThisMac() ? t(`OrbitBot installiert ${names} auf diesem Mac.`, `OrbitBot installs ${names} on this Mac.`) : t(`OrbitBot installiert ${names} auf deinem Server.`, `OrbitBot installs ${names} on your server.`)}</p><button type="button" class="btn primary small" data-install ${S.busy ? 'disabled' : ''}>${t(`Fehlende Programme installieren (${missing().length})`, `Install missing programs (${missing().length})`)}</button>`;
     }
@@ -194,7 +194,7 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
       help = loginSteps(id);
       actions.push(`<button type="button" class="btn small primary" data-login="${esc(id)}">${t('Anmeldung starten', 'Start sign-in')}</button>`);
     } else if (!entry.keyInvalid) {
-      help = `<p>${t('Melde dich auf deinem eigenen Rechner im Terminal an. Öffne danach die Programme erneut.', 'Sign in using the terminal on your computer, then reopen Programs.')}</p>`;
+      help = `<p>${t('Melde dich auf deinem eigenen Computer im Terminal an. Öffne danach die Programme erneut.', 'Sign in using the terminal on your computer, then reopen Programs.')}</p>`;
     }
     if (entry.keySet) {
       if (PROVIDER[id]) actions.push(`<button type="button" class="btn small" data-key-edit="${esc(id)}">${t('Schlüssel ändern', 'Change key')}</button>`);
@@ -245,9 +245,9 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
     const focused = document.activeElement?.closest('[data-program-row]');
     const previous = root.contains(focused) ? focused.dataset.programRow : null;
     const typing = previous && document.activeElement.matches('[data-key-form] input'); // a repaint must not take the key field away
-    root.innerHTML = `${updateNote()}${S.error ? `<p class="pv-error" role="alert">${esc(S.error)}</p>` : ''}
-      ${S.unchecked ? `<p class="pv-error" role="alert">${t('Die Programme ließen sich gerade nicht prüfen.', 'The programs could not be checked just now.')} <button type="button" class="st-link" data-check-again>${t('Erneut versuchen', 'Try again')}</button></p>` : ''}
-      <div class="card st-programs"${S.unchecked && !S.auth ? ' hidden' : ''}>${S.auth ? ids().map(programRow).join('') : `<p class="st-load" role="status">${loadingRing()}${t('Programme werden geprüft …', 'Checking programs …')}</p>`}</div>`;
+    root.innerHTML = `${updateNote()}${S.error ? errorBand(S.error) : ''}
+      ${S.unchecked ? errorBand(t('Die Programme ließen sich gerade nicht prüfen.', 'The programs could not be checked just now.'), 'check-again') : ''}
+      <div class="card st-programs"${S.unchecked && !S.auth ? ' hidden' : ''}>${S.auth ? ids().map(programRow).join('') : loadingLine(t('Programme werden geprüft …', 'Checking programs …'))}</div>`;
     // A pasted key stays in its field over a repaint and after the field was closed for another action.
     root.querySelectorAll('[data-key-form]').forEach(form => { if (S.drafts[form.dataset.keyForm]) form.querySelector('input').value = S.drafts[form.dataset.keyForm]; });
     ids().forEach(showProgress);
@@ -367,7 +367,7 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
       root.querySelector(`[data-program-row="${CSS.escape(recheck)}"] .pv-toggle`)?.focus();
       return;
     }
-    if (target.closest('[data-check-again]')) { S.unchecked = false; render(); await refresh(); return; }
+    if (target.closest('[data-action="check-again"]')) { S.unchecked = false; render(); await refresh(); return; }
     const logout = target.closest('[data-logout]')?.dataset.logout;
     if (logout) {
       const who = users(logout);
@@ -593,7 +593,7 @@ const MAC_TEXT = {
 function mountMacApps(container) {
   const root = document.createElement('div');
   root.className = 'pv-mac';
-  root.innerHTML = `<p class="st-load" role="status">${loadingRing()}${t('Wird geladen …', 'Loading …')}</p>`;
+  root.innerHTML = loadingLine();
   container.append(root);
   let rows = null, seq = 0, busy = '', error = '';
   const failed = {}; // id -> why "Verbinden" did not work, shown on its card
@@ -611,7 +611,7 @@ function mountMacApps(container) {
   };
   function render() {
     const focused = document.activeElement?.closest?.('[data-mac]')?.dataset.mac;
-    root.innerHTML = `${error ? `<p class="pv-error" role="alert">${esc(error)} <button type="button" class="st-link" data-mac-again>${t('Erneut versuchen', 'Try again')}</button></p>` : ''}${rows?.length ? `<ul class="pv-mac-grid">${rows.map(card).join('')}</ul>` : ''}`;
+    root.innerHTML = `${error ? errorBand(error, 'mac-again') : ''}${rows?.length ? `<ul class="pv-mac-grid">${rows.map(card).join('')}</ul>` : ''}`;
     if (focused) root.querySelector(`[data-mac="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   }
   async function read() {
@@ -631,7 +631,7 @@ function mountMacApps(container) {
     render();
   }
   root.addEventListener('click', async event => {
-    if (event.target.closest('[data-mac-again]')) { read(); return; }
+    if (event.target.closest('[data-action="mac-again"]')) { read(); return; }
     const id = event.target.closest('[data-mac]')?.dataset.mac;
     if (!id || busy) return;
     const held = document.activeElement === event.target.closest('[data-mac]');
@@ -666,7 +666,7 @@ const MCP_ERRORS = {
   mcp_name_invalid: t('Nur Buchstaben, Zahlen, - und einzelne _, kein _ am Ende und nicht „composio“.', 'Only letters, digits, - and single _, no _ at the end and not “composio”.'),
   command_not_found: t('Den Befehl gibt es dort nicht, wo OrbitBot läuft.', 'Command not found where OrbitBot runs.'),
   name_taken: t('Name ist schon vergeben.', 'Name is already taken.'),
-  https_required: t('URL muss mit https:// beginnen.', 'URL must start with https://.'),
+  https_required: t('Die Adresse muss mit https:// beginnen.', 'The address must start with https://.'),
   command_required: t('Befehl fehlt.', 'Command is missing.'),
   header_invalid: t('Header-Wert: Tresor-Eintrag wählen.', 'Header value: choose a vault entry.'),
 };
@@ -696,7 +696,7 @@ function mountServers(container) {
   let servers = null, failed = '';
   const render = () => {
     container.hidden = !failed && !servers?.length; // nothing of your own yet: the "+" above is enough
-    container.innerHTML = `<h2>${t('Eigene MCP-Server', 'Your MCP servers')}</h2><div class="card">${failed ? `<p class="pv-error" role="alert">${esc(failed)}</p>` : (servers || []).map(serverRow).join('')}</div>`;
+    container.innerHTML = `<h2>${t('Eigene MCP-Server', 'Your MCP servers')}</h2>${failed ? errorBand(failed, 'servers-again') : `<div class="card">${(servers || []).map(serverRow).join('')}</div>`}`;
   };
   const load = async () => {
     try { servers = await api('mcp', 'GET', undefined, true); failed = ''; }
@@ -717,6 +717,7 @@ function mountServers(container) {
     } catch (error) { setCheck(name, false, t(`Nicht erreichbar: ${germanError(error, 'Der Server antwortet nicht.')}`, `Not reachable: ${germanError(error, 'The server does not answer.')}`)); }
   };
   container.addEventListener('click', async event => {
+    if (event.target.closest('[data-action="servers-again"]')) { load(); return; }
     const open = event.target.closest('[data-server-open]');
     if (open) { openDetail(open.dataset.serverOpen, 'mcp'); return; }
     const edit = event.target.closest('[data-server-edit]');
@@ -753,7 +754,7 @@ function mountServers(container) {
 export async function openServerForm(existing = null) {
   const secrets = await api('secrets', 'GET', undefined, true).catch(() => null);
   if (!secrets && existing) { // without the list a save would drop the access key of the server
-    toast(t(`Der Tresor konnte nicht geladen werden. „${existing.name}“ bleibt unverändert. Versuche es gleich noch einmal.`, `The vault could not be loaded. “${existing.name}” stays unchanged. Try again in a moment.`), true);
+    toast(t(`Der Tresor konnte nicht geladen werden. „${existing.name}“ bleibt unverändert. Versuch es gleich noch einmal.`, `The vault could not be loaded. “${existing.name}” stays unchanged. Try again in a moment.`), true);
     return false;
   }
   const inVault = name => (secrets || []).find(entry => entry.name.toLowerCase() === String(name).toLowerCase()); // like the server: upper and lower case are the same
@@ -765,7 +766,7 @@ export async function openServerForm(existing = null) {
     title: existing ? t(`${existing.name} ändern`, `Change ${existing.name}`) : t('MCP-Server hinzufügen', 'Add MCP server'), form: true, className: 'medium pv-server-form', start: '#pvServerName',
     body: `<label class="fld"><span>Name</span><input class="field" id="pvServerName" maxlength="64" autocomplete="off" spellcheck="false" placeholder="weather" aria-describedby="pvServerNameHint"><small id="pvServerNameHint" class="dialog-hint">${t('Buchstaben, Zahlen, - und _', 'Letters, digits, - and _')}</small></label>
       ${onlyHttps ? '' : '<div class="fld"><span id="pvServerKindLabel">Transport</span><div class="pv-kind" aria-labelledby="pvServerKindLabel"></div></div>'}
-      <div data-kind="https"><label class="fld"><span>URL</span><input class="field pv-mono" id="pvServerUrl" type="url" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="https://example.com/mcp"${onlyHttps ? ' aria-describedby="pvServerUrlHint"' : ''}>${onlyHttps ? `<small id="pvServerUrlHint" class="dialog-hint">${t('Hier gehen nur Server mit einer Internetadresse, keine Befehle.', 'Only servers with a web address work here, no commands.')}</small>` : ''}</label>
+      <div data-kind="https"><label class="fld"><span>${t('Adresse (URL)', 'Address (URL)')}</span><input class="field pv-mono" id="pvServerUrl" type="url" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="https://example.com/mcp"${onlyHttps ? ' aria-describedby="pvServerUrlHint"' : ''}>${onlyHttps ? `<small id="pvServerUrlHint" class="dialog-hint">${t('Hier gehen nur Server mit einer Internetadresse, keine Befehle.', 'Only servers with a web address work here, no commands.')}</small>` : ''}</label>
         <fieldset class="pv-optional"><legend>${t('Header (optional)', 'Header (optional)')}</legend>
           <div class="pv-header-row">
             <label class="fld"><span>Name</span><input class="field pv-mono" id="pvServerHeader" maxlength="100" value="Authorization" spellcheck="false" autocomplete="off"></label>
@@ -775,7 +776,7 @@ export async function openServerForm(existing = null) {
           <small id="pvServerKeyHint" class="dialog-hint">${t('Ein neuer Wert wird verschlüsselt im Tresor gespeichert.', 'A new value is stored encrypted in the vault.')}</small>
         </fieldset></div>
       <div data-kind="command" hidden><label class="fld"><span>${t('Befehl', 'Command')}</span><input class="field pv-mono" id="pvServerCommand" maxlength="500" autocomplete="off" spellcheck="false" placeholder="npx"></label>
-        <label class="fld"><span>${t('Args (optional)', 'Args (optional)')}</span><input class="field pv-mono" id="pvServerArgs" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="-y @scope/mcp-server" aria-describedby="pvServerArgsHint"><small id="pvServerArgsHint" class="dialog-hint">${t('Durch Leerzeichen getrennt. Läuft auf dem OrbitBot-Server.', 'Separated by spaces. Runs on the OrbitBot server.')}</small></label></div>
+        <label class="fld"><span>${t('Zusätze zum Befehl (optional)', 'Arguments (optional)')}</span><input class="field pv-mono" id="pvServerArgs" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="-y @scope/mcp-server" aria-describedby="pvServerArgsHint"><small id="pvServerArgsHint" class="dialog-hint">${t('Durch Leerzeichen getrennt. Läuft auf dem OrbitBot-Server.', 'Separated by spaces. Runs on the OrbitBot server.')}</small></label></div>
       <p class="dialog-error" id="pvServerError" role="alert"></p>`,
     foot: `<button type="button" class="btn quiet" data-close>${t('Abbrechen', 'Cancel')}</button><button type="submit" class="btn primary" id="pvServerSave">${existing ? t('Speichern', 'Save') : t('Hinzufügen', 'Add')}</button>`,
   });
@@ -822,7 +823,7 @@ export async function openServerForm(existing = null) {
     const rest = (existing?.headers || []).slice(1); // the form shows the first header only
     if (kind === 'https') {
       const url = $('#pvServerUrl').value.trim();
-      if (!url) return fail(t('URL fehlt.', 'URL is missing.'), '#pvServerUrl');
+      if (!url) return fail(t('Die Adresse fehlt.', 'The address is missing.'), '#pvServerUrl');
       if (!/^https:\/\/\S+\.\S+/.test(url)) return fail(t('URL muss mit https:// beginnen, z. B. https://example.com/mcp.', 'URL must start with https://, e.g. https://example.com/mcp.'), '#pvServerUrl');
       body.url = url;
       let secret = $('#pvServerSecret')?.value || '';
