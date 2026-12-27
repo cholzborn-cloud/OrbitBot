@@ -330,12 +330,27 @@ html[data-motion="reduce"] .st-details > summary > svg { transition: none; }
 .st-now { font-size: 20px; line-height: 1.55; letter-spacing: -.01em; color: var(--text-sekundaer); }
 .st-portrait { display: flex; flex-direction: column; gap: 14px; padding: 0; list-style: none; }
 .st-portrait > li { display: flex; align-items: center; gap: 14px; }
-.st-portrait > li > .orbi { flex: none; animation: st-pop var(--orbit-dur-slow) var(--orbit-ease-out) backwards; }
+.st-portrait > li > .orbi { flex: none; }
+/* First the words about you, then one Orbi after the other (45 ms apart, from the eighth on together). The delays
+   scale with --orbit-tempo, or rows would stay invisible for a moment with reduced motion. */
+.st-portrait > li { --n: 1; }
+.st-portrait > li:nth-child(2) { --n: 2; }
+.st-portrait > li:nth-child(3) { --n: 3; }
+.st-portrait > li:nth-child(4) { --n: 4; }
+.st-portrait > li:nth-child(5) { --n: 5; }
+.st-portrait > li:nth-child(6) { --n: 6; }
+.st-portrait > li:nth-child(7) { --n: 7; }
+.st-portrait > li:nth-child(n + 8) { --n: 8; }
+.st-portrait > li, .st-summary-scroll > .st-details { animation: st-row var(--orbit-dur-slow) var(--orbit-ease-out) calc((80ms + 45ms * var(--n, 1)) * var(--orbit-tempo)) backwards; }
+.st-portrait > li > .orbi { animation: st-pop var(--orbit-dur-slow) var(--orbit-ease-out) backwards; animation-delay: inherit; }
+/* The dialog's own parts entrance is off here (orbitbot.css), or the rows would fade twice. */
+.st-summary-scroll > :is(.st-you, .st-now, .st-hint-text, section), .st-summary > .dialog-footer { animation: orbit-fade-in var(--orbit-dur-slow) var(--orbit-ease-out) backwards; }
 .st-portrait > li > p { min-width: 0; margin: 0; font: var(--t-text); line-height: 1.6; letter-spacing: var(--ls); }
 .st-portrait span { color: var(--text-sekundaer); }
-@keyframes st-pop { from { opacity: 0; transform: translateY(10px) scale(.8); } to { opacity: 1; transform: none; } }
-html[data-motion="reduce"] .st-portrait > li > .orbi { animation: none; }
-@media (prefers-reduced-motion: reduce) { html:not([data-motion="allow"]) .st-portrait > li > .orbi { animation: none; } }
+@keyframes st-row { from { opacity: 0; translate: 0 8px; } }
+@keyframes st-pop { from { scale: .92; } }
+html[data-motion="reduce"] :is(.st-portrait > li, .st-portrait > li > .orbi) { animation: none; }
+@media (prefers-reduced-motion: reduce) { html:not([data-motion="allow"]) :is(.st-portrait > li, .st-portrait > li > .orbi) { animation: none; } }
 .st-summary { width: min(640px, 94vw); }
 .dialog.st-summary { max-height: min(92dvh, 1100px); }
 .dialog.st-summary .dialog-header h2 { font-size: 24px; padding-left: 16px; }

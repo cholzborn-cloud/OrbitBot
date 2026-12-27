@@ -11,7 +11,7 @@ import { lang, languageChoice, languageReloading, t } from './core/i18n.js';
 import { waitsForUser } from './core/mission-notice.js';
 import { COUNTRIES, SECRET_FIELDS, SECRET_PLACEHOLDERS, VAULT_KIND_FIELDS, VAULT_REQUIRED, cardExpired, countryCode, secretLabel, vaultFieldError, vaultSummary } from './core/secret-fields.js';
 import { logoHtml as brandLogoHtml } from './core/brand-logos.js';
-import { mountAll } from './core/orbi.js';
+import { liven, mountAll } from './core/orbi.js';
 import { HARNESS_ORDER, harnessName, modelName, APPROVAL_MODES, approvalMode } from './core/models.js';
 import { appUpdates, isLooking, lookForUpdate, onAppUpdates, openUpdate, updateLabel } from './core/app-update.js';
 import { openWhatsNew, RELEASE, releaseDate } from './core/whats-new.js';
@@ -863,6 +863,10 @@ function openSummaryResult(last) {
     foot: `${made ? `<span class="st-summary-meta">${esc(made)}</span>` : ''}<button type="button" class="btn" data-copy-summary>${svg('copy', 14)} ${t('Kopieren', 'Copy')}</button><button type="button" class="btn primary" data-close>${t('Fertig', 'Done')}</button>`,
   });
   mountAll(dialog.card);
+  // The rows arrive one after the other (settings.css), and each Orbi looks up as its own row lands.
+  const figures = [...dialog.card.querySelectorAll('.st-portrait > li > .orbi')].slice(0, 8);
+  figures.forEach((figure, i) => { liven(figure._orbi, 'glance', .33 + i * .045); });
+  dialog.card.querySelector('.st-summary-scroll > .st-details')?.style.setProperty('--n', figures.length + 1); // "Mehr" comes last
   const copy = dialog.card.querySelector('[data-copy-summary]');
   copy.addEventListener('click', async () => copyButton(copy, await copyText(last.text || '')));
 }
