@@ -10,6 +10,10 @@ const at = iso => new Date(iso).getTime();
 const file = (id, name, createdAt) => ({ id, name, mediaType: 'image/png', size: 4000, createdAt });
 const older = Array.from({ length: 24 }, (_, i) => file(`old${i}`, `Alt ${String(i).padStart(2, '0')}.png`, at('2026-12-01T12:00:00Z') - i * 3600_000));
 
+test.afterEach(async ({ request }) => {
+  await request.put('/api/settings', { data: { language: 'de', theme: 'dark', sidebar: { panelWidth: 300 } } }); // the database is shared
+});
+
 test.beforeEach(async ({ request }) => {
   await request.put('/api/settings', { data: { setupDone: true, language: 'de', theme: 'dark', sidebar: { panelWidth: 300 } } });
 });
@@ -161,6 +165,24 @@ test('pictures', async ({ page, request }) => {
   expect(await page.locator('.right').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   await shot(page, 'leiste-handy');
   await page.locator('#orbisPanelSettings').click(); // nothing floats over it
+  await expect(page.locator('#orbiEditor')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#orbiEditor')).toHaveCount(0);
+  await page.locator('#orbFileFilter').click(); // beside a menu there is hardly room on a phone
+  await page.getByRole('menuitem', { name: 'Filter hinzufügen' }).click();
+  const older = page.getByRole('menuitemradio', { name: 'Älter' });
+  await expect(older).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.context-menu__popover--sub')).toBeInViewport({ ratio: 1 });
+  await shot(page, 'leiste-handy-menue');
+  await older.click();
+  await expect(page.getByRole('button', { name: 'Filter „Älter“ entfernen' })).toBeVisible();
+  await page.getByRole('button', { name: 'Filter „Älter“ entfernen' }).click();
+  // A panel dragged wide in a narrow window reaches under the window pill as well.
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await page.evaluate(() => document.documentElement.style.setProperty('--rw', '520px'));
+  await page.setViewportSize({ width: 600, height: 800 });
+  await page.evaluate(() => document.documentElement.style.setProperty('--rw', '520px'));
+  await page.locator('#orbisPanelSettings').click({ timeout: 5000 });
   await expect(page.locator('#orbiEditor')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.locator('#orbiEditor')).toHaveCount(0);
