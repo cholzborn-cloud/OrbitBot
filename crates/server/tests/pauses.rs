@@ -126,6 +126,9 @@ fn heard(server: &Server, bot: &str, text: &str) -> usize {
 
 /// `text` ran exactly once, as a new order, and nothing else woke the Orbi.
 fn ran_once(server: &Server, bot: &str, text: &str) {
+    wait_for("the turn to run", SOON, || {
+        (heard(server, bot, text) > 0).then_some(())
+    });
     server.wait_message(bot, "angekommen", SOON);
     server.wait_idle(bot);
     std::thread::sleep(Duration::from_millis(700));
