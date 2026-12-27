@@ -327,6 +327,25 @@ fn a_pushed_file_is_bound_to_its_path_and_every_refusal_has_its_code() {
 }
 
 #[test]
+fn a_ticked_item_is_no_yes_to_losing_the_old_version_unless_its_card_said_so() {
+    let s = setup();
+    let card = || crate::approvals::mac_overwrite_card("~/Liste.xlsx", true);
+    let lost = crate::approvals::old_content_is_lost(card());
+    let push = |path, risk| item((Action::Push { path }, risk));
+    let id = s.create(vec![
+        push("~/a.xlsx", card()),
+        push("~/b.xlsx", lost.clone()),
+    ]);
+    s.db.decide_batch(id, &Decision::Allow(&[1, 2])).unwrap();
+    let redeem = |path| {
+        s.db.redeem_batch(&s.caller(), &Action::Push { path }, &lost)
+            .unwrap()
+    };
+    assert_eq!(redeem("~/a.xlsx"), Redeem::Gate);
+    assert!(used(redeem("~/b.xlsx")));
+}
+
+#[test]
 fn a_refused_reason_is_refused_for_the_whole_request() {
     let s = setup();
     s.allowed(&["rm -rf ~/a", "npm publish"], &[2]);

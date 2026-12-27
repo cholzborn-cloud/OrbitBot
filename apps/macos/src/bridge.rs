@@ -240,6 +240,25 @@ const CONFINED: &str = r#"(deny lsopen appleevent-send job-creation hid-control)
 (deny network-outbound (remote unix-socket (regex #"/(tmux-[0-9]+|\.screen|zellij[^/]*|kitty[^/]*|iTerm2|wezterm|emacs[0-9]+|nvim[^/]*|\.docker|\.colima|\.orbstack|\.lima)/|/([^/]*docker[^/]*|podman[^/]*|kitty[^/]*)$")))
 "#;
 
+/// The app's own folder in the home folder, and in it the copies of what commands replaced.
+const APP_DIR: &str = "Library/Application Support/OrbitBot";
+const BACKUPS: &str = "Sicherungen";
+
+fn backups_folder(home: &Path) -> PathBuf {
+    real_folder(home).join(APP_DIR).join(BACKUPS)
+}
+
+/// The rules on top of `CLOSED` for every command but the one that makes the copies: it can read
+/// them, and neither change nor delete them, nor move the folder around them away.
+fn keep_backups(home: &Path) -> String {
+    let app = pattern(&real_folder(home).join(APP_DIR).to_string_lossy(), true);
+    let copies = pattern(BACKUPS, true);
+    format!(
+        "(deny file-write* file-link (regex #\"^{app}/{copies}(/|$)\"))\n\
+         (deny file-write-unlink (regex #\"^{app}$\"))\n"
+    )
+}
+
 /// Folders and files in the home folder whose contents macOS or a program of the user runs later.
 const START_PATHS: [&str; 15] = [
     "Library/LaunchAgents",
@@ -956,7 +975,13 @@ fn collect(mut pipe: impl Read + Send + 'static) -> (Arc<Mutex<Output>>, thread:
 
 /// `/bin/zsh -lc` with the command, in the sandbox `CLOSED` when `own` is on this Mac, and with the
 /// rules of `starts` on top.
-fn shell(command: &str, own: Option<&Path>, native: bool, starts: Option<&Starts>) -> Command {
+fn shell(
+    command: &str,
+    own: Option<&Path>,
+    native: bool,
+    starts: Option<&Starts>,
+    kept: Option<&Path>,
+) -> Command {
     let mut shell = match own {
         None => Command::new("/bin/zsh"),
         Some(own) => {
@@ -965,7 +990,8 @@ fn shell(command: &str, own: Option<&Path>, native: bool, starts: Option<&Starts
             let (rules, params) = starts.map(Starts::rules).unwrap_or_default();
             let mut sandbox = Command::new("/usr/bin/sandbox-exec");
             let processes = if native { PRIVATE } else { ELSEWHERE };
-            sandbox.args(["-p", &format!("{CLOSED}{processes}{rules}")]);
+            let copies = kept.map(keep_backups).unwrap_or_default();
+            sandbox.args(["-p", &format!("{CLOSED}{processes}{rules}{copies}")]);
             for param in [root].iter().chain(&params) {
                 sandbox.arg("-D").arg(param);
             }
@@ -1050,8 +1076,11 @@ fn run(
         .transpose()?
         .map(|home| Starts::new(&home));
     let listed = if native { list(command) } else { None };
+    // `backup`: the server's own script that copies what a command is about to replace.
+    let kept = (request["backup"] != true).then(home).transpose()?;
     let mut result = run_shell(
-        &mut listed.unwrap_or_else(|| shell(command, own, native, starts.as_ref())),
+        &mut listed
+            .unwrap_or_else(|| shell(command, own, native, starts.as_ref(), kept.as_deref())),
         &cwd,
         Duration::from_secs(timeout),
         &|| paused() || gone(),
@@ -1232,6 +1261,10 @@ fn write_file(stream: &mut UnixStream, head: &Head, access: &Access) -> Result<V
         .then(home)
         .transpose()?
         .map(|home| Starts::new(&home));
+    // The copies of replaced files are not written over, whoever asks.
+    if inside(&path, &backups_folder(&home()?)) {
+        return Err(closed());
+    }
     let own = access.closed();
     let keep = Keep {
         own: own.as_deref(),
@@ -2225,7 +2258,10 @@ mod tests {
         );
         assert!(result["stdout"].as_str().unwrap().starts_with("hi\n"));
         // With a server elsewhere nothing changes: no sandbox.
-        assert_eq!(shell("x", None, false, None).get_program(), "/bin/zsh");
+        assert_eq!(
+            shell("x", None, false, None, None).get_program(),
+            "/bin/zsh"
+        );
         let free = json!({"command": format!("cat '{}'", key.display())});
         assert_eq!(
             super::run(&free, None, false, &|| false).unwrap()["stdout"],
@@ -2457,6 +2493,7 @@ mod tests {
                 Some(&home.join(".orbitbot-mac")),
                 true,
                 Some(&Starts::new(home)),
+                None,
             ),
             &home.join("free"),
             Duration::from_secs(30),
@@ -2567,6 +2604,74 @@ mod tests {
     }
 
     #[test]
+    fn the_copies_of_replaced_files_are_written_only_by_the_script_that_makes_them() {
+        let home = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("orbitbot-copies-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let own = home.join(".orbitbot-mac");
+        fs::create_dir_all(&own).unwrap();
+        fs::create_dir_all(home.join(APP_DIR)).unwrap();
+        let run = |command: &str, kept: Option<&Path>, starts: Option<&Starts>| {
+            let mut command = shell(command, Some(&own), true, starts, kept);
+            run_shell(&mut command, &home, Duration::from_secs(9), &|| false).unwrap()["exitCode"]
+                .clone()
+        };
+        let copies = "Library/Application\\ Support/OrbitBot/Sicherungen";
+        let starts = Starts::new(&home);
+        // Before the folder is there, no command makes it, in any spelling.
+        for name in [copies, "library/application\\ support/orbitbot/SICHERUNGEN"] {
+            assert_ne!(
+                run(&format!("mkdir {name}"), Some(&home), Some(&starts)),
+                0,
+                "{name}"
+            );
+        }
+        // The script of the server (`"backup": true`) does.
+        assert_eq!(
+            run(
+                &format!("mkdir {copies} && echo old > {copies}/a"),
+                None,
+                Some(&starts)
+            ),
+            0
+        );
+        for command in [
+            format!("echo new > {copies}/a"),
+            format!("echo new > {copies}/b"),
+            format!("rm {copies}/a"),
+            format!("rm -rf {copies}"),
+            format!("mv {copies} aside"),
+            "mv Library/Application\\ Support/OrbitBot aside".to_string(),
+            format!("ln {copies}/a second"),
+        ] {
+            // With and without the user's yes to leave the sandbox.
+            for starts in [Some(&starts), None] {
+                assert_ne!(run(&command, Some(&home), starts), 0, "{command}");
+            }
+        }
+        // Reading them, and everything else the app keeps, is as before.
+        assert_eq!(
+            run(&format!("cat {copies}/a"), Some(&home), Some(&starts)),
+            0
+        );
+        assert_eq!(
+            run(
+                "echo x > Library/Application\\ Support/OrbitBot/other",
+                Some(&home),
+                Some(&starts)
+            ),
+            0
+        );
+        assert_eq!(
+            fs::read_to_string(home.join(APP_DIR).join("Sicherungen/a")).unwrap(),
+            "old\n"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn what_starts_later_by_itself_is_not_written_without_the_user() {
         let (dir, home) = confined_home("starts");
         let own = home.join(".orbitbot-mac");
@@ -2657,6 +2762,7 @@ mod tests {
             "echo new > ../.profile; cat ../.orbitbot-mac/data/vault.key",
             Some(&own),
             true,
+            None,
             None,
         );
         let result = run_shell(

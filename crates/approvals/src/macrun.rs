@@ -252,7 +252,9 @@ fn overwrite_checks(
     let mut checks = Vec::new();
     for segment in bash::segments(command) {
         let (words, targets) = words_and_redirects(bash::strip_keywords(&segment));
-        for target in targets.iter().filter(|t| !t.starts_with("/dev/")) {
+        for target in targets.iter().filter(|t| {
+            !t.starts_with("/dev/") && !t.starts_with("$TMPDIR/") && !t.starts_with("${TMPDIR}/")
+        }) {
             checks.push(target_check(target, cwd, globs).ok_or(())?);
         }
         let start = words
@@ -341,14 +343,72 @@ fn overwrite_checks(
                     checks.push(target_check(target, cwd, globs).ok_or(())?);
                 }
             }
-            "curl" => {
-                // `-O` names the file after the URL: not readable from here, so it asks.
-                if rest.iter().any(|t| {
-                    t.starts_with("--output-dir")
-                        || t.starts_with("--remote-name")
-                        || short_flags(t).is_some_and(|group| group.contains('O'))
-                }) {
+            // What AppleScript hands to a shell replaces files like a command of its own.
+            "osascript" => {
+                let inner = crate::mac::shell_commands(&rest.join("\n"));
+                if inner.unread {
                     return Err(());
+                }
+                for command in inner.commands {
+                    checks.extend(overwrite_checks(
+                        &plain_redirects(&command),
+                        &mut cwd.clone(),
+                        depth + 1,
+                        globs,
+                    )?);
+                }
+            }
+            name if bash::interpreter(name) => {
+                for file in edited_in_place(name, rest) {
+                    checks.push(target_check(file, cwd, globs).ok_or(())?);
+                }
+                if let Some(code) = given_code(rest) {
+                    for target in code_writes(code)? {
+                        checks.push(target_check(&target, cwd, false).ok_or(())?);
+                    }
+                }
+            }
+            "curl" => {
+                // `-O` names the file after the URL. With `-J` the server names it, and curl
+                // then refuses to replace one.
+                let remote = rest.iter().any(|t| {
+                    t.starts_with("--remote-name")
+                        || short_flags(t).is_some_and(|group| group.contains('O'))
+                });
+                let served = rest.iter().any(|t| {
+                    t == "--remote-header-name"
+                        || short_flags(t).is_some_and(|group| group.contains('J'))
+                });
+                // `--output-dir` also moves a `-o` file: not worked out here.
+                if !remote && rest.iter().any(|t| t.starts_with("--output-dir")) {
+                    return Err(());
+                }
+                if remote && !served {
+                    let dir = rest
+                        .iter()
+                        .position(|t| t == "--output-dir")
+                        .and_then(|at| rest.get(at + 1).map(String::as_str))
+                        .or_else(|| rest.iter().find_map(|t| t.strip_prefix("--output-dir=")));
+                    let urls: Vec<&str> = rest
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|t| t.contains("://"))
+                        .collect();
+                    if urls.is_empty() {
+                        return Err(());
+                    }
+                    for url in urls {
+                        let path = url.split(['?', '#']).next().unwrap_or(url);
+                        let name = path.rsplit('/').next().unwrap_or_default();
+                        if name.is_empty() {
+                            continue; // curl stops at an address without a file name
+                        }
+                        let target = match dir {
+                            Some(dir) => format!("{}/{name}", dir.trim_end_matches('/')),
+                            None => name.to_string(),
+                        };
+                        checks.push(target_check(&target, cwd, globs).ok_or(())?);
+                    }
                 }
                 for (index, token) in rest.iter().enumerate() {
                     let target = if token == "--output" {
@@ -388,21 +448,35 @@ fn overwrite_checks(
                     }
                 }
             }
-            // Always ask, no existence check: what these replace is not readable from the text.
             "ln" if flags
                 .iter()
                 .any(|f| *f == "--force" || short_flags(f).is_some_and(|g| g.contains('f'))) =>
             {
-                return Err(());
+                match operands.as_slice() {
+                    [] => {}
+                    [only] => {
+                        let name = only
+                            .trim_end_matches('/')
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(only);
+                        checks.push(target_check(name, cwd, globs).ok_or(())?);
+                    }
+                    [sources @ .., dest] => {
+                        checks.push(copy_check(sources, dest, cwd, globs).ok_or(())?);
+                    }
+                }
             }
             "unzip"
                 if flags
                     .iter()
                     .any(|f| short_flags(f).is_some_and(|g| g.contains('o'))) =>
             {
-                return Err(());
+                checks.push(unzip_check(rest, cwd).ok_or(())?);
             }
-            "tar" | "bsdtar" | "gtar" if extracts(rest) => return Err(()),
+            "tar" | "bsdtar" | "gtar" if extracts(rest) => {
+                checks.push(tar_check(rest, cwd).ok_or(())?);
+            }
             "find" if finds_a_writer(rest) => return Err(()),
             "dd" => {
                 for file in rest.iter().filter_map(|t| t.strip_prefix("of=")) {
@@ -722,6 +796,321 @@ pub(super) fn strip_wrappers(words: &[String]) -> Wrapped<'_> {
     }
 }
 
+/// The exit code of a check that cannot look into the archive yet (another part of the command
+/// makes it first): what it replaces is not known.
+pub const UNKNOWN_TARGETS: i64 = 9;
+
+/// A check for every entry `list` names, below the folder `dir`. `None` when a word cannot be read.
+fn archive_check(archive: &str, list: &str, dir: Option<&str>, cwd: &Cwd) -> Option<String> {
+    let archive = path_word(archive, cwd, false)?;
+    let dir = match dir {
+        Some(dir) => path_word(dir, cwd, false)?,
+        None => path_word(".", cwd, false)?,
+    };
+    Some(format!(
+        "[ -f {archive} ] || exit {UNKNOWN_TARGETS}\n\
+         while IFS= read -r _e; do case \"$_e\" in */|'') ;; *) chk {dir}/\"${{_e#./}}\" && exit 0;; esac; done <<ORBITBOT_LIST\n\
+         $({list} {archive} 2>/dev/null)\n\
+         ORBITBOT_LIST"
+    ))
+}
+
+fn unzip_check(rest: &[String], cwd: &Cwd) -> Option<String> {
+    let dir = rest
+        .iter()
+        .position(|t| t == "-d")
+        .and_then(|at| rest.get(at + 1));
+    let archive = rest
+        .iter()
+        .find(|t| !t.starts_with('-') && Some(*t) != dir)?;
+    archive_check(archive, "unzip -Z1", dir.map(String::as_str), cwd)
+}
+
+/// `tar -xf a.tgz`, `tar xzf a.tgz -C dir`. `None` for input from a pipe and for options that
+/// rename what comes out.
+fn tar_check(rest: &[String], cwd: &Cwd) -> Option<String> {
+    if rest
+        .iter()
+        .any(|t| t.starts_with("--strip-components") || t.starts_with("--transform") || t == "-s")
+        // `-P` lets the archive write to any path, not only below the folder.
+        || rest.iter().enumerate().any(|(at, t)| {
+            t.starts_with("--absolute")
+                || (at == 0 || t.starts_with('-')) && !t.starts_with("--") && t.contains('P')
+        })
+    {
+        return None;
+    }
+    let mut archive = None;
+    let mut dir = None;
+    let mut at = 0;
+    while let Some(word) = rest.get(at) {
+        let next = rest.get(at + 1).map(String::as_str);
+        if let Some(file) = word.strip_prefix("--file=") {
+            archive = Some(file);
+        } else if let Some(to) = word.strip_prefix("--directory=") {
+            dir = Some(to);
+        } else if word == "--file" {
+            archive = next;
+        } else if word == "-C" || word == "--directory" {
+            dir = next;
+        } else if !word.starts_with("--")
+            && (word.starts_with('-') || at == 0)
+            && word.ends_with('f')
+        {
+            archive = next;
+        }
+        at += 1;
+    }
+    let archive = archive.filter(|file| *file != "-")?;
+    archive_check(archive, "tar -tf", dir, cwd)
+}
+
+/// What Python, Ruby, JavaScript or Perl code hands to a shell or starts.
+#[derive(Debug, Default)]
+pub(crate) struct CodeCommands {
+    pub commands: Vec<String>,
+    /// One of them is only known when the code runs.
+    pub unsure: bool,
+}
+
+pub(crate) fn code_commands(name: &str, code: &str) -> CodeCommands {
+    let mut calls = vec![
+        "system(",
+        "system \"",
+        "system '",
+        "popen(",
+        "subprocess.run(",
+        "subprocess.call(",
+        "subprocess.Popen(",
+        "check_output(",
+        "check_call(",
+        "execSync(",
+        "execFileSync(",
+        "spawnSync(",
+        "spawn(",
+    ];
+    // `exec(` runs a program in JavaScript; elsewhere it is something else.
+    if code.contains("child_process") {
+        calls.extend(["exec(", "execFile("]);
+    }
+    let mut found = CodeCommands::default();
+    for call in calls {
+        for (at, _) in code.match_indices(call) {
+            // A longer name ends in the same letters (`filesystem(`, `execSync(`).
+            let inside_a_name = code[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            if inside_a_name {
+                continue;
+            }
+            if let Some(text) = call.strip_suffix(['"', '\'']) {
+                let from = at + text.len();
+                let rest = &code[from..];
+                let quote = rest.chars().next().unwrap_or('"');
+                match rest[1..].split_once(quote) {
+                    Some((command, _)) if !command.contains(['\\', '$', '#']) => {
+                        found.commands.push(command.to_string());
+                    }
+                    _ => found.unsure = true,
+                }
+                continue;
+            }
+            match started(&arguments(&code[at + call.len()..])) {
+                Some(command) => found.commands.push(command),
+                None => found.unsure = true,
+            }
+        }
+    }
+    if name == "ruby" || name == "perl" {
+        for (index, part) in code.split('`').enumerate() {
+            if index % 2 == 1 {
+                match part.contains(['$', '#']) {
+                    false => found.commands.push(part.to_string()),
+                    true => found.unsure = true,
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The command of a call with these arguments: one text, a list of words, or a program and the
+/// list of its arguments.
+fn started(args: &[&str]) -> Option<String> {
+    let words = |text: &str| -> Option<Vec<String>> {
+        let inner = text.trim().strip_prefix('[')?.strip_suffix(']')?;
+        arguments(&format!("{inner})"))
+            .iter()
+            .filter(|word| !word.trim().is_empty())
+            .map(|word| literal(word.trim()))
+            .collect()
+    };
+    let quoted = |word: &String| {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "-_./~=:".contains(c);
+        match !word.is_empty() && word.chars().all(plain) {
+            true => word.clone(),
+            false => format!("'{}'", word.replace('\'', "'\\''")),
+        }
+    };
+    let join = |words: &[String]| words.iter().map(quoted).collect::<Vec<_>>().join(" ");
+    let first = args.first()?.trim();
+    if let Some(list) = words(first) {
+        return Some(join(&list));
+    }
+    let program = literal(first)?;
+    match args.get(1).map(|second| second.trim()) {
+        Some(second) if second.starts_with('[') => {
+            let mut all = vec![program];
+            all.extend(words(second)?);
+            Some(join(&all))
+        }
+        _ => Some(program),
+    }
+}
+
+/// The code an interpreter is given on the command line (`-c`, `-e`, `-pe` …).
+pub(crate) fn given_code(rest: &[String]) -> Option<&String> {
+    let at = rest.iter().position(|t| {
+        t == "-r" || short_flags(t).is_some_and(|group| group.ends_with(['c', 'e']))
+    })?;
+    rest.get(at + 1)
+}
+
+/// The files `perl -i` and `ruby -i` change where they are.
+fn edited_in_place<'a>(name: &str, rest: &'a [String]) -> Vec<&'a str> {
+    let in_place = |t: &String| {
+        t.strip_prefix('-').is_some_and(|group| {
+            group
+                .trim_start_matches(['p', 'n', 'l', 'a', 'w', '0'])
+                .starts_with('i')
+        })
+    };
+    if !(name == "perl" || name == "ruby") || !rest.iter().any(in_place) {
+        return Vec::new();
+    }
+    let code = given_code(rest);
+    rest.iter()
+        .filter(|t| !t.starts_with('-') && Some(*t) != code)
+        .map(String::as_str)
+        .collect()
+}
+
+/// The files Python, Ruby, JavaScript or Perl code writes or replaces, as far as it names them.
+/// `Err` when it writes to a name the text does not hold.
+fn code_writes(code: &str) -> Result<Vec<String>, ()> {
+    // (call, which argument is the target, the mode argument must ask for writing)
+    const CALLS: [(&str, usize, bool); 20] = [
+        ("open(", 0, true),
+        ("File.open(", 0, true),
+        ("File.write(", 0, false),
+        ("writeFileSync(", 0, false),
+        ("writeFile(", 0, false),
+        ("createWriteStream(", 0, false),
+        ("shutil.copy(", 1, false),
+        ("shutil.copy2(", 1, false),
+        ("shutil.copyfile(", 1, false),
+        ("shutil.move(", 1, false),
+        ("os.replace(", 1, false),
+        ("os.rename(", 1, false),
+        ("copyFileSync(", 1, false),
+        ("renameSync(", 1, false),
+        ("FileUtils.cp(", 1, false),
+        ("FileUtils.mv(", 1, false),
+        ("os.truncate(", 0, false),
+        ("truncateSync(", 0, false),
+        (".write_text(", usize::MAX, false),
+        (".write_bytes(", usize::MAX, false),
+    ];
+    let mut found = Vec::new();
+    for (call, target, by_mode) in CALLS {
+        for (at, _) in code.match_indices(call) {
+            // `os.open(`, `urlopen(`: another function.
+            if call == "open("
+                && code[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '.' || c == '_')
+            {
+                continue;
+            }
+            if target == usize::MAX {
+                // `Path("x").write_text(…)`.
+                let before = code[..at].trim_end_matches(')');
+                let name = before
+                    .rsplit_once("Path(")
+                    .and_then(|(_, name)| literal(name.trim()))
+                    .ok_or(())?;
+                found.push(name);
+                continue;
+            }
+            let args = arguments(&code[at + call.len()..]);
+            if by_mode {
+                let mode = args.get(1).map_or("", |mode| mode.trim());
+                // Perl: `open(my $f, ">", "x")`, `open(F, ">x")`.
+                if let Some(to) = literal(mode).filter(|mode| mode.starts_with('>')) {
+                    match to.strip_prefix('>') {
+                        Some("") => {
+                            found.push(args.get(2).and_then(|a| literal(a.trim())).ok_or(())?);
+                        }
+                        Some(name) if !name.starts_with('>') => found.push(name.trim().to_string()),
+                        _ => {}
+                    }
+                    continue;
+                }
+                // Reading, and appending, lose nothing; `x` only makes new files.
+                let mode = mode.strip_prefix("mode=").unwrap_or(mode);
+                if !mode.trim_matches(['"', '\'']).contains('w') {
+                    continue;
+                }
+            }
+            let name = args.get(target).and_then(|a| literal(a.trim())).ok_or(())?;
+            found.push(name);
+        }
+    }
+    Ok(found)
+}
+
+/// The text of a quoted string that is nothing but that.
+fn literal(word: &str) -> Option<String> {
+    let quote = word.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let inner = word.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!inner.contains([quote, '\\', '$', '{', '#'])).then(|| inner.to_string())
+}
+
+/// The arguments of a call, from behind its `(` to the matching `)`.
+fn arguments(rest: &str) -> Vec<&str> {
+    let (mut found, mut depth, mut from, mut quote) = (Vec::new(), 0usize, 0, None);
+    let mut escaped = false;
+    for (at, ch) in rest.char_indices() {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
+        match quote {
+            Some(end) => match ch {
+                '\\' => escaped = true,
+                ch if ch == end => quote = None,
+                _ => {}
+            },
+            None => match ch {
+                '"' | '\'' => quote = Some(ch),
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' if depth > 0 => depth -= 1,
+                ')' => {
+                    found.push(&rest[from..at]);
+                    return found;
+                }
+                ',' if depth == 0 => {
+                    found.push(&rest[from..at]);
+                    from = at + 1;
+                }
+                _ => {}
+            },
+        }
+    }
+    found
+}
+
 /// The shell word for the file of a script (`scripts`): `None` when its name is not written out.
 pub(super) fn script_word(path: &str) -> Option<String> {
     path_word(path, &Cwd::Same, false)
@@ -736,24 +1125,40 @@ pub fn mac_path_exists_script(path: &str) -> Option<String> {
 /// Bigger than this, a file is not copied aside before it is replaced.
 const MOST_SAVED: u64 = 100 * 1024 * 1024;
 
+/// Where the copies go, below the home folder of the Mac. The Mac app lets no command write there
+/// but the one that makes a copy (`"backup": true`).
+pub const BACKUP_FOLDER: &str = "Library/Application Support/OrbitBot/Sicherungen";
+
+/// What is replaced here needs no copy and no card.
+pub const FREE_FOLDERS: [&str; 2] = ["/private/tmp/", "/private/var/folders/"];
+
 /// `check` (`classify_mac_overwrite`, `mac_write_check`, `mac_path_exists_script`) turned into the
-/// script that keeps what would be lost in the user's Trash. With `save` it copies each existing
-/// target there and exits 0 when all are kept, 7 when one is not. Without it nothing is written: it
-/// exits 1 when nothing would be replaced, 0 when everything can be kept, 8 when something cannot
-/// (a folder, too big, not readable). Files in the folders `own` are the Orbi's work and are left out.
-pub fn mac_backup_script(check: &str, own: &[String], save: bool) -> String {
+/// script that keeps what would be lost in `BACKUP_FOLDER`. With `save` it copies each existing
+/// target there and exits 0 when all are kept, 7 when one is not; it also clears old copies out (at
+/// most 5 of one file, 30 days and 2 GB in all). Without it it only tries the folder: it exits 1
+/// when nothing would be replaced, 0 when everything can be kept, 8 when something cannot (a
+/// folder, too big, not readable, no room). Targets in the folders `free` are left out.
+pub fn mac_backup_script(check: &str, free: &[String], save: bool) -> String {
     let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
-    let skip: String = own
+    let place = |dir: &str| match dir.strip_prefix("~/") {
+        Some(below) => format!("\"$(cd && pwd -P)\"/{}", quote(below)),
+        None => quote(dir),
+    };
+    let skip: String = free
         .iter()
-        .map(|dir| format!("case \"$d/\" in {}*) return 1;; esac\n", quote(dir)))
+        .map(|dir| format!("case \"$d/\" in {}*) return 1;; esac\n", place(dir)))
         .collect();
     let keep = if save {
-        "n=$((n+1)); cp -p -- \"$1\" \"$HOME/.Trash/${1##*/} (vorher $(date '+%Y-%m-%d %H.%M.%S') $$-$n)\" 2>/dev/null || bad=1"
+        "n=$((n+1))\n\
+         h=$(printf %s \"$d/${1##*/}\" | cksum | cut -d' ' -f1)\n\
+         (umask 077 && mkdir -p \"$root/$day\" && cp -- \"$1\" \"$root/$day/$(date +%s)-$(printf %07d $$)-$(printf %04d $n)~$h~$(printf %.80s \"${1##*/}\" | LC_ALL=C tr '\\000-\\037\\177' '_')\") 2>/dev/null || bad=1\n\
+         kept=\"$kept $h\""
     } else {
-        "[ -d \"$HOME/.Trash\" ] && [ -w \"$HOME/.Trash\" ] || bad=1"
+        "need=$((need + $(wc -c < \"$1\") / 1024 + 1))"
     };
     let chk = format!(
-        "bad=; found=; n=0\n\
+        "root=\"$HOME/{BACKUP_FOLDER}\"\n\
+         bad=; found=; later=; n=0; need=0; kept=; day=$(date +%Y-%m-%d)\n\
          chk() {{\n\
          [ -e \"$1\" ] || return 1\n\
          d=$(cd -- \"$(dirname -- \"$1\")\" 2>/dev/null && pwd -P)\n\
@@ -767,10 +1172,27 @@ pub fn mac_backup_script(check: &str, own: &[String], save: bool) -> String {
          }}"
     );
     let end = if save {
-        "[ -n \"$bad\" ] && exit 7\nexit 0\n"
+        // Old copies go: more than 5 of one file, older than 30 days, then the oldest over 2 GB.
+        "if [ -d \"$root\" ]; then\n\
+         for h in $(echo $kept); do find \"$root\" -type f -name \"*~$h~*\" | sort -r | tail -n +6 | while IFS= read -r f; do rm -f -- \"$f\"; done; done\n\
+         cut=$(date -v-30d +%Y-%m-%d 2>/dev/null || date -d '30 days ago' +%Y-%m-%d)\n\
+         find \"$root\" -mindepth 1 -maxdepth 1 -type d | while IFS= read -r f; do expr \"${f##*/}\" \\< \"$cut\" >/dev/null && rm -rf -- \"$f\"; done\n\
+         total=$(du -sk \"$root\" | cut -f1)\n\
+         find \"$root\" -type f | sort | while IFS= read -r f; do [ \"$total\" -le 2097152 ] && break; total=$((total - $(du -k \"$f\" | cut -f1))); rm -f -- \"$f\"; done\n\
+         fi\n\
+         [ -n \"$bad\" ] && exit 7\nexit 0\n"
     } else {
-        "[ -n \"$bad\" ] && exit 8\n[ -n \"$found\" ] && exit 0\nexit 1\n"
+        // The folder is really written to, and there is room for the copies and 500 MB beside.
+        "if [ -n \"$found\" ] && [ -z \"$bad\" ]; then\n\
+         (umask 077 && mkdir -p \"$root\" && echo x > \"$root/.probe.$$\" && rm \"$root/.probe.$$\") 2>/dev/null || bad=1\n\
+         room=$(df -Pk \"$root\" 2>/dev/null | awk 'NR==2 {print $4}')\n\
+         [ \"${room:-0}\" -gt $((need + 512000)) ] || bad=1\n\
+         [ \"$need\" -le 2097152 ] || bad=1\n\
+         fi\n\
+         [ -n \"$bad\" ] && exit 8\n[ -n \"$later\" ] && exit 9\n[ -n \"$found\" ] && exit 0\nexit 1\n"
     };
+    // An archive that is not there yet: the other targets are still looked at.
+    let check = check.replace(&format!("|| exit {UNKNOWN_TARGETS}"), "|| later=1");
     let body = check.replacen("chk() { [ -e \"$1\" ] || [ -L \"$1\" ]; }", &chk, 1);
     match body.strip_suffix("exit 1\n") {
         Some(body) => format!("{body}{end}"),
@@ -779,6 +1201,16 @@ pub fn mac_backup_script(check: &str, own: &[String], save: bool) -> String {
 }
 
 /// "Overwrites a file": the card for a command or `mac push --overwrite` that replaces one.
+/// The card for code that starts commands which are only known when it runs.
+pub fn mac_unsure_card(what: &str) -> Risk {
+    crate::mac::card(
+        "mac_run",
+        crate::RiskReason::System,
+        "Startet Befehle, die erst beim Ausführen feststehen",
+        what,
+    )
+}
+
 pub fn mac_overwrite_card(what: &str, sure: bool) -> Risk {
     mac::ask_overwrite(what, sure)
 }

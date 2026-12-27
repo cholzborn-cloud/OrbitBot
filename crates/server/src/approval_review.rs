@@ -148,6 +148,19 @@ pub(crate) enum Auto {
 /// computer and a saved login on a foreign site; the user's "Erst fragen" rules come before all of
 /// this. Sending to others goes to the reviewer, which refuses what the user did not ask for.
 pub(crate) fn auto_verdict(risk: &Risk) -> Auto {
+    // What is replaced without a copy is lost: that keeps its card.
+    if crate::approvals::cannot_keep(risk) {
+        return Auto::Card;
+    }
+    let verdict = verdict_of_reasons(risk);
+    // What shows only when the command runs: the reviewer looks at it.
+    match verdict {
+        Auto::Free if crate::approvals::is_unsure(risk) => Auto::Review,
+        _ => verdict,
+    }
+}
+
+fn verdict_of_reasons(risk: &Risk) -> Auto {
     let Risk::Ask { kind, .. } = risk else {
         return Auto::Free;
     };

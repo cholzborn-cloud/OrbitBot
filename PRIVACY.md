@@ -77,6 +77,10 @@ While the app is connected, your Orbis can run commands and use files on that Ma
 everything else they read, see below. **Settings → Orbis may use this Mac** stops it. A log on the Mac notes when and what kind of
 access, never the command or the content.
 
+Before a command of an Orbi replaces a file on that Mac, the old one is copied to
+`~/Library/Application Support/OrbitBot/Sicherungen` (readable by you only; at most 5 versions of a file, 30 days and 2 GB,
+the oldest go first; you can delete the folder).
+
 For **Settings → Plugins → Mac** the app remembers the last answer of macOS for each app. macOS asks before OrbitBot reaches into such an app.
 
 If you choose dictation on the Mac, Apple's speech recognition runs on the device only: the recording is not sent
