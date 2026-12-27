@@ -152,3 +152,51 @@ test('status redraws while a new message glides do not stall it, and a decided c
   expect(Math.abs(await gliding(page))).toBeLessThan(2);
   await expect.poll(() => atEnd(page)).toBeLessThan(2);
 });
+
+const live = page => page.locator('#chatColumn .chat-live');
+const working = (status = 'Denkt nach', on = true) => ({ type: 'status', botId: bot.id, working: on, status });
+const final = (text, more) => { const event = message('bot', text); Object.assign(event.message, { msgKind: 'final', ...more }); return event; };
+async function thinking(page) {
+  await send(page, message('user', 'Frage?'));
+  await send(page, working());
+  await expect(live(page)).toBeVisible();
+  await page.waitForTimeout(600);
+}
+
+for (const gap of [0, 16, 150, 600]) test(`the answer takes the place of the live line, the run ends ${gap} ms later: nothing falls or jumps`, async ({ page, request }) => {
+  await open(page, request);
+  await thinking(page);
+  const { tops } = await watch(page, [{ after: 0, event: final('Hier ist die Antwort.') }, { after: gap, event: working('', false) }], gap + 600);
+  const steps = smooth(tops);
+  expect(-Math.min(...steps)).toBeLessThan(20);
+  await expect(live(page)).toHaveCount(0);
+});
+
+test('after the answer the line returns only for a new step, and it comes gliding', async ({ page, request }) => {
+  await open(page, request);
+  await thinking(page);
+  await send(page, final('Schon fertig.'));
+  await send(page, working());
+  await page.waitForTimeout(400);
+  await expect(live(page)).toHaveCount(0);
+  const { tops } = await watch(page, [{ after: 0, event: working('Speichert eine Datei') }]);
+  expect(-Math.min(...smooth(tops))).toBeLessThan(40);
+  expect(tops[0] - tops.at(-1)).toBeGreaterThan(20);
+  await expect(live(page)).toContainText('Speichert eine Datei');
+  await send(page, message('user', 'Noch was.'));
+  await expect(live(page)).toHaveCount(1);
+});
+
+test('an interim that turns into the answer lets the line go without a jump', async ({ page, request }) => {
+  await open(page, request);
+  await thinking(page);
+  const interim = message('bot', 'Ich sehe nach.');
+  interim.message.msgKind = 'interim';
+  await send(page, interim);
+  await page.waitForTimeout(600);
+  await expect(live(page)).toBeVisible();
+  const { tops } = await watch(page, [{ after: 0, event: { type: 'message', message: { ...interim.message, msgKind: 'final' } } }]);
+  expect(Math.max(...tops.slice(1).map((top, i) => Math.abs(top - tops[i])))).toBeLessThan(40);
+  await expect(live(page)).toHaveCount(0);
+  await expect.poll(() => atEnd(page)).toBeLessThan(2);
+});

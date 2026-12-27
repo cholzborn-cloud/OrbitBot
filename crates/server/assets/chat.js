@@ -1659,10 +1659,13 @@ function failedHtml(cur) {
         <button type="button" data-discard-failed>${t('Verwerfen', 'Discard')}</button></p></article></div>`;
   }).join('');
 }
-const WORK_STATE = 'working'; // the Orbi's own animation state while it works (core/orbi.js)
+const WORK_STATE = 'working';
+const THINKING = 'Denkt nach'; // the server's sentence for "nothing to tell" (status.rs) // the Orbi's own animation state while it works (core/orbi.js)
 /** The live line: the working Orbi figure and one short sentence of what it does right now (a group's line: groupLiveRow). */
 const ghostOf = ghost => { ghost.removeAttribute('data-live'); ghost.classList.remove('chat-live-in'); return ghost; };
 let liveSwap = false; // the live line replaces another live line in the same render: no entry animation
+/** Orbis whose final answer is in the chat: it took the place of their live line. A new sentence, turn or message of the user brings the line back. */
+const answered = new Set();
 const liveSince = new Map(); // bot id -> when its live line first showed (it fades in once; a re-render mid-animation continues it)
 function liveRow(bot, text) {
   // Hard rule (maintainer, 2026-11-29): short plain status sentences ("Speichert eine Datei") show only here, in the live line; raw tool calls never show anywhere.
@@ -1674,7 +1677,7 @@ function liveRow(bot, text) {
 function liveHtml(cur) {
   if (cur.type === 'bot') {
     const bot = botById(cur.chat.id) || cur.chat, state = live.get(bot.id) || {};
-    if (bot.paused || !(state.working ?? bot.working)) { liveSince.delete(bot.id); return ''; }
+    if (bot.paused || !(state.working ?? bot.working) || answered.has(bot.id)) { liveSince.delete(bot.id); return ''; }
     // Hard rule (maintainer, 2026-11-29): no streamed model text, only the live line. Interim text comes as real messages.
     return liveRow(bot, state.status || bot.status);
   }
@@ -1687,7 +1690,7 @@ const liveTurn = new Map(); // group id -> which sentence the group's live line 
  *  the figures of every member working for this group, no names, and one sentence that goes through their current steps.
  *  Members whose turn is queued show the same way, still and quiet, until one starts. Nothing opens. */
 function groupLiveRow(group) {
-  const workers = group.members.filter(id => worksInGroup(id, group.id));
+  const workers = group.members.filter(id => worksInGroup(id, group.id) && !answered.has(id));
   const ids = workers.length ? workers : group.members.filter(id => waitsInGroup(id, group));
   const key = `group:${group.id}`, waiting = !workers.length;
   if (!ids.length) { liveSince.delete(key); liveTurn.delete(group.id); return ''; }
@@ -2097,9 +2100,12 @@ function render(options = {}) {
   // a live line fading out, a card collapsing) is carried over to the new one.
   const same = !!cur && shownKey === cur.key;
   // A new message of a chat that shows its end: the older ones glide up to make room.
-  const glides = same && stick && !!options.smooth && !options.preserveOlder && !options.atTop && !unreadPill?.gliding && previousHeight - previousTop - feed.clientHeight < NEAR_BOTTOM;
+  const follows = same && stick && !options.preserveOlder && !options.atTop && !unreadPill?.gliding && previousHeight - previousTop - feed.clientHeight < NEAR_BOTTOM;
+  const glides = follows && !!options.smooth;
+  // The live line that comes or goes moves the chat as much as a message does.
+  const lineBefore = !!column.querySelector('.chat-live[data-live]');
   // How far the chat moves is read off its last message: the scroll alone would not say it when old messages go at the top.
-  const last = same && (glides || carried) ? [...column.querySelectorAll('[data-message-id]')].at(-1) : null;
+  const last = same && (follows || carried) ? [...column.querySelectorAll('[data-message-id]')].at(-1) : null;
   const lastTop = () => (last?.isConnected ? last : last && column.querySelector(`[data-message-id="${CSS.escape(last.dataset.messageId)}"]`))?.getBoundingClientRect().top;
   const was = lastTop();
   if (!same) lostSpot = null; // a card answered in the chat that was shown: its focus spot does not carry over
@@ -2114,7 +2120,7 @@ function render(options = {}) {
   // A card that was just answered, allowed, sent or saved shrinks to its short form smoothly, and its tick pops.
   const openCards = new Map();
   if (same) for (const el of column.querySelectorAll(CARDS)) { const state = stateOf(el); if (state !== 'done') openCards.set(el.dataset.messageId, { state, height: el.offsetHeight }); }
-  const leaving = same && loaded.has(cur.key) && !reducedMotion() ? [...column.querySelectorAll('.chat-live[data-live]')].map(el => ({ id: el.dataset.live, ghost: ghostOf(ghost(el, column)) })) : []; // the live line fades out instead of vanishing
+  const leaving = same && loaded.has(cur.key) && !reducedMotion() ? [...column.querySelectorAll('.chat-live[data-live]')].filter(el => !(el.dataset.bots?.split(' ') || [el.dataset.live]).some(id => answered.has(id))).map(el => ({ id: el.dataset.live, ghost: ghostOf(ghost(el, column)) })) : []; // not where the answer now stands // the live line fades out instead of vanishing
   liveSwap = leaving.length > 0;
   if (!same) closeMessageMenu(); // in the same chat the menu of a message stays through a redraw, see below
   unreadPill?.chat(cur?.key || '');
@@ -2198,13 +2204,14 @@ function render(options = {}) {
   place();
   placeMenu?.();
   // `carried`: a redraw while the column still glided (the live line, a second message) carries on from there.
-  const travelled = from => (glides && !messageMenu ? (from - (lastTop() ?? from)) : 0);
-  startGlide((same ? carried : 0) + travelled(was), glides);
+  const moves = glides || follows && (!!carried || lineBefore !== !!column.querySelector('.chat-live[data-live]'));
+  const travelled = from => (moves && !messageMenu ? (from - (lastTop() ?? from)) : 0);
+  startGlide((same ? carried : 0) + travelled(was), moves);
   requestAnimationFrame(() => {
     if (activeKey !== cur.key) return;
     const late = stopGlide(), before = lastTop();
     place(true); placeMenu?.();
-    startGlide(late + travelled(before), glides); // late layout (fonts, a card that measures itself) is part of the same way
+    startGlide(late + travelled(before), moves); // late layout (fonts, a card that measures itself) is part of the same way
   });
 }
 /** Cards and lines are drawn anew when they change, so a live region around the chat would read them again.
@@ -2325,6 +2332,9 @@ function upsert(message, type, animate = false) {
   if (!known && hasMore.get(key) && message.id < oldestId([...map.values()])) return;
   if (known && ['block', 'stack'].includes(message.card?.kind) && (map.get(message.id).card?.rev ?? 0) > (message.card.rev ?? 0)) return; // a late push of an older card version
   const arrival = animate && key === activeKey && !known && !isUser(message, type) && !isHidden(message);
+  // The answer replaces the live line of its Orbi as it is drawn, not only when the run has ended.
+  if (animate && message.msgKind === 'final' && !isUser(message, type) && (!known || map.get(message.id).msgKind === 'interim')) answered.add(type === 'group' ? message.sender : id);
+  else if (animate && !known && isUser(message, type)) (type === 'group' ? groupById(id)?.members || [] : [id]).forEach(member => answered.delete(member));
   map.set(message.id, message);
   if (animate && !known && key === activeKey) animated.set(`${key}:${message.id}`, Date.now());
   if (key === activeKey && loaded.has(key)) { render({ bottom: isUser(message, type) || (arrival && following === key), smooth: animate && !known }); if (arrival) unreadPill?.arrived(key, message.id, message.role === 'reply' ? message.handoff?.id ?? null : null); }
@@ -3493,6 +3503,8 @@ function apply(value) {
   else if (value.type === 'cart') setCart(keyOf('bot', value.botId), value.cart);
   else if (value.type === 'status') {
     const state = live.get(value.botId) || {}, whatWorking = !!(state.working ?? botById(value.botId)?.working);
+    // Still working after the answer: only a new step or a new turn brings the line back, a plain "Denkt nach" does not.
+    if (!value.working || value.turn && value.turn !== state.turn || value.status && value.status !== THINKING) answered.delete(value.botId);
     live.set(value.botId, { ...state, working: value.working, status: value.status, groupId: value.groupId ?? null, turn: value.turn ?? (value.working ? state.turn : null) });
     if (current()?.type === 'bot' && current()?.chat.id === value.botId || current()?.type === 'group' && current()?.chat.members.includes(value.botId)) {
       if (!(value.working && state.working && updateLive(value.botId, serverText(value.status) || t('Denkt nach', 'Thinking')))) scheduleRender();
@@ -3515,7 +3527,7 @@ function loadCart(cur) {
 /** The live stream was down or lagged: working lines, cards and messages may be stale, so reload the open chat. */
 async function resyncChat() {
   const sequence = ++resyncSequence;
-  live.clear(); cartAsked.clear();
+  live.clear(); answered.clear(); cartAsked.clear();
   const cur = current(), keep = cur && activeKey === cur.key ? cur.key : null;
   for (const key of [...loaded]) if (key !== keep) { loaded.delete(key); messages.delete(key); }
   // The open chat keeps its "load older" state until the fresh list replaces it: a failed read must not hide older messages.

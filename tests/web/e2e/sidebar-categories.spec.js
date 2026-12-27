@@ -267,3 +267,21 @@ test('an Orbi is glad after an answer, not after an error or a stop', async ({ p
   expect(await joys()).toEqual([bots.Taro]);
   await expect(figure).toHaveAttribute('data-state', 'normal', { timeout: 4000 });
 });
+
+test('the saved answer of the server cuts off no heading that opens or closes', async ({ page }) => {
+  await start(page, [{ id: 'work', name: 'Arbeit', collapsed: true, botIds: [bots.Fina, bots.Taro] }, { id: 'school', name: 'Schule', botIds: [] }]);
+  // The real save, only late enough to come back in the middle of the movement.
+  await page.route('**/api/settings', async route => { if (route.request().method() !== 'GET') await new Promise(done => setTimeout(done, 100)); await route.continue(); });
+  await page.evaluate(() => {
+    window.__cut = [];
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...args) { const animation = animate.apply(this, args); animation.oncancel = () => window.__cut.push(this.dataset.flip || this.className); return animation; };
+  });
+  for (let i = 0; i < 2; i += 1) {
+    const saved = page.waitForResponse(response => response.url().endsWith('/api/settings') && response.request().method() !== 'GET');
+    await header(page, 'Arbeit').click();
+    await saved;
+    await page.waitForTimeout(500);
+  }
+  expect(await page.evaluate(() => window.__cut)).toEqual([]);
+});

@@ -512,8 +512,12 @@ function render() {
   const landing = flight;
   flight = null;
   if (landing) before.set(landing.id, landing.rect);
+  // flyTo stops whatever still moves, so only for a list that really changed: the saved answer of the server would otherwise
+  // cut off a heading that opens or a row on its way home.
+  const order = [...side.querySelectorAll('[data-flip]')].map(el => el.dataset.flip).join();
   if (noFlip) noFlip = false;
-  else flyTo(side, before, false, { skip: new Set(arriving), spring: landing?.id });
+  else if (landing || order !== flownOrder) flyTo(side, before, false, { skip: new Set(arriving), spring: landing?.id });
+  flownOrder = order;
   // What was thrown stays a solid card until it has landed: it crosses other rows.
   const thrown = landing && side.querySelector(`[data-flip="${CSS.escape(landing.id)}"]`);
   const flying = thrown?.getAnimations();
@@ -537,6 +541,7 @@ function still(copy) {
   return copy;
 }
 
+let flownOrder = ''; // the data-flip keys of the last paint, in order
 let frame = 0, noFlip = false; // noFlip: the sidebar toggle glides as a whole (layoutGlide in ui.js), so the list must not FLIP on top of it
 const schedule = () => { paintTitle(); if (!frame && !drag) frame = requestAnimationFrame(() => { frame = 0; render(); }); };
 
