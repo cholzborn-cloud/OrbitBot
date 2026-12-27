@@ -291,7 +291,7 @@ test('an unknown version shows the text and a quiet note @step7', async ({ page 
     const { blockHtml } = await import('/assets/core/blocks.js');
     return blockHtml({ id: 9, card: { kind: 'block', v: 2, type: 'products' } });
   });
-  expect(html).toContain('Karte nicht darstellbar');
+  expect(html).toContain('Diese Karte lässt sich nicht anzeigen');
   expect(html).not.toMatch(/\sstyle=|\son\w+=/);
 });
 

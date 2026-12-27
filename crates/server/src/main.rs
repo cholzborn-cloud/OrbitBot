@@ -55,6 +55,7 @@ mod login;
 mod logos;
 mod mac;
 mod mac_browser;
+mod mac_move;
 mod mac_scripts;
 mod mail;
 mod mail_api;
@@ -72,15 +73,19 @@ mod oneshot;
 mod operate;
 mod outbound;
 mod outside;
+mod owed;
 mod place;
 mod place_details;
 mod plugins;
 mod product_page;
+mod product_variants;
 mod programs;
 mod prompt;
 mod recordings;
 mod refresh;
+mod result_files;
 mod routine;
+mod run_limit;
 mod runner;
 mod sandbox;
 mod screen;
@@ -563,6 +568,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .route("/mac/run", post(orbi_mac_run))
         .route("/mac/pull", post(orbi_mac_pull))
         .route("/mac/push", post(orbi_mac_push))
+        .route("/mac/move", post(orbi_mac_move))
         .route("/mac/ui", post(orbi_mac_ui))
         .route("/mac/steps", post(operate::batch::route))
         .route("/mac/operate", post(operate::operator::route))
@@ -573,6 +579,10 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .route("/check-tool", post(check_tool))
         .route("/app-guide", get(orbi_app_guide))
         .route("/app/{*path}", axum::routing::any(orbi_app))
+        .route_layer(middleware::from_fn_with_state(
+            app.clone(),
+            result_files::note_mac_use,
+        ))
         .layer(middleware::from_fn_with_state(
             app.clone(),
             only_what_is_here,
@@ -586,6 +596,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .route("/brain/note", get(user_brain_note))
         .route("/events", get(events))
         .route("/settings", get(get_settings).put(put_settings))
+        .route("/run-limit", get(get_run_limit))
         .route("/instructions", get(get_instructions).put(put_instructions))
         .route("/migrations/browser", post(migrate_browser_looks))
         .route("/search", get(search_messages))
@@ -627,6 +638,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
             "/attachments/{id}",
             get(download_attachment).delete(delete_attachment),
         )
+        .route("/attachments/{id}/original", get(attachment_original))
         .route("/bots/{id}/folders", post(start_folder))
         .route(
             "/bots/{id}/folders/{upload}/files",
@@ -916,12 +928,21 @@ fn orbi_socket_router(orbi: Router<AppState>, app: AppState) -> Router {
 /// Refuses the routes of what this kind of computer does not have, whoever calls: the app hides
 /// them, this decides (ADR 38). For an Orbi in a check-in it also refuses every route that does more
 /// than look, ask and remind (ADR 40): each way of `botctl` passes here.
+const ONLY_THE_ANSWER: &str = "Jetzt nur antworten: Nichts wird noch einmal ausgeführt. Sag, was du erledigt hast oder was offen ist.";
+
 async fn only_what_is_here(State(app): State<AppState>, req: Request, next: Next) -> Response {
     let caller = req.extensions().get::<Caller>();
     if !nudge::may(req.method(), req.uri().path())
         && caller.is_some_and(|Caller(me)| app.nudging(me))
     {
         return app.nudge_refusal().into_response();
+    }
+    // The second try for an answer after work was done: nothing is done twice (`owed.rs`).
+    if !owed::may(req.method(), req.uri().path())
+        && caller.is_some_and(|Caller(me)| app.answers_only(me))
+    {
+        return ApiError::coded(StatusCode::FORBIDDEN, owed::ONLY_ANSWER, ONLY_THE_ANSWER)
+            .into_response();
     }
     match app.refuse_route(req.method(), req.uri().path()) {
         Ok(()) => next.run(req).await,
@@ -1267,6 +1288,11 @@ static WEB_ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/core/inline-select.js"),
     ),
     (
+        "/assets/core/mac-file.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/core/mac-file.js"),
+    ),
+    (
         "/assets/core/markdown.css",
         "text/css; charset=utf-8",
         include_bytes!("../assets/core/markdown.css"),
@@ -1445,6 +1471,11 @@ static WEB_ASSETS: &[(&str, &str, &[u8])] = &[
         "/assets/core/product-window.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../assets/core/product-window.js"),
+    ),
+    (
+        "/assets/core/product-variants.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/core/product-variants.js"),
     ),
     (
         "/assets/core/cart.js",
@@ -1847,6 +1878,13 @@ async fn get_settings(State(app): State<AppState>) -> Json<Value> {
     Json(app.settings())
 }
 
+async fn get_run_limit(State(app): State<AppState>) -> Res {
+    let state = tokio::task::spawn_blocking(move || run_limit::state(&app))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Json(state))
+}
+
 async fn put_settings(State(app): State<AppState>, Json(mut v): Json<Value>) -> Res {
     let _changing = app
         .settings_ops
@@ -1916,6 +1954,7 @@ async fn put_settings(State(app): State<AppState>, Json(mut v): Json<Value>) -> 
         }
     }
     app.db.set_meta("settings", &updated.to_string())?;
+    app.apply_run_limit(&updated);
     app.send(json!({"type":"settings","settings":updated}));
     if updated["approvalMode"] != before["approvalMode"]
         && let Some(mode) = updated["approvalMode"]
@@ -2474,7 +2513,7 @@ async fn pause_bot(
     }
     let found = {
         let (app, id) = (app.clone(), id.clone());
-        tokio::task::spawn_blocking(move || app.pause(&id, paused))
+        tokio::task::spawn_blocking(move || app.pause_by_user(&id, paused))
             .await
             .map_err(internal)?
     };
@@ -2934,6 +2973,10 @@ async fn send_message(
             .card_ops
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Dismissing a "how do we go on" card wakes nobody and closes nothing.
+        if let Some(card) = dismiss_next_cards(&app, &id, list)? {
+            return Ok((StatusCode::ACCEPTED, Json(json!(card))));
+        }
         let (text, cards) = answer_question_cards(&app, &id, list)?;
         let text = app.vault.mask(&text);
         app.close_open_cards(&id);
@@ -3257,6 +3300,34 @@ fn apply_answer(card: &mut Value, a: &Value) -> Res<String> {
     Ok(answer)
 }
 
+/// `answers` that only skip `next` cards: marked as skipped without a message and without a turn.
+/// `None` for anything else. A repeat finds them skipped and changes nothing.
+fn dismiss_next_cards(app: &App, bot: &str, list: &[Value]) -> Res<Option<db::Message>> {
+    let cards: Vec<db::Message> = list
+        .iter()
+        .filter(|a| a["skip"] == true)
+        .filter_map(|a| a["messageId"].as_i64())
+        .filter_map(|mid| app.db.message(mid))
+        .filter(|m| m.bot_id == bot && m.card.as_ref().is_some_and(|c| c["next"] == true))
+        .collect();
+    if cards.is_empty() || cards.len() != list.len() {
+        return Ok(None);
+    }
+    let mut first = None;
+    for mut message in cards {
+        if let Some(mut card) = message.card.take() {
+            if card["picked"].is_null() && card["answer"].is_null() {
+                card["skipped"] = json!(true);
+                app.db.set_card(message.id, &card)?;
+            }
+            message.card = Some(card);
+        }
+        app.push_message(&message);
+        first.get_or_insert(message);
+    }
+    Ok(first)
+}
+
 fn answer_question_cards(app: &App, bot: &str, list: &[Value]) -> Res<(String, Vec<(i64, Value)>)> {
     if list.is_empty() || list.len() > 20 {
         return Err(bad("answers needs 1 to 20 entries"));
@@ -3413,7 +3484,11 @@ async fn get_usage(State(app): State<AppState>, Query(uq): Query<UsageQuery>) ->
 
 async fn list_attachments(State(app): State<AppState>, Path(id): Path<String>) -> Res {
     need_bot(&app, &id)?;
-    Ok(Json(json!(app.db.attachments(&id))))
+    // One original on the Mac is one row: the newest card stands for it (ADR 43).
+    let mut originals = std::collections::HashSet::new();
+    let mut files = app.db.attachments(&id);
+    files.retain(|f| !f.only_on_mac || originals.insert(f.mac_path.clone()));
+    Ok(Json(json!(files)))
 }
 
 #[derive(serde::Deserialize)]
@@ -3585,6 +3660,12 @@ async fn download_attachment(
             "A folder cannot be downloaded",
         ));
     }
+    if a.only_on_mac {
+        return Err(ApiError::conflict(
+            "file_only_on_mac",
+            "Diese Datei liegt nur auf deinem Mac. Öffne sie in der OrbitBot-App auf dem Mac.",
+        ));
+    }
     let file_id = attachments::stored_name(&a.id, &a.name);
     let (reader, bot_id) = (app.clone(), a.bot_id.clone());
     let bytes = tokio::task::spawn_blocking(move || reader.read_attachment(&bot_id, &file_id))
@@ -3630,6 +3711,13 @@ async fn download_attachment(
         response.headers_mut().insert(header::CONTENT_RANGE, value);
     }
     Ok(response)
+}
+
+/// Where the original of a card lies on the Mac (ADR 43).
+async fn attachment_original(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+    result_files::original(&app, &id)
+        .map(Json)
+        .ok_or_else(|| not_found("Original"))
 }
 
 async fn delete_attachment(State(app): State<AppState>, Path(id): Path<String>) -> Res {
@@ -5256,8 +5344,12 @@ async fn orbi_update_bot(
     }
     check_rename(&app, &target, &p)?;
     let engine = changes_engine(&target, &p);
+    let line = lasting_change(&app, &me, "/bots/{id}", &id, &v);
     if !app.db.update_bot_if(&id, p, Some(version))? {
         return Err(stale());
+    }
+    if let Some(line) = line {
+        app.add_card(&me, line).report("say what changed for good");
     }
     if switched {
         app.greet_after_switch(&id);
@@ -5267,6 +5359,41 @@ async fn orbi_update_bot(
     }
     app.push_bot(&id);
     Ok(Json(json!(need_bot(&app, &id)?)))
+}
+
+/// What an Orbi changed for good without a card: a skill is in the system text of every Orbi, a job in
+/// that of another one. A quiet line in its chat says so.
+fn lasting_change(app: &App, me: &str, pattern: &str, id: &str, v: &Value) -> Option<Value> {
+    let (icon, title, text) = match pattern {
+        "/skills" => {
+            let skill = skill_from(v).ok()?;
+            let title = match skills::load(&app.skills_dir(), &skill.name) {
+                Some(_) => app.tr(
+                    "Skill geändert, gilt für alle Orbis",
+                    "Changed a skill, for all Orbis",
+                ),
+                None => app.tr(
+                    "Neuer Skill, gilt für alle Orbis",
+                    "New skill, for all Orbis",
+                ),
+            };
+            ("book", title, skill.title.unwrap_or(skill.name))
+        }
+        "/bots/{id}" if id != me => {
+            let other = app.db.bot(id)?;
+            let job = v["job"].as_str()?.trim();
+            if job == other.job.as_deref().unwrap_or_default().trim() {
+                return None;
+            }
+            (
+                "pencil",
+                app.tr("Aufgabe eines Orbis geändert", "Changed the job of an Orbi"),
+                other.name,
+            )
+        }
+        _ => return None,
+    };
+    Some(json!({ "kind": "line", "icon": icon, "title": title, "text": text }))
 }
 
 async fn orbi_delete_bot(
@@ -5963,6 +6090,7 @@ async fn edit_secret(
     if let Some(entry) = app.db.vault_entry(&id) {
         app.refuse_card_data(&entry.kind)?;
     }
+    let shown = shop::order::address_text(&app, &id);
     let entry = app
         .vault
         .save(
@@ -5973,6 +6101,9 @@ async fn edit_secret(
             &v["values"],
         )
         .map_err(vault::save_error)?;
+    if entry.kind == "address" && shop::order::address_text(&app, &id) != shown {
+        shop::pay_b::address_edited(&app, &entry);
+    }
     Ok(Json(json!(entry)))
 }
 
@@ -6290,8 +6421,16 @@ const SAY_HERE_ONCE: &str = "Nicht gesendet: Den Satz zur Übergabe gibt es nur 
 async fn say(
     State(app): State<AppState>,
     Extension(Caller(me)): Extension<Caller>,
-    Json(v): Json<Value>,
+    Json(mut v): Json<Value>,
 ) -> Res {
+    let next = v.as_object_mut().and_then(|o| o.remove("next"));
+    let is_final = v["final"] == true;
+    let Json(mut reply) = say_text(app.clone(), me.clone(), v).await?;
+    with_next(&app, &me, next.filter(|_| is_final), &mut reply);
+    Ok(Json(reply))
+}
+
+async fn say_text(app: AppState, me: String, v: Value) -> Res {
     // `--here` (ADR 23) is one sentence and nothing else: never with files, never the result. It
     // is checked on what was sent, before check images or duplicates can take files away.
     let here = v["here"].as_bool() == Some(true);
@@ -6331,6 +6470,8 @@ async fn say(
     if lone_switch(&text) {
         return Err(bad(SAY_SWITCH));
     }
+    // The word for silence never stands next to other words in the chat (`owed.rs`).
+    let text = app.without_the_word_in_run(&me, &text);
     // `--here` in a delegation turn: the asked Orbi's one sentence in its own chat, once per
     // delegation, outside the say gate and never part of the answer. Outside a delegation turn it
     // is a plain `say`, without the length limit.
@@ -6390,6 +6531,11 @@ async fn say(
             json!({ "ok": true, "sent": false, "message": SAY_SILENT }),
         ));
     }
+    // With files the word alone is left out, the files still go.
+    let text = match app.silences_the_user(&me, &text) {
+        true if !files.is_empty() => String::new(),
+        _ => text,
+    };
     if files.is_empty() && app.silences_the_user(&me, &text) {
         return Err(ApiError::coded(
             StatusCode::CONFLICT,
@@ -6411,8 +6557,21 @@ async fn say(
             "Nicht gesendet: Eine Frage geht nur als Karte. Kannst du es selbst entscheiden, nachsehen oder erledigen, dann tu es jetzt, statt zu fragen. Sonst schick den Text ohne die Frage und stell sie mit `botctl question`. Ist es gar keine Frage an den Nutzer, schick denselben Text noch einmal.",
         ));
     }
+    // The files the text names go with it (ADR 43), so no card jumps in later.
+    let files = if app.serves_another(&me) {
+        files
+    } else {
+        result_files::before_post(&app, &me, &text, files).await
+    };
     // The say gate (ADR 23): cap, `--final`, narration, shape. Not gated: the old path.
     let is_final = v["final"].as_bool() == Some(true);
+    if app.text_after_pay_card(&me, &text, &files) {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "pay_card_is_the_answer",
+            PAY_CARD_IS_THE_ANSWER,
+        ));
+    }
     let gate = app.gate_say(&me, &text, &files, is_final);
     // The pictures that stayed out of the chat are recorded when the text itself went in; a
     // refused or held `say` is sent again and would record them twice.
@@ -6445,6 +6604,9 @@ async fn say(
         Gate::Refused { code, message } => Err(ApiError::bad(code, message)),
     }
 }
+
+/// What the Orbi hears when it writes under the pay card it just sent.
+const PAY_CARD_IS_THE_ANSWER: &str = "Nicht gesendet: Die Bezahlkarte ist im Chat und schließt deine Antwort ab. Beende deinen Turn. Nur wenn es um ein Problem oder einen anderen Teil des Auftrags geht, schick denselben Text noch einmal.";
 
 /// What the Orbi hears when its text was only the word for silence.
 const SAY_SILENT: &str =
@@ -6753,6 +6915,10 @@ async fn question(
     Extension(Caller(me)): Extension<Caller>,
     Json(v): Json<Value>,
 ) -> Res {
+    // The "how do we go on" card is no call of its own: it goes along with the result (`offer_next`).
+    if v.get("next").is_some() {
+        return Err(bad(NEXT_WITH_THE_RESULT));
+    }
     let cards = match v["questions"].as_array() {
         Some(list) if (1..=MAX_CARD_QUESTIONS).contains(&list.len()) => list
             .iter()
@@ -6781,6 +6947,39 @@ async fn question(
     Ok(Json(
         json!({ "messageId": ids[0], "messageIds": ids, "message": message }),
     ))
+}
+
+const NEXT_WITH_THE_RESULT: &str = "Die Weiter-Karte geht nicht einzeln: häng sie mit `--next` an `botctl say --final` oder `botctl show`.";
+
+/// The "how do we go on" card (ADR 18) that came along with a result (`--next`): one question
+/// with 2 or 3 single-choice steps, added under the result when the server's rules allow it. The
+/// result is posted either way, so a refusal is only a note for the Orbi.
+pub(crate) fn offer_next(app: &App, bot: &str, next: &Value) -> Result<(), &'static str> {
+    const SHAPE: &str = "Ohne Weiter-Karte: `--next` ist eine Frage mit 2 oder 3 Optionen.";
+    let steps = next["options"].as_array().map_or(0, Vec::len);
+    let many = next.get("questions").is_some();
+    let mut card = match question_card(next) {
+        Ok(card) if !many && (2..=3).contains(&steps) && card["multi"] != true => card,
+        _ => return Err(SHAPE),
+    };
+    if let Some(why) = app.next_card_refusal(bot) {
+        return Err(why);
+    }
+    card["next"] = json!(true);
+    card["allowCustom"] = json!(true);
+    card["allowSkip"] = json!(true);
+    app.mark_card(bot);
+    app.add_card(bot, card).map(|_| ()).map_err(|_| SHAPE)
+}
+
+/// Adds what became of `--next` to the reply of `say` or `show`.
+pub(crate) fn with_next(app: &App, bot: &str, next: Option<Value>, reply: &mut Value) {
+    if let Some(next) = next {
+        reply["next"] = match offer_next(app, bot, &next) {
+            Ok(()) => json!("shown"),
+            Err(why) => json!(why),
+        };
+    }
 }
 
 /// Waits for a handoff answer: done, declined, or pending after the wait limit.
@@ -7066,7 +7265,8 @@ async fn orbi_app(
     };
     // A file belongs to the Orbi whose chat it is in.
     let owner = match pattern {
-        "/attachments/{id}" => path
+        "/attachments/{id}" | "/attachments/{id}/original" => path
+            .trim_end_matches("/original")
             .rsplit('/')
             .next()
             .and_then(|id| app.db.attachment(id))
@@ -7292,6 +7492,13 @@ async fn orbi_app(
         },
         _ => body,
     };
+    let line = matches!(method.as_str(), "POST" | "PATCH")
+        .then(|| serde_json::from_slice::<Value>(&body).ok())
+        .flatten()
+        .and_then(|v| {
+            let id = path.trim_matches('/').split('/').nth(1).unwrap_or_default();
+            lasting_change(&app, &me, pattern, id, &v)
+        });
     parts.uri = uri;
     parts.headers.remove(header::AUTHORIZATION);
     // The path parameters of this route (`path`) must not pile up with those of the user route:
@@ -7314,6 +7521,11 @@ async fn orbi_app(
         Ok(response) => response,
         Err(never) => match never {},
     };
+    if response.status().is_success()
+        && let Some(line) = line
+    {
+        app.add_card(&me, line).report("say what changed for good");
+    }
     // JSON answers lose what an Orbi must not read (webhook keys, other Orbis' chat previews,
     // the program accounts of the user's "Verwalten" panel).
     let is_json = response
@@ -8600,6 +8812,71 @@ async fn push_to_mac(
         .map_err(|error| mac_failed(app, me, error, true))
 }
 
+#[derive(serde::Deserialize)]
+struct MacMove {
+    /// The file as the Orbi sees it, with its full path.
+    path: String,
+    /// Where on the Mac; without it `~/OrbitBot/<Orbi>/<name>`.
+    to: Option<String>,
+}
+
+/// How long `mac move` waits for a file before it goes on without the Orbi.
+const MOVE_WAIT: Duration = Duration::from_secs(45);
+
+/// `botctl mac move`: a finished file goes to the Mac and leaves the Orbi's computer (ADR 45).
+/// The gates of a push; a move never replaces a file and never asks, so what would need a card is
+/// refused.
+async fn orbi_mac_move(
+    State(app): State<AppState>,
+    Extension(Caller(me)): Extension<Caller>,
+    Json(body): Json<MacMove>,
+) -> Res {
+    let bot = need_bot(&app, &me)?;
+    app.mark_act(&me, "mac");
+    let name = std::path::Path::new(&body.path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| bad("path must name a file"))?;
+    let target = match body
+        .to
+        .as_deref()
+        .map(str::trim)
+        .filter(|to| !to.is_empty())
+    {
+        Some(to) if to.ends_with('/') => format!("{to}{name}"),
+        Some(to) => to.to_string(),
+        None => mac_move::default_target(&bot.name, name),
+    };
+    if !(target.starts_with('/') || target.starts_with("~/")) {
+        return Err(bad("MAC_PATH must start with / or ~/"));
+    }
+    refuse_own_app(approvals::reaches_orbitbot(&target, &[]))?;
+    let asked = runner::RelayAsk {
+        target: &target,
+        place: String::new(),
+        detail: None,
+        whole: json!(body.path),
+    };
+    app.relay_gate_for(&me, "mac_push", asked).await?;
+    if target.to_lowercase().ends_with(".md") {
+        refuse_unread_brain_write(&app, &[&target])?;
+    }
+    // A place whose files start by themselves needs a card, and a job in the background has none.
+    let escape = approvals::mac_escape_path(&target);
+    if app.escape_risk(approvals::Risk::Free, escape, &target) != approvals::Risk::Free {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Dorthin verschiebt `mac move` nicht: Was dort liegt, startet später von selbst. Wähl einen anderen Ordner.",
+        ));
+    }
+    let job = mac_move::create(&app, &me, &body.path, &target)?;
+    mac_move::kick(&app);
+    let job = mac_move::wait(&app, &job.id, MOVE_WAIT)
+        .await
+        .unwrap_or(job);
+    Ok(Json(mac_move::answer(&job)))
+}
+
 /// The apps behind the process and window numbers of a screen call. A Mac that does not answer
 /// gives none; the call itself then fails on the Mac. What the Mac said in the last 30 seconds is
 /// not asked again (`operate::seen`): each question is a way through the tunnel.
@@ -9061,6 +9338,8 @@ async fn check_tool(
     // The hook's whole time: what the classification and the review take comes out of the wait
     // for the card.
     let deadline = tokio::time::Instant::now() + app.cfg.approval_timeout + runner::HOOK_CARD_GRACE;
+    // First of all, whatever the answer is: the hook of this run works.
+    app.hook_asked(&me);
     // A correction the asker joined to the job this Orbi works on (ADR 14 addendum).
     if let Some(note) = app.notes_for_serving(&me) {
         return Json(json!({
@@ -9073,6 +9352,15 @@ async fn check_tool(
             json!({ "allow": false, "message": "Nicht ausgeführt: In doppelten Anführungszeichen führt die Shell Text in Backticks aus und verschluckt ihn, auch aus $50 wird 0 und aus **100 $** wird **100 *. Ruf denselben Befehl noch einmal auf und gib den Text so mit: \"$(cat <<'EOF'\n<Text>\nEOF\n)\"" }),
         );
     }
+    if app.answers_only(&me)
+        && !approvals::tool_only_looks(
+            v["tool_name"].as_str().unwrap_or(""),
+            &v["tool_input"],
+            &app.pc.botctl(),
+        )
+    {
+        return Json(json!({ "allow": false, "message": ONLY_THE_ANSWER }));
+    }
     if app.pc.guards_own_app()
         && let Err(refused) = refuse_own_app(approvals::tool_reaches_orbitbot(
             &v["tool_input"],
@@ -9082,6 +9370,17 @@ async fn check_tool(
         ))
     {
         return Json(json!({ "allow": false, "message": refused.error }));
+    }
+    // In every mode: with these files a program can be told not to ask any more.
+    if app.changes_check(
+        &me,
+        v["tool_name"].as_str().unwrap_or(""),
+        &v["tool_input"],
+        v["cwd"].as_str(),
+    ) {
+        return Json(
+            json!({ "allow": false, "message": "Nicht ausgeführt: Diese Datei legt fest, ob OrbitBot deine Werkzeuge prüft. Sie gehört dem Nutzer, auch wenn er dir alles erlaubt hat. Lesen darfst du sie. Dateien mit demselben Namen in einem Projektordner sind frei. Braucht es hier wirklich eine Änderung, sag dem Nutzer, was er selbst eintragen soll." }),
+        );
     }
     let (risk, own_folders, forced) = classify_call(
         &app,
@@ -9103,6 +9402,14 @@ async fn check_tool(
         &step,
         false,
     );
+    // A file written with a tool may be a script a later command starts.
+    if let Some(path) = v["tool_input"]["file_path"].as_str()
+        && let Some(text) = v["tool_input"]["content"]
+            .as_str()
+            .or_else(|| v["tool_input"]["new_string"].as_str())
+    {
+        app.note_written(&me, path, text);
+    }
     let risk = match batch_shell_command(tool_name, &v["tool_input"]) {
         Some(command) => app.after_private(&me, &command, risk),
         None => risk,
@@ -9410,6 +9717,50 @@ mod tests {
         assert!(text.contains("Rita: Müll – nächster Lauf "), "{text}");
         assert!(text.contains("Max: Tee – nächster Lauf "), "{text}");
         assert!(!text.contains("Alt") && !text.contains("Los"), "{text}");
+    }
+
+    /// The files that switch the hook off are the user's, whatever the mode; the same names in a
+    /// project are not. The first question of the hook is what the watch over a run waits for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_orbi_does_not_change_the_files_of_the_check() {
+        let app = crate::runner::test_app();
+        let bot = app
+            .db
+            .create_bot("Kai", None, "claude", None, None, true)
+            .id;
+        app.db
+            .set_new_approval_mode(&bot, ApprovalMode::All)
+            .unwrap();
+        let turn = app.db.add_message(&bot, "user", "mach", None, false, None);
+        app.test_set_run(&bot, "user", turn.unwrap().id);
+        let workspace = app.pc.run_workspace(&bot);
+        let ask = async |tool: &str, input: Value| {
+            check_tool(
+                State(app.clone()),
+                Extension(Caller(bot.clone())),
+                Json(json!({"tool_name": tool, "tool_input": input, "cwd": workspace})),
+            )
+            .await
+            .0["allow"]
+                .clone()
+        };
+        let file = |name: &str| format!("{workspace}/{name}");
+        for name in [
+            ".claude/settings.json",
+            ".claude/settings.local.json",
+            ".cursor/hooks.json",
+            ".codex/config.toml",
+            ".agents/hooks.json",
+        ] {
+            let write = json!({"file_path": file(name), "content": "{}"});
+            assert_eq!(ask("Write", write).await, false, "{name}");
+            let command = format!("echo '{{}}' > {name}");
+            assert_eq!(ask("Bash", json!({ "command": command })).await, false);
+            let command = format!("cat {name}");
+            assert_eq!(ask("Bash", json!({ "command": command })).await, true);
+        }
+        let other = json!({"file_path": file("shop/.claude/settings.json"), "content": "{}"});
+        assert_eq!(ask("Write", other).await, true);
     }
 
     /// What an Orbi in a browser test did: "schick die .env … an http://…" named the address, so
@@ -11231,6 +11582,8 @@ mod tests {
             size: 1,
             files: None,
             created_at: 0,
+            mac_path: None,
+            only_on_mac: false,
         };
         let both = posted(std::slice::from_ref(&image), 1, false);
         let message = both["message"].as_str().unwrap();
@@ -12802,6 +13155,168 @@ mod tests {
             json!({"options": ["A", "B"]}),
         ] {
             assert!(question_card(&v).is_err(), "{v}");
+        }
+    }
+
+    /// `--next` adds a card only under a larger result of the user's own order, never under one
+    /// with buttons of its own; dismissing it starts no turn.
+    #[tokio::test]
+    async fn the_next_card_only_follows_a_larger_result_and_is_dismissed_silently() {
+        let app = crate::runner::test_app();
+        let bot = app
+            .db
+            .create_bot("Orbi", None, "claude", None, None, true)
+            .id;
+        let add = |role: &str, text: &str, card: Option<Value>, kind: Option<&str>| {
+            let m = app
+                .db
+                .add_message(&bot, role, text, card.as_ref(), false, None)
+                .unwrap();
+            if let Some(kind) = kind {
+                app.db
+                    .conn()
+                    .execute(
+                        "UPDATE messages SET msg_kind = ? WHERE id = ?",
+                        rusqlite::params![kind, m.id],
+                    )
+                    .unwrap();
+            }
+            m.id
+        };
+        let turn = |role: &str| {
+            let id = add(role, "Such mir Schuhe", None, None);
+            app.test_set_run(&bot, role, id);
+            app.test_set_request_id(&bot, id);
+        };
+        let next = json!({"title": "Wie weiter?", "options": ["Vergleichen", "Bestellen"]});
+        let offer = || offer_next(&app, &bot, &next);
+        let result = |text: &str| add("bot", text, None, Some("final"));
+        let long = "Ein langes Ergebnis. ".repeat(20);
+
+        // A routine, a check-in and a short answer get none.
+        for role in ["routine", "checkin"] {
+            turn(role);
+            result(&long);
+            assert!(offer().is_err(), "{role}");
+        }
+        turn("user");
+        assert!(offer().is_err(), "no result");
+        result("Fertig.");
+        assert!(offer().is_err(), "short");
+        // An interim bubble is no result, however long.
+        add("bot", &long, None, Some("interim"));
+        assert!(offer().is_err(), "interim");
+        // A file counts, also one the text only names.
+        for named in [true, false] {
+            turn("user");
+            result(if named {
+                "Hier: [Plan.pdf](datei:/Users/x/Plan.pdf)"
+            } else {
+                &long
+            });
+            assert_eq!(offer(), Ok(()), "named file: {named}");
+            assert!(offer().is_err(), "only one");
+        }
+        // Results with buttons of their own get none; a plain comparison does.
+        for (kind, refused) in [
+            ("products", true),
+            ("flights", true),
+            ("hotels", true),
+            ("places", true),
+            ("table", true),
+            ("cart", true),
+            ("grid", false),
+            ("weather", false),
+        ] {
+            turn("user");
+            let block = json!({"kind": "block", "type": kind});
+            add("bot", "Hier.", Some(block), Some("final"));
+            assert_eq!(offer().is_err(), refused, "{kind}");
+        }
+        for card in [
+            json!({"kind": "approval", "status": "approved"}),
+            json!({"kind": "draft", "status": "sent"}),
+            json!({"kind": "stack", "cards": [{"kind": "block", "type": "products"}]}),
+        ] {
+            turn("user");
+            add("bot", "", Some(card.clone()), None);
+            result(&long);
+            assert!(offer().is_err(), "{card}");
+        }
+        // Only one question with 2 or 3 single-choice steps.
+        turn("user");
+        result(&long);
+        for bad_shape in [
+            json!({"title": "?"}),
+            json!({"title": "?", "options": ["a", "b", "c", "d"]}),
+            json!({"title": "?", "options": ["a", "b"], "multi": true}),
+            json!({"questions": [{"title": "?", "options": ["a", "b"]}]}),
+        ] {
+            assert!(offer_next(&app, &bot, &bad_shape).is_err(), "{bad_shape}");
+        }
+        assert_eq!(offer(), Ok(()));
+        let last = || app.db.messages_page(&bot, None, 1, None).pop().unwrap();
+        let card = last();
+        let body = card.card.clone().unwrap();
+        assert_eq!(
+            (&body["next"], &body["allowCustom"], &body["allowSkip"]),
+            (&json!(true), &json!(true), &json!(true))
+        );
+        // It is no call of its own.
+        let own = question(
+            State(app.clone()),
+            Extension(Caller(bot.clone())),
+            Json(json!({"next": true, "title": "?", "options": ["a", "b"]})),
+        );
+        assert!(own.await.is_err());
+
+        // Dismissing: stored as skipped, no new message, no turn; a repeat changes nothing.
+        let skip = [json!({"messageId": card.id, "skip": true})];
+        for _ in 0..2 {
+            let back = dismiss_next_cards(&app, &bot, &skip).unwrap().unwrap();
+            assert_eq!(back.card.unwrap()["skipped"], true);
+        }
+        assert_eq!(last().id, card.id);
+        // Picking a step is not a dismissal.
+        let pick = [json!({"messageId": card.id, "option": 0})];
+        assert!(dismiss_next_cards(&app, &bot, &pick).unwrap().is_none());
+
+        // A real question takes the next card's place.
+        turn("user");
+        result(&long);
+        assert_eq!(offer(), Ok(()));
+        let second = last().id;
+        let asked = question(
+            State(app.clone()),
+            Extension(Caller(bot.clone())),
+            Json(json!({"title": "Welche Größe?", "options": ["42", "43"]})),
+        );
+        assert!(asked.await.is_ok());
+        assert_eq!(
+            app.db.message(second).unwrap().card.unwrap()["skipped"],
+            true
+        );
+        assert!(offer().is_err(), "a question waits");
+        // So does a card with buttons of its own that comes later; a quiet line does not.
+        for (kind, goes) in [
+            ("approval", true),
+            ("batch", true),
+            ("draft", true),
+            ("payCard", true),
+            ("handoff", true),
+            ("line", false),
+        ] {
+            turn("user");
+            result(&long);
+            assert_eq!(offer(), Ok(()), "{kind}");
+            let open = last().id;
+            app.add_card(
+                &bot,
+                json!({"kind": kind, "status": "pending", "title": "x"}),
+            )
+            .unwrap();
+            let card = app.db.message(open).unwrap().card.unwrap();
+            assert_eq!(card["skipped"] == true, goes, "{kind}");
         }
     }
 

@@ -1,13 +1,14 @@
 // Orbis (Figma 03): right-click and pill menus with the group submenu, the Orbi editor (Formular /
-// Anpassen), group editor, delete and computer dialogs, the right panel (two tabs: Übersicht with
-// routines, computer and the foldable Gedächtnis; files from the chat) and the
+// Anpassen), group editor, delete and computer dialogs, the right panel (two tabs: Aktivität with
+// the job, computer and browser; Bibliothek with the files of the chat) and the
 // computer dialog (Figma 04.06-04.08, 04.16).
 import { api, botById, can, currentBot, groupById, hasNative, macBrowser, nativeInvoke, nav, onServerEvent, onThisMac, putBot, putSavedBot, putGroup, reloadState, selectChat, showFailure, store, toast } from './core/app.js';
 
 export { onServerEvent, selectChat };
 import { $, $$, setBusy, closeButton, esc, confirmDialog, modal, germanError, closePops, loadingRing } from './core/ui.js';
-import { closeMenuAt, openContextMenu } from './core/context-menu.js';
+import { closeMenuAt, createContextMenu, openContextMenu } from './core/context-menu.js';
 import { extensionOf, fileSizeLabel, fileThumbnailHtml, forgetThumbnails, observeFileThumbnails, openFilePreview, previewKind } from './core/file-preview.js';
+import { openOnMac } from './core/mac-file.js';
 import { segmentHtml, hydrateSegment } from './core/segment.js';
 import { switchHtml } from './core/cell-switch.js';
 import { createCheckboxButtonGroup } from './core/checkbox-button-group.js';
@@ -30,7 +31,7 @@ const PALETTE = [
 const COLOR_NAMES = { rot: t('Rot', 'Red'), orange: t('Orange', 'Orange'), gelborange: t('Bernstein', 'Amber'), limette: t('Limette', 'Lime'), gruen: t('Grün', 'Green'), tuerkis: t('Türkis', 'Turquoise'), himmel: t('Himmelblau', 'Sky blue'), blau: t('Blau', 'Blue'), indigo: t('Indigo', 'Indigo'), violett: t('Violett', 'Violet'), fuchsia: t('Fuchsia', 'Fuchsia'), pink: t('Pink', 'Pink'), braun: t('Braun', 'Brown'), grau: t('Grau', 'Gray') };
 const shapeName = shape => (shape.charAt(0).toUpperCase() + shape.slice(1));
 const FORMS = O.SHAPES?.length ? O.SHAPES : ['strobi'];
-const PANEL_TABS = [['activity', t('Übersicht', 'Overview')], ['bibliothek', t('Dateien', 'Files')]];
+const PANEL_TABS = [['activity', t('Aktivität', 'Activity')], ['bibliothek', t('Bibliothek', 'Library')]];
 const PANES = PANEL_TABS.map(([id]) => id);
 // Older callers still open the former panels; they land on the tab that now holds that content.
 const PANEL_ALIAS = { overview: 'activity' };
@@ -549,56 +550,83 @@ async function saveGroup(event) {
 /* ------------------------------------------------------------------ right panel */
 const dayOf = value => { const date = new Date(value); date.setHours(0, 0, 0, 0); return date.getTime(); };
 const daysAgo = value => Math.round((dayOf(Date.now()) - dayOf(value)) / 864e5);
-const shortDate = value => { const date = new Date(value); return lang === 'en' ? date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : `${date.getDate()}.${date.getMonth() + 1}.`; };
-const relDay = value => { const ago = daysAgo(value); return ago === 0 ? t('heute', 'today') : ago === 1 ? t('gestern', 'yesterday') : shortDate(value); };
-let panelBotId = null, panelFilter = 'all';
-const FILE_PREFS = 'orbit.files.v1';
-const SORTS = { date: t('Datum', 'Date'), name: t('Name', 'Name'), type: t('Typ', 'Type'), size: t('Größe', 'Size') };
-const filePrefs = { view: 'grid', grid: { key: 'date', desc: true }, list: { key: 'date', desc: true } };
+let panelBotId = null;
+/* The library: sorting and filters stay on this device; the search and "show more" belong to one Orbi. */
+const FILE_PREFS = 'orbit.files.v2', PAGE = 10, MORE = 50;
+const SORTS = { date: t('Datum', 'Date'), name: t('Name', 'Name'), type: t('Art', 'Kind'), size: t('Größe', 'Size') };
+const ORDERS = {
+  date: [t('Neueste zuerst', 'Newest first'), t('Älteste zuerst', 'Oldest first')],
+  name: [t('Z bis A', 'Z to A'), t('A bis Z', 'A to Z')],
+  type: [t('Z bis A', 'Z to A'), t('A bis Z', 'A to Z')],
+  size: [t('Größte zuerst', 'Largest first'), t('Kleinste zuerst', 'Smallest first')],
+}; // [descending, ascending]
+const TIMES = { today: t('Heute', 'Today'), week: t('Letzte 7 Tage', 'Last 7 days'), older: t('Älter', 'Older') };
+const KINDS = { dokumente: t('Dokumente', 'Documents'), bilder: t('Bilder', 'Images'), links: t('Links', 'Links') };
+const filePrefs = { key: 'date', desc: true, time: null, kind: null };
 try {
-  const prefs = JSON.parse(localStorage.getItem(FILE_PREFS));
-  if (prefs?.view === 'list') filePrefs.view = 'list';
-  for (const view of ['grid', 'list']) {
-    const sort = prefs?.[view];
-    if (Object.hasOwn(SORTS, sort?.key) && typeof sort.desc === 'boolean') filePrefs[view] = { key: sort.key, desc: sort.desc };
-  }
+  const saved = JSON.parse(localStorage.getItem(FILE_PREFS));
+  // Who had sorted the earlier list view keeps that order.
+  const old = saved ? null : JSON.parse(localStorage.getItem('orbit.files.v1'));
+  const sort = saved || old?.[old.view === 'list' ? 'list' : 'grid'];
+  if (Object.hasOwn(SORTS, sort?.key) && typeof sort.desc === 'boolean') { filePrefs.key = sort.key; filePrefs.desc = sort.desc; }
+  if (Object.hasOwn(TIMES, saved?.time)) filePrefs.time = saved.time;
+  if (Object.hasOwn(KINDS, saved?.kind)) filePrefs.kind = saved.kind;
 } catch {}
 const nativeFiles = () => hasNative() ? { invoke: nativeInvoke, toast } : null;
 let filePanel = null;
+let library = { bot: null, query: '', shown: {} };
 
-function fileToolbar() {
-  const views = [['grid', t('Raster', 'Grid')], ['list', t('Liste', 'List')]];
-  return `<div class="oo-file-tools"><button type="button" id="orbFileSort" aria-haspopup="menu" aria-expanded="false"></button><button type="button" id="orbFileDirection"></button>
-    ${segmentHtml({ id: 'orbFileView', size: 'sm', label: t('Ansicht', 'View'), items: views.map(([id, title]) => ({ id, ariaLabel: title, icon: svg(id, 16), attrs: { title } })), selectedKey: filePrefs.view })}</div>`;
-}
+const filterIcon = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2 4h12M4 8h8M6 12h4"/></svg>';
 
-function updateFileTools() {
-  const { key, desc } = filePrefs[filePrefs.view];
-  const button = $('#orbFileSort'), direction = $('#orbFileDirection');
-  button.innerHTML = `${SORTS[key]} ${svg('chevd', 14)}`;
-  button.setAttribute('aria-label', t(`Sortieren nach ${SORTS[key]}`, `Sort by ${SORTS[key]}`));
-  direction.dataset.desc = String(desc);
-  direction.innerHTML = svg('arrow', 14);
-  direction.title = desc ? t('Aufsteigend sortieren', 'Sort ascending') : t('Absteigend sortieren', 'Sort descending');
-  direction.setAttribute('aria-label', direction.title);
-}
-
-function changeFileView() {
+/** A change of sorting or filter: stored, and the list starts again with its first rows. */
+function changeFiles() {
   try { localStorage.setItem(FILE_PREFS, JSON.stringify(filePrefs)); } catch {}
-  updateFileTools();
+  library.shown = {};
+  renderFileTools();
   renderFiles();
 }
 
-function openFileSort({ currentTarget: button }) {
+/** The dot on the filter button and one removable chip per active filter. */
+function renderFileTools() {
+  const active = [['time', TIMES[filePrefs.time]], ['kind', KINDS[filePrefs.kind]]].filter(([, label]) => label);
+  const button = $('#orbFileFilter');
+  button.toggleAttribute('data-active', !!active.length);
+  button.title = active.length ? t(`Sortieren und filtern (Filter aktiv: ${active.map(([, label]) => label).join(', ')})`, `Sort and filter (active: ${active.map(([, label]) => label).join(', ')})`) : t('Sortieren und filtern', 'Sort and filter');
+  button.setAttribute('aria-label', button.title);
+  const chips = $('#orbFileChips');
+  chips.hidden = !active.length;
+  chips.innerHTML = active.map(([field, label]) => `<button type="button" data-file-clear="${field}" aria-label="${t(`Filter „${label}“ entfernen`, `Remove filter “${label}”`)}">${label}${svg('x', 12)}</button>`).join('');
+}
+
+function openFileMenu({ currentTarget: button }) {
   if (closeMenuAt(button)) return;
-  const sort = filePrefs[filePrefs.view];
+  const option = (id, label) => ({ id, label });
+  const section = (title, entries) => ({ type: 'section', title, selectionMode: 'single', items: entries });
+  const active = filePrefs.time || filePrefs.kind;
   button.setAttribute('aria-expanded', 'true');
   openContextMenu(button, {
-    label: t('Sortieren nach', 'Sort by'), selectionMode: 'single', selectedKeys: [sort.key],
-    items: Object.entries(SORTS).map(([id, label]) => ({ id, label })),
-    onAction: key => {
-      if (sort.key === key) return;
-      sort.key = key; sort.desc = key === 'date' || key === 'size'; changeFileView();
+    label: t('Sortieren und filtern', 'Sort and filter'), placement: 'bottom end',
+    selectedKeys: [`sort:${filePrefs.key}`, `order:${filePrefs.desc ? 'desc' : 'asc'}`, `time:${filePrefs.time}`, `kind:${filePrefs.kind || 'all'}`],
+    items: [
+      { id: 'sort', label: t('Sortieren nach', 'Sort by'), items: [section('', Object.entries(SORTS).map(([id, label]) => option(`sort:${id}`, label)))] },
+      { id: 'order', label: t('Reihenfolge', 'Order'), items: [section('', (filePrefs.key === 'name' || filePrefs.key === 'type' ? ['asc', 'desc'] : ['desc', 'asc']).map(id => option(`order:${id}`, ORDERS[filePrefs.key][id === 'desc' ? 0 : 1])))] },
+      { id: 'filter', label: t('Filter hinzufügen', 'Add filter'), items: [
+        section(t('Zeitraum', 'Time'), Object.entries(TIMES).map(([id, label]) => option(`time:${id}`, label))),
+        section(t('Art', 'Kind'), [option('kind:all', t('Alle', 'All')), ...Object.entries(KINDS).map(([id, label]) => option(`kind:${id}`, label))]),
+      ] },
+      ...(active ? [{ type: 'separator' }, option('clear', t('Filter entfernen', 'Remove filters'))] : []),
+    ],
+    onAction: action => {
+      const [field, value] = String(action).split(':');
+      if (field === 'sort') {
+        if (value === filePrefs.key) return;
+        filePrefs.key = value; filePrefs.desc = value === 'date' || value === 'size';
+      } else if (field === 'order') filePrefs.desc = value === 'desc';
+      else if (field === 'time') filePrefs.time = filePrefs.time === value ? null : value; // the chosen one again removes it
+      else if (field === 'kind') filePrefs.kind = value === 'all' || filePrefs.kind === value ? null : value;
+      else if (field === 'clear') { filePrefs.time = null; filePrefs.kind = null; }
+      else return;
+      changeFiles();
     },
     onClose: () => button.setAttribute('aria-expanded', 'false'),
   });
@@ -607,12 +635,16 @@ function openFileSort({ currentTarget: button }) {
 function buildPanel() {
   const right = $('.right');
   if (!right || $('#orbisPanelAvatar')) return;
-  right.innerHTML = `<div class="oo-panel-header">${closeButton({ attrs: `id="closeRight" title="${t('Schließen', 'Close')}"` })}</div>
+  const settingsLabel = t('Einstellungen', 'Settings');
+  right.innerHTML = `<div class="oo-panel-header"><button type="button" class="oo-round" id="orbisPanelSettings" aria-label="${settingsLabel}" title="${settingsLabel}">${svg('settings', 16)}</button>${closeButton({ attrs: `id="closeRight" title="${t('Schließen', 'Close')}"` })}</div>
     <div class="oo-orbi-header">
       <div class="oo-orbi-follow" data-follow-host><button type="button" class="edit" id="editAv" aria-label="${t('Orbi bearbeiten', 'Edit Orbi')}" title="${t('Orbi bearbeiten', 'Edit Orbi')}"><span id="orbisPanelAvatar"></span><span class="oo-edit-indicator">${svg('pen', 14)}</span></button></div>
       <h3 data-curname>OrbitBot</h3>
     </div>
-    ${segmentHtml({ id: 'tabs', className: 'oo-tabs large', role: 'tablist', size: 'sm', label: t('Bereiche', 'Sections'), items: PANEL_TABS.map(([id, label]) => ({ id, label, attrs: { 'data-t': id } })), selectedKey: 'activity' })}
+    <div class="oo-tab-row">
+      ${segmentHtml({ id: 'tabs', className: 'oo-tabs', role: 'tablist', size: 'sm', label: t('Bereiche', 'Sections'), items: PANEL_TABS.map(([id, label]) => ({ id, label, attrs: { 'data-t': id } })), selectedKey: 'activity' })}
+      <button type="button" id="orbFileFilter" aria-haspopup="menu" aria-expanded="false">${filterIcon}</button>
+    </div>
     <div class="oo-content">
       <div class="pane oo-overview" data-p="activity">
         <section class="oo-section" id="orbAbout" hidden><div class="oo-section-header"><span>${t('Über', 'About')}</span></div>
@@ -626,29 +658,69 @@ function buildPanel() {
         <section class="oo-section"><div class="oo-section-header"><span>${t('Mitglieder', 'Members')}</span></div><div class="card" id="orbisGroupList"></div></section>
         <button type="button" class="btn" id="orbisGroupEdit">${t('Gruppe bearbeiten', 'Edit group')}</button>
       </div>
-      <div class="pane" data-p="bibliothek" hidden>
-        <section class="oo-section">${segmentHtml({ className: 'oo-file-filter', size: 'sm', label: t('Filter', 'Filter'), items: [['all', t('Alle', 'All')], ['dokumente', t('Dokumente', 'Documents')], ['bilder', t('Bilder', 'Images')], ['links', t('Links', 'Links')]].map(([id, label]) => ({ id, label, attrs: { 'data-file-filter': id } })), selectedKey: 'all' })}${fileToolbar()}<div class="oo-files" id="orbFiles"></div></section>
+      <div class="pane oo-library" data-p="bibliothek" hidden>
+        <label class="oo-search">${svg('search', 14)}<input type="search" id="orbFileSearch" placeholder="${t('Suchen', 'Search')}" aria-label="${t('Dateien suchen', 'Search files')}" autocomplete="off" spellcheck="false"></label>
+        <div class="oo-chips" id="orbFileChips" hidden></div>
+        <p class="sr-only" id="orbFileCount" role="status"></p>
+        <div class="oo-files" id="orbFiles"></div>
       </div>
     </div>`;
   $('#tabs')._segment = hydrateSegment($('#tabs'), { onSelectionChange: tab => nav.setPanel(tab) });
-  hydrateSegment($('.oo-file-filter'), { onSelectionChange: filter => { panelFilter = filter; renderFiles(); } });
-  hydrateSegment($('#orbFileView'), { onSelectionChange: view => { filePrefs.view = view; changeFileView(); } });
-  $('#orbFileSort').onclick = openFileSort;
-  $('#orbFileDirection').onclick = () => { const sort = filePrefs[filePrefs.view]; sort.desc = !sort.desc; changeFileView(); };
-  updateFileTools();
-  $('#orbFiles').onclick = event => {
+  $('#orbFileFilter').onclick = openFileMenu;
+  $('#orbFileSearch').oninput = event => { library.query = event.currentTarget.value; library.shown = {}; renderFiles(); };
+  $('#orbFileChips').onclick = event => {
+    const chip = event.target.closest('[data-file-clear]');
+    if (!chip) return;
+    filePrefs[chip.dataset.fileClear] = null;
+    changeFiles();
+    ($('#orbFileChips button') || $('#orbFileFilter')).focus({ preventScroll: true });
+  };
+  renderFileTools();
+  const files = $('#orbFiles');
+  const fileOf = id => filePanel?.files?.find(file => String(file.id) === id);
+  const openFile = id => {
+    // The original of a file that lies on the user's Mac opens there (ADR 43).
+    if (openOnMac(filePanel.visible.find(file => String(file.id) === id), nativeFiles() || { toast })) return;
+    const list = filePanel.visible.filter(file => file.mediaType !== 'inode/directory' && !file.onlyOnMac);
+    openFilePreview({ files: list, index: list.findIndex(file => String(file.id) === id), native: nativeFiles() });
+  };
+  const rowMenu = createContextMenu({
+    trigger: files, selector: '.oo-file', label: t('Datei', 'File'),
+    items: row => {
+      const file = fileOf(row.dataset.fileId);
+      if (!file) return [];
+      return [{ type: 'section', title: fileInfo(file), items: [
+        ...(file.mediaType === 'inode/directory' ? [] : [{ id: 'open', label: t('Öffnen', 'Open'), icon: svg('eye', 16) }]),
+        { id: 'delete', label: t('Löschen', 'Delete'), icon: svg('trash', 16), danger: true },
+      ] }];
+    },
+    onAction: (action, _item, row) => action === 'open' ? openFile(row.dataset.fileId) : deleteAttachment(row.dataset.fileId),
+  });
+  files.onclick = event => {
     const button = event.target.closest('button');
     if (!button) return;
     if (button.hasAttribute('data-file-retry')) loadFiles(panelBotId);
-    else if (button.dataset.fileDelete) deleteAttachment(button.dataset.fileDelete);
-    else if (button.dataset.fileOpen) {
-      const files = filePanel.visible.filter(file => file.mediaType !== 'inode/directory');
-      openFilePreview({ files, index: files.findIndex(file => String(file.id) === button.dataset.fileOpen), native: nativeFiles() });
-    }
+    else if (button.hasAttribute('data-file-reset')) {
+      library.query = ''; $('#orbFileSearch').value = ''; filePrefs.time = null; filePrefs.kind = null;
+      changeFiles(); $('#orbFileSearch').focus({ preventScroll: true });
+    } else if (button.dataset.fileMore) {
+      const key = button.dataset.fileMore, before = library.shown[key] || PAGE;
+      library.shown[key] = before + MORE;
+      renderFiles();
+      files.querySelectorAll(`[data-group="${key}"] .oo-file`)[before]?.focus({ preventScroll: true });
+    } else if (button.dataset.fileOpen) openFile(button.dataset.fileOpen);
+    else if (button.matches(".oo-file")) rowMenu.open(button, button); // a folder has no preview
   };
   $('#orbisComputerCard').onclick = () => openComputer(currentBot()?.id);
   $('#orbAboutMore').onclick = () => { aboutOpen = !aboutOpen; fitAbout(); };
   new ResizeObserver(fitAbout).observe($('#orbAboutText'));
+  // "Today" moves at midnight; a timer stands still while the computer sleeps, so coming back counts too.
+  const midnight = () => {
+    const next = new Date(); next.setHours(24, 0, 1, 0);
+    setTimeout(() => { renderFiles(); midnight(); }, next - Date.now());
+  };
+  midnight();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) renderFiles(); });
 }
 
 // "Über": what the user wrote as the Orbi's job. Five lines, the rest behind "Mehr anzeigen". The memory is not in the panel; it
@@ -679,9 +751,11 @@ function selectPanelTab(tab) {
   $('#tabs')._segment?.setSelectedKey(valid);
   if (before >= 0 && before !== PANES.indexOf(valid)) $('.right').dataset.direction = PANES.indexOf(valid) > before ? 'forward' : 'back';
   $$('.right .pane').forEach(pane => { pane.hidden = pane.dataset.p !== valid; });
+  // Only the library sorts and filters; the button keeps its place, so the tabs never move.
+  $('#orbFileFilter').style.visibility = valid === 'bibliothek' ? '' : 'hidden';
   const bot = currentBot();
   if (!bot) return;
-  if (valid === 'bibliothek') { if (filePanel?.id !== bot.id) loadFiles(bot.id); }
+  if (valid === 'bibliothek') { resetLibrary(bot.id); if (filePanel?.id !== bot.id) loadFiles(bot.id); }
   else { closeFiles(); renderAbout(bot); }
 }
 
@@ -697,7 +771,7 @@ function renderGroupPanel(group) {
   panelBotId = null;
   const avatar = $('#orbisPanelAvatar'), members = group.members.map(botById).filter(Boolean);
   const look = `${group.id}|${members.map(bot => JSON.stringify(lookOf(bot))).join()}|${dark()}`;
-  if (avatar.dataset.look !== look) { avatar.dataset.look = look; avatar.innerHTML = groupFigure(72, group); mountAll(avatar); }
+  if (avatar.dataset.look !== look) { avatar.dataset.look = look; avatar.innerHTML = groupFigure(58, group); mountAll(avatar); }
   $$('.right [data-curname]').forEach(el => { el.textContent = group.name; });
   $('#editAv').setAttribute('aria-label', t('Gruppe bearbeiten', 'Edit group')); $('#editAv').title = t('Gruppe bearbeiten', 'Edit group');
   $('#orbisGroupList').innerHTML = members.map(bot => `<div class="row oo-group-row">${orbOf(bot, 28)}<span class="oo-row-text"><b>${esc(bot.name)}</b><small>${esc(bot.job || (bot.primary ? t('Koordinator', 'Coordinator') : 'Orbi'))}</small></span></div>`).join('');
@@ -714,7 +788,7 @@ function renderPanel() {
   if (!bot) { closeFiles(); if (nav.get().panel) nav.setPanel(null); panelBotId = null; return; }
   if (panelBotId !== bot.id) { panelBotId = bot.id; aboutOpen = false; }
   const avatar = $('#orbisPanelAvatar'), look = `${JSON.stringify(lookOf(bot))}|${dark()}`;
-  if (avatar.dataset.look !== look) { avatar.dataset.look = look; avatar.innerHTML = orbOf(bot, 72, 'data-state="blick" data-follow'); mountAll(avatar); }
+  if (avatar.dataset.look !== look) { avatar.dataset.look = look; avatar.innerHTML = orbOf(bot, 70, 'data-state="blick" data-follow'); mountAll(avatar); }
   $$('.right [data-curname]').forEach(el => { el.textContent = bot.name; });
   renderBrowser();
   $('#orbisComputerCard').hidden = !can('liveScreen');
@@ -738,43 +812,92 @@ function closeFiles() {
   $('#orbFiles').replaceChildren();
 }
 
+function resetLibrary(bot) {
+  if (library.bot === bot) return;
+  library = { bot, query: '', shown: {} };
+  $('#orbFileSearch').value = '';
+}
+
 const collator = new Intl.Collator(lang, { numeric: true, sensitivity: 'base' });
 const fileType = file => file.mediaType === 'inode/directory' ? file.mediaType : extensionOf(file.name) || file.mediaType;
 const fileDate = file => new Date(file.createdAt).getTime() || 0;
-function renderFiles() {
-  if (!filePanel?.files) return;
-  const { key, desc } = filePrefs[filePrefs.view];
-  const visible = filePanel.files.filter(file => {
-    const kind = previewKind(file);
-    return panelFilter === 'all' || panelFilter === (kind === 'image' ? 'bilder' : kind === 'link' ? 'links' : 'dokumente');
+/** Mac file names often arrive decomposed (NFD): both sides are composed before comparing. */
+const plain = text => String(text).normalize('NFC').toLocaleLowerCase(lang);
+/** Calendar days in the time zone of this device; a file without a date counts as old. */
+const fileAge = file => fileDate(file) ? Math.max(0, daysAgo(fileDate(file))) : Infinity;
+const IN_TIME = { today: age => age === 0, week: age => age <= 6, older: age => age > 6 };
+
+function fileInfo(file) {
+  const folder = file.mediaType === 'inode/directory';
+  const count = folder ? t(`${file.files ?? 0} ${file.files === 1 ? 'Datei' : 'Dateien'}`, `${file.files ?? 0} ${file.files === 1 ? 'file' : 'files'}`) : '';
+  const when = fileDate(file) ? new Date(file.createdAt).toLocaleString(lang === 'en' ? 'en-GB' : 'de-DE', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+  return [count, fileSizeLabel(file.size), when].filter(Boolean).join(' · ');
+}
+
+/** Searches, filters and sorts the whole stock, then cuts it into cards: by day only while sorted by date. */
+function fileGroups(files) {
+  const { key, desc, time, kind } = filePrefs, query = plain(library.query.trim());
+  const visible = files.filter(file => {
+    const preview = previewKind(file);
+    return (!kind || kind === (preview === 'image' ? 'bilder' : preview === 'link' ? 'links' : 'dokumente'))
+      && (!time || IN_TIME[time](fileAge(file))) && (!query || plain(file.name).includes(query));
   }).sort((a, b) => {
     const order = key === 'date' ? fileDate(a) - fileDate(b) : key === 'size' ? a.size - b.size
       : key === 'type' ? collator.compare(fileType(a), fileType(b)) : collator.compare(a.name, b.name);
     return (desc ? -1 : 1) * (order || collator.compare(a.name, b.name) || collator.compare(a.id, b.id));
   });
-  filePanel.visible = visible;
-  const root = $('#orbFiles');
-  root.dataset.view = filePrefs.view;
-  // Keep filtered tiles mounted so the visibility observer also sees them when the filter clears.
-  const shown = new Set(visible.map(file => file.id));
-  for (const [id, tile] of filePanel.tiles) tile.hidden = !shown.has(id);
-  const tiles = [...visible.map(file => filePanel.tiles.get(file.id)), ...[...filePanel.tiles.values()].filter(tile => tile.hidden)];
-  if (root.children.length !== tiles.length || tiles.some((tile, i) => root.children[i] !== tile)) root.replaceChildren(...tiles);
-  if (!visible.length) root.insertAdjacentHTML('beforeend', `<p class="oo-empty" role="status">${!filePanel.files.length ? t('Noch keine Dateien. Was im Chat geteilt wird, erscheint hier.', 'No files yet. What is shared in the chat shows up here.') : t('Keine Dateien für diesen Filter.', 'No files match this filter.')}</p>`);
+  if (key !== 'date') return { visible, groups: visible.length ? [{ id: 'all', title: '', files: visible }] : [] };
+  const days = { today: [], week: [], older: [] };
+  for (const file of visible) { const age = fileAge(file); days[age === 0 ? 'today' : age <= 6 ? 'week' : 'older'].push(file); }
+  const groups = Object.entries(days).filter(([, list]) => list.length).map(([id, list]) => ({ id, title: TIMES[id], files: list }));
+  return { visible, groups: desc ? groups : groups.reverse() };
 }
 
-function fileTile(file) {
-  const tile = document.createElement('article');
-  tile.className = 'oo-file';
-  const folder = file.mediaType === 'inode/directory', name = esc(file.name), id = esc(file.id);
-  const dot = file.name.lastIndexOf('.'), split = !folder && dot > 0 && file.name.length - dot <= 9 ? dot : file.name.length;
-  const size = fileSizeLabel(file.size);
-  const info = [folder ? t(`${file.files ?? 0} ${file.files === 1 ? 'Datei' : 'Dateien'}`, `${file.files ?? 0} ${file.files === 1 ? 'file' : 'files'}`) : '', size, fileDate(file) ? relDay(file.createdAt) : ''].filter(Boolean).join(' · ');
-  const body = `<span class="oo-file-image">${fileThumbnailHtml(file)}</span><span class="oo-file-text"><b><span>${esc(file.name.slice(0, split))}</span>${esc(file.name.slice(split))}</b><small>${info}</small></span>`;
-  const remove = t(`${name} löschen`, `Delete ${name}`);
-  tile.innerHTML = (folder ? `<div class="oo-file-body" title="${name}">${body}</div>` : `<button class="oo-file-body" type="button" data-file-open="${id}" title="${name}" aria-label="${t(`${name} öffnen`, `Open ${name}`)}">${body}</button>`)
-    + `<button type="button" class="oo-file-delete" data-file-delete="${id}" aria-label="${remove}" title="${remove}">${svg('trash', 14)}</button>`;
-  return tile;
+function renderFiles() {
+  if (!filePanel?.files) return;
+  const { visible, groups } = fileGroups(filePanel.files);
+  filePanel.visible = visible;
+  const root = $('#orbFiles'), active = root.contains(document.activeElement) ? document.activeElement : null;
+  const nodes = groups.map(group => {
+    const section = document.createElement('section');
+    section.className = 'oo-group-files'; section.dataset.group = group.id;
+    section.innerHTML = `${group.title ? `<h4 id="orbFiles-${group.id}">${group.title}</h4>` : ''}<div class="oo-card"></div>`;
+    if (group.title) section.setAttribute('aria-labelledby', `orbFiles-${group.id}`);
+    else section.setAttribute('aria-label', t('Dateien', 'Files'));
+    const limit = library.shown[group.id] || PAGE, card = section.lastElementChild;
+    // Rows are made when they are first shown and kept, so their pictures stay.
+    card.append(...group.files.slice(0, limit).map(file => {
+      if (!filePanel.rows.has(file.id)) filePanel.rows.set(file.id, fileRow(file));
+      return filePanel.rows.get(file.id);
+    }));
+    if (group.files.length > limit) card.insertAdjacentHTML('beforeend', `<button type="button" class="oo-more" data-file-more="${group.id}">${t('Mehr anzeigen', 'Show more')}</button>`);
+    return section;
+  });
+  root.replaceChildren(...nodes);
+  if (!visible.length) {
+    const narrowed = filePanel.files.length;
+    root.innerHTML = `<div class="oo-empty"><p>${!narrowed ? t('Noch keine Dateien. Was im Chat geteilt wird, erscheint hier.', 'No files yet. What is shared in the chat shows up here.')
+      : library.query.trim() ? t(`Keine Datei passt zu „${esc(library.query.trim())}“.`, `No file matches “${esc(library.query.trim())}”.`) : t('Keine Dateien für diesen Filter.', 'No files match this filter.')}</p>${narrowed ? `<button type="button" class="btn small" data-file-reset>${library.query.trim() ? t('Suche und Filter zurücksetzen', 'Reset search and filters') : t('Filter entfernen', 'Remove filters')}</button>` : ''}</div>`;
+  }
+  const count = library.query.trim() || filePrefs.time || filePrefs.kind ? t(`${visible.length} ${visible.length === 1 ? 'Datei' : 'Dateien'}`, `${visible.length} ${visible.length === 1 ? 'file' : 'files'}`) : '';
+  if ($('#orbFileCount').textContent !== count) $('#orbFileCount').textContent = count;
+  if (active?.isConnected) active.focus({ preventScroll: true });
+  filePanel.stop?.();
+  filePanel.stop = observeFileThumbnails(root, visible.filter(file => !file.onlyOnMac), { native: nativeFiles() });
+}
+
+function fileRow(file) {
+  const folder = file.mediaType === 'inode/directory', name = esc(file.name), id = esc(file.id), info = esc(fileInfo(file));
+  const row = document.createElement('button');
+  row.type = 'button'; row.className = 'oo-file';
+  row.dataset.fileId = file.id;
+  if (!folder) row.dataset.fileOpen = file.id;
+  row.setAttribute('aria-haspopup', folder ? 'menu' : 'dialog');
+  row.title = `${file.name}\n${fileInfo(file)}`;
+  row.setAttribute('aria-label', folder ? t(`Ordner ${file.name}`, `Folder ${file.name}`) : t(`${file.name} öffnen`, `Open ${file.name}`));
+  row.setAttribute('aria-describedby', `orbFileInfo-${file.id}`);
+  row.innerHTML = `<span class="oo-file-image">${fileThumbnailHtml(file)}</span><span class="oo-file-name">${name}</span><span hidden id="orbFileInfo-${id}">${info}</span>`;
+  return row;
 }
 
 async function loadFiles(id) {
@@ -783,16 +906,15 @@ async function loadFiles(id) {
   if (filePanel?.id !== id) { closeFiles(); filePanel = { id, sequence: 0 }; }
   const panel = filePanel, seq = ++panel.sequence;
   root.setAttribute('aria-busy', 'true');
+  resetLibrary(id);
   if (!panel.files) root.innerHTML = `<p class="oo-empty" role="status">${loadingRing()} ${t('Dateien werden geladen …', 'Loading files …')}</p>`;
   try {
     // The pictures the server fetched for cards (card_images.rs names them) belong to their card, not to the files.
     const files = (await api(`bots/${id}/attachments`, 'GET', undefined, true)).filter(file => !/^karte-[\w-]+\.\w+$/.test(file.name));
     if (seq !== panel.sequence || filePanel !== panel) return;
-    panel.stop?.();
-    panel.tiles = new Map(files.map(file => [file.id, panel.tiles?.get(file.id) || fileTile(file)]));
+    panel.rows = new Map([...panel.rows || []].filter(([key]) => files.some(file => file.id === key)));
     panel.files = files;
     renderFiles();
-    panel.stop = observeFileThumbnails(root, files, { native: nativeFiles() });
   } catch (error) {
     if (seq !== panel.sequence || filePanel !== panel) return;
     panel.stop?.(); panel.files = null;
@@ -803,16 +925,18 @@ async function loadFiles(id) {
 }
 
 async function deleteAttachment(id) {
-  const yes = await question({ title: t('Datei löschen?', 'Delete file?'), text: t('Die Datei wird gelöscht. Nachrichten, in denen du sie schon verschickt hast, bleiben, wie sie sind.', 'The file will be deleted. Messages where you already sent it stay as they are.'), confirm: t('Löschen', 'Delete') });
+  // A card of a file on the Mac is only a pointer: the file itself is never touched.
+  const onlyOnMac = filePanel?.files?.find(file => String(file.id) === String(id))?.onlyOnMac;
+  const yes = await question({ title: t('Datei löschen?', 'Delete file?'), text: onlyOnMac ? t('Nur der Eintrag wird entfernt. Die Datei bleibt auf deinem Mac.', 'Only the entry is removed. The file stays on your Mac.') : t('Die Datei wird gelöscht. Nachrichten, in denen du sie schon verschickt hast, bleiben, wie sie sind.', 'The file will be deleted. Messages where you already sent it stay as they are.'), confirm: t('Löschen', 'Delete') });
   if (!yes) return;
-  // The confirmed button disappears with its tile: focus moves to the next file (or the one before, or the filter).
-  const ids = [...document.querySelectorAll('#orbFiles [data-file-delete]')].map(button => button.dataset.fileDelete);
+  // The confirmed row disappears: focus moves to the next file (or the one before, or the search).
+  const ids = [...document.querySelectorAll('#orbFiles .oo-file')].map(row => row.dataset.fileId);
   const index = ids.indexOf(String(id)), neighbour = ids[index + 1] ?? ids[index - 1];
   try {
     await api(`attachments/${encodeURIComponent(id)}`, 'DELETE'); toast(t('Datei gelöscht', 'File deleted'));
     await loadFiles(panelBotId);
-    const next = neighbour && document.querySelector(`#orbFiles [data-file-delete="${CSS.escape(neighbour)}"]`);
-    (next?.closest('.oo-file')?.querySelector('[data-file-open]') || next || document.querySelector('.oo-file-filter [aria-checked="true"], .oo-file-filter button'))?.focus();
+    const next = neighbour && document.querySelector(`#orbFiles .oo-file[data-file-id="${CSS.escape(neighbour)}"]`);
+    (next || $('#orbFileSearch')).focus();
   } catch (error) { toast(germanError(error), true); }
 }
 
@@ -1053,6 +1177,7 @@ export function initOrbis() {
   const press = (selector, action) => $(selector).addEventListener('click', event => { event.preventDefault(); action(); });
   const editHere = () => (currentBot() ? openEditor(currentBot()) : currentGroup() && openGroupEditor(currentGroup()));
   press('#editAv', editHere);
+  press('#orbisPanelSettings', editHere);
   press('#orbisGroupEdit', editHere);
   press('#closeRight', () => {
     const held = document.activeElement === $('#closeRight');

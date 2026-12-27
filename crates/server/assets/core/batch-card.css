@@ -39,7 +39,7 @@
 
 /* The whole action, one tap deeper. */
 .batch-card__details { margin-left: 44px; }
-.batch-card__details > summary { height: 24px; gap: 2px; color: var(--text-tertiaer); font: var(--t-klein); }
+.batch-card__details > summary { height: 24px; gap: 2px; color: var(--text-sekundaer); font: var(--t-klein); }
 .batch-card__code {
   max-height: 200px; margin: 4px 0 0; padding: 0; overflow: auto; color: var(--text-sekundaer);
   font: var(--t-code); white-space: pre-wrap; overflow-wrap: anywhere;

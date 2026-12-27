@@ -68,7 +68,8 @@ export function openInstall() {
       <p class="lg-text">${t('Die fehlenden Programme werden installiert.', 'The missing programs are being installed.')} ${t('Das dauert einige Minuten.', 'This takes a few minutes.')}</p>
       <div class="lg-progress">${loadingBar()}<span class="lg-row">${t('Wird vorbereitet …', 'Getting ready …')}</span></div>
       <p class="lg-next">${svg('check', 14)}<span>${onThisMac() ? t('Du kannst dieses Fenster schließen und weitermachen. Die Installation läuft weiter, solange OrbitBot offen ist.', 'You can close this window and carry on. The installation keeps running while OrbitBot is open.') : t('Du kannst dieses Fenster schließen und weitermachen. Die Installation läuft auf dem Server weiter.', 'You can close this window and carry on. The installation keeps running on the server.')}</span></p>
-      <p class="dialog-error" role="alert" hidden></p>`,
+      <p class="dialog-error" role="alert" hidden></p>
+      <details class="chat-details lg-why" hidden><summary>${t('Details', 'Details')}${svg('chevd', 14)}</summary><p></p></details>`,
       foot: `<button type="button" class="btn primary" data-close>${t('Im Hintergrund weiter', 'Continue in the background')}</button>`,
       onClose: () => { closed = true; stop?.(); resolve(result); },
     });
@@ -87,7 +88,7 @@ export function openInstall() {
     const render = state => {
       if (state.status === 'done') return end(true);
       if (state.status === 'failed') {
-        const general = t('Die Installation hat nicht geklappt. Versuch es noch einmal.', 'The installation did not work. Please try again.');
+        const general = t('Die Installation hat nicht geklappt. Versuch es noch einmal.', 'The installation did not work. Try again.');
         // Straight on the Mac the server says it in the user's language already (programs.rs `Failure::shown`); elsewhere it is raw output.
         return end(false, onThisMac() ? state.error || general : germanError(state.error || '', general));
       }
@@ -119,7 +120,8 @@ export function openLogin(harness, { onKey } = {}) {
       <div class="lg-code" hidden><span></span><button type="button" class="btn small lg-copy" data-copy aria-label="${t('Kopieren', 'Copy')}"><span class="lg-k1" aria-hidden="true">${t('Kopieren', 'Copy')}</span><span class="lg-k2" aria-hidden="true">${svg('check', 14)}${t('Kopiert', 'Copied')}</span></button></div>
       <span class="sr-only" data-copy-status role="status"></span><p class="dialog-error" data-copy-error role="alert" hidden></p>
       <form class="lg-input" hidden><input class="field" autocomplete="off" spellcheck="false" placeholder="${t('Code aus dem Browser einfügen', 'Paste the code from the browser')}" aria-label="${t('Code aus dem Browser', 'Code from the browser')}"><button class="btn primary" type="submit">${t('Weiter', 'Next')}</button></form>
-      <p class="dialog-error" role="alert" hidden></p>`,
+      <p class="dialog-error" role="alert" hidden></p>
+      <details class="chat-details lg-why" hidden><summary>${t('Details', 'Details')}${svg('chevd', 14)}</summary><p></p></details>`,
       foot: `<button type="button" class="btn quiet" data-close>${t('Abbrechen', 'Cancel')}</button><button type="button" class="btn quiet" data-own-key hidden>${t('Eigenen Schlüssel nutzen', 'Use your own key')}</button><button type="button" class="btn primary" data-retry hidden>${t('Erneut versuchen', 'Try again')}</button><button type="button" class="btn primary" data-link disabled>${t('Im Browser öffnen', 'Open in browser')}</button>`,
       onClose: ok => {
         done = true;
@@ -178,8 +180,8 @@ export function openLogin(harness, { onKey } = {}) {
       if (ready && slow) { slow = false; errorLine.hidden = true; }
       else if (!ready && state.status === 'running' && !slow && startedAt && Date.now() - startedAt > PREPARE_LIMIT) {
         slow = true;
-        fail(onKey ? t('Das dauert zu lange. Brich ab und versuch es neu oder nutze einen eigenen Schlüssel.', 'This is taking too long. Cancel and try again, or use your own key.')
-          : t('Das dauert zu lange. Brich ab und versuch es neu.', 'This is taking too long. Cancel and try again.'));
+        fail(onKey ? t('Das dauert zu lange. Brich ab und versuch es noch einmal, oder nutze einen eigenen Schlüssel.', 'This is taking too long. Cancel and try again, or use your own key.')
+          : t('Das dauert zu lange. Brich ab und versuch es noch einmal.', 'This is taking too long. Cancel and try again.'));
       }
       setStage(state.status === 'done' ? 'done' : state.status === 'failed' ? 'failed'
         : sent ? 'checking' : !state.url && !state.code && !state.needsCode ? 'preparing' : opened ? 'waiting' : 'open');
@@ -195,12 +197,15 @@ export function openLogin(harness, { onKey } = {}) {
         $('.lg-text').textContent = t('Die Anmeldung hat nicht geklappt.', 'The sign-in did not work.');
         $('.lg-input').hidden = true;
         offerRetry();
-        const general = onKey ? t('Versuch es noch einmal oder nutze einen eigenen Schlüssel.', 'Try again or use your own key.') : t('Versuch es noch einmal.', 'Please try again.');
+        const general = onKey ? t('Versuch es noch einmal oder nutze einen eigenen Schlüssel.', 'Try again or use your own key.') : t('Versuch es noch einmal.', 'Try again.');
         // The server's own sentences say it all (expired, started again elsewhere, not finished, code refused).
         const ours = /^(Die Anmeldung|Der Code) /.test(state.error || '');
         const known = ours ? serverText(state.error) : germanError(state.error || '', general);
-        // The program's own words, when nothing plainer is known.
-        fail(!ours && known === general && state.error ? `${general} ${t('Grund', 'Reason')}: ${String(state.error).trim().slice(0, 200)}` : known);
+        fail(known);
+        // The program's own words, when nothing plainer is known: one tap deeper, they are rarely plain.
+        const why = !ours && known === general ? String(state.error || '').trim().slice(0, 200) : '';
+        $('.lg-why').hidden = !why;
+        $('.lg-why > p').textContent = why;
         return;
       }
       if (state.code) {
@@ -270,7 +275,7 @@ export function openLogin(harness, { onKey } = {}) {
           $('.lg-input').hidden = false;
           $('.lg-waiting .loading-ring').hidden = true; // nothing is being checked any more
           $('.lg-text').textContent = t('Der Code wurde nicht bestätigt.', 'The code was not confirmed.');
-          fail(t('Das dauert länger als gedacht. Prüfe den Code und füge ihn noch einmal ein, oder brich ab und versuche es neu.', 'This is taking longer than expected. Check the code and paste it again, or cancel and start over.'));
+          fail(t('Das dauert länger als gedacht. Prüfe den Code und füge ihn noch einmal ein, oder brich ab und versuch es noch einmal.', 'This is taking longer than expected. Check the code and paste it again, or cancel and start over.'));
         }, 15000);
       } catch (error) { if (!done && !terminal) fail(germanError(error)); }
     });

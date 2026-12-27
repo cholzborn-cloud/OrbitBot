@@ -98,7 +98,9 @@ The usual values of an installation: `<orbitbot-port>` is `7420`, `<data-dir>` i
 
    `MAX_CONCURRENT_RUNS=2`, `SANDBOX_CPUS=1` and `SANDBOX_MEMORY=2g` fit the test
    VPS. Two harnesses can run while additional Orbis stay queued. Adjust all three
-   together for different capacity. `SANDBOX_IMAGE` defaults to the image built by
+   together for different capacity. `MAX_CONCURRENT_RUNS` is only the start value: a number
+   chosen in the app (**Settings → General**, with a recommendation for this computer) wins
+   over it, and later changes to the variable have no effect until the settings are reset. `SANDBOX_IMAGE` defaults to the image built by
    the installer.
 
    Optional plugins need no environment variable or dashboard-specific user id. Open
@@ -232,6 +234,19 @@ The usual values of an installation: `<orbitbot-port>` is `7420`, `<data-dir>` i
 
    Log lines read `LEVEL subsystem: text` (`INFO`, `WARN`, `ERROR`); filter with
    `journalctl -u orbitbotd.service | grep -E 'WARN|ERROR'`.
+
+8. **Optional: close your provider's internal addresses.** The containers of the Orbis use the network like the
+   server does, so they reach other machines in its private network and, at most cloud providers, the metadata
+   service at `169.254.169.254`, which may hand out setup data or keys of the server. `ufw` does not filter
+   containers. OrbitBot does not change this by itself, because some providers answer name lookups at the same
+   address (Google Cloud does). Where yours does not, close it and try whether an Orbi still opens a website:
+
+   ```sh
+   sudo iptables -I DOCKER-USER -d 169.254.169.254 -j REJECT
+   ```
+
+   The rule is gone after a restart unless you save it, for example with `iptables-persistent`. For a private network
+   add a line with its range, and leave out what the Orbis should reach.
 
 ## Use SSH as the computer
 

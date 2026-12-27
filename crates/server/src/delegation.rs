@@ -1135,6 +1135,10 @@ impl App {
     /// but it is the Orbi's own bubble: no line, no brief, no files of the delegation.
     pub fn user_message(&self, m: &Message) -> Value {
         let mut value = json!(m);
+        // Nobody asked for this one (ADR 40): the chat says so quietly.
+        if m.role == "bot" && m.request_id.is_some_and(|id| self.db.is_nudge_run(id)) {
+            value["byItself"] = json!(true);
+        }
         if matches!(m.role.as_str(), "sent" | "peer" | "reply")
             && let Some(d) = m.delegation_id.and_then(|id| self.db.delegation(id))
         {
@@ -1593,6 +1597,68 @@ mod tests {
         let copied = list.rsplit(" → ").next().unwrap().trim();
         assert!(copied.starts_with(&app.pc.mac.orbi(&bea.id).display().to_string()));
         assert_eq!(std::fs::read_to_string(copied).unwrap(), "Fertig");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A specialist offers to pass a job on; the click on the card is all the user does.
+    #[tokio::test]
+    async fn a_click_on_the_card_passes_the_job_on_with_its_file() {
+        use axum::Json;
+        use axum::extract::{Extension, Path, State};
+        use serde_json::json;
+        let (app, dir, _) = crate::on_mac::test_jail::mac_app();
+        let main = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let code = app
+            .db
+            .create_bot("Coding", Some("Programmieren"), "claude", None, None, false);
+        let toni = app
+            .db
+            .create_bot("Toni", Some("Einkaufen"), "claude", None, None, false);
+        for bot in [&main, &code, &toni] {
+            app.hold_drain(&bot.id);
+        }
+        let files = app.pc.mac.orbi(&code.id).join("attachments");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::create_dir_all(app.pc.mac.orbi(&toni.id)).unwrap();
+        std::fs::write(files.join("liste.txt"), "Milch").unwrap();
+
+        let card = json!({"title": "Wer soll das übernehmen?",
+            "options": ["An Toni weitergeben", "Mach du das"], "recommended": 0});
+        let asked = crate::question(
+            State(app.clone()),
+            Extension(crate::Caller(code.id.clone())),
+            Json(card),
+        )
+        .await
+        .unwrap();
+        let card_id = asked.0["messageId"].as_i64().unwrap();
+        let body = json!({"answers": [{"messageId": card_id, "option": 0}], "clientId": "go-1"});
+        let (_, Json(sent)) =
+            crate::send_message(State(app.clone()), Path(code.id.clone()), Json(body))
+                .await
+                .unwrap();
+        let turn = app.db.message(sent["id"].as_i64().unwrap()).unwrap();
+        assert!(turn.card_answer);
+        let names: Vec<String> = app.db.bots().into_iter().map(|b| b.name).collect();
+        let hint =
+            crate::prompt::team_line(&crate::prompt::answers_only(&turn.text), "Coding", &names);
+        assert!(
+            hint.is_some_and(|line| line.contains("Toni")),
+            "{}",
+            turn.text
+        );
+
+        // What the turn of that click then does: the job with the path of the file.
+        app.test_set_run(&code.id, "user", turn.id);
+        let brief = format!("Kauf das hier: {}", files.join("liste.txt").display());
+        let (d, _) = app.ask(&code, &toni, &brief, at_once()).await.unwrap();
+        let copied = d.brief.rsplit(" → ").next().unwrap().trim();
+        assert!(
+            copied.starts_with(&app.pc.mac.orbi(&toni.id).display().to_string()),
+            "{}",
+            d.brief
+        );
+        assert_eq!(std::fs::read_to_string(copied).unwrap(), "Milch");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

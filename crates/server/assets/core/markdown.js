@@ -7,6 +7,7 @@
 // "datei:" links, task lists, table alignment, https-only links), so nothing the chat shows is lost.
 // $…$ and $$…$$ formulas (core/math.js) and ```mermaid flowcharts (core/diagram.js).
 import { esc, copyText } from './ui.js';
+import { withoutLine } from './mac-file.js';
 import { svg, brandLogo } from './icons.js';
 import { t } from './i18n.js';
 import { codeBlockHtml, handleCodeBlockClick } from './code-block.js';
@@ -93,12 +94,14 @@ const PRODUCT = /^(?:node|vue|next|nuxt|three|d3|react|express|alpine|ember|back
 const COMMAND = /^\$\s|^(?:cd|ls|cat|rm|cp|mv|mkdir|touch|open|git|npm|npx|cargo|brew|sudo|curl|ssh|scp|node|python3?|bash|sh|make|tar|grep|find|echo|chmod|kill|pkill|killall|docker|tauri|rustup|systemctl|launchctl|swift|xcodebuild|botctl)\s|\s--?[A-Za-z]|\s(?:\|\||&&|[|;>])\s|\$\(/;
 export const looksLikeCommand = code => COMMAND.test(code);
 const FILE_PATH = /^(?:(?:~|\.{1,2})?\/)?(?:[\w@.+-]+\/)+[\w@.+-]*(?::\d+(?::\d+)?)?$|^[\w@+-][\w@.+-]*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?::\d+)?)?$/;
+const CHIP_ICONS = { image: /\.(png|jpe?g|gif|webp|heic|tiff?|svg)$/i, video: /\.(mp4|mov|m4v|webm)$/i, music: /\.(mp3|m4a|wav|aac|flac)$/i };
+const chipIcon = path => Object.keys(CHIP_ICONS).find(name => CHIP_ICONS[name].test(path)) || 'file';
 /** The path chip markup (data-path is what a press copies; the folder shows only in the tooltip). */
 export function pathChipHtml(raw, label) {
-  const line = raw.match(/:\d+(?::\d+)?$/)?.[0] || '', path = line ? raw.slice(0, -line.length) : raw;
+  const path = withoutLine(raw), line = raw.slice(path.length);
   const cut = path.replace(/\/$/, '').lastIndexOf('/') + 1, name = path.slice(cut).replace(/\/$/, '') || path;
   const text = label ? `<b>${esc(label)}</b>` : `<b>${esc(name)}</b>${line ? `<em>${esc(line)}</em>` : ''}`;
-  return `<code class="markdown__inline-code" data-slot="markdown-path" data-path="${esc(path)}" role="button" tabindex="0" title="${esc(path)}" aria-label="${esc(t('Pfad kopieren', 'Copy path'))}: ${esc(label || name)}">${svg('file', 14)}<span data-slot="markdown-path-text">${text}</span></code>`;
+  return `<code class="markdown__inline-code" data-slot="markdown-path" data-path="${esc(path)}" role="button" tabindex="0" title="${esc(path)}" aria-label="${esc(t('Pfad kopieren', 'Copy path'))}: ${esc(label || name)}">${svg(chipIcon(path), 14)}<span data-slot="markdown-path-text">${text}</span></code>`;
 }
 
 /** Inline markdown → HTML. options.paths (default true): path chips; options.sourceChips: chat links, a word in the accent colour (bare URLs show the site's name). */
@@ -148,7 +151,7 @@ export function inlineMarkdown(text, options = {}) {
       if (bare) { flush(); out += pathChipHtml(bare[0]); i += bare[0].length; continue; }
     }
     if (char === '[') {
-      const file = /^\[([^\]]*)\]\(datei:([^)\n]+)\)/.exec(text.slice(i));
+      const file = /^\[([^\]]*)\]\(datei:((?:[^()\n]|\([^()\n]*\))+)\)/.exec(text.slice(i));
       if (file) { flush(); out += pathChipHtml(file[2], file[1].trim()); i += file[0].length; continue; }
       const match = TEXT_LINK.exec(text.slice(i));
       if (match && options.sourceChips && match[2].toLowerCase() === 'https://') {

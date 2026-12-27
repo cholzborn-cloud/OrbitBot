@@ -627,6 +627,7 @@ pub async fn read_products(body: &mut Value) {
             crate::product_page::fill(item, &facts);
         }
     }
+    crate::product_page::trim_choices(body);
 }
 
 /// Gives every entry of the `products` cards its pictures.
@@ -982,6 +983,21 @@ async fn fill(app: &AppState, bot: &str, body: &mut Value, wants: Vec<Want>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_pictures_of_variants_are_wanted_too() {
+        let body = json!({"card": {"type": "products", "items": [{"name": "Tee", "variants": [
+            {"pick": [0], "image": "https://shop.example/red.jpg", "url": "https://shop.example/p?v=1"},
+            {"pick": [1], "image": "https://shop.example/red.jpg", "url": "https://shop.example/p?v=2"},
+            {"pick": [2], "url": "https://shop.example/p?v=3"}]}]}});
+        let found = wanted(&body);
+        assert_eq!(
+            found.len(),
+            2,
+            "one per picture link, none for a variant's page: {found:?}"
+        );
+        assert!(found[0].source == found[1].source, "fetched once");
+    }
 
     #[test]
     fn image_links_anywhere_and_no_page_of_a_product() {

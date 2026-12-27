@@ -629,6 +629,16 @@ if [[ ! -e $env_file ]] && (( $(free_mb) < need_mb )); then
     fail "Auf dem Server sind nur $free_gb GB frei. OrbitBot braucht $((need_mb / 1000)) GB." \
         "The server has $free_gb GB of free disk space. OrbitBot needs $((need_mb / 1000)) GB."
 fi
+# MemTotal is a little less than the server was sold with: 2 GB show as about 1900 MB.
+memory_mb() { awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo; }
+ram_mb=$(memory_mb)
+if [[ ! -e $env_file ]] && (( ram_mb < 3500 )); then
+    (( ram_mb >= 1700 )) ||
+        fail "Der Server hat nur $ram_mb MB Arbeitsspeicher. OrbitBot braucht mindestens 2 GB, besser 4 GB." \
+            "The server has only $ram_mb MB of memory. OrbitBot needs at least 2 GB, better 4 GB."
+    echo "Warning: this server has $ram_mb MB of memory. 4 GB are recommended: with less, Orbis can stop in the middle of their work." >&2
+    (( prebuilt )) || echo 'Building from source can run out of memory here.' >&2
+fi
 # An update writes the new programs, built from source a few GB; its image is checked on its own
 # (`make_room`). On a full disk it would stop halfway with an error nobody understands.
 # The database is copied before the change, and once more when the version before has to come back.

@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::RoutinePatch;
 use chrono::FixedOffset;
+mod days;
 
 /// Monday, 2030-06-03, in server time.
 fn at(day: u32, hour: u32, minute: u32) -> Clock {
@@ -1400,4 +1401,20 @@ fn a_moved_job_leaves_the_mark_where_it_was() {
     for id in [run, next, event(run), peer, after, event(peer)] {
         assert!(t.app.db.in_nudge(id), "{id}");
     }
+}
+
+#[test]
+fn a_next_card_is_never_followed_up() {
+    let t = Test::new();
+    t.message(&t.orbi, "user", "Such mir Schuhe", None, at(3, 7, 0).ms);
+    let next =
+        json!({"kind": "question", "question": "Wie weiter?", "options": ["A", "B"], "next": true});
+    let id = t.message(&t.orbi, "bot", "", Some(next), at(3, 8, 0).ms);
+    assert_eq!(t.found(&at(3, 15, 0)), []);
+    // The same card without the mark is an open question like any other.
+    t.sql(
+        "UPDATE messages SET card = json_remove(card, '$.next') WHERE id = ?",
+        [id],
+    );
+    assert!(t.only(&at(3, 15, 0)).text.contains("noch offen"));
 }

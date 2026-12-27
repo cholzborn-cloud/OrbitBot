@@ -34,6 +34,8 @@ mod tests_leaving;
 #[cfg(test)]
 mod tests_logins;
 #[cfg(test)]
+mod tests_sends;
+#[cfg(test)]
 mod tests_spelling;
 #[cfg(test)]
 mod tests_step7;
@@ -61,11 +63,14 @@ pub use macrun::{
     mac_write_check,
 };
 pub use own::{MacFolders, reaches_orbitbot, tool_reaches_orbitbot, ui_reaches_orbitbot};
-pub use private::sends_to;
 pub use private::{
     Carried, Packed, Source, carried_files, classify_mac_pull, classify_mac_ui_private,
     holds_logins, is_archive, mac_ui_apps_of, mac_ui_targets, sends_logins, sent_archives,
     sent_folders, with_login_files, with_logins, with_unread_archive,
+};
+pub use private::{
+    goes_online, is_private_load, loads_with, private_load, private_script, reads_private,
+    sends_to, written_scripts,
 };
 pub use scripts::{
     Inner, MOST_SCRIPT, NO_SCRIPT, ScriptStart, inline_script, inner_commands, runs_after_others,
@@ -664,15 +669,56 @@ pub fn classify_file(path: &str, write: bool) -> Risk {
     )
 }
 
+/// The files a Codex `apply_patch` touches, also the new name of a moved one.
+fn patched_files(patch: &str) -> impl Iterator<Item = &str> {
+    patch.lines().filter_map(|line| {
+        [
+            "*** Update File: ",
+            "*** Add File: ",
+            "*** Delete File: ",
+            "*** Move to: ",
+        ]
+        .iter()
+        .find_map(|head| line.strip_prefix(head))
+        .map(str::trim)
+    })
+}
+
+/// The files a file tool writes. Empty for every other tool.
+fn written_paths(tool: &str, input: &Value) -> Vec<String> {
+    if tool == "apply_patch" {
+        let patch = ["patch", "input", "command"]
+            .iter()
+            .find_map(|key| input[*key].as_str());
+        return patch.map_or_else(Vec::new, |patch| {
+            patched_files(patch).map(str::to_string).collect()
+        });
+    }
+    match WRITERS.contains(&tool) {
+        true => file_path(input).map(str::to_string).into_iter().collect(),
+        false => Vec::new(),
+    }
+}
+
+/// The tools of the programs that write a file.
+const WRITERS: [&str; 12] = [
+    "Write",
+    "Edit",
+    "MultiEdit",
+    "NotebookEdit",
+    "write",
+    "edit",
+    "write_file",
+    "edit_file",
+    "create_file",
+    "replace",
+    "write_to_file",
+    "replace_file_content",
+];
+
 /// Codex `apply_patch`: the riskiest file it touches.
 fn classify_patch(patch: &str) -> Risk {
-    patch
-        .lines()
-        .filter_map(|line| {
-            ["*** Update File: ", "*** Add File: ", "*** Delete File: "]
-                .iter()
-                .find_map(|head| line.strip_prefix(head))
-        })
+    patched_files(patch)
         .map(|path| classify_file(path, true))
         .find(|risk| *risk != Risk::Free)
         .unwrap_or(Risk::Free)
@@ -846,18 +892,9 @@ fn classify_tool_at(tool: &str, input: &Value, place: bash::Place) -> Risk {
                 bash::show_command(risk, &given)
             }
         }),
-        "Write"
-        | "Edit"
-        | "MultiEdit"
-        | "NotebookEdit"
-        | "write"
-        | "edit"
-        | "write_file"
-        | "edit_file"
-        | "create_file"
-        | "replace"
-        | "write_to_file"
-        | "replace_file_content" => file_path(input).map_or(Risk::Free, |p| classify_file(p, true)),
+        tool if WRITERS.contains(&tool) => {
+            file_path(input).map_or(Risk::Free, |p| classify_file(p, true))
+        }
         "Read" | "read" | "read_file" | "view_file" | "NotebookRead" => {
             file_path(input).map_or(Risk::Free, |p| classify_file(p, false))
         }

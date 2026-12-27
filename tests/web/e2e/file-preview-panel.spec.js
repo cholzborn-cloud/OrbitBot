@@ -23,11 +23,18 @@ async function openFiles(page, list) {
   else await page.goto(`/#bot=${bot.id}`);
   await expect(page.locator('#connection')).toHaveText(/Live/);
   await page.locator('#pill').click();
-  await page.getByRole('tab', { name: 'Dateien' }).click();
+  await page.getByRole('tab', { name: 'Bibliothek' }).click();
   return page.locator('#orbFiles');
 }
 
-test('grid and list remember separate orders, filters control the shared preview and long names retain their suffix', async ({ page }) => {
+async function choose(page, submenu, name) {
+  await page.locator('#orbFileFilter').click();
+  await page.getByRole('menuitem', { name: submenu }).click();
+  await page.getByRole('menuitemradio', { name, exact: true }).click();
+  await expect(page.locator('.context-menu__popover')).toHaveCount(0);
+}
+
+test('sorting and filters stay on this device and control the shared preview', async ({ page }) => {
   const ranges = [], unexpected = [];
   await page.route('**/api/attachments/*', route => {
     const id = route.request().url().split('/').pop();
@@ -41,55 +48,49 @@ test('grid and list remember separate orders, filters control the shared preview
     return route.abort();
   });
   const root = await openFiles(page, files);
-  const order = (...ids) => expect.poll(() => root.locator('[data-file-open]:visible').evaluateAll(nodes => nodes.map(node => node.dataset.fileOpen))).toEqual(ids);
-  const choose = async name => {
-    await page.locator('#orbFileSort').click();
-    await page.locator('.context-menu__popover:not([data-exiting])').getByRole('menuitemradio', { name }).click();
-  };
-  await expect(root).toHaveAttribute('data-view', 'grid');
+  const order = (...ids) => expect.poll(() => root.locator('[data-file-open]').evaluateAll(nodes => nodes.map(node => node.dataset.fileOpen))).toEqual(ids);
   await order('pic', 'notes', 'site', 'zip');
   await expect(root.locator('.fp-paper h1')).toHaveText('Budget');
-  await expect(root.locator('.fp-site b')).toHaveText('example.org');
+  await expect(root.locator('.fp-site')).toHaveCount(1);
   await expect(root.locator('script, a, [tabindex]')).toHaveCount(0);
-  await expect(root.locator('[data-file-open="notes"]')).toHaveAttribute('title', long);
-  expect(await root.locator('[data-file-open="notes"] b span').evaluate(span => span.scrollWidth > span.clientWidth)).toBe(true);
+  await expect(root.locator('[data-file-open="notes"]')).toHaveAttribute('title', new RegExp(`^${long}\n85,8 MB · 3\\. Jan`));
+  expect(await root.locator('[data-file-open="notes"] .oo-file-name').evaluate(span => span.scrollWidth > span.clientWidth)).toBe(true);
   expect(await page.locator('[data-p="bibliothek"]').evaluate(panel => panel.scrollWidth <= panel.clientWidth + 1)).toBe(true);
   expect(ranges.every(range => range === 'bytes=0-4095')).toBe(true);
-  await page.locator('.right').screenshot({ path: test.info().outputPath('grid.png'), animations: 'disabled' });
-  await choose('Name');
+  await choose(page, 'Sortieren nach', 'Name');
   await order('pic', 'zip', 'site', 'notes');
-  await page.getByRole('button', { name: 'Absteigend sortieren' }).click();
+  await expect(root.locator('h4')).toHaveCount(0); // one card: days make no sense by name
+  await expect(root.locator('.oo-card')).toHaveCount(1);
+  await choose(page, 'Reihenfolge', 'Z bis A');
   await order('notes', 'site', 'zip', 'pic');
-  await page.getByRole('radio', { name: 'Liste', exact: true }).click();
-  await order('pic', 'notes', 'site', 'zip');
-  await choose('Typ');
+  await choose(page, 'Sortieren nach', 'Art');
   await order('notes', 'pic', 'site', 'zip');
-  await choose('Größe');
+  await choose(page, 'Sortieren nach', 'Größe');
   await order('notes', 'zip', 'pic', 'site');
-  await expect(page.locator('.context-menu__popover')).toHaveCount(0);
-  await page.locator('.right').screenshot({ path: test.info().outputPath('list.png'), animations: 'disabled' });
+  await choose(page, 'Reihenfolge', 'Kleinste zuerst');
+  await order('site', 'pic', 'zip', 'notes');
   await openFiles(page);
-  await expect(root).toHaveAttribute('data-view', 'list');
-  await order('notes', 'zip', 'pic', 'site');
-  await page.getByRole('radio', { name: 'Raster' }).click();
-  await order('notes', 'site', 'zip', 'pic');
-  await page.locator('[data-file-filter="dokumente"]').click();
-  await order('notes', 'zip');
+  await order('site', 'pic', 'zip', 'notes');
+  await choose(page, 'Filter hinzufügen', 'Dokumente');
+  await order('zip', 'notes');
+  await expect(page.locator('#orbFileFilter')).toHaveAttribute('data-active', '');
   await root.locator('[data-file-open="notes"]').press('Enter');
   await expect(page.locator('.fp-dialog .fp-markdown h1')).toHaveText('Budget');
-  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowLeft');
   await expect(page.locator('.fp-dialog h2')).toHaveAttribute('title', 'Backup.zip');
-  await expect(page.locator('[data-fp-count]')).toHaveText('2 / 2');
+  await expect(page.locator('[data-fp-count]')).toHaveText('1 / 2');
   await page.keyboard.press('Escape');
-  await page.locator('[data-file-filter="bilder"]').click();
-  await order('pic');
-  await page.locator('[data-file-filter="links"]').click();
+  await openFiles(page); // the filter survives a reload, and says so
+  await order('zip', 'notes');
+  await page.getByRole('button', { name: 'Filter „Dokumente“ entfernen' }).click();
+  await expect(page.locator('#orbFileChips')).toBeHidden();
+  await choose(page, 'Filter hinzufügen', 'Links');
   await order('site');
   await root.locator('[data-file-open="site"]').click();
   await expect(page.locator('.fp-dialog a[target="_blank"]')).toHaveAttribute('href', 'https://example.org/projects');
   await page.keyboard.press('Escape');
-  await page.locator('[data-file-filter="all"]').click();
-  await order('notes', 'site', 'zip', 'pic');
+  await choose(page, 'Filter hinzufügen', 'Links'); // the chosen one again removes it
+  await order('site', 'pic', 'zip', 'notes');
   expect(unexpected).toEqual([]);
 });
 
@@ -125,8 +126,13 @@ test('loading, retry, native Office thumbnail, broken image and oversized media 
   await expect(root.locator('[data-thumbnail="bad"] i')).toHaveText('PNG');
   expect(requested).not.toContain('big');
   expect(await page.evaluate(() => window.__thumbs)).toEqual(['word']);
-  await page.locator('[data-file-filter="links"]').click();
-  await expect(root.getByRole('status')).toContainText('Keine Dateien');
+  await choose(page, 'Filter hinzufügen', 'Links');
+  await expect(root.locator('.oo-empty')).toContainText('Keine Dateien');
+  await root.getByRole('button', { name: 'Filter entfernen' }).click();
+  await expect(root.locator('.oo-file')).toHaveCount(4);
+  await root.locator('[data-file-id="folder"]').click(); // no preview for a folder: its menu
+  await expect(page.getByRole('menuitem', { name: 'Löschen' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Öffnen' })).toHaveCount(0);
 });
 
 test('real attachment bytes yield an image, video frame, waveform, PDF and table', async ({ page, request }) => {
@@ -164,7 +170,7 @@ test('a file uploaded while the Files panel stays open appears there without reo
   const { id } = await response.json();
   try {
     await expect(root.locator(`[data-file-open="${id}"]`)).toBeVisible();
-    await expect(root.locator(`[data-file-open="${id}"]`)).toHaveAttribute('title', name);
+    await expect(root.locator(`[data-file-open="${id}"]`)).toHaveAttribute('title', new RegExp(`^${name}\n`));
     await shot(page, 'files-upload-open-panel', { locator: page.locator('.right') });
   } finally { await request.delete(`/api/attachments/${id}`); }
   await expect(root.locator(`[data-file-open="${id}"]`)).toHaveCount(0); // a deletion (botId at the top) keeps working

@@ -35,7 +35,7 @@ Copyright (c) 2016 The Inter Project Authors, licensed under the SIL Open Font L
 The Orbis are drawn by the engine of Avatar Lab (@bible-strong/avatar-core,
 https://github.com/smontlouis/bible-strong-avatar-lab), Copyright (c) 2026 Stéphane Montlouis-Calixte
 and contributors, licensed under the MIT License. It is bundled in crates/server/assets/orbicore.js and
-apps/macos/ui/orbicore.js. Ten of the figures (the round one, Strobi, Freddy, Citrus, Nova, Sunee, Kirby,
+apps/macos/ui/orbicore.js. Ten of the figures (the round one, Strobi, Freddy, Citrus, Nova, Sunee, Puffee,
 Cloudee, Cubee, Onee) started from characters of its Studio. Its README says that exported characters and
 pictures carry no license obligation.
 

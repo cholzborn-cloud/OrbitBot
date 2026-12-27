@@ -201,7 +201,7 @@ const CALLS: &[Call] = &[
     (&["cart", "show"], "POST /api/orbi/cart/show", &[]),
     (&["cart", "remove", "5"], "DELETE /api/orbi/app/bots/b/cart/5", &[]),
     (&["cart", "qty", "5", "2"], "PATCH /api/orbi/app/bots/b/cart/5", &[r#""qty":2"#]),
-    (&["order", "create", "--json", "order.json"], "POST /api/orbi/orders", &[]),
+    (&["order", "create", "--json", "order.json", "--text", "Oo"], "POST /api/orbi/orders", &["Oo"]),
     (&["order", "list"], "GET /api/orbi/orders", &[]),
     (&["order", "show", "o1"], "GET /api/orbi/orders/o1", &[]),
     (&["order", "status", "o1", "paid", "--number", "NR1", "--tracking", "DHL:9", "--total", "12", "--note", "Nn"],

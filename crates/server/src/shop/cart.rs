@@ -179,9 +179,51 @@ pub fn add_shown(app: &App, bot_id: &str, v: &Value) -> Result<Value, ApiError> 
             .and_then(|i| item["offers"].get(i as usize))
             .ok_or_else(gone)?,
     };
-    let price = offer["price"].as_str().unwrap_or_default();
-    let changed = |key: &str, now: &Value| v[key].as_str().is_some_and(|shown| now != shown);
-    if changed("url", &item["url"]) || changed("price", &offer["price"]) {
+    // A product with something to choose goes in as one variant: its price, page and picture are those the
+    // stored card holds for this choice, never what the app says.
+    let choice = if crate::product_variants::choosable(item) {
+        let pick = match v["variant"].as_array() {
+            Some(list) => Some(list.iter().map(|i| i.as_i64().unwrap_or(-1)).collect()),
+            None => crate::product_variants::preselected(item),
+        };
+        let choose = || {
+            ApiError::coded(
+                StatusCode::CONFLICT,
+                "cart_choose_variant",
+                "Wähle zuerst die Variante auf der Produktseite.",
+            )
+        };
+        let found =
+            crate::product_variants::choice(item, &pick.ok_or_else(choose)?).ok_or_else(choose)?;
+        if found.sold_out() {
+            return Err(ApiError::coded(
+                StatusCode::CONFLICT,
+                "cart_sold_out",
+                "Diese Variante ist ausverkauft.",
+            ));
+        }
+        Some(found)
+    } else {
+        None
+    };
+    // The page's own price stands for the variant it showed, other variants have their own or none.
+    let price = match &choice {
+        None => offer["price"].as_str(),
+        Some(c) => c
+            .get("price")
+            .or_else(|| offer["price"].as_str().filter(|_| c.shown)),
+    }
+    .unwrap_or_default();
+    let changed = |key: &str, now: &str| v[key].as_str().is_some_and(|shown| now != shown);
+    if changed("url", item["url"].as_str().unwrap_or_default()) || changed("price", price) {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "cart_item_changed",
+            "Die Karte hat sich inzwischen geändert. Sieh dir den Artikel noch einmal an.",
+        ));
+    }
+    let label = choice.as_ref().map(|c| c.label.clone()).unwrap_or_default();
+    if choice.is_some() && changed("label", &label) {
         return Err(ApiError::coded(
             StatusCode::CONFLICT,
             "cart_item_changed",
@@ -194,18 +236,25 @@ pub fn add_shown(app: &App, bot_id: &str, v: &Value) -> Result<Value, ApiError> 
             "Zu diesem Artikel steht kein fester Preis in der Karte.",
         )
     })?;
+    let item_url = item["url"].as_str().unwrap_or("");
+    let own = |key: &str| choice.as_ref().and_then(|c| c.get(key));
+    let url = own("url")
+        .filter(|u| crate::product_page::same_site(u, item_url))
+        .unwrap_or(item_url);
     // Another shop of the same product takes the place of the one before, with its quantity and variant.
-    let (url, shop) = (item["url"].as_str().unwrap_or(""), &offer["shop"]);
-    let (before, others): (Vec<_>, Vec<_>) = app
-        .db
-        .cart_items(bot_id)
-        .into_iter()
-        .partition(|old| old.url == url && Some(old.shop.as_str()) != shop.as_str());
+    let shop = &offer["shop"];
+    let (before, others): (Vec<_>, Vec<_>) =
+        app.db.cart_items(bot_id).into_iter().partition(|old| {
+            old.url == url
+                && Some(old.shop.as_str()) != shop.as_str()
+                && (label.is_empty() || old.variant == label)
+        });
     let mut fresh = json!({
         // The page of the product stays its address: the link of an offer in a price comparison
         // only leads on to the shop and runs out.
-        "url": item["url"], "name": item["name"], "shop": offer["shop"], "unitCents": cents,
-        "currency": currency, "image": item["image"],
+        "url": url, "name": item["name"], "shop": offer["shop"], "unitCents": cents,
+        "currency": currency, "image": own("image").map_or(item["image"].clone(), |i| json!(i)),
+        "variant": label,
     });
     // A picture deleted from the files in the meantime is no reason to keep the product out.
     let here = |id: &str| {
@@ -213,7 +262,7 @@ pub fn add_shown(app: &App, bot_id: &str, v: &Value) -> Result<Value, ApiError> 
             .attachment(id)
             .is_some_and(|file| file.bot_id == bot_id)
     };
-    if !item["image"]
+    if !fresh["image"]
         .as_str()
         .and_then(|i| i.strip_prefix("attachment:"))
         .is_some_and(here)
@@ -451,6 +500,81 @@ mod tests {
         add(&app, &bot.id, &v).unwrap();
         let new_id: i64 = app.db.meta(&meta_key(&bot.id)).unwrap().parse().unwrap();
         assert_ne!(new_id, id);
+    }
+
+    #[test]
+    fn a_variant_goes_in_as_the_stored_card_says() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let url = "https://shop.example/p/tee";
+        let tee = json!({"name": "T-Shirt", "shop": "Shop", "price": "19,99 €", "url": url,
+            "options": [{"name": "color", "values": ["Weiß", "Schwarz"]}, {"name": "size", "values": ["M", "L"]}],
+            "shown": [0, 0], "chosen": [0, -1], "exact": true,
+            "variants": [{"pick": [0, 0]}, {"pick": [0, 1], "price": "21,99 €"},
+                {"pick": [1, 0], "price": "22,50 €", "url": "https://shop.example/p/tee?variant=3"},
+                {"pick": [1, 1], "price": "22,50 €", "stock": "Nicht auf Lager"}]});
+        let card = json!({"kind": "block", "v": 1, "rev": 1, "type": "products", "items": [tee]});
+        let id = app.add_card(&bot.id, card).unwrap().id;
+        let put = |body: Value| {
+            let mut body = body;
+            body["message"] = json!(id);
+            body["item"] = json!(0);
+            add_shown(&app, &bot.id, &body)
+        };
+        // The size is still open, black L is sold out, and a price the app made up is not taken.
+        for (body, code) in [
+            (json!({}), "cart_choose_variant"),
+            (json!({"variant": [0, -1]}), "cart_choose_variant"),
+            (json!({"variant": [0, 9]}), "cart_choose_variant"),
+            (json!({"variant": [1, 1]}), "cart_sold_out"),
+            (
+                json!({"variant": [0, 1], "price": "1,00 €"}),
+                "cart_item_changed",
+            ),
+            (
+                json!({"variant": [0, 1], "label": "Schwarz · M"}),
+                "cart_item_changed",
+            ),
+        ] {
+            assert_eq!(put(body.clone()).unwrap_err().code, code, "{body}");
+        }
+        // Two sizes on one address are two rows; the page's own price stands for the variant it showed.
+        put(json!({"variant": [0, 0], "price": "19,99 €", "label": "Weiß · M", "url": url}))
+            .unwrap();
+        put(json!({"variant": [0, 1]})).unwrap();
+        put(json!({"variant": [1, 0]})).unwrap();
+        assert_eq!(
+            rows(&app, &bot.id),
+            vec![
+                ("Shop".into(), "Weiß · M".into(), 1999, 1),
+                ("Shop".into(), "Weiß · L".into(), 2199, 1),
+                ("Shop".into(), "Schwarz · M".into(), 2250, 1),
+            ]
+        );
+        assert_eq!(
+            app.db.cart_items(&bot.id)[2].url,
+            "https://shop.example/p/tee?variant=3"
+        );
+    }
+
+    #[test]
+    fn a_variant_without_a_price_stays_out_of_the_cart() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let bag = json!({"name": "Rucksack", "shop": "Shop", "price": "69,00 €", "url": "https://shop.example/r",
+            "options": [{"name": "Farbe", "values": ["Oliv", "Sand"]}], "variants": [], "shown": [0],
+            "chosen": [1], "exact": false});
+        let card = json!({"kind": "block", "v": 1, "rev": 1, "type": "products", "items": [bag]});
+        let id = app.add_card(&bot.id, card).unwrap().id;
+        let put = |pick: i64| {
+            add_shown(
+                &app,
+                &bot.id,
+                &json!({"message": id, "item": 0, "variant": [pick]}),
+            )
+        };
+        assert_eq!(put(1).unwrap_err().code, "cart_no_price");
+        assert_eq!(put(0).unwrap()["total"], "69,00 €");
     }
 
     #[test]

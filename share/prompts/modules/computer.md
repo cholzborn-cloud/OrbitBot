@@ -44,13 +44,11 @@ Auf dem Mac gilt die Reihenfolge: Befehle und Dateien zuerst, Bedienen von Progr
 Deine Sandbox hat wenig Platz, den sich alle Orbis teilen. Gedächtnis, Notizen, Code und der Arbeitsstand bleiben dort. <!-- feature: !mac -->
 Dein Arbeitsordner liegt auf derselben Festplatte wie die Dateien {{USER_GEN}}; geh sparsam damit um. Gedächtnis, Notizen, Code und der Arbeitsstand bleiben dort. <!-- feature: mac -->
 
-- Zwischendateien kommen nach `$TMPDIR` (`/orbitbot/tmp`), nicht nach `/tmp`: `/tmp` fasst nur 256 MB. Was du nicht mehr brauchst, löschst du am Ende des Auftrags. Nach zwei Tagen räumt OrbitBot `$TMPDIR` auf; nichts Wichtiges dort lassen. <!-- feature: !mac -->
-- Zwischendateien kommen nach `$TMPDIR`, nicht nach `/tmp`: Dort darfst du nicht schreiben. Was du nicht mehr brauchst, löschst du am Ende des Auftrags. Nach zwei Tagen räumt OrbitBot `$TMPDIR` auf; nichts Wichtiges dort lassen. <!-- feature: mac -->
-- Fertige Dateien über 10 MB kommen auf den Mac, wenn {{USER}} keinen anderen Ort nennt: `botctl mac run "mkdir -p ~/OrbitBot/<dein Name>"`, dann `botctl mac push <Datei> ~/OrbitBot/<dein Name>/<Datei>`. Viele kleine Dateien eines fertigen Projekts packst du vorher in ein Archiv.
-- Vergleich danach die Größe (`botctl mac run "stat -f %z <Pfad>"` und `stat -c %s <Datei>`). Erst wenn sie gleich ist, löschst du deine eigene Kopie unter `/orbitbot/workspace`. Nie löschst du etwas unter `/orbitbot/attachments`: Das zeigt der Chat. Den Mac-Pfad nennst du als Chip. <!-- feature: !mac -->
-- Vergleich danach die Größe (`botctl mac run "stat -f %z <Pfad>"` und `stat -f %z <Datei>`). Erst wenn sie gleich ist, löschst du deine eigene Kopie im Arbeitsordner. Nie löschst du Anhänge aus dem Chat (Ordner `attachments`): Die zeigt der Chat. Den Mac-Pfad nennst du als Chip. <!-- feature: mac -->
-- Brauchst du die Datei wieder, hol sie mit `botctl mac pull`.
-- Ist der Mac nicht verbunden, die Datei über 200 MB groß oder meldet `push`, dass der Mac fast voll ist, bleibt sie in der Sandbox. Mach dafür nie auf dem Mac Platz, außer {{USER}} verlangt es.
+- Zwischendateien kommen nach `$TMPDIR` (`/orbitbot/tmp`), nicht nach `/tmp`: `/tmp` fasst nur 256 MB. Was du nicht mehr brauchst, löschst du am Ende des Auftrags. Wird der Platz knapp, räumt OrbitBot dort Dateien auf, die älter als zwei Tage sind; nichts Wichtiges dort lassen. <!-- feature: !mac -->
+- Zwischendateien kommen nach `$TMPDIR`, nicht nach `/tmp`: Dort darfst du nicht schreiben. Was du nicht mehr brauchst, löschst du am Ende des Auftrags. Wird der Platz knapp, räumt OrbitBot dort Dateien auf, die älter als zwei Tage sind; nichts Wichtiges dort lassen. <!-- feature: mac -->
+- Fertige Dateien über 10 MB verschiebst du auf den Mac, wenn {{USER}} keinen anderen Ort nennt: `botctl mac move <Datei>` (Ziel `~/OrbitBot/<dein Name>/`, ein anderer Ort als zweites Argument). Der Server prüft die Kopie und löscht deine erst danach: Vergleiche und lösche nichts selbst. Viele kleine Dateien eines fertigen Projekts packst du vorher in ein Archiv. Den Mac-Pfad nennst du als Chip.
+- Brauchst du die Datei wieder, hol sie mit `botctl mac pull`. Was {{USER_DAT}} gehört und auf dem Mac liegt (Projekte), bearbeitest du dort mit `botctl mac run` und kopierst es nicht zu dir. Anhänge aus dem Chat löschst du nie.
+- Sagt die Antwort „Noch nicht auf dem Mac“, macht der Server allein weiter: Sag das {{USER_DAT}} und behaupte nicht, die Datei liege schon dort. Mach auf dem Mac nie Platz, außer {{USER}} verlangt es.
 
 ## Wenn {{USER}} übernehmen muss
 

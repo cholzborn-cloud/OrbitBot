@@ -38,7 +38,9 @@ pub enum Gate {
     Refused { code: &'static str, message: String },
 }
 
-pub(super) const BUDGET_SPENT: &str = "Nicht gesendet: Zu dieser Anfrage hast du schon zwei Zwischenmeldungen geschickt. Dein Text ist gespeichert und geht am Ende raus, falls du kein Ergebnis schickst. Schick das Ergebnis mit `botctl say --final`.";
+/// Above the cards that did not fit into the message before.
+pub(super) const MORE_CARDS: &str = "Weitere Ergebnisse:";
+pub(super) const BUDGET_SPENT: &str = "Nicht gesendet: Zu dieser Anfrage hast du schon genug Zwischenmeldungen geschickt. Dein Text ist gespeichert und geht am Ende raus, falls du kein Ergebnis schickst. Schick das Ergebnis mit `botctl say --final`.";
 const NARRATION: &str = "Nicht gesendet: Das war nur eine Ankündigung oder eine Wiederholung. Melde dich, wenn es etwas Neues gibt, und schick das Ergebnis mit `botctl say --final`.";
 const LOOKS_UNFINISHED: &str = "Nicht gesendet: Der Text klingt, als wäre die Arbeit noch offen. Mach sie fertig und schick dann das Ergebnis mit `--final`. Ist sie wirklich fertig, schick denselben Text noch einmal.";
 const WAITS_FOR_HANDOFF: &str = "Nicht als Endantwort gesendet: Ein Orbi, den du für diesen Auftrag gefragt hast, arbeitet noch. Seine Antwort kommt von selbst als `[task done]`. Schick jetzt höchstens einen kurzen Zwischenstand ohne `--final` und die Endantwort mit `--final`, wenn alle Antworten da sind. Willst du wirklich nicht warten, schick denselben Text noch einmal.";
@@ -949,6 +951,14 @@ impl App {
         {
             features.push(crate::prompt::BEFORE_515);
         }
+        // Not on the Mac: its `botctl` is always the server's own, only the saved report is older.
+        if !self.on_mac()
+            && known
+                .iter()
+                .any(|features| !features.iter().any(|f| f == "botctl516"))
+        {
+            features.push(crate::prompt::BEFORE_516);
+        }
         features
     }
 
@@ -1174,6 +1184,7 @@ impl App {
         if self.old_botctl(bot_id) {
             return Gate::Open;
         }
+        let text = self.without_the_word_in_run(bot_id, text);
         let text = self.vault.mask(text.trim());
         let prior_final = self.db.final_of_request(request);
         let user_after = prior_final.is_some_and(|id| self.db.user_wrote_after(bot_id, id));
@@ -1218,7 +1229,7 @@ impl App {
             }
         }
         // Files and problem reports are never held by the cap: the user must hear that something
-        // went wrong, also after the second interim.
+        // went wrong, also after the last allowed interim.
         let exempt = !files.is_empty() || narration::has_failure_words(&text);
         // The whole answer said first as an interim and again as the final: one bubble. The final
         // takes the interim's place (same row, kind 'final'); a short status line stays.
@@ -1228,6 +1239,7 @@ impl App {
             if let Some(twin) = twin
                 && let Ok(Some(m)) = self.db.promote_interim(twin.id, &text)
             {
+                self.db.release_held_says(request, m.id);
                 self.mark_shown(bot_id);
                 self.note_final(bot_id, m.id);
                 self.push_message(&m);
@@ -1264,6 +1276,7 @@ impl App {
                     old.is_some_and(|old| old == text || narration::is_early_final(&old, &text));
                 match self.db.replace_final(id, &text) {
                     Ok(Some(m)) => {
+                        self.db.release_held_says(request, m.id);
                         self.mark_shown(bot_id);
                         self.note_final(bot_id, m.id);
                         self.push_message(&m);
@@ -1351,8 +1364,8 @@ impl App {
     /// joins the bubble's text as a new paragraph; with `replace` each card takes the place of
     /// the last card of its type and `text` replaces the bubble's text (a correction). A card
     /// that no longer fits ([`cards::MAX_CARDS`], [`cards::MAX_STACK_BYTES`]) starts a new final
-    /// bubble of the request with the cards after it. Returns the ids of the changed messages and
-    /// how many cards found no place (only outside a request).
+    /// bubble with the cards after it. Returns the ids of the changed messages and how many cards
+    /// found no place (a bubble could not be saved).
     pub fn add_shown_cards(
         self: &Arc<Self>,
         bot_id: &str,
@@ -1362,6 +1375,11 @@ impl App {
         replace: bool,
     ) -> (Vec<i64>, usize) {
         let request = self.with_run(bot_id, |r| r.request_id);
+        // Something stands under that bubble already (a question, a handoff, a status line): further
+        // cards come below it instead of pushing it down. A fix stays where its card is.
+        if !replace && !list.is_empty() && self.db.stands_below(bot_id, id) {
+            return self.show_below(bot_id, request, list, text);
+        }
         let mut ids = vec![id];
         let mut current = id;
         let Some(message) = self.db.message(id) else {
@@ -1388,7 +1406,7 @@ impl App {
             // sentence of this show goes with the first bubble that took a card of it: the old
             // one if a card fit there, else the new one. Never into both.
             let took_one = card != message.card || current != id;
-            let words = if took_one || request.is_none() {
+            let words = if took_one {
                 self.store_shown(current, card.take(), changed_text.take(), replace);
                 text.take();
                 None
@@ -1396,12 +1414,16 @@ impl App {
                 changed_text.take();
                 text.take()
             };
-            let Some(request) = request else {
-                lost += 1;
-                continue;
+            let words = words.unwrap_or_else(|| MORE_CARDS.into());
+            let posted = match request {
+                Some(id) => self.post_request_bubble(bot_id, id, &words, &[], "final"),
+                None => self
+                    .db
+                    .add_message(bot_id, "bot", &words, None, false, None)
+                    .report("save a further card message")
+                    .inspect(|m| self.push_message(m)),
             };
-            let words = words.unwrap_or_else(|| "Weitere Ergebnisse:".into());
-            let Some(m) = self.post_request_bubble(bot_id, request, &words, &[], "final") else {
+            let Some(m) = posted else {
                 lost += 1;
                 continue;
             };
@@ -1411,9 +1433,71 @@ impl App {
             card = cards::add_to(None, one, false);
         }
         self.store_shown(current, card, changed_text, replace);
+        if let Some(request) = request {
+            self.db.release_held_says(request, current);
+        }
         self.mark_shown(bot_id);
         self.answered_words(bot_id);
         (ids, lost)
+    }
+
+    /// The cards of a further show as a message of its own at the end of the chat.
+    fn show_below(
+        self: &Arc<Self>,
+        bot_id: &str,
+        request: Option<i64>,
+        list: Vec<Value>,
+        text: Option<&str>,
+    ) -> (Vec<i64>, usize) {
+        let mut rest = list.into_iter();
+        let Some(card) = rest
+            .next()
+            .and_then(|first| cards::add_to(None, first, false))
+        else {
+            return (Vec::new(), 0);
+        };
+        let text = self.vault.mask(text.unwrap_or_default().trim());
+        let Some(m) = self
+            .db
+            .add_card_message(bot_id, &text, &card, request, request.map(|_| "final"))
+            .report("save a result card")
+        else {
+            return (Vec::new(), rest.len() + 1);
+        };
+        self.db
+            .update_bot(
+                bot_id,
+                BotPatch {
+                    unread: Some(true),
+                    ..Default::default()
+                },
+            )
+            .report("mark a chat unread");
+        self.note_final(bot_id, m.id);
+        // With the other cards in it, so the client draws the message once.
+        self.add_shown_cards(bot_id, m.id, rest.collect(), None, false)
+    }
+
+    /// The Orbi put its pay card into the chat in this turn and now adds a text under it: refused
+    /// once, because the card with its sentence is the end of the answer. Free are a file, a
+    /// problem, an answer to words the user wrote after the card, and the second try (another part
+    /// of the request).
+    pub fn text_after_pay_card(&self, bot_id: &str, text: &str, files: &[Attachment]) -> bool {
+        let turn = self.with_run(bot_id, |r| r.turn);
+        turn > 0
+            && files.is_empty()
+            && !narration::has_failure_words(text)
+            && self
+                .db
+                .open_pay_card_after(bot_id, turn)
+                .is_some_and(|card| !self.db.user_wrote_after(bot_id, card))
+            && self.refuse_once(bot_id, "pay_card_is_the_answer")
+    }
+
+    /// Whether cards the user should see complete at once may go back to the Orbi for a fix: once
+    /// per run, never outside of one.
+    pub fn first_without_photo(&self, bot_id: &str) -> bool {
+        self.refuse_once(bot_id, "card_without_photo")
     }
 
     /// Stores the card and text of a shown message and pushes it to the clients.
@@ -1457,6 +1541,10 @@ impl App {
                 },
             )
             .report("mark a chat unread");
+        if kind == "final" {
+            // Held before this result: it says it. Held after it is a result of its own.
+            self.db.release_held_says(request, m.id);
+        }
         self.push_message(&m);
         Some(m)
     }
@@ -1469,7 +1557,9 @@ impl App {
         request: Option<i64>,
         text: &str,
         turn: &Message,
+        files: &[Attachment],
     ) {
+        let text = &self.without_the_word(turn, text);
         // "No response requested." and the like are the harness talking, never a bubble.
         if non_answer(text) {
             return;
@@ -1500,19 +1590,20 @@ impl App {
                     if let Some(twin) = narration::early_twin(&open, |m| m.text.as_str(), &text)
                         && let Ok(Some(m)) = self.db.promote_interim(twin.id, &text)
                     {
+                        self.db.release_held_says(request, m.id);
                         self.mark_shown(bot_id);
                         self.push_message(&m);
                         return;
                     }
                 }
-                self.post_request_bubble(bot_id, request, &text, &[], kind);
+                self.post_request_bubble(bot_id, request, &text, files, kind);
             }
             None => {
                 let text = self.vault.mask(text.trim());
                 // After an announcement of the same turn it is the result: a final like any other.
                 match self.request_of_group_turn(turn) {
                     Some((group, _)) if self.group_lacks_result(turn, &text) => {
-                        self.post_group(bot_id, &group, &text, &[], Some("final"), Some(turn));
+                        self.post_group(bot_id, &group, &text, files, Some("final"), Some(turn));
                     }
                     _ => self.post_in_turn(bot_id, group, &text, Some(turn)),
                 }
@@ -1681,7 +1772,16 @@ impl App {
     /// last held text as it: the last one the budget held or the gate refused (held noise only
     /// when nothing else was posted). With `Release::Drop` the texts are closed without a bubble.
     /// Returns whether a bubble was posted.
-    pub(super) fn release_held(self: &Arc<Self>, bot_id: &str, request: i64, how: Release) -> bool {
+    ///
+    /// `before`: the newest message id when the turn started. Only a result newer than that
+    /// answers what is held: an earlier one (before a handoff) must not swallow the new one.
+    pub(super) fn release_held(
+        self: &Arc<Self>,
+        bot_id: &str,
+        request: i64,
+        how: Release,
+        before: i64,
+    ) -> bool {
         let held = self.db.held_says(request);
         if held.is_empty() {
             return false;
@@ -1694,7 +1794,8 @@ impl App {
         if self.request_goes_on(bot_id, request) {
             return false;
         }
-        if let Some(done) = self.db.final_of_request(request) {
+        let old = self.db.final_of_request(request);
+        if let Some(done) = old.filter(|id| *id > before) {
             self.db.release_held_says(request, done);
             return false;
         }
@@ -1703,10 +1804,18 @@ impl App {
             .iter()
             .rfind(|h| matches!(h.reason.as_str(), "budget" | "refused"))
             .or_else(|| {
-                (self.db.interim_or_notice_count(request) == 0)
+                (old.is_none() && self.db.interim_or_notice_count(request) == 0)
                     .then(|| held.last())
                     .flatten()
             });
+        // A second copy of the earlier result stays away.
+        let earlier = old.and_then(|id| self.db.message(id));
+        let candidate = candidate.filter(|h| {
+            earlier.as_ref().is_none_or(|m| {
+                !(narration::same_text(&m.text, &h.text)
+                    || narration::is_early_final(&h.text, &m.text))
+            })
+        });
         let Some(last) = candidate else {
             self.db.release_held_says(request, 0); // 0: nothing was posted
             return false;
@@ -1744,7 +1853,8 @@ impl App {
             } else {
                 Release::Post
             };
-            self.release_held(&bot_id, request, how);
+            // After a restart any result of the request counts, as before.
+            self.release_held(&bot_id, request, how, 0);
         }
     }
 
@@ -1779,6 +1889,8 @@ impl App {
         let waits = self.request_goes_on(bot_id, request)
             || self.db.asked_since(bot_id, before)
             || self.waits_for_user(bot_id)
+            // The pay card ends the answer: "Ich leg die Bestellung an." above it is done.
+            || self.db.open_pay_card_after(bot_id, before).is_some()
             || self
                 .state()
                 .get(bot_id)
@@ -2082,7 +2194,7 @@ mod release_tests {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use super::*;
 
     #[test]
     fn a_show_never_joins_a_cart_or_order_card() {
@@ -2098,6 +2210,125 @@ mod tests {
             "domain": "shop.example", "color": "#000000", "status": "Bezahlt", "items": "1"});
         app.add_card(&bot.id, order).unwrap();
         assert_eq!(app.show_target(&bot.id), None);
+    }
+
+    /// An Orbi in a turn of the user's request; the message that asked.
+    fn asked() -> (Arc<App>, String, i64) {
+        let app = crate::runner::test_app();
+        let bot = app
+            .db
+            .create_bot("Orbi", None, "claude", None, None, true)
+            .id;
+        let turn = user_says(&app, &bot, "Los");
+        app.test_set_run(&bot, "user", turn);
+        app.with_run(&bot, |r| r.request_id = Some(turn));
+        (app, bot, turn)
+    }
+
+    fn user_says(app: &App, bot: &str, text: &str) -> i64 {
+        app.db
+            .add_message(bot, "user", text, None, false, None)
+            .unwrap()
+            .id
+    }
+
+    fn grid(cell: &str) -> serde_json::Value {
+        json!({ "kind": "block", "v": 1, "type": "grid", "columns": ["a"], "rows": [[cell]] })
+    }
+
+    #[test]
+    fn a_card_knows_its_request_and_a_status_line_does_not() {
+        let (app, bot, turn) = asked();
+        let question = app
+            .add_card(&bot, json!({"kind": "question", "question": "Rot?"}))
+            .unwrap();
+        // Only a bubble of the say gate has a kind: the card is neither an interim nor the final.
+        assert_eq!((question.request_id, question.msg_kind), (Some(turn), None));
+        assert_eq!(app.db.final_of_request(turn), None);
+        let line = app
+            .add_card(&bot, json!({"kind": "line", "title": "Limit", "text": "x"}))
+            .unwrap();
+        assert_eq!(line.request_id, None);
+        // A turn for another Orbi has no request of the user.
+        app.with_run(&bot, |r| r.request_id = None);
+        let other = app
+            .add_card(&bot, json!({"kind": "question", "question": "Blau?"}))
+            .unwrap();
+        assert_eq!(other.request_id, None);
+    }
+
+    #[test]
+    fn a_card_from_before_does_not_count_for_a_later_turn_of_the_routine() {
+        let (app, bot, root) = asked();
+        app.add_card(&bot, json!({"kind": "question", "question": "Rot?"}))
+            .unwrap();
+        let later = user_says(&app, &bot, "weiter");
+        let soon = crate::db::now() + 60_000;
+        assert!(!app.db.shown_after(&bot, later, root, soon));
+        assert!(app.db.written_in_run(&bot, root, later).is_empty());
+        // A bubble of the request still counts, as before.
+        app.db
+            .add_request_message(&bot, "Fertig.", &[], root, "final")
+            .unwrap();
+        let last = user_says(&app, &bot, "noch was");
+        assert!(app.db.shown_after(&bot, last, root, soon));
+        assert_eq!(app.db.written_in_run(&bot, root, last).len(), 1);
+    }
+
+    #[test]
+    fn a_further_card_never_moves_what_stands_under_the_answer() {
+        let (app, bot, turn) = asked();
+        app.gate_show(&bot, "Drei Zelte.");
+        let first = app.show_target(&bot).unwrap();
+        app.add_shown_cards(&bot, first, vec![grid("1")], None, false);
+        // Nothing under it: the second card joins the message.
+        let (ids, lost) = app.add_shown_cards(&bot, first, vec![grid("2")], None, false);
+        assert_eq!((ids, lost), (vec![first], 0));
+        let question = app
+            .add_card(&bot, json!({"kind": "question", "question": "Welches?"}))
+            .unwrap();
+        let before = app.db.message(first).unwrap();
+        // Now a question stands there: both cards come under it, in one new message of the request.
+        let target = app.show_target(&bot).unwrap();
+        assert_eq!(target, first);
+        let (ids, lost) = app.add_shown_cards(
+            &bot,
+            target,
+            vec![grid("3"), grid("4")],
+            Some("Dazu passt das."),
+            false,
+        );
+        assert_eq!((ids.len(), lost), (1, 0));
+        assert!(ids[0] > question.id);
+        let after = app.db.message(first).unwrap();
+        assert_eq!((&after.text, &after.card), (&before.text, &before.card));
+        let below = app.db.message(ids[0]).unwrap();
+        assert_eq!(below.text, "Dazu passt das.");
+        assert_eq!(crate::cards::blocks_of(below.card.as_ref()).len(), 2);
+        assert_eq!(below.request_id, Some(turn));
+        // The next one joins that message, and a fix stays where its card is.
+        assert_eq!(app.show_target(&bot), Some(ids[0]));
+        let (fixed, _) = app.add_shown_cards(&bot, first, vec![grid("5")], None, true);
+        assert_eq!(fixed, [first]);
+    }
+
+    #[test]
+    fn a_text_under_the_pay_card_is_refused_once_unless_it_matters() {
+        let (app, bot, _) = asked();
+        let says = |text: &str| app.text_after_pay_card(&bot, text, &[]);
+        assert!(!says("Ich leg die Bestellung an."));
+        let pay = json!({"kind": "payCard", "status": "pending", "shop": "S", "total": "1 €"});
+        app.add_card(&bot, pay.clone()).unwrap();
+        assert!(!says(
+            "Das hat nicht geklappt, der Shop meldet einen Fehler."
+        ));
+        assert!(says("Ich hab dir die Bestellung vorbereitet."));
+        assert!(!says("Und hier noch der Wetterbericht."), "the second try");
+        // Words the user wrote after the card get their answer.
+        let (app, bot, _) = asked();
+        app.add_card(&bot, pay).unwrap();
+        user_says(&app, &bot, "Kommt das bis Samstag?");
+        assert!(!app.text_after_pay_card(&bot, "Ja, am Freitag.", &[]));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // The pair page: every message two Orbis ever wrote to each other, like a chat (maintainer, 2026-12-16). A click on a handoff line
 // ("Nachricht gesendet Bea", "Nachricht von Toni") opens `#pair=<a>,<b>` in place of the chat; the sidebar and the details panel stay.
 // Pure parts (rows, HTML) live in pair-items.js. Close: the "Chat schließen" button, Escape or the browser's back button.
-import { $, esc } from './core/ui.js';
+import { $, errorBand, esc, loadingLine } from './core/ui.js';
 import { api, botById, onServerEvent, router, selectChat, store, readCurrent } from './core/app.js';
 import { lang, t } from './core/i18n.js';
 import { mountAll } from './core/orbi.js';
@@ -36,6 +36,7 @@ function build() {
   view.querySelector('#pairClose').addEventListener('click', close);
   // A file card opens the preview window, which leafs through the files of the same handoff (like in the chat).
   view.querySelector('#pairColumn').addEventListener('click', event => {
+    if (event.target.closest?.('[data-action="pair-again"]') && shown) { showLoading(); load(...shown.split(',')); return; }
     const card = event.target.closest?.('[data-preview]');
     if (!card) return;
     event.preventDefault();
@@ -52,12 +53,18 @@ function header(a, b) {
   $('#pairPill').setAttribute('aria-label', t(`Unterhaltung von ${nameOf(a)} und ${nameOf(b)}`, `Conversation of ${nameOf(a)} and ${nameOf(b)}`));
 }
 
+function showLoading() { $('#pairColumn').innerHTML = loadingLine(); }
+
 async function load(a, b, { keepScroll = false } = {}) {
   const mine = ++sequence, feed = $('#pairFeed'), column = $('#pairColumn');
   let data;
   try { data = await api(`pairs/${encodeURIComponent(a)}/${encodeURIComponent(b)}`, 'GET', undefined, true); } catch { data = null; }
   if (mine !== sequence || shown !== `${a},${b}`) return;
-  if (!data) { column.innerHTML = `<p class="pair-empty" role="status">${esc(t('Die Unterhaltung konnte nicht geladen werden.', 'The conversation could not be loaded.'))}</p>`; return; }
+  if (!data) { // a refresh that fails leaves what is there to read
+    if (keepScroll && column.querySelector('.pair-run')) return;
+    column.innerHTML = errorBand(t('Die Unterhaltung konnte nicht geladen werden.', 'The conversation could not be loaded.'), 'pair-again');
+    return;
+  }
   const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
   handoffs = data.handoffs || [];
   const html = pairHtml(handoffs, ctx());
@@ -89,7 +96,7 @@ function sync() {
   document.body.classList.add('pair-open');
   document.body.classList.remove('nav-open');
   header(route.a, route.b);
-  $('#pairColumn').innerHTML = '';
+  showLoading();
   load(route.a, route.b);
   $('#pairClose').focus({ preventScroll: true });
 }

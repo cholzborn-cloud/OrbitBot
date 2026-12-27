@@ -68,3 +68,21 @@ The maintainer wants a more proactive Orbi that stays thrifty.
   message of the user (was 30). Night quiet and "never twice" stay.
 - Orbis book their own wake-ups with one-time routines (point 9) and use check scripts (ADR 39) so a model only runs
   when there is something new. The prompts say so. In a check-in still only asking and looking, never acting.
+
+## Note 2026-12-27: the server reads calendar and mail
+
+Almost nothing arrived: the server knew appointments only from calendar cards in the chat and mail only from
+mail routines, so two model looks a day were all there was for connected apps.
+
+- At the two times of the look the server lists the primary Google Calendar (today and two days) and Gmail
+  (inbox and sent) itself, read-only and without a model. Only an occasion wakes a model. Every other app, and
+  any call that fails, stays with the Orbi's look as before.
+- New occasions: two appointments that overlap, something that runs out tomorrow, a mail of a person that asks
+  for something and has no answer, a finished job nobody answered.
+- After three messages of its own a day only appointments still come.
+- Occasions and noted reminders about money put into something are dropped.
+- Such a message carries `byItself`, and the chat says so in one quiet line.
+
+## Note 2026-12-27: the "how do we go on" card
+
+A question card marked `next` ([ADR 18](0018-one-card-for-every-question.md)) is no occasion.

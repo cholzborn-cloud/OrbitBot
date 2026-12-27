@@ -119,7 +119,7 @@ export function vaultFieldError(kind, field, value, { keep = false } = {}) {
   const label = secretLabel(field, kind).replace(/ \((optional[^)]*|MM\/JJ|MM\/YY)\)$/, '');
   if (!text) return VAULT_REQUIRED[kind]?.includes(field) && !keep ? t(`Fülle „${label}“ aus.`, `Fill in “${label}”.`) : '';
   if (field === 'number' && !luhn(text)) return t('Die Kartennummer stimmt nicht. Prüf die Ziffern.', 'The card number is not valid. Check the digits.');
-  if (field === 'expiry' && !parseExpiry(text)) return t('Gültig bis braucht die Form MM/JJ, zum Beispiel 08/29.', 'Valid until needs the form MM/YY, for example 08/29.');
+  if (field === 'expiry' && !parseExpiry(text)) return t('Schreib das Ablaufdatum als MM/JJ, zum Beispiel 08/29.', 'Write the expiry date as MM/YY, for example 08/29.');
   if (field === 'cvc' && !/^\d{3,4}$/.test(text)) return t('Die Prüfnummer hat 3 oder 4 Ziffern.', 'The security code has 3 or 4 digits.');
   if (field === 'url' && !usableAddress(text)) return t('Die Website-Adresse stimmt nicht, zum Beispiel https://beispiel.de.', 'The website address is not valid, for example https://example.com.');
   // Base32 as the server reads it: letters and 2 to 7, spaces and "=" allowed.

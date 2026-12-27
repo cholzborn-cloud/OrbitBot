@@ -122,6 +122,12 @@ button.st-row:disabled { opacity: var(--deckkraft-deaktiviert); }
 .st-error > span { flex: 1; min-width: 0; color: var(--text-primaer); overflow-wrap: anywhere; }
 .st-error > svg { width: 16px; height: 16px; flex: none; }
 
+/* Orbis at once: the recommendation sits under the sentence, the warning under the card. */
+.st-run-advice { display: flex; align-items: center; min-height: 32px; margin-top: 4px; }
+.st-run-mark { color: var(--status-erfolg); }
+.st-run .st-end { min-width: 112px; justify-content: flex-end; } /* as wide as the stepper, so the sentence does not rewrap */
+.st-run-note:empty { position: absolute; }
+
 /* Personalisierung: shared instructions */
 .st-instructions { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; }
 .st-instructions textarea {

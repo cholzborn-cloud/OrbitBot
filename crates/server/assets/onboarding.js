@@ -45,7 +45,7 @@ const SLOTS = [
   ['sunee', 'himmel', 72], ['kirby', 'gelborange', 56], ['cloudee', 'tuerkis', 80], ['cubee', 'rot', 64], ['onee', 'limette', 88],
   ['rauti', 'indigo', 56], ['trixi', 'fuchsia', 72], ['tropi', 'braun', 64], ['mopsi', 'grau', 80], ['dosi', 'blau', 60],
 ].map(([avatar, color, size]) => ({ avatar, color, size }));
-const SHAPES = [['strobi', 'Strobi'], ['freddy', 'Freddy'], ['citrus', 'Citrus'], ['nova', 'Nova'], ['rundi', 'Rundi'], ['sunee', 'Sunee'], ['kirby', 'Kirby'],
+const SHAPES = [['strobi', 'Strobi'], ['freddy', 'Freddy'], ['citrus', 'Citrus'], ['nova', 'Nova'], ['rundi', 'Rundi'], ['sunee', 'Sunee'], ['kirby', 'Puffee'],
   ['cloudee', 'Cloudee'], ['cubee', 'Cubee'], ['onee', 'Onee'], ['rauti', 'Rauti'], ['trixi', 'Trixi'], ['tropi', 'Tropi'], ['mopsi', 'Mopsi'], ['dosi', 'Dosi']];
 const NAMES = ['Mira', 'Juno', 'Nika', 'Lio', 'Noa', 'Romy', 'Kian', 'Milo', 'Lina', 'Elin', 'Jona', 'Mika', 'June', 'Lumi', 'Nora', 'Iris',
   'Nami', 'Jade', 'Ari', 'Sam', 'Ravi', 'Luca', 'Leni', 'Runa', 'Kira', 'Ria', 'Liv', 'Ivo', 'Levi', 'Mila', 'Nico', 'Tala'];
@@ -499,8 +499,8 @@ function stepName() {
   const form = h('form', 'ob-column tight');
   form.noValidate = true;
   form.innerHTML = `${header(t('Wie heißt du?', 'What is your name?'), t('So sprechen dich deine Orbis an.', 'How your Orbis address you.'))}<div class="ob-monogramm" aria-hidden="true"></div>
-    <p class="ob-choice-label sr-only">${t('Dein Profilbild: Farbe und Schrift', 'Your profile picture: color and font')}</p><div class="ob-avatar-choice"><div class="ob-colors" role="radiogroup" aria-label="${t('Farbe deines Profilbilds', 'Color of your profile picture')}">${AVATAR_COLORS.map(([id, label]) => `<button type="button" class="ob-color" data-color="${id}" role="radio" aria-label="${label}" title="${label}"></button>`).join('')}</div>
-      ${segmentHtml({ items: AVATAR_FONTS.map(([id, label]) => ({ id, label, attrs: { 'data-font': id } })), selectedKey: S.avatarFont, size: 'sm', className: 'ob-fonts', label: t('Schrift deines Profilbilds', 'Font of your profile picture') })}</div>
+    <p class="ob-choice-label sr-only">${t('Dein Avatar: Farbe und Schrift', 'Your avatar: color and font')}</p><div class="ob-avatar-choice"><div class="ob-colors" role="radiogroup" aria-label="${t('Farbe deines Avatars', 'Color of your avatar')}">${AVATAR_COLORS.map(([id, label]) => `<button type="button" class="ob-color" data-color="${id}" role="radio" aria-label="${label}" title="${label}"></button>`).join('')}</div>
+      ${segmentHtml({ items: AVATAR_FONTS.map(([id, label]) => ({ id, label, attrs: { 'data-font': id } })), selectedKey: S.avatarFont, size: 'sm', className: 'ob-fonts', label: t('Schrift deines Avatars', 'Font of your avatar') })}</div>
     <label class="fld large"><span>Name</span><input class="field large" name="person" autocomplete="name" maxlength="100"><small role="alert"></small></label>
     <label class="fld large"><span>${t('Beruf (optional)', 'Occupation (optional)')}</span><input class="field large" name="occupation" autocomplete="organization-title" maxlength="120"></label>
     <button class="btn primary large ob-large" type="submit">${t('Weiter', 'Continue')}</button>`;
@@ -522,7 +522,7 @@ function stepName() {
     form.querySelectorAll('.ob-color').forEach(b => b.setAttribute('aria-checked', String(b.dataset.color === S.avatarColor)));
     fontControl?.setSelectedKey(S.avatarFont);
     const named = (list, id) => list.find(([value]) => value === id)?.[1] || list[0][1];
-    form.querySelector('.ob-choice-label').textContent = t(`Dein Profilbild: Farbe ${named(AVATAR_COLORS, S.avatarColor)}, Schrift ${named(AVATAR_FONTS, S.avatarFont)}`, `Your profile picture: color ${named(AVATAR_COLORS, S.avatarColor)}, font ${named(AVATAR_FONTS, S.avatarFont)}`);
+    form.querySelector('.ob-choice-label').textContent = t(`Dein Avatar: Farbe ${named(AVATAR_COLORS, S.avatarColor)}, Schrift ${named(AVATAR_FONTS, S.avatarFont)}`, `Your avatar: color ${named(AVATAR_COLORS, S.avatarColor)}, font ${named(AVATAR_FONTS, S.avatarFont)}`);
   };
   form.querySelectorAll('.ob-color').forEach(b => b.addEventListener('click', () => { editField('avatarColor', b.dataset.color); monogramm(); }));
   fontControl = hydrateSegment(form.querySelector('.ob-fonts'), { onSelectionChange: avatarFont => { editField('avatarFont', avatarFont); monogramm(); } });
@@ -1099,7 +1099,7 @@ function stepSave() {
     } catch (failure) {
       ui.saving = ui.back.disabled = ui.cancel.disabled = retry.hidden = false;
       status.textContent = '';
-      error.textContent = failure instanceof TypeError ? t('Ich erreiche OrbitBot gerade nicht. Prüf kurz die Verbindung und versuch es nochmal.', 'I cannot reach OrbitBot right now. Check the connection and try again.') : germanError(failure);
+      error.textContent = failure instanceof TypeError ? t('Ich erreiche OrbitBot gerade nicht. Prüf kurz die Verbindung und versuch es noch einmal.', 'I cannot reach OrbitBot right now. Check the connection and try again.') : germanError(failure);
       retry.focus();
     }
   }

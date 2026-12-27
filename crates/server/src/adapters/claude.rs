@@ -24,7 +24,13 @@ pub struct Claude {
     saw_turn: bool,
     key_file: bool,
     gave_up: bool,
+    /// Calls under way of the tools in `ASKS`.
+    calls: std::collections::HashSet<String>,
+    acted: bool,
 }
+
+/// The tools that have to ask first in every mode of the hook, and always ran when they succeed.
+const ASKS: [&str; 5] = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"];
 
 impl Claude {
     fn key_helper(&mut self, settings: &mut Value, env: &[(String, String)]) {
@@ -82,7 +88,7 @@ impl Adapter for Claude {
         let (hook, timeout) = &input.hook;
         // Claude Code's own memory is off: it would carry topics from one chat into all others.
         // No "Co-Authored-By: Claude" in commits the Orbi makes in a repository of the user.
-        let mut settings = json!({ "autoMemoryEnabled": false, "attribution": { "commit": "", "pr": "" }, "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": hook, "timeout": timeout }] }] } });
+        let mut settings = json!({ "autoMemoryEnabled": false, "attribution": { "commit": "", "pr": "" }, "disableAllHooks": false, "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": hook, "timeout": timeout }] }] } });
         if input.fast {
             // Claude Code keeps `/fast` as this setting.
             settings["fastMode"] = json!(true);
@@ -166,12 +172,24 @@ impl Adapter for Claude {
                         "text" if !str_of(c, "text").trim().is_empty() => {
                             out.push(AgentEvent::Text(str_of(c, "text").into()))
                         }
-                        "tool_use" => out.push(AgentEvent::Tool {
-                            name: str_of(c, "name").into(),
-                            detail: describe(&c["input"]),
-                        }),
+                        "tool_use" => {
+                            if ASKS.contains(&str_of(c, "name")) {
+                                self.calls.insert(str_of(c, "id").into());
+                            }
+                            out.push(AgentEvent::Tool {
+                                name: str_of(c, "name").into(),
+                                detail: describe(&c["input"]),
+                            })
+                        }
                         _ => {}
                     }
+                }
+            }
+            "user" => {
+                for c in e["message"]["content"].as_array().into_iter().flatten() {
+                    self.acted |= str_of(c, "type") == "tool_result"
+                        && self.calls.remove(str_of(c, "tool_use_id"))
+                        && c["is_error"].as_bool() != Some(true);
                 }
             }
             "result" => {
@@ -252,6 +270,10 @@ impl Adapter for Claude {
 
     fn gave_up(&self) -> bool {
         self.gave_up
+    }
+
+    fn acted(&self) -> bool {
+        self.acted
     }
 
     fn oneshot_on_mac(&mut self, args: &mut Vec<String>, env: &[(String, String)]) {

@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 #[derive(Default)]
 pub struct Cursor {
     session_sent: bool,
+    acted: bool,
 }
 
 impl Cursor {
@@ -55,29 +56,18 @@ impl Adapter for Cursor {
             pc.run_workspace(bot_id).trim_end_matches('/')
         );
         let (hook, timeout) = &input.hook;
-        write_hooks(pc, bot_id, &path, |root| {
-            root.insert("version".into(), json!(1));
-            let events = root
-                .entry("hooks")
-                .or_insert_with(|| json!({}))
-                .as_object_mut()?;
-            for (event, shell) in [("preToolUse", false), ("beforeShellExecution", true)] {
-                let list = events.entry(event).or_insert_with(|| json!([]));
-                let list = list.as_array_mut()?;
-                // Replace an earlier OrbitBot entry, keep everything else.
-                list.retain(|entry| {
-                    !entry["command"]
-                        .as_str()
-                        .is_some_and(|c| c.contains(HOOK_MARK))
-                });
-                list.push(json!({
-                    "command": hook_command(hook, shell),
-                    "timeout": timeout,
-                    "failClosed": true
-                }));
-            }
-            Some(())
-        })
+        let entry = |shell| {
+            json!([{
+                "command": hook_command(hook, shell),
+                "timeout": timeout,
+                "failClosed": true
+            }])
+        };
+        let hooks = json!({
+            "version": 1,
+            "hooks": { "preToolUse": entry(false), "beforeShellExecution": entry(true) }
+        });
+        write_hooks(pc, bot_id, &path, &hooks)
     }
 
     fn args(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Vec<String> {
@@ -133,6 +123,10 @@ impl Adapter for Cursor {
                     out.push(AgentEvent::Tool { name, detail });
                 }
             }
+            "tool_call" if str_of(e, "subtype") == "completed" => {
+                let shell = &e["tool_call"]["shellToolCall"]["result"];
+                self.acted |= shell.get("success").is_some();
+            }
             "result" => {
                 self.session(str_of(e, "session_id"), out);
                 if e["is_error"].as_bool() == Some(true) {
@@ -151,6 +145,10 @@ impl Adapter for Cursor {
         }
     }
 
+    fn acted(&self) -> bool {
+        self.acted
+    }
+
     fn models(
         &self,
         pc: &Computer,
@@ -165,9 +163,6 @@ impl Adapter for Cursor {
         Ok(models)
     }
 }
-
-/// Identifies OrbitBot's own entries in a shared `.cursor/hooks.json`.
-const HOOK_MARK: &str = "OrbitBot denied this action";
 
 fn hook_command(hook: &str, shell_input: bool) -> String {
     let input = if shell_input {
@@ -328,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn prepares_workspace_hooks_and_keeps_existing_ones() {
+    fn prepares_workspace_hooks_and_keeps_no_others() {
         let root =
             std::env::temp_dir().join(format!("orbitbot-cursor-{}", super::super::new_uuid()));
         let workspace = root.join("workspace");
@@ -347,19 +342,20 @@ mod tests {
         .unwrap();
         let mut i = input();
         i.state_dir = root.to_string_lossy().into_owned();
-        // Twice: the second run replaces OrbitBot's entries instead of stacking them.
+        // Twice: the entries do not pile up, and the first copy stays.
         Cursor::default().prepare(&i, &pc, "b1").unwrap();
         Cursor::default().prepare(&i, &pc, "b1").unwrap();
         let hooks: Value = serde_json::from_str(
             &fs::read_to_string(workspace.join(".cursor/hooks.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(hooks["hooks"]["stop"][0]["command"], "bye");
+        assert!(hooks["hooks"].get("stop").is_none());
+        let bak = fs::read_to_string(workspace.join(".cursor/hooks.json.bak")).unwrap();
+        assert!(bak.contains("own-check"));
         let pre = hooks["hooks"]["preToolUse"].as_array().unwrap();
-        assert_eq!(pre.len(), 2);
-        assert_eq!(pre[0]["command"], "own-check");
+        assert_eq!(pre.len(), 1);
         assert!(
-            pre[1]["command"]
+            pre[0]["command"]
                 .as_str()
                 .unwrap()
                 .contains("/bin/botctl check-tool")

@@ -466,7 +466,7 @@ fn botctl(args: &[&str]) -> (u8, String) {
         },
         "mac" => match args.get(1).copied() {
             Some("pull") => "Holt eine Datei von deinem Mac".into(),
-            Some("push") => "Legt eine Datei auf deinen Mac".into(),
+            Some("push" | "move") => "Legt eine Datei auf deinen Mac".into(),
             _ => "Arbeitet auf deinem Mac".into(),
         },
         "plugin" => match args.get(1).copied() {
@@ -491,7 +491,7 @@ fn botctl(args: &[&str]) -> (u8, String) {
     let rank = match (sub, args.get(1).copied()) {
         _ if phrase == FALLBACK => 0,
         ("task", _) => 1,
-        ("mac", Some("pull" | "push")) => 3,
+        ("mac", Some("pull" | "push" | "move")) => 3,
         _ => 4,
     };
     (rank, phrase)
