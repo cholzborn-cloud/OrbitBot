@@ -362,7 +362,7 @@ async fn a_change_of_the_default_moves_every_orbi_the_user_did_not_choose() {
         crate::update_bot(State(app.clone()), Path(id.to_string()), Json(body))
     };
     let pinned = create("Fest", None, None);
-    patch(&pinned.id, serde_json::json!({"approvalMode":"auto"}))
+    let _ = patch(&pinned.id, serde_json::json!({"approvalMode":"auto"}))
         .await
         .ok()
         .unwrap();
@@ -373,14 +373,14 @@ async fn a_change_of_the_default_moves_every_orbi_the_user_did_not_choose() {
             Json(serde_json::json!({"approvalMode": mode})),
         )
     };
-    settings("all").await.ok().unwrap();
+    let _ = settings("all").await.ok().unwrap();
     let mode = |id: &str| app.db.bot(id).unwrap().approval_mode;
     assert_eq!(mode(&follows.id), ApprovalMode::All);
     assert_eq!(mode(&chosen.id), ApprovalMode::Ask);
     assert_eq!(mode(&child.id), ApprovalMode::Ask);
     assert_eq!(mode(&pinned.id), ApprovalMode::Auto);
     // Null takes the Orbi back to the default.
-    patch(&chosen.id, serde_json::json!({"approvalMode": null}))
+    let _ = patch(&chosen.id, serde_json::json!({"approvalMode": null}))
         .await
         .ok()
         .unwrap();
@@ -389,7 +389,7 @@ async fn a_change_of_the_default_moves_every_orbi_the_user_did_not_choose() {
         (back.approval_mode, back.approval_mode_own),
         (ApprovalMode::All, false)
     );
-    settings("ask").await.ok().unwrap();
+    let _ = settings("ask").await.ok().unwrap();
     assert_eq!(mode(&chosen.id), ApprovalMode::Ask);
     assert_eq!(mode(&pinned.id), ApprovalMode::Auto);
     assert!(

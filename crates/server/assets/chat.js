@@ -1317,12 +1317,16 @@ function cardHtml(message, chat) {
     const [icon, title] = card.overwrite ? OVERWRITE : APPROVAL[card.reason] || ['shield', t(`will etwas tun, das deine Freigabe braucht (${esc(card.label || card.reason)})`, `wants to do something that needs your approval (${esc(card.label || card.reason)})`)];
     // What exactly happens: the Orbi's own summary, else the checked action ("Löscht endgültig: rm …").
     // A deletion says why first, in the Orbi's plain words; below it the files the server found in the command.
-    const why = card.why ? readable(card.why) : '';
-    const named = message.text ? '' : deletionTitle(card.text, card.detail), what = named || readable(message.text || serverText(card.text) || '');
+    // The title is the server's sentence about the action (0.5.15), never the Orbi's words or a command;
+    // old cards have none and keep the earlier title.
+    const sentence = card.sentence ? t(card.sentence.de, card.sentence.en) : '';
+    const why = card.why ? readable(card.why) : sentence && message.text ? readable(message.text) : '';
+    const named = sentence || message.text ? '' : deletionTitle(card.text, card.detail), what = sentence || named || readable(message.text || serverText(card.text) || '');
     // The title says in plain words what happens (the Orbi's summary, else the checked action), cut to two
     // lines. Everything else (the kind of step, why, the whole text, the files or command the server found) is
     // folded into "Details".
-    const details = [card.text && card.text !== message.text && !named ? readable(serverText(card.text)) : '', card.detail ? readable(readableDetail(card.detail)) : ''].filter(Boolean).join('\n');
+    const checked = sentence && card.command ? card.command : card.text && card.text !== message.text && !named ? readable(serverText(card.text)) : '';
+    const details = [checked, card.detail ? readable(readableDetail(card.detail)) : ''].filter(Boolean).join('\n');
     const extra = !!details && details !== what, long = what.length > LONG_APPROVAL;
     const shown = [long && !(extra && details.includes(what)) ? what : '', extra ? details : ''].filter(Boolean).join('\n\n');
     const rule = approvalLabel(card.label) || card.reason;

@@ -91,8 +91,8 @@ function cardResult(card) {
 }
 
 /** What the line says: a deletion names its files; the checked text of the server for everything else. */
-const said = item => deletionTitle(item.text, item.detail) || serverText(item.text);
-const code = item => `<pre class="batch-card__code" tabindex="0">${esc(readableDetail(item.detail) || serverText(item.text))}</pre>`;
+const said = item => (item.sentence ? t(item.sentence.de, item.sentence.en) : deletionTitle(item.text, item.detail) || serverText(item.text));
+const code = item => `<pre class="batch-card__code" tabindex="0">${esc([item.sentence ? serverText(item.text) : '', readableDetail(item.detail)].filter(Boolean).join('\n') || serverText(item.text))}</pre>`;
 const detailsAttrs = (state, item, loud = false) => ` data-bc="detail" data-n="${item.n}"${loud ? ' data-loud' : ''}${(loud ? !state.shut.has(item.n) : state.open.has(item.n)) ? ' open' : ''}`;
 
 /** An open action: what it does, where, why, the tick; the whole command below it. */
@@ -106,7 +106,7 @@ function itemHtml(state, item, id) {
   const texts = `<span class="batch-card__texts"><span class="batch-card__text" id="${textId}">${breakable(said(item))}</span>${why ? `<span class="batch-card__why" id="${whyId}">${item.why ? esc(item.why) : ''}${rule}</span>` : ''}${place ? `<span class="batch-card__meta" id="${placeId}">${place}</span>` : ''}</span>`;
   const described = [why ? whyId : '', place ? placeId : ''].filter(Boolean).join(' ');
   const tick = `<input class="batch-card__check" type="checkbox" data-bc="item" data-n="${item.n}" aria-labelledby="${textId}"${described ? ` aria-describedby="${described}"` : ''}${off ? '' : ' checked'}${state.sending ? ' disabled' : ''}>`;
-  const detail = item.detail && item.detail !== item.text
+  const detail = item.sentence || (item.detail && item.detail !== item.text)
     ? `<details class="batch-card__details chat-details"${detailsAttrs(state, item, isLoud(item))}><summary aria-describedby="${textId}">${t('Details', 'Details')}${svg('chevd', 14)}</summary>${code(item)}</details>` : '';
   return `<li class="batch-card__item"${off ? ' data-off' : ''}><label class="batch-card__row">${mark}${texts}${tick}</label>${detail}</li>`;
 }

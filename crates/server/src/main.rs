@@ -19,6 +19,7 @@ mod app_bridge;
 mod approval_batch;
 mod archive;
 mod batch_api;
+mod card_sentence;
 use approval_batch::Redeem;
 mod approval_review;
 mod approvals;
@@ -6788,6 +6789,16 @@ async fn app_card(
     if !decided && !app.mode_allows(me, &risk).await {
         // Replacing a skill keeps the reason `loeschen`; the card says "overwrite".
         let mut extra = json!({ (approval_review::ACTION): action });
+        // The same sentence in both languages, after the Orbi's name.
+        let name = app.db.bot(me).map_or_else(String::new, |bot| bot.name);
+        let named = |german| {
+            let card_name = app_card_name(app, pattern, path, body);
+            app_bridge::card_sentence(method, pattern, card_name.as_deref(), body, german)
+                .map(|said| format!("{name}: {said}"))
+        };
+        if let (Some(de), Some(en)) = (named(true), named(false)) {
+            extra["sentence"] = json!({"de": de, "en": en});
+        }
         if label == app_bridge::SKILL_OVERWRITE_TEXT {
             extra["overwrite"] = json!(true);
         }

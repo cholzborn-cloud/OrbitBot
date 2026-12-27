@@ -50,13 +50,14 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
            decided_at INTEGER,
            used_at INTEGER,
            folder TEXT,
-           account TEXT
+           account TEXT,
+           sentence TEXT
          );
          CREATE INDEX IF NOT EXISTS approval_items_digest ON approval_items(digest);
          CREATE INDEX IF NOT EXISTS approval_items_approval ON approval_items(approval_id);",
     )?;
     // A table made before these fields existed; the error of a second run says nothing.
-    for column in ["folder TEXT", "account TEXT"] {
+    for column in ["folder TEXT", "account TEXT", "sentence TEXT"] {
         let _ = c.execute(
             &format!("ALTER TABLE approval_items ADD COLUMN {column}"),
             [],
@@ -112,6 +113,27 @@ pub enum Action<'a> {
         reason: RiskReason,
         text: &'a str,
     },
+}
+
+impl Action<'_> {
+    /// The action as the routes hand it to a card, and whether it runs on the user's Mac.
+    fn acted(&self) -> (Value, bool) {
+        match self {
+            Action::Mac { command, cwd } => (
+                json!({"mac": "run", "command": bare(command), "cwd": cwd}),
+                true,
+            ),
+            Action::Shell { command, cwd } | Action::Upload { command, cwd, .. } => {
+                (json!({"command": bare(command), "cwd": cwd}), false)
+            }
+            Action::Push { path } => (json!({"push": path}), true),
+            Action::Plugin {
+                tool, arguments, ..
+            } => (json!({"plugin": tool, "arguments": arguments}), false),
+            Action::Approve { text, .. } => (json!({"approve": text}), false),
+            _ => (Value::Null, false),
+        }
+    }
 }
 
 /// Outer whitespace and a leading `# warum:` / `# why:` line say nothing about what runs.
@@ -736,6 +758,10 @@ impl Db {
             text = format!("{text}, {}", count(new.questions.len(), "Frage", "Fragen"));
         }
         let at = now();
+        let name: String =
+            tx.query_row("SELECT name FROM bots WHERE id = ?1", [new.bot_id], |r| {
+                r.get(0)
+            })?;
         tx.execute(
             "INSERT INTO approvals (bot_id, reason, kind, text, origin, status, created_at, decided_at)
              VALUES (?1, ?2, 'batch', ?3, ?4, ?5, ?6, ?7)",
@@ -763,11 +789,13 @@ impl Db {
             else {
                 return Err(BatchError::Free);
             };
+            let (action, on_mac) = item.action.acted();
+            let sentence = crate::card_sentence::sentence(&name, &item.risk, Some(&action), on_mac);
             let text = item.action.line(&item.risk, text)?;
             let names: Vec<&str> = reasons.iter().map(RiskReason::as_str).collect();
             tx.execute(
-                "INSERT INTO approval_items (approval_id, position, action, digest, reason, reasons, overwrite, rule, text, detail, why, status, waived_by, decided_at, folder, account)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                "INSERT INTO approval_items (approval_id, position, action, digest, reason, reasons, overwrite, rule, text, detail, why, status, waived_by, decided_at, folder, account, sentence)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     approval_id,
                     position as i64 + 1,
@@ -785,6 +813,7 @@ impl Db {
                     item.waived_by.map(|_| at),
                     item.action.folder().map(|folder| crate::runner::shown_path(&mask(&folder))),
                     item.account.map(mask),
+                    sentence.map(|sentence| mask(&sentence.to_string())),
                 ],
             )?;
         }
@@ -1094,7 +1123,7 @@ impl Db {
         let c = self.conn();
         let items = c
             .prepare(
-                "SELECT position, reason, text, detail, why, rule, overwrite, status, folder, account FROM approval_items
+                "SELECT position, reason, text, detail, why, rule, overwrite, status, folder, account, sentence FROM approval_items
                  WHERE approval_id = ?1 AND waived_by IS NULL ORDER BY position",
             )?
             .query_map([approval_id], |r| {
@@ -1111,6 +1140,8 @@ impl Db {
                     "status": r.get::<_, String>(7)?,
                     "folder": r.get::<_, Option<String>>(8)?,
                     "account": r.get::<_, Option<String>>(9)?,
+                    "sentence": r.get::<_, Option<String>>(10)?
+                        .and_then(|s| serde_json::from_str::<Value>(&s).ok()),
                 }))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

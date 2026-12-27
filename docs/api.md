@@ -622,7 +622,7 @@ requests survive a new message and expire after 15 minutes. “Ask” wins over 
 user's name (`nachricht`), publishing (`veroeffentlichen`) and account or security settings
 (`system`) are always asked, ask rules stay possible for them, and an old allow rule for them is
 deleted by a one-time migration and ignored at runtime. Approvals and approval cards carry
-`alwaysAllow`, which tells the client whether to offer “Immer erlauben”. An allowed card covers later
+`sentence` (`{de,en}`: what happens, as a sentence read off the checked action, never the Orbi's words; batch items carry it too), `command` (the masked command, shown under "Details") and `alwaysAllow`, which tells the client whether to offer “Immer erlauben”. An allowed card covers later
 actions for the same reason within a user request, except money, `mac_ui:` and `mac_escape:` actions
 ([ADR 16](adr/0016-one-approval-per-request.md)). Chat text never approves spending. Submitting
 the [pay card](#cart-and-orders) approves one purchase and its amount. Eligible scheduled routines
