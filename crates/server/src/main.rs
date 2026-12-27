@@ -1848,6 +1848,16 @@ async fn put_settings(State(app): State<AppState>, Json(mut v): Json<Value>) -> 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let before = app.settings();
+    // A save that says which category list it changed (`orbiCategoriesBase`) is refused once another one
+    // came in between, so that two devices never overwrite each other. Without it the list is just replaced.
+    if let Some(base) = v.get("orbiCategoriesBase")
+        && *base != before["orbiCategories"]
+    {
+        return Err(ApiError::conflict(
+            "categories_changed",
+            "The sidebar categories changed in the meantime",
+        ));
+    }
     // An archived chat that is gone (deleted while the request was on its way) is dropped, and so
     // is the mark of a chat a newer message already brought back: such marks would archive the
     // chat again once its messages are cleared. Dropped before the check, so they never count
@@ -11820,6 +11830,18 @@ mod tests {
             assert!(put(bad.clone()).await.is_err(), "{bad} is refused");
         }
         assert_eq!(app.settings()["orbiCategories"], expected);
+
+        // A save names the list it changed: a stale one is refused, the current one and none are taken.
+        let based = async |base: &Value, name: &str| {
+            let body = json!({ "orbiCategoriesBase": base,
+                "orbiCategories": [{"id": "a", "name": name, "botIds": []}] });
+            put_settings(State(app.clone()), Json(body)).await
+        };
+        assert!(based(&json!([]), "Alt").await.is_err(), "stale");
+        assert_eq!(app.settings()["orbiCategories"], expected);
+        assert!(based(&expected, "Neu").await.is_ok(), "current");
+        assert_eq!(app.settings()["orbiCategories"][0]["name"], "Neu");
+        assert!(put(expected.clone()).await.is_ok(), "no base");
 
         app.forget_chat(&format!("bot:{}", nova.id));
         assert_eq!(

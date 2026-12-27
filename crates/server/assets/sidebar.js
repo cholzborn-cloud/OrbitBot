@@ -1,6 +1,6 @@
 // Old Orbit sidebar (seitenleiste.tsx): pinned Orbi tiles, chat list with live dots and FLIP
 // reorder, "Neu" menu, plugins and profile. Full width or mini (88 px).
-import { api, botById, hasNative, nav, onServerEvent, saveSettings, selectChat, stateIsLoaded, store, toast } from './core/app.js';
+import { api, botById, changeSidebar, hasNative, nav, onServerEvent, saveSettings, selectChat, stateIsLoaded, store, toast } from './core/app.js';
 import { isArchivedIn, useNewestMessage, withArchive } from './core/archive.js';
 import { $, closePops, confirmDialog, esc, measure, modal, flyTo, avatar, reducedMotion, ms, curve } from './core/ui.js';
 import { svg } from './core/icons.js';
@@ -9,7 +9,7 @@ import { plainPreview } from './core/markdown.js';
 import { mountAll, setState } from './core/orbi.js';
 import { groupFigure, lookOf, openEditor, openGroupEditor, orbOf, showContextMenu } from './orbis.js';
 import { openContextMenu } from './core/context-menu.js';
-import { appUpdates, onAppUpdates, openUpdate, startAppUpdates, updateLabel } from './core/app-update.js';
+import { appUpdates, isLooking, onAppUpdates, openUpdate, startAppUpdates, updateLabel } from './core/app-update.js';
 import { openWhatsNew, RELEASE, setMainFigure } from './core/whats-new.js';
 import { badgeText, titleWith, unreadLabel, unreadOf } from './core/unread.js';
 
@@ -89,35 +89,40 @@ const categories = () => store.get().categories || [];
 const categoryOf = botId => categories().find(category => category.botIds.includes(botId)) || null;
 const newId = () => `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 
-/** Shows the new list at once and saves it; a save the server refuses puts the old one back. `pins` rides along when
- *  an Orbi that was pinned moves into a category. */
-async function saveCategories(next, pins) {
-  const before = store.get().categories, beforePins = store.get().pins;
-  store.set(pins === undefined ? { categories: next } : { categories: next, pins });
-  try { await saveSettings(pins === undefined ? { orbiCategories: next } : { orbiCategories: next, pins }); }
-  catch {
-    if (store.get().categories === next) store.set({ categories: before });
-    if (pins !== undefined && store.get().pins === pins) store.set({ pins: beforePins });
-  }
+/** The change that puts an Orbi into a category ('' : none); a category that is gone meanwhile changes nothing. A pinned
+ *  Orbi loses its pin, else nothing would be seen to move. */
+function assignment(botId, id) {
+  const key = keyOf('bot', botId), main = store.get().bots.find(bot => bot.primary);
+  return state => {
+    if (id && !state.categories.some(category => category.id === id)) return state;
+    const list = state.categories.map(category => category.id === id
+      ? (category.botIds.includes(botId) ? category : { ...category, botIds: [...category.botIds, botId] })
+      : (category.botIds.includes(botId) ? { ...category, botIds: category.botIds.filter(member => member !== botId) } : category));
+    const pins = state.pins ?? (main ? [keyOf('bot', main.id)] : []);
+    return { categories: list, pins: id && pins.includes(key) ? pins.filter(item => item !== key) : state.pins };
+  };
 }
+const assign = (botId, id) => changeSidebar(assignment(botId, id));
+const editCategories = edit => changeSidebar(state => ({ ...state, categories: edit(state.categories) }));
 
-/** Puts an Orbi into a category ('' or null: none). A pinned Orbi loses its pin, else nothing would be seen to move. */
-function assign(botId, id) {
-  const next = categories().map(category => ({ ...category, botIds: [...category.botIds.filter(member => member !== botId), ...(category.id === id ? [botId] : [])] }));
-  const state = store.get(), key = keyOf('bot', botId), main = state.bots.find(bot => bot.primary);
-  const pins = state.pins ?? (main ? [keyOf('bot', main.id)] : []);
-  if (JSON.stringify(next) === JSON.stringify(categories()) && !(id && pins.includes(key))) return;
-  saveCategories(next, id && pins.includes(key) ? pins.filter(item => item !== key) : undefined);
+/** Moves a category to the place where `other` is now. */
+function moveCategory(id, other) {
+  const from = categories().findIndex(category => category.id === id), to = categories().findIndex(category => category.id === other);
+  if (from < 0 || to < 0 || from === to) return;
+  const after = to > from;
+  editCategories(list => {
+    const moved = list.find(category => category.id === id), rest = list.filter(category => category !== moved), at = rest.findIndex(category => category.id === other);
+    if (!moved || at < 0) return list;
+    rest.splice(after ? at + 1 : at, 0, moved);
+    return rest;
+  });
 }
-
-/** Moves a category to the place `to` in the list. */
-function moveCategory(id, to) {
-  const list = [...categories()], from = list.findIndex(category => category.id === id);
-  if (from < 0 || to < 0 || to >= list.length || from === to) return;
-  list.splice(to, 0, ...list.splice(from, 1));
-  saveCategories(list);
+/** One place up or down. */
+const stepCategory = (id, step) => moveCategory(id, categories()[categories().findIndex(category => category.id === id) + step]?.id);
+function toggleCategory(id) {
+  const collapsed = !categories().find(category => category.id === id)?.collapsed;
+  editCategories(list => list.map(category => category.id === id ? { ...category, collapsed } : category));
 }
-const toggleCategory = id => saveCategories(categories().map(category => category.id === id ? { ...category, collapsed: !category.collapsed } : category));
 
 /** The window for a new or an existing category's name. `botId` goes into the new one. */
 function nameCategory(category = null, botId = null) {
@@ -132,11 +137,14 @@ function nameCategory(category = null, botId = null) {
         const name = layer.querySelector('[name="name"]').value.trim();
         if (!name) return;
         ctl.close(true);
-        if (category) saveCategories(categories().map(item => item.id === category.id ? { ...item, name } : item));
+        if (category) editCategories(list => list.map(item => item.id === category.id ? { ...item, name } : item));
         else {
-          const made = { id: newId(), name, collapsed: false, botIds: [] };
-          store.set({ categories: [...categories(), made] });
-          if (botId) assign(botId, made.id); else saveCategories(categories());
+          // The new category and its Orbi are one change: refused, nothing is left behind.
+          const made = { id: newId(), name, collapsed: false, botIds: [] }, join = botId && assignment(botId, made.id);
+          changeSidebar(state => {
+            const next = { ...state, categories: [...state.categories.filter(item => item.id !== made.id), made] };
+            return join ? join(next) : next;
+          });
         }
       });
     },
@@ -149,7 +157,7 @@ async function deleteCategory(category) {
     text: t(`„${category.name}“ verschwindet. Die Orbis darin bleiben.`, `“${category.name}” goes away. The Orbis in it stay.`),
     confirm: t('Löschen', 'Delete'), cancel: t('Abbrechen', 'Cancel'), danger: true,
   });
-  if (yes) saveCategories(categories().filter(item => item.id !== category.id));
+  if (yes) editCategories(list => list.filter(item => item.id !== category.id));
 }
 
 /** The menu of a category's heading (right-click, long press or the menu key). */
@@ -170,7 +178,7 @@ function categoryMenu(id, position) {
     onAction: action => {
       if (action === 'rename') nameCategory(category);
       else if (action === 'delete') deleteCategory(category);
-      else moveCategory(id, index + (action === 'up' ? -1 : 1));
+      else stepCategory(id, action === 'up' ? -1 : 1);
     },
   });
 }
@@ -341,6 +349,9 @@ function placeSelect(instant) {
   } else slider.style.clipPath = '';
 }
 
+/** The first two characters as a person sees them: an emoji or a flag stays whole. */
+const shortName = name => (Intl.Segmenter ? [...new Intl.Segmenter().segment(name)].map(part => part.segment) : [...name]).slice(0, 2).join('');
+
 /** The heading of a category (its Orbis' news shows on it while it is collapsed); the id '' is the heading of the rest. */
 function paintHeader(category, items) {
   let el = headers.get(category.id);
@@ -360,14 +371,14 @@ function paintHeader(category, items) {
       el.addEventListener('keydown', event => {
         if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
           event.preventDefault();
-          moveCategory(category.id, categories().findIndex(item => item.id === category.id) + (event.key === 'ArrowUp' ? -1 : 1));
+          stepCategory(category.id, event.key === 'ArrowUp' ? -1 : 1);
         }
       });
     }
     headers.set(category.id, el);
   }
   el.querySelector('.sb-cat-name').textContent = category.name;
-  el.querySelector('.sb-cat-short').textContent = category.name.slice(0, 2);
+  el.querySelector('.sb-cat-short').textContent = shortName(category.name);
   el.title = category.name;
   const hidden = category.collapsed ? items : [];
   const waiting = hidden.some(entry => dot(entry) === 'needs-you');
@@ -404,6 +415,8 @@ function render() {
   });
 
   const listBox = $('#sbList');
+  // A heading or row that moves up is taken out and put back, which drops the keyboard focus: it is given back below.
+  const focused = listBox.contains(document.activeElement) ? document.activeElement : null;
   // The list in the order it is seen: each category's heading with its Orbis (none while collapsed), then the rest.
   const shownRows = [], nodes = [];
   for (const { category, items } of sections) {
@@ -439,6 +452,7 @@ function render() {
     // Move only when needed: re-inserting a focused row would drop keyboard focus.
     if (listBox.children[index] !== el) listBox.insertBefore(el, listBox.children[index] || null);
   });
+  if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
   const archiveRow = $('#sbArchive');
   archiveRow.hidden = !archived.length;
   archiveRow.querySelector('small').textContent = archived.length ? t(`${archived.length} ${archived.length === 1 ? 'Chat' : 'Chats'}`, `${archived.length} ${archived.length === 1 ? 'chat' : 'chats'}`) : '';
@@ -464,6 +478,19 @@ const schedule = () => { paintTitle(); if (!frame && !drag) frame = requestAnima
 /* Dragging an Orbi onto a category, or a heading to another place. Pointer events (the Mac's web view drags badly
    with HTML5), from 6 px on; Escape cancels; the list holds still meanwhile and the click that follows is swallowed. */
 let drag = null;
+/** Eats the click that a release brings right after it. */
+function swallowClick() {
+  const swallow = click => { click.stopPropagation(); click.preventDefault(); };
+  addEventListener('click', swallow, { capture: true, once: true });
+  setTimeout(() => removeEventListener('click', swallow, true), 50);
+}
+function swallowClickAfterRelease() {
+  const release = event => {
+    for (const type of ['pointerup', 'pointercancel', 'pointerdown']) removeEventListener(type, release, true);
+    if (event.type === 'pointerup') swallowClick(); // a new press or a lost pointer brings no click to eat
+  };
+  for (const type of ['pointerup', 'pointercancel', 'pointerdown']) addEventListener(type, release, true);
+}
 const dropTarget = (x, y) => {
   const scroller = $('#sidebar .sb-scroll'), hit = document.elementFromPoint(x, y);
   if (!hit || !scroller.contains(hit)) return null;
@@ -502,12 +529,10 @@ function startDrag(event) {
     const target = up?.type === 'pointerup' ? dropTarget(up.clientX, up.clientY) : null;
     ghost.remove(); mark(null); item.classList.remove('dragging'); document.body.classList.remove('sb-dragging');
     drag = null;
-    const swallow = click => { click.stopPropagation(); click.preventDefault(); };
-    addEventListener('click', swallow, { capture: true, once: true });
-    setTimeout(() => removeEventListener('click', swallow, true), 50);
+    if (up) swallowClick(); else swallowClickAfterRelease(); // Escape: the button is still down
     if (target !== null) {
       if (botId) assign(botId, target);
-      else if (target) moveCategory(item.dataset.cat, categories().findIndex(category => category.id === target));
+      else if (target) moveCategory(item.dataset.cat, target);
     }
     schedule();
   };
@@ -700,22 +725,25 @@ async function loadWeek() {
   if (end) end.textContent = weekText();
 }
 const updateWaits = () => ['ready', 'move'].includes(appUpdates()?.state);
-/** A newer version of the Mac app: a ring while it loads, then the blue button that asks before the restart. */
+/** A newer version of the Mac app: a ring while it loads, then the blue button that asks before the restart; a grey one
+ *  with a warning sign while the last load has failed. */
 function paintUpdate() {
   const button = $('#sbUpdate'), update = appUpdates(), waits = updateWaits();
-  const loads = ['downloading', 'preparing'].includes(update?.state);
-  button.hidden = !waits && !loads;
+  const loads = ['downloading', 'preparing'].includes(update?.state), failed = update?.state === 'error';
+  const searching = failed && isLooking(); // trying again: the old failure turns until the answer is there
+  button.hidden = !waits && !loads && !failed;
   if (button.hidden) return;
   button.classList.toggle('ready', waits);
-  button.classList.toggle('turning', update.state === 'preparing');
-  button.title = updateLabel(update);
+  button.classList.toggle('failed', failed && !searching);
+  button.classList.toggle('turning', searching || update.state === 'preparing');
+  button.title = searching ? t('Suche …', 'Looking …') : failed ? t('Update gescheitert', 'Update failed') : updateLabel(update);
   button.setAttribute('aria-label', waits ? t('Update: Eine neue Version ist verfügbar', 'Update: a new version is available') : button.title);
-  const look = waits ? 'ready' : 'ring';
+  const look = waits ? 'ready' : failed && !searching ? 'failed' : 'ring';
   if (button.dataset.look !== look) {
     button.dataset.look = look;
-    button.innerHTML = waits ? svg('cloudDownload', 18) : '<svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13"/><circle class="done" cx="15" cy="15" r="13" pathLength="100"/></svg>';
+    button.innerHTML = waits ? svg('cloudDownload', 18) : look === 'failed' ? svg('alert', 18) : '<svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13"/><circle class="done" cx="15" cy="15" r="13" pathLength="100"/></svg>';
   }
-  button.querySelector('.done')?.setAttribute('stroke-dasharray', `${update.state === 'preparing' ? 25 : Math.max(2, update.percent)} 100`);
+  button.querySelector('.done')?.setAttribute('stroke-dasharray', `${update.state === 'preparing' || searching ? 25 : Math.max(2, update.percent)} 100`);
 }
 
 function openProfileMenu(anchor) {

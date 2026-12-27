@@ -973,7 +973,9 @@ user's words win. Changing them sends an `instructions` event.
   means the default pin, the main Orbi. `orbiCategories` (default `[]`) are the user's own groups of
   Orbis in the sidebar, in their order: `[{id,name,collapsed,botIds}]`, at most 50 (`id` 1..64 of
   `A-Za-z0-9_-`, `name` 1..60 characters, at most 500 Orbis each, else `400`). A `PUT` replaces the
-  whole list. An Orbi is in one category at most (the first that names it); unknown and deleted Orbis
+  whole list. With `orbiCategoriesBase` (the list the change was made on) it answers `409`
+  `categories_changed` once the stored list differs, so a second device is never overwritten: read the
+  settings, make the change again and retry. Without it the list is just replaced. An Orbi is in one category at most (the first that names it); unknown and deleted Orbis
   drop out, the category stays. `archived` (default `{}`) maps the chat keys of archived
   chats to the time of the chat's newest message when it was archived (milliseconds since 1970, 0 for a
   chat without messages), at most 200; a `PUT` replaces the whole map, so `{}` restores every chat. The
