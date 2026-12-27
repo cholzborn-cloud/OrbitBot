@@ -16,7 +16,8 @@ This protects you:
   spending money or letting login details leave the computer. A second AI check looks at messages to others and at what
   steps out of the Mac's lock; it runs on Claude Code or Codex, and without either you are asked. After an Orbi read
   private data, *Auto* also has a command looked at that hands data or a file to a computer or person you did not name;
-  loading pages and writing files does not count. OrbitBot tells the two apart by the text of the command, so it can be
+  loading pages and writing files does not count, unless an address or header carries what reads like private data,
+  such as an e-mail address or a phone number; then the second check looks at it. OrbitBot tells the two apart by the text of the command, so it can be
   wrong. For sensitive work choose *Ask*. *Allow everything* does not ask, not even before it deletes
   something for good; it still asks about money, your exceptions, logins on other websites, scripts it cannot read and
   whatever would keep running on your Mac.

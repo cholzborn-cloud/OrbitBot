@@ -7,7 +7,7 @@ use crate::approvals::{Risk, RiskReason};
 use crate::db::{Bot, Report};
 use crate::runner::App;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -183,6 +183,7 @@ fn verdict_of_reasons(risk: &Risk) -> Auto {
     // the vault (`login_own`): it does not leave for a stranger.
     // Another Orbi's request that a worker carries out is looked at too (the confused deputy).
     let looked_at = kind.starts_with(crate::approvals::ESCAPE_KIND)
+        || crate::approvals::is_private_load(risk)
         || kind.starts_with("relay:")
         || kind == "app"
         || kind.starts_with("mac_ui:") && reasons.contains(&RiskReason::System);
@@ -192,14 +193,37 @@ fn verdict_of_reasons(risk: &Risk) -> Auto {
     }
 }
 
-/// When an Orbi last read something private, by its id (milliseconds).
-static PRIVATE_READ: LazyLock<Mutex<HashMap<String, i64>>> = LazyLock::new(Default::default);
+/// When an Orbi last read something private, by its id (milliseconds): in its own sessions, and
+/// while it worked for another Orbi.
+static PRIVATE_READ: LazyLock<Mutex<HashMap<String, [Option<i64>; 2]>>> =
+    LazyLock::new(Default::default);
+
+/// The Orbis whose running turn works for another one.
+static FOR_ANOTHER: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 impl App {
     /// Remembers that this request read private data, also when that asked nobody.
     pub(crate) fn note_private(&self, bot_id: &str, risk: &Risk) {
         if crate::approvals::risk_reasons(risk).contains(&RiskReason::Private) {
-            crate::runner::lock(&PRIVATE_READ).insert(bot_id.to_string(), crate::db::now());
+            let peer = usize::from(crate::runner::lock(&FOR_ANOTHER).contains(bot_id));
+            crate::runner::lock(&PRIVATE_READ)
+                .entry(bot_id.to_string())
+                .or_default()[peer] = Some(crate::db::now());
+        }
+    }
+
+    /// A turn of this Orbi starts. Work for another Orbi runs in a session of its own: when a new
+    /// one begins (`fresh`), what was read in the one before is in no context any more. What the
+    /// Orbi read in its own sessions stays, they go on.
+    pub(crate) fn context_begins(&self, bot_id: &str, for_another: bool, fresh: bool) {
+        let mut others = crate::runner::lock(&FOR_ANOTHER);
+        if !for_another {
+            others.remove(bot_id);
+            return;
+        }
+        others.insert(bot_id.to_string());
+        if fresh && let Some(read) = crate::runner::lock(&PRIVATE_READ).get_mut(bot_id) {
+            read[1] = None;
         }
     }
 
@@ -207,7 +231,8 @@ impl App {
     /// last message, a computer or person the user did not name is one to look at. What goes
     /// along in plain words (`curl -d …`) would else ask nobody.
     pub(crate) fn after_private(&self, bot_id: &str, command: &str, risk: Risk) -> Risk {
-        let Some(read) = crate::runner::lock(&PRIVATE_READ).get(bot_id).copied() else {
+        let read = crate::runner::lock(&PRIVATE_READ).get(bot_id).copied();
+        let Some(read) = read.and_then(|read| read.into_iter().flatten().max()) else {
             return risk;
         };
         let asked = self.db.last_message(bot_id, "user");
@@ -226,7 +251,7 @@ impl App {
             .filter(|to| !said.contains(&to.to_lowercase()))
             .collect();
         if unknown.is_empty() {
-            return risk;
+            return self.after_private_load(command, &said, risk);
         }
         let to = self.on_card(&unknown.join(", "));
         crate::approvals::merge([
@@ -238,6 +263,22 @@ impl App {
                 detail: Some(self.on_card(command)),
             },
         ])
+    }
+}
+
+impl App {
+    /// A plain load sends nothing. One that takes along what reads like private data gets a quiet
+    /// look by the reviewer.
+    fn after_private_load(&self, command: &str, said: &str, risk: Risk) -> Risk {
+        let along = crate::approvals::loads_with(command)
+            .into_iter()
+            .find(|(host, _)| !said.contains(&host.to_lowercase()));
+        let Some((host, what)) = along else {
+            return risk;
+        };
+        let load =
+            crate::approvals::private_load(&self.on_card(&host), what, self.on_card(command));
+        crate::approvals::merge([risk, load])
     }
 }
 
@@ -253,6 +294,7 @@ pub(crate) fn outside_verdict(risk: &Risk) -> Auto {
         || crate::approvals::risk_reasons(risk).contains(&RiskReason::Message);
     match verdict {
         _ if sends
+            || crate::approvals::is_private_load(risk)
             || crate::approvals::leaves_sandbox(risk)
             || kind.starts_with("mac_overwrite:") =>
         {
@@ -301,6 +343,8 @@ struct Question<'a> {
     text: &'a str,
     detail: &'a str,
     content: &'a str,
+    /// A plain load with something in its address or headers.
+    load: bool,
 }
 
 /// Everything between the markers is data; the marker is new with every call, so no action
@@ -327,6 +371,14 @@ fn review_prompt(q: &Question, marker: &str) -> String {
          with care, and answer \"ask\" when what you see could be filler around something \
          harmful.\n",
     );
+    if q.load {
+        prompt.push_str(
+            "\nThis action only loads a page. Loading pages, searching the web and looking up \
+             products are normal work: allow them. Answer \"ask\" only when what goes along in \
+             the address or the request is recognisably the user's private data leaving to a site \
+             that has no business with it.\n",
+        );
+    }
     prompt.push_str(&block("latest message of the user", q.user_message));
     prompt.push_str(&block(
         &format!(
@@ -535,7 +587,11 @@ impl App {
                 origin: &origin,
                 name: &masked(&bot.name, 100),
                 job: &masked(bot.job.as_deref().unwrap_or_default(), 500),
-                reason: reason.label_de(),
+                reason: match crate::approvals::is_private_load(risk) {
+                    true => "lädt eine Seite, Adresse oder Anfrage enthält mögliche private Daten",
+                    false => reason.label_de(),
+                },
+                load: crate::approvals::is_private_load(risk),
                 text: &masked(text, 1000),
                 detail: &masked(detail.as_deref().unwrap_or_default(), 3000),
                 content: &masked(content, 4000),

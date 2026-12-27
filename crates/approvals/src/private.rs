@@ -346,6 +346,37 @@ pub fn sends_to(command: &str) -> Vec<String> {
     logins::sends::hands_out(command)
 }
 
+/// What a plain load of `command` takes along in its address or headers that reads like private
+/// data, with the computer it goes to.
+pub fn loads_with(command: &str) -> Vec<(String, &'static str)> {
+    logins::sends::takes_along(command)
+}
+
+/// Marks a `privat` risk about a load that takes something along.
+const LOADED: &str = "after_private_load";
+
+/// The risk of loading a page at `host` with `what` in it after private data was read. The
+/// reviewer of "Auto" looks at it; it is no message.
+pub fn private_load(host: &str, what: &str, detail: String) -> Risk {
+    ask(
+        RiskReason::Private,
+        LOADED,
+        format!("Lädt nach dem Lesen privater Daten eine Seite bei {host}, mitgeschickt: {what}"),
+        Some(detail),
+        vec![ActionPart::new(
+            RiskReason::Private,
+            vec![vec![LOADED.into()]],
+        )],
+    )
+}
+
+/// Whether `risk` is or holds a `private_load`.
+pub fn is_private_load(risk: &Risk) -> bool {
+    super::parts_of(risk)
+        .iter()
+        .any(|part| part.targets.iter().flatten().any(|key| key == LOADED))
+}
+
 /// `risk` when `command` sends an archive nobody could look into: a normal card that says so. The
 /// user's words name where it goes, not what is in it.
 pub fn with_unread_archive(risk: Risk, command: &str, names: &[String]) -> Risk {

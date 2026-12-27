@@ -118,11 +118,22 @@ pub(in crate::private) fn hands_out(command: &str) -> Vec<String> {
     found.to
 }
 
+/// What a plain load of `command` takes along in the address or the request, and where to: such a
+/// load sends nothing by itself, but written-out private data would go with it.
+pub(in crate::private) fn takes_along(command: &str) -> Vec<(String, &'static str)> {
+    let _session = bash::Session::start();
+    let mut found = Found::default();
+    found.command(command, 0);
+    found.along
+}
+
 #[derive(Default)]
 struct Found {
     to: Vec<String>,
     /// Something is sent to a computer the call does not name.
     unknown: bool,
+    /// What a plain load takes along (`takes_along`).
+    along: Vec<(String, &'static str)>,
 }
 
 /// What a call gets from the command around it.
@@ -307,7 +318,31 @@ impl Found {
             }
             _ => other_sends(&name, call.words, fed),
         };
+        // Data for this computer leaves nobody, whatever address stands in it.
+        // Not so through a proxy or another route: that computer gets it.
+        let elsewhere = [
+            "-x",
+            "--proxy",
+            "--preproxy",
+            "--connect-to",
+            "-K",
+            "--config",
+        ];
+        if ["curl", "curlie", "wget"].contains(&name.as_str())
+            && bash::only_this_computer(&name, &rest)
+            && !rest.iter().any(|word| elsewhere.contains(word))
+            && !segment.contains(['$', '`'])
+        {
+            return;
+        }
         if !sends {
+            let shows = ["echo", "printf"].contains(&name.as_str())
+                || [LOOKS, SHOWERS, PATTERN_FIRST]
+                    .iter()
+                    .any(|list| list.contains(&name.as_str()));
+            if !shows && !["git", "gh", "glab"].contains(&name.as_str()) {
+                self.loads(&name, &rest);
+            }
             return;
         }
         match name.as_str() {
@@ -315,6 +350,68 @@ impl Found {
             // A remote or an image by its name (`git push origin`) goes where it was set up to go.
             "git" | "docker" | "podman" => written(segment).iter().for_each(|to| self.add(to)),
             _ => self.sends(segment),
+        }
+    }
+
+    /// A call that only loads: what stands written out in its addresses and headers.
+    fn loads(&mut self, name: &str, rest: &[&str]) {
+        let curl = ["curl", "curlie"].contains(&name);
+        let mut addresses: Vec<String> = match curl || name == "wget" {
+            true => bash::http_targets(name, rest)
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            false => rest.iter().map(|word| word.to_string()).collect(),
+        };
+        addresses.retain(|word| word.contains("://") || curl && word.contains(['/', '?']));
+        let mut headers = Vec::new();
+        let mut data = Vec::new();
+        let mut words = rest.iter();
+        while let Some(word) = words.next() {
+            if ["-H", "--header"].contains(word) {
+                headers.extend(words.next().map(|value| value.to_string()));
+            } else if let Some(value) = word.strip_prefix("--header=") {
+                headers.push(value.to_string());
+            } else if curl
+                && ["-A", "-e", "-b", "--user-agent", "--referer", "--cookie"].contains(word)
+            {
+                headers.extend(words.next().map(|value| format!("cookie: {value}")));
+            } else if curl && ["-d", "--data", "--data-urlencode", "--data-raw"].contains(word) {
+                data.extend(words.next().map(|value| value.to_string()));
+            }
+        }
+        // `curl -G -d q=x URL`: the fields stand in the address.
+        if !data.is_empty()
+            && let Some(first) = addresses.first_mut()
+        {
+            let joint = if first.contains('?') { '&' } else { '?' };
+            *first = format!("{first}{joint}{}", data.join("&"));
+        }
+        for address in &addresses {
+            self.address(address);
+        }
+        let Some(host) = addresses.first().and_then(|address| host_of(address)) else {
+            return;
+        };
+        for header in headers {
+            if let Some(what) = telltale_header(&header) {
+                self.take(&host, what);
+            }
+        }
+    }
+
+    fn take(&mut self, host: &str, what: &'static str) {
+        let one = (host.to_string(), what);
+        if !self.along.contains(&one) {
+            self.along.push(one);
+        }
+    }
+
+    fn address(&mut self, address: &str) {
+        if let Some(host) = host_of(address)
+            && let Some(what) = telltale_address(address)
+        {
+            self.take(&host, what);
         }
     }
 
@@ -406,8 +503,173 @@ impl Found {
         });
         if gives || built || reads {
             self.sends(code);
+        } else {
+            for literal in literals(code) {
+                if literal.contains("://") {
+                    self.address(&literal);
+                }
+            }
         }
     }
+}
+
+/// The computer of a web address, this computer left out.
+fn host_of(address: &str) -> Option<String> {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    (host.contains('.') && !host.contains(['$', '`', ' ']) && !bash::local_host(host))
+        .then(|| host.to_string())
+}
+
+const MAIL: &str = "eine E-Mail-Adresse";
+const PHONE: &str = "eine Telefonnummer";
+const CODED: &str = "einen langen oder kodierten Wert";
+
+/// An e-mail address, a phone number or a coded value anywhere in `text`.
+fn telltale(text: &str) -> Option<&'static str> {
+    let text = text
+        .replace("%40", "@")
+        .replace("%2B", "+")
+        .replace("%20", " ");
+    let mail = text.match_indices('@').any(|(at, _)| {
+        let named = text[..at].ends_with(|ch: char| ch.is_ascii_alphanumeric());
+        let domain: String = text[at + 1..]
+            .chars()
+            .take_while(|ch| ch.is_alphanumeric() || ".-".contains(*ch))
+            .collect();
+        let end = domain
+            .trim_end_matches('.')
+            .rsplit_once('.')
+            .map(|(_, end)| end);
+        named && end.is_some_and(|end| end.len() > 1 && end.chars().all(char::is_alphabetic))
+    });
+    if mail {
+        return Some(MAIL);
+    }
+    let phone = text
+        .split(|ch: char| !(ch.is_ascii_digit() || " +-()/".contains(ch)))
+        .any(|run| {
+            let run = run.trim_matches([' ', '-', '/', '(', ')']);
+            let digits = run.chars().filter(char::is_ascii_digit).count();
+            (run.starts_with('+') || run.starts_with('0')) && (9..=15).contains(&digits)
+        });
+    if phone {
+        return Some(PHONE);
+    }
+    let coded = text
+        .split(['/', '?', '&', '=', ' ', ':', ',', ';'])
+        .any(|part| {
+            let part = part.trim_end_matches('=');
+            let has = |test: fn(&char) -> bool| part.chars().any(|ch| test(&ch));
+            part.len() >= 32
+                && (part.chars().all(|ch| ch.is_ascii_hexdigit())
+                    || part
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '+')
+                        && has(char::is_ascii_uppercase)
+                        && has(char::is_ascii_lowercase)
+                        && has(char::is_ascii_digit))
+        });
+    coded.then_some(CODED)
+}
+
+/// Parameters that steer a page and say nothing about anybody.
+const TECHNICAL: &[&str] = &[
+    "lang", "hl", "gl", "sort", "order", "format", "type", "fields", "units", "timezone",
+    "current", "daily", "hourly", "ref", "page", "limit", "offset", "per_page", "id", "v",
+    "locale", "region", "country", "safe", "source", "client", "action", "output", "version",
+    "key", "apikey", "api_key", "token", "appid", "category", "view", "tab", "filter",
+];
+
+/// Parameters of a search, also of a shop.
+const SEARCH: &[&str] = &[
+    "q",
+    "query",
+    "search",
+    "k",
+    "s",
+    "term",
+    "suche",
+    "suchbegriff",
+    "keyword",
+    "keywords",
+    "searchterm",
+];
+
+fn telltale_address(address: &str) -> Option<&'static str> {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let start = rest.find(['/', '?'])?;
+    let tail = &rest[start..];
+    if let Some(what) = telltale(tail) {
+        return Some(what);
+    }
+    let (path, query) = tail.split_once('?')?;
+    let pairs: Vec<(&str, &str)> = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .collect();
+    if pairs.iter().any(|(_, value)| value.len() >= 80) {
+        return Some(CODED);
+    }
+    let host = rest[..start].to_lowercase();
+    let search = ["google.", "bing.", "duckduckgo.", "ecosia.", "startpage."]
+        .iter()
+        .any(|engine| host.contains(engine))
+        || ["search", "suche"]
+            .iter()
+            .any(|word| path.to_lowercase().contains(word))
+        || pairs
+            .iter()
+            .any(|(name, _)| SEARCH.contains(&name.to_lowercase().as_str()));
+    let said = pairs
+        .iter()
+        .filter(|(name, value)| {
+            let name = name.to_lowercase();
+            !TECHNICAL.contains(&name.as_str())
+                && !name.starts_with("utm_")
+                && value.chars().count() > 3
+                && value.chars().any(char::is_alphabetic)
+                && !["true", "false", "json"].contains(value)
+        })
+        .count();
+    (!search && said >= 2).then_some("mehrere Angaben")
+}
+
+/// Headers every page load may carry.
+const USUAL_HEADERS: &[&str] = &[
+    "accept",
+    "accept-language",
+    "accept-encoding",
+    "user-agent",
+    "content-type",
+    "referer",
+    "cache-control",
+    "connection",
+    "origin",
+    "pragma",
+    "dnt",
+    "range",
+    "cookie",
+    "upgrade-insecure-requests",
+    "x-requested-with",
+];
+
+fn telltale_header(header: &str) -> Option<&'static str> {
+    let (name, value) = header.split_once(':')?;
+    let (name, value) = (name.trim().to_lowercase(), value.trim());
+    if let Some(what) = telltale(value).filter(|what| *what != CODED) {
+        return Some(what);
+    }
+    let usual = USUAL_HEADERS.contains(&name.as_str())
+        || name.starts_with("sec-")
+        || name.starts_with("if-")
+        || ["authorization", "key", "token", "auth"]
+            .iter()
+            .any(|end| name.ends_with(end));
+    (!usual && !value.contains('$') && (value.contains(' ') || value.len() >= 16))
+        .then_some("eine eigene Kopfzeile mit Text")
 }
 
 /// `$((n+1))`, `$(seq 1 5)` and `$(date …)` bring in nothing: each stands as a number.
@@ -642,6 +904,37 @@ fn writing_method(method: &str) -> bool {
 /// Whether a `curl` call hands something over.
 fn curl_sends(rest: &[&str], command: &str, listed: Option<&str>) -> bool {
     const VALUED: &str = "AbcCdDeEFHKmoPQrtTuUwxXyYz";
+    let get = rest.iter().any(|word| {
+        *word == "--get"
+            || word.len() > 1 && !word.starts_with("--") && word.starts_with('-') && {
+                let group = &word[1..];
+                group
+                    .find(|ch| VALUED.contains(ch))
+                    .map_or(group, |at| &group[..at])
+                    .contains('G')
+            }
+    });
+    // `curl -G -d q=x`: written out, it is a search like any address.
+    let plain: Vec<&str>;
+    let rest = match get {
+        true => {
+            let mut kept = Vec::new();
+            let mut words = rest.iter().copied();
+            while let Some(word) = words.next() {
+                if ["-d", "--data", "--data-urlencode", "--data-raw"].contains(&word) {
+                    let value = words.next().unwrap_or_default();
+                    if value.contains(['@', '$', '`']) && filled_or_file(value, command) {
+                        return true;
+                    }
+                    continue;
+                }
+                kept.push(word);
+            }
+            plain = kept;
+            &plain[..]
+        }
+        false => rest,
+    };
     let mut words = rest.iter().copied();
     while let Some(word) = words.next() {
         let (option, value) = if let Some(long) = word.strip_prefix("--") {
@@ -698,6 +991,14 @@ fn curl_sends(rest: &[&str], command: &str, listed: Option<&str>) -> bool {
         }
     }
     false
+}
+
+/// `q@file`, `@file`, or a value taken from elsewhere.
+fn filled_or_file(value: &str, command: &str) -> bool {
+    let file = value
+        .split_once('@')
+        .is_some_and(|(name, _)| !name.contains('='));
+    file || value.contains(['$', '`']) && takes_in(value, command)
 }
 
 /// Like `filled`, for a value that is a text of its own: a header, a user agent.

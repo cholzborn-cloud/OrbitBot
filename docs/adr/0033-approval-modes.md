@@ -85,8 +85,12 @@ messages to other people nobody asked for and the "Erst fragen" rules.
   another computer, `scp` or `rsync` towards it, a push, or code that does one of these. Loading a page, `git clone`,
   a search pattern, a comment and links in a text that is only written to a file send nothing
   (`crates/approvals/src/private/logins/sends.rs`). Before, every address in the command counted.
-  Known limit: text typed literally into the address of a plain load (`?q=…`) or into a header is not told apart
-  from a search and no longer counts.
+- **A plain load that takes something along** gets a quiet look by the reviewer in `auto`, never a card without one:
+  an e-mail address, a phone number, a long or coded value, a header of its own with text, or several written values
+  to an address that is no usual search. The reviewer is told that loading and research are normal. In `ask` it is a
+  card, in `all` it goes, in a run from outside it is a card. When the reviewer fails, the card appears as for every
+  other review. Known limit: a single short written value (a name in `?q=…`) is not told apart from a search.
+- **What an Orbi read while working for another one** counts until that work gets a new session; what it read in its
+  own sessions counts until the user writes to it. Memory files are not looked at.
 - **A login from 1Password on its own website** is filled in `auto` without the reviewer, like a saved login of the
   vault. On another website it keeps its card in every mode.
-

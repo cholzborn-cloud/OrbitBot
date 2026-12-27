@@ -3196,6 +3196,8 @@ impl App {
                 }
             }
         }
+        // What was read while working for another Orbi ends with that session.
+        self.context_begins(&bot.id, peer, bot.session_id.is_none());
         // Start with the newest login of the program, in case another Orbi renewed it.
         {
             let (app, harness) = (self.clone(), bot.harness.clone());
