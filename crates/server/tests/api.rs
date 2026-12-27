@@ -191,9 +191,13 @@ fn orbis_transfer_primary_delete_to_zero_and_manage_through_botctl() {
     assert_eq!(server.bot(primary_id)["primary"], false);
 
     // The new primary Orbi manages Orbis; a stale version is rejected.
-    // Deleting asks by the mode (ADR 33): in "Auto" the reviewer, which needs the sign-in,
-    // lets it through.
+    // Deleting asks by the mode (ADR 33): only "Alles erlauben" deletes without a card.
     server.write_control("claude.signedin", "");
+    let free = json!({"approvalMode": "all"});
+    assert_eq!(
+        server.patch(&format!("/api/bots/{worker_id}"), free).status,
+        200
+    );
     server.send_text(worker_id, "orbi-crud-e2e");
     server.wait_message(worker_id, "orbi-crud-done", Duration::from_secs(20));
     assert!(server.control("crud.add").contains("Orbi Helper angelegt"));
@@ -1089,6 +1093,9 @@ fn mac_actions_forward_free_ones_and_ask_for_critical_ones() {
         ],
     );
     let id = server.primary()["id"].as_str().unwrap().to_string();
+    // "Nachfragen": "Auto" runs most of these without a card.
+    let asking = json!({"approvalMode": "ask"});
+    assert_eq!(server.patch(&format!("/api/bots/{id}"), asking).status, 200);
 
     // No Mac: the panel says so and every action fails with 503, without a card.
     assert_eq!(server.get("/api/mac").body, json!({"connected": false}));
@@ -1276,6 +1283,9 @@ fn mac_writes_into_the_brain_folder_are_refused() {
         ],
     );
     let id = server.primary()["id"].as_str().unwrap().to_string();
+    // "Nachfragen": "Auto" replaces files without a card.
+    let asking = json!({"approvalMode": "ask"});
+    assert_eq!(server.patch(&format!("/api/bots/{id}"), asking).status, 200);
     let bridge = FakeBridge::start(&dir.join("mac-1.sock"));
     let set = server.request(
         "PUT",
@@ -2236,6 +2246,9 @@ fn a_request_to_read_the_env_file_covers_just_that() {
         let env = [("MAC_SOCKET_DIR", dir.to_str().unwrap())];
         let server = Server::start_ready_with(0, &env);
         let id = server.primary()["id"].as_str().unwrap().to_string();
+        // "Nachfragen": what the user's words cover still needs no card there.
+        let asking = json!({"approvalMode": "ask"});
+        assert_eq!(server.patch(&format!("/api/bots/{id}"), asking).status, 200);
         let ran = bridge.calls().len();
         server.write_control(
             &format!("mac-env{n}.sh"),

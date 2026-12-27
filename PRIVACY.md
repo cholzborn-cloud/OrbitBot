@@ -32,7 +32,7 @@ VM these copies are in `/opt/orbitbot/backup`.
   most 7 days.
 - **Session files** in which the AI programs keep a conversation to go on with it, and a **work log** of what an Orbi did.
 - **Sign-ins** of your AI programs.
-- **The vault:** passwords, API keys, cards and addresses, encrypted. The key lies next to it on the same server. So the vault
+- **The vault:** passwords, API keys, cards (with their security code if you enter it) and addresses, encrypted. The key lies next to it on the same server. So the vault
   protects a copied database, not a server that someone else controls.
 
 Chats and files are not encrypted by OrbitBot. Whoever is administrator of the server can read them. Directly on
