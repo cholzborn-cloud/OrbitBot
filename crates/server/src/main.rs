@@ -16,6 +16,7 @@ macro_rules! error {
 
 mod adapters;
 mod app_bridge;
+mod app_rules;
 mod approval_batch;
 mod archive;
 mod batch_api;
@@ -7614,7 +7615,11 @@ async fn orbi_mac_run(
     }
     // The files are on the Mac: the card names them and says that it does not show them.
     let named = app.sent_files(&me, &risk, &command, None).await;
-    let risk = named.judged(risk, &command);
+    let risk = app.named_app_risk(
+        &me,
+        &app_rules::apps_in(&command),
+        named.judged(risk, &command),
+    );
     let action = approval_batch::Action::Mac {
         command: &command,
         cwd: request["cwd"].as_str(),
@@ -8693,6 +8698,7 @@ async fn orbi_mac_ui(
         let escape = approvals::mac_escape_ui(&tool, &args, &apps, element);
         let what = [purpose, &tool, &apps.join(", ")].join(" · ");
         let risk = app.escape_risk(risk, escape, what.trim_start_matches(" · "));
+        let risk = app.named_app_risk(&me, &known, risk);
         // Only a card takes time: what the action is about is kept for after it.
         let looks = approvals::is_mac_ui_discovery(&tool);
         let before = if risk == approvals::Risk::Free || looks {
@@ -8885,6 +8891,8 @@ async fn check_tool(
     )
     .await;
     let tool_name = v["tool_name"].as_str().unwrap_or_default();
+    // "Bei diesen Apps immer fragen" holds for a step that would ask nobody by itself, too.
+    let risk = app.named_app_risk(&me, &app_rules::apps_of(tool_name, &v["tool_input"]), risk);
     // In a check-in only looking goes, whatever the approval mode allows (ADR 40). Nothing asks here:
     // reading login details is refused, and reading in a connected app where a rule wants a card.
     if app.nudging(&me) {

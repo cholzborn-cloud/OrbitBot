@@ -49,11 +49,14 @@ pub(crate) fn lifted(ask: &ApprovalRule, rules: &[ApprovalRule]) -> bool {
         r.mode == "allow"
             && r.reason == ask.reason
             && r.id > ask.id
-            && r.contains.as_deref().is_none_or(|text| {
-                ask.contains
-                    .as_deref()
-                    .is_some_and(|other| other.eq_ignore_ascii_case(text))
-            })
+            && match (r.contains.as_deref(), ask.contains.as_deref()) {
+                // A rule for one app is only lifted by an allow for that very app: "Immer
+                // erlauben" on a card names none and leaves it.
+                (text, Some(other)) => text.is_some_and(|text| {
+                    crate::app_rules::key(text) == crate::app_rules::key(other)
+                }),
+                (text, None) => text.is_none(),
+            }
     })
 }
 
@@ -364,6 +367,11 @@ impl App {
             .filter(|r| r.mode == "ask" && !lifted(r, &rules))
             .filter_map(|r| {
                 let name = RiskReason::parse(&r.reason)?.label_de();
+                // With a text of its own the rule holds for every step that names it.
+                let name = match r.contains {
+                    Some(_) => "Jeder Schritt",
+                    None => name,
+                };
                 let only = r.contains.as_deref().map_or(String::new(), |text| {
                     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                     format!(", nur bei „{text}“")
@@ -419,8 +427,10 @@ impl App {
             .approval_rules()
             .into_iter()
             .filter(|r| {
+                let named = r.contains.as_deref().is_some_and(|c| !c.trim().is_empty());
                 (if r.mode == "ask" {
-                    found.iter().any(|found| found.as_str() == r.reason)
+                    // A rule that names an app or a person holds whatever the step's reason is.
+                    named || found.iter().any(|found| found.as_str() == r.reason)
                 } else {
                     // An old "allow" rule for money, deletion, sending, publishing or account
                     // settings is ignored, whatever is stored.
@@ -428,7 +438,7 @@ impl App {
                 }) && r.bot_id.as_deref().is_none_or(|b| b == bot_id)
                     && r.contains
                         .as_deref()
-                        .is_none_or(|c| card.contains(&c.to_lowercase()))
+                        .is_none_or(|c| crate::app_rules::names_app(&card, c))
             })
             .collect();
         let asking = rules
@@ -614,7 +624,9 @@ impl App {
         let expires_at = expires_in.map(|limit| crate::db::now() + limit.as_millis() as i64);
         let mut card = json!({
             "kind": "approval", "reason": reason.as_str(), "label": reason.label_de(),
-            "alwaysAllow": reason.can_be_always_allowed() && !always_asks(kind) && !kind.starts_with("relay:"), "text": text, "detail": detail, "status": "pending", "origin": origin, "expiresAt": expires_at,
+            "alwaysAllow": reason.can_be_always_allowed() && !always_asks(kind) && !kind.starts_with("relay:")
+                // An app's rule outlives the button, so it is not offered.
+                && self.rule_match(bot_id, risk).ask_at.is_none(), "text": text, "detail": detail, "status": "pending", "origin": origin, "expiresAt": expires_at,
         });
         // What the action hits, in the card's own lines: two cards that read the same are told
         // apart by it.
@@ -1165,7 +1177,7 @@ mod tests {
         assert_eq!(
             app.ask_first(&bot.id),
             [
-                "Nachricht in deinem Namen (`nachricht`, nur bei „Chef“)",
+                "Jeder Schritt (`nachricht`, nur bei „Chef“)",
                 "Veröffentlichen (`veroeffentlichen`)"
             ]
         );

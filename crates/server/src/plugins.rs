@@ -2310,7 +2310,7 @@ fn tighten_risk(
         rule.mode == "ask"
             && !crate::runner::lifted(rule, &rules)
             && match rule.contains.as_deref().filter(|text| !text.is_empty()) {
-                Some(text) => card.to_lowercase().contains(&text.to_lowercase()),
+                Some(text) => crate::app_rules::names_app(card, text),
                 // A rule for a whole reason ("Nachrichten senden") says nothing about a call
                 // that has not got that reason, such as a plain read.
                 None => RiskReason::parse(&rule.reason).is_some_and(|r| own.contains(&r)),

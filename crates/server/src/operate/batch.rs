@@ -142,6 +142,17 @@ async fn checked_look(
         &ports,
     ))?;
     refuse_private(&window.app, &names)?;
+    let mut named = names.clone();
+    named.push(window.app.clone());
+    // Steps in a row cannot each have their card: with a rule for this app they go one by one.
+    if let Some(rule) = app.app_rule(me, &named) {
+        return Err(stopped_by(
+            "risky",
+            format!(
+                "Vor jedem Schritt mit „{rule}“ wird gefragt. Nimm `botctl mac ui call`, Schritt für Schritt."
+            ),
+        ));
+    }
     if let Some(why) = names
         .iter()
         .find_map(|name| approvals::ui_bundle_blocked(name))
