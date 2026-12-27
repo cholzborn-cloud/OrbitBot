@@ -128,7 +128,7 @@ test('Approvals restored right after a reload lists the limits once the Orbis ar
   const [bot] = await (await request.get('/api/bots')).json();
   await page.route(`**/api/bots/${bot.id}/routines`, route => route.fulfill({ json: [coffee(bot.id, { grant: active, pendingGrant: null })] }));
   // The page is kept over a reload (settings.js LANGUAGE_RETURN); the first server state comes late.
-  await page.evaluate(() => sessionStorage.setItem('orbit.settings.language-return', JSON.stringify({ page: 'security', scroll: 0, at: Date.now() })));
+  await page.evaluate(() => sessionStorage.setItem('orbit.settings.language-return', JSON.stringify({ page: 'security', scroll: 0, open: ['limits'], at: Date.now() })));
   let held = 0;
   await page.route('**/api/state', async route => {
     if (held++ === 0) await new Promise(resolve => setTimeout(resolve, 1500));

@@ -185,7 +185,9 @@ for (const theme of ['light', 'dark']) {
       await expect(page.locator('.chat-secure .chat-texts b').nth(1)).toHaveText('Karte Visa');
       await shoot(page, 'address-card-rows', theme);
       await page.locator('.chat-secure [data-secure-open]').nth(1).click();
-      await expect(page.locator('.chat-secure-dialog [data-secret]')).toHaveCount(3); // an old card lists the security code: it is never asked for, so never saved
+      await expect(page.locator('.chat-secure-dialog [data-secret]')).toHaveCount(4); // the security code is kept with the card (encrypted in the vault)
+      await expect(page.locator('.chat-secure-dialog [data-secret="cvc"]')).toHaveAttribute('type', 'password');
+      await expect(page.locator('.chat-secure-dialog label', { has: page.locator('[data-secret="cvc"]') })).toContainText('Prüfnummer, wird gespeichert (optional)');
       await shoot(page, 'card-dialog', theme);
     });
 

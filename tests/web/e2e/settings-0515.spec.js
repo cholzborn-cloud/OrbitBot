@@ -171,7 +171,9 @@ test('"Das bist du" folds the other topics under "Mehr"; a changed memory shows 
 
 test('a second try keeps the recording and a new one asks first', async ({ page }) => {
   await page.addInitScript(() => {
-    navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream;
+    // Replaced as a whole: WebKit can drop a method set on the object itself and then asks for the real microphone.
+    const getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream;
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
     window.MediaRecorder = class { constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; } start() { this.state = 'recording'; } stop() { this.state = 'inactive'; this.ondataavailable({ data: new Blob(['x']) }); this.onstop(); } };
   });
   await page.route('**/api/state', async route => { const res = await route.fetch(); return route.fulfill({ response: res, json: { ...await res.json(), speech: true } }); });

@@ -479,13 +479,13 @@ if (hasNative()) {
   window.addEventListener('focus', loadPermissions);
 }
 
-// Keep the open settings page and scroll position when translations are reloaded.
+// Keep the open settings page, its unfolded parts and the scroll position when translations are reloaded.
 const LANGUAGE_RETURN = 'orbit.settings.language-return';
 // A plain reload keeps them too: the address only names the chat, so the page is kept per tab.
 const keepOnReload = (event) => {
   // A page kept in the back-forward cache comes back as it was; only a real unload saves the page.
   if (event?.persisted || !root?.classList.contains('open')) return;
-  try { sessionStorage.setItem(LANGUAGE_RETURN, JSON.stringify({ page: currentPage, scroll: scroller().scrollTop, at: Date.now() })); } catch {}
+  try { sessionStorage.setItem(LANGUAGE_RETURN, JSON.stringify({ page: currentPage, scroll: scroller().scrollTop, open: [...openSections], at: Date.now() })); } catch {}
 };
 window.addEventListener('orbit:language-reload', keepOnReload);
 window.addEventListener('pagehide', keepOnReload);
@@ -494,6 +494,7 @@ queueMicrotask(() => {
   try { restore = JSON.parse(sessionStorage.getItem(LANGUAGE_RETURN) || 'null'); sessionStorage.removeItem(LANGUAGE_RETURN); } catch {}
   if (!restore || !TITLES[restore.page] || !(Date.now() - restore.at < 30000)) return; // only right after a reload, not a later visit in this tab
   scrollPositions.set(restore.page, restore.scroll);
+  for (const name of restore.open || []) openSections.add(name);
   build();
   root.dataset.restoringLanguage = '';
   openSettings(restore.page);
