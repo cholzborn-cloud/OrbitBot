@@ -29,7 +29,7 @@ fixtures from runs with real accounts and record version changes in the
   lives, and do not rebuild it. Only then ask whether to extend or change it.
 - Verify with the commands in [CONTRIBUTING.md](.github/CONTRIBUTING.md) and report what each check proves.
 - Keep credentials, server IPs, domains, local paths and runtime data out of Git.
-- Use Conventional Commits in English.
+- Use Conventional Commits in English, without a version number in the first line: GitHub shows it beside every file for as long as the file stays unchanged.
 - Versions: the last number rises with every release (0.5.14 → 0.5.15), also with new features. It may go
   as high as it likes (0.5.40), and so may the middle one (0.15.0). 1.0 comes only when the maintainer says the beta is over.
 - Before every release, propose the version number and say why in one sentence. The normal case is the last
