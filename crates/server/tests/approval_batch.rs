@@ -163,7 +163,7 @@ fn exits(lines: &[String]) -> Vec<&str> {
 
 /// A step the reviewer judges in "Auto" (a deletion always gets its card there).
 fn send(to: &str) -> String {
-    format!(format!("mail -s hi {to}@example.com </dev/null"))
+    format!("mail -s hi {to}@example.com </dev/null")
 }
 
 #[test]
