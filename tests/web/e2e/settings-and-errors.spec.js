@@ -37,7 +37,7 @@ test('settings: Tresor is its own tab after Freigaben; Freigaben has no approval
   expect(labels.indexOf('Tresor')).toBe(labels.indexOf('Freigaben') + 1);
   const content = page.locator('#settingsContent');
   await expect(content.getByRole('heading', { name: 'Freigaben' })).toBeVisible();
-  await expect(content.getByRole('heading', { name: 'Immer nachfragen' })).toBeVisible();
+  await expect(content.getByText('Immer nachfragen', { exact: true })).toBeVisible();
   await expect(content.getByText('Offene Freigaben')).toHaveCount(0);
   await expect(content.getByText('Live-Bildschirm')).toHaveCount(0);
   await expect(content.getByText('Tresor', { exact: true })).toHaveCount(0);
@@ -139,7 +139,7 @@ test('settings: a page that cannot load shows the reason and a retry, not "wird 
   await expect(content.getByText('wird geladen')).toHaveCount(0);
   fail = false;
   await content.getByRole('button', { name: 'Erneut versuchen' }).click();
-  await expect(content.getByRole('heading', { name: 'Immer nachfragen' })).toBeVisible();
+  await expect(content.getByText('Immer nachfragen', { exact: true })).toBeVisible();
 });
 
 test('settings: a failing action shows a message and leaks no unhandled rejection (WJ-14)', async ({ page, request }) => {
@@ -147,6 +147,7 @@ test('settings: a failing action shows a message and leaks no unhandled rejectio
   const rule = await (await request.post('/api/approval-rules', { data: { reason: 'geld', mode: 'ask' } })).json();
   await page.route(`**/api/approval-rules/${rule.id}`, route => route.fulfill(json({ error: 'boom' }, 500)));
   await settings(page, 'security');
+  await page.locator('#sec-apps').click();
   await page.locator(`[data-rule-delete="${rule.id}"]`).click();
   await expect(page.locator('#settingsContent > .st-error')).toBeVisible();
   await page.unroute(`**/api/approval-rules/${rule.id}`);
@@ -641,6 +642,7 @@ test('settings: a redraw keeps unsaved instructions and an unsaved rule, a save 
   await expect.poll(async () => (await (await request.get('/api/instructions')).json()).text).toBe('Mein Entwurf');
   await area.fill('Noch nicht gespeichert');
   await settings(page, 'security'); // switching pages preserves unsaved input
+  await page.locator('#sec-apps').click();
   const rule = page.locator('#settingsRuleContains'), add = page.locator('#settingsRule [type="submit"]');
   fail = true;
   await rule.fill('E2E-Werkzeug');
@@ -649,7 +651,7 @@ test('settings: a redraw keeps unsaved instructions and an unsaved rule, a save 
   await expect(rule).toHaveValue('E2E-Werkzeug');
   fail = false;
   await add.click();
-  await expect(page.locator('#settingsContent .st-row', { hasText: 'E2E-Werkzeug' })).toBeVisible();
+  await expect(page.locator('#settingsContent .card .st-row', { hasText: 'E2E-Werkzeug' })).toBeVisible();
   await expect(rule).toHaveValue('');
   await settings(page, 'profile');
   await expect(area).toHaveValue('Noch nicht gespeichert');

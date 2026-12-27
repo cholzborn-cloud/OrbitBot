@@ -65,6 +65,11 @@ async function start(page, { mode, standard = 'auto', fail = false, hash = `#bot
 const root = page => page.locator('.context-menu__popover:not([data-exiting])');
 const settings = page => page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'security' }, cancelable: true })));
 
+/** Gives the Orbi its row under "own rule". */
+async function pick(page) {
+  await page.locator('#sec-add').click();
+  await page.locator(`[data-action="own-add"][data-bot="${bot.id}"]`).click();
+}
 /** The row of the Orbi in Settings > Freigaben. */
 const own = page => page.locator(`#approval-${bot.id}`);
 
@@ -113,6 +118,8 @@ test('settings: every Orbi has its own mode; the sign beside the plus follows be
   const state = await start(page, { mode: 'auto', wait: 800 });
   await expect(page.locator('#chatMode')).toBeHidden();
   await settings(page);
+  await expect(own(page)).toHaveCount(0); // no own rule, no row
+  await pick(page);
   await expect.poll(() => own(page).evaluate(el => el.value)).toBe('standard');
   await chooseOption(page, `#approval-${bot.id}`, 'all');
   await expect(page.locator('#chatMode')).not.toHaveAttribute('hidden', '', { timeout: 500 });
@@ -133,6 +140,7 @@ test('settings: every Orbi has its own mode; the sign beside the plus follows be
 test('a failed save puts the old mode back and says so', async ({ page }) => {
   const state = await start(page, { mode: 'auto', fail: true });
   await settings(page);
+  await pick(page);
   await chooseOption(page, `#approval-${bot.id}`, 'all');
   await expect(page.locator('#toast')).toContainText('Freigaben nicht geändert');
   await expect.poll(() => own(page).evaluate(el => el.value)).toBe('standard');
@@ -150,16 +158,25 @@ test('settings: the default is a dropdown, the Orbis show it as "Standard" or th
   await settings(page);
   const standard = page.locator('#setting-approvalMode');
   await expect.poll(() => standard.evaluate(el => el.value)).toBe('auto');
-  await expect.poll(() => own(page).evaluate(el => el.value)).toBe('standard');
+  await expect(own(page)).toHaveCount(0);
   await chooseOption(page, '#setting-approvalMode', 'all');
   await expect.poll(() => state.settings).toEqual([{ approvalMode: 'all' }]);
+  await pick(page);
   await expect(page.locator(`#approval-${bot.id} .select__trigger`)).toContainText('Standard (Alles erlauben)');
   // Its own mode, and back to the standard with null.
+  // The Orbi has no own rule yet: it is added first, then chosen.
   await chooseOption(page, `#approval-${bot.id}`, 'ask');
   await expect.poll(() => state.sent).toEqual([{ approvalMode: 'ask' }]);
   await chooseOption(page, `#approval-${bot.id}`, 'standard');
   await expect.poll(() => state.sent.length).toBe(2);
   expect(state.sent[1]).toEqual({ approvalMode: null });
+  await expect(own(page)).toHaveCount(0); // back to the standard: the row goes
+  // Escape folds the picker before it closes the settings.
+  await page.locator('#sec-add').click();
+  await expect(page.locator('#sec-add')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-action="own-add"]')).toHaveCount(0);
+  await expect(page.locator('#settingsWindow')).toHaveClass(/\bopen\b/);
   state.fail = true;
   await chooseOption(page, '#setting-approvalMode', 'ask');
   await expect(page.locator('#settingsContent > .st-error')).toBeVisible();
@@ -171,6 +188,8 @@ test('settings: an exception is one switch, an app rule one field', async ({ pag
   for (const rule of await (await request.get('/api/approval-rules')).json()) await request.delete(`/api/approval-rules/${rule.id}`);
   const state = await start(page);
   await settings(page);
+  await page.locator('#sec-rules').click();
+  await page.locator('#sec-apps').click();
   const toggle = page.locator('#settingsContent input[data-toggle="except.loeschen"]');
   await expect(toggle).not.toBeChecked();
   await toggle.evaluate(input => input.click());

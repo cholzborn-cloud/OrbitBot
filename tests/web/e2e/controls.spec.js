@@ -260,6 +260,7 @@ test('every delete button in settings has the one danger style, and an exception
   const rule = await (await request.post('/api/approval-rules', { data: { reason: 'geld', mode: 'ask' } })).json();
   const errors = await start(page);
   await settings(page, 'security');
+  await page.locator('#sec-apps').click();
   const remove = page.locator(`[data-rule-delete="${rule.id}"]`);
   await expect(remove).toHaveClass(/\bdanger\b/);
   await remove.click(); // no question (ADR 33): the exception stays one click away below the list

@@ -19,6 +19,7 @@ test.beforeAll(async ({ request }) => {
 test('Escape in a text field leaves only the field; the next Escape closes the settings', async ({ page }) => {
   await start(page);
   await settings(page, 'security');
+  await page.locator('#sec-apps').click();
   const field = page.locator('#settingsRuleContains');
   await field.fill('Nur ein Entwurf');
   await field.press('Escape');
@@ -47,8 +48,9 @@ test('a reload keeps the open settings page', async ({ page }) => {
 test('the same "Vorher fragen" rule is added once', async ({ page, request }) => {
   await start(page);
   await settings(page, 'security');
+  await page.locator('#sec-apps').click();
   const field = page.locator('#settingsRuleContains'), add = page.locator('#settingsRule [type="submit"]');
-  const rows = page.locator('#settingsContent .st-row', { hasText: 'E2E-Doppelt' });
+  const rows = page.locator('#settingsContent .card .st-row', { hasText: 'E2E-Doppelt' });
   await field.fill('E2E-Doppelt');
   await add.click();
   await expect(rows).toHaveCount(1);

@@ -66,6 +66,7 @@ test('on the Mac: no purchase limits, the user pays every time', async ({ page }
   await chat(page);
   await openSettings(page, 'security');
   const settings = page.locator('#settingsContent');
+  await settings.locator('#sec-rules').click();
   await expect(settings.getByText('Du bezahlst jeden Kauf selbst in deinem Browser.')).toBeVisible();
   await expect(settings.locator('[data-anchor="limits"]')).toHaveCount(0);
 });

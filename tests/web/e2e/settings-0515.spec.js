@@ -120,3 +120,28 @@ for (const [name, state] of [['ready', { supported: true, state: 'ready' }], ['p
     expect(errors).toEqual([]);
   });
 }
+
+test('"Das bist du" and one Orbi: the new sentences, and what stands in without them', async ({ page }) => {
+  if (!(await (await page.request.get('/api/bots')).json()).length) await page.request.post('/api/bots', { data: { name: 'Orbi' } });
+  const [bot] = await (await page.request.get('/api/bots')).json();
+  const last = { text: '## Über dich\nDu studierst.\n\n## Offene Punkte\n- Ticket', now: 'Gerade zählt die Klausur.', orbis: [{ botId: bot.id, line: 'Sortiert die Post.', keyword: 'Post', text: 'Der Vermieter geht vor.' }], at: Date.now(), model: 'claude-sonnet-5-6', harness: 'claude' };
+  await page.route('**/api/memory/summary', route => route.fulfill(json({ running: false, startedAt: null, error: null, last })));
+  await page.route(`**/api/bots/${bot.id}/memory`, route => route.fulfill(json({ text: '', user: '' })));
+  const errors = await start(page);
+  await settings(page, 'knowledge');
+  await page.locator('[data-action="memory-summary-last"]').click();
+  const portrait = page.getByRole('dialog', { name: 'Das bist du' });
+  await expect(portrait.locator('.st-you')).toHaveText('Du studierst.');
+  await expect(portrait.locator('.st-now')).toHaveText('Gerade zählt die Klausur.');
+  await expect(portrait.locator('.st-portrait li').filter({ hasText: bot.name }).first()).toContainText('sortiert die Post.');
+  await page.keyboard.press('Escape');
+  await expect(portrait).toHaveCount(0);
+  await page.locator(`[data-memory-bot="${bot.id}"]`).click();
+  const one = page.getByRole('dialog', { name: `Gedächtnis von ${bot.name}` });
+  await expect(one.locator('.st-mem-head')).toContainText('Sortiert die Post.');
+  await expect(one.locator('.st-know')).toContainText(['Der Vermieter geht vor.']);
+  await page.keyboard.press('Escape');
+  await expect(one).toHaveCount(0);
+  await expect(page.locator('#settingsWindow')).toHaveClass(/\bopen\b/);
+  expect(errors).toEqual([]);
+});

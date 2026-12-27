@@ -48,7 +48,7 @@ test('the chosen standard stays when the page repaints while it saves', async ({
   await openSettings(page, 'security');
   await chooseOption(page, '#setting-approvalMode', 'all');
   rules.open(); // the late load repaints the page
-  await expect(page.locator('#settingsRule')).toBeVisible();
+  await expect(page.locator('#sec-rules')).toBeVisible();
   await expect.poll(() => page.locator('#setting-approvalMode').evaluate(el => el.value)).toBe('all');
   const saved = page.waitForResponse(response => response.request().method() === 'PUT');
   release();
@@ -99,9 +99,11 @@ test('the ring of a busy button keeps turning, slowly, with reduced motion', asy
 test('the focus stays on an exception when the page repaints', async ({ page }) => {
   await start(page);
   await openSettings(page, 'security');
+  await page.locator('#sec-apps').click();
   await page.locator('#settingsRuleContains').fill('Gmail');
   await page.locator('#settingsRule button[type="submit"]').click();
   await expect(page.getByRole('button', { name: 'Gmail entfernen' })).toBeVisible(); // saved and drawn
+  await page.locator('#sec-rules').click();
   const chip = page.locator('input[data-toggle="except.loeschen"]');
   await chip.focus();
   await page.evaluate(() => { document.activeElement.dataset.old = '1'; window.dispatchEvent(new Event('orbit:resync')); });

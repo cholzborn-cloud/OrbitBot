@@ -308,15 +308,8 @@ html[data-motion="reduce"] .st-skill { transition: none; }
 
 /* Wissen: an Orbi's memory and the summary of all Orbis, in a window over the settings. */
 .st-memory { width: min(560px, 94vw); }
-.st-memory-body { max-height: min(68vh, 640px); overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-bottom: 24px; mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); } /* what goes on below fades out instead of being cut */
+.st-memory-body { max-height: min(56vh, 520px); overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-bottom: 24px; mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); } /* what goes on below fades out instead of being cut */
 .st-memory-body > * { flex: none; } /* a long list scrolls as a whole instead of squashing its cards */
-.st-who { display: flex; align-items: center; gap: 14px; padding: 14px 16px; }
-.st-who > .orbi { flex: none; }
-.st-who > div { min-width: 0; }
-.st-who b { font: var(--t-klein-mittel); color: var(--text-sekundaer); }
-.st-who p { margin: 2px 0 0; font: var(--t-text); white-space: pre-wrap; overflow-wrap: anywhere; }
-.st-facts { margin: 0; padding: 12px 16px 12px 34px; font: var(--t-text); overflow-wrap: anywhere; }
-.st-facts > li + li { margin-top: 6px; }
 .st-details > summary { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 4px; font: var(--t-text-betont); list-style: none; cursor: var(--cursor-interactive); border-radius: var(--radius-klein); }
 .st-details > summary::-webkit-details-marker { display: none; }
 .st-details > summary:focus-visible { outline: 2px solid var(--fokus-ring); }
@@ -330,24 +323,51 @@ html[data-motion="reduce"] .st-details > summary > svg { transition: none; }
 .st-cluster { display: flex; flex: none; }
 .st-cluster > .orbi + .orbi { margin-left: -10px; }
 /* The window of that summary: who knows it, then one card per topic. */
-.st-summary-scroll { display: flex; flex-direction: column; gap: 14px; }
-.st-summary-scroll > * { flex: none; }
-.st-summary-scroll > .st-summary-meta { margin: 8px 0 0; }
-.st-hero { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 22px 16px; border-radius: var(--radius-karte); background: color-mix(in oklab, var(--accent-app) 10%, var(--surface)); text-align: center; }
-.st-hero-orbis { display: flex; justify-content: center; min-height: 72px; }
-.st-hero-orbis > span + span { margin-left: -16px; }
-.st-hero-orbis > span { animation: st-pop var(--orbit-dur-slow) var(--orbit-ease-out) calc(var(--i, 0) * 70ms + 80ms) backwards; }
-@keyframes st-pop { from { opacity: 0; transform: translateY(14px) scale(.6); } }
-html[data-motion="reduce"] .st-hero-orbis > span { animation: none; }
-@media (prefers-reduced-motion: reduce) { html:not([data-motion="allow"]) .st-hero-orbis > span { animation: none; } }
-.st-hero p { margin: 0; max-width: 34ch; font: var(--t-titel); letter-spacing: var(--ls); text-wrap: balance; }
-.st-topic { padding: 16px 18px; border-radius: var(--radius-karte); background: var(--surface); box-shadow: inset 0 0 0 1px var(--linie-fein); }
-.st-topic > header { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.st-topic h2 { margin: 0; font: var(--t-text-betont); letter-spacing: var(--ls); }
-.st-topic-icon { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: var(--radius-kachel-klein); background: color-mix(in oklab, var(--accent-app) 14%, var(--surface)); }
+.st-summary-scroll { display: flex; flex-direction: column; gap: 24px; min-height: 0; overflow-y: auto; padding: 0 16px 4px; }
+.st-summary-scroll > * { flex: none; margin: 0; overflow-wrap: anywhere; }
+.st-summary-scroll h2 { margin: 0 0 6px; font: var(--t-text-betont); letter-spacing: var(--ls); }
+.st-you .st-summary-body, .st-you .markdown { font-size: 20px; line-height: 1.55; letter-spacing: -.01em; }
+.st-now { font-size: 20px; line-height: 1.55; letter-spacing: -.01em; color: var(--text-sekundaer); }
+.st-portrait { display: flex; flex-direction: column; gap: 14px; padding: 0; list-style: none; }
+.st-portrait > li { display: flex; align-items: center; gap: 14px; }
+.st-portrait > li > .orbi { flex: none; animation: st-pop var(--orbit-dur-slow) var(--orbit-ease-out) backwards; }
+.st-portrait > li > p { min-width: 0; margin: 0; font: var(--t-text); line-height: 1.6; letter-spacing: var(--ls); }
+.st-portrait span { color: var(--text-sekundaer); }
+@keyframes st-pop { from { opacity: 0; transform: translateY(10px) scale(.8); } to { opacity: 1; transform: none; } }
+html[data-motion="reduce"] .st-portrait > li > .orbi { animation: none; }
+@media (prefers-reduced-motion: reduce) { html:not([data-motion="allow"]) .st-portrait > li > .orbi { animation: none; } }
+.st-summary { width: min(640px, 94vw); }
+.dialog.st-summary { max-height: min(92dvh, 1100px); }
+.dialog.st-summary .dialog-header h2 { font-size: 24px; padding-left: 16px; }
+.st-summary .dialog-footer > .st-summary-meta { margin: 0 auto 0 16px; }
+/* One Orbi: the head in its colour runs under the title row, which only holds the close button for the eye. */
+.dialog.st-orbi .dialog-header { justify-content: flex-end; min-height: 0; margin-bottom: -60px; background: transparent; z-index: 3; }
+.dialog.st-orbi .dialog-header h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.dialog.st-orbi .dialog-header > .close { background: var(--flaeche-erhoeht); }
+.st-mem-head { flex: none; display: flex; align-items: center; gap: 22px; margin: -24px -24px 0; padding: 28px 64px 22px 32px; border-radius: var(--radius-dialog) var(--radius-dialog) 0 0; background: color-mix(in oklab, var(--tint) 16%, var(--flaeche-erhoeht)); }
+.st-mem-head > .orbi { flex: none; }
+.st-mem-head > div { min-width: 0; overflow-wrap: anywhere; }
+.st-mem-head p { margin: 4px 0 0; font: var(--t-text); letter-spacing: var(--ls); }
+.st-mem-head .st-mem-name { margin: 0; font: var(--t-titel); font-size: 26px; font-weight: 600; }
+.st-knows { display: flex; flex-direction: column; gap: 16px; margin: 8px 0; padding: 0 8px; list-style: none; }
+.st-know { display: flex; align-items: flex-start; gap: 14px; }
+.st-know > div { min-width: 0; overflow-wrap: anywhere; }
+.st-know b { font: var(--t-text-betont); letter-spacing: var(--ls); }
+.st-know p { margin: 2px 0 0; font: var(--t-klein); color: var(--text-sekundaer); }
+.st-know-icon { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: var(--radius-kachel-klein); background: var(--default); }
+/* Approvals: lines on the page, what unfolds sits in a card below its line. */
+.st-mode-row { align-items: center; }
+.st-unfold { width: 100%; text-align: left; cursor: var(--cursor-interactive); }
+.st-unfold > svg:last-child { transition: transform var(--orbit-dur) var(--orbit-ease-out); }
+.st-unfold[aria-expanded="true"] > svg:last-child { transform: rotate(90deg); }
+html[data-motion="reduce"] .st-unfold > svg:last-child { transition: none; }
+.st-add { align-self: flex-start; }
+.st-picks { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 16px; }
+.st-pick { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 36px; padding: 4px 14px 4px 8px; border: 0; border-radius: var(--radius-voll); background: var(--default); color: inherit; font: var(--t-text); cursor: var(--cursor-interactive); }
+.st-pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-pick:focus-visible { outline: 2px solid var(--fokus-ring); }
 .st-memory-body h3 { margin: 8px 0 0; font: var(--t-mini); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 /* The summary of all Orbis: a large reading sheet, its middle scrolls; the date and model above it. */
-.dialog.st-summary { max-height: min(92dvh, 1100px); } /* the width is .dialog.wide */
 .st-summary-meta { margin: -10px 0 0; font: var(--t-mini); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 .st-summary-body { font: var(--t-text); letter-spacing: var(--ls); }
 .st-summary-body .markdown h2 { margin-top: 18px; }
