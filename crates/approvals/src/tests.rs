@@ -1536,6 +1536,17 @@ fn overwriting_a_file_on_the_mac_is_found_by_a_check_the_mac_runs() {
     ] {
         assert_eq!(replaces(command), Some(expected), "{command}");
     }
+    // `-P`: the archive names the places itself.
+    for command in [
+        "tar -xPf mit.tar",
+        "tar xPf mit.tar",
+        "tar -x --absolute-names -f mit.tar",
+    ] {
+        assert!(
+            matches!(classify_mac_overwrite(command), MacOverwrite::Unknown),
+            "{command}"
+        );
+    }
     // Code and `-i`: what Perl, Ruby, Python and Node change (2026-12-27).
     std::fs::write(dir.join("leer"), "").unwrap();
     for (command, expected) in [

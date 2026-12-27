@@ -193,7 +193,7 @@ no command can write or delete in that folder but the server's own copy script (
 no folder closed, there is no sandbox and so no such lock. A card appears in "Auto" only when something is there that cannot
 be copied (a folder, too big, no room); after a yes the command runs without the copy. A target only known when the command
 runs goes to the reviewer. Temporary folders and the Orbis' own work
-folders are replaced without a copy; in Downloads a copy is made where it works and never leads to a card.
+folders are replaced without a copy; Downloads counts like any other folder (2026-12-27): a copy, or a card when none can be made.
 
 Scripts that start scripts, commands in `do shell script` and commands code hands to a shell are read and judged the same way,
 up to 4 deep and 16 texts; beyond that, and in a loop, the script counts as unread.

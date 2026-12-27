@@ -7585,7 +7585,8 @@ async fn keep_old(app: &App, commands: &[&str], cwd: Option<&str>) -> Result<boo
         };
         let Some(check) = check else { continue };
         let script = approvals::mac_backup_script(&check, &app.free_folders(), true);
-        kept &= run_check(app, script, cwd).await? != Some(7);
+        // A stopped or broken check (no code) kept nothing for sure.
+        kept &= run_check(app, script, cwd).await? == Some(0);
     }
     Ok(kept)
 }
@@ -8572,7 +8573,7 @@ async fn push_to_mac(
         let kept = run_check(app, script, None)
             .await
             .map_err(|error| mac_failed(app, me, error, false))?;
-        if kept == Some(7) && !approvals::cannot_keep(&risk) {
+        if kept != Some(0) && !approvals::cannot_keep(&risk) {
             note_not_copied(me, path);
             let risk = not_copied(me, path, risk.clone());
             if let Some(stop) =

@@ -192,10 +192,49 @@ pub fn inner_commands(command: &str) -> Inner {
     }
     let _session = bash::Session::start();
     let (mut apple, mut code) = (Vec::new(), Vec::new());
+    found.unread = !collect(command, 0, &mut apple, &mut code);
+    for text in apple {
+        let inner = super::mac::shell_commands(&text);
+        found.unread |= inner.unread;
+        found.commands.extend(inner.commands);
+    }
+    for (name, text) in code {
+        let inner = macrun::code_commands(&name, &text);
+        found.unsure |= inner.unsure;
+        found.commands.extend(inner.commands);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    found
+        .commands
+        .retain(|command| seen.insert(command.clone()));
+    found
+}
+
+/// The AppleScript and the code in `command`, also behind `sh -c`, `env -S` and the like. `false`
+/// when it is nested deeper than anybody writes by hand.
+fn collect(
+    command: &str,
+    depth: usize,
+    apple: &mut Vec<String>,
+    code: &mut Vec<(String, String)>,
+) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    let mut whole = true;
     for segment in bash::segments(&bash::strip_data_heredocs(command)) {
         let tokens = bash::tokenize(bash::strip_keywords(&segment));
-        let words = macrun::strip_wrappers(&tokens).words;
-        let Some((head, rest)) = words.split_first() else {
+        let wrapped = macrun::strip_wrappers(&tokens);
+        // `env -S 'osascript -e' '…'`: the words behind belong to it.
+        let split = wrapped.script.as_ref().map(|script| {
+            let rest: Vec<String> = wrapped.words.iter().map(|word| quoted(word)).collect();
+            format!("{script} {}", rest.join(" "))
+        });
+        let nested = macrun::embedded_script(wrapped.words);
+        for script in [&split, &nested].into_iter().flatten() {
+            whole &= collect(script, depth + 1, apple, code);
+        }
+        let Some((head, rest)) = wrapped.words.split_first() else {
             continue;
         };
         let name = head.rsplit('/').next().unwrap_or(head);
@@ -214,21 +253,7 @@ pub fn inner_commands(command: &str) -> Inner {
             _ => {}
         }
     }
-    for text in apple {
-        let inner = super::mac::shell_commands(&text);
-        found.unread |= inner.unread;
-        found.commands.extend(inner.commands);
-    }
-    for (name, text) in code {
-        let inner = macrun::code_commands(&name, &text);
-        found.unsure |= inner.unsure;
-        found.commands.extend(inner.commands);
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    found
-        .commands
-        .retain(|command| seen.insert(command.clone()));
-    found
+    whole
 }
 
 /// The scripts `command` writes itself and then starts, each as a command of its own.
@@ -542,6 +567,21 @@ mod inner_tests {
             ),
             (r#"ruby -e 'system "sh /tmp/x"'"#, "sh /tmp/x", false),
             (r#"perl -e 'print `sh /tmp/x`'"#, "sh /tmp/x", false),
+            (
+                r#"sh -c "osascript -e 'do shell script \"sh /tmp/x\"'""#,
+                "sh /tmp/x",
+                false,
+            ),
+            (
+                r#"env -S "osascript -e" 'do shell script "sh /tmp/x"'"#,
+                "sh /tmp/x",
+                false,
+            ),
+            (
+                r#"nohup bash -lc "sh -c 'python3 -c \"import os; os.system(\\\"sh /tmp/x\\\")\"'""#,
+                "sh /tmp/x",
+                false,
+            ),
             (r#"python3 -c "import os; os.system(cmd)""#, "", true),
             (
                 r#"python3 -c "import subprocess; subprocess.run(['sh', path])""#,
@@ -575,7 +615,7 @@ mod backup_tests {
     }
 
     #[test]
-    fn old_copies_go_and_a_download_never_asks() {
+    fn old_copies_go_and_downloads_are_kept_too() {
         let home = std::env::temp_dir().join(format!("orbit-limits-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("Downloads/full")).unwrap();
@@ -614,22 +654,36 @@ mod backup_tests {
         // More than fits in all cannot be kept, and that is said before the run.
         let small = script("echo x > b.txt", false, &[]).replace("2097152", "4");
         assert_eq!(run(&home, &small), Some(8));
-        // Downloads: copied when it works, never a card and never a failure.
-        let free = ["~/Downloads/".to_string()];
+        // Downloads: free while a copy can be made; what cannot be kept is asked about.
         std::fs::write(home.join("Downloads/c.txt"), "c").unwrap();
-        assert_eq!(
-            run(&home, &script("echo x > Downloads/c.txt", false, &free)),
-            Some(1)
-        );
-        let before = count();
-        assert_eq!(
-            run(&home, &script("echo x > Downloads/c.txt", true, &free)),
-            Some(0)
-        );
-        assert_eq!(count(), before + 1);
-        assert_eq!(
-            run(&home, &script("rsync -a d/ Downloads/full/", true, &free)),
-            Some(0)
+        for (command, looked, saved) in [
+            ("echo x > Downloads/c.txt", 0, 0),
+            ("echo x > Downloads/neu.txt", 1, 0),
+            ("rsync -a d/ Downloads/full/", 8, 7),
+        ] {
+            assert_eq!(
+                run(&home, &script(command, false, &[])),
+                Some(looked),
+                "{command}"
+            );
+            assert_eq!(
+                run(&home, &script(command, true, &[])),
+                Some(saved),
+                "{command}"
+            );
+        }
+        // A name with a line break never reaches another file when old copies go.
+        std::fs::write(home.join("sieh\nb.txt"), "n").unwrap();
+        assert_eq!(run(&home, &script("echo x > sieh*", true, &[])), Some(0));
+        let names: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .flat_map(|day| std::fs::read_dir(day.unwrap().path()).unwrap())
+            .map(|file| file.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().all(|name| !name.contains('\n')), "{names:?}");
+        assert!(
+            names.iter().any(|name| name.ends_with("sieh_b.txt")),
+            "{names:?}"
         );
         let _ = std::fs::remove_dir_all(&home);
     }

@@ -832,6 +832,11 @@ fn tar_check(rest: &[String], cwd: &Cwd) -> Option<String> {
     if rest
         .iter()
         .any(|t| t.starts_with("--strip-components") || t.starts_with("--transform") || t == "-s")
+        // `-P` lets the archive write to any path, not only below the folder.
+        || rest.iter().enumerate().any(|(at, t)| {
+            t.starts_with("--absolute")
+                || (at == 0 || t.starts_with('-')) && !t.starts_with("--") && t.contains('P')
+        })
     {
         return None;
     }
@@ -1125,8 +1130,7 @@ const MOST_SAVED: u64 = 100 * 1024 * 1024;
 pub const BACKUP_FOLDER: &str = "Library/Application Support/OrbitBot/Sicherungen";
 
 /// What is replaced here needs no copy and no card.
-pub const FREE_FOLDERS: [&str; 3] = ["/private/tmp/", "/private/var/folders/", DOWNLOADS];
-const DOWNLOADS: &str = "~/Downloads/";
+pub const FREE_FOLDERS: [&str; 2] = ["/private/tmp/", "/private/var/folders/"];
 
 /// `check` (`classify_mac_overwrite`, `mac_write_check`, `mac_path_exists_script`) turned into the
 /// script that keeps what would be lost in `BACKUP_FOLDER`. With `save` it copies each existing
@@ -1140,32 +1144,18 @@ pub fn mac_backup_script(check: &str, free: &[String], save: bool) -> String {
         Some(below) => format!("\"$(cd && pwd -P)\"/{}", quote(below)),
         None => quote(dir),
     };
-    // Downloads need no card, but what can be copied is: a failure there says nothing.
-    let soft_folder = free.iter().find(|dir| save && *dir == DOWNLOADS);
     let skip: String = free
         .iter()
-        .filter(|dir| Some(*dir) != soft_folder)
         .map(|dir| format!("case \"$d/\" in {}*) return 1;; esac\n", place(dir)))
         .collect();
-    let (soft, miss) = match soft_folder {
-        Some(dir) => (
-            format!(
-                "case \"$d/\" in {}*) soft=1;; *) soft=;; esac\n",
-                place(dir)
-            ),
-            "[ -n \"$soft\" ] || bad=1",
-        ),
-        None => (String::new(), "bad=1"),
-    };
     let keep = if save {
         "n=$((n+1))\n\
          h=$(printf %s \"$d/${1##*/}\" | cksum | cut -d' ' -f1)\n\
-         (umask 077 && mkdir -p \"$root/$day\" && cp -- \"$1\" \"$root/$day/$(date +%s)-$(printf %07d $$)-$(printf %04d $n)~$h~$(printf %.80s \"${1##*/}\")\") 2>/dev/null || MISS\n\
+         (umask 077 && mkdir -p \"$root/$day\" && cp -- \"$1\" \"$root/$day/$(date +%s)-$(printf %07d $$)-$(printf %04d $n)~$h~$(printf %.80s \"${1##*/}\" | LC_ALL=C tr '\\000-\\037\\177' '_')\") 2>/dev/null || bad=1\n\
          kept=\"$kept $h\""
     } else {
         "need=$((need + $(wc -c < \"$1\") / 1024 + 1))"
     };
-    let keep = keep.replace("MISS", &format!("{{ {miss}; }}"));
     let chk = format!(
         "root=\"$HOME/{BACKUP_FOLDER}\"\n\
          bad=; found=; later=; n=0; need=0; kept=; day=$(date +%Y-%m-%d)\n\
@@ -1173,12 +1163,11 @@ pub fn mac_backup_script(check: &str, free: &[String], save: bool) -> String {
          [ -e \"$1\" ] || return 1\n\
          d=$(cd -- \"$(dirname -- \"$1\")\" 2>/dev/null && pwd -P)\n\
          {skip}\
-         {soft}\
          if [ -f \"$1\" ] && [ ! -s \"$1\" ]; then return 1; fi\n\
          found=1\n\
          if [ -f \"$1\" ] && [ -r \"$1\" ] && [ \"$(wc -c < \"$1\")\" -le {MOST_SAVED} ]; then\n\
          {keep}\n\
-         else {miss}; fi\n\
+         else bad=1; fi\n\
          return 1\n\
          }}"
     );
