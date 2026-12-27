@@ -99,6 +99,10 @@ pub const SCRIPT_KIND: &str = "mac_script:";
 /// `risk` of a command whose script file could not be read, as a card that always comes. One that
 /// leaves the sandbox anyway says so (`with_escape`); else a yes gives it no way out.
 pub fn with_unread_script(risk: Risk, what: &str) -> Risk {
+    keeping_the_loss(risk, |risk| put_unread(risk, what))
+}
+
+fn put_unread(risk: Risk, what: &str) -> Risk {
     if leaves_sandbox(&risk) {
         return with_escape(risk, Some(Escape::Unread), what);
     }
@@ -151,6 +155,24 @@ pub fn is_bounded_escape(risk: &Risk) -> bool {
 /// `risk` of the action `what`, turned into the card for its way out. The reasons and targets found
 /// before stay on the card.
 pub fn with_escape(risk: Risk, escape: Option<Escape>, what: &str) -> Risk {
+    keeping_the_loss(risk, |risk| put_escape(risk, escape, what))
+}
+
+/// What `change` makes of `risk`, still saying that an old version is lost.
+fn keeping_the_loss(risk: Risk, change: impl FnOnce(Risk) -> Risk) -> Risk {
+    let lost = super::cannot_keep(&risk);
+    let open = super::is_unsure(&risk);
+    let mut changed = change(risk);
+    if open {
+        changed = super::unsure(changed);
+    }
+    match lost {
+        true => super::old_content_is_lost(changed),
+        false => changed,
+    }
+}
+
+fn put_escape(risk: Risk, escape: Option<Escape>, what: &str) -> Risk {
     let Some(escape) = escape else {
         return risk;
     };

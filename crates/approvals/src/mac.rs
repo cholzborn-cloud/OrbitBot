@@ -357,6 +357,58 @@ fn mac_delete(command: &str) -> Option<&'static str> {
     None
 }
 
+/// What a script hands to a shell with `do shell script`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ShellCommands {
+    pub commands: Vec<String>,
+    /// One of them is not written out (a variable, text put together).
+    pub unread: bool,
+}
+
+pub(crate) fn shell_commands(script: &str) -> ShellCommands {
+    let mut found = ShellCommands::default();
+    let tails = word_tails(script, "do shell script")
+        .filter(|tail| tail.starts_with(|ch: char| ch.is_whitespace() || ch == '('))
+        .chain(
+            word_tails(script, "doShellScript")
+                .filter_map(|tail| tail.trim_start().strip_prefix('(')),
+        );
+    for tail in tails {
+        let tail = tail.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '(');
+        let Some((command, rest)) = quoted_text(tail) else {
+            found.unread = true;
+            continue;
+        };
+        // `"sh " & name`: the rest of the command is only known when it runs.
+        let rest = rest.trim_start_matches([' ', '\t', ')']);
+        found.unread |= rest.starts_with(['&', '+', '¬']);
+        found.commands.push(command);
+    }
+    found
+}
+
+/// The string `text` begins with, and what follows it.
+fn quoted_text(text: &str) -> Option<(String, &str)> {
+    let end = text.chars().next().filter(|ch| matches!(ch, '"' | '\''))?;
+    let mut chars = text[1..].chars();
+    let mut out = String::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            ch if ch == end => return Some((out, chars.as_str())),
+            '\\' => match chars.next() {
+                Some(ch) if ch == end || ch == '\\' => out.push(ch),
+                Some(ch) => {
+                    out.push('\\');
+                    out.push(ch);
+                }
+                None => break,
+            },
+            _ => out.push(ch),
+        }
+    }
+    None
+}
+
 /// `do shell script` starts its own `/bin/sh` with the system's default PATH, so a trash shim
 /// never applies inside it: its text is judged by the rules for `mac run`. Every finding of the
 /// script counts (several `do shell script`, a click next to a shortcut) and they are combined.

@@ -114,9 +114,10 @@ use db::{BotPatch, Db, Report};
 use runner::chat_run::Gate;
 use runner::{App, BOTCTL_WAIT, Config, SAY_HERE_MAX, SayHere};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
@@ -7542,28 +7543,28 @@ async fn overwrite_risk(
     let found = match check {
         None => None,
         Some(check) => {
-            // The Orbi's own work files are replaced as it likes.
-            let script = approvals::mac_backup_script(&check, &app.own_files(), false);
+            let script = approvals::mac_backup_script(&check, &app.free_folders(), false);
             run_check(app, script, cwd).await.ok().flatten()
         }
     };
     match found {
         Some(1) => approvals::Risk::Free,
-        // It exists and a copy of it goes into the Trash before the command runs.
+        // It exists and a copy of it is kept before the command runs.
         Some(0) => approvals::mac_overwrite_card(what, true),
-        sure => {
-            approvals::old_content_is_lost(approvals::mac_overwrite_card(what, sure == Some(8)))
-        }
+        Some(8) => approvals::old_content_is_lost(approvals::mac_overwrite_card(what, true)),
+        // What it replaces cannot be told before it runs.
+        _ => approvals::unsure(approvals::mac_overwrite_card(what, false)),
     }
 }
 
-/// The exit code of a script on the Mac.
+/// The exit code of a script on the Mac that looks at or keeps what a command replaces.
 async fn run_check(
     app: &App,
     script: String,
     cwd: Option<&str>,
 ) -> Result<Option<i64>, mac::MacError> {
-    let mut request = json!({ "command": script, "timeout": 30 });
+    // `backup`: only this script of the server may write into the folder of the copies.
+    let mut request = json!({ "command": script, "timeout": 30, "backup": true });
     if let Some(cwd) = cwd {
         request["cwd"] = json!(cwd);
     }
@@ -7571,8 +7572,9 @@ async fn run_check(
     Ok(result["exitCode"].as_i64())
 }
 
-/// Copies what `commands` would replace into the Trash, right before they run. `false` when
-/// something that was there could not be kept, an error when the Mac does not answer.
+/// Keeps a copy of what `commands` would replace, right before they run. `false` when something
+/// that was there could not be kept, an error when the Mac does not answer. What could not be told
+/// beforehand (`overwrite_risk`) was asked about as that and is not tried again.
 async fn keep_old(app: &App, commands: &[&str], cwd: Option<&str>) -> Result<bool, mac::MacError> {
     let mut kept = true;
     for command in commands {
@@ -7581,14 +7583,29 @@ async fn keep_old(app: &App, commands: &[&str], cwd: Option<&str>) -> Result<boo
             approvals::MacOverwrite::Unknown => approvals::mac_write_check(command),
             approvals::MacOverwrite::Check(script) => Some(script),
         };
-        let Some(check) = check else {
-            kept = false;
-            continue;
-        };
-        let script = approvals::mac_backup_script(&check, &app.own_files(), true);
-        kept &= matches!(run_check(app, script, cwd).await?, Some(0 | 1));
+        let Some(check) = check else { continue };
+        let script = approvals::mac_backup_script(&check, &app.free_folders(), true);
+        kept &= run_check(app, script, cwd).await? != Some(7);
     }
     Ok(kept)
+}
+
+/// Commands (and pushed paths) of an Orbi whose old version could not be kept although the look
+/// said it could. Their next card says so from the start, so one yes is enough.
+static NOT_COPIED: LazyLock<Mutex<HashSet<(String, String)>>> = LazyLock::new(Default::default);
+
+fn not_copied(me: &str, what: &str, risk: approvals::Risk) -> approvals::Risk {
+    if !runner::lock(&NOT_COPIED).contains(&(me.to_string(), what.to_string())) {
+        return risk;
+    }
+    approvals::old_content_is_lost(match risk {
+        approvals::Risk::Free => approvals::mac_overwrite_card(what, true),
+        risk => risk,
+    })
+}
+
+fn note_not_copied(me: &str, what: &str) {
+    runner::lock(&NOT_COPIED).insert((me.to_string(), what.to_string()));
 }
 
 /// What `botctl mac run` would ask for `command`: a write into the brain folder is refused, a
@@ -7752,6 +7769,7 @@ async fn orbi_mac_run(
     // From here on the command that was judged.
     let command = judged.command.clone();
     request["command"] = json!(command);
+    let risk = not_copied(&me, &command, risk);
     let action = approval_batch::Action::Mac {
         command: &command,
         cwd: request["cwd"].as_str(),
@@ -7786,27 +7804,34 @@ async fn orbi_mac_run(
             request["command"] = json!(format!("{}{command}", approvals::SYSTEM_PATH));
         }
     }
-    // What the command replaces goes into the Trash first. Where the card said it cannot be kept
-    // (`+`), or "Alles erlauben" asked nothing about that, it runs as before.
-    let lost = matches!(&risk, approvals::Risk::Ask { kind, .. } if kind.ends_with('+'));
+    // What the command replaces is copied aside first. Where the card said that this cannot be
+    // done, or "Alles erlauben" asked nothing about that, it runs without the copy.
+    let lost = approvals::cannot_keep(&risk);
     let runs = judged.runs();
-    let kept = keep_old(&app, &runs, request["cwd"].as_str()).await;
-    // The Mac went away before the command was sent: nothing ran.
-    if let Err(error) = kept {
-        if let Some((approval_id, item_id)) = used {
-            app.give_back(approval_id, item_id);
+    match keep_old(&app, &runs, request["cwd"].as_str()).await {
+        // The Mac went away before the command was sent: nothing ran.
+        Err(error) => {
+            if let Some((approval_id, item_id)) = used {
+                app.give_back(approval_id, item_id);
+            }
+            return Err(mac_failed(&app, &me, error, false));
         }
-        return Err(mac_failed(&app, &me, error, false));
-    }
-    if !matches!(kept, Ok(true)) && !lost {
-        if let Some((approval_id, item_id)) = used {
-            app.give_back(approval_id, item_id);
+        Ok(false) if !lost => {
+            note_not_copied(&me, &command);
+            let risk = not_copied(&me, &command, risk.clone());
+            let whole = json!({ "mac": "run", "command": approval_batch::bare(&command), "cwd": request["cwd"] });
+            if let Some(stop) =
+                mac_gate(&app, &me, &named.on(&risk), v["why"].as_str(), Some(whole)).await
+            {
+                if let Some((approval_id, item_id)) = used {
+                    app.give_back(approval_id, item_id);
+                }
+                return Ok(stop);
+            }
         }
-        return Err(ApiError::conflict(
-            "backup_failed",
-            "Nicht ausgeführt: Die alte Fassung der Datei ließ sich nicht in den Papierkorb sichern. Sichere sie selbst an einen Ort deiner Wahl und gib den Befehl neu, oder schreib in eine neue Datei.",
-        ));
+        Ok(_) => {}
     }
+    runner::lock(&NOT_COPIED).remove(&(me.clone(), command.clone()));
     let result = mac::run(&app.cfg.mac_socket_dir, &request, timeout).await;
     // Only then it surely did not run.
     if let (Some((approval_id, item_id)), Err(mac::MacError::NotConnected)) = (used, &result) {
@@ -8516,6 +8541,7 @@ async fn push_to_mac(
         };
         risk = Box::pin(overwrite_risk(app, check, None, path)).await;
     }
+    risk = not_copied(me, path, risk);
     // A new start item is as much a way out of the sandbox as a replaced one.
     risk = app.escape_risk(risk, approvals::mac_escape_path(path), path);
     if overwrite || risk != approvals::Risk::Free {
@@ -8540,23 +8566,26 @@ async fn push_to_mac(
             }
         }
     }
-    // The replaced file goes into the Trash first, unless the card said it cannot.
-    let lost = matches!(&risk, approvals::Risk::Ask { kind, .. } if kind.ends_with('+'));
+    // The replaced file is copied aside first, unless the card said it cannot.
     if overwrite && let Some(check) = approvals::mac_path_exists_script(path) {
-        let script = approvals::mac_backup_script(&check, &app.own_files(), true);
+        let script = approvals::mac_backup_script(&check, &app.free_folders(), true);
         let kept = run_check(app, script, None)
             .await
             .map_err(|error| mac_failed(app, me, error, false))?;
-        if !matches!(kept, Some(0 | 1)) && !lost {
-            if let Some((approval_id, item_id)) = used {
-                app.give_back(approval_id, item_id);
+        if kept == Some(7) && !approvals::cannot_keep(&risk) {
+            note_not_copied(me, path);
+            let risk = not_copied(me, path, risk.clone());
+            if let Some(stop) =
+                mac_gate(app, me, &risk, query.get("why").map(String::as_str), None).await
+            {
+                if let Some((approval_id, item_id)) = used {
+                    app.give_back(approval_id, item_id);
+                }
+                return Ok(stop);
             }
-            return Err(ApiError::conflict(
-                "backup_failed",
-                "Nicht geschrieben: Die alte Fassung der Datei ließ sich nicht in den Papierkorb sichern. Schreib in eine neue Datei.",
-            ));
         }
     }
+    runner::lock(&NOT_COPIED).remove(&(me.to_string(), path.to_string()));
     let how = mac::Write {
         overwrite,
         escape: approvals::leaves_sandbox(&risk),

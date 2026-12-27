@@ -84,7 +84,9 @@ fn what(
         );
     }
     let reasons = crate::approvals::risk_reasons(risk);
-    let replaces = kind.starts_with("mac_overwrite:") && !kind.ends_with('+');
+    let replaces = kind.starts_with("mac_overwrite:")
+        && !kind.ends_with('+')
+        && !crate::approvals::cannot_keep(risk);
     // What cannot be undone or costs money is said first, whatever else the command does.
     if reasons.contains(&RiskReason::Money) {
         return said("etwas bezahlen", "pay for something");

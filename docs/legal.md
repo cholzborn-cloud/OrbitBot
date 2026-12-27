@@ -36,6 +36,9 @@ This protects you:
   backups from before 0.5.12 may also contain codes.
   Keep real payment data out of this beta.
 
+Files an Orbi replaces on your Mac are first copied to `~/Library/Application Support/OrbitBot/Sicherungen`, where they stay
+for at most 30 days.
+
 And this is what you should know:
 
 - **Approvals lower the risk. They do not remove it.** The programs run with their own permission

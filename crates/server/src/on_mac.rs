@@ -370,8 +370,15 @@ impl App {
         })
     }
 
-    /// Where the Orbis keep their own work on this Mac: nothing in there is saved before it is
-    /// replaced.
+    /// Where replacing something needs no copy and no card: the Orbis' own work, downloads and
+    /// temporary folders.
+    pub fn free_folders(&self) -> Vec<String> {
+        let mut free = self.own_files();
+        free.extend(crate::approvals::FREE_FOLDERS.map(str::to_string));
+        free
+    }
+
+    /// Where the Orbis keep their own work on this Mac.
     pub fn own_files(&self) -> Vec<String> {
         if !self.on_mac() {
             return Vec::new();
@@ -508,6 +515,57 @@ pub mod test_jail {
 
     /// An app straight on a Mac, its folder (with every link resolved) and the folder for the
     /// programs it starts.
+    /// A Mac that really runs what the server asks before a command: the reading and the looking,
+    /// with zsh where there is one, in `home` as its home folder. Never the command itself.
+    pub fn real_mac(app: &App, home: &std::path::Path) {
+        use std::io::{Read, Write};
+        let dir = &app.cfg.mac_socket_dir;
+        std::fs::create_dir_all(dir).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(dir.join("m.sock")).unwrap();
+        let home = home.to_path_buf();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let (mut data, mut chunk) = (Vec::new(), [0u8; 4096]);
+                let body = loop {
+                    match stream.read(&mut chunk) {
+                        Ok(n) if n > 0 => data.extend_from_slice(&chunk[..n]),
+                        _ => break None,
+                    }
+                    let text = String::from_utf8_lossy(&data);
+                    if let Some(body) = text.split_once("\r\n\r\n").map(|(_, body)| body)
+                        && let Ok(body) = serde_json::from_str::<serde_json::Value>(body)
+                    {
+                        break Some(body);
+                    }
+                };
+                let Some(body) = body else { continue };
+                let shell = if std::path::Path::new("/bin/zsh").exists() {
+                    "/bin/zsh"
+                } else {
+                    "/bin/sh"
+                };
+                let cwd = body["cwd"].as_str().map_or(home.clone(), Into::into);
+                let out = std::process::Command::new(shell)
+                    .args(["-c", body["command"].as_str().unwrap_or_default()])
+                    .env("HOME", &home)
+                    .env("ZDOTDIR", &home)
+                    .current_dir(cwd)
+                    .output()
+                    .unwrap();
+                let answer = serde_json::json!({
+                    "exitCode": out.status.code(),
+                    "stdout": String::from_utf8_lossy(&out.stdout),
+                })
+                .to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+    }
+
     pub fn mac_app() -> (Arc<App>, PathBuf, PathBuf) {
         mac_app_in(test_dir().canonicalize().unwrap())
     }
@@ -1452,6 +1510,277 @@ mod tests {
                 );
             }
         });
+    }
+
+    /// A Mac where every look says "it is there and can be kept" and every copy then fails.
+    /// Gives the commands it really ran.
+    fn failing_copies(app: &App) -> Arc<std::sync::Mutex<Vec<String>>> {
+        use std::io::{Read, Write};
+        let dir = &app.cfg.mac_socket_dir;
+        std::fs::create_dir_all(dir).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(dir.join("m.sock")).unwrap();
+        let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = ran.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let (mut data, mut chunk) = (Vec::new(), [0u8; 4096]);
+                let body = loop {
+                    match stream.read(&mut chunk) {
+                        Ok(n) if n > 0 => data.extend_from_slice(&chunk[..n]),
+                        _ => break None,
+                    }
+                    let text = String::from_utf8_lossy(&data);
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    let length = head.lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        (name.eq_ignore_ascii_case("content-length"))
+                            .then(|| value.trim().parse().ok())?
+                    });
+                    if body.len() >= length.unwrap_or(0) {
+                        break Some(
+                            serde_json::from_str::<serde_json::Value>(body).unwrap_or_default(),
+                        );
+                    }
+                };
+                let Some(body) = body else { continue };
+                let command = body["command"].as_str().unwrap_or_default();
+                let code = if body["backup"] != true && !command.is_empty() {
+                    seen.lock().unwrap().push(command.to_string());
+                    0
+                } else if command.contains("cp -- ") {
+                    7
+                } else {
+                    0
+                };
+                let answer = serde_json::json!({"exitCode": code, "stdout": ""}).to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+        ran
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_copy_that_fails_at_the_last_moment_asks_once_and_then_runs() {
+        a_refused_loss_runs_nothing().await;
+        use axum::{Extension, Json, extract::State};
+        for (mode, cards) in [
+            (crate::approval_review::ApprovalMode::Auto, 1),
+            // "Nachfragen" asked about replacing before; then about the lost copy.
+            (crate::approval_review::ApprovalMode::Ask, 2),
+        ] {
+            let (app, dir, _) = mac_app();
+            let ran = failing_copies(&app);
+            let bot = working(&app);
+            app.db.set_new_approval_mode(&bot, mode).unwrap();
+            let command = "cd /Users/x && cp neu.txt alt.txt";
+            let (app2, me) = (app.clone(), crate::Caller(bot.clone()));
+            let body =
+                serde_json::json!({"command": command, "why": "Der Nutzer hat danach gefragt."});
+            let run = tokio::spawn(async move {
+                crate::orbi_mac_run(State(app2), Extension(me), Json(body))
+                    .await
+                    .unwrap()
+            });
+            let mut asked = Vec::new();
+            until("the command is through", || {
+                if let Some(card) = app.db.pending_approvals(Some(&bot)).pop() {
+                    app.decide(card.id, "allowed").unwrap();
+                    asked.push(card.text);
+                }
+                run.is_finished()
+            })
+            .await;
+            assert_eq!(run.await.unwrap().status(), StatusCode::OK);
+            assert_eq!(asked.len(), cards, "{mode:?} {asked:?}");
+            assert!(
+                asked.last().unwrap().contains(crate::approvals::NOT_KEPT),
+                "{asked:?}"
+            );
+            assert_eq!(*ran.lock().unwrap(), [command], "{mode:?}");
+
+            // The same for a pushed file.
+            let (app2, me) = (app.clone(), crate::Caller(bot.clone()));
+            let query = [
+                ("path", "/Users/x/alt.txt"),
+                ("overwrite", "1"),
+                ("why", "Der Nutzer hat danach gefragt."),
+            ]
+            .map(|(key, value)| (key.to_string(), value.to_string()));
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(axum::http::header::CONTENT_LENGTH, 3.into());
+            let push = tokio::spawn(async move {
+                crate::orbi_mac_push(
+                    State(app2),
+                    Extension(me),
+                    axum::extract::Query(query.into_iter().collect()),
+                    headers,
+                    axum::body::Body::from("neu"),
+                )
+                .await
+                .unwrap()
+            });
+            let mut asked = Vec::new();
+            until("the file is through", || {
+                if let Some(card) = app.db.pending_approvals(Some(&bot)).pop() {
+                    app.decide(card.id, "allowed").unwrap();
+                    asked.push(card.text);
+                }
+                push.is_finished()
+            })
+            .await;
+            assert_eq!(push.await.unwrap().status(), StatusCode::OK);
+            assert_eq!(asked.len(), cards, "push {mode:?} {asked:?}");
+            assert!(
+                asked.last().unwrap().contains(crate::approvals::NOT_KEPT),
+                "{asked:?}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// No to losing the old version: nothing runs, also when the Orbi tries again.
+    async fn a_refused_loss_runs_nothing() {
+        let (app, dir, _) = mac_app();
+        let ran = failing_copies(&app);
+        let bot = working(&app);
+        app.db
+            .set_new_approval_mode(&bot, crate::approval_review::ApprovalMode::Auto)
+            .unwrap();
+        for _ in 0..2 {
+            let (_, status, _) =
+                mac_run(&app, &bot, "cd /Users/x && cp neu.txt alt.txt", "denied").await;
+            assert_ne!(status, StatusCode::OK);
+        }
+        assert!(ran.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Takes the time one card waits (a minute): only so is the yes a late one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_yes_to_the_lost_copy_runs_the_command_without_another_card() {
+        use axum::{Extension, Json, extract::State};
+        let (app, dir, _) = mac_app();
+        let ran = failing_copies(&app);
+        let bot = working(&app);
+        app.db
+            .set_new_approval_mode(&bot, crate::approval_review::ApprovalMode::Auto)
+            .unwrap();
+        // The answer is not run here: the test plays the turn it wakes.
+        app.pause(&bot, true);
+        let command = "cd /Users/x && cp neu.txt alt.txt";
+        let call = || {
+            let body =
+                serde_json::json!({"command": command, "why": "Der Nutzer hat danach gefragt."});
+            crate::orbi_mac_run(
+                State(app.clone()),
+                Extension(crate::Caller(bot.clone())),
+                Json(body),
+            )
+        };
+        let first = call().await.unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(first.status(), StatusCode::ACCEPTED);
+        let cards = app.db.pending_approvals(Some(&bot));
+        let card = cards.last().expect("an open card");
+        assert!(
+            card.text.ends_with(crate::approvals::NOT_KEPT),
+            "{}",
+            card.text
+        );
+        app.decide(card.id, "allowed").unwrap();
+        // The answer wakes the Orbi: it goes on in that turn.
+        let answer = app.db.last_message(&bot, "event").expect("the answer");
+        app.test_set_run(&bot, "event", answer.id);
+        let second = call().await.unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(second.status(), StatusCode::OK);
+        assert_eq!(*ran.lock().unwrap(), [command]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_script_started_inside_another_or_by_applescript_is_read_too() {
+        let (app, dir, _) = mac_app();
+        let files = dir.join("s");
+        std::fs::create_dir_all(&files).unwrap();
+        super::test_jail::real_mac(&app, &files);
+        let server = crate::runner::test_app();
+        super::test_jail::real_mac(&server, &files);
+        let write = |name: &str, text: String| {
+            let path = files.join(name);
+            std::fs::write(&path, text).unwrap();
+            path.display().to_string()
+        };
+        let delete = write("delete.sh", "rm -rf ~/Documents/a\n".into());
+        let bare = write("tool", "#!/bin/sh\nrm -rf ~/Documents/a\n".into());
+        let code = write(
+            "x.py",
+            "import os\nos.system('rm -rf ~/Documents/a')\n".into(),
+        );
+        let fine = write("fine.sh", "echo hallo\n".into());
+        let calls_fine = write("calls-fine.sh", format!("bash {fine}\n"));
+        let calls = write("calls.sh", format!("echo a\nbash {delete}\n"));
+        let sources = write("sources.sh", format!("source {delete}\n"));
+        let apple = write(
+            "apple.sh",
+            format!("osascript -e 'do shell script \"sh {delete}\"'\n"),
+        );
+        let ring = files.join("ring.sh").display().to_string();
+        write("ring.sh", format!("bash {ring}\n"));
+        let mut deep = write("deep0.sh", "echo ende\n".into());
+        for level in 1..8 {
+            deep = write(&format!("deep{level}.sh"), format!("bash {deep}\n"));
+        }
+        let shell = |command: &str| format!("osascript -e 'do shell script \"{command}\"'");
+        // (command, card at all, card in every mode)
+        for (command, card, every) in [
+            (shell(&format!("sh {delete}")), true, true),
+            (shell(&bare), true, false),
+            (format!("python3 {code}"), true, false),
+            (shell(&format!("python3 {code} --all")), true, false),
+            (
+                shell(&format!("sh {files}/nirgends.sh", files = files.display())),
+                true,
+                true,
+            ),
+            (shell("sh \" & name & \""), true, true),
+            (shell("echo hallo"), false, false),
+            (format!("bash {calls}"), true, false),
+            (format!("bash {sources}"), true, false),
+            (format!("bash {apple}"), true, true),
+            (format!("bash {calls_fine}"), false, false),
+            (format!("bash {ring}"), true, true),
+            (format!("bash {deep}"), true, true),
+        ] {
+            for app in [&app, &server] {
+                let judged = crate::mac_scripts::judge(app, &command, None)
+                    .await
+                    .ok()
+                    .unwrap();
+                let risk = judged.unread_on(judged.risk.clone());
+                let off_mac = std::ptr::eq(app, &server);
+                // Away from the Orbi's Mac only the ways out that ask in every mode are marked.
+                if !off_mac || every {
+                    assert_eq!(
+                        crate::approvals::asks_in_every_mode(&risk),
+                        every,
+                        "{command}: {risk:?}"
+                    );
+                }
+                if card || !off_mac {
+                    let found = risk != crate::approvals::Risk::Free;
+                    // Running AppleScript itself leaves the sandbox of an Orbi on the Mac.
+                    if card || !command.starts_with("osascript") {
+                        assert_eq!(found, card, "{command}: {risk:?}");
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]

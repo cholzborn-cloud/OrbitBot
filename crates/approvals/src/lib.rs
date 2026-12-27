@@ -55,9 +55,10 @@ pub use escape::{
 pub use exact::{NotExact, exact_command, hidden_char};
 pub use looks::tool_only_looks;
 pub use macrun::{
-    MacOverwrite, classify_mac_overwrite, classify_mac_run, classify_mac_run_in, classify_mac_ui,
-    classify_screen, is_mac_ui_discovery, mac_backup_script, mac_overwrite_card,
-    mac_path_exists_script, mac_write_check,
+    BACKUP_FOLDER, FREE_FOLDERS, MacOverwrite, UNKNOWN_TARGETS, classify_mac_overwrite,
+    classify_mac_run, classify_mac_run_in, classify_mac_ui, classify_screen, is_mac_ui_discovery,
+    mac_backup_script, mac_overwrite_card, mac_path_exists_script, mac_unsure_card,
+    mac_write_check,
 };
 pub use own::{MacFolders, reaches_orbitbot, tool_reaches_orbitbot, ui_reaches_orbitbot};
 pub use private::sends_to;
@@ -67,8 +68,8 @@ pub use private::{
     sent_folders, with_login_files, with_logins, with_unread_archive,
 };
 pub use scripts::{
-    MOST_SCRIPT, NO_SCRIPT, ScriptStart, inline_script, runs_after_others, script_read_command,
-    script_starts_of, written_texts,
+    Inner, MOST_SCRIPT, NO_SCRIPT, ScriptStart, inline_script, inner_commands, runs_after_others,
+    script_read_command, script_starts_of, written_texts,
 };
 use serde_json::{Value, json};
 pub use ui_step::{
@@ -358,11 +359,60 @@ pub fn merge(risks: impl IntoIterator<Item = Risk>) -> Risk {
         true => format!("{kind}+"),
         false => kind,
     };
-    ask(*reason, kind, text, base, parts)
+    let mut merged = ask(*reason, kind, text, base, parts);
+    if risks.iter().any(is_unsure) {
+        merged = unsure(merged);
+    }
+    match risks.iter().any(cannot_keep) {
+        true => old_content_is_lost(merged),
+        false => merged,
+    }
 }
 
-/// The card for a replaced file (`mac_overwrite_card`) whose old content cannot be kept: it stays a
-/// card in "Auto" too, like a real deletion (the `+` behind the kind).
+/// The last sentence of a card whose action replaces something that cannot be copied aside
+/// first. It stays on the card whatever else is merged into it.
+pub const NOT_KEPT: &str = "Die alte Fassung lässt sich nicht vorher sichern.";
+
+/// On the card of an action whose targets or commands show only when it runs.
+pub const UNSURE: &str = "Was es genau tut, zeigt sich erst beim Ausführen.";
+
+/// Whether the reviewer looks at `risk` in "Auto" for that reason.
+pub fn is_unsure(risk: &Risk) -> bool {
+    matches!(risk, Risk::Ask { text, .. } if text.contains(UNSURE))
+}
+
+/// `risk` with `UNSURE` on its card, before `NOT_KEPT`.
+pub fn unsure(risk: Risk) -> Risk {
+    let lost = cannot_keep(&risk);
+    match risk {
+        Risk::Ask {
+            reason,
+            kind,
+            text,
+            detail,
+        } if !text.contains(UNSURE) => {
+            let marked = Risk::Ask {
+                reason,
+                kind,
+                text: format!("{} {UNSURE}", text.trim_end_matches(NOT_KEPT).trim_end()),
+                detail,
+            };
+            match lost {
+                true => old_content_is_lost(marked),
+                false => marked,
+            }
+        }
+        other => other,
+    }
+}
+
+/// Whether `risk` says that an old version is lost: it is a card in "Auto", and the user's yes to
+/// it lets the command run without the copy.
+pub fn cannot_keep(risk: &Risk) -> bool {
+    matches!(risk, Risk::Ask { text, .. } if text.ends_with(NOT_KEPT))
+}
+
+/// `risk` with `NOT_KEPT` as the last sentence of its card.
 pub fn old_content_is_lost(risk: Risk) -> Risk {
     match risk {
         Risk::Ask {
@@ -370,10 +420,10 @@ pub fn old_content_is_lost(risk: Risk) -> Risk {
             kind,
             text,
             detail,
-        } if kind.starts_with("mac_overwrite:") && !kind.ends_with('+') => Risk::Ask {
+        } if !text.ends_with(NOT_KEPT) => Risk::Ask {
             reason,
-            kind: format!("{kind}+"),
-            text: format!("{text} Die alte Fassung lässt sich nicht vorher sichern."),
+            kind,
+            text: format!("{text} {NOT_KEPT}"),
             detail,
         },
         other => other,

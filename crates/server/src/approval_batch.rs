@@ -890,7 +890,7 @@ impl Db {
         let found = c
             .query_row(
                 "SELECT i.id, i.status, i.reasons, i.overwrite, i.waived_by, i.decided_at,
-                        a.id, a.status, a.created_at, b.turn, b.order_id, b.event_message_id
+                        a.id, a.status, a.created_at, b.turn, b.order_id, b.event_message_id, i.text
                  FROM approval_items i
                  JOIN approvals a ON a.id = i.approval_id
                  JOIN approval_batches b ON b.approval_id = i.approval_id
@@ -910,6 +910,7 @@ impl Db {
                         turn: r.get(9)?,
                         order_id: r.get(10)?,
                         event: r.get(11)?,
+                        text: r.get(12)?,
                     })
                 },
             )
@@ -945,6 +946,8 @@ impl Db {
             || kind.starts_with(crate::approvals::ESCAPE_KIND)
             || !reasons_within(risk, &seen)
             || kind.starts_with("mac_overwrite:") && !found.overwrite
+            // A yes to the action is none to losing the old version, unless its card said so.
+            || crate::approvals::cannot_keep(risk) && !found.text.contains(crate::approvals::NOT_KEPT)
         {
             return Ok(Redeem::Gate);
         }
@@ -1233,6 +1236,7 @@ struct Found {
     turn: i64,
     order_id: Option<i64>,
     event: Option<i64>,
+    text: String,
 }
 
 #[cfg(test)]
