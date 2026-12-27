@@ -46,6 +46,8 @@ pub fn defaults(name: &str) -> Value {
         "reduceMotion": "system",
         "sound": false,
         "defaultHarness": null,
+        // Where dictation is recognised: "server" or "mac"; null: not chosen yet.
+        "dictationOn": null,
         // The approval mode a new Orbi copies (ADR 33): "ask", "auto" or "all".
         "approvalMode": "auto",
         "notifications": {
@@ -191,6 +193,7 @@ pub fn patch(current: &Value, patch: &Value) -> Result<Value, String> {
         ("theme", &["system", "dark", "light"][..]),
         ("reduceMotion", &["system", "on", "off"][..]),
         ("approvalMode", &["ask", "auto", "all"][..]),
+        ("dictationOn", &["server", "mac"][..]),
     ] {
         if let Some(value) = patch.get(key) {
             let choice = value

@@ -45,7 +45,7 @@ test('settings shows that no folder is chosen', async ({ page }) => {
   await expect(page.locator('#connection')).toHaveText(/Live/);
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'knowledge', anchor: null }, cancelable: true })));
   const content = page.locator('#settingsContent');
-  await expect(content.getByText('Kein Ordner gewählt – Orbis nutzen ihr Gedächtnis')).toBeVisible();
+  await expect(content.getByText('Ein Ordner mit deinen Notizen auf dem Mac.')).toBeVisible();
   await expect(content.getByRole('button', { name: 'Ordner wählen' })).toBeVisible();
   await expect(content.getByRole('button', { name: 'Trennen' })).toHaveCount(0);
   await page.waitForTimeout(1200); // the settings window finishes opening
@@ -77,6 +77,7 @@ test('the memory window of the search shows what every Orbi knows about the user
   await page.keyboard.type(`${bot.name} Gedächtnis`);
   await page.locator('.search-hit', { hasText: `${bot.name} · Gedächtnis` }).click();
   const box = page.getByRole('dialog', { name: `Gedächtnis von ${bot.name}` }), entries = box.locator('.oo-entry');
+  await box.locator('.st-details > summary').click(); // the single memories wait folded
   await expect(entries.filter({ hasText: 'Der Lieblingsfisch ist der Zander.' })).toHaveCount(1);
   await expect(entries.filter({ hasText: 'Lieblingsgetränk: Holunderschorle.' })).toHaveCount(1);
   await expect(box.getByText('Über dich (wissen alle Orbis)')).toBeVisible();
@@ -108,7 +109,7 @@ test('folder set, no Mac connected: search answers 503 brain_offline, never memo
   await content.getByRole('button', { name: 'Ordner wählen' }).click();
   await expect(page.getByText(/Mac ist gerade nicht verbunden/)).toBeVisible();
   await content.getByRole('button', { name: 'Trennen' }).click();
-  await expect(content.getByText('Kein Ordner gewählt – Orbis nutzen ihr Gedächtnis')).toBeVisible();
+  await expect(content.getByText('Ein Ordner mit deinen Notizen auf dem Mac.')).toBeVisible();
 });
 
 /**

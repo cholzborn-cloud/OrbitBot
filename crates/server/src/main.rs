@@ -1524,6 +1524,11 @@ static WEB_ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/core/unread.js"),
     ),
     (
+        "/assets/core/dictation.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/core/dictation.js"),
+    ),
+    (
         "/assets/core/archive.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../assets/core/archive.js"),

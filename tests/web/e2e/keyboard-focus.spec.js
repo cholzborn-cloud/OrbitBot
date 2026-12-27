@@ -53,23 +53,22 @@ test('a card chosen with Enter keeps the focus on the card row: a second Enter n
 test('a switch in the settings keeps the focus, also when saving fails', async ({ page }) => {
   await start(page);
   await settings(page, 'general');
-  const done = page.locator('#settingsContent [data-toggle="notify.done"]'), needs = page.locator('#settingsContent [data-toggle="notify.needs"]');
-  await expect(done).toBeAttached();
-  const before = await done.isChecked();
+  const notify = page.locator('#settingsContent [data-toggle="notify"]'), motion = page.locator('#settingsContent [data-toggle="reduceMotion"]');
+  await expect(notify).toBeAttached();
+  const before = await notify.isChecked();
   const press = async () => { const saved = page.waitForResponse(response => /\/api\/settings$/.test(response.url()) && response.request().method() !== 'GET'); await page.keyboard.press('Space'); await saved; await page.waitForTimeout(200); };
-  await done.focus();
+  await notify.focus();
   await press();
-  await expect(done).toBeChecked({ checked: !before });
-  await expect(done).toBeFocused();
+  await expect(notify).toBeChecked({ checked: !before });
+  await expect(notify).toBeFocused();
   await press(); // back to what it was
-  await expect(done).toBeChecked({ checked: before });
-  await page.keyboard.press('Tab');
-  await expect(needs).toBeFocused();
+  await expect(notify).toBeChecked({ checked: before });
+  await motion.focus();
   await page.route(url => url.pathname === '/api/settings', route => (route.request().method() === 'GET' ? route.fallback() : route.fulfill({ status: 500, json: { error: 'x' } })));
-  const was = await needs.isChecked();
+  const was = await motion.isChecked();
   await press();
-  await expect(needs).toBeChecked({ checked: was });
-  await expect(needs).toBeFocused();
+  await expect(motion).toBeChecked({ checked: was });
+  await expect(motion).toBeFocused();
 });
 
 test('the switch of a routine keeps the focus', async ({ page, request }) => {

@@ -31,8 +31,8 @@ test('the profile menu opens the settings, in the 0.3.0 order without folding, w
   await expect(page.locator('[data-instructions]')).toBeEnabled();
   await expect(page.locator('.st-nav .group-title')).toHaveText(['OrbitBot', 'Verbindungen und Nutzung', 'System und Zugriff']);
   await expect(page.locator('.st-nav details, .st-nav summary')).toHaveCount(0);
-  await expect(page.locator('.st-nav .st-nav-group button')).toHaveText(['Allgemein', 'Darstellung', 'Wissen', 'Skills', 'Programme', 'Plugins', 'Nutzung', /Diktieren/, 'Freigaben', 'Tresor']);
-  for (const heading of ['Programme', 'Plugins', 'Nutzung', 'Darstellung', 'Allgemein', 'Wissen']) {
+  await expect(page.locator('.st-nav .st-nav-group button')).toHaveText(['Allgemein', 'Wissen', 'Skills', 'Programme', 'Plugins', 'Nutzung', /Diktieren/, 'Freigaben', 'Tresor']);
+  for (const heading of ['Programme', 'Plugins', 'Nutzung', 'Allgemein', 'Wissen']) {
     await page.locator('.st-nav').getByRole('button', { name: heading, exact: true }).click();
     await expect(page.locator('#settingsContent h1')).toHaveText(heading);
   }

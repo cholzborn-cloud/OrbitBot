@@ -135,38 +135,33 @@ test('no notification for a message read here before, for an interim word, and d
 });
 
 test('switching notifications on asks macOS once', async ({ page, request }) => {
-  await request.put('/api/settings', { data: { notifications: { enabled: true, direct: false, group: false, routine: false, approval: false } } });
+  await request.put('/api/settings', { data: { notifications: { enabled: false, direct: false, group: false, routine: false, approval: false } } });
   await macApp(page, null);
   await start(page);
   await settings(page, 'general');
-  await page.locator('[data-toggle="notify.done"]').evaluate(input => { input.click(); });
+  await page.locator('[data-toggle="notify"]').evaluate(input => { input.click(); });
   await expect.poll(() => page.evaluate(() => window.calls.filter(([command]) => command === 'request_permission').map(([, args]) => args.kind))).toEqual(['notifications']);
   await expect(page.locator('#settingsContent')).not.toContainText('In macOS nicht erlaubt');
 });
 
-test('every switch on General saves its own value, on and off', async ({ page, request }) => {
-  const off = { enabled: true, direct: false, group: false, routine: false, approval: false };
-  await request.put('/api/settings', { data: { notifications: off } });
+test('the one switch sets every notification and the sound together, on and off', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { sound: false, notifications: { enabled: false, direct: false, group: false, routine: false, approval: false } } });
   await macApp(page, true);
   const puts = [];
   page.on('request', sent => { if (sent.method() === 'PUT' && sent.url().endsWith('/api/settings')) puts.push(sent.postDataJSON()); });
   await start(page);
   await settings(page, 'general');
   const flip = key => page.locator(`[data-toggle="${key}"]`).evaluate(input => { input.click(); });
-  const saved = async () => (await (await request.get('/api/settings')).json()).notifications;
-  await flip('notify.needs');
-  await expect.poll(async () => (await saved()).approval).toBe(true);
-  await flip('notify.needs');
-  await expect.poll(async () => (await saved()).approval).toBe(false);
-  await flip('notify.done');
-  await expect.poll(async () => (await saved()).direct).toBe(true);
-  await flip('notify.done');
-  await expect.poll(async () => (await saved()).direct).toBe(false);
+  const saved = async () => (await (await request.get('/api/settings')).json());
+  await flip('notify');
+  await expect.poll(async () => { const s = await saved(); return [s.sound, ...['enabled', 'direct', 'group', 'routine', 'approval'].map(key => s.notifications[key])]; }).toEqual([true, true, true, true, true, true]);
+  await flip('notify');
+  await expect.poll(async () => { const s = await saved(); return [s.sound, ...['enabled', 'direct', 'group', 'routine', 'approval'].map(key => s.notifications[key])]; }).toEqual([false, false, false, false, false, false]);
   await flip('native.openAtLogin');
   await expect.poll(() => page.evaluate(() => window.calls.some(([command]) => command === 'set_open_at_login'))).toBe(true);
   await page.waitForTimeout(300);
   expect(puts.flatMap(put => Object.keys(put)).filter(key => key.includes('.'))).toEqual([]); // no switch is also sent under its own name
-  expect(puts.filter(put => put.notifications).length).toBe(4);
+  expect(puts.filter(put => put.notifications).length).toBe(2);
   await expect(page.locator('.st-error, #settingsContent .error')).toHaveCount(0);
 });
 
