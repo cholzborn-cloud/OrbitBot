@@ -514,9 +514,17 @@ function render() {
   if (landing) before.set(landing.id, landing.rect);
   if (noFlip) noFlip = false;
   else flyTo(side, before, false, { skip: new Set(arriving), spring: landing?.id });
+  // What was thrown stays a solid card until it has landed: it crosses other rows.
+  const thrown = landing && side.querySelector(`[data-flip="${CSS.escape(landing.id)}"]`);
+  const flying = thrown?.getAnimations();
+  if (flying?.length) {
+    thrown.classList.add('landing');
+    const rest = () => thrown.classList.remove('landing');
+    Promise.all(flying.map(animation => animation.finished)).then(rest, rest);
+  }
   arriving.forEach((id, i) => listBox.querySelector(`[data-flip="${CSS.escape(id)}"]`)?.animate(
     [{ opacity: 0, translate: '0 -8px' }, { opacity: 1, translate: '0 0' }],
-    { duration: ms(220), delay: ms(25 * Math.min(i, 5)), easing: curve('orbit-ease-out'), fill: 'backwards' },
+    { duration: ms(220), delay: ms(70 + 25 * Math.min(i, 5)), easing: curve('orbit-ease-out'), fill: 'backwards' },
   ));
 }
 

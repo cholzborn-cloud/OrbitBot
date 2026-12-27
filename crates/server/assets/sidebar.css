@@ -68,6 +68,7 @@ body.mini .side .sb-sep::after { opacity: 1; }
 /* The copy in the hand: the row or heading itself, a little larger, its shadow coming with the lift. */
 .side .sb-ghost.sb-ghost { position: fixed; left: 0; top: 0; z-index: 80; margin: 0; pointer-events: none; background: var(--overlay); color: var(--overlay-foreground); transition: scale var(--orbit-dur) var(--orbit-ease-out); }
 .side .sb-ghost::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: var(--overlay-shadow); opacity: 0; transition: opacity var(--orbit-dur) var(--orbit-ease-out); }
+.side .sb-row.landing, .side .sb-cat.landing { position: relative; z-index: 2; background: var(--overlay); transition: none; }
 .side .sb-ghost.lifted { scale: 1.02; }
 .side .sb-ghost.lifted::after { opacity: 1; }
 body.sb-dragging, body.sb-dragging * { cursor: grabbing !important; }
