@@ -241,10 +241,10 @@ pub fn install(lang: &str) -> Result<Option<&'static str>, String> {
     }
 }
 
-/// A finished piece of the recording: where in the audio it begins (seconds), if macOS says so.
+/// A finished piece of the recording: where in the audio it begins and ends (seconds), if macOS says so.
 #[derive(Clone, Debug)]
 struct Part {
-    start: Option<f64>,
+    time: Option<(f64, f64)>,
     words: String,
 }
 
@@ -264,7 +264,7 @@ impl Heard {
     fn so_far(&self) -> String {
         let mut parts = self.done.clone();
         let open = Part {
-            start: None,
+            time: None,
             words: self.open.clone(),
         };
         fold(&mut parts, open);
@@ -315,41 +315,60 @@ fn repeats(old: &[Part], new: &[String]) -> bool {
 /// Whether every part has a time and each begins after the one before. If not, the times start over with
 /// every sentence and tell nothing.
 fn timed(parts: &[Part]) -> bool {
-    parts.iter().all(|part| part.start.is_some())
-        && parts.windows(2).all(|pair| pair[0].start < pair[1].start)
+    parts.iter().all(|part| part.time.is_some())
+        && parts
+            .windows(2)
+            .all(|pair| pair[0].time.map(|t| t.0) < pair[1].time.map(|t| t.0))
+}
+
+fn ends_sentence(word: &str) -> bool {
+    word.ends_with(['.', '!', '?', '…'])
+}
+
+/// Whether `new` can be `old` heard again: where `old` ends a sentence, `new` ends one too. "Nein." and then
+/// "Nein, das geht nicht." are two sentences.
+fn goes_on(old: &[Part], new: &str) -> bool {
+    let old = join(old);
+    let ended = old.split_whitespace().last().is_some_and(ends_sentence);
+    let there = new
+        .split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+        .nth(words(&old).len().saturating_sub(1));
+    !ended || there.is_some_and(ends_sentence)
 }
 
 /// Adds what macOS heard. It may give only the new sentence, or everything again from an earlier point, then
 /// perhaps with words it has thought about once more. Where the audio times tell the two apart, they do: a
-/// repetition begins where an earlier part began and says mostly the same. Without times only a text that
-/// begins with all the words so far replaces them. When in doubt the words stay.
+/// repetition overlaps earlier parts in time and says mostly the same. Without times only a text that
+/// begins with all the words so far replaces them. When in doubt the words stay: doubled is better than lost.
 fn fold(parts: &mut Vec<Part>, new: Part) {
     let said = words(&new.words);
     if said.is_empty() {
         return;
     }
-    if let Some(start) = new.start
+    if let Some((start, _)) = new.time
         && timed(parts)
     {
         let from = parts
             .iter()
-            .position(|part| part.start.is_some_and(|other| other >= start - 0.05));
+            .position(|part| part.time.is_some_and(|(_, end)| end > start + 0.05));
         if let Some(from) = from
             && repeats(&parts[from..], &said)
+            && goes_on(&parts[from..], &new.words)
         {
             parts.truncate(from);
         }
     } else if parts.last().is_some_and(|last| words(&last.words) == said) {
         return;
-    } else if said.starts_with(&words(&join(parts))) {
+    } else if said.starts_with(&words(&join(parts))) && goes_on(parts, &new.words) {
         parts.clear();
     }
     parts.push(new);
 }
 
-/// Where the first word of a transcription lies in the audio. macOS gives no times (all zero) for
+/// Where the words of a transcription lie in the audio. macOS gives no times (all zero) for
 /// sentences it has not finished.
-fn start_of(transcription: Id) -> Option<f64> {
+fn time_of(transcription: Id) -> Option<(f64, f64)> {
     let segments = send(transcription, c"segments");
     let count = send_int(segments, c"count");
     if count <= 0 {
@@ -364,8 +383,8 @@ fn start_of(transcription: Id) -> Option<f64> {
         let time = |segment: Id, selector: &CStr| number(segment, selector);
         let first = at(segments, sel(c"objectAtIndex:"), 0);
         let last = at(segments, sel(c"objectAtIndex:"), count - 1);
-        (time(last, c"timestamp") + time(last, c"duration") > 0.0)
-            .then(|| time(first, c"timestamp"))
+        let end = time(last, c"timestamp") + time(last, c"duration");
+        (end > 0.0).then(|| (time(first, c"timestamp"), end))
     }
 }
 
@@ -414,8 +433,8 @@ unsafe extern "C" fn recognized(block: *const ResultBlock, result: Id, error: Id
         let words = text(send(best, c"formattedString")).unwrap_or_default();
         let finished = flag(result, c"isFinal");
         if finished || !send(result, c"speechRecognitionMetadata").is_null() {
-            let start = start_of(best);
-            fold(&mut heard.done, Part { start, words });
+            let time = time_of(best);
+            fold(&mut heard.done, Part { time, words });
             heard.open.clear();
             if finished {
                 heard.result = Some(Ok(join(&heard.done)));
@@ -780,13 +799,13 @@ mod tests {
         assert_eq!(state(false, false, AUTHORIZED, true), "ready");
     }
 
-    fn said(parts: &[(Option<f64>, &str)]) -> String {
+    fn said(parts: &[(Option<(f64, f64)>, &str)]) -> String {
         let mut heard = Vec::new();
-        for (start, words) in parts {
+        for (time, words) in parts {
             fold(
                 &mut heard,
                 Part {
-                    start: *start,
+                    time: *time,
                     words: (*words).into(),
                 },
             );
@@ -797,7 +816,7 @@ mod tests {
     #[test]
     fn pauses_lose_nothing_and_double_nothing() {
         // Only the new sentence each time, with and without audio times.
-        let (one, two, three) = (Some(0.2), Some(4.0), Some(9.0));
+        let (one, two, three) = (Some((0.2, 1.0)), Some((4.0, 5.0)), Some((9.0, 10.0)));
         assert_eq!(said(&[(one, "A."), (two, "B."), (three, "C.")]), "A. B. C.");
         assert_eq!(
             said(&[(None, "A."), (None, "B."), (None, "C.")]),
@@ -806,7 +825,7 @@ mod tests {
         // Everything again each time.
         for start in [one, None] {
             assert_eq!(
-                said(&[(start, "A."), (start, "a b"), (start, "A. B. C.")]),
+                said(&[(start, "A."), (start, "A. B."), (start, "A. B. C.")]),
                 "A. B. C."
             );
         }
@@ -849,6 +868,20 @@ mod tests {
             said(&[(one, "Hallo Bea."), (one, "Ja, Bea.")]),
             "Hallo Bea. Ja, Bea."
         );
+        // Heard again from a slightly later point: replaced, not doubled.
+        let later = Some((0.3, 2.0));
+        assert_eq!(said(&[(one, "A."), (later, "A. B.")]), "A. B.");
+        assert_eq!(
+            said(&[(one, "A."), (two, "B."), (Some((0.3, 5.0)), "A. B.")]),
+            "A. B."
+        );
+        // A longer sentence that begins like the one before is not a repetition.
+        for (first, then) in [(one, one), (one, later), (None, None)] {
+            assert_eq!(
+                said(&[(first, "Nein."), (then, "Nein, das geht nicht.")]),
+                "Nein. Nein, das geht nicht."
+            );
+        }
         // The last one again, or nothing at all.
         assert_eq!(said(&[(None, "A."), (None, "B."), (None, "B.")]), "A. B.");
         assert_eq!(said(&[(one, "A."), (None, "")]), "A.");
@@ -873,7 +906,7 @@ mod tests {
         let mut heard = Heard::default();
         assert!(timed_out(heard.so_far()).is_err());
         heard.done.push(Part {
-            start: Some(0.0),
+            time: Some((0.0, 1.0)),
             words: "Erstens.".into(),
         });
         heard.open = "Und zwei".into();

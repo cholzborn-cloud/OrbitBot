@@ -248,25 +248,42 @@ struct Installed {
 /// Names and icons change seldom; an app installed meanwhile shows up after this.
 const KEEP: Duration = Duration::from_secs(5 * 60);
 
-type Cache = Option<(Instant, Vec<Installed>)>;
+/// A list macOS did not give is not asked for again at once: the script takes seconds until it fails.
+const RETRY: Duration = Duration::from_secs(30);
+
+type Cache = Option<(Instant, Result<Vec<Installed>, String>)>;
 static INSTALLED: Mutex<Cache> = Mutex::new(None);
+
+fn still_good(cache: &Cache) -> Option<Result<Vec<Installed>, String>> {
+    let (at, list) = cache.as_ref()?;
+    let keep = if list.is_ok() { KEEP } else { RETRY };
+    (at.elapsed() < keep).then(|| list.clone())
+}
 
 fn installed() -> Result<Vec<Installed>, String> {
     let mut cache = INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, list)) = cache.as_ref()
-        && at.elapsed() < KEEP
-    {
-        return Ok(list.clone());
+    if let Some(list) = still_good(&cache) {
+        return list;
     }
+    let list = ask_installed();
+    *cache = Some((Instant::now(), list.clone()));
+    list
+}
+
+/// The list that is there already, however old. Never asks macOS and never waits for someone who does.
+fn known_installed() -> Option<Vec<Installed>> {
+    let cache = INSTALLED.try_lock().ok()?;
+    cache.as_ref()?.1.as_ref().ok().cloned()
+}
+
+fn ask_installed() -> Result<Vec<Installed>, String> {
     let mut command = Command::new("/usr/bin/osascript");
     command
         .args(["-l", "JavaScript", "-e", SCRIPT])
         .args(APPS.iter().map(|app| app.bundle));
     let out = files::run(&mut command, files::TOOL_TIMEOUT)
         .map_err(|_| t("macOS gibt keine App-Liste", "macOS gives no list of apps").to_string())?;
-    let list = parse(&String::from_utf8_lossy(&out))?;
-    *cache = Some((Instant::now(), list.clone()));
-    Ok(list)
+    parse(&String::from_utf8_lossy(&out))
 }
 
 fn parse(json: &str) -> Result<Vec<Installed>, String> {
@@ -330,9 +347,9 @@ fn keep_installed(seen: &mut BTreeMap<String, bool>, installed: &[Installed]) {
     }
 }
 
-/// [`keep_installed`] with the apps of this Mac; if macOS gives no list, everything stays.
+/// [`keep_installed`] with the list of apps, if there is one already; else everything stays.
 pub fn forget_removed(seen: &mut BTreeMap<String, bool>) {
-    if let Ok(list) = installed() {
+    if let Some(list) = known_installed() {
         keep_installed(seen, &list);
     }
 }
@@ -549,6 +566,16 @@ mod tests {
         let short = Duration::from_millis(10);
         assert!(!wait_until_open(short, || Automation::Closed));
         assert!(wait_until_open(short, || Automation::Ask));
+    }
+
+    #[test]
+    fn a_failed_list_is_remembered_for_a_short_while() {
+        let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
+        let failed = |at| Some((at, Err::<Vec<Installed>, _>("no".to_string())));
+        assert!(still_good(&failed(ago(1))).is_some_and(|list| list.is_err()));
+        assert!(still_good(&failed(ago(31))).is_none());
+        assert!(still_good(&Some((ago(31), Ok(Vec::new())))).is_some());
+        assert!(still_good(&None).is_none());
     }
 
     #[test]

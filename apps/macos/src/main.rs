@@ -19,8 +19,8 @@ mod update;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU16;
 use std::sync::atomic::Ordering::SeqCst;
-use std::sync::atomic::{AtomicU16, AtomicU64};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{AppHandle, Manager as _, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -784,10 +784,19 @@ fn mac_access_paused(
     Ok(json!({"paused": mac_paused()}))
 }
 
-/// Every pause counts up: a "yes" to a question asked before it does not undo it.
-static PAUSES: AtomicU64 = AtomicU64::new(0);
+/// The pauses so far, and the lock under which the switch changes. A pause counts up, so a "yes" to a
+/// question asked before it does not undo it.
+static PAUSES: Mutex<u64> = Mutex::new(0);
 /// One question at a time, however often a page asks.
 static ASKING_TO_RESUME: Mutex<()> = Mutex::new(());
+
+/// Pauses Mac access; nothing can lift it while the returned guard lives.
+fn pause(pauses: &Mutex<u64>) -> std::sync::MutexGuard<'_, u64> {
+    let mut count = pauses.lock().unwrap_or_else(|e| e.into_inner());
+    *count += 1;
+    bridge::PAUSED.store(true, SeqCst);
+    count
+}
 
 fn resume_dialog() -> [&'static str; 4] {
     use lang::t;
@@ -808,12 +817,18 @@ fn resume_dialog() -> [&'static str; 4] {
 /// Lifting the pause, only after a "yes" that macOS shows: any script of the page can call the command.
 /// `Ok(false)`: stays paused.
 fn resume(
-    pauses: &AtomicU64,
+    pauses: &Mutex<u64>,
     confirm: impl FnOnce() -> Result<bool, String>,
     lift: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, String> {
-    let before = pauses.load(SeqCst);
-    if !confirm()? || pauses.load(SeqCst) != before {
+    let count = || pauses.lock().unwrap_or_else(|e| e.into_inner());
+    let before = *count();
+    // Asked without the lock: a pause must not wait for the answer.
+    if !confirm()? {
+        return Ok(false);
+    }
+    let now = count();
+    if *now != before {
         return Ok(false);
     }
     lift()?;
@@ -830,8 +845,7 @@ fn set_mac_access_paused(
 ) -> Result<Value, String> {
     guard(&webview, &state, "set_mac_access_paused")?;
     if paused {
-        PAUSES.fetch_add(1, SeqCst);
-        bridge::PAUSED.store(true, SeqCst);
+        let _switching = pause(&PAUSES);
         // It can wait for the driver for seconds.
         std::thread::spawn(cua::stop);
         // Paused now either way; an error says that a restart would forget it.
@@ -1480,7 +1494,7 @@ fn remove_orbitbot(app: &AppHandle) -> Result<(), String> {
     state.connections.close()?;
     lima::remove(&dir)?;
     state.connections.remove_native()?;
-    bridge::PAUSED.store(true, std::sync::atomic::Ordering::SeqCst);
+    drop(pause(&PAUSES));
     state
         ._bridge
         .lock()
@@ -1884,11 +1898,11 @@ mod tests {
     }
 
     use super::{clip, keep_key, resume};
-    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    use std::sync::Mutex;
 
     #[test]
     fn mac_access_comes_back_only_after_a_yes_and_a_saved_switch() {
-        let pauses = AtomicU64::new(0);
+        let pauses = Mutex::new(0);
         let lifted = std::cell::Cell::new(0);
         let lift = || {
             lifted.set(lifted.get() + 1);
@@ -1898,12 +1912,18 @@ mod tests {
         assert!(resume(&pauses, || Err("no dialog".into()), lift).is_err());
         // Paused again while the question was open: the older "yes" does not count.
         let again = || {
-            pauses.fetch_add(1, SeqCst);
+            *pauses.lock().unwrap() += 1;
             Ok(true)
         };
         assert_eq!(resume(&pauses, again, lift), Ok(false));
         assert_eq!(lifted.get(), 0);
         assert!(resume(&pauses, || Ok(true), || Err("disk full".into())).is_err());
+        // While the pause is lifted, no new pause can slip in between check and lift.
+        let held = || {
+            assert!(pauses.try_lock().is_err());
+            Ok(())
+        };
+        assert_eq!(resume(&pauses, || Ok(true), held), Ok(true));
         assert_eq!(resume(&pauses, || Ok(true), lift), Ok(true));
         assert_eq!(lifted.get(), 1);
     }
