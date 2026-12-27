@@ -7818,9 +7818,11 @@ async fn orbi_mac_run(
         }
         Ok(false) if !lost => {
             note_not_copied(&me, &command);
-            let risk = not_copied(&me, &command, named.on(&risk));
+            let risk = not_copied(&me, &command, risk.clone());
             let whole = json!({ "mac": "run", "command": approval_batch::bare(&command), "cwd": request["cwd"] });
-            if let Some(stop) = mac_gate(&app, &me, &risk, v["why"].as_str(), Some(whole)).await {
+            if let Some(stop) =
+                mac_gate(&app, &me, &named.on(&risk), v["why"].as_str(), Some(whole)).await
+            {
                 if let Some((approval_id, item_id)) = used {
                     app.give_back(approval_id, item_id);
                 }

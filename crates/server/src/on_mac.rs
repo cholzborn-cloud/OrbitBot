@@ -1567,6 +1567,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_copy_that_fails_at_the_last_moment_asks_once_and_then_runs() {
+        a_refused_loss_runs_nothing().await;
         use axum::{Extension, Json, extract::State};
         for (mode, cards) in [
             (crate::approval_review::ApprovalMode::Auto, 1),
@@ -1641,6 +1642,64 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// No to losing the old version: nothing runs, also when the Orbi tries again.
+    async fn a_refused_loss_runs_nothing() {
+        let (app, dir, _) = mac_app();
+        let ran = failing_copies(&app);
+        let bot = working(&app);
+        app.db
+            .set_new_approval_mode(&bot, crate::approval_review::ApprovalMode::Auto)
+            .unwrap();
+        for _ in 0..2 {
+            let (_, status, _) =
+                mac_run(&app, &bot, "cd /Users/x && cp neu.txt alt.txt", "denied").await;
+            assert_ne!(status, StatusCode::OK);
+        }
+        assert!(ran.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Takes the time one card waits (a minute): only so is the yes a late one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_yes_to_the_lost_copy_runs_the_command_without_another_card() {
+        use axum::{Extension, Json, extract::State};
+        let (app, dir, _) = mac_app();
+        let ran = failing_copies(&app);
+        let bot = working(&app);
+        app.db
+            .set_new_approval_mode(&bot, crate::approval_review::ApprovalMode::Auto)
+            .unwrap();
+        // The answer is not run here: the test plays the turn it wakes.
+        app.pause(&bot, true);
+        let command = "cd /Users/x && cp neu.txt alt.txt";
+        let call = || {
+            let body =
+                serde_json::json!({"command": command, "why": "Der Nutzer hat danach gefragt."});
+            crate::orbi_mac_run(
+                State(app.clone()),
+                Extension(crate::Caller(bot.clone())),
+                Json(body),
+            )
+        };
+        let first = call().await.unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(first.status(), StatusCode::ACCEPTED);
+        let cards = app.db.pending_approvals(Some(&bot));
+        let card = cards.last().expect("an open card");
+        assert!(
+            card.text.ends_with(crate::approvals::NOT_KEPT),
+            "{}",
+            card.text
+        );
+        app.decide(card.id, "allowed").unwrap();
+        // The answer wakes the Orbi: it goes on in that turn.
+        let answer = app.db.last_message(&bot, "event").expect("the answer");
+        app.test_set_run(&bot, "event", answer.id);
+        let second = call().await.unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(second.status(), StatusCode::OK);
+        assert_eq!(*ran.lock().unwrap(), [command]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]
