@@ -142,6 +142,11 @@ impl Adapter for Claude {
                     "Failed to authenticate. API Error: 401 the API key was refused",
                 ));
             }
+            "rate_limit_event" => {
+                if let Some(w) = crate::limits::claude_window(&e["rate_limit_info"]) {
+                    out.push(AgentEvent::Windows(vec![w]));
+                }
+            }
             "stream_event" => {
                 let ev = &e["event"];
                 if str_of(ev, "type") == "content_block_delta"

@@ -638,6 +638,19 @@ fn free_hand(user: &User) -> String {
 
 /// The mode in every turn, next to the time: Codex keeps the system prompt of its session's
 /// start, so a resumed session learns a changed mode only here.
+/// The connected plugins and MCP servers, short, with the order to use them first.
+pub fn plugins_block(user: &User, names: &[String]) -> String {
+    let list = if names.is_empty() {
+        "Noch keine verbunden.".to_string()
+    } else {
+        format!("Verbunden: {}.", names.join(", "))
+    };
+    format!(
+        "## Verbundene Plugins\n{list} Reihenfolge: erst Plugin, dann Browser, dann Mac. Fragt {} nach etwas, das eines davon kennt (Mails, Termine, Dateien, Aufgaben), nimmst du es sofort mit `botctl plugin tools <plugin>` und `botctl plugin run` und suchst nicht auf dem Mac.",
+        user.nom()
+    )
+}
+
 /// For the run of a routine: how its result reaches the user once. The server posts a result that is only
 /// the closing text (`tests/closing_text.rs`); that is the net, not the way.
 ///

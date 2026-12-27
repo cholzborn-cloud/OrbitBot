@@ -49,6 +49,8 @@ mod leftover_tests;
 mod line_breaks;
 mod login;
 mod logos;
+mod find;
+mod limits;
 mod mac;
 mod mac_browser;
 mod mail;
@@ -525,6 +527,8 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .merge(travel_api::orbi_routes())
         .merge(learn_api::orbi_routes())
         .merge(grant_api::orbi_routes())
+        .route("/find", get(orbi_find))
+        .route("/find/copy", post(orbi_find_copy))
         .route("/history", get(orbi_history))
         .route("/log", get(orbi_log))
         .route("/ask", post(ask))
@@ -573,6 +577,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .route("/migrations/browser", post(migrate_browser_looks))
         .route("/search", get(search_messages))
         .route("/usage", get(get_usage))
+        .route("/provider-limits", get(provider_limits))
         .route("/turns/{turn}/steps", get(turn_steps))
         .route("/delegations", get(delegations))
         .route("/pairs/{a}/{b}", get(pair_conversation))
@@ -2550,6 +2555,8 @@ struct HistoryQuery {
     q: Option<String>,
     /// Orbi route only: `direct` or the name of one of its groups; default the chat of the turn.
     chat: Option<String>,
+    /// Orbi route only: another Orbi by name or id, to read its direct chat.
+    orbi: Option<String>,
 }
 
 fn history(app: &App, bot_id: &str, h: &HistoryQuery, default: i64, for_user: bool) -> Value {
@@ -2643,11 +2650,80 @@ async fn bot_log(
     )))
 }
 
+#[derive(serde::Deserialize)]
+struct FindQuery {
+    q: String,
+    limit: Option<usize>,
+}
+
+/// `GET /api/orbi/find`: what any Orbi did, searched at once. Direct chats are readable among
+/// Orbis (one user), but a relayed turn needs the user's card (D20) and a check-in stays narrow.
+async fn orbi_find(
+    State(app): State<AppState>,
+    Extension(Caller(me)): Extension<Caller>,
+    Query(f): Query<FindQuery>,
+) -> Res {
+    if app.nudging(&me) {
+        return Err(app.nudge_refusal());
+    }
+    let q = f.q.trim().to_string();
+    if find::words(&q).is_empty() {
+        return Err(ApiError::bad("query_invalid", "Wonach soll ich suchen?"));
+    }
+    let asked = runner::RelayAsk::with(&q, json!("find"));
+    app.relay_gate_for(&me, "history", asked).await?;
+    let limit = f.limit.unwrap_or(8).clamp(1, 30);
+    blocking(move || {
+        app.find_everything(&q, limit)
+            .map(|hits| json!({ "hits": hits }))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// `POST /api/orbi/find/copy {attachment}`: another Orbi's file, copied into the caller's files.
+async fn orbi_find_copy(
+    State(app): State<AppState>,
+    Extension(Caller(me)): Extension<Caller>,
+    Json(v): Json<Value>,
+) -> Res {
+    if app.nudging(&me) {
+        return Err(app.nudge_refusal());
+    }
+    let id = text_field(&v, "attachment", 80)?;
+    let asked = runner::RelayAsk::with(&id, json!("find"));
+    app.relay_gate_for(&me, "history", asked).await?;
+    blocking(move || app.share_attachment(&me, &id).map(|file| json!(file))).await
+}
+
+/// `GET /api/provider-limits`: what each program reported about its limits.
+async fn provider_limits(State(app): State<AppState>) -> Json<Value> {
+    Json(app.provider_limits())
+}
+
 async fn orbi_history(
     State(app): State<AppState>,
     Extension(Caller(me)): Extension<Caller>,
     Query(h): Query<HistoryQuery>,
 ) -> Res {
+    // Direct chats are readable among Orbis (one user, ADR 24). A relayed turn asks the user
+    // first, and a check-in hears only that something waits there.
+    if let Some(wanted) = h.orbi.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+        let other = app
+            .db
+            .bots()
+            .into_iter()
+            .find(|b| b.id == wanted || b.name.to_lowercase() == wanted.to_lowercase())
+            .ok_or_else(|| not_found("Orbi"))?;
+        if other.id != me {
+            if app.nudging(&me) {
+                return Err(app.nudge_refusal());
+            }
+            let asked = runner::RelayAsk::with(&other.name, json!(other.id));
+            app.relay_gate_for(&me, "history", asked).await?;
+            return Ok(Json(history(&app, &other.id, &h, 20, false)));
+        }
+    }
     let own = app.group_of_run(&me);
     let group = match h.chat.as_deref().map(str::trim) {
         None | Some("") => own.clone(),
@@ -7173,7 +7249,7 @@ async fn need_mac(app: &App, me: &str) -> Res<()> {
             }
             // Only the user ends that, so there is nothing to wait for here.
             mac::Presence::Paused => {
-                let text = "Der Mac-Zugriff ist pausiert. Nur der Nutzer schaltet ihn im OrbitBot-Menü auf dem Mac wieder ein.";
+                let text = "Der Mac-Zugriff ist pausiert. Nur der Nutzer schaltet ihn in den Einstellungen unter „Mac und Diktieren“ wieder ein.";
                 let paused = mac::MacError::Bridge(403, text.into());
                 return Err(mac_failed(app, me, paused, false));
             }
@@ -10875,6 +10951,7 @@ mod tests {
         let ask = app.db.add_status_ask(&bot.id, "Stand?").unwrap();
         app.db.add_status_answer(&bot.id, "Läuft.", ask.id).unwrap();
         let query = HistoryQuery {
+            orbi: None,
             before: None,
             limit: None,
             q: None,
@@ -10909,6 +10986,7 @@ mod tests {
             app.db.mark_card_answer(look.id).unwrap();
         }
         let query = HistoryQuery {
+            orbi: None,
             before: None,
             limit: None,
             q: None,
@@ -11078,6 +11156,7 @@ mod tests {
             .add_message(&bot.id, "bot", "Hallo", None, false, None)
             .unwrap();
         let all = HistoryQuery {
+            orbi: None,
             before: None,
             limit: None,
             chat: None,

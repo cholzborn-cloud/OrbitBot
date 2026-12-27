@@ -1811,7 +1811,7 @@ fn slug_of(plugin: &str) -> String {
     plugin.trim().to_lowercase()
 }
 
-fn account_toolkit(account: &Value) -> Option<String> {
+pub(crate) fn account_toolkit(account: &Value) -> Option<String> {
     text(&account["toolkit"], &["slug"])
         .or_else(|| text(account, &["toolkit_slug", "toolkitSlug"]))
         .map(|slug| slug_of(&slug))
@@ -1826,7 +1826,7 @@ fn card_status(raw: &str) -> &'static str {
     }
 }
 
-fn account_status(account: &Value) -> String {
+pub(crate) fn account_status(account: &Value) -> String {
     text(account, &["status"]).unwrap_or_else(|| "ACTIVE".into())
 }
 

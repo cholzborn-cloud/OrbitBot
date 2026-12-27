@@ -2819,6 +2819,48 @@ impl App {
         }
     }
 
+    /// The connected apps (as last asked) and the user's MCP servers, by name.
+    fn connected_plugin_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .db
+            .meta("connected_plugins")
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        names.extend(self.db.mcp_servers().into_iter().map(|s| s.name));
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Asks which apps are connected, at most every half minute, so a turn knows a new one.
+    /// A failure keeps the last answer. Blocking.
+    pub(crate) fn refresh_connected_plugins(&self) {
+        let now = crate::db::now();
+        let asked = self
+            .db
+            .meta("connected_plugins_at")
+            .and_then(|at| at.parse::<i64>().ok());
+        if asked.is_some_and(|at| (0..30_000).contains(&(now - at))) {
+            return;
+        }
+        self.db
+            .set_meta("connected_plugins_at", &now.to_string())
+            .report("remember when the connections were asked");
+        let Ok(accounts) = self.connected_accounts() else {
+            return;
+        };
+        let names: Vec<String> = accounts
+            .iter()
+            .filter(|a| crate::plugins::account_status(a) == "ACTIVE")
+            .filter_map(crate::plugins::account_toolkit)
+            .collect();
+        if let Ok(text) = serde_json::to_string(&names) {
+            self.db
+                .set_meta("connected_plugins", &text)
+                .report("remember the connected apps");
+        }
+    }
+
     /// Also returns the parts that can change while a chat goes on (`session_news`).
     fn system_prompt(
         &self,
@@ -2891,6 +2933,8 @@ impl App {
             system.push_str(&format!("\n\n{note}"));
         }
         system.push_str(&prompt::approval_mode(&user, bot.approval_mode));
+        let plugins = prompt::plugins_block(&user, &self.connected_plugin_names());
+        system.push_str(&format!("\n\n{plugins}"));
         // Last, so that on a contradiction the user's own words win.
         system.push_str(&prompt::own_instructions(&user, &self.own_instructions()));
         let job = bot.job.as_deref().unwrap_or("noch nicht festgelegt");
@@ -2915,6 +2959,7 @@ impl App {
                 format!("Skills:\n{}", prompt::skill_list(&botctl, &skills)),
             ),
             ("memory", memory_news(&memory.path, memory.text.trim())),
+            ("plugins", plugins),
             ("note", note.trim().to_string()),
         ];
         (system, parts)
@@ -3689,6 +3734,13 @@ impl App {
                     keeps_system && self.db.meta(&own_key) != Some(format!("{s} {own_mark}"))
                 })
                 .map(|_| prompt::changed_instructions(&self.user(), &own_text));
+            // Off the async thread, and never longer than a few seconds: the last answer holds.
+            let asking = self.clone();
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::task::spawn_blocking(move || asking.refresh_connected_plugins()),
+            )
+            .await;
             let (system, parts) = self.system_prompt(&bot, serving, member_of.as_deref());
             let parts_key = format!(
                 "session_parts:{}:{}",
@@ -3745,6 +3797,7 @@ impl App {
             let prompts_dir = self.prompt_library();
             let data_dir = self.cfg.data_dir.clone();
             let harness = bot.harness.clone();
+            let limit_program = harness.clone();
             let files = remote_files.clone();
             let prepared = tokio::task::spawn_blocking(move || {
                 if let Some(error) = token_error {
@@ -3876,6 +3929,7 @@ impl App {
                                 self.record_step(&id, &phrase);
                                 self.set_status(&id, &phrase);
                             }
+                            AgentEvent::Windows(w) => self.note_limit_windows(&limit_program, &w),
                             AgentEvent::Error(m) => errors.push(self.vault.mask(&m)),
                             AgentEvent::Limit { retry_at } => limit = Some(retry_at),
                             AgentEvent::Usage {
@@ -3929,6 +3983,15 @@ impl App {
                         Ok(Ok(())) => {}
                         Ok(Err(e)) => errors.push(e),
                         Err(e) => errors.push(e.to_string()),
+                    }
+                    // Codex keeps its limit numbers in its session file, not in the stream.
+                    if bot.harness == "codex"
+                        && let Some(session) = &session
+                    {
+                        let home = self.cfg.data_dir.join("bots").join(&bot.id).join("home");
+                        let windows =
+                            crate::limits::codex_from_home(&home, session, crate::db::now());
+                        self.note_limit_windows("codex", &windows);
                     }
                     self.merge_user_file(&bot.id, &user_base);
                     self.knows_own_notes(&about_key, &bot.id, &user_base);
@@ -4833,6 +4896,7 @@ impl App {
             self.enqueue_at(continuation, true);
         }
         let when = when_de(until);
+        let mut offer_line = None;
         if self.notice_once(&bot.id, &format!("limit:{until}"), now) {
             let (title, text) = match (self.language(), &routine) {
                 ("Englisch", Some(name)) => {
@@ -4842,11 +4906,13 @@ impl App {
                 (_, Some(name)) => (LIMIT_DE, format!("„{name}“ geht {when} weiter")),
                 _ => (LIMIT_DE, format!("Geht {when} weiter")),
             };
-            self.add_card(
-                &bot.id,
-                json!({ "kind": "line", "icon": "clock", "title": title, "text": text }),
-            )
-            .report("say that the limit is reached");
+            offer_line = self
+                .add_card(
+                    &bot.id,
+                    json!({ "kind": "line", "icon": "clock", "title": title, "text": text }),
+                )
+                .report("say that the limit is reached")
+                .map(|m| m.id);
         }
         if hits == 1 {
             let mut told = HashSet::new();
@@ -4883,7 +4949,25 @@ impl App {
         self.check_groups_of(&bot.id);
         self.schedule_limit_end(&bot.id, until);
         self.push_bot(&bot.id);
+        if let Some(line) = offer_line {
+            self.offer_next(bot.clone(), line, until);
+        }
         again
+    }
+
+    /// The programs whose limit holds an Orbi now, with the latest end of each.
+    pub(crate) fn limited_programs(&self) -> HashMap<String, i64> {
+        let mut held: HashMap<String, i64> = HashMap::new();
+        let now = crate::db::now();
+        for state in self.state().values() {
+            if let Some(until) = state.limited_until.filter(|at| *at > now)
+                && !state.limited_by.is_empty()
+            {
+                let end = held.entry(state.limited_by.clone()).or_insert(until);
+                *end = (*end).max(until);
+            }
+        }
+        held
     }
 
     fn schedule_limit_end(self: &Arc<Self>, bot_id: &str, until: i64) {
@@ -4950,6 +5034,9 @@ impl App {
             });
         if let Some(line) = line {
             self.update_card(line.id, |card| {
+                if let Some(card) = card.as_object_mut() {
+                    card.remove("next");
+                }
                 card["text"] = json!(match (card["title"] == LIMIT_EN, paused) {
                     (true, true) => "The wait is over",
                     (true, false) => "Continues now",
@@ -9798,6 +9885,26 @@ mod tests {
         assert_eq!(
             order_of_continuation(&message_with("event", "Freigabe 3", None)),
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_newly_connected_plugin_reaches_a_running_session() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "codex", None, None, true);
+        let (system, parts) = app.system_prompt(&bot, None, None);
+        assert!(system.contains("Noch keine verbunden."), "{system}");
+        app.mark_parts("k", "s1", &parts);
+        app.db
+            .set_meta("connected_plugins", r#"["outlook"]"#)
+            .unwrap();
+        let (system, parts) = app.system_prompt(&bot, None, None);
+        assert!(system.contains("Verbunden: outlook."), "{system}");
+        assert!(system.contains("erst Plugin, dann Browser, dann Mac"));
+        let news = app.changed_parts("k", "s1", &parts);
+        assert!(
+            news.iter().any(|part| part.contains("Verbunden: outlook.")),
+            "{news:?}"
         );
     }
 

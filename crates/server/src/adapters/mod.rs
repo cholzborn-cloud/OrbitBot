@@ -17,6 +17,8 @@ use tokio::sync::watch;
 
 #[derive(Debug, PartialEq)]
 pub enum AgentEvent {
+    /// Limit windows the program reported itself (`limits.rs`).
+    Windows(Vec<crate::limits::Window>),
     /// Harness session to resume next time.
     Session(String),
     /// Streaming piece of the current text block.
