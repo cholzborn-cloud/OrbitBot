@@ -2165,7 +2165,12 @@ async fn login_input(
     Json(v): Json<Value>,
 ) -> Res {
     let text = text_field(&v, "text", 4096)?;
-    app.login_input(&id, &text).map(Json).map_err(bad)
+    // Waits until the program has drawn the code.
+    tokio::task::spawn_blocking(move || app.login_input(&id, &text))
+        .await
+        .map_err(internal)?
+        .map(Json)
+        .map_err(bad)
 }
 
 async fn cancel_login(State(app): State<AppState>, Path(id): Path<String>) -> Res {
