@@ -499,6 +499,9 @@ test('sign-in: a sign-in that never gets ready says so; a sent code hides "Warte
   await dialog.locator('.lg-input input').fill('wrong-code');
   await dialog.getByRole('button', { name: 'Weiter' }).click();
   await expect(dialog.locator('.lg-text')).toHaveText('Code wird geprüft …', { timeout: 20_000 });
+  // While the code is checked something turns, and the tile does not stop breathing after a few seconds.
+  await expect(dialog.locator('.lg-waiting .loading-ring')).toBeVisible();
+  expect(await dialog.locator('.lg-halo').evaluate(e => getComputedStyle(e).animationIterationCount)).toBe('infinite');
   await advance(2000);
   await expect(dialog.locator('.lg-wait')).toBeHidden();
   await advance(16000); // the code is not confirmed

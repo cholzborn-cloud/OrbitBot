@@ -258,14 +258,17 @@ export function openLogin(harness, { onKey } = {}) {
       const input = $('.lg-input input');
       if (!input.value.trim()) { fail(t('Füge zuerst den Code aus dem Browser ein.', 'First paste the code from the browser.')); input.focus(); return; }
       errorLine.hidden = true;
+      const code = input.value.trim(), before = $('.lg-stage').dataset.stage;
+      // At once: the server takes a moment to type the code, and the window must not look stuck.
+      setStage('checking');
+      sent = true; rejected = false; // the program still asks for the code until it checked it: keep the field hidden
+      $('.lg-input').hidden = $('.lg-wait').hidden = true;
+      $('.lg-waiting .loading-ring').hidden = false;
+      $('.lg-text').textContent = t('Code wird geprüft …', 'Checking the code …');
       try {
-        await api(`logins/${session}/input`, 'POST', { text: input.value.trim() }, true);
+        await api(`logins/${session}/input`, 'POST', { text: code }, true);
         if (done || terminal) return;
         input.value = '';
-        setStage('checking');
-        sent = true; rejected = false; // the program still asks for the code until it checked it: keep the field hidden
-        $('.lg-input').hidden = true;
-        $('.lg-text').textContent = t('Code wird geprüft …', 'Checking the code …');
         // A wrong code can leave the program waiting silently: offer the field again after a while.
         clearTimeout(codeTimer);
         codeTimer = setTimeout(() => {
@@ -277,7 +280,16 @@ export function openLogin(harness, { onKey } = {}) {
           $('.lg-text').textContent = t('Der Code wurde nicht bestätigt.', 'The code was not confirmed.');
           fail(t('Das dauert länger als gedacht. Prüfe den Code und füge ihn noch einmal ein, oder brich ab und versuch es noch einmal.', 'This is taking longer than expected. Check the code and paste it again, or cancel and start over.'));
         }, 15000);
-      } catch (error) { if (!done && !terminal) fail(germanError(error)); }
+      } catch (error) {
+        if (done || terminal) return;
+        sent = false;
+        setStage(before);
+        $('.lg-input').hidden = false;
+        $('.lg-waiting .loading-ring').hidden = true;
+        $('.lg-text').textContent = t('Der Code wurde nicht bestätigt.', 'The code was not confirmed.');
+        rejected = true;
+        fail(germanError(error));
+      }
     });
     api(`harnesses/${encodeURIComponent(harness)}/login`, 'POST', {}, true)
       .then(result => {

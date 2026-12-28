@@ -37,6 +37,8 @@
 
 ### Fixed
 
+- Mac: signing in to Claude Code with your account works again. The code from the browser was typed in but never sent
+- The sign-in window shows that it is working while it gets ready and while it checks the code
 - After private data was read, loading pages and writing files no longer show a card in *Auto*. A command that sends data
   or a file is still checked
 - Switches in the settings flip at once, also while saving takes time
