@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { motionDone, openPanel } from './helpers.js';
 
-// A new routine is written in the chat: "Neue Routine" only starts the sentence in the message field. The right panel shows no
-// routines and no Mac line; "Alle Routinen" is where routines are seen.
+// A new routine is written in the chat: "Neue Routine" only starts the sentence in the message field. The right panel lists
+// the routines of its Orbi and starts a new one; "Alle Routinen" shows those of every Orbi.
 test.beforeEach(async ({ page, request }) => {
   await request.put('/api/settings', { data: { setupDone: true, name: 'Test', language: 'de' } });
   await page.goto('/');
@@ -22,7 +22,7 @@ async function composed(page, value) {
   expect(await input.evaluate(el => [el.selectionStart, el.selectionEnd])).toEqual([value.length, value.length]);
 }
 
-test('the New menu starts the sentence in the chat and keeps what was typed; the panel has no routines and no Mac line', async ({ page }) => {
+test('the New menu starts the sentence in the chat and keeps what was typed; the panel has no Mac line', async ({ page }) => {
   const writes = [];
   page.on('request', request => { if (request.method() === 'POST' && /\/(messages|routines|chat)(\?|$)/.test(request.url())) writes.push(request.url()); });
   await fromMenu(page);
@@ -36,12 +36,31 @@ test('the New menu starts the sentence in the chat and keeps what was typed; the
   expect(writes).toEqual([]);
   await openPanel(page);
   await expect(page.locator('.right .oo-overview')).toBeVisible();
-  await expect(page.locator('#rtView, #orbisMacRow')).toHaveCount(0);
-  await expect(page.locator('.right')).not.toContainText('Routinen');
+  await expect(page.locator('#orbisMacRow')).toHaveCount(0);
   await expect(page.locator('.right')).not.toContainText('Dein Mac');
   await motionDone(page);
-  await page.screenshot({ path: test.info().outputPath('panel-without-routines.png') });
   await page.locator('#chatInput').fill('');
+  await page.locator('#orbRoutines').getByRole('button', { name: 'Neue Routine' }).click();
+  await composed(page, 'Neue Routine: ');
+  await page.locator('#chatInput').fill('');
+});
+
+test('the panel lists the routines of its Orbi, follows a change and opens the one that is clicked', async ({ page, request }) => {
+  const bot = await firstBot(request);
+  await openPanel(page);
+  const panel = page.locator('#orbRoutines');
+  await expect(panel.getByRole('button', { name: 'Neue Routine' })).toBeVisible();
+  const made = await (await request.post(`/api/bots/${bot.id}/routines`, { data: { name: 'Pflanzen gießen', cron: '0 9 * * *', instruction: 'Erinnere mich an die Pflanzen.' } })).json();
+  try {
+    await expect(panel.locator('[data-panel-routine]', { hasText: 'Pflanzen gießen' })).toContainText('Nächster Lauf'); // no reload
+    await request.patch(`/api/routines/${made.id}`, { data: { enabled: false } });
+    await expect(panel.locator('[data-panel-routine]', { hasText: 'Pflanzen gießen' })).toContainText('Pausiert');
+    await motionDone(page);
+    await page.screenshot({ path: test.info().outputPath('panel-routines.png') });
+    await panel.locator('[data-panel-routine]', { hasText: 'Pflanzen gießen' }).click();
+    await expect(page.locator(`.rt-overview .rt-row.opened[data-routine="${made.id}"]`)).toBeVisible();
+  } finally { await request.delete(`/api/routines/${made.id}`); }
+  await expect(panel.locator('[data-panel-routine]')).toHaveCount(0);
 });
 
 test('the search and "Alle Routinen" lead to the same message field; a window on top closes', async ({ page }) => {

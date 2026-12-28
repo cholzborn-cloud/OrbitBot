@@ -10,7 +10,7 @@ import { orbOf } from './orbis.js';
 import { checkField, lookedLine, modelField, modelLine, nextField, nextLine } from './routine-options.js';
 
 // Routines. A new one is written in the chat (the Orbi sets it up); "Neue Routine" only puts the
-// beginning of the sentence into the message field. The overview "Alle Routinen" (all Orbis) shows,
+// beginning of the sentence into the message field. The right panel lists those of its Orbi. The overview "Alle Routinen" (all Orbis) shows,
 // pauses, changes, runs and deletes them; changing one uses the form and only writes what changed.
 // Times are device times (CRON_TZ when the device zone differs from the server's).
 const WEEKDAYS_SHORT = lang === 'en' ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] : ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -478,9 +478,60 @@ function openOverview(routineId) {
   refreshOverview();
 }
 
+// ---------------------------------------------------------------------------- the right panel
+const PANEL_ROWS = 5;
+let panelView = { botId: null, routines: null, failed: false }, panelSequence = 0;
+
+function renderPanelRoutines() {
+  const root = $('#orbRoutines'), { routines, failed } = panelView;
+  if (!root) return;
+  const line = (attrs, icon, title, small = '') => `<button type="button" class="oo-line" ${attrs}><i class="oo-tile">${svg(icon, 18)}</i><span class="oo-row-text"><b>${title}</b>${small && `<small>${small}</small>`}</span>${svg('chevr', 16)}</button>`;
+  const rows = (routines || []).slice(0, PANEL_ROWS).map(routine =>
+    line(`data-panel-routine="${esc(routine.id)}"`, 'clock', esc(routine.name), esc(overviewTime(routine) || (onceOver(routine) ? t('Erledigt', 'Done') : t('Pausiert', 'Paused')))));
+  if (failed) rows.push(line('data-panel-retry', 'clock', t('Erneut laden', 'Load again'), t('Die Routinen konnten nicht geladen werden.', 'The routines could not be loaded.')));
+  if (routines?.length > PANEL_ROWS) rows.push(line('data-panel-all', 'list', t('Alle Routinen', 'All routines'), t(`${routines.length - PANEL_ROWS} weitere`, `${routines.length - PANEL_ROWS} more`)));
+  rows.push(line('data-panel-new', 'plus', t('Neue Routine', 'New routine')));
+  const held = root.contains(document.activeElement) && [...root.querySelectorAll('button')].indexOf(document.activeElement);
+  draw(root, `<div class="oo-section-header"><span>${t('Routinen', 'Routines')}</span></div><div class="oo-lines">${rows.join('')}</div>`);
+  if (held !== false) (root.querySelectorAll('button')[held] || root.querySelector('[data-panel-new]')).focus({ preventScroll: true });
+}
+
+/** Read when the panel opens on an Orbi and when one of its routines changed, not with every change of the store. */
+async function loadPanelRoutines() {
+  const bot = nav.get().panel && currentBot();
+  if (!bot) { panelView = { botId: null, routines: null, failed: false }; return; }
+  const sequence = ++panelSequence;
+  if (panelView.botId !== bot.id) { panelView = { botId: bot.id, routines: null, failed: false }; renderPanelRoutines(); }
+  let next;
+  try { next = { botId: bot.id, routines: (await fetchRoutines(bot.id)).sort(byNextRun), failed: false }; } catch { next = { ...panelView, failed: true }; }
+  if (sequence !== panelSequence || currentBot()?.id !== bot.id) return;
+  panelView = next;
+  renderPanelRoutines();
+}
+
+function initPanelRoutines() {
+  const follow = () => { if ((nav.get().panel ? currentBot()?.id || null : null) !== panelView.botId) loadPanelRoutines(); };
+  nav.subscribe(follow);
+  store.subscribe(follow);
+  onServerEvent(value => {
+    if (panelView.botId && value.botId === panelView.botId && (value.type === 'routinesChanged' || (value.type === 'status' && !value.working))) loadPanelRoutines();
+  });
+  window.addEventListener('orbit:resync', () => { if (panelView.botId) loadPanelRoutines(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && panelView.botId) loadPanelRoutines(); });
+  document.addEventListener('click', event => {
+    const button = event.target.closest('#orbRoutines button');
+    if (!button) return;
+    if (button.dataset.panelRoutine) openOverview(button.dataset.panelRoutine);
+    else if (button.hasAttribute('data-panel-all')) openOverview();
+    else if (button.hasAttribute('data-panel-retry')) loadPanelRoutines();
+    else newRoutineInChat(panelView.botId);
+  });
+}
+
 // ---------------------------------------------------------------------------- small dialogs
 /** After a write: show what is known at once, then read the lists again (an older request never overwrites the newer one). */
 function changed(change) {
+  if (panelView.botId) loadPanelRoutines();
   if (!overview) return;
   if (change) overview.routines = change(overview.routines).sort(byNextRun);
   renderOverview();
@@ -891,3 +942,4 @@ function initRoutines() {
 }
 
 initRoutines();
+initPanelRoutines();

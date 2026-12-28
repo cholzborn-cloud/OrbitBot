@@ -23,6 +23,7 @@
   with a question waits for an answer. **Reached out on its own** stands above such a message. After three a day only
   appointments still come. The server itself reads only Gmail and the main Google calendar
 - The live line speaks in the first person, is there at once and changes less often
+- **Activity** on the right lists the routines of the Orbi again and starts a new one with one click
 - The right side has two tabs, **Activity** and **Library**. Files can be searched, sorted and filtered
 - Messages, pictures, videos and files in the chat have a new look, and the preview fills the window
 - Text and cards of one answer stand close together and have one width. New cards no longer push down what is already in

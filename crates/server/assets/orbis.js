@@ -1,6 +1,6 @@
 // Orbis (Figma 03): right-click and pill menus with the group submenu, the Orbi editor (Formular /
 // Anpassen), group editor, delete and computer dialogs, the right panel (two tabs: Aktivität with
-// the job, computer and browser; Bibliothek with the files of the chat) and the
+// the job, the routines (routines.js), computer and browser; Bibliothek with the files of the chat) and the
 // computer dialog (Figma 04.06-04.08, 04.16).
 import { api, botById, can, currentBot, groupById, hasNative, macBrowser, nativeInvoke, nav, onServerEvent, onThisMac, putBot, putSavedBot, putGroup, reloadState, selectChat, showFailure, store, toast } from './core/app.js';
 
@@ -649,6 +649,7 @@ function buildPanel() {
       <div class="pane oo-overview" data-p="activity">
         <section class="oo-section" id="orbAbout" hidden><div class="oo-section-header"><span>${t('Über', 'About')}</span></div>
           <div class="oo-about"><p id="orbAboutText"></p><button type="button" id="orbAboutMore" aria-controls="orbAboutText" aria-expanded="false"></button></div></section>
+        <section class="oo-section" id="orbRoutines"></section>
         <section class="oo-section"><div class="oo-lines">
           <button type="button" class="oo-line" id="orbisComputerCard"><i class="oo-tile">${svg('screen', 18)}</i><span class="oo-row-text"><b>${t('Arbeitsrechner', 'Work computer')}</b><small><i class="oo-dot" id="orbisComputerDot"></i><span id="orbisComputerSummary"></span></small></span><span class="oo-line-end" id="orbisComputerTile">${t('Bildschirm', 'Screen')}</span>${svg('chevr', 16)}</button>
           <div class="oo-line" id="orbisBrowserRow" hidden><i class="oo-tile">${svg('globe', 18)}</i><span class="oo-row-text"><b>Browser</b><small><i class="oo-dot off" id="orbisBrowserDot"></i><span id="orbisBrowserText"></span></small></span></div>
@@ -1173,7 +1174,7 @@ export function initOrbis() {
     if (state.panel !== previous.panel && state.panel) {
       selectPanelTab(state.panel);
       // A former panel name is replaced by the tab that now shows it.
-      if (PANEL_ALIAS[state.panel]) queueMicrotask(() => nav.setPanel(PANEL_ALIAS[state.panel][0]));
+      if (PANEL_ALIAS[state.panel]) queueMicrotask(() => nav.setPanel(PANEL_ALIAS[state.panel]));
     }
   });
   document.addEventListener('keydown', event => {
