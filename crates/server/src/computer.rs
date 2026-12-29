@@ -1745,13 +1745,34 @@ mod tests {
             });
             begins.recv().unwrap();
             // Another Orbi does not wait.
-            let other = pc.prepare_alone("cd", || false, || Ok(note("another Orbi")));
+            let other = pc.prepare_alone(
+                "cd",
+                || false,
+                || {
+                    note("another Orbi");
+                    Ok(())
+                },
+            );
             other.unwrap();
             go.send(()).unwrap();
-            let next = pc.prepare_alone("ab", || false, || Ok(note("next")));
+            let next = pc.prepare_alone(
+                "ab",
+                || false,
+                || {
+                    note("next");
+                    Ok(())
+                },
+            );
             next.unwrap();
         });
-        let ended = pc.prepare_alone("ab", || true, || Ok(note("ended")));
+        let ended = pc.prepare_alone(
+            "ab",
+            || true,
+            || {
+                note("ended");
+                Ok(())
+            },
+        );
         assert!(ended.is_err());
         assert_eq!(
             *steps.lock().unwrap(),

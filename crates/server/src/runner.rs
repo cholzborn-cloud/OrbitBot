@@ -7217,6 +7217,7 @@ impl App {
     }
 
     /// Signals the active run and drops queued turns. The chat confirmation follows process exit.
+    #[cfg(test)]
     pub fn stop(self: &Arc<Self>, bot_id: &str) -> (bool, usize) {
         self.stop_then(bot_id, || {})
     }
