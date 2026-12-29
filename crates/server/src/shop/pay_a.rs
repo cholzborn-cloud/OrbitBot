@@ -1001,6 +1001,12 @@ fn expire_approved(app: &Arc<App>, before: i64) {
 pub fn expire_paying(app: &Arc<App>, before: i64) {
     for order in app.db.orders_idle(&["paying", "waiting_3ds"], before) {
         if settle_unknown(app, &order, "pay timeout") {
+            // Straight on a Mac "Erledigt" is all there is to know: the user paid in their own browser. The Orbi
+            // only did not report it.
+            if app.on_mac() && order.confirmed_by_user {
+                let _ = confirm_paid(app, &order.id);
+                continue;
+            }
             cleaned_then(app, order, |app, order| {
                 unpause(app, &order.bot_id);
                 wake(
@@ -1818,6 +1824,41 @@ pub(crate) mod tests {
         // The handoff card's button is "Erledigt"; there is none called "Fertig".
         assert!(question.contains("Erledigt"), "{question}");
         assert!(!question.contains("Fertig"), "{question}");
+    }
+
+    #[tokio::test]
+    async fn on_a_mac_a_paid_order_the_orbi_never_reported_blocks_nothing() {
+        let (app, _, _) = crate::on_mac::test_jail::mac_app();
+        let (done, open) = (order_in(&app, true), order_in(&app, true));
+        assert_eq!(app.db.order_confirm(&done.id).unwrap(), true);
+        // The next order says what is missing instead of "is paying right now".
+        let next = json!({"checkoutUrl": "https://laden.example/kasse", "shop": "Laden", "items": [{"name": "Tee", "qty": 1, "priceCents": 300}],
+            "totalCents": 300, "currency": "EUR", "idemKey": "tee"});
+        let said = |bot: String| {
+            let (app, next) = (app.clone(), next.clone());
+            async move {
+                crate::shop::order::create(&app, &bot, &next)
+                    .await
+                    .unwrap_err()
+                    .error
+            }
+        };
+        let (after, during) = (
+            said(done.bot_id.clone()).await,
+            said(open.bot_id.clone()).await,
+        );
+        assert!(
+            after.contains(&format!("order status {} paid --total", done.id)),
+            "{after}"
+        );
+        assert!(during.contains("bezahlt gerade"), "{during}");
+        // Nobody reports it: the user's word counts, only the unanswered one is unclear.
+        expire_paying(&app, crate::db::now() + 1000);
+        let status = |id: &str| app.db.order(id).unwrap().status;
+        assert_eq!(
+            (status(&done.id), status(&open.id)),
+            ("paid".into(), "unknown".into())
+        );
     }
 
     #[tokio::test]
