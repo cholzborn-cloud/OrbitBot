@@ -25,7 +25,7 @@ import { answerOf, drawRows, redrawRow, sameRequest } from './core/feed-rows.js'
 import { createUnreadPill, handoffLineOf, NEAR_BOTTOM } from './core/unread-pill.js';
 import { approvalLabel, cutNote, deletionTitle, fileNotes, readableDetail } from './core/approval-text.js';
 import { COUNTRIES, SECRET_FIELDS, readableSiteName, vaultFieldError } from './core/secret-fields.js';
-import { forgetSend, joinDictation, pastedFiles, recipientsOf, DRAFTS_KEY, OUTBOX, loadDrafts, loadFiles, loadSends, saveDraft, saveFiles, saveSend, uploadFile, uploadName } from './core/composer-text.js';
+import { forgetSend, joinDictation, pastedFiles, recipientsOf, DRAFTS_KEY, FILES_KEY, OUTBOX, loadDrafts, loadFiles, loadSends, saveDraft, saveFiles, saveSend, uploadFile, uploadName } from './core/composer-text.js';
 import { blockHtml, blockParts, hydrate as hydrateBlocks, wire as wireBlocks, SHOP_KINDS } from './core/blocks.js';
 import { askCart, cartOf, setCart } from './core/cart.js';
 import { createCartPill, openCart } from './core/cart-window.js';
@@ -2670,14 +2670,16 @@ async function handleDrop(dataTransfer, fallback) {
 }
 async function removeAttachment(localId) {
   const list = attachments.get(activeKey) || [], item = list.find(file => file.localId === localId); if (!item) return;
+  const at = list.indexOf(item), focused = $('#chatAttachments').contains(document.activeElement);
   item.controller?.abort();
   if (item.uploadId && !item.id) fetch(`/api/bots/${item.owner}/folders/${item.uploadId}`, { method: 'DELETE' }).catch(() => {});
   // A send that got no answer may be in the chat all the same: its message still shows this file.
   const maybeSent = editingSend(activeKey)?.posted?.attachments?.includes(item.id);
   if (item.id && !maybeSent) api(`attachments/${item.id}`, 'DELETE', undefined, true).catch(() => {});
-  list.splice(list.indexOf(item), 1); // in place: files that are still uploading keep pushing into this same array
+  list.splice(at, 1); // in place: files that are still uploading keep pushing into this same array
   syncEdit(activeKey);
   renderAttachments(); renderComposer();
+  if (focused) (document.querySelectorAll('#chatAttachments .chat-attachment__remove')[Math.min(at, list.length - 1)] || $('#chatInput')).focus();
 }
 /** Shows a short message above the input bar (the only error slot of the composer); the next send clears it. */
 function chatError(text) {
@@ -3754,8 +3756,21 @@ function adoptSend(clientId, value) {
     return;
   }
 }
+/** Files another window sent or removed leave the composer here too: removing such a chip would delete the file of a sent message. */
+function adoptFiles(oldValue) {
+  const now = loadFiles();
+  for (const [key, before] of loadFiles({ getItem: () => oldValue })) {
+    const list = attachments.get(key), kept = new Set((now.get(key) || []).map(file => file.id));
+    if (!list || editingSend(key)) continue;
+    const gone = new Set(before.map(file => file.id).filter(id => !kept.has(id)));
+    if (!list.some(file => gone.has(file.id))) continue;
+    list.splice(0, list.length, ...list.filter(file => !gone.has(file.id))); // in place, like removeAttachment
+    if (key === activeKey) { renderAttachments(); renderComposer(); }
+  }
+}
 window.addEventListener('storage', event => {
   if (event.key === DRAFTS_KEY) adoptDrafts();
+  else if (event.key === FILES_KEY) adoptFiles(event.oldValue);
   else if (event.key?.startsWith(OUTBOX)) adoptSend(event.key.slice(OUTBOX.length), event.newValue);
 });
 

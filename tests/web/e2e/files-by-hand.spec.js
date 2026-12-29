@@ -56,3 +56,26 @@ test('a video, sound and picture this browser cannot show are file cards; a gone
   await page.locator('#chatColumn a.chat-doc', { hasText: 'alt.avi' }).click();
   await expect(page.locator('.fp-dialog')).toContainText('Die Datei lässt sich hier nicht abspielen.');
 });
+
+test('a file sent in one window leaves the composer of the other, and stays with its message', async ({ page, request }) => {
+  await page.locator('#chatFile').setInputFiles([text('eins.txt'), text('zwei.txt')]);
+  await expect(chip(page, 'zwei.txt')).not.toHaveAttribute('data-pending', 'true');
+  const other = await page.context().newPage();
+  await other.goto(`/#bot=${bot.id}`);
+  await expect(chip(other, 'eins.txt')).toBeVisible();
+  await page.locator('#chatInput').fill('Zwei Dateien');
+  await page.locator('#chatSend').click();
+  await expect(other.locator('#chatColumn .chat-bubble', { hasText: 'Zwei Dateien' })).toBeVisible();
+  await expect(other.locator('#chatAttachments .chat-attachment')).toHaveCount(0);
+  expect((await stored(request)).sort()).toEqual(['eins.txt', 'zwei.txt']);
+});
+
+test('the keyboard stays with the files after one is removed, then in the message box', async ({ page }) => {
+  await page.locator('#chatFile').setInputFiles([text('eins.txt'), text('zwei.txt')]);
+  await expect(chip(page, 'zwei.txt')).not.toHaveAttribute('data-pending', 'true');
+  await chip(page, 'eins.txt').getByRole('button').focus();
+  await page.keyboard.press('Enter');
+  await expect(chip(page, 'zwei.txt').getByRole('button')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#chatInput')).toBeFocused();
+});

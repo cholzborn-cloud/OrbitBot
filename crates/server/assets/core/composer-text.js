@@ -96,7 +96,7 @@ export function saveDraft(key, text, storage = globalThis.localStorage) {
 }
 
 /** The uploaded files of messages that are not sent yet, per chat, beside their text. Only what the server has (an id). */
-const FILES_KEY = 'chat-anhaenge';
+export const FILES_KEY = 'chat-anhaenge';
 const uploaded = files => files.filter(file => file?.id && !file.error).map(({ id, name, size, mediaType, files }) => ({ id, name, size, mediaType, files }));
 export function loadFiles(storage = globalThis.localStorage) {
   try {
