@@ -7157,8 +7157,16 @@ impl App {
                     s.paused = false;
                     s.takeover = false;
                 }
-                let dropped = s.queue.len();
-                for m in s.queue.drain(..) {
+                // A reminder that came due meanwhile has nothing to do with the stopped work and never
+                // comes again: it stays and runs next. Only its own turn can be stopped.
+                let deleting = s.deleting;
+                let (kept, gone): (VecDeque<Message>, VecDeque<Message>) =
+                    std::mem::take(&mut s.queue)
+                        .into_iter()
+                        .partition(|m| !deleting && self.db.is_waiting_reminder(m.id));
+                s.queue = kept;
+                let dropped = gone.len();
+                for m in gone {
                     dropped_ids.push(m.id);
                     // The discussion first: a restart in between still finds the stop mark.
                     self.stop_discussion(&m);
@@ -10724,6 +10732,44 @@ mod tests {
         assert!(app.is_idle());
         app.queue_if_lost(&other);
         assert_eq!(app.queued_ids(&bot.id), [other.id]);
+    }
+
+    /// Live run r5 "nutzer": "Anhalten" on a search also took the reminder of 15:47 that waited behind it.
+    #[test]
+    fn a_stop_leaves_a_waiting_reminder_in_the_queue() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let queue = |name: &str, trigger: &str| {
+            let once = trigger != "schedule";
+            let patch = crate::db::RoutinePatch {
+                once_at: Some(once.then(|| crate::db::now() + 60_000)),
+                cron: (!once).then(|| "0 7 * * *".into()),
+                ..Default::default()
+            };
+            let routine = app.db.add_routine(&bot.id, name, "Los", patch).unwrap();
+            let turn = app
+                .db
+                .add_message(&bot.id, "routine", name, None, false, Some("queued"))
+                .unwrap();
+            app.db
+                .add_routine_run(&routine.id, trigger, "queued", Some(turn.id))
+                .unwrap();
+            app.enqueue(turn.clone());
+            (routine.id, turn.id)
+        };
+        let (reminder, turn) = queue("Tee bestellen", "once");
+        let (_, news) = queue("Nachrichten", "schedule");
+        let (_, tried) = queue("Jetzt ausgeführt", "manual");
+        assert_eq!(app.stop(&bot.id).1, 2);
+        assert_eq!(app.queued_ids(&bot.id), [turn]);
+        assert!(app.db.still_queued(turn));
+        assert_eq!(app.db.routine_runs(&reminder)[0].status, "queued");
+        assert!(!app.db.still_queued(news) && !app.db.still_queued(tried));
+        // With the Orbi everything goes.
+        app.state().get_mut(&bot.id).unwrap().deleting = true;
+        assert_eq!(app.stop(&bot.id).1, 1);
+        assert!(app.queued_ids(&bot.id).is_empty());
     }
 
     #[test]
