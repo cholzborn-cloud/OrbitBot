@@ -8,7 +8,7 @@ const box = locator => locator.evaluate(node => { const { left, right, top } = n
 const settings = (page, name) => page.evaluate(target => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: target }, cancelable: true })), name);
 
 test.use({ locale: 'de-DE', reducedMotion: 'reduce' });
-test.beforeEach(async ({ request }) => { await request.put('/api/settings', { data: { setupDone: true, name: 'Test', language: 'de' } }); });
+test.beforeEach(async ({ request }) => { await request.put('/api/settings', { data: { setupDone: true, name: 'Test', language: 'de', theme: 'light' } }); });
 
 async function chat(page, messages) {
   const [bot] = await (await page.request.get('/api/bots')).json();
@@ -84,7 +84,7 @@ test('a hit in an area of an Orbi names the area whole on a narrow window, and e
     await page.locator('.command__container input').fill('orbi mit einem');
     const areas = page.locator('.search-area');
     await expect(areas.first()).toBeVisible();
-    for (const area of await areas.all()) expect(await area.locator('> :last-child').evaluate(node => node.scrollWidth <= node.clientWidth + 1 && node.getBoundingClientRect().right <= node.closest('button, [role=option]').getBoundingClientRect().right)).toBe(true);
+    for (const area of await areas.all()) expect(await area.locator('> :last-child').evaluate(node => node.scrollWidth <= node.clientWidth + 1 && node.getBoundingClientRect().right <= node.closest('.command__container').getBoundingClientRect().right)).toBe(true);
     const lefts = await page.locator('.search-hit-copy').evaluateAll(all => all.map(node => Math.round(node.getBoundingClientRect().left)));
     expect(lefts.length).toBeGreaterThan(1);
     expect(new Set(lefts).size).toBe(1);
@@ -118,20 +118,22 @@ test('nothing scrolls the window sideways to the closed panel', async ({ page })
   expect(await page.locator('.app').evaluate(node => { node.scrollLeft = 300; return node.scrollLeft; })).toBe(0);
 });
 
-test('a small coloured word or tick is readable on a dark menu', async ({ page }) => {
+test('the tick of the picked entry is easy to see on the dark menu', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
+  await page.request.put('/api/settings', { data: { theme: 'dark' } });
   await page.goto('/');
   await expect(page.locator('#connection')).toHaveText(/Live/);
-  const contrast = await page.evaluate(() => {
-    document.documentElement.dataset.theme = 'dark';
+  await settings(page, 'general');
+  await page.locator('#settingsContent button[aria-haspopup="listbox"]').first().click();
+  const tick = page.locator('.popover .list-box-item__indicator').filter({ visible: true }).first();
+  await expect(tick).toBeVisible();
+  const contrast = await tick.evaluate(node => {
     const pen = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
-    const light = name => {
-      const probe = Object.assign(document.createElement('i'), { style: `color:var(${name})` });
-      document.body.append(probe);
-      pen.fillStyle = getComputedStyle(probe).color; pen.fillRect(0, 0, 1, 1); probe.remove();
+    const light = colour => {
+      pen.fillStyle = colour; pen.fillRect(0, 0, 1, 1);
       return [...pen.getImageData(0, 0, 1, 1).data].slice(0, 3).map(c => c / 255).map(c => (c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)).reduce((sum, c, at) => sum + c * [.2126, .7152, .0722][at], 0);
     };
-    return (light('--accent-app-schrift') + .05) / (light('--overlay') + .05);
+    return (light(getComputedStyle(node).color) + .05) / (light(getComputedStyle(node.closest('.popover')).backgroundColor) + .05);
   });
   expect(contrast).toBeGreaterThanOrEqual(4.5);
 });

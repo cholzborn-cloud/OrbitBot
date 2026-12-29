@@ -123,6 +123,7 @@ test('repeat from search traps focus, restores the opener and resumes without re
   await expect(dialog.locator('[name=orbiName]')).toHaveValue('Juno');
   await page.setViewportSize({ width: 390, height: 780 }); // the arrow and the words beside it stand on one line
   const middle = part => dialog.locator(part).evaluate(node => { const { top, bottom } = node.getBoundingClientRect(); return (top + bottom) / 2; });
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBe(390);
   expect(await middle('.ob-back')).toBeCloseTo(await middle('.ob-cancel'), 0);
   await dialog.locator('.ob-back').click();
   await expect(dialog.locator('[name=occupation]')).toHaveValue('Redaktion');
