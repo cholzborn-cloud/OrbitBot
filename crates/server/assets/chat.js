@@ -924,8 +924,9 @@ document.addEventListener('error', event => {
   box.insertAdjacentHTML('beforeend', `<span class="chat-missing">${svg(box.matches('.video') ? 'fileVideo' : 'image', 20)}${t('Datei nicht geladen', 'File not loaded')}</span>`);
 }, true);
 // A picture, map or video that did not load (the connection was gone) is asked for again with the next draw of the chat. One
-// that failed three times waits longer each time, or every draw would build its card anew for nothing; back online, all are asked for at once.
-const RETRIES = 3, RETRY_MS = 15_000, RETRY_MAX_MS = 600_000;
+// that failed three times waits longer each time and is then asked for by itself, or every draw would build its card anew for nothing;
+// back online, all are asked for at once.
+const RETRIES = 3, RETRY_MS = 3000, RETRY_MAX_MS = 600_000;
 const failures = new Map(); // address -> { count, until, again } of its failures; again: it was asked for once more since
 const retries = new Map(); // the place in the feed -> the failure of its picture
 document.addEventListener('error', event => {
@@ -937,12 +938,14 @@ document.addEventListener('error', event => {
   // The same picture in several cards fails several times at once: that is one failure.
   if (!failure || failure.again) {
     const count = (failure?.count || 0) + 1;
-    failure = { count, until: count < RETRIES ? 0 : Date.now() + Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** (count - RETRIES)), again: false };
+    const wait = count < RETRIES ? 0 : Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** (count - RETRIES));
+    failure = { count, until: Date.now() + wait, again: false };
     failures.set(address, failure);
+    if (wait) setTimeout(() => { if (place.isConnected) render(); }, wait + 50);
   }
   retries.set(place, failure);
 }, true);
-document.addEventListener('load', event => { if (failures.size) failures.delete(event.target.currentSrc || event.target.src); }, true);
+for (const type of ['load', 'loadeddata']) document.addEventListener(type, event => { if (failures.size) failures.delete(event.target.currentSrc || event.target.src); }, true);
 window.addEventListener('orbit:resync', () => { for (const failure of failures.values()) { failure.count = 0; failure.until = 0; } });
 /** Lets the next draw build the rows anew whose pictures may be asked for again. */
 function retryPictures() {

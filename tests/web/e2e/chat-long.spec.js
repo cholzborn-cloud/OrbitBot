@@ -74,15 +74,15 @@ test('a picture that keeps failing does not have its row built anew with every m
   const { row, push } = await open(page, 40, message => (message.id === 38 ? { ...message, role: 'bot', attachments: [file] } : message));
   await expect(entry(page, 38).locator('.chat-missing')).toBeVisible();
   const anew = [];
-  for (let id = 41; id <= 45; id++) anew.push(...await rebuilt(page, () => push(row(id))));
-  expect(anew.filter(id => id === 38).length).toBeGreaterThan(0); // asked for again with the next draws …
+  for (let id = 41; id <= 52; id++) anew.push(...await rebuilt(page, () => push(row(id))));
+  const times = anew.filter(id => id === 38).length;
+  expect(times).toBeGreaterThan(0); // asked for again with the next draws …
+  expect(times).toBeLessThan(7); // … and then less and less often, not with all twelve
+  expect(asked).toBeLessThan(9);
   await expect(entry(page, 38).locator('.chat-missing')).toBeVisible();
-  const before = asked;
-  for (let id = 46; id <= 48; id++) expect(await rebuilt(page, () => push(row(id)))).toEqual([id]); // … and then not with every one
-  expect(asked).toBe(before);
   gone = false; // back online, it is there with the next draw
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:resync')));
-  await push(row(49));
+  await push(row(53));
   await expect(entry(page, 38).locator('.chat-missing')).toHaveCount(0);
 });
 
