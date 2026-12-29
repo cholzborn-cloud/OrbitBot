@@ -5,7 +5,7 @@
 
 use crate::db::{Db, DbResult};
 use crate::runner::App;
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, Row};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -545,6 +545,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::runner::test_app;
+    use rusqlite::params;
 
     /// The real case (2026-12-27): another Orbi ordered the pin, the primary one is asked for its
     /// picture and finds and shows it in one turn.
