@@ -274,6 +274,7 @@ test('a pasted plugin key is checked at once and the button says so', async ({ p
   });
   const button = page.locator('.ob-plugins-step .btn.primary');
   await expect(button).toHaveText('Wird geprüft …');
+  await expect(button.locator('.loading-ring')).toBeVisible();
   await expect(button).toBeDisabled();
   release();
   await expect(button).toHaveText('Weiter');

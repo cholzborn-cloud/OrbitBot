@@ -681,8 +681,8 @@ function stepPlugins() {
     input.addEventListener('keydown', event => { if (event.key === 'Enter' && !composing(event)) { event.preventDefault(); go.click(); } });
     go.addEventListener('click', async () => {
       if (!input.value.trim()) { next(); return; }
-      setBusy(go); skip.disabled = true;
-      if (!await block.submit() && alive()) { setBusy(go, false); skip.disabled = false; label(); }
+      go.disabled = skip.disabled = true; go.setAttribute('aria-busy', 'true'); go.innerHTML = loadingText(t('Wird geprüft …', 'Checking …'));
+      if (!await block.submit() && alive()) { go.disabled = skip.disabled = false; go.removeAttribute('aria-busy'); label(); }
     });
     show([headerEl, holder, buttons]);
   }

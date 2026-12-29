@@ -485,7 +485,7 @@ export function mountComposio(container, { inline = true, onSaved, onPaste } = {
     const key = input.value.trim();
     if (!key) { if (allowEmpty) return true; return refuse(t('Füge zuerst den Schlüssel ein.', 'Paste the key first.')); }
     if (busy) return false;
-    busy = true; setBusy(save);
+    busy = true; if (save) { save.disabled = true; save.setAttribute('aria-busy', 'true'); save.innerHTML = loadingText(t('Wird geprüft …', 'Checking …')); }
     showError('');
     try {
       const setup = await api('setup/composio', 'PUT', { key }, true);
@@ -493,7 +493,7 @@ export function mountComposio(container, { inline = true, onSaved, onPaste } = {
       onSaved?.(setup);
       return true;
     } catch (failure) { return refuse(germanError(failure, t('Composio hat diesen Schlüssel abgelehnt. Kopiere ihn unter „API Keys“ noch einmal ganz.', 'Composio rejected this key. Copy it again in full from “API Keys”.'))); }
-    finally { busy = false; setBusy(save, false); }
+    finally { busy = false; if (save?.isConnected) { save.disabled = false; save.removeAttribute('aria-busy'); save.textContent = t('Speichern', 'Save'); } }
   }
   root.addEventListener('submit', event => { event.preventDefault(); submit(); });
   // A pasted key is checked and saved at once: nobody has to find the button, and a wrong copy shows right away.
