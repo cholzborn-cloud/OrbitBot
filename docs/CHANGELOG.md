@@ -40,6 +40,10 @@
 
 - Mac: signing in to Claude Code with your account works again. The code from the browser was typed in but never sent
 - The sign-in window shows that it is working while it gets ready and while it checks the code
+- A click beside the sign-in window or an early Enter no longer ends the sign-in, and the code field has the keyboard when
+  you come back from the browser
+- A slow check of the code is waited for (up to 40 seconds). A refused code is named as such on a server too
+- The page that asks for the key of a new server speaks the language of the browser
 - After private data was read, loading pages and writing files no longer show a card in *Auto*. A command that sends data
   or a file is still checked
 - Switches in the settings flip at once, also while saving takes time

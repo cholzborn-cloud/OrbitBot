@@ -504,11 +504,48 @@ test('sign-in: a sign-in that never gets ready says so; a sent code hides "Warte
   expect(await dialog.locator('.lg-halo').evaluate(e => getComputedStyle(e).animationIterationCount)).toBe('infinite');
   await advance(2000);
   await expect(dialog.locator('.lg-wait')).toBeHidden();
-  await advance(16000); // the code is not confirmed
+  await advance(30000); // the program itself may take this long: the code may still be fine
+  await expect(dialog.locator('.lg-text')).toHaveText('Code wird geprüft …');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await advance(11000); // now it is not confirmed
   await expect(dialog.locator('.lg-text')).toHaveText('Der Code wurde nicht bestätigt.');
   await advance(3000); // the next polls keep that line
   await expect(dialog.locator('.lg-text')).toHaveText('Der Code wurde nicht bestätigt.');
   await dialog.getByRole('button', { name: 'Abbrechen' }).click();
+});
+
+test('sign-in: an Enter too early and a click beside the window do not end it; the keyboard waits in the code field', async ({ page }) => {
+  await openProviders(page);
+  const ended = [], sent = [];
+  let state = { id: 'fake3', status: 'running', url: null, needsCode: false };
+  await page.route('**/api/harnesses/claude/login', route => route.fulfill({ json: { id: 'fake3' } }));
+  await page.route('**/api/logins/fake3/input', route => { sent.push(route.request().postDataJSON().text); return route.fulfill({ json: {} }); });
+  await page.route('**/api/logins/fake3', route => {
+    if (route.request().method() === 'DELETE') ended.push(1);
+    return route.fulfill({ json: route.request().method() === 'DELETE' ? {} : state });
+  });
+  await startClaude(page);
+  const dialog = page.getByRole('dialog', { name: 'Claude Code anmelden' });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Enter'); // nothing is ready yet: the only button that works is "Abbrechen"
+  state = { ...state, url: 'https://example.com/login', needsCode: true };
+  const open = dialog.getByRole('button', { name: 'Im Browser öffnen' });
+  await expect(open).toBeFocused();
+  await page.keyboard.press('Enter');
+  const field = dialog.getByLabel('Code aus dem Browser');
+  await expect(field).toBeFocused();
+  // Back from the browser, the first click often lands beside the window.
+  await page.waitForTimeout(600); // a new dialog ignores such a click for half a second
+  await page.mouse.click(20, 400);
+  await expect(dialog).toBeVisible();
+  await field.fill('a-code');
+  await field.press('Enter');
+  await expect(dialog.locator('.lg-text')).toHaveText('Code wird geprüft …');
+  expect(ended).toHaveLength(0);
+  expect(sent).toEqual(['a-code']);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => ended.length).toBe(1);
 });
 
 // Screenshots for a review go where PROVIDERS_SHOTS says, else next to the test's own output.

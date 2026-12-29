@@ -103,6 +103,9 @@ export function openInstall() {
 
 /** How long the sign-in may take to show its link or code before the dialog says it takes too long. */
 const PREPARE_LIMIT = 20000;
+/** How long a sent code may be checked. Claude Code itself gives up on its service after 30 s and says so
+ *  (measured with 2.1.352): the field must not come back before that, the code may still be fine. */
+const CODE_LIMIT = 40000;
 
 /** Opens the sign-in dialog. Resolves true once the program is signed in. With `onKey` a failed
  *  sign-in also offers the program's own API key. */
@@ -113,7 +116,7 @@ export function openLogin(harness, { onKey } = {}) {
     let session = null, stop, opened = false, tried = false, sent = false, rejected = false, done = false, terminal = false;
     let startedAt = 0, slow = false; // when the server started the sign-in; slow: the 'takes too long' line is shown
     const { layer, close } = modal({
-      title: t(`${name} anmelden`, `Sign in to ${name}`), className: 'lg-dialog lg-signin',
+      title: t(`${name} anmelden`, `Sign in to ${name}`), className: 'lg-dialog lg-signin', outsideCloses: false, // the click that comes back from the browser must not end the sign-in
       body: `<div class="lg-stage" data-stage="preparing"><span class="lg-halo" aria-hidden="true"></span>${logoTile(harness, 34)}<span class="lg-badge" aria-hidden="true">${svg('check', 16)}</span></div>
       <ol class="lg-steps" aria-hidden="true">${[t('Öffnen', 'Open'), t('Anmelden', 'Sign in'), t('Fertig', 'Done')].map((label, index) => `<li${index ? '' : ' aria-current="step"'}><i></i>${label}</li>`).join('')}</ol>
       <div class="lg-waiting">${loadingRing(18)}<div class="lg-column"><p class="lg-text">${t('Anmeldung wird vorbereitet …', 'Getting the sign-in ready …')}</p><p class="lg-wait" hidden aria-hidden="true">${t('Wartet auf dich im Browser …', 'Waiting for you in the browser …')}</p></div></div>
@@ -142,6 +145,18 @@ export function openLogin(harness, { onKey } = {}) {
       else { const win = window.open(url, '_blank'); if (win) win.opener = null; opened = !!win; } // 'noopener' would always return null
     };
     const finish = ok => { if (!done) close(ok); };
+    // The keyboard is always at the next step, once per step: never on "Abbrechen", where an Enter would end the sign-in,
+    // and in the field when the user comes back with the code. Whoever moved on to another button stays there.
+    const card = layer.firstElementChild;
+    card.tabIndex = -1;
+    card.focus({ preventScroll: true });
+    let step = '';
+    const focusStep = next => {
+      const at = document.activeElement, link = $('[data-link]');
+      if (step === next || !next) return;
+      step = next;
+      if (at === card || at === link || !layer.contains(at)) (next === 'code' ? $('.lg-input input') : link).focus({ preventScroll: true });
+    };
     const errorLine = $('.dialog-error:not([data-copy-error])');
     const fail = message => { errorLine.hidden = false; errorLine.textContent = message; };
     /** The picture above the text: which of the three steps this is, and how it went. */
@@ -227,6 +242,17 @@ export function openLogin(harness, { onKey } = {}) {
           ? t('Melde dich im Browserfenster an. OrbitBot wartet hier, bis du fertig bist.', 'Sign in in the browser window. OrbitBot waits here until you are done.')
           : t('Klicke auf „Im Browser öffnen“ und melde dich an. Danach geht es hier von allein weiter.', 'Click “Open in browser” and sign in. After that, it carries on here by itself.');
       }
+      focusStep(sent || !state.url ? '' : opened && state.needsCode ? 'code' : 'link');
+    };
+    // Shows the field again after a code that was not confirmed.
+    const askAgain = message => {
+      sent = false; rejected = true;
+      setStage('waiting');
+      $('.lg-input').hidden = false;
+      $('.lg-waiting .loading-ring').hidden = true; // nothing is being checked any more
+      $('.lg-text').textContent = t('Der Code wurde nicht bestätigt.', 'The code was not confirmed.');
+      fail(message);
+      $('.lg-input input').focus({ preventScroll: true });
     };
     const offerRetry = () => { $('[data-link]').hidden = true; $('[data-own-key]').hidden = !onKey; $('[data-retry]').hidden = false; $('[data-retry]').focus(); };
     const stopWithError = message => {
@@ -255,10 +281,11 @@ export function openLogin(harness, { onKey } = {}) {
     };
     $('.lg-input').addEventListener('submit', async event => {
       event.preventDefault();
+      if (sent) return; // a second Enter would type the code twice
       const input = $('.lg-input input');
       if (!input.value.trim()) { fail(t('Füge zuerst den Code aus dem Browser ein.', 'First paste the code from the browser.')); input.focus(); return; }
       errorLine.hidden = true;
-      const code = input.value.trim(), before = $('.lg-stage').dataset.stage;
+      const code = input.value.trim();
       // At once: the server takes a moment to type the code, and the window must not look stuck.
       setStage('checking');
       sent = true; rejected = false; // the program still asks for the code until it checked it: keep the field hidden
@@ -273,22 +300,11 @@ export function openLogin(harness, { onKey } = {}) {
         clearTimeout(codeTimer);
         codeTimer = setTimeout(() => {
           if (done || !sent) return;
-          sent = false; rejected = true;
-          setStage('waiting');
-          $('.lg-input').hidden = false;
-          $('.lg-waiting .loading-ring').hidden = true; // nothing is being checked any more
-          $('.lg-text').textContent = t('Der Code wurde nicht bestätigt.', 'The code was not confirmed.');
-          fail(t('Das dauert länger als gedacht. Prüfe den Code und füge ihn noch einmal ein, oder brich ab und versuch es noch einmal.', 'This is taking longer than expected. Check the code and paste it again, or cancel and start over.'));
-        }, 15000);
+          askAgain(t('Das dauert länger als gedacht. Prüfe den Code und füge ihn noch einmal ein, oder brich ab und versuch es noch einmal.', 'This is taking longer than expected. Check the code and paste it again, or cancel and start over.'));
+        }, CODE_LIMIT);
       } catch (error) {
         if (done || terminal) return;
-        sent = false;
-        setStage(before);
-        $('.lg-input').hidden = false;
-        $('.lg-waiting .loading-ring').hidden = true;
-        $('.lg-text').textContent = t('Der Code wurde nicht bestätigt.', 'The code was not confirmed.');
-        rejected = true;
-        fail(germanError(error));
+        askAgain(germanError(error));
       }
     });
     api(`harnesses/${encodeURIComponent(harness)}/login`, 'POST', {}, true)
