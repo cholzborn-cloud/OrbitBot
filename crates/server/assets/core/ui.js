@@ -1141,9 +1141,10 @@ export function layoutGlide(change) {
   return true;
 }
 
+const lessMotion = matchMedia('(prefers-reduced-motion: reduce)'); // one list for all calls, see core/orbi.js
 export function reducedMotion() {
   const mode = document.documentElement.dataset.motion;
-  return mode === 'reduce' || (mode !== 'allow' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  return mode === 'reduce' || (mode !== 'allow' && lessMotion.matches);
 }
 
 export function measure(root) {

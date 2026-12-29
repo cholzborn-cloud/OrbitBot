@@ -155,6 +155,16 @@ test('a waiting figure whose window was hidden in the middle of a sway still end
   expect(await redraws(hidden, 500)).toBe(0);
 }, 20000);
 
+// WebKit keeps every list matchMedia() returns and evaluates them all before each paint: 1800 new ones a second at rest.
+test('the frame loop asks the system for no new media query', async () => {
+  for (let i = 0; i < 5; i++) mount(add(''));
+  setState(document.body.lastElementChild._orbi, 'working');
+  await wait(200);
+  const ask = vi.spyOn(window, 'matchMedia');
+  await wait(500);
+  expect(ask).not.toHaveBeenCalled();
+});
+
 test('a hidden window draws nothing, not even a working figure', async () => {
   const element = add('');
   setState(mount(element), 'working');

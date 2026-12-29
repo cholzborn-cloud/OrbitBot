@@ -378,7 +378,8 @@ let installing = false;
 const TARGET_HINT = t('Die Adresse deines Servers, zum Beispiel name@123.45.67.89.', 'Your server’s address, for example name@123.45.67.89.');
 const validPort = number => Number.isInteger(number) && number >= 1 && number <= 65535;
 
-const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const lessMotion = matchMedia('(prefers-reduced-motion: reduce)'); // asked once, WebKit keeps every list
+const reduced = () => lessMotion.matches;
 
 // [name, Willkommen x/y/size (Figma 06.02), later pages x/y/size]: top-left corners. The later
 // places are the server UI's PAGES (centres in onboarding.js) minus half the size.

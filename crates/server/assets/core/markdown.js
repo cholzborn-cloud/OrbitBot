@@ -350,7 +350,8 @@ export function bindMarkdown(root, { onCopy } = {}) {
   return () => { root.removeEventListener('click', handler); root.removeEventListener('keydown', handler); };
 }
 
-const reduced = () => { const mode = document.documentElement.dataset.motion; return mode === 'reduce' || (mode !== 'allow' && matchMedia('(prefers-reduced-motion: reduce)').matches); };
+const lessMotion = matchMedia('(prefers-reduced-motion: reduce)'); // one list for all calls, see core/orbi.js
+const reduced = () => { const mode = document.documentElement.dataset.motion; return mode === 'reduce' || (mode !== 'allow' && lessMotion.matches); };
 
 /**
  * A live answer. Options: text, streaming (repair + caret), caret ('block' | false), animated

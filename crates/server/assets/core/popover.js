@@ -54,8 +54,9 @@ export function pressStates(element) {
   return () => { for (const [type, fn] of Object.entries(handlers)) element.removeEventListener(type, fn); };
 }
 
+const lessMotion = matchMedia('(prefers-reduced-motion: reduce)'); // one list for all calls, see core/orbi.js
 const reduced = () => document.documentElement.dataset.motion === 'reduce'
-  || (document.documentElement.dataset.motion !== 'allow' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  || (document.documentElement.dataset.motion !== 'allow' && lessMotion.matches);
 
 // A right-click menu (one opened at a point) closes with a second right-click wherever it lands, on the same spot, on
 // another row or on itself, and nothing new opens. The press already closed it (the outside-press handler below), so

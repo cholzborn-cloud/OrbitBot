@@ -38,8 +38,11 @@ const eyeOf = body => document.documentElement.dataset.theme === 'light' && O.lu
 // slanted by the curve of the body. Fitted to the Figma eye boxes (Strobi 06.01/06.14, 13 more forms).
 const REST_PITCH = 22, REST_YAW = -22, EYE_W = 1, EYE_H = 1.02, EYE_GAP = .96;
 const colorOf = figure => figure.color || O.BASE_COLORS[figure.shape][document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'];
+// Asked once: this runs for every figure in every frame, and WebKit keeps each new matchMedia() list and evaluates all of
+// them again before every paint. A page open for a day kept a processor core busy with nothing else.
+const lessMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const reduced = () => document.documentElement.dataset.motion === 'reduce'
-  || (document.documentElement.dataset.motion !== 'allow' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  || (document.documentElement.dataset.motion !== 'allow' && lessMotion.matches);
 
 
 // ---- Working / waiting / done animations -------------------------------------------------------
