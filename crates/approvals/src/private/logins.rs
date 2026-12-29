@@ -250,9 +250,15 @@ fn ends(parts: &[&str], rule: &str) -> bool {
             .all(|(part, name)| is(part, name, fixed))
 }
 
+/// `.*?` is how a regular expression says "up to the next": no file, unless it stands in the home
+/// folder. `.*` and `.s*` stay patterns for hidden files.
+fn lazy_match(path: &str) -> bool {
+    path.ends_with("/.*?") && !path.starts_with('~')
+}
+
 /// What the file at `path` (from `resolve`) holds.
 fn file(path: &str) -> Option<Found> {
-    if !path.contains(['.', '_', '*', '?', '[']) {
+    if lazy_match(path) || !path.contains(['.', '_', '*', '?', '[']) {
         return None;
     }
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
@@ -342,6 +348,9 @@ fn key_file(name: &str, folder: &[&str]) -> Option<Sure> {
 
 /// What the folder at `path` holds; `copied`: every file in it goes along.
 fn folder(path: &str, copied: bool) -> Option<Found> {
+    if lazy_match(path) {
+        return None;
+    }
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     if parts.last().is_some_and(|part| is(part, ".ssh", 0)) {
         return Some((SSH, Sure::Yes));

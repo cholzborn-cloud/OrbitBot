@@ -53,6 +53,7 @@
 
 ### Fixed
 
+- A script that only cleans up the text of a web page no longer asks whether it may send login details
 - An Orbi that gets a job from another one again says in its own chat what it was asked
 - In a group nobody sums up what another Orbi summed up already, and "what do we all watch on Friday" no longer makes
   every Orbi answer
