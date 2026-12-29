@@ -50,7 +50,7 @@ impl Adapter for Cursor {
         SESSIONS
     }
 
-    fn prepare(&self, input: &RunInput, pc: &Computer, bot_id: &str) -> Result<(), String> {
+    fn prepare(&mut self, input: &RunInput, pc: &Computer, bot_id: &str) -> Result<(), String> {
         let path = format!(
             "{}/.cursor/hooks.json",
             pc.run_workspace(bot_id).trim_end_matches('/')

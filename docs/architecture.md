@@ -476,7 +476,9 @@ hooks from `--plugin-dir` plugins), Antigravity an `orbitbot-approval` `PreToolU
 what else was there stays beside them as `.bak`. These adapters fail closed: Claude Code and Codex would run a
 tool whose hook ends with anything but exit code 2, so theirs is `botctl check-tool || exit 2`. A hook that
 runs into its own timeout stops nothing in Claude Code. Codex runs without terminals
-(`features.unified_exec_tty=false`), because what is typed into a running shell reaches no hook.
+(`features.unified_exec_tty=false`), because what is typed into a running shell reaches no hook. Before a run
+its own `features list` says whether it knows that switch (kept per program file); one that does not would not
+start with it, so it runs without and the chat gets the same warning as for `WARNS_ONLY`.
 
 An Orbi can write in its workspace and its home, so three things keep the hook on
 (`adapters/guard.rs`). Before a run, `clean` takes `hooks`, `disableAllHooks` and settings that run a

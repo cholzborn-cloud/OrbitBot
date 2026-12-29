@@ -82,7 +82,7 @@ pub struct RunningTotals {
 pub trait Adapter: Send {
     fn bin(&self) -> &'static str;
     /// Writes adapter-local configuration on the computer before the harness starts.
-    fn prepare(&self, _input: &RunInput, _pc: &Computer, _bot_id: &str) -> Result<(), String> {
+    fn prepare(&mut self, _input: &RunInput, _pc: &Computer, _bot_id: &str) -> Result<(), String> {
         Ok(())
     }
     /// Command-line arguments. May emit events up front (e.g. a session id it chose).
@@ -201,7 +201,7 @@ pub type AbortReason = Option<&'static str>;
 
 /// Runs the harness on the computer, calling `emit` for every event, until it exits or `abort` fires.
 pub async fn run(
-    adapter: Box<dyn Adapter>,
+    mut adapter: Box<dyn Adapter>,
     input: RunInput,
     pc: &Computer,
     bot_id: &str,
