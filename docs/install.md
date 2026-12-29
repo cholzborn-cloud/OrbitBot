@@ -156,8 +156,8 @@ and a second AI check looks at others, such as opening a file or changing what s
 
 #### Dictation
 
-Under **Settings → Mac and dictation** you choose where speech becomes text: **On the server** (install it there once) or
-**On this Mac** (macOS asks for the permission; the language must be available for on-device recognition). Then tap the
+Under **Settings → Mac and dictation** you choose where speech becomes text: **On the server** (the setup installs it there; if that
+failed, install it here) or **On this Mac** (macOS asks for the permission; the language must be available for on-device recognition). Then tap the
 microphone in the chat.
 
 #### Build the app yourself
