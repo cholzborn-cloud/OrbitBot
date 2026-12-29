@@ -190,7 +190,8 @@ pub fn asks_everyone(text: &str) -> bool {
 
 /// `@name` as a whole word, ignoring upper and lower case. Like the app (`core/mentions.js`), a
 /// letter, digit, `_` or `-` right after the name makes it a longer word (`@Brain-Team`), and a
-/// letter, digit, `_`, `-` or `@` right before the `@` means it is no mention.
+/// letter, digit, `_`, `-` or `@` right before the `@` means it is no mention. A dot that goes on
+/// (`@schule.example`) makes it an address.
 #[cfg(test)]
 pub fn mentioned(text: &str, name: &str) -> bool {
     mentioned_among(text, name, &[])
@@ -208,7 +209,12 @@ pub fn mentioned_among(text: &str, name: &str, others: &[&str]) -> bool {
                 .chars()
                 .last()
                 .is_some_and(|c| word(c) || c == '@')
-            && !lower[at + tag.len()..].chars().next().is_some_and(word)
+            && !{
+                let mut rest = lower[at + tag.len()..].chars();
+                rest.next().is_some_and(|c| {
+                    word(c) || (c == '.' && rest.next().is_some_and(char::is_alphanumeric))
+                })
+            }
     };
     let longer: Vec<String> = others
         .iter()
@@ -1467,6 +1473,7 @@ mod tests {
         assert!(!mentioned("Anna ohne at", "Anna"));
         assert!(!mentioned("mail an anna@bob.example.com", "bob"));
         assert!(!mentioned("mail an bob@anna.example.com", "anna"));
+        assert!(!mentioned("Mails von @anna.example", "Anna"));
         // Like the app: `-` and `_` extend the name on either side.
         assert!(!mentioned("Frag @Brain-Team", "Brain"));
         assert!(!mentioned("Frag @Brain_x", "Brain"));
