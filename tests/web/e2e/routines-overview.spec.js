@@ -195,3 +195,41 @@ test('the day chip stands before the quiet lines of its day, once per day, also 
     await expect.poll(rows, { timeout: 1500 }).toEqual([expect.not.stringMatching(/^(Heute|Gestern)/), 'Vorgestern', 'Gestern', 'Gestern früh', 'Gestern Abend', 'Heute', 'Heute früh']);
   }).toPass({ timeout: 15_000 });
 });
+
+for (const [language, words] of Object.entries({
+  de: { all: 'Alle Routinen', run: 'Jetzt ausführen', told: 'Die Orbis dieser Gruppe sind pausiert', history: 'Verlauf: Runde', skipped: 'Übersprungen', why: 'Alle Orbis der Gruppe waren pausiert.' },
+  en: { all: 'All routines', run: 'Run now', told: 'the Orbis of this group are paused', history: 'History: Runde', skipped: 'Skipped', why: 'All Orbis of the group were paused.' },
+})) {
+  test(`a group routine whose Orbis are all paused says so (${language})`, async ({ page, request }) => {
+    const [first] = await (await request.get('/api/bots')).json();
+    const other = await (await request.post('/api/bots', { data: { name: `Pause ${language}`, harness: 'claude' } })).json();
+    const group = await (await request.post('/api/groups', { data: { name: 'Pausengruppe', members: [first.id, other.id] } })).json();
+    const pause = paused => Promise.all([first, other].map(bot => request.post(`/api/bots/${bot.id}/pause`, { data: { paused } })));
+    try {
+      await request.put('/api/settings', { data: { language } });
+      await pause(true);
+      const routine = await (await request.post(`/api/bots/${other.id}/routines`, { data: { name: 'Runde', instruction: 'Los', cron: '15 9 * * 1-5', groupId: group.id } })).json();
+      await page.reload();
+      await expect(page.locator('#connection')).toHaveText(/Live/);
+      await page.keyboard.press('ControlOrMeta+k');
+      await page.locator('#globalSearchInput').fill(words.all);
+      await page.locator('.search-hit', { hasText: words.all }).click();
+      const row = page.getByRole('dialog', { name: words.all }).locator(`[data-routine="${routine.id}"]`);
+      await row.locator('.rt-row-text').click();
+      await row.getByRole('button', { name: words.run }).click();
+      await expect(page.getByText(words.told)).toBeVisible();
+      await shot(page, `routine-pausiert-meldung-${language}`);
+      await row.locator('[data-history]').click();
+      const history = page.getByRole('dialog', { name: words.history });
+      await expect(history.locator('.rt-run-row')).toHaveCount(1);
+      await expect(history).toContainText(words.skipped);
+      await expect(history).toContainText(words.why);
+      await shot(page, `routine-pausiert-verlauf-${language}`);
+    } finally {
+      await request.put('/api/settings', { data: { language: 'de' } });
+      await pause(false);
+      await request.delete(`/api/groups/${group.id}`);
+      await request.delete(`/api/bots/${other.id}`);
+    }
+  });
+}
