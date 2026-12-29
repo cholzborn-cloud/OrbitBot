@@ -2798,10 +2798,13 @@ async fn orbi_find(
         return Err(ApiError::bad("query_invalid", "Wonach soll ich suchen?"));
     }
     let asked = runner::RelayAsk::with(&q, json!("find"));
-    app.other_chats_gate(&me, "find", asked).await?;
+    let along = app.reads_along(&me, "find", &asked);
+    if along.is_none() {
+        app.other_chats_gate(&me, "find", asked).await?;
+    }
     let limit = f.limit.unwrap_or(8).clamp(1, 30);
     blocking(move || {
-        app.find_for(Some(&me), &q, limit)
+        app.find_for(Some(&me), along.as_deref(), &q, limit)
             .map(|hits| json!({ "hits": hits }))
             .map_err(|e| e.to_string())
     })
@@ -2821,7 +2824,9 @@ async fn orbi_find_copy(
         .attachment(&id)
         .map_or_else(|| id.clone(), |a| a.name);
     let asked = runner::RelayAsk::with(&name, json!(id));
-    app.other_chats_gate(&me, "find_copy", asked).await?;
+    if app.reads_along(&me, "find_copy", &asked).is_none() {
+        app.other_chats_gate(&me, "find_copy", asked).await?;
+    }
     blocking(move || app.share_attachment(&me, &id).map(|file| json!(file))).await
 }
 
@@ -2846,7 +2851,9 @@ async fn orbi_history(
             .ok_or_else(|| not_found("Orbi"))?;
         if other.id != me {
             let asked = runner::RelayAsk::with(&other.name, json!(other.id));
-            app.other_chats_gate(&me, "orbi_history", asked).await?;
+            if app.reads_along(&me, "orbi_history", &asked).is_none() {
+                app.other_chats_gate(&me, "orbi_history", asked).await?;
+            }
             // Another chat leaves without vault values, like a find.
             return Ok(Json(
                 app.vault
@@ -2878,7 +2885,10 @@ async fn orbi_history(
         // Two chats may have one name.
         let asked = runner::RelayAsk::with(&target, json!(group));
         if group.is_none() {
-            app.relay_gate_for(&me, "history", asked).await?;
+            // The asking Orbi reads this chat with `--orbi`.
+            if app.reads_along(&me, "history", &asked).is_none() {
+                app.relay_gate_for(&me, "history", asked).await?;
+            }
         } else {
             app.other_chats_gate(&me, "history", asked).await?;
         }

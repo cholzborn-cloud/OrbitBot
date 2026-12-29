@@ -144,7 +144,7 @@ impl Db {
         &self,
         own: Option<&Connection>,
         sql: &str,
-        arg: impl rusqlite::ToSql,
+        arg: impl rusqlite::Params,
         map: impl Fn(&Row) -> rusqlite::Result<T>,
     ) -> DbResult<Vec<T>> {
         let locked;
@@ -157,7 +157,7 @@ impl Db {
         };
         let mut statement = c.prepare(sql)?;
         let rows = statement
-            .query_map(params![arg], |r| map(r))?
+            .query_map(arg, |r| map(r))?
             .filter_map(Result::ok)
             .collect();
         Ok(rows)
@@ -209,12 +209,19 @@ impl App {
     /// `botctl find`: what any Orbi did that matches `q`, the best hit first.
     #[cfg(test)]
     pub fn find_everything(&self, q: &str, limit: usize) -> DbResult<Vec<Value>> {
-        self.find_for(None, q, limit)
+        self.find_for(None, None, q, limit)
     }
 
     /// `find_everything` for the Orbi `asking`: the question of its running turn (and what came
-    /// after it) is no find.
-    pub fn find_for(&self, asking: Option<&str>, q: &str, limit: usize) -> DbResult<Vec<Value>> {
+    /// after it) is no find. `along`: the Orbi it reads for without a card (`reads_along`); what that
+    /// one is no part of stays out.
+    pub fn find_for(
+        &self,
+        asking: Option<&str>,
+        along: Option<&str>,
+        q: &str,
+        limit: usize,
+    ) -> DbResult<Vec<Value>> {
         let words = words(q);
         if words.is_empty() {
             return Ok(Vec::new());
@@ -242,7 +249,7 @@ impl App {
             own,
             "SELECT bot_id, shop_name, items, total_cents, currency, status, created_at, message_id
              FROM orders ORDER BY created_at DESC LIMIT ?",
-            SCAN,
+            [SCAN],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -283,11 +290,12 @@ impl App {
             });
         }
         // Messages and result cards of every direct chat.
-        for (id, bot, text, card, files, at) in self.db.find_rows(
+        for (id, bot, text, card, files, at, answers) in self.db.find_rows(
             own,
-            "SELECT id, bot_id, text, card, attachments, created_at FROM messages
+            "SELECT id, bot_id, text, card, attachments, created_at,
+                    CASE role WHEN 'reply' THEN COALESCE(from_bot, '') END FROM messages
              WHERE role IN ('user', 'bot', 'reply') ORDER BY id DESC LIMIT ?",
-            SCAN,
+            [SCAN],
             |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -296,10 +304,18 @@ impl App {
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, i64>(5)?,
+                    r.get::<_, Option<String>>(6)?,
                 ))
             },
         )? {
             if turn.is_some_and(|(me, first, _)| bot == me && id >= first) {
+                continue;
+            }
+            // What two other Orbis wrote each other.
+            if let (Some(reader), Some(from)) = (along, &answers)
+                && bot != reader
+                && from != reader
+            {
                 continue;
             }
             let (mut parts, mut pics, mut links) = (Vec::new(), Vec::new(), Vec::new());
@@ -326,12 +342,13 @@ impl App {
                 message: Some(id),
             });
         }
+        let open = along.map_or_else(Vec::new, |reader| self.groups_of(reader));
         // Group messages.
         for (id, group, sender, text, files, at) in self.db.find_rows(
             own,
             "SELECT id, group_id, sender, text, attachments, created_at FROM group_messages
              ORDER BY id DESC LIMIT ?",
-            SCAN,
+            [SCAN],
             |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -344,6 +361,9 @@ impl App {
             },
         )? {
             if turn.is_some_and(|(_, _, asked)| asked.is_some_and(|first| id >= first)) {
+                continue;
+            }
+            if along.is_some() && !open.contains(&group) {
                 continue;
             }
             let (images, names) = image_ids(&files);
@@ -368,7 +388,7 @@ impl App {
         for (bot, text, at) in self.db.find_rows(
             own,
             "SELECT bot_id, text, at FROM worklog ORDER BY id DESC LIMIT ?",
-            SCAN,
+            [SCAN],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -426,6 +446,35 @@ impl App {
             .collect())
     }
 
+    fn groups_of(&self, bot: &str) -> Vec<String> {
+        let groups = self.db.groups().into_iter();
+        groups
+            .filter(|g| g.members.iter().any(|m| m == bot))
+            .map(|g| g.id)
+            .collect()
+    }
+
+    /// Whether the file `id` was shown where `reader` may look: in a direct chat, but not in an answer
+    /// between two other Orbis, or in a group it belongs to.
+    pub(crate) fn sees_file(&self, reader: &str, id: &str) -> bool {
+        let groups = self.groups_of(reader);
+        let rows = self.db.find_rows(
+            None,
+            "SELECT NULL, role = 'reply' AND bot_id != ?2 AND COALESCE(from_bot, '') != ?2 FROM messages
+               WHERE role IN ('user', 'bot', 'reply')
+                 AND (instr(attachments, '\"' || ?1 || '\"') OR instr(COALESCE(card, ''), 'attachment:' || ?1 || '\"'))
+             UNION ALL SELECT group_id, 0 FROM group_messages
+               WHERE instr(attachments, '\"' || ?1 || '\"')",
+            [id, reader],
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, bool>(1)?)),
+        );
+        rows.is_ok_and(|rows| {
+            rows.iter().any(|(group, others)| {
+                !others && group.as_ref().is_none_or(|group| groups.contains(group))
+            })
+        })
+    }
+
     /// The items of a new order with the picture each has in the cart (row `cartId`, else the same name).
     pub(crate) fn with_cart_pictures(&self, bot: &str, items: &Value) -> Value {
         let cart = self.db.cart_items(bot);
@@ -453,7 +502,7 @@ impl App {
         let cards = self.db.find_rows(
             own,
             "SELECT card FROM messages WHERE bot_id = ? AND card IS NOT NULL ORDER BY id DESC LIMIT 300",
-            bot,
+            [bot],
             |r| r.get::<_, String>(0),
         )?;
         Ok(cards
@@ -560,6 +609,68 @@ mod tests {
         assert!(app.share_attachment(&main.id, "nothing").is_err());
     }
 
+    /// Read for another Orbi without a card: what that one is no part of stays out.
+    #[tokio::test]
+    async fn a_find_for_another_orbi_shows_only_what_that_one_may_see() {
+        let app = test_app();
+        let [ava, bea, cleo] = ["Ava", "Bea", "Cleo"].map(|name| {
+            app.db
+                .create_bot(name, None, "claude", None, None, false)
+                .id
+        });
+        let c = |sql: &str, args: &[&str]| {
+            app.db
+                .conn()
+                .execute(sql, rusqlite::params_from_iter(args))
+                .unwrap();
+        };
+        let said = |bot: &str, role: &str, from: &str, word: &str| {
+            c(
+                "INSERT INTO messages (bot_id, role, from_bot, text, attachments, status, created_at)
+                 VALUES (?1, ?2, NULLIF(?3, ''), 'Anstecker ' || ?4,
+                         '[{\"id\":\"' || ?4 || '\",\"name\":\"a.png\",\"mediaType\":\"image/png\"}]', 'done', 1)",
+                &[bot, role, from, word],
+            );
+        };
+        said(&cleo, "bot", "", "einzelchat");
+        said(&bea, "reply", &cleo, "fremdes-paar");
+        said(&ava, "reply", &cleo, "eigenes-paar");
+        for (members, word) in [
+            (vec![bea.clone(), cleo.clone()], "fremde-gruppe"),
+            (vec![ava.clone(), cleo.clone()], "eigene-gruppe"),
+        ] {
+            let group = app.db.save_group(None, Some(word), Some(&members)).unwrap();
+            let file = serde_json::from_value(json!({"id": word, "botId": cleo, "name": "a.png",
+                "mediaType": "image/png", "size": 1, "createdAt": 1}))
+            .unwrap();
+            app.db
+                .add_group_message_with(
+                    &group,
+                    Some(&cleo),
+                    &format!("Anstecker {word}"),
+                    None,
+                    &[file],
+                )
+                .unwrap();
+        }
+        let hits = |along: Option<&str>| {
+            serde_json::to_string(&app.find_for(Some(&bea), along, "Anstecker", 30).unwrap())
+                .unwrap()
+        };
+        for (word, seen) in [
+            ("einzelchat", true),
+            ("eigenes-paar", true),
+            ("eigene-gruppe", true),
+            ("fremdes-paar", false),
+            ("fremde-gruppe", false),
+        ] {
+            assert!(hits(None).contains(word), "{word}");
+            assert_eq!(hits(Some(&ava)).contains(word), seen, "{word}");
+            assert_eq!(app.sees_file(&ava, word), seen, "{word}");
+        }
+        assert!(!app.sees_file(&ava, "nirgends"));
+    }
+
     #[tokio::test]
     async fn an_order_keeps_the_picture_of_its_cart_row() {
         let app = test_app();
@@ -637,7 +748,7 @@ mod tests {
         }
         let now = say("user", ask);
         app.test_set_run(&main.id, "user", now);
-        let hits = app.find_for(Some(&main.id), ask, 8).unwrap();
+        let hits = app.find_for(Some(&main.id), None, ask, 8).unwrap();
         assert_eq!(hits[0]["kind"], "Bestellung", "{hits:?}");
         assert!(hits.iter().all(|h| h["message"] != now), "{hits:?}");
     }

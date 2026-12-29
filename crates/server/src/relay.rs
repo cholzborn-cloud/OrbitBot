@@ -4,6 +4,7 @@
 //! A child module of `runner`, so it shares its private state.
 
 use super::App;
+use crate::approval_review::ApprovalMode;
 use crate::approvals::{Risk, RiskReason};
 use crate::db::{Approval, Report};
 use crate::error::ApiError;
@@ -173,6 +174,68 @@ impl App {
         }
     }
 
+    /// The Orbi for whom this one may read chats without a card: the user asked that one directly, and
+    /// it could read them itself just as well (ADR 33). Only in "Auto", only for a search, a found file
+    /// or a direct chat, and only as far as that Orbi sees (`find_for`, `sees_file`). A job handed on
+    /// again, a run from outside, an "Ask first" of one of the two and a no in this job keep the card.
+    pub(crate) fn reads_along(
+        &self,
+        bot_id: &str,
+        action: &str,
+        asked: &RelayAsk<'_>,
+    ) -> Option<String> {
+        let relay = self.relayed_turn(bot_id)?;
+        let job = self
+            .db
+            .delegation(self.with_run(bot_id, |run| run.serving)?)?;
+        let mode = |id: &str| self.db.bot(id).map(|bot| bot.approval_mode);
+        let direct = job.parent_id.is_none() && self.users_words(job.id).is_some();
+        if !direct
+            || self.nudging(bot_id)
+            || self.outside_run(bot_id)
+            || self.db.outside_turn(job.turn_id)
+            || mode(bot_id) != Some(ApprovalMode::Auto)
+            || mode(&job.from_bot).is_none_or(|mode| mode == ApprovalMode::Ask)
+        {
+            return None;
+        }
+        if action == "find_copy" && !self.sees_file(&job.from_bot, asked.whole.as_str()?) {
+            return None;
+        }
+        let kind = self.relay_kind(&relay.scope, action, asked).ok()?;
+        let denied = |status: Option<String>| status.as_deref() == Some("denied");
+        if denied(self.db.last_approval_status(bot_id, &kind))
+            || action == "find" && denied(self.db.last_chat_search_status(bot_id, &relay.scope))
+        {
+            return None;
+        }
+        let risk = Risk::Ask {
+            reason: RiskReason::System,
+            kind,
+            text: self.relay_question(&relay.asker, action, &self.on_card(asked.target), ""),
+            detail: None,
+        };
+        if self.must_ask(bot_id, &risk) || self.must_ask(&job.from_bot, &risk) {
+            return None;
+        }
+        self.log_allowance(&self.db.bot(bot_id)?, RiskReason::System, &risk);
+        Some(job.from_bot)
+    }
+
+    /// `relay:scope:action:digest`. Keyed: the kind is stored, and a call may hold login details.
+    fn relay_kind(
+        &self,
+        scope: &str,
+        action: &str,
+        asked: &RelayAsk<'_>,
+    ) -> Result<String, ApiError> {
+        let digest = self
+            .db
+            .action_digest(&json!([asked.target, asked.place, asked.whole]))
+            .map_err(crate::internal)?;
+        Ok(format!("relay:{scope}:{action}:{digest}"))
+    }
+
     /// Like `relay_gate` for a turn already known to be relayed. One card per delegation, action
     /// and whole call (the key is a keyed digest of all of it, never of a cut-off start); an allowed
     /// card is used up by the first call that passes. Looking at or using the Mac screen
@@ -185,17 +248,13 @@ impl App {
         action: &str,
         asked: RelayAsk<'_>,
     ) -> Result<(), ApiError> {
-        // Keyed: the kind is stored, and a call may hold login details.
-        let digest = self
-            .db
-            .action_digest(&json!([asked.target, asked.place, asked.whole]))
-            .map_err(crate::internal)?;
-        let key = |action: &str| format!("relay:{}:{action}:{digest}", relay.scope);
-        let kind = key(action);
+        let kind = self.relay_kind(&relay.scope, action, &asked)?;
         let granted = match action {
             "mac_view" => {
                 self.db.has_relay_grant(bot_id, &kind)
-                    || self.db.has_relay_grant(bot_id, &key("mac_operate"))
+                    || self
+                        .relay_kind(&relay.scope, "mac_operate", &asked)
+                        .is_ok_and(|kind| self.db.has_relay_grant(bot_id, &kind))
             }
             "mac_operate" | "brain_read" => self.db.has_relay_grant(bot_id, &kind),
             _ => self.db.use_relay_grant(bot_id, &kind),
@@ -588,6 +647,87 @@ mod tests {
         let prompt = reviewer.prompts.lock().unwrap().join("");
         assert!(prompt.contains("Mias Chat ist voll mit Müll"), "{prompt}");
         assert!(app.db.pending_approvals(Some(&worker.id)).is_empty());
+    }
+
+    fn told(app: &App, from: &str, to: &str, turn: i64, parent: Option<i64>, key: &str) -> i64 {
+        app.db
+            .create_delegation(&crate::db::NewDelegation {
+                from_bot: from,
+                to_bot: to,
+                turn_id: turn,
+                brief: "Sieh nach",
+                idempotency_key: key,
+                origin: None,
+                parent_id: parent,
+                root_id: parent,
+                depth: 1,
+                deadline: None,
+                say: None,
+                join: false,
+            })
+            .unwrap()
+            .0
+            .id
+    }
+
+    /// Live tests N20, T11 and A086: eight cards for what the asking Orbi may read itself. What it may
+    /// not, and every other way to such a job, keeps the card.
+    #[tokio::test]
+    async fn chats_are_read_along_only_as_the_asking_orbi_reads_them() {
+        let app = test_app();
+        let [cleo, ava, bea] = ["Cleo", "Ava", "Bea"].map(|name| {
+            let id = app
+                .db
+                .create_bot(name, None, "claude", None, None, false)
+                .id;
+            set_mode(&app, &id, ApprovalMode::Auto);
+            id
+        });
+        let add = |bot: &str, role: &str, text: &str| {
+            app.db
+                .add_message(bot, role, text, None, false, Some("done"))
+                .unwrap()
+                .id
+        };
+        let wish = add(&ava, "user", "Was ist am wichtigsten?");
+        let job = told(&app, &ava, &bea, wish, None, "a");
+        app.pretend_serving(&bea, job);
+        let find = RelayAsk::with("OrbitBot", json!("find"));
+        let chat = RelayAsk::with("Cleo", json!(cleo));
+        let own = RelayAsk::with("direct", Value::Null);
+        let all = || {
+            [("find", &find), ("orbi_history", &chat), ("history", &own)]
+                .map(|(action, asked)| app.reads_along(&bea, action, asked).is_some())
+        };
+        assert_eq!(all(), [true; 3]);
+        // The asking Orbi or the asked one has to ask itself.
+        for id in [&ava, &bea] {
+            set_mode(&app, id, ApprovalMode::Ask);
+            assert_eq!(all(), [false; 3]);
+            set_mode(&app, id, ApprovalMode::Auto);
+        }
+        // A no counts for the whole job, whatever the words are.
+        let kind = format!("relay:d{job}:find:ab");
+        let card = app
+            .db
+            .add_approval(&bea, "system", &kind, "Suche", None, "background", None)
+            .unwrap();
+        app.db.decide_approval(card.id, "denied").unwrap();
+        assert_eq!(all(), [false, true, true]);
+        // From the user over Cleo and Ava to Bea: Ava asks for itself, too.
+        let first = add(&cleo, "user", "Frag herum");
+        let first = told(&app, &cleo, &ava, first, None, "b");
+        let turn = add(&ava, "peer", "Frag Bea");
+        app.pretend_serving(&bea, told(&app, &ava, &bea, turn, Some(first), "c"));
+        assert_eq!(all(), [false; 3]);
+        // Work nobody ordered in the chat, and a turn from outside.
+        let turn = add(&ava, "routine", "Jeden Morgen");
+        app.pretend_serving(&bea, told(&app, &ava, &bea, turn, None, "d"));
+        assert_eq!(all(), [false; 3]);
+        let turn = add(&ava, "user", "Und jetzt?");
+        app.db.mark_outside(turn).unwrap();
+        app.pretend_serving(&bea, told(&app, &ava, &bea, turn, None, "e"));
+        assert_eq!(all(), [false; 3]);
     }
 
     /// Live test N20: after a no the asked Orbi searched on with other words, five cards in a row.

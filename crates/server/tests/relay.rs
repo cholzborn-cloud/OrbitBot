@@ -362,6 +362,43 @@ fn is_blocked(line: &str) -> bool {
     line.starts_with("1|") && line.contains("Status: blockiert")
 }
 
+/// In "Auto" the worker reads what the asking Orbi reads without a card. A group that one is not in,
+/// and what the worker and a third Orbi wrote each other, keep the card.
+#[test]
+fn in_auto_only_what_the_asking_orbi_may_read_goes_without_a_card() {
+    let s = setup("along");
+    s.server.write_control("review.answer", "ask");
+    let cleo = id(&s.server.create_bot("Cleo"));
+    for bot in [&s.ava, &s.bea] {
+        let auto = s
+            .server
+            .patch(&format!("/api/bots/{bot}"), json!({"approvalMode": "auto"}));
+        assert_eq!(auto.status, 200, "{}", auto.body);
+    }
+    let group = s.server.post(
+        "/api/groups",
+        json!({"name": "Fremd", "members": [s.bea, cleo]}),
+    );
+    assert_eq!(group.status, 201, "{group:?}");
+    script(
+        &s,
+        "along",
+        &format!(
+            "r botctl find Anstecker\nr botctl history --chat direct\nr botctl history --orbi Cleo\nr botctl history --chat Fremd\nr botctl app GET /pairs/{}/{cleo}",
+            s.bea
+        ),
+    );
+    start(&s, "along");
+    let lines = lines_of(&s, "along", 5);
+    for line in &lines[..3] {
+        assert!(line.starts_with("0|"), "{lines:#?}");
+    }
+    for line in &lines[3..] {
+        assert!(is_blocked(line), "{lines:#?}");
+    }
+    assert_eq!(relay_cards(&s.server, &s.bea).len(), 2);
+}
+
 #[test]
 fn an_allowed_card_opens_nothing_else_and_starts_no_new_turn() {
     let s = setup("opens-nothing");
@@ -370,6 +407,12 @@ fn an_allowed_card_opens_nothing_else_and_starts_no_new_turn() {
         json!({"name": "Fremd", "members": [s.ava, s.bea]}),
     );
     assert_eq!(group.status, 201, "{group:?}");
+    // In "Auto" the own chat needs no card here (`reads_along`).
+    let asks = s.server.patch(
+        &format!("/api/bots/{}", s.bea),
+        json!({"approvalMode": "ask"}),
+    );
+    assert_eq!(asks.status, 200, "{}", asks.body);
     script(
         &s,
         "mix",

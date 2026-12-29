@@ -537,14 +537,17 @@ fn inside(path: &Path, own: &Path) -> bool {
         Ok(own) => real
             .ancestors()
             .any(|folder| id(folder).is_ok_and(|id| id == own)),
-        // The folder is gone for now: nothing may take its place.
+        // The folder is gone for now, maybe with folders around it (caches were cleaned): nothing may
+        // take its place.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let same = match (rest.iter().next(), own.file_name()) {
-                (Some(next), Some(name)) => next.eq_ignore_ascii_case(name),
-                _ => false,
+            let Some((base, gone)) = place(own) else {
+                return true;
             };
-            let parent = own.parent().and_then(|parent| id(parent).ok());
-            same && (parent.is_none() || id(&real).ok() == parent)
+            let mut next = rest.iter();
+            id(&real).ok() == id(&base).ok()
+                && gone
+                    .iter()
+                    .all(|name| next.next().is_some_and(|n| n.eq_ignore_ascii_case(name)))
         }
         Err(_) => true,
     }

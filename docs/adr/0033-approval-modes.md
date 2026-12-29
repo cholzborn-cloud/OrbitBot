@@ -43,6 +43,10 @@ everything "except buying and so on", computer use and permanent deletion includ
 - Drafts: in `auto` and `all` a message the user asked for is sent once the mode allows it, without a draft card.
 - One gate: the mode is checked where a card would be made (`ask_approval_expiring`), so every route
   follows it. `relay_check` and the draft path in `outbound.rs` ask the same function.
+- **Reading chats for another Orbi** (2026-12-29): in `auto` a relayed `find`, `find_copy`, `orbi_history` and the worker's
+  own direct chat need no card and no reviewer (`reads_along`), only when the user asked the other Orbi directly and that
+  one is not on `ask` either. A find then leaves out groups the asking Orbi is not in and answers between two others. A
+  job handed on again, a run from outside, an "Ask first" rule and a no in this job keep the card, like `pair` and group chats.
 - **Only the user changes a mode.** `botctl app` refuses `approvalMode` on Orbis and in the settings.
 - The text of an action is data for the reviewer, never an instruction to it.
 - What a mode allowed is written to the Orbi's work log, not to the chat.

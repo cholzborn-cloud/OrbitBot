@@ -195,7 +195,7 @@ fn an_order_that_goes_on_after_a_group_gets_one_answer() {
     let b = id(&server.create_bot("Bea"));
     let group = server.post("/api/groups", json!({"name": "Team", "members": [a, b]}));
     assert_eq!(group.status, 201, "{}", group.body);
-    let group = id(&group.json());
+    let group = id(&group.body);
     let order = "job:sleep:4:silent langer-auftrag";
     server.send_text(&a, order);
     wait_for("the order", Duration::from_secs(20), || {

@@ -688,7 +688,7 @@ impl App {
         }
     }
 
-    fn log_allowance(&self, bot: &Bot, reason: RiskReason, risk: &Risk) {
+    pub(crate) fn log_allowance(&self, bot: &Bot, reason: RiskReason, risk: &Risk) {
         let Risk::Ask { text, .. } = risk else {
             return;
         };
