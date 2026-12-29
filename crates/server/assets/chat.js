@@ -19,13 +19,13 @@ import { FOLDER_TYPE, chatAttachmentGroupHtml, createChatAttachmentGroup, create
 import { closeMenuAt, contextMenuHtml, moveMenuAnchor, openContextMenu, openMenuAnchor } from './core/context-menu.js';
 import { openEmojiPicker } from './core/emoji-picker.js';
 import { closeAllPopovers, foldPanel, isKeyboardModality, listNavigation, openPopover, pressStates } from './core/popover.js';
-import { bindFileDrop } from './core/drop-zone.js';
+import { bindFileDrop, ignoreStrayDrops } from './core/drop-zone.js';
 import { loadChatMissions } from './core/missions.js';
 import { answerOf, drawRows, redrawRow, sameRequest } from './core/feed-rows.js';
 import { createUnreadPill, handoffLineOf, NEAR_BOTTOM } from './core/unread-pill.js';
 import { approvalLabel, cutNote, deletionTitle, fileNotes, readableDetail } from './core/approval-text.js';
 import { COUNTRIES, SECRET_FIELDS, readableSiteName, vaultFieldError } from './core/secret-fields.js';
-import { forgetSend, joinDictation, pastedFiles, recipientsOf, DRAFTS_KEY, OUTBOX, loadDrafts, loadFiles, loadSends, saveDraft, saveFiles, saveSend } from './core/composer-text.js';
+import { forgetSend, joinDictation, pastedFiles, recipientsOf, DRAFTS_KEY, FILES_KEY, OUTBOX, loadDrafts, loadFiles, loadSends, saveDraft, saveFiles, saveSend, uploadFile, uploadName } from './core/composer-text.js';
 import { blockHtml, blockParts, hydrate as hydrateBlocks, wire as wireBlocks, SHOP_KINDS } from './core/blocks.js';
 import { askCart, cartOf, setCart } from './core/cart.js';
 import { createCartPill, openCart } from './core/cart-window.js';
@@ -346,6 +346,7 @@ function build() {
   const dropped = (ok, rejected, event) => handleDrop(event.dataTransfer, [...ok, ...rejected]);
   bindFileDrop($('#chatFeed'), { onDrop: dropped });
   bindFileDrop($('#chatComposer'), { onDrop: dropped });
+  ignoreStrayDrops();
   $('#chatPaused').addEventListener('click', event => {
     const button = event.target.closest('[data-resume]'), cur = current();
     if (!button || button.disabled || cur?.type !== 'bot') return;
@@ -707,7 +708,9 @@ function renderComposer() {
     send.disabled = true; $('#chatMic').hidden = true; $('#chatModel').hidden = true;
     renderReply(); renderAttachments(); return;
   }
-  input.placeholder = t(`Nachricht an ${[...cur.chat.name].length > 28 ? `${[...cur.chat.name].slice(0, 26).join('')}…` : cur.chat.name}`, `Message ${[...cur.chat.name].length > 28 ? `${[...cur.chat.name].slice(0, 26).join('')}…` : cur.chat.name}`); // one line, also for long names
+  const letters = [...cur.chat.name], room = innerWidth <= 480 ? 16 : 28; // one line, also for long names: a text area cuts its placeholder in the middle of a letter
+  const short = letters.length > room ? `${letters.slice(0, room - 2).join('').trimEnd()}…` : cur.chat.name;
+  input.placeholder = t(`Nachricht an ${short}`, `Message ${short}`);
   const busy = stoppable(cur), uploading = list.some(file => file.uploading), empty = !input.value.trim() && !list.length;
   const speech = speechReady();
   const mode = busy && empty ? 'stop' : 'send';
@@ -898,28 +901,34 @@ function quoteHtml(message, type, saved) {
 const TEXT_TYPES = /^(text\/(plain|markdown|csv|tab-separated-values|x-diff)|application\/json)$/;
 let stopThumbnails;
 const snippets = new Map(); // attachment id -> its first lines (loaded once)
-/** Pictures only some browsers draw (HEIC, TIFF, Photoshop …), by attachment id. One that did not load here becomes a file card and
- *  stays one; the formats every browser draws only fail with the connection, so they keep their place. */
-const rarePictures = new Map(), notDrawn = new Set();
-const COMMON_PICTURE = /^image\/(png|jpeg|gif|webp|svg\+xml|avif|bmp)$/;
-document.addEventListener('error', event => {
-  const picture = event.target.closest?.('.chat-media[data-preview]'), file = rarePictures.get(picture?.dataset.preview);
-  if (!file) return;
-  notDrawn.add(String(file.id));
-  const entry = picture.closest('.chat-entry');
-  picture.outerHTML = attachmentHtml(file);
-  if (entry) markBoxes(entry);
-}, true); // an image's error does not bubble
+/** The pictures and players of the chat by attachment id, and those this browser cannot show (HEIC, AVI, a damaged file):
+ *  they are a file card with their name instead. */
+const mediaFiles = new Map(), notDrawn = new Set(), asked = new Set();
 // A picture smaller than its place is shown in its real size, never blown up. The place (chat.css) is fixed before the load.
 document.addEventListener('load', event => {
   const img = event.target;
   if (!img.matches?.('.chat-media[data-preview] > img') || !img.naturalWidth) return;
   img.parentElement.toggleAttribute('data-small', img.clientWidth > img.naturalWidth || img.clientHeight > img.naturalHeight);
 }, true); // an image's load does not bubble
-// A picture or video that does not load says so in its own place (a gone file, or a lost connection).
-document.addEventListener('error', event => {
-  const box = event.target.closest?.('.chat-media[data-preview], .chat-player.video');
-  if (!box?.isConnected || box.dataset.missing !== undefined) return;
+const COMMON_PICTURE = /^image\/(png|jpeg|gif|webp|svg\+xml|avif|bmp)$/;
+// A picture, video or sound that does not load. When the server has the file, it is the format: after a second try (the connection may
+// just have come back) the file card takes its place. A picture only some browsers draw becomes one at once. A gone file or a lost
+// connection is said in the place itself.
+document.addEventListener('error', async event => {
+  const box = event.target.closest?.('.chat-media[data-preview], .chat-player'), id = box?.dataset.preview || box?.dataset.player, known = mediaFiles.get(id);
+  if (!box?.isConnected || !known || box.dataset.missing !== undefined) return;
+  const toCard = () => {
+    const entry = box.closest('.chat-entry');
+    notDrawn.add(id); box.outerHTML = attachmentHtml(known.file, known.own);
+    if (entry) markBoxes(entry);
+  };
+  const type = known.file.mediaType, media = event.target;
+  if (type.startsWith('image/') && !COMMON_PICTURE.test(type)) return toCard();
+  const there = await fetch(`/api/attachments/${encodeURIComponent(id)}`, { headers: { Range: 'bytes=0-0' } }).then(response => { response.body?.cancel(); return response.ok; }, () => false);
+  if (!box.isConnected || box.dataset.missing !== undefined) return;
+  if (there && asked.has(id)) return toCard();
+  if (there) { asked.add(id); media.src = media.getAttribute('src'); return; }
+  if (type.startsWith('audio/')) return;
   box.dataset.missing = '';
   box.insertAdjacentHTML('beforeend', `<span class="chat-missing">${svg(box.matches('.video') ? 'fileVideo' : 'image', 20)}${t('Datei nicht geladen', 'File not loaded')}</span>`);
 }, true);
@@ -963,9 +972,10 @@ function attachmentHtml(file, own) {
   // A file that lies only on the Mac (ADR 43) has no bytes here: the plain card, nothing is fetched.
   if (file.onlyOnMac) return `<a class="chat-card row chat-doc" href="#" data-preview="${id}"><span class="chat-doc-preview"><span class="chat-doc-page">${svg('file', 20)}</span></span><span class="chat-texts"><b>${name}</b><small>${esc((file.name.split('.').pop() || '').toUpperCase().slice(0, 5))} · ${fileSizeLabel(file.size)} · ${t('auf deinem Mac', 'on your Mac')}</small></span></a>`;
   // Pictures, videos and audio are just a small picture or player (maintainer, 2026-12-01: "ganz simpler mini player und mini foto").
-  if (type.startsWith('image/') && !COMMON_PICTURE.test(type)) rarePictures.set(String(file.id), file);
-  if (type.startsWith('image/') && !notDrawn.has(String(file.id))) return `<button type="button" class="chat-media" data-preview="${id}" aria-label="${name} · ${t('Vorschau öffnen', 'Open preview')}"><img src="${url}" alt="${name}" loading="lazy"></button>`;
-  if (type.startsWith('video/') || type.startsWith('audio/')) return playerHtml(id, url, name, type.startsWith('video/'), file);
+  const shows = !notDrawn.has(String(file.id));
+  if (/^(image|video|audio)\//.test(type)) mediaFiles.set(String(file.id), { file, own });
+  if (type.startsWith('image/') && shows) return `<button type="button" class="chat-media" data-preview="${id}" aria-label="${name} · ${t('Vorschau öffnen', 'Open preview')}"><img src="${url}" alt="${name}" loading="lazy"></button>`;
+  if (/^(video|audio)\//.test(type) && shows) return playerHtml(id, url, name, type.startsWith('video/'), file);
   // Documents are a card with a small preview: the first lines of a text file, a page for a PDF.
   // Every document opens the preview window; the link (download) is what stays without script.
   // A file of an Orbi can be saved from its card, without the preview (in the Mac app: into Downloads).
@@ -973,7 +983,7 @@ function attachmentHtml(file, own) {
   const card = (preview, kind) => `<span class="chat-doc-line"><a class="chat-card row chat-doc" href="${url}" data-preview="${id}" download="${name}" title="${name}"><span class="chat-doc-preview">${preview}</span><span class="chat-texts"><b>${name}</b><small>${kind} · ${fileSizeLabel(file.size)}</small></span></a>${save}</span>`;
   const ext = (file.name.includes('.') ? file.name.split('.').pop() : '').toLowerCase(), label = ext.toUpperCase().slice(0, 5);
   if (type.startsWith('image/')) return card(`<span class="chat-doc-page">${svg('image', 20)}</span>`, label || t('Bild', 'Picture'));
-  if (TEXT_TYPES.test(type)) return card(`<pre data-snippet="${id}">${esc(snippets.get(String(file.id)) ?? '')}</pre>`, label || t('Text', 'Text'));
+  if (TEXT_TYPES.test(type)) return card(`<pre data-snippet="${id}">${esc(snippets.get(String(file.id)) ?? '')}</pre>${fileThumbnailHtml(file).replace(/ data-thumbnail="[^"]*"/, '')}`, label || t('Text', 'Text'));
   return card(fileThumbnailHtml(file), type === 'application/pdf' ? 'PDF' : label || t('Datei', 'File'));
 }
 /** The pair page (pair.js) shows the files an asked Orbi showed (`handoff.files`) with the chat's own cards: the markup, then the wiring
@@ -1416,7 +1426,7 @@ function cardHtml(message, chat) {
   if (card.kind === 'payCard') return payCardHtml(message, card, id);
   if (card.kind === 'draft') {
     const open = card.status === 'draft' || card.status === 'error', mail = isMail(card), reply = !!card.inReplyTo;
-    const channel = mail ? t('E-Mail', 'Email') : esc(card.channel || t('Nachricht', 'Message'));
+    const channel = mail ? t('E-Mail', 'Email') : card.channel ? esc(pluginOf(card.channel).name) : t('Nachricht', 'Message');
     // The card reads like a letter: logo and subject on top, then one sheet with the addresses, the text and the files.
     const logo = brandLogo(card.channel, 24) ? logoHtml({ slug: card.channel, name: card.channel }) : tile(mail ? 'mail' : 'message');
     const row = (label, key, value, placeholder) => `<div><span>${label}</span><input class="chat-field" data-df="${key}" data-keep="draft:${id}:${key}" value="${esc(value)}" placeholder="${placeholder}" aria-label="${label}" autocomplete="off" spellcheck="false"></div>`;
@@ -1496,7 +1506,7 @@ function cardHtml(message, chat) {
     const target = [files, hits].filter(Boolean).map(line => `<p class="fg-target">${esc(line)}</p>`).join('');
     const state = { allowed: t('Erlaubt', 'Allowed'), denied: t('Abgelehnt', 'Denied'), expired: t('Abgelaufen', 'Expired'), closed: t('Geschlossen', 'Closed') }[card.status] || esc(card.status);
     const heading = what
-      ? `<span class="fg-what${long ? '' : ' full'}">${named ? esc(what).replace(/„[^“]*“|“[^”]*”/g, '<span class="fg-name">$&</span>') : esc(what)}</span>`
+      ? `<span class="fg-what${long ? '' : ' full'}">${named ? esc(what).replace(/„[^“]*“|“[^”]*”/g, '<span class="fg-name">$&</span>') : esc(what).replace(/(\d) (?=€)/g, '$1\u00a0')}</span>`
       : `${esc(name)} ${title}`;
     // No keys here: an approval is only ever decided by a click (a stray Enter must not allow a deletion).
     // No clock either: a card stays open until it is decided (only money cards run out, on the server).
@@ -2603,7 +2613,7 @@ async function addFiles(fileList, cur = current()) {
   if (list.length + files.length > MAX_FILES) return toast(t(`Höchstens ${MAX_FILES} Dateien pro Nachricht.`, `At most ${MAX_FILES} files per message.`), true);
   attachments.set(cur.key, list);
   // All of them stand in the list at once: files added while the first one uploads count against the limit.
-  const waiting = files.map(file => ({ file, item: { localId: crypto.randomUUID(), name: file.name, mediaType: file.type || 'application/octet-stream', size: file.size, uploading: true } }));
+  const waiting = files.map(file => ({ file, item: { localId: crypto.randomUUID(), name: uploadName(file.name), mediaType: file.type || 'application/octet-stream', size: file.size, uploading: true } }));
   list.push(...waiting.map(({ item }) => item));
   for (const { file, item } of waiting) {
     if (attachments.get(cur.key) !== list) return;
@@ -2613,16 +2623,25 @@ async function addFiles(fileList, cur = current()) {
     if (refused) { item.uploading = false; item.error = refused; renderAttachments(); renderComposer(); continue; }
     const controller = new AbortController(); item.controller = controller; renderAttachments(); renderComposer();
     try {
-      const response = await fetch(`/api/bots/${owner}/attachments?name=${encodeURIComponent(file.name)}`, {
-        method: 'POST', headers: { 'content-type': item.mediaType }, body: file, signal: controller.signal,
+      const { response, result } = await uploadFile(`/api/bots/${owner}/attachments?name=${encodeURIComponent(item.name)}`, file, item.mediaType, {
+        signal: controller.signal, onLate: late => api(`attachments/${late.id}`, 'DELETE', undefined, true).catch(() => {}),
       });
-      const result = await response.json().catch(() => ({}));
       if (!response.ok || !result.id) throw failure(response, result);
       Object.assign(item, result, { uploading: false }); delete item.controller;
     } catch (error) {
       item.uploading = false; item.error = error.name === 'AbortError' ? t('Hochladen abgebrochen', 'Upload cancelled') : germanError(error, t('Hochladen hat nicht geklappt.', 'Uploading did not work.'));
     }
     syncEdit(cur.key); renderAttachments(); renderComposer();
+  }
+}
+/** A file deleted elsewhere (the library, another window) cannot be sent any more: its chip says so. */
+function attachmentGone(id) {
+  for (const [key, list] of attachments) {
+    const item = list.find(file => file.id === id);
+    if (!item) continue;
+    item.error = t('Die Datei gibt es nicht mehr.', 'The file no longer exists.');
+    syncEdit(key);
+    if (key === activeKey) { renderAttachments(); renderComposer(); }
   }
 }
 /** The same owner rule as addFiles: a direct chat's Orbi, or the first member of a group. */
@@ -2702,14 +2721,16 @@ async function handleDrop(dataTransfer, fallback) {
 }
 async function removeAttachment(localId) {
   const list = attachments.get(activeKey) || [], item = list.find(file => file.localId === localId); if (!item) return;
+  const at = list.indexOf(item), focused = $('#chatAttachments').contains(document.activeElement);
   item.controller?.abort();
   if (item.uploadId && !item.id) fetch(`/api/bots/${item.owner}/folders/${item.uploadId}`, { method: 'DELETE' }).catch(() => {});
   // A send that got no answer may be in the chat all the same: its message still shows this file.
   const maybeSent = editingSend(activeKey)?.posted?.attachments?.includes(item.id);
   if (item.id && !maybeSent) api(`attachments/${item.id}`, 'DELETE', undefined, true).catch(() => {});
-  list.splice(list.indexOf(item), 1); // in place: files that are still uploading keep pushing into this same array
+  list.splice(at, 1); // in place: files that are still uploading keep pushing into this same array
   syncEdit(activeKey);
   renderAttachments(); renderComposer();
+  if (focused) (document.querySelectorAll('#chatAttachments .chat-attachment__remove')[Math.min(at, list.length - 1)] || $('#chatInput')).focus();
 }
 /** Shows a short message above the input bar (the only error slot of the composer); the next send clears it. */
 function chatError(text) {
@@ -3544,7 +3565,7 @@ function pickDraftFiles(message) {
       for (const file of [...input.files]) {
         if (file.size > MAX_FILE) { toast(t('Die Datei ist größer als 25 MB.', 'The file is larger than 25 MB.'), true); continue; }
         try {
-          const response = await fetch(`/api/bots/${message.botId}/attachments?name=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { 'content-type': file.type || 'application/octet-stream' }, body: file });
+          const response = await fetch(`/api/bots/${message.botId}/attachments?name=${encodeURIComponent(uploadName(file.name))}`, { method: 'POST', headers: { 'content-type': file.type || 'application/octet-stream' }, body: file });
           const result = await response.json().catch(() => ({}));
           if (!response.ok || !result.id) throw failure(response, result);
           ids.push(result.id);
@@ -3699,6 +3720,7 @@ function pump() {
   reveal.timer = 0;
 }
 function apply(value) {
+  if (value.type === 'attachmentDeleted') attachmentGone(value.attachmentId);
   if (value.type === 'message' && value.message) {
     // The server attaches the Orbi as it is at that moment: no run left means this was the final message.
     if (value.bot?.working === false && value.message.role === 'bot') live.set(value.bot.id, { ...(live.get(value.bot.id) || {}), working: false, status: '' });
@@ -3794,8 +3816,21 @@ function adoptSend(clientId, value) {
     return;
   }
 }
+/** Files another window sent or removed leave the composer here too: removing such a chip would delete the file of a sent message. */
+function adoptFiles(oldValue) {
+  const now = loadFiles();
+  for (const [key, before] of loadFiles({ getItem: () => oldValue })) {
+    const list = attachments.get(key), kept = new Set((now.get(key) || []).map(file => file.id));
+    if (!list || editingSend(key)) continue;
+    const gone = new Set(before.map(file => file.id).filter(id => !kept.has(id)));
+    if (!list.some(file => gone.has(file.id))) continue;
+    list.splice(0, list.length, ...list.filter(file => !gone.has(file.id))); // in place, like removeAttachment
+    if (key === activeKey) { renderAttachments(); renderComposer(); }
+  }
+}
 window.addEventListener('storage', event => {
   if (event.key === DRAFTS_KEY) adoptDrafts();
+  else if (event.key === FILES_KEY) adoptFiles(event.oldValue);
   else if (event.key?.startsWith(OUTBOX)) adoptSend(event.key.slice(OUTBOX.length), event.newValue);
 });
 

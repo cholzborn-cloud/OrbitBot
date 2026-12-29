@@ -19,12 +19,15 @@ version in the background and checks it. Then a blue button stands at the foot o
   name, size and SHA-256 of the DMG. `share/release/update-json.py` writes it. Without a release or without this file there
   is no update and no error.
 - **The signature decides.** The new app must satisfy a fixed code requirement: identifier `dev.orbitbot.Orbit` and the
-  certificate all releases are signed with. It is checked when the app is unpacked and again by the script right before the swap. It must
-  also be the announced version and newer than the running one. `update.json` alone cannot install anything.
+  certificate all releases are signed with. It is checked when the app is unpacked, again by the script before the swap, and once more in Applications
+  before the app is opened. It must also be the announced version and newer than the running one. `update.json` alone cannot install anything.
 - **An app somebody built themselves gets no updates.** It has another certificate, and macOS would forget its permissions.
 - **The swap** is done by a small shell script that waits until the app has quit, keeps the old app and puts it back when
   the new one shows no page within a minute and does not run; that app then says that the update did not work. The copy goes
-  when the new app is connected.
+  when the new app is connected. The old app is checked in the same way before it is opened again: same certificate, same
+  version. A copy somebody changed is put aside (`refused` in the update folder), and a message says to install OrbitBot again.
+- **What this does not cover.** A command that runs without a sandbox has the rights of the user. macOS decides whether it may change an
+  app in Applications directly; the update opens no further way to do so.
 - **The server** follows with the first connection. A server the app reaches over SSH is asked before the swap whether it
   can be updated from here (administrator, system, processor, free space): the app does not open an older server, so otherwise nothing is installed. The click counts for
   this version and this server only, and once; after an error the page **Update server** is there as before.

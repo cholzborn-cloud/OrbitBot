@@ -31,6 +31,11 @@ describe('opening hours from OpenStreetMap', () => {
     expect(weekHours('Mo 08:00-12:00,12:00-18:00')[0]).toEqual([[480, 1080]]);
   });
 
+  it('a place that is closed on all days has a week, too: closed', () => {
+    for (const text of ['Mo-Su off', 'off', 'Mo-Fr off; Sa,Su closed']) expect(weekHours(text), text).toEqual(Array(7).fill([]));
+    for (const text of ['Su off', 'PH off']) expect(weekHours(text), text).toBe(null); // nothing about the other days
+  });
+
   it('leaves out holidays and seasons, and says null for what it does not know', () => {
     expect(weekHours('Mo-Su 10:00-20:00; PH off; Dec 24 10:00-14:00')).toEqual(Array(7).fill([[600, 1200]]));
     expect(weekHours('Mo-Fr,PH 10:00-20:00')[5]).toEqual([]);

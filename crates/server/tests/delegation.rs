@@ -742,6 +742,37 @@ fn a_late_answer_to_a_question_from_a_group_goes_to_that_group() {
     assert!(taskdone(&server, &a).contains("für-die-gruppe"));
 }
 
+/// The stop ends the wait of `botctl ask` too: the asker must not use that moment to speak.
+#[test]
+fn a_stopped_group_hears_nothing_from_a_member_that_waited_for_another_orbi() {
+    let server = ready(&[("ASK_WAIT_SECS", "20")]);
+    let a = id(&server.primary());
+    let c = id(&server.create_bot("Cem"));
+    let b = id(&server.create_bot("Bea"));
+    let group = server.post("/api/groups", json!({"name": "Team", "members": [a, c]}));
+    let g = id(&group.body);
+    server.post(
+        &format!("/api/groups/{g}/messages"),
+        json!({"text": "@Primary job:ask:Bea:sleep:8:reply:zu-spät"}),
+    );
+    wait_for("Bea at work", Duration::from_secs(20), || {
+        (server.bot(&b)["working"] == true).then_some(())
+    });
+    let stopped = server.post(&format!("/api/groups/{g}/stop"), json!({}));
+    assert_eq!(stopped.status, 200, "{stopped:?}");
+    for bot in [&a, &b, &c] {
+        server.wait_idle(bot);
+    }
+    let all = server.get(&format!("/api/groups/{g}/messages")).body;
+    let said: Vec<&Value> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["sender"] == json!(a) && m["kind"].is_null())
+        .collect();
+    assert!(said.is_empty(), "{said:#?}");
+}
+
 #[test]
 fn chains_and_ping_pong_stop_at_their_limits() {
     let server = ready(&[("ASK_WAIT_SECS", "20")]);

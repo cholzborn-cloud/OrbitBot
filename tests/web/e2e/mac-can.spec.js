@@ -32,6 +32,8 @@ for (const [name, state, inSettings, inPanel] of [
     await page.evaluate(async () => { (await import('/assets/core/app.js')).nav.setPanel('activity'); });
     await expect(page.locator('#orbisBrowserRow')).toBeVisible();
     await expect(page.locator('#orbisBrowserText')).toHaveText(inPanel);
+    // One sign at a time: the ring while it loads, else the dot.
+    await expect(page.locator('#orbisBrowserDot')).toBeVisible({ visible: state.browserMissing !== 'loading' });
     await expect(page.locator('#orbisThisMac')).toContainText('Dieser Mac, ohne Live-Bildschirm');
     // Both lines lead to what is different here.
     for (const line of ['#orbisThisMac', '#orbisBrowserRow']) {
@@ -120,6 +122,17 @@ test('the pay card opens the shop, asks for no card and says the cart does not c
   await expect(turn.getByRole('button')).toHaveText(['Gerade nicht', 'Erledigt']);
   await page.locator('.chat-pay a').click().catch(() => {});
   expect(sent).toHaveLength(1); // opening it again pays nothing again
+});
+
+test('a double click on the way to the shop opens it once', async ({ page, context }) => {
+  await onMac(page);
+  await showCards(page, [{ ...PAY_CARD }]);
+  await page.route('**/api/orders/o1/pay', route => route.fulfill({ json: { status: 'paying' } }));
+  await context.route('https://shop.example/**', route => route.fulfill({ contentType: 'text/html', body: '<title>shop</title>' }));
+  await chat(page);
+  await page.getByRole('link', { name: 'Im Browser bezahlen' }).dblclick();
+  await page.waitForTimeout(800);
+  expect(context.pages().filter(one => one.url().startsWith('https://shop.example'))).toHaveLength(1);
 });
 
 test('a checkout address wins over the shop, and only https is a link', async ({ page }) => {

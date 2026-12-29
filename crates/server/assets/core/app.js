@@ -349,7 +349,6 @@ export async function selectChat(type, id) {
   if (!chat) return false;
   if (!(store.get().currentType === type && store.get().current?.id === id)) {
     store.set({ current: chat, currentType: type });
-    if (type === 'group' && nav.get().panel) nav.setPanel(null);
   }
   router.write(type, id);
   return true;

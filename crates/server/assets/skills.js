@@ -31,7 +31,7 @@ export async function openSkillEditor(name = null) {
     <label class="fld"><span>${t('Beschreibung', 'Description')}</span><input class="field" id="skillDescription" maxlength="300" autocomplete="off" placeholder="${t('Wofür ist dieser Skill gut?', 'What is this skill good for?')}"></label>
     <label class="fld"><span>${t('Inhalt', 'Content')}</span><textarea class="field skill-code" id="skillBody" maxlength="100000" spellcheck="false" placeholder="${t('Schreibe auf, wie deine Orbis dabei vorgehen sollen.', 'Write down how your Orbis should go about it.')}"></textarea></label>
     <p class="dialog-error" id="skillError" role="alert"></p>`,
-    foot: `${skill ? `<button type="button" class="btn danger" id="skillDelete">${t('Skill löschen', 'Delete skill')}</button><span class="skill-slot"></span>` : ''}<button type="button" class="btn quiet" data-close>${t('Abbrechen', 'Cancel')}</button><button class="btn primary" type="submit" id="skillSave">${skill ? t('Speichern', 'Save') : t('Hinzufügen', 'Add')}</button>`,
+    foot: `${skill ? `<button type="button" class="btn danger" id="skillDelete">${t('Skill löschen', 'Delete skill')}</button>` : ''}<button type="button" class="btn quiet" data-close>${t('Abbrechen', 'Cancel')}</button><button class="btn primary" type="submit" id="skillSave">${skill ? t('Speichern', 'Save') : t('Hinzufügen', 'Add')}</button>`,
     onClose: () => { skillCtl = null; },
     onOpen: (layer, ctl) => {
       layer.id = 'skillEditor';

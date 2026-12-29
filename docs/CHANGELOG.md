@@ -28,6 +28,8 @@
   the browser lead to what is different there
 - **New routine** says so when no program is signed in and leads to the sign-in
 - The right side has two tabs, **Activity** and **Library**. Files can be searched, sorted and filtered
+- Groups have a **Library** too, with every file of their chat. The right side stays open when you switch to a group
+- In a group Orbis ask in their text. Before, the question card stood in the Orbi's own chat, where nobody looked for it
 - Messages, pictures, videos and files in the chat have a new look, and the preview fills the window
 - Text and cards of one answer stand close together and have one width. New cards no longer push down what is already in
   the chat
@@ -37,7 +39,17 @@
 - Orbis answer more naturally: first what matters to you, with one clear recommendation
 - Temporary files are only tidied when space runs short
 - In *Auto*, a 1Password login on its own website goes through without a check
+- *Auto* asks less: taking off a label or a reaction, sorting tasks, keeping an expense or writing into a chat brings no
+  card. What you order in a connected app in plain words ("Lösch den Termin beim Zahnarzt") is only looked at quietly
+- Deleting temporary files and build folders on your Mac (`node_modules`, `.next`, a `dist` that Git ignores) no longer asks.
+  Where Git tracks something, a link leads out or a repository lies inside, the card stays
+- A card for deleting in a connected app says what goes: "Deletes an event permanently: Google Calendar"
+- *Auto* misses less: money moved by a program or a script, bookings, deleting through a service's address, mails and
+  chat messages sent by code, and files shared with somebody are checked or ask
 - All menus open and close with the same movement
+- Everything that waits for the server shows it at once and keeps moving, also with *Reduce motion*. A sent message stands in
+  the chat at once, and large pictures and PDFs show that they load
+- Programs that need a terminal of their own no longer run in Codex, because what is typed into them could not be checked
 
 ### Fixed
 
@@ -46,6 +58,13 @@
   at rest. All movements stay as they are
 - A message sent just before the page was reloaded no longer stands in the chat twice, once as not confirmed
 - A map or picture that cannot be loaded no longer has its card built anew with every message
+- Shopping: a card shows the price of its page and a range as "from"; what is sold out cannot be bought; a wished color or
+  size is chosen; one order never mixes shops; a new price replaces the open pay card; a paid order blocks no other
+- After *Stop* in a group, a member that was waiting for another Orbi no longer adds an answer
+- An Orbi taken out of a group while it works no longer writes into it
+- An Orbi that shows a draft or another card of its own chat during group work still answers in the group
+- In groups an Orbi's name no longer stands a second time in front of its text
+- Mac: the menu bar opens the chat that has the approval, also when the work came from a group
 - Mac: signing in to Claude Code with your account works again. The code from the browser was typed in but never sent
 - The sign-in window shows that it is working while it gets ready and while it checks the code
 - A click beside the sign-in window or an early Enter no longer ends the sign-in, and the code field has the keyboard when
@@ -66,6 +85,10 @@
 - Settings in a second window follow changes to Proactive, exceptions, the vault, skills and own MCP servers
 - Editing an Orbi or a group no longer undoes what another window changed meanwhile, and an Orbi deleted there does not come
   back
+- A file let go beside the chat no longer opens in place of OrbitBot
+- A video, sound or picture the window cannot show is a file card with its name instead of *File not loaded*
+- Files with very long names can be attached. A waiting file that was deleted meanwhile says so
+- A file sent in one window leaves the message box of the other, where removing it deleted it from the sent message
 - Two quick choices in the settings: the last one counts. A choice that could not be saved says so, also on another page
 - **Working at once** and typed shared instructions survive a reload or a change of language right after
 - Escape asks before it throws away what you typed into a window
@@ -73,9 +96,27 @@
 - The search finds *Working at once*, *Reset settings*, the memory summary and the Mac apps
 - Every message gets an answer, or a note with **Try again**
 - When even a second try stays silent, the chat says so again
+- An Orbi that only says it will look and then stops still brings a result or a clear note, also when a task it handed on
+  comes back without a word
+- After **Done** on a card you see what the Orbi says, and a question answered in your own words stays in the chat
+- The same request no longer stands in the chat twice, and reports of a Claude Code helper no longer appear as the answer
+- Reactions show on messages with cards, and prices on flight cards look the same everywhere
+- Files that Codex writes with a patch are checked like any other writing, also a script that is started later. Commands that
+  Claude Code watches in the background are checked, too
+- If the check of an action cannot run, the action is stopped. A Codex version that does not know the needed switch says so
+  in the chat
+- While reviewing on the Mac, Codex can no longer write files
+- **Run now** pressed twice starts one run, and routines and handed-on tasks that were interrupted go on
+- A routine keeps its run when the chat is cleared or the server restarts, and a failed deletion no longer keeps it busy
+- Transfers to the Mac: an Orbi sees and stops only its own, and a returned file stays safely in its work folder
 - A pause or taking over the screen just before an Orbi starts now holds, and no message is lost while it prepares
 - An address for a gift no longer becomes the default address, and a new address reaches the pay card
 - Sending a message no longer makes the chat jump
+- Directly on your Mac, a command of an Orbi can change neither the app itself nor an update that waits to be installed
+- When an update does not work, the app before is checked before it comes back. A changed copy is not used, and a message says what to do
+- In *Auto*, a script with a strange character in it, or one that goes online without a web address, is looked at like any other
+- **Remove OrbitBot** on the Mac also deletes what the page kept, such as a message that was never sent
+- Removing OrbitBot from a server: a wrong account name removes nothing, and data in a folder of your own is named
 
 ## [0.5.15] - 2026-12-27
 

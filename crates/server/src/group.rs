@@ -190,7 +190,8 @@ pub fn asks_everyone(text: &str) -> bool {
 
 /// `@name` as a whole word, ignoring upper and lower case. Like the app (`core/mentions.js`), a
 /// letter, digit, `_` or `-` right after the name makes it a longer word (`@Brain-Team`), and a
-/// letter, digit, `_`, `-` or `@` right before the `@` means it is no mention.
+/// letter, digit, `_`, `-` or `@` right before the `@` means it is no mention. A dot that goes on
+/// (`@schule.example`) makes it an address.
 #[cfg(test)]
 pub fn mentioned(text: &str, name: &str) -> bool {
     mentioned_among(text, name, &[])
@@ -208,7 +209,12 @@ pub fn mentioned_among(text: &str, name: &str, others: &[&str]) -> bool {
                 .chars()
                 .last()
                 .is_some_and(|c| word(c) || c == '@')
-            && !lower[at + tag.len()..].chars().next().is_some_and(word)
+            && !{
+                let mut rest = lower[at + tag.len()..].chars();
+                rest.next().is_some_and(|c| {
+                    word(c) || (c == '.' && rest.next().is_some_and(char::is_alphanumeric))
+                })
+            }
     };
     let longer: Vec<String> = others
         .iter()
@@ -277,6 +283,27 @@ pub fn says_name(text: &str, name: &str) -> bool {
             !text[..at].chars().next_back().is_some_and(in_word)
                 && !text[at + name.len()..].chars().next().is_some_and(in_word)
         })
+}
+
+/// `text` without the Orbi's own name as a label in front ("[Romy]: …", "**Romy:** …", "Romy: …").
+/// Another name stays, and so does a text that is nothing but the label.
+pub fn without_own_name<'t>(text: &'t str, name: &str) -> &'t str {
+    // A bare word like "Preis: 19 €" is no label.
+    let bare = !EVERYDAY.contains(&name.to_lowercase().as_str());
+    let labels = [
+        (format!("[{name}]:"), true),
+        (format!("**[{name}]:**"), true),
+        (format!("**{name}:**"), bare),
+        (format!("**{name}**:"), bare),
+        (format!("{name}:"), bare),
+    ];
+    let rest = labels
+        .iter()
+        .filter(|(_, counts)| *counts && !name.is_empty())
+        .find_map(|(label, _)| text.trim_start().strip_prefix(label.as_str()))
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or("", str::trim_start);
+    if rest.is_empty() { text } else { rest }
 }
 
 fn in_word(c: char) -> bool {
@@ -1297,6 +1324,26 @@ mod tests {
     }
 
     #[test]
+    fn the_own_name_in_front_of_a_text_goes() {
+        for (text, left) in [
+            ("[Romy]: Ich bin dafür.", "Ich bin dafür."),
+            ("Romy: Ich bin dafür.", "Ich bin dafür."),
+            ("**Romy:** Ja\n\nRomy: nein", "Ja\n\nRomy: nein"),
+            ("**Romy**: Ja", "Ja"),
+            ("**[Romy]:** Ja", "Ja"),
+            ("[Coder]: stimmt nicht", "[Coder]: stimmt nicht"),
+            ("Romy::new() geht", "Romy::new() geht"),
+            ("Romy:", "Romy:"),
+            ("Romys Plan: los", "Romys Plan: los"),
+        ] {
+            assert_eq!(without_own_name(text, "Romy"), left);
+        }
+        assert_eq!(without_own_name("Preis: 19 €", "Preis"), "Preis: 19 €");
+        assert_eq!(without_own_name("[Preis]: 19 €", "Preis"), "19 €");
+        assert_eq!(without_own_name(": x", ""), ": x");
+    }
+
+    #[test]
     fn a_name_counts_as_a_whole_word() {
         assert!(says_name("Sobald Orbi die Liste geschickt hat", "Orbi"));
         assert!(says_name("Sobald @Orbi fertig ist", "Orbi"));
@@ -1467,6 +1514,7 @@ mod tests {
         assert!(!mentioned("Anna ohne at", "Anna"));
         assert!(!mentioned("mail an anna@bob.example.com", "bob"));
         assert!(!mentioned("mail an bob@anna.example.com", "anna"));
+        assert!(!mentioned("Mails von @anna.example", "Anna"));
         // Like the app: `-` and `_` extend the name on either side.
         assert!(!mentioned("Frag @Brain-Team", "Brain"));
         assert!(!mentioned("Frag @Brain_x", "Brain"));

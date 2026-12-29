@@ -4,10 +4,12 @@
 //! card by default (`RiskReason::asks_by_default`). Everything else runs without asking.
 
 mod asked;
+mod auto;
 mod bash;
 mod browser;
 mod connector;
 mod cover;
+mod deleted;
 mod escape;
 mod exact;
 mod looks;
@@ -15,6 +17,7 @@ mod mac;
 mod macrun;
 mod own;
 mod private;
+mod rebuilt;
 mod said;
 mod scripts;
 mod spelling;
@@ -25,6 +28,8 @@ mod ui_step;
 mod tests;
 #[cfg(test)]
 mod tests_asked;
+#[cfg(test)]
+mod tests_auto;
 #[cfg(test)]
 mod tests_carried;
 #[cfg(test)]
@@ -41,13 +46,14 @@ mod tests_spelling;
 mod tests_step7;
 
 pub use asked::{still_wants_to_be_asked, wants_to_be_asked};
+pub use auto::{Auto, auto_verdict, orders_the_thing};
 pub use bash::classify_bash;
 pub use browser::classify_browser;
 pub use connector::looks_like_secret;
-pub use connector::tool_only_reads;
 pub use connector::{
     BCC_KEYS, BODY_KEYS, CC_KEYS, GUEST_KEYS, SUBJECT_KEYS, TO_KEYS, argument_key, guests,
 };
+pub use connector::{runs_other_tools, tool_only_reads};
 pub use cover::{COVERED, cover_secrets, cover_words, names_secret, show_hidden};
 pub use escape::{
     ALWAYS_KIND, APP_KIND, ESCAPE_KIND, Escape, FOREIGN_LOGIN_KIND, SCRIPT_KIND, SYSTEM_PATH,
@@ -72,6 +78,7 @@ pub use private::{
     goes_online, is_private_load, loads_with, private_load, private_script, reads_private,
     sends_to, written_scripts,
 };
+pub use rebuilt::{Rebuilt, rebuilt};
 pub use scripts::{
     Inner, MOST_SCRIPT, NO_SCRIPT, ScriptStart, inline_script, inner_commands, runs_after_others,
     script_read_command, script_starts_of, written_texts,
@@ -711,13 +718,42 @@ fn patched_files(patch: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The patch of a Codex `apply_patch` call. The hook hands it over as `command` (*measured* with 0.180.0).
+fn patch_of(input: &Value) -> Option<&str> {
+    ["command", "patch", "input"]
+        .iter()
+        .find_map(|key| input[*key].as_str())
+}
+
+/// What a Codex `apply_patch` puts into files: the file (a moved one under its new name), the new
+/// lines, and whether they come to what it already holds. Empty for every other tool.
+pub fn patched_texts(tool: &str, input: &Value) -> Vec<(String, String, bool)> {
+    let mut files: Vec<(String, String, bool)> = Vec::new();
+    for line in patch_of(input)
+        .filter(|_| tool == "apply_patch")
+        .unwrap_or_default()
+        .lines()
+    {
+        if let Some(path) = line.strip_prefix("*** Add File: ") {
+            files.push((path.trim().into(), String::new(), false));
+        } else if let Some(path) = line.strip_prefix("*** Update File: ") {
+            files.push((path.trim().into(), String::new(), true));
+        } else if let Some((file, text, _)) = files.last_mut() {
+            if let Some(path) = line.strip_prefix("*** Move to: ") {
+                *file = path.trim().into();
+            } else if let Some(new) = line.strip_prefix('+') {
+                text.push_str(new);
+                text.push('\n');
+            }
+        }
+    }
+    files
+}
+
 /// The files a file tool writes. Empty for every other tool.
 fn written_paths(tool: &str, input: &Value) -> Vec<String> {
     if tool == "apply_patch" {
-        let patch = ["patch", "input", "command"]
-            .iter()
-            .find_map(|key| input[*key].as_str());
-        return patch.map_or_else(Vec::new, |patch| {
+        return patch_of(input).map_or_else(Vec::new, |patch| {
             patched_files(patch).map(str::to_string).collect()
         });
     }
@@ -727,8 +763,35 @@ fn written_paths(tool: &str, input: &Value) -> Vec<String> {
     }
 }
 
+/// What a file tool of any program puts into files: the file, the text, and whether it comes to what
+/// the file already holds (an edit). Empty for every other tool.
+pub fn tool_texts(tool: &str, input: &Value) -> Vec<(String, String, bool)> {
+    let Some(path) = file_path(input).filter(|_| WRITERS.contains(&tool)) else {
+        return patched_texts(tool, input);
+    };
+    let text = |of: &Value, keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| of[*key].as_str())
+            .map(str::to_string)
+    };
+    let mut texts = Vec::new();
+    if let Some(whole) = text(input, &["content", "contents", "CodeContent"]) {
+        texts.push((path.to_string(), whole, false));
+    }
+    let several = ["edits", "ReplacementChunks"]
+        .into_iter()
+        .filter_map(|key| input[key].as_array())
+        .flatten();
+    for edit in several.chain([input]) {
+        if let Some(new) = text(edit, &["new_string", "new_source", "ReplacementContent"]) {
+            texts.push((path.to_string(), new, true));
+        }
+    }
+    texts
+}
+
 /// The tools of the programs that write a file.
-const WRITERS: [&str; 12] = [
+const WRITERS: [&str; 13] = [
     "Write",
     "Edit",
     "MultiEdit",
@@ -741,14 +804,36 @@ const WRITERS: [&str; 12] = [
     "replace",
     "write_to_file",
     "replace_file_content",
+    "multi_replace_file_content",
 ];
 
-/// Codex `apply_patch`: the riskiest file it touches.
-fn classify_patch(patch: &str) -> Risk {
-    patched_files(patch)
-        .map(|path| classify_file(path, true))
-        .find(|risk| *risk != Risk::Free)
-        .unwrap_or(Risk::Free)
+/// Codex `apply_patch`: every file it touches, and what it deletes like `rm` at the same place. A file
+/// the same patch adds again is replaced, not deleted.
+fn classify_patch(patch: &str, place: bash::Place) -> Risk {
+    let added = |path: &str| {
+        patch
+            .lines()
+            .any(|line| line.strip_prefix("*** Add File: ").map(str::trim) == Some(path))
+    };
+    let deleted = patch
+        .lines()
+        .filter_map(|line| line.strip_prefix("*** Delete File: "))
+        .map(str::trim)
+        .filter(|path| !added(path) && !place.may_delete(path))
+        .map(|path| {
+            ask(
+                Delete,
+                "patch:loeschen",
+                format!("Löscht endgültig: {path}"),
+                None,
+                vec![ActionPart::new(Delete, vec![bash::path_target(path)])],
+            )
+        });
+    merge(
+        patched_files(patch)
+            .map(|path| classify_file(path, true))
+            .chain(deleted),
+    )
 }
 
 /// The card for a command that could not be classified in time, or was too long or too deep:
@@ -927,11 +1012,7 @@ fn classify_tool_at(tool: &str, input: &Value, place: bash::Place) -> Risk {
         "Read" | "read" | "read_file" | "view_file" | "NotebookRead" => {
             file_path(input).map_or(Risk::Free, |p| classify_file(p, false))
         }
-        // The hook of Codex hands the patch over as `command` (*measured* with 0.180.0).
-        "apply_patch" => ["command", "patch", "input"]
-            .iter()
-            .find_map(|key| string(key))
-            .map_or(Risk::Free, classify_patch),
+        "apply_patch" => patch_of(input).map_or(Risk::Free, |patch| classify_patch(patch, place)),
         "mac_shell" => string("command").map_or(Risk::Free, |command| {
             bash::show_command(mac::classify_shell(command), command)
         }),

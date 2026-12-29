@@ -66,6 +66,7 @@
 .rt-form [hidden] { display: none !important; }
 .rt-form .rt-when { gap: 10px; }
 .rt-form .rt-when .segment { align-self: flex-start; }
+.rt-form .rt-when > .rt-grid { margin-top: 6px; } /* its fields have headings of their own: further from the choice than 10 */
 .rt-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .rt-days { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px; }
 .rt-days > button { align-items: center; justify-content: center; min-width: 40px; width: auto; height: 36px; min-height: 36px; padding: 0 10px; border-radius: var(--radius-bedien); background: var(--default); color: var(--muted); font: var(--t-text); letter-spacing: var(--ls); }

@@ -267,6 +267,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
     ("DELETE", "/groups/{id}", Card(Delete, "Gruppe löschen")),
     ("POST", "/groups/{id}/read", Free),
     ("POST", "/groups/{id}/stop", Free),
+    ("GET", "/groups/{id}/attachments", Free),
     ("GET", "/groups/{id}/messages", Free),
     ("POST", "/groups/{id}/messages", OWN_WORDS),
     (

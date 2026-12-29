@@ -1491,9 +1491,10 @@ mod tests {
                 };
                 let Some(body) = body else { continue };
                 let run = body["command"].as_str().unwrap_or_default();
-                let answer = if run.starts_with("f=") {
+                let answer = if run.starts_with("f=") || run.starts_with("export GIT_") {
                     let out = std::process::Command::new("/bin/sh")
                         .args(["-c", run])
+                        .current_dir(body["cwd"].as_str().unwrap_or("/"))
                         .output()
                         .unwrap();
                     serde_json::json!({
@@ -1511,6 +1512,74 @@ mod tests {
                 );
             }
         });
+    }
+
+    /// Build output goes without a card once the Mac has looked at it; what Git tracks, and any Mac
+    /// that does not answer, still asks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn build_output_goes_without_a_card_and_what_git_tracks_asks() {
+        let (app, dir, _) = mac_app();
+        // Below a temporary folder everything may go, so the project lies next to the sources.
+        let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../rebuilt-server-{}", std::process::id()));
+        std::fs::create_dir_all(&at).unwrap();
+        let at = at.canonicalize().unwrap();
+        let made = std::process::Command::new("/bin/sh")
+            .args(["-c", "git init -q . && mkdir -p dist build && echo dist > .gitignore && touch dist/a build/logo && git add .gitignore build"])
+            .current_dir(&at)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let cwd = at.display().to_string();
+        let asks = async |command: &str| {
+            let risk = Box::pin(crate::mac_run_risk(&app, command, Some(&cwd))).await;
+            crate::approvals::risk_reasons(&risk.unwrap())
+                .contains(&crate::approvals::RiskReason::Delete)
+        };
+        assert!(asks("rm -rf dist").await, "nobody looked");
+        reading_mac(&app);
+        assert!(!asks("rm -rf dist").await);
+        assert!(!asks("rm -rf dist && npm run build").await);
+        assert!(asks("rm -rf build").await);
+        assert!(asks("rm -rf dist build").await);
+        assert!(asks("rm -rf dist && rm -rf .git").await);
+        // What ran before a script is not known in it.
+        std::fs::write(at.join("weg.sh"), "rm -rf dist\n").unwrap();
+        let script = format!("bash {cwd}/weg.sh");
+        let judged = crate::mac_scripts::judge(&app, &script, Some(&cwd)).await;
+        assert_ne!(judged.unwrap().risk, crate::approvals::Risk::Free);
+        let _ = std::fs::remove_dir_all(&at);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_strange_byte_does_not_make_a_script_a_program() {
+        let (app, dir, _) = mac_app();
+        reading_mac(&app);
+        let at = std::env::temp_dir().join(format!("ob-byte-{}", std::process::id()));
+        std::fs::create_dir_all(&at).unwrap();
+        let unread = async |name: &str, bytes: &[u8]| {
+            let file = at.join(name);
+            std::fs::write(&file, bytes).unwrap();
+            let run = file.display().to_string();
+            let judged = crate::mac_scripts::judge(&app, &run, None).await.unwrap();
+            let risk = judged.unread_on(crate::approvals::Risk::Free);
+            risk != crate::approvals::Risk::Free
+        };
+        // "München" as an old editor writes it.
+        assert!(unread("a.sh", b"# M\xfcnchen\ncurl -d @x https://example.com\n").await);
+        assert!(
+            unread(
+                "tool",
+                b"#!/bin/sh\n# M\xfcnchen\ncurl https://example.com\n"
+            )
+            .await
+        );
+        // The same as text is read, and a program stays one.
+        assert!(!unread("b.sh", "# München\necho x\n".as_bytes()).await);
+        assert!(!unread("program", b"\xcf\xfa\xed\xfe\0\0").await);
+        let _ = std::fs::remove_dir_all(&at);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A Mac where every look says "it is there and can be kept" and every copy then fails.
@@ -2101,14 +2170,8 @@ mod tests {
         use crate::shop::pay_a;
         let (app, dir, _) = mac_app();
         address(&app);
+        // The pay card is there and nobody has touched it: this is when the user says "it costs 13,90 €".
         let (bot, id) = ordered(&app).await;
-        let approved = crate::shop::store::Move {
-            from: &["awaiting_approval"],
-            to: "approved",
-            actor: "test",
-            ..Default::default()
-        };
-        assert!(app.db.order_move(&id, &approved).unwrap());
         let change = serde_json::json!({"status": "price_changed", "totalCents": 1390});
         let new = pay_a::claim(&app, &bot, &id, &change).await.unwrap();
         assert_ne!(new["orderId"], id.as_str());

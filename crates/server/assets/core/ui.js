@@ -95,6 +95,7 @@ const ERROR_CODES = {
   ask_self: t('Ein Orbi kann sich nicht selbst fragen.', 'An Orbi cannot ask itself.'),
   answer_the_user: t('Schweigen ist hier keine Antwort.', 'Silence is no answer here.'),
   job_check: t('Erst prüfen, wer zuständig ist.', 'First check who is in charge.'),
+  question_in_group: t('In einer Gruppe fragt ein Orbi im Text, nicht mit einer Karte.', 'In a group an Orbi asks in its text, not with a card.'),
   question_needs_a_card: t('Eine Frage geht nur als Karte.', 'A question has to be a card.'),
   no_running_turn: t('Dafür läuft gerade nichts.', 'Nothing is running for that right now.'),
   answer_looks_unfinished: t('Die Antwort wirkt unfertig.', 'The answer looks unfinished.'),
@@ -187,9 +188,10 @@ const ERROR_CODES = {
   cart_invalid: t('Der Artikel im Warenkorb ist unvollständig oder ungültig.', 'The cart item is incomplete or invalid.'),
   card_products_unread: t('Die Produktseiten wurden noch nicht gelesen.', 'The product pages have not been read yet.'),
   cart_item_changed: t('Die Karte hat sich geändert. Sieh dir den Artikel noch einmal an.', 'The card has changed. Have another look at the item.'),
+  cart_too_dear: t('Artikel über 50.000 € gehen nicht in den Warenkorb.', 'Items above €50,000 cannot go into the cart.'),
   cart_other_currency: t('Im Warenkorb liegt schon etwas in einer anderen Währung.', 'The cart already holds something in another currency.'),
   cart_choose_variant: t('Wähle zuerst auf der Produktseite, was du möchtest.', 'Choose on the product page first.'),
-  cart_sold_out: t('Diese Auswahl ist ausverkauft.', 'This choice is sold out.'),
+  cart_sold_out: t('Das ist gerade ausverkauft.', 'This is sold out right now.'),
   cart_no_price: t('Zu diesem Artikel steht kein fester Preis in der Karte. Öffne ihn im Shop.', 'This item has no fixed price in the card. Open it in the shop.'),
   cart_item_not_found: t('Diesen Artikel gibt es im Warenkorb nicht mehr.', 'This item is no longer in the cart.'),
   gift_late: t('Das Geschenk käme nach dem Wunschtermin an. Es wurde nichts bestellt.', 'The gift would arrive after the deadline. Nothing was ordered.'),
@@ -347,6 +349,7 @@ export function germanError(error, fallback = t('Das hat nicht geklappt. Versuch
     [/cron|schedule|\bat must\b|cron or at/i, t('Der Zeitplan ist nicht gültig.', 'The schedule is not valid.')],
     [/name.*(exist|taken|duplicate|unique)|already exists/i, t('Dieser Name ist schon vergeben.', 'This name is already taken.'), INPUT],
     [/name is required|name and members are required/i, t('Bitte gib einen Namen ein.', 'Please enter a name.'), INPUT],
+    [/^unknown attachment$/i, t('Eine angehängte Datei gibt es nicht mehr. Entferne sie und sende noch einmal.', 'An attached file no longer exists. Remove it and send again.'), INPUT],
     [/text is required/i, t('Bitte schreib einen Text.', 'Please write some text.'), INPUT],
     [/instruction/i, t('Bitte schreib einen Text.', 'Please write some text.')],
     [/invalid figure/i, t('Diese Form gibt es nicht.', 'This shape does not exist.'), INPUT],
@@ -1028,6 +1031,9 @@ export function confirmDialog({ title, text = '', body = '', confirm = t('Bestä
     });
   });
 }
+
+// The second click of a double click opens no second browser window, also when the first one redrew the link under it.
+document.addEventListener('click', event => { if (event.detail > 1 && event.target.closest?.('a[target="_blank"]')) event.preventDefault(); }, true);
 
 /** One motion for every <details>: the content fades and slides in on open, out on close (the browser opens and closes it at once). */
 document.addEventListener('click', event => {

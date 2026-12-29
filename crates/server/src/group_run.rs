@@ -1628,7 +1628,9 @@ impl App {
 
     /// Stops the members' turns for this group, running and queued, and nothing else.
     pub fn stop_group(self: &Arc<Self>, group: &str) {
-        self.cancel_delegations("Die Gruppe wurde gestoppt.", |d| {
+        // Their computer runs end last (as in `stop`): that can take seconds, and a member whose
+        // `botctl ask` comes back meanwhile must be marked as stopped, or it speaks after the stop.
+        let kills = self.cancel_delegations_marked("Die Gruppe wurde gestoppt.", |d| {
             d.origin.as_deref() == Some(group)
         });
         // Its turns and the late answers ([task done]) that would go back to it.
@@ -1701,6 +1703,7 @@ impl App {
                 warn!("runner", "Could not stop computer run for {id}: {e}");
             }
         }
+        self.stop_runs(&kills);
     }
 
     /// Whether a member is answering this group or has a queued turn for it. A member whose

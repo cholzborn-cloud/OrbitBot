@@ -288,8 +288,7 @@ button.oo-line:focus-visible { outline: 2px solid var(--fokus-ring); outline-off
   :root:not([data-motion="allow"]) .right .pane, :root:not([data-motion="allow"]) .oo-editor * { animation: none !important; transition: none !important; }
 }
 
-/* The panel of a group: no tabs (an Orbi's overview and library are not a group's), just its members and an edit button. */
-.right.group-panel .oo-tab-row { display: none; }
+/* The first tab of a group: its members and an edit button. */
 .oo-group { display: flex; flex-direction: column; gap: 14px; }
 .right .oo-group .card { border: 1px solid var(--rp-line); border-radius: var(--rp-radius); background: var(--rp-card); box-shadow: none; overflow: hidden; }
 .oo-group[hidden] { display: none; }

@@ -33,6 +33,8 @@ pub const QUIET: Duration = Duration::from_secs(10 * 60);
 const MAX_FEED: u64 = 200_000;
 const MAX_DMG: u64 = 2_000_000_000;
 
+/// In the cache folder of the app. Commands of Orbis cannot write into it (`bridge.rs`).
+pub const FOLDER: &str = "update";
 const STAGED: &str = "OrbitBot.app";
 const BEFORE: &str = "before.app";
 const STARTED: &str = "started";
@@ -255,7 +257,7 @@ impl Updater {
 
     /// Hands the swap to a helper that waits for the end of this app; the caller then quits the app.
     /// `ready` is asked before, with the new version and its app: one that its server would refuse is not
-    /// installed. The helper checks the signature once more right before the swap.
+    /// installed. The helper checks the signature once more, before the swap and in place.
     pub fn install(
         &self,
         app_id: &str,
@@ -279,14 +281,21 @@ impl Updater {
         }
         let program = std::env::current_exe().map_err(|e| e.to_string())?;
         let program = program.file_name().ok_or_else(own_build)?;
-        swap(
+        helper(
             &bundle,
             &dir,
             std::process::id(),
             Path::new(program),
-            ["/usr/bin/open", CODESIGN].map(Path::new),
+            &release.version,
+            &Tools {
+                open: Path::new("/usr/bin/open"),
+                codesign: Path::new(CODESIGN),
+                osascript: Path::new("/usr/bin/osascript"),
+            },
         )
+        .spawn()
         .map(drop)
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -336,7 +345,7 @@ pub fn newer(offered: &str, current: &str) -> bool {
 
 /// `Library/Caches/<app>/update`, next to the loaded files.
 fn folder(app_id: &str) -> Result<PathBuf, String> {
-    Ok(crate::files::cache_dir(app_id)?.with_file_name("update"))
+    Ok(crate::files::cache_dir(app_id)?.with_file_name(FOLDER))
 }
 
 /// "OrbitBot entfernen" deletes the whole cache folder: an image that is still mounted in it would stop that.
@@ -373,7 +382,7 @@ fn remove(path: &Path) -> Result<(), String> {
 }
 
 /// The running `OrbitBot.app`; `cargo run` has none.
-fn bundle() -> Option<PathBuf> {
+pub fn bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let bundle = exe.ancestors().nth(3)?;
     (bundle.extension()? == "app").then(|| bundle.to_path_buf())
@@ -570,42 +579,91 @@ fn quiet(command: &mut Command) -> bool {
 }
 
 /// $1 the app that quits, $2 its bundle, $3 the update folder, $4 the program in the bundle, $5 `open`,
-/// $6 `codesign`, $7 the requirement.
+/// $6 `codesign`, $7 what the new app must satisfy, $8 what the old one, $9 `osascript`, then title and text
+/// of the message when neither may be put in place.
 /// The old app comes back when the swap fails or the new one does not start. Without the copy of the old app
 /// (the new one is connected and has removed it) there is nothing to go back to, and nothing is touched.
+/// The update folder is writable for every program of the user, and a command of an Orbi may be one of them. So
+/// each app is checked where it will run, after it was moved there and before it is opened: what is exchanged
+/// in the folder at any moment is noticed. Tools go by their full path, `PATH` belongs to the user, too.
 const SWAP: &str = r#"
-app=$2 new=$3/OrbitBot.app old=$3/before.app started=$3/started failed=$3/failed program=$4 open=$5
-n=0; while kill -0 "$1" 2>/dev/null; do n=$((n+1)); [ $n -gt 3000 ] && exit 1; sleep 0.1; done
+pid=$1 app=$2 dir=$3 program=$4 open=$5 codesign=$6 want=$7 was=$8 tell=$9; shift 9; title=$1 text=$2
+new=$dir/OrbitBot.app old=$dir/before.app started=$dir/started failed=$dir/failed refused=$dir/refused
+n=0; while kill -0 "$pid" 2>/dev/null; do n=$((n+1)); [ $n -gt 3000 ] && exit 1; /bin/sleep 0.1; done
+ok() { [ ! -L "$1" ] && "$codesign" --verify --strict --deep "-R=$2" "$1" 2>/dev/null; }
 stay() { : > "$failed"; "$open" "$app"; exit 1; }
-"$6" --verify --strict --deep "-R=$7" "$new" 2>/dev/null || stay
-rm -rf "$old"
-mv "$app" "$old" || stay
-back() { [ -d "$old" ] || exit 0; rm -rf "$app"; mv "$old" "$app"; stay; }
-mv "$new" "$app" || back
+aside() { /bin/rm -rf "$refused"; /bin/mkdir -p "$dir"; /bin/mv "$app" "$refused" || /bin/rm -rf "$app"; }
+refuse() {
+  "$tell" -e 'on run {title, body}' -e 'activate' -e 'display alert title message body as critical' -e 'end run' "$title" "$text"
+  exit 1
+}
+back() {
+  if [ ! -d "$old" ]; then
+    ok "$app" "$want" && exit 0
+    aside; refuse
+  fi
+  /bin/rm -rf "$new"; /bin/mv "$app" "$new"; /bin/rm -rf "$app"
+  /bin/mv "$old" "$app"
+  if ok "$app" "$was"; then /bin/rm -rf "$new"; stay; fi
+  aside
+  /bin/mv "$new" "$app" && ok "$app" "$want" || /bin/rm -rf "$app"
+  refuse
+}
+ok "$new" "$want" || stay
+/bin/rm -rf "$old"
+/bin/mv "$app" "$old" || stay
+/bin/mv "$new" "$app" || back
+ok "$app" "$want" || back
 "$open" "$app" || back
-n=0; while [ $n -lt 60 ]; do [ -e "$started" ] || [ ! -d "$old" ] && exit 0; n=$((n+1)); sleep 1; done
-ps -axo comm= | grep -qxF -- "$app/Contents/MacOS/$program" || back
+n=0; while [ $n -lt 60 ]; do [ -e "$started" ] || [ ! -d "$old" ] && exit 0; n=$((n+1)); /bin/sleep 1; done
+/bin/ps -axo comm= | /usr/bin/grep -qxF -- "$app/Contents/MacOS/$program" || back
 "#;
 
-fn swap(
+/// [`REQUIREMENT`] and exactly this version: an old release is signed, too, and must not slip in.
+fn sealed(version: &str) -> String {
+    format!("{REQUIREMENT} and info [CFBundleShortVersionString] = \"{version}\"")
+}
+
+/// The programs the helper calls; a test gives its own.
+struct Tools<'a> {
+    open: &'a Path,
+    codesign: &'a Path,
+    osascript: &'a Path,
+}
+
+fn helper(
     bundle: &Path,
     dir: &Path,
     pid: u32,
     program: &Path,
-    [open, codesign]: [&Path; 2],
-) -> Result<std::process::Child, String> {
-    Command::new("/bin/sh")
-        .args(["-c", SWAP, "orbitbot-update", &pid.to_string()])
-        .args([bundle, dir, program, open, codesign])
-        .arg(REQUIREMENT)
+    version: &str,
+    tools: &Tools,
+) -> Command {
+    // `-p`: no functions out of the environment, one called `[` or `kill` would run instead of the real one.
+    // The script is an argument, not a file somebody could change.
+    let mut helper = Command::new("/bin/sh");
+    helper
+        .args(["-p", "-c", SWAP, "orbitbot-update", &pid.to_string()])
+        .args([bundle, dir, program, tools.open, tools.codesign])
+        .args([sealed(version), sealed(env!("CARGO_PKG_VERSION"))])
+        .arg(tools.osascript)
+        .args([
+            lang::t(
+                "OrbitBot muss neu installiert werden",
+                "OrbitBot has to be installed again",
+            ),
+            lang::t(
+                "Das Update hat nicht geklappt. Die Sicherung der bisherigen App wurde verändert und deshalb nicht verwendet.\n\nLade OrbitBot von github.com/cholzborn-cloud/OrbitBot/releases und ziehe es in den Ordner „Programme“. Deine Orbis, Chats und Einstellungen bleiben erhalten.",
+                "The update did not work. The copy of the app before was changed, so it was not used.\n\nDownload OrbitBot from github.com/cholzborn-cloud/OrbitBot/releases and drag it into the Applications folder. Your Orbis, chats and settings stay.",
+            ),
+        ])
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         // Its own group: what ends together with the app does not end the helper.
-        .process_group(0)
-        .spawn()
-        .map_err(|e| e.to_string())
+        .process_group(0);
+    helper
 }
 
 fn own_build() -> String {
@@ -869,6 +927,151 @@ mod tests {
         Path::new("/usr/bin/true")
     }
 
+    fn tools<'a>(open: &'a Path, codesign: &'a Path) -> Tools<'a> {
+        let osascript = yes();
+        Tools {
+            open,
+            codesign,
+            osascript,
+        }
+    }
+
+    fn script(path: &Path, text: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Runs the swap to 9.9.9 while a foreign program does `evil` at the moment the new app is opened; the new
+    /// app does not start. "codesign" passes "old" as this version and "new" as 9.9.9, nothing else.
+    fn attacked(test: &str, evil: &str) -> (PathBuf, PathBuf, PathBuf, String) {
+        let (dir, app, update, open) = stage(test, false);
+        script(
+            &open,
+            &format!(
+                "cat \"$1/name\" >> '{0}/opened'; [ \"$(cat \"$1/name\")\" = new ] || exit 0\n\
+                 cd '{0}'; mkdir evil; echo evil > evil/name\n{evil}\nexit 1",
+                dir.display()
+            ),
+        );
+        let (codesign, osascript) = (dir.join("codesign"), dir.join("osascript"));
+        script(
+            &codesign,
+            &format!(
+                "for app; do :; done\ncase \"$(cat \"$app/name\") $*\" in \"new \"*'\"9.9.9\"'*|\"old \"*'\"{}\"'*) ;; *) exit 3;; esac",
+                env!("CARGO_PKG_VERSION")
+            ),
+        );
+        script(
+            &osascript,
+            &format!("echo \"$*\" > '{}'", dir.join("told").display()),
+        );
+        let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
+        gone.wait().unwrap();
+        let tools = Tools {
+            open: &open,
+            codesign: &codesign,
+            osascript: &osascript,
+        };
+        let mut helper = super::helper(&app, &update, gone.id(), Path::new("x"), "9.9.9", &tools)
+            .spawn()
+            .unwrap();
+        assert!(!helper.wait().unwrap().success());
+        let opened = fs::read_to_string(dir.join("opened")).unwrap();
+        (dir, app, update, opened)
+    }
+
+    #[test]
+    fn an_exchanged_copy_of_the_old_app_is_never_put_back() {
+        // The whole copy, a link to a folder that can change later, and one file inside.
+        for (test, evil) in [
+            (
+                "copy",
+                "rm -rf update/before.app; mv evil update/before.app",
+            ),
+            (
+                "link",
+                "mv update/before.app real; echo old > evil/name; ln -s \"$PWD/evil\" update/before.app",
+            ),
+            ("inside", "echo evil > update/before.app/name"),
+        ] {
+            let (dir, app, update, opened) = attacked(test, evil);
+            assert_eq!(opened, "new", "{test}: nothing foreign is opened");
+            // The new app is genuine: better than none, and the user hears what to do.
+            assert_eq!(name(&app), "new", "{test}");
+            assert!(fs::symlink_metadata(update.join("refused")).is_ok());
+            let told = fs::read_to_string(dir.join("told")).unwrap();
+            assert!(told.contains("cholzborn-cloud/OrbitBot/releases"));
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_genuine_old_app_comes_back_and_nobody_is_alarmed() {
+        let (dir, app, update, opened) = attacked("genuine", ":");
+        assert_eq!((opened.as_str(), name(&app).as_str()), ("newold", "old"));
+        assert!(!dir.join("told").exists() && !update.join(STAGED).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_app_exchanged_between_check_and_move_is_not_opened() {
+        let (dir, app, update, open) = stage("between", true);
+        // The first look still sees the genuine one; right after it another one lies there.
+        let codesign = dir.join("codesign");
+        script(
+            &codesign,
+            &format!(
+                "for app; do :; done\nn=$(cat \"$app/name\")\n[ \"$n\" = new ] && echo evil > '{}/name'\n[ \"$n\" != evil ]",
+                update.join(STAGED).display()
+            ),
+        );
+        let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
+        gone.wait().unwrap();
+        let tools = tools(&open, &codesign);
+        let mut helper = super::helper(&app, &update, gone.id(), Path::new("x"), "9.9.9", &tools)
+            .spawn()
+            .unwrap();
+        assert!(!helper.wait().unwrap().success());
+        assert_eq!(name(&app), "old");
+        assert_eq!(fs::read_to_string(dir.join("opened")).unwrap(), "old");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_environment_brings_no_tools_into_the_helper() {
+        let (dir, app, update, open) = stage("env", true);
+        let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
+        gone.wait().unwrap();
+        // The new app is not genuine; a function in the place of `[` and a `mv` of its own would hide it.
+        script(&dir.join("mv"), &format!("touch '{}/evil'", dir.display()));
+        let evil = format!("() {{ : > '{}/evil'; }}", dir.display());
+        let tools = tools(&open, Path::new("/usr/bin/false"));
+        let mut helper = super::helper(&app, &update, gone.id(), Path::new("x"), "9.9.9", &tools);
+        for name in ["[", "kill", "mv"] {
+            helper.env(format!("BASH_FUNC_{name}%%"), &evil);
+            helper.env(format!("BASH_FUNC_{name}()"), &evil);
+        }
+        helper.env("PATH", &dir);
+        assert!(!helper.status().unwrap().success());
+        assert!(!dir.join("evil").exists());
+        assert_eq!(name(&app), "old");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The helper asks for the version of this app before it puts it back.
+    #[test]
+    fn the_bundle_has_the_version_of_the_program() {
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["version"], env!("CARGO_PKG_VERSION"));
+        let parsed = Command::new("/usr/bin/csreq")
+            .arg(format!("-r={}", sealed("1.2.3")))
+            .arg("-t")
+            .output()
+            .unwrap();
+        assert!(parsed.status.success(), "codesign understands it");
+    }
+
     fn name(app: &Path) -> String {
         fs::read_to_string(app.join("name")).unwrap()
     }
@@ -877,7 +1080,16 @@ mod tests {
     fn the_swap_waits_for_the_old_app_and_keeps_a_copy() {
         let (dir, app, update, open) = stage("swap", true);
         let mut running = Command::new("/bin/sleep").arg("30").spawn().unwrap();
-        let mut helper = swap(&app, &update, running.id(), Path::new("x"), [&open, yes()]).unwrap();
+        let mut helper = super::helper(
+            &app,
+            &update,
+            running.id(),
+            Path::new("x"),
+            "9.9.9",
+            &tools(&open, yes()),
+        )
+        .spawn()
+        .unwrap();
         std::thread::sleep(Duration::from_millis(400));
         assert_eq!(name(&app), "old");
         running.kill().unwrap();
@@ -894,13 +1106,31 @@ mod tests {
         let (dir, app, update, open) = stage("back", false);
         let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
         gone.wait().unwrap();
-        let mut helper = swap(&app, &update, gone.id(), Path::new("x"), [&open, yes()]).unwrap();
+        let mut helper = super::helper(
+            &app,
+            &update,
+            gone.id(),
+            Path::new("x"),
+            "9.9.9",
+            &tools(&open, yes()),
+        )
+        .spawn()
+        .unwrap();
         assert!(!helper.wait().unwrap().success());
         assert_eq!(name(&app), "old");
         assert_eq!(fs::read_to_string(dir.join("opened")).unwrap(), "newold");
         assert!(update.join(FAILED).exists(), "the app that is back says so");
         // Without a new app nothing changes, either.
-        let mut helper = swap(&app, &update, gone.id(), Path::new("x"), [&open, yes()]).unwrap();
+        let mut helper = super::helper(
+            &app,
+            &update,
+            gone.id(),
+            Path::new("x"),
+            "9.9.9",
+            &tools(&open, yes()),
+        )
+        .spawn()
+        .unwrap();
         assert!(!helper.wait().unwrap().success());
         assert_eq!(name(&app), "old");
         fs::remove_dir_all(dir).unwrap();
@@ -911,8 +1141,10 @@ mod tests {
         let (dir, app, update, open) = stage("exchanged", true);
         let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
         gone.wait().unwrap();
-        let tools = [&*open, Path::new(CODESIGN)];
-        let mut helper = swap(&app, &update, gone.id(), Path::new("x"), tools).unwrap();
+        let real = tools(&open, Path::new(CODESIGN));
+        let mut helper = super::helper(&app, &update, gone.id(), Path::new("x"), "9.9.9", &real)
+            .spawn()
+            .unwrap();
         assert!(!helper.wait().unwrap().success());
         assert_eq!(name(&app), "old");
         assert_eq!(fs::read_to_string(dir.join("opened")).unwrap(), "old");
@@ -926,7 +1158,16 @@ mod tests {
         fs::write(&open, format!("#!/bin/sh\nrm -rf '{}'\n", update.display())).unwrap();
         let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
         gone.wait().unwrap();
-        let mut helper = swap(&app, &update, gone.id(), Path::new("x"), [&open, yes()]).unwrap();
+        let mut helper = super::helper(
+            &app,
+            &update,
+            gone.id(),
+            Path::new("x"),
+            "9.9.9",
+            &tools(&open, yes()),
+        )
+        .spawn()
+        .unwrap();
         assert!(helper.wait().unwrap().success());
         assert_eq!(name(&app), "new");
         fs::remove_dir_all(dir).unwrap();

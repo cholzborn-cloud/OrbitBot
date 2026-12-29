@@ -359,8 +359,7 @@ pub struct Approval {
     pub bot_id: String,
     #[serde(rename = "messageId")]
     pub message_id: Option<i64>,
-    /// The chat that shows the card, like in a `message` event: a group's id for work in a group,
-    /// else the Orbi's own.
+    /// The chat that shows the card: always the Orbi's own, also for work in a group.
     #[serde(rename = "chatType")]
     pub chat_type: &'static str,
     #[serde(rename = "chatId")]
@@ -848,12 +847,10 @@ fn approval_row(r: &Row) -> rusqlite::Result<Approval> {
     let reason: String = r.get("reason")?;
     let kind: String = r.get("kind")?;
     let bot_id: String = r.get("bot_id")?;
-    let chat: Option<String> = r.get("chat")?;
-    let group = chat.as_deref().and_then(|chat| chat.strip_prefix("group:"));
     Ok(Approval {
         id: r.get("id")?,
-        chat_type: if group.is_some() { "group" } else { "bot" },
-        chat_id: group.map_or_else(|| bot_id.clone(), String::from),
+        chat_type: "bot",
+        chat_id: bot_id.clone(),
         bot_id,
         message_id: r.get("message_id")?,
         // A login from 1Password is asked every time (D14).
@@ -3821,6 +3818,25 @@ impl Db {
             .unwrap();
         statement
             .query_map([bot_id], attachment_row)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect()
+    }
+
+    /// Every file a message of this group shows, the user's and the members', newest first. A file
+    /// shown twice is there once, a deleted one no longer.
+    pub fn group_attachments(&self, group_id: &str) -> Vec<Attachment> {
+        let c = self.c();
+        let mut statement = c
+            .prepare(
+                "SELECT * FROM attachments WHERE id IN (
+                   SELECT json_extract(file.value, '$.id')
+                   FROM group_messages m, json_each(m.attachments) file WHERE m.group_id = ?)
+                 ORDER BY created_at DESC, id DESC",
+            )
+            .unwrap();
+        statement
+            .query_map([group_id], attachment_row)
             .unwrap()
             .filter_map(Result::ok)
             .collect()

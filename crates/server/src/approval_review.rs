@@ -3,7 +3,7 @@
 //! model without tools that only says "allow" or "ask".
 
 use crate::adapters::{self, ModelOption};
-use crate::approvals::{Risk, RiskReason};
+use crate::approvals::{Auto, Risk, RiskReason, auto_verdict};
 use crate::db::{Bot, Report};
 use crate::runner::App;
 use serde::{Deserialize, Serialize};
@@ -130,66 +130,6 @@ fn parse_decision(answer: &str) -> Option<bool> {
         "allow" => Some(true),
         "ask" => Some(false),
         _ => None,
-    }
-}
-
-/// What mode `auto` does with an action that would get a card in `ask` (ADR 33, amended 0.5.15).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Auto {
-    /// The user decides: nothing but their own words or an earlier card waives it.
-    Card,
-    /// Ordinary work: no card and no reviewer.
-    Free,
-    /// The reviewer refuses only what is clearly harmful.
-    Review,
-}
-
-/// Cards stay for money (`must_ask`), deleting for good, publishing, login details that leave the
-/// computer and a saved login on a foreign site; the user's "Erst fragen" rules come before all of
-/// this. Sending to others goes to the reviewer, which refuses what the user did not ask for.
-pub(crate) fn auto_verdict(risk: &Risk) -> Auto {
-    // What is replaced without a copy is lost: that keeps its card.
-    if crate::approvals::cannot_keep(risk) {
-        return Auto::Card;
-    }
-    let verdict = verdict_of_reasons(risk);
-    // What shows only when the command runs: the reviewer looks at it.
-    match verdict {
-        Auto::Free if crate::approvals::is_unsure(risk) => Auto::Review,
-        _ => verdict,
-    }
-}
-
-fn verdict_of_reasons(risk: &Risk) -> Auto {
-    let Risk::Ask { kind, .. } = risk else {
-        return Auto::Free;
-    };
-    if crate::approvals::sends_logins(risk) || kind == "login" {
-        return Auto::Card;
-    }
-    let mut reasons = crate::approvals::risk_reasons(risk);
-    // Replacing one of the user's own files is changing it, not deleting it. A real deletion
-    // beside it (`+`) stays one.
-    if kind.starts_with("mac_overwrite:") && !kind.ends_with('+') {
-        reasons.retain(|reason| *reason != RiskReason::Delete);
-    }
-    let publishes = reasons.contains(&RiskReason::Publish) && !kind.ends_with("|private");
-    if reasons.contains(&RiskReason::Money) || reasons.contains(&RiskReason::Delete) || publishes {
-        return Auto::Card;
-    }
-    let sends = reasons.contains(&RiskReason::Message);
-    // A way out of the Mac sandbox that nobody can read ahead and a change to the app itself or to
-    // accounts get a quick look. A login from 1Password on its own website is filled like one from
-    // the vault (`login_own`): it does not leave for a stranger.
-    // Another Orbi's request that a worker carries out is looked at too (the confused deputy).
-    let looked_at = kind.starts_with(crate::approvals::ESCAPE_KIND)
-        || crate::approvals::is_private_load(risk)
-        || kind.starts_with("relay:")
-        || kind == "app"
-        || kind.starts_with("mac_ui:") && reasons.contains(&RiskReason::System);
-    match sends || looked_at {
-        true => Auto::Review,
-        false => Auto::Free,
     }
 }
 
@@ -548,7 +488,10 @@ impl App {
             return false;
         }
         let mut verdict = match bot.approval_mode {
-            ApprovalMode::Auto => Some(auto_verdict(risk)),
+            ApprovalMode::Auto => Some(match auto_verdict(risk) {
+                Auto::Card if self.ordered(bot_id, risk) => Auto::Review,
+                verdict => verdict,
+            }),
             _ => None,
         };
         // A mail, a webhook or a check script may carry instructions: "Alles erlauben" is the
@@ -576,6 +519,18 @@ impl App {
             self.log_allowance(&bot, *reason, risk);
         }
         allowed
+    }
+
+    /// Whether the user's newest message orders what a connected app deletes or publishes. Only in a
+    /// turn they started themselves in their own chat.
+    fn ordered(&self, bot_id: &str, risk: &Risk) -> bool {
+        self.run_origin(bot_id).as_deref() == Some("user")
+            && self
+                .db
+                .own_words(bot_id, 1)
+                .unwrap_or_default()
+                .first()
+                .is_some_and(|said| crate::approvals::orders_the_thing(said, risk))
     }
 
     /// Whether the user said no to this very action since their last message: nothing overrules that.

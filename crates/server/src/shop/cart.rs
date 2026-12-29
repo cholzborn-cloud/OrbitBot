@@ -179,6 +179,14 @@ pub fn add_shown(app: &App, bot_id: &str, v: &Value) -> Result<Value, ApiError> 
             .and_then(|i| item["offers"].get(i as usize))
             .ok_or_else(gone)?,
     };
+    let sold_out = |why: &str| ApiError::coded(StatusCode::CONFLICT, "cart_sold_out", why);
+    // A price comparison says nothing about the stock of its shops.
+    if !crate::product_variants::choosable(item)
+        && item["offers"].as_array().is_none_or(Vec::is_empty)
+        && item["stock"] == crate::product_page::SOLD_OUT
+    {
+        return Err(sold_out("Dieser Artikel ist ausverkauft."));
+    }
     // A product with something to choose goes in as one variant: its price, page and picture are those the
     // stored card holds for this choice, never what the app says.
     let choice = if crate::product_variants::choosable(item) {
@@ -196,11 +204,7 @@ pub fn add_shown(app: &App, bot_id: &str, v: &Value) -> Result<Value, ApiError> 
         let found =
             crate::product_variants::choice(item, &pick.ok_or_else(choose)?).ok_or_else(choose)?;
         if found.sold_out() {
-            return Err(ApiError::coded(
-                StatusCode::CONFLICT,
-                "cart_sold_out",
-                "Diese Variante ist ausverkauft.",
-            ));
+            return Err(sold_out("Diese Variante ist ausverkauft."));
         }
         Some(found)
     } else {
@@ -326,6 +330,9 @@ pub fn show(app: &App, me: &str) -> Result<Value, ApiError> {
     )
 }
 
+/// The highest price of one piece; the UI says it in `cart_too_dear`.
+const MAX_UNIT_CENTS: i64 = 5_000_000;
+
 /// One item as it goes into the cart beside `others`, or why it cannot.
 fn check(app: &App, me: &str, v: &Value, others: &[CartItem]) -> Result<CartItem, ApiError> {
     let text = |key: &str, max: usize| {
@@ -344,15 +351,18 @@ fn check(app: &App, me: &str, v: &Value, others: &[CartItem]) -> Result<CartItem
         )
     })?;
     let name = text("name", 120).ok_or_else(|| ApiError::bad("cart_invalid", "name fehlt."))?;
-    let unit_cents = v["unitCents"]
-        .as_i64()
-        .filter(|c| (0..=5_000_000).contains(c))
-        .ok_or_else(|| {
-            ApiError::bad(
-                "cart_invalid",
-                "unitCents muss der Preis eines Stücks in Cent sein.",
-            )
-        })?;
+    if v["unitCents"].as_i64().is_some_and(|c| c > MAX_UNIT_CENTS) {
+        return Err(ApiError::bad(
+            "cart_too_dear",
+            "Artikel über 50.000 € gehen nicht in den Warenkorb.",
+        ));
+    }
+    let unit_cents = v["unitCents"].as_i64().filter(|c| *c >= 0).ok_or_else(|| {
+        ApiError::bad(
+            "cart_invalid",
+            "unitCents muss der Preis eines Stücks in Cent sein.",
+        )
+    })?;
     let qty = v["qty"].as_i64().unwrap_or(1);
     if !(1..=99).contains(&qty) {
         return Err(ApiError::bad(
@@ -503,6 +513,30 @@ mod tests {
     }
 
     #[test]
+    fn what_is_sold_out_stays_out_of_the_cart_and_a_comparison_says_nothing_about_it() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let item = |n: u8, more: Value| {
+            let mut item = json!({"name": "Tasse", "shop": "Shop", "price": "8,90 €", "stock": "Nicht auf Lager", "url": format!("https://shop.example/p/{n}")});
+            item.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            item
+        };
+        let items = json!([
+            item(1, json!({})),
+            item(2, json!({"offers": [{"shop": "Shop", "price": "8,90 €"}]})),
+            item(3, json!({"stock": "Später lieferbar"})),
+        ]);
+        let card = json!({"kind": "block", "v": 1, "rev": 1, "type": "products", "items": items});
+        let id = app.add_card(&bot.id, card).unwrap().id;
+        let put = |i: u8| add_shown(&app, &bot.id, &json!({"message": id, "item": i}));
+        assert_eq!(put(0).unwrap_err().code, "cart_sold_out");
+        assert!(put(1).is_ok() && put(2).is_ok());
+        assert_eq!(app.db.cart_items(&bot.id).len(), 2);
+    }
+
+    #[test]
     fn a_variant_goes_in_as_the_stored_card_says() {
         let app = crate::runner::test_app();
         let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
@@ -574,6 +608,12 @@ mod tests {
             )
         };
         assert_eq!(put(1).unwrap_err().code, "cart_no_price");
+        let dear =
+            json!({"url": "https://shop.example/p/9", "name": "Uhr", "unitCents": 6_000_000});
+        assert_eq!(
+            check(&app, &bot.id, &dear, &[]).unwrap_err().code,
+            "cart_too_dear"
+        );
         assert_eq!(put(0).unwrap()["total"], "69,00 €");
     }
 

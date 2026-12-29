@@ -162,7 +162,7 @@ function placeHtml(p) {
     + fact('globe', t('Webseite', 'Website'), url ? link(url, bare(url)) : '')
     + fact(placeIcon(p) === 'cup' ? 'cup' : 'star', t('Küche', 'Cuisine'), p.cuisine ? `<span>${esc(p.cuisine)}</span>` : '');
   return `${gallery(p)}<div class="mw-text"><h3 class="mw-name">${esc(p.name)}</h3>${line.length ? `<div class="blk-dialog__line">${line.join(DOT)}</div>` : ''}${state ? `<div class="blk-dialog__line">${stateHtml(state)}</div>` : ''}${p.about ? `<p class="blk-about">${esc(p.about)}</p>` : ''}${features ? `<ul class="blk-chips">${features}</ul>` : ''}${facts ? `<div class="blk-facts">${facts}</div>` : ''}</div>
-    <div class="mw-foot">${mapsButton()}${p.table ? `<button type="button" class="btn" data-act="table">${t('Tisch reservieren', 'Reserve a table')}</button>` : ''}</div>`;
+    <div class="mw-foot">${mapsButton()}${p.table && !week?.every(day => !day.length) ? `<button type="button" class="btn" data-act="table">${t('Tisch reservieren', 'Reserve a table')}</button>` : ''}</div>`;
 }
 /**
  * The large map of a card, with the page of entry `first` open or (null) with all entries. `html(entry)` is its page, `act` the

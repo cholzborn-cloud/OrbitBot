@@ -6,7 +6,7 @@ import plain from '../fixtures/shop-pages/plain.html?raw';
 import form from '../fixtures/shop-pages/form.html?raw';
 import shopData from '../fixtures/shop-pages/shopdata.html?raw';
 import hostile from '../fixtures/shop-pages/hostile.html?raw';
-import { choose, faceOf, labelOf, moreText, orderOf, pickerHtml, pickOf, valueState, viewOf } from '../../../crates/server/assets/core/product-variants.js';
+import { choose, faceOf, goneOf, labelOf, moreText, orderOf, pickerHtml, pickOf, valueState, viewOf } from '../../../crates/server/assets/core/product-variants.js';
 
 // What `botctl product` reads of the choices on a shop page, and what a choice means in the app.
 const read = html => {
@@ -72,6 +72,18 @@ describe('what a choice means', () => {
     expect(viewOf(tee, [1, 0]).url).toBe('https://shop.example/p?v=2');
     expect(labelOf({ options: [{ name: 'size', values: ['42'] }] }, [0])).toBe('Größe 42');
     expect(pickOf({ ...tee, chosen: [9] })).toEqual([-1, -1]);
+  });
+
+  it('a trait named in two languages is worded like on the server, else the cart refuses it', () => {
+    expect(labelOf({ options: [{ name: 'Größe / Size', values: ['42'] }, { name: 'Farbe/Color:', values: ['7'] }] }, [0, 0])).toBe('Größe 42 · Farbe 7');
+  });
+
+  it('is sold out when nothing of it can be bought; a price comparison says nothing about its shops', () => {
+    const out = { stock: 'Nicht auf Lager' };
+    expect([goneOf({ name: 'x', ...out }), goneOf({ name: 'x', stock: 'Auf Lager' }), goneOf({ name: 'x' }), goneOf({ name: 'x', ...out, offers: [{ shop: 'A', price: '1 €' }] })]).toEqual([true, false, false, false]);
+    expect(goneOf({ ...tee, ...out })).toBe(false);
+    expect(goneOf({ ...tee, variants: tee.variants.map(v => ({ ...v, ...out })) })).toBe(true);
+    expect(goneOf({ ...tee, exact: false, variants: [{ pick: [0, 0], ...out }] })).toBe(false);
   });
 
   it('an unknown price stays unknown', () => {

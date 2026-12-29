@@ -486,6 +486,20 @@ fn same_delivery(
     }
 }
 
+/// Why there is no second order while `open` is being paid, and what ends that.
+fn in_payment(open: &Order) -> String {
+    let shop = &open.shop_name;
+    if open.confirmed_by_user {
+        return format!(
+            "Der Nutzer hat die Bestellung bei {shop} bezahlt (Erledigt), du hast es nur noch nicht gemeldet. Melde es zuerst: `botctl order status {} paid --total {}`. Dann bestell dies noch einmal.",
+            open.id, open.total_cents
+        );
+    }
+    format!(
+        "Der Nutzer bezahlt gerade eine Bestellung bei {shop}. Bestell so lange nichts Neues, sonst bezahlt er doppelt. Beende deinen Turn; sein Tipp auf Erledigt oder Gerade nicht kommt als [event]."
+    )
+}
+
 /// `POST /api/orbi/orders`: makes the order and its two cards and returns without waiting.
 pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Value, ApiError> {
     if app.in_other_chat(me) {
@@ -504,9 +518,15 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
         return Err(ApiError::coded(
             StatusCode::CONFLICT,
             "order_state",
+            in_payment(&open),
+        ));
+    }
+    if let Some(shops) = super::cart_paid::different_shops(&app.db.cart_items(me), &req.items) {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "order_invalid",
             format!(
-                "Der Nutzer bezahlt gerade eine Bestellung bei {}. Bestell so lange nichts Neues, sonst bezahlt er doppelt. Beende deinen Turn; sein Tipp auf Erledigt oder Gerade nicht kommt als [event].",
-                open.shop_name
+                "Diese Artikel liegen im Warenkorb in verschiedenen Shops ({shops}). Eine Bestellung gilt für einen Shop: Bestell je Shop einmal. Willst du alles in einem Shop kaufen, tausch den Artikel vorher im Warenkorb gegen den aus diesem Shop."
             ),
         ));
     }

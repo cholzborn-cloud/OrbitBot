@@ -296,6 +296,7 @@ pub async fn allowed(app: &Arc<App>, bot_id: &str, script: &str) -> Result<(), S
     let input = json!({ "command": script });
     if app.pc.guards_own_app()
         && crate::approvals::tool_reaches_orbitbot(
+            "Bash",
             &input,
             &crate::mac::own_ports(&app.cfg.mac_socket_dir, app.cfg.port).await,
             app.mac_folders(bot_id, None).as_ref(),

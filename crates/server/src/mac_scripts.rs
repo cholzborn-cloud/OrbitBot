@@ -4,7 +4,7 @@
 use crate::approvals::{self, Risk, ScriptStart};
 use crate::error::ApiError;
 use crate::runner::App;
-use crate::{mac, mac_run_risk, mac_run_risk_in};
+use crate::{mac, mac_part_risk, mac_run_risk_in};
 use serde_json::json;
 
 /// What `botctl mac run` judged.
@@ -39,6 +39,9 @@ enum Read {
     Text(String),
     /// A program, not a script.
     Binary,
+    /// A script with bytes that are no text (an umlaut in an old encoding, a packed end): it runs, and
+    /// its commands were not judged.
+    Garbled,
     /// Nothing there: nothing runs, unless it comes before the script does.
     Missing,
     Not,
@@ -64,6 +67,7 @@ async fn read(app: &App, command: &str, start: &ScriptStart, cwd: Option<&str>) 
     match result["stdout"].as_str() {
         Some(text) if result["exitCode"] == 0 && text.len() <= approvals::MOST_SCRIPT => {
             match text.contains(['\0', '\u{fffd}']) {
+                true if text.starts_with("#!") || start.looks_like_script() => Read::Garbled,
                 true => Read::Binary,
                 false => Read::Text(text.to_string()),
             }
@@ -163,7 +167,7 @@ impl Follow {
                 Read::Missing => self.programs = true,
                 Read::Binary if start.by_path() => self.programs = true,
                 Read::Not if !start.looks_like_script() => self.programs = true,
-                Read::Binary | Read::Not => self.unread = true,
+                Read::Garbled | Read::Binary | Read::Not => self.unread = true,
             }
         }
     }
@@ -200,7 +204,7 @@ pub(crate) async fn judge(app: &App, command: &str, cwd: Option<&str>) -> Result
             },
         );
         at += 1;
-        let found = Box::pin(mac_run_risk(app, &text, folder.as_deref())).await?;
+        let found = Box::pin(mac_part_risk(app, &text, folder.as_deref(), false)).await?;
         // What gets out of the sandbox from a file that may change until it runs was not judged.
         follow.unread |= !sure && approvals::leaves_sandbox(&found);
         risk = approvals::merge([risk, found]);

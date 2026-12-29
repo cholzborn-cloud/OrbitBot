@@ -210,9 +210,15 @@ async function computerAction(bot, kind, fromDialog = false) {
 async function addToGroup(bot, group) {
   if (group.members.includes(bot.id)) return;
   if (group.members.length >= 6) return toast(t('Eine Gruppe kann höchstens sechs Orbis haben.', 'A group can have six Orbis at most.'), true);
-  const before = group.members, members = [...before, bot.id];
+  const members = [...group.members, bot.id];
   putGroup({ id: group.id, members }); // shown at once, taken back when the server refuses
-  try { putGroup(await api(`groups/${group.id}`, 'PATCH', { members })); } catch (error) { putGroup({ id: group.id, members: before }); throw error; }
+  try { putGroup(await api(`groups/${group.id}`, 'PATCH', { members })); }
+  catch (error) {
+    // Only this Orbi goes again: another window may have changed or deleted the group meanwhile.
+    const now = groupById(group.id);
+    if (now) putGroup({ id: now.id, members: now.members.filter(id => id !== bot.id) });
+    throw error;
+  }
   closeMenus();
   toast(t(`${bot.name} ist jetzt in ${group.name}`, `${bot.name} is now in ${group.name}`));
 }
@@ -272,7 +278,7 @@ export function showContextMenu(type, id, position, extra = null) {
       else if (action === 'pause') {
         const paused = !bot.paused;
         putBot({ id, paused }); // shown at once, taken back when the server refuses
-        try { await api(`bots/${id}/pause`, 'POST', { paused }); } catch (error) { putBot({ id, paused: !paused }); throw error; }
+        try { await api(`bots/${id}/pause`, 'POST', { paused }); } catch (error) { if (botById(id)) putBot({ id, paused: !paused }); throw error; }
         toast(bot.paused ? t(`${bot.name} macht weiter`, `${bot.name} is resuming`) : t(`${bot.name} ist pausiert`, `${bot.name} is paused`));
       }
       else if (action === 'clear') await clearChat(type, id);
@@ -577,8 +583,9 @@ async function saveGroup(event) {
 /* ------------------------------------------------------------------ right panel */
 const dayOf = value => { const date = new Date(value); date.setHours(0, 0, 0, 0); return date.getTime(); };
 const daysAgo = value => Math.round((dayOf(Date.now()) - dayOf(value)) / 864e5);
-let panelBotId = null;
-/* The library: sorting and filters stay on this device; the search and "show more" belong to one Orbi. */
+/** Whose panel it is, as the API names it: "bots/<id>" or "groups/<id>". */
+let panelOwner = null;
+/* The library: sorting and filters stay on this device; the search and "show more" belong to one Orbi or group. */
 const FILE_PREFS = 'orbit.files.v2', PAGE = 10, MORE = 50;
 const SORTS = { date: t('Datum', 'Date'), name: t('Name', 'Name'), type: t('Art', 'Kind'), size: t('Größe', 'Size') };
 const ORDERS = {
@@ -601,7 +608,7 @@ try {
 } catch {}
 const nativeFiles = () => hasNative() ? { invoke: nativeInvoke, toast } : null;
 let filePanel = null;
-let library = { bot: null, query: '', shown: {} };
+let library = { owner: null, query: '', shown: {} };
 
 const filterIcon = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M2 4h12M4 8h8M6 12h4"/></svg>';
 
@@ -684,7 +691,7 @@ function buildPanel() {
         </div></section>
       </div>
       <div class="pane oo-group" data-p="group" hidden>
-        <section class="oo-section"><div class="oo-section-header"><span>${t('Mitglieder', 'Members')}</span></div><div class="card" id="orbisGroupList"></div></section>
+        <div class="card" id="orbisGroupList"></div>
         <button type="button" class="btn" id="orbisGroupEdit">${t('Gruppe bearbeiten', 'Edit group')}</button>
       </div>
       <div class="pane oo-library" data-p="bibliothek" hidden>
@@ -736,7 +743,7 @@ function buildPanel() {
   files.onclick = event => {
     const button = event.target.closest('button');
     if (!button) return;
-    if (button.hasAttribute('data-file-retry')) loadFiles(panelBotId);
+    if (button.hasAttribute('data-file-retry')) loadFiles(panelOwner);
     else if (button.hasAttribute('data-file-reset')) {
       library.query = ''; $('#orbFileSearch').value = ''; filePrefs.time = null; filePrefs.kind = null;
       changeFiles(); $('#orbFileSearch').focus({ preventScroll: true });
@@ -759,6 +766,8 @@ function buildPanel() {
   };
   midnight();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) renderFiles(); });
+  // The closed panel waits right of the window: selecting text towards it would push the whole window aside, for good.
+  $('.app')?.addEventListener('scroll', ({ currentTarget: app }) => { app.scrollLeft = 0; });
 }
 
 // "Über": what the user wrote as the Orbi's job. Five lines, the rest behind "Mehr anzeigen". The memory is not in the panel; it
@@ -782,31 +791,27 @@ function renderAbout(bot) {
 }
 
 function selectPanelTab(tab) {
-  if ($('.right').classList.contains('group-panel')) { $$('.right .pane').forEach(pane => { pane.hidden = pane.dataset.p !== 'group'; }); return; }
+  const bot = currentBot(), group = bot ? null : currentGroup();
   const target = PANEL_ALIAS[tab] || tab;
   const valid = PANES.includes(target) ? target : 'activity';
   const before = PANES.indexOf($('#tabs [data-t][data-selected="true"]')?.dataset.t);
   $('#tabs')._segment?.setSelectedKey(valid);
   if (before >= 0 && before !== PANES.indexOf(valid)) $('.right').dataset.direction = PANES.indexOf(valid) > before ? 'forward' : 'back';
-  $$('.right .pane').forEach(pane => { pane.hidden = pane.dataset.p !== valid; });
+  $$('.right .pane').forEach(pane => { pane.hidden = pane.dataset.p !== (valid === 'activity' && group ? 'group' : valid); });
   // Only the library sorts and filters; the button keeps its place, so the tabs never move.
   $('#orbFileFilter').style.visibility = valid === 'bibliothek' ? '' : 'hidden';
-  const bot = currentBot();
-  if (!bot) return;
-  if (valid === 'bibliothek') { resetLibrary(bot.id); if (filePanel?.id !== bot.id) loadFiles(bot.id); }
-  else { closeFiles(); renderAbout(bot); }
+  if (!bot && !group) return;
+  if (valid === 'bibliothek') { resetLibrary(panelOwner); if (filePanel?.owner !== panelOwner) loadFiles(panelOwner); }
+  else { closeFiles(); if (bot) renderAbout(bot); }
 }
 
 const computerName = () => COMPUTER.find(([id]) => id === store.get().serverState.computer)?.[1] || store.get().serverState.computer || t('Arbeitsrechner', 'Work computer');
 
 const currentGroup = () => store.get().currentType === 'group' ? groupById(store.get().current?.id) : undefined;
 
-/** The right panel of a group: its members (the details of an Orbi are not a group's); the same panel, opened by the same header pill. */
+/** The right panel of a group: its members where an Orbi has its activity, and the library with the files of its chat. */
 function renderGroupPanel(group) {
-  closeFiles();
-  const right = $('.right');
-  right.classList.add('group-panel');
-  panelBotId = null;
+  panelOwner = `groups/${group.id}`;
   const avatar = $('#orbisPanelAvatar'), members = group.members.map(botById).filter(Boolean);
   const look = `${group.id}|${members.map(bot => JSON.stringify(lookOf(bot))).join()}|${dark()}`;
   if (avatar.dataset.look !== look) { avatar.dataset.look = look; avatar.innerHTML = groupFigure(58, group); mountAll(avatar); }
@@ -814,17 +819,17 @@ function renderGroupPanel(group) {
   $('#editAv').setAttribute('aria-label', t('Gruppe bearbeiten', 'Edit group')); $('#editAv').title = t('Gruppe bearbeiten', 'Edit group');
   $('#orbisGroupList').innerHTML = members.map(bot => `<div class="row oo-group-row">${orbOf(bot, 28)}<span class="oo-row-text"><b>${esc(bot.name)}</b><small>${esc(bot.job || (bot.primary ? t('Koordinator', 'Coordinator') : 'Orbi'))}</small></span></div>`).join('');
   mountAll($('#orbisGroupList'));
-  $$('.right .pane').forEach(pane => { pane.hidden = pane.dataset.p !== 'group'; });
+  if (nav.get().panel) selectPanelTab(nav.get().panel);
 }
 
 function renderPanel() {
   const bot = currentBot(), group = bot ? null : currentGroup();
-  $('.right')?.classList.toggle('group-panel', !!group);
+  $('#tabs [data-t="activity"] span').textContent = group ? t('Mitglieder', 'Members') : PANEL_TABS[0][1];
   if (group) { renderGroupPanel(group); return; }
   $('#editAv')?.setAttribute('aria-label', t('Orbi bearbeiten', 'Edit Orbi'));
   $('#editAv').title = t('Orbi bearbeiten', 'Edit Orbi');
-  if (!bot) { closeFiles(); if (nav.get().panel) nav.setPanel(null); panelBotId = null; return; }
-  if (panelBotId !== bot.id) { panelBotId = bot.id; aboutOpen = false; }
+  if (!bot) { closeFiles(); if (nav.get().panel) nav.setPanel(null); panelOwner = null; return; }
+  if (panelOwner !== `bots/${bot.id}`) { panelOwner = `bots/${bot.id}`; aboutOpen = false; }
   const avatar = $('#orbisPanelAvatar'), look = `${JSON.stringify(lookOf(bot))}|${dark()}`;
   if (avatar.dataset.look !== look) { avatar.dataset.look = look; avatar.innerHTML = orbOf(bot, 70, 'data-state="blick" data-follow'); mountAll(avatar); }
   $$('.right [data-curname]').forEach(el => { el.textContent = bot.name; });
@@ -842,6 +847,7 @@ function renderBrowser() {
   $('#orbisThisMac').hidden = $('#orbisBrowserRow').hidden = !onThisMac() || can('liveScreen');
   const state = macBrowser();
   $('#orbisBrowserDot').className = `oo-dot ${state === 'ready' ? 'ok' : 'off'}`;
+  $('#orbisBrowserDot').hidden = state === 'loading'; // the ring says it already
   const text = $('#orbisBrowserText');
   if (state === 'loading') { if (!text.querySelector('.loading-ring')) text.innerHTML = loadingText(t('Wird eingerichtet …', 'Being set up …')); } // redrawn often: the ring must not start over
   else text.textContent = { ready: t('Bereit, läuft unsichtbar', 'Ready, runs in the background'), chrome: t('Installiere Google Chrome', 'Install Google Chrome') }[state];
@@ -853,9 +859,9 @@ function closeFiles() {
   $('#orbFiles').replaceChildren();
 }
 
-function resetLibrary(bot) {
-  if (library.bot === bot) return;
-  library = { bot, query: '', shown: {} };
+function resetLibrary(owner) {
+  if (library.owner === owner) return;
+  library = { owner, query: '', shown: {} };
   $('#orbFileSearch').value = '';
 }
 
@@ -941,17 +947,17 @@ function fileRow(file) {
   return row;
 }
 
-async function loadFiles(id) {
-  if (!id || nav.get().panel !== 'bibliothek') return;
+async function loadFiles(owner) {
+  if (!owner || nav.get().panel !== 'bibliothek') return;
   const root = $('#orbFiles');
-  if (filePanel?.id !== id) { closeFiles(); filePanel = { id, sequence: 0 }; }
+  if (filePanel?.owner !== owner) { closeFiles(); filePanel = { owner, sequence: 0 }; }
   const panel = filePanel, seq = ++panel.sequence;
   root.setAttribute('aria-busy', 'true');
-  resetLibrary(id);
+  resetLibrary(owner);
   if (!panel.files) root.innerHTML = `<p class="oo-empty" role="status">${loadingRing()} ${t('Dateien werden geladen …', 'Loading files …')}</p>`;
   try {
     // The pictures the server fetched for cards (card_images.rs names them) belong to their card, not to the files.
-    const files = (await api(`bots/${id}/attachments`, 'GET', undefined, true)).filter(file => !/^karte-[\w-]+\.\w+$/.test(file.name));
+    const files = (await api(`${owner}/attachments`, 'GET', undefined, true)).filter(file => !/^karte-[\w-]+\.\w+$/.test(file.name));
     if (seq !== panel.sequence || filePanel !== panel) return;
     panel.rows = new Map([...panel.rows || []].filter(([key]) => files.some(file => file.id === key)));
     panel.files = files;
@@ -975,7 +981,7 @@ async function deleteAttachment(id) {
     const yes = await question({ run: () => api(`attachments/${encodeURIComponent(id)}`, 'DELETE'), title: t('Datei löschen?', 'Delete file?'), text: onlyOnMac ? t('Nur der Eintrag wird entfernt. Die Datei bleibt auf deinem Mac.', 'Only the entry is removed. The file stays on your Mac.') : t('Die Datei wird gelöscht. Nachrichten, in denen du sie schon verschickt hast, bleiben, wie sie sind.', 'The file will be deleted. Messages where you already sent it stay as they are.'), confirm: t('Löschen', 'Delete') });
     if (!yes) return;
     toast(t('Datei gelöscht', 'File deleted'));
-    await loadFiles(panelBotId);
+    await loadFiles(panelOwner);
     const next = neighbour && document.querySelector(`#orbFiles .oo-file[data-file-id="${CSS.escape(neighbour)}"]`);
     (next || $('#orbFileSearch')).focus();
   } catch (error) { toast(germanError(error), true); }
@@ -1232,7 +1238,7 @@ export function initOrbis() {
   window.addEventListener('orbit:open-orbi-editor', event => openEditor(event.detail?.botId ? botById(event.detail.botId) : null, event.detail?.tab));
   window.addEventListener('orbit:open-group-editor', event => openGroupEditor(event.detail?.groupId ? groupById(event.detail.groupId) : null, event.detail?.botId));
   window.addEventListener('orbit:theme', () => renderPanel());
-  window.addEventListener('orbit:resync', () => { loadFiles(panelBotId); if (nav.get().panel) renderPanel(); wakeScreen(); });
+  window.addEventListener('orbit:resync', () => { loadFiles(panelOwner); if (nav.get().panel) renderPanel(); wakeScreen(); });
   window.addEventListener('online', () => wakeScreen());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeScreen(); });
   // After a sleep the old line may look alive for minutes and show a still picture.
@@ -1242,7 +1248,12 @@ export function initOrbis() {
     // An upload names its Orbi inside the attachment ({type:'attachment', attachment:{botId}}), a deletion at the top.
     if (value.type === 'attachmentDeleted' && value.attachmentId) forgetThumbnails(value.attachmentId);
     const botId = value.type === 'attachment' ? value.attachment?.botId : value.type === 'attachmentDeleted' ? value.botId : null;
-    if (botId && botId === panelBotId) loadFiles(panelBotId);
+    // A file belongs to a group from the message that shows it; a deleted one may belong to any member.
+    const message = value.type === 'groupMessage' ? value.message : null, known = id => filePanel?.files?.some(file => file.id === id);
+    const inGroup = message ? panelOwner === `groups/${message.groupId}` && message.attachments?.some(file => !known(file.id))
+      : value.type === 'messagesCleared' ? value.chatType === 'group' && panelOwner === `groups/${value.chatId}`
+        : value.type === 'attachmentDeleted' && panelOwner?.startsWith('groups/') && known(value.attachmentId);
+    if (botId && panelOwner === `bots/${botId}` || inGroup) loadFiles(panelOwner);
   });
   renderPanel();
 }

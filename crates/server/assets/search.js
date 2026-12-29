@@ -85,6 +85,13 @@ function marked(title, ranges) {
   return output + esc(title.slice(position));
 }
 
+/** "Name · Bibliothek": a long name is cut, never the area, or its hits all look the same. */
+function areaTitle(title, ranges) {
+  const cut = title.lastIndexOf(' · ');
+  const part = (from, to) => marked(title.slice(from, to), ranges.map(([start, end]) => [Math.max(start, from) - from, Math.min(end, to) - from]).filter(([start, end]) => start < end));
+  return `<span class="search-area"><span>${part(0, cut)}</span><span>${part(cut, title.length)}</span></span>`;
+}
+
 function candidates() {
   const { bots, groups } = store.get();
   const list = [];
@@ -93,6 +100,8 @@ function candidates() {
     panels().forEach(([panel, label, icon, aliases = '']) => list.push({ id: `panel:${bot.id}:${panel}`, type: 'area', title: `${bot.name} · ${label}`, subtitle: '', icon, bot, keywords: [bot.name, label, aliases], priority: -20, action: { type: 'panel', id: bot.id, panel } }));
     list.push({ id: `edit:${bot.id}`, type: 'area', title: `${bot.name} · ${t('Bearbeiten', 'Edit')}`, subtitle: '', icon: 'pen', bot, priority: -30, action: { type: 'edit', id: bot.id } });
   });
+  const [files, library, icon, aliases] = PANELS.find(([panel]) => panel === 'bibliothek');
+  groups.forEach(group => list.push({ id: `panel:${group.id}:${files}`, type: 'area', title: `${group.name} · ${library}`, subtitle: '', icon, keywords: [group.name, library, aliases], priority: -20, action: { type: 'panel', chatType: 'group', id: group.id, panel: files } }));
   groups.forEach((group, index) => list.push({ id: `chat:group:${group.id}`, type: 'group', title: group.name, subtitle: group.members.map(id => botById(id)?.name).filter(Boolean).join(', '), keywords: group.members.map(id => botById(id)?.name || ''), priority: 950 - index * 3, group, action: { type: 'chat', chatType: 'group', id: group.id } }));
   routines.forEach((routine, index) => list.push({ id: `routine:${routine.id}`, type: 'routine', title: routine.name, subtitle: `${botById(routine.botId)?.name || 'Orbi'} · ${scheduleLabel(routine)}`, owner: botById(routine.botId)?.name || 'Orbi', detail: routine.instruction || '', keywords: [scheduleLabel(routine)], icon: 'clock', priority: 100 - index, action: { type: 'all-routines', routineId: routine.id } }));
   settingsEntries().forEach(([title, page, anchor, icon, keywords]) => list.push({ id: `settings:${page}:${anchor}`, type: 'setting', title, subtitle: t('Einstellungen', 'Settings'), icon, keywords: [keywords], action: { type: 'settings', page, anchor } }));
@@ -149,7 +158,7 @@ function render() {
   command.setGroups(grouped.map(group => ({
     id: group.type, heading: group.type === 'message' && moreHits && hitLimit >= MOST_HITS ? t(`Nachrichten (die neuesten ${MOST_HITS})`, `Messages (the newest ${MOST_HITS})`) : GROUPS[group.type],
     items: group.items.map(item => {
-      const title = item.type === 'message' ? esc(item.title) : marked(item.title, item.marks || []);
+      const title = item.type === 'message' ? esc(item.title) : (item.type === 'area' ? areaTitle : marked)(item.title, item.marks || []);
       const line = item.line || { text: item.subtitle || '', marks: [] };
       const number = shortcutOf(item), unread = item.bot && item.type === 'orbi' && item.bot.unread;
       const tail = `${unread ? `<span class="search-dot" role="img" aria-label="${t('Ungelesen', 'Unread')}"></span>` : ''}${number >= 0 ? `<kbd class="search-key">${MOD}${number + 1}</kbd>` : ''}<span class="search-enter" aria-hidden="true">↵</span>`;
@@ -246,7 +255,7 @@ async function choose(item) {
     if (action.type === 'chat') await selectChat(action.chatType, action.id);
     else if (action.type === 'message') await focusMessage(action.hit);
     else if (action.panel === 'memory') window.dispatchEvent(new CustomEvent('orbit:open-memory', { detail: { botId: action.id } }));
-    else if (action.type === 'panel') { await selectChat('bot', action.id); nav.setPanel(action.panel); }
+    else if (action.type === 'panel') { await selectChat(action.chatType || 'bot', action.id); nav.setPanel(action.panel); }
     else if (action.type === 'edit') window.dispatchEvent(new CustomEvent('orbit:open-orbi-editor', { detail: { botId: action.id } }));
     else if (action.type === 'settings') window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: action.page, anchor: action.anchor }, cancelable: true }));
     else if (action.type === 'new-bot') window.dispatchEvent(new CustomEvent('orbit:open-orbi-editor'));

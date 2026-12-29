@@ -77,10 +77,10 @@ describe('product card: cart and window', () => {
     { name: 'Sony MDR', shop: 'Thomann', price: '79,00 €', rating: 4.7, reviews: 2140, url: url(3) },
   ];
   const card = { kind: 'block', v: 1, rev: 1, type: 'products', title: 'Kopfhörer', items: phones };
-  const mount = onAction => {
-    document.body.innerHTML = `<div id="feed">${blockHtml(message(card))}</div>`;
+  const mount = (onAction, shown = card) => {
+    document.body.innerHTML = `<div id="feed">${blockHtml(message(shown))}</div>`;
     const feed = document.getElementById('feed');
-    wire(feed, () => card, onAction); hydrate(feed, () => card);
+    wire(feed, () => shown, onAction); hydrate(feed, () => shown);
     return feed;
   };
   const line = (n, shop, cents) => ({ id: `c${n}`, name: phones[n].name, shop, url: url(n + 1), qty: 1, unitCents: cents, currency: 'EUR' });
@@ -108,6 +108,37 @@ describe('product card: cart and window', () => {
     expect(action).toHaveBeenCalledTimes(1);
     expect(cartPage()).not.toBeNull();
     window.removeEventListener('orbit:card-send', sent);
+  });
+
+  it('what is sold out cannot be bought anywhere and gets no badge', () => {
+    const items = [['Otto', '10,00 €', 'Nicht auf Lager'], ['Otto', '30,00 €', 'Auf Lager'], ['Otto', '20,00 €', undefined]].map(([shop, price, stock], i) => ({ name: `P${i}`, shop, price, stock, url: url(i) }));
+    document.body.innerHTML = blockHtml(message({ ...card, items }));
+    const [gone, there] = document.querySelectorAll('.prod-add');
+    expect([gone.textContent, gone.disabled, there.disabled]).toEqual(['Ausverkauft', true, false]);
+    expect([...productBadges(items)]).toEqual([[2, 'cheap']]);
+    const feed = mount(vi.fn(), { ...card, items });
+    feed.querySelector('[data-open="0"]').click();
+    const acts = [...document.querySelectorAll('.modal.open .pw [data-act="cart"], .modal.open .pw [data-act="buy"]')];
+    expect(acts.map(el => el.disabled)).toEqual([true, true]);
+    expect(acts[0].textContent).toBe('Ausverkauft');
+  });
+
+  it('a product that costs "ab …" goes into the cart by its choice, in the row and in the window', () => {
+    const tee = { name: 'T-Shirt', shop: 'Otto', price: 'ab 19,99 €', url: url(1), exact: true, shown: [-1], chosen: [1], options: [{ name: 'size', values: ['M', 'L'] }], variants: [{ pick: [0], price: '19,99 €' }, { pick: [1], price: '24,99 €' }] };
+    const feed = mount(vi.fn(), { ...card, items: [tee, { ...tee, chosen: [-1] }] });
+    expect([...feed.querySelectorAll('.prod-add')].map(el => el.textContent)).toEqual(['In den Warenkorb', 'In den Warenkorb']);
+    feed.querySelector('[data-open="1"]').click();
+    expect(document.querySelector('.modal.open .pw-put').hidden).toBe(false);
+  });
+
+  it('the button of a row speaks of the variant it puts in, not of another one that is in the cart', async () => {
+    const tee = { name: 'T-Shirt', shop: 'Otto', price: '19,99 €', url: url(1), exact: true, shown: [0], chosen: [0], options: [{ name: 'color', values: ['Weiß', 'Schwarz'] }], variants: [{ pick: [0], price: '19,99 €' }, { pick: [1], price: '19,99 €' }] };
+    const action = vi.fn(async () => true), feed = mount(action, { ...card, items: [tee, { ...tee, name: 'Offen', url: url(2), chosen: [-1] }] });
+    setCart('', { items: [{ ...line(0, 'Otto', 1999), variant: 'Schwarz' }, { ...line(1, 'Otto', 1999), variant: 'Weiß' }] });
+    expect(feed.querySelector('[data-add="0"]').textContent).toBe('In den Warenkorb');
+    expect(feed.querySelector('[data-add="1"]').textContent, 'a choice is open: it leads to the page').toBe('In den Warenkorb');
+    setCart('', { items: [{ ...line(0, 'Otto', 1999), variant: 'Weiß' }] });
+    expect(feed.querySelector('[data-add="0"]').textContent).toBe('Im Warenkorb');
   });
 
   it('the window shows another product in place and puts the chosen offer into the cart', async () => {
