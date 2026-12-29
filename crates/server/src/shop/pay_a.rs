@@ -735,9 +735,9 @@ async fn successor(app: &Arc<App>, me: &str, old: &Order, v: &Value) -> Result<V
     // Straight on a Mac `paying` means the user is paying in the browser right now: the new card would
     // ask for the money a second time. "Gerade nicht" ends this order first.
     let from: &[&str] = if old.payment_kind == "screen" && !app.on_mac() {
-        &["approved", "paying", "waiting_3ds"]
+        &["awaiting_approval", "approved", "paying", "waiting_3ds"]
     } else {
-        &["approved"]
+        &["awaiting_approval", "approved"]
     };
     let moved = app.db.order_move(
         &old.id,
@@ -761,6 +761,10 @@ async fn successor(app: &Arc<App>, me: &str, old: &Order, v: &Value) -> Result<V
                 "Diese Bestellung kann ihren Preis nicht mehr ändern."
             },
         ));
+    }
+    if let Some(approval) = old.approval_id {
+        // Only a card nobody answered; the order has moved on, so this decides nothing more.
+        app.decide(approval, "denied").report("close an order card");
     }
     close_handoff(app, old, CLOSED_BY_SERVER);
     super::pay_b::close_pay_card(app, old, "price_changed");
