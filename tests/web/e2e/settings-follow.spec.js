@@ -226,28 +226,54 @@ test('Escape asks before typed input is thrown away, like a click outside', asyn
   await expect(page.locator('#vault')).toHaveCount(0);
 });
 
-test('on the Mac: the vault offers no payment card, usage names only programs of the Mac, the search leads nowhere empty', async ({ page }) => {
-  await onMac(page, { state: { harnesses: ['claude', 'codex'] } });
-  await page.route('**/api/provider-limits', route => route.fulfill({ json: { providers: ['claude', 'codex', 'antigravity', 'cursor'].map(harness => ({ harness, windows: [], limitedUntil: null })) } }));
+test('on the Mac: the vault offers no payment card, which it could not keep', async ({ page }) => {
+  await onMac(page);
   await page.route('**/api/secrets', route => route.request().method() === 'GET' ? route.fulfill({ json: [] }) : route.fallback());
   await start(page);
   await openSettings(page, 'vault');
   await expect(page.locator('[data-vault-new]')).toHaveCount(4);
   await expect(page.locator('#settingsContent')).not.toContainText(/Zahlungskarte|Karten/);
+});
+
+test('on the Mac: usage names only the programs of the Mac', async ({ page }) => {
+  await onMac(page, { state: { harnesses: ['claude', 'codex'] } });
+  await page.route('**/api/provider-limits', route => route.fulfill({ json: { providers: ['claude', 'codex', 'antigravity', 'cursor'].map(harness => ({ harness, windows: [], limitedUntil: null })) } }));
+  await start(page);
   await openSettings(page, 'usage');
   await expect(page.locator('[data-anchor="left"]')).toContainText('Claude Code');
   await expect(page.locator('[data-anchor="left"]')).not.toContainText(/Cursor|Antigravity/);
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:close-settings')));
+});
+
+for (const [typed, title] of [['gleichzeitig', 'Gleichzeitig arbeiten'], ['zurücksetzen', 'Einstellungen zurücksetzen'], ['aussortiert', 'Aussortiert']]) {
+  test(`the search finds the setting "${title}"`, async ({ page }) => {
+    await start(page);
+    await page.locator('#openSearch').click();
+    await page.locator('#globalSearchInput').fill(typed);
+    await expect(page.locator('.search-hit').filter({ hasText: title })).toBeVisible();
+  });
+}
+
+test('on the Mac: the search does not lead to purchase limits, which are not there', async ({ page }) => {
+  await onMac(page);
+  await start(page);
   await page.locator('#openSearch').click();
-  const field = page.locator('#globalSearchInput'), hits = page.locator('.search-hit');
-  await field.fill('gleichzeitig');
-  await expect(hits.filter({ hasText: 'Gleichzeitig arbeiten' })).toBeVisible();
-  await field.fill('zurücksetzen');
-  await expect(hits.filter({ hasText: 'Einstellungen zurücksetzen' })).toBeVisible();
-  await field.fill('aussortiert');
-  await expect(hits.filter({ hasText: 'Aussortiert' })).toBeVisible();
-  await field.fill('kauflimits');
-  await expect(hits.filter({ hasText: 'Kauflimits für Routinen' })).toHaveCount(0);
+  await page.locator('#globalSearchInput').fill('kauflimits');
+  await page.waitForTimeout(500);
+  await expect(page.locator('.search-hit').filter({ hasText: 'Kauflimits für Routinen' })).toHaveCount(0);
+});
+
+test('a group deleted meanwhile is said to be gone when its editor is saved', async ({ page, request }) => {
+  const bots = [await newBot(request, 'Weg Eins'), await newBot(request, 'Weg Zwei')];
+  const group = await (await request.post('/api/groups', { data: { name: 'Weggruppe', members: bots.map(bot => bot.id) } })).json();
+  try {
+    await start(page);
+    await page.evaluate(async id => { const [{ openGroupEditor }, { groupById }] = await Promise.all([import('/assets/orbis.js'), import('/assets/core/app.js')]); openGroupEditor(groupById(id)); }, group.id);
+    await page.locator('#orbisGroupName').fill('Weggruppe neu');
+    await request.delete(`/api/groups/${group.id}`);
+    await expect.poll(() => page.evaluate(async id => !!(await import('/assets/core/app.js')).groupById(id), group.id)).toBe(false);
+    await page.locator('#orbisGroupSave').click();
+    await expect(page.locator('#orbisGroupError')).toContainText('Diese Gruppe gibt es nicht mehr');
+  } finally { for (const bot of bots) await request.delete(`/api/bots/${bot.id}`); }
 });
 
 test('a renamed skill whose old one could not be removed is finished by saving again', async ({ page, request }) => {
