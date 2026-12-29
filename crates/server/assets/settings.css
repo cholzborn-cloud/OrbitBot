@@ -159,6 +159,7 @@ button.st-row:disabled { opacity: var(--deckkraft-deaktiviert); }
   .st-profile-look { width: 100%; }
   .st-row .st-text { min-width: min(100%, 110px); }
   [data-anchor="reset"] .st-row .st-text { min-width: min(100%, 220px); } /* the long sentence gets the width, the button goes below */
+  .st-row.st-run .st-text { min-width: min(100%, 220px); } /* likewise, with the number below */
   .st-row .st-end { max-width: 100%; margin-left: auto; }
   .st-usage-header > span { order: 1; flex-basis: 100%; }
 }
