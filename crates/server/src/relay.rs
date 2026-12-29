@@ -175,7 +175,7 @@ impl App {
     }
 
     /// The Orbi for whom this one may read chats without a card: the user asked that one directly, and
-    /// it could read them itself just as well (ADR 33). Only in "Auto", only for a search, a found file
+    /// it could read them itself just as well (ADR 33). Only if both are in "Auto", only for a search, a found file
     /// or a direct chat, and only as far as that Orbi sees (`find_for`, `sees_file`). A job handed on
     /// again, a run from outside, an "Ask first" of one of the two and a no in this job keep the card.
     pub(crate) fn reads_along(
@@ -195,7 +195,7 @@ impl App {
             || self.outside_run(bot_id)
             || self.db.outside_turn(job.turn_id)
             || mode(bot_id) != Some(ApprovalMode::Auto)
-            || mode(&job.from_bot).is_none_or(|mode| mode == ApprovalMode::Ask)
+            || mode(&job.from_bot) != Some(ApprovalMode::Auto)
         {
             return None;
         }
@@ -706,6 +706,9 @@ mod tests {
             assert_eq!(all(), [false; 3]);
             set_mode(&app, id, ApprovalMode::Auto);
         }
+        set_mode(&app, &ava, ApprovalMode::All);
+        assert_eq!(all(), [false; 3]);
+        set_mode(&app, &ava, ApprovalMode::Auto);
         // A no counts for the whole job, whatever the words are.
         let kind = format!("relay:d{job}:find:ab");
         let card = app

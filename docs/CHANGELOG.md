@@ -55,8 +55,8 @@
 
 ### Fixed
 
-- In "Auto" an Orbi you asked can have another one search the chats or read a direct chat without a card, as far as it may
-  look itself. Groups it is not in, and what two other Orbis wrote each other, still ask
+- If both are in "Auto", an Orbi you asked can have another one search the chats or read a direct chat without a card, as
+  far as it may look itself. Groups it is not in, and what two other Orbis wrote each other, still ask
 - When a handoff waits for your approval in another Orbi's chat, the chat you asked in says so and leads there
 - Without its key (`vault.key`), after a backup of only the database or a full disk at the first start, OrbitBot starts and the
   vault says what to do. Before, nothing started. Keys and entries are never replaced
