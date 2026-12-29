@@ -497,7 +497,10 @@ fn start_run(
             .queue_routine_after(r, trigger, None, &r.name, &text, card.as_ref(), after, &[])?;
     let msg = crate::db::found(app.db.message(id))?;
     app.push_message(&msg);
-    app.enqueue(msg);
+    // A reminder needs no program: at the usage limit or signed out its words arrive all the same.
+    if !app.remind_when_out(r, &msg) {
+        app.enqueue(msg);
+    }
     Ok(id)
 }
 
@@ -904,8 +907,15 @@ fn run_due(app: &Arc<App>, now: &DateTime<Local>) {
     app.greet_when_built();
     crate::mail::tick(app);
     crate::nudge::tick(app, now);
+    if app.on_mac()
+        && let Some(zone) = crate::zone::current()
+    {
+        crate::zone::follow(app, &zone);
+    }
     let last_tick = app.db.meta("cron_tick").and_then(|t| t.parse().ok());
     run_routines(app, now, last_tick);
+    app.tell_what_waits();
+    app.catch_up_after_login();
     app.db
         .set_meta("cron_tick", &now.timestamp_millis().to_string())
         .report("remember the scheduler tick");

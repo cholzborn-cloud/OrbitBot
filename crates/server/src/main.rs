@@ -104,6 +104,7 @@ mod tiles;
 mod travel_api;
 mod vault;
 mod weather;
+mod zone;
 
 use error::ApiError;
 
@@ -334,10 +335,7 @@ fn main() -> std::process::ExitCode {
             }
         }
     }
-    if std::env::var("TZ").unwrap_or_default().is_empty() {
-        // Routines and the date in prompts use the server's local time.
-        unsafe { std::env::set_var("TZ", "Europe/Berlin") };
-    }
+    zone::at_start(std::env::var("COMPUTER").is_ok_and(|kind| kind.trim() == "mac"));
     let cfg = match config(&|k| std::env::var(k).ok()) {
         Ok(c) => c,
         Err(e) => {
@@ -1880,7 +1878,7 @@ async fn state(State(app): State<AppState>) -> Json<Value> {
         "speech": app.speech(),
         "updateWaits": app.update_waits(),
         // Routines run in this zone (IANA name or TZ value of the server).
-        "tz": std::env::var("TZ").unwrap_or_default(),
+        "tz": zone::current().unwrap_or_default(),
         "bots": bots,
     }))
 }

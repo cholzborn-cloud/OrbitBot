@@ -191,9 +191,10 @@ pub fn poll_with(app: &Arc<App>, trigger: &MailTrigger, source: &dyn MailSource)
             report.status = fail(app, &routine, &trigger, error, stamp);
         }
         Ok(Fetched { items, more }) => {
+            let from = app.db.mail_from(&trigger);
             let mut fresh: Vec<_> = items
                 .into_iter()
-                .filter(|item| item.received_at >= trigger.cursor)
+                .filter(|item| item.received_at >= from)
                 .collect();
             fresh.sort_by_key(|item| item.received_at);
             // After an outage only the newest few are read; the older ones are recorded and skipped.
@@ -213,8 +214,12 @@ pub fn poll_with(app: &Arc<App>, trigger: &MailTrigger, source: &dyn MailSource)
             for item in &fresh {
                 // A mail dated in the future (a provider's or sender's clock) must not move
                 // the cursor past now: every later mail would look old and never run.
-                newest = newest.max(item.received_at.min(stamp));
+                let seen = newest.max(item.received_at.min(stamp));
                 let outcome = ingest::ingest(app, &routine, &trigger, item, skip > 0);
+                if outcome == Outcome::Unsaved {
+                    break; // it and the newer ones come with the next poll
+                }
+                newest = seen;
                 match outcome {
                     Outcome::Duplicate => continue,
                     Outcome::Run => report.started += 1,
@@ -344,6 +349,19 @@ fn fail(
                     secs,
                 )
                 .report("plan the next mail poll");
+            if app
+                .db
+                .mail_is_down(trigger, trigger.backoff_s)
+                .report("count how long a mailbox is out of reach")
+                == Some(true)
+            {
+                let name = ingest::clean(&routine.name, 60);
+                let line = app.tr(
+                    "Seit Stunden erreiche ich dein Postfach nicht, neue Mails bleiben liegen. Ich versuche es weiter.",
+                    "I have not reached your mailbox for hours, new mails are waiting. I keep trying.",
+                );
+                app.say(&routine.bot_id, &format!("{name}: {line}"), false);
+            }
             "error_upstream".into()
         }
     }
@@ -835,5 +853,92 @@ mod tests {
         let again = poll_with(&app, &after, &inbox);
         assert_eq!((again.seen, again.started), (0, 0));
         assert!(again.skipped.is_empty(), "{:?}", again.skipped);
+    }
+
+    #[tokio::test]
+    async fn a_mail_that_could_not_be_saved_comes_with_the_next_poll() {
+        for table in ["mail_events", "routine_runs"] {
+            let (app, routine, trigger) = setup();
+            app.hold_drain(&routine.bot_id);
+            let at = now();
+            let inbox = Inbox(std::sync::Mutex::new(vec![
+                mail("a", at),
+                mail("b", at + 5),
+            ]));
+            app.db.break_inserts(table);
+            assert_eq!(poll_with(&app, &trigger, &inbox).started, 0, "{table}");
+            app.db
+                .conn()
+                .execute_batch(&format!("DROP TRIGGER broken_{table};"))
+                .unwrap();
+            let after = app.db.mail_trigger(&routine.id).unwrap();
+            assert_eq!(after.cursor, trigger.cursor, "{table}");
+            assert_eq!(poll_with(&app, &after, &inbox).started, 2, "{table}");
+            let again = app.db.mail_trigger(&routine.id).unwrap();
+            assert_eq!(poll_with(&app, &again, &inbox).started, 0, "{table}: once");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mail_the_mailbox_lists_late_still_runs_once() {
+        let minute = 60_000;
+        for (toolkit, late) in [("gmail", 1), ("outlook", 0)] {
+            let (app, routine, _) = setup();
+            app.hold_drain(&routine.bot_id);
+            // The routine began to watch half an hour ago.
+            app.db
+                .conn()
+                .execute(
+                    "UPDATE mail_triggers SET toolkit = ?1, cursor = ?2, floor = ?2",
+                    rusqlite::params![toolkit, now() - 30 * minute],
+                )
+                .unwrap();
+            let poll = |inbox: &Inbox| {
+                let trigger = app.db.mail_trigger(&routine.id).unwrap();
+                poll_with(&app, &trigger, inbox).started
+            };
+            let inbox = Inbox(std::sync::Mutex::new(vec![mail("a", now())]));
+            assert_eq!(poll(&inbox), 1);
+            // Received before "a" and listed after it; the other one is from before the routine.
+            let mut list = inbox.0.lock().unwrap();
+            list.push(mail("late", now() - 10 * minute));
+            list.push(mail("before", now() - 40 * minute));
+            drop(list);
+            assert_eq!(poll(&inbox), late, "{toolkit}");
+            assert_eq!(poll(&inbox), 0, "{toolkit}: once");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mailbox_that_stays_out_of_reach_is_told_once() {
+        struct Down;
+        impl MailSource for Down {
+            fn fetch_since(&self, _: &MailTrigger) -> Result<source::Fetched, MailErr> {
+                Err(MailErr::Upstream("down".into()))
+            }
+        }
+        let (app, routine, _) = setup();
+        app.hold_drain(&routine.bot_id);
+        let polls = |count: usize, source: &dyn MailSource| {
+            for _ in 0..count {
+                let trigger = app.db.mail_trigger(&routine.id).unwrap();
+                poll_with(&app, &trigger, source);
+            }
+        };
+        let told = || {
+            let list = app.db.messages_page(&routine.bot_id, None, 80, None);
+            let of = |m: &&crate::db::Message| m.role == "bot" && m.text.contains("Postfach");
+            list.iter().filter(of).count()
+        };
+        polls(10, &Down);
+        assert_eq!(told(), 0, "a few hours are no reason yet");
+        polls(20, &Down);
+        assert_eq!(told(), 1);
+        // It worked in between: the next long time counts again.
+        polls(1, &Inbox(std::sync::Mutex::default()));
+        polls(5, &Down);
+        assert_eq!(told(), 1);
+        polls(20, &Down);
+        assert_eq!(told(), 2);
     }
 }

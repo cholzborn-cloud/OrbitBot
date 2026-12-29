@@ -463,7 +463,7 @@ impl Seatbelt {
             // A login shell puts `/usr/bin` first again; its git then finds the tools without Xcode.
             command.env("DEVELOPER_DIR", COMMAND_LINE_TOOLS);
         }
-        if let Some(zone) = var("TZ") {
+        if let Some(zone) = crate::zone::current() {
             command.env("TZ", zone);
         }
         command.envs(env.iter().map(|(name, value)| (name, value)));

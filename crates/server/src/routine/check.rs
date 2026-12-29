@@ -381,7 +381,7 @@ fn run(app: &App, bot_id: &str, script: &str, state: &[u8], in_run: bool) -> Res
         ("ORBITBOT_CHECK_SCRIPT".to_string(), script.to_string()),
         ("ORBITBOT_CHECK_STATE".to_string(), base64_encode(state)),
     ];
-    if let Ok(tz) = std::env::var("TZ") {
+    if let Some(tz) = crate::zone::current() {
         env.push(("TZ".into(), tz));
     }
     let args = [

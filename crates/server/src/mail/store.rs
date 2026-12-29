@@ -6,9 +6,11 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
 /// Columns added to old tables. Adding one that exists is skipped.
-const COLUMNS: [(&str, &str, &str); 2] = [
+const COLUMNS: [(&str, &str, &str); 4] = [
     ("routines", "\"trigger\"", "TEXT"),
     ("mail_events", "reply_to", "TEXT"),
+    ("mail_triggers", "floor", "INTEGER"),
+    ("mail_triggers", "down_s", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 pub const SCHEMA: &str = "
@@ -19,7 +21,8 @@ CREATE TABLE IF NOT EXISTS mail_triggers (
   filters TEXT NOT NULL DEFAULT '{}', only_if TEXT, cursor INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'active', error TEXT,
   next_poll_at INTEGER NOT NULL DEFAULT 0, backoff_s INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  floor INTEGER, down_s INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS mail_triggers_due ON mail_triggers(status, next_poll_at);
 CREATE TABLE IF NOT EXISTS mail_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -160,7 +163,67 @@ pub struct NewEvent<'a> {
     pub reply_to: Option<&'a str>,
 }
 
+/// So much older than the newest mail a mail may be that a mailbox lists late.
+pub const LATE_MS: i64 = 3_600_000;
+/// After this long without the mailbox the chat says so.
+const DOWN_S: i64 = 6 * 3600;
+
 impl Db {
+    /// From which time on a mail counts as new. A mailbox may list a mail late, so a poll looks back a
+    /// little: what it saw before is recorded. Never before the routine began to watch, and not for
+    /// Outlook, where a mail that is moved gets a new id and would look new.
+    pub fn mail_from(&self, trigger: &MailTrigger) -> i64 {
+        if trigger.toolkit != "gmail" {
+            return trigger.cursor;
+        }
+        let floor: Option<i64> = self
+            .conn()
+            .query_row(
+                "SELECT floor FROM mail_triggers WHERE id = ?",
+                [trigger.id],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten();
+        floor.map_or(trigger.cursor, |floor| {
+            floor.max(trigger.cursor - LATE_MS).min(trigger.cursor)
+        })
+    }
+
+    /// The mailbox did not answer again after a wait of `waited_s`. The waits count, not the clock: a
+    /// computer that slept did not try. True once, when it is time to tell the user, and for one routine
+    /// of a mailbox only.
+    pub fn mail_is_down(&self, trigger: &MailTrigger, waited_s: i64) -> DbResult<bool> {
+        let c = self.conn();
+        c.execute(
+            "UPDATE mail_triggers SET down_s = down_s + ?2 WHERE id = ?1 AND down_s >= 0",
+            params![trigger.id, waited_s],
+        )?;
+        let due = c.execute(
+            "UPDATE mail_triggers SET down_s = -1 WHERE id = ?1 AND down_s >= ?2",
+            params![trigger.id, DOWN_S],
+        )?;
+        let others: i64 = c.query_row(
+            "SELECT COUNT(*) FROM mail_triggers WHERE account_id = ?1 AND id != ?2 AND down_s = -1 AND status != 'paused'",
+            params![trigger.account_id, trigger.id],
+            |r| r.get(0),
+        )?;
+        Ok(due > 0 && others == 0)
+    }
+
+    /// The run of a recorded mail could not start: the mail is new again. False when the run is there.
+    pub fn forget_unstarted_mail(&self, event_id: i64) -> DbResult<bool> {
+        Ok(self.conn().execute(
+            "DELETE FROM mail_events WHERE id = ?1 AND NOT EXISTS
+               (SELECT 1 FROM mail_triggers t
+                JOIN routine_runs r ON r.routine_id = t.routine_id AND r.trigger = 'mail'
+                JOIN messages m ON m.id = r.message_id
+                WHERE t.id = mail_events.trigger_id
+                  AND instr(m.text, char(10) || '  \"eventId\": ' || ?1 || ',') > 0)",
+            [event_id],
+        )? > 0)
+    }
+
     /// Makes (or replaces) the trigger of a routine and writes it into `routines.trigger`. The
     /// cursor starts at now: old mail is not processed. The same account keeps its cursor.
     #[cfg(test)]
@@ -176,10 +239,11 @@ impl Db {
         let filters = json!({"from": spec.from, "subject": spec.subject}).to_string();
         let at = now();
         c.execute(
-            "INSERT INTO mail_triggers (routine_id, toolkit, account_id, account_email, filters, only_if, cursor, status, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?7, ?7)
+            "INSERT INTO mail_triggers (routine_id, toolkit, account_id, account_email, filters, only_if, cursor, status, created_at, updated_at, floor)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?7, ?7, ?7)
              ON CONFLICT(routine_id) DO UPDATE SET filters = ?5, only_if = ?6, updated_at = ?7,
                cursor = CASE WHEN mail_triggers.account_id = ?3 AND mail_triggers.toolkit = ?2 THEN mail_triggers.cursor ELSE ?7 END,
+               floor = CASE WHEN mail_triggers.account_id = ?3 AND mail_triggers.toolkit = ?2 THEN mail_triggers.floor ELSE ?7 END,
                toolkit = ?2, account_id = ?3, account_email = ?4",
             params![
                 routine_id,
@@ -255,7 +319,7 @@ impl Db {
             )?;
         } else {
             c.execute(
-                "UPDATE mail_triggers SET status = 'active', error = NULL, backoff_s = 0, next_poll_at = 0, cursor = ?2, updated_at = ?2 WHERE routine_id = ?1 AND status = 'paused'",
+                "UPDATE mail_triggers SET status = 'active', error = NULL, backoff_s = 0, next_poll_at = 0, down_s = 0, cursor = ?2, floor = ?2, updated_at = ?2 WHERE routine_id = ?1 AND status = 'paused'",
                 params![routine_id, at],
             )?;
         }
@@ -299,7 +363,7 @@ impl Db {
     /// After a good poll: active, the cursor moved on, the next poll planned.
     pub fn mail_polled(&self, id: i64, cursor: i64, next_poll_at: i64) -> DbResult<()> {
         self.conn().execute(
-            "UPDATE mail_triggers SET status = 'active', error = NULL, backoff_s = 0, cursor = MAX(cursor, ?2), next_poll_at = ?3, updated_at = ?4
+            "UPDATE mail_triggers SET status = 'active', error = NULL, backoff_s = 0, down_s = 0, floor = COALESCE(floor, cursor), cursor = MAX(cursor, ?2), next_poll_at = ?3, updated_at = ?4
              WHERE id = ?1 AND status != 'paused'",
             params![id, cursor, next_poll_at, now()],
         )?;
@@ -322,7 +386,7 @@ impl Db {
     pub fn set_mail_account(&self, id: i64, account_id: &str, email: &str) -> DbResult<()> {
         let c = self.conn();
         c.execute(
-            "UPDATE mail_triggers SET account_id = ?2, account_email = ?4, updated_at = ?3 WHERE id = ?1",
+            "UPDATE mail_triggers SET account_id = ?2, account_email = ?4, floor = cursor, updated_at = ?3 WHERE id = ?1",
             params![id, account_id, now(), email],
         )?;
         c.execute(
@@ -493,8 +557,8 @@ impl Db {
     pub fn prune_mail_events(&self, before: i64) -> DbResult<usize> {
         Ok(self.conn().execute(
             "DELETE FROM mail_events WHERE created_at < ?1 AND NOT EXISTS
-               (SELECT 1 FROM mail_triggers t WHERE t.id = trigger_id AND mail_events.received_at >= t.cursor)",
-            [before],
+               (SELECT 1 FROM mail_triggers t WHERE t.id = trigger_id AND mail_events.received_at >= t.cursor - ?2)",
+            [before, LATE_MS],
         )?)
     }
 }
