@@ -601,6 +601,20 @@ fn add_pdf_save(delegate: Id) -> bool {
     }
 }
 
+/// An empty page that counts as the one at `address`, with the storage of that address. Loads nothing from there.
+/// Main thread only.
+pub fn show_empty_page(web_view: Id, address: &str) -> Result<(), String> {
+    // SAFETY: both are released after the calls; WebKit copies what it keeps.
+    let (page, address): (Owned, Owned) =
+        unsafe { (cf_string("<!doctype html>")?, cf_string(address)?) };
+    let url = send_with(class(c"NSURL")?, c"URLWithString:", address.0);
+    if url.is_null() {
+        return Err("The address is none".into());
+    }
+    send_two(web_view, c"loadHTMLString:baseURL:", page.0, url);
+    Ok(())
+}
+
 /// Calls `on_save` with the address of a PDF whose arrow in WebKit's own bar was clicked. WebKit leaves
 /// the saving to the app and does nothing at all if the UI delegate has no method for it; wry has none.
 /// Main thread only, once.

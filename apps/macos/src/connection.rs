@@ -1,5 +1,6 @@
 use crate::host::{self, Host};
 use crate::keychain::{Keychain, Keys};
+use crate::origin;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::fs;
@@ -297,8 +298,7 @@ impl Manager {
     }
 
     fn connect_checked(&self, settings: Settings, ticket: Option<u64>) -> Result<String, String> {
-        let remote_port = settings.remote_port;
-        if remote_port == 0 {
+        if settings.remote_port == 0 {
             return Err("Der Server-Port muss zwischen 1 und 65535 liegen".into());
         }
         let generation = {
@@ -348,7 +348,7 @@ impl Manager {
             )?;
         }
         self.shared.transition(generation, Phase::Connecting);
-        let tunnel = Tunnel::start(&self.shared, generation, settings.clone(), remote_port)
+        let tunnel = Tunnel::start(&self.shared, generation, settings.clone(), wish(&settings))
             .inspect_err(|error| {
                 if error == NEEDS_UPDATE {
                     self.shared.request_update(generation, &settings);
@@ -440,6 +440,25 @@ impl Manager {
         persist(settings)
     }
 
+    /// The local port of the connected server, and its earlier ones where unsent texts still lie.
+    pub fn uncopied(&self) -> Option<(u16, Vec<u16>)> {
+        let (server, port) = self.home()?;
+        Some((port, origin::uncopied(&ports_path().ok()?, &server)))
+    }
+
+    /// The texts of `old` are on the present port.
+    pub fn copied(&self, old: u16) {
+        if let (Some((server, _)), Ok(path)) = (self.home(), ports_path()) {
+            origin::copied(&path, &server, old);
+        }
+    }
+
+    fn home(&self) -> Option<(String, u16)> {
+        let current = self.shared.lock().ok()?;
+        let tunnel = current.as_ref()?;
+        Some((resident(&tunnel.settings), tunnel.local_port))
+    }
+
     /// Closes the tunnel but keeps the saved settings, so the setup window can prefill them.
     pub fn close(&self) -> Result<(), String> {
         let mut current = self.shared.lock()?;
@@ -519,6 +538,7 @@ impl Shared {
         if self.generation.load(Ordering::SeqCst) != generation {
             return Err(CANCELLED.into());
         }
+        note_port(&tunnel);
         if let Some(settings) = save {
             persist(settings)?;
         }
@@ -682,6 +702,42 @@ fn persist(settings: &Settings) -> Result<(), String> {
         save_json(&servers_path()?, &servers)?;
     }
     Ok(())
+}
+
+fn ports_path() -> Result<PathBuf, String> {
+    Ok(app_dir()?.join(origin::FILE))
+}
+
+/// Which server a port was given to. On this Mac there is one of each kind, and its ports may change.
+fn resident(settings: &Settings) -> String {
+    match settings.kind {
+        Kind::Native => "native".into(),
+        Kind::Local => "local".into(),
+        Kind::New | Kind::Own => account(settings),
+    }
+}
+
+/// The local port to try first: the one the server had last, so the page finds what it kept. The server
+/// straight on this Mac has its port in its settings.
+fn wish(settings: &Settings) -> u16 {
+    let last = || origin::last(&ports_path().ok()?, &resident(settings));
+    match settings.kind {
+        Kind::Native => settings.remote_port,
+        _ => last().unwrap_or(settings.remote_port),
+    }
+}
+
+/// Writes down the port of a new tunnel, before its settings replace the saved ones.
+fn note_port(tunnel: &Tunnel) {
+    let settings = &tunnel.settings;
+    let before = match settings.kind {
+        Kind::Native => known_server(&load_servers(), host::TARGET).map(|saved| saved.remote_port),
+        _ => Some(settings.remote_port),
+    };
+    match ports_path() {
+        Ok(path) => origin::moved_in(&path, &resident(settings), tunnel.local_port, before),
+        Err(error) => eprintln!("The local port is not written down: {error}"),
+    }
 }
 
 fn servers_path() -> Result<PathBuf, String> {
@@ -1017,6 +1073,10 @@ impl Tunnel {
         if shared.generation.load(Ordering::SeqCst) != generation {
             return Err(CANCELLED.into());
         }
+        let ports = ports_path();
+        if let Ok(ports) = &ports {
+            origin::end_left_behind(ports);
+        }
         let local_port = available_port(preferred_port)?;
         let forward = format!("127.0.0.1:{local_port}:127.0.0.1:{}", settings.remote_port);
         let mut reverse = Vec::new();
@@ -1053,6 +1113,9 @@ impl Tunnel {
             .map_err(|error| format!("SSH konnte nicht gestartet werden: {error}"))?;
         // Before the forward is up: the first request of the server must already pass.
         crate::bridge::trust(child.id(), false, shared.own_folder());
+        if let Ok(ports) = &ports {
+            origin::started(ports, child.id());
+        }
         let started = Instant::now();
         let deadline = started + Duration::from_secs(30);
         loop {
@@ -1218,7 +1281,7 @@ pub fn version(text: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(result)
 }
 
-/// The server's port if it is free locally, otherwise any free port.
+/// `port` if it is free locally, otherwise any free port.
 fn available_port(port: u16) -> Result<u16, String> {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
@@ -1748,6 +1811,17 @@ mod tests {
         keys: &Kept,
         serve: impl FnOnce(u16) + Send + 'static,
     ) -> Manager {
+        connected_as(name, body, keys, (server("root@a", 22), 0), serve)
+    }
+
+    /// `to` is the server and the local port to try first.
+    fn connected_as(
+        name: &str,
+        body: &str,
+        keys: &Kept,
+        to: (Settings, u16),
+        serve: impl FnOnce(u16) + Send + 'static,
+    ) -> Manager {
         let dir = std::env::temp_dir().join(format!("orbitbot-key-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -1782,11 +1856,51 @@ mod tests {
             serve(port.trim().parse().unwrap());
         });
         // `connect_with` saves the connection, so use `install` like it does.
-        let tunnel = Tunnel::start(&manager.shared, 0, server("root@a", 22), 0).unwrap();
+        let tunnel = Tunnel::start(&manager.shared, 0, to.0, to.1).unwrap();
         manager.shared.install(tunnel, 0, None).unwrap();
         server_side.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
         manager
+    }
+
+    /// Its page keeps unsent texts under this port.
+    #[test]
+    fn a_server_keeps_the_local_port_it_got_over_a_restart_of_the_app() {
+        // Another program has the port of the server.
+        let busy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let settings = Settings {
+            remote_port: busy.local_addr().unwrap().port(),
+            ..server("root@keeps", 22)
+        };
+        let start = |name: &str| {
+            let stop = Arc::new(AtomicU64::new(0));
+            let stopped = stop.clone();
+            let to = (settings.clone(), wish(&settings));
+            let manager = connected_as(name, "exit 1", &Kept::default(), to, move |port| {
+                let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+                thread::spawn(move || {
+                    for mut stream in listener.incoming().flatten() {
+                        if stopped.load(Ordering::SeqCst) == 1 {
+                            break;
+                        }
+                        let _ = stream.read(&mut [0u8; 512]);
+                        let _ = write!(stream, "HTTP/1.1 200 OK\r\n\r\n{CURRENT_HEALTH}");
+                    }
+                });
+            });
+            let port = manager.port().unwrap();
+            assert_eq!(manager.uncopied(), Some((port, vec![settings.remote_port])));
+            manager.close().unwrap();
+            stop.store(1, Ordering::SeqCst);
+            wait_until("the port stays taken", || {
+                let _ = TcpStream::connect(("127.0.0.1", port));
+                TcpListener::bind(("127.0.0.1", port)).is_ok()
+            });
+            port
+        };
+        let first = start("keeps-1");
+        assert_ne!(first, settings.remote_port);
+        assert_eq!(start("keeps-2"), first);
     }
 
     #[test]

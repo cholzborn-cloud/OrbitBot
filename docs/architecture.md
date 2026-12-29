@@ -695,6 +695,10 @@ server. The settings switch Mac access off and on (commands `mac_access_paused`/
 asks in a macOS dialog, because any script of the page can call the command. The pause survives
 an app restart, and a pause that cannot be saved or lifted is reported. A log of the kind of each access lies in the app's folder (`Mac-Protokoll.log`).
 
+The local port of the tunnel is part of the page's address, and with it of `localStorage`. `origin.rs` keeps the last port of
+every server in `tunnel.json` and tries it first; it also ends an `ssh` that a crashed app left on it. When the port has to
+change, `carry.rs` copies drafts, their files and the outbox to the new address before the page opens.
+
 The menu bar shows the figure of the main Orbi as a template image (`icons/tray`, drawn by `make-tray-icons.mjs`) and a
 menu with: open OrbitBot, a new message to the main Orbi, the open approvals with their number, the last active Orbis,
 settings, check for updates, quit. The app asks `/api/bots` and `/api/approvals` through the tunnel for it (`src/tray.rs`). It also ends what is running (the command's process group, a file being sent,
