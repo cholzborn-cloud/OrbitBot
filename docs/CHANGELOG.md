@@ -72,6 +72,7 @@
 - An address for a gift no longer becomes the default address, and a new address reaches the pay card
 - Sending a message no longer makes the chat jump
 - Directly on your Mac, a command of an Orbi can change neither the app itself nor an update that waits to be installed
+- When an update does not work, the app before is checked before it comes back. A changed copy is not used, and a message says what to do
 - In *Auto*, a script with a strange character in it, or one that goes online without a web address, is looked at like any other
 - **Remove OrbitBot** on the Mac also deletes what the page kept, such as a message that was never sent
 - Removing OrbitBot from a server: a wrong account name removes nothing, and data in a folder of your own is named
