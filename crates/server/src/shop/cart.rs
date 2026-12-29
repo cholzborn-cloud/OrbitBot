@@ -140,6 +140,24 @@ pub fn add(app: &App, me: &str, v: &Value) -> Result<Value, ApiError> {
             && old.variant == wanted.variant
             && old.shop.to_lowercase() != wanted.shop.to_lowercase()
     });
+    // Another price without a shop, for a row of a price comparison: whose price it is stays open.
+    if !named
+        && let Some(old) = others.iter().find(|old| {
+            old.url == wanted.url
+                && old.variant == wanted.variant
+                && old.unit_cents != wanted.unit_cents
+                && !super::cart_paid::sold_on_page(old)
+        })
+    {
+        return Err(ApiError::bad(
+            "cart_invalid",
+            format!(
+                "Der Artikel liegt schon für {} von {} im Warenkorb. Nenn mit --shop, welcher Shop den neuen Preis hat.",
+                money(old.unit_cents, &old.currency),
+                old.shop
+            ),
+        ));
+    }
     let item = check(app, me, v, &others)?;
     put(app, me, &before, &item, v["qty"].as_i64())?;
     sync(app, me);
@@ -226,8 +244,13 @@ pub fn add_shown(app: &App, bot_id: &str, v: &Value) -> Result<Value, ApiError> 
             "Die Karte hat sich inzwischen geändert. Sieh dir den Artikel noch einmal an.",
         ));
     }
-    let label = choice.as_ref().map(|c| c.label.clone()).unwrap_or_default();
-    if choice.is_some() && changed("label", &label) {
+    // The page offers no choice that could be read: the size or color the Orbi was asked for goes in as it stands on
+    // the card, else nobody orders it.
+    let label = match &choice {
+        Some(c) => c.label.clone(),
+        None => wish_of(item),
+    };
+    if changed("label", &label) {
         return Err(ApiError::coded(
             StatusCode::CONFLICT,
             "cart_item_changed",
@@ -280,6 +303,14 @@ pub fn add_shown(app: &App, bot_id: &str, v: &Value) -> Result<Value, ApiError> 
     Ok(view(app, bot_id))
 }
 
+/// The variant the Orbi named on an entry without choices, as a row of the cart holds it. core/product-variants.js
+/// `wishOf` reads the same.
+fn wish_of(item: &Value) -> String {
+    let wish = item["variant"].as_str().unwrap_or_default().trim();
+    let cut: String = wish.chars().take(MAX_VARIANT).collect();
+    cut.trim_end().to_string()
+}
+
 /// Puts `fresh` in the cart. The rows in `before` are the same product from another shop: each
 /// moves to the new one with its own variant and, unless `qty` names one, its own quantity.
 fn put(
@@ -291,16 +322,18 @@ fn put(
 ) -> Result<(), ApiError> {
     if before.is_empty() {
         app.db.cart_add(bot_id, fresh)?;
+        return Ok(());
     }
-    for old in before {
-        app.db.cart_set_qty(bot_id, old.id, 0)?;
-        let moved = CartItem {
+    let moved: Vec<CartItem> = before
+        .iter()
+        .map(|old| CartItem {
             variant: old.variant.clone(),
             qty: qty.unwrap_or(old.qty),
             ..fresh.clone()
-        };
-        app.db.cart_add(bot_id, &moved)?;
-    }
+        })
+        .collect();
+    let rows: Vec<i64> = before.iter().map(|old| old.id).collect();
+    app.db.cart_swap(bot_id, &rows, &moved)?;
     Ok(())
 }
 
@@ -329,6 +362,9 @@ pub fn show(app: &App, me: &str) -> Result<Value, ApiError> {
         json!({ "ok": true, "message": "Der Warenkorb steht als Karte im Chat.", "cart": view(app, me) }),
     )
 }
+
+/// Characters of a variant a row holds; its card shows as many.
+const MAX_VARIANT: usize = 60;
 
 /// The highest price of one piece; the UI says it in `cart_too_dear`.
 const MAX_UNIT_CENTS: i64 = 5_000_000;
@@ -402,7 +438,7 @@ fn check(app: &App, me: &str, v: &Value, others: &[CartItem]) -> Result<CartItem
             ),
         ));
     }
-    let variant = text("variant", 60).unwrap_or_default();
+    let variant = text("variant", MAX_VARIANT).unwrap_or_default();
     // A further position needs room on the card; more of one that is there does not.
     if others.len() >= MAX_CART_ITEMS
         && !others.iter().any(|i| i.url == url && i.variant == variant)
@@ -832,6 +868,58 @@ mod tests {
         v["qty"] = json!(5);
         add(&app, &bot.id, &v).unwrap();
         assert_eq!(rows(&app, &bot.id), [("Amazon".into(), "".into(), 6150, 5)]);
+    }
+
+    #[test]
+    fn a_new_price_in_a_comparison_needs_its_shop() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let mut v = json!({"url": "https://vergleich.example/p/1", "name": "Sony", "unitCents": 5900, "shop": "Otto"});
+        add(&app, &bot.id, &v).unwrap();
+        v.as_object_mut().unwrap().remove("shop");
+        v["unitCents"] = json!(4900);
+        let error = add(&app, &bot.id, &v).unwrap_err();
+        assert!(error.error.contains("Otto"), "{}", error.error);
+        assert_eq!(rows(&app, &bot.id), [("Otto".into(), "".into(), 5900, 1)]);
+        // On the shop's own page there is no question whose price it is.
+        let mut own = json!({"url": "https://www.saturn.example/p/1", "name": "Tee", "unitCents": 500, "shop": "Saturn"});
+        add(&app, &bot.id, &own).unwrap();
+        own.as_object_mut().unwrap().remove("shop");
+        own["unitCents"] = json!(400);
+        add(&app, &bot.id, &own).unwrap();
+        assert!(rows(&app, &bot.id).contains(&("Saturn".into(), "".into(), 400, 2)));
+    }
+
+    #[test]
+    fn the_wished_size_goes_in_when_the_page_offers_no_choice() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let shoe = |variant: &str| json!({"name": "Laufschuh", "shop": "Laden", "price": "89,00 €", "url": "https://laden.example/p/1", "variant": variant});
+        let long = format!("{} für breite Füße", "Mitternachtsblau ".repeat(3));
+        let products = json!({"kind": "block", "v": 1, "rev": 1, "type": "products", "items": [shoe("Blau, 42"), shoe(" Blau, 43 "), shoe(&long)]});
+        let id = app.add_card(&bot.id, products).unwrap().id;
+        let put = |item: i64, label: &str| {
+            add_shown(
+                &app,
+                &bot.id,
+                &json!({"message": id, "item": item, "label": label}),
+            )
+        };
+        put(0, "Blau, 42").unwrap();
+        put(1, "Blau, 43").unwrap();
+        let variants = |app: &App| -> Vec<String> {
+            let items = app.db.cart_items(&bot.id);
+            items.into_iter().map(|i| i.variant).collect()
+        };
+        assert_eq!(variants(&app), ["Blau, 42", "Blau, 43"]);
+        assert_eq!(view(&app, &bot.id)["items"][0]["variant"], "Blau, 42");
+        // What the app showed is what goes in, and an app from before says nothing about it.
+        assert_eq!(put(0, "Rot, 42").unwrap_err().code, "cart_item_changed");
+        add_shown(&app, &bot.id, &json!({"message": id, "item": 2})).unwrap();
+        assert_eq!(
+            variants(&app)[2],
+            long[..].chars().take(60).collect::<String>().trim_end()
+        );
     }
 
     #[test]

@@ -31,6 +31,10 @@ export const labelOf = (p, pick) => p.options.map((o, i) => {
   return value === undefined ? '' : /^[\d.,/-]+$/.test(value) ? `${kindOf(o.name)?.[2] || o.name} ${value}` : value;
 }).filter(Boolean).join(' · ');
 
+/** The size or color the Orbi was asked for, on an entry whose page offers no choice that could be read: it goes into the cart
+ *  and into the purchase as it stands (shop/cart.rs wish_of reads the same). '' when there is a choice or no wish. */
+export const wishOf = p => (hasOptions(p) || typeof p?.variant !== 'string' ? '' : [...p.variant.trim()].slice(0, 60).join('').trimEnd());
+
 const fits = (variant, pick) => pick.every((i, axis) => i < 0 || variant.pick[axis] === i);
 const soldOut = v => v?.stock === 'Nicht auf Lager';
 /** Nothing of this product can be bought now. A price comparison (`offers`) says nothing about the stock of its shops. */

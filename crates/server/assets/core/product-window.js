@@ -11,7 +11,7 @@ import { flyProduct, inSight, photo, snapPhoto } from './product-photo.js';
 import { logoHtml } from './brand-logos.js';
 import { calmSteps, lineOf, onCart, paintSteps, sells, stepOf, stepsHtml } from './cart.js';
 import { createCartPill, flyToCart, followApp } from './cart-window.js';
-import { cartPrice, choose as pickValue, faceOf, goneOf, hasOptions, pickerHtml, pickOf, viewOf } from './product-variants.js';
+import { cartPrice, choose as pickValue, faceOf, goneOf, hasOptions, pickerHtml, pickOf, viewOf, wishOf } from './product-variants.js';
 
 const OPEN = 440, TURN = 380, CLOSE = 320;
 /** Offers and rows of the data sheet shown before "Alle zeigen". */
@@ -72,7 +72,7 @@ const points = (p, key, icon, cls) => (p[key] || []).map(text => `<li class="${c
 function topHtml(p, chosen, { saving, badge }, view) {
   const kind = [p.brand && !p.name.toLowerCase().startsWith(p.brand.toLowerCase()) ? p.brand : '', p.kind].filter(Boolean).map(esc).join(' · ');
   return `<header class="pw-head">${badge || kind ? `<span class="pw-kind">${[badge, kind].filter(Boolean).join(' · ')}</span>` : ''}<h3 class="pw-name">${esc(p.name)}</h3>${p.note ? `<p class="pw-note">${esc(p.note)}</p>` : ''}</header>
-    <div class="pw-price" aria-live="polite">${view ? variantCost(view, saving) : costHtml(p, (p.offers || [])[chosen], saving)}</div>${view ? `<div class="pw-vary">${pickerHtml(p, view.pick)}</div>` : ''}`;
+    <div class="pw-price" aria-live="polite">${view ? variantCost(view, saving) : costHtml(p, (p.offers || [])[chosen], saving)}</div>${view ? `<div class="pw-vary">${pickerHtml(p, view.pick)}</div>` : wishOf(p) ? `<p class="pw-note pw-wish">${esc(t(`Gewünscht: ${wishOf(p)}`, `Requested: ${wishOf(p)}`))}</p>` : ''}`;
 }
 /** Below the buttons: the seller, other offers, then all that is known. */
 function restHtml(p, chosen) {
@@ -129,7 +129,7 @@ export function openProducts({ card, first, host, chat = chatOf(host), look, til
   const inside = () => {
     const p = items[at], v = view();
     if (v) return v.complete ? lineOf(chat, v.url, undefined, v.label) : null;
-    return lineOf(chat, p.url, p.offers?.length ? p.offers[chosen].shop : undefined);
+    return lineOf(chat, p.url, p.offers?.length ? p.offers[chosen].shop : undefined, wishOf(p) || undefined);
   };
   let gone = false, settled = 0; // gone: ordered in the cart above; settled: until when a tap may still be the second one of the tap that changed the button
   /** The photo that is seen in the window now. */
