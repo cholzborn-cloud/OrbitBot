@@ -85,6 +85,11 @@ describe('formulas (core/math.js)', () => {
     expect(el.textContent).toContain('ℝ');
   });
 
+  it('reads a division with a colon and other math signs between numbers as a formula', () => {
+    for (const text of ['Dein Schnitt ist **2,4** ($12 : 5$).', 'Das sind $3 · 4$ Kisten', 'also $13 ÷ 6$ Stück', 'etwa $2 ≈ 2,1$ hier']) expect(inlineMarkdown(text), text).toContain('<math');
+    for (const text of ['Preise: $10 und 20$ mehr', 'Eintritt $5 : ab 20$ frei']) expect(inlineMarkdown(text), text).not.toContain('<math');
+  });
+
   it('prices and shell variables are not formulas', () => {
     for (const text of [
       'Das kostet 5 $ und 10 $.', 'Zwischen $5 und $10.', 'von $5 bis $10', '$5-$10', 'US$5 oder US$6', 'echo $HOME/$PATH', 'nur ein $ Zeichen',

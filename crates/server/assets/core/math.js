@@ -233,7 +233,7 @@ function convert(source, display) {
 }
 
 // A formula that starts with a number and has spaces in it ("$10 or 20$") is two prices unless a math sign stands in it.
-const MATH_SIGN = /[\\^_=+\-*/<>{}()[\]|!]/;
+const MATH_SIGN = /[\\^_=+\-*/<>{}()[\]|!·×÷≈≠≤≥±]|\d\s*:\s*\d/;
 
 /**
  * The inline formula that starts at text[index] ("$…$" or "\(…\)"), or null. A price or a shell variable is not a formula:
@@ -244,7 +244,7 @@ const MATH_SIGN = /[\\^_=+\-*/<>{}()[\]|!]/;
  * - the closing "$" needs a character right before it and no digit or letter after it ("$5 und $10");
  * - "letter" means a letter of a script that puts spaces between words (Latin, Greek, Cyrillic): Chinese and Japanese text has no
  *   space around a formula ("公式$a^2$。");
- * - a formula that starts with a number and has spaces needs a math sign ("$10 or 20$" stays text, "$2 + 3 = 5$" is one);
+ * - a formula that starts with a number and has spaces needs a math sign ("$10 or 20$" stays text, "$2 + 3 = 5$" and "$12 : 5$" are formulas);
  * - a formula stays on one line.
  * So "5 $ und 10 $", "$5 und $10" and "Abo 10$/Monat, Jahresabo 100$" stay text, while "$a^2+b^2=c^2$" and "$3$" are formulas.
  * Returns { tex, length }.
