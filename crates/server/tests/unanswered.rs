@@ -172,3 +172,31 @@ fn the_word_for_silence_never_stands_next_to_an_answer() {
     settle(&server, &a);
     assert_eq!(texts(&below(&server, &a, job)), ["Ist erledigt."]);
 }
+
+/// "I'll look into it" and then nothing: every order begins with such a sentence.
+#[test]
+fn an_announcement_alone_is_no_answer() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    let asked = |job: &str| {
+        server.send_text(&a, job);
+        settle(&server, &a);
+        below(&server, &a, job)
+    };
+    let kein = "Noch kein Ergebnis im Chat";
+    let times = || server.control(&format!("{a}.ask")).matches(kein).count();
+
+    // It says that this was its whole answer.
+    let said = asked("eins job:say:Mach_ich.");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(times(), 1);
+
+    server.write_control("ask-result", "1");
+    let said = asked("zwei job:say:Ich_suche_dir_was.");
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[1]["text"], "Hier ist das Ergebnis.");
+
+    server.write_control("ask-silent", "1");
+    let said = asked("drei job:say:Ich_lese_die_Seite.");
+    assert_eq!((said.len(), notices(&said)), (2, 1), "{said:?}");
+}

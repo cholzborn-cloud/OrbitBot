@@ -763,6 +763,13 @@ case "$heard_text" in
     [ ! -e "$control/ask.sh" ] || sh "$control/ask.sh" >> "$control/$bot.askrun" 2>&1
     [ -e "$control/ask-silent" ] || text "Alles klar."
     ;;
+  # Only an announcement stands below the message: that was all, unless $control/ask-result.
+  *"Noch kein Ergebnis im Chat:"*)
+    printf '%s\n---\n' "$prompt" >> "$control/$bot.ask"
+    if [ -e "$control/ask-silent" ]; then :
+    elif [ -e "$control/ask-result" ]; then text "Hier ist das Ergebnis."
+    else text "STILL"; fi
+    ;;
   # The user wrote and only got the word for silence.
   *"„STILL“ gilt hier nicht"*)
     printf '%s\n---\n' "$prompt" >> "$control/$bot.mute"

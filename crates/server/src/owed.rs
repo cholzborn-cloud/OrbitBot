@@ -1,6 +1,7 @@
 //! What the user wrote is done only once something of the Orbi stands below it in the direct chat:
-//! an answer, a card or a line. A turn that ends well without that asks the Orbi once more; if
-//! that stays empty too, the chat says so with "Try again". Stop, pause, limit and failures keep
+//! an answer or a card. An announcement ("I'll look into it") or a status line is none. A turn that
+//! ends well without an answer asks the Orbi once more; if that stays empty too, the chat says so
+//! with "Try again". Stop, pause, limit and failures keep
 //! their own ways. And the word for silence never goes into the chat next to other words.
 
 use std::sync::Arc;
@@ -46,10 +47,21 @@ fn cut_word(text: &str) -> &str {
 }
 
 impl App {
-    /// The message of the user the turn of `msg` still owes an answer, `None` when something
-    /// stands below it, or something is still coming (a handoff, a queued message, held texts, an
-    /// open card, a pause). `request`: the request of the turn.
+    /// The message of the user the turn of `msg` still owes an answer, `None` when one stands below
+    /// it, or something is still coming (a handoff, a queued message, held texts, an open card, a
+    /// pause). `request`: the request of the turn.
     pub(crate) fn owed_answer(
+        &self,
+        msg: &Message,
+        serving: Option<i64>,
+        request: Option<i64>,
+    ) -> Option<Message> {
+        self.open_message(msg, serving, request)
+            .filter(|owed| !self.rests_or_has_words(&owed.bot_id))
+    }
+
+    /// `owed_answer`, also while the Orbi is held or a newer message of the user waits.
+    pub(crate) fn open_message(
         &self,
         msg: &Message,
         serving: Option<i64>,
@@ -76,14 +88,21 @@ impl App {
             .optional()
             .ok()
             .flatten()?;
+        // An announcement and a status line are no answer, and what a routine reports meanwhile
+        // answers nobody.
         let answered: bool = self
             .db
             .conn()
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM messages WHERE bot_id = ?1 AND id > ?2
-                 AND role IN ('bot', 'draft')
-                 AND (text != '' OR card IS NOT NULL OR attachments NOT IN ('', '[]'))
-                 AND COALESCE(json_extract(NULLIF(card, ''), '$.retried'), 0) != 1)",
+                "SELECT EXISTS (SELECT 1 FROM messages m WHERE m.bot_id = ?1 AND m.id > ?2
+                 AND m.role IN ('bot', 'draft')
+                 AND (m.text != '' OR m.card IS NOT NULL OR m.attachments NOT IN ('', '[]'))
+                 AND NOT (COALESCE(m.msg_kind, '') = 'interim' AND m.card IS NULL
+                          AND m.attachments IN ('', '[]'))
+                 AND COALESCE(json_extract(NULLIF(m.card, ''), '$.kind'), '') != 'line'
+                 AND COALESCE(json_extract(NULLIF(m.card, ''), '$.retried'), 0) != 1
+                 AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.id = m.request_id
+                                 AND r.role IN ('routine', 'checkin')))",
                 params![msg.bot_id, owed.id],
                 |r| r.get(0),
             )
@@ -91,20 +110,67 @@ impl App {
         if answered
             || self.request_goes_on(&msg.bot_id, request)
             || !self.db.held_says(request).is_empty()
-            || self.waits_for_user(&msg.bot_id)
-            || self.rests_or_has_words(&msg.bot_id)
+            || self.waits_for_user_since(&msg.bot_id, owed.id)
         {
             return None;
         }
         Some(owed)
     }
 
+    /// The user wrote again just when the turn of `msg` had ended without an answer: too late to
+    /// cut it off, so that message takes the open order over, like one that did (`after_cut`).
+    pub(crate) fn hand_open_order_on(
+        &self,
+        msg: &Message,
+        serving: Option<i64>,
+        request: Option<i64>,
+    ) {
+        let Some(owed) = self.open_message(msg, serving, request) else {
+            return;
+        };
+        let order = request.unwrap_or(owed.id);
+        if let Some(next) = self.link_waiting_words(&msg.bot_id, owed.id, order) {
+            warn!(
+                "chat",
+                "Unanswered, handed on: bot {}, message {}, to {next}", msg.bot_id, owed.id
+            );
+        }
+    }
+
+    /// The last announcement below `owed`: all the user has seen of the work so far.
+    pub(crate) fn only_announced(&self, owed: &Message) -> Option<String> {
+        self.db
+            .conn()
+            .query_row(
+                "SELECT text FROM messages WHERE bot_id = ?1 AND id > ?2 AND role = 'bot'
+                 AND msg_kind = 'interim' AND text != '' ORDER BY id DESC LIMIT 1",
+                params![owed.bot_id, owed.id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     /// What the Orbi hears when its turn left a message of the user without anything in the chat.
-    pub(crate) fn ask_for_answer(&self, owed: &Message, only_answer: bool) -> String {
+    /// `said`: `only_announced`.
+    pub(crate) fn ask_for_answer(
+        &self,
+        owed: &Message,
+        said: Option<&str>,
+        only_answer: bool,
+    ) -> String {
         let user = self.user().nom();
-        let mut ask = format!(
-            "Noch keine Antwort im Chat: {user} hat dir geschrieben, und darunter steht nichts von dir. Antworte jetzt in deinen Worten. Bei einem Dank oder „Okay“ reicht ein kurzer Satz. Konntest du etwas nicht erledigen, sag das ehrlich."
-        );
+        let mut ask = match said {
+            Some(said) => format!(
+                "Noch kein Ergebnis im Chat: Unter der Nachricht von {} steht von dir nur „{}“. War das schon deine ganze Antwort, schreib nur {SILENT}. Sonst schreib jetzt das Ergebnis in deinen Worten, ohne die Ansage zu wiederholen. Konntest du etwas nicht erledigen, sag das ehrlich.",
+                self.user().dat(),
+                crate::adapters::short(said)
+            ),
+            None => format!(
+                "Noch keine Antwort im Chat: {user} hat dir geschrieben, und darunter steht nichts von dir. Antworte jetzt in deinen Worten. Bei einem Dank oder „Okay“ reicht ein kurzer Satz. Konntest du etwas nicht erledigen, sag das ehrlich."
+            ),
+        };
         if only_answer {
             ask.push_str(" Du hast dafür schon gearbeitet: Jetzt nur antworten und nachsehen, nichts noch einmal ausführen (keine Mail, kein Kauf, keine Übergabe).");
         }
@@ -181,5 +247,69 @@ impl App {
             return None;
         }
         Some(self.root_of(&turn)).filter(|m| matches!(m.role.as_str(), "user" | "wake"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runner::test_app;
+    use serde_json::json;
+
+    fn asked() -> (Arc<App>, String, Message) {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let order = app
+            .db
+            .add_message(&bot.id, "user", "Such mir das", None, false, Some("done"))
+            .unwrap();
+        (app, bot.id, order)
+    }
+
+    #[tokio::test]
+    async fn only_an_answer_of_the_request_counts_as_one() {
+        let (app, bot, order) = asked();
+        let owed = || app.owed_answer(&order, None, Some(order.id)).is_some();
+        assert!(owed());
+        app.db
+            .add_request_message(&bot, "Ich schau nach.", &[], order.id, "interim")
+            .unwrap();
+        assert!(owed(), "an announcement");
+        assert_eq!(
+            app.only_announced(&order).as_deref(),
+            Some("Ich schau nach.")
+        );
+        app.add_card(
+            &bot,
+            json!({"kind": "line", "title": "Notiert", "text": "x"}),
+        )
+        .unwrap();
+        assert!(owed(), "a status line");
+        let routine = app
+            .db
+            .add_message(&bot, "routine", "Wetter", None, false, Some("done"))
+            .unwrap();
+        app.db
+            .add_request_message(&bot, "Es regnet.", &[], routine.id, "final")
+            .unwrap();
+        assert!(owed(), "the report of a routine");
+        app.db
+            .add_request_message(&bot, "Hier ist es.", &[], order.id, "final")
+            .unwrap();
+        assert!(!owed());
+    }
+
+    #[tokio::test]
+    async fn a_message_that_came_too_late_to_cut_takes_the_open_order_over() {
+        let (app, bot, order) = asked();
+        app.hold_drain(&bot);
+        let next = app
+            .db
+            .add_message(&bot, "user", "Und?", None, false, Some("queued"))
+            .unwrap();
+        app.enqueue(next.clone());
+        assert!(app.owed_answer(&order, None, Some(order.id)).is_none());
+        app.hand_open_order_on(&order, None, Some(order.id));
+        assert_eq!(app.db.message(next.id).unwrap().request_id, Some(order.id));
     }
 }

@@ -180,6 +180,8 @@ struct RunEnd {
     unbegun: bool,
     /// The same, also for a turn that had run before: this time it only gave way.
     gave_way: bool,
+    /// Asked for its result, the Orbi said that what stands in the chat was its answer (`owed.rs`).
+    settled: bool,
 }
 
 /// So many turns of an Orbi may give way to a newer message one after the other before one of them
@@ -2173,9 +2175,15 @@ impl App {
             unbegun: fresh,
             ..
         } = s;
+        // Words written before a continuation was queued are newer than the order it goes on with.
+        let since = msg
+            .card
+            .as_ref()
+            .and_then(|c| c["continues"].as_i64())
+            .unwrap_or(msg.id);
         let Some(by) = queue
             .iter_mut()
-            .find(|m| steers.contains(&m.id) && m.id > msg.id)
+            .find(|m| steers.contains(&m.id) && m.id > since)
         else {
             return false;
         };
@@ -2219,6 +2227,18 @@ impl App {
         s.queue = words.into_iter().chain(old).collect();
         s.queue.insert(first, again);
         true
+    }
+
+    /// Lets the first message of the user that waits and came after `owed` take over `order`, whose
+    /// turn has ended without an answer. Its id; `None` when none waits or it has an order already.
+    pub(crate) fn link_waiting_words(&self, bot_id: &str, owed: i64, order: i64) -> Option<i64> {
+        let mut state = self.state();
+        let next = state.get_mut(bot_id)?.queue.iter_mut().find(|m| {
+            m.role == "user" && m.id > owed && m.request_id.is_none() && m.heard_at.is_none()
+        })?;
+        next.request_id = Some(order);
+        self.db.link_cut_order(next.id, order);
+        Some(next.id)
     }
 
     /// The orders a message of the user cut off, the newest first. The oldest is mostly the job itself and
@@ -2824,10 +2844,11 @@ impl App {
                     self.settle_heard_words(&bot_id, request);
                 }
             }
-            // Last, after held texts and heard words: still nothing below the user's message.
-            if end.abort.is_none() && end.errors.is_empty() && msg.role != "group" {
+            // Last, after held texts and heard words: still no answer below the user's message.
+            if end.abort.is_none() && end.errors.is_empty() && msg.role != "group" && !end.settled {
                 let harness = self.db.bot(&bot_id).map(|b| b.harness).unwrap_or_default();
                 self.say_unanswered(&msg, serving, end.request, &harness);
+                self.hand_open_order_on(&msg, serving, end.request);
             }
             if msg.role == "group" {
                 self.release_group_held(
@@ -3650,6 +3671,7 @@ impl App {
         let mut fell_back = 0;
         // The second try for an answer (`owed.rs`): asked at most once a turn.
         let mut asked = false;
+        let mut announced = false;
         let mut worked = false;
         let mut only_answer = false;
         let mut said_all: Vec<String> = Vec::new();
@@ -4499,6 +4521,7 @@ impl App {
             let mute = msg.role == "user"
                 && !shown
                 && !job_checked
+                && !asked
                 && errors.is_empty()
                 && abort_rx.borrow().is_none()
                 && last_text
@@ -4754,7 +4777,7 @@ impl App {
                 }
                 _ => {}
             }
-            // The user wrote and nothing stands below it: the Orbi is asked for its answer, once.
+            // The user wrote and no answer stands below it: the Orbi is asked for it, once.
             // Not after the word for silence (asked already) or in the check for heard words.
             worked |= !tools.is_empty() || !acts_all.is_empty();
             let checked = msg.card.as_ref().is_some_and(|c| c["answersUser"] == true);
@@ -4783,11 +4806,14 @@ impl App {
                     .mark_cut(owed.id)
                     .report("note an unanswered message");
                 bot.session_id = self.db.bot(&id).and_then(|b| b.session_id);
-                prompt = self.ask_for_answer(&owed, only_answer);
+                let said = self.only_announced(&owed);
+                announced = said.is_some();
+                prompt = self.ask_for_answer(&owed, said.as_deref(), only_answer);
                 asked = true;
                 attempt += 1;
                 continue;
             }
+            let settled = announced && last_text.as_deref().is_some_and(crate::group::silent);
             return RunEnd {
                 text: last_text,
                 files: String::new(),
@@ -4804,6 +4830,7 @@ impl App {
                 gave_way: aborted_before_start
                     && *abort_rx.borrow() == Some(STEERED)
                     && attempt == 0,
+                settled,
                 ..Default::default()
             };
         }

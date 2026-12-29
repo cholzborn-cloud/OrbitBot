@@ -1022,6 +1022,8 @@ fn the_task_note_waits_for_open_delegations_and_delegated_work_has_its_own_note_
     let b = id(&server.create_bot("Bea"));
     id(&server.create_bot("Cem"));
     let goal = |bot: &str| server.bot(bot)["task"]["goal"].as_str().map(String::from);
+    // B tells its user the result, else it would be asked for it (`owed.rs`).
+    server.write_control(&format!("taskdone-text.{b}"), "Alles da.");
 
     // B starts its own task, hands a part to C and ends its turn: the note stays.
     server.send_text(&b, "job:note:b-main:ask:Cem:sleep:6:reply:teil");
