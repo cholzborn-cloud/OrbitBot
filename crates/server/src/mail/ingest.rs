@@ -31,6 +31,8 @@ pub enum Outcome {
     DroppedBacklog,
     /// A run was started.
     Run,
+    /// It could not be saved: nothing is recorded and the next poll reads it again.
+    Unsaved,
 }
 
 impl Outcome {
@@ -43,6 +45,7 @@ impl Outcome {
             Outcome::DroppedCap => "dropped_cap",
             Outcome::DroppedBacklog => "dropped_backlog",
             Outcome::Run => "run",
+            Outcome::Unsaved => "unsaved",
         }
     }
 }
@@ -93,7 +96,7 @@ pub fn over_cap(queued: i64, runs_this_hour: i64) -> bool {
     queued >= MAX_QUEUED || runs_this_hour >= MAX_PER_HOUR
 }
 
-fn clean(text: &str, max: usize) -> String {
+pub(super) fn clean(text: &str, max: usize) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(max)
@@ -143,13 +146,14 @@ pub fn ingest(
             .as_deref()
             .filter(|to| *to != item.from && !to.eq_ignore_ascii_case(&trigger.account_email)),
     };
-    let Some(id) = app
+    let id = match app
         .db
         .insert_mail_event(trigger.id, &event)
         .report("record a mail")
-        .flatten()
-    else {
-        return Outcome::Duplicate;
+    {
+        Some(Some(id)) => id,
+        Some(None) => return Outcome::Duplicate,
+        None => return Outcome::Unsaved,
     };
     let decide = || {
         if let Some(outcome) = ruled_out(trigger, item) {
@@ -183,7 +187,10 @@ pub fn ingest(
             Ok(None) => outcome = Outcome::DroppedCap,
             Err(error) => {
                 warn!("mail", "Could not start a mail run: {error}");
-                outcome = Outcome::DroppedCap;
+                // Without its run the mail was never handled.
+                if app.db.forget_unstarted_mail(id).unwrap_or(true) {
+                    return Outcome::Unsaved;
+                }
             }
         }
     }
