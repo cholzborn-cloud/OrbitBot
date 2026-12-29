@@ -85,11 +85,7 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
         Never("Die Schritte der Läufe sieht nur der Nutzer."),
     ),
     ("GET", "/delegations", Free),
-    (
-        "POST",
-        "/delegations/{id}/stop",
-        Never("Eine einzelne Übergabe stoppt nur der Nutzer."),
-    ),
+    ("POST", "/delegations/{id}/stop", Free),
     ("GET", "/pairs/{a}/{b}", Free),
     ("GET", "/harnesses/{name}/models", Free),
     ("GET", "/harnesses/auth", Free),
@@ -476,6 +472,22 @@ pub fn for_pair(pattern: &str, path: &str, access: Access, caller: &str) -> Acce
         ),
         _ => access,
     }
+}
+
+/// The handoff of a `/delegations/{id}/stop` path; `None` for any other route.
+pub fn handoff_of(pattern: &str, path: &str) -> Option<i64> {
+    if pattern != "/delegations/{id}/stop" {
+        return None;
+    }
+    path.trim_matches('/').split('/').nth(1)?.parse().ok()
+}
+
+/// An Orbi takes back only what it handed on itself (`from`: who handed it on).
+pub fn for_handoff(pattern: &str, access: Access, from: Option<&str>, caller: &str) -> Access {
+    if pattern == "/delegations/{id}/stop" && from != Some(caller) {
+        return Never("Du kannst nur eine Übergabe stoppen, die du selbst abgegeben hast.");
+    }
+    access
 }
 
 /// The parts of `GET /harnesses/auth` that are only for the user's "Verwalten" panel: the
@@ -940,6 +952,7 @@ pub fn guide(topic: &str) -> String {
          - Einzelchat und Gruppenchat lesen geht nur in einer laufenden Runde (sonst `no_running_turn`), in einer weitergereichten Runde mit Karte; eine Gruppe nur als Mitglied.\n\
          - `GET /pairs/{a}/{b}`: nur, wenn du a oder b bist; wie ein Chat nur in einer laufenden Runde, in einer weitergereichten Runde mit Karte.\n\
          - `GET /delegations`: nur deine eigenen Übergaben (beide Richtungen), wie `botctl delegations`.\n\
+         - `POST /delegations/{id}/stop`: nur eine Übergabe, die du selbst abgegeben hast.\n\
          - `GET /approvals`: nur die offenen Karten aus deinem eigenen Chat; in einer weitergereichten Runde keine.\n\
          - `GET /mac-moves` und `POST /mac-moves/{id}/retry` oder `/cancel`: nur deine eigenen Übertragungen; in einer weitergereichten Runde ist die Liste leer.\n\
          - `POST /bots/{id}/routines` und `PATCH /routines/{id}`: nur in einer laufenden Runde (sonst `no_running_turn`), in einer weitergereichten Runde mit Karte (`relayed_private`); nur pausieren geht dort frei.\n\
@@ -1520,6 +1533,19 @@ mod tests {
             Free
         );
         assert!(guide("pairs").contains("nur, wenn du a oder b bist"));
+    }
+
+    #[test]
+    fn an_orbi_stops_only_its_own_handoffs() {
+        let path = "/delegations/18/stop";
+        let (pattern, access) = classify("POST", path).unwrap();
+        assert_eq!(handoff_of(pattern, path), Some(18));
+        assert_eq!(for_handoff(pattern, access, Some("a1"), "a1"), Free);
+        for from in [Some("b2"), None] {
+            assert!(matches!(for_handoff(pattern, access, from, "a1"), Never(_)));
+        }
+        assert_eq!(handoff_of("/pairs/{a}/{b}", "/pairs/1/2"), None);
+        assert_eq!(for_handoff("/delegations", Free, None, "a1"), Free);
     }
 
     #[test]

@@ -7411,6 +7411,9 @@ async fn orbi_app(
     );
     // What two other Orbis wrote each other stays theirs.
     access = app_bridge::for_pair(pattern, &path, access, &me);
+    let handoff = app_bridge::handoff_of(pattern, &path).and_then(|id| app.db.delegation(id));
+    let from = handoff.as_ref().map(|d| d.from_bot.as_str());
+    access = app_bridge::for_handoff(pattern, access, from, &me);
     let (mut parts, body) = req.into_parts();
     let Ok(body) = axum::body::to_bytes(body, 26 * 1024 * 1024).await else {
         return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Body too large").into_response();
