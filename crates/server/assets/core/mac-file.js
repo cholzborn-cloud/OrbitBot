@@ -9,12 +9,15 @@ const same = path => path.normalize('NFC');
 const baseName = path => withoutLine(path).replace(/\/+$/, '').split('/').pop();
 const onThisMac = path => path.startsWith('~/') || path.startsWith('/Users/');
 
+// `~/a.pdf` is the file right in the home, not one of that name in a folder of it. A home outside /Users (on another disk) is
+// not known here, there the end of the path has to do.
+const atHome = (macPath, path) => macPath.startsWith('/Users/') ? macPath.replace(/^\/Users\/[^/]+/, '~') === path : macPath.endsWith(path.slice(1));
+
 /** The file a named path means. A path of the Mac must be the file's own path there, never just its name. */
 export function fileOfPath(named, files) {
   const path = same(withoutLine(named.trim()));
   if (onThisMac(path)) {
-    const exact = files.find(file => file.macPath && (path.startsWith('~/') ? same(file.macPath).replace(/^\/Users\/[^/]+/, '~') : same(file.macPath)) === path);
-    return exact || null;
+    return files.find(file => file.macPath && (path.startsWith('~/') ? atHome(same(file.macPath), path) : same(file.macPath) === path)) || null;
   }
   return files.find(file => same(file.name) === baseName(path)) || null;
 }

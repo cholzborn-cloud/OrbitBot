@@ -13,6 +13,7 @@ describe('files on the Mac', () => {
     expect(fileOfPath('~/\u00dcbung.pdf'.normalize('NFD'), [{ name: 'x', macPath: '/Users/a/\u00dcbung.pdf' }])).toBeTruthy();
     // A file of the same name further down is another file.
     expect(fileOfPath('~/Plan (1).pptx', [onMac])).toBeNull();
+    expect(fileOfPath('~/Schule/a.pdf', [{ name: 'a.pdf', macPath: '/Volumes/Extern/lena/Schule/a.pdf' }])).toBeTruthy(); // a home on another disk
     expect(fileOfPath('/home/orbi/workspace/bericht.pdf', [copy])).toBe(copy);
     expect(fileOfPath('/Users/a/bericht.pdf', [copy])).toBeNull();
   });

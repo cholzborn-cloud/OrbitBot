@@ -196,3 +196,13 @@ test('an Orbi may not build the order card; it shows a parcel instead @step8', a
   const out = await runAsOrbi(request, [orbiCall('show', { card: order, text: 'Hier.' }), 'echo END'].join('\n'));
   expect(out).toMatch(/"code":"card_kind_reserved".* HTTP=403/);
 });
+
+test('an @Name in the text of a card is the pill, like in any other message', async ({ page, request }) => {
+  const [bot] = await (await request.get('/api/bots')).json();
+  await request.delete(`/api/bots/${bot.id}/messages`);
+  expect(await runAsOrbi(request, [orbiCall('show', { card: CARDS.calendar, text: `@${bot.name} hat das geprüft.` }), 'echo END'].join('\n'))).toMatch(/"shown":true/);
+  await page.goto(`/#bot=${bot.id}`);
+  const bubble = page.locator('#chatColumn .chat-bubble.bot', { hasText: 'hat das geprüft.' });
+  await expect(bubble.locator('.chat-brand')).toHaveText(bot.name);
+  await expect(bubble).not.toContainText('@');
+});
