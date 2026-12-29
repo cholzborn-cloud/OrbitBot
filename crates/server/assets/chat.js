@@ -6,7 +6,7 @@ import { batchCardHtml, batchEvent, createBatchState, syncBatchCard } from './co
 import { approvalCardHtml, clickAction, createState, focusQuestion, isConfirmation, keyAction, normalizeQuestions, optionOf, reduce, syncCard } from './core/approval-card.js';
 import { detectLanguage, lang, serverText, speak, t } from './core/i18n.js';
 import { mountAll, orb, O, setState, liven } from './core/orbi.js';
-import { HARNESS_LABELS, approvalMode, approvalModeItems, canAlwaysAllow, groupModels } from './core/models.js';
+import { HARNESS_LABELS, approvalMode, approvalModeItems, canAlwaysAllow } from './core/models.js';
 import { loadAuth, openLogin } from './login.js';
 import { dictationSource, refreshMacDictation, macDictationProblem, transcribeOnMac } from './core/dictation.js';
 import { EFFORT, PROGRAM, closeModelPicker, loadProgramModels, modelCache, modelLabel, modelLogo, mountModelPicker, saveEffort, startEffort } from './core/model-picker.js';
@@ -748,24 +748,14 @@ function renderComposer() {
 // ---- Model picker (left of the microphone): the HeroUI Model Selector, every signed-in program, newest models on top, older ones folded.
 const modelsAsked = new Set(); // programs whose list was already asked for by the button
 /**
- * No "Automatisch" (maintainer, 2026-12-01): an Orbi without a model gets its program's newest one, and an
- * older choice of a level variant ("…-high") becomes the model with that effort. A window that only shows the
- * chat shows that choice but writes nothing (two open windows would collide); it is saved with the next message.
+ * No "Automatisch" (maintainer, 2026-12-01): without a stored model the newest one of the program runs. The server says which
+ * one and with which effort (`engine`, engine.rs) and takes the same for every order; it is saved with the next message.
  */
-function settledModel(bot, models) {
-  if (!models?.length) return null;
-  const hit = models.find(item => item.id === bot.model || item.aliases?.includes(bot.model));
-  if (bot.model && (!hit || hit.id === bot.model)) return null; // a real model (or one this list does not know): keep it
-  const model = hit || groupModels(models.filter(item => !/^auto$/i.test(item.id))).newest[0];
-  if (!model) return null;
-  const efforts = model.efforts || [], level = hit && efforts.find(effort => bot.model.endsWith(`-${effort}`));
-  const effort = efforts.length ? level || (efforts.includes(bot.effort) ? bot.effort : startEffort(bot.harness, model.id, efforts)) : null;
-  return { model: model.id, effort };
-}
+const settledModel = bot => bot.engine ? { model: bot.engine.model, effort: bot.engine.effort } : null;
 /** Saves the shown choice before a message goes out. Quiet: if another window was faster, it saved the same. */
 async function settleModel(cur) {
   if (working(cur)) return;
-  const bot = storedOwner(cur), patch = settledModel(bot, modelCache.get(bot.harness)?.models);
+  const bot = storedOwner(cur), patch = settledModel(bot);
   if (!patch) return;
   try {
     if (bot.group) await saveGroup(bot.group, patch);
@@ -795,7 +785,7 @@ function renderModelButton(cur) {
 /** A group's model works like an Orbi's: one choice for all its members, apart from their direct chats (ADR 20). */
 function modelOwner(cur) {
   const stored = storedOwner(cur);
-  const owner = { ...stored, ...(working(cur) ? null : settledModel(stored, modelCache.get(stored.harness)?.models)) };
+  const owner = { ...stored, ...settledModel(stored) };
   const change = effortChanges.get(cur.key);
   return change ? { ...owner, effort: change.value } : owner;
 }

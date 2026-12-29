@@ -37,6 +37,7 @@ mod computer;
 mod computer_rest;
 mod cron;
 mod db;
+mod engine;
 mod error;
 mod errors;
 mod excerpt;
@@ -810,6 +811,11 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
                 }
             }
         }
+    });
+    // Every chat shows the model that runs, also one nobody wrote in yet.
+    tokio::spawn({
+        let app = app.clone();
+        async move { app.load_models().await }
     });
     // Orbis that waited for the Mac wake up once it is back.
     tokio::spawn({
@@ -2076,9 +2082,13 @@ async fn list_models(
         .or_else(|| app.status_home(&name))
         .or(own);
     let fast = adapter.fast();
-    let list = tokio::task::spawn_blocking(move || adapter.models(&app.pc, home.as_deref()))
+    let pc = app.pc.clone();
+    let list = tokio::task::spawn_blocking(move || adapter.models(&pc, home.as_deref()))
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
+    if let Ok(models) = &list {
+        app.remember_models(&name, models.clone());
+    }
     Ok(Json(match list {
         Ok(models) => json!({ "harness": name, "models": models, "fast": fast }),
         Err(error) => json!({ "harness": name, "models": [], "fast": fast, "error": error }),
@@ -4678,7 +4688,7 @@ fn need_group(app: &App, id: &str) -> Res<db::Group> {
 }
 
 async fn list_groups(State(app): State<AppState>) -> Json<Value> {
-    Json(json!(app.db.groups()))
+    Json(app.db.groups().iter().map(|g| app.group_view(g)).collect())
 }
 
 /// Name, members and instruction of a new group.
@@ -4746,7 +4756,7 @@ async fn create_group(
     if let Some(text) = instruction {
         app.db.set_group_instruction(&id, text.as_deref())?;
     }
-    let g = need_group(&app, &id)?;
+    let g = app.group_view(&need_group(&app, &id)?);
     app.send(json!({ "type": "group", "group": g }));
     if v["welcome"] == true {
         app.welcome_group(&id);
@@ -4779,7 +4789,7 @@ async fn update_group(
     if let Some(text) = instruction {
         app.db.set_group_instruction(&id, text.as_deref())?;
     }
-    let g = need_group(&app, &id)?;
+    let g = app.group_view(&need_group(&app, &id)?);
     app.send(json!({ "type": "group", "group": g }));
     Ok(Json(json!(g)))
 }
@@ -4798,7 +4808,8 @@ async fn stop_group(State(app): State<AppState>, Path(id): Path<String>) -> Res 
 async fn mark_group_read(State(app): State<AppState>, Path(id): Path<String>) -> Res {
     need_group(&app, &id)?;
     app.db.mark_group_read(&id)?;
-    app.send(json!({ "type": "group", "group": need_group(&app, &id)? }));
+    let g = app.group_view(&need_group(&app, &id)?);
+    app.send(json!({ "type": "group", "group": g }));
     Ok(Json(json!({ "ok": true })))
 }
 

@@ -14,10 +14,11 @@ export const storedPrograms = (() => { try { return (JSON.parse(localStorage.get
 export const persistModels = (programs) => { try { localStorage.setItem(MODEL_STORE, JSON.stringify({ models: Object.fromEntries(modelCache), programs: programs || storedPrograms })); } catch {} };
 const refreshing = new Map(); // program -> running refresh
 export const modelLabel = (bot, models) => {
-  if (!bot.model) return PROGRAM[bot.harness] || bot.harness;
-  if (/^auto$/i.test(bot.model)) return 'Auto';
-  const hit = models?.find(item => item.id === bot.model || item.aliases?.includes(bot.model));
-  return hit ? modelName(hit) : niceModel(bot.model);
+  const id = bot.engine?.model || bot.model; // what the server runs (engine.rs), else what is stored
+  if (!id) return PROGRAM[bot.harness] || bot.harness;
+  if (/^auto$/i.test(id)) return 'Auto';
+  const hit = models?.find(item => item.id === id || item.aliases?.includes(id));
+  return hit ? modelName(hit) : niceModel(id);
 };
 // The effort is remembered per model (this browser/app), so switching back restores it.
 const effortKey = (harness, model) => `orbit.stufe.${harness}.${model}`;

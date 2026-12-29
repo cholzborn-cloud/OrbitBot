@@ -774,6 +774,16 @@ if [ -e "$control/logged-out" ]; then
   esac
 fi
 
+# tests/regressions_errors.rs: the settings of the organization have not arrived yet, N times.
+if [ -s "$control/not-ready" ]; then
+  left=$(cat "$control/not-ready")
+  if [ "$left" -gt 0 ]; then
+    printf '%s' "$((left - 1))" > "$control/not-ready"
+    printf '%s\n' "Claude Code is still loading your organization's settings. Your organization requires them before a session can start; try again in a moment." >&2
+    exit 1
+  fi
+fi
+
 # What the user stopped is only quoted: nothing of it is a job.
 heard_text=$prompt
 case "$prompt" in

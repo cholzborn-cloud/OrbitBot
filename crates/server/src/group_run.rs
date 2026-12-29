@@ -182,7 +182,7 @@ impl App {
         let id = turn.card.as_ref().filter(|_| turn.role == "group");
         let id = id.and_then(|card| card["groupId"].as_str());
         if let Some(group) = id.and_then(|id| self.db.group(id)) {
-            self.send(json!({ "type": "group", "group": group }));
+            self.send(json!({ "type": "group", "group": self.group_view(&group) }));
         }
     }
 

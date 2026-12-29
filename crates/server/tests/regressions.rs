@@ -396,7 +396,7 @@ fn p9_model_change_reaches_next_turn() {
     server.send_text(&id, "p9-before");
     let before = wait_prompt(&server, &id, "p9-before");
     assert!(
-        before.contains("Programm und Modell jetzt: Claude Code, Standardmodell"),
+        before.contains("Programm und Modell jetzt: Claude Code, claude-opus-5-6[1m]."),
         "{before}"
     );
     server.wait_idle(&id);

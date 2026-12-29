@@ -33,11 +33,11 @@ fn the_small_model_of_the_greeting_does_not_stay_for_the_chat() {
         server.control(&format!("{id}.models")).lines().next(),
         Some("new claude-haiku-5-5")
     );
-    assert_eq!(turn("erste Frage"), "resume default");
+    assert_eq!(turn("erste Frage"), "resume claude-opus-5-6[1m]");
     set_model(&server, &id, json!("claude-sonnet-5-6"));
     assert_eq!(turn("zweite Frage"), "resume claude-sonnet-5-6");
     set_model(&server, &id, json!(null));
-    assert_eq!(turn("dritte Frage"), "resume default");
+    assert_eq!(turn("dritte Frage"), "resume claude-opus-5-6[1m]");
 }
 
 /// Claude Code keeps the system prompt of the session's start: what the user changed since comes with

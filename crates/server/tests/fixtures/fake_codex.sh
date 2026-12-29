@@ -54,6 +54,10 @@ esac
 
 prompt=
 for prompt; do :; done
+# What it was started with, without the prompt.
+started="$*"
+printf '%s\n' "${started%"$prompt"}" | tr '\n' ' ' >> "$control/codex.starts"
+echo >> "$control/codex.starts"
 # Codex 0.177.4 without its file of the conversation ($control/codex.lost): no JSON at all.
 if [ "$2" = resume ] && [ -e "$control/codex.lost" ]; then
   printf 'resume\n' >> "$control/codex.resumes"

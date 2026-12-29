@@ -222,7 +222,9 @@ function convert(source, display) {
       if (source[i] === '&') { i++; continue; }
       const piece = scripted();
       if (piece === null) { if (i < source.length && source[i] !== until) i++; continue; }
-      if (piece) parts.push(piece);
+      // A sign after "=", "(" or another operator belongs to its number ("b = −5"), without the gaps of a minus between two terms.
+      const sign = /^<mo>[−+±∓]<\/mo>$/.test(piece) && /^<mo/.test(parts.at(-1) || '') && !/[)\]}⟩!°′]<\/mo>$/.test(parts.at(-1));
+      if (piece) parts.push(sign ? piece.replace('<mo>', '<mo form="prefix">') : piece);
     }
     depth--;
     return parts;
@@ -231,7 +233,7 @@ function convert(source, display) {
 }
 
 // A formula that starts with a number and has spaces in it ("$10 or 20$") is two prices unless a math sign stands in it.
-const MATH_SIGN = /[\\^_=+\-*/<>{}()[\]|!]/;
+const MATH_SIGN = /[\\^_=+\-*/<>{}()[\]|!·×÷≈≠≤≥±]|\d\s*:\s*\d/;
 
 /**
  * The inline formula that starts at text[index] ("$…$" or "\(…\)"), or null. A price or a shell variable is not a formula:
@@ -242,7 +244,7 @@ const MATH_SIGN = /[\\^_=+\-*/<>{}()[\]|!]/;
  * - the closing "$" needs a character right before it and no digit or letter after it ("$5 und $10");
  * - "letter" means a letter of a script that puts spaces between words (Latin, Greek, Cyrillic): Chinese and Japanese text has no
  *   space around a formula ("公式$a^2$。");
- * - a formula that starts with a number and has spaces needs a math sign ("$10 or 20$" stays text, "$2 + 3 = 5$" is one);
+ * - a formula that starts with a number and has spaces needs a math sign ("$10 or 20$" stays text, "$2 + 3 = 5$" and "$12 : 5$" are formulas);
  * - a formula stays on one line.
  * So "5 $ und 10 $", "$5 und $10" and "Abo 10$/Monat, Jahresabo 100$" stay text, while "$a^2+b^2=c^2$" and "$3$" are formulas.
  * Returns { tex, length }.
@@ -330,4 +332,36 @@ export function blockMathAt(lines, index) {
     body.push(line);
   }
   return null;
+}
+
+const RAISED = Object.fromEntries([...'0123456789+-'].map((char, k) => [char, [...'⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻'][k]]));
+/** A formula as plain letters for one-line places (the preview in the chat list): "x_1 = \frac{a}{2}" reads "x1 = a/2". */
+function plainMath(tex) {
+  const group = '\\{([^{}]*)\\}';
+  const part = text => /^[\p{L}\p{N}.,²³√]*$/u.test(text.trim()) ? text.trim() : `(${text.trim()})`;
+  let out = tex, before;
+  do {
+    before = out;
+    out = out.replace(new RegExp(`\\\\[dt]?frac\\s*${group}\\s*${group}`, 'g'), (_, a, b) => `${part(a)}/${part(b)}`)
+      .replace(new RegExp(`\\\\sqrt\\s*${group}`, 'g'), (_, a) => `√${part(a)}`)
+      .replace(/\^(?:\{([\d+-]+)\}|(\d))/g, (_, many, one) => [...(many || one)].map(char => RAISED[char]).join(''))
+      .replace(new RegExp(`\\\\(?:text|mathrm|mathbf|operatorname)\\s*${group}`, 'g'), '$1');
+  } while (out !== before);
+  return out.replace(/\\([A-Za-z]+) ?/g, (_, name) => { const sign = OPERATORS[name] || LARGE[name] || GREEK[name]; return sign ? `${sign} ` : FUNCTIONS.has(name) || LIMIT_FUNCTIONS.has(name) ? `${name} ` : ''; })
+    .replace(/\\[,:;> ]/g, ' ').replace(/[{}_\\]/g, '');
+}
+
+// Where the server cuts a preview (adapters::short).
+const PREVIEW_LENGTH = 120;
+/** The text with every formula as plain letters. A preview cut in the middle of a formula ends before it. */
+export function mathAsText(text) {
+  const cut = text.length === PREVIEW_LENGTH || text.endsWith('…');
+  let out = '';
+  for (let i = 0; i < text.length;) {
+    const math = (text[i] === '$' || text[i] === '\\') && sentenceMathAt(text, i);
+    if (math) { out += plainMath(math.tex); i += math.length; continue; }
+    if (cut && text[i] === '$' && /^\$\$?[^\s$\d][^$]*[\\^=][^$]*$/.test(text.slice(i))) return `${out.trimEnd()} …`;
+    out += text[i++];
+  }
+  return out;
 }
