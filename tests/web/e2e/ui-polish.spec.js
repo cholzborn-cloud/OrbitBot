@@ -119,7 +119,22 @@ for (const theme of ['light', 'dark']) {
       await expect(lines).toHaveCount(2);
       await expect(lines.nth(0).locator('.hl-button')).toHaveText(/^\s*Nachricht gesendet\s*B?\s*Bea\s*$/);
       await expect(lines.nth(1).locator('.hl-button')).toHaveText(/^\s*Angehalten:\s*B?\s*Bea\s*$/);
+      await expect(page.locator('#chatColumn').getByText(/angehalten/i)).toHaveCount(1);
       await shoot(page, 'chat-stopped', theme);
+    });
+
+    test(`a stop stands in the chat once (${theme})`, async ({ page }) => {
+      const ended = Date.now() - 4 * 60_000;
+      await open(page, ({ me, bea, at }) => [
+        row(me, 1, at(6), { role: 'user', text: 'Lass Bea den Bericht prüfen.' }),
+        row(me, 2, at(5), { role: 'sent', fromBot: bea.id, text: 'roh', delegationId: 21, handoff: hand(me, bea, 21, { rootId: 'r9', state: 'stopped', finishedAt: ended }) }),
+        row(me, 3, ended + 30, { role: 'status', text: 'Angehalten', msgKind: 'stopped' }),
+        row(me, 4, at(3), { role: 'user', text: 'Zähl bis tausend.' }),
+        row(me, 5, at(2), { role: 'status', text: 'Angehalten', msgKind: 'stopped' }),
+      ]);
+      await expect(page.locator('.hl-line')).toHaveText(/Nachricht gesendet.*Bea · angehalten/);
+      await expect(page.locator('[data-stopped]')).toHaveCount(1); // only the work without a handoff has its own line
+      await expect(page.locator('#chatColumn [data-message-id="5"]')).toHaveText('Angehalten');
     });
 
     test(`the login row opens a dialog with only the listed fields and shows Gespeichert afterwards (${theme})`, async ({ page }) => {

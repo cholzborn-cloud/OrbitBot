@@ -120,6 +120,18 @@ describe('labels', () => {
     expect(await text([sent(1, stopped), sent(2, hand(12, { toBot: 'cy' }))])).toBe('Nachricht gesendet Bea und Cy · 1 von 2 angehalten');
   });
 
+  it('says a stop once: in the answer line, else on the sent line, and the row of the stop only without them', async () => {
+    const mod = await load(), stopped = (id, extra) => hand(id, { state: 'stopped', finishedAt: at(15, 1), ...extra });
+    const texts = rows => mod.groupHandoffs(rows).map(group => mod.lineText(group, ctx).main);
+    const reply = { id: 5, role: 'reply', handoff: stopped(11) };
+    expect(texts([sent(1, stopped(11)), reply])).toEqual(['Nachricht gesendet Bea', 'Angehalten: Bea']);
+    expect(texts([sent(1, stopped(11)), sent(2, stopped(12, { toBot: 'cy' })), reply])).toEqual(['Nachricht gesendet Bea und Cy · 1 von 2 angehalten', 'Angehalten: Bea']);
+    const row = (id, time) => ({ id, role: 'status', msgKind: 'stopped', text: 'Angehalten', at: time });
+    expect([...mod.toldStops([sent(1, stopped(11)), row(8, at(15, 1) + 40), row(9, at(15, 2))])]).toEqual(['8']);
+    expect([...mod.toldStops([sent(1, hand(11)), row(8, at(15, 1))])]).toEqual([]);
+    expect([...mod.toldStops([{ id: 1, role: 'peer', handoff: stopped(11) }, row(8, at(15, 1))])]).toEqual([]); // the Orbi's own stopped work beside a job of another
+  });
+
   it('shows stopped work as one quiet line, no bubble', async () => {
     const mod = await load(), box = document.createElement('div');
     box.innerHTML = mod.stopLineHtml({ id: 9, role: 'status', msgKind: 'stopped', text: 'Angehalten' });

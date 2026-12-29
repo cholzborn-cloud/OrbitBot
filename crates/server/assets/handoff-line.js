@@ -54,7 +54,17 @@ export function groupHandoffs(messages) {
     }
     items.push({ kind: 'line', role, key: String(message.id), messages: [message], handoffs: handoff ? [handoff] : [] });
   }
+  // A stop stands in the chat once: the answer line "Angehalten: Bea" says it, then the sent line above does not say it too.
+  const told = new Set(items.filter(item => item.role === 'reply' && allStopped(item.handoffs)).flatMap(item => item.handoffs.map(h => h.id)));
+  if (told.size) for (const item of items) if (item.role === 'sent') item.told = told;
   return items;
+}
+const allStopped = hands => hands.length > 0 && hands.every(h => h.state === 'stopped');
+
+/** The ids of the "Angehalten" rows whose stop a handoff line of the same chat says already: the stop ended that handoff a moment before the row. */
+export function toldStops(messages) {
+  const ended = messages.filter(m => m.role === 'sent' && m.handoff?.state === 'stopped').map(m => Number(m.handoff.finishedAt) || 0);
+  return new Set(messages.filter(m => m.msgKind === 'stopped' && ended.some(at => at <= m.at && m.at - at < 10_000)).map(m => String(m.id)));
 }
 
 /** The lines of a group chat (D15). A `handoff` row is the line of a delegation an Orbi started in a group turn. A `route` row is the
@@ -149,9 +159,9 @@ export function lineText(group, ctx = {}) {
   return { main: `${asker ? `${asker} ` : ''}${t('Nachricht gesendet', 'Message sent')} ${who}${ended}`.trim() };
 }
 
-/** " · angehalten" in both chats; of several handoffs in one line also how many. An answer line says it in front (`prefixOf`). */
-function stoppedNote({ role, handoffs }) {
-  const count = role === 'reply' ? 0 : handoffs.filter(h => h.state === 'stopped').length;
+/** " · angehalten" in both chats; of several handoffs in one line also how many. An answer line says it in front (`prefixOf`), and then only there. */
+function stoppedNote({ role, handoffs, told }) {
+  const count = role === 'reply' ? 0 : handoffs.filter(h => h.state === 'stopped' && !told?.has(h.id)).length;
   if (!count) return '';
   return ` · ${count < handoffs.length ? t(`${count} von ${handoffs.length} `, `${count} of ${handoffs.length} `) : ''}${stateLabel('stopped')}`;
 }
@@ -163,7 +173,7 @@ export function prefixOf(group) {
   if (group.role === 'sent') return t('Nachricht gesendet', 'Message sent');
   const hands = group.handoffs;
   if (group.role === 'reply' && hands.length) {
-    if (hands.every(h => h.state === 'stopped')) return t('Angehalten:', 'Stopped:');
+    if (allStopped(hands)) return t('Angehalten:', 'Stopped:');
     if (hands.every(h => NO_ANSWER.has(h.state) || h.state === 'stopped')) return t('Keine Antwort von', 'No answer from');
   }
   return t('Nachricht von', 'Message from');

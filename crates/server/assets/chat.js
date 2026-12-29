@@ -33,7 +33,7 @@ import { askCart, cartOf, setCart } from './core/cart.js';
 import { createCartPill, openCart } from './core/cart-window.js';
 import { brandOf, cardBrand, logoHtml as brandLogoHtml } from './core/brand-logos.js';
 import { MARKS } from './core/brand-marks.js';
-import { bindHandoffLines, fromOrbi, groupChatItems, groupHandoffs, handoffLineHtml, routeLineHtml, saidBefore, stopLineHtml } from './handoff-line.js';
+import { bindHandoffLines, fromOrbi, groupChatItems, groupHandoffs, handoffLineHtml, routeLineHtml, saidBefore, stopLineHtml, toldStops } from './handoff-line.js';
 import { decodeText, extensionOf, fileSizeLabel, fileThumbnailHtml, observeFileThumbnails, openFilePreview, previewKind } from './core/file-preview.js';
 import { deleteTarget, groupFigure, liveMembers, onServerEvent, openGroupEditor, orbOf, lookOf, showContextMenu } from './orbis.js';
 
@@ -1625,7 +1625,7 @@ function blocksFor(list, cur) {
     flush();
   }
   // Orbi-to-Orbi traffic: one quiet, openable line per handoff (handoff-line.js); a fan-out is one line, an answer folds into its line.
-  const lines = new Map(), announced = new Set();
+  const lines = new Map(), announced = new Set(), told = toldStops(list);
   if (type === 'bot') {
     const visible = list.filter(message => !isHidden(message));
     let before = null;
@@ -1680,7 +1680,7 @@ function blocksFor(list, cur) {
       push(item.kind === 'route' ? routeLineHtml(item, ctx) : handoffLineHtml(item, ctx));
       continue;
     }
-    if (message.msgKind === 'stopped') { push(stopLineHtml(message)); continue; }
+    if (message.msgKind === 'stopped') { if (!told.has(String(message.id))) push(stopLineHtml(message)); continue; }
     if (type === 'bot' ? message.role === 'status' : message.kind === 'status_answer') { // the server's answer to "Stand?": a plain Orbi bubble, no label
       const text = String(message.text || '').trim();
       if (text) push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${esc(message.id)}"><div class="chat-bubble bot chat-status-answer">${esc(text)}</div></article></div>`);
