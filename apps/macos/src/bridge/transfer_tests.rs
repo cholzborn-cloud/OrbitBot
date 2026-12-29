@@ -80,6 +80,25 @@ fn a_broken_transfer_goes_on_where_it_stopped() {
 }
 
 #[test]
+fn the_keys_of_the_app_take_no_file_also_not_through_a_link() {
+    let keys = crate::bridge::keys_folder().unwrap();
+    fs::create_dir_all(&keys).unwrap();
+    let dir = temp("keys");
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&keys, &link).unwrap();
+    for folder in [&keys, &link] {
+        let target = folder.join("transfer-test.bin");
+        // The piece alone, without the step before it, and the steps themselves.
+        assert_eq!(put(&target, 0, b"new").unwrap_err().0, 403);
+        let request = ask(&target, 3, &sum_of(b"new", &dir));
+        assert_eq!(open_begin(&request).unwrap_err().0, 403);
+        assert_eq!(end(&request).unwrap_err().0, 403);
+        assert!(!target.exists() && !keys.join(".orbitbot-a1.part").exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_wrong_checksum_gives_no_file() {
     let dir = temp("sum");
     let target = dir.join("a.bin");
