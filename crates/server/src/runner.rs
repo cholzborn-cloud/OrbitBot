@@ -7162,7 +7162,7 @@ impl App {
         // What this Orbi delegated for the stopped work stops with it, older handoffs go on; who
         // waits for it is told.
         let scope = scope.unwrap_or_else(|| self.stop_scope(bot_id));
-        let delegated = self.cancel_delegations_from(bot_id, &scope);
+        let delegated = self.cancel_delegations_in(bot_id, &scope);
         // A chain between two Orbis has no job that could end above.
         if !matches!(scope, delegation::StopScope::Jobs(_)) {
             self.db

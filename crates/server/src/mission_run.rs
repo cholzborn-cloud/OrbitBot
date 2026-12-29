@@ -2144,8 +2144,7 @@ mod tests {
     fn stopping_the_asker_blocks_the_step_of_its_delegation() {
         let (app, ava, bea) = setup();
         let (id, d) = planned_with_open_delegation(&app, &ava, &bea);
-        let kills =
-            app.cancel_delegations_from(&ava.id, &crate::runner::delegation::StopScope::All);
+        let kills = app.cancel_delegations_from(&ava.id);
         app.stop_runs(&kills);
         assert_eq!(step_of(&app, id, 1).status, StepStatus::Blocked);
         assert_eq!(handled(&app, id, &d), 1);

@@ -1427,10 +1427,16 @@ impl App {
         true
     }
 
+    /// `cancel_delegations_in` for everything the Orbi delegated.
+    #[cfg(test)]
+    pub(super) fn cancel_delegations_from(self: &Arc<Self>, bot_id: &str) -> Vec<RunKill> {
+        self.cancel_delegations_in(bot_id, &StopScope::All)
+    }
+
     /// The asker was stopped: what `scope` covers of what it delegated, and everything below
     /// that, is cancelled without waking anybody. A turn that works on one of them is stopped.
     /// The computer runs to end are returned (`stop_runs`).
-    pub(super) fn cancel_delegations_from(
+    pub(super) fn cancel_delegations_in(
         self: &Arc<Self>,
         bot_id: &str,
         scope: &StopScope,
