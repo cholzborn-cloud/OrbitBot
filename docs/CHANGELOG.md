@@ -44,6 +44,8 @@
 
 ### Fixed
 
+- Shopping: a card shows the price of its page and a range as "from"; what is sold out cannot be bought; a wished color or
+  size is chosen; one order never mixes shops; a new price replaces the open pay card; a paid order blocks no other
 - Mac: signing in to Claude Code with your account works again. The code from the browser was typed in but never sent
 - The sign-in window shows that it is working while it gets ready and while it checks the code
 - A click beside the sign-in window or an early Enter no longer ends the sign-in, and the code field has the keyboard when
