@@ -894,8 +894,9 @@ pub fn shell_why(input: &Value) -> Option<String> {
 fn classify_tool_at(tool: &str, input: &Value, place: bash::Place) -> Risk {
     let string = |key: &str| input[key].as_str();
     match tool {
+        // `Monitor` of Claude Code runs a shell command in the background.
         "Bash" | "bash" | "shell" | "local_shell" | "exec_command" | "run_command"
-        | "run_terminal_cmd" => shell_command(input).map_or(Risk::Free, |c| {
+        | "run_terminal_cmd" | "Monitor" => shell_command(input).map_or(Risk::Free, |c| {
             // Too long to be read: it asks.
             if c.len() > bash::MAX_INPUT {
                 return bash::unclear(&c);
@@ -926,7 +927,8 @@ fn classify_tool_at(tool: &str, input: &Value, place: bash::Place) -> Risk {
         "Read" | "read" | "read_file" | "view_file" | "NotebookRead" => {
             file_path(input).map_or(Risk::Free, |p| classify_file(p, false))
         }
-        "apply_patch" => ["patch", "input"]
+        // The hook of Codex hands the patch over as `command` (*measured* with 0.180.0).
+        "apply_patch" => ["command", "patch", "input"]
             .iter()
             .find_map(|key| string(key))
             .map_or(Risk::Free, classify_patch),

@@ -9669,8 +9669,9 @@ fn hook_action(tool: &str, input: &Value, cwd: Option<&str>) -> Value {
 /// The command of a shell tool call. Other tools with a `command` argument are no shell. A list
 /// of words is taken only as `[shell, -c, script]`: joined words would run something else.
 fn batch_shell_command(tool: &str, input: &Value) -> Option<String> {
-    const SHELLS: [&str; 7] = [
+    const SHELLS: [&str; 8] = [
         "Bash",
+        "Monitor",
         "bash",
         "shell",
         "local_shell",
