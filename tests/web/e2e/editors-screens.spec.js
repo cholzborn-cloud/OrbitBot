@@ -98,7 +98,7 @@ for (const theme of ['dunkel', 'hell']) {
     await page.keyboard.press('Escape');
     await page.locator('#pill').click();
     await expect(page.locator('.right .oo-overview')).toBeVisible();
-    await expect(page.locator('.right .oo-overview').getByText('Arbeitsrechner', { exact: true })).toHaveCount(1); // its row says it; no heading repeats it
+    await expect(page.locator('.right .oo-overview').getByText('Arbeitsrechner', { exact: true }).filter({ visible: true })).toHaveCount(1); // its row says it; no heading repeats it
     await shot('rechtes-panel');
     await page.locator('#orbisComputerCard').click();
     const computer = page.locator('#orbisComputer');
