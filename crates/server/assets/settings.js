@@ -116,6 +116,7 @@ const SAVED_ON_LEAVE = ['[data-input-setting="name"]', '[data-input-setting="occ
 const DRAFT_FIELDS = ['[data-instructions]', '#settingsRuleContains', ...SAVED_ON_LEAVE];
 let painting = false;
 const savingFields = new Map(); // field selector → the text on its way to the server
+let savingInstructions = null, instructionsElsewhere = false; // the text on its way; another window saved one while a draft stands here
 const drafts = new Map(); // typed but unsaved text of the open page: field selector → text
 let usageSequence = 0;
 const cache = { dictation: null, limits: null, checkin: null, instructions: null, skills: null, usage: null, rules: null, grants: null, secrets: null, permissions: null, native: {} };
@@ -678,7 +679,9 @@ async function saveRuns() {
     toast(t('Gespeichert', 'Saved'));
   } catch (error) {
     if (runDraft !== value) return; // a newer number is on its way
-    pageError = germanError(error);
+    // Closed or on another page by now: the band there would not say what failed (see guarded).
+    if (currentPage === 'general' && root?.classList.contains('open')) pageError = germanError(error);
+    else toast(`${t('Nicht gespeichert. ', 'Not saved. ')}${germanError(error)}`, true);
   }
   if (runDraft !== value) return;
   runDraft = null;
@@ -1054,7 +1057,7 @@ function renderPersonal() {
   return section(t('Antworten', 'Replies'), card(
     listRow({ title: t('Länge der Antworten', 'Length of replies'), text: t('Wie ausführlich deine Orbis antworten.', 'How detailed your Orbis reply.'), end: choice('replyLength', [['short', t('Kürzer', 'Shorter')], ['medium', 'Standard'], ['long', t('Länger', 'Longer')]], currentSettings.replyLength, t('Länge der Antworten', 'Length of replies')) }),
   ), 'about-you')
-    + section(t('Gemeinsame Anweisungen', 'Shared instructions'), instructions === null && instructionsError ? errorBand(instructionsError, 'reload-page') : card(`<div class="st-instructions"><textarea data-instructions${reading ? ' disabled' : ''} maxlength="${INSTRUCTIONS_MAX}" aria-label="${t('Gemeinsame Anweisungen', 'Shared instructions')}" placeholder="${reading ? '' : t('Was sollen alle Orbis über dich und deine Arbeit wissen?', 'What should all Orbis know about you and your work?')}">${esc(instructions ?? '')}</textarea><div class="st-footer"><small id="settingsInstructionCount"${reading ? ' role="status"' : ''}>${reading ? loadingText() : instructionCount(instructions || '')}</small><button type="button" class="btn quiet" data-action="clear-instructions" ${instructions ? '' : 'disabled'}>${t('Feld leeren', 'Clear field')}</button><button type="button" class="btn primary" data-action="save-instructions" disabled>${t('Speichern', 'Save')}</button></div></div>`), 'instructions')
+    + section(t('Gemeinsame Anweisungen', 'Shared instructions'), instructions === null && instructionsError ? errorBand(instructionsError, 'reload-page') : card(`<div class="st-instructions"><textarea data-instructions${reading ? ' disabled' : ''} maxlength="${INSTRUCTIONS_MAX}" aria-label="${t('Gemeinsame Anweisungen', 'Shared instructions')}" placeholder="${reading ? '' : t('Was sollen alle Orbis über dich und deine Arbeit wissen?', 'What should all Orbis know about you and your work?')}">${esc(instructions ?? '')}</textarea><div class="st-footer"><small id="settingsInstructionCount"${reading ? ' role="status"' : ''}>${reading ? loadingText() : instructionCount(instructions || '')}</small>${instructionsElsewhere && drafts.has('[data-instructions]') ? `<small data-instructions-elsewhere role="status">${t('In einem anderen Fenster geändert. „Speichern“ ersetzt den Text von dort.', 'Changed in another window. “Save” replaces the text from there.')}</small>` : ''}<button type="button" class="btn quiet" data-action="clear-instructions" ${instructions ? '' : 'disabled'}>${t('Feld leeren', 'Clear field')}</button><button type="button" class="btn primary" data-action="save-instructions" disabled>${t('Speichern', 'Save')}</button></div></div>`), 'instructions')
     ;
 }
 
@@ -1703,8 +1706,10 @@ async function onClick(event) {
   if (action === 'save-instructions') {
     const text = content.querySelector('[data-instructions]').value, save = event.target.closest('button');
     setBusy(save);
-    try { cache.instructions = (await ask('instructions', 'PUT', { text })).text; }
+    savingInstructions = text;
+    try { cache.instructions = (await ask('instructions', 'PUT', { text })).text; instructionsElsewhere = false; }
     catch (error) { setBusy(save, false); throw error; }
+    finally { savingInstructions = null; }
     if (drafts.get('[data-instructions]') === text) drafts.delete('[data-instructions]'); // text typed meanwhile stays
     toast(t('Gemeinsame Anweisungen gespeichert', 'Shared instructions saved'));
     render();
@@ -1856,10 +1861,11 @@ async function saveField(input, leaving = false) {
 
 function onInput(event) {
   const selector = DRAFT_FIELDS.find(item => event.target.matches(item));
+  if (selector === '[data-instructions]' && !drafts.has(selector)) instructionsElsewhere = false; // a new draft starts from the newest text
   if (selector) drafts.set(selector, event.target.value);
   if (!event.target.matches('[data-instructions]')) return;
   const text = event.target.value;
-  if (text === (cache.instructions ?? '')) drafts.delete('[data-instructions]');
+  if (text === (cache.instructions ?? '')) { drafts.delete('[data-instructions]'); instructionsElsewhere = false; content.querySelector('[data-instructions-elsewhere]')?.remove(); }
   content.querySelector('#settingsInstructionCount').textContent = instructionCount(text);
   content.querySelector('[data-action="save-instructions"]').disabled = text === (cache.instructions ?? '');
   content.querySelector('[data-action="clear-instructions"]').disabled = !text;
@@ -1963,13 +1969,21 @@ function chimeFor(message) {
   if (!watching) chime();
 }
 
+/** Another window saved the shared instructions. A text typed here stays, but the page says that saving it replaces the other. */
+function followInstructions(text, shown) {
+  if (cache.instructions === null || text === cache.instructions) return; // not read yet, or known
+  const draft = drafts.get('[data-instructions]');
+  cache.instructions = text;
+  if (draft === text) drafts.delete('[data-instructions]');
+  else if (draft !== undefined && text !== savingInstructions) instructionsElsewhere = true;
+  if (shown) render();
+}
+
 onServerEvent(value => {
   const open = root?.classList.contains('open');
   if (value.type === 'message' || value.type === 'groupMessage') chimeFor(value.message);
-  if (value.type === 'instructions' && open && currentPage === 'profile' && !content.querySelector('[data-instructions]:focus')) {
-    cache.instructions = value.text;
-    render();
-  } else if (value.type === 'changed') followChange(CHANGED_PAGE[value.area]);
+  if (value.type === 'instructions') followInstructions(value.text, open && currentPage === 'profile');
+  else if (value.type === 'changed') followChange(CHANGED_PAGE[value.area]);
   else if (value.type === 'usage' && open && currentPage === 'usage') refreshUsage();
 });
 
