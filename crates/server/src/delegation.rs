@@ -1887,6 +1887,23 @@ mod tests {
         assert!(!app.waits_for_handoff(&ava.id));
     }
 
+    /// Live test A079: after the stop the last interim text stood there as if work went on.
+    #[tokio::test]
+    async fn stopped_work_leaves_one_quiet_line_that_no_orbi_reads() {
+        let app = crate::runner::test_app();
+        let (ava, bea, _) = three(&app);
+        let line = |bot: &str| app.db.last_message(bot, "status");
+        handed_on(&app, &ava, &bea, "Alle Nobelpreise").await;
+        app.stop(&ava.id);
+        let shown = line(&ava.id).unwrap();
+        assert_eq!(shown.msg_kind.as_deref(), Some("stopped"));
+        assert!(line(&bea.id).is_none(), "the handoff line says it there");
+        // Nothing runs any more: a second stop adds nothing.
+        app.state().get_mut(&ava.id).unwrap().run = None;
+        app.stop(&ava.id);
+        assert_eq!(line(&ava.id).unwrap().id, shown.id);
+    }
+
     #[tokio::test]
     async fn a_stop_keeps_the_waiting_answer_of_an_older_handoff() {
         let app = crate::runner::test_app();

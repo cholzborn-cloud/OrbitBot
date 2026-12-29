@@ -721,7 +721,7 @@ same holds for a user's message in a group. While an Orbi is paused or held by a
   A message of a check-in that nobody asked for carries `byItself: true` (absent otherwise).
   Direct replies carry `requestId` and `msgKind` (`interim` or `final`). Both are `null` on old rows,
   handoff lines and server texts. A card outside the say gate (question, approval, order, pay card)
-  carries the `requestId` of its request and no `msgKind`; a status line has neither. The asked Orbi's one `botctl say --here` sentence of a delegation
+  carries the `requestId` of its request and no `msgKind`; a status line has neither. Work the user stopped ends with a `status` row with `msgKind: "stopped"`, drawn as one quiet line. The asked Orbi's one `botctl say --here` sentence of a delegation
   is a `bot` row with `msgKind: "here"`, its `delegationId` and no `requestId`; clients draw it as a
   normal Orbi bubble. The last visible message of a turn that did work can carry
   `steps:{turn,count,ms}`. Details are available from `GET /api/turns/:turn/steps`. The server

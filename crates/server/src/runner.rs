@@ -7283,6 +7283,16 @@ impl App {
                 .report("note a manual stop");
         }
         self.tell_slot_wait(bot_id, waited_before, self.slot_wait_shown(bot_id));
+        // Stopped work of this chat never ends silently. A group and an asker have their own line.
+        let here = turn
+            .or(stopped_turn)
+            .into_iter()
+            .chain(dropped_ids)
+            .filter_map(|id| self.db.message(id))
+            .any(|m| matches!(m.role.as_str(), "user" | "reply" | "event" | "routine"));
+        if here && let Ok(line) = self.db.add_stop_line(bot_id) {
+            self.push_message(&line);
+        }
         self.push_bot(bot_id); // a held queue is empty now
         if held {
             crate::shop::pay_a::say_still_open(self, bot_id);

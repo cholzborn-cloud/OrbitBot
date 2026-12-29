@@ -120,6 +120,14 @@ describe('labels', () => {
     expect(await text([sent(1, stopped), sent(2, hand(12, { toBot: 'cy' }))])).toBe('Nachricht gesendet Bea und Cy · 1 von 2 angehalten');
   });
 
+  it('shows stopped work as one quiet line, no bubble', async () => {
+    const mod = await load(), box = document.createElement('div');
+    box.innerHTML = mod.stopLineHtml({ id: 9, role: 'status', msgKind: 'stopped', text: 'Angehalten' });
+    expect(box.textContent).toBe('Angehalten');
+    expect(box.querySelector('.chat-system[data-message-id="9"]')).not.toBeNull();
+    expect(box.querySelector('.chat-bubble')).toBeNull();
+  });
+
   it('stops exactly the open handoffs of a line', async () => {
     const mod = await load(), asked = [], column = document.createElement('div');
     const rows = [sent(1, hand(11)), sent(2, hand(12, { toBot: 'cy', state: 'replied' }))];

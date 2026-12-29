@@ -272,3 +272,8 @@ export const saidBefore = (before, sent) => before?.role === 'bot' && !before.er
       : Math.abs(Number(sent?.createdAt) - Number(before.createdAt)) <= 20000));
 /** A text of an Orbi: its bubble in a direct chat (role 'bot'), a member's line in a group (a sender, no status row, no hidden member text, no handoff row). */
 export const fromOrbi = message => message.role === 'bot' || (message.role == null && message.sender != null && !message.kind && message.msgKind !== 'member' && message.msgKind !== 'handoff');
+
+/** Work the user stopped ends with one quiet line (the server stores it), never a bubble. */
+export function stopLineHtml(message) {
+  return `<div class="chat-system" data-message-id="${esc(message.id)}" data-stopped role="note"><span><em>${esc(t('Angehalten', 'Stopped'))}</em></span></div>`;
+}
