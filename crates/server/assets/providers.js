@@ -468,6 +468,8 @@ export function mountComposio(container, { inline = true, onSaved } = {}) {
   container.append(root);
   const input = root.querySelector('input'), error = root.querySelector('#pvComposioError'), save = root.querySelector('[type="submit"]');
   const showError = text => { error.hidden = !text; error.textContent = text; input.classList.toggle('error', !!text); input.setAttribute('aria-invalid', String(!!text)); };
+  // In a narrow window the line stands below the edge: the focus brings only the field into view.
+  const refuse = text => { showError(text); input.focus(); error.scrollIntoView({ block: 'nearest' }); return false; };
   input.addEventListener('input', () => showError(''));
   root.querySelector('[data-reveal]').addEventListener('click', event => {
     const shown = input.type === 'password';
@@ -479,7 +481,7 @@ export function mountComposio(container, { inline = true, onSaved } = {}) {
   /** Saves the key; true when saved (or nothing to save and `allowEmpty`). */
   async function submit(allowEmpty = false) {
     const key = input.value.trim();
-    if (!key) { if (allowEmpty) return true; showError(t('Füge zuerst den Schlüssel ein.', 'Paste the key first.')); input.focus(); return false; }
+    if (!key) { if (allowEmpty) return true; return refuse(t('Füge zuerst den Schlüssel ein.', 'Paste the key first.')); }
     if (busy) return false;
     busy = true; if (save) { save.disabled = true; save.textContent = t('Wird geprüft …', 'Checking …'); }
     showError('');
@@ -488,7 +490,7 @@ export function mountComposio(container, { inline = true, onSaved } = {}) {
       toast(t('Composio ist eingerichtet', 'Composio is set up'));
       onSaved?.(setup);
       return true;
-    } catch (failure) { showError(germanError(failure, t('Composio hat diesen Schlüssel abgelehnt. Kopiere ihn unter „API Keys“ noch einmal ganz.', 'Composio rejected this key. Copy it again in full from “API Keys”.'))); input.focus(); return false; }
+    } catch (failure) { return refuse(germanError(failure, t('Composio hat diesen Schlüssel abgelehnt. Kopiere ihn unter „API Keys“ noch einmal ganz.', 'Composio rejected this key. Copy it again in full from “API Keys”.'))); }
     finally { busy = false; if (save?.isConnected) { save.disabled = false; save.textContent = t('Speichern', 'Save'); } }
   }
   root.addEventListener('submit', event => { event.preventDefault(); submit(); });

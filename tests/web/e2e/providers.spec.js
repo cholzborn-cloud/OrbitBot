@@ -146,6 +146,18 @@ test('plugins: Composio opens inline and an empty key asks for the key', async (
   await page.screenshot({ path: test.info().outputPath('plugins-setup.png') });
 });
 
+test('plugins: in a narrow window a refused Composio key shows its reason', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openProviders(page, 'plugins');
+  await page.getByRole('button', { name: 'Composio einrichten' }).click();
+  const field = page.getByLabel('Schlüssel von Composio', { exact: true });
+  await field.fill('not a key');
+  await field.press('Enter');
+  const reason = page.locator('#pvComposioError');
+  await expect(reason).toBeVisible();
+  await expect(reason).toBeInViewport({ ratio: 1 });
+});
+
 test('plugins: Composio search anchor, save, detail, remove and reconnect stay on Plugins', async ({ page }) => {
   let configured = false;
   await page.route(url => url.pathname === '/api/setup/composio', route => {
@@ -314,7 +326,7 @@ test('sign-in: a network blip keeps polling; cancelling before the answer ends t
   await page.route('**/api/logins/fake1', async route => {
     if (route.request().method() === 'DELETE') { deleted++; return route.fulfill({ json: {} }); }
     polls++;
-    if (polls === 1) return route.abort();
+    if (polls <= 4) return route.abort(); // longer than a hiccup: a new Wi-Fi, a tunnel that connects again
     return route.fulfill({ json: { id: 'fake1', status: 'running', url: 'https://example.com/login' } });
   });
   await startClaude(page);
@@ -324,11 +336,12 @@ test('sign-in: a network blip keeps polling; cancelling before the answer ends t
   await expect.poll(() => deleted).toBe(1);
   await page.waitForTimeout(2000);
   expect(polls).toBe(0); // no endless interval after cancelling
-  // second run: the first poll fails on the network, the next one must still happen
+  // second run: the first polls fail on the network, the sign-in on the server goes on and so does the dialog
   await page.unroute('**/api/harnesses/claude/login');
   await page.route('**/api/harnesses/claude/login', route => route.fulfill({ json: { id: 'fake1' } }));
   await startClaude(page);
-  await expect.poll(() => polls, { timeout: 8000 }).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => polls, { timeout: 15_000 }).toBeGreaterThanOrEqual(5);
+  await expect(dialog.getByRole('button', { name: 'Im Browser öffnen' })).toBeEnabled();
   await expect(dialog.getByRole('alert')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Abbrechen' }).click();
 });

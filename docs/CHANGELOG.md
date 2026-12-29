@@ -44,6 +44,9 @@
   you come back from the browser
 - A slow check of the code is waited for (up to 40 seconds). A refused code is named as such on a server too
 - The page that asks for the key of a new server speaks the language of the browser
+- A sign-in or an installation goes on when the server is out of reach for up to a minute, before it gave up after a few
+  seconds
+- In a narrow window the reason why a Composio key was refused is in view
 - After private data was read, loading pages and writing files no longer show a card in *Auto*. A command that sends data
   or a file is still checked
 - Switches in the settings flip at once, also while saving takes time

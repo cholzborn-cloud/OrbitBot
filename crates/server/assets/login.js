@@ -14,9 +14,13 @@ import { t, serverText } from './core/i18n.js';
 /** The program's logo in a rounded tile (20–24 px mark). */
 export const logoTile = (id, size = 24) => `<span class="lg-logo" aria-hidden="true">${brandLogo(id, size) || esc(harnessName(id).charAt(0))}</span>`;
 
+/** How long the server may be out of reach before a dialog gives up. A new Wi-Fi, a tunnel that connects again or a Mac that
+ *  wakes up takes longer than a few reads, and the job goes on without the dialog. */
+const LOST_LIMIT = 60000;
+
 // Poll only after the previous read has settled. A closed dialog ignores even an in-flight reply.
 function watchJob(id, interval, render, fail) {
-  let stopped = false, timer, errors = 0;
+  let stopped = false, timer, lostAt = 0; // lostAt: the first failed read since the last good one
   const poll = async () => {
     try {
       const state = await api(`logins/${encodeURIComponent(id)}`, 'GET', undefined, true, 10_000);
@@ -24,10 +28,11 @@ function watchJob(id, interval, render, fail) {
       if (!['running', 'done', 'failed'].includes(state?.status)) throw new Error('Invalid job status');
       render(state);
       if (stopped || state.status !== 'running') return;
-      errors = 0;
+      lostAt = 0;
     } catch (error) {
       if (stopped) return;
-      if ((error?.status >= 400 && error.status < 500 && error.status !== 429) || ++errors >= 3) {
+      lostAt ||= Date.now();
+      if ((error?.status >= 400 && error.status < 500 && error.status !== 429) || Date.now() - lostAt > LOST_LIMIT) {
         fail(t('Der Status konnte nicht abgerufen werden. Öffne das Fenster erneut, um es noch einmal zu versuchen.', 'Could not read the status. Reopen the window to try again.'));
         return;
       }
