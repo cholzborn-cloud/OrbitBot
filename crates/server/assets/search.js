@@ -1,4 +1,4 @@
-import { api, botById, can, groupById, hasNative, nav, onThisMac, selectChat, store, toast } from './core/app.js';
+import { api, botById, can, groupById, hasNative, nav, onThisMac, paysSelf, selectChat, store, toast } from './core/app.js';
 import { esc } from './core/ui.js';
 import { svg } from './core/icons.js';
 import { serverText, t } from './core/i18n.js';
@@ -49,8 +49,9 @@ const PANELS = [['activity', t('Aktivität', 'Activity'), 'clock', 'Details Übe
 /** What this server has: without its own computer, without dictation, the entries for them are gone (`can`, GET /api/state). */
 const panels = () => PANELS.filter(([panel]) => panel !== 'computer' || can('liveScreen'));
 const settingsEntries = () => [
-  ...SETTINGS.filter(([, , anchor]) => anchor !== 'speech' || can('speech') || macDictation()?.supported),
-  ...(onThisMac() ? [[t('Was auf diesem Mac anders ist', 'What is different on this Mac'), 'workspace', 'this-mac', 'desktop', `${macDictation()?.supported ? '' : 'Diktieren Dictation '}Live-Bildschirm Vormachen 1Password Bezahlen live screen teach pay`]] : []),
+  // Where the user pays every purchase himself there are no limits to set.
+  ...SETTINGS.filter(([, page, anchor]) => (anchor !== 'speech' || can('speech') || macDictation()?.supported) && !(page === 'security' && anchor === 'limits' && paysSelf())),
+  ...(onThisMac() ? [[t('Was auf diesem Mac anders ist', 'What is different on this Mac'), 'workspace', 'this-mac', 'desktop', `${macDictation()?.supported ? '' : 'Diktieren Dictation '}Arbeitsrechner Computer Browser Live-Bildschirm Vormachen 1Password Bezahlen work computer live screen teach pay`]] : []),
 ];
 const HIDDEN_ROLES = new Set(['wake', 'event', 'group', 'checkin']);
 
