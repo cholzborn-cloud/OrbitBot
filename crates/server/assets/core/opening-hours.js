@@ -34,6 +34,7 @@ export function weekHours(text) {
   if (!source) return null;
   if (source === '24/7') return DAYS.map(() => [[0, 1440]]);
   const week = DAYS.map(() => []);
+  const told = new Set(); // the days a rule speaks of: with all seven even "off" alone is a week
   let found = false;
   for (const rule of source.split(';').map(r => r.trim()).filter(Boolean)) {
     // Single dates, weeks and "the first Sunday" change some days of the year only: the normal week stays.
@@ -43,7 +44,7 @@ export function weekHours(text) {
     const close = () => {
       if (times) for (const day of new Set(days || DAYS.keys())) {
         week[day] = joined(done.has(day) && times.length ? [...week[day], ...times] : times);
-        done.add(day);
+        done.add(day); told.add(day);
       }
       days = range = times = null;
     };
@@ -67,7 +68,7 @@ export function weekHours(text) {
     }
     close();
   }
-  return found ? week : null;
+  return found || told.size === 7 ? week : null;
 }
 
 const pad = n => String(n).padStart(2, '0');
