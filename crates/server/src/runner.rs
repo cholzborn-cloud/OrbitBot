@@ -985,6 +985,10 @@ impl Drop for GateLift<'_> {
     }
 }
 
+/// How often a turn starts again when its program was not ready yet, and the wait before that.
+const START_AGAIN: u32 = 2;
+const START_PAUSE: Duration = Duration::from_secs(2);
+
 /// How long a stop holds the Orbi's queue while it ends the computer run. A computer that does
 /// not answer then no longer blocks the Orbi: the queue goes on, the stop goes on in the background.
 #[cfg(not(test))]
@@ -3686,6 +3690,7 @@ impl App {
         let mut job_checked = false;
         let mut attempt = 0;
         let mut fell_back = 0;
+        let mut starts_again = 0;
         // The second try for an answer (`owed.rs`): asked at most once a turn.
         let mut asked = false;
         let mut announced = self.may_leave_it_at_that(msg);
@@ -4342,6 +4347,22 @@ impl App {
                 self.with_state(&id, |state| state.limit_hits = 0);
                 if told && own_routine.is_none() {
                     self.routines_told(&id);
+                }
+            }
+
+            // The program was not ready to start: nothing ran, so the same turn starts again.
+            if starts_again < START_AGAIN
+                && untouched
+                && last_text.is_none()
+                && crate::errors::not_ready_yet(&errors)
+            {
+                let mut stop = abort_rx.clone();
+                let stopped = tokio::time::timeout(START_PAUSE, stop.wait_for(|r| r.is_some()));
+                if stopped.await.is_err() {
+                    starts_again += 1;
+                    attempt += 1;
+                    fell_back = attempt;
+                    continue;
                 }
             }
 

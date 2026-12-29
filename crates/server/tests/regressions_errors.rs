@@ -76,6 +76,28 @@ fn p9_login_error_sent_as_text_and_as_result_leads_to_the_login() {
     assert!(log.contains("Fehler: authentication_error"), "{log}");
 }
 
+/// Claude Code gave up before its session began: the same turn starts again, the user sees only
+/// the answer. If it never gets ready, one plain line says so.
+#[test]
+fn p9_a_program_that_is_not_ready_yet_starts_again() {
+    let server = Server::start_ready(30);
+    let id = server.primary()["id"].as_str().unwrap().to_string();
+    let times = server.control.join("not-ready");
+    std::fs::write(&times, "2").unwrap();
+    server.send_text(&id, "job:reply:angekommen");
+    server.wait_message(&id, "angekommen", Duration::from_secs(30));
+    server.wait_idle(&id);
+    let failed = |m: &&serde_json::Value| m["card"]["kind"] == "error";
+    assert_eq!(server.messages(&id).iter().filter(failed).count(), 0);
+
+    std::fs::write(&times, "9").unwrap();
+    server.send_text(&id, "job:reply:nie");
+    let line = server.wait_message(&id, "nicht geklappt", Duration::from_secs(30));
+    assert_eq!(line["card"]["fix"], "retry", "{line}");
+    assert_eq!(std::fs::read_to_string(&times).unwrap(), "6");
+    assert_no_raw_in_chat(&server, &id, "organization");
+}
+
 /// Signing in again does not help a run that uses the user's own API key.
 #[test]
 fn a_rejected_api_key_is_called_that_and_leads_to_the_key() {

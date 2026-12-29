@@ -79,6 +79,15 @@ pub fn out_of_credit(lower: &str) -> bool {
 /// How `seatbelt.rs` begins when the folder of OrbitBot on a Mac has too long a path.
 pub const PATH_TOO_LONG: &str = "Der Ordner von OrbitBot hat einen zu langen Namen";
 
+/// Claude Code gave up before its session began, because the settings of the account's
+/// organization had not arrived yet (a slow line or a busy Mac). It is ready a moment later.
+pub fn not_ready_yet(errors: &[String]) -> bool {
+    errors.iter().any(|e| {
+        let e = e.to_lowercase();
+        e.contains("still loading your organization's settings")
+    })
+}
+
 /// The kind of failure the error texts of a run describe. The first match wins, from the most
 /// specific to the least.
 pub fn classify(errors: &[String]) -> Kind {
