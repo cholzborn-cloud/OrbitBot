@@ -52,7 +52,7 @@ test('the panel lists the routines of its Orbi, follows a change and opens the o
   await expect(panel.getByRole('button', { name: 'Neue Routine' })).toBeVisible();
   const made = await (await request.post(`/api/bots/${bot.id}/routines`, { data: { name: 'Pflanzen gießen', cron: '0 9 * * *', instruction: 'Erinnere mich an die Pflanzen.' } })).json();
   try {
-    await expect(panel.locator('[data-panel-routine]', { hasText: 'Pflanzen gießen' })).toContainText('Nächster Lauf'); // no reload
+    await expect(panel.locator('[data-panel-routine]', { hasText: 'Pflanzen gießen' })).toContainText(/(Heute|Morgen) um 9 Uhr/); // no reload
     await request.patch(`/api/routines/${made.id}`, { data: { enabled: false } });
     await expect(panel.locator('[data-panel-routine]', { hasText: 'Pflanzen gießen' })).toContainText('Pausiert');
     await motionDone(page);
@@ -61,6 +61,58 @@ test('the panel lists the routines of its Orbi, follows a change and opens the o
     await expect(page.locator(`.rt-overview .rt-row.opened[data-routine="${made.id}"]`)).toBeVisible();
   } finally { await request.delete(`/api/routines/${made.id}`); }
   await expect(panel.locator('[data-panel-routine]')).toHaveCount(0);
+});
+
+test('the panel says when a one-time routine was missed, and one routine more than five needs no extra line', async ({ page, request }) => {
+  const bot = await firstBot(request), missed = { id: 'r-missed', botId: bot.id, name: 'Verpasst', instruction: 'x', enabled: false, cron: '', onceAt: Date.now() - 864e5, lastRunAt: null, next: [] };
+  let count = 1;
+  await page.route(`**/api/bots/${bot.id}/routines`, route => route.fulfill({ json: Array.from({ length: count }, (_, at) => ({ ...missed, id: `r-${at}`, lastRunAt: at ? missed.onceAt : null })) }));
+  await openPanel(page);
+  const rows = page.locator('#orbRoutines [data-panel-routine]'), all = page.locator('#orbRoutines [data-panel-all]');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Abgelaufen');
+  await expect(rows.first()).not.toContainText('Erledigt');
+  for (const [many, shown, more] of [[6, 6, 0], [7, 5, 1]]) {
+    count = many;
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:resync')));
+    await expect(rows).toHaveCount(shown);
+    await expect(all).toHaveCount(more);
+  }
+  await expect(all).toContainText('2 weitere');
+});
+
+const signedOut = { id: 'claude', state: 'login', canLogin: true, keySet: false };
+const isAuth = url => url.pathname === '/api/harnesses/auth';
+
+test('without a signed-in program "Neue Routine" says what to do first and leads there', async ({ page }) => {
+  await page.route(isAuth, route => route.fulfill({ json: { cached: true, harnesses: [signedOut, { id: 'codex', state: 'missing', canLogin: false }] } }));
+  await openPanel(page);
+  await page.locator('#orbRoutines [data-panel-new]').dblclick();
+  const dialog = page.getByRole('alertdialog', { name: 'Melde zuerst ein Programm an' });
+  await expect(dialog).toHaveCount(1);
+  await expect(page.locator('#chatInput')).toHaveValue('');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await fromMenu(page); // the same answer from every place
+  await dialog.getByRole('button', { name: 'Zu den Programmen' }).click();
+  await expect(page.locator('#settingsContent h1')).toHaveText('Programme');
+});
+
+test('an old "signed out" gives way to the fresh check, and an unknown state never stands in the way', async ({ page }) => {
+  let known = signedOut;
+  await page.route(isAuth, route => route.fulfill({ json: { cached: true, harnesses: [route.request().url().includes('known=1') ? known : { ...signedOut, state: 'ok' }] } }));
+  await fromMenu(page);
+  await composed(page, 'Neue Routine: ');
+  await expect(page.locator('.modal.open')).toHaveCount(0);
+  await page.locator('#chatInput').fill('');
+  known = { ...signedOut, state: 'unknown' };
+  await fromMenu(page);
+  await composed(page, 'Neue Routine: ');
+  await page.locator('#chatInput').fill('');
+  await page.route(isAuth, route => route.abort());
+  await fromMenu(page);
+  await composed(page, 'Neue Routine: ');
+  await page.locator('#chatInput').fill('');
 });
 
 test('the search and "Alle Routinen" lead to the same message field; a window on top closes', async ({ page }) => {

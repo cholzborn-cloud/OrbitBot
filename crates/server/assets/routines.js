@@ -6,6 +6,7 @@ import { createCheckboxButtonGroup } from './core/checkbox-button-group.js';
 import { t, lang } from './core/i18n.js';
 import { mountAll } from './core/orbi.js';
 import { pollText } from './core/mail-poll.js';
+import { loadAuth, loadKnownAuth } from './login.js';
 import { orbOf } from './orbis.js';
 import { checkField, lookedLine, modelField, modelLine, nextField, nextLine } from './routine-options.js';
 
@@ -265,10 +266,34 @@ function nextRunText(value, now = new Date()) {
 }
 
 // ---------------------------------------------------------------------------- start a routine in the chat
+/** Without a signed-in program nobody can set the routine up: that is said before the user writes it. The server's last check
+ *  answers at once; a fresh one runs behind the question and takes it away when a program works after all. An unknown state
+ *  asks nothing. Resolves true when the user can write. */
+let askingSignIn = false;
+async function programReady() {
+  if (askingSignIn) return false; // a double click asks once
+  askingSignIn = true;
+  try {
+    // 'unknown' (the program did not answer) is no "signed out".
+    const works = auth => !auth || Object.values(auth).some(entry => !['login', 'missing'].includes(entry.state) || entry.via === 'key');
+    if (works(await Promise.race([loadKnownAuth().then(known => known || loadAuth()), new Promise(resolve => setTimeout(resolve, 2000, null))]))) return true;
+    let ready = false;
+    const go = await confirmDialog({
+      title: t('Melde zuerst ein Programm an', 'Sign in to a program first'),
+      text: t('Dein Orbi richtet Routinen mit einem Programm wie Claude Code oder Codex ein. Gerade ist keins angemeldet.', 'Your Orbi sets up routines with a program like Claude Code or Codex. None is signed in right now.'),
+      confirm: t('Zu den Programmen', 'Go to Programs'),
+      onOpen: (_layer, dialog) => { loadAuth().then(auth => { if (auth && works(auth)) { ready = true; dialog.close(false); } }); },
+    });
+    if (go) window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'programs' }, cancelable: true }));
+    return ready;
+  } finally { askingSignIn = false; }
+}
+
 /** "Neue Routine" is written in the chat: the current Orbi's (or the named one's), a group stays open. */
-function newRoutineInChat(botId) {
+async function newRoutineInChat(botId) {
+  if (!store.get().bots.length) { toast(t('Lege zuerst einen Orbi an.', 'Create an Orbi first.'), true); return; }
+  if (!await programReady()) return;
   const { bots } = store.get();
-  if (!bots.length) { toast(t('Lege zuerst einen Orbi an.', 'Create an Orbi first.'), true); return; }
   overview?.dialog.close();
   const id = botById(botId)?.id || (currentGroup() ? undefined : currentBot()?.id || (bots.find(bot => bot.primary) || bots[0]).id);
   // On narrow windows the panel floats over the chat: close it so the composer is visible.
@@ -429,6 +454,7 @@ function watchClock() {
     const day = new Date().toDateString(), overdue = overview?.routines.some(item => item.enabled && item.nextRunAt && item.nextRunAt < Date.now());
     if (overdue) refreshOverview();
     else if (day !== shownDay) renderOverview();
+    if (panelView.botId) loadPanelRoutines(); // yesterday's "morgen" is today's "heute"
     shownDay = day;
     clearTimeout(midnight);
     const next = new Date(); next.setHours(24, 0, 1, 0);
@@ -482,14 +508,19 @@ function openOverview(routineId) {
 const PANEL_ROWS = 5;
 let panelView = { botId: null, routines: null, failed: false }, panelSequence = 0;
 
+/** The narrow panel leaves out "Nächster Lauf", so that the time fits on one line. */
+const panelTime = routine => !routine.enabled ? (onceOver(routine) ? onceStatus(routine) : t('Pausiert', 'Paused'))
+  : routine.nextRunAt || routine.onceAt ? capitalize(nextRunText(routine.nextRunAt || routine.onceAt)) : overviewTime(routine);
+
 function renderPanelRoutines() {
   const root = $('#orbRoutines'), { routines, failed } = panelView;
   if (!root) return;
   const line = (attrs, icon, title, small = '') => `<button type="button" class="oo-line" ${attrs}><i class="oo-tile">${svg(icon, 18)}</i><span class="oo-row-text"><b>${title}</b>${small && `<small>${small}</small>`}</span>${svg('chevr', 16)}</button>`;
-  const rows = (routines || []).slice(0, PANEL_ROWS).map(routine =>
-    line(`data-panel-routine="${esc(routine.id)}"`, 'clock', esc(routine.name), esc(overviewTime(routine) || (onceOver(routine) ? t('Erledigt', 'Done') : t('Pausiert', 'Paused')))));
+  const all = routines || [], shown = all.length > PANEL_ROWS + 1 ? all.slice(0, PANEL_ROWS) : all; // "1 weitere" would take the place of that one
+  const rows = shown.map(routine =>
+    line(`data-panel-routine="${esc(routine.id)}"`, 'clock', esc(routine.name), esc(panelTime(routine))));
   if (failed) rows.push(line('data-panel-retry', 'clock', t('Erneut laden', 'Load again'), t('Die Routinen konnten nicht geladen werden.', 'The routines could not be loaded.')));
-  if (routines?.length > PANEL_ROWS) rows.push(line('data-panel-all', 'list', t('Alle Routinen', 'All routines'), t(`${routines.length - PANEL_ROWS} weitere`, `${routines.length - PANEL_ROWS} more`)));
+  if (all.length > shown.length) rows.push(line('data-panel-all', 'list', t('Alle Routinen', 'All routines'), t(`${all.length - shown.length} weitere`, `${all.length - shown.length} more`)));
   rows.push(line('data-panel-new', 'plus', t('Neue Routine', 'New routine')));
   const held = root.contains(document.activeElement) && [...root.querySelectorAll('button')].indexOf(document.activeElement);
   draw(root, `<div class="oo-section-header"><span>${t('Routinen', 'Routines')}</span></div><div class="oo-lines">${rows.join('')}</div>`);
@@ -517,7 +548,6 @@ function initPanelRoutines() {
     if (panelView.botId && value.botId === panelView.botId && (value.type === 'routinesChanged' || (value.type === 'status' && !value.working))) loadPanelRoutines();
   });
   window.addEventListener('orbit:resync', () => { if (panelView.botId) loadPanelRoutines(); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && panelView.botId) loadPanelRoutines(); });
   document.addEventListener('click', event => {
     const button = event.target.closest('#orbRoutines button');
     if (!button) return;
