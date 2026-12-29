@@ -3671,7 +3671,7 @@ impl App {
         let mut fell_back = 0;
         // The second try for an answer (`owed.rs`): asked at most once a turn.
         let mut asked = false;
-        let mut announced = false;
+        let mut announced = self.may_leave_it_at_that(msg);
         let mut worked = false;
         let mut only_answer = false;
         let mut said_all: Vec<String> = Vec::new();
@@ -4787,6 +4787,7 @@ impl App {
                 && !group_turn
                 && errors.is_empty()
                 && abort_rx.borrow().is_none()
+                && !(announced && last_text.as_deref().is_some_and(crate::group::silent))
                 && let Some(owed) = self.owed_answer(msg, serving, request_id)
             {
                 only_answer = worked

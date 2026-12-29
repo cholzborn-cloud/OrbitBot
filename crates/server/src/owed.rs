@@ -185,6 +185,30 @@ impl App {
         ask
     }
 
+    /// What the Orbi hears next to "ended without a word" of a handoff while the user still waits:
+    /// so far the chat only says who looks into it.
+    pub(crate) fn after_a_quiet_handoff(&self, owed: &Message) -> String {
+        let done = self.only_announced(owed).map_or_else(String::new, |said| {
+            format!(
+                " Darunter steht von dir nur „{}“. War das schon deine ganze Antwort, schreib nur {SILENT}.",
+                crate::adapters::short(&said)
+            )
+        });
+        format!(
+            "\nIm Chat fehlt {} noch das Ergebnis.{done} Sonst mach es selbst oder sag ehrlich, was fehlt.",
+            self.user().dat()
+        )
+    }
+
+    /// The turn of `msg` was offered the word for silence by `after_a_quiet_handoff`.
+    pub(crate) fn may_leave_it_at_that(&self, msg: &Message) -> bool {
+        msg.role == "reply"
+            && msg.text.contains(SILENT)
+            && self.db.delegation_for_reply(msg.id).is_some_and(|d| {
+                d.status == "answered" && d.reply.as_deref().unwrap_or("").trim().is_empty()
+            })
+    }
+
     /// The end of a turn that went well: still nothing below the user's message, so the chat says
     /// it, with "Try again".
     pub(crate) fn say_unanswered(

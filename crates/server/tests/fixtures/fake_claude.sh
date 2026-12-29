@@ -198,6 +198,7 @@ failed() {
 #   asksay:SAY:ORBI:JOB   ask with `--say SAY` (underscores are spaces), record like ask
 #   asksay2:SAY:SAY2:ORBI:JOB  the same ask twice with two sentences (the second is a retry)
 #   asknowait:ORBI:JOB    ask with `--no-wait`, record like ask
+#   askquiet:SAY:ORBI:JOB ask with `--no-wait --say SAY`, then end without a text
 #   fanfin:ORBI[:+ORBI2]:TEXT  ask ORBI with `--no-wait` (it answers after 3 s), ORBI2 the usual way, then `say --final TEXT`
 #                         twice, each recorded in $bot.says
 # Missions (tests/missions.rs). Titles and goals never contain "job:". Every botctl call is
@@ -344,6 +345,13 @@ run_job() {
       code=$?
       printf '%s|%s\n' "$code" "$(printf '%s' "$out" | tr '\n' ' ')" >> "$control/$bot.asks"
       text "asked-$code"
+      ;;
+    askquiet:*)
+      rest=${1#askquiet:}
+      say=$(printf '%s' "${rest%%:*}" | tr '_' ' ')
+      rest=${rest#*:}
+      botctl ask --no-wait --say "$say" "${rest%%:*}" "job:${rest#*:}" > /dev/null 2>&1
+      run_job silent
       ;;
     asknowait:*)
       rest=${1#asknowait:}

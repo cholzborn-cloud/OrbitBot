@@ -245,3 +245,21 @@ fn the_same_handoff_card_stands_in_the_chat_once() {
     server.send_text(&a, "und bitte job:handoff:reply:ja");
     shown(1);
 }
+
+/// "Bea looks into it." and then Bea ends without a word: the user must not wait for ever.
+#[test]
+fn a_handoff_that_ends_without_a_word_still_gets_the_user_an_answer() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    server.create_bot("Bea");
+    let job = "job:askquiet:Bea_schaut_nach.:Bea:sleep:2:noanswer";
+    server.send_text(&a, job);
+    wait_for(
+        "an answer below the handoff",
+        Duration::from_secs(20),
+        || {
+            let said = below(&server, &a, job);
+            (said.iter().any(|m| m["msgKind"] == "final") || notices(&said) > 0).then_some(())
+        },
+    );
+}

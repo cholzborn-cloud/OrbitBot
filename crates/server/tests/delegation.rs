@@ -473,14 +473,29 @@ fn botctl_ask_new_starts_a_second_delegation_while_one_is_open() {
 }
 
 #[test]
-fn a_silent_answer_closes_the_delegation_without_waking_the_asker() {
+fn a_silent_answer_closes_the_delegation_and_adds_nothing_to_the_chat() {
     let server = ready(&[("ASK_WAIT_SECS", "3")]);
     let a = id(&server.primary());
     let b = id(&server.create_bot("Bea"));
-    // Answered late, silently: no [task done] turn.
+    // Answered late, silently, and the user has only read "asked": the asker hears of it once
+    // and may leave it at that.
+    server.write_control(&format!("taskdone-text.{a}"), "STILL");
     server.send_text(&a, "job:ask:Bea:sleep:5:noanswer");
     wait_asks(&server, &a, 1);
     wait_settled(&server, Duration::from_secs(10));
+    wait_for("the word to the asker", Duration::from_secs(10), || {
+        taskdone(&server, &a)
+            .contains("still beendet")
+            .then_some(())
+    });
+    server.wait_idle(&a);
+    let said = |server: &Server| {
+        let all = server.messages(&a);
+        let bot = |m: &&Value| m["role"] == "bot" && m["text"] != "";
+        all.iter().filter(bot).last().unwrap()["text"].clone()
+    };
+    assert_eq!(said(&server), "asked-0");
+    let heard = taskdone(&server, &a);
     // Answered in time, silently: the ask says so.
     server.send_text(&a, "job:ask:Bea:silent");
     wait_asks(&server, &a, 2);
@@ -493,7 +508,7 @@ fn a_silent_answer_closes_the_delegation_without_waking_the_asker() {
     let asks = server.control(&format!("{a}.asks"));
     assert!(asks.contains("still beendet"), "{asks}");
     std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(taskdone(&server, &a), "");
+    assert_eq!(taskdone(&server, &a), heard);
     // `botctl say` in an [agent] turn is the answer, not a bubble in B's chat.
     server.send_text(&a, "job:ask:Bea:say:gesagt");
     let asks = wait_asks(&server, &a, 3);
