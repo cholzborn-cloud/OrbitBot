@@ -240,3 +240,20 @@ test('a mail draft goes out to the person it was written to, also with a comma i
   await expect.poll(() => patches.length).toBe(1);
   expect(patches[0].recipients).toEqual(recipients);
 });
+
+test('a table wider than the bubble fades out on the side where columns are hidden', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  const card = (columns, rows) => ({ kind: 'block', v: 1, rev: 1, type: 'grid', columns, rows });
+  await open(page, args => [...base(args),
+    { id: 5, botId: args.me.id, role: 'bot', text: 'Aufräumen', at: args.at(1), status: 'done', card: card(['Datei', 'Größe', 'Alter'], [['video_export_final_FINAL_neu2_kopie_kopie.mov', '860 MB', '3 Monate']]) },
+    { id: 6, botId: args.me.id, role: 'bot', text: 'Klein', at: args.at(0), status: 'done', card: card(['Was', 'Preis'], [['Zelt', '59,99 €']]) }]);
+  const wide = page.locator('[data-message-id="5"] .blk-table'), small = page.locator('[data-message-id="6"] .blk-table');
+  const mask = el => getComputedStyle(el).maskImage;
+  await expect.poll(() => wide.evaluate(mask)).toContain('linear-gradient');
+  expect(await small.evaluate(mask)).toBe('none');
+  // The card around it keeps its edge, and at the end the last column stands clear.
+  expect(await wide.evaluate(el => getComputedStyle(el.closest('.blk-card')).maskImage)).toBe('none');
+  await wide.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+  await expect(wide).toHaveClass(/has-before/);
+  await expect(wide).not.toHaveClass(/has-after/);
+});

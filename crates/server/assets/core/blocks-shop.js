@@ -120,9 +120,10 @@ onCart(chat => { for (const host of document.querySelectorAll('.blk--products[da
 
 const wired = new WeakMap(); // row → its arrows() once its listeners are there
 const places = new Map(); // "message id:card" → how far its row is scrolled: the chat draws its cards anew with every message
-/** Wires the product cards below `root`: their photos, what is in the cart, and the row with its arrows. */
+/** Wires the product cards below `root`: their photos, what is in the cart, and the row with its arrows; and the edges of tables. */
 export function drawProducts(root) {
   dressPhotos(root);
+  drawTables(root);
   const hosts = [...(root.matches?.('.blk--products') ? [root] : []), ...root.querySelectorAll('.blk--products')];
   for (const host of hosts) {
     const row = rowOf(host), key = `${host.dataset.messageId}:${host.dataset.card || 0}`;
@@ -215,7 +216,21 @@ function cartAct({ card, d, host, onAction }) {
 
 // ---------------------------------------------------------------- data table
 function grid(card) {
-  return `<div class="blk-card blk-table" tabindex="0" role="region" aria-label="${t('Tabelle', 'Table')} · ${esc(card.columns.join(', '))}"><table><thead><tr>${card.columns.map(c => `<th scope="col">${esc(c)}</th>`).join('')}</tr></thead><tbody>${card.rows.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  return `<div class="blk-card blk-card--table"><div class="blk-table" tabindex="0" role="region" aria-label="${t('Tabelle', 'Table')} · ${esc(card.columns.join(', '))}"><table><thead><tr>${card.columns.map(c => `<th scope="col">${esc(c)}</th>`).join('')}</tr></thead><tbody>${card.rows.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`;
+}
+const fading = new WeakSet();
+/** A table with hidden columns fades out on that side (blocks.css), like the row of products. */
+function drawTables(root) {
+  for (const table of root.querySelectorAll('.blk-table')) {
+    if (fading.has(table)) continue;
+    fading.add(table);
+    const edges = () => {
+      table.classList.toggle('has-before', table.scrollLeft >= 8);
+      table.classList.toggle('has-after', table.scrollWidth - table.clientWidth - table.scrollLeft >= 8);
+    };
+    table.addEventListener('scroll', edges, { passive: true });
+    new ResizeObserver(edges).observe(table);
+  }
 }
 
 // ---------------------------------------------------------------- an order and its parcel: shop, status, a bar from carrier to door
