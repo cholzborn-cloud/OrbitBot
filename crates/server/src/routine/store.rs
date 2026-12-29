@@ -3,7 +3,6 @@
 use crate::db::{Db, DbError, DbResult};
 use rusqlite::{Connection, params};
 
-/// Adding a column that exists fails harmlessly.
 const COLUMNS: [(&str, &str); 4] = [
     // "always", "news", "open" or NULL: a routine from before, which runs as in 0.5.11 (`report::reports`).
     ("routines", "report TEXT"),
@@ -17,12 +16,11 @@ const COLUMNS: [(&str, &str); 4] = [
 
 pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     for (table, column) in COLUMNS {
-        let _ = c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column}"), []);
+        crate::db::add_column(c, table, column)?;
     }
-    super::model::migrate(c);
-    super::check::migrate(c);
-    super::chain::migrate(c);
-    Ok(())
+    super::model::migrate(c)?;
+    super::check::migrate(c)?;
+    super::chain::migrate(c)
 }
 
 /// The look of a check script that came before a run: its turn ends and its run goes on with the

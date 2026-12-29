@@ -86,10 +86,11 @@ const COLUMNS: [(&str, &str); 9] = [
     ("routine_runs", "check_state BLOB"),
 ];
 
-pub fn migrate(c: &Connection) {
+pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     for (table, column) in COLUMNS {
-        let _ = c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column}"), []);
+        crate::db::add_column(c, table, column)?;
     }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

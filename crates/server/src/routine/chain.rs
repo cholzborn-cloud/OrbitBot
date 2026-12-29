@@ -29,10 +29,11 @@ const COLUMNS: [(&str, &str); 3] = [
     ("routine_runs", "chain_root INTEGER"),
 ];
 
-pub fn migrate(c: &Connection) {
+pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     for (table, column) in COLUMNS {
-        let _ = c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column}"), []);
+        crate::db::add_column(c, table, column)?;
     }
+    Ok(())
 }
 
 /// An Orbi that works on with the result, and its job.

@@ -947,6 +947,22 @@ fn clear_group_traces(tx: &rusqlite::Transaction, group_id: &str) -> DbResult<()
     crate::sessions::clear(tx, &crate::sessions::group(group_id), None)
 }
 
+/// Adds a column to a table of an older version. `false`: it is there already, or the table is
+/// not yet and is made with it. Every other failure (a full disk, a locked file) ends the start:
+/// without the column, rows would silently stay away.
+pub(crate) fn add_column(c: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    match c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column}"), []) {
+        Ok(_) => Ok(true),
+        Err(error) => {
+            let said = error.to_string();
+            match said.contains("duplicate column name") || said.contains("no such table") {
+                true => Ok(false),
+                false => Err(error),
+            }
+        }
+    }
+}
+
 impl Db {
     pub fn open(path: &std::path::Path) -> rusqlite::Result<Db> {
         let c = Connection::open(path)?;
@@ -1215,29 +1231,28 @@ impl Db {
             // Made or changed by a run from outside (`Db::outside_turn`).
             ("routines", "outside INTEGER NOT NULL DEFAULT 0"),
         ] {
-            let added = c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column}"), []);
-            if added.is_ok() && column.starts_with("read_up_to") {
+            // What rows from before get, once, together with the column.
+            let old_rows = match column.split(' ').next() {
                 // Groups that exist already start with everything read.
-                c.execute(
-                    "UPDATE groups SET read_up_to = COALESCE((SELECT MAX(id) FROM group_messages WHERE group_id = groups.id), 0)",
-                    [],
-                )?;
-            }
-            if added.is_ok() && column.starts_with("approval_mode_own") {
+                Some("read_up_to") => {
+                    "UPDATE groups SET read_up_to = COALESCE((SELECT MAX(id) FROM group_messages WHERE group_id = groups.id), 0)"
+                }
                 // Orbis that exist already count as chosen by hand only where they differ from the default.
-                c.execute(
+                Some("approval_mode_own") => {
                     "UPDATE bots SET approval_mode_own = approval_mode != COALESCE(
-                       (SELECT json_extract(value, '$.approvalMode') FROM meta WHERE key = 'settings'), 'auto')",
-                    [],
-                )?;
-            }
-            if added.is_ok() && column.starts_with("expires_at") {
+                       (SELECT json_extract(value, '$.approvalMode') FROM meta WHERE key = 'settings'), 'auto')"
+                }
                 // Approvals from before origins existed expire like they did on restart.
-                c.execute(
-                    "UPDATE approvals SET expires_at = created_at WHERE status = 'pending'",
-                    [],
-                )?;
+                Some("expires_at") => {
+                    "UPDATE approvals SET expires_at = created_at WHERE status = 'pending'"
+                }
+                _ => "",
+            };
+            let step = c.unchecked_transaction()?;
+            if add_column(&step, table, column)? && !old_rows.is_empty() {
+                step.execute(old_rows, [])?;
             }
+            step.commit()?;
         }
         c.execute(
             "CREATE INDEX IF NOT EXISTS messages_delegation ON messages(delegation_id) WHERE delegation_id IS NOT NULL",
@@ -5403,6 +5418,102 @@ mod tests {
         let api: crate::error::ApiError = failed.into();
         assert_eq!(api.status.as_u16(), 500);
         assert_eq!(api.code, "internal");
+    }
+
+    /// A full disk or a locked file while an older version is brought up: the start says so.
+    #[test]
+    fn a_column_that_cannot_be_added_ends_the_start() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE routines (id TEXT); CREATE TABLE routine_runs (id INTEGER);
+             CREATE TABLE messages (id INTEGER); CREATE TABLE group_messages (id INTEGER);
+             PRAGMA query_only = ON;",
+        )
+        .unwrap();
+        for migrate in [
+            crate::routine::store::migrate,
+            crate::chat::store::migrate,
+            crate::outside::migrate,
+        ] {
+            let failed = migrate(&c).unwrap_err().to_string();
+            assert!(failed.contains("readonly"), "{failed}");
+        }
+        c.execute_batch("PRAGMA query_only = OFF;").unwrap();
+        crate::routine::store::migrate(&c).unwrap();
+        crate::routine::store::migrate(&c).unwrap();
+        c.prepare("SELECT report, harness, check_told, chain_root FROM routines, routine_runs")
+            .unwrap();
+    }
+
+    /// The new column and what old rows get in it come together: after a start that broke off
+    /// between them, the next one still does both.
+    #[test]
+    fn old_rows_get_their_values_also_after_a_start_that_broke_off() {
+        let dir = std::env::temp_dir().join(format!("orbitbot-oldrows-{}", crate::short_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("db.sqlite");
+        let db = Db::open(&path).unwrap();
+        let a = db.create_bot("A", None, "claude", None, None, true);
+        let group = db
+            .save_group(None, Some("Team"), Some(std::slice::from_ref(&a.id)))
+            .unwrap();
+        db.add_group_message(&group, Some(&a.id), "Gelesen", None)
+            .unwrap();
+        db.add_message(&a.id, "user", "Hallo", None, false, None)
+            .unwrap();
+        let breaks_off = |table: &str| {
+            db.c()
+                .execute_batch(&format!(
+                    "CREATE TRIGGER full_disk BEFORE UPDATE ON {table}
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+                ))
+                .unwrap();
+            let failed = Db::open(&path).err().expect("the start fails").to_string();
+            assert!(failed.contains("disk full"), "{failed}");
+            db.c().execute_batch("DROP TRIGGER full_disk;").unwrap();
+            Db::open(&path).unwrap()
+        };
+
+        // As before `read_up_to`: what is there counts as read.
+        db.c()
+            .execute_batch("ALTER TABLE groups DROP COLUMN read_up_to;")
+            .unwrap();
+        assert_eq!(breaks_off("groups").group(&group).unwrap().unread, 0);
+
+        // As before `approval_mode_own`: a mode chosen by hand does not follow the default later.
+        db.c()
+            .execute_batch(
+                "UPDATE bots SET approval_mode = 'ask';
+                 ALTER TABLE bots DROP COLUMN approval_mode_own;",
+            )
+            .unwrap();
+        let own: bool = breaks_off("bots")
+            .c()
+            .query_row("SELECT approval_mode_own FROM bots", [], |r| r.get(0))
+            .unwrap();
+        assert!(own);
+
+        // As before `outside`: an old message without a sign of it does not come from outside.
+        let made: Vec<String> = {
+            let c = db.c();
+            let mut s = c
+                .prepare("SELECT 'DROP ' || type || ' ' || name || ';' FROM sqlite_master WHERE type IN ('trigger', 'view')")
+                .unwrap();
+            let rows = s.query_map([], |r| r.get(0)).unwrap();
+            rows.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        db.c()
+            .execute_batch(&format!(
+                "{} ALTER TABLE messages DROP COLUMN outside;",
+                made.concat()
+            ))
+            .unwrap();
+        let mark: Option<i64> = breaks_off("messages")
+            .c()
+            .query_row("SELECT outside FROM messages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mark, Some(0));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -10,7 +10,6 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-/// Adding a column that exists fails harmlessly.
 const COLUMNS: [&str; 4] = [
     "harness TEXT",
     "model TEXT",
@@ -18,10 +17,11 @@ const COLUMNS: [&str; 4] = [
     "session_id TEXT",
 ];
 
-pub fn migrate(c: &Connection) {
+pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     for column in COLUMNS {
-        let _ = c.execute(&format!("ALTER TABLE routines ADD COLUMN {column}"), []);
+        crate::db::add_column(c, "routines", column)?;
     }
+    Ok(())
 }
 
 /// `model: None` = the program's own default.

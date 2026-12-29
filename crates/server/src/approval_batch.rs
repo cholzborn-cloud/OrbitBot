@@ -56,12 +56,9 @@ pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX IF NOT EXISTS approval_items_digest ON approval_items(digest);
          CREATE INDEX IF NOT EXISTS approval_items_approval ON approval_items(approval_id);",
     )?;
-    // A table made before these fields existed; the error of a second run says nothing.
+    // A table made before these fields existed.
     for column in ["folder TEXT", "account TEXT", "sentence TEXT"] {
-        let _ = c.execute(
-            &format!("ALTER TABLE approval_items ADD COLUMN {column}"),
-            [],
-        );
+        crate::db::add_column(c, "approval_items", column)?;
     }
     Ok(())
 }

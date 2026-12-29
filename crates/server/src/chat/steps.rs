@@ -39,11 +39,7 @@ CREATE INDEX IF NOT EXISTS turn_steps_turn ON turn_steps(turn_id, position);
 
 pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     for (table, column, kind) in COLUMNS {
-        // Adding an existing column fails harmlessly.
-        let _ = c.execute(
-            &format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"),
-            [],
-        );
+        crate::db::add_column(c, table, &format!("{column} {kind}"))?;
     }
     c.execute_batch(SCHEMA)
 }
