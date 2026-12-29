@@ -3580,7 +3580,7 @@ impl App {
             let wishes = if reminds {
                 Vec::new()
             } else {
-                self.wish_modules_here(&asked)
+                self.wish_modules_here(&asked, msg.role == "group")
             };
             let brings = !wishes.is_empty();
             for (name, hint) in wishes {
@@ -6345,10 +6345,12 @@ impl App {
 
     /// A direct-chat text that ends with a question is refused once per turn: questions to
     /// the user are cards. The next one goes through (a quote or a joke may end with "?"), and
-    /// so does a list of questions, such as a quiz the user asked for.
+    /// so does a list of questions, such as a quiz the user asked for. A check-in is told to end
+    /// with its offer ("Soll ich …?", `prompt::nudge_line`), so it is never refused.
     pub fn refuses_question(&self, bot_id: &str, text: &str) -> bool {
         ends_with_question(text)
             && !is_question_list(text)
+            && !self.nudging(bot_id)
             && self.with_run(bot_id, |r| {
                 let refuse = r.group.is_none() && r.serving.is_none() && !r.asked;
                 r.asked = true;
@@ -10894,7 +10896,7 @@ mod tests {
             .unwrap();
         let (system, parts) = app.system_prompt(&bot, None, None);
         assert!(system.contains("Verbunden: outlook."), "{system}");
-        assert!(system.contains("erst Plugin, dann Browser, dann Mac"));
+        assert!(system.contains("erst Plugin, sonst der Weg aus dem passenden Modul"));
         let news = app.changed_parts("k", "s1", &parts);
         assert!(
             news.iter().any(|part| part.contains("Verbunden: outlook.")),

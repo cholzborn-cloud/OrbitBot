@@ -1278,13 +1278,14 @@ mod tests {
     fn the_prompts_know_that_this_is_a_mac() {
         let (app, dir, _) = mac_app();
         assert_eq!(app.library_features(), [crate::prompt::MAC]);
-        let hint = |app: &App| app.wish_modules_here("Ich zeig dir, wie das geht")[0].clone();
+        let hint =
+            |app: &App| app.wish_modules_here("Ich zeig dir, wie das geht", false)[0].clone();
         assert_eq!(hint(&app).0, "lernen");
         assert!(hint(&app).1.contains("gehen auf diesem Mac nicht"));
         let other = crate::runner::test_app();
         assert!(!other.library_features().contains(&crate::prompt::MAC));
         assert_eq!(
-            other.wish_modules_here("Ich zeig dir, wie das geht"),
+            other.wish_modules_here("Ich zeig dir, wie das geht", false),
             crate::prompt::wish_modules("Ich zeig dir, wie das geht")
         );
         let _ = std::fs::remove_dir_all(&dir);
