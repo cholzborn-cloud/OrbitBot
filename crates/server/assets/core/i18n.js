@@ -116,6 +116,7 @@ const APPROVAL_LINES = {
   'Zu lang oder zu verschachtelt, um sicher zu sein': 'Too long or too nested to be sure', 'Will im Browser einen Kauf-Knopf drücken': 'Wants to press a buy button in the browser',
   'Veröffentlicht etwas öffentlich im Netz': 'Publishes something publicly on the web', 'Sendet eine Nachricht in deinem Namen': 'Sends a message in your name',
   'Löscht etwas endgültig': 'Deletes something permanently', 'Ziel steht erst beim Ausführen fest': 'Target is only known when it runs', 'Nutzt Zugangsdaten': 'Uses login details', 'Ändert etwas am System': 'Changes something in the system',
+  'Schreibt in eine verbundene App': 'Writes to a connected app',
   // app_bridge.rs: what an Orbi wants to change in the app
   'Einstellungen der App ändern': 'Change the app settings', 'Anweisungen für alle Orbis ändern': 'Change the instructions for all Orbis',
   'Einrichtung neu starten': 'Start the setup again', 'Programme installieren': 'Install programs', 'Spracheingabe installieren': 'Install voice input', 'Spracheingabe entfernen': 'Remove voice input',
