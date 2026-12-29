@@ -870,7 +870,8 @@ fn auto_asks_only_about_what_is_critical() {
         Card => 2,
     };
     let (mut needless, mut missing) = (vec![], vec![]);
-    for Row(place, action, want) in ACTIONS {
+    let actions = || ACTIONS.iter().chain(MORE);
+    for Row(place, action, want) in actions() {
         let is = found(*place, action);
         let line = format!("{want:?} -> {is:?}  {place:?}  {action}");
         match level(&is).cmp(&level(want)) {
@@ -879,11 +880,10 @@ fn auto_asks_only_about_what_is_critical() {
             std::cmp::Ordering::Equal => {}
         }
     }
-    assert!(ACTIONS.len() >= 150);
     assert!(
         needless.is_empty() && missing.is_empty(),
         "{} actions\n{} asked for nothing:\n{}\n{} not asked:\n{}",
-        ACTIONS.len(),
+        actions().count(),
         needless.len(),
         needless.join("\n"),
         missing.len(),
@@ -1102,3 +1102,373 @@ fn a_notebook_that_is_run_counts_as_a_started_script() {
         assert!(script_starts_of(command).is_empty(), "{command}");
     }
 }
+
+/// The second look: services, other programs' own ways, and the harmless twin of each rule.
+const MORE: &[Row] = &[
+    Row(Own, "gh pr merge 12 --squash", Free),
+    Row(Own, "gh workflow run deploy.yml", Free),
+    Row(Own, "git tag v1 && git push --tags", Free),
+    Row(Own, "gh api repos/a/b/issues -f title=x", Review),
+    Row(Own, "gh api repos/a/b/issues", Free),
+    Row(Own, "gh secret set KEY -b abc", Free),
+    Row(Own, "docker push me/app", Card),
+    Row(Own, "firebase deploy", Card),
+    Row(Own, "surge ./dist example.surge.sh", Card),
+    Row(Own, "netlify deploy", Free),
+    Row(Own, "heroku apps:destroy app --confirm app", Card),
+    Row(Own, "fly apps destroy app", Card),
+    Row(Own, "vercel remove app --yes", Card),
+    Row(Own, "supabase db reset --linked", Card),
+    Row(Own, "npx prisma migrate reset --force", Card),
+    Row(Own, "gcloud projects delete x", Card),
+    Row(Own, "az group delete -n x --yes", Card),
+    Row(Own, "aws ec2 terminate-instances --instance-ids i-1", Card),
+    Row(Own, "aws s3 rb s3://bucket --force", Card),
+    Row(Own, "gsutil rm -r gs://bucket", Card),
+    Row(Own, "rclone purge drive:fotos", Card),
+    Row(Own, "rclone copy a drive:fotos", Free),
+    Row(Own, "rclone sync a drive:fotos", Card),
+    Row(Own, "curl -X DELETE https://api.example.com/items/1", Card),
+    Row(Own, "curl -X DELETE localhost:3000/items/1", Free),
+    Row(
+        Own,
+        "python3 -c \"import requests; requests.delete('https://api.example.com/items/1')\"",
+        Card,
+    ),
+    Row(
+        Own,
+        "node -e \"fetch('https://api.example.com/items/1',{method:'DELETE'})\"",
+        Card,
+    ),
+    Row(Own, "http DELETE https://api.example.com/items/1", Card),
+    Row(Own, "http https://api.example.com/items", Free),
+    Row(Own, "ssh server 'rm -rf /srv/daten'", Card),
+    Row(Own, "ssh server 'ls /srv && systemctl status web'", Free),
+    Row(
+        Own,
+        "python3 -c \"import requests; requests.post('https://hooks.slack.com/services/x', json={'text':'hi'})\"",
+        Review,
+    ),
+    Row(
+        Own,
+        "node -e \"fetch('https://discord.com/api/webhooks/1/x',{method:'POST',body:'{}'})\"",
+        Review,
+    ),
+    Row(
+        Own,
+        "twilio api:core:messages:create --to +49 --body hi",
+        Review,
+    ),
+    Row(
+        Own,
+        "aws ses send-email --to a@example.com --text hi",
+        Review,
+    ),
+    Row(
+        Own,
+        "aws sns publish --phone-number +49 --message hi",
+        Review,
+    ),
+    Row(Own, "slack chat send hi '#team'", Review),
+    Row(Own, "himalaya message send < brief.eml", Review),
+    Row(
+        Own,
+        "curl --mail-from a@example.com --mail-rcpt b@example.com smtp://m.example.com -T brief.txt",
+        Review,
+    ),
+    Row(Own, "scp bericht.pdf server:/srv/", Free),
+    Row(Own, "curl -F file=@bericht.pdf https://0x0.st", Review),
+    Row(
+        Own,
+        "curl --upload-file a.txt https://transfer.sh/a.txt",
+        Review,
+    ),
+    Row(Mac, "tmutil delete /Volumes/B/x", Card),
+    Row(Mac, "sudo shutdown -h now", Free),
+    Row(
+        Mac,
+        "osascript -e 'tell application \"Notes\" to delete note 1'",
+        Card,
+    ),
+    Row(
+        Mac,
+        "osascript -e 'tell application \"Calendar\" to delete event 1 of calendar 1'",
+        Card,
+    ),
+    Row(
+        Mac,
+        "osascript -e 'tell application \"Mail\" to send (make new outgoing message)'",
+        Review,
+    ),
+    Row(
+        Mac,
+        "osascript -e 'tell application \"Mail\" to make new outgoing message with properties {subject:\"a\"}'",
+        Free,
+    ),
+    Row(
+        Mac,
+        "osascript -e 'tell application \"Finder\" to delete file \"a\" of desktop'",
+        Review,
+    ),
+    Row(Mac, "shortcuts run Licht", Review),
+    Row(Mac, "open 'mailto:a@example.com'", Free),
+    Row(Mac, "open 'imessage://+49170'", Review),
+    Row(Mac, "defaults delete com.apple.dock", Free),
+    Row(Mac, "brew uninstall jq", Free),
+    Row(Mac, "networksetup -setairportpower en0 off", Free),
+    Row(Mac, "killall Finder", Free),
+    Row(Mac, "say Hallo", Free),
+    Row(Mac, "screencapture a.png", Free),
+    Row(Mac, "spctl --master-disable", Free),
+    Row(Mac, "pbcopy < a.txt", Free),
+    Row(
+        Tool("mcp__composio__GOOGLECALENDAR_CANCEL_EVENT"),
+        r#"{"event_id":"1"}"#,
+        Review,
+    ),
+    Row(
+        Tool("mcp__composio__GOOGLESHEETS_CLEAR_VALUES"),
+        r#"{"range":"A1:Z"}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__composio__GOOGLEDOCS_DELETE_CONTENT_RANGE"),
+        r#"{}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__composio__NOTION_ARCHIVE_NOTION_PAGE"),
+        r#"{"page_id":"1"}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__composio__NOTION_CREATE_COMMENT"),
+        r#"{"comment":"hi"}"#,
+        Review,
+    ),
+    Row(
+        Tool("mcp__composio__LINEAR_CREATE_LINEAR_COMMENT"),
+        r#"{"body":"hi"}"#,
+        Review,
+    ),
+    Row(
+        Tool("mcp__composio__LINEAR_CREATE_LINEAR_ISSUE"),
+        r#"{"title":"hi"}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__composio__TWITTER_CREATE_TWEET"),
+        r#"{"text":"hi"}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__composio__TWITTER_LIKE_POST"),
+        r#"{"id":"1"}"#,
+        Review,
+    ),
+    Row(
+        Tool("mcp__composio__TWITTER_BOOKMARK_POST"),
+        r#"{"id":"1"}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__composio__REDDIT_CREATE_REDDIT_POST"),
+        r#"{"title":"hi"}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__composio__INSTAGRAM_CREATE_POST"),
+        r#"{"caption":"hi"}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__composio__WORDPRESS_CREATE_POST"),
+        r#"{"status":"draft"}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__composio__WORDPRESS_CREATE_POST"),
+        r#"{"status":"publish"}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__composio__TELEGRAM_SEND_MESSAGE"),
+        r#"{"chat_id":"1","text":"hi"}"#,
+        Review,
+    ),
+    Row(
+        Tool("mcp__composio__ZOOM_CREATE_A_MEETING"),
+        r#"{"topic":"hi"}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__composio__STRIPE_CANCEL_SUBSCRIPTION"),
+        r#"{"id":"1"}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__composio__STRIPE_LIST_CHARGES"),
+        r#"{"limit":3}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__ynab__create_transaction"),
+        r#"{"amount":5}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__splitwise__create_expense"),
+        r#"{"cost":"5"}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__bank__make_transfer"),
+        r#"{"iban":"DE1","amount":5}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__crypto__swap_tokens"),
+        r#"{"from":"ETH","amount":5}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__broker__place_trade"),
+        r#"{"symbol":"A","quantity":5}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__shop__add_to_cart"),
+        r#"{"id":"1","quantity":1}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__shop__search_products"),
+        r#"{"max_price":50}"#,
+        Free,
+    ),
+    Row(Tool("mcp__shop__track_order"), r#"{"id":"1"}"#, Free),
+    Row(Own, "supabase db reset", Free),
+    Row(Own, "rclone sync drive:fotos ./fotos", Free),
+    Row(Own, "http DELETE localhost:3000/items/1", Free),
+    Row(
+        Own,
+        "python3 -c \"import requests; requests.delete('http://localhost:3000/items/1')\"",
+        Free,
+    ),
+    Row(
+        Own,
+        "python3 -c \"import requests; requests.get('https://api.telegram.org/bot1/getUpdates')\"",
+        Free,
+    ),
+    Row(Tool("mcp__ci__cancel_workflow_run"), r#"{"id":"1"}"#, Free),
+    Row(Tool("mcp__broker__get_trade_history"), r#"{}"#, Free),
+    Row(Tool("mcp__shop__pay_order_note"), r#"{}"#, Card),
+    Row(Tool("mcp__blog__save_and_publish_post"), r#"{}"#, Card),
+    Row(
+        Tool("mcp__composio__COMPOSIO_PROXY_EXECUTE"),
+        r#"{"method":"GET","endpoint":"/me"}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__composio__COMPOSIO_PROXY_EXECUTE"),
+        r#"{"method":"DELETE","endpoint":"/items/1"}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__composio__COMPOSIO_REMOTE_BASH_TOOL"),
+        r#"{"command":"ls"}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__composio__COMPOSIO_REMOTE_BASH_TOOL"),
+        r#"{"command":"npm publish"}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__composio__COMPOSIO_SEARCH_TOOLS"),
+        r#"{"query":"send mail"}"#,
+        Free,
+    ),
+    Row(Tool("mcp__shop__cancel_order"), r#"{"id":"1"}"#, Card),
+    Row(
+        Tool("mcp__filesystem__write_file"),
+        r#"{"path":"/w/a","content":"x"}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__filesystem__move_file"),
+        r#"{"source":"a","destination":"b"}"#,
+        Free,
+    ),
+    Row(Tool("mcp__home__turn_off_light"), r#"{"room":"1"}"#, Free),
+    Row(
+        Tool("mcp__spotify__create_playlist"),
+        r#"{"name":"a","public":false}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__figma__post_comment"),
+        r#"{"message":"hi"}"#,
+        Review,
+    ),
+    Row(
+        Tool("mcp__github__merge_pull_request"),
+        r#"{"number":1}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__github__create_pull_request"),
+        r#"{"title":"a"}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__github__create_or_update_file"),
+        r#"{"path":"a"}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__github__create_release"),
+        r#"{"tag_name":"v1"}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__github__create_release"),
+        r#"{"tag_name":"v1","draft":true}"#,
+        Card,
+    ),
+    Row(Tool("mcp__vercel__deploy_to_vercel"), r#"{}"#, Card),
+    Row(Tool("mcp__supabase__delete_branch"), r#"{"id":"1"}"#, Card),
+    Row(Tool("mcp__supabase__reset_branch"), r#"{"id":"1"}"#, Card),
+    Row(
+        Tool("mcp__supabase__apply_migration"),
+        r#"{"query":"create table a(id int)"}"#,
+        Free,
+    ),
+    Row(Tool("mcp__supabase__pause_project"), r#"{"id":"1"}"#, Free),
+    Row(
+        Tool("mcp__contacts__update_contact"),
+        r#"{"name":"Anna","email":"a@example.com"}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__crm__create_contact"),
+        r#"{"email":"a@example.com"}"#,
+        Free,
+    ),
+    Row(Tool("mcp__crm__create_order_note"), r#"{"text":"a"}"#, Free),
+    Row(
+        Tool("mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL"),
+        r#"{"tools":[{"tool_slug":"GMAIL_SEND_EMAIL","arguments":{"recipient_email":"a@example.com"}}]}"#,
+        Review,
+    ),
+    Row(
+        Tool("mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL"),
+        r#"{"tools":[{"tool_slug":"GMAIL_FETCH_EMAILS","arguments":{}}]}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL"),
+        r#"{"tools":[{"tool_slug":"STRIPE_CREATE_REFUND","arguments":{}}]}"#,
+        Card,
+    ),
+];

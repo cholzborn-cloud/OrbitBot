@@ -380,8 +380,54 @@ fn takes_off(parts: &[&str]) -> bool {
         })
 }
 
-/// `UPDATE_TASK_ORDER`, `set_sort_order`: here the order is a sequence, nothing is bought.
-fn sorts(parts: &[&str]) -> bool {
+/// `post_comment` writes a comment, `BOOKMARK_POST` keeps one: neither publishes a post.
+fn talks_about_a_post(parts: &[&str], reasons: &mut Vec<RiskReason>) {
+    let pair = |first: &[&str], second: &[&str]| {
+        parts
+            .windows(2)
+            .any(|pair| first.contains(&pair[0]) && second.contains(&pair[1]))
+    };
+    let posts = ["post", "posts", "tweet", "tweets"];
+    let public = parts
+        .iter()
+        .any(|part| ["publish", "release", "deploy", "create", "retweet"].contains(part));
+    let comments = pair(&["post"], &["comment", "comments", "message", "reply"]);
+    let likes = pair(&["like", "upvote"], &posts);
+    let keeps = pair(
+        &[
+            "bookmark",
+            "unbookmark",
+            "save",
+            "unsave",
+            "hide",
+            "unlike",
+            "pin",
+            "unpin",
+        ],
+        &posts,
+    );
+    if public || !(comments || likes || keeps) {
+        return;
+    }
+    reasons.retain(|reason| *reason != Publish);
+    // Others see a like, in the user's name.
+    if likes && !reasons.contains(&Message) {
+        reasons.push(Message);
+    }
+}
+
+/// `UPDATE_TASK_ORDER`, `set_sort_order`: here the order is a sequence, nothing is bought. Nor is
+/// anything by `track_order` or a note about one.
+fn no_purchase(parts: &[&str]) -> bool {
+    if parts.windows(2).any(|pair| {
+        pair == ["track", "order"]
+            || pair[0] == "order"
+                && ["note", "notes", "status", "history", "comment"].contains(&pair[1])
+    }) {
+        return !parts
+            .iter()
+            .any(|part| ["pay", "buy", "refund", "charge"].contains(part));
+    }
     parts.windows(2).any(|pair| {
         pair[1] == "order"
             && [
@@ -459,9 +505,10 @@ fn name_reason(words: &[String]) -> (Vec<RiskReason>, bool) {
     if !read && takes_off(&parts) {
         reasons.retain(|reason| *reason != Delete);
     }
-    if sorts(&parts) {
+    if no_purchase(&parts) {
         reasons.retain(|reason| *reason != Money);
     }
+    talks_about_a_post(&parts, &mut reasons);
     reasons.sort_by_key(|reason| reason.rank());
     let only_calculates = parts
         .iter()
@@ -780,8 +827,76 @@ fn private_publish(words: &[String]) -> bool {
     names_private(words) && !has(PUBLIC_WORDS) && !has(WRITING_WORDS)
 }
 
+/// Whether this tool of Composio only runs other tools, which its arguments name.
+pub fn runs_other_tools(tool: &str) -> bool {
+    let name = tool
+        .rsplit("__")
+        .next()
+        .unwrap_or(tool)
+        .to_ascii_uppercase();
+    ["COMPOSIO_", "RUBE_"]
+        .iter()
+        .any(|app| name.starts_with(app))
+        && ["EXECUTE", "REMOTE_BASH"]
+            .iter()
+            .any(|what| name.contains(what))
+}
+
+/// What such a call does: every tool it names, judged like a call of its own.
+fn inner_calls(server: &str, input: &Value) -> Vec<Risk> {
+    let slug = |call: &Value| {
+        ["tool_slug", "slug", "tool"]
+            .iter()
+            .find_map(|key| call[*key].as_str())
+            .map(str::to_string)
+    };
+    let mut risks: Vec<Risk> = input["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain([input])
+        .filter_map(|call| {
+            let name = slug(call)?;
+            Some(classify_call(
+                &format!("mcp__{server}__{name}"),
+                server,
+                &name,
+                &call["arguments"],
+            ))
+        })
+        .collect();
+    if let Some(command) = input["command"].as_str() {
+        risks.push(super::classify_tool_in_container(
+            "Bash",
+            &serde_json::json!({ "command": command }),
+        ));
+    }
+    // A call to an app's address: what it does there only the address tells.
+    if let Some(method) = input["method"].as_str()
+        && let Some(address) = input["endpoint"].as_str()
+        && !["GET", "HEAD"].contains(&method.to_ascii_uppercase().as_str())
+    {
+        let (reason, text) = match method.eq_ignore_ascii_case("DELETE") {
+            true => (Delete, "Löscht etwas endgültig"),
+            false => (Message, "Schreibt in eine verbundene App"),
+        };
+        let kind = format!("mcp__{server}__{method}").replace('|', "_");
+        risks.push(ask(
+            reason,
+            kind,
+            format!("{text}: {address}"),
+            None,
+            vec![ActionPart::new(reason, vec![vec![address.to_string()]])],
+        ));
+    }
+    risks
+}
+
 /// `classify`, and whether the call hands login details to somebody: as a file or as text.
 pub(super) fn classify_call(tool: &str, server: &str, name: &str, input: &Value) -> Risk {
+    if runs_other_tools(name) {
+        return super::merge(inner_calls(server, input));
+    }
     let risk = classify(tool, server, name, input);
     let reasons = super::risk_reasons(&risk);
     let words = name_words(name);
@@ -844,6 +959,24 @@ fn classify(tool: &str, server: &str, name: &str, input: &Value) -> Risk {
     if !read && let Some(reason) = books(server, &words) {
         add(reason);
     }
+    // Calling off something with others: they are told, or a contract ends.
+    if !read
+        && has(&["cancel"])
+        && has(&[
+            "event",
+            "meeting",
+            "booking",
+            "reservation",
+            "appointment",
+            "membership",
+            "contract",
+        ])
+    {
+        add(Message);
+    }
+    if !read && has(&["trade", "sell"]) && has(&["place", "create", "execute", "submit", "sell"]) {
+        add(Money);
+    }
     // Clearing a whole calendar deletes every event in it.
     if has(&["clear"]) && has(&["calendar"]) {
         add(Delete);
@@ -860,6 +993,9 @@ fn classify(tool: &str, server: &str, name: &str, input: &Value) -> Risk {
         }
     }
     let database = names_database(server, &words);
+    if database && has(&["reset"]) {
+        add(Delete);
+    }
     // What the search tool of a known service takes as `query` is what to look for, never run.
     let searches = read
         && !database
@@ -888,7 +1024,10 @@ fn classify(tool: &str, server: &str, name: &str, input: &Value) -> Risk {
         }
     }
     // An amount turns anything that is no plain read into a payment, a deletion with one too.
+    // A book of expenses only writes down what was spent.
+    let ledger = app(&["ynab", "splitwise", "tricount"]);
     if moves_money
+        && !ledger
         && has_amount(input)
         && named
             .iter()

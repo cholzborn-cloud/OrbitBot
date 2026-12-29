@@ -1623,7 +1623,44 @@ fn code_acts(code: &str, segment: &str) -> Option<Hit> {
     if calls(&["post(", "POST", ".Post"]) && names_paying_api(code) {
         return Some(Hit::new(Money, segment));
     }
+    let lower = code.to_lowercase();
+    let plain: String = lower.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let mut hosts: Vec<&str> = code
+        .match_indices("http")
+        .map(|(at, _)| {
+            code[at..]
+                .split(|ch: char| ch.is_whitespace() || "'\"`\\,;<>)}".contains(ch))
+                .next()
+                .unwrap_or_default()
+        })
+        .filter(|url| url.contains("://") && !local_host(url))
+        .collect();
+    hosts.dedup();
+    let has = |words: &[&str]| words.iter().any(|word| plain.contains(word));
+    let deletes = [
+        "requests.delete(",
+        "httpx.delete(",
+        "axios.delete(",
+        "method:'delete'",
+        "method:\"delete\"",
+        "method='delete'",
+        "method=\"delete\"",
+        "requests.request('delete'",
+        "requests.request(\"delete\"",
+    ];
+    if !hosts.is_empty() && has(&deletes) {
+        return Some(Hit::targeted(Delete, segment, &hosts, host_target));
+    }
+    if has(&["post(", "'post'", "\"post\""])
+        && MESSAGING_APIS.iter().any(|api| lower.contains(api))
+        && !lower.contains("/getupdates")
+    {
+        return Some(Hit::targeted(Message, segment, &hosts, host_target));
+    }
     let mails = [
+        ("slack_sdk", "chat_postMessage(", "chat_postMessage("),
+        ("@slack/web-api", "chat.postMessage(", "chat.postMessage("),
+        ("twilio", "messages.create(", "messages.create("),
         ("smtplib", ".sendmail(", ".send_message("),
         ("nodemailer", ".sendMail(", ".sendMail("),
         ("Net::SMTP", ".send_message", ".sendmail"),
@@ -3522,6 +3559,10 @@ fn deletes_elsewhere(head: &str, rest: &[&str], place: Place) -> bool {
         }
         "gcloud" | "az" | "doctl" | "heroku" | "fly" | "flyctl" | "vercel" | "netlify"
         | "railway" | "supabase" => {
+            // Without one of these flags it is the database on this computer.
+            if head == "supabase" && pair(&["db"], &["reset"]) {
+                return has_flag(&["--linked", "--db-url"]);
+            }
             words.iter().any(|word| {
                 matches!(*word, "delete" | "destroy" | "remove" | "rm")
                     || word.ends_with(":destroy")
@@ -3534,12 +3575,26 @@ fn deletes_elsewhere(head: &str, rest: &[&str], place: Place) -> bool {
         "terraform" | "tofu" | "pulumi" | "cdk" => {
             words.contains(&"destroy") || has_flag(&["-destroy", "--destroy"])
         }
-        "rclone" => words.first().is_some_and(|word| {
-            matches!(
-                *word,
-                "purge" | "delete" | "deletefile" | "rmdirs" | "cleanup"
-            )
-        }),
+        "rclone" => {
+            words.first().is_some_and(|word| {
+                matches!(
+                    *word,
+                    "purge" | "delete" | "deletefile" | "rmdirs" | "cleanup"
+                )
+            }) || words.first() == Some(&"sync")
+                // What the other side has and this one has not is deleted there.
+                && words.last().is_some_and(|to| to.contains(':'))
+                && !rest.contains(&"--dry-run")
+                && !rest.contains(&"-n")
+        }
+        "prisma" => {
+            pair(&["migrate"], &["reset"])
+                || pair(&["db"], &["push"]) && has_flag(&["--force-reset"])
+        }
+        "http" | "https" | "xh" => {
+            words.first() == Some(&"DELETE") && words.get(1).is_some_and(|url| !local_host(url))
+        }
+        "tmutil" => matches!(words.first(), Some(&"delete" | &"deletelocalsnapshots")),
         "mc" | "gsutil" | "s3cmd" | "az-storage" => words
             .iter()
             .any(|word| matches!(*word, "rm" | "rb" | "del")),
@@ -3678,6 +3733,27 @@ fn outward(head: &str, rest: &[&str]) -> Option<(RiskReason, bool)> {
             Some(Publish)
         }
         ("cargo", ["publish", ..]) => Some(Publish),
+        ("surge", words)
+            if !matches!(
+                words.first(),
+                Some(&("login" | "logout" | "list" | "whoami" | "token" | "teardown"))
+            ) =>
+        {
+            Some(Publish)
+        }
+        ("twilio", words)
+            if words.iter().any(|word| {
+                word.ends_with("messages:create") || word.ends_with("calls:create")
+            }) =>
+        {
+            Some(Message)
+        }
+        ("aws", ["ses" | "sesv2", what, ..]) if what.starts_with("send-") => Some(Message),
+        ("aws", ["sns", "publish", ..]) => Some(Message),
+        ("slack", ["chat", "send", ..]) => Some(Message),
+        ("himalaya", ["message" | "template", "send" | "reply" | "forward", ..] | ["send", ..]) => {
+            Some(Message)
+        }
         ("gh", ["repo", "create", ..]) if has(&["--public"]) => Some(Publish),
         ("gh", ["gist", "create", ..]) if has(&["--public", "-p"]) => Some(Publish),
         ("gh", ["repo", "edit", ..]) if value("--visibility", "public") => Some(Publish),

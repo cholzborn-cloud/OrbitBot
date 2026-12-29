@@ -48,10 +48,10 @@ pub use auto::{Auto, auto_verdict, orders_the_thing};
 pub use bash::classify_bash;
 pub use browser::classify_browser;
 pub use connector::looks_like_secret;
-pub use connector::tool_only_reads;
 pub use connector::{
     BCC_KEYS, BODY_KEYS, CC_KEYS, GUEST_KEYS, SUBJECT_KEYS, TO_KEYS, argument_key, guests,
 };
+pub use connector::{runs_other_tools, tool_only_reads};
 pub use cover::{COVERED, cover_secrets, cover_words, names_secret, show_hidden};
 pub use escape::{
     ALWAYS_KIND, APP_KIND, ESCAPE_KIND, Escape, FOREIGN_LOGIN_KIND, SCRIPT_KIND, SYSTEM_PATH,

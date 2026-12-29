@@ -9599,7 +9599,7 @@ async fn check_tool(
     }
     // Only a plugin tool can send the draft later; a shell upload (`curl --data … https://…`)
     // gets the approval card, not a mail draft with the raw command.
-    if message_risk && plugin {
+    if message_risk && plugin && !approvals::runs_other_tools(tool_name) {
         // The approval mode may let the message go out as it is (ADR 33).
         if !mail_reply && app.mode_allows_showing(&me, &risk, &content).await {
             return Json(json!({ "allow": true }));
