@@ -85,6 +85,15 @@ export function bindFileDrop(target, { onDrop, accept = '', disabled = false, on
   return () => { for (const [type, fn] of Object.entries(handlers)) target.removeEventListener(type, fn); set(false); };
 }
 
+/** A file let go beside every drop target: without this the browser leaves the page and opens the file. File inputs keep their own drop. */
+export function ignoreStrayDrops(target = window) {
+  for (const type of ['dragover', 'drop']) target.addEventListener(type, event => {
+    if (event.defaultPrevented || !hasFiles(event) || event.target.closest?.('input[type="file"]')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'none';
+  });
+}
+
 // ------------------------------------------------------------------ markup
 
 /** The file icon with a coloured format badge (32 x 40). */
