@@ -194,7 +194,7 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
 .pw-vary { display: flex; flex-direction: column; gap: 14px; margin-top: 18px; }
 .pw-option { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; scroll-margin: 16px; }
 .pw-option > h4 { margin: 0; font: var(--t-chat-betont); }
-.pw-option__ask { margin-left: 6px; color: var(--accent-app); font: var(--t-text); }
+.pw-option__ask { margin-left: 6px; color: var(--accent-app-schrift); font: var(--t-text); }
 .pw-chips { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
 .pw-chip { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 44px; min-height: 36px; max-width: 100%; padding: 6px 14px 6px 10px; border: 1px solid var(--linie-fein); border-radius: 12px; background: none; color: var(--text-primaer); font: var(--t-text); overflow-wrap: anywhere; cursor: pointer; transition: background-color var(--orbit-dur) var(--orbit-ease), color var(--orbit-dur) var(--orbit-ease), border-color var(--orbit-dur) var(--orbit-ease); }
 .pw-chip > span:only-child { padding-left: 4px; }
@@ -909,6 +909,18 @@ button.mv-pin { cursor: pointer; }
 /* a place without any point on a map: an ordinary dialog with the same page */
 .mw-alone .dialog-header h2 { visibility: hidden; }
 .mw-alone .mw-page { margin: -30px -12px -14px; padding: 0; }
+/* With a picture: it fills the top of the dialog with an even rim, and the X lies on it. */
+.mw-alone:has(.blk-gal) .dialog-header { top: -6px; z-index: 8; align-self: flex-end; height: 32px; min-height: 0; margin: -6px -6px -46px 0; padding: 0; background: none; } /* sticky, and it takes no room */
+.mw-alone:has(.blk-gal) .dialog-header h2 { position: absolute; }
+.mw-alone:has(.blk-gal) .dialog-header .x { margin: 0; background: var(--surface); box-shadow: 0 2px 8px var(--map-schatten); }
+.mw-alone:has(.blk-gal) .mw-page { margin: -16px -16px -14px; }
+.mw-alone .mw-foot { bottom: -24px; } /* down to the edge of the dialog: no text below the buttons */
+.mw-alone .blk-gal__stage { border-radius: calc(var(--dialog-radius) - 8px); }
+@media (max-width: 520px) {
+  .mw-alone .mw-foot { bottom: -16px; }
+  .mw-alone:has(.blk-gal) .mw-page { margin: -8px; }
+  .dialog.mw-alone:has(.blk-gal) > .dialog-header { top: 2px; margin: 2px 2px -50px 0; padding: 0; }
+}
 .mw-alone:not(:has(.blk-gal)) .dialog-header h2 { visibility: visible; } /* without a picture the name is the title of the dialog */
 .mw-alone:not(:has(.blk-gal)) .mw-page { margin-top: -8px; }
 .mw-alone:not(:has(.blk-gal)) .mw-name { display: none; }

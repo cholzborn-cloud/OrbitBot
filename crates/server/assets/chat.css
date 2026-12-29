@@ -238,7 +238,7 @@
 /* Audio and documents are one family of boxes: the bubble's fill, line and corners; a small preview, name, kind and size. */
 .chat-player.audio, .chat-card.chat-doc { border-radius: var(--radius-blase); background: linear-gradient(var(--blase-oben), var(--blase-unten)) border-box; }
 .chat-player.audio { display: flex; flex-direction: column; width: 346px; border: 1px solid var(--blase-linie); border-top-color: var(--blase-linie-oben); border-bottom-color: var(--blase-linie-unten); }
-.cp-head { display: flex; align-items: center; gap: var(--karte-gap); min-width: 0; padding: 13px 15px 4px; }
+.cp-head { display: flex; align-items: center; gap: var(--karte-gap); min-width: 0; padding: 15px 15px 4px 17px; }
 .cp-head .chat-texts > :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-player.audio .cp-bar { padding: 0 10px 4px; }
 .cp-big { position: absolute; left: 50%; top: 50%; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: rgb(0 0 0 / .55); color: #fff; backdrop-filter: blur(10px); transform: translate(-50%, -50%); transition: opacity 180ms var(--orbit-ease-out), transform 180ms var(--orbit-ease-out); }
@@ -260,6 +260,7 @@
 .chat-doc-page { display: grid; place-items: center; gap: 3px; color: var(--text-primaer); }
 .chat-doc-page svg { width: 20px; height: 20px; }
 .chat-doc-page i { padding: 1px 4px; border-radius: 4px; background: var(--flaeche-flaeche); color: var(--text-sekundaer); font: 600 8px/1.2 var(--font, inherit); font-style: normal; letter-spacing: .04em; }
+.chat-doc-preview pre:empty, .chat-doc-preview pre:not(:empty) + .fp-thumb { display: none; } /* nothing to show of it: its kind */
 .chat-doc-preview pre { margin: 0; width: 100%; height: 100%; padding: 4px; overflow: hidden; color: var(--text-sekundaer); font: 5px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; text-align: left; }
 
 /* Reactions (02.06) */
@@ -340,7 +341,7 @@
 .chat-card.row.chat-doc { width: auto; min-width: min(346px, 100%); } /* a file is as wide as its name */
 /* The line holds the group's corners (above), its card takes them over. */
 .chat-doc-line { position: relative; display: flex; border-radius: var(--radius-blase); width: fit-content; min-width: min(346px, 100%); max-width: 100%; }
-.chat-doc-line > .chat-card.row.chat-doc { flex: 1; min-width: 0; border-radius: inherit; }
+.chat-doc-line > .chat-card.row.chat-doc { flex: 1; min-width: 0; max-width: none; border-radius: inherit; } /* fills its line, so the download button stays inside */
 .chat-doc-line > .chat-card.row.chat-doc:not(:last-child) { padding-right: 56px; }
 .chat-doc-save { position: absolute; right: 12px; top: 50%; translate: 0 -50%; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; color: var(--text-sekundaer); }
 .chat-doc-save:hover { background: var(--zustand-hover); color: var(--text-primaer); }
@@ -367,7 +368,7 @@
 .chat-approval .chat-details > .fg-why { margin-bottom: 6px; overflow-wrap: anywhere; }
 .chat-approval .fg-why > b { font-weight: 600; }
 .chat-approval.done { gap: 6px; }
-.chat-approval.done .approval-card__footer { position: absolute; top: 16px; right: 18px; padding: 0; min-height: 32px; }
+.chat-approval.done .approval-card__footer { position: absolute; top: 16px; right: 12px; /* and 4 of the result: the card's 16 */ padding: 0; min-height: 32px; }
 .chat-approval.done .approval-card__header { padding-right: 104px; }
 .chat-approval.done { padding-bottom: 14px; }
 .chat-approval.done .approval-card__title { font: var(--t-text); }

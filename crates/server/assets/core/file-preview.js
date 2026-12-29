@@ -350,7 +350,10 @@ export async function fillPreview(box, file, { thumbnail } = {}) {
   if (kind === 'pdf') {
     // Not in the Mac app: a new tab there is the browser, which is not signed in; "Öffnen mit" stands above.
     box.innerHTML = `<iframe class="fp-frame" src="${url}" title="${name}"></iframe>${thumbnail ? '' : `<p class="chat-link fp-note">${t('Siehst du das PDF nicht?', 'Do you not see the PDF?')} <a href="${url}" target="_blank" rel="noopener">${t('In neuem Tab öffnen', 'Open in a new tab')}</a></p>`}`;
-    loadsIn(box, box.querySelector('iframe'), prefix(url, 1)); // no browser says "load" for a PDF in a frame: the first byte from the server ends the wait
+    const frame = box.querySelector('iframe'), first = prefix(url, 1);
+    loadsIn(box, frame, first); // no browser says "load" for a PDF in a frame: the first byte from the server ends the wait
+    // A file that is gone or not reachable: the frame would show the server's raw answer.
+    first.catch(() => { if (frame.isConnected) { box.innerHTML = cardHtml(file, t('Die Datei wurde nicht geladen.', 'The file was not loaded.')); box.className = 'chat-preview fp-none'; } });
     return;
   }
   if (kind === 'office') {

@@ -842,6 +842,7 @@ function renderBrowser() {
   $('#orbisThisMac').hidden = $('#orbisBrowserRow').hidden = !onThisMac() || can('liveScreen');
   const state = macBrowser();
   $('#orbisBrowserDot').className = `oo-dot ${state === 'ready' ? 'ok' : 'off'}`;
+  $('#orbisBrowserDot').hidden = state === 'loading'; // the ring says it
   const text = $('#orbisBrowserText');
   if (state === 'loading') { if (!text.querySelector('.loading-ring')) text.innerHTML = loadingText(t('Wird eingerichtet …', 'Being set up …')); } // redrawn often: the ring must not start over
   else text.textContent = { ready: t('Bereit, läuft unsichtbar', 'Ready, runs in the background'), chrome: t('Installiere Google Chrome', 'Install Google Chrome') }[state];
