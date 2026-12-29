@@ -355,6 +355,7 @@ impl Found {
         if ["curl", "curlie", "wget"].contains(&name.as_str())
             && bash::only_this_computer(&name, &rest)
             && !rest.iter().any(elsewhere)
+            && !bash::proxied(segment)
             && !segment.contains(['$', '`'])
         {
             return;

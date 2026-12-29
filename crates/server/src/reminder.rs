@@ -150,7 +150,7 @@ impl App {
             .get(&r.bot_id)
             .map(|s| (s.paused, s.limited_until.is_some_and(|until| until > now())))
             .unwrap_or_default();
-        !paused && (limited || self.signed_out(r)) && self.remind_instead(msg)
+        !paused && (limited || self.lost_sign_in(r)) && self.remind_instead(msg)
     }
 
     /// Whether the program this routine runs with has lost its sign-in.

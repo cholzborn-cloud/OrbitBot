@@ -2742,6 +2742,7 @@ fn classify_tokens(
                 .iter()
                 .any(|target| target.contains('@') && !local_host(target))
             || rerouted(head, rest)
+            || proxied(segment)
             || rest.iter().any(|token| token.starts_with('$'))
         {
             return vec![Hit::targeted(Delete, segment, &hosts, host_target)];
@@ -4563,6 +4564,7 @@ fn upload_hit(head: &str, rest: &[&str], segment: &str) -> Option<Hit> {
     (hosts.is_empty()
         || unread
         || rerouted(head, rest)
+        || proxied(segment)
         || !hosts.iter().all(|host| local_host(host)))
     .then(|| Hit::targeted(Message, segment, &hosts, host_target))
 }
@@ -4588,29 +4590,68 @@ pub(super) fn only_this_computer(head: &str, rest: &[&str]) -> bool {
     !targets.is_empty() && targets.iter().all(|target| local_host(target)) && !rerouted(head, rest)
 }
 
-/// Whether a `curl` goes to another computer than its address says: through a proxy, or with
-/// `--resolve` and `--connect-to`, which put another one behind the name.
-fn rerouted(head: &str, rest: &[&str]) -> bool {
-    head == "curl"
-        && rest.iter().enumerate().any(|(at, word)| {
-            let next = rest.get(at + 1).copied().unwrap_or_default();
-            let far = |to: &str| !to.is_empty() && to != "::1" && !local_host(to);
-            // `localhost:80:203.0.113.5`, `localhost:80:fremd.example:80`
-            let behind = next.splitn(3, ':').nth(2).unwrap_or_default();
-            match *word {
-                "--proxy" | "--preproxy" => far(next),
-                "--resolve" => behind.split(',').any(far),
-                "--connect-to" => !behind.starts_with(':') && far(behind),
-                word if word.starts_with("--") => false,
-                word => word.strip_prefix('-').is_some_and(|group| {
-                    // The first option of a group that takes a value.
-                    group
-                        .find(|ch| CURL_SHORT_VALUED.contains(ch))
-                        .and_then(|at| group[at..].strip_prefix('x'))
-                        .is_some_and(|value| far(if value.is_empty() { next } else { value }))
-                }),
+/// Whether a `curl`/`wget` goes to another computer than its address says: through a proxy, with
+/// `--resolve` and `--connect-to`, which put another one behind the name, or with a file of options
+/// (`-K`), which nobody has read here.
+pub(super) fn rerouted(head: &str, rest: &[&str]) -> bool {
+    let far = |to: &str| !to.is_empty() && to != "::1" && !local_host(to);
+    rest.iter().enumerate().any(|(at, word)| {
+        let next = rest.get(at + 1).copied().unwrap_or_default();
+        if head == "wget" {
+            // `-e http_proxy=fremd.example`, `-ehttp_proxy=…`, `--execute=…`, `--config=…`
+            return word.starts_with("--config") || proxied(word);
+        }
+        if head != "curl" {
+            return false;
+        }
+        if let Some(long) = word.strip_prefix("--") {
+            let (name, value) = long.split_once('=').unwrap_or((long, next));
+            // curl also takes the beginning of a name (`--prox`).
+            let is = |option: &str| name.len() > 2 && option.starts_with(name);
+            return if is("resolve") {
+                // `localhost:80:203.0.113.5`
+                let behind = value.splitn(3, ':').nth(2).unwrap_or_default();
+                behind.split(',').any(far)
+            } else if is("connect-to") {
+                // `localhost:80:fremd.example:80`
+                let behind = value.splitn(3, ':').nth(2).unwrap_or_default();
+                !behind.starts_with(':') && far(behind)
+            } else if is("proxy")
+                || is("preproxy")
+                || name == "proxy1.0"
+                || name.starts_with("socks")
+            {
+                far(value)
+            } else {
+                is("config")
+            };
+        }
+        word.strip_prefix('-').is_some_and(|group| {
+            // The first option of a group that takes a value.
+            let Some(at) = group.find(|ch| CURL_SHORT_VALUED.contains(ch)) else {
+                return false;
+            };
+            let value = &group[at + 1..];
+            match group.as_bytes()[at] {
+                b'x' => far(if value.is_empty() { next } else { value }),
+                b'K' => true,
+                _ => false,
             }
         })
+    })
+}
+
+/// Whether a text sets a proxy that is another computer: `https_proxy=fremd.example curl …`.
+pub(super) fn proxied(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.match_indices("_proxy=").any(|(at, sign)| {
+        let value = lower[at + sign.len()..].trim_start_matches(['"', '\'']);
+        let value = value
+            .split(|ch: char| ch.is_whitespace() || "\"';".contains(ch))
+            .next()
+            .unwrap_or_default();
+        !lower[..at].ends_with("no") && !value.is_empty() && !local_host(value)
+    })
 }
 
 /// Where a `curl`/`wget` really goes: the words that are no option and no value of one, and the
