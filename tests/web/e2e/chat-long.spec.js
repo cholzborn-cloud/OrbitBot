@@ -68,7 +68,7 @@ test('a picture that keeps failing does not have its row built anew with every m
   const file = { id: 'bild-weg', name: 'bild.png', mediaType: 'image/png', size: 900 };
   let asked = 0, gone = true;
   await page.route(/\/api\/attachments\/bild-weg/, route => {
-    asked++;
+    if (route.request().resourceType() === 'image') asked++; // not the page's own question whether the file is there
     return gone ? route.abort() : route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"/>' });
   });
   const { row, push } = await open(page, 40, message => (message.id === 38 ? { ...message, role: 'bot', attachments: [file] } : message));
@@ -90,7 +90,7 @@ test('a picture that failed comes back by itself, without a new message', async 
   const file = { id: 'bild-spaeter', name: 'bild.png', mediaType: 'image/png', size: 900 };
   let asked = 0, gone = true;
   await page.route(/\/api\/attachments\/bild-spaeter/, route => {
-    asked++;
+    if (route.request().resourceType() === 'image') asked++; // not the page's own question whether the file is there
     return gone ? route.abort() : route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"/>' });
   });
   const { row, push } = await open(page, 40, message => (message.id === 38 ? { ...message, role: 'bot', attachments: [file] } : message));
