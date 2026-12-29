@@ -1004,6 +1004,7 @@ impl crate::runner::App {
         let login_url = card["site"].as_str().map(String::from);
         self.db.set_card(message.id, card)?;
         self.push_message(&message);
+        self.changed("vault");
         if name.eq_ignore_ascii_case(crate::onepassword::TOKEN_SECRET) {
             self.onepassword_after_save(&message.bot_id);
         }

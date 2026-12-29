@@ -1154,6 +1154,7 @@ folder and the path in its prompt. For an SSH computer each turn transfers a sna
 | --- | --- | --- |
 | `settings` | `settings` | Settings changed |
 | `instructions` | `text` | The user's own instructions changed |
+| `changed` | `area` | A list of the settings changed and should be read again: `checkin` (`GET /api/checkin`), `rules` (`GET /api/approval-rules`), `vault` (`GET /api/secrets`), `skills` (`GET /api/skills`) or `mcp` (`GET /api/mcp`). The event never carries names or values |
 | `messagesCleared` | `chatType,chatId` | A direct or group chat was cleared |
 | `cart` | `botId,cart` | The cart of a direct chat changed; `cart` is the answer of `GET /api/bots/{id}/cart` |
 | `reaction` | `chatType,chatId,messageId,reactions` | Reactions changed |

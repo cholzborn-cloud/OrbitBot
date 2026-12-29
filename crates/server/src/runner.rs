@@ -1198,6 +1198,12 @@ impl App {
         Ok(app)
     }
 
+    /// Tells every open window that a list of the settings changed, so the page showing it reads it
+    /// again. Only the area: vault names and values never travel in an event.
+    pub fn changed(&self, area: &str) {
+        self.send(json!({ "type": "changed", "area": area }));
+    }
+
     pub fn send(&self, v: Value) {
         let text = v.to_string();
         // Numbering, remembering and sending happen under one lock, so the ids a client sees
