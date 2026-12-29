@@ -212,3 +212,12 @@ test('on a narrow window two short names stand in the head in full', async ({ pa
   await pill.evaluate(node => { const [a, b] = node.querySelectorAll('.pair-who > :last-child'); a.textContent = 'Romy'; b.textContent = 'Research'; });
   expect(await pill.locator('.pair-who > :last-child').evaluateAll(all => all.map(node => node.scrollWidth <= node.clientWidth + 1))).toEqual([true, true]);
 });
+
+test('what scrolls up fades out under the head, like in a chat', async ({ page }) => {
+  await open(page);
+  await page.locator('.hl-line .hl-button').click();
+  await expect(page.locator('#pairView')).toBeVisible();
+  const layers = await page.evaluate(() => [getComputedStyle(document.querySelector('.main'), '::before').zIndex, getComputedStyle(document.querySelector('#pairView')).zIndex, getComputedStyle(document.querySelector('.pair-top')).zIndex]);
+  expect(layers[1]).toBe('auto'); // a layer of its own would cover the fade of the window
+  expect(Number(layers[2])).toBeGreaterThan(Number(layers[0]));
+});

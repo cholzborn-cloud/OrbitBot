@@ -1,7 +1,7 @@
 /* The pair page (pair.js): every message two Orbis wrote to each other, like a chat. It takes the place of the chat inside .main; the
    sidebar and the details panel stay. Colours, spacing and motion come from the tokens; the bubbles are the chat's own (.chat-bubble). */
 body.pair-open .main > :not(.pair-view) { display: none; }
-.pair-view { --pair-col: 760px; position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.pair-view { --pair-col: 760px; position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .pair-view[hidden] { display: none; }
 
 /* Top centre: a pill with both Orbis, like the identity pill of a chat. */
@@ -47,7 +47,7 @@ body.pair-open .main > :not(.pair-view) { display: none; }
 .pair-run[data-color="indigo"] { --mention: var(--orbi-indigo-akzent); --link-accent: var(--orbi-indigo-akzent); }
 .pair-run[data-color="fuchsia"] { --mention: var(--orbi-fuchsia-akzent); --link-accent: var(--orbi-fuchsia-akzent); }
 .pair-run[data-color="grau"] { --mention: var(--orbi-grau-akzent); --link-accent: var(--orbi-grau-akzent); }
-.pair-name { padding-inline: 4px; color: color-mix(in srgb, var(--mention) 78%, var(--text-primaer)); font: var(--t-klein); font-weight: 500; letter-spacing: var(--ls); }
+.pair-name { padding-inline: 4px; color: color-mix(in srgb, var(--mention) 70%, var(--text-primaer)); font: var(--t-klein); font-weight: 500; letter-spacing: var(--ls); }
 .pair-entry { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; max-width: 100%; }
 .pair-files { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
 .pair-pending { padding-inline: 4px; color: var(--text-tertiaer); font: var(--t-mini); letter-spacing: var(--ls); }
