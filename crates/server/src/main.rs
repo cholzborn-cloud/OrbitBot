@@ -2540,6 +2540,7 @@ async fn pause_bot(
     if paused && let Some(bot) = app.db.bot(&id) {
         let why = format!("{} wurde pausiert.", bot.name);
         app.end_delegations_to(&id, "cancelled", &why);
+        app.leave_group_routines(&id);
         app.check_groups_of(&id);
     }
     Ok(Json(json!({"ok":true,"paused":paused})))
@@ -4484,7 +4485,14 @@ async fn orbi_routine_check(
     }))
 }
 
-fn routine_group_working() -> ApiError {
+/// Why `cron::fire` started nothing.
+fn routine_not_started(app: &Arc<App>, r: &db::Routine) -> ApiError {
+    if app.routine_sits_out(r) {
+        return ApiError::conflict(
+            "group_paused",
+            "Orbis of the routine's group are paused. Resume them, then try again.",
+        );
+    }
     ApiError::conflict(
         "group_working",
         "The routine's group is working. Stop it or wait, then try again.",
@@ -4553,7 +4561,7 @@ fn start_by_hand(app: &Arc<App>, r: &db::Routine, trigger: &str) -> Res<i64> {
             "A run of this routine is already queued or running",
         ));
     }
-    cron::fire(app, r, trigger, None)?.ok_or_else(routine_group_working)
+    cron::fire(app, r, trigger, None)?.ok_or_else(|| routine_not_started(app, r))
 }
 
 /// `POST /hooks/routines/:id` with `Authorization: Bearer <webhookKey>` and an optional
@@ -4600,8 +4608,8 @@ async fn routine_webhook(
         let text = serde_json::to_string_pretty(&v).unwrap_or_default();
         Some(text.chars().take(20_000).collect::<String>())
     };
-    let message_id =
-        cron::fire(&app, &r, "webhook", data.as_deref())?.ok_or_else(routine_group_working)?;
+    let message_id = cron::fire(&app, &r, "webhook", data.as_deref())?
+        .ok_or_else(|| routine_not_started(&app, &r))?;
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({ "ok": true, "messageId": message_id })),

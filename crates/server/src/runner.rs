@@ -2567,12 +2567,15 @@ impl App {
     }
 
     /// The Orbi is paused or waits for its usage limit: its queue stops here.
-    fn rests(&self, bot_id: &str) -> bool {
+    fn rests(self: &Arc<Self>, bot_id: &str) -> bool {
         let mut states = self.state();
         let Some(state) = states.get_mut(bot_id).filter(|s| s.held()) else {
             return false;
         };
         state.draining = false;
+        drop(states);
+        // Also a turn that the pause just cut off, or that had left the queue already.
+        self.leave_group_routines(bot_id);
         true
     }
 

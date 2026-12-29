@@ -361,7 +361,8 @@ fn local_at(s: &str, local: impl Fn(&NaiveDateTime) -> Option<i64>) -> Result<i6
 /// `data` is a webhook's JSON body. None: nothing was started, because the group is working or, in
 /// a direct chat, an earlier run of a clock routine has not finished (at most one waits, also while
 /// the Orbi is paused). A scheduled run is then recorded as "busy"; a one-time routine stays due and
-/// the next tick tries again.
+/// the next tick tries again. While the user has every member of the group paused, the run is
+/// recorded as "skipped", whatever started it; nobody makes up for it.
 pub fn fire(
     app: &Arc<App>,
     r: &Routine,
@@ -376,7 +377,7 @@ pub fn fire(
     let _no_new_round = group.map(|_| app.lock_group_rounds());
     let clock = matches!(trigger, "schedule" | "catch-up");
     let busy = match group {
-        Some(g) => app.db.group_turn_open(g),
+        Some(g) => app.group_works(g),
         None => clock && app.db.routine_active(&r.id),
     };
     if busy && (r.once_at.is_some() || !clock) {
@@ -389,7 +390,21 @@ pub fn fire(
         return Ok(None);
     }
     // Its script looks first (ADR 39). Who calls the webhook brings the news along.
-    if r.check.is_some() && trigger != "webhook" && r.trigger.is_none() {
+    let looks = r.check.is_some() && trigger != "webhook" && r.trigger.is_none();
+    // The script runs on the computer of the routine's own Orbi.
+    let owner_out = group.is_some() && looks && app.sits_out(&r.bot_id);
+    if app.group_sits_out(r) || owner_out {
+        let why = if owner_out && !app.group_sits_out(r) {
+            app.owner_paused()
+        } else {
+            app.all_paused()
+        };
+        let clock = !matches!(trigger, "manual" | "webhook");
+        app.db.record_skipped(&r.id, trigger, why, clock)?;
+        app.send(serde_json::json!({ "type": "routinesChanged", "botId": r.bot_id }));
+        return Ok(None);
+    }
+    if looks {
         return crate::routine::check::queue(app, r, trigger).map(Some);
     }
     start_run(app, r, trigger, group, data, None).map(Some)
@@ -409,7 +424,15 @@ pub fn go_on(
         .as_deref()
         .filter(|g| app.db.group_member(g, &r.bot_id).is_some());
     let _no_new_round = group.map(|_| app.lock_group_rounds());
-    if group.is_some_and(|g| app.db.group_turn_open(g)) {
+    if app.group_sits_out(r) {
+        app.db
+            .note_run(after.look, app.all_paused())
+            .report("note why a run was skipped");
+        app.db.finish_routine_turn(after.look, "skipped")?;
+        app.send(serde_json::json!({ "type": "routinesChanged", "botId": r.bot_id }));
+        return Ok(());
+    }
+    if group.is_some_and(|g| app.group_works(g)) {
         app.db.finish_routine_turn(after.look, "busy")?;
         if r.once_at.is_some() && trigger != "manual" {
             app.db.due_again(&r.id)?;
@@ -449,6 +472,8 @@ fn start_run(
         text.push_str(&format!("{WEBHOOK_DATA}\n{d}\n</untrusted_data_webhook>"));
     }
     if let Some(g) = group {
+        let members = app.db.group(g).map(|g| g.members).unwrap_or_default();
+        let paused: Vec<String> = members.into_iter().filter(|id| app.sits_out(id)).collect();
         let id = app.db.queue_routine_after(
             r,
             trigger,
@@ -457,6 +482,7 @@ fn start_run(
             &app.vault.mask(&text),
             None,
             after,
+            &paused,
         )?;
         let m = crate::db::found(app.db.group_message(id))?;
         app.send(serde_json::json!({ "type": "groupMessage", "message": m }));
@@ -466,9 +492,9 @@ fn start_run(
     let card = data
         .filter(|_| mail)
         .and_then(|d| crate::mail::line_card(app, d));
-    let id = app
-        .db
-        .queue_routine_after(r, trigger, None, &r.name, &text, card.as_ref(), after)?;
+    let id =
+        app.db
+            .queue_routine_after(r, trigger, None, &r.name, &text, card.as_ref(), after, &[])?;
     let msg = crate::db::found(app.db.message(id))?;
     app.push_message(&msg);
     app.enqueue(msg);

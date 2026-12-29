@@ -25,7 +25,7 @@ the user to write in the group each time.
 - Webhook data stays in `<untrusted_data_webhook>`, and every prompt of the discussion says that a
   routine started it and that this is no approval.
 - **A working group refuses the run**; nothing is queued. "Working" means any turn of the group is
-  unfinished, a paused member's too, so two discussions never mix. Manual runs and webhooks get
+  unfinished, except those of members the user paused, so two discussions never mix. Manual runs and webhooks get
   `409 group_working`. A scheduled or catch-up run is recorded as `busy` and left out. A one-time
   routine stays due and starts when the group is free; after 90 seconds its catch-up rule applies.
 - `routine_runs` gets its status when the first round is done: `error` if a member failed, `stopped`
@@ -36,5 +36,9 @@ the user to write in the group each time.
 ## Consequences
 
 - One run costs at least one turn per member, like a plain group message.
-- While a member is paused with an unfinished group turn, the group's routines are left out. The
-  history of the routine says so.
+- Changed 2026-12-29 (before: one paused member with an unfinished turn blocked every routine of the group): members
+  the user paused take no part in a routine's run and make up for nothing. The first of the others leads. Paused in the
+  middle, a member leaves the run. When all are paused, the run is `skipped` and the history says why. What the user
+  asked a paused Orbi waits for it as before and holds up no routine. A check script looks on the computer of the
+  routine's Orbi: while that one is paused, the run is `skipped`, too. A takeover, a payment and a usage limit are no
+  pause of the user: that Orbi goes on by itself, so the run waits for it.

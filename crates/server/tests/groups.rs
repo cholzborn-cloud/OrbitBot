@@ -912,3 +912,209 @@ fn the_name_an_orbi_puts_in_front_of_its_own_text_is_left_out() {
     t.say("@Worker group-label");
     wait_row(&t.server, &t.g, "Ich bin dafür.");
 }
+
+/// A team with a routine of the member `owner` and the clock's test trigger.
+fn routine_team(owner: fn(&Team) -> &String) -> (Team, String) {
+    let t = team_on(Server::start_ready_with(
+        30,
+        &[("ORBITBOT_TEST_MODE", "1"), ("MAX_CONCURRENT_RUNS", "3")],
+    ));
+    let made = t.server.post(
+        &format!("/api/bots/{}/routines", owner(&t)),
+        json!({"name": "Runde", "cron": "0 0 1 1 *", "instruction": "group-pause", "groupId": t.g}),
+    );
+    assert_eq!(made.status, 201, "{made:?}");
+    let routine = id(&made.body);
+    t.settle();
+    (t, routine)
+}
+
+fn pause(t: &Team, bots: &[&String], paused: bool) {
+    for bot in bots {
+        let sent = t
+            .server
+            .post(&format!("/api/bots/{bot}/pause"), json!({"paused": paused}));
+        assert_eq!(sent.status, 200, "{sent:?}");
+    }
+}
+
+fn runs(t: &Team, routine: &str) -> Vec<Value> {
+    let runs = t.server.get(&format!("/api/routines/{routine}/runs"));
+    runs.body.as_array().unwrap().clone()
+}
+
+/// Starts the routine and returns its record once the run is over.
+fn run_routine(t: &Team, routine: &str, trigger: &str) -> Value {
+    let started = t.server.post(
+        &format!("/api/routines/{routine}/run?testTrigger={trigger}"),
+        json!({}),
+    );
+    assert_eq!(started.status, 200, "{started:?}");
+    run_over(t, routine)
+}
+
+fn run_over(t: &Team, routine: &str) -> Value {
+    wait_for("the run to end", Duration::from_secs(20), || {
+        let last = runs(t, routine).first().cloned()?;
+        (last["status"] != "queued").then_some(last)
+    })
+}
+
+/// How many group turns the member had so far.
+fn turns_of(t: &Team, bot: &str) -> usize {
+    let prompts = t.server.prompts(bot);
+    let turns = prompts.split("\n---\n");
+    turns.filter(|p| p.starts_with("[group]")).count()
+}
+
+#[test]
+fn a_paused_member_does_not_hold_up_the_routines_of_its_group() {
+    let (t, routine) = routine_team(|t| &t.p);
+    pause(&t, &[&t.w], true);
+    // What the user asks a paused Orbi waits for it, and holds up no routine either.
+    let before = turns_of(&t, &t.w);
+    t.say("@Worker wartende-frage");
+    for trigger in ["schedule", "schedule", "manual"] {
+        let others = [&t.p, &t.h].map(|bot| turns_of(&t, bot));
+        let run = run_routine(&t, &routine, trigger);
+        assert_eq!(run["status"], "done", "{trigger}: {run}");
+        assert!(turns_of(&t, &t.p) > others[0] && turns_of(&t, &t.h) > others[1]);
+    }
+    pause(&t, &[&t.w], false);
+    turn_with(&t.server, &t.w, "wartende-frage");
+    t.settle();
+    assert_eq!(turns_of(&t, &t.w), before + 1, "nothing is made up for");
+    // Back in time for the next one.
+    assert_eq!(run_routine(&t, &routine, "schedule")["status"], "done");
+    assert!(turns_of(&t, &t.w) > before + 1);
+}
+
+#[test]
+fn a_group_routine_runs_without_its_paused_main_member() {
+    let (t, routine) = routine_team(|t| &t.p);
+    let before = [&t.p, &t.w, &t.h].map(|bot| turns_of(&t, bot));
+    pause(&t, &[&t.p], true);
+    let run = run_routine(&t, &routine, "schedule");
+    assert_eq!(run["status"], "done", "{run}");
+    assert_eq!(turns_of(&t, &t.p), before[0]);
+    assert!(turns_of(&t, &t.w) > before[1] && turns_of(&t, &t.h) > before[2]);
+}
+
+#[test]
+fn a_member_paused_in_the_middle_leaves_the_run() {
+    let (t, routine) = routine_team(|t| &t.p);
+    t.server.write_control(&format!("pause-hang.{}", t.w), "");
+    let names = "@Worker schau mal";
+    let started = t
+        .server
+        .post(&format!("/api/routines/{routine}/run"), json!({}));
+    assert_eq!(started.status, 200, "{started:?}");
+    working_on(&t, &t.w, "group-pause");
+    pause(&t, &[&t.w], true);
+    let run = run_over(&t, &routine);
+    assert_eq!(run["status"], "done", "{run}");
+    let before = turns_of(&t, &t.w);
+    // Another one names it while it is paused: nobody waits for that, either.
+    t.server
+        .write_control(&format!("pause-names.{}", t.h), names);
+    assert_eq!(run_routine(&t, &routine, "schedule")["status"], "done");
+    wait_row(&t.server, &t.g, names);
+    pause(&t, &[&t.w], false);
+    t.settle();
+    assert_eq!(turns_of(&t, &t.w), before, "it goes on with nothing old");
+}
+
+#[test]
+fn a_group_routine_is_skipped_while_all_are_paused() {
+    let (t, routine) = routine_team(|t| &t.p);
+    let all = [&t.p, &t.w, &t.h];
+    let before = all.map(|bot| turns_of(&t, bot));
+    pause(&t, &all, true);
+    for trigger in ["schedule", "manual"] {
+        let refused = t.server.post(
+            &format!("/api/routines/{routine}/run?testTrigger={trigger}"),
+            json!({}),
+        );
+        assert_eq!(refused.status, 409, "{refused:?}");
+        assert_eq!(refused.body["code"], "group_paused", "{refused:?}");
+        let last = runs(&t, &routine)[0].clone();
+        assert_eq!(last["status"], "skipped", "{last}");
+        assert_eq!(last["trigger"], trigger);
+        assert!(
+            last["note"]
+                .as_str()
+                .is_some_and(|n| n.contains("pausiert")),
+            "{last}"
+        );
+    }
+    pause(&t, &all, false);
+    t.settle();
+    assert_eq!(all.map(|bot| turns_of(&t, bot)), before);
+    assert_eq!(run_routine(&t, &routine, "schedule")["status"], "done");
+}
+
+#[test]
+fn a_run_whose_members_are_all_paused_in_the_middle_is_skipped() {
+    let (t, routine) = routine_team(|t| &t.w);
+    let all = [&t.p, &t.w, &t.h];
+    for bot in all {
+        t.server.write_control(&format!("pause-hang.{bot}"), "");
+    }
+    let started = t
+        .server
+        .post(&format!("/api/routines/{routine}/run"), json!({}));
+    assert_eq!(started.status, 200, "{started:?}");
+    for bot in all {
+        working_on(&t, bot, "group-pause");
+    }
+    pause(&t, &all, true);
+    assert_eq!(run_over(&t, &routine)["status"], "skipped");
+}
+
+#[test]
+fn a_check_script_of_a_paused_orbi_is_skipped_and_not_made_up_for() {
+    let (t, routine) = routine_team(|t| &t.w);
+    let set = t.server.patch(
+        &format!("/api/routines/{routine}"),
+        json!({"check": "echo neu"}),
+    );
+    assert_eq!(set.status, 200, "{set:?}");
+    pause(&t, &[&t.w], true);
+    let before = [&t.p, &t.w, &t.h].map(|bot| turns_of(&t, bot));
+    let refused = t.server.post(
+        &format!("/api/routines/{routine}/run?testTrigger=schedule"),
+        json!({}),
+    );
+    assert_eq!(refused.body["code"], "group_paused", "{refused:?}");
+    let last = runs(&t, &routine)[0].clone();
+    assert_eq!(last["status"], "skipped", "{last}");
+    assert_eq!(last["note"], "Der Orbi der Routine war pausiert.");
+    pause(&t, &[&t.w], false);
+    t.settle();
+    assert_eq!([&t.p, &t.w, &t.h].map(|bot| turns_of(&t, bot)), before);
+}
+
+/// The user only helps out at the screen: the Orbi goes on with its part afterwards.
+#[test]
+fn a_takeover_of_the_screen_is_no_pause_of_a_group_routine() {
+    let (t, routine) = routine_team(|t| &t.p);
+    t.server.write_control(&format!("pause-hang.{}", t.w), "");
+    let started = t
+        .server
+        .post(&format!("/api/routines/{routine}/run"), json!({}));
+    assert_eq!(started.status, 200, "{started:?}");
+    working_on(&t, &t.w, "group-pause");
+    let before = turns_of(&t, &t.w);
+    let take = |on: bool| {
+        let sent = t
+            .server
+            .post(&format!("/api/bots/{}/takeover", t.w), json!({"on": on}));
+        assert_eq!(sent.status, 200, "{sent:?}");
+    };
+    take(true);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(runs(&t, &routine)[0]["status"], "queued");
+    take(false);
+    assert_eq!(run_over(&t, &routine)["status"], "done");
+    assert!(turns_of(&t, &t.w) > before);
+}

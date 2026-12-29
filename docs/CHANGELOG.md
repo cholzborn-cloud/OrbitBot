@@ -55,6 +55,8 @@
 
 - Shopping: a card shows the price of its page and a range as "from"; what is sold out cannot be bought; a wished color or
   size is chosen; one order never mixes shops; a new price replaces the open pay card; a paid order blocks no other
+- A paused Orbi no longer blocks the routines of its group: they run without it and it makes up for nothing. When all are
+  paused, the run stands in the history as *Skipped* with the reason
 - After *Stop* in a group, a member that was waiting for another Orbi no longer adds an answer
 - An Orbi taken out of a group while it works no longer writes into it
 - An Orbi that shows a draft or another card of its own chat during group work still answers in the group
