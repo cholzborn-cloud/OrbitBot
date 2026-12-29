@@ -114,7 +114,7 @@ const CALCULATE_VERBS: &[&str] = &[
 const ORGANISE_VERBS: &[&str] = &[
     "move", "mark", "flag", "label", "archive", "copy", "download", "update", "draft",
 ];
-const SENDING_VERBS: &[&str] = &[
+pub(crate) const SENDING_VERBS: &[&str] = &[
     "send", "reply", "forward", "respond", "invite", "notify", "dm",
 ];
 /// Argument names that hold an address, written like `normal_key` writes them, best one first.
@@ -206,7 +206,7 @@ pub fn argument_key<'a>(
 }
 
 /// The words of a tool name: `sendPayment` and `SEND_PAYMENT` are the same.
-fn name_words(name: &str) -> Vec<String> {
+pub(crate) fn name_words(name: &str) -> Vec<String> {
     let mut separated = String::new();
     let mut previous = ' ';
     for ch in name.chars() {
@@ -359,6 +359,83 @@ fn joined_action(parts: &[&str], reason: RiskReason) -> bool {
     })
 }
 
+/// Whether a tool only takes something off a thing that stays, as `remove_label_from_issue` does. A
+/// name that says only `REMOVE_LABEL` may delete the label itself (Gmail) and stays a deletion.
+fn takes_off(parts: &[&str]) -> bool {
+    let Some(at) = parts.iter().position(|part| *part == "remove") else {
+        return false;
+    };
+    let deletes = parts.iter().enumerate().any(|(index, part)| {
+        index != at
+            && NAME_RULES
+                .iter()
+                .any(|(reason, patterns)| *reason == Delete && patterns.contains(part))
+    });
+    let from = parts[at + 1..].contains(&"from");
+    !deletes
+        && parts.get(at + 1).is_some_and(|thing| match *thing {
+            "reaction" | "reactions" | "assignee" | "assignees" => true,
+            "label" | "labels" | "tag" | "tags" | "star" | "flag" => from,
+            _ => false,
+        })
+}
+
+/// `UPDATE_TASK_ORDER`, `set_sort_order`: here the order is a sequence, nothing is bought.
+fn sorts(parts: &[&str]) -> bool {
+    parts.windows(2).any(|pair| {
+        pair[1] == "order"
+            && [
+                "sort", "display", "task", "tasks", "section", "column", "field", "block", "page",
+                "tab", "layer", "slide", "playlist",
+            ]
+            .contains(&pair[0])
+    }) && !parts.iter().any(|part| {
+        MONEY_NOUNS.contains(part)
+            || matches!(*part, "place" | "buy" | "pay" | "purchase" | "checkout")
+    })
+}
+
+/// What a tool that books does: a room or a flight costs money; an appointment or a table only
+/// tells somebody about it in the user's name.
+fn books(server: &str, words: &[String]) -> Option<RiskReason> {
+    let parts: Vec<&str> = words.iter().map(String::as_str).collect();
+    let server = name_words(server);
+    let has = |list: &[&str]| parts.iter().any(|part| list.contains(part));
+    let about =
+        |list: &[&str]| has(list) || server.iter().any(|word| list.contains(&word.as_str()));
+    let verb = parts.windows(2).any(|pair| {
+        pair[0] == "book" && !matches!(pair[1], "id" | "list" | "title" | "review")
+            || pair[0] == "reserve"
+    }) && !has(&["add", "create", "update", "delete", "remove", "upload"]);
+    let made = has(&["booking", "bookings", "reservation", "reservations"])
+        && has(&[
+            "create", "make", "confirm", "place", "submit", "add", "complete",
+        ]);
+    if !verb && !made {
+        return None;
+    }
+    let free = about(&[
+        "cal",
+        "calendly",
+        "calendar",
+        "appointment",
+        "meeting",
+        "slot",
+        "event",
+        "table",
+        "restaurant",
+    ]);
+    let costs = about(&[
+        "room", "hotel", "flight", "flights", "ticket", "tickets", "trip", "train", "car",
+    ]);
+    // A reservation alone says too little to be a purchase.
+    let reserves = has(&["reservation", "reservations", "reserve"]);
+    Some(match !costs && (free || reserves) {
+        true => Message,
+        false => Money,
+    })
+}
+
 /// Every reason the tool's name gives, the worst first, and whether an amount in its arguments
 /// can move money.
 fn name_reason(words: &[String]) -> (Vec<RiskReason>, bool) {
@@ -379,6 +456,12 @@ fn name_reason(words: &[String]) -> (Vec<RiskReason>, bool) {
             .then_some(*reason)
         })
         .collect();
+    if !read && takes_off(&parts) {
+        reasons.retain(|reason| *reason != Delete);
+    }
+    if sorts(&parts) {
+        reasons.retain(|reason| *reason != Money);
+    }
     reasons.sort_by_key(|reason| reason.rank());
     let only_calculates = parts
         .iter()
@@ -758,6 +841,24 @@ fn classify(tool: &str, server: &str, name: &str, input: &Value) -> Risk {
     if !read && app(&["linkedin"]) && has(&["share"]) {
         add(Publish);
     }
+    if !read && let Some(reason) = books(server, &words) {
+        add(reason);
+    }
+    // Clearing a whole calendar deletes every event in it.
+    if has(&["clear"]) && has(&["calendar"]) {
+        add(Delete);
+    }
+    // Letting somebody in on a file or a page: they get to see it, and usually a mail about it.
+    if !read
+        && has(&["share", "sharing", "permission", "permissions"])
+        && !has(&["remove", "delete", "revoke"])
+    {
+        let mut with = vec![];
+        collect_recipients(input, &mut with);
+        if with.iter().any(|one| one.contains('@')) {
+            add(Message);
+        }
+    }
     let database = names_database(server, &words);
     // What the search tool of a known service takes as `query` is what to look for, never run.
     let searches = read
@@ -806,11 +907,10 @@ fn classify(tool: &str, server: &str, name: &str, input: &Value) -> Risk {
             vec![ActionPart::new(Calendar, vec![])],
         );
     }
-    let Some(&top) = named.first() else {
-        return Risk::Free;
-    };
-    let mut reason = top;
-    if reason == Publish
+    // `post_message` writes into a chat: that is a message and no publication beside it.
+    let into_chat = !public
+        && named.contains(&Publish)
+        && !has(&["publish", "public"])
         && [
             "slack", "teams", "discord", "telegram", "whatsapp", "gmail", "outlook",
         ]
@@ -822,10 +922,17 @@ fn classify(tool: &str, server: &str, name: &str, input: &Value) -> Risk {
         })
         && ["message", "chat", "dm", "send", "reply"]
             .iter()
-            .any(|action| name.to_lowercase().contains(action))
-    {
-        reason = Message;
+            .any(|action| name.to_lowercase().contains(action));
+    if into_chat {
+        named.retain(|reason| *reason != Publish);
+        if !named.contains(&Message) {
+            named.push(Message);
+            named.sort_by_key(|reason| reason.rank());
+        }
     }
+    let Some(&reason) = named.first() else {
+        return Risk::Free;
+    };
     // A private deploy asks nobody by default, but stays a publication for the rules.
     let private = reason == Publish && !public && private_publish(&words);
     let invites = !invited.is_empty();

@@ -9458,7 +9458,9 @@ async fn check_tool(
             "message": format!("Noch nicht ausgeführt, denn gerade kam ein Nachtrag. {note}. Nimm ihn in deine Arbeit auf und führ denselben Aufruf danach noch einmal aus.")
         }));
     }
-    if approvals::shell_eats_text(&v["tool_input"]) {
+    // A patch comes as `command` too, but no shell reads it.
+    let patch = v["tool_name"] == "apply_patch";
+    if !patch && approvals::shell_eats_text(&v["tool_input"]) {
         return Json(
             json!({ "allow": false, "message": "Nicht ausgeführt: In doppelten Anführungszeichen führt die Shell Text in Backticks aus und verschluckt ihn, auch aus $50 wird 0 und aus **100 $** wird **100 *. Ruf denselben Befehl noch einmal auf und gib den Text so mit: \"$(cat <<'EOF'\n<Text>\nEOF\n)\"" }),
         );
@@ -9477,6 +9479,7 @@ async fn check_tool(
     }
     if app.pc.guards_own_app()
         && let Err(refused) = refuse_own_app(approvals::tool_reaches_orbitbot(
+            v["tool_name"].as_str().unwrap_or(""),
             &v["tool_input"],
             &mac::own_ports(&app.cfg.mac_socket_dir, app.cfg.port).await,
             app.mac_folders(&me, v["cwd"].as_str()).as_ref(),
@@ -9517,19 +9520,7 @@ async fn check_tool(
         false,
     );
     // A file written with a tool may be a script a later command starts.
-    if let Some(path) = v["tool_input"]["file_path"].as_str() {
-        if let Some(text) = v["tool_input"]["content"].as_str() {
-            app.note_written(&me, path, text, false);
-        }
-        // `Edit`, and `MultiEdit` with several.
-        let several = v["tool_input"]["edits"].as_array().into_iter().flatten();
-        for edit in several.chain([&v["tool_input"]]) {
-            if let Some(text) = edit["new_string"].as_str() {
-                app.note_written(&me, path, text, true);
-            }
-        }
-    }
-    for (path, text, adds) in approvals::patched_texts(tool_name, &v["tool_input"]) {
+    for (path, text, adds) in approvals::tool_texts(tool_name, &v["tool_input"]) {
         app.note_written(&me, &path, &text, adds);
     }
     // A page the web tool loads is the same as a `curl` without data: one rule for both.
@@ -9632,7 +9623,8 @@ async fn check_tool(
         return Json(json!({ "allow": true }));
     }
     let why = approvals::shell_why(&v["tool_input"]);
-    if needs_why(&risk) && why.is_none() {
+    // Only a shell command can say why; a patch and an app's tool get their card at once.
+    if needs_why(&risk) && why.is_none() && command.is_some() {
         // The mode decides first: a reason is only for the card that comes.
         if app.mode_allows_showing(&me, &risk, &content).await {
             return Json(json!({ "allow": true }));

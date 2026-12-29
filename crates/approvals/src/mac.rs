@@ -156,8 +156,12 @@ pub(super) fn script_delete(command: &str) -> Option<&'static str> {
         tail.strip_prefix('(')
             .unwrap_or(tail)
             .trim_start()
-            .starts_with(['\'', '"', '$'])
-    }) {
+            .starts_with(['\'', '"', '$', '@', '<'])
+            || tail.trim_start_matches(['(', ' ']).starts_with("glob")
+    }) || ["remove_tree", "rmtree"]
+        .iter()
+        .any(|name| call(command, name) && command.contains("File::Path"))
+    {
         return Some("Skript löscht endgültig");
     }
     None

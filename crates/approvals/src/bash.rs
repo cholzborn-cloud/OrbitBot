@@ -110,7 +110,7 @@ pub(super) enum Place {
 }
 
 impl Place {
-    fn may_delete(self, path: &str) -> bool {
+    pub(super) fn may_delete(self, path: &str) -> bool {
         self == Place::Own || self == Place::Shared && free_to_delete(path)
     }
 }
@@ -992,6 +992,12 @@ const DB_CLIENTS: &[&str] = &[
     "redis-cli",
 ];
 
+/// A SQLite database is a file: in the Orbi's own area it is the Orbi's own, like `rm app.db` there.
+/// Inside another command (`docker exec web sqlite3 …`) it may be somebody else's.
+fn own_database(client: &str, depth: usize, place: Place) -> bool {
+    client == "sqlite3" && depth == 0 && place == Place::Own
+}
+
 /// Whether the words of a database client delete something, each in its own language.
 fn db_deletes(client: &str, words: &[String]) -> bool {
     match client {
@@ -1417,6 +1423,7 @@ fn script_hits(command: &str, depth: usize, place: Place) -> Vec<Hit> {
             && let Some(client) = client
             && let client = client.rsplit('/').next().unwrap_or(client)
             && DB_CLIENTS.contains(&client)
+            && !(elsewhere.is_none() && own_database(client, depth, place))
             && db_text_deletes(client, text)
         {
             hits.push(Hit::new(Delete, segment.trim()));
@@ -1491,6 +1498,7 @@ fn script_hits(command: &str, depth: usize, place: Place) -> Vec<Hit> {
         if let Some((head, rest)) = words.split_first()
             && let head = head.rsplit('/').next().unwrap_or(head)
             && DB_CLIENTS.contains(&head)
+            && !own_database(head, depth, place)
             && db_deletes(head, rest)
         {
             hits.push(Hit::new(Delete, segment.trim()));
@@ -1502,7 +1510,9 @@ fn script_hits(command: &str, depth: usize, place: Place) -> Vec<Hit> {
             let tokens = tokenize(strip_keywords(segment));
             tokens.first().is_some_and(|head| {
                 let head = head.rsplit('/').next().unwrap_or(head);
-                DB_CLIENTS.contains(&head) && bodies.iter().any(|body| db_text_deletes(head, body))
+                DB_CLIENTS.contains(&head)
+                    && !own_database(head, depth, place)
+                    && bodies.iter().any(|body| db_text_deletes(head, body))
             })
         })
     {
@@ -1546,10 +1556,89 @@ fn code_upload(code: &str, segment: &str) -> Option<Hit> {
     (!hosts.is_empty()).then(|| Hit::targeted(Message, segment, &hosts, host_target))
 }
 
+/// Services that move money, by the start of their address, and the parts of a path that do it.
+/// A payment link or a price moves nothing.
+const PAYING_APIS: &[&str] = &[
+    "api.stripe.com/",
+    "api-m.paypal.com/",
+    "api.paypal.com/",
+    "api.wise.com/",
+    "api.transferwise.com/",
+    "api.mollie.com/",
+];
+const PAYING_PATHS: &[&str] = &[
+    "/charges",
+    "/payment_intents",
+    "/payouts",
+    "/transfers",
+    "/topups",
+    "/refund",
+    "/capture",
+    "/payments",
+];
+
+/// Whether `text` has the address of a service that moves money, not of its test account.
+fn names_paying_api(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    !["sk_test_", "rk_test_", "test_key", "test_secret"]
+        .iter()
+        .any(|test| lower.contains(test))
+        && PAYING_APIS.iter().any(|api| {
+            lower.match_indices(api).any(|(at, _)| {
+                let path = lower[at..]
+                    .split(|ch: char| ch.is_whitespace() || "'\"`?".contains(ch))
+                    .next()
+                    .unwrap_or_default();
+                PAYING_PATHS.iter().any(|part| path.contains(part))
+            })
+        })
+}
+
+/// A `curl`/`wget` that writes to a service that moves money. Reading there (`-G` too) is free.
+fn pays_by_http(head: &str, rest: &[&str]) -> bool {
+    let method = rest.iter().enumerate().find_map(|(at, token)| {
+        let next = || rest.get(at + 1).copied().unwrap_or_default();
+        match *token {
+            "-X" | "--request" | "--method" => Some(next()),
+            token => ["-X", "--request=", "--method="]
+                .iter()
+                .find_map(|flag| token.strip_prefix(flag)),
+        }
+    });
+    let writes = match method {
+        Some(method) => !["GET", "HEAD"].contains(&method.to_ascii_uppercase().as_str()),
+        None => {
+            !rest.contains(&"-G")
+                && !rest.contains(&"--get")
+                && rest.iter().any(|token| upload_flag(head, token))
+        }
+    };
+    matches!(head, "curl" | "wget") && writes && names_paying_api(&rest.join(" "))
+}
+
+/// Code that moves money or sends a mail itself: `requests.post("https://api.stripe.com/v1/refunds")`,
+/// `smtplib`, `nodemailer`.
+fn code_acts(code: &str, segment: &str) -> Option<Hit> {
+    let calls = |names: &[&str]| names.iter().any(|name| code.contains(name));
+    if calls(&["post(", "POST", ".Post"]) && names_paying_api(code) {
+        return Some(Hit::new(Money, segment));
+    }
+    let mails = [
+        ("smtplib", ".sendmail(", ".send_message("),
+        ("nodemailer", ".sendMail(", ".sendMail("),
+        ("Net::SMTP", ".send_message", ".sendmail"),
+    ];
+    mails
+        .iter()
+        .any(|(library, one, other)| code.contains(library) && calls(&[one, other]))
+        .then(|| Hit::new(Message, segment))
+}
+
 /// Code given to an interpreter: what it deletes or runs is read from the code itself.
 fn code_hits(code: &str, depth: usize, place: Place, segment: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
     hits.extend(code_upload(code, segment.trim()));
+    hits.extend(code_acts(code, segment.trim()));
     if place != Place::Own {
         let code_only: String = code
             .lines()
@@ -1746,6 +1835,10 @@ pub(super) fn script_starts(
         };
         let name = head.rsplit('/').next().unwrap_or(head);
         // The options in front of the file that take the next word as their value.
+        if let Some(notebook) = started_notebook(name, rest) {
+            found.push((Some(Reader::Code), notebook, segment.clone()));
+            continue;
+        }
         let (reader, valued): (_, &[&str]) = match name {
             "source" | "." => (Reader::Shell, &[]),
             name if SHELLS.contains(&name) => (Reader::Shell, &["-o", "+o", "-O", "--rcfile"]),
@@ -1787,6 +1880,26 @@ pub(super) fn script_starts(
             break;
         }
     }
+}
+
+/// The notebook a command runs: `jupyter nbconvert --execute a.ipynb`, `jupyter execute a.ipynb`,
+/// `papermill a.ipynb b.ipynb`. Only converting one runs nothing.
+fn started_notebook(name: &str, rest: &[String]) -> Option<String> {
+    let has = |word: &str| rest.iter().any(|token| token == word);
+    let module = interpreter(name) && rest.first().is_some_and(|word| word == "-m");
+    let name = match rest.get(1) {
+        Some(module_name) if module => module_name.as_str(),
+        _ => name,
+    };
+    let runs = match name {
+        "papermill" | "jupyter-execute" | "jupyter-run" => true,
+        "jupyter-nbconvert" => has("--execute"),
+        "jupyter" => has("execute") || has("run") || has("nbconvert") && has("--execute"),
+        _ => false,
+    };
+    rest.iter()
+        .find(|word| runs && !word.starts_with('-') && word.ends_with(".ipynb"))
+        .cloned()
 }
 
 /// Whether two words name the same file, as far as the text tells: `x.sh` and `./x.sh`, and
@@ -2591,6 +2704,9 @@ fn classify_tokens(
         let mut hit = Hit::new(reason, segment);
         hit.private = private;
         return vec![hit];
+    }
+    if pays_by_http(head, rest) {
+        return vec![Hit::new(Money, segment)];
     }
     if matches!(head, "curl" | "wget") && deletes_by_http(rest) {
         let hosts: Vec<_> = rest
