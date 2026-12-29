@@ -172,3 +172,94 @@ fn the_word_for_silence_never_stands_next_to_an_answer() {
     settle(&server, &a);
     assert_eq!(texts(&below(&server, &a, job)), ["Ist erledigt."]);
 }
+
+/// "I'll look into it" and then nothing: every order begins with such a sentence.
+#[test]
+fn an_announcement_alone_is_no_answer() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    let asked = |job: &str| {
+        server.send_text(&a, job);
+        settle(&server, &a);
+        below(&server, &a, job)
+    };
+    let kein = "Noch kein Ergebnis im Chat";
+    let times = || server.control(&format!("{a}.ask")).matches(kein).count();
+
+    // It says that this was its whole answer.
+    let said = asked("eins job:say:Mach_ich.");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(times(), 1);
+
+    server.write_control("ask-result", "1");
+    let said = asked("zwei job:say:Ich_suche_dir_was.");
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[1]["text"], "Hier ist das Ergebnis.");
+
+    server.write_control("ask-silent", "1");
+    let said = asked("drei job:say:Ich_lese_die_Seite.");
+    assert_eq!((said.len(), notices(&said)), (2, 1), "{said:?}");
+}
+
+/// "Du bist dran", the user taps "Erledigt", and what the Orbi says to that is its answer. The card
+/// kept it out of the chat like a text next to a result card.
+#[test]
+fn after_a_decided_handoff_card_the_orbi_answers() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    for (job, answer) in [
+        ("job:handoff:reply:Weiter_geht_es.", "Weiter_geht_es."),
+        ("job:handoff:silent", "Alles klar."),
+    ] {
+        server.send_text(&a, job);
+        let card = wait_for("the card", Duration::from_secs(15), || {
+            below(&server, &a, job)
+                .into_iter()
+                .find(|m| m["card"]["kind"] == "handoff")
+        });
+        let done = json!({"text": "Erledigt", "answer": {"messageId": card["id"], "option": 0}});
+        let sent = server.post(&format!("/api/bots/{a}/messages"), done);
+        assert!(sent.status < 300, "{sent:?}");
+        settle(&server, &a);
+        assert_eq!(texts(&below(&server, &a, job)), ["", answer], "{job}");
+    }
+}
+
+/// After a restart (or a message in between) the Orbi asks for the same again: one open card.
+#[test]
+fn the_same_handoff_card_stands_in_the_chat_once() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    let cards = |kind: &str| {
+        let messages = server.messages(&a);
+        let of_kind = |m: &&Value| m["card"]["kind"] == kind && m["card"]["picked"].is_null();
+        messages.iter().filter(of_kind).count()
+    };
+    let shown = |moved: usize| {
+        wait_for("the card", Duration::from_secs(15), || {
+            (cards("handoff") == 1 && cards("moved") == moved).then_some(())
+        });
+    };
+    server.send_text(&a, "job:handoff:reply:ja");
+    shown(0);
+    server.send_text(&a, "und bitte job:handoff:reply:ja");
+    shown(1);
+}
+
+/// "Bea looks into it." and then Bea ends without a word: the user must not wait for ever.
+#[test]
+fn a_handoff_that_ends_without_a_word_still_gets_the_user_an_answer() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    server.create_bot("Bea");
+    let job = "job:askquiet:Bea_schaut_nach.:Bea:sleep:2:noanswer";
+    server.send_text(&a, job);
+    wait_for(
+        "an answer below the handoff",
+        Duration::from_secs(20),
+        || {
+            let said = below(&server, &a, job);
+            (said.iter().any(|m| m["msgKind"] == "final") || notices(&said) > 0).then_some(())
+        },
+    );
+}

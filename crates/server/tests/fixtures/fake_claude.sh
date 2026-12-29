@@ -199,6 +199,7 @@ failed() {
 #   asksay:SAY:ORBI:JOB   ask with `--say SAY` (underscores are spaces), record like ask
 #   asksay2:SAY:SAY2:ORBI:JOB  the same ask twice with two sentences (the second is a retry)
 #   asknowait:ORBI:JOB    ask with `--no-wait`, record like ask
+#   askquiet:SAY:ORBI:JOB ask with `--no-wait --say SAY`, then end without a text
 #   fanfin:ORBI[:+ORBI2]:TEXT  ask ORBI with `--no-wait` (it answers after 3 s), ORBI2 the usual way, then `say --final TEXT`
 #                         twice, each recorded in $bot.says
 # Missions (tests/missions.rs). Titles and goals never contain "job:". Every botctl call is
@@ -232,6 +233,7 @@ failed() {
 #   saylongfin:JOB        botctl say --final with 650 characters and no heading, twice, recorded
 #   card:JOB              one question card through `botctl question` (a card, no bubble), then JOB
 #   oldsay:TEXT:JOB       a say as a botctl of an older sandbox image sends it (no feature header, no --final)
+#   handoff:JOB           botctl handoff ("Du bist dran") and wait for the user, then JOB
 #   approve:JOB           botctl approve with the user's words as "said" (recorded in $bot.approves)
 # Mac (tests/mac_wait.rs), each recorded as "exit|output" in $bot.macui / $bot.macrun:
 #   macui:JOB             botctl mac ui call list_apps, then JOB
@@ -248,6 +250,10 @@ run_job() {
     noanswer) text "(Keine Antwort.)" ;;
     say:*)
       botctl say "${1#say:}" > /dev/null
+      ;;
+    handoff:*)
+      botctl handoff "Bitte anmelden" > /dev/null 2>&1
+      run_job "${1#handoff:}"
       ;;
     saythen:*)
       rest=${1#saythen:}
@@ -340,6 +346,13 @@ run_job() {
       code=$?
       printf '%s|%s\n' "$code" "$(printf '%s' "$out" | tr '\n' ' ')" >> "$control/$bot.asks"
       text "asked-$code"
+      ;;
+    askquiet:*)
+      rest=${1#askquiet:}
+      say=$(printf '%s' "${rest%%:*}" | tr '_' ' ')
+      rest=${rest#*:}
+      botctl ask --no-wait --say "$say" "${rest%%:*}" "job:${rest#*:}" > /dev/null 2>&1
+      run_job silent
       ;;
     asknowait:*)
       rest=${1#asknowait:}
@@ -763,6 +776,13 @@ case "$heard_text" in
     printf '%s\n---\n' "$prompt" >> "$control/$bot.ask"
     [ ! -e "$control/ask.sh" ] || sh "$control/ask.sh" >> "$control/$bot.askrun" 2>&1
     [ -e "$control/ask-silent" ] || text "Alles klar."
+    ;;
+  # Only an announcement stands below the message: that was all, unless $control/ask-result.
+  *"Noch kein Ergebnis im Chat:"*)
+    printf '%s\n---\n' "$prompt" >> "$control/$bot.ask"
+    if [ -e "$control/ask-silent" ]; then :
+    elif [ -e "$control/ask-result" ]; then text "Hier ist das Ergebnis."
+    else text "STILL"; fi
     ;;
   # The user wrote and only got the word for silence.
   *"„STILL“ gilt hier nicht"*)
