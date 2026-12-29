@@ -180,8 +180,9 @@ fn a_stopped_order_never_comes_back_as_still_open() {
         assert!(!asked.contains(word), "{asked}");
     }
     let messages = server.messages(&a);
-    let said = messages.iter().filter(|m| m["role"] == "bot").count();
-    assert_eq!((said, asks(&server, &a)), (1, 1), "{messages:?}");
+    let first = "job:sleep:30:silent alter-auftrag";
+    assert_eq!(texts(&below(&server, &a, first)), ["Alles klar."]);
+    assert_eq!(asks(&server, &a), 1);
     let stopped = messages.iter().filter(|m| m["msgKind"] == "stopped");
     assert_eq!(stopped.count(), 1, "{messages:?}");
 }
