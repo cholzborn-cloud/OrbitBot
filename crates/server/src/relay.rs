@@ -225,6 +225,14 @@ impl App {
         full.extend(asked.detail.as_deref().map(|text| self.on_card(text)));
         let user = crate::prompt::capitalize(&self.user().nom());
         let last = self.db.last_approval_status(bot_id, &kind);
+        // One question about searching the chats per job: a no counts for other words too, and an
+        // open one is not joined by the next.
+        let search = (action == "find")
+            .then(|| self.db.last_chat_search_status(bot_id, &relay.scope))
+            .flatten();
+        if search.as_deref() == Some("denied") {
+            return Err(self.relayed_error(relay, &user, "abgelehnt"));
+        }
         match last.as_deref() {
             Some("denied") => {
                 return Err(self.relayed_error(relay, &user, "abgelehnt"));
@@ -261,6 +269,9 @@ impl App {
                 // In the modes "auto" and "all" no card and no stored grant is needed (ADR 33).
                 if self.mode_allows(bot_id, &risk).await {
                     return Ok(());
+                }
+                if search.as_deref() == Some("pending") {
+                    return Err(self.relayed_error(relay, &user, "wartet"));
                 }
                 let extra = json!({
                     "relay": true,
@@ -577,6 +588,58 @@ mod tests {
         let prompt = reviewer.prompts.lock().unwrap().join("");
         assert!(prompt.contains("Mias Chat ist voll mit Müll"), "{prompt}");
         assert!(app.db.pending_approvals(Some(&worker.id)).is_empty());
+    }
+
+    /// Live test N20: after a no the asked Orbi searched on with other words, five cards in a row.
+    #[tokio::test]
+    async fn one_job_asks_only_once_to_search_the_chats() {
+        let app = test_app();
+        let asker = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let worker = app.db.create_bot("Mia", None, "claude", None, None, false);
+        set_mode(&app, &worker.id, ApprovalMode::Ask);
+        let job = |key: &str| {
+            app.db
+                .create_delegation(&crate::db::NewDelegation {
+                    from_bot: &asker.id,
+                    to_bot: &worker.id,
+                    turn_id: 1,
+                    brief: "Was ist am wichtigsten?",
+                    idempotency_key: key,
+                    origin: None,
+                    parent_id: None,
+                    root_id: None,
+                    depth: 1,
+                    deadline: None,
+                    say: None,
+                    join: false,
+                })
+                .unwrap()
+                .0
+                .id
+        };
+        let cards = || app.db.pending_approvals(Some(&worker.id));
+        app.pretend_serving(&worker.id, job("a"));
+        for word in ["fehlgeschlagen", "Übergabe"] {
+            let refused = app.relay_gate(&worker.id, "find", word).await;
+            assert_eq!(refused.unwrap_err().code, "relayed_private");
+        }
+        assert_eq!(cards().len(), 1, "the open question covers the next search");
+        app.db.decide_approval(cards()[0].id, "denied").unwrap();
+        let refused = app.relay_gate(&worker.id, "find", "OrbitBot").await;
+        assert!(refused.unwrap_err().error.contains("abgelehnt"));
+        assert!(cards().is_empty(), "a no counts for the whole job");
+        // A single chat is another question.
+        let direct = app.relay_gate(&worker.id, "history", "direct").await;
+        assert!(direct.is_err());
+        assert_eq!(cards().len(), 1);
+        // Another job may ask again.
+        app.pretend_serving(&worker.id, job("b"));
+        assert!(
+            app.relay_gate(&worker.id, "find", "OrbitBot")
+                .await
+                .is_err()
+        );
+        assert_eq!(cards().len(), 2);
     }
 
     /// A draft whose delivery posts publicly must not go out on words that only ask to send a

@@ -53,6 +53,7 @@
 
 ### Fixed
 
+- An Orbi that works for another one asks once per job to search the chats: a no counts for other search words too
 - A result that came after a handoff no longer appears above the handoff line
 - The weather card names days, hours and the sky in English after an English question, and an answer that comes late keeps the
   language of its own question
