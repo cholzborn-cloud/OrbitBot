@@ -121,6 +121,47 @@ else
 fi
 rm -f "$fake/daemon-down"
 
+# --- uninstall-server.sh as a whole, on a copy whose folders all lie in the throwaway folder. Every program
+# that would reach the system is a stand-in; without one the copy refuses to run.
+gone() { # $1 the account of the service, $2 DATA_DIR, $3 the account the user names, $4 its folder
+    at=$work/gone-$4
+    mkdir -p "$at/bin" "$at/etc/systemd/system" "$at/etc/orbitbot" "$at/opt/orbitbot/data" "$at/srv/orbis" "$at/tmp"
+    printf 'User=%s\n' "$1" > "$at/etc/systemd/system/orbitbotd.service"
+    printf 'DATA_DIR=%s\n' "${2//@/$at}" > "$at/etc/orbitbot/orbitbot.env"
+    for tool in systemctl docker sshd userdel gpasswd xargs; do
+        printf '#!/bin/sh\nexit 0\n' > "$at/bin/$tool"
+    done
+    printf '#!/bin/sh\nexit 1\n' > "$at/bin/id"
+    chmod +x "$at/bin/"*
+    sed -E -e "s#(^|[[:space:]\"'=!])/(etc|opt|usr|run|var|tmp)(/|[[:space:]])#\\1$at/\\2\\3#g" -e 's/EUID != 0/0/' \
+        "$repo/share/deploy/uninstall-server.sh" > "$at/uninstall.sh"
+    if sed -e '/^ *#/d' -e "s#$at/##g" "$at/uninstall.sh" | grep -E '(^|[^[:alnum:]_.-])/(etc|opt|usr|run|var|tmp)(/|[[:space:]]|$)'; then
+        echo 'A folder of the system is left in the copy: it does not run.'
+        return 1
+    fi
+    PATH=$at/bin:/usr/bin:/bin bash "$at/uninstall.sh" "$3" --yes 2>&1
+}
+out=$(gone bob data orbitbot account) && fail "uninstall-server: another account must stop it: $out"
+at=$work/gone-account
+if [[ $out == *'"bob"'* && -e $at/opt/orbitbot/data && -e $at/etc/orbitbot/orbitbot.env ]]; then
+    pass 'uninstall-server: with the wrong account it names the right one and removes nothing'
+else
+    fail "uninstall-server: with the wrong account it must name the right one and remove nothing: $out"
+fi
+out=$(gone orbitbot '"@/srv/orbis"' orbitbot elsewhere) || fail "uninstall-server: it must end well: $out"
+at=$work/gone-elsewhere
+if [[ $out == *"$at/srv/orbis"* && -e $at/srv/orbis && ! -e $at/opt/orbitbot && ! -e $at/etc/orbitbot ]]; then
+    pass 'uninstall-server: data in a folder of the user stays and is named'
+else
+    fail "uninstall-server: data in a folder of the user must stay and be named: $out"
+fi
+out=$(gone orbitbot ./data orbitbot usual) || fail "uninstall-server: it must end well: $out"
+if [[ $out == *'OrbitBot was removed.' && $out != *DATA_DIR* ]]; then
+    pass 'uninstall-server: the usual data folder goes without a word'
+else
+    fail "uninstall-server: the usual data folder must go without a word: $out"
+fi
+
 # --- install-server.sh: the health check reads PORT the way systemd's EnvironmentFile does,
 # so PORT="7421" (quotes, spaces) is port 7421, not a port named '"7421"' that never answers.
 take() { sed -n "/^$1() {/,/^}/p" "$repo/share/deploy/install-server.sh"; }
