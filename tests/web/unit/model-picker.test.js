@@ -26,6 +26,13 @@ const stubFetch = answer => {
 afterEach(() => { vi.unstubAllGlobals(); forget(); });
 
 describe('modelLabel', () => {
+  it('shows what the server runs without a stored model, and a choice as soon as it is stored', async () => {
+    const { modelLabel } = await load();
+    const models = [{ id: 'claude-opus-5-6[1m]', label: 'Opus 5.6 1M' }, { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6' }];
+    expect(modelLabel({ harness: 'claude', model: null, engine: { model: 'claude-opus-5-6[1m]', effort: 'medium' } }, models)).toContain('Opus 5.6');
+    expect(modelLabel({ harness: 'claude', model: 'claude-sonnet-5-6', engine: null }, models)).toBe('Sonnet 5.6');
+  });
+
   it('shows the program when no model is set', async () => {
     const { modelLabel, PROGRAM } = await load();
     expect(modelLabel({ harness: 'claude' }, [])).toBe(PROGRAM.claude);

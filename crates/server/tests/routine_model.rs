@@ -81,7 +81,7 @@ fn a_routine_with_its_own_model_leaves_the_chat_as_it_is() {
         .map(|l| l.split(' ').next().unwrap())
         .collect();
     assert_eq!(starts, ["resume", "new", "resume", "resume"], "{models:?}");
-    assert!(models[1].ends_with("haiku") && models[2].ends_with("haiku"));
+    assert!(models[1].ends_with(" claude-haiku-5-5") && models[2].ends_with(" claude-haiku-5-5"));
     assert_eq!(models[0].split(' ').nth(1), models[3].split(' ').nth(1));
     assert_eq!(
         session[0], session[3],
@@ -184,7 +184,7 @@ fn a_model_that_is_gone_gives_way_to_the_one_of_the_orbi() {
     let id = make(
         &server,
         &bot,
-        "nomodel:haiku:reply:trotzdem",
+        "nomodel:claude-haiku-5-5:reply:trotzdem",
         json!({"harness": "claude", "model": "haiku"}),
     );
     for _ in 0..2 {
@@ -207,7 +207,7 @@ fn a_model_that_is_gone_gives_way_to_the_one_of_the_orbi() {
     assert_eq!(run(&server, &bot, &id)["note"], Value::Null);
     let gone = server.patch(
         &format!("/api/routines/{id}"),
-        json!({"instruction": "job:nomodel:haiku:reply:da"}),
+        json!({"instruction": "job:nomodel:claude-haiku-5-5:reply:da"}),
     );
     assert_eq!(gone.status, 200);
     run(&server, &bot, &id);

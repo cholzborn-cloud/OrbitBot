@@ -175,7 +175,7 @@ impl App {
 
     fn push_group(&self, group: &str) {
         if let Some(group) = self.db.group(group) {
-            self.send(json!({ "type": "group", "group": group }));
+            self.send(json!({ "type": "group", "group": self.group_view(&group) }));
         }
     }
 

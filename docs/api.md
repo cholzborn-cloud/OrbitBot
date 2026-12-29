@@ -231,6 +231,8 @@ nothing of this applies.
 
 Every Bot carries `approvalModeOwn` (read only): `true` when the user chose its mode by hand (`PATCH`), or a new Orbi got another mode than the default or was made by such an Orbi. A change of the default leaves it alone.
 
+Every Bot and Group carries `engine` (read only): `{model, effort}` that runs for every order when no model is stored (the newest of the program, effort `medium` or its first) or when the stored one is another name of a model. `null`: the stored `model` runs, or the model list of the program is not known (yet) and the program decides.
+
 Every Bot carries `approvalMode`: `ask` (every risky action makes a card, all nine reasons),
 `auto` (everyday work runs; deleting for good, publishing, money and logins that leave the computer make a card; a small
 reviewer model looks at messages, ways out of the sandbox and relayed work and refuses only what is clearly harmful and
@@ -759,7 +761,7 @@ same holds for a user's message in a group. While an Orbi is paused or held by a
 - **RoutineRun** `{id,routineId,messageId,trigger,status,at,note}`. Triggers include
   `schedule`, `once`, `catch-up`, `webhook`, `mail` and `manual`. `status` is `queued`, `done`, `quiet` (nothing new, no
   message), `error`, `stopped`, `skipped` (missed and not made up for, or every Orbi of its group was paused) or `busy`. `note` is one line for the user or `null`.
-- **Group**: `{id,name,members,harness,model,effort,createdAt,lastMessageAt,unread}`; `harness`, `model` and `effort` are what every member runs with in this group; `lastMessageAt` is `null` without messages; `unread` counts the messages from Orbis since the user last called `POST /api/groups/:id/read` (the user's own messages never count). A `group` event is sent when it changes.
+- **Group**: `{id,name,members,harness,model,effort,engine,createdAt,lastMessageAt,unread}`; `harness`, `model` and `effort` are what every member runs with in this group; `lastMessageAt` is `null` without messages; `unread` counts the messages from Orbis since the user last called `POST /api/groups/:id/read` (the user's own messages never count). A `group` event is sent when it changes.
   Also `instruction` (the group's standing instruction in every `[group]` prompt, or `null`; vault values masked; it never waives an approval), `lead` (the member that coordinates the running discussion, or `null`) and `waiting` (ids of members whose turn for this group is queued and has not started). A `group` event also follows when a group turn is queued or ends.
 - **GroupMessage** `{id,groupId,sender,routine,text,replyTo,reactions,attachments,kind,msgKind,requestId,delegationId,steps,at}`.
   Discussion messages have `kind:null`. A `null` sender identifies the user or the routine

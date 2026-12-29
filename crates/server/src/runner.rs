@@ -411,6 +411,7 @@ pub struct App {
     pub reviewer: std::sync::RwLock<Arc<dyn crate::approval_review::Reviewer>>,
     /// The reviewer's answers of the running turns.
     pub reviews: Mutex<crate::approval_review::Reviews>,
+    pub model_lists: crate::engine::Lists,
     /// `botctl mac operate`: who runs one, the handovers of the running turns, the chosen models.
     pub operators: Mutex<crate::operate::operator::Operators>,
     /// The 1Password reader behind a trait (step 7, D13): the real `op` program or a fake.
@@ -1149,6 +1150,7 @@ impl App {
             outbound: std::sync::RwLock::new(Arc::new(crate::outbound::Unavailable)),
             reviewer: std::sync::RwLock::new(Arc::new(crate::approval_review::ModelReviewer)),
             reviews: Mutex::default(),
+            model_lists: Default::default(),
             operators: Mutex::default(),
             onepassword: std::sync::RwLock::new(crate::onepassword::from_env()),
             draft_ops: Mutex::default(),
@@ -1586,7 +1588,8 @@ impl App {
             }
         });
         let mut v = json!({
-            "id": b.id, "name": b.name, "job": b.job, "harness": b.harness, "model": b.model, "effort": b.effort, "fast": b.fast, "approvalMode": b.approval_mode, "approvalModeOwn": b.approval_mode_own,
+            "id": b.id, "name": b.name, "job": b.job, "harness": b.harness, "model": b.model, "effort": b.effort,
+            "engine": self.engine_view(&b.harness, b.model.as_deref(), b.effort.as_deref()), "fast": b.fast, "approvalMode": b.approval_mode, "approvalModeOwn": b.approval_mode_own,
             "figure": b.figure, "color": b.color,
             "primary": b.primary, "version": b.version, "unread": b.unread, "preview": preview.unwrap_or_default(), "lastMessageAt": last_at, "working": false, "waiting": false, "paused": false, "takeover": false,
         });
@@ -3169,23 +3172,11 @@ impl App {
     /// Onboarding always runs on the program's small model, whatever the Orbi's own model is
     /// (maintainer, 2026-12-03). Only this turn: the stored choice stays. Without a list it keeps the Orbi's own.
     async fn use_small_model(&self, bot: &mut Bot) {
-        let Some(adapter) = adapters::get(&bot.harness) else {
-            return;
-        };
-        let home = self.status_home(&bot.harness);
-        let pc = self.pc.clone();
-        let list = tokio::task::spawn_blocking(move || adapter.models(&pc, home.as_deref()))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
-        match list {
-            Ok(models) => {
-                if let Some(small) = adapters::small_model(&models) {
-                    bot.model = Some(small.id.clone());
-                    bot.effort = small.efforts.iter().find(|e| *e == "medium").cloned();
-                    bot.fast = false;
-                }
-            }
-            Err(e) => warn!("runner", "No model list for the onboarding: {e}"),
+        let models = self.models_of(&bot.harness).await;
+        if let Some(small) = adapters::small_model(&models) {
+            bot.model = Some(small.id.clone());
+            bot.effort = small.efforts.iter().find(|e| *e == "medium").cloned();
+            bot.fast = false;
         }
     }
 
@@ -3276,7 +3267,7 @@ impl App {
             return end;
         }
         // A routine with a model of its own runs in its own session: the chat's stays as it is.
-        let chats = bot.clone();
+        let mut chats = bot.clone();
         let root = self.root_of(msg);
         let mut own_routine = (!peer && group.is_none())
             .then(|| self.routine_behind(&root))
@@ -3305,6 +3296,11 @@ impl App {
             let _ = tokio::task::spawn_blocking(move || app.sync_auth(&harness)).await;
         }
         // After the login copy: a program may need it to list its models.
+        // What the app shows is what runs, wherever the order comes from (`engine.rs`).
+        self.settle_engine(&mut bot).await;
+        if own_routine.is_some() {
+            self.settle_engine(&mut chats).await;
+        }
         if self.is_onboarding(msg) {
             self.use_small_model(&mut bot).await;
         }
@@ -4281,7 +4277,7 @@ impl App {
                     },
                     limit.is_some(),
                     own.harness == chats.harness,
-                    own.model != chats.model,
+                    bot.model != chats.model,
                 );
                 if let Some(why) = why {
                     if auth_failed {
