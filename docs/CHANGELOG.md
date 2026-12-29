@@ -43,6 +43,14 @@
 - After private data was read, loading pages and writing files no longer show a card in *Auto*. A command that sends data
   or a file is still checked
 - Switches in the settings flip at once, also while saving takes time
+- Settings in a second window follow changes to Proactive, exceptions, the vault, skills and own MCP servers
+- Editing an Orbi or a group no longer undoes what another window changed meanwhile, and an Orbi deleted there does not come
+  back
+- Two quick choices in the settings: the last one counts. A choice that could not be saved says so, also on another page
+- **Working at once** and typed shared instructions survive a reload or a change of language right after
+- Escape asks before it throws away what you typed into a window
+- On the Mac the vault no longer offers a payment card, which it cannot keep there, and Usage names only programs the Mac has
+- The search finds *Working at once*, *Reset settings*, the memory summary and the Mac apps
 - Every message gets an answer, or a note with **Try again**
 - When even a second try stays silent, the chat says so again
 - A pause or taking over the screen just before an Orbi starts now holds, and no message is lost while it prepares
