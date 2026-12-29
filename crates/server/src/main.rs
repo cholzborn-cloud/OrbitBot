@@ -1619,6 +1619,11 @@ static WEB_ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/core/secret-fields.js"),
     ),
     (
+        "/assets/core/closed-cards.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/core/closed-cards.js"),
+    ),
+    (
         "/assets/core/composer-text.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../assets/core/composer-text.js"),

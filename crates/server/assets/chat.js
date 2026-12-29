@@ -25,6 +25,7 @@ import { answerOf, drawRows, redrawRow, sameRequest } from './core/feed-rows.js'
 import { createUnreadPill, handoffLineOf, NEAR_BOTTOM } from './core/unread-pill.js';
 import { approvalLabel, cutNote, deletionTitle, fileNotes, readableDetail } from './core/approval-text.js';
 import { COUNTRIES, SECRET_FIELDS, readableSiteName, vaultFieldError } from './core/secret-fields.js';
+import { cardKey, loadClosedCards, saveClosedCards } from './core/closed-cards.js';
 import { forgetSend, joinDictation, pastedFiles, recipientsOf, DRAFTS_KEY, FILES_KEY, OUTBOX, loadDrafts, loadFiles, loadSends, saveDraft, saveFiles, saveSend, uploadFile, uploadName } from './core/composer-text.js';
 import { blockHtml, blockParts, hydrate as hydrateBlocks, wire as wireBlocks, SHOP_KINDS } from './core/blocks.js';
 import { askCart, cartOf, setCart } from './core/cart.js';
@@ -111,8 +112,7 @@ export function colorOf(bot) {
   }
   return best;
 }
-const dismissedKey = 'chat-geschlossen';
-const closedCards = new Set((() => { try { return JSON.parse(localStorage.getItem(dismissedKey) || '[]'); } catch { return []; } })());
+const closedCards = loadClosedCards();
 // Maintainer rule: no server codes, English error texts, IDs, paths or JSON in the UI.
 const humanKey = key => String(key).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().replace(/^\w/, c => c.toUpperCase());
 /** Approval details: tool names and JSON arguments become plain "Feld: Wert" lines. */
@@ -134,9 +134,9 @@ function readable(text) {
   return value;
 }
 const PLUGIN_NAMES = { gmail: 'Gmail', googlecalendar: t('Google Kalender', 'Google Calendar'), googledrive: 'Google Drive', slack: 'Slack', github: 'GitHub', notion: 'Notion', todoist: 'Todoist', outlook: 'Outlook', whatsapp: 'WhatsApp', linear: 'Linear', spotify: 'Spotify', figma: 'Figma', '1password': '1Password' };
-function closeCard(id) {
-  closedCards.add(String(id));
-  try { localStorage.setItem(dismissedKey, JSON.stringify([...closedCards].slice(-500))); } catch {}
+function closeCard(message) {
+  closedCards.add(cardKey(message));
+  saveClosedCards(closedCards);
 }
 
 // Chat text is the HeroUI Markdown (core/markdown.js: code blocks, path chips, tables, task lists, https-only links;
@@ -1413,8 +1413,8 @@ function cardHtml(message, chat) {
   if (card.kind === 'connect') {
     const plugin = pluginOf(card.plugin), title = esc(plugin.name);
     if (card.status === 'connected') return `<div class="chat-card status" data-message-id="${id}">${logoHtml(plugin)}${texts(t(`${title} verbunden`, `${title} connected`))}<span class="chat-result">${svg('check', 16)}</span></div>`;
-    if (closedCards.has(String(message.id))) return `<div class="chat-card status" data-message-id="${id}">${logoHtml(plugin)}${texts(title)}<span class="chat-result off">${t('Übersprungen', 'Skipped')}</span></div>`;
-    const opened = !card.manual && connectOpened.has(message.id) && card.status === 'pending';
+    if (closedCards.has(cardKey(message))) return `<div class="chat-card status" data-message-id="${id}">${logoHtml(plugin)}${texts(title)}<span class="chat-result off">${t('Übersprungen', 'Skipped')}</span></div>`;
+    const opened = !card.manual && connectOpened.has(cardKey(message)) && card.status === 'pending';
     return `<div class="chat-card hint narrow" data-message-id="${id}">${logoHtml(plugin)}${texts(t(`${title} verbinden`, `Connect ${title}`), card.manual ? t('Leg ein Service-Konto an und füg den Schlüssel unten ein.', 'Create a service account and paste its key below.') : '')}<div class="chat-actions"><button type="button" class="btn quiet" data-connect="later">${t('Gerade nicht', 'Not now')}</button>${card.status === 'failed' && !card.manual ? `<button type="button" class="btn${waits(message.id, 'renew').cls}" data-connect="renew"${waits(message.id, 'renew').attrs}>${t('Neuen Link holen', 'Get a new link')}</button>` : `<a class="btn" href="${safeUrl(card.url)}" target="_blank" rel="noopener noreferrer" data-connect="open">${card.manual ? t('Anleitung öffnen', 'Open guide') : opened ? t('Erneut öffnen', 'Open again') : t('Verbinden', 'Connect')}</a>`}</div>${card.status === 'failed' ? `<p class="error">${t('Anmeldung ist nicht gestartet. Versuch es noch einmal.', 'Sign-in did not start. Try again.')}</p>` : ''}</div>`;
   }
   if (card.kind === 'secureForm') {
@@ -1728,7 +1728,7 @@ function blocksFor(list, cur) {
     }
     if (type === 'bot' && message.role === 'bot' && message.error) {
       if (/^(?:Gestoppt|Okay, ich hab gestoppt)\b/.test(message.text || '')) continue; // old rows: the stop button already showed it
-      if (closedCards.has(String(message.id)) || message.card?.retried) continue; // signed in, and its order runs again
+      if (closedCards.has(cardKey(message)) || message.card?.retried) continue; // signed in, and its order runs again
       const signIn = loginNeeded(message), raw = String(message.text || '').trim(), plain = serverText(raw) !== raw ? serverText(raw) : germanError(raw, '');
       const close = `<button class="btn quiet" type="button" data-close-card>${t('Schließen', 'Close')}</button>`;
       push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${signIn && heldAccounts.has(signIn)
@@ -3278,15 +3278,16 @@ function chipPreview(event) {
 }
 
 function watchConnectCards() {
-  const pending = [...connectOpened.entries()].filter(([id, at]) => {
-    const message = [...messages.values()].map(map => map.get(id)).find(Boolean);
-    return message?.card?.kind === 'connect' && message.card.status === 'pending' && !closedCards.has(String(id)) && Date.now() - at < 10 * 60000;
+  const find = card => { for (const map of messages.values()) for (const message of map.values()) if (cardKey(message) === card) return message; return null; };
+  const pending = [...connectOpened.entries()].filter(([key, at]) => {
+    const message = find(key);
+    return message?.card?.kind === 'connect' && message.card.status === 'pending' && !closedCards.has(key) && Date.now() - at < 10 * 60000;
   });
   clearTimeout(connectTimer);
   if (!pending.length) return;
   connectTimer = setTimeout(async () => {
-    for (const [id] of document.hidden ? [] : pending) { // a hidden window waits; the next round checks again
-      const message = [...messages.values()].map(map => map.get(id)).find(Boolean), card = message?.card;
+    for (const [key] of document.hidden ? [] : pending) { // a hidden window waits; the next round checks again
+      const card = find(key)?.card;
       if (!card?.plugin) continue;
       await api(`plugins/${encodeURIComponent(card.plugin)}/status${card.accountId ? `?accountId=${encodeURIComponent(card.accountId)}` : ''}`, 'GET', undefined, true).catch(() => {});
     }
@@ -3360,16 +3361,16 @@ async function feedClick(event) {
   if (!message || !entry) return;
   if (event.target.closest('[data-limit-next]')) { await continueWithNext(message, entry); return; }
   if (entry.dataset.questionGroup) { questionGroupClick(event, entry, message); return; }
-  if (event.target.closest('[data-close-card]')) { closeCard(message.id); render(); return; }
+  if (event.target.closest('[data-close-card]')) { closeCard(message); render(); return; }
   const signIn = event.target.closest('[data-sign-in]')?.dataset.signIn;
   if (signIn) { speak(null); if (await openLogin(signIn)) await signedIn(message, signIn); return; }
   const recheck = event.target.closest('[data-sign-in-check]');
   if (recheck) { speak(null); setBusy(recheck); redrawRow(entry); await signedIn(message, recheck.dataset.signInCheck, true); return; }
   const connect = event.target.closest('[data-connect]');
   if (connect) {
-    if (connect.dataset.connect === 'later') { closeCard(message.id); render(); }
+    if (connect.dataset.connect === 'later') { closeCard(message); render(); }
     else if (connect.dataset.connect === 'renew') await renewConnectLink(message, entry);
-    else if (!message.card.manual) { connectOpened.set(message.id, Date.now()); setTimeout(() => { render(); watchConnectCards(); }, 0); }
+    else if (!message.card.manual) { connectOpened.set(cardKey(message), Date.now()); setTimeout(() => { render(); watchConnectCards(); }, 0); }
     return;
   }
   // The radios and ticks of a batch card carry data-option too (core/batch-card.js): they are that card's own.
@@ -3492,7 +3493,7 @@ async function renewConnectLink(message, entry) {
   busyCards.set(message.id, 'renew');
   try {
     const renewed = await act(api(`bots/${message.botId}/connect-link`, 'POST', { messageId: message.id }, true));
-    connectOpened.delete(message.id);
+    connectOpened.delete(cardKey(message));
     upsert(renewed, 'bot');
   } catch {} finally { busyCards.delete(message.id); render(); }
 }
@@ -3519,7 +3520,7 @@ async function signedIn(message, harness, again = false) {
       if (order?.role === 'user') toast(t('Angemeldet. Schick den Auftrag bitte noch einmal.', 'Signed in. Please send the task again.'), true);
     }
   }
-  closeCard(message.id); render();
+  closeCard(message); render();
 }
 async function retryFailed(message, entry) {
   if (current()?.type !== 'bot' || busyCards.has(message.id)) return;
