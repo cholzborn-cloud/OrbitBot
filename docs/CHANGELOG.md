@@ -42,6 +42,11 @@
 - The sign-in window shows that it is working while it gets ready and while it checks the code
 - After private data was read, loading pages and writing files no longer show a card in *Auto*. A command that sends data
   or a file is still checked
+- Codex: files changed with a patch are checked like files written any other way, and nothing can be typed into a running
+  shell past the check. Programs that need a terminal of their own no longer run there
+- Claude Code: a command that watches something in the background is checked like any other command
+- When the check of Claude Code or Codex itself cannot run, the action is stopped instead of done unchecked
+- What a helper of Claude Code reports to it no longer shows up as the answer of the Orbi
 - Switches in the settings flip at once, also while saving takes time
 - Every message gets an answer, or a note with **Try again**
 - When even a second try stays silent, the chat says so again

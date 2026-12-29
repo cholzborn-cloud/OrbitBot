@@ -271,6 +271,12 @@ const WARNS_ONLY: &[&str] = &["codex", "cursor-agent"];
 /// nothing it does is checked. `errors::Kind::Unchecked` says it to the user.
 pub const UNCHECKED: &str = "OrbitBot: the program used tools without asking first";
 
+/// `hook` for a program that goes on when its hook fails: Claude Code and Codex stop a tool only for exit
+/// code 2 and run it when `botctl` is missing or crashes (*measured* with 2.1.352 and 0.180.0).
+fn closed(hook: &str) -> String {
+    format!("{hook} || exit 2")
+}
+
 /// Starts a built harness command, maps its JSON lines through `adapter` and calls `emit`, until
 /// it exits or `abort` fires (then the whole process group is stopped).
 pub async fn stream(

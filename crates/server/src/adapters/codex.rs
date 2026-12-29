@@ -78,16 +78,21 @@ impl Adapter for Codex {
             "developer_instructions={}",
             Value::String(input.system.clone())
         ));
-        // shortcut: hook flags checked against `codex --help` 0.171 only, not in a live run;
-        // if Codex ignores them, the user is told so (`acted`, `WARNS_ONLY`).
-        let (hook, timeout) = &input.hook;
+        // *Measured* with the real 0.180.0 and an invented model: the hook is asked before every command
+        // and patch, also inside code mode, and its "no" holds. If a version ignores it, the user is
+        // told so (`acted`, `WARNS_ONLY`).
+        let (hook, timeout) = (super::closed(&input.hook.0), input.hook.1);
         a.extend([
             "-c".into(),
             format!(
                 "hooks.PreToolUse=[{{hooks=[{{type=\"command\",command={},timeout={timeout}}}]}}]",
-                Value::String(hook.clone())
+                Value::String(hook)
             ),
             "--dangerously-bypass-hook-trust".into(),
+            // Into a terminal Codex types with `write_stdin`, and no hook hears of that: the check saw
+            // only `/bin/sh`. Without a terminal nothing can be typed.
+            "-c".into(),
+            "features.unified_exec_tty=false".into(),
         ]);
         if let Some(m) = &input.model {
             a.extend(["-m".into(), m.clone()]);
@@ -281,7 +286,9 @@ mod tests {
             ["--".to_string(), "t9".into(), "@hi".into()]
         );
         assert!(a.iter().any(|x| x.starts_with("hooks.PreToolUse=")
-            && x.contains(r#"command="/bin/botctl check-tool""#)));
+            && x.contains(r#"command="/bin/botctl check-tool || exit 2""#)));
+        // Nothing may be typed into a running shell past the hook.
+        assert!(a.contains(&"features.unified_exec_tty=false".to_string()));
     }
 
     #[test]
