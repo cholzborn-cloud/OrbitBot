@@ -326,7 +326,7 @@ first, then restore both files as in [Deploy](deploy.md), step 6.
 ## Uninstall
 
 On the Mac, **OrbitBot → Remove OrbitBot … → Remove permanently** in the menu bar permanently deletes
-the private VM or the folder `.orbitbot-mac`, the Orbis and their data, app settings, server keys you pasted (keychain) and cached files. Back up anything
+the private VM or the folder `.orbitbot-mac`, the Orbis and their data, app settings, server keys you pasted (keychain), what the page kept and cached files. Back up anything
 you need first. Then drag the app from Applications to the Trash. Remote servers remain in place. The app's SSH key is copied to
 `~/.ssh/orbitbot_ed25519`; a file already there is never replaced, the key then gets the next
 free name (`orbitbot_ed25519_2`, …), which OrbitBot tells you.
@@ -342,7 +342,8 @@ sudo ./share/deploy/uninstall-server.sh orbitbot --yes
 ```
 
 This removes the service, data, Orbi sandboxes and the service account if the installer created
-it. Docker and Caddy stay; `sudo docker builder prune -a` frees up to 6 GB of build cache. On a server that the Mac app set up, the firewall, the automatic updates, the app's key in
+it. Data in a folder you chose yourself (`DATA_DIR`) stays, and the script names it. If you switched on HTTPS, take OrbitBot out of
+`/etc/caddy/Caddyfile` yourself. Docker and Caddy stay; `sudo docker builder prune -a` frees up to 6 GB of build cache. On a server that the Mac app set up, the firewall, the automatic updates, the app's key in
 `/root/.ssh/authorized_keys` and SSH sign-in by key only stay too. To allow the password again:
 
 ```sh
