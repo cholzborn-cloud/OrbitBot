@@ -16,6 +16,7 @@ type Sel = *mut c_void;
 #[link(name = "objc")]
 unsafe extern "C" {
     fn objc_getClass(name: *const c_char) -> Id;
+    fn object_getClass(object: Id) -> Id;
     fn sel_registerName(name: *const c_char) -> Sel;
     fn objc_msgSend();
     fn objc_allocateClassPair(superclass: Id, name: *const c_char, extra: usize) -> Id;
@@ -23,7 +24,7 @@ unsafe extern "C" {
     fn class_addMethod(
         class: Id,
         name: Sel,
-        method: unsafe extern "C" fn(Id, Sel, Id, Id, *const c_void),
+        method: unsafe extern "C" fn(),
         types: *const c_char,
     ) -> i8;
 }
@@ -552,7 +553,10 @@ pub fn watch_notification_clicks(
         class_addMethod(
             own,
             sel(c"userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:"),
-            notification_clicked,
+            std::mem::transmute::<
+                unsafe extern "C" fn(Id, Sel, Id, Id, *const c_void),
+                unsafe extern "C" fn(),
+            >(notification_clicked),
             c"v@:@@@?".as_ptr(),
         );
         objc_registerClassPair(own);
@@ -560,6 +564,58 @@ pub fn watch_notification_clicks(
     };
     // The center does not keep it: this one object lives as long as the app.
     send_with(center, c"setDelegate:", delegate);
+    Ok(())
+}
+
+type OnPdfSave = Box<dyn Fn(String) + Send + Sync>;
+static ON_PDF_SAVE: OnceLock<OnPdfSave> = OnceLock::new();
+const SAVE_PDF: &CStr = c"_webView:saveDataToFile:suggestedFilename:mimeType:originatingURL:";
+
+unsafe extern "C" fn pdf_saved(
+    _this: Id,
+    _selector: Sel,
+    _web_view: Id,
+    _data: Id,
+    _name: Id,
+    _kind: Id,
+    url: Id,
+) {
+    if let (Some(on_save), Some(url)) = (ON_PDF_SAVE.get(), text(send(url, c"absoluteString"))) {
+        on_save(url);
+    }
+}
+
+/// Teaches the class of a web view's UI delegate to save a PDF.
+fn add_pdf_save(delegate: Id) -> bool {
+    // SAFETY: the method's signature matches the type string (five objects, no result).
+    unsafe {
+        class_addMethod(
+            object_getClass(delegate),
+            sel(SAVE_PDF),
+            std::mem::transmute::<
+                unsafe extern "C" fn(Id, Sel, Id, Id, Id, Id, Id),
+                unsafe extern "C" fn(),
+            >(pdf_saved),
+            c"v@:@@@@@".as_ptr(),
+        ) != 0
+    }
+}
+
+/// Calls `on_save` with the address of a PDF whose arrow in WebKit's own bar was clicked. WebKit leaves
+/// the saving to the app and does nothing at all if the UI delegate has no method for it; wry has none.
+/// Main thread only, once.
+pub fn watch_pdf_saves(
+    web_view: Id,
+    on_save: impl Fn(String) + Send + Sync + 'static,
+) -> Result<(), String> {
+    let delegate = send(web_view, c"UIDelegate");
+    if delegate.is_null() || ON_PDF_SAVE.set(Box::new(on_save)).is_err() || !add_pdf_save(delegate)
+    {
+        return Err("The PDF bar cannot save".into());
+    }
+    // WebKit looks up what a delegate can do only when it is set. wry keeps the object itself.
+    send_with(web_view, c"setUIDelegate:", null_mut());
+    send_with(web_view, c"setUIDelegate:", delegate);
     Ok(())
 }
 
@@ -705,9 +761,42 @@ pub(crate) fn responds(receiver: Id, selector: &CStr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Personal, chat_of, class, notification_id, personal_answer, responds, try_lock,
-        wait_for_lock,
+        Id, ON_PDF_SAVE, Personal, Released, SAVE_PDF, Sel, add_pdf_save, chat_of, class,
+        notification_id, objc_allocateClassPair, objc_msgSend, objc_registerClassPair,
+        personal_answer, responds, sel, send, send_with, try_lock, wait_for_lock,
     };
+    use crate::native::cf_string;
+    use std::ptr::null_mut;
+
+    #[test]
+    fn the_arrow_in_the_pdf_bar_reaches_the_app() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(
+            ON_PDF_SAVE
+                .set(Box::new(move |url| tx.send(url).unwrap()))
+                .is_ok()
+        );
+        let address = "http://127.0.0.1:7630/api/attachments/a1";
+        // SAFETY: a class of its own stands in for wry's delegate; the call has the method's signature.
+        unsafe {
+            let parent = class(c"NSObject").unwrap();
+            let own = objc_allocateClassPair(parent, c"OrbitBotTestDelegate".as_ptr(), 0);
+            objc_registerClassPair(own);
+            let delegate = Released(send(send(own, c"alloc"), c"init"));
+            assert!(!responds(delegate.0, SAVE_PDF));
+            assert!(add_pdf_save(delegate.0));
+            assert!(responds(delegate.0, SAVE_PDF));
+            let text = cf_string(address).unwrap();
+            let url = send_with(class(c"NSURL").unwrap(), c"URLWithString:", text.0);
+            let call = std::mem::transmute::<
+                unsafe extern "C" fn(),
+                unsafe extern "C" fn(Id, Sel, Id, Id, Id, Id, Id),
+            >(objc_msgSend);
+            let none = null_mut();
+            call(delegate.0, sel(SAVE_PDF), none, none, none, none, url);
+        }
+        assert_eq!(rx.try_recv().unwrap(), address);
+    }
 
     #[test]
     fn a_notification_keeps_its_chat_in_its_identifier() {
