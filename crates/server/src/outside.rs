@@ -70,7 +70,11 @@ pub(crate) fn migrate(c: &Connection) -> rusqlite::Result<()> {
     }
     c.execute_batch(VIEW)?;
     c.execute_batch(
-        "CREATE INDEX IF NOT EXISTS messages_running ON messages(bot_id) WHERE status = 'running';",
+        "CREATE INDEX IF NOT EXISTS messages_running ON messages(bot_id) WHERE status = 'running';
+         -- For `messages_outside`: without it, every new message read a long chat back to the last run
+         -- that was not the user's own. The condition has to be the same words as there.
+         CREATE INDEX IF NOT EXISTS messages_turns ON messages(bot_id, id)
+           WHERE status IS NOT NULL AND role NOT IN ('user', 'bot', 'status');",
     )?;
     let link = linked("NEW");
     let now = now_of("NEW.bot_id");
@@ -206,5 +210,32 @@ impl Db {
         self.conn()
             .execute("UPDATE messages SET outside = 1 WHERE id = ?", [id])?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::runner::test_app;
+    use rusqlite::StatementStatus;
+
+    #[tokio::test]
+    async fn a_new_message_costs_the_same_in_a_long_chat() {
+        let app = test_app();
+        let milo = app.db.create_bot("Milo", None, "claude", None, None, false);
+        let c = app.db.conn();
+        let mut add = c
+            .prepare(
+                "INSERT INTO messages (id, bot_id, role, text, status, created_at)
+                 VALUES (?1, ?2, 'bot', 'Ein Satz.', 'done', 1)",
+            )
+            .unwrap();
+        let mut steps = |id: i64| {
+            add.reset_status(StatementStatus::VmStep);
+            add.execute(rusqlite::params![id, milo.id]).unwrap();
+            add.get_status(StatementStatus::VmStep)
+        };
+        let first = steps(1000);
+        let last = (1001..2000).map(&mut steps).last().unwrap();
+        assert!(last < first * 2, "{first} steps at first, {last} later");
     }
 }
