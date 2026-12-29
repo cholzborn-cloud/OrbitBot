@@ -210,9 +210,15 @@ async function computerAction(bot, kind, fromDialog = false) {
 async function addToGroup(bot, group) {
   if (group.members.includes(bot.id)) return;
   if (group.members.length >= 6) return toast(t('Eine Gruppe kann höchstens sechs Orbis haben.', 'A group can have six Orbis at most.'), true);
-  const before = group.members, members = [...before, bot.id];
+  const members = [...group.members, bot.id];
   putGroup({ id: group.id, members }); // shown at once, taken back when the server refuses
-  try { putGroup(await api(`groups/${group.id}`, 'PATCH', { members })); } catch (error) { putGroup({ id: group.id, members: before }); throw error; }
+  try { putGroup(await api(`groups/${group.id}`, 'PATCH', { members })); }
+  catch (error) {
+    // Only this Orbi goes again: another window may have changed or deleted the group meanwhile.
+    const now = groupById(group.id);
+    if (now) putGroup({ id: now.id, members: now.members.filter(id => id !== bot.id) });
+    throw error;
+  }
   closeMenus();
   toast(t(`${bot.name} ist jetzt in ${group.name}`, `${bot.name} is now in ${group.name}`));
 }
@@ -272,7 +278,7 @@ export function showContextMenu(type, id, position, extra = null) {
       else if (action === 'pause') {
         const paused = !bot.paused;
         putBot({ id, paused }); // shown at once, taken back when the server refuses
-        try { await api(`bots/${id}/pause`, 'POST', { paused }); } catch (error) { putBot({ id, paused: !paused }); throw error; }
+        try { await api(`bots/${id}/pause`, 'POST', { paused }); } catch (error) { if (botById(id)) putBot({ id, paused: !paused }); throw error; }
         toast(bot.paused ? t(`${bot.name} macht weiter`, `${bot.name} is resuming`) : t(`${bot.name} ist pausiert`, `${bot.name} is paused`));
       }
       else if (action === 'clear') await clearChat(type, id);
@@ -842,6 +848,7 @@ function renderBrowser() {
   $('#orbisThisMac').hidden = $('#orbisBrowserRow').hidden = !onThisMac() || can('liveScreen');
   const state = macBrowser();
   $('#orbisBrowserDot').className = `oo-dot ${state === 'ready' ? 'ok' : 'off'}`;
+  $('#orbisBrowserDot').hidden = state === 'loading'; // the ring says it already
   const text = $('#orbisBrowserText');
   if (state === 'loading') { if (!text.querySelector('.loading-ring')) text.innerHTML = loadingText(t('Wird eingerichtet …', 'Being set up …')); } // redrawn often: the ring must not start over
   else text.textContent = { ready: t('Bereit, läuft unsichtbar', 'Ready, runs in the background'), chrome: t('Installiere Google Chrome', 'Install Google Chrome') }[state];
