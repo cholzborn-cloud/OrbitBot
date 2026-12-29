@@ -393,7 +393,9 @@ function keepFocus() {
   };
 }
 
-async function loadPage(page, sequence = loadSequence) {
+/** `quiet`: read again behind an open page. It repaints only when something changed: a repaint could take a button away under a press. */
+async function loadPage(page, sequence = loadSequence, quiet = false) {
+  const shown = quiet && JSON.stringify(cache);
   const valid = () => sequence === loadSequence && currentPage === page;
   // A late response must not replace a newer page's data on its next repaint.
   const read = async (key, path) => {
@@ -402,7 +404,7 @@ async function loadPage(page, sequence = loadSequence) {
     if (valid() && cache[key] === before) cache[key] = key === 'instructions' ? value.text : value;
   };
   if (page === 'general') {
-    loadRuns(valid);
+    if (!quiet) loadRuns(valid);
     await Promise.all([read('checkin', 'checkin'), read('mac', 'mac').catch(() => {}), read('macMoves', 'mac-moves').catch(() => {}), loadNative(valid)]);
   } else if (page === 'profile') {
     // Name, job and picture need no server read: a failure only affects "Gemeinsame Anweisungen".
@@ -423,7 +425,7 @@ async function loadPage(page, sequence = loadSequence) {
     const before = cache.secrets, secrets = await readVault(); // the entries and the facts their rows show
     if (valid() && cache.secrets === before) cache.secrets = secrets;
   }
-  if (valid()) render();
+  if (valid() && !(quiet && JSON.stringify(cache) === shown)) render();
 }
 
 async function loadNative(valid) {
@@ -1975,10 +1977,10 @@ function followChange(page, all = false) {
     if (page !== currentPage || !root.classList.contains('open')) return;
     if (inUse() || runDraft !== null) { followChange(page, all); return; }
     try {
-      // This window's own change shows already: no repaint, it could take a button away under a press.
+      // This window's own change shows already.
       const [key, path] = all ? [] : CHANGED_LIST[page];
       if (key && JSON.stringify(await api(path, 'GET', undefined, true)) === JSON.stringify(cache[key])) return;
-      if (page === currentPage) await (page === 'vault' ? loadVault() : loadPage(page));
+      if (page === currentPage) await (page === 'vault' && !all ? loadVault() : loadPage(page, loadSequence, true));
     } catch {} // a failed reload keeps the page as it was
   }, 400);
 }
