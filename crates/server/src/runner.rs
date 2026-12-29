@@ -7299,6 +7299,8 @@ impl App {
         let mut turn = None;
         // The turn that was running or about to run.
         let mut stopped_turn = None;
+        // Pressed again while the work still ends: it has its line already.
+        let mut again = false;
         let (running, dropped, pending) = {
             let mut st = self.state();
             if let Some(s) = st.get_mut(bot_id) {
@@ -7335,6 +7337,7 @@ impl App {
                     self.stop_discussion(taken);
                     self.db.stop_turn(taken.id).report("save manual stop");
                     stopped_turn = Some(taken.id);
+                    again = s.stop_requested;
                 }
                 if let Some(r) = s.run.as_mut() {
                     // The running turn too: a restart before its process has exited must not
@@ -7343,7 +7346,7 @@ impl App {
                         self.stop_discussion(&turn);
                     }
                     self.db.stop_turn(r.turn).report("save manual stop");
-                    r.abort.send_if_modified(|reason| {
+                    again = !r.abort.send_if_modified(|reason| {
                         if matches!(*reason, None | Some("paused" | STEERED)) {
                             *reason = Some("stopped");
                             true
@@ -7400,6 +7403,7 @@ impl App {
         // Stopped work of this chat never ends silently. A group and an asker have their own line.
         let here = turn
             .or(stopped_turn)
+            .filter(|_| !again)
             .into_iter()
             .chain(dropped_ids)
             .filter_map(|id| self.db.message(id))
@@ -10682,6 +10686,8 @@ mod tests {
                 s.steers.insert(newer.id);
             });
             app.queue_if_lost(&older);
+            // Not the user's stop: no quiet line under it.
+            assert!(app.db.last_message(&bot.id, "status").is_none(), "{role}");
             let cut = *app.state()[&bot.id].run.as_ref().unwrap().abort.borrow();
             assert_eq!(cut, Some(STEERED), "{role}");
             assert!(app.after_cut(&bot.id, &newer, false), "{role}");

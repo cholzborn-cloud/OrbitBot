@@ -285,7 +285,8 @@ fn other_hours(said: Option<&Value>, opening: &str) -> bool {
         return false;
     };
     let named = |hour: u32| opening.contains(&format!("{hour:02}:{minute:02}"));
-    !(named(hour) || (matches!(hour, 0 | 24) && (named(0) || named(24))))
+    // "bis 1 Uhr" is 01:00 or 25:00 there, midnight 00:00 or 24:00.
+    !(named(hour) || named(hour % 24) || named(hour % 24 + 24))
 }
 
 /// Writes the `fields` of `from` that `to` does not have.
@@ -1285,10 +1286,13 @@ mod tests {
         for hours in ["Heute bis 22 Uhr", "11:30–22:00", "bis 22.30 Uhr"] {
             assert!(!filled(json!(hours), map), "{hours}");
         }
+        assert!(!filled(json!("Heute bis 1 Uhr"), "Mo-Su 18:00-02:00"));
         for (hours, map) in [
             ("Heute bis 23 Uhr", map),
             ("Heute bis 0 Uhr", "Mo-Su 11:30-24:00"),
             ("bis 24 Uhr", map),
+            ("Heute bis 1 Uhr", "Mo-Su 18:00-01:00"),
+            ("Heute bis 1 Uhr", "Mo-Su 18:00-25:00"),
             ("Heute bis 22:30 Uhr", "Tu-Su 11:30-22:30"),
             ("seit 1987 geöffnet", map),
             ("noch 2 Stunden offen", map),

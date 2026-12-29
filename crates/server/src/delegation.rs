@@ -1499,6 +1499,7 @@ impl App {
             self.cancel_delegations(why, |open| open.parent_id == Some(id));
             self.end_delegations_to_where(&d.to_bot, "cancelled", why, |open| open.id == id);
             let kills: Vec<RunKill> = self.abort_delegated_run(&d).into_iter().collect();
+            self.close_cards_of(&d);
             self.stop_runs(&kills);
         } else {
             self.cancel_delegations(why, |open| open.id == id);
@@ -1556,6 +1557,7 @@ impl App {
             self.refresh_handoff(d.id);
             chain::cancelled(self, d.id, why);
             kills.extend(self.abort_delegated_run(&d));
+            self.close_cards_of(&d);
             for child in self.db.child_delegations(d.id) {
                 self.drop_answer(&child);
             }
@@ -1583,6 +1585,14 @@ impl App {
             .report("drop the answer of a stopped delegation");
         if let Some(turn) = d.reply_message_id.filter(|id| self.db.still_queued(*id)) {
             self.db.stop_turn(turn).report("drop a queued answer");
+        }
+    }
+
+    /// The cards the asked Orbi put up for a stopped delegation: a later tap must not wake it for
+    /// that work again. One that only waited in the queue has none.
+    fn close_cards_of(self: &Arc<Self>, d: &Delegation) {
+        if d.status == "running" {
+            self.close_open_cards_since(&d.to_bot, d.created_at);
         }
     }
 
@@ -2095,6 +2105,14 @@ mod tests {
         let shown = line(&ava.id).unwrap();
         assert_eq!(shown.msg_kind.as_deref(), Some("stopped"));
         assert!(line(&bea.id).is_none(), "the handoff line says it there");
+        // Pressed again while the work still ends.
+        app.stop(&ava.id);
+        assert_eq!(line(&ava.id).unwrap().id, shown.id);
+        assert_eq!(
+            app.db.bot(&ava.id).unwrap().unread,
+            0,
+            "nothing new to read"
+        );
         // Nothing runs any more: a second stop adds nothing.
         app.state().get_mut(&ava.id).unwrap().run = None;
         app.stop(&ava.id);
@@ -2122,6 +2140,39 @@ mod tests {
         app.stop(&ava.id);
         assert_eq!(app.queued_ids(&ava.id), [answer.unwrap()]);
         assert!(app.db.still_queued(answer.unwrap()));
+    }
+
+    /// A tap on the card of stopped work must not wake the asked Orbi for it again.
+    #[tokio::test]
+    async fn a_stopped_handoff_closes_its_cards_and_a_late_yes_wakes_nobody() {
+        for by_line in [true, false] {
+            let app = crate::runner::test_app();
+            let (ava, bea, _) = three(&app);
+            let card = |kind: &str| {
+                app.db
+                    .add_approval(&bea.id, "nachricht", kind, "Etwas", None, "user", None)
+                    .unwrap()
+            };
+            card("vorher");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let d = handed_on(&app, &ava, &bea, "Schreib Anna").await;
+            assert!(
+                app.db
+                    .move_delegation(d.id, &["queued"], "running", None)
+                    .unwrap()
+            );
+            card("mail");
+            if by_line {
+                assert!(app.stop_handoff(d.id));
+            } else {
+                app.stop(&ava.id);
+            }
+            let open = app.db.pending_approvals(Some(&bea.id));
+            assert_eq!(open.len(), 1, "another job's card stays");
+            assert_eq!(open[0].kind, "vorher");
+            let mail = app.db.approval_by_kind("mail").unwrap();
+            assert!(app.decide(mail.id, "allowed").unwrap().is_none());
+        }
     }
 
     #[tokio::test]

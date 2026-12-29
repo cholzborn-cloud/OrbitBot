@@ -2540,7 +2540,7 @@ function upsert(message, type, animate = false, shown = false) {
   map.set(message.id, message); confirmSends(key, [message]);
   if (message.card?.kind === 'draft' && !['draft', 'error'].includes(message.card.status) && mailEdits.has(String(message.id))) setMailEdit(String(message.id), null); // sent or discarded
   if (animate && !known && !stands && key === activeKey) animated.set(`${key}:${message.id}`, Date.now());
-  if (key === activeKey && loaded.has(key)) { render({ bottom: isUser(message, type) || (arrival && following === key), smooth: animate && !known }); if (arrival) unreadPill?.arrived(key, message.id, message.role === 'reply' ? message.handoff?.id ?? null : null); }
+  if (key === activeKey && loaded.has(key)) { render({ bottom: isUser(message, type) || (arrival && following === key), smooth: animate && !known }); if (arrival && message.msgKind !== 'stopped') unreadPill?.arrived(key, message.id, message.role === 'reply' ? message.handoff?.id ?? null : null); }
 }
 /** `kept`: the messages the server did not clear (the cards of open orders). */
 function clearMessages(type, id, kept = []) {
