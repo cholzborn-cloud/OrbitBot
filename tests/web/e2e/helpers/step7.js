@@ -124,12 +124,12 @@ export const pollMail = async (request, id) => (await request.post(`/api/routine
 export const SHOP = process.env.SHOP_ORIGIN;
 export const ADDRESS = { name: 'Zuhause', kind: 'address', values: { name: 'Test User', street: 'Teststraße 1', zip: '10115', city: 'Berlin', country: 'DE' } };
 export const CARD = { name: 'Testkarte', kind: 'payment_card', values: { number: '4242424242424242', expiry: '12/99', cvc: '123', holder: 'Test User' } };
-/** A vault entry of this kind; created when a fresh data folder has none. */
+/** The vault entry with this name; created when it is missing. Paying with a new card saves one under its own name. */
 export async function ensureEntry(request, spec) {
-  let found = (await (await request.get('/api/secrets')).json()).find(e => e.kind === spec.kind);
+  let found = (await (await request.get('/api/secrets')).json()).find(e => e.name === spec.name);
   if (!found) {
     expect((await request.post('/api/secrets', { data: spec })).ok()).toBeTruthy();
-    found = (await (await request.get('/api/secrets')).json()).find(e => e.kind === spec.kind);
+    found = (await (await request.get('/api/secrets')).json()).find(e => e.name === spec.name);
   }
   return found.id;
 }

@@ -614,6 +614,60 @@ impl Db {
         Ok(rows == 1)
     }
 
+    /// Orders of this Orbi the user said "Erledigt" to before `turn` began, that nobody reported and
+    /// that no waiting or running [event] names any more.
+    pub fn orders_unreported(&self, bot_id: &str, turn: i64) -> Vec<Order> {
+        let c = self.conn();
+        let Ok(mut s) = c.prepare(
+            "SELECT * FROM orders o WHERE bot_id = ?1 AND confirmed_by_user = 1 AND status IN ('paying', 'waiting_3ds')
+               AND NOT EXISTS (SELECT 1 FROM order_events e WHERE e.order_id = o.id AND e.actor = 'user' AND e.detail = 'Fertig' AND e.at > ?2)
+               AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.bot_id = ?1 AND m.role = 'event'
+                                 AND m.status IN ('queued', 'running') AND instr(m.text, o.id) > 0)
+             ORDER BY created_at",
+        ) else {
+            return Vec::new();
+        };
+        s.query_map(params![bot_id, turn], order_row)
+            .map(|rows| rows.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
+    /// Notes that the Orbi was asked for its report. `true` only the first time after an "Erledigt".
+    pub fn order_ask_report(&self, id: &str) -> DbResult<bool> {
+        Ok(self.conn().execute(
+            "INSERT INTO order_events (order_id, at, from_status, to_status, actor, detail)
+             SELECT id, ?2, status, status, 'server', 'asked for the report' FROM orders o
+             WHERE id = ?1 AND confirmed_by_user = 1 AND status IN ('paying', 'waiting_3ds')
+               AND NOT EXISTS (SELECT 1 FROM order_events e WHERE e.order_id = o.id AND e.detail = 'asked for the report'
+                                 AND e.id > (SELECT COALESCE(MAX(id), 0) FROM order_events t
+                                             WHERE t.order_id = o.id AND t.actor = 'user' AND t.detail = 'Fertig'))",
+            params![id, now()],
+        )? == 1)
+    }
+
+    /// An unclear order of this Orbi at this shop with one of these articles, while the user has written
+    /// nothing since it became unclear: whether it was bought is still open.
+    pub fn order_unclear(
+        &self,
+        bot_id: &str,
+        origin: &str,
+        names: &[&str],
+    ) -> DbResult<Option<Order>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT * FROM orders o WHERE bot_id = ?1 AND shop_origin = ?2 AND status = 'unknown'
+                   AND EXISTS (SELECT 1 FROM json_each(o.items) i, json_each(?3) n
+                               WHERE lower(trim(json_extract(i.value, '$.name'))) = lower(trim(n.value)))
+                   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.bot_id = ?1 AND m.role = 'user'
+                                     AND m.created_at > COALESCE(o.finished_at, o.created_at))
+                 ORDER BY created_at DESC LIMIT 1",
+                params![bot_id, origin, json!(names).to_string()],
+                order_row,
+            )
+            .optional()?)
+    }
+
     /// The bank still waits although the user tapped "Fertig": that tap no longer counts. `true` when
     /// there was one.
     pub fn order_unconfirm(&self, id: &str) -> DbResult<bool> {

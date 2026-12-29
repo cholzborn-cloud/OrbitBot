@@ -2937,6 +2937,12 @@ impl App {
                     crate::routine::chain::gave_up(&self, &msg, status);
                 }
             }
+            crate::shop::pay_a::after_turn(
+                &self,
+                &bot_id,
+                started_at,
+                end.abort == Some("stopped"),
+            );
         }
     }
 

@@ -61,7 +61,8 @@ const PAY_STATES = {
   cancelled: () => t('Abgebrochen', 'Cancelled'), readdress: () => t('Andere Adresse – der Orbi stellt den Kauf neu zusammen', 'Another address – the Orbi prepares the purchase again'),
   price_changed: () => t('Preis geändert, neue Karte unten', 'Price changed, new card below'),
   replaced: () => t('Ersetzt, neue Karte unten', 'Replaced, new card below'),
-  unknown: () => t('Unklar, ob bezahlt. Prüf Bank oder Bestellmail.', 'Unclear whether paid. Check your bank or order mail.'), failed: () => t('Nicht abgeschickt, nichts bezahlt', 'Not sent, nothing paid'),
+  confirming: () => t('Danke, der Orbi trägt es ein', 'Thanks, the Orbi is recording it'),
+  unknown: () => paysSelf() ? t('Bestellung nicht bestätigt, bitte im Shop nachsehen', 'Order not confirmed, please check the shop') : t('Unklar, ob bezahlt. Prüf Bank oder Bestellmail.', 'Unclear whether paid. Check your bank or order mail.'), failed: () => t('Nicht abgeschickt, nichts bezahlt', 'Not sent, nothing paid'),
 };
 // payChoice: the card picked in a pay card (entry id or 'new'); payNoSave: new cards the user does not want kept;
 // payDefaultAddress: pay cards whose typed address the user wants for later purchases too.
