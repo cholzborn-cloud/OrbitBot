@@ -139,10 +139,8 @@ fn goes_past(statement: &str, hosts: &[&str]) -> bool {
         }
         let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
         bash::http_targets(&name, &rest).into_iter().any(|target| {
-            let address = target.split_once("://").map_or(target, |(_, rest)| rest);
-            let host = address.split(['/', '?', '#']).next().unwrap_or(address);
-            let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
-            let host = host.split(':').next().unwrap_or(host).to_lowercase();
+            let host = bash::host_name(bash::authority(target)).to_lowercase();
+            let host = host.strip_suffix('.').unwrap_or(&host).to_string();
             let own = |of: &&str| host == **of || host.ends_with(&format!(".{of}"));
             in_open_net(&host) && !hosts.iter().any(own) && !is_enterprise(&host, hosts)
         })

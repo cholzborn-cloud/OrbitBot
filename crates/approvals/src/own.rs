@@ -462,7 +462,7 @@ pub(super) fn is_loopback(word: &str) -> bool {
 
 /// An IPv4 address as `inet_aton` reads it: one to four numbers, decimal, hex or octal, the last
 /// one filling the rest.
-fn ipv4(host: &str) -> Option<Ipv4Addr> {
+pub(super) fn ipv4(host: &str) -> Option<Ipv4Addr> {
     let parts: Vec<u32> = host
         .split('.')
         .map(|part| match part.strip_prefix("0x") {

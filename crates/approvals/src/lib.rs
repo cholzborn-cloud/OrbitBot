@@ -44,6 +44,8 @@ mod tests_sends;
 mod tests_spelling;
 #[cfg(test)]
 mod tests_step7;
+#[cfg(test)]
+mod tests_targets;
 
 pub use asked::{still_wants_to_be_asked, wants_to_be_asked};
 pub use auto::{Auto, auto_verdict, orders_the_thing};

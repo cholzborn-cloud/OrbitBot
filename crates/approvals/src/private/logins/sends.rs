@@ -696,17 +696,11 @@ const CARRIES: &[&str] = &[
 /// Whether the text of a script goes to another computer.
 pub(in crate::private) fn online(text: &str) -> bool {
     text.match_indices("://").any(|(at, _)| {
-        let rest = &text[at + 3..];
-        let host = rest
-            .split(|ch: char| ch.is_whitespace() || "/?#'\"`\\,;<>|&()".contains(ch))
-            .next()
-            .unwrap_or_default();
+        let host = bash::authority_at(&text[at + 3..]);
         !host.is_empty() && !bash::local_host(host)
     }) || text.lines().any(|line| {
         // Only this line: another one that names this computer says nothing about it.
-        !["localhost", "127.0.0.1", "[::1]"]
-            .iter()
-            .any(|here| line.contains(here))
+        !bash::names_this_computer(line)
             && (line.contains("/dev/tcp/")
                 || line
                     .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
@@ -717,8 +711,7 @@ pub(in crate::private) fn online(text: &str) -> bool {
 /// The computer of a web address, this computer left out.
 fn host_of(address: &str) -> Option<String> {
     let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    let host = bash::authority(rest);
     (host.contains('.') && !host.contains(['$', '`', ' ']) && !bash::local_host(host))
         .then(|| host.to_string())
 }
@@ -948,14 +941,14 @@ fn without_comments(text: &str) -> String {
 
 /// Whether every address the call names is one of this computer.
 fn only_here(segment: &str) -> bool {
-    let mut hosts = segment.match_indices("://").map(|(at, _)| {
-        let ends = |ch: char| ch.is_whitespace() || "/?#'\"`\\,;<>|&()$".contains(ch);
-        bash::local_host(segment[at + 3..].split(ends).next().unwrap_or_default())
-    });
+    let mut hosts = segment
+        .match_indices("://")
+        .map(|(at, _)| bash::local_host(bash::authority_at(&segment[at + 3..])));
     let words = words_and_inputs(bash::strip_keywords(segment)).0;
     let bare = words
         .iter()
-        .any(|word| word.starts_with("localhost") || word.starts_with("127.0.0.1"));
+        .filter(|word| word.starts_with("localhost") || word.starts_with("127.0.0.1"))
+        .any(|word| bash::local_host(word));
     match hosts.next() {
         Some(first) => first && hosts.all(|here| here),
         None => bare,
