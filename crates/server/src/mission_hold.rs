@@ -5,7 +5,7 @@
 use super::{App, lock};
 use crate::db::{DbResult, Message};
 use crate::mission::text;
-use crate::mission::{ChatRef, MissionError, MissionId, MissionStatus};
+use crate::mission::{MissionError, MissionId, MissionStatus};
 use std::sync::Arc;
 
 /// The status a mission should have, given what holds it up.
