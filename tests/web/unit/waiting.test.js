@@ -7,6 +7,7 @@ import '../../../crates/server/assets/chat.css';
 import '../../../crates/server/assets/core/text-shimmer.css';
 import macStart from '../../../apps/macos/ui/index.html?raw';
 import { textShimmerHtml } from '../../../crates/server/assets/core/text-shimmer.js';
+import { programStatus } from '../../../crates/server/assets/providers.js';
 import * as ui from '../../../crates/server/assets/core/ui.js';
 
 // Whatever waits for a slow server shows that it does: something that keeps moving, from the click to the answer.
@@ -74,6 +75,14 @@ describe('confirmDialog({ run })', () => {
     }
     expect(without).toEqual({ 'chat.js': 3, 'core/cart-window.js': 1, 'settings.js': 1, 'sidebar.js': 1 });
   });
+});
+
+it('a state that is still being checked has a ring where its dot stands later', () => {
+  const box = Object.assign(document.createElement('div'), { innerHTML: ui.statusText('wait', programStatus(null)) });
+  expect(box.querySelectorAll('.loading-ring').length).toBe(1);
+  expect(box.querySelector('.status-dot')).toBeNull();
+  box.innerHTML = ui.statusText('ok', 'x');
+  expect(box.querySelector('.loading-ring')).toBeNull();
 });
 
 describe('ringWhile()', () => {

@@ -56,9 +56,10 @@ function disclosure(name, label, panel, expanded, call = false) {
   return `<button type="button" class="btn small pv-toggle${call ? ' pv-cta' : ''}" aria-label="${esc(`${label} · ${name}`)}" aria-controls="${esc(panel)}" aria-expanded="${expanded}">${label}${svg('chevd', 14)}</button>`;
 }
 
+const CHECKING = t('Wird geprüft …', 'Checking …');
 /** Plain status of one program. */
 export function programStatus(entry) {
-  if (!entry) return t('Wird geprüft …', 'Checking …');
+  if (!entry) return CHECKING;
   if (entry.keyInvalid) return t('Dein Schlüssel wurde abgelehnt', 'Your key was rejected');
   if (held(entry)) return t('Google-Konto bestätigen', 'Verify your Google account');
   if (entry.via === 'key') return t('Nutzt deinen eigenen Schlüssel', 'Uses your own key');
@@ -67,7 +68,7 @@ export function programStatus(entry) {
   if (entry.installing) return entry.progress > 0 ? t(`Wird geladen … ${Math.floor(entry.progress * 100)} %`, `Loading … ${Math.floor(entry.progress * 100)}%`) : t('Wird geladen …', 'Loading …');
   if (entry.state === 'missing') return t('Nicht installiert', 'Not installed');
   if (entry.reason === 'no_answer') return t('Gerade nicht prüfbar', 'Can’t be checked right now');
-  return t('Wird geprüft …', 'Checking …');
+  return CHECKING;
 }
 
 // ---------------------------------------------------------------- the first Orbi after a deferred sign-in
@@ -227,7 +228,7 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
     const panel = `pvPanel-${compact ? 'setup-' : ''}${id}`;
     const calls = id === nextStep();
     return `<div class="st-program pv-program" data-program-row="${esc(id)}" data-state="${kind}">
-      <div class="st-row">${logo(id)}<span class="st-text"><b>${esc(name)}</b>${statusText(kind, programStatus(entry))}${S.notice?.id === id ? `<small class="pv-note" role="status">${esc(S.notice.text)}${S.notice.link ? ` <a href="${esc(S.notice.link)}" target="_blank" rel="noopener noreferrer">${t('Bei Claude widerrufen', 'Revoke at Claude')}</a>` : ''}</small>` : ''}</span><span class="st-end">${entry.installing ? loadingBar() : disclosure(name, action, panel, expanded, calls)}</span></div>
+      <div class="st-row">${logo(id)}<span class="st-text"><b>${esc(name)}</b>${statusText(programStatus(entry) === CHECKING ? 'wait' : kind, programStatus(entry))}${S.notice?.id === id ? `<small class="pv-note" role="status">${esc(S.notice.text)}${S.notice.link ? ` <a href="${esc(S.notice.link)}" target="_blank" rel="noopener noreferrer">${t('Bei Claude widerrufen', 'Revoke at Claude')}</a>` : ''}</small>` : ''}</span><span class="st-end">${entry.installing ? loadingBar() : disclosure(name, action, panel, expanded, calls)}</span></div>
       <div class="pv-panel" id="${esc(panel)}" ${expanded ? '' : 'hidden'}>${expanded ? programPanel(id, entry) : ''}</div>
     </div>`;
   }

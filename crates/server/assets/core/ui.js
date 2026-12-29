@@ -708,7 +708,8 @@ export function searchField({ placeholder = t('Suchen', 'Search'), value = '', o
 
 const STATUS_LABEL = { ok: t('Verbunden', 'Connected'), done: t('Neue Nachricht', 'New message'), needs: t('Braucht dich', 'Needs you'), danger: t('Fehler', 'Error'), off: t('Aus', 'Off') };
 export const statusDot = (kind = 'ok') => `<span class="status-dot ${esc(kind)}" role="img" aria-label="${esc(STATUS_LABEL[kind] || kind)}"></span>`;
-export const statusText = (kind, text) => `<span class="status"><span class="status-dot ${esc(kind)}" aria-hidden="true"></span>${esc(text)}</span>`;
+/** `kind` 'wait': a ring turns where the dot stands, until the state is known. */
+export const statusText = (kind, text) => `<span class="status">${kind === 'wait' ? loadingRing(14) : `<span class="status-dot ${esc(kind)}" aria-hidden="true"></span>`}${esc(text)}</span>`;
 /** Profile avatar (Figma 05.01, old Orbit app): initials in one of five colours and three fonts. */
 export const AVATAR_COLORS = [['blau', t('Blau', 'Blue')], ['gruen', t('Grün', 'Green')], ['rosa', t('Rosa', 'Pink')], ['violett', t('Violett', 'Purple')], ['sand', t('Sand', 'Sand')]]; // the pastels are --avatar-* in tokens.css
 // Short names: each font choice shows its own name, set in that font (a bare "Aa" three times was hard to tell apart).

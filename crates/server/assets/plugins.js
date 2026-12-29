@@ -354,7 +354,7 @@ function renderDetailBody() {
 
   const toolsState = S.actionsError ? S.actionsError : S.actions ? t(`${S.actions.length} ${S.actions.length === 1 ? 'Aktion' : 'Aktionen'} gefunden`, `${S.actions.length} ${S.actions.length === 1 ? 'action' : 'actions'} found`) : t('Wird geprüft …', 'Checking …');
   const guide = entry.authGuideUrl && /^https:\/\//i.test(entry.authGuideUrl) ? listRow({ tag: 'a', attrs: `href="${esc(entry.authGuideUrl)}" target="_blank" rel="noopener noreferrer"`, lead: svg('book', 16), title: t('Anleitung des Anbieters', "Provider's guide"), end: svg('chevr', 16) }) : '';
-  const setupRows = section(t('Einrichtung', 'Setup'), `<div class="card">${listRow({ lead: svg('wrench', 16), title: t('Aktionen', 'Actions'), text: toolsState, end: connected ? statusText('ok', t('Verbunden', 'Connected')) : statusText('off', t('Offen', 'Open')) })}${guide}</div>`);
+  const setupRows = section(t('Einrichtung', 'Setup'), `<div class="card">${listRow({ lead: S.actions || S.actionsError ? svg('wrench', 16) : loadingRing(16), title: t('Aktionen', 'Actions'), text: toolsState, end: connected ? statusText('ok', t('Verbunden', 'Connected')) : statusText('off', t('Offen', 'Open')) })}${guide}</div>`);
 
   let tools;
   if (S.actionsError) tools = `<div class="card">${listRow({ lead: svg('wrench', 16), title: t('Aktionen nicht verfügbar', 'Actions not available'), text: S.actionsError })}</div>`;

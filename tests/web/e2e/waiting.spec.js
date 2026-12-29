@@ -81,3 +81,24 @@ for (const [name, mime, tag] of [['bild.svg', 'image/svg+xml', 'img'], ['brief.p
     await expect(page.locator('#slowPreview .loading-ring')).toHaveCount(0);
     await expect(page.locator(`#slowPreview ${tag}`)).toHaveCount(1);
   });
+
+test('an Orbi added to a group from its menu stands there at once, and goes again when the server refuses', async ({ page }) => {
+  const first = (await (await page.request.get('/api/bots')).json()).find(entry => entry.id !== bot.id);
+  const added = await (await page.request.post('/api/bots', { data: { name: 'Neuzugang' } })).json();
+  const group = await (await page.request.post('/api/groups', { data: { name: 'Wartegruppe', members: [first.id, bot.id] } })).json();
+  try {
+    await page.goto('/');
+    await page.waitForFunction(() => document.documentElement.classList.contains('ob-clear'));
+    const members = () => page.evaluate(async id => (await import('/assets/core/app.js')).store.get().groups.find(group => group.id === id).members.length, group.id);
+    const release = await hold(page, 'PATCH', `**/api/groups/${group.id}`, () => ({ status: 500, json: { error: 'x' } }));
+    await page.locator('.sb-row', { hasText: 'Neuzugang' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Zur Gruppe hinzufügen' }).click();
+    await page.locator(`#orbisSubmenu [data-key="group:${group.id}"]`).click();
+    await expect.poll(members).toBe(3);
+    release();
+    await expect.poll(members).toBe(2);
+  } finally {
+    await page.request.delete(`/api/groups/${group.id}`);
+    await page.request.delete(`/api/bots/${added.id}`);
+  }
+});

@@ -210,8 +210,9 @@ async function computerAction(bot, kind, fromDialog = false) {
 async function addToGroup(bot, group) {
   if (group.members.includes(bot.id)) return;
   if (group.members.length >= 6) return toast(t('Eine Gruppe kann höchstens sechs Orbis haben.', 'A group can have six Orbis at most.'), true);
-  const updated = await api(`groups/${group.id}`, 'PATCH', { members: [...group.members, bot.id] });
-  putGroup(updated);
+  const before = group.members, members = [...before, bot.id];
+  putGroup({ id: group.id, members }); // shown at once, taken back when the server refuses
+  try { putGroup(await api(`groups/${group.id}`, 'PATCH', { members })); } catch (error) { putGroup({ id: group.id, members: before }); throw error; }
   closeMenus();
   toast(t(`${bot.name} ist jetzt in ${group.name}`, `${bot.name} is now in ${group.name}`));
 }
