@@ -797,6 +797,37 @@ pub fn fill(item: &mut Value, facts: &Map<String, Value>, opened: bool) {
     }
     settle(item);
     variants::settle(item);
+    new_features(item);
+}
+
+/// Leaves out the features that only repeat words of the name ("Chefmesser", "Opinel" under "Chefmesser Opinel"):
+/// the tile shows two of them right under it. One with a number stays, a long name is cut on the tile.
+fn new_features(item: &mut Value) {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let name = words(text(&item["name"]).unwrap_or(""));
+    let Some(list) = item.get_mut("features").and_then(Value::as_array_mut) else {
+        return;
+    };
+    list.retain(|feature| {
+        // Anything but a text is for the check of the card to refuse.
+        let Some(said) = feature.as_str().map(words) else {
+            return true;
+        };
+        said.is_empty()
+            || said
+                .iter()
+                .any(|w| !name.contains(w) || w.contains(|c: char| c.is_ascii_digit()))
+    });
+    if list.is_empty()
+        && let Some(item) = item.as_object_mut()
+    {
+        item.remove("features");
+    }
 }
 
 /// Shop and price belong together: they are those of one offer. The shop the Orbi named counts when it is among
@@ -1145,6 +1176,36 @@ mod tests {
         assert_eq!(item["images"].as_array().map(Vec::len), Some(2));
         // The page of another product gives nothing.
         assert_eq!(other, &json!({"name": "Bose QC45", "url": url}));
+    }
+
+    #[test]
+    fn a_feature_says_more_than_the_name() {
+        let shown = |name: &str, features: Value| {
+            let mut body = json!({"card": {"type": "products", "items": [{"name": name, "note": "Tipp", "features": features}]}});
+            complete(&mut body);
+            body["card"]["items"][0]["features"].clone()
+        };
+        // Real test, 2026-12-29: the tile read "Chefmesser Opinel · Chefmesser · Opinel".
+        assert_eq!(
+            shown("Chefmesser Opinel", json!(["Chefmesser", "Opinel"])),
+            Value::Null
+        );
+        assert_eq!(
+            shown("Chefmesser Opinel", json!(["OPINEL", "Buchenholz"])),
+            json!(["Buchenholz"])
+        );
+        // Whole words only, and a number always counts.
+        assert_eq!(
+            shown(
+                "Küchenkräuter-Set, 6-teilig",
+                json!(["Kräuter", "Anzucht-Set"])
+            ),
+            json!(["Kräuter", "Anzucht-Set"])
+        );
+        assert_eq!(
+            shown("USB-C Kabel 2 m", json!(["2 m", "USB-C"])),
+            json!(["2 m"])
+        );
     }
 
     #[test]

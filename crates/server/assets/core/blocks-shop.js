@@ -75,7 +75,13 @@ const actButton = (p, i, cls, { price } = faceOf(p)) => (goneOf(p) ? `<button ty
 const moreHtml = p => (goneOf(p) ? `<span class="prod-more">${goneWord()}</span>` : hasOptions(p) ? `<span class="prod-more">${esc(moreText(p))}</span>` : '');
 const costOf = p => `<b class="prod-price">${esc(p.price)}</b>${p.was ? ` <s>${esc(p.was)}</s>` : ''}`;
 /** What sets a product apart, short enough to be read whole on its tile: its first features, else the Orbi's words, its kind or brand. */
-const factsOf = p => { const said = p.features?.length ? p.features.slice(0, 2).map(text => `<span class="blk-prod__fact">${esc(text)}</span>`).join('') : esc(p.note || p.kind || p.brand || ''); return said && `<span class="blk-prod__why">${said}</span>`; };
+const factsOf = p => {
+  // The tile counts the choice itself ("4 Farben"): the same words of the Orbi would stand right above it once more.
+  const more = goneOf(p) ? '' : moreText(p).replace(/^\d+ /, '').toLowerCase(), told = text => more && text.replace(/^\d+ /, '').toLowerCase() === more;
+  const list = (p.features || []).filter(text => !told(text)).slice(0, 2);
+  const said = list.map(text => `<span class="blk-prod__fact">${esc(text)}</span>`).join('') || esc(p.note || p.kind || p.brand || '');
+  return said && `<span class="blk-prod__why">${said}</span>`;
+};
 /** A name this long takes two lines on a tile; then all names of the row keep two, so the prices stand in one line. */
 const LONG_NAME = 20;
 function products(card, view) {
