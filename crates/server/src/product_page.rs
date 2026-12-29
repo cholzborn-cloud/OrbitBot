@@ -9,8 +9,8 @@
 //! - a card whose entries still have neither picture nor data is refused with the way to get them
 //!   ([`unread`]). A page that was opened and gave nothing is no reason to refuse.
 //!
-//! Only facts are taken, never advertising text. Nothing the Orbi wrote is overwritten, with one exception: shop and
-//! price always come from the same offer ([`settle`]). A page speaks for its own shop only ([`same_site`]).
+//! Only facts are taken, never advertising text. Nothing the Orbi wrote is overwritten, except the price: it is the
+//! one of the page that was read ([`own_price`]), and with several shops shop and price come from one offer ([`settle`]). A page speaks for its own shop only ([`same_site`]).
 
 use crate::hotel_page::{blocks, count, number, text};
 use crate::product_variants as variants;
@@ -216,13 +216,16 @@ pub(crate) fn links(value: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// The words for a product nobody can buy now; `core/product-variants.js` knows them, too.
+pub(crate) const SOLD_OUT: &str = "Nicht auf Lager";
+
 /// What a schema.org availability says, in the words of the cards.
 pub(crate) fn stock_words(availability: &Value) -> Option<&'static str> {
     let word = text(availability).map(|a| a.rsplit('/').next().unwrap_or(a));
     match word {
         Some("InStock" | "OnlineOnly") => Some("Auf Lager"),
         Some("LimitedAvailability") => Some("Nur noch wenige"),
-        Some("OutOfStock" | "SoldOut" | "Discontinued") => Some("Nicht auf Lager"),
+        Some("OutOfStock" | "SoldOut" | "Discontinued") => Some(SOLD_OUT),
         Some("PreOrder" | "PreSale") => Some("Vorbestellbar"),
         Some("BackOrder") => Some("Später lieferbar"),
         _ => None,
@@ -301,6 +304,109 @@ fn shop_name(site: Option<&str>, host: Option<&str>) -> Option<String> {
         .map(String::from)
 }
 
+/// What a product costs now, what it cost before, and whether it is there.
+#[derive(Default)]
+struct Cost {
+    price: Option<String>,
+    was: Option<String>,
+    stock: Option<&'static str>,
+}
+
+/// The cost a page names for `product`. One price only when the page has one: the only offer, the one of this address,
+/// or the same amount in all. Prices that differ, and a range (`lowPrice`), give "ab …": no price for the cart.
+fn cost_of(product: &Value, page_url: &str) -> Cost {
+    let nodes = product["hasVariant"].as_array().map_or(&[][..], |l| l);
+    let offers: Vec<(&Value, &Value)> = match &product["offers"] {
+        Value::Array(list) => list.iter().map(|o| (o, &o["url"])).collect(),
+        Value::Null => nodes
+            .iter()
+            .map(|node| {
+                let offer = match &node["offers"] {
+                    Value::Array(list) => list.first().unwrap_or(&Value::Null),
+                    one => one,
+                };
+                let link = if offer["url"].is_string() {
+                    &offer["url"]
+                } else {
+                    &node["url"]
+                };
+                (offer, link)
+            })
+            .collect(),
+        one => vec![(one, &Value::Null)],
+    };
+    // (now, before, currency, a range)
+    let read = |offer: &Value| {
+        let rows: Vec<&Value> = match &offer["priceSpecification"] {
+            Value::Array(list) => list.iter().collect(),
+            one => vec![one],
+        };
+        let old = |row: &&&Value| {
+            text(&row["priceType"])
+                .is_some_and(|t| t.contains("ListPrice") || t.contains("Strikethrough"))
+        };
+        let (low, high) = (amount(&offer["lowPrice"]), amount(&offer["highPrice"]));
+        let own = amount(&offer["price"]).or_else(|| {
+            rows.iter()
+                .find(|r| !old(r))
+                .and_then(|r| amount(&r["price"]))
+        });
+        let range =
+            own.is_none() && low.is_some() && low != high && count(&offer["offerCount"]) != Some(1);
+        let currency = text(&offer["priceCurrency"])
+            .or_else(|| rows.iter().find_map(|r| text(&r["priceCurrency"])))
+            .unwrap_or("EUR");
+        let was = rows.iter().find(old).and_then(|r| amount(&r["price"]));
+        (own.or(low), was, currency.to_uppercase(), range)
+    };
+    let own = key(page_url);
+    let here: Vec<&Value> = offers
+        .iter()
+        .filter(|(_, link)| own.is_some() && text(link).and_then(key) == own)
+        .map(|(offer, _)| *offer)
+        .collect();
+    let meant: Vec<&Value> = match here.as_slice() {
+        [one] => vec![one],
+        _ => offers.iter().map(|(offer, _)| *offer).collect(),
+    };
+    let costs: Vec<_> = meant
+        .iter()
+        .map(|offer| read(offer))
+        .filter(|cost| cost.0.is_some())
+        .collect();
+    let mut stocks = meant
+        .iter()
+        .map(|offer| stock_words(&offer["availability"]));
+    let stock = stocks
+        .next()
+        .flatten()
+        .filter(|first| stocks.all(|one| one == Some(first)));
+    let Some((now, was, currency, range)) = costs
+        .iter()
+        .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        .cloned()
+    else {
+        return Cost {
+            stock,
+            ..Cost::default()
+        };
+    };
+    let price = now.and_then(|a| money(a, &currency));
+    if range || costs.iter().any(|c| c.0 != now || c.2 != currency) {
+        return Cost {
+            price: price.map(|p| format!("ab {p}")),
+            was: None,
+            stock,
+        };
+    }
+    let was = was.filter(|was| now.is_some_and(|now| *was > now));
+    Cost {
+        price,
+        was: was.and_then(|a| money(a, &currency)),
+        stock,
+    }
+}
+
 /// What the product `found` (schema.org) and the rest of its page say, as fields of a card.
 /// `images` are links; `card_images.rs` fetches them.
 fn facts(page: &Value, found: &[&Value]) -> Map<String, Value> {
@@ -327,46 +433,14 @@ fn facts(page: &Value, found: &[&Value]) -> Map<String, Value> {
                 put("reviews", people.map(|c| json!(c)));
             }
         }
-        let offers = match &product["offers"] {
-            Value::Array(list) => list.first().unwrap_or(&Value::Null),
-            one => one,
-        };
-        let offers = if offers.is_null() {
-            &product["hasVariant"][0]["offers"]
-        } else {
-            offers
-        };
-        let rows = match &offers["priceSpecification"] {
-            Value::Array(list) => list.iter().collect(),
-            one => vec![one],
-        };
-        let old = |row: &&&Value| {
-            text(&row["priceType"])
-                .is_some_and(|t| t.contains("ListPrice") || t.contains("Strikethrough"))
-        };
-        let now = amount(&offers["price"])
-            .or_else(|| amount(&offers["lowPrice"]))
-            .or_else(|| {
-                rows.iter()
-                    .find(|r| !old(r))
-                    .and_then(|r| amount(&r["price"]))
-            });
-        let currency = text(&offers["priceCurrency"])
-            .or_else(|| rows.iter().find_map(|r| text(&r["priceCurrency"])))
-            .unwrap_or("EUR");
+        let cost = cost_of(product, text(&page["url"]).unwrap_or(""));
+        put("price", cost.price.map(Value::from));
+        put("was", cost.was.map(Value::from));
+        put("stock", cost.stock.map(Value::from));
         put(
-            "price",
-            now.and_then(|a| money(a, currency)).map(Value::from),
+            "offerCount",
+            count(&product["offers"]["offerCount"]).map(|c| json!(c)),
         );
-        let was = rows.iter().find(old).and_then(|r| amount(&r["price"]));
-        if let (Some(was), Some(now)) = (was, now)
-            && was > now
-        {
-            put("was", money(was, currency).map(Value::from));
-        }
-        put("offerCount", count(&offers["offerCount"]).map(|c| json!(c)));
-        let stock = stock_words(&offers["availability"]);
-        put("stock", stock.map(Value::from));
         let about = text(&product["description"]).map(plain);
         put(
             "about",
@@ -712,10 +786,13 @@ pub fn entries(body: &mut Value) -> Vec<&mut Value> {
         .collect()
 }
 
-/// Writes into an entry what its page says and the Orbi left out.
-pub fn fill(item: &mut Value, facts: &Map<String, Value>) {
+/// Writes into an entry what its page says and the Orbi left out. `opened`: the page itself was read, not a list.
+pub fn fill(item: &mut Value, facts: &Map<String, Value>, opened: bool) {
     let name = text(&item["name"]).unwrap_or("").to_string();
     if same_product(&name, facts) {
+        if opened {
+            own_price(item, facts);
+        }
         take_over(item, facts);
     }
     settle(item);
@@ -750,6 +827,30 @@ fn settle(item: &mut Value) {
     item["price"] = price;
     if !cheaper && let Some(item) = item.as_object_mut() {
         item.remove("was");
+    }
+}
+
+/// The price of the page beats one the Orbi wrote: it is what the cart counts. The old price and the stock go with it.
+/// A price for a wished variant stays when the page's choices could not be read: it may be that variant's.
+fn own_price(item: &mut Value, facts: &Map<String, Value>) {
+    let fixed = |v: Option<&Value>| crate::shop::watch::fixed_price(v?.as_str()?);
+    let Some(now) = facts.get("price") else {
+        return;
+    };
+    let other = text(&item["variant"]).is_some() && !facts.contains_key("options");
+    let Some(item) = item.as_object_mut() else {
+        return;
+    };
+    let said = item.get("price");
+    let same = said == Some(now) || (fixed(said).is_some() && fixed(said) == fixed(Some(now)));
+    if said.and_then(text).is_none() || other || same {
+        return;
+    }
+    for key in ["price", "was", "stock"] {
+        match facts.get(key) {
+            Some(value) => item.insert(key.into(), value.clone()),
+            None => item.remove(key),
+        };
     }
 }
 
@@ -802,13 +903,14 @@ pub fn complete(body: &mut Value) {
                 map.remove(*k);
             });
         }
-        let facts = text(&item["url"]).and_then(known).map(|(facts, _)| facts);
-        fill(item, &facts.unwrap_or_default());
+        let (facts, opened) = text(&item["url"]).and_then(known).unwrap_or_default();
+        fill(item, &facts, opened);
     }
     trim_choices(body);
 }
 
-/// The choices of all entries share the room of their card: the later ones go without.
+/// The choices of all entries share the room of their card: the later ones go without. When their variants cost
+/// different amounts, one of these prices would then stand for all: such an entry says "ab …".
 pub fn trim_choices(body: &mut Value) {
     const ROOM: usize = 48 * 1024;
     let mut used = 0;
@@ -825,6 +927,11 @@ pub fn trim_choices(body: &mut Value) {
             .map(|v| v.to_string().len())
             .sum::<usize>();
         if used > ROOM {
+            if let Some(from) = map.get("variants").and_then(variants::lowest) {
+                map.insert("price".into(), json!(format!("ab {from}")));
+                map.remove("was");
+                map.remove("stock");
+            }
             variants::FIELDS.iter().for_each(|k| {
                 map.remove(*k);
             });
@@ -1108,6 +1215,80 @@ mod tests {
         assert_eq!(told(0), (Some("otto.de"), Some("61,50 €"), None));
         assert_eq!(told(1), (Some("Amazon"), Some("59,00 €"), Some("79,00 €")));
         assert_eq!(told(2), (Some("Otto"), Some("12,00 €"), None));
+    }
+
+    #[test]
+    fn the_price_of_the_page_beats_the_one_the_orbi_wrote() {
+        let url = "https://preis.example/p/kessel";
+        let product = json!({"@type": "Product", "name": "Wasserkessel", "image": "https://preis.example/k.jpg",
+            "offers": {"price": "59.00", "priceCurrency": "EUR", "availability": "OutOfStock"}});
+        read(
+            &json!({"pages": [{"asked": url, "url": url, "heading": "Wasserkessel", "products": [product]}]}),
+        );
+        let card = |item: Value| {
+            let mut body = json!({"card": {"type": "products", "items": [item]}});
+            complete(&mut body);
+            let item = &body["card"]["items"][0];
+            [&item["price"], &item["was"], &item["stock"]].map(|v| v.as_str().map(String::from))
+        };
+        let page = [Some("59,00 €"), None, Some("Nicht auf Lager")].map(|v| v.map(String::from));
+        let wrong = json!({"name": "Wasserkessel", "url": url, "price": "49 €", "was": "55 €", "stock": "Auf Lager"});
+        assert_eq!(card(wrong), page);
+        // The choices of this page could not be read: the price may be the one of the wished size.
+        let wished =
+            json!({"name": "Wasserkessel", "url": url, "price": "64,00 €", "variant": "2 l"});
+        assert_eq!(card(wished)[0].as_deref(), Some("64,00 €"));
+    }
+
+    #[test]
+    fn prices_that_differ_are_no_fixed_price() {
+        let price = |url: &str, product: Value| {
+            let Page::Product(facts) =
+                look_at(&json!({"url": url, "heading": "Hemd", "products": [product]}))
+            else {
+                panic!("a product page")
+            };
+            (
+                facts["price"].as_str().map(String::from),
+                facts.get("stock").and_then(Value::as_str).map(String::from),
+            )
+        };
+        let told =
+            |price: &str, stock: Option<&str>| (Some(price.to_string()), stock.map(String::from));
+        let one = |low: f64, high: f64| json!({"@type": "Product", "name": "Hemd", "offers": {"@type": "AggregateOffer", "lowPrice": low, "highPrice": high, "priceCurrency": "EUR"}});
+        let url = "https://laden.example/hemd";
+        assert_eq!(price(url, one(19.0, 39.0)), told("ab 19,00 €", None));
+        assert_eq!(price(url, one(19.0, 19.0)), told("19,00 €", None));
+        // The choices cannot be read (one is too long): the first variant's price stands for no other.
+        let node = |size: &str, price: &str, stock: &str| json!({"size": size, "url": format!("{url}?v={}", size.len()), "offers": {"price": price, "availability": stock}});
+        let long = "Sehr langes Mitternachtsblau meliert mit Muster";
+        let group = |a: &str, b: &str| json!({"@type": "ProductGroup", "name": "Hemd", "hasVariant": [node(long, a, "OutOfStock"), node("M", b, "InStock")]});
+        assert_eq!(price(url, group("39", "29")), told("ab 29,00 €", None));
+        assert_eq!(price(url, group("29", "29")), told("29,00 €", None));
+        // The address names its variant.
+        assert_eq!(
+            price(&format!("{url}?v=1"), group("39", "29")),
+            told("29,00 €", Some("Auf Lager"))
+        );
+        let offers = json!({"@type": "Product", "name": "Hemd", "offers": [{"price": 25, "priceCurrency": "EUR"}, {"price": 20, "priceCurrency": "EUR"}]});
+        assert_eq!(price(url, offers), told("ab 20,00 €", None));
+    }
+
+    #[test]
+    fn an_entry_that_loses_its_choices_has_no_price_of_one_variant() {
+        let item = |other: &str| {
+            json!({"name": "Hemd", "price": "19,00 €", "was": "25,00 €", "options": [{"name": "size", "values": ["M", "L"]}],
+            "variants": [{"pick": [0], "price": "19,00 €", "image": "x".repeat(30_000)}, {"pick": [1], "price": other}]})
+        };
+        let mut body = json!({"card": {"type": "products", "items": [item("29,00 €"), item("29,00 €"), item("19,00 €")]}});
+        trim_choices(&mut body);
+        let items = &body["card"]["items"];
+        assert!(items[0]["options"].is_array() && items[1]["options"].is_null());
+        assert_eq!(
+            (&items[1]["price"], &items[1]["was"]),
+            (&json!("ab 19,00 €"), &Value::Null)
+        );
+        assert_eq!(items[2]["price"], "19,00 €");
     }
 
     #[test]

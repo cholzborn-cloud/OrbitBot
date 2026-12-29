@@ -624,7 +624,7 @@ pub async fn read_products(body: &mut Value) {
     }
     for (i, item) in crate::product_page::entries(body).into_iter().enumerate() {
         if let Some(facts) = all.remove(&i) {
-            crate::product_page::fill(item, &facts);
+            crate::product_page::fill(item, &facts, true);
         }
     }
     crate::product_page::trim_choices(body);

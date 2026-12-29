@@ -717,6 +717,20 @@ pub fn choice<'a>(item: &'a Value, pick: &[i64]) -> Option<Choice<'a>> {
     })
 }
 
+/// The lowest price of `variants` when they cost different amounts, "19,99 €"; `None` when all cost the same.
+pub fn lowest(variants: &Value) -> Option<String> {
+    let prices = variants.as_array()?.iter().filter_map(|v| {
+        let price = text(&v["price"])?;
+        Some((crate::shop::watch::fixed_price(price)?.0, price))
+    });
+    let prices: Vec<(i64, &str)> = prices.collect();
+    let low = prices.iter().min()?;
+    prices
+        .iter()
+        .any(|p| p.0 != low.0)
+        .then(|| low.1.to_string())
+}
+
 /// The words of `text`, each one lowercased.
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
@@ -726,12 +740,28 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Which value of an option the words ask for. A value of one letter or a bare number counts only behind the
-/// name of its option ("Größe M", "Galaxy S 24" asks for no size).
-fn asked(said: &[String], name: &str, values: &[String]) -> Option<usize> {
-    let named = |w: &str| {
-        w == name.to_lowercase() || (!kind_of(name).is_empty() && kind_of(w) == kind_of(name))
+/// Whether a word names the option `name`.
+fn names(w: &str, name: &str) -> bool {
+    w == name.to_lowercase() || (!kind_of(name).is_empty() && kind_of(w) == kind_of(name))
+}
+
+/// The words of a wish ("Blau, 42") that need no name of their option before them: it says nothing but values, and
+/// each of these stands in one option only.
+fn plain_wish(wish: &[String], options: &[(String, Vec<String>)]) -> Vec<String> {
+    let of = |w: &String| {
+        let has = |values: &[String]| values.iter().any(|v| words(v).contains(w));
+        options.iter().filter(|(_, values)| has(values)).count()
     };
+    let named = |w: &String| options.iter().any(|(name, _)| names(w, name));
+    if !wish.iter().all(|w| of(w) > 0 || named(w)) {
+        return Vec::new();
+    }
+    wish.iter().filter(|w| of(w) == 1).cloned().collect()
+}
+
+/// Which value of an option the words ask for. A value of one letter or a bare number counts only behind the
+/// name of its option ("Größe M", "Galaxy S 24" asks for no size) or when it is one of the `clear` words.
+fn asked(said: &[String], name: &str, values: &[String], clear: &[String]) -> Option<usize> {
     values
         .iter()
         .enumerate()
@@ -741,7 +771,10 @@ fn asked(said: &[String], name: &str, values: &[String]) -> Option<usize> {
                 && (want[0].chars().count() < 2 || want[0].chars().all(|c| c.is_ascii_digit()));
             let found = !want.is_empty()
                 && said.windows(want.len()).enumerate().any(|(at, w)| {
-                    w == want.as_slice() && (!weak || (at > 0 && named(&said[at - 1])))
+                    w == want.as_slice()
+                        && (!weak
+                            || clear.contains(&want[0])
+                            || (at > 0 && names(&said[at - 1], name)))
                 });
             found.then_some((i, value.chars().count()))
         })
@@ -764,17 +797,17 @@ pub fn settle(item: &mut Value) {
     }
     let mut seen = picks(&item["shown"]);
     seen.resize(options.len(), -1);
-    let said = words(&format!(
-        "{} {}",
-        text(&item["variant"]).unwrap_or(""),
-        text(&item["name"]).unwrap_or("")
-    ));
-    let mut chosen = seen.clone();
-    for (at, (name, values)) in options.iter().enumerate() {
-        if let Some(i) = asked(&said, name, values) {
-            chosen[at] = i as i64;
-        }
-    }
+    let wish = words(text(&item["variant"]).unwrap_or(""));
+    let title = words(text(&item["name"]).unwrap_or(""));
+    let clear = plain_wish(&wish, &options);
+    let wanted: Vec<i64> = options
+        .iter()
+        .map(|(name, values)| {
+            asked(&wish, name, values, &clear)
+                .or_else(|| asked(&title, name, values, &[]))
+                .map_or(-1, |i| i as i64)
+        })
+        .collect();
     let possible = |pick: &[i64]| {
         item["exact"].as_bool() != Some(true)
             || item["variants"].as_array().into_iter().flatten().any(|v| {
@@ -784,8 +817,20 @@ pub fn settle(item: &mut Value) {
                     .all(|(v, p)| *p < 0 || v == p)
             })
     };
-    if !possible(&chosen) {
-        chosen = seen.clone();
+    // What the page shows fills the rest as far as it goes with the wish: a black shirt that is not there in the size
+    // of the page is still black, and the size stays open.
+    let mut chosen = if possible(&wanted) {
+        wanted
+    } else {
+        vec![-1; options.len()]
+    };
+    for at in 0..chosen.len() {
+        if chosen[at] < 0 {
+            chosen[at] = seen[at];
+            if !possible(&chosen) {
+                chosen[at] = -1;
+            }
+        }
     }
     item["chosen"] = json!(chosen);
     // Price and stock of the entry always belong to what the page shows, never to what was asked for: the app
