@@ -193,6 +193,8 @@ impl Adapter for Codex {
             "--ephemeral",
             "--ignore-user-config",
             "--ignore-rules",
+            // Without it `apply_patch`, which no setting takes away, writes files (*measured* with 0.180.0).
+            // It also works in OrbitBot's own sandbox on a Mac: no command runs, so Codex starts none inside.
             "--sandbox",
             "read-only",
         ]
@@ -217,17 +219,6 @@ impl Adapter for Codex {
         }
         a.extend(["-m".into(), model.into(), "--".into(), prompt.into()]);
         Some(a)
-    }
-
-    /// macOS starts no sandbox inside a sandbox. OrbitBot's own is stricter than Codex's, and the tools
-    /// stay off.
-    fn oneshot_on_mac(&mut self, args: &mut Vec<String>, _env: &[(String, String)]) {
-        if let Some(at) = args.iter().position(|a| a == "--sandbox") {
-            args.splice(
-                at..at + 2,
-                ["--dangerously-bypass-approvals-and-sandbox".to_string()],
-            );
-        }
     }
 
     fn models(
@@ -292,19 +283,13 @@ mod tests {
     }
 
     #[test]
-    fn a_oneshot_on_a_mac_starts_no_sandbox_of_its_own() {
+    fn a_oneshot_writes_nothing_also_on_a_mac() {
         let mut a = Codex::default()
             .oneshot_args("gpt-x", None, "--sandbox")
             .unwrap();
-        assert!(a.windows(2).any(|w| w == ["--sandbox", "read-only"]));
         Codex::default().oneshot_on_mac(&mut a, &[]);
-        assert!(!a.contains(&"read-only".to_string()));
-        assert_eq!(
-            a.iter()
-                .filter(|x| *x == "--dangerously-bypass-approvals-and-sandbox")
-                .count(),
-            1
-        );
+        assert!(a.windows(2).any(|w| w == ["--sandbox", "read-only"]));
+        assert!(!a.iter().any(|x| x.starts_with("--dangerously-bypass")));
         // The tools stay off, and a prompt that looks like the option stays a prompt.
         assert!(a.contains(&"features.shell_tool=false".to_string()));
         assert_eq!(a[a.len() - 2..], ["--", "--sandbox"]);
