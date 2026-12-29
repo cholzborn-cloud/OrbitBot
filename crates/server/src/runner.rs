@@ -2783,6 +2783,7 @@ impl App {
             if end.abort.is_none() && end.errors.is_empty() && !self.db.in_nudge(msg.id) {
                 self.drop_answered_words(&bot_id, end.request.is_some());
             }
+            let mut new_again: Vec<i64> = Vec::new();
             if let Some(state) = self.state().get_mut(&bot_id) {
                 state.stop_requested = false; // a stop only ever covers the turn it met
                 state.popped = false;
@@ -2790,11 +2791,15 @@ impl App {
                 // a text of the next turn does not answer it (`answered_words`).
                 if end.abort.is_some() || !end.errors.is_empty() {
                     state.told = state.told_answered;
+                    let waiting = state.queue.iter().filter(|m| m.role == "user");
+                    let new = waiting.map(|m| m.id).filter(|id| *id > state.told);
+                    new_again = new.collect();
                 }
                 if end.abort != Some(STEERED) {
                     state.steers.remove(&msg.id);
                 }
             }
+            self.forget_heard_words(&new_again);
             if !yields.may_go_on(end.gave_way) {
                 warn!(
                     "runner",
@@ -6229,6 +6234,16 @@ impl App {
         }
     }
 
+    /// The turn that heard these words did not end well: they lose the mark, or an answer to its
+    /// order would close them, too.
+    fn forget_heard_words(&self, ids: &[i64]) {
+        for id in self.db.forget_heard(ids) {
+            if let Some(m) = self.db.message(id) {
+                self.push_message(&m);
+            }
+        }
+    }
+
     /// What the user wrote while the Orbi waited for a usage limit, for the continuation's own
     /// turn: it answers once instead of one turn per message. Told like `new_words`, so the
     /// messages it answers are dropped afterwards and nothing is lost if it does not.
@@ -8081,6 +8096,10 @@ impl App {
                 // Put back before the restart (`cut_turn`): it still goes on, not starts anew.
                 if self.db.was_cut(m.id) {
                     m.status = Some("running".into());
+                }
+                // The turn that heard it ended with the server.
+                if m.heard_at.is_some() && !self.db.forget_heard(&[m.id]).is_empty() {
+                    (m.heard_at, m.request_id) = (None, None);
                 }
                 self.enqueue(m);
             }
@@ -11432,6 +11451,26 @@ mod tests {
         let last = app.db.message(words[2].id).unwrap();
         let orders: Vec<i64> = app.cut_orders(&last).iter().map(|m| m.id).collect();
         assert_eq!(orders, [words[1].id, words[0].id]);
+    }
+
+    /// Words told to a turn that was cut off are as new as before, also after a restart: the mark
+    /// tied them to that turn's order, and its answer closed them.
+    #[tokio::test]
+    async fn words_a_cut_off_turn_heard_are_new_again_after_a_restart() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let add = |text: &str, status: &str| {
+            app.db
+                .add_message(&bot.id, "user", text, None, false, Some(status))
+                .unwrap()
+        };
+        let order = add("Such einen Flug", "done");
+        let words = add("Wie wird das Wetter?", "queued");
+        app.db.mark_heard(&[words.id], Some(order.id));
+        app.recover();
+        let words = app.db.message(words.id).unwrap();
+        assert_eq!((words.heard_at, words.request_id), (None, None));
     }
 
     /// The message that cuts off the continuation of an order and then the words written before it

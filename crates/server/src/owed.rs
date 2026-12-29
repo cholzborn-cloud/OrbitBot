@@ -93,11 +93,12 @@ impl App {
         // approval) are no answer, and what a routine reports meanwhile answers nobody. Neither do
         // the late answer and the late error of an older order. An open approval is seen below
         // (`waits_for_user_since`).
-        let answered: bool = self
+        let answers = self
             .db
             .conn()
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM messages m WHERE m.bot_id = ?1 AND m.id > ?2
+            .prepare(
+                "SELECT DISTINCT COALESCE(m.request_id, json_extract(NULLIF(m.card, ''), '$.turn'), ?3)
+                 FROM messages m WHERE m.bot_id = ?1 AND m.id > ?2
                  AND m.role IN ('bot', 'draft')
                  AND (m.text != '' OR m.card IS NOT NULL OR m.attachments NOT IN ('', '[]'))
                  AND NOT (COALESCE(m.msg_kind, '') = 'interim' AND m.card IS NULL
@@ -109,11 +110,26 @@ impl App {
                  AND COALESCE(json_extract(NULLIF(m.card, ''), '$.retried'), 0) != 1
                  AND COALESCE(m.request_id, json_extract(NULLIF(m.card, ''), '$.turn'), ?3) >= ?3
                  AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.id = m.request_id
-                                 AND r.role IN ('routine', 'checkin')))",
-                params![msg.bot_id, owed.id, request],
-                |r| r.get(0),
+                                 AND r.role IN ('routine', 'checkin'))",
             )
-            .unwrap_or(true);
+            .and_then(|mut rows| {
+                rows.query_map(params![msg.bot_id, owed.id, request], |r| r.get(0))?
+                    .collect::<Result<Vec<i64>, _>>()
+            });
+        // An order that was put back runs after the answers to newer messages. Those count only when
+        // their message had taken it over.
+        let covers = |answer: i64| {
+            answer <= owed.id
+                || self
+                    .db
+                    .message(answer)
+                    .filter(|m| m.role == "user")
+                    .is_none_or(|m| {
+                        let cut = self.cut_orders(&m);
+                        cut.iter().any(|o| o.id == owed.id || o.id == request)
+                    })
+        };
+        let answered = answers.map_or(true, |all| all.into_iter().any(covers));
         if answered
             || self.request_goes_on(&msg.bot_id, request)
             || self.corrected_job_goes_on(&owed)
@@ -386,6 +402,24 @@ mod tests {
             .add_request_message(&bot, "Morgen auch.", &[], next.id, "final")
             .unwrap();
         assert!(!owed());
+    }
+
+    /// Put back behind newer messages, an order runs after their answers. Those say nothing about it,
+    /// unless the message they belong to had taken it over.
+    #[tokio::test]
+    async fn the_answer_to_a_newer_message_is_none_to_an_order_that_ran_later() {
+        let (app, bot, order) = asked();
+        let newer = app
+            .db
+            .add_message(&bot, "user", "Und das Wetter?", None, false, Some("done"))
+            .unwrap();
+        app.db
+            .add_request_message(&bot, "Sonnig.", &[], newer.id, "final")
+            .unwrap();
+        let owed = || app.owed_answer(&order, None, Some(order.id)).is_some();
+        assert!(owed());
+        app.db.link_cut_order(newer.id, order.id);
+        assert!(!owed(), "told of both");
     }
 
     /// An older order waits behind the message, put back for a group: that one still gets asked.

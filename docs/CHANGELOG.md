@@ -59,6 +59,8 @@
   when the late answer to the message before came below it, or when a pause fell into that moment
 - Messages written during a usage limit are no longer lost when a message in a group, a new message or a restart cuts off
   the turn that was to answer them
+- An order that had to wait behind newer messages and then ended without a word is asked again or named in the chat.
+  Before, the answers to the newer messages counted as its own
 - An order that waits for a usage limit is no longer forgotten when one new message cuts off both its continuation and
   another message
 - Long chats and several Orbis at work no longer make the app stutter, above all on the Mac: sending into a long chat and
