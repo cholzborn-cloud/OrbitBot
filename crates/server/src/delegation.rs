@@ -722,7 +722,8 @@ impl App {
             last.contains(text.as_str()) || end.said.iter().any(|s| s.contains(text.as_str()))
         };
         said.retain(|text| !again(text));
-        end.said.splice(0..0, said);
+        said.append(&mut end.said);
+        end.said = said;
     }
 
     /// The turn `message_id` of delegation `id` was cut off and goes on later, in another turn or
@@ -1195,10 +1196,10 @@ impl App {
     }
 
     /// A reworded ask joined the open delegation `d`: its text is stored once (same SHA-1, same
-    /// row) with the list of its `files` (`carry_files`) and reaches the working Orbi exactly once, at its next tool call or in front of its
-    /// queued turn (ADR 14 addendum). The line of the user shows it; no bubble, and the
-    /// delegation itself does not change. The asker heard steering words and acted on them, so
-    /// those count as answered.
+    /// row) with the list of its `files` (`carry_files`) and reaches the working Orbi exactly once,
+    /// at its next tool call or in front of its queued turn (ADR 14 addendum). The line of the user
+    /// shows it; no bubble, and the delegation itself does not change. The asker heard steering
+    /// words and acted on them, so those count as answered.
     fn join_correction(self: &Arc<Self>, from: &str, d: &Delegation, text: &str, files: &str) {
         let stored = format!("{text}{files}");
         if self.db.add_correction(d.id, &stored, &text_sha1(text)) {

@@ -346,12 +346,13 @@ fn a_result_sent_before_a_limit_reaches_the_asker_with_the_end_of_the_job() {
         &a,
         "job:asknowait:Bea:saylimit:das-ergebnis:2:reply:Erledigt",
     );
-    wait_for("the answer of Bea", SOON, || {
-        let answers = taskdone(&server, &a).join("\n");
-        answers.contains("Erledigt").then(|| {
-            assert!(answers.contains("das-ergebnis"), "{answers}");
-        })
+    // The reply itself: the [task done] turn also quotes the job, with both words in it.
+    let reply = wait_for("the answer of Bea", SOON, || {
+        let all = delegations(&server);
+        all.first()?["reply"].as_str().map(String::from)
     });
+    assert!(reply.contains("das-ergebnis"), "{reply}");
+    assert!(reply.contains("Erledigt"), "{reply}");
     server.wait_idle(&a);
 }
 
