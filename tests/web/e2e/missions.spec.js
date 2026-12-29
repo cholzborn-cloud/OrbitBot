@@ -142,4 +142,16 @@ test('a typed message closes an open question card', async ({ page }) => {
   ] });
   await expect(page.locator('#chatColumn')).toContainText('Egal, such selbst.');
   await expect(page.locator('.chat-question')).toHaveCount(0);
+  // The question stays as a bubble: else the order would stand there without an answer.
+  await expect(page.locator('.chat-bubble.bot', { hasText: 'Welches Hotel?' })).toHaveCount(1);
+});
+
+test('unanswered first questions leave with the first typed message', async ({ page }) => {
+  await open(page, { messages: (_id, now) => [
+    { id: 1, botId: 'x', role: 'bot', text: 'Hallo, ich bin neu hier.', at: now - 120000, status: 'done' },
+    { id: 2, botId: 'x', role: 'bot', text: '', at: now - 110000, status: 'done', card: { kind: 'question', question: 'Wie heißt du?', options: ['Ava', 'Ben'] } },
+    user(3, 'Such mir Schuhe.', now - 60000),
+  ] });
+  await expect(page.locator('#chatColumn')).toContainText('Such mir Schuhe.');
+  await expect(page.locator('#chatColumn')).not.toContainText('Wie heißt du?');
 });

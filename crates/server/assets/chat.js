@@ -1576,9 +1576,9 @@ function blocksFor(list, cur) {
   const lastError = Math.max(0, ...list.filter(message => message.error).map(message => Number(message.id) || 0));
   const retryRefused = message => Number(message.id) < lastError || working(cur) || !!chat.waiting;
   // The fixed words on a card follow the language the user wrote in before it (core/i18n.js speak).
-  let said = null;
+  let said = null, asked = false;
   for (const message of list) {
-    if (message.role === 'user') said = detectLanguage(message.text) || said;
+    if (message.role === 'user') { said = detectLanguage(message.text) || said; asked ||= !message.cardAnswer; }
     speak(null); // only the cards themselves speak the user's language
     const spoken = said ? ` data-lang="${said}"` : '';
     if (type === 'bot' && isHidden(message)) continue;
@@ -1615,7 +1615,13 @@ function blocksFor(list, cur) {
       else if (lines.has(String(message.id))) push(handoffLineHtml(lines.get(String(message.id)), { nameOf: id => botById(id)?.name || '', botOf: botById, orb: orbOf, age, fileHtml: attachmentHtml, sayBubble: announced.has(String(message.id)) ? null : (text, id, toIds, key) => sayBubbleHtml(text, id, false, toIds, key) })); // Orbi-to-Orbi: sent, asked or answered
       continue;
     }
-    if (groups.has(String(message.id))) { speak(said); const html = questionGroupHtml(groups.get(String(message.id)), closedBefore); if (html) push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${html}</div>`); continue; }
+    if (groups.has(String(message.id))) { speak(said); const group = groups.get(String(message.id)), html = questionGroupHtml(group, closedBefore);
+      if (html) push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${html}</div>`);
+      // Answered with a message of one's own, a question reads as the chat it was, like a decided "Du bist dran": without it the
+      // order above it would stand there without an answer. Only the questions before the user's first words go (onboarding).
+      else if (asked) push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(group.map(item => serverText(item.card.question)).filter(Boolean).join('\n\n'))}</div>${hoverBarHtml()}</article></div>`);
+      continue;
+    }
     // A group bubble with result cards stays a bubble under its Orbi's name; the cards follow it.
     const groupCards = type === 'group' && (message.card?.kind === 'block' || message.card?.kind === 'stack');
     if (message.card && !signInCard(message) && !groupCards) {
