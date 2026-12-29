@@ -300,7 +300,8 @@ test('own MCP server: add with a plain form, then remove after a question', asyn
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
   await expect(entry).toBeHidden(); // the detail page is alone
   // The page is redrawn (an answer arrives) while the mouse is down: the press still counts, once.
-  const box = await page.locator('.pl-back').boundingBox();
+  let box; // the list of the new server may just redraw the page
+  await expect.poll(async () => { box = await page.locator('.pl-back').boundingBox(); return box; }).not.toBeNull();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await page.evaluate(() => { const body = document.querySelector('.pl-body'), html = body.innerHTML; body.innerHTML = html; });

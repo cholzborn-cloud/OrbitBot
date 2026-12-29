@@ -97,8 +97,15 @@ test('a draft that has another recipient by now shows that one, not an older edi
 test('a pasted text that is too long for one message goes along whole as a file; a typed one says so and stays', async ({ page }) => {
   await open(page, [row(31, { text: 'Schick mir das Protokoll.' })]);
   const text = 'Zeile mit Ümlaut\n'.repeat(6000), uploads = [];
-  await page.route(`**/api/bots/${me.id}/attachments?*`, route => { uploads.push(route.request().postDataBuffer().toString('utf8')); return route.fulfill({ json: { id: 'lang1', name: 'Eingefügter Text.txt', size: 9, mediaType: 'text/plain' } }); });
+  await page.route(`**/api/bots/${me.id}/attachments?*`, route => route.fulfill({ json: { id: 'lang1', name: 'Eingefügter Text.txt', size: 9, mediaType: 'text/plain' } }));
   const input = page.locator('#chatInput');
+  // WebKit does not hand a sent file to the test, so the page itself keeps what it sends.
+  await page.exposeFunction('sentFile', text => { uploads.push(text); });
+  await page.evaluate(() => {
+    const send = XMLHttpRequest.prototype.send, get = window.fetch;
+    XMLHttpRequest.prototype.send = function (body) { if (body instanceof Blob) body.text().then(window.sentFile); return send.call(this, body); };
+    window.fetch = (url, options) => { if (options?.body instanceof Blob) options.body.text().then(window.sentFile); return get(url, options); };
+  });
   await input.evaluate((field, text) => {
     const data = new DataTransfer(); data.setData('text/plain', text);
     field.focus(); field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
