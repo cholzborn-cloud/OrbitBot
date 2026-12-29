@@ -1773,7 +1773,7 @@ mod tests {
         let app = crate::runner::test_app();
         let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
         let html = r#"<script type="application/ld+json">{"@type":"Product","name":"A Light in the Attic","offers":{"price":"51.77","priceCurrency":"GBP"}}</script>"#;
-        let seen = parse_offer(html, None).unwrap();
+        let seen = parse_offer(html, &[], None).unwrap();
         let said = |url: &str, below: i64, seen: Option<&Offer>| {
             let reply = create(
                 &app,
