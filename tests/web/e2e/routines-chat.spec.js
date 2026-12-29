@@ -60,7 +60,7 @@ test('the panel lists the routines of its Orbi, follows a change and opens the o
     await panel.locator('[data-panel-routine]', { hasText: 'Pflanzen gießen' }).click();
     await expect(page.locator(`.rt-overview .rt-row.opened[data-routine="${made.id}"]`)).toBeVisible();
   } finally { await request.delete(`/api/routines/${made.id}`); }
-  await expect(panel.locator('[data-panel-routine]')).toHaveCount(0);
+  await expect(panel.locator('[data-panel-routine]', { hasText: 'Pflanzen gießen' })).toHaveCount(0); // another file may have left one of its own
 });
 
 test('the panel says when a one-time routine was missed, and one routine more than five needs no extra line', async ({ page, request }) => {
