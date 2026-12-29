@@ -192,7 +192,7 @@ test('Orbi editor: opens on "Name und Aufgabe", has no model, labels shapes and 
     if (req.method() !== 'PATCH' || !req.url().includes(`/api/bots/${nova.id}`)) return;
     const body = req.postDataJSON();
     // Ignore the chat bar's background settleModel() migration when opening Nova's chat for the first time.
-    if (body && 'name' in body) patches.push(body);
+    if (body && 'job' in body) patches.push(body);
   });
   const menu = await botMenu(page, 'Nova');
   await menu.locator('[data-key="edit"]').click();
@@ -216,10 +216,14 @@ test('Orbi editor: opens on "Name und Aufgabe", has no model, labels shapes and 
   await expect(editor.locator('[data-shape="rundi"]')).toHaveAttribute('aria-label', 'Rundi');
   await page.waitForTimeout(300);
   await page.screenshot({ path: `${SHOTS}/orbi-editor-aussehen-dunkel.png` });
+  const job = nova.job || '';
+  await editor.locator('#orbiJob').fill('Prüft den Editor');
   await editor.locator('#orbiSave').click();
   await expect(editor).toHaveCount(0);
-  expect(patches.length).toBeGreaterThan(0);
-  for (const body of patches) for (const key of ['harness', 'model', 'effort', 'fast']) expect(body, key).not.toHaveProperty(key);
+  expect(patches).toHaveLength(1);
+  expect(patches[0].job).toBe('Prüft den Editor');
+  for (const key of ['harness', 'model', 'effort', 'fast', 'name', 'figure', 'color']) expect(patches[0], key).not.toHaveProperty(key); // only what was changed
+  await page.request.patch(`/api/bots/${nova.id}`, { data: { job } });
   expect(errors).toEqual([]);
 });
 

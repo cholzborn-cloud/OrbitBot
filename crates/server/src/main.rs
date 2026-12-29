@@ -4967,6 +4967,7 @@ async fn save_skill(
     skills::save(&app.skills_dir(), &skill)
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("skill: {e}")))?;
     let stored = skills::load(&app.skills_dir(), &skill.name).unwrap_or(skill);
+    app.changed("skills");
     Ok((StatusCode::CREATED, Json(skill_json(&stored, true))))
 }
 
@@ -4974,6 +4975,7 @@ async fn delete_skill(State(app): State<AppState>, Path(name): Path<String>) -> 
     if !skills::delete(&app.skills_dir(), &name) {
         return Err(not_found("Skill"));
     }
+    app.changed("skills");
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -5140,6 +5142,7 @@ async fn put_checkin(State(app): State<AppState>, Json(v): Json<Value>) -> Res {
     if let Some(on) = v["enabled"].as_bool() {
         app.db
             .set_meta("checkin_enabled", if on { "1" } else { "0" })?;
+        app.changed("checkin");
     }
     Ok(get_checkin(State(app)).await)
 }
@@ -5223,6 +5226,7 @@ async fn create_approval_rule(
     let rule = app
         .db
         .add_approval_rule(reason.as_str(), mode, bot_id, contains.as_deref())?;
+    app.changed("rules");
     Ok((StatusCode::CREATED, Json(json!(rule))))
 }
 
@@ -5230,6 +5234,7 @@ async fn delete_approval_rule(State(app): State<AppState>, Path(id): Path<i64>) 
     if !app.db.delete_approval_rule(id)? {
         return Err(not_found("Rule"));
     }
+    app.changed("rules");
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -5911,11 +5916,14 @@ async fn add_mcp_server(
     Json(v): Json<Value>,
 ) -> Res<(StatusCode, Json<Value>)> {
     let server = app.add_mcp_server(&v)?;
+    app.changed("mcp");
     Ok((StatusCode::CREATED, Json(json!(server))))
 }
 
 async fn delete_mcp_server(State(app): State<AppState>, Path(id): Path<String>) -> Res {
-    app.delete_mcp_server(&id).map(Json)
+    let answer = app.delete_mcp_server(&id)?;
+    app.changed("mcp");
+    Ok(Json(answer))
 }
 
 async fn orbi_plugin_run(
@@ -6097,6 +6105,7 @@ async fn save_secret(
             &v["values"],
         )
         .map_err(vault::save_error)?;
+    app.changed("vault");
     Ok((StatusCode::CREATED, Json(json!(entry))))
 }
 
@@ -6123,11 +6132,13 @@ async fn edit_secret(
     if entry.kind == "address" && shop::order::address_text(&app, &id) != shown {
         shop::pay_b::address_edited(&app, &entry);
     }
+    app.changed("vault");
     Ok(Json(json!(entry)))
 }
 
 async fn delete_secret(State(app): State<AppState>, Path(id): Path<String>) -> Res {
     app.vault.delete(&app.db, &id).map_err(bad)?;
+    app.changed("vault");
     Ok(Json(json!({"ok":true})))
 }
 
@@ -6404,10 +6415,9 @@ async fn add_secret_site(
     Json(v): Json<Value>,
 ) -> Res {
     let site = text_field(&v, "site", 500)?;
-    app.vault
-        .add_site(&app.db, &id, &site)
-        .map(|entry| Json(json!(entry)))
-        .map_err(bad)
+    let entry = app.vault.add_site(&app.db, &id, &site).map_err(bad)?;
+    app.changed("vault");
+    Ok(Json(json!(entry)))
 }
 
 /// What the Orbi hears for a text that is only a switch of botctl (`botctl say -- --help`).

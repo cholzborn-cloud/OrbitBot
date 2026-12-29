@@ -106,9 +106,13 @@ test('the focus stays on an exception when the page repaints', async ({ page }) 
   await page.locator('#sec-rules').click();
   const chip = page.locator('input[data-toggle="except.loeschen"]');
   await chip.focus();
-  await page.evaluate(() => { document.activeElement.dataset.old = '1'; window.dispatchEvent(new Event('orbit:resync')); });
+  // A rule that came while the stream was down: only a changed list is drawn again.
+  await page.evaluate(() => { document.activeElement.dataset.old = '1'; });
+  const rule = await (await page.request.post('/api/approval-rules', { data: { reason: 'dauerhaft', mode: 'ask', contains: 'Endprobe App' } })).json();
+  await page.evaluate(() => window.dispatchEvent(new Event('orbit:resync')));
   await expect(page.locator('[data-old]')).toHaveCount(0); // repainted
   await expect(chip).toBeFocused();
+  await page.request.delete(`/api/approval-rules/${rule.id}`);
 });
 
 test('a wrong field of a vault entry is announced', async ({ page }) => {

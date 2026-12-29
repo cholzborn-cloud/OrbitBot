@@ -160,6 +160,7 @@ async fn skill_draft(
     }
     skills::save(&dir, &skill)
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("skill: {e}")))?;
+    app.changed("skills");
     if let Some(recording) = v["recording"].as_str() {
         teach::delete_recording(&app.cfg.data_dir, &me, recording);
     }
@@ -270,6 +271,7 @@ async fn onepassword_save(State(app): State<AppState>, Json(v): Json<Value>) -> 
                 &json!({ "value": token }),
             )
             .map_err(|e| ApiError::bad("onepassword_invalid", e))?;
+        app.changed("vault");
         Ok::<_, ApiError>(Json(app.onepassword_state().to_json()))
     })
     .await
@@ -280,6 +282,7 @@ async fn onepassword_save(State(app): State<AppState>, Json(v): Json<Value>) -> 
 async fn onepassword_remove(State(app): State<AppState>) -> Res {
     if let Some(entry) = app.db.vault_entry_by_name(TOKEN_SECRET) {
         app.vault.delete(&app.db, &entry.id).map_err(crate::bad)?;
+        app.changed("vault");
     }
     Ok(Json(json!({ "ok": true })))
 }

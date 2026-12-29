@@ -3,7 +3,7 @@
 //   Plugins → Plugins    — the Composio key in visible steps, then the plugin store (plugins.js)
 //   Plugins → Verbunden  — connected accounts and own MCP servers (GET/POST/DELETE /api/mcp); "+" adds a server
 // Setup (onboarding.js) uses the same building blocks: mountPrograms and mountComposio.
-import { api, can, hasNative, nativeInvoke, onThisMac, putSavedBot, saveSettings, store, toast, showFailure } from './core/app.js';
+import { api, can, hasNative, nativeInvoke, onServerEvent, onThisMac, putSavedBot, saveSettings, store, toast, showFailure } from './core/app.js';
 import { confirmDialog, dropdownHtml, errorBand, esc, germanError, loadingBar, loadingLine, loadingRing, modal, pillTabs, setBar, setBusy, statusText } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { lang, t } from './core/i18n.js';
@@ -702,10 +702,19 @@ function mountServers(container) {
     container.innerHTML = `<h2>${t('Eigene MCP-Server', 'Your MCP servers')}</h2>${failed ? errorBand(failed, 'servers-again') : `<div class="card">${(servers || []).map(serverRow).join('')}</div>`}`;
   };
   const load = async () => {
-    try { servers = await api('mcp', 'GET', undefined, true); failed = ''; }
+    const before = JSON.stringify(servers);
+    try { servers = await api('mcp', 'GET', undefined, true); if (!failed && JSON.stringify(servers) === before) return; failed = ''; }
     catch (error) { failed = germanError(error, t('Die eigenen Server konnten nicht geladen werden.', 'Your own servers could not be loaded.')); }
     render();
   };
+  // Added, changed or removed in another window: a moment later, so that this window's own change has answered by then.
+  let timer = 0;
+  const stop = onServerEvent(value => {
+    if (!container.isConnected) { stop(); return; }
+    if (value.type !== 'changed' || value.area !== 'mcp') return;
+    clearTimeout(timer);
+    timer = setTimeout(load, 400);
+  });
   // Only the status line changes: a full repaint would replace a button under a press and swallow the click.
   const setCheck = (name, ok, text) => {
     checks.set(name, { ok, text });
