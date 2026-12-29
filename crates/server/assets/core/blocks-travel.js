@@ -291,7 +291,7 @@ const namesWindow = (spec, title, host) => openMapWindow({ title, spec, source: 
 /** The places of the map card. An Orbi that numbers them itself ("1. Prager Burg", all in order) would show every number twice. */
 const spotsOf = ({ items }) => {
   const bare = items.map((p, i) => { const [, n, name] = String(p.name).match(/^\s*(\d+)[.):]\s+(.+)$/) || []; return Number(n) === i + 1 ? { ...p, name } : null; });
-  return bare.every(Boolean) ? bare : items;
+  return items.length > 1 && bare.every(Boolean) ? bare : items;
 };
 function map(card) {
   const spots = spotsOf(card), pins = pinsOf(spots), title = card.title || t('Karte', 'Map');

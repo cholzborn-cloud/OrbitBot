@@ -347,6 +347,7 @@ describe('map block', () => {
     const names = items => { document.body.innerHTML = ''; return [...mount(block('map', { title: 'Prag', items: items.map((name, i) => ({ name, lat: 50.08 + i / 100, lon: 14.4 })) })).querySelectorAll('.blk-pin b')].map(b => b.textContent); };
     expect(names(['1. Prager Burg', '2) Karlsbrücke'])).toEqual(['Prager Burg', 'Karlsbrücke']);
     expect(names(['1. FC Köln', 'Dom'])).toEqual(['1. FC Köln', 'Dom']); // a name, not a list
+    expect(names(['1. FC Köln'])).toEqual(['1. FC Köln']);
     expect(names(['2. Hof', '1. Hof'])).toEqual(['2. Hof', '1. Hof']); // another order would then be lost
   });
 
