@@ -1001,6 +1001,10 @@ async fn a_script_that_goes_online_is_not_forgotten() {
     let long = format!("{}{online}", "# x\n".repeat(MOST_WRITTEN_TEXT));
     app.note_written(&id, "long.py", &long, false);
     assert!(looked_at("python3 long.py"), "behind a lot of text");
+    for n in 0..=MOST_WRITTEN {
+        app.note_written(&id, &format!("n{n}.txt"), "x", false);
+    }
+    assert!(looked_at("python3 long.py"), "after many harmless files");
 }
 
 /// A load with private-looking content: allowed quietly, or a card when the reviewer says so.

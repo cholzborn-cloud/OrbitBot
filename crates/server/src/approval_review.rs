@@ -318,7 +318,9 @@ impl App {
             online,
         });
         if files.len() > MOST_WRITTEN {
-            files.remove(0);
+            // Many harmless files do not push out a script that goes online.
+            let at = files.iter().position(|file| !file.online).unwrap_or(0);
+            files.remove(at);
         }
     }
 
@@ -334,7 +336,7 @@ impl App {
                     .iter()
                     .rev()
                     .find(|file| file.online && file_name(&file.path) == file_name(&start.path))
-                    .map(|file| (file.path.clone(), file.text.clone()))
+                    .map(|file| (file_name(&file.path).to_string(), file.text.clone()))
             })
     }
 
