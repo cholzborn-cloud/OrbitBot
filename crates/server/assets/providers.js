@@ -4,7 +4,7 @@
 //   Plugins → Verbunden  — connected accounts and own MCP servers (GET/POST/DELETE /api/mcp); "+" adds a server
 // Setup (onboarding.js) uses the same building blocks: mountPrograms and mountComposio.
 import { api, can, hasNative, nativeInvoke, onThisMac, putSavedBot, saveSettings, store, toast, showFailure } from './core/app.js';
-import { confirmDialog, dropdownHtml, errorBand, esc, germanError, loadingBar, loadingLine, loadingRing, modal, pillTabs, setBar, setBusy, statusText } from './core/ui.js';
+import { confirmDialog, dropdownHtml, errorBand, esc, germanError, loadingBar, loadingLine, loadingRing, loadingText, modal, pillTabs, setBar, setBusy, statusText } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { lang, t } from './core/i18n.js';
 import { HARNESS_ORDER, harnessName, modelName } from './core/models.js';
@@ -152,7 +152,7 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
       const names = (known?.models || []).map(modelName).filter(Boolean);
       const more = names.length > 4 ? t(` und ${names.length - 4} weitere`, ` and ${names.length - 4} more`) : '';
       const text = !known ? t('Wird geladen …', 'Loading …') : names.length ? `${names.slice(0, 4).join(', ')}${more}` : t('Gerade nicht abrufbar', 'Not available right now');
-      rows.push([t('Modelle', 'Models'), `<span data-models="${esc(id)}">${esc(text)}</span>`]);
+      rows.push([t('Modelle', 'Models'), `<span data-models="${esc(id)}">${known ? esc(text) : loadingText(text)}</span>`]);
     }
     return rows.length ? `<dl class="pv-facts">${rows.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>` : '';
   }
@@ -359,7 +359,7 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
     if (recheck) {
       if (S.busy) return;
       S.busy = true;
-      target.closest('[data-recheck]').disabled = true;
+      setBusy(target.closest('[data-recheck]'));
       await refresh(recheck).finally(() => { S.busy = false; });
       if (usable(S.auth?.[recheck])) { loadModels(recheck); S.notice = { id: recheck, text: t(`${harnessName(recheck)} ist bereit.`, `${harnessName(recheck)} is ready.`) }; }
       else if (!S.unchecked) S.notice = { id: recheck, text: t('Google hält das Konto noch zurück.', 'Google is still holding the account back.') };
@@ -372,10 +372,10 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
     if (logout) {
       const who = users(logout);
       const name = harnessName(logout);
-      if (!await confirmDialog({ title: t(`${name} abmelden?`, `Sign out of ${name}?`), text: `${who.length ? t(`${joinNames(who)} ${who.length > 1 ? 'arbeiten' : 'arbeitet'} erst wieder, wenn du dich neu anmeldest.`, `${joinNames(who)} will only work again once you sign in again.`) : t('Orbis mit diesem Programm arbeiten erst wieder, wenn du dich neu anmeldest.', 'Orbis using this program will only work again once you sign in again.')} ${t('Chats und Orbis bleiben.', 'Chats and Orbis stay.')}`, confirm: t('Abmelden', 'Sign out'), danger: true })) return;
+      let link; // `revokeUrl`: OrbitBot has deleted the login, but the provider keeps accepting it until the user ends it there (auth.rs `logout`).
+      const run = async () => { link = (await api(`harnesses/${encodeURIComponent(logout)}/login`, 'DELETE', undefined, true))?.revokeUrl; };
       try {
-        // `revokeUrl`: OrbitBot has deleted the login, but the provider keeps accepting it until the user ends it there (auth.rs `logout`).
-        const { revokeUrl: link } = await api(`harnesses/${encodeURIComponent(logout)}/login`, 'DELETE', undefined, true) || {};
+        if (!await confirmDialog({ run, title: t(`${name} abmelden?`, `Sign out of ${name}?`), text: `${who.length ? t(`${joinNames(who)} ${who.length > 1 ? 'arbeiten' : 'arbeitet'} erst wieder, wenn du dich neu anmeldest.`, `${joinNames(who)} will only work again once you sign in again.`) : t('Orbis mit diesem Programm arbeiten erst wieder, wenn du dich neu anmeldest.', 'Orbis using this program will only work again once you sign in again.')} ${t('Chats und Orbis bleiben.', 'Chats and Orbis stay.')}`, confirm: t('Abmelden', 'Sign out'), danger: true })) return;
         S.notice = { id: logout, link, text: `${t(`${name} ist abgemeldet.`, `Signed out of ${name}.`)}${link ? ` ${t('Der Zugang ist hier gelöscht, gilt bei Claude aber noch bis zu ein Jahr.', 'The access is deleted here, but Claude still accepts it for up to a year.')}` : ''}` };
       }
       catch (error) { S.error = germanError(error); }
@@ -388,9 +388,8 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
     if (cancel) { S.editing = false; S.keyError = ''; delete S.drafts[cancel]; render(); root.querySelector('[data-key-edit]')?.focus(); return; }
     const remove = target.closest('[data-key-delete]')?.dataset.keyDelete;
     if (remove) {
-      if (!await confirmDialog({ title: t('Schlüssel entfernen?', 'Remove key?'), text: t(`${harnessName(remove)} nutzt den Schlüssel danach nicht mehr. Du kannst jederzeit einen neuen eintragen.`, `${harnessName(remove)} no longer uses the key afterwards. You can enter a new one at any time.`), confirm: t('Entfernen', 'Remove'), danger: true })) return;
       try {
-        await api(`harnesses/${encodeURIComponent(remove)}/key`, 'DELETE', undefined, true);
+        if (!await confirmDialog({ run: () => api(`harnesses/${encodeURIComponent(remove)}/key`, 'DELETE', undefined, true), title: t('Schlüssel entfernen?', 'Remove key?'), text: t(`${harnessName(remove)} nutzt den Schlüssel danach nicht mehr. Du kannst jederzeit einen neuen eintragen.`, `${harnessName(remove)} no longer uses the key afterwards. You can enter a new one at any time.`), confirm: t('Entfernen', 'Remove'), danger: true })) return;
         S.editing = false; S.keyError = ''; delete S.drafts[remove];
         S.notice = { id: remove, text: t('Schlüssel entfernt.', 'Key removed.') };
       }
@@ -425,6 +424,7 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
     if (S.busy) return;
     S.busy = true;
     root.querySelectorAll('button, input').forEach(control => { control.disabled = true; });
+    setBusy(form.querySelector('[type="submit"]'));
     try { await api(`harnesses/${encodeURIComponent(id)}/key`, 'PUT', { key }, true); }
     catch (error) {
       fail(germanError(error));
@@ -481,7 +481,7 @@ export function mountComposio(container, { inline = true, onSaved } = {}) {
     const key = input.value.trim();
     if (!key) { if (allowEmpty) return true; showError(t('Füge zuerst den Schlüssel ein.', 'Paste the key first.')); input.focus(); return false; }
     if (busy) return false;
-    busy = true; if (save) { save.disabled = true; save.textContent = t('Wird geprüft …', 'Checking …'); }
+    busy = true; setBusy(save);
     showError('');
     try {
       const setup = await api('setup/composio', 'PUT', { key }, true);
@@ -489,7 +489,7 @@ export function mountComposio(container, { inline = true, onSaved } = {}) {
       onSaved?.(setup);
       return true;
     } catch (failure) { showError(germanError(failure, t('Composio hat diesen Schlüssel abgelehnt. Kopiere ihn unter „API Keys“ noch einmal ganz.', 'Composio rejected this key. Copy it again in full from “API Keys”.'))); input.focus(); return false; }
-    finally { busy = false; if (save?.isConnected) { save.disabled = false; save.textContent = t('Speichern', 'Save'); } }
+    finally { busy = false; setBusy(save, false); }
   }
   root.addEventListener('submit', event => { event.preventDefault(); submit(); });
   // A pasted key is checked and saved at once: nobody has to find the button, and a wrong copy shows right away.
@@ -528,8 +528,11 @@ function mountComposioSettings(container, refreshStore) {
       ${working ? '' : '<div id="pvComposioPanel" hidden></div>'}</div>`;
     if (working) {
       container.querySelector('[data-composio-remove]').addEventListener('click', async () => {
-        if (!await confirmDialog({ title: t('Composio abmelden?', 'Sign out of Composio?'), text: t('Deine Orbis erreichen die verbundenen Apps dann nicht mehr, bis du einen neuen Schlüssel einträgst. Die Verbindungen bei Composio bleiben.', 'Your Orbis can then no longer reach the connected apps until you enter a new key. The connections at Composio stay.'), confirm: t('Abmelden', 'Sign out'), danger: true })) return;
-        try { changed(await api('setup/composio', 'DELETE', undefined, true)); toast(t('Composio ist abgemeldet', 'Signed out of Composio')); } catch (error) { toast(germanError(error), true); }
+        let setup;
+        try {
+          if (!await confirmDialog({ run: async () => { setup = await api('setup/composio', 'DELETE', undefined, true); }, title: t('Composio abmelden?', 'Sign out of Composio?'), text: t('Deine Orbis erreichen die verbundenen Apps dann nicht mehr, bis du einen neuen Schlüssel einträgst. Die Verbindungen bei Composio bleiben.', 'Your Orbis can then no longer reach the connected apps until you enter a new key. The connections at Composio stay.'), confirm: t('Abmelden', 'Sign out'), danger: true })) return;
+          changed(setup); toast(t('Composio ist abgemeldet', 'Signed out of Composio'));
+        } catch (error) { toast(germanError(error), true); }
       });
       if (reveal) { reveal = false; requestAnimationFrame(focus); }
       return;
@@ -551,8 +554,11 @@ function mountComposioSettings(container, refreshStore) {
       actions.className = 'pv-actions';
       actions.innerHTML = `<button type="button" class="btn small danger" data-composio-remove>${t('Schlüssel entfernen', 'Remove key')}</button>`;
       actions.querySelector('button').addEventListener('click', async () => {
-        if (!await confirmDialog({ title: t('Composio-Schlüssel entfernen?', 'Remove Composio key?'), text: t('Deine Orbis erreichen die verbundenen Apps dann nicht mehr, bis du einen neuen Schlüssel einträgst. Die Verbindungen bei Composio bleiben.', 'Your Orbis can then no longer reach the connected apps until you enter a new key. The connections at Composio stay.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
-        try { changed(await api('setup/composio', 'DELETE', undefined, true)); toast(t('Composio-Schlüssel entfernt', 'Composio key removed')); } catch (error) { toast(germanError(error), true); }
+        let setup;
+        try {
+          if (!await confirmDialog({ run: async () => { setup = await api('setup/composio', 'DELETE', undefined, true); }, title: t('Composio-Schlüssel entfernen?', 'Remove Composio key?'), text: t('Deine Orbis erreichen die verbundenen Apps dann nicht mehr, bis du einen neuen Schlüssel einträgst. Die Verbindungen bei Composio bleiben.', 'Your Orbis can then no longer reach the connected apps until you enter a new key. The connections at Composio stay.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
+          changed(setup); toast(t('Composio-Schlüssel entfernt', 'Composio key removed'));
+        } catch (error) { toast(germanError(error), true); }
       });
       panel.append(actions);
     }
@@ -689,7 +695,7 @@ const checks = new Map(); // server name → plain result of the last "Prüfen"
 function serverRow(server) {
   const where = server.kind === 'command' ? t(`Befehl: ${[server.command, ...(server.args || [])].join(' ')}`, `Command: ${[server.command, ...(server.args || [])].join(' ')}`) : t(`Adresse: ${server.url}`, `Address: ${server.url}`);
   const check = checks.get(server.name);
-  return `<div class="st-row pl-row"><button type="button" class="pl-open" data-server-open="${esc(server.name)}" aria-label="${t(`${esc(server.name)} öffnen`, `Open ${esc(server.name)}`)}"></button>${svg('wrench', 16)}<span class="st-text"><b>${esc(server.name)}</b><small>${esc(where)}</small><small class="${check && !check.ok ? 'pv-error' : 'pv-ok'}" role="status" data-server-status="${esc(server.name)}">${esc(check?.text || '')}</small></span><span class="st-end"><button type="button" class="btn small" data-server-check="${esc(server.name)}" title="${t('Fragt den Server, ob er antwortet und welche Werkzeuge er hat', 'Asks the server whether it answers and which tools it has')}">${t('Verbindung prüfen', 'Check connection')}</button><button type="button" class="btn small" data-server-edit="${esc(server.id)}">${t('Ändern', 'Change')}</button><button type="button" class="btn small danger" data-server-delete="${esc(server.id)}" data-name="${esc(server.name)}">${t('Entfernen', 'Remove')}</button></span></div>`;
+  return `<div class="st-row pl-row"><button type="button" class="pl-open" data-server-open="${esc(server.name)}" aria-label="${t(`${esc(server.name)} öffnen`, `Open ${esc(server.name)}`)}"></button>${svg('wrench', 16)}<span class="st-text"><b>${esc(server.name)}</b><small>${esc(where)}</small><small class="${check && !check.ok ? 'pv-error' : 'pv-ok'}" role="status" data-server-status="${esc(server.name)}">${check?.waits ? loadingText(check.text) : esc(check?.text || '')}</small></span><span class="st-end"><button type="button" class="btn small" data-server-check="${esc(server.name)}" title="${t('Fragt den Server, ob er antwortet und welche Werkzeuge er hat', 'Asks the server whether it answers and which tools it has')}">${t('Verbindung prüfen', 'Check connection')}</button><button type="button" class="btn small" data-server-edit="${esc(server.id)}">${t('Ändern', 'Change')}</button><button type="button" class="btn small danger" data-server-delete="${esc(server.id)}" data-name="${esc(server.name)}">${t('Entfernen', 'Remove')}</button></span></div>`;
 }
 
 function mountServers(container) {
@@ -704,13 +710,13 @@ function mountServers(container) {
     render();
   };
   // Only the status line changes: a full repaint would replace a button under a press and swallow the click.
-  const setCheck = (name, ok, text) => {
-    checks.set(name, { ok, text });
+  const setCheck = (name, ok, text, waits = false) => {
+    checks.set(name, { ok, text, waits });
     const line = container.querySelector(`[data-server-status="${CSS.escape(name)}"]`);
-    if (line) { line.className = ok ? 'pv-ok' : 'pv-error'; line.textContent = text; }
+    if (line) { line.className = ok ? 'pv-ok' : 'pv-error'; if (waits) line.innerHTML = loadingText(text); else line.textContent = text; }
   };
   const runCheck = async name => {
-    setCheck(name, true, t('Wird geprüft …', 'Checking …'));
+    setCheck(name, true, t('Wird geprüft …', 'Checking …'), true);
     try {
       const tools = (await api(`plugins/${encodeURIComponent(name)}/tools`, 'GET', undefined, true)).tools || [];
       setCheck(name, true, t(`Erreichbar · ${tools.length} ${tools.length === 1 ? 'Werkzeug' : 'Werkzeuge'}`, `Reachable · ${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}`));
@@ -737,8 +743,10 @@ function mountServers(container) {
     if (remove) {
       const keyed = servers.find(entry => entry.id === remove.dataset.serverDelete)?.headers?.length;
       const keyStays = keyed ? ` ${KEY_STAYS}` : '';
-      if (!await confirmDialog({ title: t(`${remove.dataset.name} entfernen?`, `Remove ${remove.dataset.name}?`), text: t('Deine Orbis können die Werkzeuge dieses Servers danach nicht mehr nutzen. Der Server selbst bleibt, wo er ist.', 'Your Orbis can no longer use the tools of this server afterwards. The server itself stays where it is.') + keyStays, confirm: t('Entfernen', 'Remove'), danger: true })) return;
-      try { await api(`mcp/${encodeURIComponent(remove.dataset.serverDelete)}`, 'DELETE', undefined, true); toast(t('Server entfernt', 'Server removed')); }
+      const id = remove.dataset.serverDelete;
+      try {
+        if (!await confirmDialog({ run: () => api(`mcp/${encodeURIComponent(id)}`, 'DELETE', undefined, true), title: t(`${remove.dataset.name} entfernen?`, `Remove ${remove.dataset.name}?`), text: t('Deine Orbis können die Werkzeuge dieses Servers danach nicht mehr nutzen. Der Server selbst bleibt, wo er ist.', 'Your Orbis can no longer use the tools of this server afterwards. The server itself stays where it is.') + keyStays, confirm: t('Entfernen', 'Remove'), danger: true })) return;
+        toast(t('Server entfernt', 'Server removed')); }
       catch (error) { toast(germanError(error), true); }
       load();
     }

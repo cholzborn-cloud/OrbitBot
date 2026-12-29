@@ -9,7 +9,7 @@
 //   selectField(...), switchControl({ checked, label, onChange })                    -> label + dropdown / .toggle
 //   statusDot('ok'|'fertig'|'braucht'|'gefahr'|'aus'), statusText(kind, text), avatar(name, gross) -> markup
 //   modal({ title, text, body, foot, className, form, … })  the ONE dialog (layer + card)  -> { layer, card, close(value), closed }
-//   confirmDialog({ title, text, confirm, cancel, danger })                          -> Promise<boolean> (a modal with two buttons)
+//   confirmDialog({ title, text, confirm, cancel, danger, run })                     -> Promise<boolean> (a modal with two buttons; `run` is the work after "yes")
 //   germanError(error, fallback, name)  any error -> one short German sentence (toasts, field errors)
 //   placePop(pop, target, up | { up, side, parent }) / closePops()  menus (.pop); layoutGlide(change)  sidebar/panel glide.
 import { svg } from './icons.js';
@@ -414,6 +414,8 @@ export function outsideOrigin(origin = location.origin) {
 export const loadingRing = (size = 16) => `<span class="loading-ring loading-ring-${size}" aria-hidden="true"></span>`;
 /** THE line of a list or page that still loads: the ring and a sentence. */
 export const loadingLine = (text = t('Wird geladen …', 'Loading …')) => `<p class="st-load" role="status">${loadingRing()}${esc(text)}</p>`;
+/** The same inside a row, a button or a status line: a small ring and the words. */
+export const loadingText = (text = t('Wird geladen …', 'Loading …')) => `<span class="loading-text">${loadingRing(12)}${esc(text)}</span>`;
 /** THE band of a list or page that did not load. `retry` and `dismiss` are the data-action names of its buttons. */
 export const errorBand = (text, retry = '', dismiss = '') => `<div class="st-error" role="alert">${svg('alert', 16)}<span>${esc(text)}</span>${retry ? `<button type="button" class="btn small" data-action="${retry}">${t('Erneut versuchen', 'Try again')}</button>` : ''}${dismiss ? closeButton({ label: t('Hinweis schließen', 'Close notice'), attrs: `data-action="${dismiss}"`, small: true }) : ''}</div>`;
 
@@ -749,6 +751,7 @@ const startFocus = (card, start) => {
  *   label    aria-label instead of the visible title; `role` 'dialog' (default) or 'alertdialog'
  *   closable false: no close button, no Escape (a step that must be answered); `start` is a selector for the first focus
  *   leave(layer) plays the dialog's own way out (a promise) instead of the fade; the layer is inert meanwhile and removed after it
+ *   onYes(button) takes the click on [data-yes] instead of closing (confirmDialog's `run`)
  *   onOpen(layer, ctl) runs once the dialog is in the page (mount icons, wire fields); onClose(value) runs after it closed.
  * Returns { layer, card, close(value), closed } (`closed` resolves with the value the dialog was closed with).
  */
@@ -765,11 +768,20 @@ export function setBusy(button, on = true) {
   if (on) button.setAttribute('aria-busy', 'true'); else button.removeAttribute('aria-busy');
 }
 
+/** Work started by something that is no `.btn` (a row, a round button): a ring takes the place of its picture until `work` is over. */
+export async function ringWhile(picture, work) {
+  if (!picture) return work;
+  const ring = Object.assign(document.createElement('span'), { className: 'loading-ring loading-ring-16' });
+  ring.setAttribute('aria-hidden', 'true');
+  picture.replaceWith(ring);
+  try { return await work; } finally { ring.replaceWith(picture); }
+}
+
 /** THE X of the app (CSS .close): closes a dialog or panel, dismisses a notice, removes something. `on-card` = 28 px on a card, `small` = 22 px without its disc, for one line of text. */
 export const closeButton = ({ label = t('Schließen', 'Close'), attrs = '', className = '', small = false } = {}) =>
   `<button type="button" class="close${small ? ' small' : ''}${className ? ` ${className}` : ''}"${attrs ? ` ${attrs}` : ''} aria-label="${esc(label)}">${svg('x', small ? 14 : 16)}</button>`;
 
-export function modal({ title = '', text = '', body = '', foot = '', logo = '', className = '', layerClass = '', form = false, label = '', role = 'dialog', closable = true, outsideCloses = true, start = '', leave, onOpen, onClose } = {}) {
+export function modal({ title = '', text = '', body = '', foot = '', logo = '', className = '', layerClass = '', form = false, label = '', role = 'dialog', closable = true, outsideCloses = true, start = '', leave, onOpen, onClose, onYes } = {}) {
   const active = document.activeElement;
   // The pressed control, when focus only sits on something around it (body, the settings window).
   const previous = lastPressed?.isConnected && (!active || active === document.body || active.contains(lastPressed) || active.closest?.('.popover')) ? lastPressed : active;
@@ -808,7 +820,8 @@ export function modal({ title = '', text = '', body = '', foot = '', logo = '', 
   const ctl = { layer, card, closed, close, lock };
   layer.addEventListener('click', event => {
     const button = event.target.closest('[data-close], [data-yes]');
-    if (button && layer.contains(button)) close(button.hasAttribute('data-yes'));
+    if (!button || !layer.contains(button)) return;
+    if (onYes && button.hasAttribute('data-yes')) onYes(button); else close(button.hasAttribute('data-yes'));
   });
   const openedAt = performance.now();
   // The second click of a double click on the opener lands outside the new dialog: it must not close it.
@@ -987,13 +1000,27 @@ export function watchRows(root, rows, key, { height = false } = {}) {
 }
 
 /** A question with two buttons (Figma 03_13a). A danger dialog starts on "Abbrechen", so a stray Enter cancels instead of deleting.
- *  Resolves true (confirmed) or false. */
-export function confirmDialog({ title, text = '', body = '', confirm = t('Bestätigen', 'Confirm'), cancel = t('Abbrechen', 'Cancel'), danger = false, className = '', layerClass = '', onOpen } = {}) {
-  return modal({
-    title, text, body, className, layerClass, role: 'alertdialog', onOpen,
-    start: danger ? '.dialog-footer [data-close]' : '[data-yes]',
-    foot: `<button type="button" class="btn quiet" data-close>${esc(cancel)}</button><button type="button" class="btn ${danger ? 'danger' : 'primary'}" data-yes>${esc(confirm)}</button>`,
-  }).closed;
+ *  Resolves true (confirmed) or false. `run` does the work that was confirmed: the dialog stays with a ring in the pressed button until
+ *  the server has answered, so a slow one never looks as if nothing happened. The X only hides it (the work goes on); an error of `run`
+ *  closes the dialog and rejects. */
+export function confirmDialog({ title, text = '', body = '', confirm = t('Bestätigen', 'Confirm'), cancel = t('Abbrechen', 'Cancel'), danger = false, className = '', layerClass = '', onOpen, run } = {}) {
+  return new Promise((resolve, reject) => {
+    let work = null;
+    const ctl = modal({
+      title, text, body, className, layerClass, role: 'alertdialog', onOpen,
+      start: danger ? '.dialog-footer [data-close]' : '[data-yes]',
+      foot: `<button type="button" class="btn quiet" data-close>${esc(cancel)}</button><button type="button" class="btn ${danger ? 'danger' : 'primary'}" data-yes>${esc(confirm)}</button>`,
+      onClose: value => { if (!work) resolve(value); },
+      onYes: run && (button => {
+        if (work) return;
+        setBusy(button);
+        ctl.card.querySelector('.dialog-footer [data-close]').disabled = true;
+        ctl.card.focus({ preventScroll: true }); // both buttons are off now: the keyboard stays in the dialog
+        work = Promise.resolve().then(run);
+        work.then(() => { ctl.close(true); resolve(true); }, error => { ctl.close(false); reject(error); });
+      }),
+    });
+  });
 }
 
 /** One motion for every <details>: the content fades and slides in on open, out on close (the browser opens and closes it at once). */

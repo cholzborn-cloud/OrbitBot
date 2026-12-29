@@ -5,7 +5,7 @@
 import { api, botById, can, currentBot, groupById, hasNative, macBrowser, nativeInvoke, nav, onServerEvent, onThisMac, putBot, putSavedBot, putGroup, reloadState, selectChat, showFailure, store, toast } from './core/app.js';
 
 export { onServerEvent, selectChat };
-import { $, $$, setBusy, closeButton, esc, confirmDialog, modal, germanError, closePops, loadingRing } from './core/ui.js';
+import { $, $$, setBusy, closeButton, esc, confirmDialog, modal, germanError, closePops, loadingRing, loadingText } from './core/ui.js';
 import { closeMenuAt, createContextMenu, openContextMenu } from './core/context-menu.js';
 import { extensionOf, fileSizeLabel, fileThumbnailHtml, forgetThumbnails, observeFileThumbnails, openFilePreview, previewKind } from './core/file-preview.js';
 import { openOnMac } from './core/mac-file.js';
@@ -104,8 +104,8 @@ function saveLegacyLook(bot, look = lookOf(bot)) {
 }
 
 /** Figma 03_13a / 03_10 / 04.07: title, close button, body, Abbrechen + action. Resolves true/false. */
-const question = ({ title, text = '', body = '', confirm, kind = 'danger', wide = false }) =>
-  confirmDialog({ title, text, body, confirm, danger: kind === 'danger', className: wide ? 'medium oo-question' : 'oo-question', onOpen: mountAll });
+const question = ({ title, text = '', body = '', confirm, kind = 'danger', wide = false, run, onOpen }) =>
+  confirmDialog({ title, text, body, confirm, run, danger: kind === 'danger', className: wide ? 'medium oo-question' : 'oo-question', onOpen: (layer, ctl) => { mountAll(layer); onOpen?.(layer, ctl); } });
 
 let contextMenu = null; // the open Orbi / group menu (HeroUI Context Menu, core/context-menu.js)
 export function closeMenus() { contextMenu?.close(); contextMenu = null; closePops(); }
@@ -125,9 +125,9 @@ async function clearChat(type, id) {
   const gone = shared
     ? t('Auch weg: das Arbeitsprotokoll dazu und erledigte Freigaben. Was die Programme der Orbis auf dem verbundenen Computer zu diesem Gespräch gespeichert haben, bleibt dort.', 'Also gone: its work log and decided approvals. What the programs of the Orbis saved about this conversation on the connected computer stays there.')
     : t('Auch weg: was die Programme der Orbis zu diesem Gespräch gespeichert haben, das Arbeitsprotokoll dazu und erledigte Freigaben.', 'Also gone: what the programs of the Orbis saved about this conversation, its work log and decided approvals.');
+  let kept;
   // Like every other permanent delete: ask first (the menu item is red, too).
-  if (!await question({ title: t(`Chat mit ${target.name} leeren?`, `Clear the chat with ${target.name}?`), text: t(`Alle Nachrichten in diesem Chat werden gelöscht. ${gone} Offene Freigaben und Bestellungen bleiben. ${type === 'group' ? 'Die Gruppe und ihre Orbis bleiben.' : `${target.name} selbst, die Routinen und ${can('liveScreen') ? 'der Arbeitsrechner' : 'die Dateien'} bleiben.`} Das lässt sich nicht rückgängig machen.`, `All messages in this chat will be deleted. ${gone} Open approvals and orders stay. ${type === 'group' ? 'The group and its Orbis stay.' : `${target.name} itself, the routines and the ${can('liveScreen') ? 'work computer' : 'files'} stay.`} This can't be undone.`), confirm: t('Leeren', 'Clear') })) return;
-  const { kept } = await api(`${type === 'group' ? 'groups' : 'bots'}/${id}/messages`, 'DELETE');
+  if (!await question({ title: t(`Chat mit ${target.name} leeren?`, `Clear the chat with ${target.name}?`), text: t(`Alle Nachrichten in diesem Chat werden gelöscht. ${gone} Offene Freigaben und Bestellungen bleiben. ${type === 'group' ? 'Die Gruppe und ihre Orbis bleiben.' : `${target.name} selbst, die Routinen und ${can('liveScreen') ? 'der Arbeitsrechner' : 'die Dateien'} bleiben.`} Das lässt sich nicht rückgängig machen.`, `All messages in this chat will be deleted. ${gone} Open approvals and orders stay. ${type === 'group' ? 'The group and its Orbis stay.' : `${target.name} itself, the routines and the ${can('liveScreen') ? 'work computer' : 'files'} stay.`} This can't be undone.`), confirm: t('Leeren', 'Clear'), run: async () => { ({ kept } = await api(`${type === 'group' ? 'groups' : 'bots'}/${id}/messages`, 'DELETE')); } })) return;
   window.dispatchEvent(new CustomEvent('orbit:messages-cleared', { detail: { chatType: type, chatId: id, kept } }));
   toast(t('Chat geleert', 'Chat cleared'));
 }
@@ -164,18 +164,27 @@ export async function deleteTarget(type, id, fromEditor = false) {
   closeMenus();
   const group = type === 'group', name = target.name;
   // A list that cannot be read never stands in the way of deleting.
-  const orders = group ? [] : await api(`bots/${id}/orders`, 'GET', undefined, true).catch(() => []);
+  // A slow one does not hold the question back either: it opens, and its button waits for the full text.
+  let orders = [];
+  const reading = group ? null : api(`bots/${id}/orders`, 'GET', undefined, true).then(list => { orders = list; }, () => {});
+  const known = await Promise.race([Promise.resolve(reading).then(() => true), new Promise(resolve => setTimeout(resolve, 150))]);
+  const onOpen = layer => {
+    if (known) return;
+    const yes = layer.querySelector('[data-yes]');
+    setBusy(yes);
+    reading.then(() => { layer.querySelector('p[id^="dialog-text"]').textContent = botDeleteText(target, orders); setBusy(yes, false); });
+  };
+  const run = () => api(`${group ? 'groups' : 'bots'}/${id}`, 'DELETE');
   const yes = await question(group ? {
-    title: t(`${name} löschen?`, `Delete ${name}?`),
+    run, title: t(`${name} löschen?`, `Delete ${name}?`),
     text: t(`${fromEditor ? 'Die Gruppe und ihr Chat werden entfernt.' : `Die Gruppe ${name} und ihr Chat werden entfernt.`} Die Orbis bleiben. Das lässt sich nicht rückgängig machen.`, `${fromEditor ? 'The group and its chat will be removed.' : `The group ${name} and its chat will be removed.`} The Orbis stay. This can't be undone.`),
     confirm: t('Löschen', 'Delete'),
   } : {
-    title: t(`${name} löschen?`, `Delete ${name}?`),
+    run, onOpen, title: t(`${name} löschen?`, `Delete ${name}?`),
     text: botDeleteText(target, orders),
     confirm: t('Löschen', 'Delete'),
   });
   if (!yes) return false;
-  await api(`${group ? 'groups' : 'bots'}/${id}`, 'DELETE');
   // The live event (botDeleted/groupDeleted) updates the list and picks the next chat.
   toast(group ? t('Gruppe gelöscht', 'Group deleted') : t('Orbi gelöscht', 'Orbi deleted'));
   return true;
@@ -191,9 +200,8 @@ async function computerAction(bot, kind, fromDialog = false) {
     ? { title: fromDialog ? t('Arbeitsrechner löschen?', 'Delete the work computer?') : t(`Arbeitsrechner von ${name} löschen?`, `Delete ${name}'s work computer?`), text: t(`Der Arbeitsrechner von ${name} wird mit allen Dateien darauf entfernt. Der Chat und die Dateien aus euren Chats bleiben. ${name} bekommt bei Bedarf einen neuen. Das lässt sich nicht rückgängig machen.`, `${name}'s work computer will be removed with all the files on it. The chat and the files from your chats stay. ${name} gets a new one when needed. This can't be undone.`), confirm: t('Löschen', 'Delete') }
     : { title: fromDialog ? t('Arbeitsrechner zurücksetzen?', 'Reset the work computer?') : t(`Arbeitsrechner von ${name} zurücksetzen?`, `Reset ${name}'s work computer?`), text: t(`Der Arbeitsrechner von ${name} geht zurück auf den Anfangszustand. Programme darauf gehen verloren, Dateien und der Chat bleiben.`, `${name}'s work computer goes back to its initial state. Programs on it are lost; files and the chat stay.`), confirm: t('Zurücksetzen', 'Reset') };
   closeMenus();
-  if (!await question({ ...options, wide: fromDialog })) return false;
   try {
-    await api(`bots/${bot.id}/${kind}`, 'POST', {});
+    if (!await question({ ...options, wide: fromDialog, run: () => api(`bots/${bot.id}/${kind}`, 'POST', {}) })) return false;
     toast(wipe ? t('Arbeitsrechner gelöscht', 'Work computer deleted') : t('Arbeitsrechner zurückgesetzt', 'Work computer reset'));
     return true;
   } catch (error) { toast(germanError(error), true); return false; }
@@ -260,7 +268,12 @@ export function showContextMenu(type, id, position, extra = null) {
       if (action === 'pin') window.dispatchEvent(new CustomEvent('orbit:toggle-pin', { detail: { key } }));
       else if (action === 'archive') window.dispatchEvent(new CustomEvent('orbit:archive', { detail: { key, archive: !archived } }));
       else if (action === 'edit') bot ? openEditor(bot) : openGroupEditor(group);
-      else if (action === 'pause') { await api(`bots/${id}/pause`, 'POST', { paused: !bot.paused }); toast(bot.paused ? t(`${bot.name} macht weiter`, `${bot.name} is resuming`) : t(`${bot.name} ist pausiert`, `${bot.name} is paused`)); }
+      else if (action === 'pause') {
+        const paused = !bot.paused;
+        putBot({ id, paused }); // shown at once, taken back when the server refuses
+        try { await api(`bots/${id}/pause`, 'POST', { paused }); } catch (error) { putBot({ id, paused: !paused }); throw error; }
+        toast(bot.paused ? t(`${bot.name} macht weiter`, `${bot.name} is resuming`) : t(`${bot.name} ist pausiert`, `${bot.name} is paused`));
+      }
       else if (action === 'clear') await clearChat(type, id);
       else if (action === 'reset' || action === 'wipe') await computerAction(bot, action);
       else if (action === 'delete') await deleteTarget(type, id);
@@ -812,7 +825,9 @@ function renderBrowser() {
   $('#orbisBrowserRow').hidden = !onThisMac() || can('liveScreen');
   const state = macBrowser();
   $('#orbisBrowserDot').className = `oo-dot ${state === 'ready' ? 'ok' : 'off'}`;
-  $('#orbisBrowserText').textContent = { ready: t('Bereit, läuft unsichtbar', 'Ready, runs in the background'), loading: t('Wird eingerichtet …', 'Being set up …'), chrome: t('Installiere Google Chrome', 'Install Google Chrome') }[state];
+  const text = $('#orbisBrowserText');
+  if (state === 'loading') { if (!text.querySelector('.loading-ring')) text.innerHTML = loadingText(t('Wird eingerichtet …', 'Being set up …')); } // redrawn often: the ring must not start over
+  else text.textContent = { ready: t('Bereit, läuft unsichtbar', 'Ready, runs in the background'), chrome: t('Installiere Google Chrome', 'Install Google Chrome') }[state];
 }
 
 function closeFiles() {
@@ -936,13 +951,13 @@ async function loadFiles(id) {
 async function deleteAttachment(id) {
   // A card of a file on the Mac is only a pointer: the file itself is never touched.
   const onlyOnMac = filePanel?.files?.find(file => String(file.id) === String(id))?.onlyOnMac;
-  const yes = await question({ title: t('Datei löschen?', 'Delete file?'), text: onlyOnMac ? t('Nur der Eintrag wird entfernt. Die Datei bleibt auf deinem Mac.', 'Only the entry is removed. The file stays on your Mac.') : t('Die Datei wird gelöscht. Nachrichten, in denen du sie schon verschickt hast, bleiben, wie sie sind.', 'The file will be deleted. Messages where you already sent it stay as they are.'), confirm: t('Löschen', 'Delete') });
-  if (!yes) return;
   // The confirmed row disappears: focus moves to the next file (or the one before, or the search).
   const ids = [...document.querySelectorAll('#orbFiles .oo-file')].map(row => row.dataset.fileId);
   const index = ids.indexOf(String(id)), neighbour = ids[index + 1] ?? ids[index - 1];
   try {
-    await api(`attachments/${encodeURIComponent(id)}`, 'DELETE'); toast(t('Datei gelöscht', 'File deleted'));
+    const yes = await question({ run: () => api(`attachments/${encodeURIComponent(id)}`, 'DELETE'), title: t('Datei löschen?', 'Delete file?'), text: onlyOnMac ? t('Nur der Eintrag wird entfernt. Die Datei bleibt auf deinem Mac.', 'Only the entry is removed. The file stays on your Mac.') : t('Die Datei wird gelöscht. Nachrichten, in denen du sie schon verschickt hast, bleiben, wie sie sind.', 'The file will be deleted. Messages where you already sent it stay as they are.'), confirm: t('Löschen', 'Delete') });
+    if (!yes) return;
+    toast(t('Datei gelöscht', 'File deleted'));
     await loadFiles(panelBotId);
     const next = neighbour && document.querySelector(`#orbFiles .oo-file[data-file-id="${CSS.escape(neighbour)}"]`);
     (next || $('#orbFileSearch')).focus();
@@ -1092,6 +1107,7 @@ function buildComputer() {
       $('#takeoverBtn').onclick = async () => {
         const bot = botById(computerBotId);
         if (!bot) return;
+        setBusy($('#takeoverBtn'));
         try {
           await api(`bots/${bot.id}/takeover`, 'POST', { on: true });
           putBot({ id: bot.id, takeover: true });
@@ -1099,12 +1115,15 @@ function buildComputer() {
           if (!computerCtl || computerBotId !== bot.id) { await giveBack(bot.id); return; }
           renderComputer(); if (rfb) rfb.focus(); else wakeScreen();
         } catch (error) { toast(germanError(error), true); }
+        finally { setBusy($('#takeoverBtn'), false); }
       };
       $('#finishTakeover').onclick = async () => {
         const bot = botById(computerBotId);
         if (!bot) return;
+        setBusy($('#finishTakeover'));
         try { await api(`bots/${bot.id}/takeover`, 'POST', { on: false }); putBot({ id: bot.id, takeover: false }); renderComputer(); }
         catch (error) { toast(germanError(error), true); }
+        finally { setBusy($('#finishTakeover'), false); }
       };
     },
   });

@@ -3,7 +3,7 @@
 // The window opens through modal() (core/ui.js), so Escape, the focus trap and returning the focus are the dialog's own.
 // Safety: nothing from a file runs. Markdown goes through markdownHtml (it escapes), HTML is only shown as source text,
 // SVG only as <img>. No inline handlers or style attributes (the page's CSP forbids them).
-import { esc, modal } from './ui.js';
+import { esc, loadingLine, modal } from './ui.js';
 import { svg } from './icons.js';
 import { t } from './i18n.js';
 import { codeBlockHtml, handleCodeBlockClick, highlight } from './code-block.js';
@@ -343,7 +343,7 @@ export async function fillPreview(box, file, { thumbnail } = {}) {
   if (kind === 'office') {
     if (thumbnail && OFFICE.has(extensionOf(file.name))) { // the Mac app judges by extension only: no fetch for a file it would refuse
       box.setAttribute('aria-busy', 'true');
-      box.innerHTML = `<span class="chat-link">${t('Wird geladen …', 'Loading …')}</span>`;
+      box.innerHTML = loadingLine();
       try {
         const source = await thumbnail();
         box.innerHTML = `<img src="${source}" alt="${name}">`;
@@ -360,7 +360,7 @@ export async function fillPreview(box, file, { thumbnail } = {}) {
   }
   if (kind === 'none') { box.innerHTML = noPreviewCard(file); return; }
   box.setAttribute('aria-busy', 'true');
-  box.innerHTML = `<span class="chat-link">${t('Wird geladen …', 'Loading …')}</span>`;
+  box.innerHTML = loadingLine();
   try {
     const text = decodeText(await (await prefix(url, TEXT_PREVIEW_BYTES)).arrayBuffer()), cutNote = file.size > TEXT_PREVIEW_BYTES ? note(t('Nur der Anfang (1 MB) ist zu sehen. Die ganze Datei lädst du herunter.', 'Only the first 1 MB is shown. Download the file to see all of it.')) : '';
     if (kind === 'link') {

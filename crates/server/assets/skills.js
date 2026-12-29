@@ -67,9 +67,8 @@ export async function openSkillEditor(name = null) {
 async function deleteSkill(skill) {
   const name = skill?.name;
   if (!name) return;
-  if (!await confirmDialog({ title: t(`Skill „${skillTitle(skill)}“ löschen?`, `Delete skill “${skillTitle(skill)}”?`), text: t('Der Skill wird für alle Orbis entfernt. Das lässt sich nicht rückgängig machen.', 'The skill is removed for all Orbis. This cannot be undone.'), confirm: t('Löschen', 'Delete'), danger: true })) return;
   try {
-    await api(`skills/${encodeURIComponent(name)}`, 'DELETE', undefined, true);
+    if (!await confirmDialog({ run: () => api(`skills/${encodeURIComponent(name)}`, 'DELETE', undefined, true), title: t(`Skill „${skillTitle(skill)}“ löschen?`, `Delete skill “${skillTitle(skill)}”?`), text: t('Der Skill wird für alle Orbis entfernt. Das lässt sich nicht rückgängig machen.', 'The skill is removed for all Orbis. This cannot be undone.'), confirm: t('Löschen', 'Delete'), danger: true })) return;
     skillCtl?.close(true);
     toast(t('Skill gelöscht', 'Skill deleted'));
     changed();

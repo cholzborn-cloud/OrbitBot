@@ -1,5 +1,5 @@
 import { api, botById, can, groupById, hasNative, nav, onThisMac, selectChat, store, toast } from './core/app.js';
-import { esc } from './core/ui.js';
+import { esc, loadingText } from './core/ui.js';
 import { svg } from './core/icons.js';
 import { serverText, t } from './core/i18n.js';
 import { approvalLabel } from './core/approval-text.js';
@@ -262,7 +262,7 @@ function build() {
     size: 'lg', backdrop: 'blur', filter: false, label: t('Suchen', 'Search'),
     placeholder: t('Orbis, Chats, Einstellungen …', 'Search Orbis, chats, settings …'),
     footer: `<span><kbd>↑</kbd><kbd>↓</kbd> ${t('Navigieren', 'Navigate')}</span><span><kbd>↵</kbd> ${t('Öffnen', 'Open')}</span><span><kbd>Esc</kbd> ${t('Schließen', 'Close')}</span>`,
-    empty: () => searchError ? t('Die Suche ist gerade nicht erreichbar.', 'Search is not available right now.') : query.trim().length >= 2 && messageHits === null ? t('Suche läuft …', 'Searching …') : t('Keine Treffer. Versuche einen anderen Suchbegriff.', 'No results. Try a different search term.'),
+    empty: () => searchError ? t('Die Suche ist gerade nicht erreichbar.', 'Search is not available right now.') : query.trim().length >= 2 && messageHits === null ? loadingText(t('Suche läuft …', 'Searching …')) : t('Keine Treffer. Versuche einen anderen Suchbegriff.', 'No results. Try a different search term.'),
     onAction: (_id, item) => item?.candidate?.more ? searchMessages(query, Math.min(MOST_HITS, hitLimit + MORE_HITS)) : choose(item?.candidate),
     onOpenChange: open => { root?.classList.toggle('open', open); root?.setAttribute('aria-hidden', String(!open)); },
     onInputChange: value => {

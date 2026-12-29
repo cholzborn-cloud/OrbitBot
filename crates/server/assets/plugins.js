@@ -343,7 +343,7 @@ function renderDetailBody() {
   const busy = S.busy.has(entry.slug);
   const button = entry.custom ? `<button type="button" class="btn danger quiet" data-action="remove-server">${t('Entfernen', 'Remove')}</button>`
     : entry.noAuth ? ''
-      : connected ? `<button type="button" class="btn danger quiet" data-action="disconnect" ${busy ? 'disabled' : ''}>${t('Trennen', 'Disconnect')}</button>`
+      : connected ? `<button type="button" class="btn danger quiet" data-action="disconnect" ${busy ? 'disabled aria-busy="true"' : ''}>${busy ? spinner : ''}${t('Trennen', 'Disconnect')}</button>`
         : `<button type="button" class="btn primary" data-connect="${esc(entry.slug)}" ${busy || waiting ? 'disabled aria-busy="true"' : ''}>${busy || waiting ? spinner : t('Verbinden', 'Connect')}</button>`;
   const description = entry.custom ? (entry.url ? t('Eigene Verbindung über eine Internetadresse', 'Own connection through a web address') : onThisMac() ? t('Eigene Verbindung als Programm auf deinem Mac', 'Own connection as a program on your Mac') : t('Eigene Verbindung als Programm auf dem Server', 'Own connection as a program on the server')) : entry.description;
   const error = S.rowErrors[entry.slug];
@@ -550,9 +550,9 @@ function finished(slug, text) {
 // Existing own connections can still be removed here; adding new ones is not offered in the app.
 async function removeServer() {
   const entry = S.detail;
-  if (!entry?.custom || !await confirmDialog({ title: t(`${entry.name} entfernen?`, `Remove ${entry.name}?`), text: t('Deine Orbis können diese Verbindung danach nicht mehr nutzen. Ein Zugangsschlüssel dafür bleibt im Tresor, dort kannst du ihn löschen.', 'Your Orbis can no longer use this connection afterwards. An access key for it stays in the vault, you can delete it there.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
+  if (!entry?.custom) return;
   try {
-    await api(`mcp/${enc(entry.id)}`, 'DELETE', undefined, true);
+    if (!await confirmDialog({ run: () => api(`mcp/${enc(entry.id)}`, 'DELETE', undefined, true), title: t(`${entry.name} entfernen?`, `Remove ${entry.name}?`), text: t('Deine Orbis können diese Verbindung danach nicht mehr nutzen. Ein Zugangsschlüssel dafür bleibt im Tresor, dort kannst du ihn löschen.', 'Your Orbis can no longer use this connection afterwards. An access key for it stays in the vault, you can delete it there.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
     toast(t(`${entry.name} entfernt`, `${entry.name} removed`));
     backToList();
     root?.dispatchEvent(new CustomEvent('orbit:mcp-removed', { bubbles: true }));
@@ -573,18 +573,20 @@ async function mailRoutines(slug, accountIds) {
 async function disconnect(slug, accountIds) {
   const name = nameOf(slug);
   const single = accountIds?.length === 1;
-  const readers = await mailRoutines(slug, accountIds);
+  S.busy.add(slug); // looking for the routines that read there takes a moment: the pressed button turns
+  paint();
+  const readers = await mailRoutines(slug, accountIds).finally(() => { S.busy.delete(slug); paint(); });
+  let result;
   const stops = readers.length ? t(` Diese Routinen lesen dort Mails und warten dann, bis du dasselbe Postfach wieder verbindest: ${readers.join(', ')}.`, ` These routines read mail there and then wait until you connect the same mailbox again: ${readers.join(', ')}.`) : '';
-  const ok = await confirmDialog({
+  try {
+    if (!await confirmDialog({
+      run: async () => { result = await api(`plugins/${enc(slug)}/accounts`, 'DELETE', accountIds ? { accountIds } : undefined, true); },
     title: single ? t('Konto trennen?', 'Disconnect account?') : t(`${name} trennen?`, `Disconnect ${name}?`),
     text: (single ? t(`Dieses ${name}-Konto wird getrennt. Berechtigungen beim Anbieter entziehst du dort selbst.`, `This ${name} account will be disconnected. You revoke permissions with the provider yourself.`) : t(`Alle verbundenen Konten werden getrennt. Berechtigungen beim Anbieter entziehst du dort selbst.`, `All connected accounts will be disconnected. You revoke permissions with the provider yourself.`)) + stops,
     confirm: t('Trennen', 'Disconnect'), danger: true,
-  });
-  if (!ok) return;
-  S.busy.add(slug);
-  paint();
-  try {
-    const result = await api(`plugins/${enc(slug)}/accounts`, 'DELETE', accountIds ? { accountIds } : undefined, true);
+    })) return;
+    S.busy.add(slug);
+    paint();
     if (result.failedIds?.length) S.rowErrors[slug] = t(`${result.failedIds.length === 1 ? 'Ein Konto ließ' : `${result.failedIds.length} Konten ließen`} sich nicht trennen. Versuch es noch einmal.`, `${result.failedIds.length === 1 ? 'One account' : `${result.failedIds.length} accounts`} could not be disconnected. Try again.`);
     else toast(single ? t('Konto getrennt', 'Account disconnected') : t(`${name} getrennt`, `${name} disconnected`));
     if (S.view === 'detail' && S.slug === slug) await loadDetail(slug);

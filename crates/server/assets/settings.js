@@ -4,7 +4,7 @@
 // from and saved to the server API.
 import { macMoveRows } from './core/mac-moves.js';
 import { api, applyAppSettings, bindResize, can, CHROME_URL, hasNative, copyButton, macBrowser, nativeInvoke, onServerEvent, onThisMac, paysSelf, saveSettings, store, toast, readCurrent } from './core/app.js';
-import { dropdownHtml, esc, avatar, AVATAR_COLORS, AVATAR_FONTS, closePops, confirmDialog, curve, copyText, field, fieldLine, glideHeight, modal, ms, reducedMotion, germanError, plainServerLine, loadingRing, searchField, trapFocus, setBusy, watchRows } from './core/ui.js';
+import { dropdownHtml, esc, avatar, AVATAR_COLORS, AVATAR_FONTS, closePops, confirmDialog, curve, copyText, field, fieldLine, glideHeight, modal, ms, reducedMotion, germanError, plainServerLine, loadingRing, loadingText, ringWhile, searchField, trapFocus, setBusy, watchRows } from './core/ui.js';
 import { switchHtml, switchSaves } from './core/cell-switch.js';
 import { hydrateNumberStepper, numberStepperHtml } from './core/number-stepper.js';
 import { formatNumber } from './core/number-value.js';
@@ -88,7 +88,8 @@ const switches = switchSaves(); // what is on its way to the server shows over w
 const toggleSwitch = (key, checked, label, disabled = false) => switchHtml({ selected: !!(switches.wanted(key) ?? checked), disabled, ariaLabel: label, inputAttrs: { 'data-toggle': key }, className: 'st-switch' });
 /** A setting with a few fixed values: a list button at the end of the row. `name` is what a screen reader says for it (the row's title). */
 const choice = (setting, choices, current, name) => dropdownHtml({ id: `setting-${setting}`, className: 'st-choice', options: choices, value: current, label: name });
-const button = (text, attributes = '', kind = '') => `<button type="button" class="btn ${kind}" ${attributes}>${esc(text)}</button>`;
+/** `attributes` with aria-busy="true": a ring turns in front of the words ("Wird installiert …"). */
+const button = (text, attributes = '', kind = '') => `<button type="button" class="btn ${kind}" ${attributes}>${attributes.includes('aria-busy="true"') ? loadingRing(14) : ''}${esc(text)}</button>`;
 const value = (text, small = false) => `<span class="st-value${small ? ' small' : ''}">${esc(text)}</span>`;
 
 /** The server's CSP blocks style="" in markup; sizes and colours go through the CSSOM instead. */
@@ -532,13 +533,12 @@ function macMovesSection() {
 
 async function macMove(act, id) {
   const path = `mac-moves/${encodeURIComponent(id)}`;
-  if (act === 'delete' && !await confirmDialog({ title: t('Datei löschen?', 'Delete the file?'), text: t('Ihr Orbi ist gelöscht und sie ist nicht auf deinem Mac. Danach ist sie weg.', 'Its Orbi is deleted and it is not on your Mac. After this it is gone.'), confirm: t('Löschen', 'Delete'), danger: true })) return;
-  if (act === 'delete') await api(path, 'DELETE');
-  else if (act === 'cancel') {
+  if (act === 'delete' && !await confirmDialog({ run: () => api(path, 'DELETE'), title: t('Datei löschen?', 'Delete the file?'), text: t('Ihr Orbi ist gelöscht und sie ist nicht auf deinem Mac. Danach ist sie weg.', 'Its Orbi is deleted and it is not on your Mac. After this it is gone.'), confirm: t('Löschen', 'Delete'), danger: true })) return;
+  if (act === 'cancel') {
     const { name } = await api(`${path}/cancel`, 'POST');
     toast(t(`Bleibt beim Orbi: ${name}`, `Stays with the Orbi: ${name}`));
   }
-  else { await api(`${path}/retry`, 'POST'); toast(t('Wird gesendet, sobald der Mac verbunden ist.', 'Will be sent once your Mac is connected.')); }
+  else if (act !== 'delete') { await api(`${path}/retry`, 'POST'); toast(t('Wird gesendet, sobald der Mac verbunden ist.', 'Will be sent once your Mac is connected.')); }
   await loadPage('general');
 }
 
@@ -673,7 +673,7 @@ function brainSection() {
     icon: 'folder', title: t('Second Brain verbinden', 'Connect Second Brain'),
     text: brainPicking ? t('Auf deinem Mac ist jetzt ein Ordner-Fenster offen. Wähle dort deinen Brain-Ordner oder klick auf „Abbrechen“.', 'A folder window is now open on your Mac. Choose your brain folder there or click “Cancel”.')
       : brain || t('Ein Ordner mit deinen Notizen auf dem Mac.', 'A folder with your notes on the Mac.'),
-    end: button(brainBusy ? t('Wird gewählt …', 'Choosing …') : t('Ordner wählen', 'Choose folder'), `data-action="brain-pick" ${brainBusy ? 'disabled' : ''}`, 'small')
+    end: button(brainBusy ? t('Wird gewählt …', 'Choosing …') : t('Ordner wählen', 'Choose folder'), `data-action="brain-pick" ${brainBusy ? 'disabled aria-busy="true"' : ''}`, 'small')
       + (brain ? button(t('Trennen', 'Disconnect'), `data-action="brain-clear" ${brainBusy ? 'disabled' : ''}`, 'small danger quiet') : ''),
   });
   // With a folder the notes can be read right here, read only (the Orbis write through `botctl brain`).
@@ -728,18 +728,21 @@ function openMemoryTrash() {
     const forget = event.target.closest('[data-forget]');
     if (forget && !forget.disabled) {
       forget.disabled = true;
-      if (!await confirmDialog({ title: t('Endgültig löschen?', 'Delete for good?'), text: t('Dieser Eintrag lässt sich danach nicht mehr zurückholen.', 'You cannot bring this entry back afterwards.'), confirm: t('Löschen', 'Delete'), danger: true })) { forget.disabled = false; return; }
-      try { show(await ask(`memory/trash/${forget.dataset.forget}`, 'DELETE')); }
+      let left;
+      try {
+        if (!await confirmDialog({ run: async () => { left = await ask(`memory/trash/${forget.dataset.forget}`, 'DELETE'); }, title: t('Endgültig löschen?', 'Delete for good?'), text: t('Dieser Eintrag lässt sich danach nicht mehr zurückholen.', 'You cannot bring this entry back afterwards.'), confirm: t('Löschen', 'Delete'), danger: true })) { forget.disabled = false; return; }
+        show(left);
+      }
       catch (error) { forget.disabled = false; failed(error); }
       return;
     }
     const restore = event.target.closest('[data-restore]');
     if (!restore || restore.disabled) return;
-    restore.disabled = true;
+    setBusy(restore);
     try {
       show(await ask(`memory/trash/${restore.dataset.restore}/restore`, 'POST', {}));
       toast(t('Zurückgeholt', 'Brought back'));
-    } catch (error) { restore.disabled = false; failed(error); if (error?.code === 'memory_entry_gone') await load(); }
+    } catch (error) { setBusy(restore, false); failed(error); if (error?.code === 'memory_entry_gone') await load(); }
   });
   load();
 }
@@ -1029,10 +1032,11 @@ window.addEventListener('orbit:resync', () => { if (summaryState?.running || (ro
 
 function renderPersonal() {
   const instructions = cache.instructions;
+  const reading = instructions === null; // the field looks empty until the text is there: say so
   return section(t('Antworten', 'Replies'), card(
     listRow({ title: t('Länge der Antworten', 'Length of replies'), text: t('Wie ausführlich deine Orbis antworten.', 'How detailed your Orbis reply.'), end: choice('replyLength', [['short', t('Kürzer', 'Shorter')], ['medium', 'Standard'], ['long', t('Länger', 'Longer')]], currentSettings.replyLength, t('Länge der Antworten', 'Length of replies')) }),
   ), 'about-you')
-    + section(t('Gemeinsame Anweisungen', 'Shared instructions'), instructions === null && instructionsError ? errorBand(instructionsError, 'reload-page') : card(`<div class="st-instructions"><textarea data-instructions${instructions === null ? ' disabled' : ''} maxlength="${INSTRUCTIONS_MAX}" aria-label="${t('Gemeinsame Anweisungen', 'Shared instructions')}" placeholder="${t('Was sollen alle Orbis über dich und deine Arbeit wissen?', 'What should all Orbis know about you and your work?')}">${esc(instructions ?? '')}</textarea><div class="st-footer"><small id="settingsInstructionCount">${instructionCount(instructions || '')}</small><button type="button" class="btn quiet" data-action="clear-instructions" ${instructions ? '' : 'disabled'}>${t('Feld leeren', 'Clear field')}</button><button type="button" class="btn primary" data-action="save-instructions" disabled>${t('Speichern', 'Save')}</button></div></div>`), 'instructions')
+    + section(t('Gemeinsame Anweisungen', 'Shared instructions'), instructions === null && instructionsError ? errorBand(instructionsError, 'reload-page') : card(`<div class="st-instructions"><textarea data-instructions${reading ? ' disabled' : ''} maxlength="${INSTRUCTIONS_MAX}" aria-label="${t('Gemeinsame Anweisungen', 'Shared instructions')}" placeholder="${reading ? '' : t('Was sollen alle Orbis über dich und deine Arbeit wissen?', 'What should all Orbis know about you and your work?')}">${esc(instructions ?? '')}</textarea><div class="st-footer"><small id="settingsInstructionCount"${reading ? ' role="status"' : ''}>${reading ? loadingText() : instructionCount(instructions || '')}</small><button type="button" class="btn quiet" data-action="clear-instructions" ${instructions ? '' : 'disabled'}>${t('Feld leeren', 'Clear field')}</button><button type="button" class="btn primary" data-action="save-instructions" disabled>${t('Speichern', 'Save')}</button></div></div>`), 'instructions')
     ;
 }
 
@@ -1086,7 +1090,7 @@ function updateRow() {
     : lookedAt ? t('OrbitBot ist auf dem neuesten Stand.', 'OrbitBot is up to date.')
     : t('Neue Versionen kommen von GitHub.', 'New versions come from GitHub.');
   const end = ready ? button(t('Aktualisieren', 'Update'), 'data-action="update-open"', 'primary')
-    : button(t('Nach Updates suchen', 'Check for updates'), `data-action="update-look"${loading || isLooking() ? ' disabled' : ''}`);
+    : button(t('Nach Updates suchen', 'Check for updates'), `data-action="update-look"${loading || isLooking() ? ' disabled aria-busy="true"' : ''}`);
   return listRow({ title: 'Updates', text, end, cls: 'st-update' });
 }
 const updateRows = () => {
@@ -1258,7 +1262,7 @@ function renderWorkspace() {
   const permission = (kind, title, text, icon) => listRow({
     icon, title, text, end: cache.permissions?.[kind] === true ? allowed(t('Erlaubt', 'Allowed'))
       : permissionsFresh ? button(t('Erlauben', 'Allow'), `data-permission="${kind}"`)
-        : `<span class="st-value small">${t('Wird geprüft …', 'Checking …')}</span>`,
+        : `<span class="st-value small">${loadingText(t('Wird geprüft …', 'Checking …'))}</span>`,
   });
   const inSystemSettings = (kind, title, text, icon) => listRow({ icon, title, text, end: button(t('Systemeinstellungen öffnen', 'Open System Settings'), `data-permission="${kind}"`, 'small') });
   // No yes or no (a Mac app before this check, or no protected file to try): only System Settings knows.
@@ -1297,8 +1301,8 @@ function dictationSection(state) {
     row = listRow({
       icon: 'mic', title: t('Diktieren', 'Dictation'),
       end: state.speech
-        ? allowed(t('Bereit', 'Ready')) + button(t('Entfernen', 'Remove'), `data-action="remove-speech" ${speechBusy ? 'disabled' : ''}`, 'small danger quiet')
-        : button(speechBusy ? t('Wird installiert …', 'Installing …') : t('Installieren', 'Install'), `data-action="install-speech" ${speechBusy ? 'disabled' : ''}`),
+        ? allowed(t('Bereit', 'Ready')) + button(t('Entfernen', 'Remove'), `data-action="remove-speech" ${speechBusy ? 'disabled aria-busy="true"' : ''}`, 'small danger quiet')
+        : button(speechBusy ? t('Wird installiert …', 'Installing …') : t('Installieren', 'Install'), `data-action="install-speech" ${speechBusy ? 'disabled aria-busy="true"' : ''}`),
       text: state.speech ? used : t('Installiert die Spracherkennung auf deinem Server. Das kann einige Minuten dauern.', 'Installs speech recognition on your server. This can take a few minutes.'),
     });
   } else if (!mac) {
@@ -1309,7 +1313,7 @@ function dictationSection(state) {
       icon: 'mic', title: t('Diktieren', 'Dictation'),
       end: mac.state === 'ready'
         ? allowed(t('Bereit', 'Ready')) + button(t('Entfernen', 'Remove'), 'data-action="mac-dictation-remove"', 'small danger quiet')
-        : button(busy ? t('Wird installiert …', 'Installing …') : t('Installieren', 'Install'), `data-action="mac-dictation-install" ${busy ? 'disabled' : ''}`),
+        : button(busy ? t('Wird installiert …', 'Installing …') : t('Installieren', 'Install'), `data-action="mac-dictation-install" ${busy ? 'disabled aria-busy="true"' : ''}`),
       text: mac.state === 'ready' ? used
         : mac.state === 'error' ? mac.error || t('Die Installation hat nicht geklappt.', 'The installation did not work.')
         : busy && typeof mac.progress === 'number' ? t(`Wird geladen: ${number(Math.round(mac.progress <= 1 ? mac.progress * 100 : mac.progress))} %`, `Loading: ${number(Math.round(mac.progress <= 1 ? mac.progress * 100 : mac.progress))} %`)
@@ -1620,7 +1624,11 @@ async function pickBrain() {
 
 async function onClick(event) {
   const move = event.target.closest('[data-mac-move]');
-  if (move) { await macMove(move.dataset.macMove, move.dataset.id); return; }
+  if (move) {
+    if (move.dataset.macMove !== 'delete') setBusy(move);
+    try { await macMove(move.dataset.macMove, move.dataset.id); } finally { setBusy(move, false); }
+    return;
+  }
   const memory = event.target.closest('[data-memory-bot]');
   if (memory) { await openMemory(memory.dataset.memoryBot); return; }
   const revoke = event.target.closest('[data-revoke-grant]');
@@ -1664,13 +1672,15 @@ async function onClick(event) {
     return;
   }
   const skill = event.target.closest('[data-skill]');
-  if (skill) { openSkillEditor(skill.dataset.skill); return; }
+  if (skill) { await ringWhile(skill.querySelector('.st-skill-icon').firstChild, openSkillEditor(skill.dataset.skill)); return; }
   const action = event.target.closest('[data-action]')?.dataset.action;
   if (action === 'skill-add') { openSkillEditor(); return; }
   if (action === 'reload-page') { openSettings(currentPage); return; }
   if (action === 'save-instructions') {
-    const text = content.querySelector('[data-instructions]').value;
-    cache.instructions = (await ask('instructions', 'PUT', { text })).text;
+    const text = content.querySelector('[data-instructions]').value, save = event.target.closest('button');
+    setBusy(save);
+    try { cache.instructions = (await ask('instructions', 'PUT', { text })).text; }
+    catch (error) { setBusy(save, false); throw error; }
     if (drafts.get('[data-instructions]') === text) drafts.delete('[data-instructions]'); // text typed meanwhile stays
     toast(t('Gemeinsame Anweisungen gespeichert', 'Shared instructions saved'));
     render();
@@ -1690,8 +1700,7 @@ async function onClick(event) {
   else if (action === 'own-add') pickOwn(event.target.closest('[data-action]').dataset.bot);
   else if (action === 'mac-dictation-install') { await nativeInvoke('dictation_install'); await updateSettings({ dictationOn: 'mac' }, null); await loadDictation(); }
   else if (action === 'mac-dictation-remove') {
-    if (!await confirmDialog({ title: t('Diktieren entfernen?', 'Remove dictation?'), text: t('Du kannst Diktieren hier wieder installieren.', 'You can reinstall dictation here.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
-    await nativeInvoke('dictation_remove');
+    if (!await confirmDialog({ run: () => nativeInvoke('dictation_remove'), title: t('Diktieren entfernen?', 'Remove dictation?'), text: t('Du kannst Diktieren hier wieder installieren.', 'You can reinstall dictation here.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
     await loadDictation();
   }
   else if (action === 'whats-new') openWhatsNew();
@@ -1706,22 +1715,26 @@ async function onClick(event) {
   }
   else if (action === 'install-speech') await installSpeech();
   else if (action === 'remove-speech') {
-    if (!await confirmDialog({ title: t('Diktieren entfernen?', 'Remove dictation?'), text: t('Du kannst Diktieren hier wieder installieren.', 'You can reinstall dictation here.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
-    speechBusy = true;
-    render();
-    try {
-      await ask('speech/install', 'DELETE').catch(speechFailed(t('Das Entfernen hat nicht geklappt. Versuch es gleich noch einmal.', 'Removing it did not work. Try again in a moment.')));
-      store.set({ serverState: { ...store.get().serverState, speech: false } });
-    } finally {
-      speechBusy = false;
-      if (currentPage === 'workspace' && root?.classList.contains('open')) render();
-    }
+    const dropSpeech = async () => {
+      speechBusy = true;
+      render();
+      try {
+        await ask('speech/install', 'DELETE').catch(speechFailed(t('Das Entfernen hat nicht geklappt. Versuch es gleich noch einmal.', 'Removing it did not work. Try again in a moment.')));
+        store.set({ serverState: { ...store.get().serverState, speech: false } });
+      } finally {
+        speechBusy = false;
+        if (currentPage === 'workspace' && root?.classList.contains('open')) render();
+      }
+    };
+    if (!await confirmDialog({ run: dropSpeech, title: t('Diktieren entfernen?', 'Remove dictation?'), text: t('Du kannst Diktieren hier wieder installieren.', 'You can reinstall dictation here.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
   }
   else if (action === 'reset-settings') {
-    if (!await confirmDialog({ title: t('Einstellungen zurücksetzen?', 'Reset settings?'), text: RESET_TEXT, confirm: t('Zurücksetzen', 'Reset'), danger: true })) return;
-    clearTimeout(runTimer);
-    runDraft = null;
-    await updateSettings({ maxConcurrentRuns: null, language: 'system', replyLength: 'medium', theme: 'dark', accent: DEFAULT_ACCENT, avatarColor: null, avatarFont: null, reduceMotion: 'system', sound: true, notifications: { enabled: true, direct: true, group: true, routine: true, approval: true } }, t('Einstellungen zurückgesetzt', 'Settings reset'));
+    const reset = () => {
+      clearTimeout(runTimer);
+      runDraft = null;
+      return updateSettings({ maxConcurrentRuns: null, language: 'system', replyLength: 'medium', theme: 'dark', accent: DEFAULT_ACCENT, avatarColor: null, avatarFont: null, reduceMotion: 'system', sound: true, notifications: { enabled: true, direct: true, group: true, routine: true, approval: true } }, t('Einstellungen zurückgesetzt', 'Settings reset'));
+    };
+    await confirmDialog({ run: reset, title: t('Einstellungen zurücksetzen?', 'Reset settings?'), text: RESET_TEXT, confirm: t('Zurücksetzen', 'Reset'), danger: true });
   }
   else if (action === 'run-retry') {
     const loading = loadRuns(() => currentPage === 'general');
@@ -1740,7 +1753,7 @@ async function onClick(event) {
   const remove = event.target.closest('[data-rule-delete]');
   if (remove) { // no question: typing the app's name again brings it back
     if (remove.disabled) return;
-    remove.disabled = true;
+    setBusy(remove);
     const id = remove.dataset.ruleDelete;
     const rows = [...content.querySelectorAll('[data-rule-delete]')], next = rows[rows.indexOf(remove) + 1] || rows[rows.indexOf(remove) - 1];
     try {
@@ -1748,7 +1761,7 @@ async function onClick(event) {
       cache.rules = (cache.rules || []).filter(rule => String(rule.id) !== id);
       paintRules(null, next ? `[data-rule-delete="${next.dataset.ruleDelete}"]` : '#settingsRuleContains');
       await reloadSecurity().catch(() => {});
-    } finally { remove.disabled = false; }
+    } finally { setBusy(remove, false); }
     return;
   }
   const vaultNew = event.target.closest('[data-vault-new]');
@@ -2018,11 +2031,9 @@ async function loadVault() {
 async function deleteVaultEntry(trigger) {
   const id = trigger.dataset.vaultDelete;
   const name = (cache.secrets || []).find(item => item.id === id)?.name || '';
-  if (!await confirmDialog({ title: name ? t(`„${name}“ löschen?`, `Delete “${name}”?`) : t('Eintrag löschen?', 'Delete entry?'), text: t('Dieser Eintrag wird endgültig aus dem Tresor gelöscht. Das lässt sich nicht rückgängig machen.', 'This entry will be deleted from the vault for good. This cannot be undone.'), confirm: t('Löschen', 'Delete'), danger: true })) return;
   const order = [...content.querySelectorAll('[data-vault-row]')].map(row => row.dataset.vaultRow);
-  trigger.disabled = true;
   try {
-    await ask(`secrets/${encodeURIComponent(id)}`, 'DELETE');
+    if (!await confirmDialog({ run: () => ask(`secrets/${encodeURIComponent(id)}`, 'DELETE'), title: name ? t(`„${name}“ löschen?`, `Delete “${name}”?`) : t('Eintrag löschen?', 'Delete entry?'), text: t('Dieser Eintrag wird endgültig aus dem Tresor gelöscht. Das lässt sich nicht rückgängig machen.', 'This entry will be deleted from the vault for good. This cannot be undone.'), confirm: t('Löschen', 'Delete'), danger: true })) return;
   } catch (error) {
     pageError = t(`„${name}“ wurde nicht gelöscht. ${germanError(error)}`, `“${name}” was not deleted. ${germanError(error)}`);
     await loadVault().catch(() => render()); // an entry that is already gone leaves the list

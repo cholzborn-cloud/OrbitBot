@@ -1,5 +1,5 @@
 import { api, botById, copyButton, currentBot, currentGroup, groupById, nav, onServerEvent, onThisMac, paysSelf, stateLoaded, showFailure, store, toast } from './core/app.js';
-import { $, confirmDialog, copyText, curve, dropdownHtml, errorBand, esc, escAddress, fieldLine, germanError, glideHeight, loadingLine, modal, ms, outsideOrigin, pillTabs, reducedMotion, setBusy, watchRows } from './core/ui.js';
+import { $, confirmDialog, copyText, curve, dropdownHtml, errorBand, esc, escAddress, fieldLine, germanError, glideHeight, loadingLine, loadingText, modal, ms, outsideOrigin, pillTabs, reducedMotion, setBusy, watchRows } from './core/ui.js';
 import { svg } from './core/icons.js';
 import { switchHtml, switchSaves } from './core/cell-switch.js';
 import { createCheckboxButtonGroup } from './core/checkbox-button-group.js';
@@ -343,7 +343,7 @@ function routineRow(routine) {
       ${routine.webhook && routine.webhookKey ? hookHtml(routine) : ''}
       ${grantLines(routine.grant, routine.pendingGrant).map(line => `<small class="rt-grant" data-grant="${esc(line.state)}">${esc(line.text)}</small>`).join('')}
       <div class="rt-actions">
-        <button type="button" class="btn small" data-run="${esc(routine.id)}"${justStarted.has(routine.id) ? ' disabled' : ''}>${justStarted.has(routine.id) ? (isMail(routine) ? t('Geprüft', 'Checked') : t('Gestartet', 'Started')) : isMail(routine) ? t('Jetzt prüfen', 'Check now') : t('Jetzt ausführen', 'Run now')}</button>
+        <button type="button" class="btn small" data-run="${esc(routine.id)}"${starting.has(routine.id) ? ' disabled aria-busy="true"' : justStarted.has(routine.id) ? ' disabled' : ''}>${starting.has(routine.id) ? loadingText(isMail(routine) ? t('Prüft …', 'Checking …') : t('Startet …', 'Starting …')) : justStarted.has(routine.id) ? (isMail(routine) ? t('Geprüft', 'Checked') : t('Gestartet', 'Started')) : isMail(routine) ? t('Jetzt prüfen', 'Check now') : t('Jetzt ausführen', 'Run now')}</button>
         <button type="button" class="btn small" data-change="${esc(routine.id)}">${t('Ändern', 'Change')}</button>
         <button type="button" class="btn small" data-history="${esc(routine.id)}">${t('Verlauf', 'History')}</button>
         ${hasGrant(routine) ? `<button type="button" class="btn small danger" data-revoke="${esc(routine.id)}">${t('Widerrufen', 'Revoke')}</button>` : ''}
@@ -579,12 +579,14 @@ function announce(text) {
 }
 /** Routines that were just started: their button says so for two seconds (success pills do not exist). */
 const justStarted = new Set();
+const starting = new Set(); // asked for, the server has not answered yet: "Gestartet" comes with its answer
 async function runRoutine(routine) {
-  if (!routine || justStarted.has(routine.id)) return;
-  justStarted.add(routine.id); renderOverview();
+  if (!routine || starting.has(routine.id) || justStarted.has(routine.id)) return;
+  starting.add(routine.id); renderOverview();
   try {
     // A mail routine has no run without a mail: "check now" looks into the mailbox.
     const result = await api(`routines/${encodeURIComponent(routine.id)}/${isMail(routine) ? 'mail-poll' : 'run'}`, 'POST', {}, true);
+    starting.delete(routine.id); justStarted.add(routine.id); renderOverview();
     if (isMail(routine)) {
       const text = pollText(result);
       polled.set(routine.id, { text, at: Date.now() });
@@ -593,27 +595,24 @@ async function runRoutine(routine) {
     }
     await new Promise(resolve => setTimeout(resolve, 2000));
   } catch (error) { toast(germanError(error), true); }
-  justStarted.delete(routine.id); renderOverview();
+  starting.delete(routine.id); justStarted.delete(routine.id); renderOverview();
   refreshOverview(); // "Zuletzt heute …" right away, not only after the next reload
 }
 
 /** Ends the permission to buy at once; the server checks it again right before every payment. */
 export async function revokeGrant(routine) {
   if (!hasGrant(routine)) return false;
-  const yes = await confirmDialog({ title: t(`Kaufen für „${routine.name}“ widerrufen?`, `Revoke buying for “${routine.name}”?`), text: t('Die Routine kauft danach nichts mehr selbst. Bei jedem Kauf bekommst du wieder eine Bezahlkarte.', 'The routine will no longer buy by itself. You get a pay card for every purchase again.'), confirm: t('Widerrufen', 'Revoke'), danger: true });
-  if (!yes) return false;
   try {
-    await api(`routines/${encodeURIComponent(routine.id)}/grant`, 'DELETE', undefined, true);
+    const yes = await confirmDialog({ run: () => api(`routines/${encodeURIComponent(routine.id)}/grant`, 'DELETE', undefined, true), title: t(`Kaufen für „${routine.name}“ widerrufen?`, `Revoke buying for “${routine.name}”?`), text: t('Die Routine kauft danach nichts mehr selbst. Bei jedem Kauf bekommst du wieder eine Bezahlkarte.', 'The routine will no longer buy by itself. You get a pay card for every purchase again.'), confirm: t('Widerrufen', 'Revoke'), danger: true });
+    if (!yes) return false;
     changed(); toast(t('Kaufen widerrufen', 'Buying revoked'));
     return true;
   } catch (error) { toast(germanError(error), true); return false; }
 }
 
 async function deleteRoutine(routine) {
-  const yes = await confirmDialog({ ...routineDeleteTexts(routine), danger: true });
-  if (!yes) return;
   try {
-    await api(`routines/${encodeURIComponent(routine.id)}`, 'DELETE', undefined, true);
+    if (!await confirmDialog({ ...routineDeleteTexts(routine), danger: true, run: () => api(`routines/${encodeURIComponent(routine.id)}`, 'DELETE', undefined, true) })) return;
     overview?.expanded.delete(routine.id);
     lastRun.delete(routine.id);
     changed(list => list.filter(item => item.id !== routine.id)); toast(t('Routine gelöscht', 'Routine deleted'));

@@ -1,5 +1,5 @@
 import { api, botById, can, currentBot, groupById, failure, nav, store, stateIsLoaded, applyAppSettings, paysSelf, toast, selectChat, putBot, putGroup, putSavedBot, hasNative, nativeInvoke, chatInView, resync } from './core/app.js';
-import { $, esc, loadingRing, copyText, closePops, reducedMotion, confirmDialog, modal, germanError, isReplacedDraft, ghost, ghostFadeOut, ms, curve, setBusy, closeButton, composing, dropdownHtml, watchRows } from './core/ui.js';
+import { $, esc, loadingRing, copyText, closePops, reducedMotion, confirmDialog, modal, germanError, isReplacedDraft, ghost, ghostFadeOut, ms, curve, setBusy, ringWhile, closeButton, composing, dropdownHtml, watchRows } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { batchCardHtml, batchEvent, createBatchState, syncBatchCard } from './core/batch-card.js';
 import { approvalCardHtml, clickAction, createState, focusQuestion, isConfirmation, keyAction, normalizeQuestions, optionOf, reduce, syncCard } from './core/approval-card.js';
@@ -80,7 +80,8 @@ const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 20;
 const MAX_DRAFT_FILES = 10;
 const draftUploads = new Set();
-const busyCards = new Set(); // message ids of cards whose request is on its way: their buttons stay off over a re-render
+const busyCards = new Map(); // ids of cards whose request is on its way -> the pressed button: it turns and the others stay off, also over a re-render
+const waits = (id, what) => { const on = busyCards.get(id); return { cls: on === what ? ' busy' : '', attrs: on ? ` disabled${on === what ? ' aria-busy="true"' : ''}` : '' }; };
 // An empty Bcc row stays out of the way (only An and Cc show) until the send menu adds it; a filled one always shows.
 const ccOpened = new Set(), bccOpened = new Set();
 const isMail = card => /mail|outlook/i.test(card.channel || '');
@@ -345,11 +346,11 @@ function build() {
   const dropped = (ok, rejected, event) => handleDrop(event.dataTransfer, [...ok, ...rejected]);
   bindFileDrop($('#chatFeed'), { onDrop: dropped });
   bindFileDrop($('#chatComposer'), { onDrop: dropped });
-  $('#chatPaused').addEventListener('click', async event => {
+  $('#chatPaused').addEventListener('click', event => {
     const button = event.target.closest('[data-resume]'), cur = current();
     if (!button || button.disabled || cur?.type !== 'bot') return;
     button.disabled = true;
-    await act(api(`bots/${cur.chat.id}/pause`, 'POST', { paused: false }, true)).catch(() => { button.disabled = false; });
+    ringWhile(button.querySelector('svg'), act(api(`bots/${cur.chat.id}/pause`, 'POST', { paused: false }, true))).catch(() => { button.disabled = false; });
   });
   $('#chatMic').onclick = () => toggleRecording();
   window.addEventListener('orbit:dictation', () => renderComposer());
@@ -1128,7 +1129,7 @@ function payCardHtml(message, card, id) {
     if (paysSelf() && PAY_OPENED.includes(card.status)) return paySelfHtml(message, card, id, header, '', '');
     const word = (PAY_STATES[card.status] || (() => esc(card.status)))();
     const ok = card.status === 'paid', busy = card.status === 'paying';
-    return `<div class="approval-card chat-pay done" role="group" aria-labelledby="pc${id}" data-message-id="${id}" data-status="${esc(card.status)}">${header}${facts ? `<div class="approval-card__content">${facts}</div>` : ''}<div class="approval-card__footer"><span class="chat-result${ok ? '' : ' off'}"${busy ? ' data-busy' : ''}>${ok ? svg('check', 16) : ''}${word}${card.last4 ? ` · •••• ${esc(card.last4)}` : ''}</span></div></div>`;
+    return `<div class="approval-card chat-pay done" role="group" aria-labelledby="pc${id}" data-message-id="${id}" data-status="${esc(card.status)}">${header}${facts ? `<div class="approval-card__content">${facts}</div>` : ''}<div class="approval-card__footer"><span class="chat-result${ok ? '' : ' off'}"${busy ? ' data-busy' : ''}>${ok ? svg('check', 16) : busy ? loadingRing(14) : ''}${word}${card.last4 ? ` · •••• ${esc(card.last4)}` : ''}</span></div></div>`;
   }
   if (paysSelf()) return paySelfHtml(message, card, id, header, facts, shipTo);
   const cards = payCards(card);
@@ -1173,7 +1174,7 @@ function payCardHtml(message, card, id) {
   const sheet = `<div class="chat-pay-sheet">${addressRow}${newAddress ? addressFields : ''}${cardRow}${below}<div class="chat-pay-total"><span>${t('Gesamt', 'Total')}</span><b>${esc(card.total)}</b></div></div>`;
   const error = payErrors.get(String(message.id));
   const submit = newAddress ? t('Adresse übernehmen', 'Use this address') : t(`${esc(card.total)} bezahlen`, `Pay ${esc(card.total)}`);
-  return `<form class="approval-card chat-pay" role="group" aria-labelledby="pc${id}" data-message-id="${id}" data-status="pending" novalidate>${header}<div class="approval-card__content">${facts}${sheet}${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}</div><div class="approval-card__footer"><div class="approval-card__actions"><button class="btn" type="button" data-pay-cancel>${t('Abbrechen', 'Cancel')}</button><button class="btn primary" type="submit" data-pay-submit>${submit}</button></div></div></form>`;
+  return `<form class="approval-card chat-pay" role="group" aria-labelledby="pc${id}" data-message-id="${id}" data-status="pending" novalidate>${header}<div class="approval-card__content">${facts}${sheet}${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}</div><div class="approval-card__footer"><div class="approval-card__actions"><button class="btn${waits(message.id, 'cancel').cls}" type="button" data-pay-cancel${waits(message.id, 'cancel').attrs}>${t('Abbrechen', 'Cancel')}</button><button class="btn primary${waits(message.id, 'pay').cls}" type="submit" data-pay-submit${waits(message.id, 'pay').attrs}>${submit}</button></div></div></form>`;
 }
 /** The states in which the user is paying in their own browser. */
 const PAY_OPENED = ['paying', 'screen'];
@@ -1187,7 +1188,7 @@ function paySelfHtml(message, card, id, header, facts, shipTo) {
   const note = `<p>${t('Der Warenkorb deines Orbis kommt nicht mit. Leg die Sachen im Shop selbst hinein.', 'Your Orbi’s cart does not come along. Add the items in the shop yourself.')}</p>`;
   const sheet = opened ? '' : `<div class="chat-pay-sheet">${shipTo}<div class="chat-pay-total"><span>${t('Gesamt', 'Total')}</span><b>${esc(card.total)}</b></div></div>`;
   const actions = opened ? go(t('Erneut öffnen', 'Open again'))
-    : `<button class="btn" type="button" data-pay-cancel>${t('Gerade nicht', 'Not now')}</button>${go(t('Im Browser bezahlen', 'Pay in your browser'))}`;
+    : `<button class="btn${waits(message.id, 'cancel').cls}" type="button" data-pay-cancel${waits(message.id, 'cancel').attrs}>${t('Gerade nicht', 'Not now')}</button>${go(t('Im Browser bezahlen', 'Pay in your browser'))}`;
   return `<div class="approval-card chat-pay self" role="group" aria-labelledby="pc${id}" data-message-id="${id}" data-status="${esc(card.status)}">${header}<div class="approval-card__content">${facts}${note}${sheet}${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}</div><div class="approval-card__footer"><div class="approval-card__actions">${actions}</div></div></div>`;
 }
 /** The shop opened in the browser: the server ends the wait for the approval and asks "Erledigt" or "Gerade nicht". */
@@ -1261,20 +1262,23 @@ async function choosePay(button, message) {
 /** Sends another address of a pay card (a saved one or a typed one): this order closes, the Orbi checks out again. */
 async function changeAddress(message, body, text) {
   const key = String(message.id), card = message.card;
-  if (payAddressBusy.has(key)) return;
+  if (payAddressBusy.has(key) || busyCards.has(message.id)) return;
   payAddressBusy.add(key);
+  const entry = document.querySelector(`#chatColumn [data-message-id="${CSS.escape(key)}"]`);
+  if (entry) payWaits(entry, message, 'pay');
   try {
     await api(`orders/${encodeURIComponent(card.orderId)}/address`, 'POST', body, true);
     // Shown at once; the server's own update of the card says the same.
-    payNewAddress.delete(key);
+    payNewAddress.delete(key); busyCards.delete(message.id);
     message.card = { ...card, status: 'readdress', address: text };
     render();
   } catch (error) {
+    busyCards.delete(message.id);
     const held = body.addressEntry && document.activeElement?.closest(`[data-message-id="${CSS.escape(key)}"]`);
     payErrors.set(key, germanError(error, t('Die Adresse ließ sich nicht ändern.', 'The address could not be changed.'))); render();
     if (held) focusPay(key, '[data-pay-pick="address"]');
   }
-  finally { payAddressBusy.delete(key); }
+  finally { payAddressBusy.delete(key); busyCards.delete(message.id); }
 }
 /** Shows the scheme of the typed number from its first digits; only the scheme name, never the digits. */
 function updatePayScheme(input) {
@@ -1303,6 +1307,13 @@ function formatPayInput(input, deleting) {
   try { input.setSelectionRange(caret, caret); } catch {}
 }
 const luhn = digits => digits.length >= 12 && digits.length <= 19 && [...digits].reverse().reduce((sum, ch, i) => { let d = Number(ch); if (i % 2) { d *= 2; if (d > 9) d -= 9; } return sum + d; }, 0) % 10 === 0;
+/** The pressed button of a pay card turns until the server has answered; the other one is off meanwhile. */
+function payWaits(card, message, what) {
+  busyCards.set(message.id, what);
+  card.querySelectorAll('[data-pay-submit], [data-pay-cancel]').forEach(button => { button.disabled = true; });
+  setBusy(card.querySelector(what === 'cancel' ? '[data-pay-cancel]' : '[data-pay-submit]'));
+  redrawRow(card);
+}
 async function submitPay(form, message) {
   const card = message.card, key = String(message.id), value = name => form.querySelector(`[data-pay="${name}"]`)?.value?.trim() || '';
   if (payNewAddress.has(key)) {
@@ -1331,16 +1342,16 @@ async function submitPay(form, message) {
   if (!stored && !/^\d{3,4}$/.test(body.card.cvc)) problem = problem || t('Die Prüfnummer hat 3 oder 4 Ziffern.', 'The security code has 3 or 4 digits.');
   if (problem) { payErrors.set(key, problem); render(); return; }
   payErrors.delete(key);
-  const button = form.querySelector('[data-pay-submit]'); if (button) { button.disabled = true; redrawRow(form); }
+  if (busyCards.has(message.id)) return; // one payment per click, also after a redraw
+  payWaits(form, message, 'pay');
   try {
     await api(`orders/${encodeURIComponent(card.orderId)}/pay`, 'POST', body, true);
     form.querySelectorAll('[data-pay]').forEach(input => { input.value = ''; });
     payNoSave.delete(key);
   } catch (error) {
     payErrors.set(key, germanError(error, t('Bezahlen hat nicht geklappt. Versuch es noch einmal.', 'Paying did not work. Try again.')));
-    if (button) button.disabled = false;
-    render();
-  }
+    busyCards.delete(message.id); render();
+  } finally { busyCards.delete(message.id); } // paid: the button turns on until the server's new state of the card is here
 }
 
 /** The words of a "Du bist dran" option in the UI language: the server stores German ("Erledigt"), the button and the user's bubble show the same text. */
@@ -1353,7 +1364,7 @@ function cardHtml(message, chat) {
     if (card.status === 'connected') return `<div class="chat-card status" data-message-id="${id}">${logoHtml(plugin)}${texts(t(`${title} verbunden`, `${title} connected`))}<span class="chat-result">${svg('check', 16)}</span></div>`;
     if (closedCards.has(String(message.id))) return `<div class="chat-card status" data-message-id="${id}">${logoHtml(plugin)}${texts(title)}<span class="chat-result off">${t('Übersprungen', 'Skipped')}</span></div>`;
     const opened = !card.manual && connectOpened.has(message.id) && card.status === 'pending';
-    return `<div class="chat-card hint narrow" data-message-id="${id}">${logoHtml(plugin)}${texts(t(`${title} verbinden`, `Connect ${title}`), card.manual ? t('Leg ein Service-Konto an und füg den Schlüssel unten ein.', 'Create a service account and paste its key below.') : '')}<div class="chat-actions"><button type="button" class="btn quiet" data-connect="later">${t('Gerade nicht', 'Not now')}</button>${card.status === 'failed' && !card.manual ? `<button type="button" class="btn" data-connect="renew"${busyCards.has(message.id) ? ' disabled' : ''}>${t('Neuen Link holen', 'Get a new link')}</button>` : `<a class="btn" href="${safeUrl(card.url)}" target="_blank" rel="noopener noreferrer" data-connect="open">${card.manual ? t('Anleitung öffnen', 'Open guide') : opened ? t('Erneut öffnen', 'Open again') : t('Verbinden', 'Connect')}</a>`}</div>${card.status === 'failed' ? `<p class="error">${t('Anmeldung ist nicht gestartet. Versuch es noch einmal.', 'Sign-in did not start. Try again.')}</p>` : ''}</div>`;
+    return `<div class="chat-card hint narrow" data-message-id="${id}">${logoHtml(plugin)}${texts(t(`${title} verbinden`, `Connect ${title}`), card.manual ? t('Leg ein Service-Konto an und füg den Schlüssel unten ein.', 'Create a service account and paste its key below.') : '')}<div class="chat-actions"><button type="button" class="btn quiet" data-connect="later">${t('Gerade nicht', 'Not now')}</button>${card.status === 'failed' && !card.manual ? `<button type="button" class="btn${waits(message.id, 'renew').cls}" data-connect="renew"${waits(message.id, 'renew').attrs}>${t('Neuen Link holen', 'Get a new link')}</button>` : `<a class="btn" href="${safeUrl(card.url)}" target="_blank" rel="noopener noreferrer" data-connect="open">${card.manual ? t('Anleitung öffnen', 'Open guide') : opened ? t('Erneut öffnen', 'Open again') : t('Verbinden', 'Connect')}</a>`}</div>${card.status === 'failed' ? `<p class="error">${t('Anmeldung ist nicht gestartet. Versuch es noch einmal.', 'Sign-in did not start. Try again.')}</p>` : ''}</div>`;
   }
   if (card.kind === 'secureForm') {
     // A compact row: icon tile, title, the site it is for, one button. "Öffnen" opens the form in a small dialog (openSecure).
@@ -1401,11 +1412,11 @@ function cardHtml(message, chat) {
       // Decided: one line that says what went where; the letter itself is one tap away.
       const word = { sent: t('Gesendet', 'Sent'), discarded: card.errorCode === 'send_unclear' ? t('Verworfen, unklar, ob gesendet', 'Discarded, unclear whether sent') : t('Verworfen', 'Discarded'), sending: t('Wird gesendet …', 'Sending …') }[card.status] || esc(card.status), sent = card.status === 'sent';
       const busy = card.status === 'sending';
-      return `<div class="chat-card draft done" data-message-id="${id}">${header(`<span class="chat-result ${sent ? '' : 'off'}"${busy ? ' data-busy' : ''}>${sent ? svg('check', 16) : ''}${word}</span>`)}<details class="chat-details"${busy ? ' open' : ''}><summary>${esc(card.recipients.join(', ')) || t('Nachricht', 'Message')}${svg('chevd', 14)}</summary>${letter}</details></div>`;
+      return `<div class="chat-card draft done" data-message-id="${id}">${header(`<span class="chat-result ${sent ? '' : 'off'}"${busy ? ' data-busy' : ''}>${sent ? svg('check', 16) : busy ? loadingRing(14) : ''}${word}</span>`)}<details class="chat-details"${busy ? ' open' : ''}><summary>${esc(card.recipients.join(', ')) || t('Nachricht', 'Message')}${svg('chevd', 14)}</summary>${letter}</details></div>`;
     }
     // A quiet "Verwerfen" and one "Senden" pill; its arrow opens the rest (attach a file, add Cc or Bcc).
-    const busy = busyCards.has(message.id) ? ' disabled' : '';
-    const actions = `<div class="chat-actions"><button class="btn quiet" type="button" data-draft="discard"${busy}>${t('Verwerfen', 'Discard')}</button><span class="chat-send-split" role="group" aria-label="${t('Senden', 'Send')}"><button class="btn" type="button" data-draft="send"${busy}>${t('Senden', 'Send')}</button><button class="btn" type="button" data-draft-menu aria-haspopup="menu" aria-expanded="false" aria-label="${t('Weitere Optionen', 'More options')}"${draftUploads.has(message.id) ? ' aria-busy="true"' : ''}${busy}>${svg('chevd', 14)}</button></span></div>`;
+    const busy = busyCards.has(message.id) ? ' disabled' : '', send = waits(message.id, 'send'), drop = waits(message.id, 'discard');
+    const actions = `<div class="chat-actions"><button class="btn quiet${drop.cls}" type="button" data-draft="discard"${drop.attrs}>${t('Verwerfen', 'Discard')}</button><span class="chat-send-split" role="group" aria-label="${t('Senden', 'Send')}"><button class="btn${send.cls}" type="button" data-draft="send"${send.attrs}>${t('Senden', 'Send')}</button><button class="btn" type="button" data-draft-menu aria-haspopup="menu" aria-expanded="false" aria-label="${t('Weitere Optionen', 'More options')}"${draftUploads.has(message.id) ? ' aria-busy="true"' : ''}${busy}>${draftUploads.has(message.id) ? loadingRing(14) : svg('chevd', 14)}</button></span></div>`;
     return `<div class="chat-card draft" data-message-id="${id}">${header('')}${answers}${letter}${card.error ? `<p class="error">${esc(germanError({ code: card.errorCode, message: card.error }, t('Senden hat nicht geklappt. Versuch es noch einmal.', 'Sending did not work. Try again.')))}</p>` : ''}${actions}</div>`;
   }
   if (card.kind === 'approval') {
@@ -1621,7 +1632,7 @@ function blocksFor(list, cur) {
     if (message.card && !signInCard(message) && !groupCards) {
       const card = message.card;
       // A full usage limit with a program that has room: its offer and one button (ADR 40's line stays without it).
-      if (card.kind === 'line' && card.next) { push(`<div class="chat-run from-bot${animate}"${delay} data-card-run>${noticeHtml(message.id, `${esc(serverText(card.title))} · ${esc(serverText(card.text))}<br>${t('Weiter mit', 'Continue with')} ${esc(card.next.label)}?`, `<button class="btn" type="button" data-limit-next${busyCards.has(message.id) ? ' disabled' : ''}>${t('Weiter', 'Continue')}</button>`)}</div>`); continue; }
+      if (card.kind === 'line' && card.next) { push(`<div class="chat-run from-bot${animate}"${delay} data-card-run>${noticeHtml(message.id, `${esc(serverText(card.title))} · ${esc(serverText(card.text))}<br>${t('Weiter mit', 'Continue with')} ${esc(card.next.label)}?`, `<button class="btn${waits(message.id, 'next').cls}" type="button" data-limit-next${waits(message.id, 'next').attrs}>${t('Weiter', 'Continue')}</button>`)}</div>`); continue; }
       if (card.kind === 'line') { push(systemHtml(card.icon, serverText(card.title), serverText(card.text), message.id, true)); continue; } // a short status line (ADR 29), like the other system lines: in the app's language
       speak(said);
       // A decided "Du bist dran" reads as the chat it was (maintainer, 2026-12-11): the Orbi's request as its
@@ -1642,7 +1653,7 @@ function blocksFor(list, cur) {
         const fix = card.retried || card.fix === 'retry' && retryRefused(message) ? null : ERROR_FIXES[card.fix]; // the server runs an order again only once
         // Another model or key alone does not run the failed order again: the second button does.
         const again = (card.fix === 'model' || card.fix === 'key') && card.turn && !card.retried && !card.delegated && !retryRefused(message);
-        push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${noticeHtml(message.id, inlineMarkdown(serverText(message.text || '')), fix ? `<button class="btn" type="button" data-error-fix="${esc(card.fix)}"${busyCards.has(message.id) ? ' disabled' : ''}>${fix()}</button>${again ? `<button class="btn" type="button" data-error-fix="retry"${busyCards.has(message.id) ? ' disabled' : ''}>${ERROR_FIXES.retry()}</button>` : ''}` : '')}</div>`);
+        push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${noticeHtml(message.id, inlineMarkdown(serverText(message.text || '')), fix ? `<button class="btn${card.fix === 'retry' ? waits(message.id, 'retry').cls : ''}" type="button" data-error-fix="${esc(card.fix)}"${busyCards.has(message.id) ? ' disabled' : ''}>${fix()}</button>${again ? `<button class="btn${waits(message.id, 'retry').cls}" type="button" data-error-fix="retry"${waits(message.id, 'retry').attrs}>${ERROR_FIXES.retry()}</button>` : ''}` : '')}</div>`);
         continue;
       }
       if (message.text && card.kind !== 'approval' && card.kind !== 'batch') push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(withoutCardChips(message.text, message.attachments))}</div>${hoverBarHtml()}</article></div>`);
@@ -3247,7 +3258,7 @@ async function feedClick(event) {
   const signIn = event.target.closest('[data-sign-in]')?.dataset.signIn;
   if (signIn) { speak(null); if (await openLogin(signIn)) await signedIn(message, signIn); return; }
   const recheck = event.target.closest('[data-sign-in-check]');
-  if (recheck) { speak(null); recheck.disabled = true; await signedIn(message, recheck.dataset.signInCheck, true); return; }
+  if (recheck) { speak(null); setBusy(recheck); redrawRow(entry); await signedIn(message, recheck.dataset.signInCheck, true); return; }
   const connect = event.target.closest('[data-connect]');
   if (connect) {
     if (connect.dataset.connect === 'later') { closeCard(message.id); render(); }
@@ -3274,9 +3285,11 @@ async function feedClick(event) {
   if (payCancel && message.card?.orderId) {
     // The order waits for the payment: cancelling ends it, the Orbi learns it from the order state.
     const key = String(message.id);
-    payCancel.disabled = true; redrawRow(entry);
+    if (busyCards.has(message.id)) return;
+    payWaits(entry, message, 'cancel');
     try { await api(`orders/${encodeURIComponent(message.card.orderId)}/cancel`, 'POST', {}, true); payErrors.delete(key); }
-    catch (error) { payErrors.set(key, germanError(error, t('Abbrechen hat nicht geklappt.', 'Cancelling did not work.'))); payCancel.disabled = false; render(); }
+    catch (error) { payErrors.set(key, germanError(error, t('Abbrechen hat nicht geklappt.', 'Cancelling did not work.'))); busyCards.delete(message.id); render(); }
+    finally { busyCards.delete(message.id); }
     return;
   }
   const approval = event.target.closest('[data-approval]');
@@ -3318,21 +3331,22 @@ async function feedClick(event) {
       const list = key => { const field = entry.querySelector(`[data-df="${key}"]`); return reply || !field ? message.card[key] || [] : recipientsOf(field.value, message.card[key]); };
       const value = key => { const field = entry.querySelector(`[data-df="${key}"]`); return reply && key !== 'body' || !field ? message.card[key] || '' : field.value.trim(); };
       const fields = { channel: message.card.channel, recipients: list('recipients'), cc: list('cc'), bcc: list('bcc'), subject: value('subject'), body: value('body') };
-      await draftRequest(message, entry, async () => {
+      await draftRequest(message, entry, 'send', async () => {
         upsert(await act(api(`drafts/${message.id}`, 'PATCH', fields, true)), 'bot');
         upsert(await act(api(`drafts/${message.id}/send`, 'POST', {}, true)), 'bot');
       });
     } else if (action === 'discard' && await confirmDialog({ title: t('Entwurf verwerfen?', 'Discard draft?'), text: unclear ? maybeOut : t('Der Entwurf wird nicht gesendet.', 'The draft will not be sent.'), confirm: t('Verwerfen', 'Discard'), danger: true })) {
-      await draftRequest(message, entry, async () => upsert(await act(api(`drafts/${message.id}`, 'DELETE', undefined, true)), 'bot'));
+      await draftRequest(message, entry, 'discard', async () => upsert(await act(api(`drafts/${message.id}`, 'DELETE', undefined, true)), 'bot'));
     }
   }
 }
 /** One request chain of a draft card at a time. A failure writes nothing back: the server's push already brought the card's new state
  *  (sent, or the reason it failed), and an older copy must not cover it. */
-async function draftRequest(message, entry, run) {
+async function draftRequest(message, entry, what, run) {
   if (busyCards.has(message.id)) return;
   const { spot } = disableCard(entry, '[data-draft], [data-draft-menu]');
-  busyCards.add(message.id);
+  setBusy(entry.querySelector(`[data-draft="${what}"]`));
+  busyCards.set(message.id, what);
   const saving = draftSaves.get(message.id); // an older text must not arrive behind the one that is sent
   if (saving) { clearTimeout(saving.timer); draftSaves.delete(message.id); }
   try { await saving?.running; await run(); } catch {} finally { busyCards.delete(message.id); render(); focusBack(spot); }
@@ -3358,7 +3372,8 @@ function saveTyped(field) {
 async function continueWithNext(message, entry) {
   if (busyCards.has(message.id)) return;
   disableCard(entry, '[data-limit-next]');
-  busyCards.add(message.id);
+  setBusy(entry.querySelector('[data-limit-next]'));
+  busyCards.set(message.id, 'next');
   const { harness, model, effort } = message.card.next, id = message.botId;
   try { putSavedBot(await act(api(`bots/${id}`, 'PATCH', { harness, model, effort, version: botById(id)?.version }, true))); }
   catch {} finally { busyCards.delete(message.id); render(); }
@@ -3367,7 +3382,8 @@ async function continueWithNext(message, entry) {
 async function renewConnectLink(message, entry) {
   if (busyCards.has(message.id)) return;
   disableCard(entry, '[data-connect="renew"]');
-  busyCards.add(message.id);
+  setBusy(entry.querySelector('[data-connect="renew"]'));
+  busyCards.set(message.id, 'renew');
   try {
     const renewed = await act(api(`bots/${message.botId}/connect-link`, 'POST', { messageId: message.id }, true));
     connectOpened.delete(message.id);
@@ -3402,7 +3418,8 @@ async function signedIn(message, harness, again = false) {
 async function retryFailed(message, entry) {
   if (current()?.type !== 'bot' || busyCards.has(message.id)) return;
   const { spot } = disableCard(entry, '[data-error-fix]');
-  busyCards.add(message.id);
+  setBusy(entry.querySelector('[data-error-fix="retry"]'));
+  busyCards.set(message.id, 'retry');
   try { await api(`bots/${message.botId}/retry`, 'POST', { messageId: message.id }, true); }
   catch (error) {
     toast(error.status === 409 && error.code !== 'setup_retry_unavailable' ? t('Nicht wiederholt: Es läuft schon, oder es ist nicht mehr der letzte Fehler.', 'Not repeated: it is already running, or this is no longer the latest error.')

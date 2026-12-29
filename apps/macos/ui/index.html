@@ -67,7 +67,7 @@ input[type=number]{appearance:textfield;-moz-appearance:textfield}input[type=num
 .bar{height:4px;border-radius:999px;background:var(--picked);overflow:hidden}
 .bar i{display:block;height:100%;width:0;border-radius:inherit;background:var(--accent);transition:width 600ms var(--ease)}
 .bar.running i{width:40%;animation:running 1.4s ease-in-out infinite}
-@keyframes running{0%{transform:translateX(-100%)}100%{transform:translateX(250%)}}
+@keyframes breath{0%,100%{opacity:.25}50%{opacity:.6}}@keyframes running{0%{transform:translateX(-100%)}100%{transform:translateX(250%)}}
 .steps{margin:4px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px}
 .steps li[hidden]{display:none}.steps li{position:relative;display:flex;align-items:center;gap:10px;font-size:13px;line-height:18px;color:var(--secondary);transition:color 300ms var(--ease)}
 .steps li::before{content:"";width:16px;height:16px;flex:none;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--hairline)}
@@ -166,7 +166,8 @@ body.loading .orbis{transition:opacity 300ms var(--ease)}
 .crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:4px}.crumbs span{padding:2px 8px;border-radius:6px;background:var(--picked);font-size:12px;line-height:18px}.crumbs i{font-style:normal;color:var(--secondary);font-size:12px}
 @media(prefers-reduced-motion:reduce){
   .pcard{animation:none}
-  .out,.in,#welcome.in .level,.bar.running i,.steps li.now::before,.steps li.done::before,.shake,.orbi>span{animation:none}
+  .out,.in,#welcome.in .level,.steps li.done::before,.shake,.orbi>span{animation:none}
+  .bar.running i{width:100%;animation:breath 2.4s ease-in-out infinite}.steps li.now::before{animation-duration:2.4s}
   .orbi,.dots i,.back,.pick button,.steps li,.bar i,.advanced,.advanced::before{transition-property:none}
   .guide,.guide.close{animation:none}
   .pick-mac,.chips button,.load-text,body.loading .orbis{transition:none}

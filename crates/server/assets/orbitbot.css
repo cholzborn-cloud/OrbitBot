@@ -220,7 +220,7 @@ body.rail-dragging, body.rail-dragging * { cursor: col-resize !important; }
 :is(.btn.danger.quiet, .btn.danger.small, .dialog-footer > .btn.danger:first-child) { --button-bg: transparent; } /* one action among others: red words, no red field */
 .btn.large { height: calc(var(--spacing) * 10); min-height: calc(var(--spacing) * 10); padding: 0 calc(var(--spacing) * 4.5); }
 .btn.small { height: calc(var(--spacing) * 8); min-height: calc(var(--spacing) * 8); padding: 0 calc(var(--spacing) * 3); }
-.btn:is(:disabled, [aria-disabled="true"]):not(.busy) { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); transform: none; filter: none; }
+.btn:is(:disabled, [aria-disabled="true"]):not(.busy, [aria-busy="true"]) { opacity: var(--disabled-opacity); cursor: var(--cursor-disabled); transform: none; filter: none; }
 .btn.busy { color: transparent; pointer-events: none; opacity: 1; }
 .btn.busy > svg { opacity: 0; }
 .btn.busy::after {
@@ -229,6 +229,17 @@ body.rail-dragging, body.rail-dragging * { cursor: col-resize !important; }
   animation: orbit-fade-in var(--orbit-dur) var(--orbit-ease-out) both, btn-busy .7s linear infinite;
 }
 @keyframes btn-busy { to { rotate: 1turn; } }
+/* A ring and words in a line of text, a row or a button (loadingText() in core/ui.js). */
+.loading-text { display: inline-flex; align-items: center; gap: 6px; }
+/* A decision on its way (approval and question cards): the pressed button keeps its words for a moment, so a quick answer does not
+   flicker; when the server takes longer, the ring takes their place. */
+.approval-card .btn:is([data-chosen], .chosen) { pointer-events: none; animation: btn-words-off 1ms 600ms forwards; }
+.approval-card .btn:is([data-chosen], .chosen)::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--button-fg) 28%, transparent); border-top-color: var(--button-fg);
+  animation: orbit-fade-in var(--orbit-dur) var(--orbit-ease-out) 600ms both, btn-busy .7s linear infinite;
+}
+@keyframes btn-words-off { to { color: transparent; } }
 
 /* THE close button (closeButton() in core/ui.js): every X in the app that closes, dismisses or removes. A quiet disc with a thin
    cross: 36 px on a dialog or a panel, 28 on a card (.on-card), and without its disc for one line of text (.small). */
@@ -267,7 +278,7 @@ body.rail-dragging, body.rail-dragging * { cursor: col-resize !important; }
 :is(.round, .ghost, .circle-btn, .close):active { transform: scale(.94); }
 .btn:disabled:active, .btn[aria-disabled="true"]:active { transform: none; }
 /* A primary that cannot be pressed yet loses its colour: a dimmed blue still looks like a button. */
-.btn.primary:is(:disabled, [aria-disabled="true"]):not(.busy) { background: var(--default); color: var(--text-sekundaer); box-shadow: none; opacity: 1; }
+.btn.primary:is(:disabled, [aria-disabled="true"]):not(.busy, [aria-busy="true"]) { background: var(--default); color: var(--text-sekundaer); box-shadow: none; opacity: 1; }
 .round > svg { width: 16px; height: 16px; }
 
 .ghost { width: 32px; height: 32px; }
@@ -682,8 +693,8 @@ html[data-motion="reduce"] .lg-copy > span { transition: opacity 1ms; transform:
 /* Reduced motion: the global rule (motion.css) stops every animation, so the ring needs !important to keep turning slowly. */
 @media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .loading-ring { animation-duration: 2.4s !important; animation-iteration-count: infinite !important; } }
 html[data-motion="reduce"] .loading-ring { animation-duration: 2.4s !important; animation-iteration-count: infinite !important; }
-@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .btn.busy::after { animation: btn-busy 2.4s linear infinite !important; } }
-html[data-motion="reduce"] .btn.busy::after { animation: btn-busy 2.4s linear infinite !important; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) :is(.btn.busy, .approval-card .btn:is([data-chosen], .chosen))::after { animation: btn-busy 2.4s linear infinite !important; } }
+html[data-motion="reduce"] :is(.btn.busy, .approval-card .btn:is([data-chosen], .chosen))::after { animation: btn-busy 2.4s linear infinite !important; }
 /* Progress bar for installs (core/ui.js loadingBar): known share fills smoothly, unknown runs. */
 .loading-bar { height: 4px; border-radius: var(--radius-voll); background: var(--linie-fein); overflow: hidden; }
 .loading-bar i { display: block; height: 100%; width: 100%; border-radius: inherit; background: var(--text-primaer); transform-origin: left center; transform: scaleX(.04); transition: transform var(--orbit-dur-leiste) var(--orbit-ease-out); } /* fills by scaleX (compositor), not by width */
@@ -691,9 +702,10 @@ html[data-motion="reduce"] .btn.busy::after { animation: btn-busy 2.4s linear in
 @keyframes loading-bar { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 .lg-progress { flex-direction: column; align-items: stretch; gap: 8px; }
 .lg-progress .loading-bar { width: 100%; }
-/* Reduced motion: unknown progress is a full, dimmed track (like the setup's .o-run), never a still "35 %". */
-@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .loading-bar.indeterminate i { animation: none !important; width: 100%; opacity: .35; } }
-html[data-motion="reduce"] .loading-bar.indeterminate i { animation: none !important; width: 100%; opacity: .35; }
+/* Reduced motion: unknown progress is a full, dimmed track that slowly breathes: nothing travels, and it never looks stuck. */
+@keyframes loading-breath { from, to { opacity: .2; } 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .loading-bar.indeterminate i { animation: loading-breath 2.4s ease-in-out infinite !important; width: 100%; } }
+html[data-motion="reduce"] .loading-bar.indeterminate i { animation: loading-breath 2.4s ease-in-out infinite !important; width: 100%; }
 /* "You can go on" while something installs in the background: clear, calm, with a tick. */
 .lg-next { margin: 0; display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: var(--radius-zeile); background: color-mix(in srgb, var(--status-erfolg) 12%, transparent); color: var(--text-primaer); font: var(--t-klein); letter-spacing: var(--ls); text-align: left; }
 .lg-next svg { flex: none; margin-top: 2px; color: var(--status-erfolg); }

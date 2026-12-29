@@ -6,7 +6,7 @@
 // Shown while the server reports setupDone: false (a brand-new installation). The Mac app's
 // native side is reached only through the allowlisted commands of ADR 7.
 import { api, applySettings, saveSettings, botById, can, groupById, hasNative, nativeInvoke, nav, onServerEvent, putSavedBot, reloadState, selectChat, store } from './core/app.js';
-import { composing, esc, reducedMotion, germanError, loadingRing, loadingBar, setBar, pillTabs, trapFocus, AVATAR_COLORS, AVATAR_FONTS, fieldLine } from './core/ui.js';
+import { composing, esc, reducedMotion, germanError, loadingRing, loadingText, setBusy, loadingBar, setBar, pillTabs, trapFocus, AVATAR_COLORS, AVATAR_FONTS, fieldLine } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { segmentHtml, hydrateSegment } from './core/segment.js';
 import { createCheckboxButtonGroup } from './core/checkbox-button-group.js';
@@ -639,10 +639,10 @@ function stepWait() {
   // Only shown after a failure: starts the setup on the server again.
   refreshButtons.querySelector('button').addEventListener('click', async event => {
     const button = event.currentTarget;
-    button.disabled = true;
+    setBusy(button);
     try { await api('setup/retry', 'POST', undefined, true); await query(); }
     catch (error) { errorEl.textContent = germanError(error); }
-    button.disabled = false;
+    setBusy(button, false);
   });
   setTimeout(query); // once the step is on the page
   return column;
@@ -681,8 +681,8 @@ function stepPlugins() {
     input.addEventListener('keydown', event => { if (event.key === 'Enter' && !composing(event)) { event.preventDefault(); go.click(); } });
     go.addEventListener('click', async () => {
       if (!input.value.trim()) { next(); return; }
-      go.disabled = skip.disabled = true; go.textContent = t('Wird geprüft …', 'Checking …');
-      if (!await block.submit() && alive()) { go.disabled = skip.disabled = false; label(); }
+      setBusy(go); skip.disabled = true;
+      if (!await block.submit() && alive()) { setBusy(go, false); skip.disabled = false; label(); }
     });
     show([headerEl, holder, buttons]);
   }
@@ -1071,7 +1071,7 @@ function stepSave() {
     if (!active(column) || ui.saving) return;
     ui.saving = ui.back.disabled = ui.cancel.disabled = retry.hidden = true;
     error.textContent = '';
-    status.textContent = t('Wird gespeichert …', 'Saving …');
+    status.innerHTML = loadingText(t('Wird gespeichert …', 'Saving …'));
     try {
       const bot = await createOrbi();
       set({ botId: bot.id, orbiName: bot.name });
