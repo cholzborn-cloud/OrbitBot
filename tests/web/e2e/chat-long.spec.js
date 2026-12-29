@@ -63,6 +63,29 @@ test('a change draws only the rows it changes', async ({ page }) => {
   expect((await shown(page)).length).toBe(122);
 });
 
+// The map service was gone: every card with a map was built anew with every message, forever, and asked again each time.
+test('a picture that keeps failing does not have its row built anew with every message', async ({ page }) => {
+  const file = { id: 'bild-weg', name: 'bild.png', mediaType: 'image/png', size: 900 };
+  let asked = 0, gone = true;
+  await page.route(/\/api\/attachments\/bild-weg/, route => {
+    asked++;
+    return gone ? route.abort() : route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"/>' });
+  });
+  const { row, push } = await open(page, 40, message => (message.id === 38 ? { ...message, role: 'bot', attachments: [file] } : message));
+  await expect(entry(page, 38).locator('.chat-missing')).toBeVisible();
+  const anew = [];
+  for (let id = 41; id <= 45; id++) anew.push(...await rebuilt(page, () => push(row(id))));
+  expect(anew.filter(id => id === 38).length).toBeGreaterThan(0); // asked for again with the next draws …
+  await expect(entry(page, 38).locator('.chat-missing')).toBeVisible();
+  const before = asked;
+  for (let id = 46; id <= 48; id++) expect(await rebuilt(page, () => push(row(id)))).toEqual([id]); // … and then not with every one
+  expect(asked).toBe(before);
+  gone = false; // back online, it is there with the next draw
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:resync')));
+  await push(row(49));
+  await expect(entry(page, 38).locator('.chat-missing')).toHaveCount(0);
+});
+
 test('marked text, the focus and what is typed stay when a message comes in', async ({ page }) => {
   const { row, push } = await open(page, 40, message => (message.id === 38 ? { ...message, role: 'bot', card: { kind: 'question', question: 'Welche Farbe?', options: ['Rot', 'Blau'], multi: false } } : message));
   const field = page.locator('#chatColumn [data-keep]').first();

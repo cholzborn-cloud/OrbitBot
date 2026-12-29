@@ -906,7 +906,9 @@ document.addEventListener('error', event => {
   const picture = event.target.closest?.('.chat-media[data-preview]'), file = rarePictures.get(picture?.dataset.preview);
   if (!file) return;
   notDrawn.add(String(file.id));
+  const entry = picture.closest('.chat-entry');
   picture.outerHTML = attachmentHtml(file);
+  if (entry) markBoxes(entry);
 }, true); // an image's error does not bubble
 // A picture smaller than its place is shown in its real size, never blown up. The place (chat.css) is fixed before the load.
 document.addEventListener('load', event => {
@@ -921,8 +923,36 @@ document.addEventListener('error', event => {
   box.dataset.missing = '';
   box.insertAdjacentHTML('beforeend', `<span class="chat-missing">${svg(box.matches('.video') ? 'fileVideo' : 'image', 20)}${t('Datei nicht geladen', 'File not loaded')}</span>`);
 }, true);
-// A picture or video that did not load (the connection was gone) is asked for again with the next draw of the chat.
-document.addEventListener('error', event => { const el = event.composedPath().find(node => node.parentElement?.closest?.('#chatColumn')); if (el) redrawRow(el); }, true);
+// A picture, map or video that did not load (the connection was gone) is asked for again with the next draw of the chat. One
+// that failed three times waits longer each time, or every draw would build its card anew for nothing; back online, all are asked for at once.
+const RETRIES = 3, RETRY_MS = 15_000, RETRY_MAX_MS = 600_000;
+const failures = new Map(); // address -> { count, until, again } of its failures; again: it was asked for once more since
+const retries = new Map(); // the place in the feed -> the failure of its picture
+document.addEventListener('error', event => {
+  // Another listener may have put a tile in place of the picture already: then what stood around it.
+  const place = event.composedPath().find(node => node !== event.target && node.parentElement?.closest('#chatColumn'));
+  if (!place) return;
+  const address = event.target.currentSrc || event.target.src || '';
+  let failure = failures.get(address);
+  // The same picture in several cards fails several times at once: that is one failure.
+  if (!failure || failure.again) {
+    const count = (failure?.count || 0) + 1;
+    failure = { count, until: count < RETRIES ? 0 : Date.now() + Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** (count - RETRIES)), again: false };
+    failures.set(address, failure);
+  }
+  retries.set(place, failure);
+}, true);
+document.addEventListener('load', event => { if (failures.size) failures.delete(event.target.currentSrc || event.target.src); }, true);
+window.addEventListener('orbit:resync', () => { for (const failure of failures.values()) { failure.count = 0; failure.until = 0; } });
+/** Lets the next draw build the rows anew whose pictures may be asked for again. */
+function retryPictures() {
+  const now = Date.now();
+  for (const [place, failure] of retries) {
+    if (place.isConnected && now < failure.until) continue;
+    retries.delete(place);
+    if (place.isConnected) { failure.again = true; redrawRow(place); }
+  }
+}
 function attachmentHtml(file, own) {
   const url = `/api/attachments/${encodeURIComponent(file.id)}`, type = file.mediaType, name = esc(file.name), id = esc(file.id);
   // A folder is one card without a link, a preview or a download (ADR 27).
@@ -2195,6 +2225,14 @@ function trimChat(key, column) {
   hasMore.set(key, true); olderErrors.delete(key);
 }
 
+/** The marks chat.css needs for the tight corners between boxes that follow each other: the entry begins or ends with one. */
+const BOX = '.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio';
+function markBoxes(entry) {
+  const last = entry.lastElementChild, end = last?.matches('.chat-hover') ? last.previousElementSibling : last;
+  entry.toggleAttribute('data-box-start', !!entry.firstElementChild?.matches(BOX));
+  entry.toggleAttribute('data-box-end', !!end?.matches(BOX));
+}
+
 function render(options = {}) {
   if (pressHeld) { heldRender = mergeRender(heldRender, options); return; }
   if (heldRender) { options = mergeRender(heldRender, options); heldRender = null; }
@@ -2247,10 +2285,12 @@ function render(options = {}) {
   else if (!loaded.has(cur.key)) parts = [`<div class="chat-loading" role="status">${loadingRing(14)}${t('Wird geladen …', 'Loading …')}</div>`, failed];
   else if (!list.length && !failed) parts = [helloHtml(cur)];
   else { const liveLine = liveHtml(cur); parts = [hasMore.get(cur.key) ? `<button type="button" class="chat-load-more" data-load-more>${olderErrors.has(cur.key) ? t('Nicht geladen · Erneut versuchen', 'Not loaded · Try again') : t('Ältere Nachrichten laden', 'Load older messages')}</button>` : '', ...blocksFor(list, cur), failed, liveLine, failed ? '' : firstStepsHtml(cur, list, liveLine)]; }
+  retryPictures();
   const { added, removed } = drawRows(column, parts.filter(Boolean), !same);
   // A menu goes with its message, and one opened on a button of its row goes with that button.
   if (messageMenu && (!messageById(messageMenu.message) || messageMenu.button && !messageMenu.button.isConnected)) closeMessageMenu();
   const find = (selector, nodes = added) => nodes.flatMap(node => [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]);
+  find('.chat-entry').forEach(markBoxes);
   // A playing video keeps playing, a drawn thumbnail stays, also when their row was built anew.
   const players = new Map(find('[data-player]', removed).map(el => [el.dataset.player, el]));
   // One that did not load is not kept: the new one asks for its file again.
@@ -2274,6 +2314,9 @@ function render(options = {}) {
   for (const node of added) hydrateBlocks(node, id => messageById(id)?.card); // block cards: data-c, data-l, data-r, data-w → custom properties (the CSP blocks style="")
   for (const [id, at] of animated) if (Date.now() - at >= ms(NEW_MS)) animated.delete(id);
   seen.set(cur.key, stick);
+  // All of this before the first read below: each one afterwards made the browser lay out the whole chat once more.
+  mountAll(column); renderHeader();
+  if (!same && (loaded.has(cur.key) || loadErrors.has(cur.key)) && !reducedMotion()) fadeInChat(column); // the new chat fades in instead of snapping; one that still loads fades in when it is there (activate)
   const placeMenu = keepFeedMenu(column, menuSpot, same);
   restore(column, kept, find);
   let allowed = false; // a yes came back from the server: the Orbi in the head answers it
@@ -2302,13 +2345,12 @@ function render(options = {}) {
   });
   for (const [id, c] of collapsing) if (Date.now() - c.at >= ms(SETTLE_MS)) collapsing.delete(id);
   for (const { id, ghost } of leaving) if (!column.querySelector(`.chat-live[data-live="${CSS.escape(id)}"]`)) ghostFadeOut(ghost, column); // "wartet" -> "works" swaps in place, no ghost
-  mountAll(column); renderHeader(); renderComposer();
+  renderComposer();
   if (allowed) liven($('#chatAvatarNew .orbi')?._orbi, 'yes', .2); // as the tick comes up
   // After every swap of old elements back into the feed (players, thumbnails) and after renderComposer, so the
   // message box it may fall back to is on or off as this render left it.
   placeFocus(column, kept.spot);
   announceNew(cur.key, list);
-  if (!same && (loaded.has(cur.key) || loadErrors.has(cur.key)) && !reducedMotion()) fadeInChat(column); // the new chat fades in instead of snapping; one that still loads fades in when it is there (activate)
   // WebKit moves the feed while the column is rebuilt. Put it back in this same task, before
   // the next paint, or the chat flashes a screen higher for one frame. Once more in the next
   // frame for late layout (fonts, cards that measure themselves). A menu kept open on a feed button

@@ -21,6 +21,14 @@ describe('the page stays fast while an Orbi moves', () => {
   });
 });
 
+describe('the chat stays fast when rows come and go', () => {
+  it('no rule asks a neighbour in the feed what stands in it: WebKit looked through the feed for every row', () => {
+    // The mark on the entry itself (chat.js markBoxes) answers it. A question about the entry's own content is fine.
+    const bad = rules.filter(rule => /\.chat-entry:has\([^{]*\) \+ \.chat-entry|\.chat-entry:has\(\+ \.chat-entry >/.test(rule.selector));
+    expect(bad.map(rule => `${rule.file}: ${rule.selector}`)).toEqual([]);
+  });
+});
+
 describe('a variant is not undone by its own base', () => {
   it('no rule of `.x--variant` stands before a rule of `.x` that sets the same property: the later one would win', () => {
     const props = body => new Map(body.split(';').map(line => line.split(/:(.*)/s)).filter(([, value]) => value).map(([name, value]) => [name.trim(), value.trim()]));
