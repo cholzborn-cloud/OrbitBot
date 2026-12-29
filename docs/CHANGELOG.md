@@ -39,6 +39,9 @@
 - In *Auto*, a 1Password login on its own website goes through without a check
 - *Auto* asks less: taking off a label or a reaction, sorting tasks, keeping an expense or writing into a chat brings no
   card. What you order in a connected app in plain words ("Lösch den Termin beim Zahnarzt") is only looked at quietly
+- Deleting temporary files and build folders on your Mac (`node_modules`, `.next`, a `dist` that Git ignores) no longer asks.
+  Where Git tracks something, a link leads out or a repository lies inside, the card stays
+- A card for deleting in a connected app says what goes: "Deletes an event permanently: Google Calendar"
 - *Auto* misses less: money moved by a program or a script, bookings, deleting through a service's address, mails and
   chat messages sent by code, and files shared with somebody are checked or ask
 - All menus open and close with the same movement

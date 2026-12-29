@@ -25,6 +25,16 @@ describe('the language of a card', () => {
     speak(null);
   });
 
+  it('says what an app deletes, for every thing the server names', () => {
+    const rust = Object.values(import.meta.glob('../../../crates/approvals/src/deleted.rs', { query: '?raw', import: 'default', eager: true }))[0];
+    const things = [...rust.split('const DELETED')[1].split('];')[0].matchAll(/"((?:eine?n?|mehrere) [^"]+)"/g)].map(match => match[1]);
+    expect(things.length).toBeGreaterThan(70);
+    speak('en');
+    for (const thing of things) expect(serverText(`Löscht ${thing} endgültig`), thing).toMatch(/^Deletes (an?|several) .+ permanently$/);
+    expect(serverText('Löscht einen Termin endgültig: Google Calendar')).toBe('Deletes an event permanently: Google Calendar');
+    speak(null);
+  });
+
   it('says that a long command is cut, and leaves the command as it is', () => {
     const rust = Object.values(import.meta.glob('../../../crates/approvals/src/bash.rs', { query: '?raw', import: 'default', eager: true }))[0];
     expect(rust).toContain('[Gekürzt: In der Mitte fehlen {left} Zeichen]');

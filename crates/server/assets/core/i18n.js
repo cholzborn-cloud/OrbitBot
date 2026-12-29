@@ -80,7 +80,26 @@ window.addEventListener('languagechange', () => {
 /** ui_step.rs: what sends when no button is named ("Sendet oder postet in deinem Namen: Eingabe bestätigen (…)"). */
 const SEND_STEPS = { 'Eingabe bestätigen': 'Confirm the input', 'Text mit Zeilenumbruch': 'Text with a line break', 'Tastenkürzel zum Senden': 'Keyboard shortcut for sending' };
 const SEND_STEP = new RegExp(`^(?:${Object.keys(SEND_STEPS).join('|')})(?=$| \\()`);
+/** deleted.rs: what a tool of a connected app deletes ("Löscht einen Termin endgültig: Google Calendar"). */
+const DELETED = {
+  'einen Termin': 'an event', 'mehrere Termine': 'several events', 'einen Kalender': 'a calendar', 'mehrere Kalender': 'several calendars', 'eine Aufgabe': 'a task',
+  'mehrere Aufgaben': 'several tasks', 'eine Erinnerung': 'a reminder', 'mehrere Erinnerungen': 'several reminders', 'eine Mail': 'an email', 'mehrere Mails': 'several emails',
+  'eine Nachricht': 'a message', 'mehrere Nachrichten': 'several messages', 'einen Verlauf': 'a conversation', 'mehrere Verläufe': 'several conversations', 'einen Entwurf': 'a draft',
+  'mehrere Entwürfe': 'several drafts', 'eine Datei': 'a file', 'mehrere Dateien': 'several files', 'einen Ordner': 'a folder', 'mehrere Ordner': 'several folders', 'eine Seite': 'a page',
+  'mehrere Seiten': 'several pages', 'einen Abschnitt': 'a section', 'mehrere Abschnitte': 'several sections', 'eine Notiz': 'a note', 'mehrere Notizen': 'several notes',
+  'einen Kommentar': 'a comment', 'mehrere Kommentare': 'several comments', 'ein Label': 'a label', 'mehrere Labels': 'several labels', 'einen Beitrag': 'a post',
+  'mehrere Beiträge': 'several posts', 'ein Video': 'a video', 'mehrere Videos': 'several videos', 'ein Bild': 'a picture', 'mehrere Bilder': 'several pictures',
+  'eine Playlist': 'a playlist', 'mehrere Playlists': 'several playlists', 'einen Kontakt': 'a contact', 'mehrere Kontakte': 'several contacts', 'eine Liste': 'a list',
+  'mehrere Listen': 'several lists', 'eine Karte': 'a card', 'mehrere Karten': 'several cards', 'ein Board': 'a board', 'mehrere Boards': 'several boards', 'ein Projekt': 'a project',
+  'mehrere Projekte': 'several projects', 'ein Ticket': 'a ticket', 'mehrere Tickets': 'several tickets', 'einen Kanal': 'a channel', 'mehrere Kanäle': 'several channels',
+  'ein Repository': 'a repository', 'mehrere Repositorys': 'several repositories', 'einen Branch': 'a branch', 'mehrere Branches': 'several branches', 'ein Release': 'a release',
+  'mehrere Releases': 'several releases', 'ein Geheimnis': 'a secret', 'mehrere Geheimnisse': 'several secrets', 'einen Webhook': 'a webhook', 'mehrere Webhooks': 'several webhooks',
+  'eine Zeile': 'a row', 'mehrere Zeilen': 'several rows', 'eine Spalte': 'a column', 'mehrere Spalten': 'several columns', 'eine Tabelle': 'a table', 'mehrere Tabellen': 'several tables',
+  'ein Tabellenblatt': 'a sheet', 'mehrere Tabellenblätter': 'several sheets', 'eine Datenbank': 'a database', 'mehrere Datenbanken': 'several databases', 'einen Eintrag': 'an entry',
+  'mehrere Einträge': 'several entries', 'eine Person': 'a person', 'mehrere Personen': 'several people',
+};
 const APPROVAL_LINES = {
+  ...Object.fromEntries(Object.entries(DELETED).map(([german, english]) => [`Löscht ${german} endgültig`, `Deletes ${english} permanently`])),
   ...SEND_STEPS,
   'Gibt Geld aus': 'Spends money', 'Veröffentlicht öffentlich im Netz': 'Publishes publicly on the web', 'Schickt Daten nach außen an': 'Sends data out to',
   'Sendet in deinem Namen': 'Sends in your name', 'Löscht endgültig': 'Deletes permanently', 'Liest Zugangsdaten': 'Reads login details',

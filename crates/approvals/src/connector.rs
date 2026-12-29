@@ -1148,12 +1148,16 @@ fn classify(tool: &str, server: &str, name: &str, input: &Value) -> Risk {
         format!(" an {}", safe.join(", "))
     };
     // Plain words for the user: the server and tool name never show (the kind keeps them for rules).
+    let deleted = match reason {
+        Delete => super::deleted::text(server, &words),
+        _ => String::new(),
+    };
     let text = match reason {
         Money => "Gibt Geld aus",
         Publish => "Veröffentlicht etwas öffentlich im Netz",
         Message if invites => "Lädt Teilnehmer ein",
         Message => "Sendet eine Nachricht in deinem Namen",
-        Delete => "Löscht etwas endgültig",
+        Delete => &deleted,
         Credentials => "Nutzt Zugangsdaten",
         System => "Ändert etwas am System",
         Permanent => "Ändert etwas dauerhaft",

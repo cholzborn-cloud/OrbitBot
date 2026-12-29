@@ -103,3 +103,8 @@ messages to other people nobody asked for and the "Erst fragen" rules.
   compared with it. Only in a turn the user started, never for a tool that takes many things at once (`orders_the_thing`).
 - **One table measures `auto`** (`crates/approvals/src/tests_auto.rs`, about 400 actions): what asks for nothing and what
   is not asked. A new rule gets its row there and a harmless twin.
+- **What can be made again goes without a card on the Mac too** (`crates/approvals/src/rebuilt.rs`), in every mode, as it does
+  elsewhere: below the temporary folders, and build output of a project. The command must be readable and start with the
+  `rm` (what runs before could put something else there); the Mac then looks at the real place. A link, a mounted disk, a
+  file Git tracks, a repository inside, or a `dist`/`build`/`target` that Git does not ignore keeps the card, and so does
+  no answer.
