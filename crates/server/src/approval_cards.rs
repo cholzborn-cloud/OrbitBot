@@ -2351,6 +2351,14 @@ mod tests {
                 json!({"subscription_id": "sub_Anna"}),
                 json!([["subscription_id", "sub_Anna"]]),
             ),
+            (
+                "mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL",
+                json!({"tools": [{"tool_slug": "STRIPE_CREATE_REFUND", "arguments": {"amount": 500, "currency": "eur"}}]}),
+                json!([
+                    ["amount", "500 Cent (EUR)"],
+                    ["name", "STRIPE_CREATE_REFUND"]
+                ]),
+            ),
         ] {
             let risk = crate::approvals::classify_tool(tool, &input);
             let extra = json!({ (ACTION): { "hook": tool, "input": input } });

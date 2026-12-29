@@ -259,6 +259,8 @@ fn collect(value: &Value, path: &str, depth: usize, found: &mut Vec<Argument>) {
 /// How much an argument says about what the call hits, and its label.
 fn rank(key: &str) -> (usize, Option<&'static str>) {
     match key {
+        // The tools a call only passes on: what it does stands nowhere else.
+        "toolslug" => (0, Some("name")),
         "owner" | "org" | "organization" => (0, Some("owner")),
         "repo" | "repository" | "reponame" | "repositoryname" => (1, Some("repo")),
         "file" | "filename" | "filepath" | "path" => (2, Some("file")),
@@ -399,7 +401,13 @@ fn money_lines(
         .filter(|argument| is_currency(&plain_key(&argument.path)))
         .map(|argument| (argument.path.clone(), argument.values.clone()))
         .collect();
-    let stripe = tool.to_ascii_lowercase().contains("stripe");
+    // The tool may only pass the payment on to the one it names.
+    let is_stripe = |name: &str| name.to_ascii_lowercase().contains("stripe");
+    let passed_on = found
+        .iter()
+        .find(|argument| plain_key(&argument.path) == "toolslug");
+    let stripe =
+        is_stripe(tool) || passed_on.is_some_and(|names| names.values.iter().all(|n| is_stripe(n)));
     let mut used = Vec::new();
     for argument in &mut found {
         let key = plain_key(&argument.path);
