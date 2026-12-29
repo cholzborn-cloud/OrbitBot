@@ -187,6 +187,7 @@ const ERROR_CODES = {
   cart_invalid: t('Der Artikel im Warenkorb ist unvollständig oder ungültig.', 'The cart item is incomplete or invalid.'),
   card_products_unread: t('Die Produktseiten wurden noch nicht gelesen.', 'The product pages have not been read yet.'),
   cart_item_changed: t('Die Karte hat sich geändert. Sieh dir den Artikel noch einmal an.', 'The card has changed. Have another look at the item.'),
+  cart_too_dear: t('Artikel über 50.000 € gehen nicht in den Warenkorb.', 'Items above €50,000 cannot go into the cart.'),
   cart_other_currency: t('Im Warenkorb liegt schon etwas in einer anderen Währung.', 'The cart already holds something in another currency.'),
   cart_choose_variant: t('Wähle zuerst auf der Produktseite, was du möchtest.', 'Choose on the product page first.'),
   cart_sold_out: t('Das ist gerade ausverkauft.', 'This is sold out right now.'),

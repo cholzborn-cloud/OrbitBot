@@ -510,6 +510,15 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
             ),
         ));
     }
+    if let Some(shops) = super::cart_paid::different_shops(&app.db.cart_items(me), &req.items) {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "order_invalid",
+            format!(
+                "Diese Artikel liegen im Warenkorb in verschiedenen Shops ({shops}). Eine Bestellung gilt für einen Shop: Bestell je Shop einmal. Willst du alles in einem Shop kaufen, tausch den Artikel vorher im Warenkorb gegen den aus diesem Shop."
+            ),
+        ));
+    }
     // The address is the user's own entry: a missing one becomes a secure form, not a guess.
     let wanted = text_of(v, "addressEntry", 100);
     let known = app.db.order_by_key(&key)?;

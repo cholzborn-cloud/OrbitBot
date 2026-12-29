@@ -330,6 +330,9 @@ pub fn show(app: &App, me: &str) -> Result<Value, ApiError> {
     )
 }
 
+/// The highest price of one piece; the UI says it in `cart_too_dear`.
+const MAX_UNIT_CENTS: i64 = 5_000_000;
+
 /// One item as it goes into the cart beside `others`, or why it cannot.
 fn check(app: &App, me: &str, v: &Value, others: &[CartItem]) -> Result<CartItem, ApiError> {
     let text = |key: &str, max: usize| {
@@ -348,15 +351,18 @@ fn check(app: &App, me: &str, v: &Value, others: &[CartItem]) -> Result<CartItem
         )
     })?;
     let name = text("name", 120).ok_or_else(|| ApiError::bad("cart_invalid", "name fehlt."))?;
-    let unit_cents = v["unitCents"]
-        .as_i64()
-        .filter(|c| (0..=5_000_000).contains(c))
-        .ok_or_else(|| {
-            ApiError::bad(
-                "cart_invalid",
-                "unitCents muss der Preis eines Stücks in Cent sein.",
-            )
-        })?;
+    if v["unitCents"].as_i64().is_some_and(|c| c > MAX_UNIT_CENTS) {
+        return Err(ApiError::bad(
+            "cart_too_dear",
+            "Artikel über 50.000 € gehen nicht in den Warenkorb.",
+        ));
+    }
+    let unit_cents = v["unitCents"].as_i64().filter(|c| *c >= 0).ok_or_else(|| {
+        ApiError::bad(
+            "cart_invalid",
+            "unitCents muss der Preis eines Stücks in Cent sein.",
+        )
+    })?;
     let qty = v["qty"].as_i64().unwrap_or(1);
     if !(1..=99).contains(&qty) {
         return Err(ApiError::bad(
@@ -602,6 +608,12 @@ mod tests {
             )
         };
         assert_eq!(put(1).unwrap_err().code, "cart_no_price");
+        let dear =
+            json!({"url": "https://shop.example/p/9", "name": "Uhr", "unitCents": 6_000_000});
+        assert_eq!(
+            check(&app, &bot.id, &dear, &[]).unwrap_err().code,
+            "cart_too_dear"
+        );
         assert_eq!(put(0).unwrap()["total"], "69,00 €");
     }
 
