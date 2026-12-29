@@ -13,7 +13,7 @@ const onThisMac = path => path.startsWith('~/') || path.startsWith('/Users/');
 export function fileOfPath(named, files) {
   const path = same(withoutLine(named.trim()));
   if (onThisMac(path)) {
-    const exact = files.find(file => file.macPath && (path.startsWith('~/') ? same(file.macPath).endsWith(path.slice(1)) : same(file.macPath) === path));
+    const exact = files.find(file => file.macPath && (path.startsWith('~/') ? same(file.macPath).replace(/^\/Users\/[^/]+/, '~') : same(file.macPath)) === path);
     return exact || null;
   }
   return files.find(file => same(file.name) === baseName(path)) || null;
