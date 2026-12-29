@@ -609,12 +609,12 @@ mkdir -p "$work/units"
 account_after() { # the User= lines of the installed unit, the account asked for, --start or not
     rm -f "$work/units/orbitbotd.service"
     [[ -z $1 ]] || printf "[Service]\n$1\nType=simple\n" > "$work/units/orbitbotd.service"
-    units=$work/units service_user=$2 start=$3 bash -euo pipefail -c "$(take fail)"$'\n'"$account"$'\n''echo "$service_user"' 2>/dev/null || true
+    units=$work/units service_user=$2 start=$3 bash -euo pipefail -c "$(take fail)"$'\n'"$account"$'\n''echo "$service_user"' 2>"$work/console" || true
 }
 check_step 'an update by the app keeps the account of the service' anna "$(account_after User=anna orbitbot 1)"
 check_step 'another account at the console stops the installation' \
-    '::orbitbot-error OrbitBot läuft auf diesem Server mit dem Konto „anna“. Installiere es mit demselben Konto.' \
-    "$(account_after User=anna orbitbot 0)"
+    'OrbitBot runs with the account "anna" on this server. Run this again with "anna" instead of "orbitbot".' \
+    "$(account_after User=anna orbitbot 0; cat "$work/console")"
 check_step 'the same account goes on' anna "$(account_after User=anna anna 0)"
 check_step 'a new server takes the account asked for' orbitbot "$(account_after '' orbitbot 1)"
 check_step 'a service of root is not taken over' \
@@ -624,7 +624,7 @@ check_step 'a service of root is not taken over' \
 # A full disk stops an update before it changes anything, in words; a new server has its own check.
 update_space=$(sed -n '/^if \[\[ -e \$env_file \]\]/,/^fi$/p' "$repo/share/deploy/install-server.sh")
 space_for_update() {
-    env_file=$1 FREE=$2 prebuilt=${3:-1} runtime=$work data_dir=$work/big backup=$work/no-copies bash -euo pipefail -c "$(take fail; take drop_old_versions; take room_for_update)"$'\n''free_mb() { echo "$FREE"; }'$'\n'"$update_space"$'\n''echo on' 2>/dev/null || true
+    env_file=$1 FREE=$2 prebuilt=${3:-1} runtime=$work data_dir=$work/big backup=$work/no-copies start=1 bash -euo pipefail -c "$(take fail; take drop_old_versions; take room_for_update)"$'\n''free_mb() { echo "$FREE"; }'$'\n'"$update_space"$'\n''echo on' 2>/dev/null || true
 }
 touch "$work/settings"
 check_step 'an update on a full disk says so' \
@@ -641,7 +641,7 @@ check_step 'an update has room for two copies of the database' \
 # Too little memory stops a new server before anything changes; an update always goes on.
 memory_part=$(sed -n '/^ram_mb=/,/^fi$/p' "$repo/share/deploy/install-server.sh")
 memory_check() { # settings, MB, stream to look at
-    env_file=$1 RAM=$2 prebuilt=1 bash -euo pipefail -c "$(take fail)"$'\n''memory_mb() { echo "$RAM"; }'$'\n'"$memory_part"$'\n''echo on' 2>"$work/warning" || true
+    env_file=$1 RAM=$2 prebuilt=1 start=1 bash -euo pipefail -c "$(take fail)"$'\n''memory_mb() { echo "$RAM"; }'$'\n'"$memory_part"$'\n''echo on' 2>"$work/warning" || true
 }
 check_step 'a server with 1 GB of memory stops' \
     '::orbitbot-error Der Server hat nur 960 MB Arbeitsspeicher. OrbitBot braucht mindestens 2 GB, besser 4 GB.' "$(memory_check "$work/no-settings" 960)"
