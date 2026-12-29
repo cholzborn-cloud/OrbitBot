@@ -769,7 +769,7 @@ fn told(facts: &Map<String, Value>, url: &str) -> String {
 
 /// Whether the page of `found` is about the product the Orbi names: an address that leads to the
 /// front page of a shop would give pictures of something else. Some shops keep the brand apart from the name ("Minto M",
-/// brand "High Peak"): it counts for "High Peak Minto M", but alone it makes no product.
+/// brand "High Peak"): then the rest of "High Peak Minto M" has to fit, or another model of the brand would.
 pub fn same_product(name: &str, found: &Map<String, Value>) -> bool {
     let said = |key: &str| letters(found.get(key).and_then(Value::as_str).unwrap_or(""));
     let (page, brand) = (said("name"), said("brand"));
@@ -778,12 +778,17 @@ pub fn same_product(name: &str, found: &Map<String, Value>) -> bool {
         .map(letters)
         .filter(|w| w.chars().count() >= 2 || w.chars().any(|c| c.is_ascii_digit()))
         .collect();
-    let own = words.iter().filter(|w| page.contains(w.as_str())).count();
-    let hits = words
+    let fits = |words: &[&String]| {
+        let hits = words.iter().filter(|w| page.contains(w.as_str())).count();
+        hits > 0 && hits * 2 >= words.len()
+    };
+    let all: Vec<&String> = words.iter().collect();
+    // The size alone tells no product: "80 cm".
+    let rest: Vec<&String> = words
         .iter()
-        .filter(|w| page.contains(w.as_str()) || brand.contains(w.as_str()))
-        .count();
-    words.is_empty() || (own > 0 && hits * 2 >= words.len())
+        .filter(|w| !brand.contains(w.as_str()) && !["cm", "mm", "ml", "kg"].contains(&w.as_str()))
+        .collect();
+    words.is_empty() || fits(&all) || rest.len() < all.len() && fits(&rest)
 }
 
 /// The entries of every `products` card in the body of a show (`card` or `cards`).
@@ -1555,6 +1560,11 @@ mod tests {
         ] {
             let page = json!({"name": page, "brand": brand});
             assert!(same_product(name, page.as_object().unwrap()), "{name}");
+        }
+        // Another model of the same brand and line.
+        let pacer = json!({"name": "Adizero Pacer M", "brand": "adidas"});
+        for name in ["Adizero Evo SL", "adidas Adizero Evo SL"] {
+            assert!(!same_product(name, pacer.as_object().unwrap()), "{name}");
         }
         // Only the brand is the same.
         let bag = json!({"name": "Schlafsack TR 300", "brand": "High Peak"});
