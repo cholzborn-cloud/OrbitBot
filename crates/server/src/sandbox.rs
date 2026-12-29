@@ -944,6 +944,13 @@ pub(crate) mod at {
             to: *const c_char,
         ) -> c_int;
         fn unlinkat(dirfd: c_int, path: *const c_char, flags: c_int) -> c_int;
+        fn linkat(
+            from_dir: c_int,
+            from: *const c_char,
+            to_dir: c_int,
+            to: *const c_char,
+            flags: c_int,
+        ) -> c_int;
     }
 
     #[cfg(target_os = "macos")]
@@ -1153,6 +1160,26 @@ pub(crate) mod at {
                 from.as_ptr(),
                 to_dir.as_raw_fd(),
                 to.as_ptr(),
+            )
+        } < 0
+        {
+            return Err(Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Gives `from` of one opened folder the second name `to` in another (a hard link). Fails with
+    /// `AlreadyExists` on a name that is taken, also by a link; a link is never followed.
+    pub fn link_between(from_dir: &File, from: &str, to_dir: &File, to: &str) -> Result<()> {
+        let (from, to) = (c(from)?, c(to)?);
+        // SAFETY: valid descriptors and names; without a flag `linkat` does not follow `from`.
+        if unsafe {
+            linkat(
+                from_dir.as_raw_fd(),
+                from.as_ptr(),
+                to_dir.as_raw_fd(),
+                to.as_ptr(),
+                0,
             )
         } < 0
         {
@@ -1511,6 +1538,27 @@ mod tests {
         let old = format!("orbitbot-query-{mark}-0123abcd");
         let list = format!("aa {name}\nbb {old}\n");
         assert_eq!(strays(&list, &run_prefix()), ["bb"]);
+    }
+
+    #[test]
+    fn a_second_name_lands_in_the_opened_folder_when_its_path_becomes_a_link() {
+        let root = std::env::temp_dir().join(format!("ob-link-{}", crate::short_id()));
+        for name in ["held", "work/d", "outside"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        std::fs::write(root.join("held/one"), "x").unwrap();
+        let held = at::open_root(&root.join("held")).unwrap();
+        let (dir, name) = at::parent(&root.join("work"), "d/a.txt", false).unwrap();
+        // Between the look and the second name the folder is swapped for a link.
+        std::fs::rename(root.join("work/d"), root.join("work/old")).unwrap();
+        std::os::unix::fs::symlink(root.join("outside"), root.join("work/d")).unwrap();
+        at::link_between(&held, "one", &dir, &name).unwrap();
+        assert!(root.join("work/old/a.txt").is_file());
+        assert_eq!(std::fs::read_dir(root.join("outside")).unwrap().count(), 0);
+        // A taken name is not replaced.
+        let taken = at::link_between(&held, "one", &dir, &name).unwrap_err();
+        assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
