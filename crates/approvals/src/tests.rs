@@ -913,6 +913,18 @@ fn harness_shell_aliases_and_file_tools() {
         reason(classify_tool("apply_patch", &json!({"input": patch}))),
         Some(System)
     );
+    // As the hook of Codex 0.180.0 really sends it.
+    assert_eq!(
+        reason(classify_tool("apply_patch", &json!({"command": patch}))),
+        Some(System)
+    );
+    // Claude Code's `Monitor` runs its command in a shell.
+    let monitor = json!({"command": "rm -rf ~/Documents", "description": "d", "timeout_ms": 3000});
+    assert_eq!(
+        classify_tool("Monitor", &monitor),
+        classify_tool("Bash", &monitor)
+    );
+    assert_ne!(classify_tool("Monitor", &monitor), Risk::Free);
     // A quote that names the file covers it.
     let risk = classify_tool("Write", &json!({"file_path": "/etc/hosts"}));
     assert!(user_said_covers(

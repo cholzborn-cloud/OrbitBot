@@ -473,7 +473,12 @@ Codex gets it as `-c hooks.PreToolUse=…`. Cursor gets `preToolUse` and
 `beforeShellExecution` entries in the workspace's `.cursor/hooks.json` (the headless CLI ignores
 hooks from `--plugin-dir` plugins), Antigravity an `orbitbot-approval` `PreToolUse` entry in
 `.agents/hooks.json` through a Node shim. Each run writes these files anew with OrbitBot's hooks alone;
-what else was there stays beside them as `.bak`. These adapters fail closed.
+what else was there stays beside them as `.bak`. These adapters fail closed: Claude Code and Codex would run a
+tool whose hook ends with anything but exit code 2, so theirs is `botctl check-tool || exit 2`. A hook that
+runs into its own timeout stops nothing in Claude Code. Codex runs without terminals
+(`features.unified_exec_tty=false`), because what is typed into a running shell reaches no hook. Before a run
+its own `features list` says whether it knows that switch (kept per program file); one that does not would not
+start with it, so it runs without and the chat gets the same warning as for `WARNS_ONLY`.
 
 An Orbi can write in its workspace and its home, so three things keep the hook on
 (`adapters/guard.rs`). Before a run, `clean` takes `hooks`, `disableAllHooks` and settings that run a
@@ -482,8 +487,8 @@ command (`apiKeyHelper`, `statusLine` and the like) out of `.claude/settings*.js
 home where it is the Orbi's own (Docker, straight on a Mac). During a run, `check_tool` refuses in every
 mode to change these files; the same names in a folder of a project are free. And `adapters::run` ends
 a run in which a shell command (Claude Code: also a written file) worked although the hook never asked
-(`Adapter::acted`, `errors::Kind::Unchecked`). The hooks of Codex and Cursor have not been seen working in
-a real run yet: for them (`WARNS_ONLY` in `adapters/mod.rs`) the run goes on and the chat says once per Orbi and
+(`Adapter::acted`, `errors::Kind::Unchecked`). The hook of Codex 0.180.0 was seen
+working with an invented model, not in a run with a real account, the one of Cursor not at all: for them (`WARNS_ONLY` in `adapters/mod.rs`) the run goes on and the chat says once per Orbi and
 program version that approvals do not work there. The check says "ever", so a hook that is switched off in the
 middle of a run is found only by the next one.
 

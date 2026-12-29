@@ -46,6 +46,7 @@ if [ "${1-} ${2-}" = "auth status" ]; then
     printf '%s\n' '{"loggedIn":true}'
   else
     printf '%s\n' '{"loggedIn":false}'
+    exit 1 # as the real one
   fi
   exit 0
 fi
