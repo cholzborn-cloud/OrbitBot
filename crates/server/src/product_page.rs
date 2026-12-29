@@ -768,16 +768,22 @@ fn told(facts: &Map<String, Value>, url: &str) -> String {
 }
 
 /// Whether the page of `found` is about the product the Orbi names: an address that leads to the
-/// front page of a shop would give pictures of something else.
+/// front page of a shop would give pictures of something else. Some shops keep the brand apart from the name ("Minto M",
+/// brand "High Peak"): it counts for "High Peak Minto M", but alone it makes no product.
 pub fn same_product(name: &str, found: &Map<String, Value>) -> bool {
-    let page = letters(found.get("name").and_then(Value::as_str).unwrap_or(""));
+    let said = |key: &str| letters(found.get(key).and_then(Value::as_str).unwrap_or(""));
+    let (page, brand) = (said("name"), said("brand"));
     let words: Vec<String> = name
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '/'))
         .map(letters)
         .filter(|w| w.chars().count() >= 2 || w.chars().any(|c| c.is_ascii_digit()))
         .collect();
-    let hits = words.iter().filter(|w| page.contains(w.as_str())).count();
-    words.is_empty() || (!page.is_empty() && hits * 2 >= words.len())
+    let own = words.iter().filter(|w| page.contains(w.as_str())).count();
+    let hits = words
+        .iter()
+        .filter(|w| page.contains(w.as_str()) || brand.contains(w.as_str()))
+        .count();
+    words.is_empty() || (own > 0 && hits * 2 >= words.len())
 }
 
 /// The entries of every `products` card in the body of a show (`card` or `cards`).
@@ -1528,6 +1534,31 @@ mod tests {
         assert!(same_product("USB-C Kabel (2 m)", &found));
         assert!(!same_product("Soundcore Liberty 5", &found));
         assert!(!same_product("Soundcore Liberty 5", &Map::new()));
+        // Real tests, 2026-12-29: the shop names the brand apart, and the card had no picture and no stock.
+        for (name, page, brand) in [
+            (
+                "High Peak Minto M",
+                "Minto M 41115, Camping-Matte",
+                "High Peak",
+            ),
+            ("Black Diamond Moji", "Moji, LED-Leuchte", "Black Diamond"),
+            (
+                "VEDES Fußball, orange",
+                "Fußball Größe 5 unaufgeblasen",
+                "VEDES",
+            ),
+            (
+                "Digitus LED-Schreibtischlampe, 80 cm",
+                "LED-Schreibtischlampe, LED-Leuchte",
+                "DIGITUS",
+            ),
+        ] {
+            let page = json!({"name": page, "brand": brand});
+            assert!(same_product(name, page.as_object().unwrap()), "{name}");
+        }
+        // Only the brand is the same.
+        let bag = json!({"name": "Schlafsack TR 300", "brand": "High Peak"});
+        assert!(!same_product("High Peak Minto M", bag.as_object().unwrap()));
     }
 
     #[test]
