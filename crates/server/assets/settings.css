@@ -163,7 +163,8 @@ button.st-row:disabled { opacity: var(--deckkraft-deaktiviert); }
   .st-row.st-run .st-text { min-width: min(100%, 220px); } /* likewise, with the number below */
   .st-row .st-end { max-width: 100%; margin-left: auto; }
   .st-row .st-end:has(> .field) { flex: 1 1 var(--st-field-width); } /* below the words: from edge to edge */
-  .st-end > .field { width: 100%; }
+  .st-end > .field { width: 100%; text-align: start; }
+  .st-end > .field::placeholder { text-align: start; }
   .st-usage-header > span { order: 1; flex-basis: 100%; }
 }
 

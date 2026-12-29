@@ -71,6 +71,7 @@ test('Profil on a narrow window: the fields reach from edge to edge like the tex
   const words = await box(row.locator('.st-text')), field = await box(row.locator('.field'));
   expect(field.top).toBeGreaterThan(words.top);
   expect(field.left).toBeCloseTo(words.left, 0);
+  await expect(row.locator('.field')).toHaveCSS('text-align', 'start');
 });
 
 test('a hit in an area of an Orbi names the area whole on a narrow window, and every title starts at the same edge', async ({ page, request }) => {
