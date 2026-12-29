@@ -154,3 +154,11 @@ export function nextField(routine, owner) {
     patch: () => (JSON.stringify(list) === before ? {} : { next: list.map(item => ({ botId: item.botId, brief: item.brief.trim() })) }),
   };
 }
+
+/** The order of an open list: `places` (ids as shown, null = just opened) stays, gone ones fall out, a new one of `sorted` comes in after the one before it. */
+export function placesOf(places, sorted) {
+  if (!places) return sorted;
+  const kept = places.filter(id => sorted.includes(id));
+  sorted.forEach((id, i) => { if (!kept.includes(id)) kept.splice(i ? kept.indexOf(sorted[i - 1]) + 1 : 0, 0, id); });
+  return kept;
+}

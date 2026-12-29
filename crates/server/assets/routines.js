@@ -8,7 +8,7 @@ import { mountAll } from './core/orbi.js';
 import { pollText } from './core/mail-poll.js';
 import { loadAuth, loadKnownAuth } from './login.js';
 import { orbOf } from './orbis.js';
-import { checkField, lookedLine, modelField, modelLine, nextField, nextLine } from './routine-options.js';
+import { checkField, lookedLine, modelField, modelLine, nextField, nextLine, placesOf } from './routine-options.js';
 
 // Routines. A new one is written in the chat (the Orbi sets it up); "Neue Routine" only puts the
 // beginning of the sentence into the message field. The right panel lists those of its Orbi. The overview "Alle Routinen" (all Orbis) shows,
@@ -329,6 +329,12 @@ export async function listPurchaseGrants() {
 
 // ---------------------------------------------------------------------------- shared routine rows
 const byNextRun = (a, b) => Number(b.enabled) - Number(a.enabled) || (a.nextRunAt || Infinity) - (b.nextRunAt || Infinity);
+/** The rows of an open list stay where they are: a row that jumped away after "Pausieren" put another one under the pointer, and the
+ *  second click hit that one. Sorted when the list opens; a new routine comes in after the one that runs before it. */
+function keepPlaces(view, routines) {
+  view.places = placesOf(view.places, [...routines].sort(byNextRun).map(routine => routine.id));
+  return [...routines].sort((a, b) => view.places.indexOf(a.id) - view.places.indexOf(b.id));
+}
 
 function overviewTime(routine) {
   if (!routine.enabled) return '';
@@ -478,7 +484,8 @@ async function refreshOverview() {
     if (list.status === 'fulfilled') return list.value;
     view.failed.push(bots[i].name);
     return [];
-  }).sort(byNextRun);
+  });
+  view.routines = keepPlaces(view, view.routines);
   // A routine an Orbi made while the overview is open glows; the first list is no news.
   if (view.known) view.routines.filter(item => !view.known.has(item.id)).forEach(item => { glow(item.id); });
   if (!view.failed.length) view.known = new Set(view.routines.map(item => item.id));
@@ -495,7 +502,7 @@ function openOverview(routineId) {
       foot: `${paysSelf() ? '' : `<button type="button" class="btn quiet rt-chat" data-limits>${t('Kauflimits', 'Purchase limits')}</button>`}<button type="button" class="btn primary" data-new>${svg('plus', 16)}${t('Neue Routine', 'New routine')}</button>`,
       onClose: () => { overview = null; },
     });
-    overview = { dialog, root: dialog.card.querySelector('#rtAll'), routines: [], failed: [], expanded: new Set(), sequence: 0, known: null, target: null };
+    overview = { dialog, root: dialog.card.querySelector('#rtAll'), routines: [], failed: [], expanded: new Set(), sequence: 0, known: null, places: null, target: null };
   }
   if (routineId) {
     overview.expanded.add(routineId);
@@ -564,7 +571,7 @@ function initPanelRoutines() {
 function changed(change) {
   if (panelView.botId) loadPanelRoutines();
   if (!overview) return;
-  if (change) overview.routines = change(overview.routines).sort(byNextRun);
+  if (change) overview.routines = keepPlaces(overview, change(overview.routines));
   renderOverview();
   refreshOverview();
 }
