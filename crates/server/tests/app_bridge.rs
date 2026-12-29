@@ -154,7 +154,8 @@ fn the_bridge_keeps_other_chats_vault_headers_and_webhook_keys_from_an_orbi() {
              r botctl app GET /bots/{a}/messages\n\
              r botctl app PATCH /routines/{routine_b} '{{\"instruction\":\"y\"}}'\n\
              r botctl app POST /routines/{routine_b}/run\n\
-             r botctl app POST /bots/{b}/routines '{{\"name\":\"r\",\"instruction\":\"x\",\"cron\":\"0 9 * * *\"}}'\n"
+             r botctl app POST /bots/{b}/routines '{{\"name\":\"r\",\"instruction\":\"x\",\"cron\":\"0 9 * * *\"}}'\n\
+             r botctl app GET /groups/{g}/attachments\n"
         ),
     );
     server.write_control(
@@ -162,9 +163,9 @@ fn the_bridge_keeps_other_chats_vault_headers_and_webhook_keys_from_an_orbi() {
         &format!("botctl app PATCH /groups/{g} '{{\"members\":[\"{b}\",\"{c}\",\"{a}\"]}}'\n"),
     );
     server.send_text(&a, "job:relayscript:guard:reply:ok");
-    let lines: Vec<String> = wait_for("nine bridge calls", Duration::from_secs(40), || {
+    let lines: Vec<String> = wait_for("ten bridge calls", Duration::from_secs(40), || {
         let out = server.control(&format!("{a}.guard"));
-        (out.lines().count() >= 9).then(|| out.lines().map(String::from).collect())
+        (out.lines().count() >= 10).then(|| out.lines().map(String::from).collect())
     });
     for line in &lines[..2] {
         assert!(line.starts_with("0|") && line.contains("Bea"), "{line}");
@@ -180,11 +181,12 @@ fn the_bridge_keeps_other_chats_vault_headers_and_webhook_keys_from_an_orbi() {
         "{}",
         lines[3]
     );
-    assert!(
-        lines[4].starts_with("1|") && lines[4].contains("nicht Mitglied"),
-        "{}",
-        lines[4]
-    );
+    for line in [&lines[4], &lines[9]] {
+        assert!(
+            line.starts_with("1|") && line.contains("nicht Mitglied"),
+            "{line}"
+        );
+    }
     assert!(lines[5].starts_with("0|"), "{}", lines[5]);
     // Another Orbi's routines: never, and its instruction stays as it was.
     for line in &lines[6..9] {

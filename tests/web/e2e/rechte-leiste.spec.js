@@ -101,7 +101,7 @@ test('a row opens its menu by keyboard, deleting moves on to the next file', asy
   await expect(root.locator('[data-file-id="b"]')).toBeFocused();
 });
 
-test('head: settings opens the editor, the filter keeps its place, a group has neither tabs nor filter', async ({ page, request }) => {
+test('head: settings opens the editor, the filter keeps its place, a group shows its members first', async ({ page, request }) => {
   await open(page, older);
   const place = () => page.locator('#tabs').evaluate(element => element.getBoundingClientRect().left);
   const before = await place();
@@ -120,10 +120,54 @@ test('head: settings opens the editor, the filter keeps its place, a group has n
     await expect(page.locator('#connection')).toHaveText(/Live/);
     if (!await page.locator('body.panel').count()) await page.locator('#pill').click();
     await expect(page.locator('#orbisGroupList')).toContainText(second.name);
-    await expect(page.locator('.oo-tab-row')).toBeHidden();
+    await expect(page.locator('#tabs [role="tab"]')).toHaveText(['Mitglieder', 'Bibliothek']);
+    await expect(page.locator('#orbFileFilter')).toBeHidden();
     await shot(page, 'leiste-gruppe', { locator: page.locator('.right') });
     await page.locator('#orbisPanelSettings').click();
     await expect(page.locator('#orbisGroupInstruction')).toBeVisible();
+  } finally { await request.delete(`/api/groups/${group.id}`); await request.delete(`/api/bots/${second.id}`); }
+});
+
+// Consti, 2026-12-28: the files of a chat are always to be found under the files, in a group as with an Orbi.
+test('a group has a library with the files of its chat', async ({ page, request }) => {
+  const [bot] = await (await request.get('/api/bots')).json();
+  const second = await (await request.post('/api/bots', { data: { name: `Ablage ${Date.now() % 1e6}`, harness: 'codex' } })).json();
+  const group = await (await request.post('/api/groups', { data: { name: 'Ablagegruppe', members: [bot.id, second.id] } })).json();
+  const upload = async name => (await request.post(`/api/bots/${bot.id}/attachments?name=${name}`, { headers: { 'Content-Type': 'image/png' }, data: picture })).json();
+  const send = file => request.post(`/api/groups/${group.id}/messages`, { data: { text: `@${second.name} schau mal`, attachments: [file.id] } });
+  const files = page.locator('#orbFiles .oo-file-name');
+  try {
+    await request.post(`/api/bots/${second.id}/pause`, { data: { paused: true } });
+    const only = await upload('nur-orbi.png'), first = await upload('erste.png');
+    expect((await send(first)).status()).toBe(202);
+    await page.goto(`/#group=${group.id}`);
+    await expect(page.locator('#connection')).toHaveText(/Live/);
+    await page.locator('#pill').click();
+    await page.getByRole('tab', { name: 'Bibliothek' }).click();
+    await expect(files).toHaveText(['erste.png']);
+    await shot(page, 'leiste-gruppe-bibliothek', { locator: page.locator('.right') });
+    // A new message brings its file in at once, and a change of the group leaves the library alone.
+    await page.locator('#orbFileSearch').fill('zwei');
+    expect((await send(await upload('zweite.png'))).status()).toBe(202);
+    await expect(files).toHaveText(['zweite.png']);
+    await request.patch(`/api/groups/${group.id}`, { data: { name: 'Umbenannt' } });
+    await expect(page.locator('.right [data-curname]')).toHaveText('Umbenannt');
+    await expect(page.locator('#orbFileSearch')).toHaveValue('zwei');
+    await page.locator('#orbFileSearch').fill('');
+    await expect(files).toHaveCount(2);
+    // Deleting works as with an Orbi.
+    await page.locator('.oo-file', { hasText: 'erste.png' }).focus();
+    await page.keyboard.press('Shift+F10');
+    await page.getByRole('menuitem', { name: 'Löschen' }).click();
+    await page.getByRole('button', { name: 'Löschen', exact: true }).click();
+    await expect(files).toHaveText(['zweite.png']);
+    // The panel stays open from chat to chat, each with its own files.
+    await page.evaluate(id => { location.hash = `#bot=${id}`; }, bot.id);
+    await expect(page.locator('#tabs [role="tab"]')).toHaveText(['Aktivität', 'Bibliothek']);
+    await expect(files.filter({ hasText: 'nur-orbi.png' })).toHaveCount(1);
+    await page.evaluate(id => { location.hash = `#group=${id}`; }, group.id);
+    await expect(files).toHaveText(['zweite.png']);
+    await request.delete(`/api/attachments/${only.id}`);
   } finally { await request.delete(`/api/groups/${group.id}`); await request.delete(`/api/bots/${second.id}`); }
 });
 

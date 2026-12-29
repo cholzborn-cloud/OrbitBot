@@ -3805,6 +3805,25 @@ impl Db {
             .query_map([bot_id], attachment_row)
             .unwrap()
             .filter_map(Result::ok)
+    /// Every file a message of this group shows, the user's and the members', newest first. A file
+    /// shown twice is there once, a deleted one no longer.
+    pub fn group_attachments(&self, group_id: &str) -> Vec<Attachment> {
+        let c = self.c();
+        let mut statement = c
+            .prepare(
+                "SELECT * FROM attachments WHERE id IN (
+                   SELECT json_extract(file.value, '$.id')
+                   FROM group_messages m, json_each(m.attachments) file WHERE m.group_id = ?)
+                 ORDER BY created_at DESC, id DESC",
+            )
+            .unwrap();
+        statement
+            .query_map([group_id], attachment_row)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect()
+    }
+
             .collect()
     }
 

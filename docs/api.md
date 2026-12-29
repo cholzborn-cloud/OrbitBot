@@ -427,6 +427,7 @@ publishes something still needs an approval.
 | `PATCH /api/groups/:id` | `name?`, replacement `members?`, `harness?`, `model?`, `effort?`, `instruction?` (at most 4000 characters, else `400`; `""` or `null` removes it) | Group; the model is what all members run with in this group only |
 | `POST /api/groups/:id/stop` | | `{ok}`; ends the discussion and stops only the members' turns for this group |
 | `DELETE /api/groups/:id` | | `{ok}` |
+| `GET /api/groups/:id/attachments` | | `[Attachment]`, newest first: the files the messages of this group show, the user's and the members'. A deleted file is not in it |
 | `POST /api/groups/:id/read` | | `{ok}`: the user opened the group chat; its `unread` goes back to 0 (a `group` event follows) |
 | `GET /api/groups/:id/messages` | `before=<messageId>&limit=<1..500>` | One page of `[GroupMessage]`, oldest first; defaults to the newest 200. To page backwards pass the first returned id as `before` |
 | `POST /api/groups/:id/messages` | `{text,replyTo?,attachments?,clientId?}` | `202` GroupMessage. The server answers status questions itself (see Missions). A new message to a group with no members returns `409 group_empty`. |

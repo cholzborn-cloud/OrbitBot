@@ -720,6 +720,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .route("/groups/{id}", patch(update_group).delete(delete_group))
         .route("/groups/{id}/read", post(mark_group_read))
         .route("/groups/{id}/stop", post(stop_group))
+        .route("/groups/{id}/attachments", get(list_group_attachments))
         .route(
             "/groups/{id}/messages",
             get(list_group_messages)
@@ -3503,11 +3504,20 @@ async fn get_usage(State(app): State<AppState>, Query(uq): Query<UsageQuery>) ->
 
 async fn list_attachments(State(app): State<AppState>, Path(id): Path<String>) -> Res {
     need_bot(&app, &id)?;
-    // One original on the Mac is one row: the newest card stands for it (ADR 43).
+    Ok(library(app.db.attachments(&id)))
+}
+
+/// The files of a group: what its messages show.
+async fn list_group_attachments(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+    need_group(&app, &id)?;
+    Ok(library(app.db.group_attachments(&id)))
+}
+
+/// One original on the Mac is one row: the newest card stands for it (ADR 43).
+fn library(mut files: Vec<db::Attachment>) -> Json<Value> {
     let mut originals = std::collections::HashSet::new();
-    let mut files = app.db.attachments(&id);
     files.retain(|f| !f.only_on_mac || originals.insert(f.mac_path.clone()));
-    Ok(Json(json!(files)))
+    Json(json!(files))
 }
 
 #[derive(serde::Deserialize)]
@@ -7444,7 +7454,7 @@ async fn orbi_app(
             ("/pairs/{a}/{b}", _) => app_bridge::pair_of(pattern, &path)
                 .and_then(|(a, b)| app.db.bot(if a == me { b } else { a }))
                 .map(|other| ("pair", other.name, json!(other.id))),
-            ("/groups/{id}/messages", _) => {
+            ("/groups/{id}/messages" | "/groups/{id}/attachments", _) => {
                 let id = path.trim_matches('/').split('/').nth(1).unwrap_or_default();
                 match group_chat(id) {
                     Ok(chat) => chat,
