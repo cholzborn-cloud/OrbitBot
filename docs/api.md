@@ -281,7 +281,8 @@ even for concurrent retries or after a restart. A saved message whose turn never
 because the request failed is queued by the retry. The server stores a fingerprint of the
 text (trimmed), `replyTo`, `attachments`, `answer` and `answers` with the key. A retry with
 the same key but other content returns `409` with code `client_id_reused`, so changing the
-content needs a new key. Clearing the chat removes its keys. Omitting the key or sending `null` disables
+content needs a new key. The message carries its `clientId` in the message list and on the
+live stream, so a client whose answer was lost finds its own send. Clearing the chat removes its keys. Omitting the key or sending `null` disables
 deduplication. This guarantee covers ordinary messages, including replies and uploads, and
 card answers: the picked option is saved in the same write as the answer, so a retry of a
 card answer succeeds instead of returning `409 already_answered`.
