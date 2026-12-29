@@ -55,7 +55,9 @@ test('the sidebar dot stays a plain dot however many messages wait, and the tab 
   await push(page, planer.id, 9001, 1);
   await expect(dot(planer)).toHaveCount(1);
   await expect(dot(planer)).toHaveText('');
-  const one = await dot(planer).boundingBox();
+  // Its row may still glide to its new place in the list, so only its size and its place in the row count.
+  const shape = async () => { const { width, height, x } = await dot(planer).boundingBox(); return { width, height, x }; };
+  const one = await shape();
   await expect(page).toHaveTitle(`(1) ${BASE}`);
 
   // Three: the same dot, no number in it; only its label says how many.
@@ -63,7 +65,7 @@ test('the sidebar dot stays a plain dot however many messages wait, and the tab 
   await push(page, planer.id, 9003, 3);
   await expect(dot(planer)).toHaveText('');
   await expect(dot(planer)).toHaveAttribute('aria-label', '3 neue Nachrichten');
-  expect(await dot(planer).boundingBox()).toEqual(one);
+  expect(await shape()).toEqual(one);
   await push(page, produkt.id, 9004, 1);
   await expect(page).toHaveTitle(`(4) ${BASE}`);
   if (SHOT) await page.locator('#sidebar').screenshot({ path: `${SHOT}/w8-punkt.png` });

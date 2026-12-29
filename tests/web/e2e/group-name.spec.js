@@ -46,13 +46,13 @@ test('the name of an Orbi stands once per answer', async ({ page, request }) => 
       // The sentence before a handoff line is part of the answer; a new request names the Orbi again.
       `[${bot.name}]`, 'Sieben', 'Ich frage kurz nach.', `[${bot.name}]`, 'Noch eine Frage.',
     ]);
-    // A message that is only a card leaves no empty gap: the card sits as close as any other part of the answer.
+    // A message that is only a card leaves no empty gap: the card keeps the distance of a card, no more.
     const gap = await page.locator('#chatColumn').evaluate(column => {
       const card = column.querySelector('.blk-card'), bubbles = [...column.querySelectorAll('.chat-bubble')];
       const above = bubbles.find(el => el.textContent.trim() === 'Zwei');
       return Math.round(card.getBoundingClientRect().top - above.getBoundingClientRect().bottom);
     });
-    expect(gap).toBe(4);
+    expect(gap).toBe(8); // a card stands on its own (--karten-abstand)
   } finally {
     await request.delete(`/api/groups/${group.id}`);
     await request.delete(`/api/bots/${other.id}`);
@@ -76,5 +76,5 @@ test('a message that is only a card takes no room of its own', async ({ page, re
     const boxes = [...column.querySelectorAll('.chat-bubble, .blk-card')].filter(el => !el.parentElement.closest('.blk-card'));
     return boxes.slice(1).map((el, i) => Math.round(el.getBoundingClientRect().top - boxes[i].getBoundingClientRect().bottom));
   });
-  await expect.poll(gaps).toEqual([16, 4, 4]); // a new answer keeps its distance, its parts hold together
+  await expect.poll(gaps).toEqual([16, 8, 8]); // a new answer keeps its distance, its cards stand closer
 });
