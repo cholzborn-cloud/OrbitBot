@@ -699,8 +699,11 @@ pub mod tests {
         assert_eq!(app.db.prune_mail_events(now() + 1000).unwrap(), 1);
         assert_eq!(app.db.mail_events(&r.id, 10).len(), 1);
         assert!(app.db.mail_event_known(t.id, "m2"));
-        // One newer mail later it is an old one like any other.
-        app.db.mail_polled(t.id, t.cursor + 1, 0).unwrap();
+        // A poll still looks back that far, for a mail listed late.
+        app.db.mail_polled(t.id, t.cursor + LATE_MS, 0).unwrap();
+        assert_eq!(app.db.prune_mail_events(now() + 1000).unwrap(), 0);
+        // A newer mail later it is an old one like any other.
+        app.db.mail_polled(t.id, t.cursor + LATE_MS + 1, 0).unwrap();
         assert_eq!(app.db.prune_mail_events(now() + 1000).unwrap(), 1);
         app.db.delete_routine(&r.id).unwrap();
         assert!(app.db.mail_trigger(&r.id).is_none());
