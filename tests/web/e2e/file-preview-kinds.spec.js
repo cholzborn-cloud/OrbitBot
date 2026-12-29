@@ -164,6 +164,18 @@ test('the PDF under the "Öffnen mit" menu hides while the menu is open, then sh
   await expect(frame).not.toHaveAttribute('data-under-popover');
 });
 
+test('Escape closes the preview also after a click into the PDF', async ({ page }) => {
+  // The Mac's PDF view is a document of its own in the frame and gets every key after a click into it.
+  await open(page);
+  await page.route('**/api/attachments/fp-pdf', route => route.fulfill({ contentType: 'text/html', body: '<body tabindex="0">PDF</body>' }));
+  await page.locator('.chat-doc[data-preview="fp-pdf"]').click();
+  const dialog = page.locator('.fp-dialog');
+  await dialog.locator('iframe.fp-frame').contentFrame().locator('body').click();
+  expect(await page.evaluate(() => document.activeElement.className)).toBe('fp-frame');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+});
+
 test('in the Mac app an office file shows the macOS thumbnail', async ({ page }) => {
   await open(page, {
     native: () => {
