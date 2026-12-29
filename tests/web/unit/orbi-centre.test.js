@@ -34,7 +34,7 @@ describe('Orbi forms are centred', () => {
 /** Middle of the visible body (the form's own paths, without eyes and sleep letters) minus the middle of its box. */
 function offset(element) {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-  for (const path of element.querySelector('svg > g > g > g').querySelectorAll(':scope > path')) {
+  for (const path of element.querySelector('svg > g > g > g').querySelectorAll(':scope > path:not([d=""])')) {
     const matrix = path.getScreenCTM(), length = path.getTotalLength();
     for (let i = 0; i <= 48; i++) {
       const point = path.getPointAtLength(length * i / 48).matrixTransform(matrix);

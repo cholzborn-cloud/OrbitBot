@@ -34,7 +34,7 @@ const measure = (page, { slot, area, size, stack = false }) => page.evaluate(asy
     holder.innerHTML = stack ? `<span class="stack" data-n="${stack}" data-stack="${size}">${figure.repeat(stack)}</span>` : figure;
     mountAll(holder);
     let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-    for (const path of holder.querySelectorAll('.orbi > svg > g > g > g > path')) {
+    for (const path of holder.querySelectorAll('.orbi > svg > g > g > g > path:not([d=""])')) {
       const matrix = path.getScreenCTM(), length = path.getTotalLength();
       for (let i = 0; i <= 96; i++) {
         const point = path.getPointAtLength(length * i / 96).matrixTransform(matrix);
