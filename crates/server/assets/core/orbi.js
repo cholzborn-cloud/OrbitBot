@@ -39,7 +39,7 @@ const eyeOf = body => document.documentElement.dataset.theme === 'light' && O.lu
 const REST_PITCH = 22, REST_YAW = -22, EYE_W = 1, EYE_H = 1.02, EYE_GAP = .96;
 const colorOf = figure => figure.color || O.BASE_COLORS[figure.shape][document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'];
 // Asked once: this runs for every figure in every frame, and WebKit keeps each new matchMedia() list and evaluates all of
-// them again before every paint. A page open for a day kept a processor core busy with nothing else.
+// them again before every paint: 1800 new ones a second at rest, about half of what the page needed then.
 const lessMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const reduced = () => document.documentElement.dataset.motion === 'reduce'
   || (document.documentElement.dataset.motion !== 'allow' && lessMotion.matches);

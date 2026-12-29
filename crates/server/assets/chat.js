@@ -2446,7 +2446,7 @@ async function activate() {
     if (seq !== loadSequence || activeKey !== cur.key) return;
     const merged = new Map(list.map(message => [message.id, message]));
     mapFor(cur.key)?.forEach((message, id) => merged.set(id, message));
-    messages.set(cur.key, merged);
+    messages.set(cur.key, merged); confirmSends(cur.key, list);
     loaded.add(cur.key); loadErrors.delete(cur.key); hasMore.set(cur.key, list.length === PAGE);
     seen.set(cur.key, true); render({ bottom: true });
     enter();
@@ -2508,7 +2508,7 @@ function upsert(message, type, animate = false, shown = false) {
   // The answer replaces the live line of its Orbi as it is drawn, not only when the run has ended.
   if (animate && message.msgKind === 'final' && !isUser(message, type) && (!known || map.get(message.id).msgKind === 'interim')) answered.add(type === 'group' ? message.sender : id);
   else if (animate && !known && isUser(message, type)) (type === 'group' ? groupById(id)?.members || [] : [id]).forEach(member => answered.delete(member));
-  map.set(message.id, message);
+  map.set(message.id, message); confirmSends(key, [message]);
   if (animate && !known && !stands && key === activeKey) animated.set(`${key}:${message.id}`, Date.now());
   if (key === activeKey && loaded.has(key)) { render({ bottom: isUser(message, type) || (arrival && following === key), smooth: animate && !known }); if (arrival) unreadPill?.arrived(key, message.id, message.role === 'reply' ? message.handoff?.id ?? null : null); }
 }
@@ -2742,6 +2742,13 @@ function removeSend(key, item) {
   if (remaining.length) outbox.set(key, remaining); else outbox.delete(key);
   forgetSend(item.body.clientId);
 }
+/** A send whose answer never came (the page was reloaded, the connection broke) is no longer unconfirmed once its message is
+ *  there: it would stand in the chat twice. One that is on its way settles itself, one being edited stays the user's. */
+function confirmSends(key, list) {
+  if (!outbox.has(key)) return;
+  const saved = new Set(list.map(message => message.clientId).filter(Boolean));
+  for (const item of [...outbox.get(key)]) if (!item.sending && !item.editing && saved.has(item.body.clientId)) removeSend(key, item);
+}
 // Draft text is saved on input. Keep the edited reply and uploaded file references across reloads too.
 function syncEdit(key) {
   const item = editingSend(key);
@@ -2774,6 +2781,8 @@ async function deliver(cur, item) {
     clearTimeout(show);
     if (!pending()) return;
     item.sending = false;
+    confirmSends(key, [...(messages.get(key)?.values() || [])]); // the live stream brought it, only the answer was lost
+    if (!pending()) { if (key === activeKey) render(); return; }
     if (error.code === 'client_id_reused') {
       // The key belongs to other content on the server: this message was not saved. "Erneut senden" uses a new key.
       forgetSend(item.body.clientId);
@@ -3759,7 +3768,7 @@ async function resyncChat() {
     // The list was read before the live stream may have delivered a message (the first open resyncs right after the page
     // loaded, exactly when an Orbi answers): a message that arrived while the list was on its way is newer than the list.
     for (const [id, message] of previous || []) if (known.get(id) !== message) next.set(id, message);
-    messages.set(keep, next);
+    messages.set(keep, next); confirmSends(keep, rows);
     hasMore.set(keep, more); olderErrors.delete(keep);
     render(); watchConnectCards();
   } catch {}

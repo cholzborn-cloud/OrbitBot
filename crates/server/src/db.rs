@@ -135,6 +135,9 @@ pub struct Message {
     /// Why a user message waits: "group", "agent", "card", "file" or "status".
     #[serde(rename = "waitReason")]
     pub wait_reason: Option<String>,
+    /// The `clientId` of the user's send: a window that never got the answer to it sees it here.
+    #[serde(rename = "clientId", skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
     #[serde(rename = "at")]
     pub created_at: i64,
 }
@@ -483,6 +486,9 @@ pub struct GroupMessage {
     /// The result cards under this bubble (`botctl show` in a group turn).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub card: Option<Value>,
+    /// The `clientId` of the user's send: a window that never got the answer to it sees it here.
+    #[serde(rename = "clientId", skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
     #[serde(rename = "at")]
     pub created_at: i64,
 }
@@ -490,6 +496,16 @@ pub struct GroupMessage {
 fn steps_column(r: &Row) -> rusqlite::Result<Option<Value>> {
     let text: Option<String> = r.get("steps")?;
     Ok(text.and_then(|t| serde_json::from_str(&t).ok()))
+}
+
+/// Without the fingerprint that is stored behind it (`main.rs` client_key).
+fn client_id_column(r: &Row) -> rusqlite::Result<Option<String>> {
+    let key: Option<String> = r.get("client_id")?;
+    Ok(key.map(|key| {
+        key.split_once('.')
+            .map_or(key.as_str(), |(id, _)| id)
+            .to_owned()
+    }))
 }
 
 fn json_column(r: &Row, column: &str) -> rusqlite::Result<Value> {
@@ -520,6 +536,7 @@ fn group_message_row(r: &Row) -> rusqlite::Result<GroupMessage> {
         card: r
             .get::<_, Option<String>>("card")?
             .and_then(|card| serde_json::from_str(&card).ok()),
+        client_id: client_id_column(r)?,
         created_at: r.get("created_at")?,
     })
 }
@@ -731,6 +748,7 @@ pub(crate) fn message_row(r: &Row) -> rusqlite::Result<Message> {
         steps: steps_column(r)?,
         heard_at: r.get("heard_at")?,
         wait_reason: r.get("wait_reason")?,
+        client_id: client_id_column(r)?,
         created_at: r.get("created_at")?,
     })
 }

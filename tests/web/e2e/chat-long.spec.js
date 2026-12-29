@@ -86,6 +86,20 @@ test('a picture that keeps failing does not have its row built anew with every m
   await expect(entry(page, 38).locator('.chat-missing')).toHaveCount(0);
 });
 
+test('a picture that failed comes back by itself, without a new message', async ({ page }) => {
+  const file = { id: 'bild-spaeter', name: 'bild.png', mediaType: 'image/png', size: 900 };
+  let asked = 0, gone = true;
+  await page.route(/\/api\/attachments\/bild-spaeter/, route => {
+    asked++;
+    return gone ? route.abort() : route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"/>' });
+  });
+  const { row, push } = await open(page, 40, message => (message.id === 38 ? { ...message, role: 'bot', attachments: [file] } : message));
+  for (let id = 41; asked < 3; id++) { await push(row(id)); await page.waitForTimeout(300); }
+  await expect(entry(page, 38).locator('.chat-missing')).toBeVisible();
+  gone = false;
+  await expect(entry(page, 38).locator('.chat-missing')).toHaveCount(0, { timeout: 10000 });
+});
+
 test('marked text, the focus and what is typed stay when a message comes in', async ({ page }) => {
   const { row, push } = await open(page, 40, message => (message.id === 38 ? { ...message, role: 'bot', card: { kind: 'question', question: 'Welche Farbe?', options: ['Rot', 'Blau'], multi: false } } : message));
   const field = page.locator('#chatColumn [data-keep]').first();

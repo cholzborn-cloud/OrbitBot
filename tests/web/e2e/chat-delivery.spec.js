@@ -47,10 +47,11 @@ async function lostResponse(page, request, type, chat) {
   await page.route(`**${path}`, async route => {
     if (route.request().method() !== 'POST') return route.continue();
     posts.push(route.request().postDataJSON());
-    if (posts.length > 1) return route.continue();
-    const response = await route.fetch(); // committed, but the browser never gets the receipt
+    if (posts.length === 1) return route.abort();
+    // The first one arrives at the server after all, just before the retry: the page cannot know it yet.
+    const response = await request.post(path, { data: posts[0] });
     expect(response.status()).toBe(202);
-    await route.abort();
+    await route.continue();
   });
   await open(page, type, chat);
   await page.locator('#chatFile').setInputFiles(file('Anhang.txt'));
@@ -73,6 +74,42 @@ chatTest('direct attachment without text survives a lost receipt and reload exac
 });
 chatTest('group attachment without text survives a lost receipt and reload exactly once', async ({ page, request, group }) => {
   await lostResponse(page, request, 'group', group);
+});
+
+// The server had the message, its answer was lost with the reload: the chat showed it twice, once as "not confirmed".
+chatTest('a send whose answer was lost stands once after a reload', async ({ page, bot }) => {
+  let saved = false;
+  // Only the list tells the page, not the live stream.
+  await page.addInitScript(() => { window.EventSource = class { constructor() { setTimeout(() => this.onopen?.(), 0); } close() {} }; });
+  await page.route(`**/api/bots/${bot.id}/messages`, async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await route.fetch();
+    saved = true; // and no answer
+  });
+  await page.goto(`/#bot=${bot.id}`);
+  const input = page.locator('#chatInput');
+  await input.fill('Einmal reicht'); await input.press('Enter');
+  await expect.poll(() => saved).toBe(true);
+  expect(await outbox(page)).toHaveLength(1);
+  await page.reload();
+  await expect(page.locator('#chatColumn .chat-entry', { hasText: 'Einmal reicht' })).toHaveCount(1);
+  await expect(page.locator('[data-failed]')).toHaveCount(0);
+  await expect.poll(() => outbox(page)).toEqual([]);
+});
+
+chatTest('a send whose answer was lost is not called unconfirmed once the live stream brought it', async ({ page, bot }) => {
+  await page.route(`**/api/bots/${bot.id}/messages`, async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await route.fetch();
+    await page.waitForTimeout(800); // the live stream is faster
+    await route.abort();
+  });
+  await open(page, 'bot', bot);
+  const input = page.locator('#chatInput');
+  await input.fill('Kommt über den Strom'); await input.press('Enter');
+  await expect.poll(() => outbox(page)).toEqual([]);
+  await expect(page.locator('#chatColumn .chat-entry', { hasText: 'Kommt über den Strom' })).toHaveCount(1);
+  await expect(page.locator('[data-failed]')).toHaveCount(0);
 });
 
 chatTest('reloading during a send keeps it for manual retry alongside a newer draft', async ({ page, bot }) => {
@@ -348,9 +385,9 @@ chatTest('a lost receipt, then Edit and Send without a change, keeps the key: on
   await page.route(`**${path}`, async route => {
     if (route.request().method() !== 'POST') return route.continue();
     posts.push(route.request().postDataJSON());
-    if (posts.length > 1) return route.continue();
-    await route.fetch(); // committed, but the receipt is lost
-    await route.abort();
+    if (posts.length === 1) return route.abort();
+    await request.post(path, { data: posts[0] }); // the first one arrives after all, just before the second
+    await route.continue();
   });
   await open(page, 'bot', bot);
   await page.locator(`[data-message-id="${original.id}"] .chat-bubble`).click({ button: 'right' });

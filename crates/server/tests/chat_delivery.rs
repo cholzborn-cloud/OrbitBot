@@ -75,6 +75,13 @@ fn retries_survive_parallel_posts_and_restarts_and_do_not_run_twice() {
         ids[0]
     });
     server.wait_idle(&id);
+    // A window that never got the answer finds its send in the list, by the id it gave and without the stored fingerprint.
+    let list = server.get(&path).body;
+    let sent = |list: &serde_json::Value| {
+        let of = |m: &&serde_json::Value| m["clientId"] == "one-click";
+        list.as_array().unwrap().iter().filter(of).count()
+    };
+    assert_eq!(sent(&list), 1);
     server.restart();
     assert_eq!(server.post(&path, body.clone()).body["id"], first);
     let other = server.create_bot("Second");
