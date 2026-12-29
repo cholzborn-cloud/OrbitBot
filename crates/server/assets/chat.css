@@ -90,14 +90,15 @@
 /* A status line of the answer stands at the answer's left edge instead of the middle. */
 #chatColumn > .chat-system[data-same-request] { justify-content: flex-start; }
 /* Boxes of one answer that follow each other have tight corners between them, on the left like the bubbles. A box is the
-   block itself, its card, or a card of a stack. */
+   block itself, its card, or a card of a stack. data-goes-on: the block below is of the same request (chat.js; not asked
+   with :has(+ …), which made WebKit look through the whole feed for every row that goes). */
 #chatColumn > [data-same-request] > :first-child:is(.approval-card, .chat-card),
 #chatColumn > [data-same-request] > :first-child > :first-child:is(.chat-bubble, .chat-doc, .chat-doc-line, .blk-card:not(.prod-card--tiles)),
 #chatColumn > [data-same-request] > .blk-stack:first-child > .blk:first-child > .blk-card:not(.prod-card--tiles) { border-top-left-radius: var(--radius-blase-eng, 4px); }
-#chatColumn > :has(+ [data-same-request]) > :last-child:is(.approval-card, .chat-card),
-#chatColumn > :has(+ [data-same-request]) > .blk:last-child > .blk-card:not(.prod-card--tiles),
-#chatColumn > :has(+ [data-same-request]) > .blk-stack:last-child > .blk:last-child > .blk-card:not(.prod-card--tiles),
-#chatColumn > :has(+ [data-same-request]) > .chat-entry:last-child > :is(.chat-bubble, .chat-doc, .chat-doc-line):is(:last-child, :has(+ .chat-hover)) { border-bottom-left-radius: var(--radius-blase-eng, 4px); }
+#chatColumn > [data-goes-on] > :last-child:is(.approval-card, .chat-card),
+#chatColumn > [data-goes-on] > .blk:last-child > .blk-card:not(.prod-card--tiles),
+#chatColumn > [data-goes-on] > .blk-stack:last-child > .blk:last-child > .blk-card:not(.prod-card--tiles),
+#chatColumn > [data-goes-on] > .chat-entry:last-child > :is(.chat-bubble, .chat-doc, .chat-doc-line)[data-box-last] { border-bottom-left-radius: var(--radius-blase-eng, 4px); }
 .chat-sender { display: flex; align-items: center; gap: 6px; height: 24px; padding: 2px 0; color: var(--text-sekundaer); font: var(--t-klein); letter-spacing: var(--ls); }
 .chat-sender .orbi, .chat-sender .orbi svg { width: 20px; height: 20px; }
 .chat-entry { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: var(--blase-abstand); min-width: 0; max-width: min(var(--blase-breite), 100%); }
@@ -120,16 +121,16 @@
 /* Boxes that follow each other from the same side hold together: the two corners between them are tight. Text bubbles,
    documents and audio are such boxes; a picture, a video, a reaction, a card of its own or a name ends the chain.
    The hover bar is the last child of an entry and lies outside the flow. Whether an entry begins or ends with such a box
-   is marked by chat.js (markBoxes): asked here with :has(> …:last-child), WebKit looked through the feed for every row
-   that came or went, and the chat stood still for a second or more. */
+   and which box is its last one is marked by chat.js (markBoxes): asked here with :has(), WebKit looked through the
+   feed for every row that came or went, and the chat stood still for a second or more. */
 .from-bot > .chat-entry > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio) + :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio),
 .from-bot > .chat-entry[data-box-end] + .chat-entry > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):first-child { border-top-left-radius: var(--radius-blase-eng); }
 .from-bot > .chat-entry > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):has(+ :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio)),
-.from-bot > .chat-entry:has(+ .chat-entry[data-box-start]) > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):is(:last-child, :has(+ .chat-hover)) { border-bottom-left-radius: var(--radius-blase-eng); }
+.from-bot > .chat-entry:has(+ .chat-entry[data-box-start]) > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio)[data-box-last] { border-bottom-left-radius: var(--radius-blase-eng); }
 .from-user > .chat-entry > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio) + :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio),
 .from-user > .chat-entry[data-box-end] + .chat-entry > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):first-child { border-top-right-radius: var(--radius-blase-eng); }
 .from-user > .chat-entry > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):has(+ :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio)),
-.from-user > .chat-entry:has(+ .chat-entry[data-box-start]) > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio):is(:last-child, :has(+ .chat-hover)) { border-bottom-right-radius: var(--radius-blase-eng); }
+.from-user > .chat-entry:has(+ .chat-entry[data-box-start]) > :is(.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio)[data-box-last] { border-bottom-right-radius: var(--radius-blase-eng); }
 .chat-bubble:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 2px; }
 .chat-bubble.flash, .chat-card.flash { animation: chat-flash 1.2s var(--orbit-ease) both; }
 @keyframes chat-flash { 0%, 35% { box-shadow: 0 0 0 2px var(--fokus-ring); } 100% { box-shadow: none; } }

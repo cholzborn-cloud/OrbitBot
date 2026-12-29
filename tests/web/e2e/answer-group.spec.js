@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 // An answer with several cards looks like one result: one width, the bubbles' distance inside the answer, tight corners
 // between its boxes, cards of one kind joined. The messages are written here; only the drawing is under test. A block of
-// the same request as the one above carries `data-same-request`; the test sets it on the bot's blocks itself.
+// the same request as the one above carries `data-same-request`, and that one `data-goes-on`; the test sets both itself.
 
 const card = (type, more) => ({ kind: 'block', v: 1, rev: 1, type, ...more });
 const grid = card('grid', { columns: ['Shop', 'Preis'], rows: [['Otto', '109 €']] });
@@ -31,6 +31,7 @@ test('cards of one answer share the edges and hold together, another request kee
     for (const block of document.querySelector('#chatColumn').children) {
       const mine = block.matches('.chat-run.from-bot');
       block.toggleAttribute('data-same-request', marked && mine && bot);
+      block.previousElementSibling?.toggleAttribute('data-goes-on', marked && mine && bot);
       bot = mine;
     }
     const boxes = [...document.querySelectorAll('#chatColumn :is(.chat-bubble.bot, .blk-card, .approval-card)')];

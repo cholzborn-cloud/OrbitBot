@@ -2231,6 +2231,7 @@ function markBoxes(entry) {
   const last = entry.lastElementChild, end = last?.matches('.chat-hover') ? last.previousElementSibling : last;
   entry.toggleAttribute('data-box-start', !!entry.firstElementChild?.matches(BOX));
   entry.toggleAttribute('data-box-end', !!end?.matches(BOX));
+  for (const box of entry.children) box.toggleAttribute('data-box-last', box === end && box.matches(BOX));
 }
 
 function render(options = {}) {
@@ -2290,7 +2291,6 @@ function render(options = {}) {
   // A menu goes with its message, and one opened on a button of its row goes with that button.
   if (messageMenu && (!messageById(messageMenu.message) || messageMenu.button && !messageMenu.button.isConnected)) closeMessageMenu();
   const find = (selector, nodes = added) => nodes.flatMap(node => [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]);
-  find('.chat-entry').forEach(markBoxes);
   // A playing video keeps playing, a drawn thumbnail stays, also when their row was built anew.
   const players = new Map(find('[data-player]', removed).map(el => [el.dataset.player, el]));
   // One that did not load is not kept: the new one asks for its file again.
@@ -2304,6 +2304,8 @@ function render(options = {}) {
     }
     stopThumbnails = observeFileThumbnails(column, list.flatMap(message => message.attachments || []), { native: hasNative() ? { invoke: nativeInvoke } : null });
   }
+  find('.chat-entry').forEach(markBoxes);
+  for (const block of column.children) block.toggleAttribute('data-goes-on', !!block.nextElementSibling?.hasAttribute('data-same-request'));
   find('[data-entry-age]').forEach(el => { el.style.animationDelay = `-${el.dataset.entryAge}ms`; });
   find('[data-new-age]').forEach(el => { el.style.setProperty('--age', `${el.dataset.newAge}ms`); });
   for (const el of find('.chat-details:not([data-bc])')) { // the batch card keeps its own, per item

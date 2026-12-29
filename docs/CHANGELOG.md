@@ -41,6 +41,10 @@
 
 ### Fixed
 
+- The app runs smoothly again with long chats and several Orbis at work, above all on the Mac: sending into a long chat,
+  loading older messages and changing the chat no longer stop everything for a moment, and moving Orbis need about half the
+  processor. A window left open no longer keeps the processor busy. All movements stay as they are
+- A map or picture that cannot be loaded no longer has its card built anew with every message
 - Mac: signing in to Claude Code with your account works again. The code from the browser was typed in but never sent
 - The sign-in window shows that it is working while it gets ready and while it checks the code
 - A click beside the sign-in window or an early Enter no longer ends the sign-in, and the code field has the keyboard when
