@@ -58,8 +58,8 @@ test('a working figure moves within the picture that stands there, and it is the
   const observer = new MutationObserver(records => {
     frames++;
     if (records.some(record => record.type === 'childList' && record.target === element)) replaced++;
-    fresh.innerHTML = figure.html;
-    if (fresh.innerHTML !== element.innerHTML) wrong.push(figure.html);
+    fresh.innerHTML = figure.picture.html;
+    if (fresh.innerHTML !== element.innerHTML) wrong.push(figure.picture.html);
   });
   observer.observe(element, PICTURE);
   await wait(3000);
@@ -77,7 +77,7 @@ test('a picture somebody gave an attribute of their own is still drawn right', a
   setState(figure, 'working');
   await wait(500);
   const fresh = document.createElement('span');
-  fresh.innerHTML = figure.html;
+  fresh.innerHTML = figure.picture.html;
   expect(element.innerHTML.replace(' class="fremd"', '')).toBe(fresh.innerHTML);
 });
 

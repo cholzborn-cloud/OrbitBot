@@ -275,7 +275,7 @@ export function setState(figure, state) {
 }
 
 // Eye geometry for one pose. `f` scales the head turn and gaze (1 = full), `es` the eye size.
-function eyeGeometry(shape, fast, pose, calm, f, es) {
+function eyeGeometry(shape, fast, pose, calm, f, es, draw = O.renderGeometry) {
   const expression = O.neutralExpression(shape);
   // The Figma rest gaze (up and to the left) fades out while the Orbi follows the pointer,
   // otherwise both add up and it looks far over the pointer or behind itself.
@@ -286,7 +286,7 @@ function eyeGeometry(shape, fast, pose, calm, f, es) {
   expression[5] *= EYE_H * es;
   expression[6] *= EYE_H * es;
   expression[7] *= EYE_GAP;
-  return O.renderGeometry(shape, expression, 1 - .94 * pose.blink, pose.lx * 12 * f, pose.ly * 12 * f, fast);
+  return draw(shape, expression, 1 - .94 * pose.blink, pose.lx * 12 * f, pose.ly * 12 * f, fast);
 }
 
 // Large eyes and a strong head turn must not make the two eyes run into each other (old app: augenFrei, esGrenze).
@@ -315,20 +315,29 @@ function esLimit(shape) {
 /** Closed smiling eye (an arch) in the box of the open eye, for the done animation. */
 function happyEye(box, max) {
   const s = Math.min((box.x1 - box.x0) * 1.3, max), cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
-  return `<path stroke-width="${r2(s * .4)}" d="M${r2(cx - s / 2)} ${r2(cy + s * .2)}Q${r2(cx)} ${r2(cy - s * .7)} ${r2(cx + s / 2)} ${r2(cy + s * .2)}"/>`;
+  return svg`<path stroke-width="${r2(s * .4)}" d="${`M${r2(cx - s / 2)} ${r2(cy + s * .2)}Q${r2(cx)} ${r2(cy - s * .7)} ${r2(cx + s / 2)} ${r2(cy + s * .2)}`}"/>`;
 }
 
-function draw(figure, pose) {
-  figure.pose = pose;
+/** How many pixels a point of the figure moves at most from the pose that is drawn to `pose` (too much rather than too
+ *  little). REACH: pixels per unit of each part of a pose in a figure of 36 px, measured at the point furthest out. */
+const UNSEEN = .05, REACH = { lx: 20, ly: 7.4, tilt: .55, x: .37, y: .37, sx: 32, sy: 32, es: 3.6, blink: 3.6, happy: 16, flipX: .27, flipY: .27, pitch: .27, sleep: 16, face: 16 };
+function shift(figure, pose) {
+  let sum = Math.abs(figure.calm - figure.drawnCalm) * 12;
+  for (const part in REACH) sum += Math.abs((pose[part] ?? 0) - (figure.pose[part] ?? 0)) * REACH[part];
+  return sum * figure.size / 36;
+}
+
+function draw(figure, pose, moving = false) {
   const body = colorOf(figure), calm = (figure.calm ?? 1) * (1 - (pose.face || 0)), fast = figure.size <= 100;
   const es = Math.min(pose.es ?? 1, RICH.has(figure.state) ? esLimit(figure.shape) : 1);
-  let geometry = eyeGeometry(figure.shape, fast, pose, calm, 1, es);
-  if (RICH.has(figure.state) && !pose.flipX && pose.blink < .5) {
-    for (const f of [.8, .6, .4, .2, 0]) {
-      if (eyesFree(figure.shape, geometry)) break;
-      geometry = eyeGeometry(figure.shape, fast, pose, calm, f, es);
-    }
-  }
+  // The gaze is tried out with the eyes alone; the body, most of the work, is drawn once for the one that fits.
+  const free = f => eyesFree(figure.shape, eyeGeometry(figure.shape, fast, pose, calm, f, es, O.eyesGeometry));
+  const gaze = RICH.has(figure.state) && !pose.flipX && pose.blink < .5 ? [1, .8, .6, .4, .2].find(free) ?? 0 : 1;
+  // Many pictures of a working figure would show it in the same place: it holds a look, or a spring runs out by
+  // hundredths of a pixel. The next one is drawn as soon as something is to be seen.
+  if (moving && figure.state === 'working' && !figure.act && !figure.morph && gaze === figure.gaze && shift(figure, pose) < UNSEEN) return;
+  Object.assign(figure, { pose, gaze, drawnCalm: figure.calm });
+  const geometry = eyeGeometry(figure.shape, fast, pose, calm, gaze, es);
   const centre = CENTRE[figure.shape] || [0, 0, 1];
   const front = 1 - calm, sleep = pose.sleep || 0;
   const at = [0, 1].map(i => centre[i] * (1 - front - sleep) + (FRONT[figure.shape]?.[i] ?? centre[i]) * front + (SLEEP[figure.shape]?.[i] ?? centre[i]) * sleep);
@@ -336,53 +345,78 @@ function draw(figure, pose) {
   const transform = `translate(${r2(50 + pose.x * PS)} ${r2(FOOT + pose.y * PS)}) rotate(${r2(pose.tilt)}) scale(${r2(pose.sx)} ${r2(pose.sy)}) translate(-50 -${FOOT}) rotate(${r2(-pose.lx * 26)} 50 50)`;
   const inner = figure.morph
     ? morphHtml(figure)
-    : `<g fill="${body}">${geometry.back.map(path => `<path d="${path}"/>`).join('')}<path d="${geometry.head}"/><g clip-path="url(#${figure.id})" fill="${eyeOf(body)}">${eyesHtml(geometry, pose.happy ?? 0, eyeOf(body))}</g>${geometry.front.map(path => `<path d="${path}"/>`).join('')}</g>`;
-  const sleeping = figure.state !== 'schlaeft' ? '' : [[68, 24, 13, 0], [76, 12, 17, .45]].map(([x, y, size, offset]) => {
+    : svg`<g fill="${body}">${pathsHtml(geometry, 'back')}<path d="${geometry.head}"/><g clip-path="${`url(#${figure.id})`}" fill="${eyeOf(body)}">${eyesHtml(geometry, pose.happy ?? 0, eyeOf(body))}</g>${pathsHtml(geometry, 'front')}</g>`;
+  const sleeping = figure.state !== 'schlaeft' ? [] : [[68, 24, 13, 0], [76, 12, 17, .45]].map(([x, y, size, offset]) => {
     const progress = ((figure.clock / O.SLEEP_PERIOD + offset) % 1 + 1) % 1;
-    return `<text x="${x}" y="${r2(y + 6 - 10 * progress)}" font-size="${size}" font-weight="600" fill="#aab4c4" fill-opacity="${r2(.75 * Math.sin(Math.PI * progress))}">z</text>`;
-  }).join('');
+    return svg`<text x="${x}" y="${r2(y + 6 - 10 * progress)}" font-size="${size}" font-weight="${600}" fill="${'#aab4c4'}" fill-opacity="${r2(.75 * Math.sin(Math.PI * progress))}">z</text>`;
+  });
   // overflow: a hop, a sway or a stretch leaves the box for a moment; cut off at its edge it looks broken.
-  const html = `<svg width="${figure.size}" height="${figure.size}" viewBox="10 10 80 80" overflow="visible"><defs><clipPath id="${figure.id}"><path d="${figure.morph?.d || geometry.head}"/></clipPath></defs><g transform="${transform}"><g transform="translate(50 50) scale(${r2(ES * centre[2])}) translate(${r2(-at[0])} ${r2(-at[1])})">${inner}</g></g>${sleeping}</svg>`;
-  // A figure that follows the pointer is drawn on every frame. While nothing moves the picture is the same, and
-  // replacing it anyway kept a whole processor core busy for as long as the app was open.
-  if (html === figure.html) return;
-  figure.html = html;
-  paint(figure, html);
+  paint(figure, svg`<svg width="${figure.size}" height="${figure.size}" viewBox="${'10 10 80 80'}" overflow="${'visible'}"><defs><clipPath id="${figure.id}"><path d="${figure.morph?.d || geometry.head}"/></clipPath></defs><g transform="${transform}"><g transform="${`translate(50 50) scale(${r2(ES * centre[2])}) translate(${r2(-at[0])} ${r2(-at[1])})`}">${inner}</g></g>${sleeping}</svg>`);
 }
 
-/** Shows `html` in the figure. As long as only values in it change (a path, a transform), they are set on the elements that
- *  stand there: a new SVG 60 times a second kept WebKit at a full processor core as soon as a few Orbis worked. */
-function paint(figure, html) {
-  const parts = html.split('"'), before = figure.parts, svg = figure.el.firstElementChild; // markup and values take turns
-  figure.parts = parts;
-  if (svg && svg === figure.svg && before.length === parts.length && parts.every((part, i) => i % 2 || part === before[i])) {
-    figure.values ??= [svg, ...svg.querySelectorAll('*')].flatMap(element => [...element.attributes]);
-    if (figure.values.length === (parts.length - 1) / 2) { // else somebody gave the picture an attribute of their own
-      for (let i = 1; i < parts.length; i += 2) if (parts[i] !== before[i]) figure.values[(i - 1) / 2].value = parts[i];
+/** The markup of a picture in pieces: `marks` holds its text, with VALUE where the next one of `values` belongs.
+ *  EVERY attribute value has to be a ${}, so that the values are those of the elements, one after the other. Pictures (or
+ *  lists of them) put into a picture become part of it. */
+const VALUE = null;
+class Picture {
+  marks = [];
+  values = [];
+  get html() { let next = 0; return this.marks.map(mark => mark === VALUE ? this.values[next++] : mark).join(''); }
+}
+function svg(strings, ...holes) {
+  const out = new Picture(), { marks, values } = out;
+  strings.forEach((string, i) => {
+    marks.push(string);
+    if (i === holes.length) return;
+    const hole = holes[i];
+    if (hole instanceof Picture || Array.isArray(hole)) for (const part of [hole].flat()) { marks.push(...part.marks); values.push(...part.values); }
+    else { marks.push(VALUE); values.push(String(hole)); }
+  });
+  return out;
+}
+
+/** Shows a picture in the figure. As long as only values in it change (a path, a transform), they are set on the elements
+ *  that stand there. A new SVG costs a processor core at 60 a second, and even at 6 a second WebKit keeps so much of the
+ *  thrown away ones that the page grew by 50 MB a minute while six Orbis worked: see pathsHtml. */
+function paint(figure, picture) {
+  const { marks, values } = picture, before = figure.picture, root = figure.el.firstElementChild;
+  figure.picture = picture;
+  if (root && root === figure.svg && before.marks.length === marks.length && marks.every((mark, i) => mark === before.marks[i])) {
+    // A figure that follows the pointer is drawn on every frame. While nothing moves no value changes and nothing is set.
+    if (values.every((value, i) => value === before.values[i])) return;
+    figure.attributes ??= [root, ...root.querySelectorAll('*')].flatMap(element => [...element.attributes]);
+    if (figure.attributes.length === values.length) { // else somebody gave the picture an attribute of their own
+      values.forEach((value, i) => { if (value !== before.values[i]) figure.attributes[i].value = value; });
       return;
     }
   }
-  figure.el.innerHTML = html;
+  figure.el.innerHTML = picture.html;
   figure.svg = figure.el.firstElementChild;
-  figure.values = null;
+  figure.attributes = null;
+}
+
+/** The parts of the body behind or before the head (ears, rays, a leaf). A turning head brings parts from one side to the
+ *  other: both sides always have room for all of them, the rest stays empty, so that the picture is never built anew. */
+function pathsHtml(geometry, side) {
+  return Array.from({ length: geometry.back.length + geometry.front.length }, (_, i) => svg`<path d="${geometry[side][i] ?? ''}"/>`);
 }
 
 function eyesHtml(geometry, happy, ink) {
-  const open = `${geometry.leftVisible ? `<path d="${geometry.left}"/>` : ''}${geometry.rightVisible ? `<path d="${geometry.right}"/>` : ''}`;
+  const open = svg`<path d="${geometry.leftVisible ? geometry.left : ''}"/><path d="${geometry.rightVisible ? geometry.right : ''}"/>`;
   if (happy <= .02) return open;
   // ^^ eyes never wider than 62 % of the distance between the eye centres, or they overlap.
   const boxes = [geometry.leftVisible && geometry.leftBox, geometry.rightVisible && geometry.rightBox];
   const max = geometry.leftBox && geometry.rightBox ? .62 * Math.abs((geometry.rightBox.x0 + geometry.rightBox.x1) / 2 - (geometry.leftBox.x0 + geometry.leftBox.x1) / 2) : Infinity;
-  return `<g opacity="${r2(1 - happy)}">${open}</g><g fill="none" stroke="${ink}" stroke-linecap="round" opacity="${r2(happy)}">${boxes.map(box => box ? happyEye(box, max) : '').join('')}</g>`;
+  return svg`<g opacity="${r2(1 - happy)}">${open}</g><g fill="${'none'}" stroke="${ink}" stroke-linecap="${'round'}" opacity="${r2(happy)}">${boxes.filter(Boolean).map(box => happyEye(box, max))}</g>`;
 }
 
 /** A shape morph; with `von`/`nach` (gestalt extras) it keeps the eyes and body parts, blended
  *  like the old app's FormSvg. */
 function morphHtml(figure) {
   const { d, c, from, to, e = 0 } = figure.morph;
-  if (!from || !to) return `<path d="${d}" fill="${c}"/>`;
-  const parts = (paths, opacity) => paths.map(path => `<path d="${path}" opacity="${r2(opacity)}"/>`).join('');
-  return `<g fill="${c}">${parts(from.back, 1 - e)}${parts(to.back, e)}<path d="${d}"/><g clip-path="url(#${figure.id})" fill="${eyeOf(c)}">${parts(from.eyes, 1 - e)}${parts(to.eyes, e)}</g>${parts(from.front, 1 - e)}${parts(to.front, e)}</g>`;
+  if (!from || !to) return svg`<path d="${d}" fill="${c}"/>`;
+  const parts = (paths, opacity) => paths.map(path => svg`<path d="${path}" opacity="${r2(opacity)}"/>`);
+  return svg`<g fill="${c}">${parts(from.back, 1 - e)}${parts(to.back, e)}<path d="${d}"/><g clip-path="${`url(#${figure.id})`}" fill="${eyeOf(c)}">${parts(from.eyes, 1 - e)}${parts(to.eyes, e)}</g>${parts(from.front, 1 - e)}${parts(to.front, e)}</g>`;
 }
 
 // Idle life: every few seconds ONE resting figure in sight blinks or glances aside. Between two of these nothing
@@ -487,7 +521,7 @@ O.subscribe(now => {
     figure.clock = now;
     draws.push([figure, perform(figure, { ...figure.b.step(now, mouse) }, now)]);
   }
-  for (const [figure, pose] of draws) draw(figure, pose);
+  for (const [figure, pose] of draws) draw(figure, pose, true);
 }, { maxFps: 60 });
 
 window.addEventListener('orbit:theme', () => {
