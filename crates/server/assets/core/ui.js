@@ -830,7 +830,8 @@ export function modal({ title = '', text = '', body = '', foot = '', logo = '', 
   });
   /** Closed by a click outside or by Escape, not by a button: a form with typed input asks first. */
   function dismiss() {
-    if (!form || !dirty) { close(false); return; }
+    // While it saves nothing is lost: the input is on its way, and a failure says so.
+    if (!form || !dirty || card.querySelector('.dialog-footer [aria-busy="true"]')) { close(false); return; }
     confirmDialog({ title: t('Eingaben verwerfen?', 'Discard your input?'), text: t('Was du hier eingetragen hast, geht verloren.', 'What you entered here will be lost.'), confirm: t('Verwerfen', 'Discard'), cancel: t('Weiter bearbeiten', 'Keep editing'), danger: true })
       .then(discard => { if (discard) close(false); });
   }
