@@ -154,7 +154,7 @@ impl App {
     }
 
     /// Whether the program this routine runs with has lost its sign-in.
-    fn signed_out(&self, r: &Routine) -> bool {
+    fn lost_sign_in(&self, r: &Routine) -> bool {
         let harness = match &r.own_model {
             Some(own) => own.harness.clone(),
             None => self
@@ -298,7 +298,7 @@ impl App {
             let Some(r) = self.db.routine(&run.routine_id) else {
                 continue;
             };
-            if self.signed_out(&r) || self.sits_out(&r.bot_id) {
+            if self.lost_sign_in(&r) || self.sits_out(&r.bot_id) {
                 continue;
             }
             let clock = CLOCK.contains(&run.trigger.as_str());
