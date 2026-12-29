@@ -450,9 +450,10 @@ export function mountPrograms(container, { compact = false, onChange } = {}) {
 
 /**
  * The Composio key in visible steps. `inline: false` (setup) leaves out the save button: the
- * caller's own "Weiter" calls `submit()`, which saves a filled-in key and skips an empty one.
+ * caller's own "Weiter" calls `submit()`, which saves a filled-in key and skips an empty one. `onPaste` presses that
+ * button for a pasted key, so it shows the check.
  */
-export function mountComposio(container, { inline = true, onSaved } = {}) {
+export function mountComposio(container, { inline = true, onSaved, onPaste } = {}) {
   const root = document.createElement('form');
   root.className = inline ? 'pv-composio' : 'card pv-composio';
   root.noValidate = true;
@@ -495,7 +496,7 @@ export function mountComposio(container, { inline = true, onSaved } = {}) {
   }
   root.addEventListener('submit', event => { event.preventDefault(); submit(); });
   // A pasted key is checked and saved at once: nobody has to find the button, and a wrong copy shows right away.
-  input.addEventListener('paste', () => setTimeout(() => { if (input.value.trim()) submit(); }));
+  input.addEventListener('paste', () => setTimeout(() => { if (input.value.trim()) (onPaste || submit)(); }));
   return { submit, showError, focus: () => input.focus(), root };
 }
 
