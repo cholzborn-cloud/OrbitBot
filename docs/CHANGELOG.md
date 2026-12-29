@@ -53,6 +53,8 @@
 
 ### Fixed
 
+- Two messages in a row, and the program ends without a word: the Orbi is reminded of both, in full. Before, the
+  reminder named only the start of the newest one, and the other stayed without an answer
 - Long chats and several Orbis at work no longer make the app stutter, above all on the Mac: sending into a long chat and
   loading older messages no longer stop everything for seconds, and moving Orbis need clearly less of the processor, also
   at rest. All movements stay as they are

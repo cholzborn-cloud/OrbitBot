@@ -10,6 +10,7 @@ use axum::http::Method;
 use rusqlite::{OptionalExtension, params};
 
 use crate::db::Message;
+use crate::excerpt;
 use crate::group::SILENT;
 use crate::runner::App;
 
@@ -179,10 +180,36 @@ impl App {
         if only_answer {
             ask.push_str(" Du hast dafür schon gearbeitet: Jetzt nur antworten und nachsehen, nichts noch einmal ausführen (keine Mail, kein Kauf, keine Übergabe).");
         }
-        let text = crate::adapters::short(&self.vault.mask(&owed.text));
-        ask.push_str(&format!(
-            " Das ist eine Erinnerung des Servers, keine neue Freigabe.\nDie Nachricht: „{text}“"
-        ));
+        ask.push_str(" Das ist eine Erinnerung des Servers, keine neue Freigabe.");
+        // The orders this message cut off ended with it, and the try before may never have reached
+        // the program: their words and those of the message come from here alone.
+        let cut = self.cut_orders(owed);
+        let (open, _) = self.unanswered(owed, &cut, i64::MAX);
+        let earlier: Vec<&Message> = cut.iter().rev().filter(|o| open.contains(&o.id)).collect();
+        let texts: Vec<String> = earlier
+            .iter()
+            .copied()
+            .chain([owed])
+            .map(|m| self.vault.mask(&m.text))
+            .collect();
+        let sizes: Vec<usize> = texts.iter().map(String::len).collect();
+        let mut quoted: Vec<String> = excerpt::shares(&sizes, excerpt::room_beside(&ask))
+            .into_iter()
+            .zip(texts)
+            .zip(earlier.iter().copied().chain([owed]))
+            .map(|((room, text), m)| {
+                let text = excerpt::fit(text, room, excerpt::Rest::Message(m.id));
+                format!("„{text}“{}", self.message_context(m))
+            })
+            .collect();
+        let last = quoted.pop().unwrap_or_default();
+        if !quoted.is_empty() {
+            ask.push_str(&format!(
+                "\nAuch darauf hat {user} noch keine Antwort. Beantworte jeden Punkt, außer die Nachricht darunter ändert, ersetzt oder beendet ihn:\n{}",
+                quoted.join("\n")
+            ));
+        }
+        ask.push_str(&format!("\nDie Nachricht: {last}"));
         ask
     }
 

@@ -2251,7 +2251,7 @@ impl App {
 
     /// The orders a message of the user cut off, the newest first. The oldest is mostly the job itself and
     /// the later ones only add to it, so the limit is far away.
-    fn cut_orders(&self, msg: &Message) -> Vec<Message> {
+    pub(crate) fn cut_orders(&self, msg: &Message) -> Vec<Message> {
         let mut orders: Vec<Message> = Vec::new();
         let mut next = Some(msg.clone());
         while let Some(m) = next
@@ -2329,7 +2329,7 @@ impl App {
     /// final bubble, a sent file or a result card of a request of the chain; one answer of a
     /// later message answers the earlier ones with it. A finished text the Orbi never sent is
     /// none, whatever its own history says. `before`: only what was sent before that message.
-    fn unanswered(
+    pub(crate) fn unanswered(
         &self,
         head: &Message,
         orders: &[Message],

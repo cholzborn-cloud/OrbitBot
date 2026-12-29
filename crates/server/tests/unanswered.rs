@@ -62,6 +62,27 @@ fn a_turn_without_any_text_is_asked_once_and_answers() {
     assert_eq!(asks(&server, &a), 2);
 }
 
+/// Two orders in a row, and the turn that has both ends without a word: the second try hears of
+/// both, in full. It named only the first 120 letters of the newest one, and the other was gone.
+#[test]
+fn the_second_try_hears_of_every_order_that_is_still_open() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    server.send_text(&a, "job:sleep:5:silent erster-auftrag");
+    server.wait_control(&format!("{a}.prompts"));
+    let job = format!("{} job:silent ganz-am-ende", "Wort ".repeat(60));
+    server.send_text(&a, &job);
+    settle(&server, &a);
+    assert_eq!(texts(&below(&server, &a, &job)), ["Alles klar."]);
+    let asked = server.control(&format!("{a}.ask"));
+    let at = |words: &str| {
+        asked
+            .find(words)
+            .unwrap_or_else(|| panic!("{words}: {asked}"))
+    };
+    assert!(at("erster-auftrag") < at("ganz-am-ende"), "{asked}");
+}
+
 #[test]
 fn twice_empty_says_so_once_and_try_again_works() {
     let server = Server::start_ready(30);
