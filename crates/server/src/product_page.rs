@@ -718,7 +718,7 @@ pub fn read(body: &Value) -> String {
     }
     if shown {
         out.push(
-            "Zeig sie mit `botctl show` als products-Karte: je Artikel name, note und genau diese url, dein Tipp zuerst. Preis, Shop, Bilder, Bewertung, Angebote und Daten trägt der Server selbst ein."
+            "Zeig sie mit `botctl show` als products-Karte: je Artikel name, note und genau diese url, dein Tipp zuerst. Preis, Shop, Bilder, Bewertung, Angebote und Daten trägt der Server selbst ein. Gehört ein „ab“-Preis zu einem anderen Modell, schreib den richtigen selbst als price („ab 95,95 €“)."
                 .into(),
         );
     }
@@ -863,6 +863,7 @@ fn settle(item: &mut Value) {
 
 /// The price of the page beats one the Orbi wrote: it is what the cart counts. The old price and the stock go with it.
 /// A price for a wished variant stays when the page's choices could not be read: it may be that variant's.
+/// A higher "ab …" stays too (`corrects_start`).
 fn own_price(item: &mut Value, facts: &Map<String, Value>) {
     let fixed = |v: Option<&Value>| crate::shop::watch::fixed_price(v?.as_str()?);
     let Some(now) = facts.get("price") else {
@@ -874,7 +875,7 @@ fn own_price(item: &mut Value, facts: &Map<String, Value>) {
     };
     let said = item.get("price");
     let same = said == Some(now) || (fixed(said).is_some() && fixed(said) == fixed(Some(now)));
-    if said.and_then(text).is_none() || other || same {
+    if said.and_then(text).is_none() || other || same || corrects_start(said, now) {
         return;
     }
     for key in ["price", "was", "stock"] {
@@ -882,6 +883,27 @@ fn own_price(item: &mut Value, facts: &Map<String, Value>) {
             Some(value) => item.insert(key.into(), value.clone()),
             None => item.remove(key),
         };
+    }
+}
+
+/// "ab 68,90 €" as its amount and currency.
+fn start_price(price: &str) -> Option<(i64, String)> {
+    let price = price.trim();
+    let amount = ["ab ", "from "].iter().find_map(|word| {
+        let head = price.get(..word.len())?;
+        head.eq_ignore_ascii_case(word)
+            .then(|| &price[word.len()..])
+    })?;
+    crate::shop::watch::fixed_price(amount)
+}
+
+/// Whether the Orbi corrects the start price of a page: a price comparison files the offer of another model under the
+/// article, and its "ab …" is then too low. Only a higher "ab …" counts, and no such price goes into the cart.
+fn corrects_start(said: Option<&Value>, page: &Value) -> bool {
+    let start = |v: &Value| start_price(v.as_str()?);
+    match (said.and_then(start), start(page)) {
+        (Some((said, ours)), Some((page, theirs))) => ours == theirs && said > page,
+        _ => false,
     }
 }
 
@@ -1299,6 +1321,28 @@ mod tests {
         let wished =
             json!({"name": "Wasserkessel", "url": url, "price": "64,00 €", "variant": "2 l"});
         assert_eq!(card(wished)[0].as_deref(), Some("64,00 €"));
+    }
+
+    #[test]
+    fn a_start_price_of_another_model_can_be_corrected() {
+        // Real test, 2026-12-29: billiger.de lists the offer of another shoe under this one, "ab 68,90 €".
+        let url = "https://vergleich.example/baseproducts/evo-sl";
+        let shoe = json!({"@type": "Product", "name": "Evo SL", "image": "https://vergleich.example/e.jpg",
+            "offers": {"@type": "AggregateOffer", "lowPrice": 68.9, "highPrice": 330.06, "priceCurrency": "EUR", "offerCount": 1702}});
+        read(
+            &json!({"pages": [{"asked": url, "url": url, "heading": "Evo SL", "products": [shoe]}]}),
+        );
+        let price = |said: Value| {
+            let mut body = json!({"card": {"type": "products", "items": [{"name": "Evo SL", "url": url, "price": said}]}});
+            complete(&mut body);
+            body["card"]["items"][0]["price"].clone()
+        };
+        assert_eq!(price(Value::Null), "ab 68,90 €");
+        assert_eq!(price(json!("ab 95,95 €")), "ab 95,95 €");
+        // A lower one, a fixed one and one in another currency do not beat the page.
+        for said in ["ab 59,00 €", "95,95 €", "ab 95,95 $"] {
+            assert_eq!(price(json!(said)), "ab 68,90 €", "{said}");
+        }
     }
 
     #[test]
