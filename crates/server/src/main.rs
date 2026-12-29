@@ -7929,6 +7929,17 @@ async fn mac_run_risk(
     command: &str,
     cwd: Option<&str>,
 ) -> Result<approvals::Risk, ApiError> {
+    Box::pin(mac_part_risk(app, command, cwd, true)).await
+}
+
+/// The same for a script a command starts (`first` is false): what ran before it may have put
+/// something else in the place of build output, or changed the folder.
+async fn mac_part_risk(
+    app: &App,
+    command: &str,
+    cwd: Option<&str>,
+    first: bool,
+) -> Result<approvals::Risk, ApiError> {
     let overwrite = approvals::classify_mac_overwrite(command);
     let texts = [command, cwd.unwrap_or("")];
     match &overwrite {
@@ -7953,7 +7964,11 @@ async fn mac_run_risk(
         approvals::MacOverwrite::Nothing => {}
     }
     // Overwriting counts as deleting: a command that replaces an existing file asks first.
-    let mut risk = without_rebuilt(app, command, cwd).await;
+    let mut risk = if first {
+        without_rebuilt(app, command, cwd).await
+    } else {
+        approvals::classify_mac_run_in(command, cwd)
+    };
     // Every command that would run without a card is checked, also one that only has a reason
     // that makes no card by default (`sudo cp neu ~/Documents/x.docx`).
     {

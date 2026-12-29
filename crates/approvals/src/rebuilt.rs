@@ -31,6 +31,7 @@ pub fn rebuilt(command: &str) -> Option<Rebuilt> {
 fn leading(command: &str) -> Option<Rebuilt> {
     let mut read = Read(command);
     let mut start = String::new();
+    let mut before = "";
     if read.word_is("cd") {
         let (folder, false) = read.path()? else {
             return None;
@@ -40,12 +41,13 @@ fn leading(command: &str) -> Option<Rebuilt> {
             return None;
         }
         start = format!("cd -- {folder} >/dev/null || exit 5\n");
+        before = &command[..command.len() - read.0.len()];
     }
     let mut paths = Vec::new();
     loop {
-        let before = read.0;
+        let here = read.0;
         if !read.word_is("rm") {
-            read.0 = before;
+            read.0 = here;
             break;
         }
         let first = paths.len();
@@ -82,22 +84,24 @@ fn leading(command: &str) -> Option<Rebuilt> {
     if paths.is_empty() {
         return None;
     }
+    let known: Vec<String> = [MADE, IGNORED]
+        .iter()
+        .flat_map(|names| names.split('|'))
+        .map(|name| format!("*/{name}/*"))
+        .collect();
+    let known = known.join("|");
     let mut check = CHECK
         .replace("MADE)", &format!("{MADE})"))
-        .replace("IGNORED)", &format!("{IGNORED})"));
+        .replace("IGNORED)", &format!("{IGNORED})"))
+        .replace("KNOWN", &known);
     check.push_str(&start);
     for (path, contents) in &paths {
         check.push_str(&format!("ok {path} {}\n", u8::from(*contents)));
     }
     check.push_str("exit 0\n");
-    let folder = command[..command.len() - read.0.len()]
-        .trim_start()
-        .starts_with("cd")
-        .then(|| command.split("rm ").next().unwrap_or_default())
-        .unwrap_or_default();
     Some(Rebuilt {
         rest: format!(
-            "{folder}{}",
+            "{before} {}",
             if read.0.trim().is_empty() {
                 ":"
             } else {
@@ -345,8 +349,12 @@ shared=$(cd -P /tmp && pwd -P) || no
 disks=$(mount) || no
 home=$(cd -P -- "$HOME" && pwd -P) || no
 ok() {
-  # Nothing there: nothing goes.
-  if [ ! -e "$1" ] && [ ! -L "$1" ]; then return 0; fi
+  # Nothing there: only a name that says enough is nothing to ask about.
+  if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+    case "$1" in /*) at=$1;; *) at=$PWD/$1;; esac
+    case "$at/" in KNOWN|/tmp/?*|/private/tmp/?*|"$user"/?*) return 0;; esac
+    no
+  fi
   [ ! -L "$1" ] || no
   up=$(cd -P -- "$(dirname -- "$1")" 2>/dev/null && pwd -P) || no
   name=$(basename -- "$1")
@@ -464,6 +472,7 @@ mod tests {
             ("rm -rf \"$HOME/p/node_modules\"".into(), true),
             ("rm -rf ~/q/node_modules ~/lose/DerivedData/*".into(), true),
             ("rm -rf gibtsnicht/dist".into(), true),
+            ("rm -rf gibtsnicht".into(), false),
             (format!("rm -rf /tmp/{temp}/a.txt"), true),
             (format!("rm -rf /tmp/{temp}"), true),
             (format!("cd /tmp && rm -rf {temp}/a.txt"), true),

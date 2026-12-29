@@ -1542,7 +1542,12 @@ mod tests {
         assert!(!asks("rm -rf dist && npm run build").await);
         assert!(asks("rm -rf build").await);
         assert!(asks("rm -rf dist build").await);
-        assert!(asks("rm -rf dist && rm -rf ~/Fotos").await);
+        assert!(asks("rm -rf dist && rm -rf .git").await);
+        // What ran before a script is not known in it.
+        std::fs::write(at.join("weg.sh"), "rm -rf dist\n").unwrap();
+        let script = format!("bash {cwd}/weg.sh");
+        let judged = crate::mac_scripts::judge(&app, &script, Some(&cwd)).await;
+        assert_ne!(judged.unwrap().risk, crate::approvals::Risk::Free);
         let _ = std::fs::remove_dir_all(&at);
         let _ = std::fs::remove_dir_all(&dir);
     }
