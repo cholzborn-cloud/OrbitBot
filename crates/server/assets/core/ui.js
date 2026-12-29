@@ -189,7 +189,7 @@ const ERROR_CODES = {
   cart_item_changed: t('Die Karte hat sich geändert. Sieh dir den Artikel noch einmal an.', 'The card has changed. Have another look at the item.'),
   cart_other_currency: t('Im Warenkorb liegt schon etwas in einer anderen Währung.', 'The cart already holds something in another currency.'),
   cart_choose_variant: t('Wähle zuerst auf der Produktseite, was du möchtest.', 'Choose on the product page first.'),
-  cart_sold_out: t('Diese Auswahl ist ausverkauft.', 'This choice is sold out.'),
+  cart_sold_out: t('Das ist gerade ausverkauft.', 'This is sold out right now.'),
   cart_no_price: t('Zu diesem Artikel steht kein fester Preis in der Karte. Öffne ihn im Shop.', 'This item has no fixed price in the card. Open it in the shop.'),
   cart_item_not_found: t('Diesen Artikel gibt es im Warenkorb nicht mehr.', 'This item is no longer in the cart.'),
   gift_late: t('Das Geschenk käme nach dem Wunschtermin an. Es wurde nichts bestellt.', 'The gift would arrive after the deadline. Nothing was ordered.'),

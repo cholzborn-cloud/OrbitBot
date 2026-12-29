@@ -11,7 +11,7 @@ import { flyProduct, inSight, photo, snapPhoto } from './product-photo.js';
 import { logoHtml } from './brand-logos.js';
 import { calmSteps, lineOf, onCart, paintSteps, sells, stepOf, stepsHtml } from './cart.js';
 import { createCartPill, flyToCart, followApp } from './cart-window.js';
-import { choose as pickValue, faceOf, hasOptions, pickerHtml, pickOf, viewOf } from './product-variants.js';
+import { choose as pickValue, faceOf, goneOf, hasOptions, pickerHtml, pickOf, viewOf } from './product-variants.js';
 
 const OPEN = 440, TURN = 380, CLOSE = 320;
 /** Offers and rows of the data sheet shown before "Alle zeigen". */
@@ -141,8 +141,9 @@ export function openProducts({ card, first, host, chat = chatOf(host), look, til
     const v = view(), buyNow = find('[data-act="buy"]');
     // Without its page or a fixed price it cannot lie in the cart. An open choice keeps the button: it leads there.
     put.hidden = v && !v.complete ? !sells(items[at]) : !sells(asVariant(items[at], v), v ? v.price || '' : (items[at].offers || [])[chosen]?.price);
-    add.disabled = buyNow.disabled = !!v?.out;
-    add.textContent = v?.out ? t('Ausverkauft', 'Sold out') : t('In den Warenkorb', 'Add to cart');
+    const out = v ? v.out : goneOf(items[at]);
+    add.disabled = buyNow.disabled = out;
+    add.textContent = out ? t('Ausverkauft', 'Sold out') : t('In den Warenkorb', 'Add to cart');
     steps.setAttribute('aria-label', `${t('Menge', 'Quantity')} · ${items[at].name}`);
     if (on) paintSteps(steps, items[at].name, item.qty);
     if (put.dataset.on === String(on)) return;
