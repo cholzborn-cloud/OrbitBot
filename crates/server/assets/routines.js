@@ -8,7 +8,7 @@ import { mountAll } from './core/orbi.js';
 import { pollText } from './core/mail-poll.js';
 import { loadAuth, loadKnownAuth } from './login.js';
 import { orbOf } from './orbis.js';
-import { checkField, lookedLine, modelField, modelLine, nextField, nextLine, placesOf } from './routine-options.js';
+import { checkField, describeTimes, joinList, lookedLine, modelField, modelLine, nextField, nextLine, pad, placesOf, timeLabel } from './routine-options.js';
 
 // Routines. A new one is written in the chat (the Orbi sets it up); "Neue Routine" only puts the
 // beginning of the sentence into the message field. The right panel lists those of its Orbi. The overview "Alle Routinen" (all Orbis) shows,
@@ -26,10 +26,6 @@ const fresh = new Set(); // rows that just appeared (or were searched for): they
 let overview = null;
 const switches = switchSaves(); // the list's on/off switches on their way to the server
 
-const pad = number => String(number).padStart(2, '0');
-const hm = (hour, minute) => `${Number(hour)}:${pad(Number(minute))}`;
-/** Plain spoken time: "8 Uhr", "8:30 Uhr". */
-const timeLabel = (hour, minute) => lang === 'en' ? hm(hour, minute) : Number(minute) ? `${hm(hour, minute)} Uhr` : `${Number(hour)} Uhr`;
 /** English ordinal: 1st, 2nd, 3rd, 4th, 11th. */
 function ord(number) {
   const n = Number(number), rest = n % 100;
@@ -131,36 +127,11 @@ function parseCron(expression) {
   return { sets, fields };
 }
 
-const joinList = items => items.length > 1 ? `${items.slice(0, -1).join(', ')}${t(' und ', ' and ')}${items[items.length - 1]}` : items[0] ?? '';
 const WEEKDAYS_LOWER = lang === 'en' ? ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'] : ['sonntags', 'montags', 'dienstags', 'mittwochs', 'donnerstags', 'freitags', 'samstags'];
 /** English needs "on" before a list of weekdays ("on Mondays and Fridays"); German does not. */
 const onDays = list => t(list, `on ${list}`);
 const capitalize = text => text.charAt(0).toUpperCase() + text.slice(1);
 const trueIndexes = set => set.map((on, index) => (on ? index : -1)).filter(index => index >= 0);
-const regularStep = values => values.length > 1 && values.every((value, index) => index === 0 || value - values[index - 1] === values[1] - values[0]) ? values[1] - values[0] : 0;
-
-/** Only a complete cycle (00,15,30,45) is "every 15 minutes". Ranges, offsets and lists keep their endpoints. */
-function describeTimes(hours, minutes) {
-  const step = regularStep(minutes), fullHour = step && !minutes[0] && step * minutes.length === 60;
-  if (hours.length * minutes.length <= 4) {
-    const times = joinList(hours.flatMap(hour => minutes.map(minute => timeLabel(hour, minute))));
-    return t(`um ${times}`, `at ${times}`);
-  }
-  const interval = step === 1 ? t('jede Minute', 'every minute') : t(`alle ${step} Minuten`, `every ${step} minutes`);
-  if (hours.length === 24 && fullHour) return interval;
-  if (regularStep(hours) === 1 && hours.length < 24 && (minutes.length === 1 || fullHour)) {
-    const first = timeLabel(hours[0], minutes[0]), last = timeLabel(hours.at(-1), minutes.at(-1));
-    const rate = fullHour ? interval : t('stündlich', 'hourly');
-    return t(`${rate} von ${first} bis ${last}`, `${rate} from ${first} to ${last}`);
-  }
-  const hourList = joinList(hours.map(pad));
-  const when = hours.length === 24 ? t('jede Stunde', 'every hour') : t(`in den Stunden ${hourList}`, `during hours ${hourList}`);
-  if (fullHour) return `${when}, ${interval}`;
-  const list = joinList(minutes.map(pad));
-  if (step && minutes.length > 3) return t(`${when}, ${interval} von Minute ${pad(minutes[0])} bis ${pad(minutes.at(-1))}`, `${when}, ${interval} from minute ${pad(minutes[0])} to ${pad(minutes.at(-1))}`);
-  return minutes.length === 1 ? t(`${when} zur Minute ${list}`, `${when} at minute ${list}`) : t(`${when} zu den Minuten ${list}`, `${when} at minutes ${list}`);
-}
-
 /** "jeden Montag um 8:00", "montags, mittwochs und freitags um 8:00", "am 1. jedes Monats um 9:00". */
 function describeSchedule(schedule) {
   const time = timeLabel(...schedule.time.split(':'));
