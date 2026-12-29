@@ -338,4 +338,11 @@ describe('mentions next to formulas and diagrams (core/mentions.js)', () => {
     expect(el.querySelector('.mention-pill')).toBeNull();
     expect(el.querySelector('p').lastChild.textContent).toBe(' fertig');
   });
+
+  it('a sign that belongs to its number stands without gaps, a minus between two terms keeps them', () => {
+    const signs = tex => (texToMathml(tex).match(/<mo[^>]*>[−±]<\/mo>/g) || []).map(mo => mo.includes('prefix'));
+    expect(signs('b=-5')).toEqual([true]);
+    expect(signs('2\\cdot -3 - 4')).toEqual([true, false]);
+    expect(signs('(a) - 1 \\pm x')).toEqual([false, false]);
+  });
 });

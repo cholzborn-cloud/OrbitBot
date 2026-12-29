@@ -222,7 +222,9 @@ function convert(source, display) {
       if (source[i] === '&') { i++; continue; }
       const piece = scripted();
       if (piece === null) { if (i < source.length && source[i] !== until) i++; continue; }
-      if (piece) parts.push(piece);
+      // A sign after "=", "(" or another operator belongs to its number ("b = −5"), without the gaps of a minus between two terms.
+      const sign = /^<mo>[−+±∓]<\/mo>$/.test(piece) && /^<mo/.test(parts.at(-1) || '') && !/[)\]}⟩!°′]<\/mo>$/.test(parts.at(-1));
+      if (piece) parts.push(sign ? piece.replace('<mo>', '<mo form="prefix">') : piece);
     }
     depth--;
     return parts;
