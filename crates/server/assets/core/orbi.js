@@ -318,25 +318,13 @@ function happyEye(box, max) {
   return svg`<path stroke-width="${r2(s * .4)}" d="${`M${r2(cx - s / 2)} ${r2(cy + s * .2)}Q${r2(cx)} ${r2(cy - s * .7)} ${r2(cx + s / 2)} ${r2(cy + s * .2)}`}"/>`;
 }
 
-/** How many pixels a point of the figure moves at most from the pose that is drawn to `pose` (too much rather than too
- *  little). REACH: pixels per unit of each part of a pose in a figure of 36 px, measured at the point furthest out. */
-const UNSEEN = .05, REACH = { lx: 20, ly: 7.4, tilt: .55, x: .37, y: .37, sx: 32, sy: 32, es: 3.6, blink: 3.6, happy: 16, flipX: .27, flipY: .27, pitch: .27, sleep: 16, face: 16 };
-function shift(figure, pose) {
-  let sum = Math.abs(figure.calm - figure.drawnCalm) * 12;
-  for (const part in REACH) sum += Math.abs((pose[part] ?? 0) - (figure.pose[part] ?? 0)) * REACH[part];
-  return sum * figure.size / 36;
-}
-
-function draw(figure, pose, moving = false) {
+function draw(figure, pose) {
+  figure.pose = pose;
   const body = colorOf(figure), calm = (figure.calm ?? 1) * (1 - (pose.face || 0)), fast = figure.size <= 100;
   const es = Math.min(pose.es ?? 1, RICH.has(figure.state) ? esLimit(figure.shape) : 1);
   // The gaze is tried out with the eyes alone; the body, most of the work, is drawn once for the one that fits.
   const free = f => eyesFree(figure.shape, eyeGeometry(figure.shape, fast, pose, calm, f, es, O.eyesGeometry));
   const gaze = RICH.has(figure.state) && !pose.flipX && pose.blink < .5 ? [1, .8, .6, .4, .2].find(free) ?? 0 : 1;
-  // Many pictures of a working figure would show it in the same place: it holds a look, or a spring runs out by
-  // hundredths of a pixel. The next one is drawn as soon as something is to be seen.
-  if (moving && figure.state === 'working' && !figure.act && !figure.morph && gaze === figure.gaze && shift(figure, pose) < UNSEEN) return;
-  Object.assign(figure, { pose, gaze, drawnCalm: figure.calm });
   const geometry = eyeGeometry(figure.shape, fast, pose, calm, gaze, es);
   const centre = CENTRE[figure.shape] || [0, 0, 1];
   const front = 1 - calm, sleep = pose.sleep || 0;
@@ -512,7 +500,12 @@ O.subscribe(now => {
     if (figure.follow && !ANSWERS.has(figure.act?.kind)) stopAct(figure);
     const rested = figure.pose && off(figure.pose) < .005;
     // An idle figure is skipped only once the gaze is back in its rest look (after the pointer left or a status animation ended).
-    if ((figure.state === 'normal' || figure.state === 'blick') && !figure.act && !figure.follow && !figure.morph && calm > .995 && rested) continue;
+    if ((figure.state === 'normal' || figure.state === 'blick') && !figure.act && !figure.follow && !figure.morph && calm > .995 && rested) {
+      // The last step lands exactly on the rest picture, not a hundredth beside it.
+      if (figure.moved) { figure.moved = false; figure.calm = 1; draws.push([figure, figure.b.still()]); }
+      continue;
+    }
+    figure.moved = true;
     // A status animation that has come to rest (or pauses until its next round) is not drawn either.
     if (!figure.act && !figure.morph && figure.b.restUntil > now && calm < .005) continue;
     const mouse = figure.follow ? O.mouseLook(figure.el.getBoundingClientRect()) : null;
@@ -521,7 +514,7 @@ O.subscribe(now => {
     figure.clock = now;
     draws.push([figure, perform(figure, { ...figure.b.step(now, mouse) }, now)]);
   }
-  for (const [figure, pose] of draws) draw(figure, pose, true);
+  for (const [figure, pose] of draws) draw(figure, pose);
 }, { maxFps: 60 });
 
 window.addEventListener('orbit:theme', () => {
