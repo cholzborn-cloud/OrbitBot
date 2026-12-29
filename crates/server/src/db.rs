@@ -2962,10 +2962,11 @@ impl Db {
         text: &str,
         card: Option<&Value>,
     ) -> DbResult<i64> {
-        self.queue_routine_after(r, trigger, group, name, text, card, None)
+        self.queue_routine_after(r, trigger, group, name, text, card, None, &[])
     }
 
-    /// `after`: the look of its check script, whose run goes on with this turn (ADR 39).
+    /// `after`: the look of its check script, whose run goes on with this turn (ADR 39). `paused`:
+    /// members of the group that take no part (ADR 21); the first of the others leads.
     #[allow(clippy::too_many_arguments)]
     pub fn queue_routine_after(
         &self,
@@ -2976,6 +2977,7 @@ impl Db {
         text: &str,
         card: Option<&Value>,
         after: Option<&crate::routine::store::After>,
+        paused: &[String],
     ) -> DbResult<i64> {
         let mut c = self.c();
         let tx = c.transaction()?;
@@ -2986,13 +2988,17 @@ impl Db {
             // Commit the whole first round with its root. A restart between commit and
             // enqueue can recover every participant through the ordinary pending queue.
             let mut members = tx.prepare("SELECT b.id FROM group_members m JOIN bots b ON b.id=m.bot_id WHERE m.group_id=?1 ORDER BY b.id=?2 DESC,b.primary_bot DESC,b.created_at")?;
-            let team = members
+            let mut team = members
                 .query_map(params![g, r.bot_id], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             if team.first() != Some(&r.bot_id) {
                 return Err(DbError("Routine owner is no longer in the group".into()));
             }
             drop(members);
+            team.retain(|id| !paused.contains(id));
+            if team.is_empty() {
+                return Err(DbError("Every member of the group is paused".into()));
+            }
             let round = FirstRound {
                 team: &team,
                 all: true,
@@ -3226,6 +3232,23 @@ impl Db {
         let tx = c.transaction()?;
         Self::advance_clock(&tx, id, now())?;
         Self::record_routine_run(&tx, id, trigger, status, None)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A run left out, with the reason for the user. `clock`: it was due; one that was asked for by
+    /// hand or by a webhook leaves the schedule as it is.
+    pub fn record_skipped(&self, id: &str, trigger: &str, why: &str, clock: bool) -> DbResult<()> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        if clock {
+            Self::advance_clock(&tx, id, now())?;
+        }
+        Self::record_routine_run(&tx, id, trigger, "skipped", None)?;
+        tx.execute(
+            "UPDATE routine_runs SET note = ?2 WHERE id = (SELECT MAX(id) FROM routine_runs WHERE routine_id = ?1)",
+            params![id, why],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -3559,6 +3582,18 @@ impl Db {
         )?;
         drop(c);
         found(self.group_message(id))
+    }
+
+    /// The members that still have a turn of this group to finish.
+    pub fn open_group_turns(&self, group_id: &str) -> Vec<String> {
+        let c = self.c();
+        let mut s = c
+            .prepare("SELECT DISTINCT bot_id FROM messages WHERE role = 'group' AND status != 'done' AND json_extract(card, '$.groupId') = ?")
+            .unwrap();
+        s.query_map([group_id], |r| r.get(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect()
     }
 
     /// Whether a member still has a turn of this group to finish, a paused member's included.

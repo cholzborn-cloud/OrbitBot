@@ -149,6 +149,7 @@ const ERROR_CODES = {
   brain_memory_mode: t('Kein Brain-Ordner verbunden. Wissen kommt wie bisher ins Gedächtnis.', 'No brain folder connected. Knowledge goes into memory as before.'),
   brain_bad_path: t('Dieser Pfad liegt nicht im Brain-Ordner.', 'This path is not inside the brain folder.'),
   group_empty: t('Füge zuerst einen Orbi zur Gruppe hinzu.', 'Add an Orbi to the group first.'),
+  group_paused: t('Übersprungen: Die Orbis dieser Gruppe sind pausiert. Setz sie fort und versuch es dann noch einmal.', 'Skipped: the Orbis of this group are paused. Resume them, then try again.'),
   group_working: t('Das geht gerade nicht, weil die Gruppe noch arbeitet. Halte sie an oder warte kurz.', 'This is not possible right now because the group is still working. Stop it or wait a moment.'),
   deletion_in_progress: t('Das wird gerade gelöscht.', 'This is being deleted right now.'),
   already_answered: t('Das wurde schon entschieden.', 'This has already been decided.'),

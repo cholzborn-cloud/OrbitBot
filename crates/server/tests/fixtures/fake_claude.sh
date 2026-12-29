@@ -830,6 +830,13 @@ case "$heard_text" in
     botctl approve --reason veroeffentlichen "Group approval fixture" > "$control/group-approve.out" 2>&1
     text "group-approved-$bot"
     ;;
+  # Everyone of a routine: hangs while $control/pause-hang.$bot exists, or names another member once.
+  "[group]"*"</earlier_history>"*group-pause*)
+    if rm "$control/pause-hang.$bot" 2> /dev/null; then run_job hang; fi
+    if [ -e "$control/pause-names.$bot" ]; then
+      said=$(cat "$control/pause-names.$bot"); rm "$control/pause-names.$bot"; text "$said"
+    else text "da-$bot"; fi
+    ;;
   "[group]"*"</earlier_history>"*group-then*)
     # An announcement with `botctl say`, the result only as the closing text. The newest job first:
     # the older ones stand in the history.

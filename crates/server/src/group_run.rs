@@ -246,17 +246,45 @@ impl App {
         let failed = turns
             .iter()
             .any(|t| t.card.as_ref().is_some_and(|c| c["failed"] == true));
+        // Everyone was paused before anything came out (a cut turn waits again as a new one).
+        let left = !turns.is_empty()
+            && turns.iter().all(|t| flag(t, "left") || flag(t, "cut"))
+            && self
+                .db
+                .group_message(root)
+                .is_some_and(|line| !self.db.group_wrote_after(&line.group_id, root));
+        if left && !stopped {
+            self.db
+                .note_run(root, self.all_paused())
+                .report("note why a run was skipped");
+        }
         // No turn at all: an older version lost the first round before it ever ran.
         let status = if stopped {
             "stopped"
         } else if failed || turns.is_empty() {
             "error"
+        } else if left {
+            "skipped"
         } else {
             self.group_ending(root)
         };
         self.db
             .finish_routine_run(root, status)
             .report("finish a routine run");
+    }
+
+    pub(crate) fn owner_paused(&self) -> &'static str {
+        self.tr(
+            "Der Orbi der Routine war pausiert.",
+            "The Orbi of the routine was paused.",
+        )
+    }
+
+    pub(crate) fn all_paused(&self) -> &'static str {
+        self.tr(
+            "Alle Orbis der Gruppe waren pausiert.",
+            "All Orbis of the group were paused.",
+        )
     }
 
     /// The discussion of a routine ended well. When nobody wrote, there was nothing new: its line
@@ -296,6 +324,104 @@ impl App {
             self.send(json!({ "type": "groupMessage", "message": hidden }));
         }
         "quiet"
+    }
+
+    /// The user paused it ("Pausieren"). Not a takeover, a payment or a usage limit: there the
+    /// Orbi goes on by itself with what it had begun.
+    pub(crate) fn sits_out(&self, bot_id: &str) -> bool {
+        let state = self.state();
+        state.get(bot_id).is_some_and(|s| s.paused && s.user_paused)
+    }
+
+    /// A member still has a turn of this group to finish and is not paused by the user: a routine
+    /// of the group has to wait.
+    pub(crate) fn group_works(&self, group: &str) -> bool {
+        let open = self.db.open_group_turns(group);
+        open.iter().any(|bot| !self.sits_out(bot))
+    }
+
+    /// The routine runs in a group and the user paused every member.
+    pub(crate) fn group_sits_out(&self, r: &crate::db::Routine) -> bool {
+        let group = r.group_id.as_deref().and_then(|g| self.db.group(g));
+        group.is_some_and(|g| {
+            g.members.contains(&r.bot_id) && g.members.iter().all(|id| self.sits_out(id))
+        })
+    }
+
+    /// A run of this routine is left out now: everyone in its group is paused, or the Orbi on whose
+    /// computer its check script looks first. Not when a webhook starts it: it brings the news along.
+    pub(crate) fn routine_sits_out(&self, r: &crate::db::Routine) -> bool {
+        self.group_sits_out(r)
+            || r.check.is_some()
+                && r.trigger.is_none()
+                && r.group_id.is_some()
+                && self.sits_out(&r.bot_id)
+    }
+
+    /// Whether this message started a routine's discussion: a paused member takes no part in it.
+    fn is_routines(&self, root: i64) -> bool {
+        self.db.group_message(root).is_some_and(|m| {
+            m.routine
+                .is_some_and(|name| name.as_str() != crate::group::WELCOME)
+        })
+    }
+
+    /// The user paused this Orbi: what waits in its queue for the routines of its groups ends, and
+    /// their runs go on without it (ADR 21). It makes up for nothing when it goes on.
+    pub fn leave_group_routines(self: &Arc<Self>, bot_id: &str) {
+        let _one_at_a_time = self.lock_group_rounds();
+        if !self.sits_out(bot_id) {
+            return;
+        }
+        let waiting: Vec<Message> = {
+            let state = self.state();
+            let queue = state.get(bot_id).map(|s| s.queue.iter().cloned().collect());
+            queue.unwrap_or_default()
+        };
+        for turn in waiting {
+            let root = turn.card.as_ref().filter(|_| turn.role == "group");
+            let root = root.and_then(|card| card["groupMessageId"].as_i64());
+            let discussion = root.is_some_and(|root| self.is_routines(root));
+            let look = || {
+                let routine = self.db.routine_of_message(turn.id);
+                let routine = routine.and_then(|id| self.db.routine(&id));
+                crate::routine::check::is_look(&turn)
+                    && routine.is_some_and(|r| r.group_id.is_some())
+            };
+            if !discussion && !look() {
+                continue;
+            }
+            let waited = self.state().get_mut(bot_id).is_some_and(|state| {
+                let before = state.queue.len();
+                state.queue.retain(|m| m.id != turn.id);
+                state.queue.len() < before
+            });
+            if !waited {
+                continue; // resumed or stopped in this moment
+            }
+            if !discussion {
+                self.db
+                    .note_run(turn.id, self.owner_paused())
+                    .report("note why a run was skipped");
+                self.db
+                    .finish_routine_turn(turn.id, "skipped")
+                    .report("end the look of a paused Orbi");
+                self.send(json!({ "type": "routinesChanged", "botId": bot_id }));
+                continue;
+            }
+            // A run that was cut and waits again has more on its card than the queue knows.
+            let saved = self.db.message(turn.id).and_then(|m| m.card);
+            let mut card = saved.or(turn.card.clone()).unwrap_or_default();
+            card["left"] = json!(true);
+            self.db
+                .set_card(turn.id, &card)
+                .report("note that a paused member left a routine");
+            self.db
+                .set_status(turn.id, "done")
+                .report("mark a message done");
+            self.next_round(&turn, &RunEnd::default(), false);
+            self.push_group_of(&turn);
+        }
     }
 
     fn schedule_followups(self: &Arc<Self>, turn: &Message, end: &RunEnd, ended: bool) {
@@ -356,6 +482,8 @@ impl App {
             let own = turns.iter().filter(|t| t.bot_id == bot);
             own.filter_map(upto).max().unwrap_or(root)
         };
+        // A paused member is asked by the user only, never by a routine's discussion.
+        let takes_part = |bot: &str| asked.routine.is_none() || !self.sits_out(bot);
         let follow = |bot: &str, why: &str, back: bool| {
             // The turn's text is what the user asked this Orbi. One that only another Orbi
             // named has no request of the user, so no words of theirs can waive its cards.
@@ -406,9 +534,11 @@ impl App {
             }
             let lead = holder
                 .or_else(|| turns.iter().find(|t| is(t, "lead", json!(true))))
-                .or(turns.first());
-            let had_its_turn =
-                |t: &Message| is(t, "why", json!("must")) || lists(t, "collect", root);
+                .filter(|t| takes_part(&t.bot_id))
+                .or_else(|| turns.iter().find(|t| takes_part(&t.bot_id)));
+            let had_its_turn = |t: &Message| {
+                (is(t, "why", json!("must")) || lists(t, "collect", root)) && !flag(t, "left")
+            };
             let Some(lead) = lead else {
                 return;
             };
@@ -503,6 +633,9 @@ impl App {
             })
         };
         for bot in g.members.iter().filter_map(|id| self.db.bot(id)) {
+            if !takes_part(&bot.id) {
+                continue;
+            }
             let after = seen(&bot.id);
             let spoke =
                 |m: &&crate::db::GroupMessage| m.id > root && m.sender.as_deref() == Some(&bot.id);
@@ -594,6 +727,7 @@ impl App {
             follow(&bot, "others", false);
         } else if let Some(closer) = self
             .closer(root, &turns)
+            .filter(|closer| takes_part(closer))
             .filter(|_| turns.iter().any(|t| is(t, "why", json!("asked"))))
             .filter(|_| !turns.iter().any(|t| is(t, "why", json!("close"))))
             .filter(|closer| !self.summed_up(&g.id, &asked, &messages, &turns, closer))

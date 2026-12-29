@@ -37,6 +37,7 @@ Codes the web app and the Mac app map to German sentences:
 | `deletion_in_progress` | 409 | The Orbi is being deleted |
 | `name_taken` | 409 | `POST`/`PATCH /api/bots` (also `botctl orbi`): another Orbi already has this name, compared without case and outer spaces. A change that keeps the name passes |
 | `retry_not_possible` | 409 | `POST /api/bots/:id/retry`: not the newest failed work, retried already, or the Orbi is working or has work waiting |
+| `group_paused` | 409 | “Jetzt ausführen” or a webhook of a group routine while the user has every member paused (or the Orbi whose check script looks first). The run is recorded as `skipped` |
 | `routine_running` | 409 | `POST /api/routines/:id/run` while a run of that routine is queued or running |
 | `delegation_limit` | 409 | `botctl ask` would pass a task on more than 4 Orbis deep, or two Orbis already asked each other 6 times in one task ([ADR 14](adr/0014-durable-delegations.md)) |
 | `mission_not_here` | 403 | `botctl plan`, `step` or `finish` in an `[agent]` turn: a delegation has no mission of its own |
@@ -414,7 +415,8 @@ or follows itself, and a missing `brief` are refused (`400 routine_next_invalid`
 set it. A run then starts a group discussion as background work ([ADR 21](adr/0021-group-routines.md)),
 and its `messageId` is the GroupMessage. The run stays open through follow-up turns.
 When the group is busy, a recurring clock run records `busy` and a one-time run stays due
-for the next tick. Deleting the group or removing the Orbi from it sets `groupId` back to `null`.
+for the next tick. Members the user paused take no part and make up for nothing later; one paused in the middle leaves
+the run. While all are paused, the run is recorded as `skipped` with a `note`. Deleting the group or removing the Orbi from it sets `groupId` back to `null`.
 
 A check-in wakes only the current primary Orbi, and only when the server found an occasion ([ADR 40](adr/0040-nudges-instead-of-check-ins.md)): an open question, stalled work, a failed routine, an order that is late, an appointment tomorrow, or calendar, mail, task and message apps that are connected (looked at twice a day at most). During it, and in the jobs and reminders that come from it, every `/api/orbi` route answers `403` (`nudge_only_reads`) except `GET`, `say`, `question`, `show`, `attachments`, `check-images`, `task/note`, `brain/search`, `brain/read`, `ask`, `plugins/run` for a tool that only reads, `routines` for a one-time reminder between 08:00 and 21:00, and `check-tool`, which allows only looking. The wake is invisible: its `checkin` message is never in `GET …/messages`, search or live events, and while a check-in run is the only turn the Orbi has `working:false` (no status). Only what the Orbi says or asks is shown; a user turn queued behind it shows the normal working state. Routine output that sends or
 publishes something still needs an approval.
@@ -755,7 +757,7 @@ same holds for a user's message in a group. While an Orbi is paused or held by a
   "Erlauben", see [Purchase grants](#purchase-grants).
 - **RoutineRun** `{id,routineId,messageId,trigger,status,at,note}`. Triggers include
   `schedule`, `once`, `catch-up`, `webhook`, `mail` and `manual`. `status` is `queued`, `done`, `quiet` (nothing new, no
-  message), `error`, `stopped`, `skipped` (missed and not made up for) or `busy`. `note` is one line for the user or `null`.
+  message), `error`, `stopped`, `skipped` (missed and not made up for, or every Orbi of its group was paused) or `busy`. `note` is one line for the user or `null`.
 - **Group**: `{id,name,members,harness,model,effort,createdAt,lastMessageAt,unread}`; `harness`, `model` and `effort` are what every member runs with in this group; `lastMessageAt` is `null` without messages; `unread` counts the messages from Orbis since the user last called `POST /api/groups/:id/read` (the user's own messages never count). A `group` event is sent when it changes.
   Also `instruction` (the group's standing instruction in every `[group]` prompt, or `null`; vault values masked; it never waives an approval), `lead` (the member that coordinates the running discussion, or `null`) and `waiting` (ids of members whose turn for this group is queued and has not started). A `group` event also follows when a group turn is queued or ends.
 - **GroupMessage** `{id,groupId,sender,routine,text,replyTo,reactions,attachments,kind,msgKind,requestId,delegationId,steps,at}`.
@@ -1278,7 +1280,9 @@ User routes (app and `botctl app`):
   card shows `paying`, and the handoff card (`options:["Erledigt","Gerade nicht"]`, `screen:false`, `orderId`) comes at
   once. Answer `{status:"paying"}`. The Orbi is not paused. "Erledigt" wakes it to report `paid` with the total of the
   order; "Gerade nicht" ends the order as `cancelled`. A restart leaves the order `paying`; after 30 minutes without an
-  answer it is `unknown`, or `paid` when the user tapped "Erledigt" and the Orbi never reported it. Without `self:true`, or with `card` or `savedCard`: `mac_pay_yourself` (409), nothing changes.
+  answer it is `unknown`. After "Erledigt" the pay card is `confirming`; a turn that ends without the report asks the
+  Orbi once more, the next one makes the order `unknown` (never `paid`) and other purchases are free. The same article
+  at that shop is refused until the user has written again. Without `self:true`, or with `card` or `savedCard`: `mac_pay_yourself` (409), nothing changes.
   On every other computer `self` means nothing.
 - `POST /api/orders/{id}/pay` `{totalCents, card:{number?, expiry?, cvc?, holder?}, savedCard?, save?}`: the user
   submitted the pay card; this is the one approval of the order and amount (ADR 31). Checks: the order is
