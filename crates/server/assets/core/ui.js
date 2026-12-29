@@ -1031,6 +1031,9 @@ export function confirmDialog({ title, text = '', body = '', confirm = t('Bestä
   });
 }
 
+// The second click of a double click opens no second browser window, also when the first one redrew the link under it.
+document.addEventListener('click', event => { if (event.detail > 1 && event.target.closest?.('a[target="_blank"]')) event.preventDefault(); }, true);
+
 /** One motion for every <details>: the content fades and slides in on open, out on close (the browser opens and closes it at once). */
 document.addEventListener('click', event => {
   const summary = event.target.closest?.('details > summary');
