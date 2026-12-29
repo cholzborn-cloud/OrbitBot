@@ -27,6 +27,8 @@ function bothWays(text) {
   const price = /^(.+?)[\s,·(]*(?:(?:für|for)\s+)?(?:hin-?\s*(?:\+|&|und|\/|-|–)\s*(?:zurück|rück(?:flug)?)|round[\s-]?trip|return)\)?$/i.exec(String(text ?? '').trim())?.[1];
   return price && fare(price) && !fare(price).extra ? price : null;
 }
+/** A plain fare is written like the total under it ("318 EUR" and "€262" in one card read as two prices); other words stay. */
+const written = text => { const price = fare(text); return price ? `${price.extra ? '+' : ''}${money(price)}` : text; };
 const quoteOf = text => { const both = bothWays(text), price = fare(both ?? text); return price && { ...price, both: !!both }; };
 export const priceUnknown = () => t('Preis unbekannt', 'Price unknown');
 
@@ -180,7 +182,7 @@ function flights(card, view) {
   // A short list keeps the picked flight and the ones with a badge in sight.
   const all = view.rows?.[step] || rows.length <= SHOWN + 1;
   const seen = all ? rows : rows.filter((r, at) => at < SHOWN || r.i === pick || badges.has(r.i));
-  const priceOf = f => { const quote = base && quoteOf(f.price); return quote?.both ? `+${money({ ...quote, cents: quote.cents - base.cents })}` : bothWays(f.price) ?? (f.price || priceUnknown()); };
+  const priceOf = f => { const quote = base && quoteOf(f.price); return quote?.both ? `+${money({ ...quote, cents: quote.cents - base.cents })}` : written(bothWays(f.price) ?? (f.price || priceUnknown())); };
   const ways = [t('Hinflug', 'Outbound'), t('Rückflug', 'Return')], forTrip = !base && leg.rows.some(f => bothWays(f.price));
   const about = [esc(leg.date), esc(card.pax), esc(card.cls), forTrip ? t('Preise hin und zurück', 'Round-trip prices') : ''].filter(Boolean).join(' · ');
   const sum = `<div aria-live="polite"><span class="blk-label">${two ? t('Hin und zurück', 'Round trip') : t('Gesamt', 'Total')}</span><b class="blk-money${total ? '' : ' is-unknown'}" data-roll="total">${esc(total || totalUnknown())}</b></div>`;
