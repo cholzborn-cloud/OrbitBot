@@ -470,11 +470,18 @@ fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// Large enough and no strip: a photo, not a button or a banner.
+/// The least a photo needs as a PNG, in bytes per pixel. Of the 88 pictures of places in the real tests of 2026-12-29
+/// ten were drawn PNGs (icons, menus, logos) with 0.02 to 0.35; a photo has 0.8 and more.
+const PNG_PHOTO: f64 = 0.5;
+
+/// Large enough, no strip and not drawn: a photo, not a button, a banner, an icon or a scanned menu (these were all
+/// narrower than a phone's 9:16).
 fn is_photo(bytes: &[u8]) -> bool {
     picture_size(bytes).is_some_and(|(w, h)| {
         let (w, h) = (f64::from(w), f64::from(h));
-        w.min(h) >= 280.0 && w.max(h) >= 400.0 && (0.45..=2.6).contains(&(w / h))
+        let drawn =
+            picture_type(bytes) == Some("image/png") && (bytes.len() as f64) < PNG_PHOTO * w * h;
+        w.min(h) >= 280.0 && w.max(h) >= 400.0 && (0.55..=2.6).contains(&(w / h)) && !drawn
     })
 }
 
@@ -1177,6 +1184,7 @@ mod tests {
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
         png.extend([0, 0, 4, 0, 0, 0, 3, 0]);
         assert_eq!(picture_size(&png), Some((1024, 768)));
+        png.resize(500_000, 0);
         assert!(is_photo(&png));
         let jpeg = [
             &[
@@ -1366,6 +1374,24 @@ mod tests {
         );
         assert_eq!(extension("image/webp"), "webp");
         assert_eq!(extension("image/avif"), "avif");
+    }
+
+    #[test]
+    fn an_icon_or_a_scanned_menu_is_no_photo_of_a_place() {
+        let png = |w: u32, h: u32, bytes: usize| {
+            let mut out = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            out.extend(w.to_be_bytes());
+            out.extend(h.to_be_bytes());
+            out.resize(bytes, 0);
+            is_photo(&out)
+        };
+        // Real test, 2026-12-29: the sign of a coffee machine, a menu, and a photo.
+        assert!(!png(512, 512, 8_840));
+        assert!(!png(967, 2048, 689_094));
+        assert!(png(1344, 768, 852_277));
+        // Too narrow even with enough in it.
+        assert!(!png(500, 1000, 900_000));
+        assert!(png(576, 1000, 900_000));
     }
 
     #[test]

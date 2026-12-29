@@ -59,6 +59,7 @@
 - A message sent just before the page was reloaded no longer stands in the chat twice, once as not confirmed
 - A map or picture that cannot be loaded no longer has its card built anew with every message
 - Places: asked about Saturday, a card says whether the place is open on Saturday, no longer whether it is open right now
+- Places show photos, no icons or scanned menus from their website
 - A closing time the Orbi has just read beats older hours of the map
 - An Orbi can correct the "from" price of a comparison site when it belongs to another model
 - The hotel list says when the price is for a bed in a shared room
