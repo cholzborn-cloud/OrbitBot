@@ -10292,6 +10292,32 @@ mod tests {
         assert_eq!(reviewer.calls(), 0);
     }
 
+    /// A check-in is told to end with its offer ("Soll ich …?"): that text goes out at the first
+    /// try. In a turn of the user a question is still sent back once, to become a card.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_offer_of_a_check_in_is_not_refused_as_a_question() {
+        let app = crate::runner::test_app();
+        let orbi = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let offer = "Zwei Termine überschneiden sich morgen. Soll ich einen verschieben?";
+        for (role, goes) in [("user", false), ("checkin", true)] {
+            let turn = app
+                .db
+                .add_message(&orbi.id, role, "x", None, false, None)
+                .unwrap()
+                .id;
+            app.test_set_run(&orbi.id, role, turn);
+            let said = super::say(
+                State(app.clone()),
+                Extension(Caller(orbi.id.clone())),
+                axum::Json(json!({"text": offer, "final": true})),
+            )
+            .await;
+            assert_eq!(said.is_ok(), goes, "{role}");
+            let last = app.db.last_message(&orbi.id, "bot").map(|m| m.text);
+            assert_eq!(last.as_deref() == Some(offer), goes, "{role}: {last:?}");
+        }
+    }
+
     /// ADR 24/40/16: other chats open to an Orbi's own turn only; a check-in is refused, a turn
     /// another Orbi started asks the user first, and no vault value comes out.
     #[tokio::test(flavor = "multi_thread")]

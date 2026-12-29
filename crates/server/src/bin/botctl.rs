@@ -46,7 +46,7 @@ const HELP: &str = r#"botctl: tools for Orbis.
                                                     at the same time, all asks but the last
   botctl ask --status <N>                           State and answer of delegation N
   botctl delegations                                Your delegations, both directions
-  botctl say "<text>"                               Send one interim chat bubble (at most two per
+  botctl say "<text>"                               Send one interim chat bubble (at most four per
                                                     request; the server holds the rest)
   botctl say --final "<text>"                       Send the result. A second --final replaces the first
                                                     quietly
@@ -127,20 +127,26 @@ const HELP: &str = r#"botctl: tools for Orbis.
                                                     shop, pictures, rating, offers and data of up to 8 product pages.
                                                     Needed before a products card; `show` then fills it by url
   botctl cart add --url U --name N --price CENT [--qty N] [--variant V] | cart list | cart show
-  botctl cart remove ID | cart qty ID N             Take an item out or change how many (ID from cart list)
                                                     Put an item in the cart (shown to the user), read it, or show its card again
-  botctl order create --json FILE                   Ask to buy: the user gets a money card; pay on the screen
-  botctl order status ID paid|declined|failed|price_changed|shipped|delivered|problem [--number N] [--tracking CARRIER:NR] [--total CENT]
-                                                    Report what you saw; only after the user tapped Fertig
+  botctl cart remove ID | cart qty ID N             Take an item out or change how many (ID from cart list)
+  botctl order create --json FILE [--text "<sentence>"]
+                                                    Ask to buy: the user gets the pay card, the sentence stands above it
+  botctl order list | order show ID                 Your orders
+  botctl order status ID paid|declined|failed|waiting_3ds|price_changed|shipped|out_for_delivery|delivered|problem
+                      [--number N] [--tracking CARRIER:NR] [--total CENT] [--note T]
+                                                    Report what you saw; "paid" only after the user tapped "Erledigt"
   botctl parcel add CARRIER NUMBER [--order ID]     Track a parcel
   botctl watch add --url U (--below CENT | --available) [--name N]
                                                     Watch a price (CENT in the shop's currency) or stock; you are woken only on a hit
+  botctl watch list                                 What you watch
+  botctl grant request --routine ID --per-order CENT --per-month CENT --origin URL [--days N] [--what TEXT]
+                                                    Ask once whether a routine may buy within these limits
   botctl history [--search TEXT] [--before ID] [--limit N] [--chat direct|GROUP] [--orbi NAME]
+                                                    Search and page through this chat
   botctl find "<words>" [--limit N]                 Search what ALL Orbis did: orders (with product pictures), result
                                                     cards, files, chats, work log. Use it when the user asks about
                                                     something that is not in your chat
   botctl find show PICTURE-ID ["<sentence>"]        Show a picture or file from a find result in your chat
-                                                    Search and page through this chat
   botctl log [--limit N]                            Read your dated work log
   botctl task note [--goal G] [--done D] [--next N] [--clear]
                                                     Read or update the persistent task note
@@ -2599,6 +2605,27 @@ mod tests {
             assert!(error.contains("approve --all"), "{error}");
         }
         assert!(HELP.contains("botctl approve --all"));
+    }
+
+    /// What the modules tell an Orbi to run stands in the help, with its description below it.
+    #[test]
+    fn the_help_knows_the_shop_commands_and_describes_the_right_ones() {
+        for command in [
+            "botctl order create --json FILE [--text",
+            "botctl order list | order show ID",
+            "|shipped|out_for_delivery|delivered|",
+            "botctl watch list",
+            "botctl grant request --routine",
+        ] {
+            assert!(HELP.contains(command), "{command}");
+        }
+        let after = |command: &str| {
+            let mut lines = HELP.lines().skip_while(|line| !line.contains(command));
+            lines.nth(1).unwrap().trim()
+        };
+        assert!(after("botctl history ").starts_with("Search and page"));
+        assert!(after("botctl cart add ").starts_with("Put an item in the cart"));
+        assert!(!HELP.contains("Fertig"));
     }
 
     #[test]

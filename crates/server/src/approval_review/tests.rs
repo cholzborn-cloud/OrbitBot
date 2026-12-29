@@ -503,9 +503,14 @@ fn every_run_says_its_mode() {
     let user = crate::prompt::User::new("Anna");
     let ask = crate::prompt::approval_mode(&user, ApprovalMode::Ask);
     assert!(ask.contains("Freigabe-Modus: Nachfragen") && !ask.contains("Frag nicht"));
+    // The Orbi hears the very reasons the server asks for (`mode_ask_lets_no_reason_pass_on_its_own`).
+    for reason in RiskReason::ALL {
+        assert!(ask.contains(reason.label_de()), "{reason:?}: {ask}");
+    }
     for mode in [ApprovalMode::Auto, ApprovalMode::All] {
         let text = crate::prompt::approval_mode(&user, mode);
         assert!(text.contains("Frag nicht selbst nach") && text.contains("Geld fragt immer"));
+        assert!(!text.contains("botctl approve"), "{text}");
     }
 }
 

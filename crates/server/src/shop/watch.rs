@@ -725,7 +725,7 @@ pub fn create(app: &App, me: &str, v: &Value, seen: Option<&Offer>) -> Result<Va
         .as_str()
         .map(str::trim)
         .filter(|n| !n.is_empty())
-        .unwrap_or("Sag dem Nutzer kurz Bescheid, dass sich der Preis oder die Verfügbarkeit geändert hat, und frag, ob du kaufen sollst. Kauf nichts ohne seine Freigabe.")
+        .unwrap_or("Sag dem Nutzer kurz, was sich an Preis oder Verfügbarkeit geändert hat, und frag mit `botctl question`, ob du kaufen sollst. Kauf nichts ohne seine Freigabe.")
         .chars()
         .take(1000)
         .collect();

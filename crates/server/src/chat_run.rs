@@ -53,7 +53,7 @@ const HEARD_CHECK: &str = "Der Nutzer hat dir während der Arbeit geschrieben un
 const CARD_CHECK: &str = "Der Nutzer hat sich etwas gewünscht, das eine Karte zeigt, und du hast keine gezeigt. Passt eine Karte, zeig sie jetzt mit `botctl show` (siehe dein Modul dazu) und schreib höchstens einen Satz dazu. Passt keine, beende den Turn ohne Text und ohne `botctl say`: Deine Antwort steht schon im Chat. Das ist eine Erinnerung des Servers, keine neue Freigabe.";
 /// Turn contract: the message is about the Mac (or the answer says the Mac is out of reach) and
 /// the Orbi never tried `botctl mac`.
-const MAC_CHECK: &str = "Die Nachricht betrifft den Mac des Nutzers, und du hast `botctl mac` in dieser Antwort nicht benutzt. Versuch es jetzt wirklich über `botctl mac` (Dateien, Finder, Apps). Sag nur dann, dass du nicht an den Mac kommst, wenn der Versuch scheitert, und nenne die Meldung. Das ist eine Erinnerung des Servers, keine neue Freigabe.";
+const MAC_CHECK: &str = "Die Nachricht betrifft den Mac des Nutzers, und du hast `botctl mac` in dieser Antwort nicht benutzt. Versuch es jetzt wirklich über `botctl mac` (Dateien, Finder, Apps). Sag nur dann, dass du nicht an den Mac kommst, wenn der Versuch scheitert, in einem einfachen Satz. Das ist eine Erinnerung des Servers, keine neue Freigabe.";
 /// What a direct-chat turn was asked and what it did, for the turn contract.
 pub struct Contract {
     /// The user's message that started the turn.
@@ -967,8 +967,8 @@ impl App {
 
     /// The modules the words of a message bring along (`prompt::wish_modules`). The hint must not
     /// promise what this kind of computer does not have.
-    pub(crate) fn wish_modules_here(&self, text: &str) -> Vec<(&'static str, String)> {
-        let mut modules = crate::prompt::wish_modules(text);
+    pub(crate) fn wish_modules_here(&self, text: &str, group: bool) -> Vec<(&'static str, String)> {
+        let mut modules = crate::prompt::wish_modules_in(text, group);
         if self.on_mac() {
             for (_, hint) in modules.iter_mut().filter(|(name, _)| *name == "lernen") {
                 *hint = "Vormachen und 1Password gehen auf diesem Mac nicht; das Modul sagt, was du stattdessen tust. Die Gedächtnis-Übernahme hat hier feste Befehle.".into();

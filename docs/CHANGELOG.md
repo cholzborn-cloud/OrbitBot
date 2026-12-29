@@ -77,6 +77,9 @@
   you come back from the browser
 - A slow check of the code is waited for (up to 40 seconds). A refused code is named as such on a server too
 - The page that asks for the key of a new server speaks the language of the browser
+- With **Proactive** on, an offer such as "Shall I move one of them?" is no longer held back at the first try
+- Orbis name the buttons of a card as they are ("Erledigt", not "Fertig"), and in a group they give products as text with
+  price and link, because product cards stand only in the direct chat
 - A sign-in or an installation goes on when the server is out of reach for up to a minute, before it gave up after a few
   seconds
 - In a narrow window the reason why a Composio key was refused is in view

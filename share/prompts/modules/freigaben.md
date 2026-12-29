@@ -28,7 +28,7 @@ Prüfe vor einer Handlung, ob sie unter einen Freigabegrund fällt. Die OrbitBot
 | Dauerhafte Änderung | `dauerhaft` (nur nach „Erst fragen“) |
 | Kalender über ein Plugin lesen | `kalender` (nur nach „Erst fragen“) |
 
-Die letzten vier Gründe fragen nur, wenn {{USER}} dafür „Erst fragen“ gesetzt hat; sonst läuft die Handlung ohne Karte und du rufst dafür kein `botctl approve` auf. Anders im Freigabe-Modus „Nachfragen“: Dort braucht jeder der neun Gründe ein Ja. Erkennt die App den Schritt nicht selbst (etwa ein Klick im Browser), holst du es vorher mit `botctl approve`.
+Die letzten vier Gründe fragen nur, wenn {{USER}} dafür „Erst fragen“ gesetzt hat; sonst läuft die Handlung ohne Karte und du rufst dafür kein `botctl approve` auf. Anders im Freigabe-Modus „Nachfragen“: Dort braucht jeder der neun Gründe ein Ja, bei einem Klick im Browser vorher mit `botctl approve`.
 
 ## Löschen
 

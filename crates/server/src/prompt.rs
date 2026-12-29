@@ -672,7 +672,13 @@ pub fn approval_mode(user: &User, mode: ApprovalMode) -> String {
     let (title, text) = match mode {
         ApprovalMode::Ask => (
             "Nachfragen",
-            "Das System zeigt vor riskanten Schritten selbst eine Karte. Hier braucht jeder der neun Gründe unter „Freigaben“ ein Ja: Erkennt das System den Schritt nicht selbst (etwa ein Klick im Browser), holst du es vorher mit `botctl approve`.".to_string(),
+            // The reasons of the server itself, so the two can never name different ones.
+            format!(
+                "Hier braucht jeder dieser Gründe ein Ja, nicht nur die vier Fälle oben: {}. Die Karte zeigt meist das System; erkennt es den Schritt nicht selbst (etwa ein Klick im Browser), holst du das Ja vorher mit `botctl approve`.",
+                crate::approvals::RiskReason::ALL
+                    .map(|r| r.label_de())
+                    .join(", ")
+            ),
         ),
         ApprovalMode::Auto => ("Auto", free_hand(user)),
         ApprovalMode::All => ("Alles erlauben", free_hand(user)),
@@ -697,7 +703,7 @@ pub fn plugins_block(user: &User, names: &[String]) -> String {
         format!("Verbunden: {}.", names.join(", "))
     };
     format!(
-        "## Verbundene Plugins\n{list} Reihenfolge: erst Plugin, dann Browser, dann Mac. Fragt {} nach etwas, das eines davon kennt (Mails, Termine, Dateien, Aufgaben), nimmst du es sofort mit `botctl plugin tools <plugin>` und `botctl plugin run` und suchst nicht auf dem Mac.",
+        "## Verbundene Plugins\n{list} Reihenfolge: erst Plugin, sonst der Weg aus dem passenden Modul. Fragt {} nach etwas, das eines davon kennt (Mails, Termine, Dateien, Aufgaben), nimmst du es sofort mit `botctl plugin tools <plugin>` und `botctl plugin run` und suchst nicht auf dem Mac.",
         user.nom()
     )
 }
@@ -761,7 +767,7 @@ pub fn approval_mode_line(user: &User, mode: ApprovalMode, ask_first: &[String])
         ),
     };
     let now = "Freigabe-Modus jetzt:";
-    let ask = "Das System zeigt vor riskanten Schritten selbst eine Karte; alle neun Gründe brauchen ein Ja.";
+    let ask = "Das System zeigt vor riskanten Schritten selbst eine Karte; alle neun Gründe aus `freigaben.md` brauchen ein Ja.";
     match mode {
         ApprovalMode::Ask => {
             format!("{now} Nachfragen. {ask} Ein früher genannter Modus gilt nicht mehr.{rules}")
@@ -1872,6 +1878,11 @@ fn times(text: &str) -> bool {
     })
 }
 
+#[cfg(test)]
+pub fn wish_modules(text: &str) -> Vec<(&'static str, String)> {
+    wish_modules_in(text, false)
+}
+
 /// Step-7 modules a user message needs, with a hint to put before them (at most three wish
 /// modules, then `ergebnisse` with the card the wish gets).
 ///
@@ -1880,9 +1891,12 @@ fn times(text: &str) -> bool {
 /// they never opened `alltag.md`. Like the module of a wake label, the module now comes with
 /// the turn. Only modules the rendered library holds are sent, so an Orbi without `step7`
 /// gets nothing.
-pub fn wish_modules(text: &str) -> Vec<(&'static str, String)> {
+/// `group`: a turn in a group chat, where the server shows every card but `products`.
+pub fn wish_modules_in(text: &str, group: bool) -> Vec<(&'static str, String)> {
     let wishes = card_wishes(text);
-    let cards = wishes.cards;
+    let mut cards = wishes.cards;
+    let products = cards.contains(&"products");
+    cards.retain(|card| !group || *card != "products");
     let has = |card: &str| cards.contains(&card);
     let (folded, words) = fold_words(text);
     let starts = |prefixes: &[&str]| {
@@ -1897,7 +1911,7 @@ pub fn wish_modules(text: &str) -> Vec<(&'static str, String)> {
         || starts(&["zugverbindung", "reise"]);
     // A price word counts as shopping unless it is a number in a calculation ("menge*preis"),
     // also beside another card ("Vergleich die Preise von iPhone und Pixel" is a grid).
-    let shop = has("products")
+    let shop = products
         || wishes.price_word
         || starts(&[
             "kauf", "bestell", "gunstig", "shop", "verfolg", "tracking", "zustell", "liefer", "buy",
@@ -1971,7 +1985,9 @@ pub fn wish_modules(text: &str) -> Vec<(&'static str, String)> {
                 .into(),
         ));
     }
-    if has("products") || has("parcel") || shop {
+    if group && shop && !has("parcel") {
+        out.push(("einkaufen", "Produktkarten, Warenkorb und Kauf gibt es nur im Einzelchat: Nenn hier die besten zwei oder drei mit Preis und Link im Text.".into()));
+    } else if has("parcel") || shop {
         out.push(("einkaufen", "Produkte zeigst du als `products`-Karte mit `botctl show`; kaufen nur mit `botctl order create`, Preis beobachten mit `botctl watch add`. Fragt der Nutzer nach einem Paket, zeig ohne Nachfrage eine `parcel`-Karte mit `botctl show`, auch wenn es nicht über OrbitBot bestellt wurde: Versender, Sendungsnummer und Stand holst du aus der Versandmail oder der Seite des Versenders.".into()));
     }
     if mail {
@@ -2000,7 +2016,7 @@ pub fn wish_modules(text: &str) -> Vec<(&'static str, String)> {
     } else if list
         || out
             .iter()
-            .any(|(name, _)| matches!(*name, "alltag" | "reisen" | "einkaufen"))
+            .any(|(name, _)| matches!(*name, "alltag" | "reisen") || *name == "einkaufen" && !group)
     {
         out.push(("ergebnisse", "So sehen die Karten aus. Passt ein Wunsch zu einer Karte, zeig sie ohne Nachfrage; alle Treffer kommen in eine Karte.".into()));
     }
@@ -2065,7 +2081,7 @@ pub fn order_again(order: &str) -> String {
         format!(" Er lautet:\n\n{order}\n\n")
     };
     format!(
-        "\n\nHier endet die Anleitung. Jetzt kommt der Auftrag dieser Routine, er steht auch oben.{words} Geh ihn Teil für Teil durch und versuch jeden wirklich, bevor du das Ergebnis schickst. Das Ergebnis nennt jeden Teil: was herauskam, oder dass er fehlt. Eine einzelne Karte ist noch nicht das Ergebnis."
+        "\n\nHier endet die Anleitung. Jetzt kommt der Auftrag dieser Routine, er steht auch oben.{words} Geh ihn Teil für Teil durch und versuch jeden wirklich, bevor du das Ergebnis schickst. Ob du etwas schickst, sagt die Regel oben. Wenn ja, nennt das Ergebnis jeden Teil: was herauskam, oder dass er fehlt; eine einzelne Karte reicht nicht."
     )
 }
 
@@ -2914,6 +2930,54 @@ mod tests {
         }
         assert!(order_again("Wetter und Termine").contains("\n\nWetter und Termine\n\n"));
         assert!(!order_again(&"x".repeat(1501)).contains("xxx"));
+        // The last words of the turn leave it to the routine's own line whether it reports.
+        assert!(
+            order_again("Regnet es morgen?").contains("Ob du etwas schickst, sagt die Regel oben.")
+        );
+    }
+
+    /// The server shows no product card in a group, so no hint may ask for one there.
+    #[test]
+    fn a_group_is_never_told_to_show_a_product_card() {
+        for text in [
+            "such mir Laufschuhe",
+            "Wetter in Köln und kauf mir Laufschuhe",
+        ] {
+            let hints = wish_modules_in(text, true);
+            assert!(
+                hints.iter().any(|(name, _)| *name == "einkaufen"),
+                "{hints:?}"
+            );
+            assert!(
+                !hints.iter().any(|(_, h)| h.contains("`products`")),
+                "{hints:?}"
+            );
+        }
+        let shoes = wish_modules_in("such mir Laufschuhe", true);
+        assert_eq!(shoes.len(), 1, "{shoes:?}");
+        assert!(shoes[0].1.contains("nur im Einzelchat"));
+        let weather = wish_modules_in("Wetter in Köln und kauf mir Laufschuhe", true);
+        assert!(weather.last().unwrap().1.contains("Karte `weather` "));
+        // Every other card is shown there.
+        let parcel = "sendungsverfolgung dhl";
+        assert_eq!(wish_modules_in(parcel, true), wish_modules(parcel));
+    }
+
+    /// The card says "Erledigt" and "Gerade nicht" (`pay_a.rs`), a price comparison is no `grid`.
+    #[test]
+    fn the_modules_name_the_real_buttons_and_cards() {
+        for module in [
+            include_str!("../../../share/prompts/modules/einkaufen.md"),
+            include_str!("../../../share/prompts/modules/computer.md"),
+        ] {
+            assert!(!module.contains("„Fertig“") && module.contains("„Erledigt“"));
+        }
+        let results = include_str!("../../../share/prompts/modules/ergebnisse.md");
+        let grid = results
+            .lines()
+            .find(|l| l.contains(r#"{"type":"grid""#))
+            .unwrap();
+        assert!(!grid.contains("Shop") && !grid.contains('€'), "{grid}");
     }
 
     #[test]
