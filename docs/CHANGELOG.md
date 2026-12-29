@@ -58,6 +58,9 @@
   at rest. All movements stay as they are
 - A message sent just before the page was reloaded no longer stands in the chat twice, once as not confirmed
 - A map or picture that cannot be loaded no longer has its card built anew with every message
+- Places: asked about Saturday, a card says whether the place is open on Saturday, no longer whether it is open right now
+- Shopping: "The cart is empty" no longer stays above a cart that has something in it again, and a product tile no longer
+  repeats words of its name below it or says the number of colors twice
 - Shopping: a card shows the price of its page and a range as "from"; what is sold out cannot be bought; a wished color or
   size is chosen; one order never mixes shops; a new price replaces the open pay card; a paid order blocks no other
 - A paused Orbi no longer blocks the routines of its group: they run without it and it makes up for nothing. When all are
