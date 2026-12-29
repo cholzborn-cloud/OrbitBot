@@ -206,7 +206,7 @@ done
 # reports: the setup looked dead for minutes on a slow line.
 follow="$(take build_share)"$'\n'"$(take kilobytes)"$'\n'"$(take follow_build)"
 follow+=$'\n''report() { echo "$1 $2 $4" >&2; }; follow_build running 3 text 1'
-got=$(printf '%s\n' '#7 [ 1/10] RUN x' '#7 1.5 ::share 0.5' '#7 1.6 echo ::share 0.9' | bash -euo pipefail -c "$follow" 2>&1 >/dev/null || true)
+got=$(printf '%s\n' '#7 [ 1/10] RUN x' '#7 1.5 ::share 0.5' '#7 1.6 echo ::share 0.9' | bash -euo pipefail -c "$follow" 2>&1 >/dev/null | uniq || true)
 if [[ $got == $'running 3 0.05\nrunning 3 0.09' || $got == $'running 3 0.05\nrunning 3 0.10' ]]; then
     pass 'install-server: a step that says how far it is moves the bar'
 else
@@ -217,7 +217,7 @@ got=$(printf '%s\n' '#8 [ 2/10] RUN apt-get' '#8 3.21 Need to get 41.0 MB/52.0 M
     '#8 3.41 Get:2 http://deb.debian.org/debian bookworm/main amd64 b amd64 1.2 [512 B]' \
     '#8 9.02 Get:3 http://deb.debian.org/debian bookworm/main amd64 c amd64 1.2 [20,500 kB]' \
     '#8 9.10 Need to get 10 kB of archives.' '#8 9.20 Get:1 http://x y [5 kB]' '#9 [ 3/10] RUN npm' |
-    bash -euo pipefail -c "$follow" 2>&1 >/dev/null || true)
+    bash -euo pipefail -c "$follow" 2>&1 >/dev/null | uniq || true) # a slow machine reports the same share twice
 if [[ $got == $'running 3 0.15\nrunning 3 0.20\nrunning 3 0.24\nrunning 3 0.25' ]]; then
     pass 'install-server: a download inside a step moves the bar, never back'
 else

@@ -732,8 +732,8 @@ fn damaged() -> String {
 
 fn no_space() -> String {
     lang::t(
-        "Auf deinem Mac ist zu wenig Speicher frei für das Update. Schaffe Platz, OrbitBot versucht es später noch einmal.",
-        "Your Mac does not have enough free storage for the update. Free up some space, OrbitBot tries again later.",
+        "Auf deinem Mac ist kein Platz mehr für das Update. Lösche große Dateien, OrbitBot versucht es später noch einmal.",
+        "There is no room left on your Mac for the update. Delete large files, OrbitBot tries again later.",
     )
     .into()
 }

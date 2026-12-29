@@ -537,12 +537,14 @@ mod tests {
         let brief = routine(&app, &bot, "Lage", "Fass die Lage zusammen", None);
         let old = routine(&app, &bot, "Uralt", "Fass alles zusammen", None);
         // Every year on one day: its next run is far away.
+        let month = chrono::Datelike::month(&chrono::Utc::now());
+        let half_a_year_on = format!("0 0 1 {} *", (month + 5) % 12 + 1);
         let yearly = routine(
             &app,
             &bot,
             "Jahr",
             "Fass das Jahr zusammen",
-            Some("0 0 1 1 *"),
+            Some(&half_a_year_on),
         );
         let minutely = routine(
             &app,
