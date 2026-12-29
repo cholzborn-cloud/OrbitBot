@@ -415,7 +415,7 @@ export const loadingRing = (size = 16) => `<span class="loading-ring loading-rin
 /** THE line of a list or page that still loads: the ring and a sentence. */
 export const loadingLine = (text = t('Wird geladen …', 'Loading …')) => `<p class="st-load" role="status">${loadingRing()}${esc(text)}</p>`;
 /** The same inside a row, a button or a status line: a small ring and the words. */
-export const loadingText = (text = t('Wird geladen …', 'Loading …')) => `<span class="loading-text">${loadingRing(12)}${esc(text)}</span>`;
+export const loadingText = (text = t('Wird geladen …', 'Loading …')) => `<span class="loading-text">${loadingRing(14)}${esc(text)}</span>`;
 /** THE band of a list or page that did not load. `retry` and `dismiss` are the data-action names of its buttons. */
 export const errorBand = (text, retry = '', dismiss = '') => `<div class="st-error" role="alert">${svg('alert', 16)}<span>${esc(text)}</span>${retry ? `<button type="button" class="btn small" data-action="${retry}">${t('Erneut versuchen', 'Try again')}</button>` : ''}${dismiss ? closeButton({ label: t('Hinweis schließen', 'Close notice'), attrs: `data-action="${dismiss}"`, small: true }) : ''}</div>`;
 

@@ -1,0 +1,64 @@
+import { expect, test } from '@playwright/test';
+
+// A server that takes seconds: what was pressed or sent shows at once that it is on its way, and keeps moving until the answer.
+let bot;
+test.beforeEach(async ({ request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  bot = await (await request.post('/api/bots', { data: { name: 'Wartina', harness: 'claude' } })).json();
+});
+test.afterEach(async ({ request }) => { await request.delete(`/api/bots/${bot.id}`); });
+
+/** How many never-ending animations run in what matches `selector` (its ::before/::after too). */
+const turning = (page, selector) => page.evaluate(selector => [...document.querySelectorAll(selector)].flatMap(el => el.getAnimations({ subtree: true }))
+  .filter(animation => animation.playState === 'running' && animation.effect.getComputedTiming().iterations === Infinity).length, selector);
+
+/** Holds the answers of `method url` back until release() is called. */
+async function hold(page, method, url, answer) {
+  let release; const free = new Promise(resolve => { release = resolve; });
+  await page.route(url, async route => {
+    if (route.request().method() !== method) return route.fallback();
+    await free;
+    return route.fulfill(answer(route.request()));
+  });
+  return release;
+}
+
+test('a sent message stands in the chat while the server is slow, once, and stays there', async ({ page }) => {
+  await page.addInitScript(() => { window.EventSource = class { constructor() { window.__stream = this; } close() {} }; });
+  const row = text => ({ id: 970001, botId: bot.id, role: 'user', text, error: false, attachments: [], reactions: [], createdAt: Date.now() });
+  const release = await hold(page, 'POST', new RegExp(`/api/bots/${bot.id}/messages$`), request => ({ status: 202, json: row(request.postDataJSON().text) }));
+  await page.goto(`/#bot=${bot.id}`);
+  await page.locator('#chatInput').fill('Kommt das an?');
+  await page.keyboard.press('Enter');
+  const bubble = page.locator('#chatColumn .chat-bubble.user', { hasText: 'Kommt das an?' });
+  await expect(bubble).toHaveCount(1, { timeout: 1000 });
+  expect(await turning(page, '#chatColumn [data-sending]')).toBe(1);
+  // The live event can come before the answer to the request: still one bubble.
+  await page.evaluate(message => window.__stream.onmessage({ data: JSON.stringify({ type: 'message', message }) }), row('Kommt das an?'));
+  await expect(page.locator('#chatColumn [data-message-id="970001"]')).toBeVisible();
+  await expect(bubble).toHaveCount(1);
+  await expect(page.locator('#chatColumn .chat-entry-in')).toHaveCount(0);
+  release();
+  await expect(page.locator('#chatColumn [data-sending]')).toHaveCount(0);
+  await expect(bubble).toHaveCount(1);
+});
+
+test('the shared instructions say that they load, and saving them turns in the button', async ({ page }) => {
+  const release = await hold(page, 'GET', '**/api/instructions', () => ({ json: { text: 'Kurz bitte.' } }));
+  const saved = await hold(page, 'PUT', '**/api/instructions', request => ({ json: request.postDataJSON() }));
+  await page.goto('/');
+  await page.waitForFunction(() => document.documentElement.classList.contains('ob-clear'));
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'profile' }, cancelable: true })));
+  await expect(page.locator('#settingsInstructionCount')).toHaveText('Wird geladen …');
+  expect(await turning(page, '#settingsInstructionCount')).toBe(1);
+  release();
+  await expect(page.locator('[data-instructions]')).toHaveValue('Kurz bitte.');
+  await page.locator('[data-instructions]').fill('Lang bitte.');
+  const save = page.locator('[data-action="save-instructions"]');
+  await save.click();
+  await expect(save).toHaveAttribute('aria-busy', 'true');
+  expect(await turning(page, '[data-action="save-instructions"]')).toBe(1);
+  saved();
+  await expect(save).toBeDisabled();
+  await expect(save).not.toHaveAttribute('aria-busy', 'true');
+});

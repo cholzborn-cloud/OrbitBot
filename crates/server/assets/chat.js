@@ -1729,6 +1729,17 @@ function sayBubbleHtml(text, botId, group, toIds = [], key = '') {
 }
 /** Who writes in a group: the Orbi and its name, once above the first bubble of an answer. */
 const senderHtml = bot => `<div class="chat-sender">${orbOf(bot, 20)}<span>${esc(bot.name)}</span></div>`;
+/** How long a message may be on its way before its bubble stands in the chat by itself: the usual answer of the server is faster. */
+const SEND_SHOWN_MS = 120;
+/** What this window sent and shows already is on its way; `message` is the server's row of it. */
+const isShownSend = (item, message) => item.shown && message.id > item.after && (message.clientId ? message.clientId === item.body.clientId : message.text?.trim() === item.body.text.trim());
+/** Messages whose answer takes a moment: the text must not be gone from the field and nowhere to be seen. */
+function sendingHtml(cur) {
+  const last = [...(messages.get(cur.key)?.values() || [])].slice(-20);
+  return (outbox.get(cur.key) || []).filter(item => item.sending && item.shown && !last.some(message => isUser(message, cur.type) && isShownSend(item, message))).map(({ body, files, reply }) => `<div class="chat-run from-user"><article class="chat-entry" data-sending="${esc(body.clientId)}">
+      <span class="chat-sending" role="status">${loadingRing(14)}<span class="sr-only">${t('Wird gesendet …', 'Sending …')}</span></span>
+      <div class="chat-bubble user">${quoteHtml(body, cur.type, reply)}${files.length ? `<p>${files.map(file => esc(file.name)).join(', ')}</p>` : ''}${mentionHtml(markdown(body.text))}</div></article></div>`).join('');
+}
 function failedHtml(cur) {
   return (outbox.get(cur.key) || []).filter(item => !item.sending && !item.editing).map(({ body, files, reply, error }) => {
     const id = esc(body.clientId), disabled = emptyGroup(cur) ? ' disabled' : '';
@@ -2218,7 +2229,7 @@ function render(options = {}) {
   shownKey = cur.key;
   column.dataset.chatKey = cur.key; // the chat of the cards in it (blocks.js chatOf)
   if (stick && !options.atTop && !options.preserveOlder) trimChat(cur.key, column);
-  const list = listFor(cur.key), failed = failedHtml(cur);
+  const list = listFor(cur.key), failed = failedHtml(cur) + sendingHtml(cur);
   let parts;
   if (loadErrors.has(cur.key)) parts = [loadErrorHtml(loadErrors.get(cur.key)), failed];
   else if (!loaded.has(cur.key)) parts = [`<div class="chat-loading" role="status">${loadingRing(14)}${t('Wird geladen …', 'Loading …')}</div>`, failed];
@@ -2425,10 +2436,12 @@ async function loadOlder(tries = 3) {
 }
 /** A reload after a lost connection replaced the list while older messages were on their way: they are read once more for the new list. */
 const olderAgain = (cur, tries) => { if (tries > 0 && activeKey === cur.key) setTimeout(() => { if (activeKey === cur.key) loadOlder(tries - 1); }, 0); };
-function upsert(message, type, animate = false) {
+function upsert(message, type, animate = false, shown = false) {
   const id = type === 'group' ? message.groupId : message.botId, key = keyOf(type, id), map = mapFor(key, key === activeKey);
   if (!map) return;
   const known = map.has(message.id); // a row sent again with a new handoff state does not play its entry again
+  // The bubble of a slow send stands there already: the server's row takes its place without coming in again.
+  const stands = !known && isUser(message, type) && (shown || (outbox.get(key) || []).some(item => isShownSend(item, message)));
   // A later change of a message older than what is loaded stays out: alone it would leave a hole that "load older" skips.
   if (!known && hasMore.get(key) && message.id < oldestId([...map.values()])) return;
   if (known && ['block', 'stack'].includes(message.card?.kind) && (map.get(message.id).card?.rev ?? 0) > (message.card.rev ?? 0)) return; // a late push of an older card version
@@ -2437,7 +2450,7 @@ function upsert(message, type, animate = false) {
   if (animate && message.msgKind === 'final' && !isUser(message, type) && (!known || map.get(message.id).msgKind === 'interim')) answered.add(type === 'group' ? message.sender : id);
   else if (animate && !known && isUser(message, type)) (type === 'group' ? groupById(id)?.members || [] : [id]).forEach(member => answered.delete(member));
   map.set(message.id, message);
-  if (animate && !known && key === activeKey) animated.set(`${key}:${message.id}`, Date.now());
+  if (animate && !known && !stands && key === activeKey) animated.set(`${key}:${message.id}`, Date.now());
   if (key === activeKey && loaded.has(key)) { render({ bottom: isUser(message, type) || (arrival && following === key), smooth: animate && !known }); if (arrival) unreadPill?.arrived(key, message.id, message.role === 'reply' ? message.handoff?.id ?? null : null); }
 }
 /** `kept`: the messages the server did not clear (the cards of open orders). */
@@ -2689,6 +2702,8 @@ async function deliver(cur, item) {
   item.sending = true; item.error = ''; item.posted = item.body;
   if (!saveSend(key, item)) toast(t('Die Nachricht bleibt nur in diesem Fenster gespeichert.', 'The message is only saved in this window.'), true);
   const pending = () => outbox.get(key)?.includes(item);
+  item.shown = false; item.after = Math.max(0, ...(messages.get(key)?.keys() || []));
+  const show = setTimeout(() => { if (!pending()) return; item.shown = true; if (key === activeKey) render({ bottom: true, smooth: true }); }, SEND_SHOWN_MS);
   let message;
   try {
     await flushEffort(key);
@@ -2697,6 +2712,7 @@ async function deliver(cur, item) {
     message = await api(messagesPath(cur), 'POST', item.body, true);
     if (!message?.id) throw new Error('Missing message');
   } catch (error) {
+    clearTimeout(show);
     if (!pending()) return;
     item.sending = false;
     if (error.code === 'client_id_reused') {
@@ -2710,9 +2726,10 @@ async function deliver(cur, item) {
     if (key === activeKey) render({ bottom: true });
     return;
   }
+  clearTimeout(show);
   if (!pending()) return;
   removeSend(key, item);
-  upsert(message, cur.type, true);
+  upsert(message, cur.type, true, item.shown);
 }
 /** How long after "Anhalten" the state is read again. */
 const STOP_CHECK_MS = 1500;
