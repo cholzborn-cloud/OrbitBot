@@ -1764,9 +1764,12 @@ impl App {
     pub fn stop_group(self: &Arc<Self>, group: &str) {
         // Their computer runs end last (as in `stop`): that can take seconds, and a member whose
         // `botctl ask` comes back meanwhile must be marked as stopped, or it speaks after the stop.
-        let kills = self.cancel_delegations_marked("Die Gruppe wurde gestoppt.", |d| {
-            d.origin.as_deref() == Some(group)
-        });
+        let cancel = || {
+            self.cancel_delegations_marked("Die Gruppe wurde gestoppt.", |d| {
+                d.origin.as_deref() == Some(group)
+            })
+        };
+        let mut kills = cancel();
         // Its turns and the late answers ([task done]) that would go back to it.
         let of_group = |m: &Message| match m.role.as_str() {
             "group" => m.card.as_ref().is_some_and(|c| c["groupId"] == group),
@@ -1828,6 +1831,8 @@ impl App {
                 }
             }
         }
+        // What a member asked before it was marked: the first look came too early for it.
+        kills.extend(cancel());
         for (id, turn) in running {
             // It may have ended meanwhile: never hit the Orbi's next turn in its direct chat.
             if self.with_run(&id, |run| run.turn) != turn {
@@ -2799,6 +2804,49 @@ mod tests {
         // The stop that comes after finds every introduction.
         app.stop_group(&group);
         assert!(app.db.pending().is_empty());
+    }
+
+    /// Between the first cancelling and the marks a member still counts as working: its question
+    /// goes out, and must not outlive the stop.
+    #[test]
+    fn a_question_asked_while_the_group_stops_ends_with_it() {
+        let app = test_app();
+        let (group, bots) = team(&app, &["Eins", "Zwei", "Drei"]);
+        app.hold_drain(&bots[1].id);
+        app.hold_drain(&bots[2].id);
+        let ask = |to: &str, key: &str| {
+            let new = crate::db::NewDelegation {
+                from_bot: &bots[0].id,
+                to_bot: to,
+                origin: Some(&group),
+                parent_id: None,
+                root_id: None,
+                depth: 1,
+                brief: "Schau nach",
+                idempotency_key: key,
+                turn_id: 1,
+                deadline: None,
+                say: None,
+                join: false,
+            };
+            app.db.create_delegation(&new).unwrap().0.id
+        };
+        let before = ask(&bots[1].id, "vorher");
+        let status = |id: i64| app.db.delegation(id).unwrap().status;
+        // The stop cancels what is there, then waits here for its turn to mark.
+        let marks = app.lock_group_rounds();
+        let stop = {
+            let (app, group) = (app.clone(), group.clone());
+            std::thread::spawn(move || app.stop_group(&group))
+        };
+        while status(before) != "cancelled" {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let between = ask(&bots[2].id, "dazwischen");
+        drop(marks);
+        stop.join().unwrap();
+        assert_eq!(status(between), "cancelled");
     }
 
     /// A card asked before this discussion started counts no more once a follow-up turn of it
