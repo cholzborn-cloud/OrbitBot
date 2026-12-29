@@ -875,6 +875,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reply["status"], "address_missing");
+        // The sentence for the pay card is not shown with the form, and a closing text after a card
+        // is not either: without this the user gets a form and not a word.
+        assert!(reply["message"].as_str().unwrap().contains("`botctl say`"));
         let form = reply["messageId"].as_i64().unwrap();
         let address = json!({"name": "Anna", "street": "Weg 1", "zip": "80331", "city": "München"});
         app.fill_secure_form(form, &address).unwrap();
