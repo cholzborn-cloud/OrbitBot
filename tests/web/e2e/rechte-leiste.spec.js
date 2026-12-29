@@ -246,10 +246,7 @@ test('pictures', async ({ page, request }) => {
 test('the window never slides sideways to the closed panel', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('#connection')).toHaveText(/Live/);
-  // What a browser does by itself to bring something into view. Nothing in the app could scroll back.
-  const left = await page.evaluate(() => {
-    document.querySelector('.right').scrollIntoView();
-    return document.querySelector('.app').scrollLeft;
-  });
-  expect(left).toBe(0);
+  // What a browser does by itself to bring something into view. The user has no scroll bar to undo it.
+  await page.evaluate(() => document.querySelector('.right').scrollIntoView());
+  await expect.poll(() => page.evaluate(() => document.querySelector('.app').scrollLeft)).toBe(0);
 });
