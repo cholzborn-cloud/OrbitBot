@@ -4408,6 +4408,21 @@ impl Db {
             .flatten()
     }
 
+    /// The state of the newest card about a search in all chats that `scope` (one job of another
+    /// Orbi) got, whatever the words were.
+    pub fn last_chat_search_status(&self, bot_id: &str, scope: &str) -> Option<String> {
+        self.c()
+            .query_row(
+                "SELECT status FROM approvals WHERE bot_id = ?1 AND kind LIKE 'relay:' || ?2 || ':find:%'
+                 ORDER BY id DESC LIMIT 1",
+                params![bot_id, scope],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     /// Whether a bridge card for exactly this call (its fingerprint) is open, created since
     /// `since` (ms).
     pub fn app_card_open(&self, bot_id: &str, fingerprint: &str, since: i64) -> bool {

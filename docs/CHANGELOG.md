@@ -59,6 +59,7 @@
   vault says what to do. Before, nothing started. Keys and entries are never replaced
 - A letter cut in two in its memory no longer lets an Orbi begin with no memory at all
 - On a full disk, bringing back a memory entry keeps the old memory whole, and a new brain note leaves no half file
+- An Orbi that works for another one asks once per job to search the chats: a no counts for other search words too
 - A result that came after a handoff no longer appears above the handoff line
 - The weather card names days, hours and the sky in English after an English question, and an answer that comes late keeps the
   language of its own question
