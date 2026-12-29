@@ -4,10 +4,11 @@
 
 use crate::mac_browser::Browsers;
 use crate::sandbox::Sandbox;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -199,9 +200,31 @@ pub struct Computer {
     browsers: Option<Arc<Browsers>>,
     /// The `ssh` program; tests point it at a stand-in.
     ssh_program: String,
+    /// By Orbi: held while its computer is made ready (`prepare_alone`).
+    preparing: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
 
 impl Computer {
+    /// Makes the Orbi's computer ready with `work`, never twice at a time: a turn that was ended does not
+    /// wait for its own preparation, which may still start the container when the next turn comes.
+    /// `ended`: the turn is over, so its preparation must not begin any more. Blocks.
+    pub(crate) fn prepare_alone<T>(
+        &self,
+        bot_id: &str,
+        ended: impl FnOnce() -> bool,
+        work: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let one = crate::runner::lock(&self.preparing)
+            .entry(bot_id.to_owned())
+            .or_default()
+            .clone();
+        let _alone = crate::runner::lock(&one);
+        if ended() {
+            return Err("the run was ended".into());
+        }
+        work()
+    }
+
     pub fn parse(
         spec: &str,
         workspace: String,
@@ -257,6 +280,7 @@ impl Computer {
             jail: Arc::new(NotBuilt),
             browsers: None,
             ssh_program: "ssh".into(),
+            preparing: Arc::default(),
         })
     }
 
@@ -974,11 +998,9 @@ impl Computer {
                      n=0; while /bin/kill -0 \"$p\" 2>/dev/null && [ \"$n\" -lt 50 ]; do sleep 0.1; n=$((n+1)); done; \
                      /bin/kill -KILL -- \"-$p\" 2>/dev/null || true; fi"
                 );
-                let out = self
-                    .ssh(&[])
-                    .args(["--", &remote])
-                    .output()
-                    .map_err(|e| format!("SSH pause: {e}"))?;
+                let mut end = self.ssh(&[]);
+                end.args(["--", &remote]);
+                let out = limited_output(end).map_err(|e| format!("SSH pause: {e}"))?;
                 if out.status.success() {
                     Ok(())
                 } else {
@@ -1027,11 +1049,9 @@ impl Computer {
                     pid = quote(&pid),
                     browser_session = quote(&format!("orbitbot-{bot_id}")),
                 );
-                let out = self
-                    .ssh(&[])
-                    .args(["--", &remote])
-                    .output()
-                    .map_err(|e| format!("SSH stop: {e}"))?;
+                let mut end = self.ssh(&[]);
+                end.args(["--", &remote]);
+                let out = limited_output(end).map_err(|e| format!("SSH stop: {e}"))?;
                 if out.status.success() {
                     Ok(())
                 } else {
@@ -1047,13 +1067,13 @@ impl Computer {
         const MAX: usize = crate::attachments::MAX_BYTES;
         let bytes = match self.kind {
             Kind::Docker => {
-                let output = Command::new("docker")
-                    // `timeout`: a pipe named like a picture would never end.
-                    .args(["exec", &crate::sandbox::container_name(bot_id)])
-                    .args(["timeout", "30", "sh", "-c", script, "sh", path])
-                    .arg((MAX + 1).to_string())
-                    .output()
-                    .map_err(|e| e.to_string())?;
+                let name = crate::sandbox::container_name(bot_id);
+                let most = (MAX + 1).to_string();
+                // `timeout`: a pipe named like a picture would never end.
+                let read: [&str; 10] = [
+                    "exec", &name, "timeout", "30", "sh", "-c", script, "sh", path, &most,
+                ];
+                let output = self.sandbox.docker_within(Duration::from_secs(60), &read)?;
                 if !output.status.success() {
                     return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
                 }
@@ -1696,6 +1716,47 @@ mod tests {
         c.get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    /// The preparation of a turn that was ended still works: the next turn's waits for it, and one that
+    /// was ended while it waited never begins.
+    #[test]
+    fn an_orbi_is_made_ready_by_one_turn_at_a_time() {
+        let pc = Computer::parse("docker", "/w".into(), PathBuf::new(), 0).unwrap();
+        let steps = Mutex::new(Vec::new());
+        let note = &|step: &'static str| steps.lock().unwrap().push(step);
+        let (begun, begins) = std::sync::mpsc::channel();
+        let (go, may_go) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let first = pc.clone();
+            scope.spawn(move || {
+                first.prepare_alone(
+                    "ab",
+                    || false,
+                    || {
+                        note("first begins");
+                        begun.send(()).unwrap();
+                        let _ = may_go.recv_timeout(Duration::from_secs(20));
+                        std::thread::sleep(Duration::from_millis(300));
+                        note("first ends");
+                        Ok(())
+                    },
+                )
+            });
+            begins.recv().unwrap();
+            // Another Orbi does not wait.
+            let other = pc.prepare_alone("cd", || false, || Ok(note("another Orbi")));
+            other.unwrap();
+            go.send(()).unwrap();
+            let next = pc.prepare_alone("ab", || false, || Ok(note("next")));
+            next.unwrap();
+        });
+        let ended = pc.prepare_alone("ab", || true, || Ok(note("ended")));
+        assert!(ended.is_err());
+        assert_eq!(
+            *steps.lock().unwrap(),
+            ["first begins", "another Orbi", "first ends", "next"]
+        );
     }
 
     #[test]

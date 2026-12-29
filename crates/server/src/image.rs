@@ -18,6 +18,9 @@ const PROBE: &str = "for p in claude codex cursor-agent agy botctl orbitbot-desk
 /// The first start of a new image unpacks it, which takes minutes on a small server.
 const PROBE_LIMIT: Duration = Duration::from_secs(20 * 60);
 
+/// Removing old images and build cache takes minutes on a slow disk, but never for ever.
+const CLEAN_LIMIT: Duration = Duration::from_secs(20 * 60);
+
 /// How much build cache stays when there is plenty of room.
 const KEEP_CACHE: &str = "6GB";
 
@@ -47,9 +50,9 @@ pub fn says_disk_full(text: &str) -> bool {
 
 impl Sandbox {
     fn run_docker(&self, args: &[&str]) -> Result<String, String> {
-        let mut command = std::process::Command::new(&self.program);
-        command.args(args);
-        let out = command.output().map_err(|e| format!("docker: {e}"))?;
+        let out = self
+            .docker_within(CLEAN_LIMIT, args)
+            .map_err(|e| format!("docker: {e}"))?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
