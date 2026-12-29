@@ -177,11 +177,15 @@ pub struct DockerPay {
     pub fake_shop_file: Option<PathBuf>,
 }
 
+/// Docker for one step, a new container included.
+const DOCKER_LIMIT: std::time::Duration = std::time::Duration::from_secs(2 * 60);
+/// The pay container ends itself after ten minutes (`sleep 600`); after that nobody answers.
+const PAY_LIMIT: std::time::Duration = std::time::Duration::from_secs(11 * 60);
+
 fn docker(args: &[String]) -> Result<std::process::Output, String> {
-    Command::new("docker")
-        .args(args)
-        .output()
-        .map_err(|e| format!("docker: {e}"))
+    let mut command = Command::new("docker");
+    command.args(args);
+    crate::computer::output_within(command, DOCKER_LIMIT).map_err(|e| format!("docker: {e}"))
 }
 
 fn docker_ok(args: &[String]) -> Result<String, String> {
@@ -213,7 +217,7 @@ impl DockerSession {
     fn exec(&self, commands: &str) -> Result<std::process::Output, String> {
         let mut command = Command::new("docker");
         command.args(exec_args(&self.name));
-        crate::sandbox::pipe_stdin(command, commands.as_bytes())
+        crate::browser_form::limited_with_stdin(command, commands.as_bytes(), PAY_LIMIT)
     }
 }
 

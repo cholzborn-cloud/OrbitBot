@@ -1,10 +1,10 @@
-use crate::computer::quote;
+use crate::computer::{QUERY_TIMEOUT, output_within, quote};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 const CONTAINER_HOME: &str = "/orbitbot/home";
 const CONTAINER_WORKSPACE: &str = "/orbitbot/workspace";
@@ -19,6 +19,23 @@ const LAYOUT: &str = "6";
 /// How Chrome starts on the Orbi's desktop, one argument per line (`agent-browser --help`): the window
 /// fills the screen, without the bars that would push the page down.
 const BROWSER_ARGS: &str = "AGENT_BROWSER_ARGS=--no-sandbox\n--start-maximized\n--test-type\n--disable-infobars\n--hide-crash-restore-bubble";
+
+/// How long Docker may take: a Docker that hangs must not hold an Orbi for ever. A stop, a pause and what
+/// they look at first wait `QUERY_TIMEOUT`.
+#[cfg(not(test))]
+const LOOK_LIMIT: Duration = Duration::from_secs(2 * 60);
+/// Starting or removing a container.
+#[cfg(not(test))]
+const START_LIMIT: Duration = Duration::from_secs(2 * 60);
+/// The first container of a new image, which is unpacked for it.
+#[cfg(not(test))]
+const CREATE_LIMIT: Duration = Duration::from_secs(15 * 60);
+#[cfg(test)]
+const LOOK_LIMIT: Duration = QUERY_TIMEOUT;
+#[cfg(test)]
+const START_LIMIT: Duration = QUERY_TIMEOUT;
+#[cfg(test)]
+const CREATE_LIMIT: Duration = QUERY_TIMEOUT;
 
 #[derive(Clone, Debug)]
 pub struct Sandbox {
@@ -45,6 +62,17 @@ impl Default for Sandbox {
 impl Sandbox {
     fn docker(&self) -> Command {
         Command::new(&self.program)
+    }
+
+    /// One command of Docker with its output, never longer than `limit`.
+    pub(crate) fn docker_within(
+        &self,
+        limit: Duration,
+        args: &[&str],
+    ) -> Result<std::process::Output, String> {
+        let mut command = self.docker();
+        command.args(args);
+        output_within(command, limit)
     }
 
     pub fn bot_dir(&self) -> &'static str {
@@ -140,21 +168,22 @@ impl Sandbox {
         c
     }
 
+    /// All of it within `QUERY_TIMEOUT`: the queue goes on then, and a late step would end the next run.
     pub fn pause(&self, bot_id: &str) -> Result<(), String> {
-        if !self.exists(bot_id) {
+        let until = Instant::now() + QUERY_TIMEOUT;
+        let left = || until.saturating_duration_since(Instant::now());
+        if !self.exists(bot_id, left())? {
             return Ok(());
         }
-        self.require_managed(bot_id)?;
-        let output = self.docker()
-            .args(["exec", &container_name(bot_id), "sh", "-c"])
-            .arg(
-                "if [ -r /orbitbot/run.pid ]; then read -r p < /orbitbot/run.pid; \
+        self.require_managed(bot_id, left())?;
+        let script = "if [ -r /orbitbot/run.pid ]; then read -r p < /orbitbot/run.pid; \
                  case \"$p\" in ''|0*|*[!0-9]*) exit 0;; esac; \
                  /bin/kill -TERM -- \"-$p\" 2>/dev/null || true; \
                  n=0; while /bin/kill -0 \"$p\" 2>/dev/null && [ \"$n\" -lt 50 ]; do sleep 0.1; n=$((n+1)); done; \
-                 /bin/kill -KILL -- \"-$p\" 2>/dev/null || true; fi",
-            )
-            .output()
+                 /bin/kill -KILL -- \"-$p\" 2>/dev/null || true; fi";
+        let name = container_name(bot_id);
+        let output = self
+            .docker_within(left(), &["exec", &name, "sh", "-c", script])
             .map_err(|e| format!("sandbox pause: {e}"))?;
         if output.status.success() {
             Ok(())
@@ -434,10 +463,15 @@ impl Sandbox {
     /// server's machine), so that its screen can be watched. False: there is no container.
     pub fn wake(&self, bot_id: &str) -> Result<bool, String> {
         let state = self
-            .docker()
-            .args(["inspect", "--format", "{{.State.Running}}"])
-            .arg(container_name(bot_id))
-            .output()
+            .docker_within(
+                QUERY_TIMEOUT,
+                &[
+                    "inspect",
+                    "--format",
+                    "{{.State.Running}}",
+                    &container_name(bot_id),
+                ],
+            )
             .map_err(|e| format!("docker inspect: {e}"))?;
         if !state.status.success() {
             return Ok(false);
@@ -445,12 +479,9 @@ impl Sandbox {
         if state.stdout.starts_with(b"true") {
             return Ok(true);
         }
-        self.require_managed(bot_id)?;
+        self.require_managed(bot_id, QUERY_TIMEOUT)?;
         let started = self
-            .docker()
-            .arg("start")
-            .arg(container_name(bot_id))
-            .output()
+            .docker_within(START_LIMIT, &["start", &container_name(bot_id)])
             .map_err(|e| format!("docker start: {e}"))?;
         if started.status.success() {
             Ok(true)
@@ -465,13 +496,14 @@ impl Sandbox {
         let marker = fs::create_dir_all(&bot_dir)
             .and_then(|()| write_new(&bot_dir.join("run.stop"), b"stopped\n"))
             .map_err(|e| format!("sandbox stop marker: {e}"));
-        if self.exists(bot_id) {
-            self.require_managed(bot_id)?;
+        // Within `QUERY_TIMEOUT`, like `pause`.
+        let until = Instant::now() + QUERY_TIMEOUT;
+        let left = || until.saturating_duration_since(Instant::now());
+        if self.exists(bot_id, left())? {
+            self.require_managed(bot_id, left())?;
+            let name = container_name(bot_id);
             let output = self
-                .docker()
-                .args(["stop", "--time", "2"])
-                .arg(container_name(bot_id))
-                .output()
+                .docker_within(left(), &["stop", "--time", "2", &name])
                 .map_err(|e| format!("docker stop: {e}"))?;
             if !output.status.success() {
                 return Err(stderr(&output));
@@ -481,15 +513,12 @@ impl Sandbox {
     }
 
     pub fn remove_container(&self, bot_id: &str) -> Result<(), String> {
-        if !self.exists(bot_id) {
+        if !self.exists(bot_id, QUERY_TIMEOUT)? {
             return Ok(());
         }
-        self.require_managed(bot_id)?;
+        self.require_managed(bot_id, QUERY_TIMEOUT)?;
         let output = self
-            .docker()
-            .args(["rm", "--force"])
-            .arg(container_name(bot_id))
-            .output()
+            .docker_within(START_LIMIT, &["rm", "--force", &container_name(bot_id)])
             .map_err(|e| format!("docker rm: {e}"))?;
         if output.status.success() {
             Ok(())
@@ -500,10 +529,12 @@ impl Sandbox {
 
     /// Removes the Orbi's container if it was made from another image than `image_id`.
     pub fn remove_outdated(&self, bot_id: &str, image_id: &str) -> Result<(), String> {
-        let output = Command::new("docker")
-            .args(["container", "inspect", "--format", "{{.Image}}"])
-            .arg(container_name(bot_id))
-            .output()
+        let name = container_name(bot_id);
+        let output = self
+            .docker_within(
+                QUERY_TIMEOUT,
+                &["container", "inspect", "--format", "{{.Image}}", &name],
+            )
             .map_err(|e| format!("docker inspect: {e}"))?;
         // No container, or one that is up to date.
         if !output.status.success() || output.stdout.trim_ascii() == image_id.as_bytes() {
@@ -561,15 +592,15 @@ impl Sandbox {
         let memory = bot_dir.join("MEMORY.md");
         let (passwd, group) = prepare_mount_files(bot_id, data_dir, &uid, &gid)?;
 
-        if self.exists(bot_id) {
-            let output = self.docker()
-                .args([
+        if self.exists(bot_id, LOOK_LIMIT)? {
+            let name = container_name(bot_id);
+            let output = self
+                .docker_within(LOOK_LIMIT, &[
                     "inspect",
                     "--format",
                     "{{index .Config.Labels \"orbitbot.managed\"}}|{{.Image}}|{{index .Config.Labels \"orbitbot.api-socket\"}}|{{index .Config.Labels \"orbitbot.run-config\"}}|{{.State.Running}}|{{.Created}}",
+                    &name,
                 ])
-                .arg(container_name(bot_id))
-                .output()
                 .map_err(|e| format!("docker inspect: {e}"))?;
             if !output.status.success() {
                 return Err(stderr(&output));
@@ -586,10 +617,7 @@ impl Sandbox {
             let found = what_to_do(actual, wanted, keep, chrono::Utc::now());
             if found == Found::Replace {
                 let removed = self
-                    .docker()
-                    .args(["rm", "--force"])
-                    .arg(container_name(bot_id))
-                    .output()
+                    .docker_within(START_LIMIT, &["rm", "--force", &name])
                     .map_err(|e| format!("docker rm: {e}"))?;
                 if !removed.status.success() {
                     return Err(stderr(&removed));
@@ -598,10 +626,7 @@ impl Sandbox {
                 return Ok(());
             } else {
                 let started = self
-                    .docker()
-                    .arg("start")
-                    .arg(container_name(bot_id))
-                    .output()
+                    .docker_within(START_LIMIT, &["start", &name])
                     .map_err(|e| format!("docker start: {e}"))?;
                 return if started.status.success() {
                     Ok(())
@@ -702,7 +727,7 @@ impl Sandbox {
             // Images since the XFCE desktop bring their own start script; older ones get Openbox.
             "command -v orbitbot-desktop >/dev/null && exec orbitbot-desktop; Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 & openbox >/tmp/openbox.log 2>&1 & x11vnc -display :99 -localhost -forever -shared -nopw >/tmp/x11vnc.log 2>&1 & exec sleep infinity",
         ]);
-        let output = c.output().map_err(|e| format!("docker run: {e}"))?;
+        let output = output_within(c, CREATE_LIMIT).map_err(|e| format!("docker run: {e}"))?;
         if output.status.success() {
             Ok(())
         } else {
@@ -712,10 +737,10 @@ impl Sandbox {
 
     pub fn image_id(&self) -> Result<String, String> {
         let output = self
-            .docker()
-            .args(["image", "inspect", "--format", "{{.Id}}"])
-            .arg(&self.image)
-            .output()
+            .docker_within(
+                LOOK_LIMIT,
+                &["image", "inspect", "--format", "{{.Id}}", &self.image],
+            )
             .map_err(|e| format!("docker image inspect: {e}"))?;
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).trim().into())
@@ -728,27 +753,28 @@ impl Sandbox {
         }
     }
 
-    fn exists(&self, bot_id: &str) -> bool {
-        self.docker()
-            .args(["container", "inspect"])
-            .arg(container_name(bot_id))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+    /// Whether the Orbi has a container. A Docker that gives no answer is an error: "none" would leave
+    /// what runs in it alone.
+    fn exists(&self, bot_id: &str, limit: Duration) -> Result<bool, String> {
+        match self.docker_within(limit, &["container", "inspect", &container_name(bot_id)]) {
+            Ok(output) => Ok(output.status.success()),
+            Err(e) if e.starts_with("no answer within ") => Err(format!("docker inspect: {e}")),
+            Err(_) => Ok(false), // no Docker here at all
+        }
     }
 
-    fn require_managed(&self, bot_id: &str) -> Result<(), String> {
+    fn require_managed(&self, bot_id: &str, limit: Duration) -> Result<(), String> {
         let name = container_name(bot_id);
         let output = self
-            .docker()
-            .args([
-                "inspect",
-                "--format",
-                "{{index .Config.Labels \"orbitbot.managed\"}}",
-                &name,
-            ])
-            .output()
+            .docker_within(
+                limit,
+                &[
+                    "inspect",
+                    "--format",
+                    "{{index .Config.Labels \"orbitbot.managed\"}}",
+                    &name,
+                ],
+            )
             .map_err(|e| format!("docker inspect: {e}"))?;
         if output.status.success() && output.stdout.trim_ascii() == b"orbitbot" {
             Ok(())
@@ -1383,29 +1409,6 @@ fn prepare_mount_files(
     Ok((passwd, group))
 }
 
-/// Starts `command` with all three streams piped, writes `stdin` to it from a thread (so a
-/// program that fills its output first cannot block us) and waits for the result.
-pub(crate) fn pipe_stdin(
-    mut command: Command,
-    stdin: &[u8],
-) -> Result<std::process::Output, String> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let mut pipe = child.stdin.take().ok_or("no stdin pipe")?;
-    let bytes = stdin.to_vec();
-    let writer = std::thread::spawn(move || {
-        // A program that exits early closes the pipe: its exit status tells the story.
-        let _ = pipe.write_all(&bytes);
-    });
-    let output = child.wait_with_output().map_err(|error| error.to_string());
-    let _ = writer.join();
-    output
-}
-
 /// Whether the docker CLI on the host or its dynamic loader reads this variable itself
 /// (`DOCKER_HOST`, `LD_PRELOAD`, `PATH`, proxies …): such a name must never be set on the CLI's
 /// own environment, so it cannot go through `docker exec --env NAME`.
@@ -1522,6 +1525,8 @@ fn stderr(output: &std::process::Output) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::browser_form::limited_with_stdin;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn throwaway_names_carry_this_servers_mark_so_a_restart_cleans_only_its_own() {
@@ -1672,18 +1677,46 @@ mod tests {
         assert_ne!(plain.get_args().nth(1).unwrap(), "-i");
     }
 
+    /// A Docker that does not answer holds nothing for ever, and is never taken for "no container".
+    #[test]
+    fn a_docker_that_hangs_ends_every_step_with_an_error() {
+        let dir = crate::runner::test_dir();
+        let docker = dir.join("docker");
+        fs::write(&docker, "#!/bin/sh\nsleep 40\n").unwrap();
+        fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+        let sandbox = Sandbox {
+            program: docker.display().to_string(),
+            ..Sandbox::default()
+        };
+        let started = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            for (what, end) in [
+                ("pause", scope.spawn(|| sandbox.pause("ab12"))),
+                ("stop", scope.spawn(|| sandbox.stop("ab12", &dir))),
+                ("remove", scope.spawn(|| sandbox.remove_container("ab12"))),
+                ("wake", scope.spawn(|| sandbox.wake("ab12").map(drop))),
+                ("image", scope.spawn(|| sandbox.image_id().map(drop))),
+            ] {
+                let error = end.join().unwrap().expect_err(what);
+                assert!(error.contains("no answer within"), "{what}: {error}");
+            }
+        });
+        assert!(started.elapsed() < Duration::from_secs(25));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn piped_stdin_reaches_the_program_and_not_its_arguments() {
         let mut command = Command::new("sh");
         command.args(["-c", "cat; echo \"args:$*\""]);
-        let output = pipe_stdin(command, b"value-from-stdin\n").unwrap();
+        let output = limited_with_stdin(command, b"value-from-stdin\n", QUERY_TIMEOUT).unwrap();
         let text = String::from_utf8_lossy(&output.stdout);
         assert!(text.contains("value-from-stdin"), "{text}");
         assert!(!text.contains("args:value"), "{text}");
         // A program that never reads its stdin does not hang or fail the write.
         let mut quiet = Command::new("sh");
         quiet.args(["-c", "exit 3"]);
-        let output = pipe_stdin(quiet, &vec![b'x'; 1 << 20]).unwrap();
+        let output = limited_with_stdin(quiet, &vec![b'x'; 1 << 20], QUERY_TIMEOUT).unwrap();
         assert_eq!(output.status.code(), Some(3));
     }
 

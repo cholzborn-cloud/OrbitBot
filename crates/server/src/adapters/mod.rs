@@ -9,7 +9,7 @@ mod codex;
 mod cursor;
 pub(crate) mod guard;
 
-use crate::computer::{Computer, quote};
+use crate::computer::{Computer, output_within, quote};
 use crate::sessions::{Name, Place};
 use serde_json::Value;
 use std::process::Stdio;
@@ -199,6 +199,31 @@ pub fn get(name: &str) -> Option<Box<dyn Adapter>> {
 /// Why a run was cut short.
 pub type AbortReason = Option<&'static str>;
 
+/// How long a run that is being ended still waits for a computer that does not answer.
+#[cfg(not(test))]
+const END_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
+#[cfg(test)]
+const END_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What `work` on the computer brings. `None`: the run was ended meanwhile (Stop, a new message) and the
+/// computer still gave no answer; the Orbi goes on without it.
+pub(crate) async fn unless_ended<T>(
+    mut work: tokio::task::JoinHandle<T>,
+    mut abort: watch::Receiver<AbortReason>,
+) -> Option<Result<T, tokio::task::JoinError>> {
+    let ended = async {
+        if abort.wait_for(Option::is_some).await.is_err() {
+            std::future::pending::<()>().await; // nobody can end it any more
+        }
+        tokio::time::sleep(END_PATIENCE).await;
+    };
+    tokio::select! {
+        biased;
+        done = &mut work => Some(done),
+        () = ended => None,
+    }
+}
+
 /// Runs the harness on the computer, calling `emit` for every event, until it exits or `abort` fires.
 pub async fn run(
     mut adapter: Box<dyn Adapter>,
@@ -211,18 +236,27 @@ pub async fn run(
     // Preparing may run `docker exec` or `ssh` and waits for it: keep it off the async threads.
     let (mut adapter, input, prepared) = {
         let (pc, bot_id) = (pc.clone(), bot_id.to_string());
-        match tokio::task::spawn_blocking(move || {
-            let prepared =
-                guard::clean(&pc, &bot_id).and_then(|()| adapter.prepare(&input, &pc, &bot_id));
+        let ending = abort.clone();
+        let preparing = tokio::task::spawn_blocking(move || {
+            let prepared = pc.prepare_alone(
+                &bot_id,
+                || ending.borrow().is_some(),
+                || guard::clean(&pc, &bot_id).and_then(|()| adapter.prepare(&input, &pc, &bot_id)),
+            );
             (adapter, input, prepared)
-        })
-        .await
-        {
-            Ok(done) => done,
-            Err(e) => return emit(AgentEvent::Error(format!("Couldn't prepare the run: {e}"))),
+        });
+        match unless_ended(preparing, abort.clone()).await {
+            None => return,
+            Some(Ok(done)) => done,
+            Some(Err(e)) => {
+                return emit(AgentEvent::Error(format!("Couldn't prepare the run: {e}")));
+            }
         }
     };
     if let Err(e) = prepared {
+        if abort.borrow().is_some() {
+            return; // it was ended, nothing failed
+        }
         return emit(AgentEvent::Error(format!(
             "Couldn't prepare {}: {e}",
             adapter.bin()
@@ -810,10 +844,8 @@ pub fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
 }
 
 fn computer_script(pc: &Computer, bot_id: &str, script: &str) -> Result<String, String> {
-    let output = pc
-        .command("sh", &["-c".into(), script.into()], &[], Some(bot_id))
-        .stdin(Stdio::null())
-        .output()
+    let command = pc.command("sh", &["-c".into(), script.into()], &[], Some(bot_id));
+    let output = output_within(command, std::time::Duration::from_secs(60))
         .map_err(|e| format!("couldn't run hook setup: {e}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())

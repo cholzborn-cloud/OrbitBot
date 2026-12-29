@@ -5046,11 +5046,9 @@ impl Drop for SpeechRun {
         // Killing the `docker run` client does not stop its container.
         if let Some(name) = self.container.take() {
             std::thread::spawn(move || {
-                let _ = std::process::Command::new("docker")
-                    .args(["rm", "-f", &name])
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
+                let mut remove = std::process::Command::new("docker");
+                remove.args(["rm", "-f", &name]);
+                let _ = computer::limited_output(remove);
             });
         }
         if let Some(pid) = self.group {

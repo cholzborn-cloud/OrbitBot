@@ -113,18 +113,13 @@ enum Stop {
 
 impl Stop {
     fn run(&self) {
-        let _ = match self {
-            Stop::Container(name) => std::process::Command::new("docker")
-                .args(["rm", "-f", name])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status(),
-            Stop::Pid(pid) => std::process::Command::new("kill")
-                .arg(pid.to_string())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status(),
+        let (program, args) = match self {
+            Stop::Container(name) => ("docker", vec!["rm".into(), "-f".into(), name.clone()]),
+            Stop::Pid(pid) => ("kill", vec![pid.to_string()]),
         };
+        let mut command = std::process::Command::new(program);
+        command.args(args);
+        let _ = crate::computer::limited_output(command);
     }
 }
 
@@ -2164,10 +2159,10 @@ impl App {
         if self.cfg.transcribe_command.is_empty() {
             self.refresh_speech();
             if self.speech_image.load(std::sync::atomic::Ordering::Relaxed) {
-                let removed = std::process::Command::new("docker")
-                    .args(["image", "rm", crate::SPEECH_IMAGE])
-                    .output()
-                    .map_err(|error| error.to_string())?;
+                let mut remove = std::process::Command::new("docker");
+                remove.args(["image", "rm", crate::SPEECH_IMAGE]);
+                let limit = std::time::Duration::from_secs(5 * 60);
+                let removed = crate::computer::output_within(remove, limit)?;
                 if !removed.status.success() {
                     return Err(
                         "Diktieren wird gerade verwendet oder konnte nicht entfernt werden.".into(),

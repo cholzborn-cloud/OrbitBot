@@ -174,6 +174,8 @@ struct RunEnd {
     /// The turn was already done (stopped, or a second copy of one that finished) and never
     /// started: nothing of it is to be written, said or followed up.
     not_started: bool,
+    /// The start of the turn could not be saved (a full disk): its program never ran.
+    unsaved: bool,
     /// A usage limit put the turn itself back into the queue: it is not over (`requeue`).
     requeued: bool,
     /// `Run::taken_over`.
@@ -993,6 +995,12 @@ impl Drop for GateLift<'_> {
 const STOP_DEADLINE: Duration = Duration::from_secs(30);
 #[cfg(test)]
 const STOP_DEADLINE: Duration = Duration::from_secs(2);
+
+/// Until a turn whose start could not be saved is tried again.
+#[cfg(not(test))]
+const UNSAVED_PAUSE: Duration = Duration::from_secs(15);
+#[cfg(test)]
+const UNSAVED_PAUSE: Duration = Duration::from_millis(200);
 
 /// Wrong webhook keys allowed per routine and window.
 const WEBHOOK_MISSES: u32 = 10;
@@ -2171,6 +2179,17 @@ impl App {
         }
     }
 
+    /// `Db::start_turn`, with a second and third try when the write fails for a moment.
+    async fn start_turn(&self, id: i64) -> DbResult<bool> {
+        for pause in [200, 1000] {
+            match self.db.start_turn(id).report("mark a message running") {
+                Some(started) => return Ok(started),
+                None => tokio::time::sleep(Duration::from_millis(pause)).await,
+            }
+        }
+        self.db.start_turn(id)
+    }
+
     /// The user cut this turn off. A turn of the same chat hands its order to the new one, which
     /// quotes it (`cut_orders`). Any other work (a routine, a job for another Orbi, another
     /// chat) goes back into the queue and runs on right after the answer: then this is true.
@@ -2179,6 +2198,7 @@ impl App {
         let Some(s) = state.get_mut(bot_id) else {
             return false;
         };
+        let over = s.deleting || s.resetting;
         // Nothing of the older orders ran either, if this turn had taken some over.
         let unbegun = unbegun && (s.unbegun.remove(&msg.id) || self.cut_orders(msg).is_empty());
         let BotState {
@@ -2192,38 +2212,56 @@ impl App {
         // routine's work, not an order of this chat.
         let of_chat = matches!(msg.role.as_str(), "user" | "wake")
             || card("continues").is_i64() && self.db.routine_of_message(msg.id).is_none();
-        // Saved before this turn but queued after it, the message that cut it off has the smaller
-        // id. Other work goes on after that one too, or it would be lost.
-        let any_age = !of_chat && msg.role != "group";
         // Words written before a continuation was queued are newer than the order it goes on with.
         let since = card("continues").as_i64().unwrap_or(msg.id);
-        let Some(by) = queue
-            .iter_mut()
-            .find(|m| steers.contains(&m.id) && (any_age || m.id > since))
-        else {
-            return false;
-        };
+        // Saved before this turn but queued after it (a send that failed and was sent again), the
+        // message that cut it off has the smaller id. It does not know this turn, so nothing is handed
+        // over: the turn goes on after it, or it would be lost.
+        let newer = queue
+            .iter()
+            .position(|m| steers.contains(&m.id) && m.id > since);
         if server_reminder(msg) {
             return false;
         }
-        let same_chat = if by.role == "group" {
-            msg.role == "group"
-                && by
-                    .card
-                    .as_ref()
-                    .is_some_and(|c| &c["groupId"] == card("groupId"))
-        } else {
-            of_chat
+        let same_chat = |by: &Message| {
+            if by.role == "group" {
+                msg.role == "group"
+                    && by
+                        .card
+                        .as_ref()
+                        .is_some_and(|c| &c["groupId"] == card("groupId"))
+            } else {
+                of_chat
+            }
         };
-        if same_chat {
+        if let Some(at) = newer.filter(|at| same_chat(&queue[*at])) {
+            let by = &mut queue[at];
             let order = card("continues").as_i64().unwrap_or(msg.id);
             if msg.role != "wake" {
-                by.request_id = Some(order);
-                self.db.link_cut_order(by.id, order);
-                if unbegun {
-                    fresh.insert(by.id);
+                // It may have taken over newer orders already (`newer` above): this one goes behind
+                // them, instead of taking their place.
+                let held = self.cut_orders(by);
+                let behind = held.last().filter(|oldest| {
+                    oldest.id > order && oldest.role == "user" && oldest.heard_at.is_none()
+                });
+                if let Some(oldest) = behind {
+                    self.db.link_cut_order(oldest.id, order);
+                    if !unbegun {
+                        fresh.remove(&by.id);
+                    }
+                } else {
+                    by.request_id = Some(order);
+                    self.db.link_cut_order(by.id, order);
+                    if unbegun {
+                        fresh.insert(by.id);
+                    }
                 }
             }
+            return false;
+        }
+        // Also when what cut it off is gone meanwhile (its group was cleared). Never what a stop ended:
+        // `stop_marked` wrote that down already.
+        if over || !self.db.is_open_turn(msg.id) {
             return false;
         }
         let again = cut_turn(&self.db, msg);
@@ -2729,7 +2767,9 @@ impl App {
                     if self
                         .db
                         .move_delegation(d.id, &DELEGATION_OPEN, "running", None)
-                        .unwrap_or(false)
+                        // Not saved is not ended: the start of the turn says what is wrong.
+                        .report("start a delegation")
+                        .unwrap_or_else(|| d.is_open())
                     {
                         self.refresh_handoff(d.id);
                         self.push_mission_of_delegation(d.id);
@@ -2757,6 +2797,24 @@ impl App {
                     state.stop_requested = false;
                     state.popped = false;
                 }
+                continue;
+            }
+            // Not even the error line could be saved: the turn waits in the queue as it did, instead of
+            // being gone without a word until the next start.
+            if end.unsaved
+                && end.abort.is_none()
+                && !self.db.in_nudge(msg.id)
+                && !self.db.error_after(&bot_id, before)
+            {
+                if let Some(state) = self.state().get_mut(&bot_id) {
+                    state.popped = false;
+                    state.in_flight = None;
+                    if !std::mem::take(&mut state.stop_requested) {
+                        state.queue.push_front(msg);
+                    }
+                }
+                drop(permit);
+                tokio::time::sleep(UNSAVED_PAUSE).await;
                 continue;
             }
             // What the user wrote during a check-in runs by itself: only then the Orbi may act.
@@ -3985,24 +4043,31 @@ impl App {
             let harness = bot.harness.clone();
             let limit_program = harness.clone();
             let files = remote_files.clone();
-            let prepared = tokio::task::spawn_blocking(move || {
+            let ending = abort_rx.clone();
+            let preparing = tokio::task::spawn_blocking(move || {
                 if let Some(error) = token_error {
                     return Err(error);
                 }
                 app.prompts_there()?;
                 let claude_login = app.claude_login_mount(&id);
                 let keep = app.keeps_computer(&id, crate::db::now());
-                app.pc.prepare_run(
-                    &id,
-                    &harness,
-                    &prompts_dir,
-                    &data_dir,
-                    claude_login.as_deref(),
-                    keep,
-                    &files,
-                )
-            })
-            .await;
+                let ended = || ending.borrow().is_some();
+                app.pc.prepare_alone(&id, ended, || {
+                    app.pc.prepare_run(
+                        &id,
+                        &harness,
+                        &prompts_dir,
+                        &data_dir,
+                        claude_login.as_deref(),
+                        keep,
+                        &files,
+                    )
+                })
+            });
+            // A computer that does not answer must not hold a turn that was stopped.
+            let prepared = adapters::unless_ended(preparing, abort_rx.clone()).await;
+            let given_up = !matches!(&prepared, Some(Ok(Ok(())))) && abort_rx.borrow().is_some();
+            let prepared = prepared.unwrap_or_else(|| Ok(Err("the run was ended".into())));
             let id = bot.id.clone();
             // Only now: a restart during the preparation leaves the turn queued, so it runs again
             // instead of being reported as interrupted. A turn already done (stopped by hand, or a
@@ -4016,9 +4081,15 @@ impl App {
                 }
                 reason
             };
-            let not_started = matches!(&prepared, Ok(Ok(())))
-                && abort_reason.is_none()
-                && self.db.start_turn(msg.id).report("mark a message running") != Some(true);
+            let mut not_started = false;
+            let mut unsaved = None;
+            if matches!(&prepared, Ok(Ok(()))) && abort_reason.is_none() {
+                match self.start_turn(msg.id).await {
+                    Ok(started) => not_started = !started,
+                    // Not "already done": it ends with an error line, or waits (`drain`).
+                    Err(e) => unsaved = Some(format!("Couldn't save the start of the turn: {e}")),
+                }
+            }
             if not_started {
                 abort_reason = Some("stopped"); // ends the prepared computer run
                 if attempt > 0 {
@@ -4027,7 +4098,7 @@ impl App {
                 }
             }
             let aborted_before_start = abort_reason.is_some();
-            if matches!(&prepared, Ok(Ok(()))) && aborted_before_start {
+            if matches!(&prepared, Ok(Ok(()))) && (aborted_before_start || unsaved.is_some()) {
                 let pc = self.pc.clone();
                 let id = id.clone();
                 let data_dir = self.cfg.data_dir.clone();
@@ -4042,9 +4113,11 @@ impl App {
             }
             match prepared {
                 // The preparation may have brought back what an earlier turn left on the SSH computer.
-                Ok(Ok(())) if aborted_before_start => {
+                Ok(Ok(())) if aborted_before_start || unsaved.is_some() => {
                     self.merge_user_file(&bot.id, &user_base);
+                    errors.extend(unsaved.clone());
                 }
+                _ if given_up => {}
                 Ok(Ok(())) => {
                     let started_at = crate::db::now();
                     let mut usage: (Option<i64>, Option<i64>, Option<f64>) = (None, None, None);
@@ -4847,6 +4920,7 @@ impl App {
                 files: String::new(),
                 said: said_all,
                 errors,
+                unsaved: unsaved.is_some() && attempt == 0,
                 abort: *abort_rx.borrow(),
                 request: request_id,
                 acts: acts_all,
@@ -9401,6 +9475,131 @@ mod tests {
         test_app_on(dir.to_path_buf(), pc)
     }
 
+    /// An app on a stand-in for Docker that never answers the commands `hangs` names (a shell pattern).
+    fn on_hanging_docker(dir: &Path, hangs: &str) -> Arc<App> {
+        use std::os::unix::fs::PermissionsExt;
+        let docker = dir.join("docker");
+        let at = dir.display();
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> '{at}/calls'\ncase \"$*\" in\n  {hangs}) sleep 40 ;;\n  \
+             inspect*managed*) echo orbitbot ;;\nesac\n"
+        );
+        std::fs::write(&docker, script).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut pc = Computer::parse("docker", "/w".into(), PathBuf::new(), 0)
+            .unwrap()
+            .with_docker_program(&docker.display().to_string());
+        std::fs::write(dir.join("orbitbot.sock"), "").unwrap(); // only looked at
+        pc.sandbox.socket_dir = dir.to_path_buf();
+        test_app_on(dir.to_path_buf(), pc)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cut_run_that_docker_does_not_end_frees_the_queue_after_the_deadline() {
+        let dir = test_dir();
+        let app = on_hanging_docker(&dir, "exec*");
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+        app.pretend_run(&bot.id);
+        let next = app
+            .db
+            .add_message(&bot.id, "user", "Weiter", None, false, Some("queued"))
+            .unwrap();
+        app.enqueue(next.clone());
+        let stopping = || app.state().get(&bot.id).map_or(0, |s| s.stopping);
+        assert_eq!(stopping(), 1, "the new message cuts the run off");
+        app.state().get_mut(&bot.id).unwrap().run = None;
+        until("the next turn runs after the deadline", || {
+            app.db.message(next.id).unwrap().status.as_deref() == Some("done")
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stop_ends_a_turn_whose_computer_does_not_answer() {
+        let dir = test_dir();
+        let app = on_hanging_docker(&dir, "\"image inspect\"*");
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let msg = app
+            .db
+            .add_message(&bot.id, "user", "Hallo", None, false, Some("queued"))
+            .unwrap();
+        app.enqueue(msg.clone());
+        let asked = || std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
+        until("the turn waits for Docker", || {
+            app.state()
+                .get(&bot.id)
+                .is_some_and(|s| s.run.is_some() && asked().contains("image inspect"))
+        })
+        .await;
+        let stopped = app.clone();
+        let id = bot.id.clone();
+        tokio::task::spawn_blocking(move || stopped.stop(&id))
+            .await
+            .unwrap();
+        until("the Orbi rests", || !app.state().contains_key(&bot.id)).await;
+        assert_eq!(
+            app.db.message(msg.id).unwrap().status.as_deref(),
+            Some("done")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Saving that a turn starts fails, like on a full disk.
+    fn break_turn_starts(app: &App) {
+        app.db
+            .conn()
+            .execute_batch(
+                "CREATE TRIGGER broken_starts BEFORE UPDATE OF status ON messages WHEN NEW.status = 'running' \
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_turn_whose_start_cannot_be_saved_ends_with_an_error_line() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let msg = app
+            .db
+            .add_message(&bot.id, "user", "Hallo", None, false, Some("queued"))
+            .unwrap();
+        break_turn_starts(&app);
+        let end = app.run_one(bot.clone(), &msg, None).await;
+        assert!(!end.not_started && end.unsaved);
+        assert_eq!(end.errors.len(), 1, "{:?}", end.errors);
+        let line = app.db.last_message(&bot.id, "bot").expect("an error line");
+        assert!(line.error);
+        assert_eq!(line.card.unwrap()["turn"], msg.id);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turn_of_which_nothing_can_be_saved_waits_instead_of_being_lost() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let msg = app
+            .db
+            .add_message(&bot.id, "user", "Hallo", None, false, Some("queued"))
+            .unwrap();
+        break_turn_starts(&app);
+        app.db.break_inserts("messages");
+        app.enqueue(msg.clone());
+        let began = || app.state().get(&bot.id).is_some_and(|s| s.run.is_some());
+        until("the turn begins", began).await;
+        until("the turn waits again", || {
+            !began() && app.queued_ids(&bot.id) == [msg.id]
+        })
+        .await;
+        assert!(app.db.still_queued(msg.id));
+        // Never let it reach the real program.
+        let id = bot.id.clone();
+        let stopped = app.clone();
+        tokio::task::spawn_blocking(move || stopped.stop(&id))
+            .await
+            .unwrap();
+        until("the Orbi rests", || !app.state().contains_key(&bot.id)).await;
+    }
+
     async fn until(what: &str, done: impl Fn() -> bool) {
         tokio::time::timeout(STOP_DEADLINE + Duration::from_secs(5), async {
             while !done() {
@@ -10381,6 +10580,103 @@ mod tests {
         }
     }
 
+    /// A send that failed is sent again after a newer message already runs: it cuts that one off. The
+    /// cut message goes on after it and answers both, in the direct chat and in a group.
+    #[tokio::test]
+    async fn a_message_cut_off_by_an_older_one_sent_again_is_not_lost() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let add = |role: &str, card: Option<Value>, status: &str| {
+            app.db
+                .add_message(&bot.id, role, "x", card.as_ref(), false, Some(status))
+                .unwrap()
+        };
+        let older = add("user", None, "queued"); // its request failed right after this write
+        for (role, card) in [("user", None), ("group", Some(json!({ "groupId": "g" })))] {
+            let newer = add(role, card, "running");
+            app.with_state(&bot.id, |s| *s = BotState::default());
+            app.pretend_run(&bot.id);
+            app.with_run(&bot.id, |r| r.turn = newer.id);
+            app.with_state(&bot.id, |s| {
+                s.draining = true;
+                s.steers.insert(newer.id);
+            });
+            app.queue_if_lost(&older);
+            let cut = *app.state()[&bot.id].run.as_ref().unwrap().abort.borrow();
+            assert_eq!(cut, Some(STEERED), "{role}");
+            assert!(app.after_cut(&bot.id, &newer, false), "{role}");
+            assert_eq!(app.queued_ids(&bot.id), [older.id, newer.id], "{role}");
+            assert!(app.db.still_queued(newer.id), "{role}");
+        }
+        // The older one gives way to the newer one, which quotes it.
+        let newer = add("user", None, "queued");
+        app.with_state(&bot.id, |s| {
+            s.queue = [newer.clone()].into();
+            s.steers.insert(newer.id);
+        });
+        assert!(!app.after_cut(&bot.id, &older, true));
+        let orders = app.cut_orders(&app.db.message(newer.id).unwrap());
+        assert_eq!(orders.iter().map(|m| m.id).collect::<Vec<_>>(), [older.id]);
+    }
+
+    /// A message that already took a cut order over keeps it when an older one gives way to it, too.
+    #[tokio::test]
+    async fn an_older_order_goes_behind_the_ones_already_taken_over() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let add = || {
+            app.db
+                .add_message(&bot.id, "user", "x", None, false, Some("queued"))
+                .unwrap()
+        };
+        let (first, second, third) = (add(), add(), add());
+        app.with_state(&bot.id, |s| {
+            s.steers.insert(third.id);
+            s.queue.push_back(third.clone());
+        });
+        assert!(!app.after_cut(&bot.id, &second, false));
+        assert!(!app.after_cut(&bot.id, &first, true));
+        let orders = app.cut_orders(&app.db.message(third.id).unwrap());
+        let orders: Vec<_> = orders.iter().map(|m| m.id).collect();
+        assert_eq!(orders, [second.id, first.id]);
+    }
+
+    /// What cut a turn off is gone before it ran (its group was cleared): the turn goes on. After a stop
+    /// it does not.
+    #[tokio::test]
+    async fn a_cut_turn_goes_on_when_nothing_waits_any_more() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let add = |status: &str| {
+            app.db
+                .add_message(&bot.id, "user", "x", None, false, Some(status))
+                .unwrap()
+        };
+        let cut = add("running");
+        assert!(app.after_cut(&bot.id, &cut, false));
+        assert_eq!(app.queued_ids(&bot.id), [cut.id]);
+        app.with_state(&bot.id, |s| s.queue.clear());
+        app.db.set_status(cut.id, "done").unwrap();
+        assert!(!app.after_cut(&bot.id, &cut, false));
+        assert!(app.queued_ids(&bot.id).is_empty());
+        // Stopped while it still ended, and then an older message was sent again.
+        let older = add("queued");
+        let stopped = add("running");
+        app.with_state(&bot.id, |s| {
+            s.popped = true;
+            s.taken = Some(stopped.clone());
+        });
+        drop(app.stop_marked(&bot.id));
+        app.with_state(&bot.id, |s| {
+            s.steers.insert(older.id);
+            s.queue.push_back(older.clone());
+        });
+        assert!(!app.after_cut(&bot.id, &stopped, false));
+        assert_eq!(app.queued_ids(&bot.id), [older.id]);
+    }
+
     /// Words written before a continuation was queued take its order over: they are older than its
     /// row, but newer than the order. Words older than the order itself do not.
     #[tokio::test]
@@ -10405,7 +10701,9 @@ mod tests {
                 s.steers.insert(cutter.id);
                 s.queue.push_back(cutter.clone());
             });
-            assert!(!app.after_cut(&bot.id, &work, false));
+            // Nobody took it over: it goes on by itself.
+            let goes_on = app.after_cut(&bot.id, &work, false);
+            assert_eq!(goes_on, takes_over.is_none());
             let request = app.db.message(cutter.id).unwrap().request_id;
             assert_eq!(request, takes_over);
         }

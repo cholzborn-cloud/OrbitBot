@@ -2730,6 +2730,17 @@ impl Db {
         )? == 1)
     }
 
+    /// Whether this turn is neither done nor stopped nor deleted.
+    pub fn is_open_turn(&self, id: i64) -> bool {
+        self.c()
+            .query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM messages WHERE id = ? AND status IN ('queued', 'running') AND {NOT_STOPPED})"),
+                [id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+    }
+
     /// Whether this message still waits for its turn (`queued`, not of a stopped discussion).
     pub fn still_queued(&self, id: i64) -> bool {
         self.c()
