@@ -95,6 +95,31 @@ export function saveDraft(key, text, storage = globalThis.localStorage) {
   } catch {}
 }
 
+/**
+ * What was typed into the fields of an open mail draft card, per message: { chat, fields: { recipients: { value, base } } }.
+ * `base` is the text the field was filled with, so an edit never covers a draft that was changed since.
+ */
+export const MAIL_EDITS_KEY = 'chat-mail-entwuerfe';
+export function loadMailEdits(storage = globalThis.localStorage) {
+  try {
+    const saved = Object.entries(JSON.parse(storage?.getItem(MAIL_EDITS_KEY) || '{}'));
+    return new Map(saved.filter(([, edit]) => typeof edit?.chat === 'string' && edit.fields && typeof edit.fields === 'object'));
+  } catch {
+    return new Map();
+  }
+}
+/** Writes the edit of one draft beside those of other windows; none (null) removes it. */
+export function saveMailEdit(id, edit, storage = globalThis.localStorage) {
+  try {
+    const all = loadMailEdits(storage);
+    if (!edit && !all.has(id)) return;
+    all.delete(id);
+    if (edit) all.set(id, edit);
+    if (all.size) storage?.setItem(MAIL_EDITS_KEY, JSON.stringify(Object.fromEntries([...all].slice(-MAX_DRAFTS))));
+    else storage?.removeItem(MAIL_EDITS_KEY);
+  } catch {}
+}
+
 /** The uploaded files of messages that are not sent yet, per chat, beside their text. Only what the server has (an id). */
 export const FILES_KEY = 'chat-anhaenge';
 const uploaded = files => files.filter(file => file?.id && !file.error).map(({ id, name, size, mediaType, files }) => ({ id, name, size, mediaType, files }));

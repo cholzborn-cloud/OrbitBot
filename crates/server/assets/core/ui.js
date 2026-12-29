@@ -629,7 +629,7 @@ const LIMITED = 'input:is([type="text"], [type="search"], [type="url"], [type="e
  *  hint or an error under a field takes its line here, so the note and the line never swap texts. */
 export const fieldLine = fld => fld?.querySelector(':scope > small:not(.fld-limit)') || null;
 function limitNote(field, cut) {
-  const label = field.closest('.fld');
+  const label = field.closest('.fld') || (field.matches('.approval-card__custom-input, .batch-card__custom') ? field.parentElement : null); // the own answer in a card
   if (!label || field.maxLength <= 0) return;
   let note = label.querySelector(':scope > small.fld-limit');
   if (!cut) { note?.remove(); return; }

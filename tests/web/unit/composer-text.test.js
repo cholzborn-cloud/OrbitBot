@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DRAFTS_KEY, joinDictation, loadDrafts, pastedFiles, recipientsOf, saveDraft } from '../../../crates/server/assets/core/composer-text.js';
+import { DRAFTS_KEY, joinDictation, loadDrafts, loadMailEdits, MAIL_EDITS_KEY, pastedFiles, recipientsOf, saveDraft, saveMailEdit } from '../../../crates/server/assets/core/composer-text.js';
 
 // Unit files share one localStorage, so the draft store is tested with its own small storage.
 const memory = (initial = {}) => {
@@ -68,6 +68,25 @@ describe('draft store', () => {
     const throwing = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('full'); }, removeItem() {} };
     expect(loadDrafts(throwing).size).toBe(0);
     expect(() => saveDraft('bot:a', 'x', throwing)).not.toThrow();
+  });
+});
+
+describe('edits of mail drafts', () => {
+  const edit = value => ({ chat: 'bot:a', fields: { recipients: { value, base: 'a@x.de' } } });
+  it('keeps them per message, beside those of another window, and forgets one', () => {
+    const storage = memory();
+    saveMailEdit('7', edit('b@x.de'), storage);
+    saveMailEdit('8', edit('c@x.de'), storage);
+    expect(loadMailEdits(storage).get('7')).toEqual(edit('b@x.de'));
+    saveMailEdit('7', null, storage);
+    expect([...loadMailEdits(storage).keys()]).toEqual(['8']);
+    saveMailEdit('8', null, storage);
+    expect(storage.data.has(MAIL_EDITS_KEY)).toBe(false);
+  });
+  it('broken storage gives none and does not throw', () => {
+    expect(loadMailEdits(memory({ [MAIL_EDITS_KEY]: '{kaputt' })).size).toBe(0);
+    expect(loadMailEdits(memory({ [MAIL_EDITS_KEY]: '{"7":{"chat":"bot:a"},"8":null}' })).size).toBe(0);
+    expect(() => saveMailEdit('7', edit('x'), null)).not.toThrow();
   });
 });
 

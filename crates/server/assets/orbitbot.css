@@ -345,7 +345,7 @@ kbd { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; b
 /* ---------------------------------------------------------------- inputs */
 .fld { display: flex; flex-direction: column; gap: 6px; margin: 0; }
 .fld > span { font: var(--t-text-betont); letter-spacing: var(--ls); color: var(--text-primaer); }
-.fld > small, .fld > .hint { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.fld > small, .fld > .hint, small.fld-limit { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 .fld.error > small:not(.fld-limit), .fld.error > .hint { color: var(--status-gefahr-text); }
 /* The "Höchstens N Zeichen" note (core/ui.js) takes the place of an empty reserved error line, so the field keeps its height. */
 .fld:has(> small.fld-limit) > small:empty { display: none; }

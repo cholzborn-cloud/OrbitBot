@@ -4,6 +4,7 @@
 import { esc } from './core/ui.js';
 import { serverText, t } from './core/i18n.js';
 import { markdownHtml } from './core/markdown.js';
+import { dayBefore } from './core/plan-time.js';
 import { gotAnswer, stateLabel, WAITING } from './handoff-line.js';
 export { pairHash, pairOf, parsePairHash } from './handoff-line.js';
 
@@ -29,7 +30,7 @@ export function pairRows(handoffs) {
 
 /** "Heute 7:28": the label above a stretch of messages. */
 export function timeLabel(at, locale, now = new Date()) {
-  const date = new Date(at), yesterday = new Date(now.getTime() - 86400000);
+  const date = new Date(at), yesterday = dayBefore(now);
   const day = date.toDateString() === now.toDateString() ? t('Heute', 'Today') : date.toDateString() === yesterday.toDateString() ? t('Gestern', 'Yesterday')
     : date.toLocaleDateString(locale, { day: 'numeric', month: 'long', year: date.getFullYear() !== now.getFullYear() ? 'numeric' : undefined });
   return `${day} ${date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' })}`;

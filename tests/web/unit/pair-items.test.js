@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { dayBefore } from '../../../crates/server/assets/core/plan-time.js';
 import { pairHtml, pairRows, timeLabel } from '../../../crates/server/assets/pair-items.js';
 
 const NAMES = { toni: 'Toni', fin: 'Finanzen' };
@@ -102,5 +103,14 @@ describe('files and corrections on their way', () => {
     expect(waiting.querySelector('.pair-pending').textContent).toBe('Kommt beim nächsten Schritt an');
     const done = html(pairHtml([hand(1, { notes: [note] })], ctx));
     expect(done.querySelector('.pair-pending')).toBeNull();
+  });
+});
+
+describe('dayBefore', () => {
+  // Clocks went forward on Sunday, 28 March 2027 (Europe/Berlin): 24 hours before Monday 0:30 is Saturday.
+  it('is the calendar day before, also right after a clock change', () => {
+    expect(dayBefore(new Date(2027, 2, 29, 0, 30)).toDateString()).toBe(new Date(2027, 2, 28).toDateString());
+    expect(dayBefore(new Date(2027, 0, 1, 12)).toDateString()).toBe(new Date(2026, 11, 31).toDateString());
+    expect(timeLabel(new Date(2027, 2, 28, 12).getTime(), 'de-DE', new Date(2027, 2, 29, 0, 30))).toMatch(/^Gestern/);
   });
 });

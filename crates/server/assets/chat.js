@@ -1,4 +1,5 @@
-import { api, botById, can, currentBot, groupById, failure, nav, store, stateIsLoaded, applyAppSettings, paysSelf, toast, selectChat, putBot, putGroup, putSavedBot, hasNative, nativeInvoke, chatInView, resync } from './core/app.js';
+import { api, botById, can, currentBot, groupById, failure, nav, store, stateIsLoaded, applyAppSettings, paysSelf, toast, selectChat, putBot, putGroup, putSavedBot, hasNative, nativeInvoke, chatInView, resync, RESYNC_RETRY_MS, REOPEN_MAX_MS } from './core/app.js';
+import { dayBefore } from './core/plan-time.js';
 import { $, esc, loadingRing, copyText, closePops, reducedMotion, confirmDialog, modal, germanError, isReplacedDraft, ghost, ghostFadeOut, ms, curve, setBusy, ringWhile, closeButton, composing, dropdownHtml, watchRows } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { batchCardHtml, batchEvent, createBatchState, syncBatchCard } from './core/batch-card.js';
@@ -26,7 +27,7 @@ import { createUnreadPill, handoffLineOf, NEAR_BOTTOM } from './core/unread-pill
 import { approvalLabel, cutNote, deletionTitle, fileNotes, readableDetail } from './core/approval-text.js';
 import { COUNTRIES, SECRET_FIELDS, readableSiteName, vaultFieldError } from './core/secret-fields.js';
 import { cardKey, loadClosedCards, saveClosedCards } from './core/closed-cards.js';
-import { forgetSend, joinDictation, pastedFiles, recipientsOf, DRAFTS_KEY, FILES_KEY, OUTBOX, loadDrafts, loadFiles, loadSends, saveDraft, saveFiles, saveSend, uploadFile, uploadName } from './core/composer-text.js';
+import { forgetSend, joinDictation, pastedFiles, recipientsOf, DRAFTS_KEY, FILES_KEY, OUTBOX, loadDrafts, loadFiles, loadMailEdits, loadSends, saveDraft, saveFiles, saveMailEdit, saveSend, uploadFile, uploadName } from './core/composer-text.js';
 import { blockHtml, blockParts, hydrate as hydrateBlocks, wire as wireBlocks, SHOP_KINDS } from './core/blocks.js';
 import { askCart, cartOf, setCart } from './core/cart.js';
 import { createCartPill, openCart } from './core/cart-window.js';
@@ -48,11 +49,14 @@ const SYSTEM_ROLES = new Set(['routine', 'peer', 'reply', 'sent']);
 const QUICK = ['👍', '❤️', '😂', '🎉', '🙏', '👀'];
 /** Saved address and card facts for the forms (`secrets/{id}/form-values`), loaded once per entry. */
 const formValues = new Map();
+/** A failed read is asked for again with a later redraw, but not with every one. */
+const READ_AGAIN_MS = 10_000;
+const forgetLater = (map, id) => setTimeout(() => map.delete(id), READ_AGAIN_MS);
 function formValuesOf(id) {
   if (!id) return null;
   if (!formValues.has(id)) {
     formValues.set(id, null);
-    api(`secrets/${encodeURIComponent(id)}/form-values`, 'GET', undefined, true).then(entry => { formValues.set(id, entry.values); scheduleRender(); }).catch(() => {});
+    api(`secrets/${encodeURIComponent(id)}/form-values`, 'GET', undefined, true).then(entry => { formValues.set(id, entry.values); scheduleRender(); }).catch(() => forgetLater(formValues, id));
   }
   return formValues.get(id);
 }
@@ -87,8 +91,26 @@ const waits = (id, what) => { const on = busyCards.get(id); return { cls: on ===
 // An empty Bcc row stays out of the way (only An and Cc show) until the send menu adds it; a filled one always shows.
 const ccOpened = new Set(), bccOpened = new Set();
 const isMail = card => /mail|outlook/i.test(card.channel || '');
-const bccShownOf = message => !!message.card.bcc?.length || bccOpened.has(String(message.id));
-const ccShownOf = message => !!message.card.cc?.length || ccOpened.has(String(message.id));
+const bccShownOf = message => !!message.card.bcc?.length || bccOpened.has(String(message.id)) || !!mailEdits.get(String(message.id))?.fields.bcc?.value;
+const ccShownOf = message => !!message.card.cc?.length || ccOpened.has(String(message.id)) || !!mailEdits.get(String(message.id))?.fields.cc?.value;
+// What was typed into an open draft, over a change of the chat and a reload: what the card shows is what "Senden" sends.
+const mailEdits = loadMailEdits();
+function setMailEdit(id, edit) { if (edit) mailEdits.set(id, edit); else mailEdits.delete(id); saveMailEdit(id, edit); }
+/** Keeps what stands in a draft field now; the draft's own text is no edit. */
+function noteMailEdit(field) {
+  const id = field.closest('[data-message-id]')?.dataset.messageId; if (!id) return;
+  const { [field.dataset.df]: old, ...fields } = mailEdits.get(id)?.fields || {};
+  if (isTyped(field)) fields[field.dataset.df] = { value: field.value, base: field.defaultValue };
+  else if (!old) return;
+  setMailEdit(id, Object.keys(fields).length ? { chat: activeKey, fields } : null);
+}
+/** Puts it back into a card that is drawn again, unless the draft itself has another text since. */
+function showMailEdit(field) {
+  const edit = mailEdits.get(field.closest('[data-message-id]')?.dataset.messageId)?.fields[field.dataset.df];
+  if (!edit) return;
+  if (edit.base === field.defaultValue) field.value = edit.value;
+  else noteMailEdit(field);
+}
 const emptyGroup = cur => cur?.type === 'group' && !liveMembers(cur.chat).length;
 const addMemberText = t('Füge zuerst einen Orbi zur Gruppe hinzu.', 'Add an Orbi to the group first.');
 const keyOf = (type, id) => `${type}:${id}`;
@@ -186,6 +208,7 @@ for (const [key, items] of outbox) {
 const ENTRY_MS = 220, NEW_MS = 900, LIVE_MS = 220, STAGGER_MS = 420; // entry animation of a new message; minimum gap between messages of the Orbi
 let cartPill = null; // how much is in the open Orbi's cart (core/cart-window.js)
 let unreadPill = null; // the round button back to the end of the chat, with the count of new messages (core/unread-pill.js)
+let resyncTimer = 0, resyncDelay = RESYNC_RETRY_MS; // a resync that could not read the open chat
 let activeKey = '', shownKey = '', loadSequence = 0, resyncSequence = 0, loadingOlder = false, connectTimer = null;
 const connectedPlugins = { list: [], at: 0 };
 
@@ -231,7 +254,7 @@ function build() {
         <div class="chat-bar-row" id="chatRow">
         <button type="button" class="chat-round" id="chatAttach" title="${t('Anhängen', 'Attach')}" aria-label="${t('Anhängen', 'Attach')}" aria-haspopup="menu" aria-expanded="false">${svg('plus', 18)}</button>
         <button type="button" class="chat-round" id="chatMode" aria-haspopup="menu" aria-expanded="false" hidden>${svg('lockOpen', 16)}</button>
-        <div class="chat-input-field"><div class="chat-marked" id="chatMarked" aria-hidden="true"></div><textarea id="chatInput" rows="1" autocomplete="off" maxlength="100000" placeholder="${t('Nachricht schreiben', 'Write a message')}" aria-label="${t('Nachricht', 'Message')}" aria-autocomplete="list" aria-controls="chatMentions"></textarea></div>
+        <div class="chat-input-field"><div class="chat-marked" id="chatMarked" aria-hidden="true"></div><textarea id="chatInput" rows="1" autocomplete="off" placeholder="${t('Nachricht schreiben', 'Write a message')}" aria-label="${t('Nachricht', 'Message')}" aria-autocomplete="list" aria-controls="chatMentions"></textarea></div>
         <button type="button" class="chat-model" id="chatModel" title="${t('Modell wählen', 'Choose a model')}" aria-label="${t('Modell wählen', 'Choose a model')}" aria-haspopup="dialog" hidden></button>
         <button type="button" class="chat-round" id="chatMic" title="${t('Diktieren', 'Dictate')}" aria-label="${t('Diktieren', 'Dictate')}">${svg('mic', 18)}</button>
         <button type="submit" class="chat-round" id="chatSend" data-mode="send" title="${t('Senden', 'Send')}" aria-label="${t('Senden', 'Send')}"><i class="ico-send">${svg('arrowup', 18)}</i><i class="ico-stop">${svg('stop', 14)}</i></button>
@@ -367,11 +390,11 @@ function build() {
       transcribe(unheard.blob, unheard.key);
     }
   };
-  $('#chatForm').querySelector('[data-dictation-discard]').onclick = () => { if (dictation?.rec.state === 'recording') { dictation.discard = true; dictation.rec.stop(); } };
+  $('#chatForm').querySelector('[data-dictation-discard]').onclick = () => { if (dictation?.rec.state === 'recording') { dictation.discard = true; dictation.rec.stop(); } else dictation?.cancel?.(); };
   $('#chatInput').oninput = event => { setDraft(activeKey, event.target.value); resizeInput(); renderComposer(); renderMentions(); };
   $('#chatInput').onkeydown = inputKeydown;
   $('#chatInput').addEventListener('scroll', () => { $('#chatMarked').scrollTop = $('#chatInput').scrollTop; });
-  $('#chatInput').onpaste = event => { const files = pastedFiles(event.clipboardData); if (files.length) { event.preventDefault(); addFiles(files); } };
+  $('#chatInput').onpaste = event => { const files = pastedFiles(event.clipboardData); if (files.length) { event.preventDefault(); addFiles(files); } else pasteLong(event); };
   $('#chatInput').onselect = renderMentions;
   $('#chatInput').onfocus = renderMentions;
   // Back in the box within that time ("+" > Erwähnen), the list just opened stays.
@@ -870,7 +893,7 @@ function renderHeader() {
 }
 
 function dayLabel(at) {
-  const date = new Date(at), today = new Date(), yesterday = new Date(Date.now() - 86400000);
+  const date = new Date(at), today = new Date(), yesterday = dayBefore(today);
   const day = date.toDateString() === today.toDateString() ? t('Heute', 'Today') : date.toDateString() === yesterday.toDateString() ? t('Gestern', 'Yesterday')
     : date.toLocaleDateString(locale, { day: 'numeric', month: 'long', year: date.getFullYear() !== today.getFullYear() ? 'numeric' : undefined });
   return day;
@@ -1060,8 +1083,8 @@ function loadSnippets(root) {
         const lines = decodeText(buffer).split('\n');
         snippets.set(id, lines.slice(0, 6).join('\n'));
       })
-      .catch(() => snippets.set(id, ''))
-      .finally(() => document.querySelectorAll(`pre[data-snippet="${CSS.escape(id)}"]`).forEach(pre => { pre.textContent = snippets.get(id); }));
+      .catch(() => forgetLater(snippets, id))
+      .finally(() => document.querySelectorAll(`pre[data-snippet="${CSS.escape(id)}"]`).forEach(pre => { pre.textContent = snippets.get(id) || ''; }));
   });
 }
 function reactionsHtml(message) {
@@ -2079,7 +2102,10 @@ function restore(root, state, find) {
     if (el) { el.scrollLeft = left; scrolledSideways.add(el); }
   }
   find('[data-keep]').forEach(element => {
-    if (state.values.has(element.dataset.keep)) element.value = state.values.get(element.dataset.keep);
+    if (state.values.has(element.dataset.keep)) {
+      element.value = state.values.get(element.dataset.keep);
+      if (element.dataset.df) noteMailEdit(element); // the draft may have a new text of its own under it
+    } else if (element.dataset.df) showMailEdit(element);
     if (element.dataset.keep === state.focus) {
       element.focus({ preventScroll: true });
       try { element.setSelectionRange(state.start, state.end); } catch {}
@@ -2521,6 +2547,7 @@ function upsert(message, type, animate = false, shown = false) {
   if (animate && message.msgKind === 'final' && !isUser(message, type) && (!known || map.get(message.id).msgKind === 'interim')) answered.add(type === 'group' ? message.sender : id);
   else if (animate && !known && isUser(message, type)) (type === 'group' ? groupById(id)?.members || [] : [id]).forEach(member => answered.delete(member));
   map.set(message.id, message); confirmSends(key, [message]);
+  if (message.card?.kind === 'draft' && !['draft', 'error'].includes(message.card.status) && mailEdits.has(String(message.id))) setMailEdit(String(message.id), null); // sent or discarded
   if (animate && !known && !stands && key === activeKey) animated.set(`${key}:${message.id}`, Date.now());
   if (key === activeKey && loaded.has(key)) { render({ bottom: isUser(message, type) || (arrival && following === key), smooth: animate && !known }); if (arrival) unreadPill?.arrived(key, message.id, message.role === 'reply' ? message.handoff?.id ?? null : null); }
 }
@@ -2529,6 +2556,7 @@ function clearMessages(type, id, kept = []) {
   if (!type || !id) return;
   const key = keyOf(type, id);
   for (const message of messages.get(key)?.values() || []) { ccOpened.delete(String(message.id)); bccOpened.delete(String(message.id)); }
+  for (const [id, edit] of [...mailEdits]) if (edit.chat === key) setMailEdit(id, null);
   for (const kept of [...detailsOpen.keys()]) if (kept.startsWith(`${key}:`)) detailsOpen.delete(kept);
   messages.set(key, new Map(kept.map(message => [message.id, message]))); loaded.add(key); hasMore.delete(key); loadErrors.delete(key); olderErrors.delete(key);
   reveal.queue = reveal.queue.filter(event => !(event.message && (type === 'group' ? event.message.groupId : event.message.botId) === id));
@@ -2606,6 +2634,16 @@ async function focusMessage(message) {
 }
 
 
+/** The server takes this many characters in one message (main.rs MAX_MESSAGE), counted without the space around them. */
+const MAX_MESSAGE = 100_000;
+const tooLong = text => text.length > MAX_MESSAGE && [...text.trim()].length > MAX_MESSAGE;
+/** A pasted text that does not fit into one message goes along whole, as a text file. */
+function pasteLong(event) {
+  const input = $('#chatInput'), text = event.clipboardData?.getData('text/plain') || '';
+  if (!text || !tooLong(input.value.slice(0, input.selectionStart) + text + input.value.slice(input.selectionEnd))) return;
+  event.preventDefault();
+  addFiles([new File([text], t('Eingefügter Text.txt', 'Pasted text.txt'), { type: 'text/plain' })]);
+}
 async function addFiles(fileList, cur = current()) {
   // Copy first: the input's FileList is cleared right after this call starts. `cur` is the chat the files were given to.
   const files = [...(fileList || [])]; if (!cur || !files.length) return;
@@ -2841,6 +2879,7 @@ async function sendCurrent(event) {
     }
     return;
   }
+  if (tooLong(text)) return chatError(germanError({ code: 'text_too_long' })); // the text stays in the field
   const reply = replies.get(cur.key), edit = editingSend(cur.key);
   const fresh = sendBody(text, files, reply);
   // A changed text, reply target or file list is a new message: it needs a new key, or the server refuses it (409 client_id_reused).
@@ -2957,7 +2996,9 @@ function dictationMode(mode) {
   // What is only faded out must not take the keyboard either (Enter in the hidden input would send).
   for (const part of $('#chatRow').children) part.inert = (part.id === 'chatDictation') !== !!mode;
   if (mode === 'aufnahme') bar.querySelector('[data-dictation-ok]').focus({ preventScroll: true });
-  const status = bar.querySelector('.chat-dictation-status');
+  const status = bar.querySelector('.chat-dictation-status'), discard = bar.querySelector('[data-dictation-discard]');
+  discard.title = mode === 'working' ? t('Umwandeln abbrechen', 'Cancel converting') : t('Diktat verwerfen', 'Discard dictation');
+  discard.setAttribute('aria-label', discard.title);
   if (mode === 'working') status.innerHTML = `${loadingRing(14)}<span>${t('Wird umgewandelt …', 'Converting …')}</span>`;
   else if (mode === 'aufnahme') status.innerHTML = '<span class="chat-dictation-dot"></span><span class="chat-dictation-time">0:00</span>';
 }
@@ -2975,20 +3016,30 @@ function dictationUnready(problem) {
   element.hidden = false;
 }
 function dropUnheard() { if (!unheard) return; unheard = null; hideChatError(); }
+/** Longer than the server works on one recording (5 minutes), with time for the upload. */
+const TRANSCRIBE_LIMIT_MS = 10 * 60_000;
 /** The recording as text at the end of the draft of chat `key`. */
 async function transcribe(blob, key) {
   // A second try after a partial answer replaces the part that is already in the field.
   const earlier = unheard?.blob === blob ? unheard.partial : '';
   const without = value => earlier && value?.endsWith(earlier) ? value.slice(0, -earlier.length).trimEnd() : value;
   dictationMode('working');
+  // A connection that went away without a word never answers: the user can stop the wait, and it ends by itself. The recording stays.
+  const controller = new AbortController();
+  const stopped = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true }));
+  stopped.catch(() => {});
+  const stop = reason => controller.abort(Object.assign(new Error(reason), { dictationStopped: true }));
+  if (dictation) dictation.cancel = () => stop(t('Umwandeln abgebrochen.', 'Converting cancelled.'));
+  const limit = setTimeout(() => stop(t('Das Umwandeln hat zu lange gedauert.', 'Converting took too long.')), TRANSCRIBE_LIMIT_MS);
   try {
     // Without the settings a chosen "mac" is unknown, and the recording must not go to the server by mistake.
-    if (!store.get().appSettings) applyAppSettings(await api('settings', 'GET', undefined, true));
+    if (!store.get().appSettings) applyAppSettings(await Promise.race([api('settings', 'GET', undefined, true), stopped]));
     let result;
-    if (dictationSource(serverSpeech()) === 'mac') result = await transcribeOnMac(blob, lang);
+    if (dictationSource(serverSpeech()) === 'mac') result = await Promise.race([transcribeOnMac(blob, lang), stopped]);
     else {
-      const response = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm' }, body: blob });
+      const response = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm' }, body: blob, signal: controller.signal });
       result = await response.json().catch(() => ({}));
+      controller.signal.throwIfAborted();
       if (!response.ok) throw failure(response, result);
     }
     const input = $('#chatInput'), text = String(result.text || '').trim();
@@ -3009,9 +3060,9 @@ async function transcribe(blob, key) {
     input.focus(); input.setSelectionRange(input.value.length, input.value.length);
   } catch (error) {
     dictation = null; dictationMode(null);
-    unheard = { blob, key, partial: earlier, settings: !!error?.dictationSettings, reason: error?.dictationSettings ? error.message : germanError(error, t('Das Diktat hat nicht geklappt.', 'Dictation did not work.')) };
+    unheard = { blob, key, partial: earlier, settings: !!error?.dictationSettings, reason: error?.dictationSettings || error?.dictationStopped ? error.message : germanError(error, t('Das Diktat hat nicht geklappt.', 'Dictation did not work.')) };
     dictationFailed();
-  }
+  } finally { clearTimeout(limit); }
 }
 /** Why the microphone gave nothing: only a refusal is a matter of the settings. */
 function micProblem(error) {
@@ -3097,7 +3148,7 @@ function openMessageMenu(id, anchor, { reactionsOnly = false } = {}) {
   // Every open popover goes first (the emoji picker of this same button too): one closing after holdHoverBar below would
   // take the bar's hold away while this menu is open.
   closeMessageMenu(); closeAllPopovers(); closeModelPicker();
-  const message = messageById(id); if (!message) return;
+  const message = messageById(id), key = activeKey; if (!message) return;
   const mine = emoji => !!message.reactions?.find(reaction => reaction.me && reaction.emoji === emoji);
   const box = document.createElement('div');
   box.className = 'chat-message-menu';
@@ -3117,10 +3168,10 @@ function openMessageMenu(id, anchor, { reactionsOnly = false } = {}) {
   entry.el.id = 'chatMessageMenu';
   messageMenu = Object.assign(entry, { message: id, button: anchor instanceof Element ? anchor : null });
   const action = async item => {
-    if (item.dataset.menuReaction) { closeMessageMenu(true); await react(message, item.dataset.menuReaction); return; }
+    if (item.dataset.menuReaction) { closeMessageMenu(true); await react(message, item.dataset.menuReaction, key); return; }
     if (item.hasAttribute('data-more-emoji')) { // "+" swaps the menu for the full HeroUI Emoji Picker at the same spot
       closeMessageMenu();
-      openEmojiPicker(at, { skinTones: false, placement: 'bottom', align: 'start', label: t('Alle Emojis', 'All emojis'), onSelect: emoji => react(message, emoji), onClose: holdHoverBar(at) });
+      openEmojiPicker(at, { skinTones: false, placement: 'bottom', align: 'start', label: t('Alle Emojis', 'All emojis'), onSelect: emoji => react(message, emoji, key), onClose: holdHoverBar(at) });
       return;
     }
     const kind = item.dataset.key; closeMessageMenu(true);
@@ -3154,10 +3205,13 @@ function holdHoverBar(anchor) {
 function replyTo(message) {
   setReply({ id: message.id, name: nameOf(message, activeKey.split(':')[0]), text: plainText(message).slice(0, 240) });
 }
-async function react(message, emoji) {
+/** `key`: the chat the message stands in. By the time the server answers another chat may be shown, and the message itself may
+ *  be a newer one (the answer took the place of its interim text), so only the reactions are set. */
+async function react(message, emoji, key = activeKey) {
   try {
     const result = await act(api(`messages/${message.id}/reactions`, 'POST', { emoji }, true));
-    message.reactions = result.reactions; currentMessages()?.set(message.id, message); render();
+    const now = mapFor(key)?.get(message.id);
+    if (now) { now.reactions = result.reactions; if (key === activeKey) render(); }
   } catch {}
 }
 
@@ -3657,6 +3711,7 @@ function feedInput(event) {
     return;
   }
   if (event.target.matches?.('textarea.chat-mailtext')) fitMailText([event.target]);
+  if (event.target.matches?.('[data-df]')) noteMailEdit(event.target);
   if (event.target.matches?.('[data-df="body"], [data-df="subject"]')) saveTyped(event.target);
   if (event.target.matches?.('[data-pay="number"],[data-pay="expiry"]')) formatPayInput(event.target, event.inputType?.startsWith('delete'));
   if (event.target.matches?.('[data-pay="number"]')) updatePayScheme(event.target);
@@ -3716,7 +3771,8 @@ function pump() {
     if (wait > 0) { reveal.timer = setTimeout(() => { reveal.timer = 0; pump(); }, wait); return; }
     reveal.queue.shift();
     if (isFresh(next)) reveal.last = Date.now();
-    apply(next);
+    // One broken event must not hold up everything after it (reveal.timer would stay set).
+    try { apply(next); } catch (error) { console.error(error); }
   }
   reveal.timer = 0;
 }
@@ -3763,6 +3819,7 @@ function loadCart(cur) {
 /** The live stream was down or lagged: working lines, cards and messages may be stale, so reload the open chat. */
 async function resyncChat() {
   const sequence = ++resyncSequence;
+  clearTimeout(resyncTimer);
   live.clear(); answered.clear(); cartAsked.clear();
   const cur = current(), keep = cur && activeKey === cur.key ? cur.key : null;
   for (const key of [...loaded]) if (key !== keep) { loaded.delete(key); messages.delete(key); }
@@ -3793,10 +3850,18 @@ async function resyncChat() {
     for (const [id, message] of previous || []) if (known.get(id) !== message) next.set(id, message);
     messages.set(keep, next); confirmSends(keep, rows);
     hasMore.set(keep, more); olderErrors.delete(keep);
+    resyncDelay = RESYNC_RETRY_MS;
     render(); watchConnectCards();
-  } catch {}
+  } catch {
+    if (sequence !== resyncSequence) return;
+    // What was missed is still missing: read once more, or with the next opening when another chat is shown by then.
+    resyncTimer = setTimeout(() => {
+      if (activeKey === keep) resyncChat(); else { loaded.delete(keep); messages.delete(keep); }
+    }, resyncDelay);
+    resyncDelay = Math.min(resyncDelay * 2, REOPEN_MAX_MS);
+  }
 }
-window.addEventListener('orbit:resync', resyncChat);
+window.addEventListener('orbit:resync', () => resyncChat());
 
 /** Another window saved drafts: take them over. The composer follows unless the user is typing in it right now. */
 function adoptDrafts() {

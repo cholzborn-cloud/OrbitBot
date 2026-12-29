@@ -203,18 +203,30 @@ let reopenTimer = 0, reopenDelay = REOPEN_MIN_MS;
  */
 export const STREAM_SILENCE_MS = 45_000;
 let silenceTimer = 0;
+/** A resync whose reads failed runs again after this long, doubling up to REOPEN_MAX_MS: the gap must not stay under "Live". The
+ *  first failure was said, the tries after it are quiet. */
+export const RESYNC_RETRY_MS = 3_000;
+let resyncTimer = 0, resyncDelay = RESYNC_RETRY_MS;
 /**
  * Reloads Orbis and groups, then tells the screens (`orbit:resync`) to drop their caches. Used after
  * the stream reconnected or the server says events were missed; unlike a page reload it keeps drafts.
  */
-export function resync() {
+export function resync({ quiet = false } = {}) {
   const before = store.get().appSettings;
+  let failed = false;
+  clearTimeout(resyncTimer);
   resyncing ||= Promise.all([
-    reloadState().catch(() => {}),
+    reloadState({ quiet }).catch(() => { failed = true; }),
     api('settings', 'GET', undefined, true).then(value => {
       if (store.get().appSettings === before) applyAppSettings(value);
-    }).catch(() => {}),
-  ]).then(() => { window.dispatchEvent(new CustomEvent('orbit:resync')); }).finally(() => { resyncing = null; });
+    }).catch(() => { failed = true; }),
+  ]).then(() => { window.dispatchEvent(new CustomEvent('orbit:resync')); }).finally(() => {
+    resyncing = null;
+    if (!failed) { resyncDelay = RESYNC_RETRY_MS; return; }
+    // Without a stream there is nothing to do: the first open of the next one resyncs.
+    resyncTimer = setTimeout(() => { if (source) resync({ quiet: true }); }, resyncDelay);
+    resyncDelay = Math.min(resyncDelay * 2, REOPEN_MAX_MS);
+  });
   return resyncing;
 }
 
@@ -271,6 +283,7 @@ export function startEvents() {
 
 /** Closes the live stream of the page; the next startEvents() opens a new one (and resyncs on its first open). */
 export function stopEvents() {
+  clearTimeout(resyncTimer);
   clearTimeout(reopenTimer);
   clearTimeout(silenceTimer);
   clearInterval(hiddenPoll);
