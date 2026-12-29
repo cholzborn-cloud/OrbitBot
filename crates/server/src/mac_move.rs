@@ -842,10 +842,11 @@ fn remove_copy(data: &Path, job: &Job) -> io::Result<()> {
 // ---- What the user decides about a file that has not arrived ------------------------
 
 /// The moves that are not finished, for the settings. `orbi` is null once the Orbi is deleted.
-pub fn pending(app: &App) -> Vec<Value> {
+/// With `only`, those of that Orbi.
+pub fn pending(app: &App, only: Option<&str>) -> Vec<Value> {
     jobs(&app.cfg.data_dir)
         .into_iter()
-        .filter(|job| job.state != State::Done)
+        .filter(|job| job.state != State::Done && only.is_none_or(|bot| job.bot == bot))
         .map(|job| {
             json!({
                 "id": job.id, "orbi": app.db.bot(&job.bot).map(|bot| bot.name),
@@ -860,12 +861,22 @@ fn open_job(data: &Path, id: &str) -> Result<Job, ApiError> {
         .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
         .and_then(|id| job(data, id))
         .filter(|job| job.state != State::Done)
-        .ok_or_else(|| {
-            ApiError::new(
-                StatusCode::NOT_FOUND,
-                "Diese Übertragung gibt es nicht mehr.",
-            )
-        })
+        .ok_or_else(no_job)
+}
+
+fn no_job() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "Diese Übertragung gibt es nicht mehr.",
+    )
+}
+
+/// An Orbi decides only about its own moves: another's, also a deleted one's, is not there for it.
+pub fn need_own(app: &App, bot: &str, id: &str) -> Result<(), ApiError> {
+    if open_job(&app.cfg.data_dir, id)?.bot == bot {
+        return Ok(());
+    }
+    Err(no_job())
 }
 
 /// Tries now. For a deleted Orbi this is "save the file on the Mac".

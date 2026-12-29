@@ -627,7 +627,7 @@ Parakeet runtime and its VPS language check are documented in [Deploy](deploy.md
 | --- | --- | --- |
 | `GET /api/approvals` | | Pending `[Approval]` of all Orbis; each says in `chatType` (`bot` or `group`) and `chatId` which chat shows its card (work in a group: the group). Through `botctl app` only the cards of the calling Orbi's own chat, and none in a relayed turn |
 | `POST /api/approvals/:id` | `{decision:"allow"\|"deny"}`; a batch card (`kind:"batch"`) takes `{decision:"allow",items:[n],answers?:[{question:i,option\|options\|text\|confirm\|skip}]}` or `{decision:"deny"}` | Approval; `409` after a final decision; `400 batch_items_required` for a batch `allow` without `items`, `400 batch_item_unknown` for a number that is not on the card |
-| `GET /api/mac-moves` | | `[{id,orbi,name,size,state,note}]`: moves of `botctl mac move` that are not finished; `orbi` is `null` once the Orbi is deleted |
+| `GET /api/mac-moves` | | `[{id,orbi,name,size,state,note}]`: moves of `botctl mac move` that are not finished; `orbi` is `null` once the Orbi is deleted. Through `botctl app` only the calling Orbi's own moves, and none in a relayed turn; `retry` and `cancel` of another's answer `404` |
 | `POST /api/mac-moves/:id/retry` | | `{}`: try now; for a deleted Orbi this saves the file on the Mac |
 | `POST /api/mac-moves/:id/cancel` | | `{name}`: stop; the file stays with the Orbi under this name (nothing is replaced). `409 orbi_gone` |
 | `DELETE /api/mac-moves/:id` | | `{}`: delete the file of a deleted Orbi (`409 orbi_there` otherwise); only the user, never `botctl app` |

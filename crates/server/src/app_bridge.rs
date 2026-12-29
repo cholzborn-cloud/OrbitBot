@@ -935,6 +935,7 @@ pub fn guide(topic: &str) -> String {
          - `GET /pairs/{a}/{b}`: nur, wenn du a oder b bist; wie ein Chat nur in einer laufenden Runde, in einer weitergereichten Runde mit Karte.\n\
          - `GET /delegations`: nur deine eigenen Übergaben (beide Richtungen), wie `botctl delegations`.\n\
          - `GET /approvals`: nur die offenen Karten aus deinem eigenen Chat; in einer weitergereichten Runde keine.\n\
+         - `GET /mac-moves` und `POST /mac-moves/{id}/retry` oder `/cancel`: nur deine eigenen Übertragungen; in einer weitergereichten Runde ist die Liste leer.\n\
          - `POST /bots/{id}/routines` und `PATCH /routines/{id}`: nur in einer laufenden Runde (sonst `no_running_turn`), in einer weitergereichten Runde mit Karte (`relayed_private`); nur pausieren geht dort frei.\n\
          - `POST /bots`, `PATCH /bots/{id}`, `POST /groups` und `PATCH /groups/{id}`: nur in einer laufenden Runde (sonst `no_running_turn`). In einer weitergereichten Runde mit Karte (`relayed_private`), wenn ein Orbi oder eine Gruppe neu ist oder Name, Auftrag, Programm, Mitglieder oder Anweisung sich ändern; Aussehen und Modell gehen dort frei.\n\
          - `GET /missions?chat=…` und `GET /missions/{id}`: nur Aufträge deines eigenen Einzelchats und deiner Gruppen, wie deren Nachrichten.\n\
