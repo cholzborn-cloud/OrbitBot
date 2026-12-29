@@ -814,3 +814,101 @@ fn an_answer_asked_by_name_survives_the_word_for_silence_below_it() {
     let said: Vec<&Value> = bubbles(&all).iter().map(|m| &m["text"]).collect();
     assert_eq!(said, ["Der Zug fährt um 9:14 Uhr."], "{all:#?}");
 }
+
+/// The library of a group holds what its chat shows: the user's files and the members'.
+#[test]
+fn a_group_has_a_library_with_the_files_of_its_chat() {
+    let t = team();
+    let files = || {
+        let list = t.server.get(&format!("/api/groups/{}/attachments", t.g));
+        assert_eq!(list.status, 200, "{list:?}");
+        let list = list.body.as_array().unwrap().clone();
+        list.iter()
+            .map(|f| (f["name"].as_str().unwrap().to_string(), id(f)))
+            .collect::<Vec<_>>()
+    };
+    assert!(files().is_empty());
+    let upload = |bot: &str, name: &str| -> Value {
+        let path = format!("/api/bots/{bot}/attachments?name={name}");
+        let (status, _, body) = t.server.raw("POST", &path, "text/plain", name.as_bytes());
+        assert_eq!(status, 201);
+        serde_json::from_slice(&body).unwrap()
+    };
+    // Only in the Orbi's own library.
+    upload(&t.p, "privat.txt");
+    let mine = upload(&t.p, "liste.txt");
+    for text in ["@Worker group-file", "@Worker nochmal"] {
+        let sent = t.server.post(
+            &format!("/api/groups/{}/messages", t.g),
+            json!({"text": text, "attachments": [mine["id"]]}),
+        );
+        assert_eq!(sent.status, 202, "{sent:?}");
+        t.settle();
+    }
+    let found = files();
+    let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["plan.txt", "liste.txt"], "{:#?}", t.all());
+    let gone = t.server.delete(&format!("/api/attachments/{}", found[1].1));
+    assert_eq!(gone.status, 200, "{gone:?}");
+    assert_eq!(files().len(), 1);
+    assert_eq!(t.server.get("/api/groups/nope/attachments").status, 404);
+}
+
+/// A question card would stand in the direct chat, where nobody of the group sees it.
+#[test]
+fn an_orbi_asks_a_group_in_its_text_and_not_with_a_card() {
+    let t = team();
+    t.say("@Worker group-question");
+    wait_row(&t.server, &t.g, "Welche Farbe, blau oder grün?");
+    let said = t.server.control("group-question.out");
+    assert!(said.contains("nur im Einzelchat"), "{said}");
+    t.settle();
+    let cards = t.server.messages(&t.w);
+    assert!(
+        !cards
+            .iter()
+            .any(|m| m["card"]["question"] == "Welche Farbe?"),
+        "{cards:#?}"
+    );
+}
+
+/// Other cards stay in the direct chat; what the Orbi says about them still reaches the group.
+#[test]
+fn a_card_in_the_direct_chat_does_not_swallow_the_text_for_the_group() {
+    let t = team();
+    t.say("@Worker group-draft");
+    t.settle();
+    let cards = t.server.messages(&t.w);
+    assert!(
+        cards.iter().any(|m| m["card"]["kind"] == "draft"),
+        "{}: {cards:#?}",
+        t.server.control("group-draft.out")
+    );
+    let all = t.all();
+    let said: Vec<&Value> = bubbles(&all).iter().map(|m| &m["text"]).collect();
+    assert_eq!(said, ["Der Entwurf liegt in meinem Einzelchat."]);
+}
+
+#[test]
+fn a_member_taken_out_while_it_works_posts_nothing_more() {
+    let t = team();
+    t.say("@Worker group-slow");
+    wait_for("the turn", Duration::from_secs(20), || {
+        (t.server.bot(&t.w)["working"] == true).then_some(())
+    });
+    let path = format!("/api/groups/{}", t.g);
+    let left = t
+        .server
+        .request("PATCH", &path, Some(json!({"members": [t.p, t.h]})));
+    assert_eq!(left.status, 200, "{left:?}");
+    t.settle();
+    let all = t.all();
+    assert!(!all.iter().any(|m| m["sender"] == json!(t.w)), "{all:#?}");
+}
+
+#[test]
+fn the_name_an_orbi_puts_in_front_of_its_own_text_is_left_out() {
+    let t = team();
+    t.say("@Worker group-label");
+    wait_row(&t.server, &t.g, "Ich bin dafür.");
+}

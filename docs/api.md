@@ -56,7 +56,7 @@ Codes the web app and the Mac app map to German sentences:
 | `routine_model_invalid` / `routine_check_invalid` / `routine_next_invalid` | 400 | A routine's own model, its check script or the Orbis after it are not possible |
 | `mail_trigger_unknown` / `mail_event_unknown` | 404 | The routine has no mail trigger; `botctl draft --reply-to` names a mail this Orbi's routines never got |
 | `mail_reply_unavailable` | 400 | A Gmail mail without a thread id cannot be answered in its thread |
-| `wrong_harness` / `answers_only` / `handoff_no_attachments` / `card_not_answerable` / `ask_self` / `question_needs_a_card` / `job_check` / `answer_the_user` | 400 (`job_check`, `answer_the_user` 409) | A request that does not fit the object |
+| `wrong_harness` / `answers_only` / `handoff_no_attachments` / `card_not_answerable` / `ask_self` / `question_needs_a_card` / `question_in_group` / `job_check` / `answer_the_user` | 400 (`job_check`, `answer_the_user` 409) | A request that does not fit the object |
 | `card_without_photo` | 409 | `POST /api/orbi/show`: a place has no photo; said once per turn, before the card is in the chat. The same call again shows it as it is |
 | `pay_card_is_the_answer` | 409 | `POST /api/orbi/say` under the pay card of this turn; the same call again posts it |
 | `card_invalid` / `card_kind_reserved` / `card_image_not_attachment` | 400 / 403 / 400 | `POST /api/orbi/show`: the card does not fit its type (the text names the field), a `flights` card has prices for both ways but no way back, the type is built by the server only (`cart`, `order`), or a picture is not an `attachment:<id>` of the calling Orbi or `/api/tiles/…` (web links are fetched into attachments first; one that cannot be fetched is dropped, not refused) |
@@ -445,7 +445,9 @@ stay silent. Each speaker's messages appear in chronological order. A single add
 is the voice, otherwise the first speaker claims it. The voice can sum up once, with the lead
 as fallback. Reactions run in sequence, up to two per member. The discussion limits are 24
 successive rounds and 48 individual turns ([ADR 20](adr/0020-group-conversations.md)).
-Questions, human handoffs and approvals stay in direct chats.
+Human handoffs and approvals stay in direct chats. A question card is refused in a group turn
+(`400 question_in_group`): the Orbi asks in its text. A label with the speaker's own name in front of a text is taken
+off, and a member removed while it works posts nothing more.
 
 Each member may post four ordinary `interim` messages per user request. Further interims return
 `200 {ok,held:true,reason:"budget",message}`. Files and `final` replies can still go through.

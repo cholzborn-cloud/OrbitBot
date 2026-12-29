@@ -92,7 +92,10 @@ impl App {
         msg_kind: Option<&str>,
         turn: Option<&Message>,
     ) -> Option<GroupMessage> {
-        let notice = files.is_empty() && crate::group::NOTICES.contains(&text);
+        // Taken out of the group while it worked: what it still says no longer belongs here.
+        self.db.group_member(group, bot_id)?;
+        let text = &self.without_own_name(bot_id, text);
+        let notice = files.is_empty() && crate::group::NOTICES.contains(&text.as_str());
         let request = turn
             .and_then(|t| self.request_of_group_turn(t))
             .or_else(|| self.group_request_of(bot_id))
@@ -118,6 +121,12 @@ impl App {
         self.push_group_message(&m);
         self.push_group(group);
         Some(m)
+    }
+
+    /// The name stands above the bubble: a "[Romy]:" the Orbi copied from the history goes.
+    fn without_own_name(&self, bot_id: &str, text: &str) -> String {
+        let name = self.db.bot(bot_id).map(|b| b.name).unwrap_or_default();
+        crate::group::without_own_name(text, &name).to_string()
     }
 
     /// Puts `botctl show` cards on the Orbi's bubble of this turn in a group; what no longer fits
@@ -181,7 +190,8 @@ impl App {
         is_final: bool,
     ) -> Option<Gate> {
         let (group, root) = self.group_request_of(bot_id)?;
-        let text = self.vault.mask(text.trim());
+        self.db.group_member(&group, bot_id)?;
+        let text = self.without_own_name(bot_id, &self.vault.mask(text.trim()));
         let prior_final = self.db.group_final_of(root, bot_id);
         let user_after = prior_final.is_some_and(|id| self.db.group_user_wrote_after(&group, id));
         // What it collects comes on top of its earlier answer and never replaces it.

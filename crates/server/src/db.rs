@@ -3802,6 +3802,9 @@ impl Db {
             .query_map([bot_id], attachment_row)
             .unwrap()
             .filter_map(Result::ok)
+            .collect()
+    }
+
     /// Every file a message of this group shows, the user's and the members', newest first. A file
     /// shown twice is there once, a deleted one no longer.
     pub fn group_attachments(&self, group_id: &str) -> Vec<Attachment> {
@@ -3818,9 +3821,6 @@ impl Db {
             .query_map([group_id], attachment_row)
             .unwrap()
             .filter_map(Result::ok)
-            .collect()
-    }
-
             .collect()
     }
 

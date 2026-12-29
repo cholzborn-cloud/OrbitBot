@@ -867,6 +867,20 @@ case "$heard_text" in
     botctl history --chat Team > "$control/direct-history.team" 2>&1
     text direct-history-done
     ;;
+  "[group]"*"</earlier_history>"*group-question*)
+    botctl question '{"title":"Welche Farbe?","options":["Blau","Grün"]}' > "$control/group-question.out" 2>&1
+    text "Welche Farbe, blau oder grün?"
+    ;;
+  "[group]"*"</earlier_history>"*group-draft*)
+    botctl draft --channel email --to "a@example.com" --subject "Test" "Hallo" > "$control/group-draft.out" 2>&1
+    text "Der Entwurf liegt in meinem Einzelchat."
+    ;;
+  "[group]"*"</earlier_history>"*group-label*) text "[Worker]: Ich bin dafür." ;;
+  "[group]"*"</earlier_history>"*group-file*)
+    echo "Plan für Samstag" > "$PWD/plan.txt"
+    botctl say --final --file "$PWD/plan.txt" "Der Plan." > "$control/group-file.out" 2>&1
+    text "STILL"
+    ;;
   "[group]"*"</earlier_history>"*group-slow*)
     sleep 2
     text "group-slow-$bot"

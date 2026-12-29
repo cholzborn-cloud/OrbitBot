@@ -6983,6 +6983,10 @@ async fn question(
     if v.get("next").is_some() {
         return Err(bad(NEXT_WITH_THE_RESULT));
     }
+    // The card would stand in the direct chat, and so would the answer: nobody in the group sees it.
+    if app.group_of_run(&me).is_some() {
+        return Err(ApiError::bad("question_in_group", QUESTION_IN_GROUP));
+    }
     let cards = match v["questions"].as_array() {
         Some(list) if (1..=MAX_CARD_QUESTIONS).contains(&list.len()) => list
             .iter()
@@ -7013,6 +7017,7 @@ async fn question(
     ))
 }
 
+const QUESTION_IN_GROUP: &str = "Nicht gezeigt: Fragekarten gibt es nur im Einzelchat, in der Gruppe sieht sie niemand. Stell die Frage hier als kurzen Satz im Text und beende deinen Turn; die Antwort kommt als nächste Nachricht.";
 const NEXT_WITH_THE_RESULT: &str = "Die Weiter-Karte geht nicht einzeln: häng sie mit `--next` an `botctl say --final` oder `botctl show`.";
 
 /// The "how do we go on" card (ADR 18) that came along with a result (`--next`): one question
