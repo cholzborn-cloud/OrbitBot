@@ -214,6 +214,14 @@ const REPLACED: &str = "Die Anmeldung wurde an anderer Stelle neu gestartet.";
 const CODE_REFUSED: &str =
     "Der Code wurde nicht angenommen. Starte die Anmeldung noch einmal und nimm den neuen Code.";
 
+/// Why Claude Code ended without a login, from its own words. The other programs never say this.
+fn why_not_finished(output: &str) -> &'static str {
+    match output.contains("code wasn't accepted") {
+        true => CODE_REFUSED,
+        false => NOT_FINISHED,
+    }
+}
+
 impl Session {
     /// Draws the output of `claude setup-token`. It asks again after a refused code, but with a sign-in
     /// that no longer fits the open browser page: end it and say so.
@@ -227,10 +235,7 @@ impl Session {
         }
         let error = settled.find("OAuth error:").map(|at| &settled[at..]);
         let error = error.filter(|_| self.status == "running")?;
-        self.error = Some(match error.contains("code wasn't accepted") {
-            true => CODE_REFUSED.into(),
-            false => NOT_FINISHED.into(),
-        });
+        self.error = Some(why_not_finished(error).into());
         self.status = "failed";
         self.stdin = None;
         self.screen = None;
@@ -1288,7 +1293,10 @@ impl App {
                 }
                 error
             } else {
-                Some(NOT_FINISHED.into())
+                // `claude auth login` ends with a refused code instead of asking again.
+                let sessions = app.logins.lock();
+                let said = sessions.get(&session_id).map_or("", |s| &s.output);
+                Some(why_not_finished(said).into())
             };
             if let Some(session) = app.logins.lock().get_mut(&session_id) {
                 if session.status == "running" {
@@ -2408,6 +2416,15 @@ mod tests {
         let workspace = dir.join("ws").display().to_string();
         let pc = crate::computer::Computer::parse("mac", workspace, dir.join("b"), 7420);
         crate::runner::test_app_on(data, pc.unwrap().with_mac(roots))
+    }
+
+    /// The words of `claude auth login` (2.1.352) after an invented code; it ends with status 1.
+    #[test]
+    fn a_refused_code_is_named_also_when_the_program_ends() {
+        let said = "Finishing sign-in…\nCouldn't log in: That code wasn't accepted. It may be incomplete, \
+                    expired, already used, or from an earlier sign-in attempt.";
+        assert_eq!(why_not_finished(said), CODE_REFUSED);
+        assert_eq!(why_not_finished("Couldn't log in: timed out"), NOT_FINISHED);
     }
 
     /// An invented token in the form of `claude setup-token`.

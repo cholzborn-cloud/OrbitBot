@@ -43,6 +43,16 @@
 
 - Mac: signing in to Claude Code with your account works again. The code from the browser was typed in but never sent
 - The sign-in window shows that it is working while it gets ready and while it checks the code
+- A click beside the sign-in window or an early Enter no longer ends the sign-in, and the code field has the keyboard when
+  you come back from the browser
+- A slow check of the code is waited for (up to 40 seconds). A refused code is named as such on a server too
+- The page that asks for the key of a new server speaks the language of the browser
+- A sign-in or an installation goes on when the server is out of reach for up to a minute, before it gave up after a few
+  seconds
+- In a narrow window the reason why a Composio key was refused is in view
+- Setup: a pasted Composio key shows that it is being checked
+- Signing in to Claude Code: half a code or a web address in the code field is named at once, and the next try goes to the
+  same sign-in
 - After private data was read, loading pages and writing files no longer show a card in *Auto*. A command that sends data
   or a file is still checked
 - A one-time routine that was missed no longer stands as *Done* on the right

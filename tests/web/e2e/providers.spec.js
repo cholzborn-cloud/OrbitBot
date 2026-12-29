@@ -146,6 +146,18 @@ test('plugins: Composio opens inline and an empty key asks for the key', async (
   await page.screenshot({ path: test.info().outputPath('plugins-setup.png') });
 });
 
+test('plugins: in a narrow window a refused Composio key shows its reason', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openProviders(page, 'plugins');
+  await page.getByRole('button', { name: 'Composio einrichten' }).click();
+  const field = page.getByLabel('Schlüssel von Composio', { exact: true });
+  await field.fill('not a key');
+  await field.press('Enter');
+  const reason = page.locator('#pvComposioError');
+  await expect(reason).toBeVisible();
+  await expect(reason).toBeInViewport({ ratio: 1 });
+});
+
 test('plugins: Composio search anchor, save, detail, remove and reconnect stay on Plugins', async ({ page }) => {
   let configured = false;
   await page.route(url => url.pathname === '/api/setup/composio', route => {
@@ -314,7 +326,7 @@ test('sign-in: a network blip keeps polling; cancelling before the answer ends t
   await page.route('**/api/logins/fake1', async route => {
     if (route.request().method() === 'DELETE') { deleted++; return route.fulfill({ json: {} }); }
     polls++;
-    if (polls === 1) return route.abort();
+    if (polls <= 4) return route.abort(); // longer than a hiccup: a new Wi-Fi, a tunnel that connects again
     return route.fulfill({ json: { id: 'fake1', status: 'running', url: 'https://example.com/login' } });
   });
   await startClaude(page);
@@ -324,11 +336,12 @@ test('sign-in: a network blip keeps polling; cancelling before the answer ends t
   await expect.poll(() => deleted).toBe(1);
   await page.waitForTimeout(2000);
   expect(polls).toBe(0); // no endless interval after cancelling
-  // second run: the first poll fails on the network, the next one must still happen
+  // second run: the first polls fail on the network, the sign-in on the server goes on and so does the dialog
   await page.unroute('**/api/harnesses/claude/login');
   await page.route('**/api/harnesses/claude/login', route => route.fulfill({ json: { id: 'fake1' } }));
   await startClaude(page);
-  await expect.poll(() => polls, { timeout: 8000 }).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => polls, { timeout: 15_000 }).toBeGreaterThanOrEqual(5);
+  await expect(dialog.getByRole('button', { name: 'Im Browser öffnen' })).toBeEnabled();
   await expect(dialog.getByRole('alert')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Abbrechen' }).click();
 });
@@ -504,10 +517,79 @@ test('sign-in: a sign-in that never gets ready says so; a sent code hides "Warte
   expect(await dialog.locator('.lg-halo').evaluate(e => getComputedStyle(e).animationIterationCount)).toBe('infinite');
   await advance(2000);
   await expect(dialog.locator('.lg-wait')).toBeHidden();
-  await advance(16000); // the code is not confirmed
+  await advance(30000); // the program itself may take this long: the code may still be fine
+  await expect(dialog.locator('.lg-text')).toHaveText('Code wird geprüft …');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await advance(11000); // now it is not confirmed
   await expect(dialog.locator('.lg-text')).toHaveText('Der Code wurde nicht bestätigt.');
   await advance(3000); // the next polls keep that line
   await expect(dialog.locator('.lg-text')).toHaveText('Der Code wurde nicht bestätigt.');
+  await dialog.getByRole('button', { name: 'Abbrechen' }).click();
+});
+
+test('sign-in: an Enter too early and a click beside the window do not end it; the keyboard waits in the code field', async ({ page }) => {
+  await openProviders(page);
+  const ended = [], sent = [];
+  let state = { id: 'fake3', status: 'running', url: null, needsCode: false };
+  await page.route('**/api/harnesses/claude/login', route => route.fulfill({ json: { id: 'fake3' } }));
+  await page.route('**/api/logins/fake3/input', route => { sent.push(route.request().postDataJSON().text); return route.fulfill({ json: {} }); });
+  await page.route('**/api/logins/fake3', route => {
+    if (route.request().method() === 'DELETE') ended.push(1);
+    return route.fulfill({ json: route.request().method() === 'DELETE' ? {} : state });
+  });
+  await startClaude(page);
+  const dialog = page.getByRole('dialog', { name: 'Claude Code anmelden' });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Enter'); // nothing is ready yet: the only button that works is "Abbrechen"
+  state = { ...state, url: 'https://example.com/login', needsCode: true };
+  const open = dialog.getByRole('button', { name: 'Im Browser öffnen' });
+  await expect(open).toBeFocused();
+  await page.keyboard.press('Enter');
+  const field = dialog.getByLabel('Code aus dem Browser');
+  await expect(field).toBeFocused();
+  // Back from the browser, the first click often lands beside the window.
+  await page.waitForTimeout(600); // a new dialog ignores such a click for half a second
+  await page.mouse.click(20, 400);
+  await expect(dialog).toBeVisible();
+  await field.fill('a-code');
+  await field.press('Enter');
+  await expect(dialog.locator('.lg-text')).toHaveText('Code wird geprüft …');
+  expect(ended).toHaveLength(0);
+  expect(sent).toEqual(['a-code']);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => ended.length).toBe(1);
+});
+
+test('sign-in: half a code or an address is named at once, and the next code goes to the same sign-in', async ({ page }) => {
+  await openProviders(page);
+  const asks = 'https://example.com/login\n Paste code here\n >';
+  let state = { id: 'fake4', status: 'running', url: 'https://example.com/login', needsCode: true, tail: asks };
+  // The words of Claude Code 2.1.352.
+  const answers = {
+    half: " >\n ✘ That doesn't look like the full code.\n   Copy all of it, including the # in the middle.",
+    'https://example.com/callback': " >\n ✘ That's a web address, not the code.\n   If it's a sign-in link, open it in your browser.",
+    'whole#code': ' This will guide you\n ✽ Finishing sign-in…',
+  };
+  await page.route('**/api/harnesses/claude/login', route => route.fulfill({ json: { id: 'fake4' } }));
+  await page.route('**/api/logins/fake4/input', route => { state = { ...state, tail: answers[route.request().postDataJSON().text] }; return route.fulfill({ json: {} }); });
+  await page.route('**/api/logins/fake4', route => route.fulfill({ json: route.request().method() === 'DELETE' ? {} : state }));
+  await startClaude(page);
+  const dialog = page.getByRole('dialog', { name: 'Claude Code anmelden' });
+  await dialog.getByRole('button', { name: 'Im Browser öffnen' }).click();
+  const field = dialog.getByLabel('Code aus dem Browser');
+  for (const [text, reason] of [['half', 'Das ist nicht der ganze Code.'], ['half', 'Das ist nicht der ganze Code.'], ['https://example.com/callback', 'Das ist eine Internetadresse']]) {
+    await field.fill(text);
+    await field.press('Enter');
+    await expect(dialog.locator('.lg-text')).toHaveText('Code wird geprüft …');
+    await expect(dialog.getByRole('alert')).toContainText(reason);
+    await expect(field).toBeFocused();
+  }
+  await field.fill('whole#code');
+  await field.press('Enter');
+  await page.waitForTimeout(3500); // two more reads
+  await expect(dialog.locator('.lg-text')).toHaveText('Code wird geprüft …');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Abbrechen' }).click();
 });
 
