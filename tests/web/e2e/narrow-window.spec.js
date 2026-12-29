@@ -57,9 +57,8 @@ test('420 wide: the choice of light or dark stays inside its settings card', asy
 test('390 wide: a long app name in the summary does not squeeze the title beside it', async ({ page, request }) => {
   const rule = await (await request.post('/api/approval-rules', { data: { reason: 'dauerhaft', mode: 'ask', contains: `Lange App ${'x'.repeat(60)}` } })).json();
   try {
-    await page.setViewportSize({ width: 390, height: 800 });
-    await page.goto('/');
-    await expect(page.locator('#connection')).toHaveText(/Live/);
+    await request.put('/api/settings', { data: { language: 'de' } });
+    await start(page, 390, 800);
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'security' }, cancelable: true })));
     const title = page.locator('#sec-apps').getByText('Bei diesen Apps zuerst fragen', { exact: true });
     await expect(title).toBeVisible();
