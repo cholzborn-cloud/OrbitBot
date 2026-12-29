@@ -8024,7 +8024,14 @@ async fn without_rebuilt(app: &App, command: &str, cwd: Option<&str>) -> approva
         request["cwd"] = json!(cwd);
     }
     match mac::run(&app.cfg.mac_socket_dir, &request, 10).await {
-        Ok(told) if told["exitCode"] == 0 => approvals::Risk::Free,
+        Ok(told)
+            if told["exitCode"] == 0
+                && told["stdout"]
+                    .as_str()
+                    .is_some_and(|said| said.lines().last() == Some(approvals::HARMLESS_PLACE)) =>
+        {
+            approvals::Risk::Free
+        }
         // Not harmless, no answer, or a Mac that is not there.
         _ => risk,
     }

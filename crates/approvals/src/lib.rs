@@ -78,7 +78,7 @@ pub use private::{
     goes_online, is_private_load, loads_with, private_load, private_script, reads_private,
     sends_to, written_scripts,
 };
-pub use rebuilt::{Rebuilt, rebuilt};
+pub use rebuilt::{HARMLESS_PLACE, Rebuilt, rebuilt};
 pub use scripts::{
     Inner, MOST_SCRIPT, NO_SCRIPT, ScriptStart, inline_script, inner_commands, runs_after_others,
     script_read_command, script_starts_of, written_texts,
