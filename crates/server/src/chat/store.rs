@@ -541,6 +541,16 @@ impl Db {
             .unwrap_or(false)
     }
 
+    pub fn has_correction(&self, delegation_id: i64, text_sha1: &str) -> bool {
+        self.conn()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM delegation_corrections WHERE delegation_id = ? AND text_sha1 = ?)",
+                params![delegation_id, text_sha1],
+                |r| r.get(0),
+            )
+            .unwrap_or(false)
+    }
+
     pub fn corrections(&self, delegation_id: i64) -> Vec<Correction> {
         let c = self.conn();
         let mut statement = c

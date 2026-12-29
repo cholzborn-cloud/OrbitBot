@@ -182,6 +182,7 @@ failed() {
 #   reply:T  silent  noanswer  say:T  fail:T  hang  sleep:S:JOB
 #   failtext:T            T as answer text AND as a failed result (Claude Code does this)
 #   limit:S:JOB           a usage limit that lifts in S seconds, then JOB
+#   saylimit:SAY:S:JOB    botctl say SAY, then a usage limit that lifts in S seconds, then JOB
 #   limitn:N:S:JOB        the same, N limits in a row, then JOB
 #   note:GOAL:JOB         write the task note (goal GOAL), then JOB
 #   here:T:JOB            botctl say --here T (the asked Orbi's sentence in its own chat; _ is a space,
@@ -300,6 +301,11 @@ run_job() {
       else
         run_job "${rest#*:}"
       fi
+      ;;
+    saylimit:*)
+      rest=${1#saylimit:}
+      if [ ! -e "$control/$bot.limited" ]; then botctl say "${rest%%:*}" > /dev/null; fi
+      run_job "limit:${rest#*:}"
       ;;
     limitn:*)
       rest=${1#limitn:}

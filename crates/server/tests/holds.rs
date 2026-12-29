@@ -338,6 +338,24 @@ fn switching_the_model_or_program_ends_a_limit_hold() {
 }
 
 #[test]
+fn a_result_sent_before_a_limit_reaches_the_asker_with_the_end_of_the_job() {
+    let server = ready();
+    let a = id(&server.primary());
+    id(&server.create_bot("Bea"));
+    server.send_text(
+        &a,
+        "job:asknowait:Bea:saylimit:das-ergebnis:2:reply:Erledigt",
+    );
+    wait_for("the answer of Bea", SOON, || {
+        let answers = taskdone(&server, &a).join("\n");
+        answers.contains("Erledigt").then(|| {
+            assert!(answers.contains("das-ergebnis"), "{answers}");
+        })
+    });
+    server.wait_idle(&a);
+}
+
+#[test]
 fn a_limit_in_a_task_done_turn_keeps_the_answer() {
     let server = ready();
     let a = id(&server.primary());

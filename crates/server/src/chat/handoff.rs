@@ -88,6 +88,11 @@ fn without_files(text: &str) -> &str {
     }
 }
 
+/// The block that lists the files copied to the asked Orbi, or "".
+pub fn files_block(text: &str) -> &str {
+    &text[without_files(text).len()..]
+}
+
 /// The request as the user wrote or the asker meant it: no answer-format frame, no file list.
 pub fn shown_brief(raw: &str) -> String {
     without_frame(without_files(raw)).trim().to_string()

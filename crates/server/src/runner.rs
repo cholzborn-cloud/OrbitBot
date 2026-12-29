@@ -2777,6 +2777,9 @@ impl App {
             } else if end.abort == Some(STEERED) {
                 kept = Some(permit);
             }
+            if let Some(id) = serving {
+                self.keep_cut_off(id, msg.id, &end).await;
+            }
             if end.requeued
                 || end.abort == Some(STEERED) && self.after_cut(&bot_id, &msg, end.unbegun)
                 || end.abort == Some("paused")
@@ -6250,7 +6253,9 @@ impl App {
             .iter()
             .map(|n| {
                 let text = crate::chat::handoff::shown_brief(&n.text);
-                format!("„{}“", self.vault.mask(&text))
+                // Where the copies of its files lie is for the working Orbi only.
+                let files = crate::chat::handoff::files_block(&n.text);
+                format!("„{}“{files}", self.vault.mask(&text))
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -8137,20 +8142,11 @@ impl App {
         } else if !self.db.in_nudge(m.id) {
             self.say_interrupted(&m.bot_id);
         }
-        if let Some(d) = delegation
-            && self
-                .db
-                .move_delegation(
-                    d.id,
-                    &DELEGATION_OPEN,
-                    "failed",
-                    Some("OrbitBot ist neu gestartet, dabei wurde die Arbeit unterbrochen."),
-                )
-                .report("fail an interrupted delegation")
-                == Some(true)
-        {
-            self.step_after_delegation(d.id);
-            self.refresh_handoff(d.id);
+        if let Some(d) = delegation {
+            self.fail_at_start(
+                d,
+                "OrbitBot ist neu gestartet, dabei wurde die Arbeit unterbrochen.",
+            );
         }
     }
 }

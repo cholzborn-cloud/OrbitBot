@@ -64,6 +64,10 @@ struct Interim {
     text: String,
     /// The list of the files carried to the asker (`carry_files`).
     files: String,
+    /// What `botctl say` sent in a turn that was cut off (a usage limit, a takeover of the screen):
+    /// the turn that goes on is told not to repeat it, so it belongs to that turn's answer.
+    #[serde(default)]
+    said: Vec<String>,
 }
 
 fn interim_key(id: i64) -> String {
@@ -82,6 +86,11 @@ fn answer_text(end: &RunEnd) -> String {
         parts.push(last);
     }
     parts.join("\n\n").trim().to_string()
+}
+
+fn text_sha1(text: &str) -> String {
+    use sha1::Digest;
+    crate::hex(&sha1::Sha1::digest(text.as_bytes()))
 }
 
 fn joined(parts: &[&str]) -> String {
@@ -215,7 +224,6 @@ impl App {
             // Every ask of one turn belongs to the same task: the turn's first delegation.
             (None, None) => (None, self.db.turn_root(&from.id, turn), 1),
         };
-        use sha1::Digest;
         // The frame comes after the key, so the same raw text stays the same ask; the step is
         // part of the key, so the same text for another step is another ask.
         // Only a link with a frame (a planned step) changes key and join; a plain ask's quiet
@@ -227,7 +235,7 @@ impl App {
             format!(
                 "{turn}:{}:{}{}",
                 to.id,
-                crate::hex(&sha1::Sha1::digest(text.as_bytes())),
+                text_sha1(&text),
                 planned
                     .map(|l| format!(":m{}s{}", l.mission, l.position))
                     .unwrap_or_default()
@@ -239,10 +247,12 @@ impl App {
         // A joined ask never waits: the first ask keeps its waiter and lent slot, and the
         // answer arrives once, either to that ask or as one `[task done]` turn.
         let join = !fresh && turn != 0;
+        let mut open = None;
         if existing.is_none()
             && join
             && let Some(root) = root
-            && let Some(open) = self.db.open_delegations().into_iter().find(|d| {
+        {
+            open = self.db.open_delegations().into_iter().find(|d| {
                 d.from_bot == from.id
                         && d.to_bot == to.id
                         && d.root_id == root
@@ -250,10 +260,7 @@ impl App {
                         && planned.is_none_or(|l| {
                             self.db.mission_of_delegation(d.id) == Some((l.mission, l.position))
                         })
-            })
-        {
-            self.join_correction(&from.id, &open, &text);
-            return Ok((open, true));
+            });
         }
         // A new message of the user has no task of its own yet: a correction in it still finds
         // the job it corrects, the newest one to `to` from the same chat.
@@ -262,7 +269,8 @@ impl App {
             && parent.is_none()
             && root.is_none()
             && self.speaks_for_user(turn)
-            && let Some(open) = self.db.open_delegations().into_iter().rev().find(|d| {
+        {
+            open = self.db.open_delegations().into_iter().rev().find(|d| {
                 d.from_bot == from.id
                     && d.to_bot == to.id
                     && d.parent_id.is_none()
@@ -275,10 +283,24 @@ impl App {
                     && planned.is_none_or(|l| {
                         self.db.mission_of_delegation(d.id) == Some((l.mission, l.position))
                     })
-            })
-        {
-            self.join_correction(&from.id, &open, &text);
-            return Ok((open, true));
+            });
+        }
+        // Every Orbi has its own sandbox: the files the text names travel with it.
+        let mut carried = None;
+        if let Some(open) = open {
+            let files = if self.db.has_correction(open.id, &text_sha1(&text)) {
+                String::new() // the same words again: they are there already
+            } else {
+                self.carry_files(from, &to.id, &text, &[]).await
+            };
+            self.may_still_ask(&from.id, turn, &to.id)?;
+            // Copying takes a moment: a job that ended meanwhile hears nothing any more, so this
+            // becomes a job of its own.
+            if self.db.delegation(open.id).is_some_and(|d| d.is_open()) {
+                self.join_correction(&from.id, &open, &text, &files);
+                return Ok((open, true));
+            }
+            carried = Some(files);
         }
         if existing.is_none() {
             self.check_delegation_limits(from, to, root, depth)?;
@@ -298,8 +320,10 @@ impl App {
         let d = match existing {
             Some(d) => d,
             None => {
-                // Every Orbi has its own sandbox: the files the brief names travel with it.
-                let files = self.carry_files(from, &to.id, &text, &[]).await;
+                let files = match carried {
+                    Some(files) => files,
+                    None => self.carry_files(from, &to.id, &text, &[]).await,
+                };
                 self.may_still_ask(&from.id, turn, &to.id)?;
                 let frame = link.as_ref().map_or("", |l| l.frame.as_str());
                 // `text` stays what the asker wrote: a correction shows it, not the frame or the
@@ -336,7 +360,7 @@ impl App {
                     return Err(turn_is_over());
                 }
                 if joined {
-                    self.join_correction(&from.id, &d, &text);
+                    self.join_correction(&from.id, &d, &text, &files);
                     return Ok((d, true));
                 }
                 if let Some((peer, sent)) = created {
@@ -691,6 +715,56 @@ impl App {
         if let Some(to) = chain::files_for(&self.db, &d) {
             end.files = self.carry_files(&from, &to, &text, &shown).await;
         }
+        // What was sent before the turn was cut off comes first, unless it was sent again.
+        let mut said = self.interim(id).unwrap_or_default().said;
+        let again = |text: &String| {
+            let last = end.text.as_deref().unwrap_or("");
+            last.contains(text.as_str()) || end.said.iter().any(|s| s.contains(text.as_str()))
+        };
+        said.retain(|text| !again(text));
+        end.said.splice(0..0, said);
+    }
+
+    /// The turn `message_id` of delegation `id` was cut off and goes on later, in another turn or
+    /// again as it is. What it had sent with `botctl say` stands only in `end`, so it is kept,
+    /// together with its files, for the answer (`carry_answer`). Not its last text: that may be
+    /// the provider's words about the limit.
+    pub(super) async fn keep_cut_off(&self, id: i64, message_id: i64, end: &RunEnd) {
+        if !matches!(end.abort, Some("limit" | "paused" | super::STEERED)) {
+            return;
+        }
+        let Some(d) = self.db.delegation(id).filter(|d| d.is_open()) else {
+            return;
+        };
+        // The same turn again finds what it showed by itself.
+        let shown = if d.message_id == Some(message_id) {
+            Vec::new()
+        } else {
+            self.db
+                .delegation_files(&d.to_bot, &[(message_id, None)])
+                .pop()
+                .unwrap_or_default()
+        };
+        let mut files = String::new();
+        if let (Some(from), Some(to)) = (self.db.bot(&d.to_bot), chain::files_for(&self.db, &d)) {
+            files = self
+                .carry_files(&from, &to, &end.said.join("\n"), &shown)
+                .await;
+        }
+        // Stopped or expired while the files were copied: nobody asks for it any more.
+        let open = self.db.delegation(id).is_some_and(|d| d.is_open());
+        if !open || end.said.is_empty() && files.is_empty() {
+            return;
+        }
+        let mut interim = self.interim(id).unwrap_or_default();
+        for text in &end.said {
+            let text = self.vault.mask(text.trim());
+            if !text.is_empty() && !interim.said.contains(&text) {
+                interim.said.push(text);
+            }
+        }
+        interim.files = joined(&[&interim.files, &files]);
+        self.save_interim(id, &interim);
     }
 
     /// After a restart: delegation `d` cannot go on. `recover` delivers the answer afterwards.
@@ -726,6 +800,11 @@ impl App {
         }
         interim.files = joined(&[&interim.files, &end.files]);
         interim.turn = message_id;
+        interim.said.clear(); // part of this turn's answer now (`carry_answer`)
+        self.save_interim(id, &interim);
+    }
+
+    fn save_interim(&self, id: i64, interim: &Interim) {
         self.db
             .set_meta(&interim_key(id), &json!(interim).to_string())
             .report("keep the answer of an open delegation");
@@ -741,8 +820,8 @@ impl App {
     /// the asked Orbi already had, and a correction of the asker that never arrived.
     pub(super) fn closing_reason(&self, id: i64, name: &str, reason: String) -> String {
         let reason = match self.interim(id) {
-            Some(had) if !had.text.is_empty() || !had.files.is_empty() => {
-                let had = joined(&[&had.text, &had.files]);
+            Some(had) if !had.text.is_empty() || !had.said.is_empty() || !had.files.is_empty() => {
+                let had = joined(&[&had.text, &had.said.join("\n\n"), &had.files]);
                 format!("{reason}\n\nDas hatte {name} schon:\n{had}")
             }
             _ => reason,
@@ -1116,14 +1195,13 @@ impl App {
     }
 
     /// A reworded ask joined the open delegation `d`: its text is stored once (same SHA-1, same
-    /// row) and reaches the working Orbi exactly once, at its next tool call or in front of its
+    /// row) with the list of its `files` (`carry_files`) and reaches the working Orbi exactly once, at its next tool call or in front of its
     /// queued turn (ADR 14 addendum). The line of the user shows it; no bubble, and the
     /// delegation itself does not change. The asker heard steering words and acted on them, so
     /// those count as answered.
-    fn join_correction(self: &Arc<Self>, from: &str, d: &Delegation, text: &str) {
-        use sha1::Digest;
-        let sha = crate::hex(&sha1::Sha1::digest(text.as_bytes()));
-        if self.db.add_correction(d.id, text, &sha) {
+    fn join_correction(self: &Arc<Self>, from: &str, d: &Delegation, text: &str, files: &str) {
+        let stored = format!("{text}{files}");
+        if self.db.add_correction(d.id, &stored, &text_sha1(text)) {
             self.refresh_handoff(d.id);
             self.follow_up_while_waiting(d.id);
         }
@@ -1434,6 +1512,7 @@ impl App {
 mod tests {
     use super::{Interim, compose_delegation_text, compose_delivery, final_answer};
     use crate::db::Delegation;
+    use crate::runner::RunEnd;
     use crate::runner::mission_run::AskOptions;
     use std::time::Duration;
 
@@ -1506,6 +1585,7 @@ mod tests {
             turn: 1,
             text: "Zwischenstand".into(),
             files: "\n\nDateien: a".into(),
+            ..Default::default()
         };
         assert_eq!(final_answer(&had, "", ""), "Zwischenstand\n\nDateien: a");
         assert_eq!(
@@ -1667,6 +1747,123 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(copied).unwrap(), "Milch");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Bea's isolated computer has no path of Ava: a correction brings its file, like the job did.
+    #[tokio::test]
+    async fn a_correction_brings_the_file_it_names() {
+        let (app, dir, _) = crate::on_mac::test_jail::mac_app();
+        let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+        let bea = app.db.create_bot("Bea", None, "claude", None, None, false);
+        app.hold_drain(&bea.id);
+        let own = app.pc.mac.orbi(&ava.id).join("workspace");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(app.pc.mac.orbi(&bea.id)).unwrap();
+        std::fs::write(own.join("neu.txt"), "12 Euro").unwrap();
+        let turn = app
+            .db
+            .add_message(&ava.id, "user", "Frag Bea", None, false, Some("running"))
+            .unwrap();
+        app.test_set_run(&ava.id, "user", turn.id);
+        let (d, _) = app
+            .ask(&ava, &bea, "Rechne das aus", at_once())
+            .await
+            .unwrap();
+        let text = format!("Nimm {} dafür", own.join("neu.txt").display());
+        for _ in 0..2 {
+            let (same, joined) = app.ask(&ava, &bea, &text, at_once()).await.unwrap();
+            assert!(joined && same.id == d.id);
+        }
+        // The user reads the words alone, Bea also where her copy lies.
+        let view = app.handoff_view(&app.db.delegation(d.id).unwrap());
+        assert_eq!(view.notes.len(), 1);
+        assert_eq!(view.notes[0].text, text);
+        let heard = app.serving_notes(d.id, false).unwrap();
+        assert!(heard.contains(&format!("„{text}“")), "{heard}");
+        let copied = heard.rsplit(" → ").next().unwrap().trim();
+        let place = app.pc.mac.orbi(&bea.id);
+        assert!(copied.starts_with(&place.display().to_string()), "{heard}");
+        assert_eq!(std::fs::read_to_string(copied).unwrap(), "12 Euro");
+        let copies = std::fs::read_dir(place.join("attachments")).unwrap();
+        assert_eq!(copies.count(), 1, "the same words again copy nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A job of Ava that Bea works on in the returned turn.
+    async fn job_in_work(
+        app: &std::sync::Arc<crate::runner::App>,
+    ) -> (crate::db::Bot, Delegation, crate::db::Message) {
+        let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+        let bea = app.db.create_bot("Bea", None, "claude", None, None, false);
+        app.hold_drain(&ava.id);
+        app.hold_drain(&bea.id);
+        let turn = app
+            .db
+            .add_message(&ava.id, "user", "Frag Bea", None, false, Some("running"))
+            .unwrap();
+        app.test_set_run(&ava.id, "user", turn.id);
+        let (d, _) = app
+            .ask(&ava, &bea, "Schreib den Bericht", at_once())
+            .await
+            .unwrap();
+        let work = app.db.message(d.message_id.unwrap()).unwrap();
+        (bea, d, work)
+    }
+
+    #[tokio::test]
+    async fn what_was_sent_before_a_usage_limit_is_part_of_the_answer_with_its_file() {
+        let (app, dir, _) = crate::on_mac::test_jail::mac_app();
+        let (bea, d, work) = job_in_work(&app).await;
+        let own = app.pc.mac.orbi(&bea.id).join("workspace");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(app.pc.mac.orbi(&d.from_bot)).unwrap();
+        std::fs::write(own.join("bericht.txt"), "Alles gut").unwrap();
+        let sent = format!("Der Bericht: {}", own.join("bericht.txt").display());
+        let cut = RunEnd {
+            text: Some("Usage limit reached".into()),
+            said: vec![sent.clone()],
+            abort: Some("limit"),
+            ..Default::default()
+        };
+        app.hold_for_limit(&bea, &work, Some(d.id), None);
+        app.keep_cut_off(d.id, work.id, &cut).await;
+        // The limit can come again before anything new is sent.
+        let next = app.db.delegation(d.id).unwrap().message_id.unwrap();
+        assert_ne!(next, work.id);
+        let mut end = RunEnd {
+            text: Some("Erledigt.".into()),
+            ..Default::default()
+        };
+        app.carry_answer(d.id, &mut end).await;
+        app.finish_delegation(d.id, next, &end);
+        let reply = app.db.delegation(d.id).unwrap().reply.unwrap();
+        assert!(reply.starts_with(&sent), "{reply}");
+        assert!(!reply.contains("Usage limit"), "{reply}");
+        assert_eq!(reply.matches("\n- ").count(), 1, "{reply}");
+        let copied = reply.rsplit(" → ").next().unwrap().trim();
+        assert_eq!(std::fs::read_to_string(copied).unwrap(), "Alles gut");
+        assert!(app.interim(d.id).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn work_a_second_restart_ends_tells_what_was_there_and_what_got_lost() {
+        let app = crate::runner::test_app();
+        let (_, d, work) = job_in_work(&app).await;
+        let had = RunEnd {
+            text: Some("Kapitel 1 steht".into()),
+            ..Default::default()
+        };
+        app.keep_interim(d.id, 0, &had);
+        assert!(app.db.add_correction(d.id, "Nimm Blau", "aa"));
+        app.give_up_interrupted(&work, Some(&d));
+        let ended = app.db.delegation(d.id).unwrap();
+        assert_eq!(ended.status, "failed");
+        let reply = ended.reply.unwrap();
+        for part in ["neu gestartet", "Kapitel 1 steht", "Nachtrag"] {
+            assert!(reply.contains(part), "{part}: {reply}");
+        }
+        assert!(app.interim(d.id).is_none(), "nothing stays behind");
     }
 
     fn at_once() -> AskOptions {
