@@ -114,6 +114,63 @@ fn a_wish_of_bare_values_is_preselected_as_the_instructions_teach_it() {
 }
 
 #[test]
+fn what_the_page_offers_no_choice_for_stays_a_wish() {
+    let settled = |variant: &str, options: Value, shown: Value| {
+        let mut item = json!({"name": "Sneaker", "variant": variant, "options": options, "variants": [], "shown": shown,
+            "exact": false, "wish": "von gestern"});
+        settle(&mut item);
+        (item["chosen"].clone(), item["wish"].clone())
+    };
+    let color = || json!([{"name": "Farbe", "values": ["Rot", "Blau", "Space Grey"]}]);
+    let size = || json!([{"name": "Größe", "values": ["41", "42"]}]);
+    for (variant, chosen, wish) in [
+        ("Blau, 42", 1, json!("42")),
+        ("Blau 42", 1, json!("42")),
+        ("in Farbe Blau und Größe 42", 1, json!("Größe 42")),
+        ("Space Grey; 1,5 l; Leder", 2, json!("1,5 l, Leder")),
+        ("Blau", 1, Value::Null),
+    ] {
+        assert_eq!(
+            settled(variant, color(), json!([0])),
+            (json!([chosen]), wish),
+            "{variant}"
+        );
+    }
+    assert_eq!(
+        settled("Blau, 42", size(), json!([0])),
+        (json!([1]), json!("Blau"))
+    );
+    // A size or color the shop does not have is chosen anew by the buyer, never replaced by the one of the page.
+    assert_eq!(
+        settled("Blau, 44", size(), json!([0])),
+        (json!([-1]), json!("Blau"))
+    );
+    assert_eq!(
+        settled("Blau 42", size(), json!([0])),
+        (json!([1]), json!("Blau"))
+    );
+    assert_eq!(
+        settled("Blau, 3XL", size(), json!([0])),
+        (json!([-1]), json!("Blau"))
+    );
+    assert_eq!(
+        settled("Rot 44", size(), json!([0])),
+        (json!([-1]), json!("Rot"))
+    );
+    assert_eq!(
+        settled("Dunkelgrün, 42", color(), json!([0])),
+        (json!([-1]), json!("42"))
+    );
+    // Nor is the color in the name of the article.
+    let mut named = json!({"name": "Sneaker Blau", "variant": "Grün, 42", "options": color(), "variants": [], "shown": [1], "exact": false});
+    settle(&mut named);
+    assert_eq!(
+        (&named["chosen"], &named["wish"]),
+        (&json!([-1]), &json!("42"))
+    );
+}
+
+#[test]
 fn a_wished_color_stays_when_the_size_of_the_page_does_not_exist_in_it() {
     let mut page = shirt();
     page["url"] = json!(format!("{SHIRT}?variant=Weiß-L"));

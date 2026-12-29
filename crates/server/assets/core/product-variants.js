@@ -31,9 +31,9 @@ export const labelOf = (p, pick) => p.options.map((o, i) => {
   return value === undefined ? '' : /^[\d.,/-]+$/.test(value) ? `${kindOf(o.name)?.[2] || o.name} ${value}` : value;
 }).filter(Boolean).join(' · ');
 
-/** The size or color the Orbi was asked for, on an entry whose page offers no choice that could be read: it goes into the cart
- *  and into the purchase as it stands (shop/cart.rs wish_of reads the same). '' when there is a choice or no wish. */
-export const wishOf = p => (hasOptions(p) || typeof p?.variant !== 'string' ? '' : [...p.variant.trim()].slice(0, 60).join('').trimEnd());
+/** The size or color the Orbi was asked for and the page offers no choice for: all of it on an entry without choices, else what
+ *  is left beside them (`wish`, product_variants.rs). It goes into the cart and into the purchase; '' without one. */
+export const wishOf = p => String((hasOptions(p) ? p.wish : p?.variant) ?? '').trim();
 
 const fits = (variant, pick) => pick.every((i, axis) => i < 0 || variant.pick[axis] === i);
 const soldOut = v => v?.stock === 'Nicht auf Lager';
@@ -50,7 +50,7 @@ export function viewOf(p, pick) {
   // The page's own price stands for the variant it shows, named in full, never for another.
   const shown = complete && pick.every((i, axis) => p.shown?.[axis] === i);
   const view = {
-    pick, complete, variant, shown, label: labelOf(p, pick), from: null, was: null,
+    pick, complete, variant, shown, label: [labelOf(p, pick), wishOf(p) && `Wunsch: ${wishOf(p)}`].filter(Boolean).join(' · '), from: null, was: null,
     price: variant?.price || (shown ? p.price : null),
     stock: variant?.stock || (shown ? p.stock : '') || '',
     out: false, image: variant?.image || '', url: variant?.url || p.url,

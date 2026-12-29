@@ -919,6 +919,15 @@ mod tests {
             named(json!({"name": "Laufschuh", "qty": 2, "variant": "42"})),
             "2× Laufschuh (42)"
         );
+        // What the shop offers no choice for stays a wish, and is said once as well.
+        assert_eq!(
+            named(json!({"name": "Laufschuh", "variant": "Blau · Wunsch: 42"})),
+            "Laufschuh (Blau · Wunsch: 42)"
+        );
+        assert_eq!(
+            named(json!({"name": "Laufschuh Blau 42", "variant": "Blau · Wunsch: 42"})),
+            "Laufschuh Blau 42"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

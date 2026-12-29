@@ -6,7 +6,8 @@
 //! In a `products` card (see `cards/shop.rs`), flat so that a card stays within its depth:
 //! `options` `[{name, values}]`, `variants` `[{pick, price?, was?, stock?, image?, url?}]`, `shown` (the choice the
 //! page's price stands for, -1 = none), `chosen` (the preselection), `exact` (the list has every combination).
-//! `pick`, `shown` and `chosen` hold one index into `values` per option.
+//! `pick`, `shown` and `chosen` hold one index into `values` per option. `wish` is what the Orbi asked for and the page
+//! gives no choice for ("42" where only the color can be chosen): it goes along with every choice.
 
 use crate::hotel_page::{number, text};
 use crate::product_page::{amount, key, links, money, plain, same_site, stock_words};
@@ -22,7 +23,7 @@ const MAX_NAME: usize = 24;
 const MAX_LABEL: usize = 60;
 /// Share of a card one product's choices may take.
 const MAX_BYTES: usize = 14 * 1024;
-pub const FIELDS: &[&str] = &["options", "variants", "shown", "chosen", "exact"];
+pub const FIELDS: &[&str] = &["options", "variants", "shown", "chosen", "exact", "wish"];
 
 /// Per option its name and its values.
 type Options = Vec<(String, Vec<String>)>;
@@ -711,8 +712,12 @@ pub fn choice<'a>(item: &'a Value, pick: &[i64]) -> Option<Choice<'a>> {
     }
     // The page's own price stands for the variant it shows, named in full, never for another.
     let shown = picks(&item["shown"]).as_slice() == pick;
+    let mut label = label_of(&options, pick);
+    if let Some(wish) = text(&item["wish"]) {
+        label = format!("{label} · Wunsch: {wish}");
+    }
     Some(Choice {
-        label: label_of(&options, pick),
+        label,
         variant,
         shown,
     })
@@ -783,6 +788,146 @@ fn asked(said: &[String], name: &str, values: &[String], clear: &[String]) -> Op
         .map(|(i, _)| i)
 }
 
+/// The parts of a wish: "Blau, Größe 42" has two. A comma between digits is none ("1,5 l").
+fn parts(wish: &str) -> Vec<String> {
+    let chars: Vec<char> = wish.chars().collect();
+    let digit = |at: Option<usize>| {
+        at.and_then(|at| chars.get(at))
+            .is_some_and(char::is_ascii_digit)
+    };
+    let mut out = vec![String::new()];
+    for (at, &c) in chars.iter().enumerate() {
+        let between = c == ',' && digit(at.checked_sub(1)) && digit(Some(at + 1));
+        match out.last_mut() {
+            Some(last) if between || !matches!(c, ',' | ';' | '·' | '|') => last.push(c),
+            _ => out.push(String::new()),
+        }
+    }
+    out.iter()
+        .map(|part| part.trim().to_string())
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+/// Words between the values of a wish.
+fn filler(piece: &str) -> bool {
+    matches!(
+        piece.to_lowercase().as_str(),
+        "in" | "und" | "and" | "mit" | "with" | "&" | "+" | "/" | "-"
+    )
+}
+
+/// Whether a piece of a wish names a color.
+fn is_color(piece: &str) -> bool {
+    const COLORS: [&str; 30] = [
+        "schwarz", "black", "weiß", "weiss", "white", "grau", "grey", "gray", "silber", "silver",
+        "rot", "red", "blau", "blue", "navy", "grün", "green", "gelb", "yellow", "orange", "lila",
+        "violett", "purple", "pink", "rosa", "braun", "brown", "beige", "gold", "türkis",
+    ];
+    words(piece)
+        .iter()
+        .any(|w| COLORS.iter().any(|color| w.ends_with(color)))
+}
+
+/// Whether a piece of a wish can be a size: "44", "42,5", "3XL".
+fn is_size(piece: &str) -> bool {
+    let said = words(piece);
+    let one = |w: &String| {
+        let letters = w.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | 'x'));
+        w == "m" || matches!(letters, "" | "s" | "l")
+    };
+    !said.is_empty() && said.iter().all(one)
+}
+
+/// Whether a part of a wish says nothing but sizes, colors and names of options: then a bare number in it is a size.
+fn plain_part(pieces: &[&str], options: &[(String, Vec<String>)]) -> bool {
+    pieces.iter().all(|piece| {
+        let named =
+            |w: &String| !kind_of(w).is_empty() || options.iter().any(|(name, _)| names(w, name));
+        is_size(piece) || is_color(piece) || filler(piece) || words(piece).iter().all(named)
+    })
+}
+
+/// A part of a wish without what it says about the option `name`, though the page has no such value: "44" where the
+/// sizes end at 43. `None` when it says nothing about it.
+fn without(part: &str, name: &str, options: &[(String, Vec<String>)]) -> Option<String> {
+    let pieces: Vec<&str> = part.split_whitespace().collect();
+    let plain = plain_part(&pieces, options);
+    let named = |at: usize| words(pieces[at]).iter().any(|w| names(w, name));
+    let bytes = |piece: &str| {
+        let piece = piece.to_lowercase();
+        piece.ends_with("gb") || piece.ends_with("tb")
+    };
+    let about = |at: usize| {
+        named(at)
+            || (at > 0 && named(at - 1))
+            || match kind_of(name) {
+                "color" => is_color(pieces[at]),
+                "size" => plain && is_size(pieces[at]),
+                "storage" => {
+                    bytes(pieces[at])
+                        || (is_size(pieces[at]) && pieces.get(at + 1).is_some_and(|p| bytes(p)))
+                }
+                _ => false,
+            }
+    };
+    let hit: Vec<bool> = (0..pieces.len()).map(about).collect();
+    if !hit.contains(&true) {
+        return None;
+    }
+    let left: Vec<&str> = pieces
+        .iter()
+        .zip(&hit)
+        .filter(|(piece, hit)| !**hit && !filler(piece))
+        .map(|(piece, _)| *piece)
+        .collect();
+    Some(left.join(" "))
+}
+
+/// What is left of a wish without the values the page offers (`found`: option and value): "42" of "Blau, 42".
+fn rest_of(wish: &str, found: &[(&str, &str)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in parts(wish) {
+        let pieces: Vec<&str> = part.split_whitespace().collect();
+        // Every word with the piece it stands in: "Space-Grey" has two.
+        let said: Vec<(usize, String)> = pieces
+            .iter()
+            .enumerate()
+            .flat_map(|(at, piece)| words(piece).into_iter().map(move |w| (at, w)))
+            .collect();
+        let mut used = vec![false; pieces.len()];
+        for (name, value) in found {
+            let want = words(value);
+            for at in 0..said.len() {
+                let end = at + want.len();
+                if want.is_empty()
+                    || end > said.len()
+                    || !said[at..end].iter().map(|(_, w)| w).eq(want.iter())
+                {
+                    continue;
+                }
+                said[at..end]
+                    .iter()
+                    .for_each(|(piece, _)| used[*piece] = true);
+                if at > 0 && names(&said[at - 1].1, name) {
+                    used[said[at - 1].0] = true;
+                }
+            }
+        }
+        let some = used.contains(&true);
+        let left: Vec<&str> = pieces
+            .iter()
+            .zip(&used)
+            .filter(|(piece, used)| !**used && !(some && filler(piece)))
+            .map(|(piece, _)| *piece)
+            .collect();
+        if !left.is_empty() {
+            out.push(left.join(" "));
+        }
+    }
+    out
+}
+
 /// Sets `chosen` from what the Orbi asked for (`variant`, else the name), else what the page shows.
 pub fn settle(item: &mut Value) {
     if item["offers"].as_array().is_some_and(|l| l.len() >= 2)
@@ -792,6 +937,9 @@ pub fn settle(item: &mut Value) {
             map.remove(*k);
         });
     }
+    if let Some(map) = item.as_object_mut() {
+        map.remove("wish");
+    }
     let options = options_of(item);
     if options.is_empty() {
         return;
@@ -800,15 +948,48 @@ pub fn settle(item: &mut Value) {
     seen.resize(options.len(), -1);
     let wish = words(text(&item["variant"]).unwrap_or(""));
     let title = words(text(&item["name"]).unwrap_or(""));
-    let clear = plain_wish(&wish, &options);
-    let wanted: Vec<i64> = options
+    let mut clear = plain_wish(&wish, &options);
+    let asked_for = text(&item["variant"]).unwrap_or("").to_string();
+    // A bare number among nothing but colors and sizes is a value, also where the page has no choice for the others.
+    for part in parts(&asked_for) {
+        if !plain_part(&part.split_whitespace().collect::<Vec<_>>(), &options) {
+            continue;
+        }
+        for word in words(&part) {
+            let holds = |values: &[String]| values.iter().any(|v| words(v) == [word.as_str()]);
+            if options.iter().filter(|(_, v)| holds(v)).count() == 1 {
+                clear.push(word);
+            }
+        }
+    }
+    let mut wanted: Vec<i64> = options
         .iter()
-        .map(|(name, values)| {
-            asked(&wish, name, values, &clear)
-                .or_else(|| asked(&title, name, values, &[]))
-                .map_or(-1, |i| i as i64)
-        })
+        .map(|(name, values)| asked(&wish, name, values, &clear).map_or(-1, |i| i as i64))
         .collect();
+    let found: Vec<(&str, &str)> = options
+        .iter()
+        .zip(&wanted)
+        .filter(|(_, at)| **at >= 0)
+        .map(|((name, values), at)| (name.as_str(), values[*at as usize].as_str()))
+        .collect();
+    let mut rest = rest_of(&asked_for, &found);
+    // A size the page does not have: the buyer decides, neither the name nor what the page shows is taken for it.
+    let mut missed = vec![false; options.len()];
+    for (at, (name, values)) in options.iter().enumerate() {
+        if wanted[at] >= 0 {
+            continue;
+        }
+        for part in &mut rest {
+            if let Some(left) = without(part, name, &options) {
+                *part = left;
+                missed[at] = true;
+            }
+        }
+        if !missed[at] {
+            wanted[at] = asked(&title, name, values, &[]).map_or(-1, |i| i as i64);
+        }
+    }
+    rest.retain(|part| !part.is_empty());
     let possible = |pick: &[i64]| {
         item["exact"].as_bool() != Some(true)
             || item["variants"].as_array().into_iter().flatten().any(|v| {
@@ -826,7 +1007,7 @@ pub fn settle(item: &mut Value) {
         vec![-1; options.len()]
     };
     for at in 0..chosen.len() {
-        if chosen[at] < 0 {
+        if chosen[at] < 0 && !missed[at] {
             chosen[at] = seen[at];
             if !possible(&chosen) {
                 chosen[at] = -1;
@@ -834,6 +1015,10 @@ pub fn settle(item: &mut Value) {
         }
     }
     item["chosen"] = json!(chosen);
+    if !rest.is_empty() {
+        let rest: String = rest.join(", ").chars().take(80).collect();
+        item["wish"] = json!(rest.trim());
+    }
     // Price and stock of the entry always belong to what the page shows, never to what was asked for: the app
     // draws the chosen variant's own from `variants`.
     let Some(found) = choice(item, &seen) else {

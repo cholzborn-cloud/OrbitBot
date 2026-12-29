@@ -337,7 +337,12 @@ pub(super) fn words(text: &str) -> Vec<String> {
             plain.push(' ');
         }
     }
-    plain.split_whitespace().map(str::to_string).collect()
+    // "Blau · Wunsch: 42" is blue and 42: the word only says who asked for it.
+    plain
+        .split_whitespace()
+        .filter(|word| *word != "wunsch")
+        .map(str::to_string)
+        .collect()
 }
 
 /// The site of an address or host: `www.amazon.de` and `smile.amazon.de` are `amazon.de`.

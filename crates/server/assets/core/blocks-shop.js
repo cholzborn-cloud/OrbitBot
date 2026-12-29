@@ -16,10 +16,12 @@ import { flyToCart, openCart } from './cart-window.js';
 import { logoHtml } from './brand-logos.js';
 
 /** `send` is the card's sendNow, bound to the chat the card was used in (blocks.js), so the window cannot buy elsewhere. */
+/** ", Wunsch: 42" behind a choice: what else was asked for. */
+const wishText = (p, before = ', ') => (wishOf(p) ? `${before}${t('Wunsch', 'Wish')}: ${wishOf(p)}` : '');
 const buy = (p, send, offer = null, pick = null) => {
   const view = hasOptions(p) ? viewOf(p, pick || pickOf(p)) : null, { shop, price } = offer || (view ? { shop: p.shop, price: view.price } : p);
   // A variant is named trait by trait, with its page; a price the shop's page does not give is left out, never guessed.
-  const name = view ? `${p.name} (${p.options.map((o, i) => `${traitName(o.name)}: ${o.values[view.pick[i]]}`).join(', ')})` : wishOf(p) ? `${p.name} (${wishOf(p)})` : p.name;
+  const name = view ? `${p.name} (${p.options.map((o, i) => `${traitName(o.name)}: ${o.values[view.pick[i]]}`).join(', ')}${wishText(p)})` : wishOf(p) ? `${p.name} (${wishOf(p)})` : p.name;
   const page = view?.url ? `: ${view.url}` : '';
   return send((price ? t(`Kauf ${name} bei ${shop} für ${price}`, `Buy ${name} from ${shop} for ${price}`) : t(`Kauf ${name} bei ${shop}`, `Buy ${name} from ${shop}`)) + page);
 };
@@ -72,7 +74,7 @@ const addLabel = () => `${svg('cart', 15)}<span class="prod-add__text">${t('In d
 const actButton = (p, i, cls, { price } = faceOf(p)) => (goneOf(p) ? `<button type="button" class="btn ${cls}" disabled>${goneWord()}</button>`
   : sells(p, cartPrice(p)) ? `<button type="button" class="btn ${cls}" data-add="${i}"${putsOf(p)} data-name="${esc(`${p.name} · ${price}`)}" aria-label="${esc(addName(p.name, price, false))}">${addLabel()}</button>`
   : `<button type="button" class="btn ${cls}" data-buy="${i}" aria-label="${t('Kaufen', 'Buy')} · ${esc(p.name)} · ${esc(p.shop)} · ${esc(price)}">${t('Kaufen', 'Buy')}</button>`);
-const moreHtml = p => (goneOf(p) ? `<span class="prod-more">${goneWord()}</span>` : hasOptions(p) ? `<span class="prod-more">${esc(moreText(p))}</span>` : wishOf(p) ? `<span class="prod-more">${esc(wishOf(p))}</span>` : '');
+const moreHtml = p => (goneOf(p) ? `<span class="prod-more">${goneWord()}</span>` : hasOptions(p) ? `<span class="prod-more">${esc(moreText(p) + wishText(p, ' · '))}</span>` : wishOf(p) ? `<span class="prod-more">${esc(wishOf(p))}</span>` : '');
 const costOf = p => `<b class="prod-price">${esc(p.price)}</b>${p.was ? ` <s>${esc(p.was)}</s>` : ''}`;
 /** What sets a product apart, short enough to be read whole on its tile: its first features, else the Orbi's words, its kind or brand. */
 const factsOf = p => { const said = p.features?.length ? p.features.slice(0, 2).map(text => `<span class="blk-prod__fact">${esc(text)}</span>`).join('') : esc(p.note || p.kind || p.brand || ''); return said && `<span class="blk-prod__why">${said}</span>`; };
@@ -86,7 +88,7 @@ function products(card, view) {
       <span class="blk-prod__text"><span class="blk-prod__name">${esc(p.name)}</span><span class="blk-prod__cost"><span class="blk-prod__note">${costOf(face)}</span>${p.rating != null ? stars(p.rating) : ''}</span>${facts}${moreHtml(p)}<span class="blk-shop">${fav(p.shop, p.color, p.url)}<span class="blk-shop__name">${esc(p.shop)}</span></span></span></button></div>`; };
   /** No photo at all: a list to read, no empty boxes. */
   const row = (p, i) => `<li class="blk-prod blk-prod--line"${sells(p, cartPrice(p)) ? ` data-url="${esc(p.url)}"${pagesOf(p)}` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(t(`${p.name} ansehen`, `View ${p.name}`))} · ${esc(p.shop)} · ${esc(faceOf(p).price)}">${shopMark(p)}
-      <span class="blk-prod__text"><span class="blk-prod__name" title="${esc(p.name)}">${esc(p.name)}</span><span class="blk-prod__kind">${[p.rating != null ? stars(p.rating) : '', esc(wishOf(p)), esc(p.note || p.kind || p.shop)].filter(Boolean).join(' ')}</span></span><span class="blk-prod__note">${costOf(faceOf(p))}</span></button>${actButton(p, i, 'prod-add prod-add--small')}</li>`;
+      <span class="blk-prod__text"><span class="blk-prod__name" title="${esc(p.name)}">${esc(p.name)}</span><span class="blk-prod__kind">${[p.rating != null ? stars(p.rating) : '', esc(hasOptions(p) ? wishText(p, '') : wishOf(p)), esc(p.note || p.kind || p.shop)].filter(Boolean).join(' ')}</span></span><span class="blk-prod__note">${costOf(faceOf(p))}</span></button>${actButton(p, i, 'prod-add prod-add--small')}</li>`;
   // No heading over products, also on old cards: what there is to say stands in the message. A title is only read out.
   const more = moreButton(items, view), label = [card.title, `${items.length} ${t('Treffer', 'results')}`].filter(Boolean).map(esc).join(' · ');
   const body = !photos ? `<ul class="blk-list prod-list" aria-label="${label}">${shown.map(row).join('')}</ul>${more}`

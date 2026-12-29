@@ -273,7 +273,7 @@ fn parse(v: &Value) -> Result<Request, ApiError> {
             return Err(invalid("qty muss zwischen 1 und 99 liegen."));
         }
         let mut entry = json!({ "name": name, "qty": qty });
-        if let Some(variant) = text_of(item, "variant", 60) {
+        if let Some(variant) = text_of(item, "variant", crate::cards::shop::MAX_CART_VARIANT) {
             entry["variant"] = json!(variant);
         }
         if let Some(cents) = item["priceCents"]
