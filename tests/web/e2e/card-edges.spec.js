@@ -153,3 +153,20 @@ test('the window of a place: its picture has the same rim on three sides, the X 
   await dialog.evaluate(node => { node.scrollTop = 150; });
   await expect(close).toBeInViewport({ ratio: 1 });
 });
+
+test('a draft for a messenger is titled with its name, and a sum never loses its € to the next line', async ({ page }) => {
+  await chat(page, [
+    { role: 'card', card: { kind: 'draft', status: 'draft', channel: 'whatsapp', recipients: ['Anna'], subject: '', body: 'Bis morgen!' } },
+    { role: 'card', card: { ...approval(3, 'pending'), reason: 'geld', label: 'Kaufen', text: 'Kauft Laufschuhe für 109,95 €.' } },
+  ]);
+  await expect(page.locator('#chatColumn [data-message-id]').first()).toContainText('WhatsApp');
+  expect(await page.locator('.chat-approval .fg-what').textContent()).toContain('109,95\u00a0€');
+});
+
+test('the open settings page stands out in the light list', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('#connection')).toHaveText(/Live/);
+  await settings(page, 'general');
+  const entry = page.locator('.st-nav button[aria-current="page"]');
+  await expect(entry).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+});
