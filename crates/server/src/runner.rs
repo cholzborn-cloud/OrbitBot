@@ -2269,16 +2269,22 @@ impl App {
     }
 
     /// "Läuft schon bei Mia": a short closing text that names an Orbi still working for this
-    /// one says nothing the "Nachricht gesendet" line does not.
+    /// one says nothing the "Nachricht gesendet" line does not. A longer one has to be about that
+    /// Orbi from its first word on and ask nothing: "Schule prüft die Seite, danach bekommst du …".
     fn only_says_it_is_handed_on(&self, bot_id: &str, text: &str) -> bool {
-        text.chars().count() <= 80
+        let length = text.chars().count();
+        let start = text.trim_start_matches(['@', '*']);
+        length <= 160
             && self
                 .db
                 .open_delegations()
                 .iter()
                 .filter(|d| d.from_bot == bot_id)
                 .filter_map(|d| self.db.bot(&d.to_bot))
-                .any(|to| text.contains(&to.name))
+                .any(|to| {
+                    length <= 80 && text.contains(&to.name)
+                        || start.starts_with(&to.name) && !text.contains('?')
+                })
     }
 
     /// What the work this turn goes on with already did on the Mac (`ui_steps`, ADR 36), so that
@@ -4751,7 +4757,14 @@ impl App {
                         .filter(|t| !group_turn || !crate::group::silent(t))
                         .filter(|t| !crate::group::silence_for_the_user(msg, t))
                         .filter(|t| !may_be_silent(msg) || !nothing_to_say(t))
-                        .filter(|t| !(shown && self.only_says_it_is_handed_on(&id, t)))
+                        .filter(|t| {
+                            // The sentence of `botctl ask --say` stands over the handoff line.
+                            let told = || {
+                                let open = self.db.open_delegations();
+                                open.iter().any(|d| d.turn_id == msg.id && d.say.is_some())
+                            };
+                            !((shown || told()) && self.only_says_it_is_handed_on(&id, t))
+                        })
                         .or_else(|| self.owed_text(msg).filter(|_| !shown))
                     {
                         self.post_closing(

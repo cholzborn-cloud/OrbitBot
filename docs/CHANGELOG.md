@@ -53,6 +53,8 @@
 
 ### Fixed
 
+- After a job was handed on, the chat no longer says a second time that the other Orbi works on it, and such a sentence is
+  never the result of the job
 - Long chats and several Orbis at work no longer make the app stutter, above all on the Mac: sending into a long chat and
   loading older messages no longer stop everything for seconds, and moving Orbis need clearly less of the processor, also
   at rest. All movements stay as they are
