@@ -21,6 +21,9 @@
 .chat-preview .code-block__code { max-height: 62dvh; overflow: auto; }
 .chat-preview.fp-pdf { flex-direction: column; align-items: center; }
 .fp-frame { display: block; flex: 1; width: min(920px, 100%); min-height: 0; border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-menue); background: var(--background); }
+.chat-preview:has(> .fp-wait) { position: relative; }
+.fp-wait { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+.fp-wait ~ .fp-frame { visibility: hidden; } /* no empty white sheet, and nothing moves when the pages come */
 .fp-note { margin: 8px 0 0; }
 .fp-markdown { min-height: 0; overflow: auto; padding: 4px 2px; }
 .fp-table-wrap { max-height: 62dvh; overflow: auto; border: var(--border-width, 1px) solid var(--border); border-radius: var(--radius-menue); }

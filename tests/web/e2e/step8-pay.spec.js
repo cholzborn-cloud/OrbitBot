@@ -228,7 +228,8 @@ test('pay card: narrow window, reduced motion, paid with the keyboard alone @ste
   await card.locator('[data-pay="holder"]').press('Enter');
   await expect.poll(() => status(request, order.id), { timeout: 30000 }).toBe('paid');
   await expect(page.locator('.chat-pay[data-status="paid"]').last()).toContainText('Bezahlt');
-  // Reduced motion: the switch to "Bezahlt" plays no animation (a line that waits may breathe, without an end).
-  expect(await page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running' && Number(a.effect?.getComputedTiming().duration) > 0 && a.effect.getComputedTiming().iterations !== Infinity).length)).toBe(0);
+  // Reduced motion: the switch to "Bezahlt" plays no animation (only the line of a working Orbi may breathe).
+  expect(await page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running' && Number(a.effect?.getComputedTiming().duration) > 0 && a.animationName !== 'chat-live-breath')
+    .map(a => `${a.animationName || a.transitionProperty || 'js'} on ${a.effect.target?.outerHTML.slice(0, 120)}`))).toEqual([]);
   await shot(page, 'bezahlkarte-schmal-bezahlt');
 });

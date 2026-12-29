@@ -525,8 +525,14 @@ function startGlide(by, hold = false) {
   const go = () => {
     if (glide !== mine) return;
     column.style.removeProperty('translate');
-    mine.move = column.animate({ translate: [`0 ${by}px`, '0 0'] }, { duration: ms(220), easing: curve('orbit-ease-out'), fill: 'forwards' }); // forwards: WebKit otherwise can show the start again in the last frame
-    mine.move.finished.then(() => { if (glide === mine) { mine.move.cancel(); glide = null; column.classList.remove('is-carried'); } }, () => {});
+    // WebKit gives an older place for a moment when a way ends, and says "finished" only after it: the chat hopped. So this
+    // one does not end where it arrives: it stands there for the second half and is taken away in it.
+    const way = ms(220);
+    mine.move = column.animate([{ translate: `0 ${by}px`, easing: curve('orbit-ease-out') }, { translate: '0 0', offset: .5 }, { translate: '0 0' }], { duration: 2 * way });
+    const end = () => { if (glide === mine) { mine.move.cancel(); glide = null; column.classList.remove('is-carried'); } };
+    const look = () => { if (glide !== mine) return; if (mine.move.currentTime >= way) end(); else requestAnimationFrame(look); };
+    requestAnimationFrame(look);
+    mine.move.finished.then(end, () => {}); // a hidden window draws no frames
   };
   if (!hold) { go(); return; }
   column.style.setProperty('translate', `0 ${by}px`);

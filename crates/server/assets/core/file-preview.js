@@ -319,10 +319,11 @@ export function observeFileThumbnails(root, files, { native = null } = {}) {
 /** A picture or a PDF fetches its bytes by itself: until they are here the box says that it loads (after a moment, so a quick one does not flicker). */
 function loadsIn(box, node) {
   const line = document.createElement('div');
+  line.className = 'fp-wait';
   line.innerHTML = loadingLine();
   const show = setTimeout(() => { if (node.isConnected) box.prepend(line); }, 150);
   const done = () => { clearTimeout(show); clearTimeout(end); line.remove(); };
-  const end = setTimeout(done, 60_000); // a browser that hands a PDF to its downloads never says "load"
+  const end = node.tagName === 'IFRAME' ? setTimeout(done, 60_000) : 0; // a browser that hands a PDF to its downloads never says "load"
   for (const type of ['load', 'error']) node.addEventListener(type, done, { once: true });
 }
 
