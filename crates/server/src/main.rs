@@ -609,6 +609,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .route("/provider-limits", get(provider_limits))
         .route("/turns/{turn}/steps", get(turn_steps))
         .route("/delegations", get(delegations))
+        .route("/delegations/{id}/stop", post(stop_delegation))
         .route("/pairs/{a}/{b}", get(pair_conversation))
         .route("/harnesses/{name}/models", get(list_models))
         .route("/harnesses/auth", get(harnesses_auth))
@@ -2476,7 +2477,7 @@ async fn stop_bot(State(app): State<AppState>, Path(id): Path<String>) -> Res {
         let (app, id) = (app.clone(), id.clone());
         tokio::task::spawn_blocking(move || {
             app.stop_then(&id, || {
-                app.stop_plan(&mission::ChatRef::Direct(id.clone()));
+                app.stop_plan_of_job(&id);
             })
         })
         .await
@@ -5743,6 +5744,17 @@ async fn delegations(
         None => app.db.delegations(limit),
     };
     Ok(Json(json!(rows)))
+}
+
+/// "Anhalten" on the line of a handoff: exactly this one ends, both chats show it.
+async fn stop_delegation(State(app): State<AppState>, Path(id): Path<i64>) -> Res {
+    if app.db.delegation(id).is_none() {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "unknown delegation"));
+    }
+    let stopped = tokio::task::spawn_blocking(move || app.stop_handoff(id))
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({ "ok": true, "stopped": stopped })))
 }
 
 /// `GET /api/pairs/{a}/{b}`: everything two Orbis ever wrote to each other, oldest first. Each

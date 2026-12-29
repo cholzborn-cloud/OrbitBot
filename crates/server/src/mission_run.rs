@@ -212,6 +212,18 @@ impl App {
         }
     }
 
+    /// `stop_plan` after a stop in the chat of `bot_id`: a plan with a handoff that goes on belongs
+    /// to an earlier job and goes on with it.
+    pub(crate) fn stop_plan_of_job(&self, bot_id: &str) {
+        let chat = ChatRef::Direct(bot_id.to_owned());
+        let goes_on = self
+            .current_mission(&chat)
+            .is_some_and(|m| self.open_linked(m.mission.id, None, 0) > 0);
+        if !goes_on {
+            self.stop_plan(&chat);
+        }
+    }
+
     /// Drops the task note that `mirror_note` wrote for this mission (direct chats with a plan);
     /// a note of a chat without a plan is the Orbi's own and stays.
     fn clear_mirrored_note(&self, m: &MissionWithSteps, what: &str) {
@@ -2132,7 +2144,8 @@ mod tests {
     fn stopping_the_asker_blocks_the_step_of_its_delegation() {
         let (app, ava, bea) = setup();
         let (id, d) = planned_with_open_delegation(&app, &ava, &bea);
-        let kills = app.cancel_delegations_from(&ava.id);
+        let kills =
+            app.cancel_delegations_from(&ava.id, &crate::runner::delegation::StopScope::All);
         app.stop_runs(&kills);
         assert_eq!(step_of(&app, id, 1).status, StepStatus::Blocked);
         assert_eq!(handled(&app, id, &d), 1);

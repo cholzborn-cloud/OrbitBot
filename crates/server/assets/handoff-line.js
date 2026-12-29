@@ -1,5 +1,6 @@
 // The handoff line in the chat (step 6 chat plan, D3/D4/D11/D13/D14). An Orbi that asks another Orbi for help leaves ONE quiet
-// line in its chat: "Nachricht gesendet ‹orb› Bea" (answer: "Nachricht von ‹orb› Bea"), no box, no chevron, no state words.
+// line in its chat: "Nachricht gesendet ‹orb› Bea" (answer: "Nachricht von ‹orb› Bea"), no box, no chevron. The only state word is
+// "angehalten": no handoff ends silently (maintainer, 2026-12-29). While the other Orbi works, "Anhalten" stands beside it.
 // The line is a quiet button: it opens the pair page (pair.js), every message the two Orbis ever wrote to each other, like a chat.
 // Pure functions build the HTML from the messages the server sends (`message.handoff`, see docs/api.md); chat.js only places the
 // blocks and calls `bindHandoffLines` once. Texts are German in the Orbi's voice, `t(de, en)` for English.
@@ -137,14 +138,22 @@ const botIdsOf = group => [...new Set(group.handoffs.map(h => group.role === 'pe
 const joinNames = items => items.length <= 1 ? items[0] || '' : `${items.slice(0, -1).join(', ')} ${t('und', 'and')} ${items[items.length - 1]}`;
 
 /** What the line says as plain text (for the label of screen readers and tests): `{ main }`. "Nachricht gesendet Bea", "Nachricht gesendet 3 Orbis",
- *  "Nachricht von Bea". No state words and no times: the line is quiet. In a group the asker is named: "Ava Nachricht gesendet Bea". */
+ *  "Nachricht von Bea", for a stopped one "Nachricht gesendet Bea · angehalten". No other state words and no times: the line is quiet. In a group the asker is named: "Ava Nachricht gesendet Bea". */
 export function lineText(group, ctx = {}) {
   const hands = group.handoffs, ids = botIdsOf(group);
   const known = ids.map(id => ctx.nameOf?.(id) || '').filter(Boolean);
   const who = ids.length > 2 ? t(`${ids.length} Orbis`, `${ids.length} Orbis`) : joinNames(known.length === ids.length ? known : []) || t('einem Orbi', 'an Orbi');
-  if (group.role === 'peer' || group.role === 'reply') return { main: `${prefixOf(group)} ${who}` };
+  const ended = stoppedNote(group);
+  if (group.role === 'peer' || group.role === 'reply') return { main: `${prefixOf(group)} ${who}${ended}` };
   const asker = ctx.group ? ctx.nameOf?.(hands[0]?.fromBot) : '';
-  return { main: `${asker ? `${asker} ` : ''}${t('Nachricht gesendet', 'Message sent')} ${who}`.trim() };
+  return { main: `${asker ? `${asker} ` : ''}${t('Nachricht gesendet', 'Message sent')} ${who}${ended}`.trim() };
+}
+
+/** " · angehalten" in both chats; of several handoffs in one line also how many. An answer line says it in front (`prefixOf`). */
+function stoppedNote({ role, handoffs }) {
+  const count = role === 'reply' ? 0 : handoffs.filter(h => h.state === 'stopped').length;
+  if (!count) return '';
+  return ` · ${count < handoffs.length ? t(`${count} von ${handoffs.length} `, `${count} of ${handoffs.length} `) : ''}${stateLabel('stopped')}`;
 }
 
 /** The words before the name(s). A reply row of a handoff that ended without an answer says so kindly, in the same quiet grey (no red,
@@ -194,8 +203,11 @@ export function handoffLineHtml(group, ctx = {}) {
   // The asking Orbi's one sentence ("Das ist Schulkram, also geb ich's an @Schule weiter.") is a normal bubble above the quiet line; the brief never is.
   const say = group.role === 'sent' ? String(hands[0].say || '').trim() : '';
   const bubble = say && ctx.sayBubble ? ctx.sayBubble(say, hands[0].fromBot, ids, group.key) : '';
+  // Exactly this line's open handoffs end; an answer that is in cannot be stopped any more.
+  const waiting = group.role === 'reply' ? [] : hands.filter(isWaiting);
+  const stop = waiting.length ? `<button type="button" class="hl-stop" data-handoff-stop="${waiting.map(h => esc(h.id)).join(' ')}" aria-label="${esc(t(`Anhalten: ${text.main}`, `Stop: ${text.main}`))}">${esc(t('Anhalten', 'Stop'))}</button>` : '';
   return `${bubble}<div class="chat-system chat-peer hl-line${entry}" data-message-id="${esc(first.id)}" data-handoff-line="${id}" data-handoff-ids="${hands.map(h => esc(h.id)).join(' ')}" data-handoff-state="${esc(state)}" data-handoff-role="${esc(group.role)}" role="group" aria-label="${esc(text.main)}"${busy}>`
-    + `<button type="button" class="hl-button"${open} title="${hint}"><span class="hl-text"><span class="hl-main">${asker}${esc(prefix)}</span> ${whoHtml(ids, ctx)}</span></button></div>`;
+    + `<button type="button" class="hl-button"${open} title="${hint}"><span class="hl-text"><span class="hl-main">${asker}${esc(prefix)}</span> ${whoHtml(ids, ctx)}${esc(stoppedNote(group))}</span></button>${stop}</div>`;
 }
 
 /** The routing line of a group request: "Bea übernimmt, Nova hat mitgedacht", closed by default; opened it lists the texts of the members
@@ -217,11 +229,17 @@ export function routeLineHtml(item, ctx = {}) {
 }
 
 const bound = new WeakSet();
-/** A handoff line opens the pair page; a routing line opens and closes its panel. Call once on a stable element (the message column); a re-render of its content keeps working, and a routing line the person opened stays open (`isOpen`). */
-export function bindHandoffLines(root) {
+/** A handoff line opens the pair page, its "Anhalten" calls `stop(id)`; a routing line opens and closes its panel. Call once on a stable element (the message column); a re-render of its content keeps working, and a routing line the person opened stays open (`isOpen`). */
+export function bindHandoffLines(root, { stop } = {}) {
   if (!root || bound.has(root)) return;
   bound.add(root);
   root.addEventListener('click', event => {
+    const halt = event.target.closest?.('[data-handoff-stop]');
+    if (halt && root.contains(halt)) {
+      halt.disabled = true; // the changed state draws the line anew
+      Promise.all(halt.dataset.handoffStop.split(' ').map(id => stop?.(id))).catch(() => { halt.disabled = false; });
+      return;
+    }
     const pair = event.target.closest?.('[data-handoff-pair]');
     if (pair && root.contains(pair)) {
       const hashes = pair.dataset.handoffPair.split(' '), names = (pair.dataset.handoffNames || '').split('\n');

@@ -2253,7 +2253,7 @@ function render(options = {}) {
   if (pressHeld) { heldRender = mergeRender(heldRender, options); return; }
   if (heldRender) { options = mergeRender(heldRender, options); heldRender = null; }
   const feed = $('#chatFeed'), column = $('#chatColumn'); if (!feed || !column) return;
-  bindHandoffLines(column);
+  bindHandoffLines(column, { stop: id => { const asked = api(`delegations/${encodeURIComponent(id)}/stop`, 'POST', {}, true); void act(asked).catch(() => {}); return asked; } });
   const carried = stopGlide(true); // before anything is measured
   const cur = current(), previousHeight = feed.scrollHeight, previousTop = feed.scrollTop;
   // Following stops only when the user scrolls up themselves (see onScroll), never because the

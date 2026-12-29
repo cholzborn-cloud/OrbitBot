@@ -85,6 +85,11 @@ pub const ROUTES: &[(&str, &str, Access)] = &[
         Never("Die Schritte der Läufe sieht nur der Nutzer."),
     ),
     ("GET", "/delegations", Free),
+    (
+        "POST",
+        "/delegations/{id}/stop",
+        Never("Eine einzelne Übergabe stoppt nur der Nutzer."),
+    ),
     ("GET", "/pairs/{a}/{b}", Free),
     ("GET", "/harnesses/{name}/models", Free),
     ("GET", "/harnesses/auth", Free),

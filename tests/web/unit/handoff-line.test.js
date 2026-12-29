@@ -89,8 +89,8 @@ describe('labels', () => {
     return mod.lineText(mod.groupHandoffs(rows)[0], { ...ctx, ...extra }).main;
   };
 
-  it('writes one quiet sentence without state words, whatever the state', async () => {
-    for (const state of ['asked', 'working', 'replied', 'quiet', 'failed', 'stopped', 'expired']) expect(await text([sent(1, hand(11, { state }))])).toBe('Nachricht gesendet Bea');
+  it('writes one quiet sentence without state words, unless it was stopped', async () => {
+    for (const state of ['asked', 'working', 'replied', 'quiet', 'failed', 'expired']) expect(await text([sent(1, hand(11, { state }))])).toBe('Nachricht gesendet Bea');
   });
 
   it('names two Orbis and counts more', async () => {
@@ -111,6 +111,24 @@ describe('labels', () => {
     const failed = line(mod, mod.groupHandoffs([{ id: 5, role: 'reply', handoff: hand(14, { state: 'failed', reason: 'Bea war zu lange dran.' }) }])[0]);
     expect(failed.querySelector('.hl-button').textContent).toBe('Keine Antwort von Bea');
     expect(failed.textContent).not.toContain('zu lange dran'); // the reason is on the pair page, not on the quiet line
+  });
+
+  it('says in both chats that a handoff was stopped', async () => {
+    const stopped = hand(11, { state: 'stopped' });
+    expect(await text([sent(1, stopped)])).toBe('Nachricht gesendet Bea · angehalten');
+    expect(await text([{ id: 5, role: 'peer', handoff: stopped }])).toBe('Nachricht von Ava · angehalten');
+    expect(await text([sent(1, stopped), sent(2, hand(12, { toBot: 'cy' }))])).toBe('Nachricht gesendet Bea und Cy · 1 von 2 angehalten');
+  });
+
+  it('stops exactly the open handoffs of a line', async () => {
+    const mod = await load(), asked = [], column = document.createElement('div');
+    const rows = [sent(1, hand(11)), sent(2, hand(12, { toBot: 'cy', state: 'replied' }))];
+    column.innerHTML = mod.handoffLineHtml(mod.groupHandoffs(rows)[0], ctx);
+    mod.bindHandoffLines(column, { stop: id => { asked.push(id); } });
+    column.querySelector('.hl-stop').click();
+    expect(asked).toEqual(['11']);
+    const over = line(mod, mod.groupHandoffs([sent(1, hand(11, { state: 'stopped' }))])[0]);
+    expect(over.querySelector('.hl-stop')).toBeNull();
   });
 
   it('names the asker in a group', async () => {

@@ -207,8 +207,8 @@ asker exactly once (`delivered_at`, claimed in the same transaction as the `[tas
 - **Idempotent:** the same `botctl ask` in the same turn (turn id plus SHA-1 of the brief) finds
   the same delegation, so a retried command never starts a second turn.
 - **Lifecycle:** stop, deletion and pause of the asked Orbi end its delegations and tell the
-  askers; a stop of the asker cancels everything below it silently and stops only the turns that
-  work on it. `recover` resumes queued and interrupted turns after a restart and
+  askers; a stop of the asker cancels what it handed on for the stopped job (`StopScope`) with
+  everything below, stops only the turns that work on it and leaves older handoffs alone. `recover` resumes queued and interrupted turns after a restart and
   delivers what was finished. The scheduler tick expires delegations
   past `DELEGATION_DEADLINE_MINUTES` that nobody works on and delivers anything left over.
 - **Answers:** the asked Orbi's final text, else what it sent with `botctl say` (which goes into

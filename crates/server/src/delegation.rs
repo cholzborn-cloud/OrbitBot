@@ -12,7 +12,7 @@ use crate::excerpt;
 use crate::routine::chain;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio::sync::oneshot;
@@ -64,6 +64,17 @@ struct Interim {
     text: String,
     /// The list of the files carried to the asker (`carry_files`).
     files: String,
+}
+
+/// What a stop of an Orbi ends of the jobs it handed on (maintainer, 2026-12-29): a stop in the chat
+/// ends the job that runs there with its handoffs, older ones go on.
+pub(super) enum StopScope {
+    /// The Orbi is being deleted.
+    All,
+    /// The jobs with these messages.
+    Jobs(HashSet<i64>),
+    /// Nothing runs and nothing is handed on but a routine passed from Orbi to Orbi.
+    Chains,
 }
 
 fn interim_key(id: i64) -> String {
@@ -1291,20 +1302,145 @@ impl App {
         }
     }
 
-    /// The asker was stopped: everything it delegated, and everything below that, is
-    /// cancelled without waking anybody. A turn that works on one of them is stopped.
+    /// What a stop in the chat of `bot_id` ends: the work that runs or waits there. When nothing
+    /// does, the newest job it handed on. Read before the queue is emptied.
+    pub(super) fn stop_scope(&self, bot_id: &str) -> StopScope {
+        let mut turns: Vec<Message> = Vec::new();
+        let mut answers: Vec<Message> = Vec::new();
+        let mut jobs = HashSet::new();
+        let running = {
+            let state = self.state();
+            state.get(bot_id).and_then(|s| {
+                for m in &s.queue {
+                    let list = if m.role == "reply" {
+                        &mut answers
+                    } else {
+                        &mut turns
+                    };
+                    list.push(m.clone());
+                }
+                if s.popped {
+                    turns.extend(s.taken.clone());
+                }
+                let run = s.run.as_ref()?;
+                jobs.extend(run.request_id);
+                Some(run.turn)
+            })
+        };
+        jobs.extend(running);
+        turns.extend(running.and_then(|turn| self.db.message(turn)));
+        // Answers that only wait for their turn belong to earlier jobs, unless nothing else is there.
+        if jobs.is_empty() && turns.is_empty() {
+            turns = answers;
+        }
+        for turn in &turns {
+            jobs.extend(self.job_ids(turn));
+        }
+        if !jobs.is_empty() {
+            return StopScope::Jobs(jobs);
+        }
+        let newest = self.db.open_delegations().into_iter().rev().find(|d| {
+            chain::owner(&self.db, d.id)
+                .map_or(d.from_bot == bot_id && d.origin.is_none(), |(owner, _)| {
+                    owner == bot_id
+                })
+        });
+        match newest {
+            Some(d) if !chain::is_step(&self.db, d.id) => {
+                jobs.insert(d.turn_id);
+                if let Some(turn) = self.db.message(d.turn_id) {
+                    jobs.extend(self.job_ids(&turn));
+                }
+                StopScope::Jobs(jobs)
+            }
+            _ => StopScope::Chains,
+        }
+    }
+
+    /// The messages that name the job of a turn: the turn, what it goes back to and the request.
+    fn job_ids(&self, turn: &Message) -> Vec<i64> {
+        let root = self.root_of(turn);
+        [
+            Some(turn.id),
+            turn.request_id,
+            Some(root.id),
+            root.request_id,
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Whether a stop of `bot_id` ends the handoff `d`.
+    pub(super) fn stop_covers(&self, scope: &StopScope, bot_id: &str, d: &Delegation) -> bool {
+        // The steps of a chain belong to the Orbi of the routine, not to who handed on (ADR 39).
+        if let Some((owner, _)) = chain::owner(&self.db, d.id) {
+            return owner == bot_id && !matches!(scope, StopScope::Jobs(_));
+        }
+        if d.from_bot != bot_id {
+            return false;
+        }
+        let StopScope::Jobs(jobs) = scope else {
+            return matches!(scope, StopScope::All);
+        };
+        // The jobs others gave this Orbi end with the stop, so what it handed on for them does too.
+        let for_other = d
+            .parent_id
+            .and_then(|id| self.db.delegation(id))
+            .is_some_and(|parent| parent.to_bot == bot_id);
+        for_other
+            || jobs.contains(&d.turn_id)
+            || self
+                .db
+                .message(d.turn_id)
+                .is_some_and(|turn| self.job_ids(&turn).iter().any(|id| jobs.contains(id)))
+    }
+
+    /// Whether `bot_id` waits for a job it handed on in its own chat.
+    pub(crate) fn waits_for_handoff(&self, bot_id: &str) -> bool {
+        self.db
+            .open_delegations()
+            .iter()
+            .any(|d| d.from_bot == bot_id && d.origin.is_none() && !chain::is_step(&self.db, d.id))
+    }
+
+    /// The user stopped exactly this handoff on its line. `false`: it was over already.
+    /// Blocks on SSH or docker: call it off the async workers.
+    pub fn stop_handoff(self: &Arc<Self>, id: i64) -> bool {
+        let Some(d) = self.db.delegation(id).filter(|d| d.is_open()) else {
+            return false;
+        };
+        let why = "Der Nutzer hat diese Übergabe gestoppt.";
+        // An Orbi that needs the answer for a job of its own has to go on, so it hears of the end.
+        let needed = d
+            .parent_id
+            .and_then(|id| self.db.delegation(id))
+            .is_some_and(|parent| parent.is_open());
+        if needed {
+            self.cancel_delegations(why, |open| open.parent_id == Some(id));
+            self.end_delegations_to_where(&d.to_bot, "cancelled", why, |open| open.id == id);
+            let kills: Vec<RunKill> = self.abort_delegated_run(&d).into_iter().collect();
+            self.stop_runs(&kills);
+        } else {
+            self.cancel_delegations(why, |open| open.id == id);
+        }
+        true
+    }
+
+    /// The asker was stopped: what `scope` covers of what it delegated, and everything below
+    /// that, is cancelled without waking anybody. A turn that works on one of them is stopped.
     /// The computer runs to end are returned (`stop_runs`).
-    pub(super) fn cancel_delegations_from(self: &Arc<Self>, bot_id: &str) -> Vec<RunKill> {
+    pub(super) fn cancel_delegations_from(
+        self: &Arc<Self>,
+        bot_id: &str,
+        scope: &StopScope,
+    ) -> Vec<RunKill> {
         let name = self
             .db
             .bot(bot_id)
             .map_or_else(|| "Der Auftraggeber".to_string(), |b| b.name);
         let why = format!("{name} wurde gestoppt.");
-        // The steps of a chain belong to the Orbi of the routine, not to who handed on (ADR 39).
-        self.cancel_delegations_marked(&why, |d| {
-            let owner = chain::owner(&self.db, d.id);
-            owner.map_or(d.from_bot == bot_id, |(owner, _)| owner == bot_id)
-        })
+        self.cancel_delegations_marked(&why, |d| self.stop_covers(scope, bot_id, d))
     }
 
     pub(crate) fn cancel_delegations(
@@ -1434,6 +1570,7 @@ impl App {
 mod tests {
     use super::{Interim, compose_delegation_text, compose_delivery, final_answer};
     use crate::db::Delegation;
+    use crate::runner::RunEnd;
     use crate::runner::mission_run::AskOptions;
     use std::time::Duration;
 
@@ -1695,6 +1832,89 @@ mod tests {
         assert_eq!(asked.unwrap_err().code, "turn_over");
         assert!(app.queued_ids(&b.id).is_empty());
         drop(kills);
+    }
+
+    /// A message of the user to `from` in whose turn it handed a job to `to`.
+    async fn handed_on(
+        app: &std::sync::Arc<crate::runner::App>,
+        from: &crate::db::Bot,
+        to: &crate::db::Bot,
+        text: &str,
+    ) -> Delegation {
+        let turn = app
+            .db
+            .add_message(&from.id, "user", text, None, false, Some("running"))
+            .unwrap();
+        app.test_set_run(&from.id, "user", turn.id);
+        app.ask(from, to, text, at_once()).await.unwrap().0
+    }
+
+    /// Ava with two Orbis she asks; no queue runs by itself.
+    fn three(
+        app: &std::sync::Arc<crate::runner::App>,
+    ) -> (crate::db::Bot, crate::db::Bot, crate::db::Bot) {
+        let ava = app.db.create_bot("Ava", None, "claude", None, None, true);
+        let bea = app.db.create_bot("Bea", None, "claude", None, None, false);
+        let cy = app.db.create_bot("Cy", None, "claude", None, None, false);
+        for bot in [&ava, &bea, &cy] {
+            app.hold_drain(&bot.id);
+        }
+        (ava, bea, cy)
+    }
+
+    /// Live test A080: stopping the chess game also ended the search for a backpack.
+    #[tokio::test]
+    async fn a_stop_ends_the_running_job_with_its_handoffs_and_leaves_older_ones() {
+        let app = crate::runner::test_app();
+        let (ava, bea, cy) = three(&app);
+        let older = handed_on(&app, &ava, &bea, "Such einen Rucksack").await;
+        let newer = handed_on(&app, &ava, &cy, "Bau ein Schachspiel").await;
+        app.stop(&ava.id);
+        let state = |d: &Delegation| app.handoff_view(&app.db.delegation(d.id).unwrap()).state;
+        assert_eq!(state(&newer), "stopped");
+        assert!(app.db.delegation(older.id).unwrap().is_open());
+        // Nothing runs any more but the older handoff: now the stop means that one.
+        app.state().get_mut(&ava.id).unwrap().run = None;
+        assert!(app.waits_for_handoff(&ava.id));
+        app.stop(&ava.id);
+        assert_eq!(state(&older), "stopped");
+        assert!(!app.waits_for_handoff(&ava.id));
+    }
+
+    #[tokio::test]
+    async fn a_stop_keeps_the_waiting_answer_of_an_older_handoff() {
+        let app = crate::runner::test_app();
+        let (ava, bea, _) = three(&app);
+        let older = handed_on(&app, &ava, &bea, "Such einen Rucksack").await;
+        app.state().get_mut(&ava.id).unwrap().run = None;
+        let end = RunEnd {
+            text: Some("Zwei Rucksäcke gefunden".into()),
+            ..Default::default()
+        };
+        app.finish_delegation(older.id, older.message_id.unwrap(), &end);
+        let answer = app.db.delegation(older.id).unwrap().reply_message_id;
+        assert_eq!(app.queued_ids(&ava.id), [answer.unwrap()]);
+        let turn = app
+            .db
+            .add_message(&ava.id, "user", "Schach", None, false, Some("running"))
+            .unwrap();
+        app.test_set_run(&ava.id, "user", turn.id);
+        app.stop(&ava.id);
+        assert_eq!(app.queued_ids(&ava.id), [answer.unwrap()]);
+        assert!(app.db.still_queued(answer.unwrap()));
+    }
+
+    #[tokio::test]
+    async fn stopping_one_handoff_leaves_the_others() {
+        let app = crate::runner::test_app();
+        let (ava, bea, cy) = three(&app);
+        let one = handed_on(&app, &ava, &bea, "Such einen Rucksack").await;
+        let two = handed_on(&app, &ava, &cy, "Such Laufschuhe").await;
+        assert!(app.stop_handoff(one.id));
+        assert_eq!(app.db.delegation(one.id).unwrap().status, "cancelled");
+        assert!(app.db.delegation(two.id).unwrap().is_open());
+        assert!(app.queued_ids(&ava.id).is_empty(), "nobody is woken");
+        assert!(!app.stop_handoff(one.id), "it is over");
     }
 
     #[tokio::test]
