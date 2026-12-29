@@ -573,6 +573,21 @@ describe('places card', () => {
     try { await run(); } finally { sheet.remove(); }
   };
 
+  it('asked about another day it says whether the place is open then, not now', () => {
+    vi.useFakeTimers({ now: new Date(2026, 11, 29, 15, 0), toFake: ['Date'] }); // a Tuesday between two meals
+    try {
+      const items = [{ name: 'Tattva', address: 'Hier 1', countrycode: 'DE', opening_hours: 'Mo-Fr 11:00-14:30, 17:00-22:30; Sa, Su 12:00-22:00' }, { name: 'Zu', address: 'Hier 2', countrycode: 'DE', opening_hours: 'Mo-Fr 08:00-20:00; Sa,Su off' }, { name: 'Unklar', address: 'Hier 3', open: true }];
+      const words = extra => { document.body.innerHTML = ''; return [...mount(block('places', { items, ...extra })).querySelectorAll('.blk-place__text')].map(e => e.querySelector('.blk-open, .blk-closed')?.textContent ?? ''); };
+      expect(words({})).toEqual(['Geschlossen', 'Geöffnet', 'Geöffnet']);
+      expect(words({ day: '2027-01-02' })).toEqual(['Sa. geöffnet', 'Sa. geschlossen', '']);
+      expect(words({ day: '2027-01-09' })[0]).toBe('Sa., 9.1. geöffnet');
+      expect(words({ day: '2026-12-29' })).toEqual(words({})); // the day has come: now counts again
+      const feed = mount(block('places', { items, day: '2027-01-02' }));
+      feed.querySelector('[data-open="0"]').click();
+      expect(document.querySelector('.modal.open .blk-dialog__line .blk-sub').textContent).toBe('12:00–22:00');
+    } finally { vi.useRealTimers(); }
+  });
+
   it('without a point it is a list: one line under the name, the source, no map', () => {
     const feed = mount(block('places', { source: 'Google Maps', items: [place] }));
     expect([...feed.querySelectorAll('.blk-place__text .blk-sub')].map(s => s.textContent)).toEqual(['Shopping']);

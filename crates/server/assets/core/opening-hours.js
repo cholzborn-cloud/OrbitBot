@@ -177,11 +177,26 @@ export function openNow(week, country, now = new Date(), hours = '') {
   return { open: false, text: '' };
 }
 
+/**
+ * `{ open, text }` for a whole other day (`day` as "2027-01-02"): open at all, and its times ("12:00–22:00"). Null when it cannot be
+ * said. No clock is needed: the day is meant where the place is.
+ */
+export function openOn(week, country, day, hours = '') {
+  const [year, month, date] = String(day).split('-').map(Number);
+  if (!week || !year) return null;
+  const at = { year, month, date, day: (new Date(Date.UTC(year, month - 1, date)).getUTCDay() + 6) % 7 };
+  const other = special(hours, String(country || '').toUpperCase(), at, week[at.day]);
+  if (other === null) return null;
+  const times = other ? other.times : week[at.day];
+  return { open: times.length > 0, text: timesText(times) };
+}
+
+const timesText = times => times.map(([a, b]) => (a === 0 && b === 1440 ? t('rund um die Uhr', '24 hours') : `${clock(a)}–${clock(b)}`)).join(', ');
 /** The week for a table: `{ name, text, today }` per day. */
 export function weekRows(week, country, now = new Date()) {
   const today = localTime(country, now)?.day ?? (now.getDay() + 6) % 7;
   return NAMES().map((name, day) => ({
     name, today: day === today,
-    text: week[day].length ? week[day].map(([a, b]) => (a === 0 && b === 1440 ? t('rund um die Uhr', '24 hours') : `${clock(a)}–${clock(b)}`)).join(', ') : t('Geschlossen', 'Closed'),
+    text: timesText(week[day]) || t('Geschlossen', 'Closed'),
   }));
 }

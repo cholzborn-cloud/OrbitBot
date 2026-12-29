@@ -532,25 +532,38 @@ pub fn focus_from_request(request: &str, days: &[Value]) -> usize {
     } else {
         None
     };
-    let by_name = [
-        ("montag", "Mo."),
-        ("dienstag", "Di."),
-        ("mittwoch", "Mi."),
-        ("donnerstag", "Do."),
-        ("freitag", "Fr."),
-        ("samstag", "Sa."),
-        ("sonntag", "So."),
-    ]
-    .iter()
-    .find(|(name, _)| words.iter().any(|w| w == name))
-    .and_then(|(_, short)| {
-        days.iter()
-            .enumerate()
-            .skip(1)
-            .find(|(_, d)| d["day"] == *short)
-            .map(|(i, _)| i)
-    });
+    // Of the short forms only those that are no other word ("so", "do", "mi").
+    let names: [(&[&str], &str); 7] = [
+        (&["montag", "monday"], "Mo."),
+        (&["dienstag", "tuesday"], "Di."),
+        (&["mittwoch", "wednesday"], "Mi."),
+        (&["donnerstag", "thursday"], "Do."),
+        (&["freitag", "friday", "fr"], "Fr."),
+        (&["samstag", "sonnabend", "saturday", "sa"], "Sa."),
+        (&["sonntag", "sunday"], "So."),
+    ];
+    let by_name = names
+        .iter()
+        .find(|(names, _)| words.iter().any(|w| names.contains(w)))
+        .and_then(|(_, short)| {
+            days.iter()
+                .enumerate()
+                .skip(1)
+                .find(|(_, d)| d["day"] == *short)
+                .map(|(i, _)| i)
+        });
     wanted.or(by_name).filter(|i| *i < days.len()).unwrap_or(0)
+}
+
+/// The day a user asked about as a date, when it is one of the six after `today`; for a card without `days` of its own.
+pub fn day_from_request(request: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let dates: Vec<NaiveDate> = today.iter_days().take(7).collect();
+    let days: Vec<Value> = dates
+        .iter()
+        .map(|date| json!({ "day": weekday(&date.to_string()) }))
+        .collect();
+    let asked = focus_from_request(request, &days);
+    dates.get(asked).filter(|_| asked > 0).copied()
 }
 
 #[cfg(test)]
@@ -576,9 +589,27 @@ mod tests {
         assert_eq!(focus("Wetter morgen früh"), 1);
         assert_eq!(focus("weather tomorrow"), 1);
         assert_eq!(focus("Wetter am Montag"), 0);
+        assert_eq!(focus("essen berlin mitte sa abend"), 3);
+        assert_eq!(focus("weather on saturday"), 3);
+        assert_eq!(focus("so ein Wetter, was mach ich do"), 0);
         // A morning overview led with tomorrow (2026-12-25).
         assert_eq!(focus("Morgen-Überblick: Aufgaben, das Wetter in Köln"), 0);
         assert_eq!(focus("Termine heute (und morgen kurz), das Wetter"), 0);
+    }
+
+    #[test]
+    fn the_asked_day_is_a_date_for_the_places_card() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap(); // a Tuesday
+        let day = |text: &str| day_from_request(text, today).map(|d| d.to_string());
+        let saturday = Some("2027-01-02".to_string());
+        assert_eq!(
+            day("wollen samstag zu dritt was essen in münchen"),
+            saturday
+        );
+        assert_eq!(day("essen mit 5 leutn sa abend"), saturday);
+        assert_eq!(day("morgen Mittag Pizza"), Some("2026-12-30".into()));
+        assert_eq!(day("hab hunger pizza in schwabing jetz"), None);
+        assert_eq!(day("am Dienstag"), None, "today itself is now");
     }
 
     fn bright_fixture() -> (Value, Value) {

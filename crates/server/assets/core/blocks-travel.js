@@ -10,7 +10,7 @@ import { fare } from './blocks-flights.js';
 import { drawMaps as drawStills, mapBox, pinsOf } from './map-view.js';
 import { openMapWindow, warmWindow } from './map-window.js';
 import { loadMapApps, mapsButton, telLink, wireMaps } from './map-apps.js';
-import { clock, openNow, weekHours, weekRows } from './opening-hours.js';
+import { clock, openNow, openOn, weekHours, weekRows } from './opening-hours.js';
 import { logoHtml, byName, byDomain } from './brand-logos.js';
 import { MARKS } from './brand-marks.js';
 
@@ -114,8 +114,22 @@ function hotelsAct({ card, d, page, ask, host }) {
 
 // ---------------------------------------------------------------- places: always a map, a photo card at every place; tap = its page in the large map
 const DOT = '<i class="blk-dot" aria-hidden="true"></i>';
-/** Open or closed now: from the opening hours when they can be read, else what the Orbi said. */
-function stateOf(p) {
+/** The day the user asked about (`day` of the card, "2027-01-02") as a date, while it is still ahead; else null: then "now" counts. */
+function dayAhead(card, now = new Date()) {
+  const [year, month, date] = String(card?.day || '').split('-').map(Number), day = new Date(year, month - 1, date);
+  return day > now ? day : null;
+}
+/** Open or closed now, or on the day asked about: from the opening hours when they can be read, else what the Orbi said. */
+function stateOf(p, card) {
+  const ahead = dayAhead(card);
+  if (ahead) {
+    // "Closed" at this hour says nothing about Saturday, and neither does the Orbi's `open`.
+    const on = openOn(weekHours(p.opening_hours), p.countrycode, card.day, p.opening_hours);
+    if (!on) return null;
+    const near = ahead - Date.now() < 6 * 864e5, name = ahead.toLocaleDateString(lang === 'en' ? 'en-GB' : 'de-DE', { weekday: 'short', ...(near ? {} : { day: 'numeric', month: 'numeric' }) });
+    const short = near && lang !== 'en' ? `${name.replace(/\.$/, '')}.` : name; // "Sa.", like on the weather card
+    return { open: on.open, word: `${short} ${on.open ? t('geöffnet', 'open') : t('geschlossen', 'closed')}`, more: on.text };
+  }
   const now = openNow(weekHours(p.opening_hours), p.countrycode, undefined, p.opening_hours);
   // A holiday the source treats differently: no claim, also not the Orbi's.
   if (now?.open === null) return null;
@@ -130,14 +144,14 @@ function placeIcon(p) {
 }
 /** Places with a point, as pins with everything their card on the map shows. A very long list keeps to the first 60. */
 const placePins = card => pinsOf(card.items.slice(0, 60), p => {
-  const state = stateOf(p);
+  const state = stateOf(p, card);
   return { image: picturesOf(p)[0] || '', icon: placeIcon(p), rating: p.rating ?? null, open: state ? state.open : null, state: state?.word || '', rest: state ? (state.open ? state.more : '') : p.kind || p.address || '' };
 });
 const placesTitle = () => t('Orte auf der Karte', 'Places on the map');
 function places(card, view) {
   const pins = placePins(card), pictures = card.items.some(p => picturesOf(p).length); // without any photo the list has no empty picture column
   // Under the name one line: category, open or closed, price (an address only when there is nothing else).
-  const kindLine = p => [esc(p.kind || ''), (state => (state ? `<span class="${state.open ? 'blk-open' : 'blk-closed'}">${state.word}</span>` : ''))(stateOf(p)), esc(p.price || '')].filter(Boolean).join(' · ') || esc(p.address || '');
+  const kindLine = p => [esc(p.kind || ''), (state => (state ? `<span class="${state.open ? 'blk-open' : 'blk-closed'}">${state.word}</span>` : ''))(stateOf(p, card)), esc(p.price || '')].filter(Boolean).join(' · ') || esc(p.address || '');
   // The list says what the map cannot: it is hidden (blocks.css) once every place has its card on the map.
   return `<div class="blk-card blk-places">${mapBox({ pins, photos: true, whole: pins.length === card.items.length, label: placesTitle(), size: pins.length > 4 ? 'tall' : '' })}<ul class="blk-list">${shownOf(card.items, view).map((p, i) => {
     const src = picturesOf(p)[0];
@@ -153,8 +167,8 @@ const FEATURES = () => ({
   wifi: ['signal', t('WLAN', 'Wi-Fi')], dogs: ['checkc', t('Hunde erlaubt', 'Dogs welcome')], reservation: ['calendar', t('Reservierung möglich', 'Takes reservations')],
 });
 const bare = url => { try { const { hostname, pathname } = new URL(url); return hostname.replace(/^www\./, '') + (pathname.length > 1 && pathname.length < 18 ? pathname.replace(/\/$/, '') : ''); } catch { return ''; } };
-function placeHtml(p) {
-  const state = stateOf(p), week = weekHours(p.opening_hours), url = safeUrl(p.url), features = chips(p.features, FEATURES());
+function placeHtml(p, card) {
+  const state = stateOf(p, card), week = weekHours(p.opening_hours), url = safeUrl(p.url), features = chips(p.features, FEATURES());
   const hours = week ? `<dl class="blk-week">${weekRows(week, p.countrycode).map(row => `<div${row.today ? ' class="is-today" aria-current="date"' : ''}><dt>${row.name}</dt><dd>${esc(row.text)}</dd></div>`).join('')}</dl>` : (p.opening_hours || p.hours) ? `<span>${esc(p.opening_hours || p.hours)}</span>` : '';
   const line = [p.rating != null ? stars(p.rating) : '', p.kind ? `<span class="blk-sub">${esc(p.kind)}</span>` : '', p.price ? `<span class="blk-sub">${esc(p.price)}</span>` : ''].filter(Boolean);
   const facts = fact('clock', t('Öffnungszeiten', 'Opening hours'), hours) + fact('mappin', t('Adresse', 'Address'), p.address ? `<span>${esc(p.address)}</span>` : '')
@@ -184,7 +198,7 @@ function pagesWindow({ card, first, host, pins, title, html, act, run, all }) {
 function placesAct({ card, d, page, ask, host }) {
   const i = page ?? (d?.open != null ? Number(d.open) : null);
   if (!d?.bigmap && !card.items[i]) return;
-  pagesWindow({ card, first: d?.bigmap ? null : i, host, pins: placePins(card), title: placesTitle(), html: placeHtml, act: 'table', run: p => askTable(p, ask) });
+  pagesWindow({ card, first: d?.bigmap ? null : i, host, pins: placePins(card), title: placesTitle(), html: p => placeHtml(p, card), act: 'table', run: p => askTable(p, ask, new Date(), dayAhead(card)) });
 }
 
 // ---- a table at a place: how many, which day, what time
@@ -195,10 +209,12 @@ function slotsOf(week, date, now) {
   const spans = week ? week[(date.getDay() + 6) % 7] : [[660, 1350]], from = date.toDateString() === now.toDateString() ? now.getHours() * 60 + now.getMinutes() + 30 : 0;
   return [...new Set(spans.flatMap(([a, b]) => { const list = []; for (let m = Math.ceil(a / 30) * 30; m <= Math.min(b, 1440) - 60; m += 30) if (m >= from) list.push(m); return list; }))].sort((a, b) => a - b);
 }
-export function askTable(p, ask, now = new Date()) {
+export function askTable(p, ask, now = new Date(), wanted = null) {
   const week = weekHours(p.opening_hours), cafe = placeIcon(p) === 'cup', src = picturesOf(p)[0];
   const days = Array.from({ length: DAYS_AHEAD }, (_, i) => { const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i); return { date, slots: slotsOf(week, date, now) }; });
   const pick = { people: 2, day: Math.max(0, days.findIndex(day => day.slots.length)), time: cafe ? 900 : 1140 };
+  const asked = days.findIndex(({ date, slots }) => slots.length && date.toDateString() === wanted?.toDateString());
+  if (asked >= 0) pick.day = asked;
   const near = () => { const { slots } = days[pick.day]; pick.time = slots.reduce((a, b) => (Math.abs(b - pick.time) < Math.abs(a - pick.time) ? b : a), slots[0] ?? pick.time); };
   near();
   const chip = (name, value, on, label, off = false) => `<button type="button" class="blk-slot" role="radio" aria-checked="${on}" tabindex="${on ? 0 : -1}" data-${name}="${value}"${off ? ' disabled' : ''}>${label}</button>`;

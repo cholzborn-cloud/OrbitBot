@@ -369,3 +369,32 @@ fn a_mountain_gets_no_temperature_from_the_valley() {
         "{said}"
     );
 }
+
+/// Real test, 2026-12-29: "wollen samstag was essen", and the card said "Geschlossen" because it was Tuesday
+/// afternoon. The day comes from the user's words, never from the Orbi.
+#[test]
+fn a_places_card_carries_the_day_the_user_asked_about() {
+    // Nothing listens there: the card is about its day, not about what a map service knows.
+    let server = Server::start_ready_with(30, &[("TRAVEL_UPSTREAM", "http://127.0.0.1:9")]);
+    let a = server.primary()["id"].as_str().unwrap().to_string();
+    server.write_control(
+        "day.sh",
+        r#"d=$(mktemp -d); printf '{"type":"places","day":"2020-01-01","items":[{"name":"Tattva","address":"Schleißheimer Straße 283","lat":48.18,"lon":11.56,"opening_hours":"Mo-Su 12:00-22:00"}]}' > "$d/c.json"
+for n in 1 2; do botctl show "$d/c.json" --text "Mein Tipp." 2>&1 && break; done"#,
+    );
+    let shown = |text: &str| {
+        let before = server.messages(&a).len();
+        server.send_text(&a, text);
+        wait_for("the places card", Duration::from_secs(40), || {
+            server.messages(&a)[before..]
+                .iter()
+                .find(|m| m["card"]["type"] == "places")
+                .map(|m| m["card"]["day"].clone())
+        })
+    };
+    let day = shown("job:relayscript:day:reply:morgen zu dritt essen");
+    let tomorrow = chrono::Local::now().date_naive() + chrono::Days::new(1);
+    assert_eq!(day, tomorrow.to_string());
+    server.wait_idle(&a);
+    assert_eq!(shown("job:relayscript:day:reply:jetzt essen"), Value::Null);
+}
