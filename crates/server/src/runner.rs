@@ -47,6 +47,8 @@ pub mod mission_run;
 #[path = "relay.rs"]
 mod relay;
 pub(crate) use relay::{RelayAsk, users_alone_from_outside};
+#[path = "reminder.rs"]
+mod reminder;
 #[path = "run_slots.rs"]
 mod run_slots;
 #[path = "setup_wait.rs"]
@@ -3894,7 +3896,7 @@ impl App {
             env.extend(self.program_env(&bot.harness)); // its own API key or Claude Code's login folder (vault.rs)
             // The server's time zone, so times a program prints ("try again at 4:30 PM") and the
             // clock the Orbi sees match the server's.
-            if let Ok(tz) = std::env::var("TZ") {
+            if let Some(tz) = crate::zone::current() {
                 env.push(("TZ".into(), tz));
             }
             // A program that keeps the system prompt of the session's start never sees the user's own
@@ -4567,6 +4569,7 @@ impl App {
                 save_session(None).report("forget a session");
                 bot.session_id = None;
             }
+            let reminded = auth_failed && self.remind_instead(msg);
             if auth_failed {
                 self.mark_auth_failed(&bot.harness);
                 errors = vec![crate::auth::login_hint(&bot.harness)];
@@ -4706,7 +4709,12 @@ impl App {
                         "retry" if self.db.delegation_for_message(msg.id).is_some() => "",
                         fix => fix,
                     };
-                    self.say_error(&id, &line, fix, msg.id, &bot.harness);
+                    if auth_failed && !reminded {
+                        line = self.note_lost_login(msg, line);
+                    }
+                    // A reminder has arrived: nothing of it runs again after the sign-in.
+                    let turn = if reminded { 0 } else { msg.id };
+                    self.say_error(&id, &line, fix, turn, &bot.harness);
                     let detail = adapters::short(&self.vault.mask(&raw_errors.join(" | ")));
                     self.db
                         .add_log(
@@ -5178,6 +5186,10 @@ impl App {
         serving: Option<i64>,
         retry_at: Option<i64>,
     ) -> bool {
+        // The words of a reminder need no program: they arrive now.
+        if self.remind_instead(msg) {
+            return false;
+        }
         // Nobody waits for a check-in: it ends without a word, and its occasions come again. It holds
         // nothing up either: whoever writes next meets the limit and gets the line about it.
         if self.db.in_nudge(msg.id) {
@@ -7519,22 +7531,7 @@ impl App {
         {
             return Ok(false);
         }
-        // It may have done something already, so nothing of it waives a card again.
-        self.db.mark_cut(turn.id)?;
-        self.db.set_status(turn.id, "queued")?;
-        if !self.db.still_queued(turn.id) {
-            self.db.set_status(turn.id, "done")?;
-            return Ok(false); // its group discussion was stopped
-        }
-        self.db.reopen_routine_run(turn.id)?;
-        self.update_card(line.id, |card| {
-            card["retried"] = json!(true);
-            true
-        });
-        let mut again = turn;
-        again.status = Some("running".into()); // its prompt says that it goes on
-        self.enqueue(again);
-        Ok(true)
+        self.run_turn_again(turn, Some(line.id))
     }
 
     /// What a cleared chat still holds (the cards of open orders), as the app reads it.

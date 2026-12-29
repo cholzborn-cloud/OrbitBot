@@ -4,11 +4,13 @@ use crate::db::{Db, DbError, DbResult};
 use rusqlite::{Connection, params};
 
 /// Adding a column that exists fails harmlessly.
-const COLUMNS: [(&str, &str); 4] = [
+const COLUMNS: [(&str, &str); 5] = [
     // "always", "news", "open" or NULL: a routine from before, which runs as in 0.5.11 (`report::reports`).
     ("routines", "report TEXT"),
     // One line for the history: why a run went the way it did.
     ("routine_runs", "note TEXT"),
+    // What became of a run whose program could not work (`reminder.rs`).
+    ("routine_runs", "held TEXT"),
     // The routine a turn started with; also after its run moved on or left the history.
     ("messages", "routine_id TEXT"),
     // The start of a routine that found nothing: no chat lists it.
@@ -53,6 +55,15 @@ pub fn hand_on(c: &Connection, after: &After, to: i64) -> DbResult<()> {
     Ok(())
 }
 
+/// A run that failed because its program was signed out.
+pub struct MissedRun {
+    pub id: i64,
+    pub routine_id: String,
+    pub message_id: i64,
+    pub trigger: String,
+    pub at: i64,
+}
+
 impl Db {
     /// Whether the run that hangs on this turn is still open.
     pub fn run_is_open(&self, message_id: i64) -> bool {
@@ -72,6 +83,106 @@ impl Db {
             [id],
         )?;
         Ok(())
+    }
+
+    /// Remembers the time zone `to` under the meta key `key`. The schedules without a zone keep `from`.
+    /// Returns how many of them are switched on.
+    pub fn change_zone(&self, key: &str, from: Option<&str>, to: &str) -> DbResult<usize> {
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        let mut kept = 0;
+        if let Some(from) = from {
+            const BARE: &str = "\"trigger\" IS NULL AND cron != '' AND cron NOT LIKE 'CRON_TZ=%'";
+            kept = tx.query_row(
+                &format!("SELECT COUNT(*) FROM routines WHERE enabled = 1 AND {BARE}"),
+                [],
+                |r| r.get::<_, i64>(0),
+            )? as usize;
+            tx.execute(
+                &format!("UPDATE routines SET cron = 'CRON_TZ=' || ?1 || ' ' || cron WHERE {BARE}"),
+                [from],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![key, to],
+        )?;
+        tx.commit()?;
+        Ok(kept)
+    }
+
+    /// What started the newest run of this turn, and its `held`.
+    pub fn run_held(&self, message_id: i64) -> Option<(String, Option<String>)> {
+        self.conn()
+            .query_row(
+                "SELECT trigger, held FROM routine_runs WHERE message_id = ? ORDER BY id DESC LIMIT 1",
+                [message_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()
+    }
+
+    pub fn hold_run(&self, message_id: i64, held: &str) -> DbResult<()> {
+        self.conn().execute(
+            "UPDATE routine_runs SET held = ?2 WHERE id = (SELECT MAX(id) FROM routine_runs WHERE message_id = ?1)",
+            params![message_id, held],
+        )?;
+        Ok(())
+    }
+
+    /// The runs that failed because their program was signed out, newest first.
+    pub fn runs_without_login(&self) -> Vec<MissedRun> {
+        let c = self.conn();
+        let Ok(mut rows) = c.prepare(
+            "SELECT id, routine_id, message_id, trigger, at FROM routine_runs
+             WHERE held = 'login' AND status = 'error' AND message_id IS NOT NULL ORDER BY id DESC",
+        ) else {
+            return Vec::new();
+        };
+        rows.query_map([], |r| {
+            Ok(MissedRun {
+                id: r.get(0)?,
+                routine_id: r.get(1)?,
+                message_id: r.get(2)?,
+                trigger: r.get(3)?,
+                at: r.get(4)?,
+            })
+        })
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+
+    /// Whether the routine worked, or waits to, since its run `run`.
+    pub fn ran_since(&self, routine_id: &str, run: i64) -> bool {
+        self.conn()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM routine_runs WHERE routine_id = ?1 AND id > ?2 AND status IN ('queued', 'done', 'quiet'))",
+                params![routine_id, run],
+                |r| r.get(0),
+            )
+            .unwrap_or(false)
+    }
+
+    /// The error line of a turn that failed.
+    pub fn error_line_of(&self, turn: &crate::db::Message) -> Option<i64> {
+        self.conn()
+            .query_row(
+                "SELECT id FROM messages WHERE bot_id = ?1 AND id > ?2 AND role = 'bot' AND error = 1 AND json_extract(card, '$.turn') = ?2 ORDER BY id DESC LIMIT 1",
+                params![turn.bot_id, turn.id],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
+    /// Whether the Orbi wrote something for the request `root`.
+    pub fn said_in_request(&self, bot_id: &str, root: i64) -> bool {
+        self.conn()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE bot_id = ?1 AND request_id = ?2 AND role = 'bot' AND error = 0 AND text != '')",
+                params![bot_id, root],
+                |r| r.get(0),
+            )
+            .unwrap_or(false)
     }
 
     /// The routine that queued this message, `None` for any other message.
@@ -181,7 +292,7 @@ mod tests {
         ),
         (
             "routine_runs",
-            &["note", "check_state", "chain", "chain_root"],
+            &["note", "held", "check_state", "chain", "chain_root"],
         ),
         ("messages", &["routine_id"]),
         ("group_messages", &["hidden"]),

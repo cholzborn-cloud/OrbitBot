@@ -360,7 +360,8 @@ A routine aimed at a group starts such a discussion as background work
 
 The editor uses device time. When the device and server zones differ, it sends one-time
 runs as UTC instants and tags new recurring rules with the device zone. A recurring rule can prefix its five fields
-with `CRON_TZ=<IANA zone>`. Without it, the server uses `TZ`. `cron.rs` reads zone
+with `CRON_TZ=<IANA zone>`. Without it, the server uses `TZ`; on the user's own Mac it follows the Mac's zone (`zone.rs`), and after
+a change the schedules without a zone keep the one before. `cron.rs` reads zone
 transitions with `zdump` and caches them without changing the process clock. It skips
 missing minutes and runs a repeated minute only on its first occurrence. One-time
 routines accept an RFC 3339 instant or `YYYY-MM-DD HH:MM` in server time. A scheduled

@@ -369,6 +369,7 @@ container to recreate; wipe clears private Orbi state but never a shared workspa
 
 Recurring `cron` has five fields. Prefix them with `CRON_TZ=<IANA zone>` to keep a device's
 wall time, for example `CRON_TZ=Europe/Berlin 0 9 * * 1-5`. A bare schedule uses server time.
+With `COMPUTER=mac` server time follows the zone of the Mac. When it changes, bare schedules get the `CRON_TZ` of the zone before.
 The clock skips a missing minute at the spring change and uses the first occurrence of a
 repeated minute in autumn. An unavailable zone or impossible schedule returns `400 schedule_invalid`.
 One-time `at` accepts a future RFC 3339 timestamp with offset or `YYYY-MM-DD HH:MM` in server
@@ -377,7 +378,9 @@ time and identifies the original zone when it differs. When the device and serve
 the editor sends new recurring schedules with the device's `CRON_TZ` and one-time schedules
 as UTC timestamps. After downtime (more than 90 seconds) `catchUp:true` runs one missed turn and false records a skip; a run
 missed in a shorter gap starts late. While a run of a direct-chat routine has not finished, the clock queues no
-second one (also while the Orbi is paused or at its usage limit) and records `busy`. A webhook body
+second one (also while the Orbi is paused or at its usage limit) and records `busy`.
+At the limit or signed out a plain reminder arrives with its words, without a program. Other work of the clock says once
+that it comes later; what failed signed out runs once more after the next sign-in, or is only named when it is outdated. A webhook body
 is passed to the run inside `<untrusted_data_webhook>`, which the payload cannot close
 itself. Paused routines reject webhooks.
 

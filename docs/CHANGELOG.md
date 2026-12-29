@@ -82,6 +82,11 @@
 - After private data was read, loading pages and writing files no longer show a card in *Auto*. A command that sends data
   or a file is still checked
 - A one-time routine that was missed no longer stands as *Done* on the right
+- A reminder arrives on time with its words, also at the usage limit or when the program is signed out. Other routines say
+  on time that they come later. What failed signed out runs once after the next sign-in, what is outdated is only named
+- After a journey the server on your Mac uses the new time zone at once. Routines you already have keep their time
+- Mail routines no longer lose a mail that could not be saved or that Gmail lists late, and the chat says when a mailbox is
+  out of reach for hours
 - Directly on your Mac, the search no longer offers purchase limits, which do not exist there
 - Switches in the settings flip at once, also while saving takes time
 - Settings in a second window follow changes to Proactive, exceptions, the vault, skills and own MCP servers
