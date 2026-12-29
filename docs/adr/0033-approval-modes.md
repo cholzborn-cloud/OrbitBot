@@ -98,3 +98,8 @@ messages to other people nobody asked for and the "Erst fragen" rules.
   own sessions counts until the user writes to it. Memory files are not looked at.
 - **A login from 1Password on its own website** is filled in `auto` without the reviewer, like a saved login of the
   vault. On another website it keeps its card in every mode.
+- **What the user ordered in a connected app** ("Lösch den Termin beim Zahnarzt" for `GOOGLECALENDAR_DELETE_EVENT`) is
+  looked at by the reviewer in `auto` instead of making a card: the call names only a number, so the words cannot be
+  compared with it. Only in a turn the user started, never for a tool that takes many things at once (`orders_the_thing`).
+- **One table measures `auto`** (`crates/approvals/src/tests_auto.rs`, about 400 actions): what asks for nothing and what
+  is not asked. A new rule gets its row there and a harmless twin.

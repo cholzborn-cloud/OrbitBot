@@ -190,6 +190,7 @@ async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
             let ports = mac::own_ports(&app.cfg.mac_socket_dir, app.cfg.port).await;
             let folders = app.mac_folders(me, cwd.as_deref());
             refuse_own_app(approvals::tool_reaches_orbitbot(
+                "Bash",
                 &input,
                 &ports,
                 folders.as_ref(),

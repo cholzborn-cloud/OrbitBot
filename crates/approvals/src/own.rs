@@ -398,17 +398,19 @@ pub fn ui_reaches_orbitbot(args: &Value, ports: &[u16]) -> bool {
 /// The same for a harness tool: a shell command or an address to fetch, not the text of a file.
 /// Straight on a Mac (`folders`) an Orbi works inside OrbitBot's folder, so there its paths decide,
 /// also those of a file tool. What a call of `botctl` (its full path) only says is no way there.
+/// Of a patch only the files it names count: its text is the text of a file.
 pub fn tool_reaches_orbitbot(
+    tool: &str,
     input: &Value,
     ports: &[u16],
     folders: Option<&MacFolders>,
     botctl: &str,
 ) -> bool {
-    let command = shell_command(input).map(|command| talk::without_talk(&command, botctl));
+    let patches = tool == "apply_patch";
+    let command = shell_command(input)
+        .filter(|_| !patches)
+        .map(|command| talk::without_talk(&command, botctl));
     let texts = || command.as_deref().into_iter().chain(input["url"].as_str());
-    let Some(folders) = folders else {
-        return texts().any(|text| reaches_orbitbot(text, ports));
-    };
     let patched = ["input", "patch", "command"]
         .iter()
         .filter_map(|key| input[*key].as_str())
@@ -423,6 +425,11 @@ pub fn tool_reaches_orbitbot(
             .iter()
             .find_map(|head| line.strip_prefix(head))
         });
+    let Some(folders) = folders else {
+        return texts()
+            .chain(patched.filter(|_| patches))
+            .any(|text| reaches_orbitbot(text, ports));
+    };
     texts().any(|text| reaches_app(text, ports))
         || command
             .as_deref()
@@ -744,7 +751,8 @@ mod tests {
     #[test]
     fn a_file_tool_on_a_mac_is_read_by_its_path_not_by_its_text() {
         let folders = folders();
-        let tool = |input: Value| tool_reaches_orbitbot(&input, &PORTS, Some(&folders), "botctl");
+        let tool =
+            |input: Value| tool_reaches_orbitbot("", &input, &PORTS, Some(&folders), "botctl");
         for input in [
             json!({"file_path": "/Users/x/.orbitbot-mac/data/login.x"}),
             json!({"path": "../../cd", "pattern": "x"}),
@@ -765,11 +773,34 @@ mod tests {
         }
         // On every other computer nothing changes: only commands and addresses count.
         assert!(!tool_reaches_orbitbot(
+            "",
             &json!({"file_path": "../../cd/MEMORY.md"}),
             &PORTS,
             None,
             "botctl"
         ));
+    }
+
+    #[test]
+    fn a_patch_is_read_by_its_files_not_by_its_text() {
+        let folders = folders();
+        let text = "# Port\ncurl http://localhost:7420/api\n/Users/x/.orbitbot-mac/data/login.x";
+        let patch = |file: &str| {
+            let lines = text.replace('\n', "\n+");
+            json!({"command": format!("*** Begin Patch\n*** Update File: {file}\n@@\n+{lines}\n*** End Patch")})
+        };
+        for folders in [Some(&folders), None] {
+            let reaches = |tool: &str, input: Value| {
+                tool_reaches_orbitbot(tool, &input, &PORTS, folders, "botctl")
+            };
+            assert!(!reaches("apply_patch", patch("notizen.md")));
+            assert!(reaches(
+                "apply_patch",
+                patch("/Users/x/.orbitbot-mac/data/login.x")
+            ));
+            // The same words as a shell command are a way there.
+            assert!(reaches("Bash", patch("notizen.md")));
+        }
     }
 
     #[test]
@@ -796,7 +827,7 @@ mod tests {
         assert!(ui(json!({"text": "curl localhost:7420/api/approvals/1"})));
         assert!(!ui(json!({"text": "Hallo, OrbitBot ist da", "pid": 4711})));
         assert!(!ui(json!({"url": "http://localhost:3000"})));
-        let tool = |input: Value| tool_reaches_orbitbot(&input, &PORTS, None, "botctl");
+        let tool = |input: Value| tool_reaches_orbitbot("", &input, &PORTS, None, "botctl");
         assert!(tool(json!({"command": "curl localhost:7420/api/state"})));
         assert!(tool(
             json!({"command": ["bash", "-lc", "curl localhost:7420"]})

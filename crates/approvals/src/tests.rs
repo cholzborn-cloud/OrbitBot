@@ -5440,10 +5440,6 @@ fn a_connector_that_makes_something_public_asks() {
         )));
     }
     for (name, input) in [
-        (
-            "GOOGLEDRIVE_ADD_FILE_SHARING_PREFERENCE",
-            json!({"type":"user","email_address":"a@x.de"}),
-        ),
         ("GITHUB_UPDATE_A_REPOSITORY", json!({"private":true})),
         ("GITHUB_CREATE_A_GIST", json!({"public":false})),
         ("YOUTUBE_UPLOAD_VIDEO", json!({"privacyStatus":"unlisted"})),
@@ -5457,6 +5453,14 @@ fn a_connector_that_makes_something_public_asks() {
     ] {
         assert_eq!(tool(name, input.clone()), None, "{name} {input}");
     }
+    // For one person it is no publication, but they are let in and told.
+    assert_eq!(
+        tool(
+            "GOOGLEDRIVE_ADD_FILE_SHARING_PREFERENCE",
+            json!({"type":"user","email_address":"a@x.de"})
+        ),
+        Some(Message)
+    );
     // A name that says "private" does not lift what the arguments say.
     assert!(asks_by_default(&classify_tool(
         "mcp__x__deploy_private",

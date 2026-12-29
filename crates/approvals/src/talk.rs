@@ -352,9 +352,9 @@ mod tests {
             exact: false,
         };
         let input = json!({ "command": command });
-        let found = tool_reaches_orbitbot(&input, &[7420], None, BOTCTL);
+        let found = tool_reaches_orbitbot("Bash", &input, &[7420], None, BOTCTL);
         // Straight on a Mac the same words count the same.
-        let on_mac = tool_reaches_orbitbot(&input, &[7420], Some(&folders), BOTCTL);
+        let on_mac = tool_reaches_orbitbot("Bash", &input, &[7420], Some(&folders), BOTCTL);
         assert_eq!(found, on_mac, "{command}");
         found
     }
