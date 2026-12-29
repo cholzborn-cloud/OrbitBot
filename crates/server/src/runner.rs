@@ -5874,11 +5874,20 @@ impl App {
     }
 
     /// A card went out in this run: it counts as shown, and the closing text is not added to it.
-    pub fn mark_card(&self, bot_id: &str) {
+    /// Returns what stood there before it, for `card_decided`.
+    pub fn mark_card(&self, bot_id: &str) -> (bool, bool) {
         self.with_run(bot_id, |r| {
+            let before = (r.shown, r.card);
             r.shown = true;
             r.card = true;
-        });
+            before
+        })
+    }
+
+    /// The user decided the card while the run waited for it. What the Orbi says now is its answer
+    /// to that, so the card no longer keeps the closing text out of the chat.
+    pub(crate) fn card_decided(&self, bot_id: &str, before: (bool, bool)) {
+        self.with_run(bot_id, |r| (r.shown, r.card) = before);
     }
 
     /// `botctl say`: into the group chat during a group turn, into the answer during a

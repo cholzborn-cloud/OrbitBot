@@ -200,3 +200,27 @@ fn an_announcement_alone_is_no_answer() {
     let said = asked("drei job:say:Ich_lese_die_Seite.");
     assert_eq!((said.len(), notices(&said)), (2, 1), "{said:?}");
 }
+
+/// "Du bist dran", the user taps "Erledigt", and what the Orbi says to that is its answer. The card
+/// kept it out of the chat like a text next to a result card.
+#[test]
+fn after_a_decided_handoff_card_the_orbi_answers() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    for (job, answer) in [
+        ("job:handoff:reply:Weiter_geht_es.", "Weiter_geht_es."),
+        ("job:handoff:silent", "Alles klar."),
+    ] {
+        server.send_text(&a, job);
+        let card = wait_for("the card", Duration::from_secs(15), || {
+            below(&server, &a, job)
+                .into_iter()
+                .find(|m| m["card"]["kind"] == "handoff")
+        });
+        let done = json!({"text": "Erledigt", "answer": {"messageId": card["id"], "option": 0}});
+        let sent = server.post(&format!("/api/bots/{a}/messages"), done);
+        assert!(sent.status < 300, "{sent:?}");
+        settle(&server, &a);
+        assert_eq!(texts(&below(&server, &a, job)), ["", answer], "{job}");
+    }
+}

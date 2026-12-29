@@ -231,6 +231,7 @@ failed() {
 #   saylongfin:JOB        botctl say --final with 650 characters and no heading, twice, recorded
 #   card:JOB              one question card through `botctl question` (a card, no bubble), then JOB
 #   oldsay:TEXT:JOB       a say as a botctl of an older sandbox image sends it (no feature header, no --final)
+#   handoff:JOB           botctl handoff ("Du bist dran") and wait for the user, then JOB
 #   approve:JOB           botctl approve with the user's words as "said" (recorded in $bot.approves)
 # Mac (tests/mac_wait.rs), each recorded as "exit|output" in $bot.macui / $bot.macrun:
 #   macui:JOB             botctl mac ui call list_apps, then JOB
@@ -247,6 +248,10 @@ run_job() {
     noanswer) text "(Keine Antwort.)" ;;
     say:*)
       botctl say "${1#say:}" > /dev/null
+      ;;
+    handoff:*)
+      botctl handoff "Bitte anmelden" > /dev/null 2>&1
+      run_job "${1#handoff:}"
       ;;
     saythen:*)
       rest=${1#saythen:}

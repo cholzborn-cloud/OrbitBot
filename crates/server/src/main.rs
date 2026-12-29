@@ -7019,8 +7019,12 @@ async fn handoff(
 ) -> Res {
     let bot = need_bot(&app, &me)?;
     let text = text_field(&v, "text", 300)?;
-    app.mark_card(&me);
-    let (status, message) = match app.handoff(&bot, &text, BOTCTL_WAIT).await?.as_deref() {
+    let before = app.mark_card(&me);
+    let answer = app.handoff(&bot, &text, BOTCTL_WAIT).await?;
+    if answer.is_some() {
+        app.card_decided(&me, before);
+    }
+    let (status, message) = match answer.as_deref() {
         Some("Erledigt") => ("done", "Erledigt. Prüf selbst, ob es geklappt hat.".to_string()),
         Some(_) => (
             "declined",

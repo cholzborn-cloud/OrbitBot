@@ -88,8 +88,9 @@ impl App {
             .optional()
             .ok()
             .flatten()?;
-        // An announcement and a status line are no answer, and what a routine reports meanwhile
-        // answers nobody.
+        // An announcement, a status line and a decided question to the user ("Du bist dran", an
+        // approval) are no answer, and what a routine reports meanwhile answers nobody. An open
+        // approval is seen below (`waits_for_user_since`).
         let answered: bool = self
             .db
             .conn()
@@ -99,7 +100,10 @@ impl App {
                  AND (m.text != '' OR m.card IS NOT NULL OR m.attachments NOT IN ('', '[]'))
                  AND NOT (COALESCE(m.msg_kind, '') = 'interim' AND m.card IS NULL
                           AND m.attachments IN ('', '[]'))
-                 AND COALESCE(json_extract(NULLIF(m.card, ''), '$.kind'), '') != 'line'
+                 AND COALESCE(json_extract(NULLIF(m.card, ''), '$.kind'), '')
+                     NOT IN ('line', 'approval', 'batch')
+                 AND NOT (COALESCE(json_extract(NULLIF(m.card, ''), '$.kind'), '') = 'handoff'
+                          AND json_extract(m.card, '$.picked') IS NOT NULL)
                  AND COALESCE(json_extract(NULLIF(m.card, ''), '$.retried'), 0) != 1
                  AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.id = m.request_id
                                  AND r.role IN ('routine', 'checkin')))",
