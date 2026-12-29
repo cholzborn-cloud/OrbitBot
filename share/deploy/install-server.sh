@@ -419,7 +419,7 @@ tidy_leftovers() {
 
 # Tries again or tells the app why the setup stopped, in words the user can do something with; the log has the
 # rest. On a full disk not even that can be written, so the unfinished build goes first.
-# shellcheck disable=SC2329 # the ERR trap calls it
+# shellcheck disable=SC2317,SC2329 # the ERR trap calls it; older versions name it SC2317
 setup_failed() {
     local error='Die Einrichtung ist mehrmals an derselben Stelle gescheitert. Versuche es später noch einmal. Einzelheiten stehen auf dem Server in /var/log/orbitbot-setup.log.'
     # How apt, npm, curl, pip and Docker say that a download broke off.
