@@ -159,6 +159,9 @@ const PLACE: Spec = Spec::Obj(&[
 /// `source` names where the places come from ("Google Maps", "OpenStreetMap"); the card's foot shows it.
 const PLACES: Spec = Spec::Obj(&[
     req("items", Spec::Filled(&PLACE, super::MAX_ITEMS)),
+    // The day the user asked about ("2027-01-02"), set by the server only: the card then says whether a
+    // place is open on that day instead of now.
+    opt("day", Spec::Text(10)),
     opt("source", Spec::Text(60)),
     opt("view", Spec::View),
 ]);

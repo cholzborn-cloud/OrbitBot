@@ -605,7 +605,7 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
         return Ok(json!({
             "status": "address_missing",
             "messageId": form["messageId"],
-            "message": "Die Lieferadresse fehlt. Der Nutzer hat ein Adressformular bekommen. Beende deinen Turn; der Server weckt dich nach dem Speichern, dann bestellst du noch einmal mit demselben idemKey."
+            "message": "Die Lieferadresse fehlt. Der Nutzer hat ein Adressformular bekommen, dein Satz zur Bezahlkarte steht nicht im Chat. Sag jetzt mit `botctl say` in einem Satz, was du schon erledigt hast und dass nur noch die Adresse fehlt; dein Schlusstext ist nach der Karte unsichtbar. Beende dann deinen Turn; der Server weckt dich nach dem Speichern, dann bestellst du noch einmal mit demselben idemKey."
         }));
     };
     let origin = app.run_origin(me).unwrap_or_else(|| "user".into());

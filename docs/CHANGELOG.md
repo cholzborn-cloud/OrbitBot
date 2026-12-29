@@ -70,6 +70,13 @@
   at rest. All movements stay as they are
 - A message sent just before the page was reloaded no longer stands in the chat twice, once as not confirmed
 - A map or picture that cannot be loaded no longer has its card built anew with every message
+- Places: asked about Saturday, a card says whether the place is open on Saturday, no longer whether it is open right now
+- A closing time the Orbi has just read beats older hours of the map
+- An Orbi can correct the "from" price of a comparison site when it belongs to another model
+- The hotel list says when the price is for a bed in a shared room
+- A map no longer shows the numbers of its places twice
+- Shopping: "The cart is empty" no longer stays above a cart that has something in it again, and a product tile no longer
+  repeats words of its name below it or says the number of colors twice
 - Shopping: a card shows the price of its page and a range as "from"; what is sold out cannot be bought; a wished color or
   size is chosen; one order never mixes shops; a new price replaces the open pay card; a paid order blocks no other
 - A correction you send while another Orbi already works on the job reaches it, and its result still comes. Before, the chat

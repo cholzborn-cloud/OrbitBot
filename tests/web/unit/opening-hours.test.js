@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { openNow, weekHours, weekRows } from '../../../crates/server/assets/core/opening-hours.js';
+import { openNow, openOn, weekHours, weekRows } from '../../../crates/server/assets/core/opening-hours.js';
 
 const at = iso => new Date(iso); // all in winter: Berlin is UTC+1
 describe('opening hours from OpenStreetMap', () => {
@@ -77,6 +77,15 @@ describe('opening hours from OpenStreetMap', () => {
     expect(on('Mo-Su 10:00-23:00; Nov-Feb off', '2026-12-28T11:00:00Z')).toEqual(unsure);
     expect(on('Mo-Su 10:00-23:00; PH off', '2026-12-28T11:00:00Z', 'AT')).toEqual(unsure);
     expect(on('Mo-Sa 10:00-23:00; Su,PH off', '2026-12-27T11:00:00Z', 'AT').open).toBe(false); // a Sunday: closed either way
+  });
+
+  it('says whether a place is open on another day, holidays included', () => {
+    const on = (hours, day, country = 'DE') => openOn(weekHours(hours), country, day, hours);
+    expect(on('Mo-Fr 11:00-14:30, 17:00-22:30; Sa, Su 12:00-22:00', '2027-01-02')).toEqual({ open: true, text: '12:00–22:00' });
+    expect(on('Mo-Fr 11:00-14:30, 17:00-22:30; Sa off', '2027-01-02')).toEqual({ open: false, text: '' });
+    expect(on('Mo-Su 10:00-23:00; PH off', '2027-01-01')).toEqual({ open: false, text: '' });
+    expect(on('Mo-Su 10:00-23:00; PH off', '2027-01-01', 'AT')).toBe(null); // its holidays are not known here
+    expect(on('nach Lust', '2027-01-02')).toBe(null);
   });
 
   it('gives the table of the week with today marked', () => {

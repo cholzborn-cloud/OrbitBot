@@ -35,6 +35,16 @@ describe('product tiles', () => {
   const products = items => ({ kind: 'block', v: 1, rev: 1, type: 'products', items });
   const p = { name: 'Barbour Ashby Wachsjacke', shop: 'Zalando', price: '284,95 €', note: 'Vier Farben und viele Größen.' };
 
+  it('says the number of colors once, not in the words of the Orbi too', () => {
+    // Real test, 2026-12-29: "klein / 4 Farben / 4 Farben" on the tile of a speaker.
+    const box = { ...p, image: 'attachment:x', features: ['klein', '4 Farben', '360-Grad-Klang'], exact: true, shown: [0], chosen: [0], options: [{ name: 'color', values: ['Schwarz', 'Blau', 'Rot', 'Grün'] }], variants: [0, 1, 2, 3].map(i => ({ pick: [i], price: '29,99 €' })) };
+    const tile = one => { const feed = document.createElement('div'); feed.innerHTML = blockHtml(message(products([one, p]))); return feed.querySelector('.blk-prod'); };
+    expect(tile(box).textContent.match(/4 Farben/g)).toHaveLength(1);
+    expect(tile(box).textContent).toContain('360-Grad-Klang');
+    expect(tile({ ...box, features: ['4 Farben'] }).textContent).toContain(p.note);
+    expect(tile({ ...box, options: undefined, variants: undefined }).textContent).toContain('4 Farben'); // nobody else says it
+  });
+
   it('never has a heading, also on an old card with a title; the title is only read out', () => {
     for (const items of [[p, p], [{ ...p, image: 'attachment:x' }]]) {
       const feed = document.createElement('div');

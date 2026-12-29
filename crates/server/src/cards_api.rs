@@ -210,6 +210,17 @@ async fn show_cards(app: AppState, me: String, mut v: Value) -> Res {
             }
         }
     }
+    // Whether a place is open is asked for that day too, not for now. Only the user's words count.
+    let day = app.current_request(&me).and_then(|request| {
+        crate::weather::day_from_request(&request, chrono::Local::now().date_naive())
+    });
+    for card in list.iter_mut().filter(|c| c["type"] == "places") {
+        match (day, card.as_object_mut()) {
+            (Some(day), Some(card)) => card.insert("day".into(), json!(day.to_string())),
+            (None, Some(card)) => card.remove("day"),
+            _ => None,
+        };
+    }
     for id in list.iter().flat_map(cards::attachment_ids) {
         if !app.db.attachment(&id).is_some_and(|file| file.bot_id == me) {
             return Err(ApiError::bad(

@@ -87,11 +87,29 @@ fn draw(app: &App, bot_id: &str, post: bool) {
             });
         }
         None if post && !items.is_empty() => {
+            // "Der Warenkorb ist leer." of an exchange (out with one, in with the other) or of an
+            // earlier purchase is no longer true: a chat has one cart.
+            retire(app, bot_id);
             if let Ok(message) = app.add_card(bot_id, card) {
                 let _ = app.db.set_meta(&key, &message.id.to_string());
             }
         }
         None => {}
+    }
+}
+
+/// Hides the cart card (or its "empty" line) further up, because a new one follows.
+fn retire(app: &App, bot_id: &str) {
+    if let Some(old) = app
+        .db
+        .meta(&meta_key(bot_id))
+        .and_then(|v| v.parse::<i64>().ok())
+        && app.db.message(old).is_some_and(|m| m.bot_id == bot_id)
+    {
+        app.update_card(old, |card| {
+            *card = json!({ "kind": "moved", "rev": card["rev"] });
+            true
+        });
     }
 }
 
@@ -347,15 +365,7 @@ pub fn show(app: &App, me: &str) -> Result<Value, ApiError> {
             json!({ "ok": true, "message": "Der Warenkorb ist leer. Es wurde keine Karte gezeigt." }),
         );
     }
-    let key = meta_key(me);
-    if let Some(old) = app.db.meta(&key).and_then(|v| v.parse::<i64>().ok())
-        && app.db.message(old).is_some_and(|m| m.bot_id == me)
-    {
-        app.update_card(old, |card| {
-            *card = json!({ "kind": "moved", "rev": card["rev"] });
-            true
-        });
-    }
+    retire(app, me);
     sync(app, me);
     Ok(
         json!({ "ok": true, "message": "Der Warenkorb steht als Karte im Chat.", "cart": view(app, me) }),
@@ -542,6 +552,8 @@ mod tests {
         add(&app, &bot.id, &v).unwrap();
         let new_id: i64 = app.db.meta(&meta_key(&bot.id)).unwrap().parse().unwrap();
         assert_ne!(new_id, id);
+        // "Der Warenkorb ist leer." above a cart with something in it would be untrue.
+        assert_eq!(app.db.message(id).unwrap().card.unwrap()["kind"], "moved");
     }
 
     #[test]

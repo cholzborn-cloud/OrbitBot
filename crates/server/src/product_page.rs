@@ -730,7 +730,7 @@ pub fn read(body: &Value) -> String {
     }
     if shown {
         out.push(
-            "Zeig sie mit `botctl show` als products-Karte: je Artikel name, note und genau diese url, dein Tipp zuerst. Preis, Shop, Bilder, Bewertung, Angebote und Daten trägt der Server selbst ein."
+            "Zeig sie mit `botctl show` als products-Karte: je Artikel name, note und genau diese url, dein Tipp zuerst. Preis, Shop, Bilder, Bewertung, Angebote und Daten trägt der Server selbst ein. Gehört ein „ab“-Preis zu einem anderen Modell, schreib den richtigen selbst als price („ab 95,95 €“)."
                 .into(),
         );
     }
@@ -816,6 +816,37 @@ pub fn fill(item: &mut Value, facts: &Map<String, Value>, opened: bool) {
     }
     settle(item);
     variants::settle(item);
+    new_features(item);
+}
+
+/// Leaves out the features that only repeat words of the name ("Chefmesser", "Opinel" under "Chefmesser Opinel"):
+/// the tile shows two of them right under it. One with a number stays, a long name is cut on the tile.
+fn new_features(item: &mut Value) {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let name = words(text(&item["name"]).unwrap_or(""));
+    let Some(list) = item.get_mut("features").and_then(Value::as_array_mut) else {
+        return;
+    };
+    list.retain(|feature| {
+        // Anything but a text is for the check of the card to refuse.
+        let Some(said) = feature.as_str().map(words) else {
+            return true;
+        };
+        said.is_empty()
+            || said
+                .iter()
+                .any(|w| !name.contains(w) || w.contains(|c: char| c.is_ascii_digit()))
+    });
+    if list.is_empty()
+        && let Some(item) = item.as_object_mut()
+    {
+        item.remove("features");
+    }
 }
 
 /// Shop and price belong together: they are those of one offer. The shop the Orbi named counts when it is among
@@ -862,6 +893,7 @@ fn of_another(item: &Value, facts: &Map<String, Value>) -> bool {
 
 /// The price of the page beats one the Orbi wrote: it is what the cart counts. The old price and the stock go with it.
 /// A price for a wished variant stays when the page's choices could not be read: it may be that variant's.
+/// A higher "ab …" stays too (`corrects_start`).
 fn own_price(item: &mut Value, facts: &Map<String, Value>) {
     let fixed = |v: Option<&Value>| crate::shop::watch::fixed_price(v?.as_str()?);
     let Some(now) = facts.get("price") else {
@@ -873,7 +905,7 @@ fn own_price(item: &mut Value, facts: &Map<String, Value>) {
     };
     let said = item.get("price");
     let same = said == Some(now) || (fixed(said).is_some() && fixed(said) == fixed(Some(now)));
-    if said.and_then(text).is_none() || other || same {
+    if said.and_then(text).is_none() || other || same || corrects_start(said, now) {
         return;
     }
     for key in ["price", "was", "stock"] {
@@ -881,6 +913,27 @@ fn own_price(item: &mut Value, facts: &Map<String, Value>) {
             Some(value) => item.insert(key.into(), value.clone()),
             None => item.remove(key),
         };
+    }
+}
+
+/// "ab 68,90 €" as its amount and currency.
+fn start_price(price: &str) -> Option<(i64, String)> {
+    let price = price.trim();
+    let amount = ["ab ", "from "].iter().find_map(|word| {
+        let head = price.get(..word.len())?;
+        head.eq_ignore_ascii_case(word)
+            .then(|| &price[word.len()..])
+    })?;
+    crate::shop::watch::fixed_price(amount)
+}
+
+/// Whether the Orbi corrects the start price of a page: a price comparison files the offer of another model under the
+/// article, and its "ab …" is then too low. Only a higher "ab …" counts, and no such price goes into the cart.
+fn corrects_start(said: Option<&Value>, page: &Value) -> bool {
+    let start = |v: &Value| start_price(v.as_str()?);
+    match (said.and_then(start), start(page)) {
+        (Some((said, ours)), Some((page, theirs))) => ours == theirs && said > page,
+        _ => false,
     }
 }
 
@@ -1178,6 +1231,36 @@ mod tests {
     }
 
     #[test]
+    fn a_feature_says_more_than_the_name() {
+        let shown = |name: &str, features: Value| {
+            let mut body = json!({"card": {"type": "products", "items": [{"name": name, "note": "Tipp", "features": features}]}});
+            complete(&mut body);
+            body["card"]["items"][0]["features"].clone()
+        };
+        // Real test, 2026-12-29: the tile read "Chefmesser Opinel · Chefmesser · Opinel".
+        assert_eq!(
+            shown("Chefmesser Opinel", json!(["Chefmesser", "Opinel"])),
+            Value::Null
+        );
+        assert_eq!(
+            shown("Chefmesser Opinel", json!(["OPINEL", "Buchenholz"])),
+            json!(["Buchenholz"])
+        );
+        // Whole words only, and a number always counts.
+        assert_eq!(
+            shown(
+                "Küchenkräuter-Set, 6-teilig",
+                json!(["Kräuter", "Anzucht-Set"])
+            ),
+            json!(["Kräuter", "Anzucht-Set"])
+        );
+        assert_eq!(
+            shown("USB-C Kabel 2 m", json!(["2 m", "USB-C"])),
+            json!(["2 m"])
+        );
+    }
+
+    #[test]
     fn a_result_list_names_its_products() {
         let page = json!({"asked": "https://shop.example/de/search.html?query=kopfh%C3%B6rer", "url": "https://shop.example/de/search.html?query=kopfh%C3%B6rer", "heading": "12 Treffer", "site": "Shop",
             "products": [{"@type": "Product", "name": "Buds 8 Lite", "image": "https://cdn.example/a.png", "offers": {"price": 23.99, "priceCurrency": "EUR"}, "url": "https://shop.example/de/product/a.html"}],
@@ -1306,6 +1389,28 @@ mod tests {
         let twice = json!({"priceSpecification": {"price": 4.99}});
         assert_eq!(card(6, "4.990", twice, None), euro("4,99 €"));
         assert_eq!(card(7, "1.299", json!({}), None), euro("1299,00 €"));
+    }
+
+    #[test]
+    fn a_start_price_of_another_model_can_be_corrected() {
+        // Real test, 2026-12-29: billiger.de lists the offer of another shoe under this one, "ab 68,90 €".
+        let url = "https://vergleich.example/baseproducts/evo-sl";
+        let shoe = json!({"@type": "Product", "name": "Evo SL", "image": "https://vergleich.example/e.jpg",
+            "offers": {"@type": "AggregateOffer", "lowPrice": 68.9, "highPrice": 330.06, "priceCurrency": "EUR", "offerCount": 1702}});
+        read(
+            &json!({"pages": [{"asked": url, "url": url, "heading": "Evo SL", "products": [shoe]}]}),
+        );
+        let price = |said: Value| {
+            let mut body = json!({"card": {"type": "products", "items": [{"name": "Evo SL", "url": url, "price": said}]}});
+            complete(&mut body);
+            body["card"]["items"][0]["price"].clone()
+        };
+        assert_eq!(price(Value::Null), "ab 68,90 €");
+        assert_eq!(price(json!("ab 95,95 €")), "ab 95,95 €");
+        // A lower one, a fixed one and one in another currency do not beat the page.
+        for said in ["ab 59,00 €", "95,95 €", "ab 95,95 $"] {
+            assert_eq!(price(json!(said)), "ab 68,90 €", "{said}");
+        }
     }
 
     #[test]

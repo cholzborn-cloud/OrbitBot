@@ -342,6 +342,15 @@ describe('map block', () => {
     expect(dialog.querySelectorAll('.mw-side .blk-pins li')).toHaveLength(2);
   });
 
+  it('shows each number once, also when the Orbi wrote it into the names', () => {
+    // Real test, 2026-12-29: "1  1. Prager Burg mit Veitsdom".
+    const names = items => { document.body.innerHTML = ''; return [...mount(block('map', { title: 'Prag', items: items.map((name, i) => ({ name, lat: 50.08 + i / 100, lon: 14.4 })) })).querySelectorAll('.blk-pin b')].map(b => b.textContent); };
+    expect(names(['1. Prager Burg', '2) Karlsbrücke'])).toEqual(['Prager Burg', 'Karlsbrücke']);
+    expect(names(['1. FC Köln', 'Dom'])).toEqual(['1. FC Köln', 'Dom']); // a name, not a list
+    expect(names(['1. FC Köln'])).toEqual(['1. FC Köln']);
+    expect(names(['2. Hof', '1. Hof'])).toEqual(['2. Hof', '1. Hof']); // another order would then be lost
+  });
+
   it('never prints style= or on…= and escapes names', () => {
     const html = blockHtml(message(block('map', { items: [{ name: '<img src=x onerror=alert(1)>"', lat: 1, lon: 1 }] })));
     expect(html).not.toMatch(/\sstyle\s*=/i);
@@ -369,6 +378,12 @@ describe('hotels and places on the map', () => {
     const feed = mount(plain);
     expect(feed.querySelector('.mv')).toBe(null);
     expect([...feed.querySelectorAll('.blk-place b')].map(b => b.textContent.trim())).toEqual(expect.arrayContaining(['Casa Alfama', 'Hotel Baixa']));
+  });
+
+  it('says in the list when the price is for a bed in a shared room, and only then', () => {
+    const line = room => { document.body.innerHTML = ''; return mount(block('hotels', { ...plain, items: [{ ...plain.items[0], area: 'Lindenthal', room }] })).querySelector('.blk-place .blk-sub').textContent; };
+    expect(line('2 Betten im gemischten Schlafsaal')).toContain('Lindenthal · 2 Betten im gemischten Schlafsaal');
+    expect(line('Doppelzimmer mit Balkon')).not.toContain('Doppelzimmer');
   });
 
   it('a price "pro Nacht" and a total "gesamt" are the same as the bare sums', () => {
@@ -572,6 +587,21 @@ describe('places card', () => {
     sheet.textContent = `${css} .mw { position: relative; }`; document.head.append(sheet); // the dialog's own rule (overlay.css) is not loaded here
     try { await run(); } finally { sheet.remove(); }
   };
+
+  it('asked about another day it says whether the place is open then, not now', () => {
+    vi.useFakeTimers({ now: new Date(2026, 11, 29, 15, 0), toFake: ['Date'] }); // a Tuesday between two meals
+    try {
+      const items = [{ name: 'Tattva', address: 'Hier 1', countrycode: 'DE', opening_hours: 'Mo-Fr 11:00-14:30, 17:00-22:30; Sa, Su 12:00-22:00' }, { name: 'Zu', address: 'Hier 2', countrycode: 'DE', opening_hours: 'Mo-Fr 08:00-20:00; Sa,Su off' }, { name: 'Unklar', address: 'Hier 3', open: true }];
+      const words = extra => { document.body.innerHTML = ''; return [...mount(block('places', { items, ...extra })).querySelectorAll('.blk-place__text')].map(e => e.querySelector('.blk-open, .blk-closed')?.textContent ?? ''); };
+      expect(words({})).toEqual(['Geschlossen', 'Geöffnet', 'Geöffnet']);
+      expect(words({ day: '2027-01-02' })).toEqual(['Sa. geöffnet', 'Sa. geschlossen', '']);
+      expect(words({ day: '2027-01-09' })[0]).toBe('Sa., 9.1. geöffnet');
+      expect(words({ day: '2026-12-29' })).toEqual(words({})); // the day has come: now counts again
+      const feed = mount(block('places', { items, day: '2027-01-02' }));
+      feed.querySelector('[data-open="0"]').click();
+      expect(document.querySelector('.modal.open .blk-dialog__line .blk-sub').textContent).toBe('12:00–22:00');
+    } finally { vi.useRealTimers(); }
+  });
 
   it('without a point it is a list: one line under the name, the source, no map', () => {
     const feed = mount(block('places', { source: 'Google Maps', items: [place] }));
