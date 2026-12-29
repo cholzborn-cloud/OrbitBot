@@ -1882,6 +1882,21 @@ fn main() {
                     false
                 })
                 .build()?;
+            let (handle, pdf_port) = (app.handle().clone(), port.clone());
+            main.with_webview(move |view| {
+                let watching = system::watch_pdf_saves(view.inner(), move |url| {
+                    let id = url.parse().ok().and_then(|url| {
+                        files::download_id(&url, connection::current_port(&pdf_port))
+                    });
+                    if let Some(id) = id {
+                        let app = handle.clone();
+                        std::thread::spawn(move || download(&app, &id));
+                    }
+                });
+                if let Err(error) = watching {
+                    eprintln!("{error}");
+                }
+            })?;
             let theme = app
                 .state::<AppState>()
                 .prefs
