@@ -60,7 +60,7 @@ test('one message carries five cards, a 40-entry list and working buttons in its
     return boxes.slice(1).map((b, i) => Math.round(b.top - boxes[i].bottom));
   });
   expect(new Set(gaps).size).toBe(1);
-  expect(gaps[0]).toBe(4);
+  expect(gaps[0]).toBe(8);
 
   // A shot of the whole stack before anything is opened: the window is made tall enough for all six cards.
   const browser = page.context().browser().browserType().name();

@@ -2260,11 +2260,13 @@ function trimChat(key, column) {
 }
 
 /** The marks chat.css needs for the tight corners between boxes that follow each other: the entry begins or ends with one. */
-const BOX = '.chat-bubble, .chat-doc, .chat-doc-line, .chat-player.audio';
+const BOX = '.chat-bubble, .chat-player.audio', DOC = '.chat-doc, .chat-doc-line';
 function markBoxes(entry) {
   const last = entry.lastElementChild, end = last?.matches('.chat-hover') ? last.previousElementSibling : last;
   entry.toggleAttribute('data-box-start', !!entry.firstElementChild?.matches(BOX));
   entry.toggleAttribute('data-box-end', !!end?.matches(BOX));
+  entry.toggleAttribute('data-doc-start', !!entry.firstElementChild?.matches(DOC));
+  entry.toggleAttribute('data-doc-end', !!end?.matches(DOC));
   for (const box of entry.children) box.toggleAttribute('data-box-last', box === end && box.matches(BOX));
 }
 
@@ -2339,7 +2341,14 @@ function render(options = {}) {
     stopThumbnails = observeFileThumbnails(column, list.flatMap(message => message.attachments || []), { native: hasNative() ? { invoke: nativeInvoke } : null });
   }
   find('.chat-entry').forEach(markBoxes);
-  for (const block of column.children) block.toggleAttribute('data-goes-on', !!block.nextElementSibling?.hasAttribute('data-same-request'));
+  // Only messages of one answer join; a card between them or at the end stands on its own.
+  for (const block of column.children) {
+    const joined = block.hasAttribute('data-same-request') && !!block.firstElementChild?.matches('.chat-entry[data-box-start]')
+      && !!block.previousElementSibling?.lastElementChild?.matches('.chat-entry[data-box-end]');
+    block.toggleAttribute('data-joined', joined);
+    block.toggleAttribute('data-goes-on', false);
+    if (joined) block.previousElementSibling.toggleAttribute('data-goes-on', true);
+  }
   find('[data-entry-age]').forEach(el => { el.style.animationDelay = `-${el.dataset.entryAge}ms`; });
   find('[data-new-age]').forEach(el => { el.style.setProperty('--age', `${el.dataset.newAge}ms`); });
   for (const el of find('.chat-details:not([data-bc])')) { // the batch card keeps its own, per item

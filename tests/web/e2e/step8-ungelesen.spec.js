@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-// W8 (step 8 user test): unread is more than a dot. From two new messages a chat's dot carries their number, and the
+// W8 (step 8 user test): a chat with new messages has a blue dot, the same for one as for many, and the
 // browser tab title shows the total ("(3) OrbitBot …"), also for the open chat while the tab is in the background.
 // The live stream is replaced by one this test pushes into; the Orbi list starts with nothing unread.
 const SHOT = process.env.E2E_SHOT_DIR || '';
@@ -22,7 +22,7 @@ const push = (page, botId, id, unread) => page.evaluate(({ botId, id, unread }) 
   window.__stream.onmessage({ data: JSON.stringify({ type: 'message', message, bot: { id: botId, working: false, unread } }), lastEventId: String(id) });
 }, { botId, id, unread });
 
-test('the sidebar dot counts new messages and the tab title shows the total', async ({ page }) => {
+test('the sidebar dot stays a plain dot however many messages wait, and the tab title shows the total', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const current = bots.find(bot => bot.primary) || bots[0];
@@ -54,19 +54,19 @@ test('the sidebar dot counts new messages and the tab title shows the total', as
   // One new message: the plain dot, no number.
   await push(page, planer.id, 9001, 1);
   await expect(dot(planer)).toHaveCount(1);
-  await expect(dot(planer)).not.toHaveClass(/count/);
   await expect(dot(planer)).toHaveText('');
+  const one = await dot(planer).boundingBox();
   await expect(page).toHaveTitle(`(1) ${BASE}`);
 
-  // Three: the dot carries the 3 and says it.
+  // Three: the same dot, no number in it; only its label says how many.
   await push(page, planer.id, 9002, 2);
   await push(page, planer.id, 9003, 3);
-  await expect(dot(planer)).toHaveClass(/count/);
-  await expect(dot(planer)).toHaveText('3');
+  await expect(dot(planer)).toHaveText('');
   await expect(dot(planer)).toHaveAttribute('aria-label', '3 neue Nachrichten');
+  expect(await dot(planer).boundingBox()).toEqual(one);
   await push(page, produkt.id, 9004, 1);
   await expect(page).toHaveTitle(`(4) ${BASE}`);
-  if (SHOT) await page.locator('#sidebar').screenshot({ path: `${SHOT}/w8-zaehler.png` });
+  if (SHOT) await page.locator('#sidebar').screenshot({ path: `${SHOT}/w8-punkt.png` });
 
   // The tab is in the background: an answer in the open chat counts too, and is read once the tab is back.
   await page.evaluate(() => Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }));

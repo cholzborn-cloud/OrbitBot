@@ -330,6 +330,7 @@
   --radius-karte-gross: 20px;  /* chat cards, library tiles, the setup's lists */
   --radius-blase-antwort: 16px;
   --radius-blase: 19px;        /* measured on the reference: 19 px fits its corner best */
+  --karten-abstand: 8px;      /* above and below a card of an answer: it stands on its own */
   --radius-blase-eng: 4px;     /* the two corners where one box follows another from the same side */
   --radius-bild: 12px;         /* a picture or video in the chat */
   --blase-abstand: 4px;

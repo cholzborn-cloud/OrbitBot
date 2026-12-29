@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { badgeText, titleWith, unreadLabel, unreadOf } from '../../../crates/server/assets/core/unread.js';
+import { titleWith, unreadLabel, unreadOf } from '../../../crates/server/assets/core/unread.js';
 
 // W8: a chat's unread count at its sidebar dot and the total in the browser tab title.
 describe('unread counts', () => {
@@ -11,14 +11,6 @@ describe('unread counts', () => {
     expect(unreadOf({})).toBe(0);
     expect(unreadOf(null)).toBe(0);
     expect(unreadOf({ unread: -2 })).toBe(0);
-  });
-
-  it('writes a number into the dot from two messages on, at most 99+', () => {
-    expect(badgeText(0)).toBe('');
-    expect(badgeText(1)).toBe('');
-    expect(badgeText(2)).toBe('2');
-    expect(badgeText(99)).toBe('99');
-    expect(badgeText(100)).toBe('99+');
   });
 
   it('names the count for screen readers', () => {

@@ -47,6 +47,8 @@
 - *Auto* misses less: money moved by a program or a script, bookings, deleting through a service's address, mails and
   chat messages sent by code, and files shared with somebody are checked or ask
 - All menus open and close with the same movement
+- A chat with new messages has a plain blue dot, without a number
+- Only messages of one sender join with tight corners. Cards and files stand on their own, each with all its corners
 - Everything that waits for the server shows it at once and keeps moving, also with *Reduce motion*. A sent message stands in
   the chat at once, and large pictures and PDFs show that they load
 - Programs that need a terminal of their own no longer run in Codex, because what is typed into them could not be checked
