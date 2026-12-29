@@ -262,7 +262,10 @@ function onSegmentClick(event) {
 }
 
 /** Runs in the same microtask as the rebuild, before the next paint: first what was removed, then what appeared. */
-function onMutations(records) {
+function onMutations(all) {
+  // The figure of a working Orbi changes with every frame and holds no control: it must not have the page looked through 60 times a second.
+  const records = all.filter(record => !record.target.closest?.('.orbi'));
+  if (!records.length) return;
   const now = performance.now();
   for (const record of records) {
     if (record.type === 'attributes' && record.target.matches?.('.toggle, .switch')) noteSwitchChange(record.target, now);

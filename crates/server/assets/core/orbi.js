@@ -344,7 +344,24 @@ function draw(figure, pose) {
   // replacing it anyway kept a whole processor core busy for as long as the app was open.
   if (html === figure.html) return;
   figure.html = html;
+  paint(figure, html);
+}
+
+/** Shows `html` in the figure. As long as only values in it change (a path, a transform), they are set on the elements that
+ *  stand there: a new SVG 60 times a second kept WebKit at a full processor core as soon as a few Orbis worked. */
+function paint(figure, html) {
+  const parts = html.split('"'), before = figure.parts, svg = figure.el.firstElementChild; // markup and values take turns
+  figure.parts = parts;
+  if (svg && svg === figure.svg && before.length === parts.length && parts.every((part, i) => i % 2 || part === before[i])) {
+    figure.values ??= [svg, ...svg.querySelectorAll('*')].flatMap(element => [...element.attributes]);
+    if (figure.values.length === (parts.length - 1) / 2) { // else somebody gave the picture an attribute of their own
+      for (let i = 1; i < parts.length; i += 2) if (parts[i] !== before[i]) figure.values[(i - 1) / 2].value = parts[i];
+      return;
+    }
+  }
   figure.el.innerHTML = html;
+  figure.svg = figure.el.firstElementChild;
+  figure.values = null;
 }
 
 function eyesHtml(geometry, happy, ink) {

@@ -7,11 +7,13 @@ document.head.append(script);
 const { holdJoy, liven, mount, setState } = await import('../../../crates/server/assets/core/orbi.js');
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-/** How often the picture of a figure is replaced within `ms`. */
+/** Any change to the picture of a figure: a new SVG or new values in the one that stands there. One frame is one call. */
+const PICTURE = { childList: true, attributes: true, subtree: true };
+/** How often the picture of a figure is drawn within `ms`. */
 async function redraws(element, ms) {
   let count = 0;
-  const observer = new MutationObserver(records => { count += records.length; });
-  observer.observe(element, { childList: true });
+  const observer = new MutationObserver(() => { count++; });
+  observer.observe(element, PICTURE);
   await wait(ms);
   observer.disconnect();
   return count;
@@ -45,6 +47,40 @@ test('a working figure keeps moving', async () => {
   expect(await redraws(element, 800)).toBeGreaterThan(5);
 });
 
+// A new SVG for every frame kept WebKit at a full processor core as soon as a few Orbis worked.
+test('a working figure moves within the picture that stands there, and it is the same picture', async () => {
+  const element = add('');
+  const figure = mount(element);
+  setState(figure, 'working');
+  await wait(400);
+  const svg = element.firstElementChild, fresh = document.createElement('span'), wrong = [];
+  let replaced = 0, frames = 0;
+  const observer = new MutationObserver(records => {
+    frames++;
+    if (records.some(record => record.type === 'childList' && record.target === element)) replaced++;
+    fresh.innerHTML = figure.html;
+    if (fresh.innerHTML !== element.innerHTML) wrong.push(figure.html);
+  });
+  observer.observe(element, PICTURE);
+  await wait(3000);
+  observer.disconnect();
+  expect(frames).toBeGreaterThan(30);
+  expect(wrong).toEqual([]);
+  expect(replaced).toBeLessThan(frames / 5); // only when a part comes or goes (closed eyes, a hidden eye)
+  expect(svg.isConnected || replaced > 0).toBe(true);
+});
+
+test('a picture somebody gave an attribute of their own is still drawn right', async () => {
+  const element = add('');
+  const figure = mount(element);
+  element.firstElementChild.setAttribute('class', 'fremd');
+  setState(figure, 'working');
+  await wait(500);
+  const fresh = document.createElement('span');
+  fresh.innerHTML = figure.html;
+  expect(element.innerHTML.replace(' class="fremd"', '')).toBe(fresh.innerHTML);
+});
+
 test('the figure of the open chat rests like the others', async () => {
   const element = add('data-state="blick"');
   mount(element);
@@ -59,8 +95,8 @@ test('now and then one resting figure in sight blinks and is still again afterwa
   vi.spyOn(Math, 'random').mockReturnValue(0); // every 4 s, the first figure in sight, a blink
   const counts = figures.map(() => 0);
   const observers = figures.map((element, i) => {
-    const observer = new MutationObserver(records => { counts[i] += records.length; });
-    observer.observe(element, { childList: true });
+    const observer = new MutationObserver(() => { counts[i]++; });
+    observer.observe(element, PICTURE);
     return observer;
   });
   await wait(9000);
