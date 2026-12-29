@@ -99,7 +99,7 @@
   inset: 0;
   display: grid;
   grid-template-columns: var(--sw) minmax(0, 1fr) var(--rcol, 0px);
-  overflow: clip; /* the closed panel waits outside: nothing may scroll the window there, no one could scroll back */
+  overflow: hidden; /* not clip: Chrome then loads the pictures above the screen too late and the chat jumps (orbis.js keeps it from scrolling) */
   background: var(--flaeche-hintergrund);
 }
 body.mini { --sw: var(--raster-schiene); }

@@ -115,7 +115,8 @@ test('a PDF that is gone says so, instead of showing the answer of the server', 
 
 test('nothing scrolls the window sideways to the closed panel', async ({ page }) => {
   await chat(page, [{ text: 'Hier.' }]);
-  expect(await page.locator('.app').evaluate(node => { node.scrollLeft = 300; return node.scrollLeft; })).toBe(0);
+  await page.locator('.app').evaluate(node => { node.scrollLeft = 300; });
+  await expect.poll(() => page.locator('.app').evaluate(node => node.scrollLeft)).toBe(0);
 });
 
 test('the tick of the picked entry is easy to see on the dark menu', async ({ page }) => {
@@ -168,5 +169,5 @@ test('the open settings page stands out in the light list', async ({ page }) => 
   await expect(page.locator('#connection')).toHaveText(/Live/);
   await settings(page, 'general');
   const entry = page.locator('.st-nav button[aria-current="page"]');
-  await expect(entry).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(entry).toHaveCSS('background-color', /^(rgb\(255, 255, 255\)|lab\(100 0 0\))$/);
 });
