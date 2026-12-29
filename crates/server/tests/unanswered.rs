@@ -62,6 +62,61 @@ fn a_turn_without_any_text_is_asked_once_and_answers() {
     assert_eq!(asks(&server, &a), 2);
 }
 
+/// Two orders in a row, and the turn that has both ends without a word: the second try hears of
+/// both, in full. It named only the first 120 letters of the newest one, and the other was gone.
+#[test]
+fn the_second_try_hears_of_every_order_that_is_still_open() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    server.send_text(&a, "job:sleep:5:silent erster-auftrag");
+    server.wait_control(&format!("{a}.prompts"));
+    let job = format!("{} job:silent ganz-am-ende", "Wort ".repeat(60));
+    server.send_text(&a, &job);
+    settle(&server, &a);
+    assert_eq!(texts(&below(&server, &a, &job)), ["Alles klar."]);
+    let asked = server.control(&format!("{a}.ask"));
+    let at = |words: &str| {
+        asked
+            .find(words)
+            .unwrap_or_else(|| panic!("{words}: {asked}"))
+    };
+    assert!(at("erster-auftrag") < at("ganz-am-ende"), "{asked}");
+}
+
+/// Written while a usage limit lasted and told to the turn after it, which the next message cuts
+/// off: nobody has answered that yet, so it gets a turn. It ended with the text of the next one.
+#[test]
+fn words_told_to_a_turn_that_was_cut_off_are_not_lost() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    // Long work first, and an answer once the next message came.
+    let done = server.control.join("cut");
+    server.write_control(
+        "work.sh",
+        &format!(
+            "[ -e '{}' ] && exec botctl say --final Fertig. || exec sleep 15",
+            done.display()
+        ),
+    );
+    server.send_text(&a, "job:limit:4:relayscript:work:silent");
+    let told = || server.prompts(&a).matches("denk an Afrika").count();
+    wait_for("the limit", Duration::from_secs(15), || {
+        let messages = server.messages(&a);
+        messages
+            .iter()
+            .any(|m| m["card"]["kind"] == "line")
+            .then_some(())
+    });
+    server.send_text(&a, "Und denk an Afrika");
+    wait_for("the words", Duration::from_secs(20), || {
+        (told() == 1).then_some(())
+    });
+    server.write_control("cut", "1");
+    server.send_text(&a, "Wie weit bist du?");
+    settle(&server, &a);
+    assert!(told() > 1, "{:?}", server.messages(&a));
+}
+
 #[test]
 fn twice_empty_says_so_once_and_try_again_works() {
     let server = Server::start_ready(30);
@@ -99,6 +154,65 @@ fn a_stop_by_the_user_brings_no_question_and_no_line() {
     settle(&server, &a);
     assert!(below(&server, &a, "stop-e2e").is_empty());
     assert_eq!(asks(&server, &a), 0);
+}
+
+/// Two orders the user stopped are over: the next message, whose turn ends without a word, is asked
+/// about alone, and gets one answer.
+#[test]
+fn a_stopped_order_never_comes_back_as_still_open() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    for word in ["alter-auftrag", "zweiter-auftrag"] {
+        server.send_text(&a, &format!("job:sleep:30:silent {word}"));
+        wait_for("the order", Duration::from_secs(20), || {
+            server.prompts(&a).contains(word).then_some(())
+        });
+    }
+    let r = server.post(&format!("/api/bots/{a}/stop"), json!({}));
+    assert!(r.status < 300, "{}", r.body);
+    settle(&server, &a);
+    let last = "job:silent letzter-auftrag";
+    server.send_text(&a, last);
+    settle(&server, &a);
+    let asked = server.control(&format!("{a}.ask"));
+    assert!(asked.contains("letzter-auftrag"), "{asked}");
+    for word in ["alter-auftrag", "zweiter-auftrag"] {
+        assert!(!asked.contains(word), "{asked}");
+    }
+    let messages = server.messages(&a);
+    let said = messages.iter().filter(|m| m["role"] == "bot").count();
+    assert_eq!((said, asks(&server, &a)), (1, 1), "{messages:?}");
+    let stopped = messages.iter().filter(|m| m["msgKind"] == "stopped");
+    assert_eq!(stopped.count(), 1, "{messages:?}");
+}
+
+/// A message to a group cuts an order off, which goes on afterwards and ends without a word: it is
+/// asked about once and gets one answer, whatever was said meanwhile.
+#[test]
+fn an_order_that_goes_on_after_a_group_gets_one_answer() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    let b = id(&server.create_bot("Bea"));
+    let group = server.post("/api/groups", json!({"name": "Team", "members": [a, b]}));
+    assert_eq!(group.status, 201, "{}", group.body);
+    let group = id(&group.json());
+    let order = "job:sleep:4:silent langer-auftrag";
+    server.send_text(&a, order);
+    wait_for("the order", Duration::from_secs(20), || {
+        server.prompts(&a).contains("langer-auftrag").then_some(())
+    });
+    let name = server.primary()["name"].as_str().unwrap().to_string();
+    let sent = server.post(
+        &format!("/api/groups/{group}/messages"),
+        json!({"text": format!("@{name} kurz melden")}),
+    );
+    assert!(sent.status < 300, "{}", sent.body);
+    wait_for("the answer", Duration::from_secs(60), || {
+        (asks(&server, &a) > 0).then_some(())
+    });
+    settle(&server, &a);
+    assert_eq!(texts(&below(&server, &a, order)), ["Alles klar."]);
+    assert_eq!(asks(&server, &a), 1);
 }
 
 #[test]

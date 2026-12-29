@@ -434,10 +434,25 @@ impl Db {
         changed
     }
 
-    /// The turn `order` was cut off by the user's message `id`, which goes on with it.
+    /// The turn that heard these waiting messages was cut off: they are as new as before
+    /// (`mark_heard`). Returns the ids that changed.
+    pub fn forget_heard(&self, ids: &[i64]) -> Vec<i64> {
+        let c = self.conn();
+        let forget = |id: &i64| {
+            c.execute(
+                "UPDATE messages SET request_id = NULL, heard_at = NULL WHERE id = ? AND heard_at IS NOT NULL",
+                params![id],
+            )
+            .is_ok_and(|n| n > 0)
+        };
+        ids.iter().copied().filter(forget).collect()
+    }
+
+    /// The turn `order` was cut off by the user's message `id`, which goes on with it. A turn that
+    /// heard the message before did not answer it: `cut_orders` reads the link only without the mark.
     pub fn link_cut_order(&self, id: i64, order: i64) {
         let _ = self.conn().execute(
-            "UPDATE messages SET request_id = ? WHERE id = ?",
+            "UPDATE messages SET request_id = ?, heard_at = NULL WHERE id = ?",
             params![order, id],
         );
     }

@@ -2245,23 +2245,14 @@ impl App {
             let by = &mut queue[at];
             let order = card("continues").as_i64().unwrap_or(msg.id);
             if msg.role != "wake" {
-                // It may have taken over newer orders already (`newer` above): this one goes behind
-                // them, instead of taking their place.
-                let held = self.cut_orders(by);
-                let behind = held.last().filter(|oldest| {
-                    oldest.id > order && oldest.role == "user" && oldest.heard_at.is_none()
-                });
-                if let Some(oldest) = behind {
-                    self.db.link_cut_order(oldest.id, order);
-                    if !unbegun {
-                        fresh.remove(&by.id);
-                    }
-                } else {
-                    by.request_id = Some(order);
-                    self.db.link_cut_order(by.id, order);
-                    if unbegun {
-                        fresh.insert(by.id);
-                    }
+                // One that took over newer orders already keeps them (`newer` above). It is only as
+                // fresh as all of them: once one has begun, nothing may run twice.
+                let more = !self.cut_orders(by).is_empty();
+                self.take_over_order(by, order);
+                if !more && unbegun {
+                    fresh.insert(by.id);
+                } else if !unbegun {
+                    fresh.remove(&by.id);
                 }
             }
             return false;
@@ -2286,6 +2277,31 @@ impl App {
         true
     }
 
+    /// Links `by` to the order it cut off (`cut_orders`). One that already cut off another turn
+    /// keeps that order as well: both chains become one, the newest order first.
+    fn take_over_order(&self, by: &mut Message, order: i64) {
+        let mut chain = vec![order];
+        if by.role == "user"
+            && by.heard_at.is_none()
+            && let Some(before) = by.request_id.filter(|id| *id != order)
+        {
+            for id in [before, order] {
+                chain.push(id);
+                if let Some(m) = self.db.message(id) {
+                    chain.extend(self.cut_orders(&m).iter().map(|m| m.id));
+                }
+            }
+            chain.sort_unstable_by(|a, b| b.cmp(a));
+            chain.dedup();
+            for pair in chain.windows(2) {
+                self.db.link_cut_order(pair[0], pair[1]);
+            }
+        }
+        by.request_id = Some(chain[0]);
+        by.heard_at = None;
+        self.db.link_cut_order(by.id, chain[0]);
+    }
+
     /// Lets the first message of the user that waits and came after `owed` take over `order`, whose
     /// turn has ended without an answer. Its id; `None` when none waits or it has an order already.
     pub(crate) fn link_waiting_words(&self, bot_id: &str, owed: i64, order: i64) -> Option<i64> {
@@ -2300,7 +2316,7 @@ impl App {
 
     /// The orders a message of the user cut off, the newest first. The oldest is mostly the job itself and
     /// the later ones only add to it, so the limit is far away.
-    fn cut_orders(&self, msg: &Message) -> Vec<Message> {
+    pub(crate) fn cut_orders(&self, msg: &Message) -> Vec<Message> {
         let mut orders: Vec<Message> = Vec::new();
         let mut next = Some(msg.clone());
         while let Some(m) = next
@@ -2384,7 +2400,7 @@ impl App {
     /// final bubble, a sent file or a result card of a request of the chain; one answer of a
     /// later message answers the earlier ones with it. A finished text the Orbi never sent is
     /// none, whatever its own history says. `before`: only what was sent before that message.
-    fn unanswered(
+    pub(crate) fn unanswered(
         &self,
         head: &Message,
         orders: &[Message],
@@ -2834,13 +2850,23 @@ impl App {
             if end.abort.is_none() && end.errors.is_empty() && !self.db.in_nudge(msg.id) {
                 self.drop_answered_words(&bot_id, end.request.is_some());
             }
+            let mut new_again: Vec<i64> = Vec::new();
             if let Some(state) = self.state().get_mut(&bot_id) {
                 state.stop_requested = false; // a stop only ever covers the turn it met
                 state.popped = false;
+                // Cut off, maybe before its program ran: what it was told is still unanswered, and
+                // a text of the next turn does not answer it (`answered_words`).
+                if end.abort.is_some() || !end.errors.is_empty() {
+                    state.told = state.told_answered;
+                    let waiting = state.queue.iter().filter(|m| m.role == "user");
+                    let new = waiting.map(|m| m.id).filter(|id| *id > state.told);
+                    new_again = new.collect();
+                }
                 if end.abort != Some(STEERED) {
                     state.steers.remove(&msg.id);
                 }
             }
+            self.forget_heard_words(&new_again);
             if !yields.may_go_on(end.gave_way) {
                 warn!(
                     "runner",
@@ -5876,11 +5902,17 @@ impl App {
             .is_some_and(|run| run.only_answer)
     }
 
-    /// The Orbi is held, or a message of the user still waits for its turn.
-    pub(crate) fn rests_or_has_words(&self, bot_id: &str) -> bool {
+    /// The Orbi is paused or waits for a usage limit.
+    pub(crate) fn is_held(&self, bot_id: &str) -> bool {
+        self.state().get(bot_id).is_some_and(BotState::held)
+    }
+
+    /// A message the user wrote after `owed` still waits for its turn. An older one (put back
+    /// for a message to a group) only answers itself.
+    pub(crate) fn has_newer_words(&self, owed: &Message) -> bool {
         self.state()
-            .get(bot_id)
-            .is_some_and(|s| s.held() || s.queue.iter().any(|m| m.role == "user"))
+            .get(&owed.bot_id)
+            .is_some_and(|s| s.queue.iter().any(|m| m.role == "user" && m.id > owed.id))
     }
 
     pub fn current_request(&self, bot_id: &str) -> Option<String> {
@@ -6313,6 +6345,16 @@ impl App {
     /// chat gets them again.
     fn mark_heard_words(&self, ids: &[i64], request: Option<i64>) {
         for id in self.db.mark_heard(ids, request) {
+            if let Some(m) = self.db.message(id) {
+                self.push_message(&m);
+            }
+        }
+    }
+
+    /// The turn that heard these words did not end well: they lose the mark, or an answer to its
+    /// order would close them, too.
+    fn forget_heard_words(&self, ids: &[i64]) {
+        for id in self.db.forget_heard(ids) {
             if let Some(m) = self.db.message(id) {
                 self.push_message(&m);
             }
@@ -8210,6 +8252,10 @@ impl App {
                 // Put back before the restart (`cut_turn`): it still goes on, not starts anew.
                 if self.db.was_cut(m.id) {
                     m.status = Some("running".into());
+                }
+                // The turn that heard it ended with the server.
+                if m.heard_at.is_some() && !self.db.forget_heard(&[m.id]).is_empty() {
+                    (m.heard_at, m.request_id) = (None, None);
                 }
                 self.enqueue(m);
             }
@@ -11808,6 +11854,87 @@ mod tests {
             .push_back(words.clone());
         assert!(app.words_during_wait(bot, Some(7)).is_some());
         words
+    }
+
+    /// Words a continuation was told, then a restart: each cuts off the one before, and the last
+    /// one knows them all. The chain ended at the first message that had been told once.
+    #[tokio::test]
+    async fn words_once_heard_still_hand_their_orders_on() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let add = |text: &str| {
+            app.db
+                .add_message(&bot.id, "user", text, None, false, Some("queued"))
+                .unwrap()
+        };
+        let words = [add("eins"), add("zwei"), add("drei")];
+        app.db.mark_heard(&[words[1].id], Some(words[0].id));
+        for pair in words.windows(2) {
+            let by = app.db.message(pair[1].id).unwrap();
+            app.with_state(&bot.id, |s| {
+                s.queue.clear();
+                s.steers.insert(by.id);
+                s.queue.push_back(by);
+            });
+            app.after_cut(&bot.id, &app.db.message(pair[0].id).unwrap(), false);
+        }
+        let last = app.db.message(words[2].id).unwrap();
+        let orders: Vec<i64> = app.cut_orders(&last).iter().map(|m| m.id).collect();
+        assert_eq!(orders, [words[1].id, words[0].id]);
+    }
+
+    /// Words told to a turn that was cut off are as new as before, also after a restart: the mark
+    /// tied them to that turn's order, and its answer closed them.
+    #[tokio::test]
+    async fn words_a_cut_off_turn_heard_are_new_again_after_a_restart() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let add = |text: &str, status: &str| {
+            app.db
+                .add_message(&bot.id, "user", text, None, false, Some(status))
+                .unwrap()
+        };
+        let order = add("Such einen Flug", "done");
+        let words = add("Wie wird das Wetter?", "queued");
+        app.db.mark_heard(&[words.id], Some(order.id));
+        app.recover();
+        let words = app.db.message(words.id).unwrap();
+        assert_eq!((words.heard_at, words.request_id), (None, None));
+    }
+
+    /// The message that cuts off the continuation of an order and then the words written before it
+    /// takes over both. The second link replaced the first, so nobody was told of the order.
+    #[tokio::test]
+    async fn words_that_cut_off_two_turns_take_over_both_orders() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let add = |role: &str, text: &str, card: Option<Value>| {
+            app.db
+                .add_message(&bot.id, role, text, card.as_ref(), false, Some("queued"))
+                .unwrap()
+        };
+        let order = add("user", "Such einen Flug", None);
+        let later = add("event", "weiter", Some(json!({"continues": order.id})));
+        let words = add("user", "Wie wird das Wetter?", None);
+        let last = add("user", "Samstag", None);
+        // Written during the limit and told to the continuation, which was then cut off.
+        app.db.mark_heard(&[words.id], Some(order.id));
+        app.with_state(&bot.id, |s| {
+            s.steers.insert(last.id);
+            s.queue.push_back(last.clone());
+        });
+        app.after_cut(&bot.id, &later, false);
+        app.after_cut(&bot.id, &app.db.message(words.id).unwrap(), false);
+        for by in [
+            app.db.message(last.id).unwrap(),
+            app.state()[&bot.id].queue[0].clone(),
+        ] {
+            let orders: Vec<i64> = app.cut_orders(&by).iter().map(|m| m.id).collect();
+            assert_eq!(orders, [words.id, order.id]);
+        }
     }
 
     #[tokio::test]

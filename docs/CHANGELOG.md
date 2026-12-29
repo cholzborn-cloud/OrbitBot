@@ -75,6 +75,16 @@
 - **Stop** no longer takes a due reminder with it: the reminder comes right after
 - The cart shows one shop once, also when its products name it differently ("21run" and "21run.com")
 - Routines: a paused one keeps its place in the open list, and times read like "every 2 hours from 14:00 to 22:00"
+- Two messages in a row, and the program ends without a word: the Orbi is reminded of both, in full. Before, the
+  reminder named only the start of the newest one, and the other stayed without an answer
+- A message stayed without an answer and without a word why when the Orbi ended empty and an older order still waited,
+  when the late answer to the message before came below it, or when a pause fell into that moment
+- Messages written during a usage limit are no longer lost when a message in a group, a new message or a restart cuts off
+  the turn that was to answer them
+- An order that had to wait behind newer messages and then ended without a word is asked again or named in the chat.
+  Before, the answers to the newer messages counted as its own
+- An order that waits for a usage limit is no longer forgotten when one new message cuts off both its continuation and
+  another message
 - Long chats and several Orbis at work no longer make the app stutter, above all on the Mac: sending into a long chat and
   loading older messages no longer stop everything for seconds, and moving Orbis need clearly less of the processor, also
   at rest. All movements stay as they are
