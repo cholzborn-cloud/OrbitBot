@@ -2214,9 +2214,7 @@ impl App {
         if same_chat {
             let order = card("continues").as_i64().unwrap_or(msg.id);
             if msg.role != "wake" {
-                by.request_id = Some(order);
-                by.heard_at = None;
-                self.db.link_cut_order(by.id, order);
+                self.take_over_order(by, order);
                 if unbegun {
                     fresh.insert(by.id);
                 }
@@ -2236,6 +2234,31 @@ impl App {
         s.queue = words.into_iter().chain(old).collect();
         s.queue.insert(first, again);
         true
+    }
+
+    /// Links `by` to the order it cut off (`cut_orders`). One that already cut off another turn
+    /// keeps that order as well: both chains become one, the newest order first.
+    fn take_over_order(&self, by: &mut Message, order: i64) {
+        let mut chain = vec![order];
+        if by.role == "user"
+            && by.heard_at.is_none()
+            && let Some(before) = by.request_id.filter(|id| *id != order)
+        {
+            for id in [before, order] {
+                chain.push(id);
+                if let Some(m) = self.db.message(id) {
+                    chain.extend(self.cut_orders(&m).iter().map(|m| m.id));
+                }
+            }
+            chain.sort_unstable_by(|a, b| b.cmp(a));
+            chain.dedup();
+            for pair in chain.windows(2) {
+                self.db.link_cut_order(pair[0], pair[1]);
+            }
+        }
+        by.request_id = Some(chain[0]);
+        by.heard_at = None;
+        self.db.link_cut_order(by.id, chain[0]);
     }
 
     /// Lets the first message of the user that waits and came after `owed` take over `order`, whose
@@ -11409,6 +11432,39 @@ mod tests {
         let last = app.db.message(words[2].id).unwrap();
         let orders: Vec<i64> = app.cut_orders(&last).iter().map(|m| m.id).collect();
         assert_eq!(orders, [words[1].id, words[0].id]);
+    }
+
+    /// The message that cuts off the continuation of an order and then the words written before it
+    /// takes over both. The second link replaced the first, so nobody was told of the order.
+    #[tokio::test]
+    async fn words_that_cut_off_two_turns_take_over_both_orders() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let add = |role: &str, text: &str, card: Option<Value>| {
+            app.db
+                .add_message(&bot.id, role, text, card.as_ref(), false, Some("queued"))
+                .unwrap()
+        };
+        let order = add("user", "Such einen Flug", None);
+        let later = add("event", "weiter", Some(json!({"continues": order.id})));
+        let words = add("user", "Wie wird das Wetter?", None);
+        let last = add("user", "Samstag", None);
+        // Written during the limit and told to the continuation, which was then cut off.
+        app.db.mark_heard(&[words.id], Some(order.id));
+        app.with_state(&bot.id, |s| {
+            s.steers.insert(last.id);
+            s.queue.push_back(last.clone());
+        });
+        app.after_cut(&bot.id, &later, false);
+        app.after_cut(&bot.id, &app.db.message(words.id).unwrap(), false);
+        for by in [
+            app.db.message(last.id).unwrap(),
+            app.state()[&bot.id].queue[0].clone(),
+        ] {
+            let orders: Vec<i64> = app.cut_orders(&by).iter().map(|m| m.id).collect();
+            assert_eq!(orders, [words.id, order.id]);
+        }
     }
 
     #[tokio::test]
