@@ -9503,12 +9503,17 @@ async fn check_tool(
         false,
     );
     // A file written with a tool may be a script a later command starts.
-    if let Some(path) = v["tool_input"]["file_path"].as_str()
-        && let Some(text) = v["tool_input"]["content"]
-            .as_str()
-            .or_else(|| v["tool_input"]["new_string"].as_str())
-    {
-        app.note_written(&me, path, text);
+    if let Some(path) = v["tool_input"]["file_path"].as_str() {
+        if let Some(text) = v["tool_input"]["content"].as_str() {
+            app.note_written(&me, path, text, false);
+        }
+        // `Edit`, and `MultiEdit` with several.
+        let several = v["tool_input"]["edits"].as_array().into_iter().flatten();
+        for edit in several.chain([&v["tool_input"]]) {
+            if let Some(text) = edit["new_string"].as_str() {
+                app.note_written(&me, path, text, true);
+            }
+        }
     }
     // A page the web tool loads is the same as a `curl` without data: one rule for both.
     let loads = batch_shell_command(tool_name, &v["tool_input"])
