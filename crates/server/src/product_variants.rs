@@ -405,7 +405,7 @@ fn from_shop(page: &Value) -> Vec<Raw> {
                 .flatten()
                 .map(|p| &first_offer(p)["price"]),
         )
-        .filter_map(amount)
+        .filter_map(|v| amount(v, currency))
         .collect();
     let agrees = list
         .iter()

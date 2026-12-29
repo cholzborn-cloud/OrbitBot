@@ -866,14 +866,15 @@ mod tests {
             .db
             .create_bot("Orbi", None, "claude", None, None, true)
             .id;
-        app.vault_insert(
-            "Zuhause",
-            "address",
-            None,
-            &json!({"name": "Erika", "street": "Weg 1", "zip": "12345", "city": "Berlin"}),
-            None,
-        )
-        .unwrap();
+        app.vault
+            .save(
+                &app.db,
+                None,
+                "Zuhause",
+                "address",
+                &json!({"name": "Erika", "street": "Weg 1", "zip": "12345", "city": "Berlin"}),
+            )
+            .unwrap();
         for (variant, page) in [("Blau, 42", 1), ("Rot, 43", 2)] {
             let v = json!({"url": format!("https://shop.example/p/{page}"), "name": "Laufschuh", "unitCents": 8900, "currency": "USD", "variant": variant});
             super::super::cart::add(&app, &bot, &v).unwrap();

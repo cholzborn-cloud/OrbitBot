@@ -360,6 +360,16 @@ run_job() {
       botctl ask --no-wait --say "$say" "${rest%%:*}" "job:${rest#*:}" > /dev/null 2>&1
       run_job silent
       ;;
+    asktell:*)
+      # asktell:SAY:NAME:TEXT:JOB: asks without waiting and ends the turn with TEXT.
+      rest=${1#asktell:}
+      say=$(printf '%s' "${rest%%:*}" | tr '_' ' ')
+      rest=${rest#*:}
+      name=${rest%%:*}
+      rest=${rest#*:}
+      botctl ask --no-wait --say "$say" "$name" "job:${rest#*:}" > /dev/null 2>&1
+      text "$(printf '%s' "${rest%%:*}" | tr '_' ' ')"
+      ;;
     asknowait:*)
       rest=${1#asknowait:}
       out=$(botctl ask --no-wait "${rest%%:*}" "job:${rest#*:}" 2>&1)
@@ -811,6 +821,13 @@ case "$heard_text" in
       exit 0
     fi
     if rm "$control/taskdone-hang" 2> /dev/null; then run_job hang; fi
+    # The first [task done] turn hands the next step on.
+    if [ -e "$control/taskdone-job.$bot" ]; then
+      next=$(cat "$control/taskdone-job.$bot")
+      rm "$control/taskdone-job.$bot"
+      run_job "$next"
+      exit 0
+    fi
     if [ -e "$control/taskdone-fail.$bot" ]; then failed "boom"; exit 0; fi
     # What this Orbi's [task done] turns say or end with.
     if [ -e "$control/taskdone-saytext.$bot" ]; then botctl say "$(cat "$control/taskdone-saytext.$bot")" > /dev/null; fi

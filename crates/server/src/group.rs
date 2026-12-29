@@ -173,6 +173,8 @@ pub fn asks_everyone(text: &str) -> bool {
                 // "Zeig mir alle", "Sind das alle?": things named before.
                 let things =
                     ["mir", "das", "zeig", "zeige", "lösch", "lösche", "nimm"].contains(&before);
+                // "Was schauen wir Freitag alle zusammen?": the user and their friends.
+                let we = words[..i].iter().any(|w| ["wir", "uns", "we"].contains(w));
                 match *word {
                     "@alle" | "@all" | "@everyone" | "einigt" => true,
                     "everyone" | "everybody" => !not_them,
@@ -180,6 +182,7 @@ pub fn asks_everyone(text: &str) -> bool {
                         ["ihr", "euch"].contains(&before)
                             || ["von", "of"].contains(&next) && ["euch", "you"].contains(&after)
                             || !not_them
+                                && !we
                                 && (next.is_empty() && !things || EACH_DOES.contains(&next))
                     }
                     _ => false,
@@ -1045,7 +1048,7 @@ pub fn prompt(
             "Die Nachricht geht an alle, aber nur Zuständige antworten. Entscheide zuerst mit der Jobliste: Passt der Job eines anderen besser zur neuesten Nachricht, ist deine ganze Antwort das eine Wort STILL, ohne `botctl say` und ohne jeden weiteren Satz. Du antwortest, wenn dein Job passt, ausdrücklich alle gefragt sind oder niemand klar zuständig ist (Grüße, Organisatorisches). Du koordinierst: Ist es ein Arbeitsauftrag, sag in einem Satz, dass du ihn aufteilst, und verteil nach der ersten Runde die Teile mit @Name."
         }
         Why::Close => {
-            "Alle sind fertig. Fass als Koordinator das Ergebnis kurz zusammen: was erledigt ist, wo es liegt, was offen ist. Fehlt noch ein Teil, gib ihn mit @Name weiter. Nur wenn das ganze Ergebnis schon in einer einzigen Nachricht steht und du nichts ergänzen kannst, ist deine ganze Antwort das eine Wort STILL."
+            "Alle sind fertig. Fass als Koordinator das Ergebnis kurz zusammen: was erledigt ist, wo es liegt, was offen ist. Fehlt noch ein Teil, gib ihn mit @Name weiter. Steht das ganze Ergebnis schon in einer einzigen Nachricht, egal von wem, ist deine ganze Antwort das eine Wort STILL: Der Nutzer liest es kein zweites Mal."
         }
         Why::Finish => {
             "Der Auftrag dieser Gruppe ist noch offen und niemand arbeitet gerade daran. Du hast ihn geplant: mach den nächsten Schritt oder beende ihn, wie unten steht. Gib Teile mit @Name weiter, wenn jemand anderes zuständig ist."
@@ -1445,6 +1448,8 @@ mod tests {
             "Zeig mir alle",
             "Lösch alle",
             "Sind das alle?",
+            "was schaun wir freitag alle zusammen",
+            "Wo können wir am Samstag alle zusammen essen?",
         ] {
             assert!(!asks_everyone(one), "{one}");
         }

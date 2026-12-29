@@ -1337,7 +1337,7 @@ impl Scan {
             joined = joined.replace(from, to);
         }
         let cuts = |ch: char| ch.is_whitespace() || "\"'`(),;=[]{}<>|&+\\".contains(ch);
-        for text in [&lower, &joined] {
+        for text in [without_lazy_matches(&lower), without_lazy_matches(&joined)] {
             for word in text.split(cuts).filter(|word| word.contains(['.', '_'])) {
                 if !bash::spend(1) {
                     return;
@@ -1364,6 +1364,27 @@ impl Scan {
             }
         }
     }
+}
+
+/// Code without the `.*?` of its regular expressions, which would fit `.ssh`: `).*?</script>`. Only
+/// where it hangs on another part of the expression. Behind a `/` or a blank, or as a whole string,
+/// it may be a pattern for files (`glob('.*?')`, `system("scp -r .*? …")`) and stays.
+fn without_lazy_matches(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut from = 0;
+    for (at, sign) in code.match_indices(".*?") {
+        let before = code[..at].chars().next_back();
+        let behind = code[at + sign.len()..].chars().next();
+        let in_expression = before.is_some_and(|ch| ")]}>(".contains(ch))
+            || before.is_some_and(|ch| "'\"`".contains(ch)) && behind == Some('<');
+        if in_expression {
+            out.push_str(&code[from..at]);
+            out.push(' ');
+            from = at + sign.len();
+        }
+    }
+    out.push_str(&code[from..]);
+    out
 }
 
 /// `event.key` or `monkey.key` outside of any string is a member of an object, no file. `joined` is

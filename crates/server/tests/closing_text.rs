@@ -187,3 +187,32 @@ fn a_short_sentence_repeated_as_closing_text_comes_once() {
     });
     assert_eq!(said.count(), 1);
 }
+
+/// "Research arbeitet an der Seite, danach …" stood under the sentence and the line of the handoff
+/// that say it already, and after the second handoff of a request it even was its final (2026-12-29).
+#[test]
+fn a_closing_text_about_an_open_handoff_adds_no_bubble_and_is_never_the_result() {
+    let server = Server::start_ready(30);
+    let bot = primary(&server);
+    server.create_bot("Bea");
+    server.create_bot("Cem");
+    server.write_control(
+        &format!("taskdone-job.{bot}"),
+        "asktell:Jetzt_prüft_Cem.:Cem:Die_Seite_steht,_Cem_prüft_sie_gerade_gegen_die_Quellen_und_korrigiert_sie,_danach_schicke_ich_dir_die_Datei.:sleep:2:reply:geprüft",
+    );
+    server.write_control(&format!("taskdone-text.{bot}"), "Hier ist deine Seite.");
+    server.send_text(
+        &bot,
+        "job:asktell:Bea_sucht_alles_raus.:Bea:Bea_arbeitet_an_der_Seite,_danach_geht_sie_zum_Prüfen_an_Cem_und_dann_bekommst_du_die_fertige_Datei.:sleep:2:reply:gefunden",
+    );
+    server.wait_message(&bot, "Hier ist deine Seite.", Duration::from_secs(40));
+    server.wait_idle(&bot);
+    let said = bubbles(&server, &bot);
+    assert!(
+        !said
+            .iter()
+            .any(|t| t.contains("arbeitet an") || t.contains("gerade gegen")),
+        "{said:?}"
+    );
+    assert_eq!(count(&server, &bot, "Hier ist deine Seite."), 1);
+}

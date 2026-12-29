@@ -53,10 +53,19 @@
 
 ### Fixed
 
+<<<<<<< HEAD
 - Without its key (`vault.key`), after a backup of only the database or a full disk at the first start, OrbitBot starts and the
   vault says what to do. Before, nothing started. Keys and entries are never replaced
 - A letter cut in two in its memory no longer lets an Orbi begin with no memory at all
 - On a full disk, bringing back a memory entry keeps the old memory whole, and a new brain note leaves no half file
+=======
+- A script that only cleans up the text of a web page no longer asks whether it may send login details
+- An Orbi that gets a job from another one again says in its own chat what it was asked
+- In a group nobody sums up what another Orbi summed up already, and "what do we all watch on Friday" no longer makes
+  every Orbi answer
+- After a job was handed on, the chat no longer says a second time that the other Orbi works on it, and such a sentence is
+  never the result of the job
+>>>>>>> 4423f02
 - Long chats and several Orbis at work no longer make the app stutter, above all on the Mac: sending into a long chat and
   loading older messages no longer stop everything for seconds, and moving Orbis need clearly less of the processor, also
   at rest. All movements stay as they are

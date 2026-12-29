@@ -1756,11 +1756,17 @@ impl App {
     /// Whether something else of this request still runs or waits: an open handoff of the
     /// Orbi's turn, or a queued continuation of it.
     pub fn request_goes_on(&self, bot_id: &str, request: i64) -> bool {
-        let open = self
-            .db
-            .open_delegations()
-            .iter()
-            .any(|d| d.from_bot == bot_id && d.turn_id == request);
+        // A second handoff asked in the turn that brought the first answer belongs to the request,
+        // too: "Schule prüft gerade …" went out as the final answer (2026-12-29).
+        let of_request = |d: &crate::db::Delegation| {
+            d.from_bot == bot_id
+                && (d.turn_id == request
+                    || self
+                        .db
+                        .message(d.turn_id)
+                        .is_some_and(|m| self.root_of(&m).id == request))
+        };
+        let open = self.db.open_delegations().iter().any(of_request);
         open || self.state().get(bot_id).is_some_and(|s| {
             s.queue.iter().any(|m| {
                 let continues = m.card.as_ref().and_then(|c| c["continues"].as_i64());
@@ -1769,7 +1775,7 @@ impl App {
                         && self
                             .db
                             .delegation_for_reply(m.id)
-                            .is_some_and(|d| d.turn_id == request))
+                            .is_some_and(|d| of_request(&d)))
             })
         })
     }
