@@ -297,7 +297,16 @@ describe('product card: cart and window', () => {
     setCart('', { items: [{ ...three[0], qty: 5 }, three[2]] });
     expect(cartPage().querySelector('.cart-row')).toBe(kept);
     expect(rowsNow().map(el => el.querySelector('output').textContent)).toEqual(['5', '1']);
-    expect(cartPage().querySelector('.cart-shop[data-shop="MediaMarkt"]').classList.contains('is-gone')).toBe(true);
+    expect(cartPage().querySelector('.cart-shop[data-shop="mediamarkt"]').classList.contains('is-gone')).toBe(true);
+  });
+
+  it('one shop under two names is one group, two sites are two', () => {
+    const shops = (...names) => { setCart('', { items: names.map((shop, i) => ({ ...three[0], id: `s${i}`, url: url(i + 20), shop })) }); return [...cartPage().querySelectorAll('.cart-shop:not(.is-gone)')].map(el => [el.querySelector('b').textContent, el.querySelectorAll('.cart-row').length]); };
+    openWith(three.slice(0, 1));
+    expect(shops('21run.com')).toEqual([['21run.com', 1]]);
+    expect(shops('21run.com', '21run')).toEqual([['21run', 2]]); // the open window takes the row into the group it has
+    expect(shops('Otto', 'www.otto.de', 'Shop.co.uk', 'shop')).toEqual([['Otto', 2], ['shop', 2]]);
+    expect(shops('amazon.de', 'amazon.com')).toEqual([['amazon.de', 1], ['amazon.com', 1]]);
   });
 
   it('the empty cart stays open, says so and gives the focus to the ×; it closes when one closes it', () => {

@@ -1,7 +1,7 @@
 // The parts of the routine form that not every routine needs.
 import { describe, expect, it } from 'vitest';
 import { store } from '../../../crates/server/assets/core/app.js';
-import { checkField, lookedLine, modelOptions, nextField, nextLine } from '../../../crates/server/assets/routine-options.js';
+import { checkField, lookedLine, modelOptions, nextField, nextLine, placesOf } from '../../../crates/server/assets/routine-options.js';
 
 const cache = new Map([
   ['claude', { models: [{ id: 'claude-haiku-5-5', name: 'Haiku 5.5', aliases: ['haiku'] }, { id: 'claude-haiku-5', name: 'Haiku 5' }] }],
@@ -86,5 +86,14 @@ describe('the Orbis after a routine', () => {
     expect(next[1].brief).toBe('Schreib es auf');
     expect(next[1].botId).not.toBe('b'); // nobody hands on to itself
     field.el.remove();
+  });
+});
+
+describe('the places in the open list', () => {
+  it('a paused routine stays where it is, a new one comes in at its time, a deleted one goes', () => {
+    expect(placesOf(null, ['a', 'b', 'c'])).toEqual(['a', 'b', 'c']);
+    expect(placesOf(['a', 'b', 'c'], ['a', 'c', 'b'])).toEqual(['a', 'b', 'c']); // b paused: sorted last, shown in place
+    expect(placesOf(['a', 'b', 'c'], ['a', 'x', 'c', 'b', 'y'])).toEqual(['a', 'x', 'b', 'y', 'c']);
+    expect(placesOf(['a', 'b'], ['x', 'b'])).toEqual(['x', 'b']);
   });
 });

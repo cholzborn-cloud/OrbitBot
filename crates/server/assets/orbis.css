@@ -101,7 +101,7 @@
 .oo-member-heading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
 .oo-member-heading > b { font: var(--t-klein-mittel); }
 .oo-member-heading .dialog-hint { margin: 0; font: var(--t-klein); color: var(--text-sekundaer); }
-.checkbox-button-group.oo-members { gap: 2px; margin-top: -6px; padding: 0; max-height: 42dvh; background: transparent; overflow: auto; }
+.checkbox-button-group.oo-members { gap: 2px; margin-top: -6px; padding: 0; max-height: calc(round(down, 42dvh - 26px, 53px) + 26px); background: transparent; overflow: auto; } /* rows of 53 px: the last one in view is always cut, so the list shows that it goes on */
 .oo-members .oo-member {
   flex: none; flex-direction: row; align-items: center; gap: 10px; min-height: 44px;
   padding: 6px 36px 6px 10px; border: 0; border-radius: var(--radius-feld);

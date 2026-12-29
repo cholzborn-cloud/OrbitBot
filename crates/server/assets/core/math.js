@@ -141,7 +141,7 @@ function convert(source, display) {
         const body = argument();
         return index !== null ? `<mroot>${body}${convert(index, false)}</mroot>` : `<msqrt>${body}</msqrt>`;
       }
-      if (TEXT.has(name)) { const text = rawGroup(); return `<mtext>${esc((text ?? '').replace(/\\([{}$%&#_])/g, '$1'))}</mtext>`; }
+      if (TEXT.has(name)) { const text = rawGroup(); return `<mtext>${esc((text ?? '').replace(/\\([{}$%&#_])/g, '$1').replace(/^ | $/g, '\u00a0'))}</mtext>`; }
       if (FONTS[name]) return fontOf(argument(), FONTS[name]);
       if (ACCENTS[name]) { const body = argument(); return `<mover accent="true">${body}${mo(ACCENTS[name])}</mover>`; }
       if (name === 'underline') { const body = argument(); return `<munder accentunder="true">${body}${mo('_')}</munder>`; }

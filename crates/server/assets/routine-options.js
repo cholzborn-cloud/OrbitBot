@@ -154,3 +154,48 @@ export function nextField(routine, owner) {
     patch: () => (JSON.stringify(list) === before ? {} : { next: list.map(item => ({ botId: item.botId, brief: item.brief.trim() })) }),
   };
 }
+
+/** The order of an open list: `places` (ids as shown, null = just opened) stays, gone ones fall out, a new one of `sorted` comes in after the one before it. */
+export function placesOf(places, sorted) {
+  if (!places) return sorted;
+  const kept = places.filter(id => sorted.includes(id));
+  sorted.forEach((id, i) => { if (!kept.includes(id)) kept.splice(i ? kept.indexOf(sorted[i - 1]) + 1 : 0, 0, id); });
+  return kept;
+}
+
+// ---------------------------------------------------------------------------- times in words
+export const pad = number => String(number).padStart(2, '0');
+const hm = (hour, minute) => `${Number(hour)}:${pad(Number(minute))}`;
+/** Plain spoken time: "8 Uhr", "8:30 Uhr". */
+export const timeLabel = (hour, minute) => lang === 'en' ? hm(hour, minute) : Number(minute) ? `${hm(hour, minute)} Uhr` : `${Number(hour)} Uhr`;
+export const joinList = items => items.length > 1 ? `${items.slice(0, -1).join(', ')}${t(' und ', ' and ')}${items[items.length - 1]}` : items[0] ?? '';
+const regularStep = values => values.length > 1 && values.every((value, index) => index === 0 || value - values[index - 1] === values[1] - values[0]) ? values[1] - values[0] : 0;
+
+/** Only a complete cycle (00,15,30,45) is "every 15 minutes". Ranges, offsets and lists keep their endpoints. */
+export function describeTimes(hours, minutes) {
+  const step = regularStep(minutes), fullHour = step && !minutes[0] && step * minutes.length === 60;
+  if (hours.length * minutes.length <= 4) {
+    const times = joinList(hours.flatMap(hour => minutes.map(minute => timeLabel(hour, minute))));
+    return t(`um ${times}`, `at ${times}`);
+  }
+  const interval = step === 1 ? t('jede Minute', 'every minute') : t(`alle ${step} Minuten`, `every ${step} minutes`);
+  if (hours.length === 24 && fullHour) return interval;
+  if (regularStep(hours) === 1 && hours.length < 24 && (minutes.length === 1 || fullHour)) {
+    const first = timeLabel(hours[0], minutes[0]), last = timeLabel(hours.at(-1), minutes.at(-1));
+    const rate = fullHour ? interval : t('stündlich', 'hourly');
+    return t(`${rate} von ${first} bis ${last}`, `${rate} from ${first} to ${last}`);
+  }
+  if (minutes.length === 1) {
+    if (hours.length === 24) return minutes[0] ? t(`jede Stunde zur Minute ${pad(minutes[0])}`, `every hour at minute ${pad(minutes[0])}`) : t('jede Stunde', 'every hour');
+    const every = regularStep(hours), at = hours.map(hour => timeLabel(hour, minutes[0]));
+    if (!every) return t(`um ${joinList(at)}`, `at ${joinList(at)}`);
+    const rate = t(`alle ${every} Stunden`, `every ${every} hours`);
+    return every * hours.length === 24 && !hours[0] && !minutes[0] ? rate : t(`${rate} von ${at[0]} bis ${at.at(-1)}`, `${rate} from ${at[0]} to ${at.at(-1)}`);
+  }
+  const hourList = joinList(hours.map(pad));
+  const when = hours.length === 24 ? t('jede Stunde', 'every hour') : t(`in den Stunden ${hourList}`, `during hours ${hourList}`);
+  if (fullHour) return `${when}, ${interval}`;
+  const list = joinList(minutes.map(pad));
+  if (step && minutes.length > 3) return t(`${when}, ${interval} von Minute ${pad(minutes[0])} bis ${pad(minutes.at(-1))}`, `${when}, ${interval} from minute ${pad(minutes[0])} to ${pad(minutes.at(-1))}`);
+  return t(`${when} zu den Minuten ${list}`, `${when} at minutes ${list}`);
+}

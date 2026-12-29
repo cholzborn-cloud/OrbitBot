@@ -2792,6 +2792,20 @@ impl Db {
         Ok(())
     }
 
+    /// Whether this turn is a one-time routine the clock started in the Orbi's own chat and that
+    /// has not run yet: a dropped one never comes again.
+    pub fn is_waiting_reminder(&self, id: i64) -> bool {
+        self.c()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM routine_runs r JOIN routines t ON t.id = r.routine_id
+                 WHERE r.message_id = ? AND r.status = 'queued' AND r.trigger IN ('once', 'catch-up')
+                 AND t.once_at IS NOT NULL AND t.group_id IS NULL)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+    }
+
     /// Ends the runs of a routine whose turn has not started: all of a deleted one, those the clock
     /// queued (`clock_only`) of one that is switched off. Returns their messages.
     pub fn end_queued_runs(&self, routine_id: &str, clock_only: bool) -> DbResult<Vec<i64>> {

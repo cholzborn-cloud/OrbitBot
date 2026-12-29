@@ -86,6 +86,7 @@ export function openCart({ host, chat, act, ordered, back }) {
   function paint(moves = false) {
     const { items = [], pieces = 0, total = '' } = cartOf(chat) || {}, empty = !items.length;
     match(list, 'shop', shopsOf(items).map(shop => ({ key: shop.shop, ...shop })), moves, empty, (el, shop) => {
+      Object.assign(el.querySelector('.cart-shop__head b'), { textContent: shop.name, title: shop.name });
       roll(el.querySelector('.cart-shop__sum'), shop.sum);
       match(el.querySelector('ul'), 'row', shop.rows, moves, false, (row, { p, html }) => {
         paintSteps(row.querySelector('.cart-steps'), p.name, p.qty);

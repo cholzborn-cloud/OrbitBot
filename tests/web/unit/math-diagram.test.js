@@ -335,6 +335,11 @@ describe('mentions next to formulas and diagrams (core/mentions.js)', () => {
     expect(el.querySelector('p .mention-pill')?.textContent).toBe('Romy');
   });
 
+  it('keeps the space at the edge of a text: MathML would drop it and "I: e" became "I:e"', () => {
+    expect(texToMathml('\\text{I: } e')).toContain('<mtext>I:\u00a0</mtext>');
+    expect(texToMathml('5 \\text{ kg}')).toContain('<mtext>\u00a0kg</mtext>');
+  });
+
   it('an @Name in a formula stays inside the MathML', () => {
     const el = mount(pillify(markdownHtml('Rechnung $\\text{an @Romy}$ fertig'), { bots, botPill }));
     const math = el.querySelector('p > math');

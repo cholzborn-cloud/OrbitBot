@@ -1390,7 +1390,11 @@ impl App {
         let running = {
             let state = self.state();
             state.get(bot_id).and_then(|s| {
+                // A reminder that waits is no work the stop could mean: it stays.
                 for m in &s.queue {
+                    if self.db.is_waiting_reminder(m.id) {
+                        continue;
+                    }
                     let list = if m.role == "reply" {
                         &mut answers
                     } else {
@@ -2172,6 +2176,33 @@ mod tests {
             assert_eq!(open[0].kind, "vorher");
             let mail = app.db.approval_by_kind("mail").unwrap();
             assert!(app.decide(mail.id, "allowed").unwrap().is_none());
+        }
+    }
+
+    /// Only a handoff goes on, and a reminder waits behind it: the stop means the handoff.
+    #[tokio::test]
+    async fn a_stop_ends_the_handoff_and_leaves_the_waiting_reminder() {
+        let app = crate::runner::test_app();
+        let (ava, bea, _) = three(&app);
+        let job = handed_on(&app, &ava, &bea, "Such einen Rucksack").await;
+        app.state().get_mut(&ava.id).unwrap().run = None;
+        let patch = crate::db::RoutinePatch {
+            once_at: Some(Some(crate::db::now() + 60_000)),
+            ..Default::default()
+        };
+        let routine = app.db.add_routine(&ava.id, "Tee", "Tee", patch).unwrap();
+        let turn = app
+            .db
+            .add_message(&ava.id, "routine", "Tee", None, false, Some("queued"))
+            .unwrap();
+        app.db
+            .add_routine_run(&routine.id, "once", "queued", Some(turn.id))
+            .unwrap();
+        app.enqueue(turn.clone());
+        for _ in 0..2 {
+            app.stop(&ava.id);
+            assert_eq!(app.db.delegation(job.id).unwrap().status, "cancelled");
+            assert_eq!(app.queued_ids(&ava.id), [turn.id], "it comes once");
         }
     }
 

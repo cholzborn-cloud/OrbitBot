@@ -129,14 +129,20 @@ export function stepOf(button) {
   return by < 0 && button.hasAttribute('data-bin') && performance.now() < (calm.get(button.parentElement) || 0) ? 0 : by;
 }
 const rowHtml = (p, i) => `<li class="cart-row" data-row="${esc(keyOf(p))}">${photo(p.image, 'cart-row__img', { fallback: logo(p, 'blk-logo') })}<div class="cart-row__text"><b title="${esc(p.name)}">${esc(p.name)}</b><span class="cart-row__cost"><span class="blk-money">${amount(p.unitCents, p.currency)}</span>${p.variant ? ` <span class="cart-row__kind">${esc(p.variant)}</span>` : ''}</span></div>${stepsHtml(p.name, p.qty, i)}</li>`;
-/** The rows of a cart, shop by shop: [{ shop, rows, html, sum }]. */
+const SITE = /^(?:[a-z0-9-]+\.)+[a-z]{2,}$/;
+const siteName = site => { const parts = site.split('.').slice(0, -1); return parts.length > 1 && /^(?:co|com)$/.test(parts.at(-1)) ? parts.at(-2) : parts.at(-1); };
+/** The rows of a cart, shop by shop: [{ shop, rows, html, sum }]. One shop comes under several names ("21run.com" and "21run"): a name joins the
+ *  site called like it. Two sites stay two shops (amazon.de, amazon.com). `shop` is the key; the name above the rows is a name before it is an address. */
 export function shopsOf(items) {
   const shops = new Map();
   const nameOf = p => p.shop || (URL.canParse(p.url) ? new URL(p.url).hostname.replace(/^www\./, '') : ''); // without a name its site says who it is
-  items.forEach((p, i) => { const shop = nameOf(p); if (!shops.has(shop)) shops.set(shop, []); shops.get(shop).push({ key: keyOf(p), p, html: rowHtml(p, i) }); });
+  const plain = name => name.trim().toLowerCase().replace(/^www\./, '');
+  const sites = new Set(items.map(p => plain(nameOf(p))).filter(name => SITE.test(name))), alike = key => [...sites].filter(site => siteName(site) === key).length;
+  const shopOf = name => { const key = plain(name); return SITE.test(key) && alike(siteName(key)) === 1 ? siteName(key) : key; };
+  items.forEach((p, i) => { const name = nameOf(p), shop = shopOf(name); if (!shops.has(shop)) shops.set(shop, []); shops.get(shop).push({ key: keyOf(p), p, name, html: rowHtml(p, i) }); });
   return [...shops].map(([shop, rows]) => {
-    const sum = sumOf(rows.map(row => row.p));
-    return { shop, rows, sum, html: `<li class="cart-shop" data-shop="${esc(shop)}"><div class="cart-shop__head">${logo(rows[0].p, 'blk-fav')}<b title="${esc(shop)}">${esc(shop)}</b><span class="cart-shop__sum">${sum}</span></div><ul>${rows.map(row => row.html).join('')}</ul></li>` };
+    const sum = sumOf(rows.map(row => row.p)), { p, name } = rows.find(row => !SITE.test(plain(row.name))) || rows[0];
+    return { shop, name, rows, sum, html: `<li class="cart-shop" data-shop="${esc(shop)}"><div class="cart-shop__head">${logo(p, 'blk-fav')}<b title="${esc(name)}">${esc(name)}</b><span class="cart-shop__sum">${sum}</span></div><ul>${rows.map(row => row.html).join('')}</ul></li>` };
   });
 }
 
