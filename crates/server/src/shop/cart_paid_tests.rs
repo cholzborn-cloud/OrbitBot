@@ -1,7 +1,7 @@
 //! A paid order takes what was bought out of the cart: one test per way to `paid`, and the rule of
 //! which rows of the cart an order means.
 
-use super::cart_paid::backfill;
+use super::cart_paid::{backfill, different_shops};
 use super::pay_a::tests::order_in;
 use super::store::{CartItem, Move, NewOrder, Order};
 use crate::runner::App;
@@ -241,6 +241,44 @@ fn a_named_cart_row_is_taken() {
             "Kaffeebohnen 1 kg x1",
             "Wollsocken x1"
         ]
+    );
+}
+
+#[test]
+fn one_order_does_not_mix_the_shops_of_the_cart() {
+    let app = crate::runner::test_app();
+    let bot = bot(&app);
+    let at = |shop: &str, url: &str, name: &str| row(shop, url, name, 1, 1000);
+    put(
+        &app,
+        &bot,
+        &[
+            at("Otto", "https://www.otto.example/p/1", "Kessel"),
+            at("Saturn", "https://www.saturn.example/p/2", "Mixer"),
+            at("otto.example", "https://preise.example/p/3", "Tasse"),
+            at("Otto Marktplatz", "https://m.otto.example/p/4", "Tee"),
+        ],
+    );
+    let rows = app.db.cart_items(&bot);
+    let shops = |names: &[&str]| {
+        let items: Vec<Value> = names
+            .iter()
+            .map(|n| json!({"name": n, "cartId": rows.iter().find(|r| r.name == *n).unwrap().id}))
+            .collect();
+        different_shops(&rows, &json!(items))
+    };
+    assert_eq!(
+        shops(&["Kessel", "Mixer"]).as_deref(),
+        Some("Otto und Saturn")
+    );
+    assert_eq!(
+        shops(&["Kessel", "Tasse", "Tee"]),
+        None,
+        "one shop, also through a price comparison"
+    );
+    assert_eq!(
+        different_shops(&rows, &json!([{"name": "Kessel"}, {"name": "Mixer"}])),
+        None
     );
 }
 

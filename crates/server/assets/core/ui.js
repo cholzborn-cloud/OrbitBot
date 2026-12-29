@@ -187,9 +187,10 @@ const ERROR_CODES = {
   cart_invalid: t('Der Artikel im Warenkorb ist unvollständig oder ungültig.', 'The cart item is incomplete or invalid.'),
   card_products_unread: t('Die Produktseiten wurden noch nicht gelesen.', 'The product pages have not been read yet.'),
   cart_item_changed: t('Die Karte hat sich geändert. Sieh dir den Artikel noch einmal an.', 'The card has changed. Have another look at the item.'),
+  cart_too_dear: t('Artikel über 50.000 € gehen nicht in den Warenkorb.', 'Items above €50,000 cannot go into the cart.'),
   cart_other_currency: t('Im Warenkorb liegt schon etwas in einer anderen Währung.', 'The cart already holds something in another currency.'),
   cart_choose_variant: t('Wähle zuerst auf der Produktseite, was du möchtest.', 'Choose on the product page first.'),
-  cart_sold_out: t('Diese Auswahl ist ausverkauft.', 'This choice is sold out.'),
+  cart_sold_out: t('Das ist gerade ausverkauft.', 'This is sold out right now.'),
   cart_no_price: t('Zu diesem Artikel steht kein fester Preis in der Karte. Öffne ihn im Shop.', 'This item has no fixed price in the card. Open it in the shop.'),
   cart_item_not_found: t('Diesen Artikel gibt es im Warenkorb nicht mehr.', 'This item is no longer in the cart.'),
   gift_late: t('Das Geschenk käme nach dem Wunschtermin an. Es wurde nichts bestellt.', 'The gift would arrive after the deadline. Nothing was ordered.'),
@@ -1029,6 +1030,9 @@ export function confirmDialog({ title, text = '', body = '', confirm = t('Bestä
     });
   });
 }
+
+// The second click of a double click opens no second browser window, also when the first one redrew the link under it.
+document.addEventListener('click', event => { if (event.detail > 1 && event.target.closest?.('a[target="_blank"]')) event.preventDefault(); }, true);
 
 /** One motion for every <details>: the content fades and slides in on open, out on close (the browser opens and closes it at once). */
 document.addEventListener('click', event => {

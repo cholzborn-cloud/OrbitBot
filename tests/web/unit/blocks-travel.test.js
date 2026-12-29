@@ -45,6 +45,16 @@ describe('a table', () => {
   });
 });
 
+describe('a place that is closed for good', () => {
+  it('says so and offers no table', () => {
+    const place = (name, opening_hours) => ({ name, address: 'Seeweg 1', kind: 'Café', table: true, opening_hours });
+    const open = item => { mount(block('places', { items: [item] })).querySelector('[data-open="0"]').click(); return document.querySelector('.modal.open'); };
+    const shut = open(place('Zu', 'Mo-Su off'));
+    expect(shut.querySelector('.blk-week').textContent).toContain('Geschlossen');
+    expect(shut.querySelector('[data-act="table"]')).toBeNull();
+  });
+});
+
 describe('flight choices', () => {
   const row = (no, price, dur = '3 h') => ({ no, airline: 'TAP', code: 'TAP', dep: '10:00', arr: '13:00', price, dur });
   const flights = (out, back, total = '262 €') => block('flights', { pax: '1', cls: 'Economy', total, legs: [

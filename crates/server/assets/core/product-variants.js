@@ -17,7 +17,8 @@ const KINDS = [
   ['material', ['material'], 'Material', 'Material', 'Materialien', 'materials'],
   ['pattern', ['pattern', 'muster'], 'Muster', 'Pattern', 'Muster', 'patterns'],
 ];
-const kindOf = name => { const n = String(name).toLowerCase().replace(/:$/, '').trim(); return KINDS.find(k => k[1].includes(n)); };
+/** The same reading as product_variants.rs kind_of, else the label of a choice differs from the server's: "Größe / Size" is a size. */
+const kindOf = name => { const n = String(name).toLowerCase().split('/').at(-1).replace(/:+$/, '').trim(); return KINDS.find(k => k[1].includes(n)); };
 /** How a trait is headed: the known ones in the app's language, else as the shop writes it. */
 export const traitName = name => { const k = kindOf(name); return k ? t(k[2], k[3]) : name; };
 
@@ -32,6 +33,8 @@ export const labelOf = (p, pick) => p.options.map((o, i) => {
 
 const fits = (variant, pick) => pick.every((i, axis) => i < 0 || variant.pick[axis] === i);
 const soldOut = v => v?.stock === 'Nicht auf Lager';
+/** Nothing of this product can be bought now. A price comparison (`offers`) says nothing about the stock of its shops. */
+export const goneOf = p => (hasOptions(p) ? !!p.exact && !!p.variants?.length && p.variants.every(soldOut) : !p?.offers?.length && soldOut(p));
 
 /**
  * What a choice stands for. `price` is null when it is not known; `from` is the lowest price still possible while
@@ -91,6 +94,13 @@ export function faceOf(p) {
   const view = viewOf(p, pickOf(p));
   const price = view.from ? t(`ab ${view.from}`, `from ${view.from}`) : view.price || (view.complete ? t('Preis unbekannt', 'Price unknown') : t('Preis je nach Auswahl', 'Price by choice'));
   return { ...p, price, was: view.was };
+}
+
+/** The price that says whether it can go into the cart: the one of the choice, while one is open any that has one. The entry itself may only say "ab 19,99 €". */
+export function cartPrice(p, pick = pickOf(p)) {
+  if (!hasOptions(p)) return p.price;
+  const view = viewOf(p, pick), fixed = v => { const price = fare(v.price); return price && !price.extra; };
+  return view.complete ? view.price || '' : (p.variants || []).find(fixed)?.price || p.price;
 }
 
 /** Every page this product can lie in the cart under. */

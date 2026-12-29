@@ -92,6 +92,40 @@ fn what_the_orbi_asks_for_is_preselected_and_priced() {
 }
 
 #[test]
+fn a_wish_of_bare_values_is_preselected_as_the_instructions_teach_it() {
+    let chosen = |variant: &str, options: Value| {
+        let mut item = json!({"name": "Sneaker", "variant": variant, "options": options, "variants": [], "shown": [], "exact": false});
+        settle(&mut item);
+        item["chosen"].clone()
+    };
+    let shoe = || json!([{"name": "Farbe", "values": ["Rot", "Blau"]}, {"name": "Größe", "values": ["41", "42"]}]);
+    assert_eq!(chosen("Blau, 42", shoe()), json!([1, 1]), "einkaufen.md");
+    assert_eq!(chosen("42", shoe()), json!([-1, 1]));
+    let tee = || json!([{"name": "Farbe", "values": ["Weiß", "Blau"]}, {"name": "Größe", "values": ["S", "M"]}]);
+    assert_eq!(chosen("Weiß M", tee()), json!([0, 1]));
+    assert_eq!(
+        chosen("5 m Kabel, Blau", tee()),
+        json!([1, -1]),
+        "other words: a length is no size"
+    );
+    // 42 stands in both: nobody knows which one is meant.
+    let both = json!([{"name": "Größe", "values": ["41", "42"]}, {"name": "Weite", "values": ["42", "43"]}]);
+    assert_eq!(chosen("42", both), json!([-1, -1]));
+}
+
+#[test]
+fn a_wished_color_stays_when_the_size_of_the_page_does_not_exist_in_it() {
+    let mut page = shirt();
+    page["url"] = json!(format!("{SHIRT}?variant=Weiß-L"));
+    let item = card(page, json!({"name": "T-Shirt Basic", "variant": "Schwarz"}));
+    assert_eq!(
+        item["chosen"],
+        json!([1, -1]),
+        "there is no black L: the size is open, not the color white"
+    );
+}
+
+#[test]
 fn the_orbi_cannot_invent_choices() {
     let plain = json!({"url": "https://shop.example/p/cup", "heading": "Tasse", "products": [
         {"@type": "Product", "name": "Tasse", "offers": {"price": "8.00", "priceCurrency": "EUR"}}]});

@@ -88,6 +88,23 @@ pub(super) fn take(c: &Connection, id: &str, strict: bool) -> rusqlite::Result<b
     Ok(changed)
 }
 
+/// The shops of the cart rows an order names (`cartId`), when they are more than one: one shop's checkout does not have
+/// the other's article. Rows that share a page's site or a shop name are one shop.
+pub(super) fn different_shops(rows: &[CartItem], items: &Value) -> Option<String> {
+    let named: Vec<&CartItem> = items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["cartId"].as_i64())
+        .filter_map(|id| rows.iter().find(|row| row.id == id))
+        .collect();
+    let first = named.first()?;
+    let other = named
+        .iter()
+        .find(|row| site(&row.url) != site(&first.url) && !same_name(&row.shop, &first.shop))?;
+    Some(format!("{} und {}", first.shop, other.shop))
+}
+
 fn remove(c: &Connection, row: &CartItem, pieces: i64) -> rusqlite::Result<()> {
     if pieces >= row.qty {
         c.execute("DELETE FROM cart_items WHERE id = ?", [row.id])?;

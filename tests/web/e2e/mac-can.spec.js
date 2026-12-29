@@ -124,6 +124,17 @@ test('the pay card opens the shop, asks for no card and says the cart does not c
   expect(sent).toHaveLength(1); // opening it again pays nothing again
 });
 
+test('a double click on the way to the shop opens it once', async ({ page, context }) => {
+  await onMac(page);
+  await showCards(page, [{ ...PAY_CARD }]);
+  await page.route('**/api/orders/o1/pay', route => route.fulfill({ json: { status: 'paying' } }));
+  await context.route('https://shop.example/**', route => route.fulfill({ contentType: 'text/html', body: '<title>shop</title>' }));
+  await chat(page);
+  await page.getByRole('link', { name: 'Im Browser bezahlen' }).dblclick();
+  await page.waitForTimeout(800);
+  expect(context.pages().filter(one => one.url().startsWith('https://shop.example'))).toHaveLength(1);
+});
+
 test('a checkout address wins over the shop, and only https is a link', async ({ page }) => {
   await onMac(page);
   await showCards(page, [{ ...PAY_CARD, url: 'https://shop.example/cart?x=1&y=2' }, { ...PAY_CARD, orderId: 'o2', url: 'javascript:alert(1)' }]);

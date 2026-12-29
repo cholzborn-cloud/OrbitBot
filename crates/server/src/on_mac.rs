@@ -2131,14 +2131,8 @@ mod tests {
         use crate::shop::pay_a;
         let (app, dir, _) = mac_app();
         address(&app);
+        // The pay card is there and nobody has touched it: this is when the user says "it costs 13,90 €".
         let (bot, id) = ordered(&app).await;
-        let approved = crate::shop::store::Move {
-            from: &["awaiting_approval"],
-            to: "approved",
-            actor: "test",
-            ..Default::default()
-        };
-        assert!(app.db.order_move(&id, &approved).unwrap());
         let change = serde_json::json!({"status": "price_changed", "totalCents": 1390});
         let new = pay_a::claim(&app, &bot, &id, &change).await.unwrap();
         assert_ne!(new["orderId"], id.as_str());
