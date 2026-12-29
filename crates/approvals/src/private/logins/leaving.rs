@@ -1227,7 +1227,7 @@ pub(in crate::private) fn holds_login(text: &str) -> bool {
 
 /// The files with login details the command names, short and in the order it names them.
 pub(in crate::private) fn files(command: &str) -> Vec<String> {
-    let command = escape::spelled_out(command);
+    let command = without_lazy_matches(&escape::spelled_out(command));
     let cuts = |ch: char| ch.is_whitespace() || "\"'`(),;=[]{}<>|&\\".contains(ch);
     let mut out: Vec<String> = Vec::new();
     let mut before = "";
