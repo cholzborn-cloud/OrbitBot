@@ -43,6 +43,7 @@ const PRODUCT: Spec = Spec::Obj(&[
     opt("shown", PICK),
     opt("chosen", PICK),
     opt("exact", Spec::Bool),
+    opt("wish", Spec::Text(80)),
 ]);
 
 const CHOICE: Spec = Spec::Obj(&[
@@ -85,12 +86,15 @@ const CART_ITEM: Spec = Spec::Obj(&[
     req("name", Spec::Text(120)),
     req("shop", Spec::Text(80)),
     opt("color", Spec::Color),
-    opt("size", Spec::Text(60)),
+    opt("size", Spec::Text(MAX_CART_VARIANT)),
     req("amount", Spec::Num(0.0, 1_000_000.0)),
     opt("qty", Spec::Int(1, 99)),
     opt("currency", Spec::Text(3)),
     opt("image", Spec::Image),
 ]);
+
+/// Characters of a variant in the cart: a choice, and what else was wished for (`product_variants.rs`).
+pub const MAX_CART_VARIANT: usize = 160;
 
 /// Positions a cart holds: what its card lists.
 pub const MAX_CART_ITEMS: usize = 30;

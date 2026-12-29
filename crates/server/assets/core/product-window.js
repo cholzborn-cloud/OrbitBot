@@ -72,7 +72,7 @@ const points = (p, key, icon, cls) => (p[key] || []).map(text => `<li class="${c
 function topHtml(p, chosen, { saving, badge }, view) {
   const kind = [p.brand && !p.name.toLowerCase().startsWith(p.brand.toLowerCase()) ? p.brand : '', p.kind].filter(Boolean).map(esc).join(' · ');
   return `<header class="pw-head">${badge || kind ? `<span class="pw-kind">${[badge, kind].filter(Boolean).join(' · ')}</span>` : ''}<h3 class="pw-name">${esc(p.name)}</h3>${p.note ? `<p class="pw-note">${esc(p.note)}</p>` : ''}</header>
-    <div class="pw-price" aria-live="polite">${view ? variantCost(view, saving) : costHtml(p, (p.offers || [])[chosen], saving)}</div>${view ? `<div class="pw-vary">${pickerHtml(p, view.pick)}</div>` : wishOf(p) ? `<p class="pw-note pw-wish">${esc(t(`Gewünscht: ${wishOf(p)}`, `Requested: ${wishOf(p)}`))}</p>` : ''}`;
+    <div class="pw-price" aria-live="polite">${view ? variantCost(view, saving) : costHtml(p, (p.offers || [])[chosen], saving)}</div>${view ? `<div class="pw-vary">${pickerHtml(p, view.pick)}</div>` : ''}${wishOf(p) ? `<p class="pw-note pw-wish">${esc(t(`Gewünscht: ${wishOf(p)}`, `Requested: ${wishOf(p)}`))}</p>` : ''}`;
 }
 /** Below the buttons: the seller, other offers, then all that is known. */
 function restHtml(p, chosen) {

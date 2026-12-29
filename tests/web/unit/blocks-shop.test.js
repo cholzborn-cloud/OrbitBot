@@ -160,6 +160,23 @@ describe('product card: cart and window', () => {
     expect(said.join()).toContain('Kauf Laufschuh (Blau, 43) bei Otto');
   });
 
+  it('what is wished beyond the choices of the page goes along with each of them, once', async () => {
+    const shoe = { name: 'Laufschuh', shop: 'Otto', price: '89,00 €', url: url(1), variant: 'Blau, 42', wish: '42', exact: true, shown: [0], chosen: [0], options: [{ name: 'color', values: ['Blau', 'Rot'] }], variants: [{ pick: [0], price: '89,00 €' }, { pick: [1], price: '79,00 €' }] };
+    const action = vi.fn(() => new Promise(() => {})), feed = mount(action, { ...card, items: [shoe] });
+    expect(feed.querySelector('.blk-prod').textContent).toContain('Wunsch: 42');
+    feed.querySelector('[data-add="0"]').click();
+    expect(action).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'cartAdd', label: 'Blau · Wunsch: 42', variant: [0] }));
+    expect(feed.querySelector('[data-add="0"]').textContent).toBe('Im Warenkorb');
+    feed.querySelector('[data-open="0"]').click();
+    const find = selector => document.querySelector(`.modal.open .pw ${selector}`);
+    expect(find('.pw-wish').textContent).toBe('Gewünscht: 42');
+    const said = [], sent = event => said.push(JSON.stringify(event.detail));
+    window.addEventListener('orbit:card-send', sent);
+    find('[data-act="buy"]').click();
+    window.removeEventListener('orbit:card-send', sent);
+    expect(said.join()).toContain('Kauf Laufschuh (Farbe: Blau, Wunsch: 42) bei Otto');
+  });
+
   it('the window shows another product in place and puts the chosen offer into the cart', async () => {
     const action = vi.fn(() => new Promise(() => {})), feed = mount(action);
     feed.querySelector('[data-open="0"]').click();

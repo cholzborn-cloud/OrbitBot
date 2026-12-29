@@ -6,7 +6,7 @@
 
 use super::store::CartItem;
 use super::{color_of, domain_of, money, origin_of};
-use crate::cards::shop::MAX_CART_ITEMS;
+use crate::cards::shop::{MAX_CART_ITEMS, MAX_CART_VARIANT};
 use crate::cards::{self, Producer};
 use crate::error::ApiError;
 use crate::runner::App;
@@ -37,7 +37,7 @@ fn card_of(items: &[CartItem]) -> Option<Value> {
                 "currency": item.currency,
             });
             if !item.variant.is_empty() {
-                row["size"] = json!(item.variant.chars().take(60).collect::<String>());
+                row["size"] = json!(item.variant.chars().take(MAX_CART_VARIANT).collect::<String>());
             }
             if let Some(image) = item.image.as_deref().filter(|i| i.starts_with("attachment:")) {
                 row["image"] = json!(image);
@@ -306,9 +306,8 @@ pub fn add_shown(app: &App, bot_id: &str, v: &Value) -> Result<Value, ApiError> 
 /// The variant the Orbi named on an entry without choices, as a row of the cart holds it. core/product-variants.js
 /// `wishOf` reads the same.
 fn wish_of(item: &Value) -> String {
-    let wish = item["variant"].as_str().unwrap_or_default().trim();
-    let cut: String = wish.chars().take(MAX_VARIANT).collect();
-    cut.trim_end().to_string()
+    let wish = item["variant"].as_str().unwrap_or_default();
+    wish.trim().to_string()
 }
 
 /// Puts `fresh` in the cart. The rows in `before` are the same product from another shop: each
@@ -362,9 +361,6 @@ pub fn show(app: &App, me: &str) -> Result<Value, ApiError> {
         json!({ "ok": true, "message": "Der Warenkorb steht als Karte im Chat.", "cart": view(app, me) }),
     )
 }
-
-/// Characters of a variant a row holds; its card shows as many.
-const MAX_VARIANT: usize = 60;
 
 /// The highest price of one piece; the UI says it in `cart_too_dear`.
 const MAX_UNIT_CENTS: i64 = 5_000_000;
@@ -438,7 +434,7 @@ fn check(app: &App, me: &str, v: &Value, others: &[CartItem]) -> Result<CartItem
             ),
         ));
     }
-    let variant = text("variant", MAX_VARIANT).unwrap_or_default();
+    let variant = text("variant", MAX_CART_VARIANT).unwrap_or_default();
     // A further position needs room on the card; more of one that is there does not.
     if others.len() >= MAX_CART_ITEMS
         && !others.iter().any(|i| i.url == url && i.variant == variant)
@@ -895,7 +891,7 @@ mod tests {
         let app = crate::runner::test_app();
         let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
         let shoe = |variant: &str| json!({"name": "Laufschuh", "shop": "Laden", "price": "89,00 €", "url": "https://laden.example/p/1", "variant": variant});
-        let long = format!("{} für breite Füße", "Mitternachtsblau ".repeat(3));
+        let long = format!("{}für breite Füße, 42", "Mitternachtsblau ".repeat(3));
         let products = json!({"kind": "block", "v": 1, "rev": 1, "type": "products", "items": [shoe("Blau, 42"), shoe(" Blau, 43 "), shoe(&long)]});
         let id = app.add_card(&bot.id, products).unwrap().id;
         let put = |item: i64, label: &str| {
@@ -916,9 +912,33 @@ mod tests {
         // What the app showed is what goes in, and an app from before says nothing about it.
         assert_eq!(put(0, "Rot, 42").unwrap_err().code, "cart_item_changed");
         add_shown(&app, &bot.id, &json!({"message": id, "item": 2})).unwrap();
+        assert_eq!(variants(&app)[2], long);
+    }
+
+    #[test]
+    fn what_is_wished_beyond_the_choices_of_the_page_goes_in_with_each_of_them() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let shoe = json!({"name": "Laufschuh", "shop": "Laden", "price": "89,00 €", "url": "https://laden.example/p/1",
+            "variant": "Blau, 42", "wish": "42", "options": [{"name": "color", "values": ["Blau", "Rot"]}],
+            "variants": [{"pick": [0], "price": "89,00 €"}, {"pick": [1], "price": "79,00 €"}], "shown": [0], "chosen": [0], "exact": true});
+        let products =
+            json!({"kind": "block", "v": 1, "rev": 1, "type": "products", "items": [shoe]});
+        let id = app.add_card(&bot.id, products).unwrap().id;
+        for (pick, label) in [(0, "Blau · Wunsch: 42"), (1, "Rot · Wunsch: 42")] {
+            add_shown(
+                &app,
+                &bot.id,
+                &json!({"message": id, "item": 0, "variant": [pick], "label": label}),
+            )
+            .unwrap();
+        }
+        let items = app.db.cart_items(&bot.id);
+        assert_eq!(items[0].variant, "Blau · Wunsch: 42");
+        assert_eq!(items[1].variant, "Rot · Wunsch: 42");
         assert_eq!(
-            variants(&app)[2],
-            long[..].chars().take(60).collect::<String>().trim_end()
+            card_of(&items).unwrap()["items"][0]["size"],
+            "Blau · Wunsch: 42"
         );
     }
 
