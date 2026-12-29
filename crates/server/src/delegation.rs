@@ -1317,7 +1317,7 @@ impl App {
     }
 
     /// `cancel_delegations`; the computer runs still to end are returned.
-    fn cancel_delegations_marked(
+    pub(super) fn cancel_delegations_marked(
         self: &Arc<Self>,
         why: &str,
         which: impl Fn(&Delegation) -> bool,
