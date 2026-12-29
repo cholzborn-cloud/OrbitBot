@@ -808,7 +808,8 @@ pub fn replayed_events(server: &Server, until: &str) -> Vec<Value> {
     .unwrap();
     let mut seen = String::new();
     let mut chunk = [0u8; 8192];
-    while !seen.contains(until) {
+    // Up to the end of that event: a read may end in the middle of its line.
+    while seen.find(until).is_none_or(|at| !seen[at..].contains('\n')) {
         let n = stream.read(&mut chunk).unwrap();
         assert!(n > 0, "the event stream ended before {until:?}: {seen}");
         seen.push_str(&String::from_utf8_lossy(&chunk[..n]));

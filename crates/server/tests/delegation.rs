@@ -1286,7 +1286,16 @@ fn the_line_is_pushed_again_on_every_state_change() {
     let d = wait_settled(&server, Duration::from_secs(10))[0]["id"]
         .as_i64()
         .unwrap();
-    let events = replayed_events(&server, "\"state\":\"replied\"");
+    // Both lines change, one event after the other.
+    let events = wait_for("both lines", Duration::from_secs(20), || {
+        let events = replayed_events(&server, "\"state\":\"replied\"");
+        let done = |role: &str| {
+            events.iter().any(|e| {
+                e["message"]["role"] == role && e["message"]["handoff"]["state"] == "replied"
+            })
+        };
+        (done("sent") && done("peer")).then_some(events)
+    });
     let states: Vec<String> = events
         .iter()
         .filter(|e| e["type"] == "message" && e["message"]["role"] == "sent")
