@@ -302,7 +302,7 @@ fn socket() -> Result<PathBuf, String> {
     let dir = crate::connection::app_dir()?;
     let socket = dir.join("cua.sock");
     let _ = std::fs::remove_file(&socket);
-    let log = std::fs::File::create(dir.join("cua-driver.log")).map_err(|e| e.to_string())?;
+    let log = crate::folder::fresh(&dir.join("cua-driver.log")).map_err(|e| e.to_string())?;
     let mut child = env(&mut Command::new(binary()?))?
         .arg("serve")
         .arg("--socket")

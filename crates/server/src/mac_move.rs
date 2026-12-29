@@ -245,7 +245,7 @@ pub fn create(app: &App, bot: &str, shown: &str, target: &str) -> Result<Job, Ap
         }
         Ok(job)
     };
-    let Ok((file, _, _)) = open_source(&base, &rel) else {
+    let Ok((file, dir, name)) = open_source(&base, &rel) else {
         // Already gone: it may have arrived, or the server still holds it.
         for job in known.iter().rev().filter(same) {
             if job.state == State::Done {
@@ -277,8 +277,10 @@ pub fn create(app: &App, bot: &str, shown: &str, target: &str) -> Result<Job, Ap
     fs::create_dir_all(folder(data)).map_err(failed)?;
     let id = format!("{}{}", short_id(), short_id());
     let link = link_of(data, &id);
-    fs::hard_link(base.join(&rel), &link).map_err(failed)?;
-    // A folder swapped for a link between the look and the hard link leads elsewhere.
+    at::open_root(&folder(data))
+        .and_then(|out| at::link_between(&dir, &name, &out, &id))
+        .map_err(failed)?;
+    // Another file may have taken the name between the look and the second name.
     let linked = fs::symlink_metadata(&link).map_err(failed)?;
     if !linked.is_file() || linked.ino() != stamp.ino || linked.dev() != stamp.dev {
         let _ = fs::remove_file(&link);
@@ -503,9 +505,10 @@ fn warn_user(app: &App, job: &mut Job) {
         && link.is_file()
         && let Ok((dir, name)) = at::parent(&job.base, &job.rel, true)
         && at::open(&dir, &name, at::O_RDONLY | at::O_NONBLOCK, 0).is_err()
+        && let Ok(out) = at::open_root(&folder(&app.cfg.data_dir))
     {
-        // `hard_link` fails on a name that is taken, also by a link.
-        let _ = fs::hard_link(&link, job.base.join(&job.rel));
+        // Fails on a name that is taken, also by a link.
+        let _ = at::link_between(&out, &job.id, &dir, &name);
     }
     let (name, why) = (name_of(job), job.note.clone());
     let again = if job.retry_at == i64::MAX {
@@ -827,7 +830,7 @@ fn remove_copy(data: &Path, job: &Job) -> io::Result<()> {
         at::rename_between(&dir, &name, &out, &aside)?;
         if fs::symlink_metadata(folder(data).join(&aside))?.ino() != ino {
             // Another file took the name in that instant: it goes back, without replacing.
-            fs::hard_link(folder(data).join(&aside), job.base.join(&job.rel))?;
+            at::link_between(&out, &aside, &dir, &name)?;
             at::unlink(&out, &aside)?;
             return Err(io::Error::other("changed"));
         }
@@ -839,10 +842,11 @@ fn remove_copy(data: &Path, job: &Job) -> io::Result<()> {
 // ---- What the user decides about a file that has not arrived ------------------------
 
 /// The moves that are not finished, for the settings. `orbi` is null once the Orbi is deleted.
-pub fn pending(app: &App) -> Vec<Value> {
+/// With `only`, those of that Orbi.
+pub fn pending(app: &App, only: Option<&str>) -> Vec<Value> {
     jobs(&app.cfg.data_dir)
         .into_iter()
-        .filter(|job| job.state != State::Done)
+        .filter(|job| job.state != State::Done && only.is_none_or(|bot| job.bot == bot))
         .map(|job| {
             json!({
                 "id": job.id, "orbi": app.db.bot(&job.bot).map(|bot| bot.name),
@@ -857,12 +861,22 @@ fn open_job(data: &Path, id: &str) -> Result<Job, ApiError> {
         .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
         .and_then(|id| job(data, id))
         .filter(|job| job.state != State::Done)
-        .ok_or_else(|| {
-            ApiError::new(
-                StatusCode::NOT_FOUND,
-                "Diese Übertragung gibt es nicht mehr.",
-            )
-        })
+        .ok_or_else(no_job)
+}
+
+fn no_job() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "Diese Übertragung gibt es nicht mehr.",
+    )
+}
+
+/// An Orbi decides only about its own moves: another's, also a deleted one's, is not there for it.
+pub fn need_own(app: &App, bot: &str, id: &str) -> Result<(), ApiError> {
+    if open_job(&app.cfg.data_dir, id)?.bot == bot {
+        return Ok(());
+    }
+    Err(no_job())
 }
 
 /// Tries now. For a deleted Orbi this is "save the file on the Mac".
@@ -954,7 +968,9 @@ fn hand_back(data: &Path, job: &Job, base: &Path, rel: &str) -> io::Result<Strin
     let there = |rel: &str| {
         open_source(base, rel).is_ok_and(|(file, ..)| file.metadata().is_ok_and(|m| m.ino() == ino))
     };
-    at::parent(base, rel, true)?;
+    // The opened folder takes the file: a folder swapped for a link meanwhile leads nowhere.
+    let (dir, _) = at::parent(base, rel, true)?;
+    let out = at::open_root(&folder(data))?;
     let wanted = Path::new(rel);
     let stem = wanted.file_stem().unwrap_or_default().to_string_lossy();
     let ext = wanted
@@ -969,17 +985,18 @@ fn hand_back(data: &Path, job: &Job, base: &Path, rel: &str) -> io::Result<Strin
                 .to_string_lossy()
                 .into_owned()
         };
+        let name = Path::new(&candidate)
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let linked = there(&candidate)
-            || match fs::hard_link(&link, base.join(&candidate)) {
+            || match at::link_between(&out, &job.id, &dir, &name) {
                 Ok(()) if there(&candidate) => true,
                 Ok(()) => return Err(io::Error::other("the folder changed")),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
                 Err(error) => return Err(error),
             };
         if linked {
-            return Ok(Path::new(&candidate)
-                .file_name()
-                .map_or_else(String::new, |name| name.to_string_lossy().into_owned()));
+            return Ok(name);
         }
     }
     Err(io::Error::other("no free name"))

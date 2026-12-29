@@ -427,6 +427,38 @@ async fn cancel_leaves_the_file_with_the_orbi_and_replaces_nothing() {
 }
 
 #[tokio::test]
+async fn an_orbi_sees_and_changes_only_its_own_moves() {
+    use crate::{Bridged, api_mac_move_cancel, api_mac_move_retry, api_mac_moves};
+    use axum::{Extension, extract::Path as Id, extract::State as With};
+    let rig = rig();
+    let db = &rig.app.db;
+    let own = db.create_bot("Ava", None, "none", None, None, true);
+    let other = db.create_bot("Bea", None, "none", None, None, false);
+    let file = rig.file("private.pdf", 100);
+    let make = |bot: &str| create(&rig.app, bot, file.to_str().unwrap(), "~/x/out.bin").unwrap();
+    let job = make(&own.id);
+    let by = |bot: &str| Some(Extension(Bridged(bot.to_string())));
+    let list = async |by| api_mac_moves(With(rig.app.clone()), by).await.0;
+    assert_eq!(list(by(&other.id)).await, json!([]));
+    assert_eq!(list(by(&own.id)).await[0]["id"], job.id.as_str());
+    assert_eq!(list(None).await[0]["id"], job.id.as_str(), "the user");
+    // Another Orbi learns nothing and changes nothing, also about a move of a deleted one.
+    let orphan = make("deleted");
+    for id in [&job.id, &orphan.id] {
+        let retried =
+            api_mac_move_retry(With(rig.app.clone()), Id(id.clone()), by(&other.id)).await;
+        assert_eq!(retried.unwrap_err().status, StatusCode::NOT_FOUND);
+        let cancelled =
+            api_mac_move_cancel(With(rig.app.clone()), Id(id.clone()), by(&other.id)).await;
+        assert_eq!(cancelled.unwrap_err().status, StatusCode::NOT_FOUND);
+    }
+    assert!(rig.link(&job).exists() && rig.link(&orphan).exists());
+    let cancelled =
+        api_mac_move_cancel(With(rig.app.clone()), Id(job.id.clone()), by(&own.id)).await;
+    assert_eq!(cancelled.unwrap().0["name"], "private.pdf");
+}
+
+#[tokio::test]
 async fn a_file_from_tmp_goes_back_into_the_work_folder() {
     let rig = rig();
     let file = rig.file("t.mp4", 100);
@@ -482,11 +514,11 @@ async fn only_a_file_of_a_deleted_orbi_can_be_discarded() {
     assert!(discard(&rig.app, "../x").is_err());
     assert!(rig.link(&job).exists());
     rig.app.db.delete_bot(&bot.id).unwrap();
-    assert_eq!(pending(&rig.app)[0]["orbi"], Value::Null);
+    assert_eq!(pending(&rig.app, None)[0]["orbi"], Value::Null);
     assert!(cancel(&rig.app, &job.id).is_err(), "no Orbi to keep it");
     assert!(rig.link(&job).exists(), "nothing goes on its own");
     discard(&rig.app, &job.id).unwrap();
-    assert!(!rig.link(&job).exists() && pending(&rig.app).is_empty());
+    assert!(!rig.link(&job).exists() && pending(&rig.app, None).is_empty());
 }
 
 const ON_MAC: &str = "/Users/test/OrbitBot/Jörg/Film.mp4";

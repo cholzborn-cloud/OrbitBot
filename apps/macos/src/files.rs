@@ -4,14 +4,16 @@
 //! out before. It never sends a path, an app of its own choosing or a command.
 //!
 //! Only the Rust standard library and tools every Mac has: `osascript` (the app list through
-//! `NSWorkspace`), `open`, `xattr` and `qlmanage` (a thumbnail).
+//! `NSWorkspace`), `open` and `qlmanage` (a thumbnail).
 
+use crate::folder::Folder;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::fs::{self, OpenOptions};
+use std::ffi::OsStr;
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -397,7 +399,10 @@ pub fn touch_file(file: &Path) {
 }
 
 fn touch_folder(folder: &Path) {
-    if let Ok(note) = OpenOptions::new().write(true).open(folder.join(STAMP)) {
+    if let Ok(note) = Folder::open(folder).and_then(|folder| {
+        folder.read(STAMP.as_ref())?;
+        folder.write(STAMP.as_ref())
+    }) {
         let _ = note.set_modified(std::time::SystemTime::now());
     }
 }
@@ -410,54 +415,55 @@ pub fn store(base: &Path, id: &str, name: &str, bytes: &[u8]) -> Result<PathBuf,
         return Err("Ungültige Datei-ID".into());
     }
     let name = clean_name(name);
-    let folder = base.join(id);
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(&folder)
+        .create(base)
         .map_err(|error| format!("Der Ordner für die Datei fehlt: {error}"))?;
-    let meta = fs::symlink_metadata(&folder).map_err(|error| error.to_string())?;
-    if !meta.is_dir() || meta.file_type().is_symlink() {
-        return Err("Der Ordner für die Datei ist kein normaler Ordner".into());
-    }
-    let file = folder.join(&name);
-    match fs::symlink_metadata(&file) {
-        Ok(meta) if meta.is_file() => return Ok(file),
-        Ok(_) => fs::remove_file(&file).map_err(|error| error.to_string())?, // a link or the like: never followed, replaced
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
+    let folder = Folder::open(base)
+        .and_then(|base| base.inner_or_make(id.as_ref()))
+        .map_err(|_| "Der Ordner für die Datei ist kein normaler Ordner")?;
+    let file = base.join(id).join(&name);
+    let own = OsStr::new(&name);
+    if folder.has(own) {
+        if folder.read(own).is_ok() {
+            return Ok(file);
+        }
+        folder.remove(own).map_err(|error| error.to_string())?; // a link or the like: never followed, replaced
     }
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let part = folder.join(format!(
+    let part = std::ffi::OsString::from(format!(
         ".part-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
+    let note = |folder: &Folder| {
+        let stamp = folder.read(own).ok().and_then(|file| stamp_of(&file));
+        let _ = folder.remove(STAMP.as_ref());
+        folder
+            .create_new(STAMP.as_ref(), 0o600)?
+            .write_all(format!("{}\n{name}", stamp.unwrap_or_default()).as_bytes())
+    };
     let written = (|| -> Result<(), String> {
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&part)
+        let mut out = folder
+            .create_new(&part, 0o600)
             .map_err(|error| format!("Die Datei konnte nicht gespeichert werden: {error}"))?;
         out.write_all(bytes)
             .map_err(|error| format!("Die Datei konnte nicht gespeichert werden: {error}"))?;
-        quarantine(&part)?;
-        match fs::hard_link(&part, &file) {
+        quarantine(&out)?;
+        match folder.link(&part, own) {
             Ok(()) => {
                 // What the file looked like when saved and its name: only a copy that still looks so is ever swept away.
-                let note = format!("{}\n{name}", stamp_of(&file).unwrap_or_default());
-                fs::write(folder.join(STAMP), note).map_err(|error| {
-                    let _ = fs::remove_file(&file); // no note, no sweep: better no copy than one nobody cleans up
+                note(&folder).map_err(|error| {
+                    let _ = folder.remove(own); // no note, no sweep: better no copy than one nobody cleans up
                     format!("Die Datei konnte nicht gespeichert werden: {error}")
                 })
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 // Another call (or an older run) put a file there first. When the folder has no note yet, write one for the
                 // bytes just fetched: a copy that still looks like them is swept later, an edited one stays. Never an error.
-                if saved_name(&folder).is_none() {
-                    let note = format!("{}\n{name}", stamp_of(&file).unwrap_or_default());
-                    let _ = fs::write(folder.join(STAMP), note);
+                if saved_name(&base.join(id)).is_none() {
+                    let _ = note(&folder);
                 }
                 Ok(())
             }
@@ -466,7 +472,7 @@ pub fn store(base: &Path, id: &str, name: &str, bytes: &[u8]) -> Result<PathBuf,
             )),
         }
     })();
-    let _ = fs::remove_file(&part);
+    let _ = folder.remove(&part);
     written.map(|()| file)
 }
 
@@ -487,29 +493,30 @@ pub fn save_new(folder: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, Stri
         Some((stem, extension)) => (stem, format!(".{extension}")),
         None => (name.as_str(), String::new()),
     };
+    let at = Folder::open(folder).map_err(|error| error.to_string())?;
     for number in 0..1000 {
-        let file = folder.join(match number {
+        let name = match number {
             0 => name.clone(),
             _ => format!("{stem} ({number}){extension}"),
-        });
-        let mut out = match OpenOptions::new().write(true).create_new(true).open(&file) {
+        };
+        let mut out = match at.create_new(name.as_ref(), 0o666) {
             Ok(out) => out,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error.to_string()),
         };
-        let written = quarantine(&file)
-            .and_then(|()| out.write_all(bytes).map_err(|error| error.to_string()));
+        let written =
+            quarantine(&out).and_then(|()| out.write_all(bytes).map_err(|error| error.to_string()));
         if written.is_err() {
-            let _ = fs::remove_file(&file);
+            let _ = at.remove(name.as_ref());
         }
-        return written.map(|()| file);
+        return written.map(|()| folder.join(name));
     }
     Err("Kein freier Name für die Datei".into())
 }
 
 /// Size and modification second of a file, as the sidecar `.saved` keeps them.
-fn stamp_of(file: &Path) -> Option<String> {
-    let meta = fs::metadata(file).ok()?;
+fn stamp_of(file: &File) -> Option<String> {
+    let meta = file.metadata().ok()?;
     let seconds = meta
         .modified()
         .ok()?
@@ -522,17 +529,12 @@ fn stamp_of(file: &Path) -> Option<String> {
 const STAMP: &str = ".saved";
 
 /// The quarantine mark, so macOS itself warns before it runs anything downloaded. Without it the file is not kept.
-fn quarantine(file: &Path) -> Result<(), String> {
+fn quarantine(file: &File) -> Result<(), String> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |time| time.as_secs());
-    let mut command = Command::new("/usr/bin/xattr");
-    command
-        .args(["-w", "com.apple.quarantine"])
-        .arg(format!("0081;{stamp:x};OrbitBot;"))
-        .arg(file); // an absolute path, so it can never read as an option
-    run(&mut command, TOOL_TIMEOUT)
-        .map(|_| ())
+    let mark = format!("0081;{stamp:x};OrbitBot;");
+    crate::folder::set_attribute(file, c"com.apple.quarantine", &mark)
         .map_err(|_| "Die Datei konnte nicht als heruntergeladen markiert werden".into())
 }
 
@@ -558,7 +560,8 @@ fn is_server_key(name: &str) -> bool {
 }
 
 fn sweep_in(base: &Path, prefix: &str, keep: Duration, known: &Known) {
-    let Ok(entries) = fs::read_dir(base) else {
+    // Deleted is only from this folder, wherever its path leads meanwhile.
+    let (Ok(entries), Ok(at)) = (fs::read_dir(base), Folder::open(base)) else {
         return;
     };
     let now = std::time::SystemTime::now();
@@ -574,7 +577,7 @@ fn sweep_in(base: &Path, prefix: &str, keep: Duration, known: &Known) {
                         .is_ok_and(|age| age > TOOL_TIMEOUT * 6)
                 });
             if stale {
-                let _ = fs::remove_dir_all(&path);
+                let _ = at.remove_tree(name.as_ref(), base);
             }
             continue;
         }
@@ -600,12 +603,14 @@ fn sweep_in(base: &Path, prefix: &str, keep: Duration, known: &Known) {
         let Some(file) = existing(base, &name) else {
             continue;
         };
-        let untouched = read_saved(&path).is_some_and(|(saved, _)| Some(saved) == stamp_of(&file));
+        let untouched = read_saved(&path).is_some_and(|(saved, _)| {
+            File::open(&file).is_ok_and(|file| Some(saved) == stamp_of(&file))
+        });
         let old = fs::metadata(path.join(STAMP))
             .and_then(|meta| meta.modified())
             .is_ok_and(|used| now.duration_since(used).is_ok_and(|age| age > keep));
         if untouched && old {
-            let _ = fs::remove_dir_all(&path);
+            let _ = at.remove_tree(name.as_ref(), base);
         }
     }
 }

@@ -7647,16 +7647,40 @@ fn mac_wake(app: &App, me: &str) -> &'static str {
 }
 
 /// `GET /api/mac`: whether the Mac app is connected, its name and since when.
-async fn api_mac_moves(State(app): State<AppState>) -> Json<Value> {
-    Json(json!(mac_move::pending(&app)))
+/// Through `botctl app` an Orbi sees and changes only its own moves; in a relayed turn it sees none,
+/// like the cards of its chat (`list_approvals`).
+async fn api_mac_moves(
+    State(app): State<AppState>,
+    bridged: Option<Extension<Bridged>>,
+) -> Json<Value> {
+    let moves = match bridged {
+        Some(Extension(Bridged(me))) if app.relayed_turn(&me).is_some() => vec![],
+        Some(Extension(Bridged(me))) => mac_move::pending(&app, Some(&me)),
+        None => mac_move::pending(&app, None),
+    };
+    Json(json!(moves))
 }
 
-async fn api_mac_move_retry(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+async fn api_mac_move_retry(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    bridged: Option<Extension<Bridged>>,
+) -> Res {
+    if let Some(Extension(Bridged(me))) = bridged {
+        mac_move::need_own(&app, &me, &id)?;
+    }
     mac_move::retry(&app, &id)?;
     Ok(Json(json!({})))
 }
 
-async fn api_mac_move_cancel(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+async fn api_mac_move_cancel(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    bridged: Option<Extension<Bridged>>,
+) -> Res {
+    if let Some(Extension(Bridged(me))) = bridged {
+        mac_move::need_own(&app, &me, &id)?;
+    }
     let name = mac_move::cancel(&app, &id)?;
     Ok(Json(json!({ "name": name })))
 }
@@ -9489,12 +9513,17 @@ async fn check_tool(
         false,
     );
     // A file written with a tool may be a script a later command starts.
-    if let Some(path) = v["tool_input"]["file_path"].as_str()
-        && let Some(text) = v["tool_input"]["content"]
-            .as_str()
-            .or_else(|| v["tool_input"]["new_string"].as_str())
-    {
-        app.note_written(&me, path, text);
+    if let Some(path) = v["tool_input"]["file_path"].as_str() {
+        if let Some(text) = v["tool_input"]["content"].as_str() {
+            app.note_written(&me, path, text, false);
+        }
+        // `Edit`, and `MultiEdit` with several.
+        let several = v["tool_input"]["edits"].as_array().into_iter().flatten();
+        for edit in several.chain([&v["tool_input"]]) {
+            if let Some(text) = edit["new_string"].as_str() {
+                app.note_written(&me, path, text, true);
+            }
+        }
     }
     // A page the web tool loads is the same as a `curl` without data: one rule for both.
     let loads = batch_shell_command(tool_name, &v["tool_input"])

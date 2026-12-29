@@ -2,10 +2,10 @@ use crate::host::{self, Host};
 use crate::keychain::{Keychain, Keys};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
@@ -1296,13 +1296,7 @@ fn config_path() -> Result<PathBuf, String> {
 /// Writes a mode-0600 JSON file atomically.
 pub fn save_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let temporary = path.with_extension("tmp");
-    let mut file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(&temporary)
-        .map_err(|error| error.to_string())?;
+    let mut file = crate::folder::fresh(&temporary).map_err(|error| error.to_string())?;
     serde_json::to_writer(&mut file, value).map_err(|error| error.to_string())?;
     file.sync_all().map_err(|error| error.to_string())?;
     fs::rename(temporary, path).map_err(|error| error.to_string())
