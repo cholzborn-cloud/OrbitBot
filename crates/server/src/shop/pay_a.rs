@@ -1007,8 +1007,7 @@ pub fn expire_paying(app: &Arc<App>, before: i64) {
         if settle_unknown(app, &order, "pay timeout") {
             // Straight on a Mac "Erledigt" is all there is to know: the user paid in their own browser. The Orbi
             // only did not report it.
-            if app.on_mac() && order.confirmed_by_user {
-                let _ = confirm_paid(app, &order.id);
+            if app.on_mac() && order.confirmed_by_user && confirm_paid(app, &order.id).is_ok() {
                 continue;
             }
             cleaned_then(app, order, |app, order| {
@@ -1834,7 +1833,7 @@ pub(crate) mod tests {
     async fn on_a_mac_a_paid_order_the_orbi_never_reported_blocks_nothing() {
         let (app, _, _) = crate::on_mac::test_jail::mac_app();
         let (done, open) = (order_in(&app, true), order_in(&app, true));
-        assert_eq!(app.db.order_confirm(&done.id).unwrap(), true);
+        assert!(app.db.order_confirm(&done.id).unwrap());
         // The next order says what is missing instead of "is paying right now".
         let next = json!({"checkoutUrl": "https://laden.example/kasse", "shop": "Laden", "items": [{"name": "Tee", "qty": 1, "priceCents": 300}],
             "totalCents": 300, "currency": "EUR", "idemKey": "tee"});
