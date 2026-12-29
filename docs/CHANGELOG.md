@@ -48,6 +48,8 @@
   seconds
 - In a narrow window the reason why a Composio key was refused is in view
 - Setup: a pasted Composio key shows that it is being checked
+- Signing in to Claude Code: half a code or a web address in the code field is named at once, and the next try goes to the
+  same sign-in
 - After private data was read, loading pages and writing files no longer show a card in *Auto*. A command that sends data
   or a file is still checked
 - Switches in the settings flip at once, also while saving takes time

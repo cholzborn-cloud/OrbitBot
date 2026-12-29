@@ -561,6 +561,38 @@ test('sign-in: an Enter too early and a click beside the window do not end it; t
   await expect.poll(() => ended.length).toBe(1);
 });
 
+test('sign-in: half a code or an address is named at once, and the next code goes to the same sign-in', async ({ page }) => {
+  await openProviders(page);
+  const asks = 'https://example.com/login\n Paste code here\n >';
+  let state = { id: 'fake4', status: 'running', url: 'https://example.com/login', needsCode: true, tail: asks };
+  // The words of Claude Code 2.1.352.
+  const answers = {
+    half: " >\n ✘ That doesn't look like the full code.\n   Copy all of it, including the # in the middle.",
+    'https://example.com/callback': " >\n ✘ That's a web address, not the code.\n   If it's a sign-in link, open it in your browser.",
+    'whole#code': ' This will guide you\n ✽ Finishing sign-in…',
+  };
+  await page.route('**/api/harnesses/claude/login', route => route.fulfill({ json: { id: 'fake4' } }));
+  await page.route('**/api/logins/fake4/input', route => { state = { ...state, tail: answers[route.request().postDataJSON().text] }; return route.fulfill({ json: {} }); });
+  await page.route('**/api/logins/fake4', route => route.fulfill({ json: route.request().method() === 'DELETE' ? {} : state }));
+  await startClaude(page);
+  const dialog = page.getByRole('dialog', { name: 'Claude Code anmelden' });
+  await dialog.getByRole('button', { name: 'Im Browser öffnen' }).click();
+  const field = dialog.getByLabel('Code aus dem Browser');
+  for (const [text, reason] of [['half', 'Das ist nicht der ganze Code.'], ['half', 'Das ist nicht der ganze Code.'], ['https://example.com/callback', 'Das ist eine Internetadresse']]) {
+    await field.fill(text);
+    await field.press('Enter');
+    await expect(dialog.locator('.lg-text')).toHaveText('Code wird geprüft …');
+    await expect(dialog.getByRole('alert')).toContainText(reason);
+    await expect(field).toBeFocused();
+  }
+  await field.fill('whole#code');
+  await field.press('Enter');
+  await page.waitForTimeout(3500); // two more reads
+  await expect(dialog.locator('.lg-text')).toHaveText('Code wird geprüft …');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Abbrechen' }).click();
+});
+
 // Screenshots for a review go where PROVIDERS_SHOTS says, else next to the test's own output.
 const shot = (name, theme) => process.env.PROVIDERS_SHOTS ? join(process.env.PROVIDERS_SHOTS, `providers-${name}-${theme}.png`) : test.info().outputPath(`${name}-${theme}.png`);
 

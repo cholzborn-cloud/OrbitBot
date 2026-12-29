@@ -112,6 +112,15 @@ const PREPARE_LIMIT = 20000;
  *  (measured with 2.1.352): the field must not come back before that, the code may still be fine. */
 const CODE_LIMIT = 40000;
 
+/** What Claude Code says at once about a text that is no whole code (2.1.352); it then waits for the right one. '' for
+ *  anything else, also while it checks a code. */
+function codeProblem(tail = '') {
+  if (tail.includes('Finishing')) return '';
+  if (tail.includes('look like the full code')) return t('Das ist nicht der ganze Code. Kopiere ihn noch einmal komplett, mit dem # in der Mitte.', 'That is not the whole code. Copy all of it again, with the # in the middle.');
+  if (tail.includes('web address, not the code')) return t('Das ist eine Internetadresse, nicht der Code. Kopiere den Code, den die letzte Seite im Browser zeigt.', 'That is a web address, not the code. Copy the code that the last page in the browser shows.');
+  return '';
+}
+
 /** Opens the sign-in dialog. Resolves true once the program is signed in. With `onKey` a failed
  *  sign-in also offers the program's own API key. */
 export function openLogin(harness, { onKey } = {}) {
@@ -141,7 +150,7 @@ export function openLogin(harness, { onKey } = {}) {
       },
     });
     const $ = selector => layer.querySelector(selector);
-    let openedAt = 0, codeTimer = 0, copyTimer = 0;
+    let openedAt = 0, codeTimer = 0, copyTimer = 0, typedAt = 0; // typedAt: when the program had the whole code
     const openUrl = url => {
       if (Date.now() - openedAt < 1500) return; // a double click opens one window
       openedAt = Date.now();
@@ -184,6 +193,9 @@ export function openLogin(harness, { onKey } = {}) {
       errorLine.hidden = true;
     };
     const render = state => {
+      // A moment later: right after Enter the program still shows what it said about the code before.
+      const problem = sent && typedAt && state.status === 'running' && Date.now() - typedAt > 600 && codeProblem(state.tail);
+      if (problem) { clearTimeout(codeTimer); askAgain(problem); }
       const link = $('[data-link]');
       link.disabled = !state.url;
       link.textContent = opened ? t('Erneut öffnen', 'Open again') : t('Im Browser öffnen', 'Open in browser');
@@ -293,7 +305,7 @@ export function openLogin(harness, { onKey } = {}) {
       const code = input.value.trim();
       // At once: the server takes a moment to type the code, and the window must not look stuck.
       setStage('checking');
-      sent = true; rejected = false; // the program still asks for the code until it checked it: keep the field hidden
+      typedAt = 0; sent = true; rejected = false; // the program still asks for the code until it checked it: keep the field hidden
       $('.lg-input').hidden = $('.lg-wait').hidden = true;
       $('.lg-waiting .loading-ring').hidden = false;
       $('.lg-text').textContent = t('Code wird geprüft …', 'Checking the code …');
@@ -301,6 +313,7 @@ export function openLogin(harness, { onKey } = {}) {
         await api(`logins/${session}/input`, 'POST', { text: code }, true);
         if (done || terminal) return;
         input.value = '';
+        typedAt = Date.now();
         // A wrong code can leave the program waiting silently: offer the field again after a while.
         clearTimeout(codeTimer);
         codeTimer = setTimeout(() => {
