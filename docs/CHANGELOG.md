@@ -53,6 +53,9 @@
 
 ### Fixed
 
+- **Stop** no longer takes a due reminder with it: the reminder comes right after
+- The cart shows one shop once, also when its products name it differently ("21run" and "21run.com")
+- Routines: a paused one keeps its place in the open list, and times read like "every 2 hours from 14:00 to 22:00"
 - Long chats and several Orbis at work no longer make the app stutter, above all on the Mac: sending into a long chat and
   loading older messages no longer stop everything for seconds, and moving Orbis need clearly less of the processor, also
   at rest. All movements stay as they are
