@@ -25,7 +25,7 @@ test('no form throws its picture away while it works, however its head turns', (
   expect(built).toEqual(Object.fromEntries(engine.SHAPES.map(shape => [shape, 0])));
 });
 
-test('a gaze that is only tried out does not draw the body', () => {
+test('a gaze that is only tried out does not draw the body, and nothing is drawn while nothing is to be seen', () => {
   const eyes = vi.fn(engine.eyesGeometry), whole = vi.fn(engine.renderGeometry);
   Object.defineProperties(window.OrbiCore, { eyesGeometry: { value: eyes }, renderGeometry: { value: whole } });
   document.body.innerHTML = orb('nova', 36, 'data-state="working"');
@@ -34,5 +34,6 @@ test('a gaze that is only tried out does not draw the body', () => {
   whole.mockClear();
   for (let i = 1; i <= 400; i++) frame(200 + i / 20);
   expect(eyes.mock.calls.length).toBeGreaterThan(400);
-  expect(whole).toHaveBeenCalledTimes(400);
+  expect(whole.mock.calls.length).toBeGreaterThan(150);
+  expect(whole.mock.calls.length).toBeLessThan(350);
 });
