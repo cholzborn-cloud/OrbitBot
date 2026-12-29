@@ -259,6 +259,35 @@ fn most(key: &str) -> usize {
 /// The most entries a card takes in `features` (`cards/travel.rs`).
 const MOST_LISTED: usize = 16;
 
+/// The last time of day in a text: "Heute bis 22 Uhr" is (22, 0), "bis 22:30" is (22, 30). `None` without one.
+fn last_time(text: &str) -> Option<(u32, u32)> {
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | ',' | ';' | '(' | ')'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let time = |at: usize| {
+        let word = words[at].trim_end_matches('.');
+        let (hour, minute) = match word.split_once([':', '.']) {
+            Some((hour, minute)) if minute.len() == 2 => (hour, minute.parse().ok()?),
+            None if words.get(at + 1).is_some_and(|w| w.starts_with("Uhr")) => (word, 0),
+            _ => return None,
+        };
+        let hour: u32 = hour.parse().ok()?;
+        (hour <= 24 && minute < 60).then_some((hour, minute))
+    };
+    (0..words.len()).rev().find_map(time)
+}
+
+/// Whether the Orbi read another closing time than OpenStreetMap has: its `hours` end at a time these never name.
+/// It looked at the place just now, the map is often older.
+fn other_hours(said: Option<&Value>, opening: &str) -> bool {
+    let Some((hour, minute)) = said.and_then(Value::as_str).and_then(last_time) else {
+        return false;
+    };
+    let named = |hour: u32| opening.contains(&format!("{hour:02}:{minute:02}"));
+    !(named(hour) || (matches!(hour, 0 | 24) && (named(0) || named(24))))
+}
+
 /// Writes the `fields` of `from` that `to` does not have.
 fn fill(to: &mut Value, from: &Value, fields: &[&str]) {
     let (Some(to), Some(from)) = (to.as_object_mut(), from.as_object()) else {
@@ -283,6 +312,8 @@ fn fill(to: &mut Value, from: &Value, fields: &[&str]) {
         };
         if (missing || matches!(*key, "lat" | "lon"))
             && let Some(value) = from.get(*key).filter(|v| !v.is_null()).filter(fits)
+            && !(*key == "opening_hours"
+                && other_hours(to.get("hours"), value.as_str().unwrap_or("")))
         {
             let mut value = value.clone();
             if let Value::Array(list) = &mut value {
@@ -1240,6 +1271,31 @@ mod tests {
         let card = json!({"type": "hotels", "title": "Rom", "nights": "1 Nacht", "total": 1, "items": [item]});
         let checked = crate::cards::validate(crate::cards::Producer::Orbi, &card);
         assert!(checked.is_ok(), "{checked:?}");
+    }
+
+    #[test]
+    fn a_closing_time_the_orbi_read_beats_the_map() {
+        let filled = |hours: Value, opening: &str| {
+            let mut item = json!({"name": "Pizza Pilgrims", "open": true, "hours": hours});
+            fill(&mut item, &json!({"opening_hours": opening}), FIELDS);
+            item["opening_hours"].is_string()
+        };
+        // Real test, 2026-12-29: Google says 22:00, OpenStreetMap 23:00.
+        let map = "Su-Th 11:30-23:00; Fr-Sa 11:30-00:00";
+        for hours in ["Heute bis 22 Uhr", "11:30–22:00", "bis 22.30 Uhr"] {
+            assert!(!filled(json!(hours), map), "{hours}");
+        }
+        for (hours, map) in [
+            ("Heute bis 23 Uhr", map),
+            ("Heute bis 0 Uhr", "Mo-Su 11:30-24:00"),
+            ("bis 24 Uhr", map),
+            ("Heute bis 22:30 Uhr", "Tu-Su 11:30-22:30"),
+            ("seit 1987 geöffnet", map),
+            ("noch 2 Stunden offen", map),
+        ] {
+            assert!(filled(json!(hours), map), "{hours}");
+        }
+        assert!(filled(Value::Null, map));
     }
 
     #[test]
