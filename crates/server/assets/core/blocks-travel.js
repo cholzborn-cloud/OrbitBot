@@ -33,6 +33,8 @@ const said = (label, value) => (value ? (value.toLowerCase().includes(label.toLo
 /** A word that is good news gets a tick, anything else a plain dot. */
 const good = text => /inkl|gratis|kostenlos|kostenfrei|frei |included|free/i.test(text) && !/nicht|kein|not |no /i.test(text);
 const breakfastOf = h => said(t('Frühstück', 'Breakfast'), h.breakfast);
+/** A bed among strangers is not what one takes the price of a hotel for: the list says so, not only the hotel's own page. */
+const sharedRoom = h => (/schlafsaal|mehrbettzimmer|gemeinschaftszimmer|\bdorm|shared (?:room|dorm)/i.test(h.room || '') ? h.room : '');
 const cancelOf = h => said(t('Stornierung', 'Cancellation'), h.cancel);
 /** What the stay costs, as a price alone ("738 € gesamt", "738 € für 7 Nächte"), or '' when it is not sure. */
 const totalOf = h => { const text = String(h.total ?? '').trim().replace(/\s*(?:(?:ins)?gesamt|total|(?:für|for) \d+ (?:Nächte|Nacht|nights?))$/i, ''); return fare(text) ? text : ''; };
@@ -45,7 +47,7 @@ function hotels(card, view) {
   const more = card.total > card.items.length ? `<button type="button" class="blk-more" data-say="${esc(t(`Such weitere Hotels für ${card.title}`, `Find more hotels for ${card.title}`))}">${svg('search', 12)} ${t('Weitere suchen', 'Find more')}</button>` : '';
   return `<div class="blk-card blk-places blk-hotels"><div class="blk-head"><div><b class="blk-head__title">${esc(card.title)}</b><span class="blk-head__sub">${[card.nights, card.guests].filter(Boolean).map(esc).join(' · ')}</span></div>${more}</div>
     ${mapBox({ pins, photos: true, whole: pins.length === card.items.length, label: hotelsTitle(), size: pins.length > 4 ? 'tall' : '' })}<ul class="blk-list">${shownOf(card.items, view).map((h, i) => {
-    const line = [classStars(h.stars), esc(h.area || h.address || ''), esc(breakfastOf(h))].filter(Boolean).join(' · ');
+    const line = [classStars(h.stars), esc(h.area || h.address || ''), esc(sharedRoom(h)), esc(breakfastOf(h))].filter(Boolean).join(' · ');
     return `<li><button type="button" class="blk-place blk-place--price${pictures ? '' : ' blk-place--text'}" data-open="${i}">${pictures ? `<span class="blk-place__img">${hotelBrand(h)}${img(picturesOf(h)[0], 'blk-place__pic', '', 'key')}</span>` : ''}
       <span class="blk-place__text"><b>${pictures ? '' : hotelBrand(h)}${esc(h.name)}</b>${lineHtml(h, line)}</span>
       <span class="blk-place__cost">${h.price ? `<span class="blk-money${fare(nightOf(h).price) || nightOf(h).price.length < 13 ? ' is-price' : ''}">${nightHtml(h)}</span>` : ''}${totalOf(h) ? `<span class="blk-sub is-price">${esc(totalOf(h))} ${t('gesamt', 'total')}</span>` : ''}</span></button></li>`;

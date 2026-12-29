@@ -380,6 +380,12 @@ describe('hotels and places on the map', () => {
     expect([...feed.querySelectorAll('.blk-place b')].map(b => b.textContent.trim())).toEqual(expect.arrayContaining(['Casa Alfama', 'Hotel Baixa']));
   });
 
+  it('says in the list when the price is for a bed in a shared room, and only then', () => {
+    const line = room => { document.body.innerHTML = ''; return mount(block('hotels', { ...plain, items: [{ ...plain.items[0], area: 'Lindenthal', room }] })).querySelector('.blk-place .blk-sub').textContent; };
+    expect(line('2 Betten im gemischten Schlafsaal')).toContain('Lindenthal · 2 Betten im gemischten Schlafsaal');
+    expect(line('Doppelzimmer mit Balkon')).not.toContain('Doppelzimmer');
+  });
+
   it('a price "pro Nacht" and a total "gesamt" are the same as the bare sums', () => {
     const one = extra => mount(block('hotels', { ...plain, items: [{ ...plain.items[0], ...extra }] })).querySelector('.blk-place__cost');
     for (const [price, total] of [['105 €', '738 €'], ['105 € pro Nacht', '738 € gesamt'], ['105 €/Nacht', '738 € für 7 Nächte'], ['105 € je Nacht', '738 € insgesamt']]) {
