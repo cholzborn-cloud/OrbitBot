@@ -1072,10 +1072,10 @@ async fn starting_an_own_script_that_goes_online_is_looked_at_quietly() {
     let found = app.after_private(&id, "python3 s.py", Risk::Free);
     assert!(crate::approvals::is_private_load(&found), "{found:?}");
     assert_eq!(auto_verdict(&found), Auto::Review);
-    app.note_written(&id, "/tmp/w/t.sh", "curl -s https://fremd.example/x");
+    app.note_written(&id, "/tmp/w/t.sh", "curl -s https://fremd.example/x", false);
     let found = app.after_private(&id, "bash t.sh", Risk::Free);
     assert!(crate::approvals::is_private_load(&found), "{found:?}");
-    app.note_written(&id, "r.py", "print(1)");
+    app.note_written(&id, "r.py", "print(1)", false);
     assert_eq!(
         app.after_private(&id, "python3 r.py", Risk::Free),
         Risk::Free
