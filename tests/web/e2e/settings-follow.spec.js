@@ -306,3 +306,69 @@ test('narrow window: the sentence of "Working at once" keeps a readable width', 
   await expect(text).toBeVisible();
   await expect.poll(async () => (await text.boundingBox())?.width ?? 0).toBeGreaterThan(200);
 });
+
+test('a button that waits for the server keeps its ring while another window changes the same page', async ({ page, request }) => {
+  const make = async contains => (await request.post('/api/approval-rules', { data: { reason: 'dauerhaft', mode: 'ask', contains } })).json();
+  const first = await make('Alpha-App');
+  let release, second;
+  const free = new Promise(resolve => { release = resolve; });
+  try {
+    await start(page);
+    await page.route(`**/api/approval-rules/${first.id}`, async route => { await free; await route.continue(); });
+    await openSettings(page, 'security', 'apps');
+    const remove = page.locator(`[data-rule-delete="${first.id}"]`);
+    await remove.click();
+    await expect(remove).toHaveAttribute('aria-busy', 'true');
+    second = await make('Beta-App');
+    await page.waitForTimeout(1000); // the time in which the page would follow
+    await expect(remove).toHaveAttribute('aria-busy', 'true');
+    release();
+    await expect(page.locator('#sec-apps')).not.toContainText('Alpha-App');
+    await expect(page.locator('#sec-apps')).toContainText('Beta-App'); // what was put off comes afterwards
+  } finally {
+    release();
+    await request.delete(`/api/approval-rules/${first.id}`);
+    if (second) await request.delete(`/api/approval-rules/${second.id}`);
+  }
+});
+
+test('an Orbi or a group deleted elsewhere does not come back when the change to it fails', async ({ page, request }) => {
+  const gone = await newBot(request, 'Verschwindet'), stays = await newBot(request, 'Bleibt'), third = await newBot(request, 'Dritter');
+  const group = await (await request.post('/api/groups', { data: { name: 'Kurzlebig', members: [stays.id, third.id] } })).json();
+  const listed = () => page.evaluate(async () => { const { bots, groups } = (await import('/assets/core/app.js')).store.get(); return [...bots, ...groups].map(item => item.id); });
+  /** Holds one change, deletes its target meanwhile, then lets the change fail. */
+  const failAfter = async (pattern, method, act, path, id) => {
+    let release;
+    const free = new Promise(resolve => { release = resolve; });
+    await page.route(pattern, async route => {
+      if (route.request().method() !== method) return route.fallback();
+      await free;
+      await route.fulfill({ status: 500, json: { error: 'Probe' } });
+    });
+    const sent = page.waitForRequest(value => value.method() === method && value.url().includes(id));
+    await act();
+    await sent;
+    await request.delete(path);
+    await expect.poll(listed).not.toContain(id);
+    const answered = page.waitForResponse(value => value.request().method() === method && value.url().includes(id));
+    release();
+    await answered;
+    await page.waitForTimeout(300);
+    expect(await listed()).not.toContain(id);
+  };
+  const menu = async (name, item) => {
+    await page.locator('.sb-row', { hasText: name }).first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: item }).click();
+  };
+  try {
+    await start(page);
+    await failAfter(`**/api/groups/${group.id}`, 'PATCH', async () => {
+      await menu('Verschwindet', 'Zur Gruppe hinzufügen');
+      await page.locator(`#orbisSubmenu [data-key="group:${group.id}"]`).click();
+    }, `/api/groups/${group.id}`, group.id);
+    await failAfter(`**/api/bots/${gone.id}/pause`, 'POST', () => menu('Verschwindet', /Pausieren/), `/api/bots/${gone.id}`, gone.id);
+  } finally {
+    await request.delete(`/api/groups/${group.id}`);
+    for (const bot of [gone, stays, third]) await request.delete(`/api/bots/${bot.id}`);
+  }
+});

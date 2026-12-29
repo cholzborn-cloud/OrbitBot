@@ -139,11 +139,11 @@ function adoptSettings(value) {
   if (same || languageReloading() || !root?.classList.contains('open')) return;
   if (savingOwn || inUse()) paintProfile(); else render();
 }
-/** A list is open or a field is being typed in: a repaint would take it away. */
+/** A list is open, a field is being typed in or a pressed button waits for the server: a repaint would take it away. */
 function inUse() {
   const active = document.activeElement;
   // An open list hangs on the page's body, not in the content.
-  return !!document.querySelector('.popover:not([data-exiting])') || (content.contains(active) && active.matches('textarea, [contenteditable="true"], input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"])'));
+  return !!document.querySelector('.popover:not([data-exiting])') || !!content.querySelector('.btn.busy') || (content.contains(active) && active.matches('textarea, [contenteditable="true"], input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"])'));
 }
 
 async function updateSettings(patch, message = t('Gespeichert', 'Saved')) {

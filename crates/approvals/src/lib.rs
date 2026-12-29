@@ -711,13 +711,42 @@ fn patched_files(patch: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The patch of a Codex `apply_patch` call. The hook hands it over as `command` (*measured* with 0.180.0).
+fn patch_of(input: &Value) -> Option<&str> {
+    ["command", "patch", "input"]
+        .iter()
+        .find_map(|key| input[*key].as_str())
+}
+
+/// What a Codex `apply_patch` puts into files: the file (a moved one under its new name), the new
+/// lines, and whether they come to what it already holds. Empty for every other tool.
+pub fn patched_texts(tool: &str, input: &Value) -> Vec<(String, String, bool)> {
+    let mut files: Vec<(String, String, bool)> = Vec::new();
+    for line in patch_of(input)
+        .filter(|_| tool == "apply_patch")
+        .unwrap_or_default()
+        .lines()
+    {
+        if let Some(path) = line.strip_prefix("*** Add File: ") {
+            files.push((path.trim().into(), String::new(), false));
+        } else if let Some(path) = line.strip_prefix("*** Update File: ") {
+            files.push((path.trim().into(), String::new(), true));
+        } else if let Some((file, text, _)) = files.last_mut() {
+            if let Some(path) = line.strip_prefix("*** Move to: ") {
+                *file = path.trim().into();
+            } else if let Some(new) = line.strip_prefix('+') {
+                text.push_str(new);
+                text.push('\n');
+            }
+        }
+    }
+    files
+}
+
 /// The files a file tool writes. Empty for every other tool.
 fn written_paths(tool: &str, input: &Value) -> Vec<String> {
     if tool == "apply_patch" {
-        let patch = ["patch", "input", "command"]
-            .iter()
-            .find_map(|key| input[*key].as_str());
-        return patch.map_or_else(Vec::new, |patch| {
+        return patch_of(input).map_or_else(Vec::new, |patch| {
             patched_files(patch).map(str::to_string).collect()
         });
     }
@@ -927,11 +956,7 @@ fn classify_tool_at(tool: &str, input: &Value, place: bash::Place) -> Risk {
         "Read" | "read" | "read_file" | "view_file" | "NotebookRead" => {
             file_path(input).map_or(Risk::Free, |p| classify_file(p, false))
         }
-        // The hook of Codex hands the patch over as `command` (*measured* with 0.180.0).
-        "apply_patch" => ["command", "patch", "input"]
-            .iter()
-            .find_map(|key| string(key))
-            .map_or(Risk::Free, classify_patch),
+        "apply_patch" => patch_of(input).map_or(Risk::Free, classify_patch),
         "mac_shell" => string("command").map_or(Risk::Free, |command| {
             bash::show_command(mac::classify_shell(command), command)
         }),

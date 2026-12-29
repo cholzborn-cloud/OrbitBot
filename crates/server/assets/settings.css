@@ -390,6 +390,7 @@ html[data-motion="reduce"] :is(.st-portrait > li, .st-portrait > li > .orbi) { a
 /* Approvals: lines on the page, what unfolds sits in a card below its line. */
 .st-mode-row { align-items: center; }
 .st-unfold { width: 100%; text-align: left; cursor: var(--cursor-interactive); }
+.st-unfold > .st-value { max-width: 35%; } /* a long value is cut off, not the title squeezed letter by letter */
 .st-unfold > svg:last-child { transition: transform var(--orbit-dur) var(--orbit-ease-out); }
 .st-unfold[aria-expanded="true"] > svg:last-child { transform: rotate(90deg); }
 html[data-motion="reduce"] .st-unfold > svg:last-child { transition: none; }

