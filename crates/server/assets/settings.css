@@ -46,6 +46,7 @@ html[data-motion="reduce"] .st-window, .st-window[data-restoring-language] { tra
   .st-nav-group button { height: 32px; }
 }
 .st-nav button[aria-current="page"] { background: var(--zustand-ausgewaehlt); color: var(--text-primaer); font: var(--t-text-betont); }
+[data-theme="light"] .st-nav button[aria-current="page"] { background: var(--overlay); } /* white like the chosen chat in the sidebar; the grey one is lost on this grey */
 .st-profile { height: 68px; gap: 12px; padding: 12px; border-radius: var(--radius-karte); }
 .st-profile .avatar-circle.large:not([data-color]) { background: var(--zustand-ausgewaehlt); }
 .st-profile .avatar-circle.large { font: var(--t-titel); letter-spacing: var(--ls); }
@@ -161,6 +162,8 @@ button.st-row:disabled { opacity: var(--deckkraft-deaktiviert); }
   [data-anchor="reset"] .st-row .st-text { min-width: min(100%, 220px); } /* the long sentence gets the width, the button goes below */
   .st-row.st-run .st-text { min-width: min(100%, 220px); } /* likewise, with the number below */
   .st-row .st-end { max-width: 100%; margin-left: auto; }
+  .st-row .st-end:has(> .field) { flex: 1 1 var(--st-field-width); } /* below the words: from edge to edge */
+  .st-end > .field { width: 100%; }
   .st-usage-header > span { order: 1; flex-basis: 100%; }
 }
 
@@ -311,7 +314,6 @@ html[data-motion="reduce"] .st-skill { transition: none; }
 /* Skill dialog: content field 200 high in the code font. */
 .skill-dialog textarea.skill-code { height: 200px; min-height: 120px; padding: 12px; font: var(--t-code-feld); resize: none; }
 .skill-code::placeholder { font-family: var(--font); }
-.skill-slot { flex: 1; }
 
 /* Wissen: an Orbi's memory and the summary of all Orbis, in a window over the settings. */
 .st-memory { width: min(560px, 94vw); }
@@ -396,7 +398,8 @@ html[data-motion="reduce"] .st-unfold > svg:last-child { transition: none; }
 .st-add { align-self: flex-start; }
 .st-picks { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 16px; }
 .st-pick { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 36px; padding: 4px 14px 4px 8px; border: 0; border-radius: var(--radius-voll); background: var(--default); color: inherit; font: var(--t-text); cursor: var(--cursor-interactive); }
-.st-pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-pick > :first-child { flex: none; } /* the figure keeps its shape beside a long name */
+.st-pick span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-pick:focus-visible { outline: 2px solid var(--fokus-ring); }
 .st-memory-body h3 { margin: 8px 0 0; font: var(--t-mini); letter-spacing: var(--ls); color: var(--text-sekundaer); }
 /* The summary of all Orbis: a large reading sheet, its middle scrolls; the date and model above it. */
@@ -442,6 +445,6 @@ button.vt-kind { border: 0; background: transparent; font: inherit; cursor: var(
   .st-avatar-choice { flex-wrap: wrap; justify-content: center; gap: var(--abstand-8); }
 }
 /* The headings of the approvals start where their rows do; the folded lines stand close together. */
-.st-section[data-anchor="orbis"] > h2 { padding: 0 16px; }
-.st-content > :is([data-anchor="apps"], [data-anchor="allowed"], [data-anchor="limits"]) { margin-top: -20px; }
+[data-page="security"] .st-section[data-anchor="orbis"] > h2 { padding: 0 16px; } /* only here: "Usage" has sections of the same names */
+[data-page="security"] .st-content > :is([data-anchor="apps"], [data-anchor="allowed"], [data-anchor="limits"]) { margin-top: -20px; }
 .st-orbi .st-memory-body { padding-bottom: 4px; mask-image: none; }
