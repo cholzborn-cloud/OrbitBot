@@ -11,7 +11,7 @@ import { flyProduct, inSight, photo, snapPhoto } from './product-photo.js';
 import { logoHtml } from './brand-logos.js';
 import { calmSteps, lineOf, onCart, paintSteps, sells, stepOf, stepsHtml } from './cart.js';
 import { createCartPill, flyToCart, followApp } from './cart-window.js';
-import { choose as pickValue, faceOf, goneOf, hasOptions, pickerHtml, pickOf, viewOf } from './product-variants.js';
+import { cartPrice, choose as pickValue, faceOf, goneOf, hasOptions, pickerHtml, pickOf, viewOf } from './product-variants.js';
 
 const OPEN = 440, TURN = 380, CLOSE = 320;
 /** Offers and rows of the data sheet shown before "Alle zeigen". */
@@ -99,7 +99,7 @@ export function openProducts({ card, first, host, chat = chatOf(host), look, til
   const shot = () => view()?.image || main(at);
   const mini = (p, i) => `<button type="button" class="pw-mini" data-show="${i}" aria-label="${esc(`${p.name} · ${faceOf(p).price}`)}" title="${esc(p.name)}">${photo(main(i), 'pw-mini__pic', { fallback: look(p, i).mark })}<span class="pw-mini__name">${esc(p.name)}</span><span class="blk-money">${esc(faceOf(p).price)}</span></button>`;
   const ctl = openDialog({
-    title: items[first].name, label: items[first].name, className: 'free blk-dialog pw', layerClass: 'mw-layer pw-layer', start: sells(items[first]) ? '[data-act="cart"]' : '[data-act="buy"]',
+    title: items[first].name, label: items[first].name, className: 'free blk-dialog pw', layerClass: 'mw-layer pw-layer', start: sells(items[first], cartPrice(items[first])) ? '[data-act="cart"]' : '[data-act="buy"]',
     body: `<div class="pw-body"><div class="pw-page"><div class="pw-media"><div class="pw-stage"></div></div>
       <div class="pw-side" tabindex="-1"><div class="pw-text pw-top"></div>
         <div class="pw-acts"><div class="pw-put"><button type="button" class="btn" data-act="cart">${t('In den Warenkorb', 'Add to cart')}</button>${stepsHtml('', 1)}</div><button type="button" class="btn primary" data-act="buy">${t('Jetzt kaufen', 'Buy now')}</button></div>
@@ -140,7 +140,7 @@ export function openProducts({ card, first, host, chat = chatOf(host), look, til
     const put = find('.pw-put'), add = put.firstElementChild, steps = put.lastElementChild, item = inside(), on = !!item;
     const v = view(), buyNow = find('[data-act="buy"]');
     // Without its page or a fixed price it cannot lie in the cart. An open choice keeps the button: it leads there.
-    put.hidden = v && !v.complete ? !sells(items[at]) : !sells(asVariant(items[at], v), v ? v.price || '' : (items[at].offers || [])[chosen]?.price);
+    put.hidden = v && !v.complete ? !sells(items[at], cartPrice(items[at], v.pick)) : !sells(asVariant(items[at], v), v ? v.price || '' : (items[at].offers || [])[chosen]?.price);
     const out = v ? v.out : goneOf(items[at]);
     add.disabled = buyNow.disabled = out;
     add.textContent = out ? t('Ausverkauft', 'Sold out') : t('In den Warenkorb', 'Add to cart');

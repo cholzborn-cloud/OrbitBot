@@ -10,7 +10,7 @@ import { fare } from './blocks-flights.js';
 import { picturesOf } from './gallery.js';
 import { dressPhotos, photo } from './product-photo.js';
 import { openProducts } from './product-window.js';
-import { faceOf, goneOf, hasOptions, moreText, pickOf, traitName, urlsOf, viewOf } from './product-variants.js';
+import { cartPrice, faceOf, goneOf, hasOptions, moreText, pickOf, traitName, urlsOf, viewOf } from './product-variants.js';
 import { cartOf, centsOf, lineOf, onCart, orderText, piecesText, putIn, qtyOf, sells, setQty, shopsOf, sumOf } from './cart.js';
 import { flyToCart, openCart } from './cart-window.js';
 import { logoHtml } from './brand-logos.js';
@@ -70,7 +70,7 @@ const addName = (name, price, on) => `${on ? t('Im Warenkorb, ansehen', 'In your
 const addLabel = () => `${svg('cart', 15)}<span class="prod-add__text">${t('In den Warenkorb', 'Add to cart')}</span>`;
 /** Into the cart; what has no page or no fixed price is bought with a message instead (ADR 31). */
 const actButton = (p, i, cls, { price } = faceOf(p)) => (goneOf(p) ? `<button type="button" class="btn ${cls}" disabled>${goneWord()}</button>`
-  : sells(p) ? `<button type="button" class="btn ${cls}" data-add="${i}"${putsOf(p)} data-name="${esc(`${p.name} · ${price}`)}" aria-label="${esc(addName(p.name, price, false))}">${addLabel()}</button>`
+  : sells(p, cartPrice(p)) ? `<button type="button" class="btn ${cls}" data-add="${i}"${putsOf(p)} data-name="${esc(`${p.name} · ${price}`)}" aria-label="${esc(addName(p.name, price, false))}">${addLabel()}</button>`
   : `<button type="button" class="btn ${cls}" data-buy="${i}" aria-label="${t('Kaufen', 'Buy')} · ${esc(p.name)} · ${esc(p.shop)} · ${esc(price)}">${t('Kaufen', 'Buy')}</button>`);
 const moreHtml = p => (goneOf(p) ? `<span class="prod-more">${goneWord()}</span>` : hasOptions(p) ? `<span class="prod-more">${esc(moreText(p))}</span>` : '');
 const costOf = p => `<b class="prod-price">${esc(p.price)}</b>${p.was ? ` <s>${esc(p.was)}</s>` : ''}`;
@@ -81,11 +81,11 @@ const LONG_NAME = 20;
 function products(card, view) {
   const { items } = card, photos = items.some(p => picturesOf(p).length), shown = shownOf(items, view), badges = productBadges(items.map(faceOf));
   /** The whole tile is one button: its photo with its badge, its name, what it costs and how it is rated, what sets it apart, the shop. */
-  const tile = (p, i) => { const facts = factsOf(p), face = faceOf(p); return `<div class="blk-prod" role="listitem"${sells(p) ? ` data-url="${esc(p.url)}"${pagesOf(p)}` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(p.name)} · ${esc(p.shop)} · ${esc(face.price)}${goneOf(p) ? ` · ${goneWord()}` : ''}" title="${esc(p.name)}">
+  const tile = (p, i) => { const facts = factsOf(p), face = faceOf(p); return `<div class="blk-prod" role="listitem"${sells(p, cartPrice(p)) ? ` data-url="${esc(p.url)}"${pagesOf(p)}` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(p.name)} · ${esc(p.shop)} · ${esc(face.price)}${goneOf(p) ? ` · ${goneWord()}` : ''}" title="${esc(p.name)}">
       <span class="blk-prod__pic">${photo(picturesOf(p)[0], 'blk-prod__img', { fallback: shopMark(p), lazy: i > 3 })}${badgeHtml(badges.get(i))}<span class="prod-tick" aria-hidden="true" hidden>${svg('check', 11)}${t('Im Korb', 'In cart')}</span></span>
       <span class="blk-prod__text"><span class="blk-prod__name">${esc(p.name)}</span><span class="blk-prod__cost"><span class="blk-prod__note">${costOf(face)}</span>${p.rating != null ? stars(p.rating) : ''}</span>${facts}${moreHtml(p)}<span class="blk-shop">${fav(p.shop, p.color, p.url)}<span class="blk-shop__name">${esc(p.shop)}</span></span></span></button></div>`; };
   /** No photo at all: a list to read, no empty boxes. */
-  const row = (p, i) => `<li class="blk-prod blk-prod--line"${sells(p) ? ` data-url="${esc(p.url)}"${pagesOf(p)}` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(t(`${p.name} ansehen`, `View ${p.name}`))} · ${esc(p.shop)} · ${esc(faceOf(p).price)}">${shopMark(p)}
+  const row = (p, i) => `<li class="blk-prod blk-prod--line"${sells(p, cartPrice(p)) ? ` data-url="${esc(p.url)}"${pagesOf(p)}` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(t(`${p.name} ansehen`, `View ${p.name}`))} · ${esc(p.shop)} · ${esc(faceOf(p).price)}">${shopMark(p)}
       <span class="blk-prod__text"><span class="blk-prod__name" title="${esc(p.name)}">${esc(p.name)}</span><span class="blk-prod__kind">${[p.rating != null ? stars(p.rating) : '', esc(p.note || p.kind || p.shop)].filter(Boolean).join(' ')}</span></span><span class="blk-prod__note">${costOf(faceOf(p))}</span></button>${actButton(p, i, 'prod-add prod-add--small')}</li>`;
   // No heading over products, also on old cards: what there is to say stands in the message. A title is only read out.
   const more = moreButton(items, view), label = [card.title, `${items.length} ${t('Treffer', 'results')}`].filter(Boolean).map(esc).join(' · ');

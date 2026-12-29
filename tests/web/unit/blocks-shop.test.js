@@ -123,6 +123,14 @@ describe('product card: cart and window', () => {
     expect(acts[0].textContent).toBe('Ausverkauft');
   });
 
+  it('a product that costs "ab …" goes into the cart by its choice, in the row and in the window', () => {
+    const tee = { name: 'T-Shirt', shop: 'Otto', price: 'ab 19,99 €', url: url(1), exact: true, shown: [-1], chosen: [1], options: [{ name: 'size', values: ['M', 'L'] }], variants: [{ pick: [0], price: '19,99 €' }, { pick: [1], price: '24,99 €' }] };
+    const feed = mount(vi.fn(), { ...card, items: [tee, { ...tee, chosen: [-1] }] });
+    expect([...feed.querySelectorAll('.prod-add')].map(el => el.textContent)).toEqual(['In den Warenkorb', 'In den Warenkorb']);
+    feed.querySelector('[data-open="1"]').click();
+    expect(document.querySelector('.modal.open .pw-put').hidden).toBe(false);
+  });
+
   it('the button of a row speaks of the variant it puts in, not of another one that is in the cart', async () => {
     const tee = { name: 'T-Shirt', shop: 'Otto', price: '19,99 €', url: url(1), exact: true, shown: [0], chosen: [0], options: [{ name: 'color', values: ['Weiß', 'Schwarz'] }], variants: [{ pick: [0], price: '19,99 €' }, { pick: [1], price: '19,99 €' }] };
     const action = vi.fn(async () => true), feed = mount(action, { ...card, items: [tee, { ...tee, name: 'Offen', url: url(2), chosen: [-1] }] });

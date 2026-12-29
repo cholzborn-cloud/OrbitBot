@@ -96,6 +96,13 @@ export function faceOf(p) {
   return { ...p, price, was: view.was };
 }
 
+/** The price that says whether it can go into the cart: the one of the choice, while one is open any that has one. The entry itself may only say "ab 19,99 €". */
+export function cartPrice(p, pick = pickOf(p)) {
+  if (!hasOptions(p)) return p.price;
+  const view = viewOf(p, pick), fixed = v => { const price = fare(v.price); return price && !price.extra; };
+  return view.complete ? view.price || '' : (p.variants || []).find(fixed)?.price || p.price;
+}
+
 /** Every page this product can lie in the cart under. */
 export const urlsOf = p => [...new Set([p.url, ...(p.variants || []).map(v => v.url)].filter(Boolean))];
 
