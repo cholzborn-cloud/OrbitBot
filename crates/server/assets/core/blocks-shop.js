@@ -10,7 +10,7 @@ import { fare } from './blocks-flights.js';
 import { picturesOf } from './gallery.js';
 import { dressPhotos, photo } from './product-photo.js';
 import { openProducts } from './product-window.js';
-import { cartPrice, faceOf, goneOf, hasOptions, moreText, pickOf, traitName, urlsOf, viewOf } from './product-variants.js';
+import { cartPrice, faceOf, goneOf, hasOptions, moreText, pickOf, traitName, urlsOf, viewOf, wishOf } from './product-variants.js';
 import { cartOf, centsOf, lineOf, onCart, orderText, piecesText, putIn, qtyOf, sells, setQty, shopsOf, sumOf } from './cart.js';
 import { flyToCart, openCart } from './cart-window.js';
 import { logoHtml } from './brand-logos.js';
@@ -19,7 +19,7 @@ import { logoHtml } from './brand-logos.js';
 const buy = (p, send, offer = null, pick = null) => {
   const view = hasOptions(p) ? viewOf(p, pick || pickOf(p)) : null, { shop, price } = offer || (view ? { shop: p.shop, price: view.price } : p);
   // A variant is named trait by trait, with its page; a price the shop's page does not give is left out, never guessed.
-  const name = view ? `${p.name} (${p.options.map((o, i) => `${traitName(o.name)}: ${o.values[view.pick[i]]}`).join(', ')})` : p.name;
+  const name = view ? `${p.name} (${p.options.map((o, i) => `${traitName(o.name)}: ${o.values[view.pick[i]]}`).join(', ')})` : wishOf(p) ? `${p.name} (${wishOf(p)})` : p.name;
   const page = view?.url ? `: ${view.url}` : '';
   return send((price ? t(`Kauf ${name} bei ${shop} für ${price}`, `Buy ${name} from ${shop} for ${price}`) : t(`Kauf ${name} bei ${shop}`, `Buy ${name} from ${shop}`)) + page);
 };
@@ -29,7 +29,7 @@ const ready = p => { const view = viewOf(p, pickOf(p)); return view.complete && 
 const pagesOf = p => (hasOptions(p) ? ` data-pages="${esc(urlsOf(p).join(' '))}"` : '');
 const goneWord = () => t('Ausverkauft', 'Sold out');
 /** What a tap on the cart button of a row puts in: this page in this variant. An open choice puts in nothing, it opens the page. */
-const putsOf = p => { const view = hasOptions(p) ? ready(p) : null; return hasOptions(p) && !view ? '' : ` data-url="${esc(view?.url || p.url)}"${view ? ` data-variant="${esc(view.label)}"` : ''}`; };
+const putsOf = p => { const view = hasOptions(p) ? ready(p) : null, label = view?.label || wishOf(p); return hasOptions(p) && !view ? '' : ` data-url="${esc(view?.url || p.url)}"${label ? ` data-variant="${esc(label)}"` : ''}`; };
 /** "-31 %" when both prices are plain amounts in the same currency and the old one is higher, else ''. */
 const saving = p => {
   const [now, was] = [p.price, p.was].map(fare);
@@ -72,7 +72,7 @@ const addLabel = () => `${svg('cart', 15)}<span class="prod-add__text">${t('In d
 const actButton = (p, i, cls, { price } = faceOf(p)) => (goneOf(p) ? `<button type="button" class="btn ${cls}" disabled>${goneWord()}</button>`
   : sells(p, cartPrice(p)) ? `<button type="button" class="btn ${cls}" data-add="${i}"${putsOf(p)} data-name="${esc(`${p.name} · ${price}`)}" aria-label="${esc(addName(p.name, price, false))}">${addLabel()}</button>`
   : `<button type="button" class="btn ${cls}" data-buy="${i}" aria-label="${t('Kaufen', 'Buy')} · ${esc(p.name)} · ${esc(p.shop)} · ${esc(price)}">${t('Kaufen', 'Buy')}</button>`);
-const moreHtml = p => (goneOf(p) ? `<span class="prod-more">${goneWord()}</span>` : hasOptions(p) ? `<span class="prod-more">${esc(moreText(p))}</span>` : '');
+const moreHtml = p => (goneOf(p) ? `<span class="prod-more">${goneWord()}</span>` : hasOptions(p) ? `<span class="prod-more">${esc(moreText(p))}</span>` : wishOf(p) ? `<span class="prod-more">${esc(wishOf(p))}</span>` : '');
 const costOf = p => `<b class="prod-price">${esc(p.price)}</b>${p.was ? ` <s>${esc(p.was)}</s>` : ''}`;
 /** What sets a product apart, short enough to be read whole on its tile: its first features, else the Orbi's words, its kind or brand. */
 const factsOf = p => { const said = p.features?.length ? p.features.slice(0, 2).map(text => `<span class="blk-prod__fact">${esc(text)}</span>`).join('') : esc(p.note || p.kind || p.brand || ''); return said && `<span class="blk-prod__why">${said}</span>`; };
@@ -86,7 +86,7 @@ function products(card, view) {
       <span class="blk-prod__text"><span class="blk-prod__name">${esc(p.name)}</span><span class="blk-prod__cost"><span class="blk-prod__note">${costOf(face)}</span>${p.rating != null ? stars(p.rating) : ''}</span>${facts}${moreHtml(p)}<span class="blk-shop">${fav(p.shop, p.color, p.url)}<span class="blk-shop__name">${esc(p.shop)}</span></span></span></button></div>`; };
   /** No photo at all: a list to read, no empty boxes. */
   const row = (p, i) => `<li class="blk-prod blk-prod--line"${sells(p, cartPrice(p)) ? ` data-url="${esc(p.url)}"${pagesOf(p)}` : ''}><button type="button" class="blk-prod__open" data-open="${i}" aria-label="${esc(t(`${p.name} ansehen`, `View ${p.name}`))} · ${esc(p.shop)} · ${esc(faceOf(p).price)}">${shopMark(p)}
-      <span class="blk-prod__text"><span class="blk-prod__name" title="${esc(p.name)}">${esc(p.name)}</span><span class="blk-prod__kind">${[p.rating != null ? stars(p.rating) : '', esc(p.note || p.kind || p.shop)].filter(Boolean).join(' ')}</span></span><span class="blk-prod__note">${costOf(faceOf(p))}</span></button>${actButton(p, i, 'prod-add prod-add--small')}</li>`;
+      <span class="blk-prod__text"><span class="blk-prod__name" title="${esc(p.name)}">${esc(p.name)}</span><span class="blk-prod__kind">${[p.rating != null ? stars(p.rating) : '', esc(wishOf(p)), esc(p.note || p.kind || p.shop)].filter(Boolean).join(' ')}</span></span><span class="blk-prod__note">${costOf(faceOf(p))}</span></button>${actButton(p, i, 'prod-add prod-add--small')}</li>`;
   // No heading over products, also on old cards: what there is to say stands in the message. A title is only read out.
   const more = moreButton(items, view), label = [card.title, `${items.length} ${t('Treffer', 'results')}`].filter(Boolean).map(esc).join(' · ');
   const body = !photos ? `<ul class="blk-list prod-list" aria-label="${label}">${shown.map(row).join('')}</ul>${more}`
@@ -168,8 +168,9 @@ function productsAct({ card, d, page, send, host, onAction }) {
     const p = card.items[i], view = hasOptions(p) ? viewOf(p, pick || pickOf(p)) : null;
     const { shop, price } = view ? { shop: p.shop, price: view.price } : p.offers?.[offer] || p;
     if (!price) return;
-    const line = { name: p.name, shop, url: view?.url || p.url, image: view?.image || picturesOf(p)[0], color: p.color, ...(view ? { variant: view.label } : {}), ...centsOf(price) };
-    putIn(chat, line, () => act({ type: 'cartAdd', chat, message: Number(message), card: at, item: i, offer, url: p.url, price, ...(view ? { variant: view.pick, label: view.label } : {}) }));
+    const label = view ? view.label : wishOf(p);
+    const line = { name: p.name, shop, url: view?.url || p.url, image: view?.image || picturesOf(p)[0], color: p.color, ...(label ? { variant: label } : {}), ...centsOf(price) };
+    putIn(chat, line, () => act({ type: 'cartAdd', chat, message: Number(message), card: at, item: i, offer, url: p.url, price, ...(view ? { variant: view.pick } : {}), ...(label ? { label } : {}) }));
   };
   const open = i => {
     const badges = productBadges(card.items.map(faceOf));
@@ -191,7 +192,7 @@ function productsAct({ card, d, page, send, host, onAction }) {
   if (view && !view.price) return open(i); // its page says why it cannot lie in the cart
   const button = host.querySelector(`[data-add="${i}"]`);
   // The second click of a double click meant to put it in, not to look at the cart.
-  if (view ? lineOf(chat, view.url, undefined, view.label) : lineOf(chat, p.url)) { if (performance.now() - (justIn.get(button) || -1000) > 450) cart(null, () => button); return; }
+  if (view ? lineOf(chat, view.url, undefined, view.label) : lineOf(chat, p.url, undefined, wishOf(p) || undefined)) { if (performance.now() - (justIn.get(button) || -1000) > 450) cart(null, () => button); return; }
   justIn.set(button, performance.now());
   add(i, null);
   flyToCart(photo(null, 'cart-fly__pic', { fallback: shopMark(p) }), button, chat);

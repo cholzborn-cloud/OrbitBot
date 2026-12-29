@@ -305,7 +305,26 @@ impl Db {
 
     /// Puts an item in the cart; the same item (shop, page, variant) adds to its quantity.
     pub fn cart_add(&self, bot_id: &str, item: &CartItem) -> DbResult<CartItem> {
-        let c = self.conn();
+        Self::cart_insert(&self.conn(), bot_id, item)
+    }
+
+    /// Puts `items` in the place of the rows `before`: all of it or nothing.
+    pub fn cart_swap(&self, bot_id: &str, before: &[i64], items: &[CartItem]) -> DbResult<()> {
+        let guard = self.conn();
+        let tx = guard.unchecked_transaction()?;
+        for id in before {
+            tx.execute(
+                "DELETE FROM cart_items WHERE id = ? AND bot_id = ?",
+                params![id, bot_id],
+            )?;
+        }
+        for item in items {
+            Self::cart_insert(&tx, bot_id, item)?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    fn cart_insert(c: &Connection, bot_id: &str, item: &CartItem) -> DbResult<CartItem> {
         c.execute(
             "INSERT INTO cart_items (bot_id, origin, url, name, shop, variant, qty, unit_cents, currency, image, added_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
@@ -955,6 +974,40 @@ pub(crate) mod tests {
         assert!(created && !again);
         assert_eq!(first.id, second.id);
         assert_eq!(db.orders_of(&bot, 10).len(), 1);
+    }
+
+    #[test]
+    fn an_article_that_cannot_take_the_place_of_another_leaves_it_there() {
+        let (db, bot) = db_with_bot();
+        let item = |shop: &str, cents: i64| CartItem {
+            id: 0,
+            origin: "https://shop.example".into(),
+            url: "https://shop.example/p/1".into(),
+            name: "Kaffee".into(),
+            shop: shop.into(),
+            variant: String::new(),
+            qty: 3,
+            unit_cents: cents,
+            currency: "EUR".into(),
+            image: None,
+        };
+        let old = db.cart_add(&bot, &item("Otto", 1290)).unwrap();
+        // The disk is full, or the like: the new row cannot be written.
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON cart_items WHEN NEW.shop = 'Saturn'
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )
+            .unwrap();
+        assert!(
+            db.cart_swap(&bot, &[old.id], &[item("Saturn", 990)])
+                .is_err()
+        );
+        let rows = db.cart_items(&bot);
+        assert_eq!((rows.len(), rows[0].qty), (1, 3));
+        db.cart_swap(&bot, &[old.id], &[item("Amazon", 990)])
+            .unwrap();
+        assert_eq!(db.cart_items(&bot)[0].shop, "Amazon");
     }
 
     #[test]

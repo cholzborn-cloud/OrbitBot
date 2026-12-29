@@ -168,15 +168,12 @@ async fn pinned_client(url: &reqwest::Url, agent: &str) -> Result<reqwest::Clien
     builder.build().map_err(|e| e.to_string())
 }
 
-/// Reads the page, following at most `MAX_HOPS` redirects (each one checked again), up to 2 MB.
-pub async fn fetch_page(url: &str) -> Result<String, String> {
-    let body = fetch_bytes(
-        url,
-        MAX_BODY,
-        "Mozilla/5.0 (compatible; OrbitBot price watch)",
-    )
-    .await?;
-    Ok(String::from_utf8_lossy(&body).into_owned())
+/// Reads the page, following at most `MAX_HOPS` redirects (each one checked again), up to 2 MB. Also says where it
+/// was in the end.
+pub async fn fetch_page(url: &str) -> Result<(String, String), String> {
+    let agent = "Mozilla/5.0 (compatible; OrbitBot price watch)";
+    let (body, end) = fetch_limited(url, MAX_BODY, agent, false).await?;
+    Ok((String::from_utf8_lossy(&body).into_owned(), end))
 }
 
 /// The raw body behind `url` with the same guard as `fetch_page` (https, public addresses only,
@@ -254,6 +251,40 @@ pub fn parse_price(text: &str) -> Option<i64> {
         _ => return None,
     };
     number_cents(number)
+}
+
+/// Whether a price for machines may mean two amounts: "4.990" is 4,99 by the rules of schema.org and 4990 as many
+/// German shops write it. A last digit other than 0 is no fraction of a cent: "1.299" is 1299.
+pub(crate) fn two_ways(text: &str) -> bool {
+    let text = text.trim();
+    text.len() <= 7
+        && text.ends_with('0')
+        && !text.starts_with('0')
+        && text.split_once(['.', ',']).is_some_and(|(whole, rest)| {
+            let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+            !whole.is_empty() && digits(whole) && rest.len() == 3 && digits(rest)
+        })
+}
+
+/// The price a page states for machines (schema.org, meta tags), in cents. `None` when nothing says which of two
+/// amounts is meant: another price of the page or the one the Orbi read then counts, never a guess.
+pub(crate) fn data_cents(text: &str, currency: Option<&str>) -> Option<i64> {
+    let text = text.trim();
+    let grouped = text.split_once('.').is_some_and(|(whole, rest)| {
+        (1..=3).contains(&whole.len())
+            && rest.len() == 3
+            && text.bytes().all(|b| b == b'.' || b.is_ascii_digit())
+    });
+    match currency.map(str::to_uppercase).as_deref() {
+        // Three digits after the point are how these are written.
+        Some("BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND") if grouped => {
+            parse_price(&format!("{text}0"))
+        }
+        // These have no smaller unit.
+        Some("JPY" | "KRW" | "VND" | "CLP" | "ISK" | "IDR") => parse_price(text),
+        _ if two_ways(text) => None,
+        _ => parse_price(text),
+    }
 }
 
 /// One fixed price with its currency: "1.299,00 €", "CHF 59.90", "12,99 USD", "44,- €". Everything else ("ab 44 €",
@@ -337,8 +368,10 @@ fn decimal_at(number: &str) -> Option<usize> {
         (Some(i), None) | (None, Some(i)) => {
             let sep = number.as_bytes()[i] as char;
             let after = number.len() - i - 1;
-            // One separator with 1 or 2 digits behind it is the decimal point; with 3 it is thousands.
-            (number.matches(sep).count() == 1 && (1..=2).contains(&after)).then_some(i)
+            // One separator with 1 or 2 digits behind it is the decimal point; with 3 it is thousands. Never
+            // thousands: "59.9900", "1290.000" and "0.990", as some shops write a price for machines.
+            let grouped = after == 3 && i <= 3 && !number.starts_with('0');
+            (number.matches(sep).count() == 1 && !grouped).then_some(i)
         }
         (None, None) => None,
     }
@@ -359,7 +392,8 @@ fn number_cents(number: &str) -> Option<i64> {
     let cents = match frac.len() {
         0 => 0,
         1 => frac.parse::<i64>().ok()? * 10,
-        _ => frac[..2].parse::<i64>().ok()?,
+        2 => frac.parse::<i64>().ok()?,
+        _ => (frac[..3].parse::<i64>().ok()? + 5) / 10,
     };
     whole.checked_mul(100)?.checked_add(cents)
 }
@@ -476,7 +510,7 @@ fn offer_of(node: &Value, variant: &[String]) -> Option<Offer> {
                 .get("price")
                 .or_else(|| map.get("lowPrice"))
                 .and_then(|p| match p {
-                    Value::String(s) => parse_price(s),
+                    Value::String(s) => data_cents(s, currency_of(map).as_deref()),
                     // A JSON number is always a decimal price: `9.999` is not 9999.
                     Value::Number(n) => n
                         .as_i64()
@@ -554,23 +588,105 @@ fn shop_and_path(url: &str) -> (String, Option<String>) {
     (shop, words.and_then(|words| one_line(&words)))
 }
 
-/// The offer in the first JSON-LD block that has one; of a page with variants the wanted one.
-pub fn parse_offer(html: &str, variant: Option<&str>) -> Option<Offer> {
+/// The products a page describes, each with what is for sale of it.
+fn products_in<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
+    match node {
+        Value::Array(list) => list.iter().for_each(|n| products_in(n, out)),
+        Value::Object(map) => match map.get("@graph") {
+            Some(graph) if !map.contains_key("offers") => products_in(graph, out),
+            _ => {
+                let kind = |v: &Value| {
+                    matches!(
+                        v.as_str(),
+                        Some("Product" | "ProductGroup" | "IndividualProduct" | "ProductModel")
+                    )
+                };
+                let kinds = &node["@type"];
+                if kind(kinds)
+                    || kinds.as_array().is_some_and(|l| l.iter().any(kind))
+                    || map.contains_key("offers")
+                {
+                    out.push(node);
+                }
+            }
+        },
+        _ => {}
+    }
+}
+
+/// The one the page is about, when it describes several different articles (a lamp and the bulb for it): the one
+/// with the page's address, else the one its title names. `Err` when neither says so: no price beats a wrong one.
+fn main_product<'a>(
+    products: &[&'a Value],
+    html: &str,
+    pages: &[&str],
+) -> Result<Option<&'a Value>, ()> {
+    use crate::product_page::{key, letters, title};
+    let name = |p: &Value| letters(p["name"].as_str().unwrap_or_default());
+    let Some(first) = products.first().map(|p| name(p)) else {
+        return Ok(None);
+    };
+    if products.iter().all(|p| name(p) == first) {
+        return Ok(None);
+    }
+    let own: Vec<String> = pages.iter().filter_map(|p| key(p)).collect();
+    let here = |link: &Value| {
+        link.as_str()
+            .and_then(|l| reqwest::Url::parse(pages.first()?).ok()?.join(l).ok())
+            .and_then(|l| key(l.as_str()))
+            .is_some_and(|k| own.contains(&k))
+    };
+    let mut at_home = products
+        .iter()
+        .filter(|p| here(&p["url"]) || here(&p["offers"]["url"]));
+    if let (Some(one), None) = (at_home.next(), at_home.next()) {
+        return Ok(Some(*one));
+    }
+    // "Lampe Nova 3" names both "Lampe Nova 3" and "Lampe Nova": the longer name is meant.
+    let title = letters(&title(html).unwrap_or_default());
+    let mut named: Vec<(usize, &'a Value)> = products
+        .iter()
+        .map(|p| (name(p), *p))
+        .filter(|(name, _)| !name.is_empty() && title.contains(name.as_str()))
+        .map(|(name, p)| (name.len(), p))
+        .collect();
+    named.sort_by_key(|(len, _)| std::cmp::Reverse(*len));
+    match named.as_slice() {
+        [(_, one)] => Ok(Some(*one)),
+        [(a, one), (b, _), ..] if a > b => Ok(Some(*one)),
+        _ => Err(()),
+    }
+}
+
+/// The offer of the article the page is about, from its JSON-LD; of a page with variants the wanted one. `pages`:
+/// the address that is watched and the one its redirects led to.
+pub fn parse_offer(html: &str, pages: &[&str], variant: Option<&str>) -> Option<Offer> {
     let variant = variant_words(variant.unwrap_or_default());
     // Same length as `html`: "İ" has more bytes in full lower case, and the places found would shift.
     let lower = html.to_ascii_lowercase();
     let mut from = 0;
+    let mut blocks = Vec::new();
     while let Some(start) = lower[from..].find("application/ld+json") {
-        let tag_end = lower[from + start..].find('>')? + from + start + 1;
-        let close = lower[tag_end..].find("</script")? + tag_end;
-        if let Ok(json) = serde_json::from_str::<Value>(html[tag_end..close].trim())
-            && let Some(offer) = offer_of(&json, &variant)
-        {
-            return Some(offer);
+        let Some(tag_end) = lower[from + start..].find('>') else {
+            break;
+        };
+        let tag_end = tag_end + from + start + 1;
+        let Some(close) = lower[tag_end..].find("</script") else {
+            break;
+        };
+        let close = close + tag_end;
+        if let Ok(json) = serde_json::from_str::<Value>(html[tag_end..close].trim()) {
+            blocks.push(json);
         }
         from = close;
     }
-    None
+    let mut products = Vec::new();
+    blocks.iter().for_each(|b| products_in(b, &mut products));
+    match main_product(&products, html, pages) {
+        Ok(Some(one)) => offer_of(one, &variant),
+        Ok(None) => blocks.iter().find_map(|b| offer_of(b, &variant)),
+        Err(()) => None,
+    }
 }
 
 /// Whether the offer meets the watch's condition now.
@@ -626,7 +742,7 @@ pub async fn probe(v: &Value) -> Result<(Option<Offer>, Option<&'static str>), A
         )
     };
     match fetch_page(url).await {
-        Ok(html) => parse_offer(&html, v["variant"].as_str())
+        Ok((html, end)) => parse_offer(&html, &[url, end.as_str()], v["variant"].as_str())
             .filter(|offer| answers(below, want, offer))
             .map(|offer| (Some(offer), None))
             .ok_or_else(|| unreadable(NO_OFFER.into())),
@@ -854,8 +970,8 @@ pub async fn check(app: &Arc<App>, watch: &Watch) {
             .report("save a watch check");
     };
     let before = watch.error.as_deref();
-    let html = match page {
-        Ok(html) => html,
+    let (html, end) = match page {
+        Ok(read) => read,
         // One hiccup is tried again soon. Only when that fails too the user hears of it, once.
         Err(error) if before.is_none_or(|e| e == NO_OFFER) => {
             failed(
@@ -898,9 +1014,12 @@ pub async fn check(app: &Arc<App>, watch: &Watch) {
         }
     };
     // The page has to answer what the watch waits for; otherwise it would stay silent for good.
-    let Some(offer) = parse_offer(&html, watch.variant.as_deref())
-        .filter(|offer| answers(watch.below_cents.is_some(), watch.want_available, offer))
-    else {
+    let Some(offer) = parse_offer(
+        &html,
+        &[watch.url.as_str(), end.as_str()],
+        watch.variant.as_deref(),
+    )
+    .filter(|offer| answers(watch.below_cents.is_some(), watch.want_available, offer)) else {
         failed(NO_OFFER, next);
         if before != Some(NO_OFFER) {
             status_line(
@@ -1074,6 +1193,12 @@ mod tests {
             ("9.99 EUR", 999),
             ("1.234", 123400),
             ("0,5", 50),
+            ("59.9900", 5999),
+            ("59.990000", 5999),
+            ("59,9900", 5999),
+            ("1290.000", 129000),
+            ("0.990", 99),
+            ("59.9950", 6000),
             ("19", 1900),
         ] {
             assert_eq!(parse_price(text), Some(cents), "{text}");
@@ -1102,18 +1227,69 @@ mod tests {
     }
 
     #[test]
+    fn a_price_for_machines_that_means_two_amounts_is_no_price() {
+        for (text, currency, cents) in [
+            ("4.990", "EUR", None),
+            ("59,990", "EUR", None),
+            ("59.9900", "EUR", Some(5999)),
+            ("1.299", "EUR", Some(129900)),
+            ("4.990", "KWD", Some(499)),
+            ("4.990", "JPY", Some(499000)),
+            // With its sign it is a text of the page, written the German way.
+            ("4.990 €", "EUR", Some(499000)),
+        ] {
+            assert_eq!(data_cents(text, Some(currency)), cents, "{text} {currency}");
+        }
+    }
+
+    #[test]
+    fn a_watch_reads_the_article_of_the_page_not_the_cheapest_thing_on_it() {
+        let url = "https://shop.example/p/lampe-nova";
+        let node = |name: &str, link: &str, price: &str| json!({"@type": "Product", "name": name, "url": link, "offers": {"price": price, "priceCurrency": "EUR", "availability": "InStock"}});
+        let block = |v: Value| format!(r#"<script type="application/ld+json">{v}</script>"#);
+        let cents = |html: &str, pages: &[&str]| {
+            parse_offer(html, pages, None).map(|o| (o.cents, o.name.unwrap()))
+        };
+        let lamp = node("Lampe Nova", "/p/lampe-nova", "59.00");
+        let bulb = node("Leuchtmittel E27", "/p/e27", "5.00");
+        let told = Some((Some(5900), "Lampe Nova".to_string()));
+        // By its address: in one list, in a graph, in blocks of their own.
+        assert_eq!(cents(&block(json!([bulb, lamp])), &[url]), told);
+        assert_eq!(cents(&block(json!({"@graph": [bulb, lamp]})), &[url]), told);
+        let own = format!("{}{}", block(bulb.clone()), block(lamp.clone()));
+        assert_eq!(cents(&own, &[url]), told);
+        // By the title of the page.
+        let titled = format!("<title>Lampe Nova – Laden</title>{own}");
+        assert_eq!(cents(&titled, &["https://shop.example/x"]), told);
+        // The article is gone and the address leads to its category: no price of something else.
+        assert_eq!(
+            cents(
+                &own,
+                &["https://shop.example/x", "https://shop.example/lampen"]
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn a_json_ld_number_is_always_a_decimal_price() {
         let page = r#"<script type="application/ld+json">{"@type":"Product","offers":{"price":9.999,"availability":"InStock"}}</script>"#;
-        assert_eq!(parse_offer(page, None).and_then(|o| o.cents), Some(1000));
+        assert_eq!(
+            parse_offer(page, &[], None).and_then(|o| o.cents),
+            Some(1000)
+        );
         let page = r#"<script type="application/ld+json">{"@type":"Product","offers":{"price":1290,"availability":"InStock"}}</script>"#;
-        assert_eq!(parse_offer(page, None).and_then(|o| o.cents), Some(129000));
+        assert_eq!(
+            parse_offer(page, &[], None).and_then(|o| o.cents),
+            Some(129000)
+        );
     }
 
     #[test]
     fn json_ld_price_parsed() {
         let page = r#"<html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Kaffee","offers":{"@type":"Offer","price":"12.90","priceCurrency":"EUR","availability":"https://schema.org/InStock"}}</script></head></html>"#;
         assert_eq!(
-            parse_offer(page, None),
+            parse_offer(page, &[], None),
             Some(Offer {
                 cents: Some(1290),
                 available: Some(true),
@@ -1123,7 +1299,7 @@ mod tests {
         );
         let list = r#"<script type="application/ld+json">[{"@type":"Product","offers":[{"price":"14,99","availability":"https://schema.org/OutOfStock"},{"price":"1.299,00","availability":"https://schema.org/InStock"}]}]</script>"#;
         assert_eq!(
-            parse_offer(list, None),
+            parse_offer(list, &[], None),
             Some(Offer {
                 cents: Some(129900),
                 available: Some(true),
@@ -1132,12 +1308,16 @@ mod tests {
             })
         );
         let graph = r#"<script type="application/ld+json">{"@graph":[{"@type":"Product","offers":{"price":9.99}}]}</script>"#;
-        assert_eq!(parse_offer(graph, None).unwrap().cents, Some(999));
-        assert_eq!(parse_offer("<html>kein JSON-LD</html>", None), None);
+        assert_eq!(parse_offer(graph, &[], None).unwrap().cents, Some(999));
+        assert_eq!(parse_offer("<html>kein JSON-LD</html>", &[], None), None);
         // Letters that grow in lower case, before the block: the price is still found.
         assert_eq!(
-            parse_offer(&format!("<title>{}</title>{page}", "İ".repeat(400)), None),
-            parse_offer(page, None)
+            parse_offer(
+                &format!("<title>{}</title>{page}", "İ".repeat(400)),
+                &[],
+                None
+            ),
+            parse_offer(page, &[], None)
         );
     }
 
@@ -1146,7 +1326,7 @@ mod tests {
         let page = r#"<script type="application/ld+json">{"@type":"ProductGroup","name":"T-Shirt","hasVariant":[
             {"@type":"Product","name":"T-Shirt","size":"M","color":"Schwarz","offers":{"price":"59.00","priceCurrency":"EUR","availability":"https://schema.org/InStock"}},
             {"@type":"Product","name":"T-Shirt","size":"XL","color":"Weiß","offers":{"price":"19.00","priceCurrency":"EUR","availability":"https://schema.org/InStock"}}]}</script>"#;
-        let cents = |variant| parse_offer(page, variant).and_then(|o| o.cents);
+        let cents = |variant| parse_offer(page, &[], variant).and_then(|o| o.cents);
         assert_eq!(cents(None), Some(1900));
         assert_eq!(cents(Some("Größe M, schwarz")), Some(5900));
         assert_eq!(cents(Some("XL")), Some(1900));
@@ -1159,6 +1339,7 @@ mod tests {
         let currency = |offer: &str| {
             parse_offer(
                 &format!(r#"<script type="application/ld+json">{{"offers":{offer}}}</script>"#),
+                &[],
                 None,
             )
             .and_then(|o| o.currency)
@@ -1281,14 +1462,17 @@ mod tests {
         let page = r#"<script type="application/ld+json">{"@type":"ProductGroup","name":"Phone","hasVariant":[
             {"@type":"Product","additionalProperty":[{"name":"Speicher","value":"128 GB"}],"offers":{"price":"499","priceCurrency":"EUR"}},
             {"@type":"Product","additionalProperty":[{"name":"Speicher","value":"256 GB"}],"offers":{"price":"579","priceCurrency":"EUR"}}]}</script>"#;
-        let cents = |variant| parse_offer(page, Some(variant)).and_then(|o| o.cents);
+        let cents = |variant| parse_offer(page, &[], Some(variant)).and_then(|o| o.cents);
         assert_eq!(cents("256 GB"), Some(57900));
         assert_eq!(cents("512 GB"), None);
         // "M" stands in every variant's model measurements: that names none of them.
         let shirts = r#"<script type="application/ld+json">{"@type":"ProductGroup","hasVariant":[
             {"@type":"Product","size":"S","additionalProperty":[{"name":"Modelgröße","value":"1,80 m"}],"offers":{"price":"10","priceCurrency":"EUR"}},
             {"@type":"Product","size":"L","additionalProperty":[{"name":"Modelgröße","value":"1,80 m"}],"offers":{"price":"12","priceCurrency":"EUR"}}]}</script>"#;
-        assert_eq!(parse_offer(shirts, Some("M")).and_then(|o| o.cents), None);
+        assert_eq!(
+            parse_offer(shirts, &[], Some("M")).and_then(|o| o.cents),
+            None
+        );
     }
 
     #[test]

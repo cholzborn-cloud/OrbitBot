@@ -1204,13 +1204,14 @@ treats an order as allowed without the card. Orbi routes (`botctl cart|order|par
 - `POST /api/orbi/cart` `{url, name, unitCents, qty?, variant?, shop?, image?, currency?}` puts an item
   in the cart of the direct chat; the cart block in the chat is updated in place. The same `url` and `variant`
   again adds to the quantity; with another `shop` named, that shop takes the position's place with the same
-  quantity (or `qty`). `GET /api/orbi/cart`
+  quantity (or `qty`). Another price without a `shop` is refused (`cart_invalid`) for a position from a price comparison. `GET /api/orbi/cart`
   reads it. Errors: `cart_full` (400, a cart holds at most 30 different positions, also from a product card), `cart_invalid`, `shop_origin_mismatch`, `shop_not_here` (403, not the direct chat),
   `card_image_not_attachment`.
-- `POST /api/orbi/orders` `{checkoutUrl, origin?, shop?, items:[{name, qty?, priceCents?, cartId?}], totalCents, currency?,
+- `POST /api/orbi/orders` `{checkoutUrl, origin?, shop?, items:[{name, qty?, priceCents?, cartId?, variant?}], totalCents, currency?,
   paymentKind?:"screen", idemKey, addressEntry?, gift?:{recipient, message?, wrap?, deliverBy?}, expectedDelivery?, text?}`
   returns at once with `status:"pending"` and the order id. `cartId` is the `id` of the cart row an article comes
-  from (`botctl cart list`); once paid, that row goes. Any other top-level key (for example
+  from (`botctl cart list`); once paid, that row goes. The pay card names the `variant` (size, color); without one
+  it is the row's. Without `currency` it is EUR, refused when the named rows are in another one. Any other top-level key (for example
   `deliverBy`, `address`, `shopName`) is refused with `order_invalid`, so a misplaced deadline never
   skips the `gift_late` check. The Wunschdatum is `gift.deliverBy` (`YYYY-MM-DD`) and needs
   `expectedDelivery` (`YYYY-MM-DD`). `shop` is the shop's name for the card (default: the host);
@@ -1340,7 +1341,7 @@ User routes (app and `botctl app`):
   routine with the trigger `{kind:"watch"}` (no schedule) plus a watch (`botctl watch add`). At most 20. The server reads the page every
   6 hours itself (https only; private, loopback and link-local addresses are refused after DNS and the
   checked address is the one used; no redirect to such an address; body at most 2 MB; 20 s) and reads the
-  schema.org `Offer` from JSON-LD (of a `ProductGroup` the `hasVariant` that fits `variant`). `belowCents` counts in the currency
+  schema.org `Offer` from JSON-LD (of a `ProductGroup` the `hasVariant` that fits `variant`; of several different articles the one with the page's address or in its title, else none). `belowCents` counts in the currency
   of the shop. What the page says when the watch is created is its first check, so nothing that holds already is a hit; a `belowCents` equal to the price of that moment means "cheaper than now". The chat line that confirms the watch is the server's and names article (the page's product name, else `name`, else the words of the address), shop, today's price and the limit; the command's answer repeats it. A model turn starts only on a hit: once per change, and again when the price within the limit falls further; its data name the `currency`. A page that does not name what the watch waits for
   (the price, or for `wantAvailable` the stock) puts one line into the chat; a page that does not answer is tried again after 15 minutes, and a second failure puts one there too. Errors:
   `watch_invalid`, `watch_limit` (409), `watch_url_refused`, `watch_page_unreadable`, `shop_not_here`.

@@ -58,11 +58,21 @@ fn items_text(items: &Value) -> String {
         .flatten()
         .map(|item| {
             let qty = item["qty"].as_i64().unwrap_or(1);
-            let name = item["name"].as_str().unwrap_or("Artikel");
+            let mut name = item["name"].as_str().unwrap_or("Artikel").to_string();
+            // Its size or color, unless the name says it already.
+            if let Some(variant) = item["variant"].as_str() {
+                let said = super::cart_paid::words(&name);
+                if !super::cart_paid::words(variant)
+                    .iter()
+                    .all(|w| said.contains(w))
+                {
+                    name = format!("{name} ({variant})");
+                }
+            }
             if qty > 1 {
                 format!("{qty}× {name}")
             } else {
-                name.to_string()
+                name
             }
         })
         .collect::<Vec<_>>()
@@ -263,6 +273,9 @@ fn parse(v: &Value) -> Result<Request, ApiError> {
             return Err(invalid("qty muss zwischen 1 und 99 liegen."));
         }
         let mut entry = json!({ "name": name, "qty": qty });
+        if let Some(variant) = text_of(item, "variant", 60) {
+            entry["variant"] = json!(variant);
+        }
         if let Some(cents) = item["priceCents"]
             .as_i64()
             .filter(|c| (0..=MAX_TOTAL_CENTS).contains(c))
@@ -544,7 +557,16 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
             ));
         }
     }
-    if let Some(shops) = super::cart_paid::different_shops(&app.db.cart_items(me), &req.items) {
+    let rows = app.db.cart_items(me);
+    // The amount of the pay card would say € for another currency.
+    if text_of(v, "currency", 3).is_none()
+        && let Some(currency) = super::cart_paid::other_currency(&rows, &req.items)
+    {
+        return Err(invalid(format!(
+            "currency fehlt: Im Warenkorb liegen diese Artikel in {currency}. Nenne die Währung, die die Kasse zeigt."
+        )));
+    }
+    if let Some(shops) = super::cart_paid::different_shops(&rows, &req.items) {
         return Err(ApiError::coded(
             StatusCode::BAD_REQUEST,
             "order_invalid",
@@ -603,8 +625,12 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
         shop_origin: req.origin.clone(),
         shop_name: req.shop_name.clone(),
         checkout_url: req.checkout_url.clone(),
-        // With the pictures of the cart rows, so that the order still shows them later (`botctl find`).
-        items: app.with_cart_pictures(me, &req.items),
+        // With the pictures of the cart rows, so that the order still shows them later (`botctl find`), and their sizes.
+        items: super::cart_paid::with_variants(
+            &rows,
+            &app.with_cart_pictures(me, &req.items),
+            req.total_cents,
+        ),
         items_hash,
         total_cents: req.total_cents,
         currency: req.currency.clone(),

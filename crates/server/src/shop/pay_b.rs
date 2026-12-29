@@ -859,6 +859,88 @@ mod tests {
         })
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_pay_card_names_the_size_of_the_cart_row() {
+        let app = crate::runner::test_app();
+        let bot = app
+            .db
+            .create_bot("Orbi", None, "claude", None, None, true)
+            .id;
+        app.vault_insert(
+            "Zuhause",
+            "address",
+            None,
+            &json!({"name": "Erika", "street": "Weg 1", "zip": "12345", "city": "Berlin"}),
+            None,
+        )
+        .unwrap();
+        for (variant, page) in [("Blau, 42", 1), ("Rot, 43", 2)] {
+            let v = json!({"url": format!("https://shop.example/p/{page}"), "name": "Laufschuh", "unitCents": 8900, "currency": "USD", "variant": variant});
+            super::super::cart::add(&app, &bot, &v).unwrap();
+        }
+        let row = app.db.cart_items(&bot)[0].id;
+        let mut order = body("v1");
+        order["items"] = json!([{"name": "Laufschuh", "qty": 1, "cartId": row}]);
+        order["totalCents"] = json!(8900);
+        order["currency"] = json!("USD");
+        super::super::order::create(&app, &bot, &order)
+            .await
+            .unwrap();
+        // The same request once more is the same order.
+        let again = super::super::order::create(&app, &bot, &order)
+            .await
+            .unwrap();
+        assert_eq!(again["existing"], true);
+        let cards: Vec<Value> = app
+            .db
+            .messages_page(&bot, None, 80, None)
+            .into_iter()
+            .filter_map(|m| m.card)
+            .collect();
+        for key in ["payCard", "block"] {
+            let card = cards
+                .iter()
+                .find(|c| c["kind"] == key && c["type"] != "cart")
+                .unwrap();
+            assert_eq!(card["items"], "Laufschuh (Blau, 42)", "{key}");
+        }
+        // The size the Orbi wrote into the name or beside it is said once.
+        let open = app.db.orders_in(&["awaiting_approval"]);
+        let named = |item: Value| {
+            let mut order = open[0].clone();
+            order.items = json!([item]);
+            super::super::order::block_of(&order)["items"].clone()
+        };
+        assert_eq!(
+            named(json!({"name": "Laufschuh Blau 42", "variant": "Blau, 42"})),
+            "Laufschuh Blau 42"
+        );
+        assert_eq!(
+            named(json!({"name": "Laufschuh", "qty": 2, "variant": "42"})),
+            "2× Laufschuh (42)"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cart_in_dollars_makes_no_pay_card_in_euros() {
+        let app = crate::runner::test_app();
+        let bot = app
+            .db
+            .create_bot("Orbi", None, "claude", None, None, true)
+            .id;
+        let v = json!({"url": "https://shop.example/p/1", "name": "Laufschuh", "unitCents": 8900, "currency": "USD"});
+        super::super::cart::add(&app, &bot, &v).unwrap();
+        let mut order = body("v2");
+        order["items"] =
+            json!([{"name": "Laufschuh", "qty": 1, "cartId": app.db.cart_items(&bot)[0].id}]);
+        // 89 $ are not 89 €.
+        let error = super::super::order::create(&app, &bot, &order)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "order_invalid");
+        assert!(error.error.contains("USD"), "{}", error.error);
+    }
+
     fn events(app: &App, bot: &str) -> usize {
         app.db
             .messages_page(bot, None, 80, None)

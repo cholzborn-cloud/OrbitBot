@@ -69,7 +69,7 @@ pub(crate) fn plain(text: &str) -> String {
 }
 
 /// The letters and digits of a text: "WH-CH 720 N" and "wh-ch720n" are the same.
-fn letters(text: &str) -> String {
+pub(crate) fn letters(text: &str) -> String {
     text.to_lowercase()
         .chars()
         .filter(|c| c.is_alphanumeric())
@@ -152,10 +152,13 @@ pub(crate) fn money(amount: f64, currency: &str) -> Option<String> {
         .then(|| crate::shop::money((amount * 100.0).round() as i64, &currency.to_uppercase()))
 }
 
-/// The amount of a price, also one written the German way as a text ("1.299,00", "1.299").
-pub(crate) fn amount(value: &Value) -> Option<f64> {
+/// The amount of a price, also one written the German way as a text ("1.299,00", "1.299"). `None` as well when the
+/// text means two amounts (`watch::data_cents`).
+pub(crate) fn amount(value: &Value, currency: &str) -> Option<f64> {
     match text(value) {
-        Some(text) => crate::shop::watch::parse_price(text).map(|cents| cents as f64 / 100.0),
+        Some(text) => {
+            crate::shop::watch::data_cents(text, Some(currency)).map(|cents| cents as f64 / 100.0)
+        }
         None => number(value),
     }
 }
@@ -345,6 +348,10 @@ fn cost_of(product: &Value, page_url: &str) -> Cost {
             text(&row["priceType"])
                 .is_some_and(|t| t.contains("ListPrice") || t.contains("Strikethrough"))
         };
+        let currency = text(&offer["priceCurrency"])
+            .or_else(|| rows.iter().find_map(|r| text(&r["priceCurrency"])))
+            .unwrap_or("EUR");
+        let amount = |value: &Value| amount(value, currency);
         let (low, high) = (amount(&offer["lowPrice"]), amount(&offer["highPrice"]));
         let own = amount(&offer["price"]).or_else(|| {
             rows.iter()
@@ -353,9 +360,6 @@ fn cost_of(product: &Value, page_url: &str) -> Cost {
         });
         let range =
             own.is_none() && low.is_some() && low != high && count(&offer["offerCount"]) != Some(1);
-        let currency = text(&offer["priceCurrency"])
-            .or_else(|| rows.iter().find_map(|r| text(&r["priceCurrency"])))
-            .unwrap_or("EUR");
         let was = rows.iter().find(old).and_then(|r| amount(&r["price"]));
         (own.or(low), was, currency.to_uppercase(), range)
     };
@@ -374,6 +378,13 @@ fn cost_of(product: &Value, page_url: &str) -> Cost {
         .map(|offer| read(offer))
         .filter(|cost| cost.0.is_some())
         .collect();
+    // One of them could mean two amounts: the prices of the others do not stand for it.
+    let unclear = meant.iter().any(|offer| {
+        read(offer).0.is_none()
+            && ["price", "lowPrice"]
+                .iter()
+                .any(|k| text(&offer[*k]).is_some_and(crate::shop::watch::two_ways))
+    });
     let mut stocks = meant
         .iter()
         .map(|offer| stock_words(&offer["availability"]));
@@ -384,6 +395,7 @@ fn cost_of(product: &Value, page_url: &str) -> Cost {
     let Some((now, was, currency, range)) = costs
         .iter()
         .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        .filter(|_| !unclear)
         .cloned()
     else {
         return Cost {
@@ -464,8 +476,8 @@ fn facts(page: &Value, found: &[&Value]) -> Map<String, Value> {
     }
     pictures.truncate(MAX_PICTURES);
     put("images", (!pictures.is_empty()).then(|| json!(pictures)));
-    if let Some(amount) = amount(&page["amount"]) {
-        let currency = text(&page["currency"]).unwrap_or("EUR");
+    let currency = text(&page["currency"]).unwrap_or("EUR");
+    if let Some(amount) = amount(&page["amount"], currency) {
         put("price", money(amount, currency).map(Value::from));
     }
 
@@ -793,7 +805,14 @@ pub fn fill(item: &mut Value, facts: &Map<String, Value>, opened: bool) {
         if opened {
             own_price(item, facts);
         }
-        take_over(item, facts);
+        if of_another(item, facts) {
+            let mut facts = facts.clone();
+            facts.remove("was");
+            facts.remove("stock");
+            take_over(item, &facts);
+        } else {
+            take_over(item, facts);
+        }
     }
     settle(item);
     variants::settle(item);
@@ -828,6 +847,17 @@ fn settle(item: &mut Value) {
     if !cheaper && let Some(item) = item.as_object_mut() {
         item.remove("was");
     }
+}
+
+/// Whether the page speaks of another variant than the Orbi: it named one with its price, the choices could not be
+/// read, and the page has another price. The page's old price and stock are then not those of this variant.
+fn of_another(item: &Value, facts: &Map<String, Value>) -> bool {
+    let fixed = |v: &Value| crate::shop::watch::fixed_price(v.as_str()?);
+    text(&item["variant"]).is_some()
+        && !facts.contains_key("options")
+        && fixed(&item["price"])
+            .zip(facts.get("price").and_then(fixed))
+            .is_some_and(|(said, page)| said != page)
 }
 
 /// The price of the page beats one the Orbi wrote: it is what the cart counts. The old price and the stock go with it.
@@ -972,7 +1002,7 @@ pub fn from_html(html: &str, url: &str, image: Option<String>) -> Map<String, Va
     }
 }
 
-fn title(html: &str) -> Option<String> {
+pub(crate) fn title(html: &str) -> Option<String> {
     let lower = html.to_ascii_lowercase();
     let start = lower
         .find("<title")
@@ -1237,7 +1267,45 @@ mod tests {
         // The choices of this page could not be read: the price may be the one of the wished size.
         let wished =
             json!({"name": "Wasserkessel", "url": url, "price": "64,00 €", "variant": "2 l"});
-        assert_eq!(card(wished)[0].as_deref(), Some("64,00 €"));
+        // Nor are the old price and the stock of the page those of the wished size.
+        assert_eq!(card(wished), [Some("64,00 €".to_string()), None, None]);
+        // At the price of the page it is the page's article: what it says about the stock counts.
+        let same = json!({"name": "Wasserkessel", "url": url, "price": "59 €", "variant": "2 l"});
+        assert_eq!(card(same)[2].as_deref(), Some("Nicht auf Lager"));
+    }
+
+    #[test]
+    fn a_page_price_that_means_two_amounts_never_beats_the_one_the_orbi_read() {
+        let card = |n: usize, price: &str, extra: Value, said: Option<&str>| {
+            let url = format!("https://zweideutig.example/p/{n}");
+            let mut offer = json!({"price": price, "priceCurrency": "EUR"});
+            if let (Some(offer), Some(extra)) = (offer.as_object_mut(), extra.as_object()) {
+                offer.extend(extra.clone());
+            }
+            let product = json!({"@type": "Product", "name": "Kaffee", "offers": offer});
+            read(
+                &json!({"pages": [{"asked": url, "url": url, "heading": "Kaffee", "products": [product]}]}),
+            );
+            let mut body = json!({"card": {"type": "products", "items": [{"name": "Kaffee", "url": url, "price": said}]}});
+            complete(&mut body);
+            body["card"]["items"][0]["price"].as_str().map(String::from)
+        };
+        let euro = |text: &str| Some(text.to_string());
+        assert_eq!(
+            card(1, "59.9900", json!({}), Some("59,99 €")),
+            euro("59,99 €")
+        );
+        assert_eq!(card(2, "59.9900", json!({}), None), euro("59,99 €"));
+        assert_eq!(card(3, "4.990", json!({}), Some("4,99 €")), euro("4,99 €"));
+        assert_eq!(
+            card(4, "4.990", json!({}), Some("4.990,00 €")),
+            euro("4.990,00 €")
+        );
+        // Nobody says which: no price at all. Another price of the page says it.
+        assert_eq!(card(5, "4.990", json!({}), None), None);
+        let twice = json!({"priceSpecification": {"price": 4.99}});
+        assert_eq!(card(6, "4.990", twice, None), euro("4,99 €"));
+        assert_eq!(card(7, "1.299", json!({}), None), euro("1299,00 €"));
     }
 
     #[test]

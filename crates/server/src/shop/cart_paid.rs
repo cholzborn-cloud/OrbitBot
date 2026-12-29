@@ -105,6 +105,60 @@ pub(super) fn different_shops(rows: &[CartItem], items: &Value) -> Option<String
     Some(format!("{} und {}", first.shop, other.shop))
 }
 
+/// The items with the size or color of their cart row, where the Orbi left it out: the pay card shows what is bought.
+/// Without `cartId` only when one row alone has the item's name.
+pub(super) fn with_variants(rows: &[CartItem], items: &Value, total_cents: i64) -> Value {
+    let mut items = items.clone();
+    let alone = items.as_array().is_some_and(|all| all.len() == 1);
+    for item in items.as_array_mut().into_iter().flatten() {
+        if item["variant"].is_string() {
+            continue;
+        }
+        let name = item["name"].as_str().unwrap_or_default().trim();
+        let row = match item["cartId"].as_i64() {
+            Some(id) => {
+                let qty = item["qty"].as_i64().unwrap_or(1).max(1);
+                let line = Line {
+                    words: words(name),
+                    qty,
+                    cents: item["priceCents"]
+                        .as_i64()
+                        .or_else(|| (alone && total_cents % qty == 0).then_some(total_cents / qty)),
+                };
+                rows.iter().find(|row| row.id == id && line.points_to(row))
+            }
+            None => {
+                let mut same = rows
+                    .iter()
+                    .filter(|row| row.name.trim().to_lowercase() == name.to_lowercase());
+                same.next().filter(|_| same.next().is_none())
+            }
+        };
+        if let Some(row) = row.filter(|row| !row.variant.is_empty()) {
+            item["variant"] = row.variant.clone().into();
+        }
+    }
+    items
+}
+
+/// The currency of the cart rows an order names, when it is not the euro an order without one is taken for.
+pub(super) fn other_currency(rows: &[CartItem], items: &Value) -> Option<String> {
+    items
+        .as_array()?
+        .iter()
+        .filter_map(|item| item["cartId"].as_i64())
+        .filter_map(|id| rows.iter().find(|row| row.id == id))
+        .find(|row| row.currency != "EUR")
+        .map(|row| row.currency.clone())
+}
+
+/// Whether a row is sold by the shop its page is on, and not by one of a price comparison.
+pub(super) fn sold_on_page(row: &CartItem) -> bool {
+    row.shop.is_empty()
+        || row.shop == domain_of(&row.origin)
+        || same_name(&row.shop, &site(&row.origin))
+}
+
 fn remove(c: &Connection, row: &CartItem, pieces: i64) -> rusqlite::Result<()> {
     if pieces >= row.qty {
         c.execute("DELETE FROM cart_items WHERE id = ?", [row.id])?;
@@ -130,7 +184,11 @@ impl Line {
         let alone = order.items.as_array().is_some_and(|all| all.len() == 1)
             && order.total_cents % qty == 0;
         Line {
-            words: words(item["name"].as_str().unwrap_or_default()),
+            words: words(&format!(
+                "{} {}",
+                item["name"].as_str().unwrap_or_default(),
+                item["variant"].as_str().unwrap_or_default()
+            )),
             qty,
             cents: item["priceCents"]
                 .as_i64()
@@ -241,7 +299,7 @@ fn fit(line: &[String], row: &[String]) -> Option<Fit> {
 
 /// Lower case, umlauts written out, split at everything but letters and digits and between the two.
 /// A number stays whole: "1,5" and "1.5" are one word, and "10.000" is "10000".
-fn words(text: &str) -> Vec<String> {
+pub(super) fn words(text: &str) -> Vec<String> {
     let mut plain = String::new();
     let mut digit = false;
     let chars: Vec<char> = text.to_lowercase().chars().collect();
