@@ -1250,16 +1250,17 @@ impl App {
         let exempt = !files.is_empty() || narration::has_failure_words(&text);
         // The whole answer said first as an interim and again as the final: one bubble. The final
         // takes the interim's place (same row, kind 'final'); a short status line stays.
-        if is_final && prior_final.is_none() && files.is_empty() {
-            if let Some(twin) = self.early_answer(bot_id, request, &text)
-                && let Ok(Some(m)) = self.db.promote_interim(twin, &text)
-            {
-                self.db.release_held_says(request, m.id);
-                self.mark_shown(bot_id);
-                self.note_final(bot_id, m.id);
-                self.push_message(&m);
-                return Gate::Restated(Some(m.id));
-            }
+        if is_final
+            && prior_final.is_none()
+            && files.is_empty()
+            && let Some(twin) = self.early_answer(bot_id, request, &text)
+            && let Ok(Some(m)) = self.db.promote_interim(twin, &text)
+        {
+            self.db.release_held_says(request, m.id);
+            self.mark_shown(bot_id);
+            self.note_final(bot_id, m.id);
+            self.push_message(&m);
+            return Gate::Restated(Some(m.id));
         }
         let earlier_turn = prior_final.is_some_and(|id| {
             let old = self.db.message(id).map(|m| m.text);
@@ -1600,15 +1601,14 @@ impl App {
                 }
                 // The answer said once as an interim and again as the closing text: one bubble,
                 // the same rule as for `say --final` (prod 0.3.3, Coder: interim + closing text).
-                if kind == "final" {
-                    if let Some(twin) = self.early_answer(bot_id, request, &text)
-                        && let Ok(Some(m)) = self.db.promote_interim(twin, &text)
-                    {
-                        self.db.release_held_says(request, m.id);
-                        self.mark_shown(bot_id);
-                        self.push_message(&m);
-                        return;
-                    }
+                if kind == "final"
+                    && let Some(twin) = self.early_answer(bot_id, request, &text)
+                    && let Ok(Some(m)) = self.db.promote_interim(twin, &text)
+                {
+                    self.db.release_held_says(request, m.id);
+                    self.mark_shown(bot_id);
+                    self.push_message(&m);
+                    return;
                 }
                 self.post_request_bubble(bot_id, request, &text, files, kind);
             }
