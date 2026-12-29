@@ -1043,6 +1043,15 @@ mod tests {
         assert!(commons_photos(&json!({"error": {}}), "Chinesischer Turm").is_empty());
         // A name of common words only fits everything around it.
         assert!(commons_photos(&answer, "Café").is_empty());
+        // 2026-12-29: "Café Rhein" got a photo of the river.
+        let river = json!({"query": {"pages": [
+            page(1, "File:Köln Rhein bei Niedrigwasser.jpg", "image/jpeg", "https://upload.example/r.jpg"),
+            page(2, "File:Café Rhein, Köln.jpg", "image/jpeg", "https://upload.example/k.jpg"),
+        ]}});
+        assert_eq!(
+            commons_photos(&river, "Café Rhein"),
+            ["https://upload.example/k.jpg"]
+        );
     }
 
     #[test]
