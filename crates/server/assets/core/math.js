@@ -331,3 +331,35 @@ export function blockMathAt(lines, index) {
   }
   return null;
 }
+
+const RAISED = Object.fromEntries([...'0123456789+-'].map((char, k) => [char, [...'⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻'][k]]));
+/** A formula as plain letters for one-line places (the preview in the chat list): "x_1 = \frac{a}{2}" reads "x1 = a/2". */
+function plainMath(tex) {
+  const group = '\\{([^{}]*)\\}';
+  const part = text => /^[\p{L}\p{N}.,²³√]*$/u.test(text.trim()) ? text.trim() : `(${text.trim()})`;
+  let out = tex, before;
+  do {
+    before = out;
+    out = out.replace(new RegExp(`\\\\[dt]?frac\\s*${group}\\s*${group}`, 'g'), (_, a, b) => `${part(a)}/${part(b)}`)
+      .replace(new RegExp(`\\\\sqrt\\s*${group}`, 'g'), (_, a) => `√${part(a)}`)
+      .replace(/\^(?:\{([\d+-]+)\}|(\d))/g, (_, many, one) => [...(many || one)].map(char => RAISED[char]).join(''))
+      .replace(new RegExp(`\\\\(?:text|mathrm|mathbf|operatorname)\\s*${group}`, 'g'), '$1');
+  } while (out !== before);
+  return out.replace(/\\([A-Za-z]+) ?/g, (_, name) => { const sign = OPERATORS[name] || LARGE[name] || GREEK[name]; return sign ? `${sign} ` : FUNCTIONS.has(name) || LIMIT_FUNCTIONS.has(name) ? `${name} ` : ''; })
+    .replace(/\\[,:;> ]/g, ' ').replace(/[{}_\\]/g, '');
+}
+
+// Where the server cuts a preview (adapters::short).
+const PREVIEW_LENGTH = 120;
+/** The text with every formula as plain letters. A preview cut in the middle of a formula ends before it. */
+export function mathAsText(text) {
+  const cut = text.length === PREVIEW_LENGTH || text.endsWith('…');
+  let out = '';
+  for (let i = 0; i < text.length;) {
+    const math = (text[i] === '$' || text[i] === '\\') && sentenceMathAt(text, i);
+    if (math) { out += plainMath(math.tex); i += math.length; continue; }
+    if (cut && text[i] === '$' && /^\$\$?[^\s$\d][^$]*[\\^=][^$]*$/.test(text.slice(i))) return `${out.trimEnd()} …`;
+    out += text[i++];
+  }
+  return out;
+}

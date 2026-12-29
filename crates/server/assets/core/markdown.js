@@ -13,7 +13,7 @@ import { t } from './i18n.js';
 import { codeBlockHtml, handleCodeBlockClick } from './code-block.js';
 import { MARKS } from './brand-marks.js';
 import { byDomain, hostOf, logoSrc, siteLabel } from './brand-logos.js';
-import { texToMathml, sentenceMathAt, blockMathAt, withoutMath } from './math.js';
+import { texToMathml, sentenceMathAt, blockMathAt, mathAsText, withoutMath } from './math.js';
 import { mermaidSvg } from './diagram.js';
 
 const safeUrl = value => { try { const url = new URL(value); return url.protocol === 'https:' ? esc(url.href) : '#'; } catch { return '#'; } };
@@ -413,7 +413,7 @@ export function createMarkdown(options = {}) {
 
 /** Markdown as one plain line, for a list preview: no heading marks, emphasis, code ticks, list markers, quotes or link syntax. */
 export function plainPreview(text) {
-  return String(text ?? '')
+  return mathAsText(String(text ?? ''))
     .replace(/```[^\n]*\n?/g, ' ')
     .replace(ANY_LINK, '$1')
     .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/gm, '')
