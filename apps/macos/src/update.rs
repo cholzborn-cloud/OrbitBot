@@ -5,7 +5,7 @@
 //! requirement macOS stores with every permission of the app. The feed only says that there is something newer.
 
 use crate::connection::version;
-use crate::{lang, provision};
+use crate::{host, lang, provision};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
@@ -32,6 +32,8 @@ pub const EVERY: Duration = Duration::from_secs(2 * 60 * 60);
 pub const QUIET: Duration = Duration::from_secs(10 * 60);
 const MAX_FEED: u64 = 200_000;
 const MAX_DMG: u64 = 2_000_000_000;
+/// A disk with less than this counts as full: a file system keeps the last bit for itself.
+const SPARE: u64 = 4_000_000;
 
 /// In the cache folder of the app. Commands of Orbis cannot write into it (`bridge.rs`).
 pub const FOLDER: &str = "update";
@@ -228,6 +230,15 @@ impl Updater {
     }
 
     fn prepare(&self, dir: &Path, feed: &str, release: &Release) -> Result<(), String> {
+        let result = self.load(dir, feed, release);
+        if result.is_err() {
+            // Half an update is of no use, and the space may be what was missing.
+            let _ = remove(dir);
+        }
+        result
+    }
+
+    fn load(&self, dir: &Path, feed: &str, release: &Release) -> Result<(), String> {
         let file = release.files.get(std::env::consts::ARCH).ok_or(lang::t(
             "Für diesen Mac gibt es die neue Version nicht als fertige App.",
             "The new version is not available as an app for this Mac.",
@@ -238,14 +249,19 @@ impl Updater {
         self.set(State::Downloading(release.clone(), 0));
         // Nothing of an earlier version or of a broken attempt stays.
         remove(dir)?;
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(dir).map_err(|e| or_no_space(e.to_string(), dir, 0))?;
+        // The image and the app in it lie side by side for a moment, and the app is the larger one.
+        if host::free_space(dir).is_some_and(|free| free < file.size.saturating_mul(2)) {
+            return Err(no_space());
+        }
         let dmg = dir.join("OrbitBot.dmg");
         download(
             &format!("{feed}{}", file.name),
             &dmg,
             file.size,
             &|percent| self.set(State::Downloading(release.clone(), percent)),
-        )?;
+        )
+        .map_err(|error| or_no_space(error, dir, 0))?;
         self.set(State::Preparing(release.clone()));
         if provision::checksum(&dmg)? != file.sha256.to_lowercase() {
             return Err(damaged());
@@ -529,7 +545,7 @@ fn download(url: &str, to: &Path, size: u64, report: &dyn Fn(u8)) -> Result<(), 
 /// Copies the app out of the disk image. It is mounted where nobody sees it and always let go again.
 fn unpack(dmg: &Path, dir: &Path) -> Result<(), String> {
     let mount = dir.join(IMAGE);
-    fs::create_dir_all(&mount).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&mount).map_err(|e| or_no_space(e.to_string(), dir, 0))?;
     let mounted = quiet(
         Command::new("/usr/bin/hdiutil")
             .args([
@@ -543,15 +559,47 @@ fn unpack(dmg: &Path, dir: &Path) -> Result<(), String> {
             .arg(&mount)
             .arg(dmg),
     );
-    let copied = mounted
-        && quiet(
-            Command::new("/usr/bin/ditto")
-                .arg(mount.join("OrbitBot.app"))
-                .arg(dir.join(STAGED)),
-        );
+    let (app, staged) = (mount.join("OrbitBot.app"), dir.join(STAGED));
+    let copied = mounted && quiet(Command::new("/usr/bin/ditto").arg(&app).arg(&staged));
+    let result = if copied {
+        Ok(())
+    } else {
+        let missing = if mounted {
+            disk_use(&app).saturating_sub(disk_use(&staged))
+        } else {
+            0
+        };
+        Err(or_no_space(damaged(), dir, missing))
+    };
     detach(&mount);
     let _ = fs::remove_dir(&mount);
-    if copied { Ok(()) } else { Err(damaged()) }
+    result
+}
+
+/// What a file or folder takes on the disk, 0 when it is not there.
+fn disk_use(path: &Path) -> u64 {
+    let output = Command::new("/usr/bin/du")
+        .arg("-sk")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let text = output.map_or(String::new(), |output| {
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    });
+    let blocks = text.split_whitespace().next().and_then(|n| n.parse().ok());
+    blocks.unwrap_or(0u64).saturating_mul(1024)
+}
+
+/// Why writing into `dir` did not work: `error`, unless the disk has no room for the `missing` bytes. Only for
+/// steps that write. What a checksum or a signature refuses is never a matter of space.
+fn or_no_space(error: String, dir: &Path, missing: u64) -> String {
+    // The folder itself may be what could not be made.
+    let there = dir.ancestors().find(|path| path.exists());
+    match there.and_then(host::free_space) {
+        Some(free) if free < missing.saturating_add(SPARE) => no_space(),
+        _ => error,
+    }
 }
 
 /// Whether the tool did its work. One that hangs is ended after five minutes: no update waits for ever.
@@ -678,6 +726,14 @@ fn damaged() -> String {
     lang::t(
         "Das Update ist beschädigt oder nicht echt und wurde nicht installiert.",
         "The update is damaged or not genuine and was not installed.",
+    )
+    .into()
+}
+
+fn no_space() -> String {
+    lang::t(
+        "Auf deinem Mac ist zu wenig Speicher frei für das Update. Schaffe Platz, OrbitBot versucht es später noch einmal.",
+        "Your Mac does not have enough free storage for the update. Free up some space, OrbitBot tries again later.",
     )
     .into()
 }
@@ -865,6 +921,78 @@ mod tests {
         assert!(updater.prepare(&folder, &url, &none).is_err());
         assert!(!folder.join("image").exists());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Runs `hdiutil` and says what went wrong.
+    fn hdiutil(command: &mut Command) {
+        let output = command.output().unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{error}");
+    }
+
+    #[test]
+    fn a_full_disk_is_no_damaged_update_and_is_tried_again() {
+        let dir = dir("full");
+        // An app of 30 MB in a small image, and a disk of 16 MB for the update.
+        let app = dir.join("content/OrbitBot.app");
+        fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("large"), vec![0; 30_000_000]).unwrap();
+        let (image, disk, mount) = (
+            dir.join("x.dmg"),
+            dir.join("disk.dmg"),
+            dir.join("disk-mounted"),
+        );
+        fs::create_dir(&mount).unwrap();
+        let create = ["create", "-quiet", "-fs", "HFS+", "-volname", "t"];
+        hdiutil(
+            Command::new("/usr/bin/hdiutil")
+                .args(create)
+                .args(["-format", "UDZO", "-srcfolder"])
+                .args([&dir.join("content"), &image]),
+        );
+        hdiutil(
+            Command::new("/usr/bin/hdiutil")
+                .args(create)
+                .args(["-size", "16m"])
+                .arg(&disk),
+        );
+        hdiutil(
+            Command::new("/usr/bin/hdiutil")
+                .args([
+                    "attach",
+                    "-quiet",
+                    "-nobrowse",
+                    "-noautoopen",
+                    "-mountpoint",
+                ])
+                .args([&mount, &disk]),
+        );
+        let body = fs::read(&image).unwrap();
+        let sha = provision::checksum(&image).unwrap();
+        let release = |sha: &str, size: u64| -> Release {
+            serde_json::from_value(json!({"version": "9.9.9", "files": {
+                std::env::consts::ARCH: {"name": "x.dmg", "sha256": sha, "size": size}
+            }}))
+            .unwrap()
+        };
+        let folder = mount.join("update");
+        let url = serve(vec![("x.dmg", 200, body.clone())]);
+        let size = body.len() as u64;
+        let updater = Updater::default();
+        // The image fits, the app in it does not.
+        let unpacked = updater.prepare(&folder, &url, &release(&sha, size));
+        let cleared = !folder.exists();
+        // Not even the image fits: known before it is loaded.
+        let loaded = updater.prepare(&folder, &url, &release(&sha, 20_000_000));
+        // Something wrong stays wrong, also on a disk without room.
+        fs::write(mount.join("fill"), vec![0; 9_000_000]).unwrap();
+        let wrong = updater.prepare(&folder, &url, &release(&"0".repeat(64), size));
+        detach(&mount);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(unpacked, Err(no_space()));
+        assert!(cleared, "the half update still takes the space");
+        assert_eq!(loaded, Err(no_space()));
+        assert_eq!(wrong, Err(damaged()));
     }
 
     #[test]
