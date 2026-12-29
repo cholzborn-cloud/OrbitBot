@@ -34,11 +34,7 @@ CREATE INDEX IF NOT EXISTS mail_events_age ON mail_events(trigger_id, created_at
 
 pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     for (table, column, kind) in COLUMNS {
-        // Adding an existing column fails harmlessly.
-        let _ = c.execute(
-            &format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"),
-            [],
-        );
+        crate::db::add_column(c, table, &format!("{column} {kind}"))?;
     }
     c.execute_batch(SCHEMA)
 }

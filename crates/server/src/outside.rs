@@ -52,9 +52,10 @@ const RUN_MARKS: &str = "
 
 /// Adds the marks and their triggers; old rows get theirs once, from what they still say.
 pub(crate) fn migrate(c: &Connection) -> rusqlite::Result<()> {
-    let fresh = c
-        .execute("ALTER TABLE messages ADD COLUMN outside INTEGER", [])
-        .is_ok();
+    // In one step: cut off before the old rows have their marks, it starts from the beginning.
+    let step = c.unchecked_transaction()?;
+    let c = &step;
+    let fresh = crate::db::add_column(c, "messages", "outside INTEGER")?;
     // NULL on an approval from before: unknown, and that counts as outside.
     for table in [
         "group_messages",
@@ -63,10 +64,7 @@ pub(crate) fn migrate(c: &Connection) -> rusqlite::Result<()> {
         "parcels",
         "missions",
     ] {
-        let _ = c.execute(
-            &format!("ALTER TABLE {table} ADD COLUMN outside INTEGER"),
-            [],
-        );
+        crate::db::add_column(c, table, "outside INTEGER")?;
     }
     c.execute_batch(VIEW)?;
     c.execute_batch(
@@ -128,7 +126,7 @@ pub(crate) fn migrate(c: &Connection) -> rusqlite::Result<()> {
     if fresh {
         backfill(c)?;
     }
-    Ok(())
+    step.commit()
 }
 
 fn backfill(c: &Connection) -> rusqlite::Result<()> {
