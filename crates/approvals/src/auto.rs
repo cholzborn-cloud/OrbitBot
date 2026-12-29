@@ -172,6 +172,26 @@ pub fn orders_the_thing(said: &str, risk: &Risk) -> bool {
     {
         return false;
     }
+    // The thing itself has to be what is ordered: "Kann ich den Termin löschen?" only asks.
+    if crate::needs_order(*reason) {
+        let orders = crate::ordered(said, *reason);
+        let whole = crate::normalize_said(&crate::said::own_lines(said));
+        let mut at = 0;
+        let ordered = whole.split(' ').any(|word| {
+            let here = at;
+            at += word.len() + 1;
+            word.split(|ch: char| !ch.is_alphanumeric() && ch != '-')
+                .any(|word| {
+                    THINGS
+                        .iter()
+                        .any(|(things, names)| has(things) && names.contains(&word))
+                })
+                && orders.covers(here)
+        });
+        if !ordered {
+            return false;
+        }
+    }
     let text = crate::said::own_lines(said).to_lowercase();
     text.split(['.', '!', '?', ';', '\n']).any(|sentence| {
         let said_thing = |names: &[&str]| {

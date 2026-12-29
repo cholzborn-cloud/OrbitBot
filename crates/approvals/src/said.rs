@@ -1,6 +1,7 @@
 //! What the user's own words name: the target of a deletion, a message or a publication, but not
 //! what they want to keep, and not the folder something is in.
 
+use super::order::Orders;
 use super::{DELETE_WORDS, RiskReason, home_paths, names_word, negated, normalize_said};
 use std::{cell::Cell, ops::Range};
 
@@ -37,8 +38,14 @@ impl<'a> Said<'a> {
         }
     }
 
-    /// Whether the quoted part names what `spellings` stand for as a target of the action.
-    pub(super) fn names(&self, spellings: &[String], reason: RiskReason) -> bool {
+    /// Whether the quoted part names what `spellings` stand for as a target of the action, and
+    /// one of the `orders` is for it.
+    pub(super) fn names(
+        &self,
+        spellings: &[String],
+        reason: RiskReason,
+        orders: Option<&Orders>,
+    ) -> bool {
         let text = self.text;
         let full = spellings
             .first()
@@ -66,6 +73,9 @@ impl<'a> Said<'a> {
                     return false;
                 }
                 if target.starts_with('/') && text[..at].ends_with('~') {
+                    return false;
+                }
+                if orders.is_some_and(|orders| !orders.covers(at)) {
                     return false;
                 }
                 // Where the name starts, or the path with blanks in it that ends in the name.

@@ -244,6 +244,10 @@ const TWO_WORD_APPS: &[[&str; 2]] = &[
 
 /// Whether the name says that the tool only reads.
 fn only_reads(parts: &[&str]) -> bool {
+    // `list_delete`, `clickup_view_delete`: here the list is the thing, and the verb comes last.
+    if let [.., "list" | "view" | "query", "delete"] = parts {
+        return false;
+    }
     // Composio names start with the toolkit (`OUTLOOK_GET_MESSAGE`), so a read verb may
     // also come second, unless the first word is itself an action such as `send`.
     let read_at = |index: usize| {
