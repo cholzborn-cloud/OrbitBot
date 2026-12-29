@@ -943,8 +943,8 @@ impl Computer {
             let base = remote(format!("cat -- {dir}/{name}.before-run"))?;
             let mine = remote(format!("cat -- {dir}/{name}"))?;
             let target = home.join(name);
-            let here = match std::fs::read_to_string(&target) {
-                Ok(text) => text,
+            let here = match std::fs::read(&target) {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
                 Err(e) => return Err(format!("Read {name}: {e}")),
             };

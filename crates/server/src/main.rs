@@ -6113,7 +6113,18 @@ async fn list_secrets(State(app): State<AppState>) -> Json<Value> {
         .db
         .vault_entries()
         .into_iter()
-        .filter(|entry| !vault::is_program_key(&entry.name))
+        .filter_map(|entry| {
+            let unreadable = app.vault.values(&entry).is_err();
+            // The key of a program has its own page; one that cannot be read is deleted here.
+            if vault::is_program_key(&entry.name) && !unreadable {
+                return None;
+            }
+            let mut shown = json!(entry);
+            if unreadable {
+                shown["unreadable"] = json!(true);
+            }
+            Some(shown)
+        })
         .collect();
     Json(json!(entries))
 }

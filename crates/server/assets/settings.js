@@ -4,7 +4,7 @@
 // from and saved to the server API.
 import { macMoveRows } from './core/mac-moves.js';
 import { api, applyAppSettings, bindResize, can, CHROME_URL, hasNative, copyButton, macBrowser, nativeInvoke, onServerEvent, onThisMac, paysSelf, saveSettings, store, toast, readCurrent } from './core/app.js';
-import { dropdownHtml, esc, avatar, AVATAR_COLORS, AVATAR_FONTS, closePops, confirmDialog, curve, copyText, field, fieldLine, glideHeight, modal, ms, reducedMotion, germanError, plainServerLine, loadingRing, loadingText, ringWhile, searchField, trapFocus, setBusy, watchRows } from './core/ui.js';
+import { dropdownHtml, esc, avatar, AVATAR_COLORS, AVATAR_FONTS, closePops, confirmDialog, curve, copyText, field, fieldLine, glideHeight, modal, ms, reducedMotion, germanError, plainServerLine, loadingRing, loadingText, ringWhile, searchField, trapFocus, setBusy, VAULT_UNREADABLE, watchRows } from './core/ui.js';
 import { switchHtml, switchSaves } from './core/cell-switch.js';
 import { hydrateNumberStepper, numberStepperHtml } from './core/number-stepper.js';
 import { formatNumber } from './core/number-value.js';
@@ -1551,7 +1551,7 @@ async function reloadSecurity() {
 /** One entry: its kind's icon (a card's scheme logo), the name, what may be shown of it, Bearbeiten and Löschen. */
 function vaultRow(entry) {
   const facts = factsOf(entry);
-  const lines = vaultSummary(entry.kind, facts);
+  const lines = entry.unreadable ? [t('Nicht lesbar', 'Cannot be read')] : vaultSummary(entry.kind, facts);
   const changed = entry.updatedAt ? t(`geändert am ${new Date(entry.updatedAt).toLocaleDateString('de-DE')}`, `changed ${new Date(entry.updatedAt).toLocaleDateString('en-GB')}`) : '';
   // Logins, keys and notes have nothing visible: the row says that a value is kept, never the value.
   if (!lines.length) lines.push([VAULT_MASKED[entry.kind] || '••••••••', changed].filter(Boolean).join(' · '));
@@ -1560,14 +1560,16 @@ function vaultRow(entry) {
   const name = esc(entry.name), id = esc(entry.id);
   const small = lines.map((line, index) => `<small${index === 0 && expired ? ' class="vt-expired"' : ''}>${esc(line)}</small>`).join('');
   return `<div class="st-row vt-row" data-vault-row="${id}" data-vault-kind="${esc(entry.kind)}">${lead}<span class="st-text"><b>${name}</b>${small}</span><span class="st-end">`
-    + `<button type="button" class="ghost" data-vault-edit="${id}" title="${t('Bearbeiten', 'Edit')}" aria-label="${esc(t(`${entry.name} bearbeiten`, `Edit ${entry.name}`))}">${svg('pen', 16)}</button>`
+    + (entry.unreadable ? '' : `<button type="button" class="ghost" data-vault-edit="${id}" title="${t('Bearbeiten', 'Edit')}" aria-label="${esc(t(`${entry.name} bearbeiten`, `Edit ${entry.name}`))}">${svg('pen', 16)}</button>`)
     + `<button type="button" class="ghost danger" data-vault-delete="${id}" title="${t('Löschen', 'Delete')}" aria-label="${esc(t(`${entry.name} löschen`, `Delete ${entry.name}`))}">${svg('trash', 16)}</button></span></div>`;
 }
 
 function renderVault() {
   if (!cache.secrets) return `<p class="st-load" role="status">${loadingRing()}${t('Tresor wird geladen …', 'Loading vault …')}</p>`;
-  // The Composio key is set up under Einstellungen → Plugins, not an entry of this list.
-  const entries = cache.secrets.filter(entry => String(entry.name).toLowerCase() !== 'composio');
+  // The Composio key is set up under Einstellungen → Plugins, not an entry of this list, unless it can only be deleted.
+  const entries = cache.secrets.filter(entry => entry.unreadable || String(entry.name).toLowerCase() !== 'composio');
+  const lost = entries.filter(entry => entry.unreadable).length;
+  const warning = !lost ? '' : errorBand(lost === cache.secrets.length ? VAULT_UNREADABLE : t('Manche Einträge sind beschädigt und nicht mehr lesbar. Lösch sie und trag sie neu ein.', 'Some entries are damaged and can no longer be read. Delete them and enter them again.'));
   // One section per kind, headed by its plural ("Passwörter", "Lieferadressen"), so an address never sits under a heading about logins.
   const kinds = [...Object.keys(VAULT_KINDS), ...new Set(entries.map(entry => entry.kind).filter(kind => !Object.hasOwn(VAULT_KINDS, kind)))];
   const groups = kinds.map(kind => [kind, entries.filter(entry => entry.kind === kind)]).filter(([, list]) => list.length);
@@ -1577,7 +1579,7 @@ function renderVault() {
     const tiles = newVaultKinds().map(kind => `<button type="button" class="st-row vt-kind" data-vault-new="${kind}">${svg(VAULT_ICONS[kind], 16)}<span class="st-text"><b>${esc(VAULT_KINDS[kind])}</b><small>${esc(VAULT_KIND_HINTS[kind])}</small></span><span class="st-end">${svg('chevr', 16)}</span></button>`).join('');
     return section(t('Noch nichts im Tresor. Was möchtest du speichern?', 'Nothing in the vault yet. What do you want to save?'), card(tiles), 'vault');
   }
-  return `<div class="st-groups" data-anchor="vault">${groups.map(([kind, list]) => section(heading(kind), card(list.map(vaultRow).join('')))).join('')}</div>`;
+  return `${warning}<div class="st-groups" data-anchor="vault">${groups.map(([kind, list]) => section(heading(kind), card(list.map(vaultRow).join('')))).join('')}</div>`;
 }
 
 // ---------------------------------------------------------------- events
@@ -2043,7 +2045,7 @@ async function readVault() {
   const secrets = await api('secrets', 'GET', undefined, true);
   // A list that comes late never replaces newer facts.
   const known = entry => vaultFacts.get(entry.id)?.updatedAt >= entry.updatedAt;
-  await Promise.all(secrets.filter(entry => VAULT_VISIBLE.includes(entry.kind) && !known(entry)).map(entry =>
+  await Promise.all(secrets.filter(entry => VAULT_VISIBLE.includes(entry.kind) && !entry.unreadable && !known(entry)).map(entry =>
     api(`secrets/${encodeURIComponent(entry.id)}/form-values`, 'GET', undefined, true)
       .then(facts => { if (!known(entry)) vaultFacts.set(entry.id, { updatedAt: entry.updatedAt, values: facts.values }); })
       .catch(() => {})));

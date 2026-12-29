@@ -1683,13 +1683,9 @@ impl App {
 
     /// A plain memory file for the app: no link, vault values masked, at most 200 000 characters.
     fn shown_text(&self, path: &Path) -> String {
-        let mut text = String::new();
-        if crate::attachments::open_plain(path)
-            .and_then(|mut f| std::io::Read::read_to_string(&mut f, &mut text))
-            .is_err()
-        {
+        let Ok(text) = crate::attachments::read_plain_text(path) else {
             return String::new();
-        }
+        };
         let text: String = text.chars().take(200_000).collect();
         self.vault.mask(&text)
     }
@@ -1808,10 +1804,8 @@ impl App {
         let Some((session, _)) = known.rsplit_once(' ') else {
             return;
         };
-        let mut mine = String::new();
-        let read = crate::attachments::open_plain(&self.bot_dir(bot_id).join("USER.md"))
-            .and_then(|mut f| std::io::Read::read_to_string(&mut f, &mut mine));
-        if read.is_ok()
+        let read = crate::attachments::read_plain_text(&self.bot_dir(bot_id).join("USER.md"));
+        if let Ok(mine) = read
             && mine != base
             && known == Self::about_user_mark(session, base)
             && self.with_user_md(|path| std::fs::read_to_string(path)).ok() == Some(mine.clone())
@@ -1856,13 +1850,15 @@ impl App {
         let copy = self.bot_dir(bot_id).join("USER.md");
         // The Orbi can swap this file for a link or a FIFO at any moment, so read it only
         // through one handle that was checked after opening.
-        let mut mine = String::new();
+        let mut bytes = Vec::new();
         if crate::attachments::open_plain(&copy)
-            .and_then(|mut f| std::io::Read::read_to_string(&mut f, &mut mine))
+            .and_then(|mut f| std::io::Read::read_to_end(&mut f, &mut bytes))
             .is_err()
         {
             return true;
         }
+        let mine = String::from_utf8_lossy(&bytes);
+        let broken = matches!(mine, std::borrow::Cow::Owned(_));
         // An empty copy is a write gone wrong (`grep -v … USER.md > USER.md`, a cut-off save),
         // not a wish to forget everything: it must not empty what every Orbi knows. Forgetting
         // it all on the user's word leaves the headline (share/prompts/modules/gedaechtnis.md).
@@ -1880,7 +1876,13 @@ impl App {
                 return false;
             }
         };
-        let merged = if base.is_empty() {
+        let merged = if broken {
+            warn!(
+                "runner",
+                "{bot_id} left a letter cut in two in USER.md: only its new lines count"
+            );
+            merge_only_new(base, &mine, &current)
+        } else if base.is_empty() {
             merge_without_start(&mine, &current)
         } else {
             merge_lines(base, &mine, &current)
@@ -3007,13 +3009,10 @@ impl App {
             .collect();
         // Only plain files: an Orbi must not swap its memory for a link to a host file.
         let read = |p: PathBuf| {
-            let mut text = String::new();
-            match crate::attachments::open_plain(&p)
-                .and_then(|mut f| std::io::Read::read_to_string(&mut f, &mut text))
-            {
-                Ok(_) => crate::sandbox::memory_excerpt(self.vault.mask(&text)),
-                Err(_) => String::new(),
-            }
+            crate::attachments::read_plain_text(&p).map_or_else(
+                |_| String::new(),
+                |text| crate::sandbox::memory_excerpt(self.vault.mask(&text)),
+            )
         };
         let botctl = self.pc.botctl();
         let prompts_dir = self.pc.prompts_dir(&self.prompt_library());
@@ -8182,6 +8181,26 @@ fn merge_without_start(mine: &str, current: &str) -> String {
     crate::computer::merge_again("", mine, current)
 }
 
+/// For a copy with a letter cut in two: a tool cut the file by bytes, so a line that is missing is no
+/// wish to forget it, and one that ends at the cut is no new line.
+fn merge_only_new(base: &str, mine: &str, current: &str) -> String {
+    let base = if base.is_empty() { current } else { base };
+    let cut = |line: &str| {
+        line.split_once('\u{FFFD}').is_some_and(|(start, rest)| {
+            rest.trim().is_empty() && base.lines().any(|known| known.starts_with(start))
+        })
+    };
+    let mut mine = under_headings(mine);
+    mine.retain(|(_, line)| !cut(line));
+    let mut left = mine.clone();
+    let mut kept = under_headings(base);
+    kept.retain(|line| {
+        let at = left.iter().position(|own| own == line);
+        at.map(|at| left.remove(at)).is_some()
+    });
+    merge_under_headings(&kept, &mine, under_headings(current))
+}
+
 /// The lines of a memory file, each with the heading it stands under. A heading is its own.
 pub(crate) fn under_headings(text: &str) -> Vec<(&str, &str)> {
     let mut head = "";
@@ -11907,6 +11926,45 @@ mod tests {
         app.start_user_file(&bot.id);
         app.delete_bot(&bot.id).unwrap();
         assert!(!app.user_base_file(&bot.id).exists());
+    }
+
+    /// `head -c 40 MEMORY.md` cuts an "ü" in two: the Orbi began the next turn without any memory.
+    #[test]
+    fn a_letter_cut_in_two_does_not_hide_the_memory() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.init_bot_files(&bot);
+        std::fs::write(app.memory_file(&bot.id), b"- Zahnarzt am Montag\n- Gr\xC3").unwrap();
+        assert!(app.memory_text(&bot.id).contains("Zahnarzt am Montag"));
+        let (system, _) = app.system_prompt(&bot, None, None);
+        assert!(system.contains("Zahnarzt am Montag"));
+    }
+
+    /// The same in the notes about the user: what the Orbi noted was gone, and lines that were
+    /// cut away must not vanish for every Orbi.
+    #[test]
+    fn a_letter_cut_in_two_loses_no_note_about_the_user() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.init_bot_files(&bot);
+        let copy = app.bot_dir(&bot.id).join("USER.md");
+        let notes = "# Über Anna\n\n- mag Tee\n- Grüße an Ben\n- wohnt in Kiel\n";
+        for with_start in [true, false] {
+            std::fs::write(app.user_file(), notes).unwrap();
+            let base = app.start_user_file(&bot.id);
+            let mine = "# Über Anna\n\n- isst kein Fleisch\n- mag Tee\n- Gr\u{fc}";
+            std::fs::write(&copy, &mine.as_bytes()[..mine.len() - 1]).unwrap();
+            assert!(app.merge_user_file(&bot.id, if with_start { &base } else { "" }));
+            let shared = std::fs::read_to_string(app.user_file()).unwrap();
+            for line in notes
+                .lines()
+                .chain(["- isst kein Fleisch"])
+                .filter(|l| !l.is_empty())
+            {
+                assert_eq!(shared.matches(line).count(), 1, "{line}: {shared}");
+            }
+            assert!(!shared.contains('\u{FFFD}'), "{shared}");
+        }
     }
 
     /// "Merk dir …" on a full disk, and another message before there is room again.

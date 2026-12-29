@@ -308,10 +308,27 @@ pub fn change_plain(
     Ok(())
 }
 
-/// `change_plain` for a file that may not be whole text.
+/// The text of a plain file an Orbi may have written (`open_plain`). A tool that counts bytes
+/// (`head -c`) can cut a letter in two: such a spot becomes a replacement sign, the rest stays.
+pub fn read_plain_text(path: &Path) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut open_plain(path)?, &mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// `change_plain` for a file that may not be whole text. When the new text cannot be written whole
+/// (a full disk), the old one is put back: its room is still taken by the file.
 pub fn change_plain_bytes(
     path: &Path,
     change: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+) -> std::io::Result<()> {
+    change_plain_bytes_by(path, change, |file, text| file.write_all(text))
+}
+
+fn change_plain_bytes_by(
+    path: &Path,
+    change: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+    mut write: impl FnMut(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     use std::io::{Read, Seek};
     use std::os::unix::fs::OpenOptionsExt;
@@ -323,12 +340,20 @@ pub fn change_plain_bytes(
     if !file.metadata()?.is_file() {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    let mut text = Vec::new();
-    file.read_to_end(&mut text)?;
-    if let Some(text) = change(&text) {
+    let mut old = Vec::new();
+    file.read_to_end(&mut old)?;
+    let mut put = |text: &[u8]| {
         file.rewind()?;
-        file.write_all(&text)?;
-        file.set_len(text.len() as u64)?;
+        write(&mut file, text)?;
+        file.set_len(text.len() as u64)
+    };
+    if let Some(new) = change(&old)
+        && let Err(error) = put(&new)
+    {
+        if let Err(again) = put(&old) {
+            warn!("files", "Could not put {} back: {again}", path.display());
+        }
+        return Err(error);
     }
     Ok(())
 }
@@ -1007,5 +1032,30 @@ mod tests {
         assert!(relative_path(&format!("a/{}", "ä".repeat(100))).is_ok());
         assert!(relative_path("C:/x").is_err());
         assert!(relative_path("1:/x").is_ok());
+    }
+
+    /// Bringing a note back makes the memory longer; the disk is full in the middle of it.
+    #[test]
+    fn a_change_that_does_not_fit_on_the_disk_leaves_the_old_text() {
+        let path = std::env::temp_dir().join(format!("ob-full-{}", crate::short_id()));
+        let old = "- Äpfel gekauft\n- zuletzt: Öl bestellt\n";
+        let new = format!("- zurückgeholt: Übung am Montag\n{old}");
+        for room in 0..new.len() {
+            std::fs::write(&path, old).unwrap();
+            let changed = change_plain_bytes_by(
+                &path,
+                |_| Some(new.clone().into_bytes()),
+                |file, text| {
+                    if text.len() <= old.len() {
+                        return file.write_all(text);
+                    }
+                    file.write_all(&text[..room])?;
+                    Err(std::io::ErrorKind::StorageFull.into())
+                },
+            );
+            assert!(changed.is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), old, "{room}");
+        }
+        let _ = std::fs::remove_file(path);
     }
 }

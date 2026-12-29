@@ -4,7 +4,7 @@ use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use sha1::Sha1;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
@@ -26,7 +26,11 @@ pub const NO_DEFAULT_ADDRESS: &str = "-";
 pub const DEFAULT_CARD: &str = "vault.defaultCard";
 
 pub struct Vault {
-    key: [u8; 32],
+    data_dir: PathBuf,
+    /// `ORBITBOT_VAULT_KEY`; empty: the key lies in `vault.key`.
+    configured: String,
+    /// `None` while the vault cannot be read (`unlock`): everything but the vault goes on.
+    key: RwLock<Option<[u8; 32]>>,
     values: RwLock<Vec<String>>,
     /// Values read from 1Password for one login (step 7, D13): masked like vault values, but
     /// only until their deadline, 10 minutes after they were read. Never written anywhere.
@@ -38,13 +42,10 @@ pub const TEMP_MASK_TTL: Duration = Duration::from_secs(10 * 60);
 
 impl Vault {
     pub fn open(data_dir: &Path, configured: &str, db: &Db) -> Result<Self, String> {
-        let key = if configured.trim().is_empty() {
-            key_file(data_dir)?
-        } else {
-            parse_key(configured.trim())?
-        };
         let vault = Self {
-            key,
+            data_dir: data_dir.to_path_buf(),
+            configured: configured.trim().into(),
+            key: RwLock::new(None),
             values: RwLock::new(Vec::new()),
             temp: RwLock::new(Vec::new()),
         };
@@ -52,14 +53,53 @@ impl Vault {
         Ok(vault)
     }
 
-    fn cipher(&self) -> XChaCha20Poly1305 {
-        XChaCha20Poly1305::new((&self.key).into())
+    /// Finds the key of the vault unless it has one. A key that opens none of the entries is not
+    /// taken: what was saved with it would be lost once the right one is back. Tried again with
+    /// every save and delete, so a vault whose last lost entry is deleted can be used again.
+    fn unlock(&self, db: &Db) {
+        // Held to the end: two saves at once must not both make a key.
+        let mut key = self.key.write().unwrap_or_else(|error| error.into_inner());
+        if key.is_some() {
+            return;
+        }
+        // Only a vault known to be empty may get a new key.
+        let empty = db
+            .conn()
+            .query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM vault_entries)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap_or(false);
+        let found = if self.configured.is_empty() {
+            key_file(&self.data_dir, empty)
+        } else {
+            parse_key(&self.configured).map_err(|error| format!("ORBITBOT_VAULT_KEY {error}"))
+        };
+        let fits = |key: &[u8; 32]| {
+            empty
+                || db
+                    .vault_entries()
+                    .iter()
+                    .any(|entry| open_entry(key, entry).is_ok())
+        };
+        match found {
+            Ok(found) if fits(&found) => *key = Some(found),
+            Ok(_) => warn!("vault", "{UNREADABLE} The key opens none of the entries."),
+            Err(why) => warn!("vault", "{UNREADABLE} {why}"),
+        }
+    }
+
+    fn key(&self) -> Result<[u8; 32], String> {
+        self.key
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .ok_or_else(|| UNREADABLE.to_string())
     }
 
     fn encrypt(&self, values: &Value) -> Result<(Vec<u8>, Vec<u8>), String> {
         let nonce = crate::random_bytes(24);
-        let ciphertext = self
-            .cipher()
+        let ciphertext = XChaCha20Poly1305::new((&self.key()?).into())
             .encrypt(XNonce::from_slice(&nonce), values.to_string().as_bytes())
             .map_err(|_| "Could not encrypt the vault entry".to_string())?;
         Ok((ciphertext, nonce))
@@ -77,23 +117,18 @@ impl Vault {
     }
 
     fn decrypt_payload(&self, entry: &VaultEntry) -> Result<Value, String> {
-        if entry.nonce.len() != 24 {
-            return Err("Invalid vault nonce".into());
-        }
-        let plaintext = self
-            .cipher()
-            .decrypt(
-                XNonce::from_slice(&entry.nonce),
-                entry.ciphertext.as_slice(),
-            )
-            .map_err(|_| "Could not decrypt the vault entry".to_string())?;
-        serde_json::from_slice(&plaintext).map_err(|_| "Invalid vault payload".into())
+        open_entry(&self.key()?, entry)
     }
 
     fn refresh_values(&self, db: &Db) -> Result<(), String> {
+        self.unlock(db);
         let mut values = Vec::new();
         for entry in db.vault_entries() {
-            collect_entry_values(&entry.kind, &self.decrypt(&entry)?, &mut values);
+            // One that cannot be read stays as it is and is shown as such; the others go on.
+            match self.decrypt(&entry) {
+                Ok(fields) => collect_entry_values(&entry.kind, &fields, &mut values),
+                Err(why) => warn!("vault", "Entry {}: {why}", entry.id),
+            }
         }
         values.sort_by_key(|value| std::cmp::Reverse(value.len()));
         values.dedup();
@@ -267,6 +302,7 @@ impl Vault {
         {
             return Err("Every vault value must be text".into());
         }
+        self.unlock(db);
         let existing = id.and_then(|id| db.vault_entry(id));
         if id.is_some() && existing.is_none() {
             return Err("Secret not found".into());
@@ -1314,33 +1350,71 @@ fn login_url(saved: &str, sites: &str, requested: Option<&str>) -> Result<LoginS
     })
 }
 
-fn key_file(data_dir: &Path) -> Result<[u8; 32], String> {
+fn open_entry(key: &[u8; 32], entry: &VaultEntry) -> Result<Value, String> {
+    if entry.nonce.len() != 24 {
+        return Err("Invalid vault nonce".into());
+    }
+    let plaintext = XChaCha20Poly1305::new(key.into())
+        .decrypt(
+            XNonce::from_slice(&entry.nonce),
+            entry.ciphertext.as_slice(),
+        )
+        .map_err(|_| "Could not decrypt the vault entry".to_string())?;
+    serde_json::from_slice(&plaintext).map_err(|_| "Invalid vault payload".into())
+}
+
+/// The key in `vault.key`. A new one is made only for an `empty` vault: with entries, a new key
+/// could not open them and would lie where the right one belongs. A key file is never written over
+/// or deleted, a damaged one is put aside under another name.
+fn key_file(data_dir: &Path, empty: bool) -> Result<[u8; 32], String> {
     let path = data_dir.join("vault.key");
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        return parse_key(text.trim());
+    let shown = path.display();
+    match std::fs::read(&path) {
+        Ok(bytes) => match parse_key(String::from_utf8_lossy(&bytes).trim()) {
+            Ok(key) => return Ok(key),
+            Err(why) if !empty => return Err(format!("{shown} is damaged, it {why}.")),
+            Err(_) => {
+                let aside = data_dir.join(format!("vault.key.damaged-{}", crate::short_id()));
+                std::fs::rename(&path, &aside)
+                    .map_err(|error| format!("Could not put {shown} aside: {error}"))?;
+                warn!("vault", "Damaged key file put aside: {}", aside.display());
+            }
+        },
+        // Also a link whose target is not there right now: that key may come back.
+        Err(error)
+            if error.kind() != std::io::ErrorKind::NotFound
+                || std::fs::symlink_metadata(&path).is_ok() =>
+        {
+            return Err(format!("Could not read {shown}: {error}"));
+        }
+        Err(_) if !empty => return Err(format!("{shown} is missing.")),
+        Err(_) => {}
     }
     let key = crate::random_bytes(32);
-    let encoded = crate::hex(&key);
-    #[cfg(unix)]
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    match options.open(&path) {
-        Ok(mut file) => file
-            .write_all(format!("{encoded}\n").as_bytes())
-            .map_err(|error| format!("Could not write the vault key file: {error}"))?,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            return parse_key(
-                std::fs::read_to_string(&path)
-                    .map_err(|error| format!("Could not read the vault key file: {error}"))?
-                    .trim(),
-            );
-        }
-        Err(error) => return Err(format!("Could not create the vault key file: {error}")),
-    }
+    write_key(data_dir, &path, &format!("{}\n", crate::hex(&key)))
+        .map_err(|error| format!("Could not write {shown}: {error}"))?;
     Ok(key.try_into().expect("32 random bytes"))
+}
+
+/// Whole on the disk before it gets its name: a full disk or a crash leaves no half key.
+fn write_key(data_dir: &Path, path: &Path, text: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let temp = data_dir.join(format!("vault.key.{}.tmp", crate::short_id()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written?;
+    std::fs::File::open(data_dir)?.sync_all()
 }
 
 fn parse_key(text: &str) -> Result<[u8; 32], String> {
@@ -1348,11 +1422,11 @@ fn parse_key(text: &str) -> Result<[u8; 32], String> {
         decode_hex(text)?
     } else {
         crate::text::base64_decode(text)
-            .ok_or_else(|| "ORBITBOT_VAULT_KEY must be 32 bytes as hex or base64".to_string())?
+            .ok_or_else(|| "must be 32 bytes as hex or base64".to_string())?
     };
     bytes
         .try_into()
-        .map_err(|_| "ORBITBOT_VAULT_KEY must contain exactly 32 bytes".to_string())
+        .map_err(|_| "must contain exactly 32 bytes".to_string())
 }
 
 fn decode_hex(text: &str) -> Result<Vec<u8>, String> {
@@ -1602,6 +1676,9 @@ pub fn is_program_key(name: &str) -> bool {
 /// Orbis and the secret routes must never read or write a program's own key by name.
 /// The text `store` answers when another entry already has the name; the routes turn it into
 /// the `name_taken` code, so the app can point at the name field without reading English.
+/// Why nothing of the vault can be used; the app shows its own sentence for it (core/ui.js).
+const UNREADABLE: &str = "The vault cannot be read: its key is missing or does not fit. Put vault.key back from the backup and restart OrbitBot.";
+
 pub const NAME_TAKEN: &str = "A secret with this name already exists";
 
 /// The fields a secure form cannot do without (the app's VAULT_REQUIRED in core/secret-fields.js). The country of an
@@ -1975,7 +2052,9 @@ mod tests {
     fn overlapping_secrets_are_masked_together() {
         // Regression: masking one value first broke the other's match and left its tail readable.
         let vault = Vault {
-            key: [0; 32],
+            data_dir: PathBuf::new(),
+            configured: String::new(),
+            key: RwLock::new(Some([0; 32])),
             values: RwLock::new(vec!["abcdef".into()]),
             temp: RwLock::new(Vec::new()),
         };
@@ -2137,7 +2216,9 @@ mod tests {
     fn a_logins_user_name_is_not_masked_but_password_and_code_are() {
         let db = Db::open(Path::new(":memory:")).unwrap();
         let vault = Vault {
-            key: [7; 32],
+            data_dir: PathBuf::new(),
+            configured: String::new(),
+            key: RwLock::new(Some([7; 32])),
             values: RwLock::new(Vec::new()),
             temp: RwLock::new(Vec::new()),
         };
@@ -2197,7 +2278,9 @@ mod tests {
     fn a_logins_website_and_labels_are_never_masked() {
         let db = Db::open(Path::new(":memory:")).unwrap();
         let vault = Vault {
-            key: [7; 32],
+            data_dir: PathBuf::new(),
+            configured: String::new(),
+            key: RwLock::new(Some([7; 32])),
             values: RwLock::new(Vec::new()),
             temp: RwLock::new(Vec::new()),
         };
@@ -2222,7 +2305,9 @@ mod tests {
     fn a_website_keeps_its_address_but_not_its_password_or_query_values() {
         let db = Db::open(Path::new(":memory:")).unwrap();
         let vault = Vault {
-            key: [7; 32],
+            data_dir: PathBuf::new(),
+            configured: String::new(),
+            key: RwLock::new(Some([7; 32])),
             values: RwLock::new(Vec::new()),
             temp: RwLock::new(Vec::new()),
         };
@@ -2266,7 +2351,9 @@ mod tests {
     fn stored_password_is_masked_everywhere_it_can_be_returned() {
         let db = Db::open(Path::new(":memory:")).unwrap();
         let vault = Vault {
-            key: [7; 32],
+            data_dir: PathBuf::new(),
+            configured: String::new(),
+            key: RwLock::new(Some([7; 32])),
             values: RwLock::new(Vec::new()),
             temp: RwLock::new(Vec::new()),
         };
@@ -3090,5 +3177,122 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    fn key_dir(name: &str) -> (PathBuf, Db) {
+        let dir = std::env::temp_dir().join(format!("ob-key-{name}-{}", crate::short_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("test.sqlite")).unwrap();
+        (dir, db)
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("vault.key"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The disk was full, or the power went, while the first start wrote the key.
+    #[test]
+    fn a_half_written_key_file_never_blocks_an_empty_vault() {
+        for half in ["", "0707", "nicht der Schl\u{fc}ssel"] {
+            let (dir, db) = key_dir("half");
+            std::fs::write(dir.join("vault.key"), half).unwrap();
+            let vault = Vault::open(&dir, "", &db).unwrap();
+            vault
+                .save(&db, None, "WLAN", "note", &json!({"value":"erfunden-1234"}))
+                .unwrap();
+            // The old file is put aside, not deleted.
+            let names = files(&dir);
+            assert_eq!(names.len(), 2, "{names:?}");
+            assert_eq!(std::fs::read_to_string(dir.join(&names[1])).unwrap(), half);
+            // The next start opens what was saved.
+            let again = Vault::open(&dir, "", &db).unwrap();
+            assert_eq!(
+                again.value_by_name(&db, "WLAN", "value").unwrap(),
+                "erfunden-1234"
+            );
+            assert_eq!(files(&dir), names);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Only the database came back from a backup, the file is damaged, or another key was set.
+    #[test]
+    fn without_its_key_the_vault_is_locked_and_nothing_is_replaced() {
+        let (dir, db) = key_dir("lost");
+        let file = dir.join("vault.key");
+        let note = json!({"value":"erfunden-1234"});
+        let first = Vault::open(&dir, "", &db).unwrap();
+        let id = first.save(&db, None, "WLAN", "note", &note).unwrap().id;
+        let right = std::fs::read(&file).unwrap();
+        let stored = db.vault_entry(&id).unwrap().ciphertext;
+        let locked = |configured: &str| {
+            let vault = Vault::open(&dir, configured, &db).expect("the server starts");
+            let entry = db.vault_entry(&id).unwrap();
+            assert_eq!(vault.values(&entry).unwrap_err(), UNREADABLE);
+            // Neither a new entry nor a new value over the one that cannot be read.
+            for id in [None, Some(id.as_str())] {
+                let name = if id.is_some() { "WLAN" } else { "Neu" };
+                let refused = vault.save(&db, id, name, "note", &note).err();
+                assert_eq!(refused.as_deref(), Some(UNREADABLE));
+            }
+            assert_eq!(db.vault_entry(&id).unwrap().ciphertext, stored);
+            assert_eq!(db.vault_entries().len(), 1);
+            vault
+        };
+        std::fs::remove_file(&file).unwrap();
+        locked("");
+        assert!(files(&dir).is_empty(), "no new key next to entries");
+        std::os::unix::fs::symlink(dir.join("weg"), &file).unwrap();
+        locked("");
+        assert!(std::fs::symlink_metadata(&file).unwrap().is_symlink());
+        std::fs::remove_file(&file).unwrap();
+        for damaged in ["".to_string(), "kaputt".into(), "09".repeat(32)] {
+            std::fs::write(&file, &damaged).unwrap();
+            locked("");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
+            assert_eq!(files(&dir), ["vault.key"]);
+        }
+        std::fs::write(&file, &right).unwrap();
+        locked(&"09".repeat(32));
+        locked("zu kurz");
+        // The right key is back: everything is there.
+        let vault = Vault::open(&dir, "", &db).unwrap();
+        assert_eq!(
+            vault.value_by_name(&db, "WLAN", "value").unwrap(),
+            "erfunden-1234"
+        );
+        // Or it is lost for good: the user deletes the entry and the vault works again.
+        std::fs::remove_file(&file).unwrap();
+        let vault = locked("");
+        vault.delete(&db, &id).unwrap();
+        vault.save(&db, None, "Neu", "note", &note).unwrap();
+        assert_eq!(files(&dir), ["vault.key"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn one_damaged_entry_leaves_the_others_readable_and_masked() {
+        let (dir, db) = key_dir("one");
+        let vault = Vault::open(&dir, "", &db).unwrap();
+        for name in ["Gut", "Kaputt"] {
+            let note = json!({"value":format!("erfunden-{name}")});
+            vault.save(&db, None, name, "note", &note).unwrap();
+        }
+        let mut entry = db.vault_entry_by_name("Kaputt").unwrap();
+        entry.ciphertext[0] ^= 1;
+        db.put_vault_entry(&entry).unwrap();
+        let vault = Vault::open(&dir, "", &db).unwrap();
+        assert!(vault.values(&entry).is_err());
+        assert_eq!(vault.mask("erfunden-Gut"), "••••••");
+        vault
+            .save(&db, None, "Neu", "note", &json!({"value":"erfunden-neu"}))
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

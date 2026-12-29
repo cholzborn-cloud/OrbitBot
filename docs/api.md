@@ -537,7 +537,7 @@ Accounts are `{id,status,alias,wordId,statusReason,createdAt}`; tokens never lea
 
 | Method and path | Body | Response |
 | --- | --- | --- |
-| `GET /api/secrets` | | `[Secret]`: metadata only |
+| `GET /api/secrets` | | `[Secret]`: metadata only. `unreadable: true` on an entry the key of the vault does not open; the server runs on, using or saving an entry then answers `400`. Unreadable program keys are listed too, so they can be deleted |
 | `POST /api/secrets` | `{name,kind,values:{field:text}}` | `201 Secret`; values are encrypted and never returned; a name another entry has answers `409 name_taken` (also for `PATCH`); a new `url` of a login that is no web address answers `400 vault_url_invalid`, a new `totp` that is no Base32 key `400 vault_totp_invalid` (values already saved are left as they are); names starting with `programm-schluessel-` are reserved for program API keys and answer `400` (also for `PATCH`, secure forms, `secrets/run`, `totp` and `browser-login`) |
 | `PATCH /api/secrets/:id` | `{name,kind,values}` | `Secret`; non-empty fields replace old values, empty fields stay unchanged, a field set to `null` is removed (the Tresor page clears an optional address field this way) |
 | `DELETE /api/secrets/:id` | | `{ok}` |
@@ -550,6 +550,8 @@ Kinds are `login` (`url,username,password,totp`), `api_key` (`value`),
 `address` (`name,street,zip,city,country,phone,email`, all visible and readable by the Orbi, ADR 31 D4) and `note` (`value`). A **Secret** is only
 `{id,name,kind,updatedAt}`. `ORBITBOT_VAULT_KEY` accepts 32 bytes as hex/base64; otherwise
 `DATA_DIR/vault.key` is generated with mode 0600. Back up that key with the data directory.
+A new key is made only while the vault has no entry; a key file is never overwritten, a damaged one next to an empty
+vault is renamed to `vault.key.damaged-<id>`.
 
 `GET /api/orbi/secrets` returns a string array of names
 (without the server's own secrets: `composio`, every secret named in an MCP server header and

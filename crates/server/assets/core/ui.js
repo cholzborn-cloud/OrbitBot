@@ -310,6 +310,8 @@ const ERROR_CODES = {
 const GENERIC_CODES = new Set(['bad_request', 'unprocessable']);
 /** Marks a rule that names a concrete input problem; only these apply to a generic code. */
 const INPUT = 'input';
+/** The Tresor without its key: above its page and for whatever needs an entry. */
+export const VAULT_UNREADABLE = t('Der Tresor lässt sich nicht lesen, weil sein Schlüssel fehlt oder nicht passt. Leg die Datei vault.key aus deiner Sicherung in den Datenordner zurück und starte OrbitBot neu. Ist der Schlüssel verloren, lösch die Einträge im Tresor und trag sie neu ein.', 'The vault cannot be read because its key is missing or does not fit. Put the file vault.key from your backup back into the data folder and restart OrbitBot. If the key is lost, delete the entries in the vault and enter them again.');
 
 /**
  * One short German sentence for any error (Error, server text or string). The server sends a machine-readable `code`
@@ -332,6 +334,8 @@ export function germanError(error, fallback = t('Das hat nicht geklappt. Versuch
   const server = serverText(text); // a fixed German line of the server, in English
   if (server !== text) return server;
   const rules = [
+    [/The vault cannot be read/, VAULT_UNREADABLE, INPUT],
+    [/Could not decrypt the vault entry|Invalid vault (?:nonce|payload)/, t('Dieser Tresor-Eintrag ist beschädigt und nicht mehr lesbar. Lösch ihn im Tresor und trag ihn neu ein.', 'This vault entry is damaged and can no longer be read. Delete it in the vault and enter it again.'), INPUT],
     [/^Unklar, ob gesendet\./, ERROR_CODES.send_unclear], // a draft card without a code
     [/cannot use this model|model .{0,60}(not recognized|not found|does not exist)/i, t('Dieses Modell gibt es in diesem Programm gerade nicht. Wähle unten im Chat ein anderes Modell.', 'This program does not offer this model right now. Choose another model at the bottom of the chat.')],
     [/failed to fetch|networkerror|load failed|network|offline|unreachable|ECONNREFUSED/i, t('Gerade klappt die Verbindung nicht. Prüf kurz dein Netz und versuch es gleich noch einmal.', 'The connection is not working right now. Check your network and try again in a moment.')],
