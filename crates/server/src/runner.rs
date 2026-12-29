@@ -3318,6 +3318,8 @@ impl App {
             .and_then(|id| self.db.bot(id))
             .map(|b| b.name)
             .unwrap_or("ein anderer Orbi".into());
+        let caught_up = group_turn.then(|| self.catch_up(msg)).flatten();
+        let msg = caught_up.as_ref().unwrap_or(msg);
         let mut prompt = if group_turn {
             self.group_prompt(msg).unwrap_or_default()
         } else {

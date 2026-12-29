@@ -1253,6 +1253,31 @@ impl App {
         }
     }
 
+    /// A later turn of a discussion may start minutes after it was queued: it reads what the others
+    /// wrote meanwhile, else it says the same once more (2026-12-29: two summaries, four minutes
+    /// apart). Up to the next message of the user, which has turns of its own.
+    pub(super) fn catch_up(&self, turn: &Message) -> Option<Message> {
+        let mut card = self.db.message(turn.id)?.card?;
+        if !["asked", "others", "close"].contains(&card["why"].as_str()?) {
+            return None;
+        }
+        let (group, upto) = (card["groupId"].as_str()?, card["upto"].as_i64()?);
+        let said = self.db.group_dialogue(group, i64::MAX, 100);
+        let newest = said
+            .iter()
+            .filter(|m| m.id > upto)
+            .take_while(|m| m.sender.is_some())
+            .last()?;
+        card["upto"] = json!(newest.id);
+        self.db
+            .set_card(turn.id, &card)
+            .report("note what a group turn has read");
+        Some(Message {
+            card: Some(card),
+            ..turn.clone()
+        })
+    }
+
     /// A newer message or a pause cut this group turn off: what it was asked may still be open.
     pub(super) fn note_cut_group_turn(&self, turn: i64) {
         if let Some(mut card) = self.db.message(turn).and_then(|m| m.card) {
@@ -2678,6 +2703,36 @@ mod tests {
             ),
             (4, &d.id, &json!("asked"))
         );
+    }
+
+    /// B and C are named at once, C is busy elsewhere: when its turn starts, B's summary is there.
+    #[tokio::test]
+    async fn a_turn_that_starts_late_reads_what_the_others_wrote_meanwhile() {
+        let app = test_app();
+        let (group, bots) = team(&app, &["A", "B", "C"]);
+        let (a, b, c) = (&bots[0], &bots[1], &bots[2]);
+        let (root, last) = round_one(&app, &group, &[a, b, c], "Einigt euch: Handy behalten?");
+        let say = |who: Option<&Bot>, text: &str| {
+            let who = who.map(|b| b.id.as_str());
+            app.db.add_group_message(&group, who, text, None).unwrap()
+        };
+        say(Some(a), "Behalten. @B, @C, wie seht ihr das?");
+        let _round = app.lock_group_rounds();
+        app.next_group_round(&last, &RunEnd::default());
+        let turns = app.db.group_turns(root);
+        let late = turns.iter().rfind(|t| t.bot_id == c.id).unwrap();
+        assert!(app.catch_up(late).is_none());
+        let summary = say(Some(b), "Wir sind uns einig: behalten.");
+        say(None, "Und das Tablet?");
+        say(Some(a), "Das Tablet auch.");
+        let late = app.catch_up(late).expect("something new");
+        let prompt = app.group_prompt(&late).unwrap();
+        assert!(prompt.contains("Wir sind uns einig"), "{prompt}");
+        assert!(!prompt.contains("Tablet"), "{prompt}");
+        let stored = app.db.message(late.id).unwrap().card.unwrap();
+        assert_eq!(stored["upto"], json!(summary.id));
+        // The user's own first round is not touched.
+        assert!(app.catch_up(&last).is_none());
     }
 
     /// Round 1 asks A and B; A writes "@B prüf X" while B still works on the user's question.
