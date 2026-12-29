@@ -367,8 +367,7 @@ pub(super) fn address(words: &[String]) -> Option<&str> {
 /// The host in the address of another computer: `mqtt://fremd.example/x`.
 fn far_address(word: &str) -> Option<&str> {
     let (scheme, rest) = word.split_once("://")?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    let host = bash::authority(rest);
     let far = scheme != "file"
         && !scheme.is_empty()
         && scheme.chars().all(|ch| ch.is_alphanumeric() || ch == '+')
@@ -380,10 +379,7 @@ fn far_address(word: &str) -> Option<&str> {
 /// The hosts of the addresses in a text, and whether each is this computer.
 fn local_hosts(text: &str) -> Vec<bool> {
     text.match_indices("://")
-        .map(|(at, _)| {
-            let ends = |ch: char| ch.is_whitespace() || "/?#'\"`\\,;<>|&()$".contains(ch);
-            bash::local_host(text[at + 3..].split(ends).next().unwrap_or_default())
-        })
+        .map(|(at, _)| bash::local_host(bash::authority_at(&text[at + 3..])))
         .collect()
 }
 
@@ -412,7 +408,7 @@ pub(super) fn code_reaches(name: &str, code: &str) -> bool {
         "('node:tls')",
         "('node:dns')",
     ];
-    if has(&bare) && !has(&["createserver", "localhost", "127.0.0.1"]) {
+    if has(&bare) && !has(&["createserver"]) && !bash::names_this_computer(&code) {
         return true;
     }
     has(&[

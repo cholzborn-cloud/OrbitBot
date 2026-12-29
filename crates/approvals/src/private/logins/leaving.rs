@@ -1282,11 +1282,7 @@ pub(in crate::private) fn addresses(command: &str) -> Vec<String> {
             .rev()
             .take_while(char::is_ascii_alphanumeric)
             .collect();
-        let host = command[at + 3..]
-            .split(host_ends)
-            .next()
-            .unwrap_or_default();
-        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+        let host = bash::authority_at(&command[at + 3..]);
         match scheme.as_str() {
             "elif" => {}
             "3s" => add(&format!("s3://{host}")),
@@ -1347,7 +1343,7 @@ pub(in crate::private) fn addresses(command: &str) -> Vec<String> {
                         .filter(|to| {
                             !to.contains("://") && to.contains('.') && !bash::local_host(to)
                         })
-                        .for_each(|to| add(to.split(host_ends).next().unwrap_or(to)));
+                        .for_each(|to| add(bash::authority(to)));
                 }
                 "gh" => add("GitHub"),
                 _ => match reaching::started(words) {

@@ -1546,13 +1546,7 @@ fn code_upload(code: &str, segment: &str) -> Option<Hit> {
     {
         return None;
     }
-    let ends = |ch: char| ch.is_whitespace() || "'\"`\\,;<>)}".contains(ch);
-    let mut hosts: Vec<&str> = code
-        .match_indices("http")
-        .map(|(at, _)| code[at..].split(ends).next().unwrap_or_default())
-        .filter(|url| url.contains("://") && !local_host(url))
-        .collect();
-    hosts.dedup();
+    let hosts = far_addresses(code);
     (!hosts.is_empty()).then(|| Hit::targeted(Message, segment, &hosts, host_target))
 }
 
@@ -1625,17 +1619,7 @@ fn code_acts(code: &str, segment: &str) -> Option<Hit> {
     }
     let lower = code.to_lowercase();
     let plain: String = lower.chars().filter(|ch| !ch.is_whitespace()).collect();
-    let mut hosts: Vec<&str> = code
-        .match_indices("http")
-        .map(|(at, _)| {
-            code[at..]
-                .split(|ch: char| ch.is_whitespace() || "'\"`\\,;<>)}".contains(ch))
-                .next()
-                .unwrap_or_default()
-        })
-        .filter(|url| url.contains("://") && !local_host(url))
-        .collect();
-    hosts.dedup();
+    let hosts = far_addresses(code);
     let has = |words: &[&str]| words.iter().any(|word| plain.contains(word));
     let deletes = [
         "requests.delete(",
@@ -1652,7 +1636,8 @@ fn code_acts(code: &str, segment: &str) -> Option<Hit> {
         return Some(Hit::targeted(Delete, segment, &hosts, host_target));
     }
     if has(&["post(", "'post'", "\"post\""])
-        && MESSAGING_APIS.iter().any(|api| lower.contains(api))
+        && (MESSAGING_APIS.iter().any(|api| lower.contains(api))
+            || hosts.iter().any(|url| posting_api(url)))
         && !lower.contains("/getupdates")
     {
         return Some(Hit::targeted(Message, segment, &hosts, host_target));
@@ -2753,6 +2738,10 @@ fn classify_tokens(
             .collect();
         if hosts.is_empty()
             || !hosts.iter().all(|host| local_host(host))
+            || http_targets(head, rest)
+                .iter()
+                .any(|target| target.contains('@') && !local_host(target))
+            || rerouted(head, rest)
             || rest.iter().any(|token| token.starts_with('$'))
         {
             return vec![Hit::targeted(Delete, segment, &hosts, host_target)];
@@ -2848,7 +2837,17 @@ pub(super) fn behind_runner(words: &[String]) -> &[String] {
 }
 
 /// Command-line tools of hosting services, which `yarn` and `pnpm` start by their bare name.
-const PUBLISHERS: &[&str] = &["vercel", "netlify", "wrangler", "firebase", "railway"];
+const PUBLISHERS: &[&str] = &[
+    "vercel",
+    "netlify",
+    "wrangler",
+    "firebase",
+    "railway",
+    "gh-pages",
+    "lerna",
+    "semantic-release",
+    "changeset",
+];
 
 /// The program of a package: `vercel@latest` is `vercel`, `netlify-cli` starts `netlify`.
 pub(super) fn package_program(package: &str) -> &str {
@@ -2861,6 +2860,7 @@ pub(super) fn package_program(package: &str) -> &str {
         "firebase-tools" => "firebase",
         "@railway/cli" => "railway",
         "@cloudflare/wrangler" => "wrangler",
+        "@changesets/cli" => "changeset",
         name => name,
     }
 }
@@ -3343,6 +3343,53 @@ pub(super) fn operands<'a>(tokens: &[&'a str], valued: &[&str]) -> Vec<&'a str> 
         .collect()
 }
 
+/// The words that are no value of a flag in `valued`: a `--dry-run` that is only the text of another
+/// option stops nothing.
+fn without_values<'a>(tokens: &[&'a str], valued: &[&str]) -> Vec<&'a str> {
+    let mut skip = false;
+    tokens
+        .iter()
+        .copied()
+        .filter(|token| {
+            let value = std::mem::take(&mut skip);
+            skip = !value && valued.contains(token);
+            !value
+        })
+        .collect()
+}
+
+/// The words without the redirects among them (`> out.json`, `2>&1`).
+fn without_redirects<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
+    let mut skip = false;
+    tokens
+        .iter()
+        .copied()
+        .filter(|token| {
+            if std::mem::take(&mut skip) {
+                return false;
+            }
+            let redirect = token.trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == '&');
+            if !redirect.starts_with(['<', '>']) {
+                return true;
+            }
+            skip = redirect.trim_start_matches(['<', '>', '&', '|']).is_empty();
+            false
+        })
+        .collect()
+}
+
+/// Whether a group of short flags (`-avn`) holds one of `wanted`. From one of `valued` on, the rest
+/// of the group is its value.
+fn in_group(token: &str, wanted: &str, valued: &str) -> bool {
+    token.strip_prefix('-').is_some_and(|group| {
+        !group.starts_with('-')
+            && group
+                .chars()
+                .take_while(|ch| !valued.contains(*ch))
+                .any(|ch| wanted.contains(ch))
+    })
+}
+
 /// Git commands that lose work for good: `clean`, a forced push (the old commits on the server
 /// are gone) and, away from the Orbi's computer, throwing away changes that were never committed.
 fn git_discards(rest: &[&str], place: Place) -> bool {
@@ -3355,18 +3402,7 @@ fn git_discards(rest: &[&str], place: Place) -> bool {
         "--push-option",
     ];
     let words = operands(rest, &valued);
-    // The words that are flags themselves, not the value of `-o`, `-C`, `-c` …: a `--dry-run`
-    // that is only the text of a push option stops nothing.
-    let mut skip = false;
-    let flags: Vec<&str> = rest
-        .iter()
-        .copied()
-        .filter(|token| {
-            let value = std::mem::take(&mut skip);
-            skip = !value && valued.contains(token);
-            !value
-        })
-        .collect();
+    let flags = without_values(rest, &valued);
     let has = |wanted: &[&str]| flags.iter().any(|token| wanted.contains(token));
     match words.first().copied() {
         // `git clean -n` and `--dry-run` only list what it would remove.
@@ -3396,7 +3432,20 @@ fn git_discards(rest: &[&str], place: Place) -> bool {
         }
         _ if place != Place::Away => false,
         Some("reset") => has(&["--hard"]),
-        Some("checkout") => has(&["--", ".", "-f", "--force"]),
+        Some("checkout") => {
+            // `git checkout HEAD~1 bericht.md` writes over the file. A new branch also has two
+            // names behind it (`-b neu origin/main`) and writes over nothing.
+            let branches = flags.iter().any(|token| {
+                in_group(token, "bBt", "")
+                    || token.starts_with("--track")
+                    || token.starts_with("--orphan")
+            });
+            has(&["--", ".", "-f", "--force"])
+                || flags
+                    .iter()
+                    .any(|token| token.starts_with("--pathspec-from-file"))
+                || !branches && operands(&without_redirects(rest), &valued).len() > 2
+        }
         Some("switch") => has(&["-f", "--force", "--discard-changes"]),
         Some("restore") => !has(&["--staged", "-S"]) || has(&["--worktree", "-W", "-SW", "-WS"]),
         Some("stash") => matches!(words.get(1), Some(&"drop" | &"clear")),
@@ -3505,6 +3554,127 @@ fn valued_options(head: &str) -> &'static [&'static str] {
             "--output",
             "--query",
             "--ca-bundle",
+            "--exclude",
+            "--include",
+            "--acl",
+            "--storage-class",
+            "--cache-control",
+            "--content-type",
+            "--metadata",
+        ],
+        "http" | "https" | "xh" => &[
+            "-a",
+            "--auth",
+            "-A",
+            "--auth-type",
+            "-o",
+            "--output",
+            "-p",
+            "--print",
+            "-P",
+            "--history-print",
+            "-s",
+            "--style",
+            "--pretty",
+            "--format-options",
+            "--response-charset",
+            "--response-mime",
+            "--session",
+            "--session-read-only",
+            "--timeout",
+            "--proxy",
+            "--verify",
+            "--ssl",
+            "--ciphers",
+            "--cert",
+            "--cert-key",
+            "--cert-key-pass",
+            "--max-redirects",
+            "--max-headers",
+            "--default-scheme",
+            "--boundary",
+            "--raw",
+        ],
+        "rsync" => &[
+            "-e",
+            "--rsh",
+            "-f",
+            "--filter",
+            "--exclude",
+            "--include",
+            "--exclude-from",
+            "--include-from",
+            "--files-from",
+            "--password-file",
+            "--log-file",
+            "--log-file-format",
+            "--out-format",
+            "--bwlimit",
+            "--timeout",
+            "--contimeout",
+            "--port",
+            "--rsync-path",
+            "-T",
+            "--temp-dir",
+            "--partial-dir",
+            "--backup-dir",
+            "--suffix",
+            "--compare-dest",
+            "--copy-dest",
+            "--link-dest",
+            "--max-delete",
+            "--max-size",
+            "--min-size",
+            "-B",
+            "--block-size",
+            "--chmod",
+            "--chown",
+            "--usermap",
+            "--groupmap",
+            "--modify-window",
+            "-M",
+            "--remote-option",
+            "--info",
+            "--debug",
+            "--address",
+            "--iconv",
+            "--compress-level",
+            "--compress-choice",
+            "--checksum-choice",
+            "--skip-compress",
+            "--stop-after",
+            "--stop-at",
+        ],
+        "gsutil" => &["-o", "-h", "-x", "-u", "-i"],
+        "s3cmd" => &[
+            "-c",
+            "--config",
+            "--access_key",
+            "--secret_key",
+            "--exclude",
+            "--include",
+            "--region",
+            "--host",
+            "--host-bucket",
+        ],
+        "mc" => &[
+            "--exclude",
+            "--older-than",
+            "--newer-than",
+            "--config-dir",
+            "-C",
+        ],
+        "signal-cli" => &[
+            "-a",
+            "--account",
+            "-u",
+            "--username",
+            "--config",
+            "-o",
+            "--output",
+            "--log-file",
+            "--service-environment",
+            "--trust-new-identities",
         ],
         "rclone" => &[
             "--config",
@@ -3514,6 +3684,66 @@ fn valued_options(head: &str) -> &'static [&'static str] {
             "--bwlimit",
         ],
         _ => &[],
+    }
+}
+
+/// A copy that also deletes on the other side what is not on this one: `rsync --delete` to another
+/// computer, `aws s3 sync … --delete` to a bucket. A dry run only lists it.
+fn mirrors_away(head: &str, rest: &[&str]) -> bool {
+    let valued = valued_options(head);
+    let rest = without_redirects(rest);
+    let words = operands(&rest, valued);
+    let flags = without_values(&rest, valued);
+    let has = |wanted: &[&str]| flags.iter().any(|token| wanted.contains(token));
+    let starts = |start: &str| flags.iter().any(|token| token.starts_with(start));
+    // The target is the last word; an option nobody knows may leave its value behind it.
+    let goes_to = |paths: &[&str], far: &dyn Fn(&str) -> bool| {
+        paths.len() > 1
+            && (paths.last().is_some_and(|to| far(to))
+                || !far(paths[0]) && paths[1..].iter().any(|to| far(to)))
+    };
+    let bucket = |word: &str| word.starts_with("s3://") || word.starts_with("gs://");
+    match (head, words.as_slice()) {
+        ("rsync", paths) => {
+            let far = |word: &str| {
+                !word.starts_with(['/', '.', '~'])
+                    && word
+                        .split_once(':')
+                        .is_some_and(|(host, _)| !host.is_empty() && !host.contains('/'))
+                    && !local_host(word)
+            };
+            let dry =
+                has(&["--dry-run"]) || flags.iter().any(|token| in_group(token, "n", "efBTM"));
+            !dry && (starts("--del") && goes_to(paths, &far)
+                // Fetched and then removed over there.
+                || has(&["--remove-source-files"]) && paths.first().is_some_and(|from| far(from)))
+        }
+        ("aws", ["s3", "sync", paths @ ..]) => {
+            has(&["--delete"]) && !has(&["--dryrun"]) && goes_to(paths, &bucket)
+        }
+        ("gsutil", ["rsync", paths @ ..]) => {
+            flags.iter().any(|token| in_group(token, "d", ""))
+                && !flags.iter().any(|token| in_group(token, "n", ""))
+                && goes_to(paths, &bucket)
+        }
+        ("gcloud", ["storage", "rsync", paths @ ..]) => {
+            starts("--delete-unmatched-destination-objects")
+                && !has(&["--dry-run"])
+                && goes_to(paths, &bucket)
+        }
+        ("s3cmd", ["sync", paths @ ..]) => {
+            starts("--delete-removed") && !has(&["-n", "--dry-run"]) && goes_to(paths, &bucket)
+        }
+        // A bucket stands behind a short name: `mc mirror --remove fotos sicherung/fotos`.
+        ("mc", ["mirror", paths @ ..]) => {
+            has(&["--remove"])
+                && !has(&["--dry-run", "--fake"])
+                && paths.len() > 1
+                && paths
+                    .last()
+                    .is_some_and(|to| to.contains('/') && !to.starts_with(['/', '.', '~']))
+        }
+        _ => false,
     }
 }
 
@@ -3530,6 +3760,9 @@ fn deletes_elsewhere(head: &str, rest: &[&str], place: Place) -> bool {
             .windows(2)
             .any(|pair| first.contains(&pair[0]) && second.contains(&pair[1]))
     };
+    if mirrors_away(head, rest) {
+        return true;
+    }
     match head {
         // A service of the outside world: also for an Orbi in its own container.
         "gh" => pair(
@@ -3592,7 +3825,14 @@ fn deletes_elsewhere(head: &str, rest: &[&str], place: Place) -> bool {
                 || pair(&["db"], &["push"]) && has_flag(&["--force-reset"])
         }
         "http" | "https" | "xh" => {
-            words.first() == Some(&"DELETE") && words.get(1).is_some_and(|url| !local_host(url))
+            words
+                .first()
+                .is_some_and(|word| word.eq_ignore_ascii_case("delete"))
+                && words.get(1).is_some_and(|url| !local_host(url))
+                // Behind the value of an option nobody knows.
+                || words.windows(2).any(|pair| {
+                    pair[0] == "DELETE" && looks_like_host(pair[1]) && !local_host(pair[1])
+                })
         }
         "tmutil" => matches!(words.first(), Some(&"delete" | &"deletelocalsnapshots")),
         "mc" | "gsutil" | "s3cmd" | "az-storage" => words
@@ -3683,6 +3923,8 @@ fn outward(head: &str, rest: &[&str]) -> Option<(RiskReason, bool)> {
         "npm" | "pnpm" | "yarn" | "bun" | "wrangler" | "uv" | "poetry" => flag("--dry-run"),
         "git" => flag("--dry-run") || flag("-n"),
         "cargo" => flag("--dry-run") || flag("-n"),
+        "semantic-release" => flag("--dry-run") || flag("-d") || flag("--noop"),
+        "gh-pages" => flag("--no-push"),
         _ => false,
     };
     if dry_run {
@@ -3732,7 +3974,22 @@ fn outward(head: &str, rest: &[&str]) -> Option<(RiskReason, bool)> {
         {
             Some(Publish)
         }
-        ("cargo", ["publish", ..]) => Some(Publish),
+        ("cargo" | "lerna" | "changeset", ["publish", ..]) => Some(Publish),
+        // `gh-pages -d dist` puts the folder on the project's public page.
+        ("gh-pages", _)
+            if option(&["-d", "--dist"]) || rest.iter().any(|token| in_group(token, "d", "")) =>
+        {
+            Some(Publish)
+        }
+        ("semantic-release", words)
+            if !matches!(
+                words.first(),
+                Some(&("changelog" | "generate-config" | "print-version"))
+            ) =>
+        {
+            Some(Publish)
+        }
+        ("signal-cli", ["send" | "sendReaction", ..]) => Some(Message),
         ("surge", words)
             if !matches!(
                 words.first(),
@@ -4141,18 +4398,102 @@ fn strip_http(text: &str) -> &str {
 }
 
 fn host_target(host: &str) -> Vec<String> {
-    let name = strip_http(host)
+    vec![host.into(), authority(host).into()]
+}
+
+/// An address without its `scheme://`.
+fn strip_scheme(address: &str) -> &str {
+    match address.split_once("://") {
+        Some((scheme, rest))
+            if !scheme.is_empty()
+                && scheme
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || "+.-".contains(ch)) =>
+        {
+            rest
+        }
+        _ => address,
+    }
+}
+
+/// The computer an address leads to, with its port. What stands in front of the `@` is only the
+/// name to sign in with: `http://localhost:8080@fremd.example/x` goes to `fremd.example`.
+/// Every check of an address reads it here or in [`authority_at`].
+pub(super) fn authority(address: &str) -> &str {
+    let whole = strip_scheme(address)
         .split(['/', '?', '#'])
         .next()
         .unwrap_or_default();
-    vec![host.into(), name.into()]
+    whole.rsplit_once('@').map_or(whole, |(_, host)| host)
+}
+
+/// The name in an [`authority`], without port and brackets.
+pub(super) fn host_name(authority: &str) -> &str {
+    match authority.strip_prefix('[') {
+        Some(address) => address.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    }
+}
+
+/// Like [`authority`], for an address in the middle of a text: `rest` starts behind its `://`.
+pub(super) fn authority_at(rest: &str) -> &str {
+    let whole = rest
+        .split(|ch: char| ch.is_whitespace() || "/?#\"'`<>".contains(ch))
+        .next()
+        .unwrap_or_default();
+    let from = whole.rfind('@').map_or(0, |at| at + 1);
+    // Programs disagree about who is meant here: `local_host` says no to it.
+    if whole[..from].contains('\\') {
+        return whole;
+    }
+    whole[from..]
+        .split(|ch: char| "\\,;|&()$".contains(ch))
+        .next()
+        .unwrap_or_default()
+}
+
+/// The web addresses in code that lead to another computer.
+fn far_addresses(code: &str) -> Vec<&str> {
+    let ends = |ch: char| ch.is_whitespace() || "'\"`\\,;<>)}".contains(ch);
+    let mut found: Vec<&str> = code
+        .to_ascii_lowercase()
+        .match_indices("http")
+        .filter_map(|(at, _)| {
+            let text = &code[at..];
+            let mut end = text.find(ends).unwrap_or(text.len());
+            let host = text[..end].find("://")? + 3;
+            // One of these characters may stand in the name in front of the `@`.
+            let whole = text[host..]
+                .find(|ch: char| ch.is_whitespace() || "/?#\"'`<>".contains(ch))
+                .map_or(text.len(), |len| host + len);
+            if let Some(user) = text[host..whole].rfind('@') {
+                let from = host + user + 1;
+                end = end.max(from + text[from..].find(ends).unwrap_or(text.len() - from));
+            }
+            Some(&text[..end])
+        })
+        .filter(|url| !local_host(url))
+        .collect();
+    found.dedup();
+    found
+}
+
+/// Whether a text names this computer, as a whole name: `localhost.fremd.example` is another one.
+pub(super) fn names_this_computer(text: &str) -> bool {
+    text.split(|ch: char| !(ch.is_alphanumeric() || ".:-@[]".contains(ch)))
+        .any(|word| {
+            ["localhost", "127.0.0.1", "[::1]"]
+                .iter()
+                .any(|here| word.contains(here))
+                && local_host(word)
+        })
 }
 
 fn looks_like_host(value: &str) -> bool {
-    if value.starts_with("http://") || value.starts_with("https://") {
+    if strip_scheme(value).len() < value.len() {
         return true;
     }
-    let name = value.split('/').next().unwrap_or_default();
+    let name = value.split(['/', '?', '#']).next().unwrap_or_default();
     let host = if let Some((host, port)) = name.split_once(':') {
         if port.is_empty() || !port.bytes().all(|ch| ch.is_ascii_digit()) {
             return false;
@@ -4171,23 +4512,35 @@ fn looks_like_host(value: &str) -> bool {
     })
 }
 
+/// Whether an address leads to this computer. Only its real addresses count, however the number is
+/// written (`127.1`, `0x7f000001`), and no name that only starts like one.
 pub(super) fn local_host(value: &str) -> bool {
-    let value = strip_http(value);
-    if let Some((address, tail)) = value
-        .strip_prefix('[')
-        .and_then(|value| value.split_once(']'))
-    {
-        return address.len() == 3
-            && address
-                .parse::<std::net::Ipv6Addr>()
-                .is_ok_and(|ip| ip.is_loopback())
-            && (tail.is_empty() || tail.starts_with([':', '/']));
+    let whole = strip_scheme(value)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    // A browser ends the name at the `\`, `curl` reads on to the `@`.
+    if whole.contains('\\') && whole.contains('@') {
+        return false;
     }
-    let host = value.split([':', '/']).next().unwrap_or_default();
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<std::net::Ipv4Addr>()
-            .is_ok_and(|ip| ip.is_unspecified() || ip.octets() == [127, 0, 0, 1])
+    let host = authority(value);
+    let name = host_name(host);
+    if host.starts_with('[') {
+        let tail = host.split_once(']').map(|(_, tail)| tail);
+        return tail.is_some_and(|tail| tail.is_empty() || tail.starts_with(':'))
+            && name.parse::<std::net::Ipv6Addr>().is_ok_and(|ip| {
+                ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback())
+            });
+    }
+    let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+    // `0177.0.0.1` is this computer for one program and `177.0.0.1` for the next.
+    let clear = name.split('.').all(|part| {
+        part.bytes().all(|ch| ch.is_ascii_alphanumeric())
+            && (part == "0" || part.starts_with("0x") || !part.starts_with('0'))
+    });
+    name == "localhost"
+        || name == "0.0.0.0"
+        || clear && super::own::ipv4(&name).is_some_and(|ip| ip.is_loopback())
 }
 
 /// A `curl`/`wget` that sends a file, a secret, unseen content or any data to a messaging API, to
@@ -4204,11 +4557,14 @@ fn upload_hit(head: &str, rest: &[&str], segment: &str) -> Option<Hit> {
     let hosts: Vec<_> = targets
         .iter()
         .copied()
-        .filter(|target| looks_like_host(target) || local_host(target))
+        .filter(|target| looks_like_host(target) || local_host(target) || target.contains('@'))
         .collect();
     let unread = targets.iter().any(|target| target.starts_with(['$', '`']));
-    (hosts.is_empty() || unread || !hosts.iter().all(|host| local_host(host)))
-        .then(|| Hit::targeted(Message, segment, &hosts, host_target))
+    (hosts.is_empty()
+        || unread
+        || rerouted(head, rest)
+        || !hosts.iter().all(|host| local_host(host)))
+    .then(|| Hit::targeted(Message, segment, &hosts, host_target))
 }
 
 /// `nc fremd.example 80 < shop.zip`
@@ -4229,7 +4585,32 @@ fn file_into_net(head: &str, rest: &[&str], segment: &str) -> Option<Hit> {
 /// Whether a `curl`/`wget` names its targets and all of them are this computer.
 pub(super) fn only_this_computer(head: &str, rest: &[&str]) -> bool {
     let targets = http_targets(head, rest);
-    !targets.is_empty() && targets.iter().all(|target| local_host(target))
+    !targets.is_empty() && targets.iter().all(|target| local_host(target)) && !rerouted(head, rest)
+}
+
+/// Whether a `curl` goes to another computer than its address says: through a proxy, or with
+/// `--resolve` and `--connect-to`, which put another one behind the name.
+fn rerouted(head: &str, rest: &[&str]) -> bool {
+    head == "curl"
+        && rest.iter().enumerate().any(|(at, word)| {
+            let next = rest.get(at + 1).copied().unwrap_or_default();
+            let far = |to: &str| !to.is_empty() && to != "::1" && !local_host(to);
+            // `localhost:80:203.0.113.5`, `localhost:80:fremd.example:80`
+            let behind = next.splitn(3, ':').nth(2).unwrap_or_default();
+            match *word {
+                "--proxy" | "--preproxy" => far(next),
+                "--resolve" => behind.split(',').any(far),
+                "--connect-to" => !behind.starts_with(':') && far(behind),
+                word if word.starts_with("--") => false,
+                word => word.strip_prefix('-').is_some_and(|group| {
+                    // The first option of a group that takes a value.
+                    group
+                        .find(|ch| CURL_SHORT_VALUED.contains(ch))
+                        .and_then(|at| group[at..].strip_prefix('x'))
+                        .is_some_and(|value| far(if value.is_empty() { next } else { value }))
+                }),
+            }
+        })
 }
 
 /// Where a `curl`/`wget` really goes: the words that are no option and no value of one, and the
@@ -4367,10 +4748,29 @@ const MESSAGING_APIS: &[&str] = &[
 ];
 
 fn messaging_api(rest: &[&str]) -> bool {
+    let reads = rest.iter().any(|token| matches!(*token, "-G" | "--get"));
     rest.iter().any(|token| {
         let lower = token.to_ascii_lowercase();
-        MESSAGING_APIS.iter().any(|api| lower.contains(api))
+        MESSAGING_APIS.iter().any(|api| lower.contains(api)) || !reads && posting_api(token)
     })
+}
+
+/// The address a public post is written to (Mastodon, X, Bluesky, LinkedIn). Only exactly this path:
+/// `…/statuses/1` is one post to read.
+fn posting_api(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let path = lower.split(['?', '#']).next().unwrap_or_default();
+    let path = path.trim_end_matches('/');
+    [
+        "/api/v1/statuses",
+        "api.x.com/2/tweets",
+        "api.twitter.com/2/tweets",
+        "/xrpc/com.atproto.repo.createrecord",
+        "api.linkedin.com/v2/ugcposts",
+        "api.linkedin.com/rest/posts",
+    ]
+    .iter()
+    .any(|api| path.ends_with(api))
 }
 
 /// A `$VARIABLE` whose name says it holds a secret.
