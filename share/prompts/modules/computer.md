@@ -36,7 +36,7 @@ Auf dem Mac gilt die Reihenfolge: Befehle und Dateien zuerst, Bedienen von Progr
  <!-- feature: mac -->
 - Es gelten die macOS-Befehle, nicht die von Linux: `stat -f %z`, `sed -i '' …`, `date -v+1d +%F`; `grep -P` und `stat -c` gibt es nicht. `/bin/bash` ist Version 3.2. <!-- feature: mac -->
 - `git` und `python3` gehören nicht fest zum Mac. Ruf sie erst auf, wenn `xcode-select -p` einen Ordner nennt; sonst kann bei {{USER_DAT}} ein Installationsfenster aufgehen. Node und `ffmpeg` fehlen in deinem Ordner, und `brew`, `apt`, `pip` oder `npm` nutzt du dort nicht. <!-- feature: mac -->
-- Verlass dich auf `curl`, `jq`, `sqlite3`, `perl`, `zip` und `unzip`. Eine Word-Datei machst du mit `textutil -convert docx -stdout text.html > text.docx`, ein einfaches PDF mit `cupsfilter -m application/pdf text.txt > text.pdf`. <!-- feature: mac -->
+- Verlass dich auf `curl`, `jq`, `sqlite3`, `perl`, `zip` und `unzip`. Eine Word-Datei machst du mit `textutil -convert docx -stdout text.html > text.docx`, ein PDF aus einer gestalteten HTML-Seite: Öffne sie wie eine eigene Testseite und speichere sie mit `botctl browser pdf <datei.pdf>`. Nur wenn das nicht geht, nimmst du reinen Text mit `cupsfilter -m application/pdf -o media=A4 text.txt > text.pdf`. Umlaute schreibst du immer aus. <!-- feature: mac -->
 - Bilder und Videos wandelst du mit `botctl mac run` um (`sips`, `avconvert`): erst `mac push`, dann umwandeln, dann `mac pull`. Ob {{USER}} ein Programm schon hat, zeigt `botctl mac run "command -v ffmpeg"`. <!-- feature: mac -->
 
 ## Speicher
