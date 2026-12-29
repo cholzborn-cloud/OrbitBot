@@ -4521,19 +4521,29 @@ async fn run_routine_now(
             "Eine Mail-Routine startet nur mit einer neuen Mail. Prüf das Postfach mit „Jetzt prüfen“.",
         ));
     }
+    let trigger = run_now_trigger(
+        q.test_trigger.as_deref(),
+        std::env::var_os("ORBITBOT_TEST_MODE").is_some_and(|v| v == "1"),
+        bridged.is_some(),
+    );
+    let message_id = start_by_hand(&app, &r, trigger)?;
+    Ok(Json(json!({ "ok": true, "messageId": message_id })))
+}
+
+/// Starts a run unless one is open. Look and start are one step: two clicks at once, or a click
+/// and the Orbi itself, would otherwise both start one.
+fn start_by_hand(app: &Arc<App>, r: &Routine, trigger: &str) -> Res<i64> {
+    let _ops = app
+        .card_ops
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if app.db.routine_active(&r.id) {
         return Err(ApiError::conflict(
             "routine_running",
             "A run of this routine is already queued or running",
         ));
     }
-    let trigger = run_now_trigger(
-        q.test_trigger.as_deref(),
-        std::env::var_os("ORBITBOT_TEST_MODE").is_some_and(|v| v == "1"),
-        bridged.is_some(),
-    );
-    let message_id = cron::fire(&app, &r, trigger, None)?.ok_or_else(routine_group_working)?;
-    Ok(Json(json!({ "ok": true, "messageId": message_id })))
+    cron::fire(app, r, trigger, None)?.ok_or_else(routine_group_working)
 }
 
 /// `POST /hooks/routines/:id` with `Authorization: Bearer <webhookKey>` and an optional
@@ -9796,6 +9806,35 @@ mod tests {
         assert!(text.contains("Rita: Müll – nächster Lauf "), "{text}");
         assert!(text.contains("Max: Tee – nächster Lauf "), "{text}");
         assert!(!text.contains("Alt") && !text.contains("Los"), "{text}");
+    }
+
+    /// Two clicks on "Jetzt ausführen" at once, in two windows, start one run.
+    #[tokio::test]
+    async fn a_routine_started_twice_at_once_runs_once() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Rita", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let routine = app
+            .db
+            .add_routine(&bot.id, "Tee", "Los", crate::db::RoutinePatch::default())
+            .unwrap();
+        let together = std::sync::Barrier::new(8);
+        let runtime = tokio::runtime::Handle::current();
+        let started = std::thread::scope(|threads| {
+            let clicks: Vec<_> = (0..8)
+                .map(|_| {
+                    threads.spawn(|| {
+                        let _runtime = runtime.enter();
+                        together.wait();
+                        crate::start_by_hand(&app, &routine, "manual").is_ok()
+                    })
+                })
+                .collect();
+            let ok = clicks.into_iter().map(|click| click.join().unwrap());
+            ok.filter(|ok| *ok).count()
+        });
+        assert_eq!(started, 1);
+        assert_eq!(app.db.pending().len(), 1);
     }
 
     /// The files that switch the hook off are the user's, whatever the mode; the same names in a
