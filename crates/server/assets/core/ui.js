@@ -347,6 +347,7 @@ export function germanError(error, fallback = t('Das hat nicht geklappt. Versuch
     [/cron|schedule|\bat must\b|cron or at/i, t('Der Zeitplan ist nicht gültig.', 'The schedule is not valid.')],
     [/name.*(exist|taken|duplicate|unique)|already exists/i, t('Dieser Name ist schon vergeben.', 'This name is already taken.'), INPUT],
     [/name is required|name and members are required/i, t('Bitte gib einen Namen ein.', 'Please enter a name.'), INPUT],
+    [/^unknown attachment$/i, t('Eine angehängte Datei gibt es nicht mehr. Entferne sie und sende noch einmal.', 'An attached file no longer exists. Remove it and send again.'), INPUT],
     [/text is required/i, t('Bitte schreib einen Text.', 'Please write some text.'), INPUT],
     [/instruction/i, t('Bitte schreib einen Text.', 'Please write some text.')],
     [/invalid figure/i, t('Diese Form gibt es nicht.', 'This shape does not exist.'), INPUT],
