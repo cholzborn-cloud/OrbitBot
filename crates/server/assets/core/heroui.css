@@ -118,7 +118,7 @@ iframe[data-under-popover="true"] { visibility: hidden; } /* core/popover.js: th
 .menu-item__indicator, .list-box-item__indicator { display: grid; place-items: center; width: 16px; height: 16px; flex-shrink: 0; color: var(--default-foreground); }
 .menu-item__indicator { color: var(--muted); }
 .list-box-item:has(.list-box-item__indicator) { padding-inline-end: calc(var(--spacing) * 13); } /* the word keeps its distance to the check */
-.list-box-item__indicator { color: var(--accent-app); position: absolute; inset-inline-end: calc(var(--spacing) * 3); top: 50%; translate: 0 -50%; }
+.list-box-item__indicator { color: var(--accent-app-schrift); position: absolute; inset-inline-end: calc(var(--spacing) * 3); top: 50%; translate: 0 -50%; }
 .menu-item__indicator svg, .list-box-item__indicator svg { width: 12px; height: 12px; stroke-width: 2.5; stroke-dasharray: 22; stroke-dashoffset: 22; opacity: 0; transition: stroke-dashoffset var(--orbit-dur-slow) linear, opacity calc(100ms * var(--orbit-tempo)) linear; }
 .menu-item[data-selected="true"] .menu-item__indicator svg, .menu-item[aria-checked="true"] .menu-item__indicator svg,
 .list-box-item[data-selected="true"] .list-box-item__indicator svg, .list-box-item[aria-selected="true"] .list-box-item__indicator svg { stroke-dashoffset: 0; opacity: 1; }

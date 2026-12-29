@@ -37,7 +37,7 @@
 .context-menu__menu .menu-item:has(> .menu-item__indicator) { padding-inline-end: calc(var(--spacing) * 13); } /* the word keeps its distance to the check */
 .context-menu__menu .menu-item__indicator {
   position: absolute; top: 50%; inset-inline-end: calc(var(--spacing) * 3); display: flex; align-items: center; justify-content: center; margin: 0;
-  width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); translate: 0 -50%; color: var(--accent-app);
+  width: calc(var(--spacing) * 4); height: calc(var(--spacing) * 4); translate: 0 -50%; color: var(--accent-app-schrift);
 }
 .context-menu__menu .menu-item__indicator--submenu { color: var(--muted); }
 .context-menu__menu .menu-item__indicator--submenu svg { width: 14px; height: 14px; opacity: 1; }
