@@ -4,7 +4,9 @@
 //! Nothing is ever replaced. The server deletes the Orbi's copy only after `finish` said yes.
 
 use super::{Access, Failure, Head, PAUSED_TEXT, Starts, expand};
+use crate::folder::Folder;
 use serde_json::{Value, json};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -24,9 +26,11 @@ const O_NOFOLLOW: i32 = 0x100;
 const ENOSPC: i32 = 28;
 
 struct Target {
-    /// The file the server asked for, in the true folder once that exists.
+    /// The checked folder: every file below is reached from it, whatever its path leads to meanwhile.
+    folder: Folder,
+    /// The file the server asked for, by the true path of the folder.
     path: PathBuf,
-    part: PathBuf,
+    part: OsString,
 }
 
 /// The same places as `mac write` (without the card for places that start later: a move never goes
@@ -51,29 +55,26 @@ fn target(access: &Access, path: &str, id: &str, make: bool) -> Result<Target, F
     }
     let parent = path.parent().ok_or("The path has no folder")?;
     let name = path.file_name().ok_or("Not a file path")?.to_owned();
+    let later = |path: &Path| access.native && Starts::new(&home).holds(path);
     // OrbitBot's own delivery folder is made as needed; every other folder has to be there.
-    if make && !parent.is_dir() && parent.starts_with(home.join("OrbitBot")) {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let path = match File::open(parent) {
-        Ok(folder) => crate::host::true_path(&folder)
+    let folder = if make && parent.starts_with(home.join("OrbitBot")) {
+        Folder::open_or_make(parent, &|path| !refused(path) && !later(path))
             .map_err(|error| error.to_string())?
-            .join(&name),
-        Err(_) => {
-            return Err(Failure(
-                404,
-                format!("Folder not found: {}", parent.display()),
-            ));
-        }
+    } else {
+        super::open_folder(parent)?
     };
+    let path = folder
+        .true_path()
+        .map_err(|error| error.to_string())?
+        .join(&name);
     if refused(&path) {
         return Err(super::closed());
     }
-    if access.native && Starts::new(&home).holds(&path) {
+    if later(&path) {
         return Err(super::needs_permission());
     }
-    let part = path.with_file_name(format!(".orbitbot-{id}.part"));
-    Ok(Target { path, part })
+    let part = format!(".orbitbot-{id}.part").into();
+    Ok(Target { folder, path, part })
 }
 
 /// `name.ext`, `name 2.ext`, …
@@ -113,13 +114,17 @@ fn plain(path: &Path) -> Option<File> {
     file.metadata().ok()?.is_file().then_some(file)
 }
 
+fn name_of(path: &Path) -> &OsStr {
+    path.file_name().unwrap_or_default()
+}
+
 /// A file with exactly this content that already carries the name or a numbered one: the answer to
 /// a `finish` that was lost on the way.
-fn arrived(path: &Path, size: u64, sum: &str) -> Option<PathBuf> {
+fn arrived(target: &Target, size: u64, sum: &str) -> Option<PathBuf> {
     (1..=NAMES)
-        .map(|number| candidate(path, number))
+        .map(|number| candidate(&target.path, number))
         .find(|there| {
-            plain(there).is_some_and(|file| {
+            target.folder.read(name_of(there)).is_ok_and(|file| {
                 file.metadata().is_ok_and(|meta| meta.len() == size)
                     && sha1(file).is_ok_and(|found| found == sum)
             })
@@ -193,8 +198,8 @@ fn begin(request: &Value, access: &Access, room: Room) -> Result<Value, Failure>
     // Only asks whether the file is there; nothing is made.
     let check = request["check"].as_bool().unwrap_or(false);
     let target = target(access, wanted.path, wanted.id, !check)?;
-    if let Some(there) = arrived(&target.path, wanted.size, wanted.sum) {
-        let _ = fs::remove_file(&target.part);
+    if let Some(there) = arrived(&target, wanted.size, wanted.sum) {
+        let _ = target.folder.remove(&target.part);
         return Ok(json!({ "done": true, "path": there.display().to_string() }));
     }
     if check {
@@ -208,13 +213,18 @@ fn begin(request: &Value, access: &Access, room: Room) -> Result<Value, Failure>
     {
         return Ok(clone);
     }
-    let offset = match fs::symlink_metadata(&target.part) {
-        Ok(meta) if meta.is_file() && meta.len() <= wanted.size => meta.len(),
-        Ok(_) => {
-            fs::remove_file(&target.part).map_err(|error| error.to_string())?;
-            0
-        }
-        Err(_) => 0,
+    let there = target
+        .folder
+        .read(&target.part)
+        .and_then(|part| part.metadata());
+    let offset = match there {
+        Ok(meta) if meta.len() <= wanted.size => meta.len(),
+        _ => match target.folder.remove(&target.part) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error.to_string().into());
+            }
+            _ => 0,
+        },
     };
     if wanted.size > SMALL && !room(folder, wanted.size - offset) {
         return Err(full());
@@ -234,28 +244,28 @@ fn clone_into(
     let Some(own) = access.closed() else {
         return Ok(None);
     };
-    let Some(file) = plain(&source).filter(|_| super::inside(&source, &own)) else {
+    let Some(mut file) = plain(&source).filter(|_| super::inside(&source, &own)) else {
         return Ok(None);
     };
-    let folder = target.path.parent().ok_or("The path has no folder")?;
     let same_disk = file
         .metadata()
         .ok()
-        .zip(fs::metadata(folder).ok())
+        .zip(target.folder.metadata().ok())
         .is_some_and(|(file, folder)| file.dev() == folder.dev());
+    let folder = target.path.parent().ok_or("The path has no folder")?;
     if !same_disk && size > SMALL && !room(folder, size) {
         return Err(full());
     }
-    let _ = fs::remove_file(&target.part);
-    match fs::copy(&source, &target.part) {
+    let _ = target.folder.remove(&target.part);
+    match target.folder.copy_in(&mut file, &target.part) {
         Ok(_) => Ok(Some(json!({ "offset": size }))),
         Err(error) if error.raw_os_error() == Some(ENOSPC) => {
-            let _ = fs::remove_file(&target.part);
+            let _ = target.folder.remove(&target.part);
             Err(full())
         }
         // The pieces go the usual way then.
         Err(_) => {
-            let _ = fs::remove_file(&target.part);
+            let _ = target.folder.remove(&target.part);
             Ok(None)
         }
     }
@@ -297,13 +307,9 @@ pub(super) fn chunk(
     if paused() {
         return Err(Failure(403, PAUSED_TEXT.into()));
     }
-    let mut part = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(O_NOFOLLOW)
-        .open(&target.part)
+    let mut part = target
+        .folder
+        .write(&target.part)
         .map_err(|error| error.to_string())?;
     let there = part.metadata().map_err(|error| error.to_string())?.len();
     if there != offset || offset.saturating_add(data.len() as u64) > MAX_SIZE {
@@ -315,7 +321,7 @@ pub(super) fn chunk(
     if let Err(error) = written {
         if error.raw_os_error() == Some(ENOSPC) {
             // A part that cannot go on only takes room.
-            let _ = fs::remove_file(&target.part);
+            let _ = target.folder.remove(&target.part);
             return Err(full());
         }
         let _ = part.set_len(offset);
@@ -330,11 +336,11 @@ fn finish(request: &Value, access: &Access, paused: &dyn Fn() -> bool) -> Result
     let done = |path: &Path| {
         Ok(json!({ "done": true, "path": path.display().to_string(), "bytes": wanted.size }))
     };
-    if let Some(there) = arrived(&target.path, wanted.size, wanted.sum) {
-        let _ = fs::remove_file(&target.part);
+    if let Some(there) = arrived(&target, wanted.size, wanted.sum) {
+        let _ = target.folder.remove(&target.part);
         return done(&there);
     }
-    let Some(part) = plain(&target.part) else {
+    let Ok(part) = target.folder.read(&target.part) else {
         return Err(Failure(
             409,
             "Nothing was received for this transfer".into(),
@@ -343,9 +349,10 @@ fn finish(request: &Value, access: &Access, paused: &dyn Fn() -> bool) -> Result
     // On the disk first, then read back from it.
     part.sync_all().map_err(|error| error.to_string())?;
     let meta = part.metadata().map_err(|error| error.to_string())?;
-    let same = meta.len() == wanted.size && sha1(part)? == wanted.sum;
+    let same = meta.len() == wanted.size
+        && sha1(part.try_clone().map_err(|error| error.to_string())?)? == wanted.sum;
     if !same {
-        let _ = fs::remove_file(&target.part);
+        let _ = target.folder.remove(&target.part);
         return Err(Failure(
             422,
             "Size or checksum differ; the piece was thrown away".into(),
@@ -354,22 +361,18 @@ fn finish(request: &Value, access: &Access, paused: &dyn Fn() -> bool) -> Result
     if paused() {
         return Err(Failure(403, PAUSED_TEXT.into()));
     }
-    fs::set_permissions(&target.part, fs::Permissions::from_mode(0o644))
+    part.set_permissions(fs::Permissions::from_mode(0o644))
         .map_err(|error| error.to_string())?;
     for number in 1..=NAMES {
         let name = candidate(&target.path, number);
-        if fs::symlink_metadata(&name).is_ok() {
+        if target.folder.has(name_of(&name)) {
             continue;
         }
-        match super::link_new(&target.part, &name, |from, to| fs::hard_link(from, to)) {
+        match super::link_new(&target.folder, &target.part, name_of(&name), Folder::link) {
             Ok(()) => {
-                let _ = fs::remove_file(&target.part);
+                let _ = target.folder.remove(&target.part);
                 // The name, too, on the disk: the server deletes its copy after this answer.
-                if let Some(folder) = name.parent() {
-                    File::open(folder)
-                        .and_then(|folder| folder.sync_all())
-                        .map_err(|error| error.to_string())?;
-                }
+                target.folder.sync().map_err(|error| error.to_string())?;
                 return done(&name);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}

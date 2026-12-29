@@ -98,6 +98,53 @@ fn the_keys_of_the_app_take_no_file_also_not_through_a_link() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// `d` becomes a link to `outside`.
+fn swap(dir: &Path) {
+    fs::rename(dir.join("d"), dir.join("old")).unwrap();
+    std::os::unix::fs::symlink(dir.join("outside"), dir.join("d")).unwrap();
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_after_the_check_leads_nowhere() {
+    let dir = temp("swap");
+    let (d, outside) = (dir.join("d"), dir.join("outside"));
+    fs::create_dir_all(&d).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let target = d.join("a.plist");
+    let head = Head {
+        method: "POST".into(),
+        path: "/mac/transfer/chunk".into(),
+        query: format!(
+            "id=a1&path={}&offset=0",
+            target.display().to_string().replace('/', "%2F")
+        ),
+        content_length: 3,
+        rest: Vec::new(),
+    };
+    // Asked between the check of the folder and the first write.
+    chunk(&mut &b"new"[..], &head, &Access::default(), &|| {
+        swap(&dir);
+        false
+    })
+    .unwrap();
+    let parts = |folder: &str| fs::read_dir(dir.join(folder)).unwrap().count();
+    assert_eq!((parts("outside"), parts("old")), (0, 1), "the piece");
+    // The same before the name is given, with a part that came to the wrong place earlier.
+    fs::remove_file(&d).unwrap();
+    fs::rename(dir.join("old"), &d).unwrap();
+    fs::write(outside.join(".orbitbot-a1.part"), "new").unwrap();
+    let request = ask(&target, 3, &sum_of(b"new", &dir));
+    finish(&request, &Access::default(), &|| {
+        swap(&dir);
+        false
+    })
+    .unwrap();
+    assert!(!outside.join("a.plist").exists(), "the name");
+    assert_eq!(fs::read(dir.join("old/a.plist")).unwrap(), b"new");
+    assert_eq!((parts("outside"), parts("old")), (1, 1));
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_wrong_checksum_gives_no_file() {
     let dir = temp("sum");

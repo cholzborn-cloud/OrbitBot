@@ -308,7 +308,9 @@ pub fn started(app_id: &str) {
     if let Ok(dir) = folder(app_id)
         && dir.join(BEFORE).exists()
     {
-        let _ = fs::write(dir.join(STARTED), env!("CARGO_PKG_VERSION"));
+        let _ = crate::folder::fresh(&dir.join(STARTED)).and_then(|mut file| {
+            std::io::Write::write_all(&mut file, env!("CARGO_PKG_VERSION").as_bytes())
+        });
     }
 }
 

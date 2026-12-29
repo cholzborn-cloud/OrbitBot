@@ -4,6 +4,7 @@ mod connection;
 mod cua;
 mod dictation;
 mod files;
+mod folder;
 mod host;
 mod keychain;
 mod lang;
