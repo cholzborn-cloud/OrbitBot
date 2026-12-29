@@ -12,7 +12,7 @@ test.beforeAll(async ({ request }) => {
 });
 test.afterAll(async ({ request }) => { await request.put('/api/settings', { data: { theme: 'light', name: '', sidebar: { width: 335, collapsed: false } } }); });
 
-async function start(page, { theme = 'light', width = 335, mini = false, mac = false, viewport = [1440, 560], userName = 'Constantin' } = {}) {
+async function start(page, { theme = 'light', width = 335, mini = false, mac = false, viewport = [1440, 560], userName = 'Charlotte' } = {}) {
   await page.request.put('/api/settings', { data: { theme, name: userName, sidebar: { width, collapsed: mini } } });
   await page.emulateMedia({ colorScheme: theme });
   await page.setViewportSize({ width: viewport[0], height: viewport[1] });
