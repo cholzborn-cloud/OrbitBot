@@ -252,6 +252,36 @@ test('a plugin key is optional and stays clear of Skip at the minimum desktop si
   expect(writes.some(w => w.path === '/api/setup/composio')).toBe(false);
 });
 
+test('a pasted plugin key is checked at once and the button says so', async ({ page }) => {
+  const { base } = await fixture(page);
+  let release, sent = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/setup/composio', async route => {
+    if (route.request().method() !== 'PUT') return route.fulfill({ json: { configured: false } });
+    sent++;
+    await gate;
+    return route.fulfill({ status: 400, json: { error: 'invalid' } });
+  });
+  await page.goto(base);
+  await page.locator('.ob-go button').click();
+  await page.locator('.ob [type=submit]').click();
+  await page.locator('.ob [type=submit]').click();
+  await page.locator('.ob-providers-step .ob-buttons button').click();
+  await page.locator('.ob-composio input').evaluate(input => {
+    input.value = 'ak_a_wrong_key';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('paste', { bubbles: true }));
+  });
+  const button = page.locator('.ob-plugins-step .btn.primary');
+  await expect(button).toHaveText('Wird geprüft …');
+  await expect(button).toBeDisabled();
+  release();
+  await expect(button).toHaveText('Weiter');
+  await expect(button).toBeEnabled();
+  await expect(page.locator('#pvComposioError')).toBeVisible();
+  expect(sent).toBe(1);
+});
+
 test('login exposes one copy label and reports a failed clipboard inline', async ({ page }) => {
   const { base } = await fixture(page);
   await page.goto(base);

@@ -158,7 +158,8 @@ async fn form_lab_checkouts() {
         ("terms", "4242424242424242", "screen", 0),
         ("dearer", "4242424242424242", "price_changed", 0),
         ("bank", "4242424242424242", "screen", 1),
-        ("plain", "4000000000000002", "declined", 1),
+        // Its "no" is a page of its own without the card form: the Orbi reads it (`pay_own::after`).
+        ("plain", "4000000000000002", "sent", 1),
         ("stripe", "4000000000000002", "declined", 1),
     ] {
         if !wanted(shape) {

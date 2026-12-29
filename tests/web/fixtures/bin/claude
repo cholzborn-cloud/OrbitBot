@@ -3,8 +3,9 @@
 # file, a login stops at the link (never finishes), every run fails with the sign-in error.
 case "$*" in
   "auth status --json")
-    if [ -f "$HOME/.claude/.credentials.json" ]; then echo '{"loggedIn":true}'; else echo '{"loggedIn":false}'; fi
-    exit 0 ;;
+    if [ -f "$HOME/.claude/.credentials.json" ]; then echo '{"loggedIn":true}'; exit 0; fi
+    echo '{"loggedIn":false}'
+    exit 1 ;; # as the real one
   "auth login" | "setup-token")
     echo "Opening browser to sign in..."
     echo "If the browser didn't open, visit: https://claude.ai/oauth/authorize?code=TEST-ONLY"

@@ -1,4 +1,4 @@
-import { api, botById, can, groupById, hasNative, nav, onThisMac, selectChat, store, toast } from './core/app.js';
+import { api, botById, can, groupById, hasNative, nav, onThisMac, paysSelf, selectChat, store, toast } from './core/app.js';
 import { esc } from './core/ui.js';
 import { svg } from './core/icons.js';
 import { serverText, t } from './core/i18n.js';
@@ -19,19 +19,24 @@ const SETTINGS = [
   [t('Allgemein', 'General'), 'general', '', 'settings', 'App Einstellungen General'],
   [t('Sprache', 'Language'), 'general', 'look', 'globe', 'Deutsch Englisch language'],
   [t('Benachrichtigungen', 'Notifications'), 'general', 'notifications', 'bell', 'Mitteilungen Ton Hinweise Sound alerts'],
+  [t('Gleichzeitig arbeiten', 'Working at once'), 'general', 'runs', 'users', 'Anzahl Orbis parallel gleichzeitig zur selben Zeit at the same time number limit'],
   [t('Proaktiv', 'Proactive'), 'general', 'notifications', 'clock', 'Check-in Koordinator meldet sich Eigenständig melden Nachhaken erinnern Erinnerung automatically remind follow up'],
-  [t('Darstellung', 'Appearance'), 'general', 'look', 'palette', 'Aussehen Thema Hell Dunkel Design Appearance theme'],
+  [t('Darstellung', 'Appearance'), 'general', 'look', 'palette', 'Aussehen Thema Hell Dunkel Design Appearance theme light dark mode'],
   [t('Bewegung reduzieren', 'Reduce motion'), 'general', 'look', 'spark', 'Animationen Reduce motion'],
   [t('Profil', 'Profile'), 'profile', '', 'user', 'Name Beruf Job über mich Profilbild Farbe Avatar Personalization Personalisierung'],
   [t('Länge der Antworten', 'Length of replies'), 'profile', 'about-you', 'user', 'Antwortlänge Stil reply length'],
   [t('Gemeinsame Anweisungen', 'Shared instructions'), 'profile', 'instructions', 'note', 'Prompt Regeln USER.md instructions'],
   [t('Wissen', 'Knowledge'), 'knowledge', '', 'book', 'Gedächtnis Memory'],
+  [t('Zusammenfassung', 'Summary'), 'knowledge', 'summary', 'book', 'Gedächtnis Überblick memory overview'],
+  [t('Aussortiert', 'Removed'), 'knowledge', 'memory', 'trash', 'Gedächtnis gelöscht zurückholen wiederherstellen memory sorted out restore'],
   [t('Second Brain verbinden', 'Connect Second Brain'), 'knowledge', 'brain', 'folder', 'Brain Notizen Ordner notes folder'],
   ['Version', 'general', 'app', 'settings', 'Update Aktualisierung Neuigkeiten Was ist neu release about'],
   ...(hasNative() ? [['Updates', 'general', 'app', 'cloudDownload', 'Aktualisieren neue Version herunterladen automatisch update download automatically']] : []),
+  [t('Einstellungen zurücksetzen', 'Reset settings'), 'general', 'reset', 'settings', 'Standard Anfang Werkseinstellungen defaults restore'],
   ['Server', 'general', 'app', 'desktop', 'Adresse Verbindung wechseln address'],
   [t('Programme anmelden', 'Sign in to programs'), 'programs', '', 'cpu', 'Claude Code Codex Cursor Antigravity Anmelden Abmelden Schlüssel Installieren'],
   [t('Plugins', 'Plugins'), 'providers', 'plugins', 'store', 'Composio Apps Gmail Notion Verbindungen Anbieter'],
+  ...(hasNative() ? [[t('Apps auf dem Mac', 'Apps on your Mac'), 'providers', 'mac', 'desktop', `Kalender ${t('Erinnerungen', 'Reminders')} Kontakte Mail Notizen Nachrichten Fotos Musik Calendar Contacts Notes Messages Photos Music Apple`]] : []),
   [t('Eigene MCP-Server', 'Your MCP servers'), 'providers', 'connected', 'plug', 'MCP Werkzeug Server Tools eigener'],
   ['Composio', 'providers', 'composio', 'plug', 'Schlüssel API Plugins Apps'],
   [t('Nutzung und Kosten', 'Usage and costs'), 'usage', 'usage', 'gauge', 'Verbrauch Token Usage cost'],
@@ -40,7 +45,7 @@ const SETTINGS = [
   [t('Diktieren', 'Dictation'), 'workspace', 'speech', 'mic', 'Spracheingabe Mikrofon Sprechen Transkription Voice input'],
   [t('Freigaben', 'Approvals'), 'security', 'mode', 'shield', 'Nachfragen Auto Alles erlauben Standard Modus Stufe Erlaubnisse Security ask allow everything default mode'],
   [t('Zuerst fragen', 'Ask first'), 'security', 'rules', 'shield', 'Ausnahmen Regeln Immer nachfragen always ask Vorher fragen bei Freigaben exceptions rules ask first approvals'],
-  [t('Bei diesen Apps immer fragen', 'Always ask for these apps'), 'security', 'apps', 'plug', 'App Regel Ausnahme app rule exception'],
+  [t('Bei diesen Apps zuerst fragen', 'Ask first for these apps'), 'security', 'apps', 'plug', 'App Regel Ausnahme immer fragen app rule exception always ask'],
   [t('Kauflimits für Routinen', 'Routine purchase limits'), 'security', 'limits', 'wallet', 'Kaufen Bezahlen Geld Limit purchase buy pay money'],
   ...(hasNative() ? [[t('Orbis dürfen diesen Mac nutzen', 'Orbis may use this Mac'), 'general', 'app', 'desktop', 'Mac Zugriff pausieren Steuerung access pause control']] : []),
   [t('Tresor', 'Vault'), 'vault', 'vault', 'lock', 'Geheimnisse Zugangsdaten Passwörter Vault öffnen open'],
@@ -49,8 +54,9 @@ const PANELS = [['activity', t('Aktivität', 'Activity'), 'clock', 'Details Übe
 /** What this server has: without its own computer, without dictation, the entries for them are gone (`can`, GET /api/state). */
 const panels = () => PANELS.filter(([panel]) => panel !== 'computer' || can('liveScreen'));
 const settingsEntries = () => [
-  ...SETTINGS.filter(([, , anchor]) => anchor !== 'speech' || can('speech') || macDictation()?.supported),
-  ...(onThisMac() ? [[t('Was auf diesem Mac anders ist', 'What is different on this Mac'), 'workspace', 'this-mac', 'desktop', `${macDictation()?.supported ? '' : 'Diktieren Dictation '}Live-Bildschirm Vormachen 1Password Bezahlen live screen teach pay`]] : []),
+  // Where the user pays every purchase himself there are no limits to set.
+  ...SETTINGS.filter(([, page, anchor]) => (anchor !== 'speech' || can('speech') || macDictation()?.supported) && !(page === 'security' && anchor === 'limits' && paysSelf())),
+  ...(onThisMac() ? [[t('Was auf diesem Mac anders ist', 'What is different on this Mac'), 'workspace', 'this-mac', 'desktop', `${macDictation()?.supported ? '' : 'Diktieren Dictation '}Arbeitsrechner Computer Browser Live-Bildschirm Vormachen 1Password Bezahlen work computer live screen teach pay`]] : []),
 ];
 const HIDDEN_ROLES = new Set(['wake', 'event', 'group', 'checkin']);
 

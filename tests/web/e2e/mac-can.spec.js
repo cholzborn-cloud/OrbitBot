@@ -32,6 +32,14 @@ for (const [name, state, inSettings, inPanel] of [
     await page.evaluate(async () => { (await import('/assets/core/app.js')).nav.setPanel('activity'); });
     await expect(page.locator('#orbisBrowserRow')).toBeVisible();
     await expect(page.locator('#orbisBrowserText')).toHaveText(inPanel);
+    await expect(page.locator('#orbisThisMac')).toContainText('Dieser Mac, ohne Live-Bildschirm');
+    // Both lines lead to what is different here.
+    for (const line of ['#orbisThisMac', '#orbisBrowserRow']) {
+      await page.locator(line).click();
+      await expect(page.locator('#settingsContent [data-anchor="this-mac"]')).toBeVisible();
+      await page.getByRole('button', { name: 'Zurück zum Chat' }).click();
+      await expect(page.locator(line)).toBeVisible();
+    }
     await openSettings(page, 'workspace');
     const box = page.locator('#settingsContent [data-anchor="this-mac"]');
     await expect(box).toContainText(inSettings);
@@ -46,6 +54,9 @@ test('on the Mac: search offers neither the work computer nor dictation', async 
   const field = page.locator('#globalSearchInput'), hits = page.locator('.search-hit');
   await field.fill('Arbeitsrechner');
   await expect(hits.filter({ hasText: /^Arbeitsrechner/ })).toHaveCount(0);
+  await expect(hits.filter({ hasText: 'Was auf diesem Mac anders ist' })).toBeVisible();
+  await field.fill('Kauflimits'); // the user pays every purchase himself
+  await expect(hits.filter({ hasText: 'Kauflimits für Routinen' })).toHaveCount(0);
   await field.fill('Diktieren');
   await expect(hits.filter({ hasText: 'Was auf diesem Mac anders ist' })).toBeVisible();
   await expect(hits.filter({ hasText: /^\s*Diktieren/ })).toHaveCount(0);
@@ -202,6 +213,7 @@ for (const [name, options] of [['a Mac server that says nothing', { can: null }]
     await expect(page.locator('.chat-handoff [data-screen]')).toBeVisible();
     await expect(page.locator('#orbisComputerCard')).not.toHaveAttribute('hidden');
     await expect(page.locator('#orbisBrowserRow')).toHaveAttribute('hidden');
+    await expect(page.locator('#orbisThisMac')).toHaveAttribute('hidden');
     await openSettings(page, 'workspace');
     await expect(page.locator('#settingsContent h1')).toHaveText('Diktieren');
     await expect(page.locator('#settingsContent [data-anchor="speech"]')).toBeVisible();

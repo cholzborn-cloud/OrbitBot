@@ -82,7 +82,7 @@ pub struct RunningTotals {
 pub trait Adapter: Send {
     fn bin(&self) -> &'static str;
     /// Writes adapter-local configuration on the computer before the harness starts.
-    fn prepare(&self, _input: &RunInput, _pc: &Computer, _bot_id: &str) -> Result<(), String> {
+    fn prepare(&mut self, _input: &RunInput, _pc: &Computer, _bot_id: &str) -> Result<(), String> {
         Ok(())
     }
     /// Command-line arguments. May emit events up front (e.g. a session id it chose).
@@ -201,7 +201,7 @@ pub type AbortReason = Option<&'static str>;
 
 /// Runs the harness on the computer, calling `emit` for every event, until it exits or `abort` fires.
 pub async fn run(
-    adapter: Box<dyn Adapter>,
+    mut adapter: Box<dyn Adapter>,
     input: RunInput,
     pc: &Computer,
     bot_id: &str,
@@ -270,6 +270,12 @@ const WARNS_ONLY: &[&str] = &["codex", "cursor-agent"];
 /// Ends a run whose program used a tool without ever asking: then its hook is off or broken, and
 /// nothing it does is checked. `errors::Kind::Unchecked` says it to the user.
 pub const UNCHECKED: &str = "OrbitBot: the program used tools without asking first";
+
+/// `hook` for a program that goes on when its hook fails: Claude Code and Codex stop a tool only for exit
+/// code 2 and run it when `botctl` is missing or crashes (*measured* with 2.1.352 and 0.180.0).
+fn closed(hook: &str) -> String {
+    format!("{hook} || exit 2")
+}
 
 /// Starts a built harness command, maps its JSON lines through `adapter` and calls `emit`, until
 /// it exits or `abort` fires (then the whole process group is stopped).

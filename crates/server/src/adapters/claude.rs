@@ -30,7 +30,14 @@ pub struct Claude {
 }
 
 /// The tools that have to ask first in every mode of the hook, and always ran when they succeed.
-const ASKS: [&str; 5] = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"];
+const ASKS: [&str; 6] = [
+    "Bash",
+    "Monitor",
+    "Write",
+    "Edit",
+    "MultiEdit",
+    "NotebookEdit",
+];
 
 impl Claude {
     fn key_helper(&mut self, settings: &mut Value, env: &[(String, String)]) {
@@ -85,7 +92,7 @@ impl Adapter for Claude {
 
     fn args(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Vec<String> {
         self.id = input.session_id.clone().unwrap_or_else(new_uuid);
-        let (hook, timeout) = &input.hook;
+        let (hook, timeout) = (super::closed(&input.hook.0), input.hook.1);
         // Claude Code's own memory is off: it would carry topics from one chat into all others.
         // No "Co-Authored-By: Claude" in commits the Orbi makes in a repository of the user.
         let mut settings = json!({ "autoMemoryEnabled": false, "attribution": { "commit": "", "pr": "" }, "disableAllHooks": false, "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": hook, "timeout": timeout }] }] } });
@@ -169,6 +176,8 @@ impl Adapter for Claude {
                 }
                 for c in e["message"]["content"].as_array().into_iter().flatten() {
                     match str_of(c, "type") {
+                        // What a helper of its own reports goes to Claude Code, not into the chat.
+                        "text" if e["parent_tool_use_id"].is_string() => {}
                         "text" if !str_of(c, "text").trim().is_empty() => {
                             out.push(AgentEvent::Text(str_of(c, "text").into()))
                         }
@@ -434,6 +443,25 @@ mod tests {
     }
 
     #[test]
+    fn what_a_helper_says_is_not_the_answer_of_the_orbi() {
+        // Claude Code 2.1.352 with `Task`: the helper runs on after the answer that started it.
+        let events = feed(
+            &mut Claude::default(),
+            r#"
+{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Läuft."}]}}
+{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}
+{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"text","text":"Interner Bericht."}]}}
+"#,
+        );
+        let texts: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::Text(_)))
+            .collect();
+        assert_eq!(texts, [&AgentEvent::Text("Läuft.".into())]);
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::Tool { .. })));
+    }
+
+    #[test]
     fn args_install_the_approval_hook() {
         let mut c = Claude::default();
         let a = c.args(&input(), &mut vec![]);
@@ -441,7 +469,7 @@ mod tests {
         let s: Value = serde_json::from_str(&a[i + 1]).unwrap();
         assert_eq!(
             s["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
-            "/bin/botctl check-tool"
+            "/bin/botctl check-tool || exit 2"
         );
         assert_eq!(s["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"], 1860);
         assert_eq!(a[a.len() - 2..], ["--".to_string(), "@hi".into()]);

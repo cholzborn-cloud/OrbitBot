@@ -2165,7 +2165,12 @@ async fn login_input(
     Json(v): Json<Value>,
 ) -> Res {
     let text = text_field(&v, "text", 4096)?;
-    app.login_input(&id, &text).map(Json).map_err(bad)
+    // Waits until the program has drawn the code.
+    tokio::task::spawn_blocking(move || app.login_input(&id, &text))
+        .await
+        .map_err(internal)?
+        .map(Json)
+        .map_err(bad)
 }
 
 async fn cancel_login(State(app): State<AppState>, Path(id): Path<String>) -> Res {
@@ -4516,19 +4521,29 @@ async fn run_routine_now(
             "Eine Mail-Routine startet nur mit einer neuen Mail. Prüf das Postfach mit „Jetzt prüfen“.",
         ));
     }
+    let trigger = run_now_trigger(
+        q.test_trigger.as_deref(),
+        std::env::var_os("ORBITBOT_TEST_MODE").is_some_and(|v| v == "1"),
+        bridged.is_some(),
+    );
+    let message_id = start_by_hand(&app, &r, trigger)?;
+    Ok(Json(json!({ "ok": true, "messageId": message_id })))
+}
+
+/// Starts a run unless one is open. Look and start are one step: two clicks at once, or a click
+/// and the Orbi itself, would otherwise both start one.
+fn start_by_hand(app: &Arc<App>, r: &db::Routine, trigger: &str) -> Res<i64> {
+    let _ops = app
+        .card_ops
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if app.db.routine_active(&r.id) {
         return Err(ApiError::conflict(
             "routine_running",
             "A run of this routine is already queued or running",
         ));
     }
-    let trigger = run_now_trigger(
-        q.test_trigger.as_deref(),
-        std::env::var_os("ORBITBOT_TEST_MODE").is_some_and(|v| v == "1"),
-        bridged.is_some(),
-    );
-    let message_id = cron::fire(&app, &r, trigger, None)?.ok_or_else(routine_group_working)?;
-    Ok(Json(json!({ "ok": true, "messageId": message_id })))
+    cron::fire(app, r, trigger, None)?.ok_or_else(routine_group_working)
 }
 
 /// `POST /hooks/routines/:id` with `Authorization: Bearer <webhookKey>` and an optional
@@ -4962,6 +4977,7 @@ async fn save_skill(
     skills::save(&app.skills_dir(), &skill)
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("skill: {e}")))?;
     let stored = skills::load(&app.skills_dir(), &skill.name).unwrap_or(skill);
+    app.changed("skills");
     Ok((StatusCode::CREATED, Json(skill_json(&stored, true))))
 }
 
@@ -4969,6 +4985,7 @@ async fn delete_skill(State(app): State<AppState>, Path(name): Path<String>) -> 
     if !skills::delete(&app.skills_dir(), &name) {
         return Err(not_found("Skill"));
     }
+    app.changed("skills");
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -5135,6 +5152,7 @@ async fn put_checkin(State(app): State<AppState>, Json(v): Json<Value>) -> Res {
     if let Some(on) = v["enabled"].as_bool() {
         app.db
             .set_meta("checkin_enabled", if on { "1" } else { "0" })?;
+        app.changed("checkin");
     }
     Ok(get_checkin(State(app)).await)
 }
@@ -5218,6 +5236,7 @@ async fn create_approval_rule(
     let rule = app
         .db
         .add_approval_rule(reason.as_str(), mode, bot_id, contains.as_deref())?;
+    app.changed("rules");
     Ok((StatusCode::CREATED, Json(json!(rule))))
 }
 
@@ -5225,6 +5244,7 @@ async fn delete_approval_rule(State(app): State<AppState>, Path(id): Path<i64>) 
     if !app.db.delete_approval_rule(id)? {
         return Err(not_found("Rule"));
     }
+    app.changed("rules");
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -5906,11 +5926,14 @@ async fn add_mcp_server(
     Json(v): Json<Value>,
 ) -> Res<(StatusCode, Json<Value>)> {
     let server = app.add_mcp_server(&v)?;
+    app.changed("mcp");
     Ok((StatusCode::CREATED, Json(json!(server))))
 }
 
 async fn delete_mcp_server(State(app): State<AppState>, Path(id): Path<String>) -> Res {
-    app.delete_mcp_server(&id).map(Json)
+    let answer = app.delete_mcp_server(&id)?;
+    app.changed("mcp");
+    Ok(Json(answer))
 }
 
 async fn orbi_plugin_run(
@@ -6092,6 +6115,7 @@ async fn save_secret(
             &v["values"],
         )
         .map_err(vault::save_error)?;
+    app.changed("vault");
     Ok((StatusCode::CREATED, Json(json!(entry))))
 }
 
@@ -6118,11 +6142,13 @@ async fn edit_secret(
     if entry.kind == "address" && shop::order::address_text(&app, &id) != shown {
         shop::pay_b::address_edited(&app, &entry);
     }
+    app.changed("vault");
     Ok(Json(json!(entry)))
 }
 
 async fn delete_secret(State(app): State<AppState>, Path(id): Path<String>) -> Res {
     app.vault.delete(&app.db, &id).map_err(bad)?;
+    app.changed("vault");
     Ok(Json(json!({"ok":true})))
 }
 
@@ -6399,10 +6425,9 @@ async fn add_secret_site(
     Json(v): Json<Value>,
 ) -> Res {
     let site = text_field(&v, "site", 500)?;
-    app.vault
-        .add_site(&app.db, &id, &site)
-        .map(|entry| Json(json!(entry)))
-        .map_err(bad)
+    let entry = app.vault.add_site(&app.db, &id, &site).map_err(bad)?;
+    app.changed("vault");
+    Ok(Json(json!(entry)))
 }
 
 /// What the Orbi hears for a text that is only a switch of botctl (`botctl say -- --help`).
@@ -9668,8 +9693,9 @@ fn hook_action(tool: &str, input: &Value, cwd: Option<&str>) -> Value {
 /// The command of a shell tool call. Other tools with a `command` argument are no shell. A list
 /// of words is taken only as `[shell, -c, script]`: joined words would run something else.
 fn batch_shell_command(tool: &str, input: &Value) -> Option<String> {
-    const SHELLS: [&str; 7] = [
+    const SHELLS: [&str; 8] = [
         "Bash",
+        "Monitor",
         "bash",
         "shell",
         "local_shell",
@@ -9785,6 +9811,35 @@ mod tests {
         assert!(text.contains("Rita: Müll – nächster Lauf "), "{text}");
         assert!(text.contains("Max: Tee – nächster Lauf "), "{text}");
         assert!(!text.contains("Alt") && !text.contains("Los"), "{text}");
+    }
+
+    /// Two clicks on "Jetzt ausführen" at once, in two windows, start one run.
+    #[tokio::test]
+    async fn a_routine_started_twice_at_once_runs_once() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Rita", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let routine = app
+            .db
+            .add_routine(&bot.id, "Tee", "Los", crate::db::RoutinePatch::default())
+            .unwrap();
+        let together = std::sync::Barrier::new(8);
+        let runtime = tokio::runtime::Handle::current();
+        let started = std::thread::scope(|threads| {
+            let clicks: Vec<_> = (0..8)
+                .map(|_| {
+                    threads.spawn(|| {
+                        let _runtime = runtime.enter();
+                        together.wait();
+                        crate::start_by_hand(&app, &routine, "manual").is_ok()
+                    })
+                })
+                .collect();
+            let ok = clicks.into_iter().map(|click| click.join().unwrap());
+            ok.filter(|ok| *ok).count()
+        });
+        assert_eq!(started, 1);
+        assert_eq!(app.db.pending().len(), 1);
     }
 
     /// The files that switch the hook off are the user's, whatever the mode; the same names in a

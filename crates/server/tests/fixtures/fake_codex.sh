@@ -14,6 +14,11 @@ if [ "${1-} ${2-}" = "login status" ]; then
   echo "Not logged in" >&2
   exit 1
 fi
+# Asked before a run, without a sign-in: whether it can run without terminals.
+if [ "$*" = "-c features.unified_exec_tty=false features list" ]; then
+  echo "unified_exec_tty                         stable             false"
+  exit 0
+fi
 if [ "${1-} ${2-}" = "debug models" ]; then
   if [ -e "$control/models.fail" ]; then
     echo "codex: not signed in" >&2

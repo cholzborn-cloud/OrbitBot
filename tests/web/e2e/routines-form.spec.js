@@ -173,6 +173,7 @@ test('a one-time routine in the past is refused; Escape closes without saving', 
   await page.locator('#rtSave').click();
   await expect(page.locator('#rtWhenError')).toHaveText('Der Zeitpunkt muss in der Zukunft liegen.');
   await page.keyboard.press('Escape');
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Verwerfen' }).click(); // something was typed
   await expect(page.locator('.rt-form')).toHaveCount(0);
   expect((await routinesOf(request))[0].cron).toBe('0 8 * * *');
 });

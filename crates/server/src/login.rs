@@ -12,7 +12,7 @@ use axum::extract::{ConnectInfo, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use hmac::{Hmac, Mac};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha1::Sha1;
 use std::collections::HashMap;
 use std::io::Write;
@@ -257,8 +257,19 @@ pub fn loopback_host(host: &str) -> bool {
         .any(|allowed| name.eq_ignore_ascii_case(allowed))
 }
 
+/// The language of the page: the one of the settings. A new server has none until the first window is in, and
+/// this page comes before that: then the first language of the browser, as in the app (`pickLanguage`).
+fn speaks_german(settings: &Value, accepted: &str) -> bool {
+    match settings["language"].as_str() {
+        Some(language) => language == "de",
+        None => accepted.trim_start().to_ascii_lowercase().starts_with("de"),
+    }
+}
+
 /// What a window without the key sees: where the key is, and in the Mac app a field for it.
 fn page(app: &App, headers: &HeaderMap, status: StatusCode, wrong: bool) -> Response {
+    let german = speaks_german(&app.settings(), text(headers, header::ACCEPT_LANGUAGE));
+    let tr = |de: &'static str, en: &'static str| if german { de } else { en };
     let nonce = crate::hex(&crate::random_bytes(16));
     let form = app_window(headers);
     let file = app.cfg.data_dir.join(FILE);
@@ -267,27 +278,27 @@ fn page(app: &App, headers: &HeaderMap, status: StatusCode, wrong: bool) -> Resp
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
-    let language = app.tr("de", "en");
-    let title = app.tr("Anmelden", "Sign in");
+    let language = tr("de", "en");
+    let title = tr("Anmelden", "Sign in");
     let lead = if form {
-        app.tr(
+        tr(
             "Die App konnte den Schlüssel dieses Servers nicht selbst lesen. Füge ihn hier ein. Eine aktuelle OrbitBot-App merkt ihn sich, eine ältere fragt nach jedem Start wieder.",
             "The app could not read the key of this server by itself. Paste it here. A current OrbitBot app remembers it, an older one asks again after every start.",
         )
     } else {
-        app.tr(
+        tr(
             "Lade die Seite neu und gib den Schlüssel des Servers als Passwort ein. Der Benutzername ist egal.",
             "Reload the page and enter the key of the server as the password. Any user name will do.",
         )
     };
-    let place = app.tr(
+    let place = tr(
         "So zeigst du den Schlüssel auf dem Server an:",
         "This shows the key on the server:",
     );
     let error = if wrong {
         format!(
             "<p class=\"error\" role=\"alert\">{}</p>",
-            app.tr(
+            tr(
                 "Dieser Schlüssel passt nicht. Kopiere ihn noch einmal komplett.",
                 "This key does not match. Copy it again, all of it."
             )
@@ -298,7 +309,7 @@ fn page(app: &App, headers: &HeaderMap, status: StatusCode, wrong: bool) -> Resp
     let form = if form {
         format!(
             "<form method=\"post\" action=\"/login\"><label for=\"key\">{}</label><input id=\"key\" name=\"key\" type=\"password\" autocomplete=\"off\" autofocus required>{error}<button>{title}</button></form>",
-            app.tr("Schlüssel", "Key"),
+            tr("Schlüssel", "Key"),
         )
     } else {
         String::new()
@@ -427,6 +438,16 @@ mod tests {
             of(&[("x-forwarded-proto", "https")]),
             format!("{plain}; Secure")
         );
+    }
+
+    #[test]
+    fn a_new_server_greets_in_the_language_of_the_browser() {
+        let new = json!({"language": null});
+        assert!(speaks_german(&new, "de-DE,de;q=0.9,en;q=0.8"));
+        assert!(!speaks_german(&new, "en-US,de;q=0.5"));
+        assert!(!speaks_german(&new, ""));
+        assert!(!speaks_german(&json!({"language": "en"}), "de-DE"));
+        assert!(speaks_german(&json!({"language": "de"}), "en-US"));
     }
 
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
