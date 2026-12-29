@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BACKGROUND_STREAM_MS, REOPEN_MAX_MS, REOPEN_MIN_MS, RAIL, STREAM_SILENCE_MS, api, failure, copyButton, resync, router, startEvents, stopEvents, store, readCurrent } from '../../../crates/server/assets/core/app.js';
+import { BACKGROUND_STREAM_MS, REOPEN_MAX_MS, REOPEN_MIN_MS, RESYNC_RETRY_MS, RAIL, STREAM_SILENCE_MS, api, failure, copyButton, resync, router, startEvents, stopEvents, store, readCurrent } from '../../../crates/server/assets/core/app.js';
 import { HARNESS_LABELS, HARNESS_ORDER, NEVER_ALLOW, approvalMode, approvalModeItems, canAlwaysAllow } from '../../../crates/server/assets/core/models.js';
 
 const json = value => new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -51,6 +51,25 @@ describe('soft resync (A2, A11, WJ-02, WJ-05)', () => {
     const calls = fakeServer();
     await Promise.all([resync(), resync()]);
     expect(calls).toHaveLength(3);
+  });
+
+  it('a resync whose read failed runs again by itself, until it worked', async () => {
+    fakeServer();
+    const good = globalThis.fetch;
+    vi.stubGlobal('EventSource', class { close() {} });
+    startEvents();
+    await resync();
+    let states = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => (String(url).endsWith('/state') && ++states === 1 ? new Response('{}', { status: 503 }) : good(url, init))));
+    vi.useFakeTimers();
+    await resync();
+    expect(states).toBe(1);
+    await vi.advanceTimersByTimeAsync(RESYNC_RETRY_MS + 10);
+    expect(states).toBe(2);
+    await vi.advanceTimersByTimeAsync(REOPEN_MAX_MS);
+    stopEvents();
+    expect(states).toBe(2);
+    document.querySelector('#toast')?.remove(); // the first failure is said
   });
 
   it('the first open resyncs; a reconnect resyncs until an event id was seen, then relies on the server replay', async () => {

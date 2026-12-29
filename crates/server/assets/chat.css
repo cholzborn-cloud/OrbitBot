@@ -723,7 +723,7 @@ html[data-motion="reduce"] .chat-live .text-shimmer__text { animation: chat-live
 .chat-bar .chat-dictation > .close { margin: 0 7px; } /* its cross stands where the plus of the bar was */
 .chat-bar.dictation-working .chat-wave { opacity: .25; }
 .chat-bar.dictation-working .chat-wave i { transform: scaleY(.15) !important; }
-.chat-bar.dictation-working .chat-dictation-ok, .chat-bar.dictation-working [data-dictation-discard] { opacity: var(--deckkraft-deaktiviert); pointer-events: none; }
+.chat-bar.dictation-working .chat-dictation-ok { opacity: var(--deckkraft-deaktiviert); pointer-events: none; }
 /* The dictated text arrives with a soft fade. */
 #chatInput.chat-new { animation: chat-new var(--orbit-dur-slow) var(--orbit-ease-out); }
 @keyframes chat-new { from { opacity: .2; } to { opacity: 1; } }

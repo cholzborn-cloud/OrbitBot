@@ -28,6 +28,14 @@ describe('limit note', () => {
     expect(label.querySelector('small.fld-limit')).toBeNull();
   });
 
+  it('says so under the own answer of a question card, which stands in no .fld', () => {
+    for (const name of ['approval-card__custom-input', 'batch-card__custom']) {
+      document.body.innerHTML = `<div><input class="${name}" type="text" maxlength="5"></div>`;
+      paste(document.querySelector('input'), 'viel zu lang');
+      expect(document.querySelector('small.fld-limit')?.textContent).toBe('Höchstens 5 Zeichen, der Rest wurde nicht übernommen.');
+    }
+  });
+
   it('stays away when the pasted address fits', () => {
     const label = fld('email', 12), input = label.querySelector('input');
     paste(input, 'a@b.de');

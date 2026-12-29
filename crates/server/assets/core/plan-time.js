@@ -1,5 +1,8 @@
 // The time of day in a routine request, as "HH:MM" or '' when the words name none (the planner then
 // leaves the field blank, so an unclear request never turns into an 8 am job).
+/** The calendar day before `now`. Not 24 hours earlier: after a clock change that can be two days back. */
+export const dayBefore = (now = new Date()) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+
 const pad = number => String(number).padStart(2, '0');
 
 // Spoken times: "halb 8" is 7:30, "viertel nach 8" 8:15, "viertel vor 8" and "dreiviertel 8" 7:45,
