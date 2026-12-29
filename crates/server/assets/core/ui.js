@@ -95,6 +95,7 @@ const ERROR_CODES = {
   ask_self: t('Ein Orbi kann sich nicht selbst fragen.', 'An Orbi cannot ask itself.'),
   answer_the_user: t('Schweigen ist hier keine Antwort.', 'Silence is no answer here.'),
   job_check: t('Erst prüfen, wer zuständig ist.', 'First check who is in charge.'),
+  question_in_group: t('In einer Gruppe fragt ein Orbi im Text, nicht mit einer Karte.', 'In a group an Orbi asks in its text, not with a card.'),
   question_needs_a_card: t('Eine Frage geht nur als Karte.', 'A question has to be a card.'),
   no_running_turn: t('Dafür läuft gerade nichts.', 'Nothing is running for that right now.'),
   answer_looks_unfinished: t('Die Antwort wirkt unfertig.', 'The answer looks unfinished.'),

@@ -890,18 +890,14 @@ fn an_approval_names_the_chat_that_shows_it() {
         app.db.set_approval_chat(a.id, chat).unwrap();
         serde_json::to_value(app.db.approval(a.id).unwrap()).unwrap()
     };
-    for chat in [None, Some("direct"), Some("peer")] {
+    // A card for work in a group stands in the Orbi's own chat, too: the menu bar opens this chat.
+    for chat in [None, Some("direct"), Some("peer"), Some("group:g1")] {
         let a = add(chat);
         assert_eq!(
             (a["chatType"].as_str(), a["chatId"].as_str()),
             (Some("bot"), Some(id.as_str()))
         );
     }
-    let a = add(Some("group:g1"));
-    assert_eq!(
-        (a["chatType"].as_str(), a["chatId"].as_str()),
-        (Some("group"), Some("g1"))
-    );
 }
 
 #[tokio::test]

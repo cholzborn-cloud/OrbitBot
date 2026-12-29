@@ -285,6 +285,27 @@ pub fn says_name(text: &str, name: &str) -> bool {
         })
 }
 
+/// `text` without the Orbi's own name as a label in front ("[Romy]: …", "**Romy:** …", "Romy: …").
+/// Another name stays, and so does a text that is nothing but the label.
+pub fn without_own_name<'t>(text: &'t str, name: &str) -> &'t str {
+    // A bare word like "Preis: 19 €" is no label.
+    let bare = !EVERYDAY.contains(&name.to_lowercase().as_str());
+    let labels = [
+        (format!("[{name}]:"), true),
+        (format!("**[{name}]:**"), true),
+        (format!("**{name}:**"), bare),
+        (format!("**{name}**:"), bare),
+        (format!("{name}:"), bare),
+    ];
+    let rest = labels
+        .iter()
+        .filter(|(_, counts)| *counts && !name.is_empty())
+        .find_map(|(label, _)| text.trim_start().strip_prefix(label.as_str()))
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or("", str::trim_start);
+    if rest.is_empty() { text } else { rest }
+}
+
 fn in_word(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-')
 }
@@ -1300,6 +1321,26 @@ mod tests {
             "10 Flaschen Wasser"
         ));
         assert!(!restates("Rom.", "Mein Spiel: Activity"));
+    }
+
+    #[test]
+    fn the_own_name_in_front_of_a_text_goes() {
+        for (text, left) in [
+            ("[Romy]: Ich bin dafür.", "Ich bin dafür."),
+            ("Romy: Ich bin dafür.", "Ich bin dafür."),
+            ("**Romy:** Ja\n\nRomy: nein", "Ja\n\nRomy: nein"),
+            ("**Romy**: Ja", "Ja"),
+            ("**[Romy]:** Ja", "Ja"),
+            ("[Coder]: stimmt nicht", "[Coder]: stimmt nicht"),
+            ("Romy::new() geht", "Romy::new() geht"),
+            ("Romy:", "Romy:"),
+            ("Romys Plan: los", "Romys Plan: los"),
+        ] {
+            assert_eq!(without_own_name(text, "Romy"), left);
+        }
+        assert_eq!(without_own_name("Preis: 19 €", "Preis"), "Preis: 19 €");
+        assert_eq!(without_own_name("[Preis]: 19 €", "Preis"), "19 €");
+        assert_eq!(without_own_name(": x", ""), ": x");
     }
 
     #[test]

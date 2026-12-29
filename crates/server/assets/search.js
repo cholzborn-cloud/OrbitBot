@@ -100,6 +100,8 @@ function candidates() {
     panels().forEach(([panel, label, icon, aliases = '']) => list.push({ id: `panel:${bot.id}:${panel}`, type: 'area', title: `${bot.name} · ${label}`, subtitle: '', icon, bot, keywords: [bot.name, label, aliases], priority: -20, action: { type: 'panel', id: bot.id, panel } }));
     list.push({ id: `edit:${bot.id}`, type: 'area', title: `${bot.name} · ${t('Bearbeiten', 'Edit')}`, subtitle: '', icon: 'pen', bot, priority: -30, action: { type: 'edit', id: bot.id } });
   });
+  const [files, library, icon, aliases] = PANELS.find(([panel]) => panel === 'bibliothek');
+  groups.forEach(group => list.push({ id: `panel:${group.id}:${files}`, type: 'area', title: `${group.name} · ${library}`, subtitle: '', icon, keywords: [group.name, library, aliases], priority: -20, action: { type: 'panel', chatType: 'group', id: group.id, panel: files } }));
   groups.forEach((group, index) => list.push({ id: `chat:group:${group.id}`, type: 'group', title: group.name, subtitle: group.members.map(id => botById(id)?.name).filter(Boolean).join(', '), keywords: group.members.map(id => botById(id)?.name || ''), priority: 950 - index * 3, group, action: { type: 'chat', chatType: 'group', id: group.id } }));
   routines.forEach((routine, index) => list.push({ id: `routine:${routine.id}`, type: 'routine', title: routine.name, subtitle: `${botById(routine.botId)?.name || 'Orbi'} · ${scheduleLabel(routine)}`, owner: botById(routine.botId)?.name || 'Orbi', detail: routine.instruction || '', keywords: [scheduleLabel(routine)], icon: 'clock', priority: 100 - index, action: { type: 'all-routines', routineId: routine.id } }));
   settingsEntries().forEach(([title, page, anchor, icon, keywords]) => list.push({ id: `settings:${page}:${anchor}`, type: 'setting', title, subtitle: t('Einstellungen', 'Settings'), icon, keywords: [keywords], action: { type: 'settings', page, anchor } }));
@@ -253,7 +255,7 @@ async function choose(item) {
     if (action.type === 'chat') await selectChat(action.chatType, action.id);
     else if (action.type === 'message') await focusMessage(action.hit);
     else if (action.panel === 'memory') window.dispatchEvent(new CustomEvent('orbit:open-memory', { detail: { botId: action.id } }));
-    else if (action.type === 'panel') { await selectChat('bot', action.id); nav.setPanel(action.panel); }
+    else if (action.type === 'panel') { await selectChat(action.chatType || 'bot', action.id); nav.setPanel(action.panel); }
     else if (action.type === 'edit') window.dispatchEvent(new CustomEvent('orbit:open-orbi-editor', { detail: { botId: action.id } }));
     else if (action.type === 'settings') window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: action.page, anchor: action.anchor }, cancelable: true }));
     else if (action.type === 'new-bot') window.dispatchEvent(new CustomEvent('orbit:open-orbi-editor'));

@@ -28,6 +28,8 @@
   the browser lead to what is different there
 - **New routine** says so when no program is signed in and leads to the sign-in
 - The right side has two tabs, **Activity** and **Library**. Files can be searched, sorted and filtered
+- Groups have a **Library** too, with every file of their chat. The right side stays open when you switch to a group
+- In a group Orbis ask in their text. Before, the question card stood in the Orbi's own chat, where nobody looked for it
 - Messages, pictures, videos and files in the chat have a new look, and the preview fills the window
 - Text and cards of one answer stand close together and have one width. New cards no longer push down what is already in
   the chat
@@ -50,6 +52,11 @@
 
 - Shopping: a card shows the price of its page and a range as "from"; what is sold out cannot be bought; a wished color or
   size is chosen; one order never mixes shops; a new price replaces the open pay card; a paid order blocks no other
+- After *Stop* in a group, a member that was waiting for another Orbi no longer adds an answer
+- An Orbi taken out of a group while it works no longer writes into it
+- An Orbi that shows a draft or another card of its own chat during group work still answers in the group
+- In groups an Orbi's name no longer stands a second time in front of its text
+- Mac: the menu bar opens the chat that has the approval, also when the work came from a group
 - Mac: signing in to Claude Code with your account works again. The code from the browser was typed in but never sent
 - The sign-in window shows that it is working while it gets ready and while it checks the code
 - A click beside the sign-in window or an early Enter no longer ends the sign-in, and the code field has the keyboard when

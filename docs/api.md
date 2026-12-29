@@ -56,7 +56,7 @@ Codes the web app and the Mac app map to German sentences:
 | `routine_model_invalid` / `routine_check_invalid` / `routine_next_invalid` | 400 | A routine's own model, its check script or the Orbis after it are not possible |
 | `mail_trigger_unknown` / `mail_event_unknown` | 404 | The routine has no mail trigger; `botctl draft --reply-to` names a mail this Orbi's routines never got |
 | `mail_reply_unavailable` | 400 | A Gmail mail without a thread id cannot be answered in its thread |
-| `wrong_harness` / `answers_only` / `handoff_no_attachments` / `card_not_answerable` / `ask_self` / `question_needs_a_card` / `job_check` / `answer_the_user` | 400 (`job_check`, `answer_the_user` 409) | A request that does not fit the object |
+| `wrong_harness` / `answers_only` / `handoff_no_attachments` / `card_not_answerable` / `ask_self` / `question_needs_a_card` / `question_in_group` / `job_check` / `answer_the_user` | 400 (`job_check`, `answer_the_user` 409) | A request that does not fit the object |
 | `card_without_photo` | 409 | `POST /api/orbi/show`: a place has no photo; said once per turn, before the card is in the chat. The same call again shows it as it is |
 | `pay_card_is_the_answer` | 409 | `POST /api/orbi/say` under the pay card of this turn; the same call again posts it |
 | `card_invalid` / `card_kind_reserved` / `card_image_not_attachment` | 400 / 403 / 400 | `POST /api/orbi/show`: the card does not fit its type (the text names the field), a `flights` card has prices for both ways but no way back, the type is built by the server only (`cart`, `order`), or a picture is not an `attachment:<id>` of the calling Orbi or `/api/tiles/…` (web links are fetched into attachments first; one that cannot be fetched is dropped, not refused) |
@@ -427,6 +427,7 @@ publishes something still needs an approval.
 | `PATCH /api/groups/:id` | `name?`, replacement `members?`, `harness?`, `model?`, `effort?`, `instruction?` (at most 4000 characters, else `400`; `""` or `null` removes it) | Group; the model is what all members run with in this group only |
 | `POST /api/groups/:id/stop` | | `{ok}`; ends the discussion and stops only the members' turns for this group |
 | `DELETE /api/groups/:id` | | `{ok}` |
+| `GET /api/groups/:id/attachments` | | `[Attachment]`, newest first: the files the messages of this group show, the user's and the members'. A deleted file is not in it |
 | `POST /api/groups/:id/read` | | `{ok}`: the user opened the group chat; its `unread` goes back to 0 (a `group` event follows) |
 | `GET /api/groups/:id/messages` | `before=<messageId>&limit=<1..500>` | One page of `[GroupMessage]`, oldest first; defaults to the newest 200. To page backwards pass the first returned id as `before` |
 | `POST /api/groups/:id/messages` | `{text,replyTo?,attachments?,clientId?}` | `202` GroupMessage. The server answers status questions itself (see Missions). A new message to a group with no members returns `409 group_empty`. |
@@ -444,7 +445,9 @@ stay silent. Each speaker's messages appear in chronological order. A single add
 is the voice, otherwise the first speaker claims it. The voice can sum up once, with the lead
 as fallback. Reactions run in sequence, up to two per member. The discussion limits are 24
 successive rounds and 48 individual turns ([ADR 20](adr/0020-group-conversations.md)).
-Questions, human handoffs and approvals stay in direct chats.
+Human handoffs and approvals stay in direct chats. A question card is refused in a group turn
+(`400 question_in_group`): the Orbi asks in its text. A label with the speaker's own name in front of a text is taken
+off, and a member removed while it works posts nothing more.
 
 Each member may post four ordinary `interim` messages per user request. Further interims return
 `200 {ok,held:true,reason:"budget",message}`. Files and `final` replies can still go through.
@@ -625,7 +628,7 @@ Parakeet runtime and its VPS language check are documented in [Deploy](deploy.md
 
 | Method and path | Body | Response |
 | --- | --- | --- |
-| `GET /api/approvals` | | Pending `[Approval]` of all Orbis; each says in `chatType` (`bot` or `group`) and `chatId` which chat shows its card (work in a group: the group). Through `botctl app` only the cards of the calling Orbi's own chat, and none in a relayed turn |
+| `GET /api/approvals` | | Pending `[Approval]` of all Orbis; each says in `chatType` (`bot` or `group`) and `chatId` which chat shows its card (always the Orbi's own, also for work in a group). Through `botctl app` only the cards of the calling Orbi's own chat, and none in a relayed turn |
 | `POST /api/approvals/:id` | `{decision:"allow"\|"deny"}`; a batch card (`kind:"batch"`) takes `{decision:"allow",items:[n],answers?:[{question:i,option\|options\|text\|confirm\|skip}]}` or `{decision:"deny"}` | Approval; `409` after a final decision; `400 batch_items_required` for a batch `allow` without `items`, `400 batch_item_unknown` for a number that is not on the card |
 | `GET /api/mac-moves` | | `[{id,orbi,name,size,state,note}]`: moves of `botctl mac move` that are not finished; `orbi` is `null` once the Orbi is deleted. Through `botctl app` only the calling Orbi's own moves, and none in a relayed turn; `retry` and `cancel` of another's answer `404` |
 | `POST /api/mac-moves/:id/retry` | | `{}`: try now; for a deleted Orbi this saves the file on the Mac |

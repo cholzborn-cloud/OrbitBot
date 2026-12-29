@@ -5910,12 +5910,14 @@ impl App {
     }
 
     /// A card went out in this run: it counts as shown, and the closing text is not added to it.
+    /// Cards stand in the direct chat only: in a group the closing text is all the others get.
     /// Returns what stood there before it, for `card_decided`.
     pub fn mark_card(&self, bot_id: &str) -> (bool, bool) {
         self.with_run(bot_id, |r| {
             let before = (r.shown, r.card);
-            r.shown = true;
-            r.card = true;
+            if r.group.is_none() {
+                (r.shown, r.card) = (true, true);
+            }
             before
         })
     }
