@@ -33,6 +33,8 @@ pub const QUIET: Duration = Duration::from_secs(10 * 60);
 const MAX_FEED: u64 = 200_000;
 const MAX_DMG: u64 = 2_000_000_000;
 
+/// In the cache folder of the app. Commands of Orbis cannot write into it (`bridge.rs`).
+pub const FOLDER: &str = "update";
 const STAGED: &str = "OrbitBot.app";
 const BEFORE: &str = "before.app";
 const STARTED: &str = "started";
@@ -336,7 +338,7 @@ pub fn newer(offered: &str, current: &str) -> bool {
 
 /// `Library/Caches/<app>/update`, next to the loaded files.
 fn folder(app_id: &str) -> Result<PathBuf, String> {
-    Ok(crate::files::cache_dir(app_id)?.with_file_name("update"))
+    Ok(crate::files::cache_dir(app_id)?.with_file_name(FOLDER))
 }
 
 /// "OrbitBot entfernen" deletes the whole cache folder: an image that is still mounted in it would stop that.
@@ -373,7 +375,7 @@ fn remove(path: &Path) -> Result<(), String> {
 }
 
 /// The running `OrbitBot.app`; `cargo run` has none.
-fn bundle() -> Option<PathBuf> {
+pub fn bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let bundle = exe.ancestors().nth(3)?;
     (bundle.extension()? == "app").then(|| bundle.to_path_buf())

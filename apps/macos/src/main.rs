@@ -993,6 +993,8 @@ fn fetch_file(state: &AppState, id: &str) -> Result<std::path::PathBuf, String> 
     if state.files.first_sweep() {
         // Before this call takes its own turn: the sweep skips every id whose turn is taken, so it never removes a copy that a call is just handing out.
         files::sweep(&root, files::KEEP, &state.files);
+        // Pictures of a run that ended in the middle.
+        files::sweep(&files::previews_dir(APP_ID)?, files::KEEP, &state.files);
     }
     let key = server_key_of(state)?;
     let base = root.join(&key);
@@ -1179,7 +1181,7 @@ fn file_thumbnail(
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |time| time.as_nanos());
-    let scratch = files::cache_dir(APP_ID)?.join(format!("{id}-{stamp:x}.thumb"));
+    let scratch = files::previews_dir(APP_ID)?.join(format!("{id}-{stamp:x}.thumb"));
     files::thumbnail(&file, &scratch).map(tauri::ipc::Response::new)
 }
 
@@ -1521,6 +1523,18 @@ fn confirmed([title, text, cancel, confirm]: [&str; 4]) -> Result<bool, String> 
     Ok(output.status.success())
 }
 
+/// What the page kept in the web view: also the text of a message that never went out. macOS puts it
+/// beside the folders of the app.
+fn remove_page_data(library: &Path) -> std::io::Result<()> {
+    for folder in ["WebKit", "HTTPStorages"] {
+        match std::fs::remove_dir_all(library.join(folder).join(APP_ID)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn remove_orbitbot(app: &AppHandle) -> Result<(), String> {
     if !confirmed(remove_dialog())? {
         return Ok(());
@@ -1560,6 +1574,12 @@ fn remove_orbitbot(app: &AppHandle) -> Result<(), String> {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
             _ => {}
         }
+    }
+    // It never stops the removal.
+    if let Some(home) = std::env::var_os("HOME")
+        && let Err(error) = remove_page_data(&PathBuf::from(home).join("Library"))
+    {
+        eprintln!("The page data stays: {error}");
     }
     std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
     // A key that stays is told, but never stops the removal.
@@ -1928,6 +1948,24 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn removing_takes_what_the_page_kept_and_nothing_else() {
+        use crate::{APP_ID, remove_page_data};
+        let library = std::env::temp_dir().join(format!("ob-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&library);
+        remove_page_data(&library).unwrap();
+        let (own, other) = (
+            library.join("WebKit").join(APP_ID),
+            library.join("WebKit/other"),
+        );
+        for folder in [&own, &other] {
+            std::fs::create_dir_all(folder.join("WebsiteData")).unwrap();
+        }
+        remove_page_data(&library).unwrap();
+        assert!(!own.exists() && other.exists());
+        std::fs::remove_dir_all(&library).unwrap();
+    }
+
     #[test]
     fn the_remove_dialog_speaks_the_apps_language() {
         // Only this test switches the language; it switches back.
