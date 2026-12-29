@@ -266,6 +266,17 @@ impl Db {
             .is_some()
     }
 
+    /// Whether a handoff line stands under message `id`.
+    pub fn handoff_below(&self, bot_id: &str, id: i64) -> bool {
+        self.conn()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE bot_id = ? AND id > ? AND role IN ('sent', 'reply'))",
+                params![bot_id, id],
+                |r| r.get(0),
+            )
+            .unwrap_or(false)
+    }
+
     /// Whether the chat shows something under message `id`: the user's words, a card, a quiet line,
     /// a handoff. Then nothing may be added to `id` any more, or what stands below would jump.
     /// The roles left out are the ones the app never draws (`HIDDEN` in chat.js), and so is a

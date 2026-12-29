@@ -1099,6 +1099,17 @@ impl App {
         })
     }
 
+    /// The open interim that is the answer `text`, said once too early: the final takes its place.
+    /// Above a handoff line only a whole answer is replaced, or the result would stand above the
+    /// handoff it came after.
+    fn early_answer(&self, bot_id: &str, request: i64, text: &str) -> Option<i64> {
+        let open = self.db.open_interims(request);
+        let twin = narration::early_twin(&open, |m| m.text.as_str(), text)?;
+        let above =
+            narration::says_far_less(&twin.text, text) && self.db.handoff_below(bot_id, twin.id);
+        (!above).then_some(twin.id)
+    }
+
     /// Whether a new final may take the place of this one: the running turn wrote it, or the
     /// server asked this turn to correct it. A result of an earlier turn (before another Orbi's
     /// answer, an [event], a continuation) stays: the user may not have seen it.
@@ -1240,10 +1251,8 @@ impl App {
         // The whole answer said first as an interim and again as the final: one bubble. The final
         // takes the interim's place (same row, kind 'final'); a short status line stays.
         if is_final && prior_final.is_none() && files.is_empty() {
-            let open = self.db.open_interims(request);
-            let twin = narration::early_twin(&open, |m| m.text.as_str(), &text);
-            if let Some(twin) = twin
-                && let Ok(Some(m)) = self.db.promote_interim(twin.id, &text)
+            if let Some(twin) = self.early_answer(bot_id, request, &text)
+                && let Ok(Some(m)) = self.db.promote_interim(twin, &text)
             {
                 self.db.release_held_says(request, m.id);
                 self.mark_shown(bot_id);
@@ -1592,9 +1601,8 @@ impl App {
                 // The answer said once as an interim and again as the closing text: one bubble,
                 // the same rule as for `say --final` (prod 0.3.3, Coder: interim + closing text).
                 if kind == "final" {
-                    let open = self.db.open_interims(request);
-                    if let Some(twin) = narration::early_twin(&open, |m| m.text.as_str(), &text)
-                        && let Ok(Some(m)) = self.db.promote_interim(twin.id, &text)
+                    if let Some(twin) = self.early_answer(bot_id, request, &text)
+                        && let Ok(Some(m)) = self.db.promote_interim(twin, &text)
                     {
                         self.db.release_held_says(request, m.id);
                         self.mark_shown(bot_id);
@@ -2550,5 +2558,37 @@ mod tests {
         let later = add("event", Some(json!({"continues": checkin.id})));
         assert!(!news(&later, Some(checkin.id)));
         assert!(!news(&add("peer", None), None));
+    }
+
+    /// Live test A086: the answer took the place of "Ich schau im Fahrplan nach …" and so stood
+    /// above the handoff it had waited for.
+    #[test]
+    fn a_result_after_a_handoff_never_stands_above_it() {
+        let app = crate::runner::test_app();
+        let bot = app
+            .db
+            .create_bot("Orbi", None, "claude", None, None, true)
+            .id;
+        let start = "Ich nehm an, du meinst morgen nach dem Lasertag in Troisdorf. Ich schau im Fahrplan nach der letzten Fahrt nach Bonn.";
+        let answer = "Der Bus 551 bringt dich morgen nach dem Lasertag bis 23:32 Uhr jede halbe Stunde direkt von Troisdorf Bahnhof nach Bonn Hbf, immer um :02 und :32. Die Fahrt dauert 48 Minuten, um 20 Uhr nach dem Special passt also der um 20:32 gut. Laut Fahrplan fährt der 551 nachts auch noch um 1:32, 2:32 und 3:32 Uhr. Ich bin davon ausgegangen, dass du den Lasertag morgen meinst.";
+        let say = |text: &str, request| {
+            app.db
+                .add_request_message(&bot, text, &[], request, "interim")
+                .unwrap()
+                .id
+        };
+        let interim = say(start, 7);
+        assert_eq!(app.early_answer(&bot, 7, answer), Some(interim));
+        let add = |role: &str| {
+            app.db
+                .add_message(&bot, role, "Frag Mia", None, false, Some("done"))
+                .unwrap()
+        };
+        add("sent");
+        assert_eq!(app.early_answer(&bot, 7, answer), None);
+        // The whole answer said too early stays one bubble.
+        let whole = say(answer, 8);
+        add("sent");
+        assert_eq!(app.early_answer(&bot, 8, answer), Some(whole));
     }
 }

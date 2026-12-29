@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { cutNote, fileNotes, readableDetail } from '../../../crates/server/assets/core/approval-text.js';
-import { detectLanguage, serverText, speak, t } from '../../../crates/server/assets/core/i18n.js';
+import { wxWord } from '../../../crates/server/assets/core/blocks-day.js';
+import { chatVoice, detectLanguage, serverText, speak, t } from '../../../crates/server/assets/core/i18n.js';
 
 // The fixed words on a card follow the language the user wrote in, not the app's (first live user test).
 describe('the language of a card', () => {
@@ -13,6 +14,27 @@ describe('the language of a card', () => {
   it('a word both languages have tells nothing: "in" and "an" do not make a German message English', () => {
     for (const text of ['Wetter in Hamburg', 'Hotel in Lissabon vom 15. bis 22. Januar', 'Schreib an Anna', 'Fasse alle Mails in Stichpunkten zusammen']) expect(detectLanguage(text), text).not.toBe('en');
     expect(detectLanguage('hotel in lisbon from january 15 to 22')).toBe('en');
+  });
+
+  it('an answer that comes late speaks the language of its own request', () => {
+    const voice = chatVoice(), user = (id, text) => voice({ id, role: 'user', text });
+    user(1, 'such mir einen Regenschirm');
+    user(2, 'do i need a coat tomorrow in berlin');
+    expect(voice({ id: 3, role: 'bot', requestId: 2 })).toBe('en');
+    expect(voice({ id: 4, role: 'bot', requestId: 1 })).toBe('de');
+    expect(voice({ id: 5, role: 'bot', requestId: null })).toBe('en');
+  });
+
+  it('has an English word for every day, hour and sky the weather service writes', () => {
+    const rust = Object.values(import.meta.glob('../../../crates/server/src/weather.rs', { query: '?raw', import: 'default', eager: true }))[0];
+    const words = [...rust.split('#[cfg(test)]')[0].matchAll(/=> (?:\("\w+", )?"([A-ZÄÖÜ][^"]*)"/g)].map(match => match[1]);
+    expect(words.length).toBeGreaterThan(20);
+    speak('en');
+    for (const word of [...words, 'Heute', 'Jetzt']) expect(wxWord(word), word).not.toBe(word);
+    expect(wxWord('16 Uhr')).toBe('16:00');
+    speak('de');
+    expect(wxWord('16 Uhr')).toBe('16 Uhr');
+    speak(null);
   });
 
   it('speaks that language until told otherwise, server lines too', () => {

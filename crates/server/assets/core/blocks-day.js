@@ -1,7 +1,7 @@
 // Everyday blocks: weather and table booking (the data table `grid` lives in blocks-shop.js, the calendar in blocks-calendar.js).
 // See core/blocks.js for the rules (CSP, escaping, requests).
 import { esc } from './ui.js';
-import { t } from './i18n.js';
+import { lang, t } from './i18n.js';
 import { svg } from './icons.js';
 
 // ---------------------------------------------------------------- weather glyphs (Gravity: sun, moon, cloud, umbrella, snowflake)
@@ -10,6 +10,13 @@ const WX = {
   part: `<span class="blk-wx__part" aria-hidden="true">${svg('sun', 14)}${svg('cloud', 22)}</span>`,
 };
 const glyph = name => WX[name] || WX.cloud;
+/** The server writes the days, hours and the sky in German (weather.rs); a card in English says them in English. */
+const WX_EN = {
+  Heute: 'Today', Jetzt: 'Now', 'Mo.': 'Mon', 'Di.': 'Tue', 'Mi.': 'Wed', 'Do.': 'Thu', 'Fr.': 'Fri', 'Sa.': 'Sat', 'So.': 'Sun',
+  Sonnig: 'Sunny', Klar: 'Clear', 'Überwiegend sonnig': 'Mostly sunny', 'Überwiegend klar': 'Mostly clear', 'Teils bewölkt': 'Partly cloudy', Bewölkt: 'Cloudy',
+  Nebel: 'Fog', Windig: 'Windy', Nieselregen: 'Drizzle', Regen: 'Rain', Schauer: 'Showers', Schneeregen: 'Sleet', Schnee: 'Snow', Schneeschauer: 'Snow showers', Hagel: 'Hail', Gewitter: 'Thunderstorm',
+};
+export const wxWord = word => (lang === 'en' && word ? (Object.hasOwn(WX_EN, word) ? WX_EN[word] : String(word).replace(/^(\d{1,2}) Uhr$/, '$1:00')) : word);
 const num = value => Number.isFinite(Number(value)) ? Number(value) : 0;
 
 // ---------------------------------------------------------------- weather: now, by the hour, the next days
@@ -37,9 +44,9 @@ function weather(card, view) {
   const switcher = `<span class="blk-unit" role="group" aria-label="${t('Einheit', 'Unit')}">${['F', 'C'].map(u => `<button type="button" class="blk-unit__b" data-unit="${u}" aria-pressed="${u === unit}">°${u}</button>`).join('')}</span>`;
   const source = card.source || (card.at ? t('Wetterdienst', 'Weather service') : '');
   return `<div class="blk-card blk-wx">
-    <div class="blk-wx__main"><span class="blk-wx__big"><b>${deg(fi ? fd.hi : card.temp)}</b></span><span class="blk-wx__desc"><b>${esc(card.city)}</b><span class="blk-wx__line">${esc(fi ? fd.day : card.cond)} · <span class="blk-sub">${t('H', 'H')}:${deg(fi ? fd.hi : card.hi)} ${t('T', 'L')}:${deg(fi ? fd.lo : card.lo)}</span></span></span>${switcher}</div>
-    ${fi ? '' : `<div class="blk-wx__part-block"><div class="blk-wx__hours" role="group" aria-label="${t('Stündliche Vorhersage', 'Hourly forecast')}">${card.hours.map(([time, icon, d]) => `<span><span class="blk-sub">${esc(time)}</span>${glyph(icon)}<b>${deg(d)}</b></span>`).join('')}</div></div>`}
-    <div class="blk-wx__part-block"><ul class="blk-wx__days" aria-label="${t('Tägliche Vorhersage', 'Daily forecast')}">${(open ? days : days.slice(0, WX_DAYS)).map((d, i) => `<li${i === 0 ? ' class="is-today"' : ''}><span>${esc(d.day)}</span><span class="blk-wx__ico">${glyph(d.icon)}${d.pct ? `<small>${esc(d.pct)} %</small>` : ''}</span><span class="blk-sub">${deg(d.lo)}</span><span class="blk-bar"><i data-l="${((num(d.lo) - lo) / span) * 100}" data-r="${100 - ((num(d.hi) - lo) / span) * 100}"></i></span><span>${deg(d.hi)}</span></li>`).join('')}</ul>
+    <div class="blk-wx__main"><span class="blk-wx__big"><b>${deg(fi ? fd.hi : card.temp)}</b></span><span class="blk-wx__desc"><b>${esc(card.city)}</b><span class="blk-wx__line">${esc(wxWord(fi ? fd.day : card.cond))} · <span class="blk-sub">${t('H', 'H')}:${deg(fi ? fd.hi : card.hi)} ${t('T', 'L')}:${deg(fi ? fd.lo : card.lo)}</span></span></span>${switcher}</div>
+    ${fi ? '' : `<div class="blk-wx__part-block"><div class="blk-wx__hours" role="group" aria-label="${t('Stündliche Vorhersage', 'Hourly forecast')}">${card.hours.map(([time, icon, d]) => `<span><span class="blk-sub">${esc(wxWord(time))}</span>${glyph(icon)}<b>${deg(d)}</b></span>`).join('')}</div></div>`}
+    <div class="blk-wx__part-block"><ul class="blk-wx__days" aria-label="${t('Tägliche Vorhersage', 'Daily forecast')}">${(open ? days : days.slice(0, WX_DAYS)).map((d, i) => `<li${i === 0 ? ' class="is-today"' : ''}><span>${esc(wxWord(d.day))}</span><span class="blk-wx__ico">${glyph(d.icon)}${d.pct ? `<small>${esc(d.pct)} %</small>` : ''}</span><span class="blk-sub">${deg(d.lo)}</span><span class="blk-bar"><i data-l="${((num(d.lo) - lo) / span) * 100}" data-r="${100 - ((num(d.hi) - lo) / span) * 100}"></i></span><span>${deg(d.hi)}</span></li>`).join('')}</ul>
     ${more ? `<button type="button" class="blk-more blk-wx__more" data-wxmore="1" aria-expanded="${open}">${open ? t('Weniger anzeigen', 'Show less') : t('Mehr anzeigen', 'Show more')} ${svg(open ? 'chevu' : 'chevd', 12)}</button>` : ''}</div>
     ${source ? `<div class="blk-foot blk-wx__foot"><span class="blk-sub">${esc(source)}</span></div>` : ''}</div>`; // the licence of the data asks for the source
 }

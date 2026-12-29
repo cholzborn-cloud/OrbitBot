@@ -53,10 +53,16 @@
 
 ### Fixed
 
+<<<<<<< HEAD
 - Without its key (`vault.key`), after a backup of only the database or a full disk at the first start, OrbitBot starts and the
   vault says what to do. Before, nothing started. Keys and entries are never replaced
 - A letter cut in two in its memory no longer lets an Orbi begin with no memory at all
 - On a full disk, bringing back a memory entry keeps the old memory whole, and a new brain note leaves no half file
+=======
+- A result that came after a handoff no longer appears above the handoff line
+- The weather card names days, hours and the sky in English after an English question, and an answer that comes late keeps the
+  language of its own question
+>>>>>>> r5-team
 - "Stop" ends only the job that runs in the chat, with what the Orbi handed on for it. Older handoffs go on, and the line in
   both chats says when one was stopped. "Stop" beside a handoff ends just that one. Stopped work ends with a quiet line "Stopped"
 - A script that only cleans up the text of a web page no longer asks whether it may send login details

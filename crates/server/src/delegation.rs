@@ -1489,7 +1489,7 @@ impl App {
         let Some(d) = self.db.delegation(id).filter(|d| d.is_open()) else {
             return false;
         };
-        let why = "Der Nutzer hat diese Übergabe gestoppt.";
+        let why = "Diese Übergabe wurde gestoppt.";
         // An Orbi that needs the answer for a job of its own has to go on, so it hears of the end.
         let needed = d
             .parent_id
