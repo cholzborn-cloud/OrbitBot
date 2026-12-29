@@ -10,11 +10,15 @@ const MADE: &str = "node_modules|.next|.nuxt|.svelte-kit|.turbo|.parcel-cache|.v
 /// Words of every day too: only what Git is told to ignore is build output for sure.
 const IGNORED: &str = "dist|build|out|target|coverage|.build|.cache|.gradle|.venv|venv|htmlcov";
 
+/// The last line of a check that found every place harmless. A Mac that ended with 0 without having
+/// looked (nothing ran, another answer) does not say it, and the card comes.
+pub const HARMLESS_PLACE: &str = "orbitbot: only what can be made again";
+
 /// What such a command leaves to judge, and what the Mac has to say about it first.
 pub struct Rebuilt {
     /// The command without its harmless deletions.
     pub rest: String,
-    /// Ends with 0 when every one of them is harmless. `None`: the text alone says so.
+    /// Ends with 0 and says `HARMLESS_PLACE` when every one of them is harmless. `None`: the text alone says so.
     pub check: Option<String>,
 }
 
@@ -72,7 +76,11 @@ fn leading(command: &str) -> Option<Rebuilt> {
                 break;
             }
             flags = false;
-            paths.push(read.path()?);
+            let place = read.path()?;
+            if !worth_a_look(&place.0) {
+                return None;
+            }
+            paths.push(place);
         }
         if paths.len() == first {
             return None;
@@ -98,7 +106,7 @@ fn leading(command: &str) -> Option<Rebuilt> {
     for (path, contents) in &paths {
         check.push_str(&format!("ok {path} {}\n", u8::from(*contents)));
     }
-    check.push_str("exit 0\n");
+    check.push_str(&format!("echo {HARMLESS_PLACE}\nexit 0\n"));
     Some(Rebuilt {
         rest: format!(
             "{before} {}",
@@ -110,6 +118,27 @@ fn leading(command: &str) -> Option<Rebuilt> {
         ),
         check: Some(check),
     })
+}
+
+/// A whole path that names no such folder (`~/Downloads/list.xlsx`) needs no look: the card comes at
+/// once. Where a short one lies only the Mac knows. `path` is quoted for the script.
+fn worth_a_look(path: &str) -> bool {
+    let path = path.replace(['"', '\''], "");
+    let whole = path.starts_with('/') || path.starts_with("$HOME/");
+    let temporary = [
+        "/tmp/",
+        "/private/tmp/",
+        "/var/folders/",
+        "/private/var/folders/",
+    ]
+    .iter()
+    .any(|place| path.starts_with(place));
+    let named = path.split('/').any(|part| {
+        MADE.split('|')
+            .chain(IGNORED.split('|'))
+            .any(|name| name == part)
+    });
+    !whole || temporary || named
 }
 
 /// `t=$(mktemp -d) && … && rm -rf "$t"`: a folder this very command made, and nothing in between
@@ -400,6 +429,29 @@ mod tests {
     use super::*;
     use std::path::Path;
     use std::process::Command;
+
+    #[test]
+    fn a_whole_path_without_such_a_folder_is_not_looked_at() {
+        for command in [
+            "rm ~/Downloads/alt.xlsx",
+            "rm -rf /Users/anna/Fotos",
+            "rm \"$HOME/Schule/a.txt\"",
+        ] {
+            assert!(rebuilt(command).is_none(), "{command}");
+        }
+        for command in [
+            "rm -rf ~/Code/app/dist",
+            "rm -rf /tmp/probe",
+            "rm -rf alt",
+            "rm -rf \"$TMPDIR/x\"",
+        ] {
+            let check = rebuilt(command).and_then(|found| found.check);
+            assert!(
+                check.is_some_and(|check| check.contains(HARMLESS_PLACE)),
+                "{command}"
+            );
+        }
+    }
 
     fn sh(script: &str, folder: &Path, home: &Path) -> bool {
         Command::new("sh")
