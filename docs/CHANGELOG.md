@@ -55,6 +55,10 @@
 
 - Two messages in a row, and the program ends without a word: the Orbi is reminded of both, in full. Before, the
   reminder named only the start of the newest one, and the other stayed without an answer
+- A message stayed without an answer and without a word why when the Orbi ended empty and an older order still waited,
+  when the late answer to the message before came below it, or when a pause fell into that moment
+- Messages written during a usage limit are no longer lost when a message in a group, a new message or a restart cuts off
+  the turn that was to answer them
 - Long chats and several Orbis at work no longer make the app stutter, above all on the Mac: sending into a long chat and
   loading older messages no longer stop everything for seconds, and moving Orbis need clearly less of the processor, also
   at rest. All movements stay as they are

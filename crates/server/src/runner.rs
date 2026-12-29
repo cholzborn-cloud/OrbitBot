@@ -2215,6 +2215,7 @@ impl App {
             let order = card("continues").as_i64().unwrap_or(msg.id);
             if msg.role != "wake" {
                 by.request_id = Some(order);
+                by.heard_at = None;
                 self.db.link_cut_order(by.id, order);
                 if unbegun {
                     fresh.insert(by.id);
@@ -2762,6 +2763,11 @@ impl App {
             if let Some(state) = self.state().get_mut(&bot_id) {
                 state.stop_requested = false; // a stop only ever covers the turn it met
                 state.popped = false;
+                // Cut off, maybe before its program ran: what it was told is still unanswered, and
+                // a text of the next turn does not answer it (`answered_words`).
+                if end.abort.is_some() || !end.errors.is_empty() {
+                    state.told = state.told_answered;
+                }
                 if end.abort != Some(STEERED) {
                     state.steers.remove(&msg.id);
                 }
@@ -5751,11 +5757,17 @@ impl App {
             .is_some_and(|run| run.only_answer)
     }
 
-    /// The Orbi is held, or a message of the user still waits for its turn.
-    pub(crate) fn rests_or_has_words(&self, bot_id: &str) -> bool {
+    /// The Orbi is paused or waits for a usage limit.
+    pub(crate) fn is_held(&self, bot_id: &str) -> bool {
+        self.state().get(bot_id).is_some_and(BotState::held)
+    }
+
+    /// A message the user wrote after `owed` still waits for its turn. An older one (put back
+    /// for a message to a group) only answers itself.
+    pub(crate) fn has_newer_words(&self, owed: &Message) -> bool {
         self.state()
-            .get(bot_id)
-            .is_some_and(|s| s.held() || s.queue.iter().any(|m| m.role == "user"))
+            .get(&owed.bot_id)
+            .is_some_and(|s| s.queue.iter().any(|m| m.role == "user" && m.id > owed.id))
     }
 
     pub fn current_request(&self, bot_id: &str) -> Option<String> {
@@ -11369,6 +11381,34 @@ mod tests {
             .push_back(words.clone());
         assert!(app.words_during_wait(bot, Some(7)).is_some());
         words
+    }
+
+    /// Words a continuation was told, then a restart: each cuts off the one before, and the last
+    /// one knows them all. The chain ended at the first message that had been told once.
+    #[tokio::test]
+    async fn words_once_heard_still_hand_their_orders_on() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let add = |text: &str| {
+            app.db
+                .add_message(&bot.id, "user", text, None, false, Some("queued"))
+                .unwrap()
+        };
+        let words = [add("eins"), add("zwei"), add("drei")];
+        app.db.mark_heard(&[words[1].id], Some(words[0].id));
+        for pair in words.windows(2) {
+            let by = app.db.message(pair[1].id).unwrap();
+            app.with_state(&bot.id, |s| {
+                s.queue.clear();
+                s.steers.insert(by.id);
+                s.queue.push_back(by);
+            });
+            app.after_cut(&bot.id, &app.db.message(pair[0].id).unwrap(), false);
+        }
+        let last = app.db.message(words[2].id).unwrap();
+        let orders: Vec<i64> = app.cut_orders(&last).iter().map(|m| m.id).collect();
+        assert_eq!(orders, [words[1].id, words[0].id]);
     }
 
     #[tokio::test]

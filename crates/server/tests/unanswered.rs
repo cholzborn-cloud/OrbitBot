@@ -83,6 +83,40 @@ fn the_second_try_hears_of_every_order_that_is_still_open() {
     assert!(at("erster-auftrag") < at("ganz-am-ende"), "{asked}");
 }
 
+/// Written while a usage limit lasted and told to the turn after it, which the next message cuts
+/// off: nobody has answered that yet, so it gets a turn. It ended with the text of the next one.
+#[test]
+fn words_told_to_a_turn_that_was_cut_off_are_not_lost() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    // Long work first, and an answer once the next message came.
+    let done = server.control.join("cut");
+    server.write_control(
+        "work.sh",
+        &format!(
+            "[ -e '{}' ] && exec botctl say --final Fertig. || exec sleep 15",
+            done.display()
+        ),
+    );
+    server.send_text(&a, "job:limit:4:relayscript:work:silent");
+    let told = || server.prompts(&a).matches("denk an Afrika").count();
+    wait_for("the limit", Duration::from_secs(15), || {
+        let messages = server.messages(&a);
+        messages
+            .iter()
+            .any(|m| m["card"]["kind"] == "line")
+            .then_some(())
+    });
+    server.send_text(&a, "Und denk an Afrika");
+    wait_for("the words", Duration::from_secs(20), || {
+        (told() == 1).then_some(())
+    });
+    server.write_control("cut", "1");
+    server.send_text(&a, "Wie weit bist du?");
+    settle(&server, &a);
+    assert!(told() > 1, "{:?}", server.messages(&a));
+}
+
 #[test]
 fn twice_empty_says_so_once_and_try_again_works() {
     let server = Server::start_ready(30);

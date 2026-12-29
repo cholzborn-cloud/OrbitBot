@@ -58,7 +58,7 @@ impl App {
         request: Option<i64>,
     ) -> Option<Message> {
         self.open_message(msg, serving, request)
-            .filter(|owed| !self.rests_or_has_words(&owed.bot_id))
+            .filter(|owed| !self.is_held(&owed.bot_id) && !self.has_newer_words(owed))
     }
 
     /// `owed_answer`, also while the Orbi is held or a newer message of the user waits.
@@ -90,8 +90,9 @@ impl App {
             .ok()
             .flatten()?;
         // An announcement, a status line and a decided question to the user ("Du bist dran", an
-        // approval) are no answer, and what a routine reports meanwhile answers nobody. An open
-        // approval is seen below (`waits_for_user_since`).
+        // approval) are no answer, and what a routine reports meanwhile answers nobody. Neither do
+        // the late answer and the late error of an older order. An open approval is seen below
+        // (`waits_for_user_since`).
         let answered: bool = self
             .db
             .conn()
@@ -106,9 +107,10 @@ impl App {
                  AND NOT (COALESCE(json_extract(NULLIF(m.card, ''), '$.kind'), '') = 'handoff'
                           AND json_extract(m.card, '$.picked') IS NOT NULL)
                  AND COALESCE(json_extract(NULLIF(m.card, ''), '$.retried'), 0) != 1
+                 AND COALESCE(m.request_id, json_extract(NULLIF(m.card, ''), '$.turn'), ?3) >= ?3
                  AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.id = m.request_id
                                  AND r.role IN ('routine', 'checkin')))",
-                params![msg.bot_id, owed.id],
+                params![msg.bot_id, owed.id, request],
                 |r| r.get(0),
             )
             .unwrap_or(true);
@@ -241,7 +243,7 @@ impl App {
     }
 
     /// The end of a turn that went well: still nothing below the user's message, so the chat says
-    /// it, with "Try again".
+    /// it, with "Try again". Also when a pause met the Orbi just then: nothing else would come.
     pub(crate) fn say_unanswered(
         self: &Arc<Self>,
         msg: &Message,
@@ -249,7 +251,10 @@ impl App {
         request: Option<i64>,
         harness: &str,
     ) {
-        let Some(owed) = self.owed_answer(msg, serving, request) else {
+        let Some(owed) = self
+            .open_message(msg, serving, request)
+            .filter(|owed| !self.has_newer_words(owed))
+        else {
             return;
         };
         warn!(
@@ -356,6 +361,55 @@ mod tests {
             .add_request_message(&bot, "Hier ist es.", &[], order.id, "final")
             .unwrap();
         assert!(!owed());
+    }
+
+    /// The answer to the message before came just after the user had written again.
+    #[tokio::test]
+    async fn the_late_answer_to_an_earlier_message_is_none_to_the_next() {
+        let (app, bot, before) = asked();
+        let next = app
+            .db
+            .add_message(&bot, "user", "Und morgen?", None, false, Some("done"))
+            .unwrap();
+        let owed = || app.owed_answer(&next, None, Some(next.id)).is_some();
+        app.db
+            .add_request_message(&bot, "Hier ist es.", &[], before.id, "final")
+            .unwrap();
+        assert!(owed(), "its answer");
+        app.add_card(
+            &bot,
+            json!({"kind": "error", "fix": "retry", "turn": before.id}),
+        )
+        .unwrap();
+        assert!(owed(), "its error");
+        app.db
+            .add_request_message(&bot, "Morgen auch.", &[], next.id, "final")
+            .unwrap();
+        assert!(!owed());
+    }
+
+    /// An older order waits behind the message, put back for a group: that one still gets asked.
+    #[tokio::test]
+    async fn an_older_order_that_waits_does_not_hide_an_unanswered_message() {
+        let (app, bot, older) = asked();
+        app.hold_drain(&bot);
+        let next = app
+            .db
+            .add_message(&bot, "user", "Und?", None, false, Some("done"))
+            .unwrap();
+        app.enqueue(older);
+        assert!(app.owed_answer(&next, None, Some(next.id)).is_some());
+    }
+
+    /// Paused just when the turn ended without a word: nobody can be asked, so the chat says it.
+    #[tokio::test]
+    async fn a_pause_does_not_hide_an_unanswered_message() {
+        let (app, bot, order) = asked();
+        app.pause(&bot, true);
+        assert!(app.owed_answer(&order, None, Some(order.id)).is_none());
+        app.say_unanswered(&order, None, Some(order.id), "claude");
+        let last = app.db.bot_messages_after(&bot, order.id).pop().unwrap();
+        assert_eq!(last.card.unwrap()["fix"], "retry");
     }
 
     #[tokio::test]
