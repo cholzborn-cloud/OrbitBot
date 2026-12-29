@@ -4,7 +4,7 @@
 use crate::approvals::{self, Risk, ScriptStart};
 use crate::error::ApiError;
 use crate::runner::App;
-use crate::{mac, mac_run_risk, mac_run_risk_in};
+use crate::{mac, mac_part_risk, mac_run_risk_in};
 use serde_json::json;
 
 /// What `botctl mac run` judged.
@@ -204,7 +204,7 @@ pub(crate) async fn judge(app: &App, command: &str, cwd: Option<&str>) -> Result
             },
         );
         at += 1;
-        let found = Box::pin(mac_run_risk(app, &text, folder.as_deref())).await?;
+        let found = Box::pin(mac_part_risk(app, &text, folder.as_deref(), false)).await?;
         // What gets out of the sandbox from a file that may change until it runs was not judged.
         follow.unread |= !sure && approvals::leaves_sandbox(&found);
         risk = approvals::merge([risk, found]);

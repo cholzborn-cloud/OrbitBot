@@ -1593,9 +1593,10 @@ mod tests {
                 };
                 let Some(body) = body else { continue };
                 let run = body["command"].as_str().unwrap_or_default();
-                let answer = if run.starts_with("f=") {
+                let answer = if run.starts_with("f=") || run.starts_with("export GIT_") {
                     let out = std::process::Command::new("/bin/sh")
                         .args(["-c", run])
+                        .current_dir(body["cwd"].as_str().unwrap_or("/"))
                         .output()
                         .unwrap();
                     serde_json::json!({
@@ -1613,6 +1614,44 @@ mod tests {
                 );
             }
         });
+    }
+
+    /// Build output goes without a card once the Mac has looked at it; what Git tracks, and any Mac
+    /// that does not answer, still asks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn build_output_goes_without_a_card_and_what_git_tracks_asks() {
+        let (app, dir, _) = mac_app();
+        // Below a temporary folder everything may go, so the project lies next to the sources.
+        let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../rebuilt-server-{}", std::process::id()));
+        std::fs::create_dir_all(&at).unwrap();
+        let at = at.canonicalize().unwrap();
+        let made = std::process::Command::new("/bin/sh")
+            .args(["-c", "git init -q . && mkdir -p dist build && echo dist > .gitignore && touch dist/a build/logo && git add .gitignore build"])
+            .current_dir(&at)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let cwd = at.display().to_string();
+        let asks = async |command: &str| {
+            let risk = Box::pin(crate::mac_run_risk(&app, command, Some(&cwd))).await;
+            crate::approvals::risk_reasons(&risk.unwrap())
+                .contains(&crate::approvals::RiskReason::Delete)
+        };
+        assert!(asks("rm -rf dist").await, "nobody looked");
+        reading_mac(&app);
+        assert!(!asks("rm -rf dist").await);
+        assert!(!asks("rm -rf dist && npm run build").await);
+        assert!(asks("rm -rf build").await);
+        assert!(asks("rm -rf dist build").await);
+        assert!(asks("rm -rf dist && rm -rf .git").await);
+        // What ran before a script is not known in it.
+        std::fs::write(at.join("weg.sh"), "rm -rf dist\n").unwrap();
+        let script = format!("bash {cwd}/weg.sh");
+        let judged = crate::mac_scripts::judge(&app, &script, Some(&cwd)).await;
+        assert_ne!(judged.unwrap().risk, crate::approvals::Risk::Free);
+        let _ = std::fs::remove_dir_all(&at);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]
