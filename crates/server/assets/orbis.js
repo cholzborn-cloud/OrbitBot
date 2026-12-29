@@ -652,7 +652,8 @@ function buildPanel() {
         <section class="oo-section" id="orbRoutines"></section>
         <section class="oo-section"><div class="oo-lines">
           <button type="button" class="oo-line" id="orbisComputerCard"><i class="oo-tile">${svg('screen', 18)}</i><span class="oo-row-text"><b>${t('Arbeitsrechner', 'Work computer')}</b><small><i class="oo-dot" id="orbisComputerDot"></i><span id="orbisComputerSummary"></span></small></span><span class="oo-line-end" id="orbisComputerTile">${t('Bildschirm', 'Screen')}</span>${svg('chevr', 16)}</button>
-          <div class="oo-line" id="orbisBrowserRow" hidden><i class="oo-tile">${svg('globe', 18)}</i><span class="oo-row-text"><b>Browser</b><small><i class="oo-dot off" id="orbisBrowserDot"></i><span id="orbisBrowserText"></span></small></span></div>
+          <button type="button" class="oo-line" data-this-mac id="orbisThisMac" hidden><i class="oo-tile">${svg('desktop', 18)}</i><span class="oo-row-text"><b>${t('Arbeitsrechner', 'Work computer')}</b><small>${t('Dieser Mac, ohne Live-Bildschirm', 'This Mac, no live screen')}</small></span>${svg('chevr', 16)}</button>
+          <button type="button" class="oo-line" data-this-mac id="orbisBrowserRow" hidden><i class="oo-tile">${svg('globe', 18)}</i><span class="oo-row-text"><b>Browser</b><small><i class="oo-dot off" id="orbisBrowserDot"></i><span id="orbisBrowserText"></span></small></span>${svg('chevr', 16)}</button>
         </div></section>
       </div>
       <div class="pane oo-group" data-p="group" hidden>
@@ -721,6 +722,7 @@ function buildPanel() {
     else if (button.matches(".oo-file")) rowMenu.open(button, button); // a folder has no preview
   };
   $('#orbisComputerCard').onclick = () => openComputer(currentBot()?.id);
+  $$('.right [data-this-mac]').forEach(row => { row.onclick = () => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'workspace', anchor: 'this-mac' }, cancelable: true })); });
   $('#orbAboutMore').onclick = () => { aboutOpen = !aboutOpen; fitAbout(); };
   new ResizeObserver(fitAbout).observe($('#orbAboutText'));
   // "Today" moves at midnight; a timer stands still while the computer sleeps, so coming back counts too.
@@ -807,9 +809,10 @@ function renderPanel() {
   if (nav.get().panel) selectPanelTab(nav.get().panel);
 }
 
-/** Straight on the Mac the Orbi has a browser but no screen: one line says whether it is there. */
+/** Straight on the Mac the Orbi has no computer of its own and no screen to watch: one line says so, one whether its browser is
+ *  there. Both lead to the settings that explain what is different here and what to install. */
 function renderBrowser() {
-  $('#orbisBrowserRow').hidden = !onThisMac() || can('liveScreen');
+  $('#orbisThisMac').hidden = $('#orbisBrowserRow').hidden = !onThisMac() || can('liveScreen');
   const state = macBrowser();
   $('#orbisBrowserDot').className = `oo-dot ${state === 'ready' ? 'ok' : 'off'}`;
   $('#orbisBrowserText').textContent = { ready: t('Bereit, läuft unsichtbar', 'Ready, runs in the background'), loading: t('Wird eingerichtet …', 'Being set up …'), chrome: t('Installiere Google Chrome', 'Install Google Chrome') }[state];
