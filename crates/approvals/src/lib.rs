@@ -9,6 +9,7 @@ mod bash;
 mod browser;
 mod connector;
 mod cover;
+mod deleted;
 mod escape;
 mod exact;
 mod looks;
@@ -16,6 +17,7 @@ mod mac;
 mod macrun;
 mod own;
 mod private;
+mod rebuilt;
 mod said;
 mod scripts;
 mod spelling;
@@ -76,6 +78,7 @@ pub use private::{
     goes_online, is_private_load, loads_with, private_load, private_script, reads_private,
     sends_to, written_scripts,
 };
+pub use rebuilt::{Rebuilt, rebuilt};
 pub use scripts::{
     Inner, MOST_SCRIPT, NO_SCRIPT, ScriptStart, inline_script, inner_commands, runs_after_others,
     script_read_command, script_starts_of, written_texts,

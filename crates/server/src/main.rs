@@ -7944,6 +7944,17 @@ async fn mac_run_risk(
     command: &str,
     cwd: Option<&str>,
 ) -> Result<approvals::Risk, ApiError> {
+    Box::pin(mac_part_risk(app, command, cwd, true)).await
+}
+
+/// The same for a script a command starts (`first` is false): what ran before it may have put
+/// something else in the place of build output, or changed the folder.
+async fn mac_part_risk(
+    app: &App,
+    command: &str,
+    cwd: Option<&str>,
+    first: bool,
+) -> Result<approvals::Risk, ApiError> {
     let overwrite = approvals::classify_mac_overwrite(command);
     let texts = [command, cwd.unwrap_or("")];
     match &overwrite {
@@ -7968,7 +7979,11 @@ async fn mac_run_risk(
         approvals::MacOverwrite::Nothing => {}
     }
     // Overwriting counts as deleting: a command that replaces an existing file asks first.
-    let mut risk = approvals::classify_mac_run_in(command, cwd);
+    let mut risk = if first {
+        without_rebuilt(app, command, cwd).await
+    } else {
+        approvals::classify_mac_run_in(command, cwd)
+    };
     // Every command that would run without a card is checked, also one that only has a reason
     // that makes no card by default (`sudo cp neu ~/Documents/x.docx`).
     {
@@ -7977,6 +7992,34 @@ async fn mac_run_risk(
     }
     let escape = approvals::mac_escape_run(command, cwd);
     Ok(app.escape_risk(risk, escape, command))
+}
+
+/// The risk of `command` by its text. Deleting only what can be made again (`approvals::rebuilt`: a
+/// temporary folder, build output that Git ignores) is free once the Mac has looked at the place.
+/// With any other risk in it the card shows the whole command, deletion and all.
+async fn without_rebuilt(app: &App, command: &str, cwd: Option<&str>) -> approvals::Risk {
+    let risk = approvals::classify_mac_run_in(command, cwd);
+    if !approvals::risk_reasons(&risk).contains(&approvals::RiskReason::Delete) {
+        return risk;
+    }
+    let Some(found) = approvals::rebuilt(command) else {
+        return risk;
+    };
+    if approvals::classify_mac_run_in(&found.rest, cwd) != approvals::Risk::Free {
+        return risk;
+    }
+    let Some(check) = found.check else {
+        return approvals::Risk::Free;
+    };
+    let mut request = json!({ "command": check, "timeout": 10 });
+    if let Some(cwd) = cwd {
+        request["cwd"] = json!(cwd);
+    }
+    match mac::run(&app.cfg.mac_socket_dir, &request, 10).await {
+        Ok(told) if told["exitCode"] == 0 => approvals::Risk::Free,
+        // Not harmless, no answer, or a Mac that is not there.
+        _ => risk,
+    }
 }
 
 /// `mac_run_risk` for a command in the folder `cwd`, judged by where a link leads to as well:
@@ -7994,7 +8037,7 @@ async fn mac_run_risk_in(
             &format!("{real}/\n{command}"),
             &ports,
         ))?;
-        let there = approvals::classify_mac_run_in(command, Some(real));
+        let there = without_rebuilt(app, command, Some(real)).await;
         let escape = approvals::mac_escape_run(command, Some(real));
         risk = app.escape_risk(approvals::merge([risk, there]), escape, command);
     }
