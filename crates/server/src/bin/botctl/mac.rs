@@ -78,7 +78,21 @@ fn split<'a>(
     Ok((positional, flags))
 }
 
+/// A path on the Mac, with the `~` of an unquoted one put back: the Orbi's shell has already put its
+/// own home there, and that folder is never meant on the Mac.
+fn on_mac(path: &str, home: Option<&str>) -> String {
+    let home = home
+        .map(|home| home.trim_end_matches('/'))
+        .filter(|home| !home.is_empty());
+    match home.and_then(|home| path.strip_prefix(home)) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
+        _ => path.into(),
+    }
+}
+
 fn parse(args: &[String]) -> Result<Command, String> {
+    let home = std::env::var("HOME").ok();
+    let on_mac = |path: &str| on_mac(path, home.as_deref());
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
         Some("run") => {
@@ -99,18 +113,18 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 .transpose()?;
             Ok(Command::Run {
                 command: command.into(),
-                cwd: value("--cwd").map(String::from),
+                cwd: value("--cwd").map(on_mac),
                 timeout,
                 why: value("--why").map(String::from),
             })
         }
         Some("pull") => match split(rest, &[], &[])?.0[..] {
             [mac_path] => Ok(Command::Pull {
-                mac_path: mac_path.into(),
+                mac_path: on_mac(mac_path),
                 sandbox_path: None,
             }),
             [mac_path, sandbox_path] => Ok(Command::Pull {
-                mac_path: mac_path.into(),
+                mac_path: on_mac(mac_path),
                 sandbox_path: Some(sandbox_path.into()),
             }),
             _ => Err(format!("mac pull needs MAC_PATH [SANDBOX_PATH]. {USAGE}")),
@@ -122,7 +136,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             }),
             [sandbox_path, mac_path] => Ok(Command::Move {
                 sandbox_path: sandbox_path.into(),
-                mac_path: Some(mac_path.into()),
+                mac_path: Some(on_mac(mac_path)),
             }),
             _ => Err(format!("mac move needs SANDBOX_PATH [MAC_PATH]. {USAGE}")),
         },
@@ -133,7 +147,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             };
             Ok(Command::Push {
                 sandbox_path: sandbox_path.into(),
-                mac_path: mac_path.into(),
+                mac_path: on_mac(mac_path),
                 overwrite: flags.iter().any(|f| f.0 == "--overwrite"),
                 why: flags
                     .iter()
@@ -734,6 +748,35 @@ mod tests {
             &["run", "a", "--shell", "zsh"],
         ] {
             assert!(parse_args(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_unquoted_tilde_means_the_home_on_the_mac() {
+        let home = std::env::var("HOME").unwrap();
+        let there = format!("{home}/Desktop/a.txt");
+        for line in [
+            &["pull", &there][..],
+            &["push", "a.txt", &there],
+            &["move", "a.txt", &there],
+            &["run", "ls", "--cwd", &there],
+        ] {
+            let read = format!("{:?}", parse_args(line).unwrap());
+            assert!(read.contains("\"~/Desktop/a.txt\""), "{read}");
+        }
+        // The Orbi's own file keeps its path.
+        let read = format!("{:?}", parse_args(&["push", &there, "~/b.txt"]).unwrap());
+        assert!(read.contains(&there), "{read}");
+
+        for (path, home, want) in [
+            ("/h/a", Some("/h/"), "~/a"),
+            ("/h", Some("/h"), "~"),
+            ("/hut/a", Some("/h"), "/hut/a"),
+            ("/tmp/a", Some("/"), "/tmp/a"),
+            ("/tmp/a", None, "/tmp/a"),
+            ("~/a", Some("/h"), "~/a"),
+        ] {
+            assert_eq!(on_mac(path, home), want, "{path}");
         }
     }
 
