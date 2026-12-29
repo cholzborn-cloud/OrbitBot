@@ -401,9 +401,16 @@ fn a_typed_stop_ends_an_order_that_waits_for_a_place() {
     let before = server.messages(&a).len();
     server.send_text(&a, "stopp");
     // What the app sees is the same as after stopping a running order (ADR 23): the line
-    // "waits" is gone at once, and the server writes nothing in the Orbi's name.
+    // "waits" is gone at once, one quiet line says "Angehalten", and the server writes nothing in
+    // the Orbi's name.
     assert_ne!(server.bot(&a)["working"], true, "{}", server.bot(&a));
-    assert_eq!(server.messages(&a).len(), before + 1);
+    let messages = server.messages(&a);
+    let mut new: Vec<&str> = messages[before..]
+        .iter()
+        .map(|m| m["msgKind"].as_str().or(m["role"].as_str()).unwrap())
+        .collect();
+    new.sort_unstable();
+    assert_eq!(new, ["stopped", "user"], "{messages:?}");
     // Bea still has the only place: nothing is left to do for the first Orbi.
     let db = db(&server);
     let open: i64 = db
