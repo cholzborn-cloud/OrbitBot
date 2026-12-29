@@ -715,10 +715,12 @@ function buildPanel() {
   const files = $('#orbFiles');
   const fileOf = id => filePanel?.files?.find(file => String(file.id) === id);
   const openFile = id => {
+    const preview = () => {
+      const list = filePanel.visible.filter(file => file.mediaType !== 'inode/directory' && !file.onlyOnMac);
+      openFilePreview({ files: list, index: list.findIndex(file => String(file.id) === id), native: nativeFiles() });
+    };
     // The original of a file that lies on the user's Mac opens there (ADR 43).
-    if (openOnMac(filePanel.visible.find(file => String(file.id) === id), nativeFiles() || { toast })) return;
-    const list = filePanel.visible.filter(file => file.mediaType !== 'inode/directory' && !file.onlyOnMac);
-    openFilePreview({ files: list, index: list.findIndex(file => String(file.id) === id), native: nativeFiles() });
+    if (!openOnMac(filePanel.visible.find(file => String(file.id) === id), { ...nativeFiles() || { toast }, preview })) preview();
   };
   const saveFile = file => {
     if (!file) return;
