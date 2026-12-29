@@ -1046,6 +1046,7 @@ impl App {
         }
         self.send(json!({ "type": "approval", "approval": a }));
         self.refresh_handoffs_to(&a.bot_id);
+        self.refresh_handoff_of(&a.kind);
         Ok(Some(a))
     }
 

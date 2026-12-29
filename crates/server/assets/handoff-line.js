@@ -92,8 +92,17 @@ export function groupChatItems(messages) {
   return items;
 }
 
-/** The asked Orbi waits for the person: an approval card is open in its own chat during this job. */
-export const needsApproval = handoff => isWaiting(handoff) && handoff.approval != null;
+/** The asked Orbi waits for the person: an approval card for this job is open in its own chat, also after it answered "blocked". */
+export const needsApproval = handoff => handoff.approval != null;
+
+/** "Bea wartet auf deine Freigabe" under the line in the chat the person asked in; it leads to the card. */
+function approvalHtml(group, ctx) {
+  if (group.role !== 'sent') return '';
+  return [...new Set(group.handoffs.filter(needsApproval).map(h => h.toBot))].map(id => {
+    const name = ctx.nameOf?.(id) || t('Ein Orbi', 'An Orbi');
+    return `<a class="hl-stop hl-approval" href="#bot=${esc(encodeURIComponent(id))}">${esc(t(`${name} wartet auf deine Freigabe`, `${name} is waiting for your approval`))}</a>`;
+  }).join('');
+}
 
 /** "14:59": the clock time (local) of a timestamp in ms. */
 export function formatClock(at) {
@@ -217,7 +226,7 @@ export function handoffLineHtml(group, ctx = {}) {
   const waiting = group.role === 'reply' ? [] : hands.filter(isWaiting);
   const stop = waiting.length ? `<button type="button" class="hl-stop" data-handoff-stop="${waiting.map(h => esc(h.id)).join(' ')}" aria-label="${esc(t(`Anhalten: ${text.main}`, `Stop: ${text.main}`))}">${esc(t('Anhalten', 'Stop'))}</button>` : '';
   return `${bubble}<div class="chat-system chat-peer hl-line${entry}" data-message-id="${esc(first.id)}" data-handoff-line="${id}" data-handoff-ids="${hands.map(h => esc(h.id)).join(' ')}" data-handoff-state="${esc(state)}" data-handoff-role="${esc(group.role)}" role="group" aria-label="${esc(text.main)}"${busy}>`
-    + `<button type="button" class="hl-button"${open} title="${hint}"><span class="hl-text"><span class="hl-main">${asker}${esc(prefix)}</span> ${whoHtml(ids, ctx)}${esc(stoppedNote(group))}</span></button>${stop}</div>`;
+    + `<button type="button" class="hl-button"${open} title="${hint}"><span class="hl-text"><span class="hl-main">${asker}${esc(prefix)}</span> ${whoHtml(ids, ctx)}${esc(stoppedNote(group))}</span></button>${approvalHtml(group, ctx)}${stop}</div>`;
 }
 
 /** The routing line of a group request: "Bea übernimmt, Nova hat mitgedacht", closed by default; opened it lists the texts of the members

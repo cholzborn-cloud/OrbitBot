@@ -54,6 +54,12 @@ describe('pairHtml', () => {
     expect(box.innerHTML).not.toContain('data-handoff-id="1"><b>');
   });
 
+  it('keeps the approval link under an answer whose card is still open', () => {
+    const blocked = html(pairHtml([hand(1, { reply: 'Status: blockiert', approval: 17 })], ctx));
+    expect(blocked.textContent).toContain('Status: blockiert');
+    expect(blocked.querySelector('a.pair-approval').getAttribute('href')).toBe('#bot=fin');
+  });
+
   it('says quietly that a job waits, works or ended, and keeps the approval link', () => {
     const waiting = html(pairHtml([hand(1, { reply: null, state: 'working', finishedAt: null, approval: 17 })], ctx));
     expect(waiting.querySelector('.pair-status').textContent).toContain('Finanzen wartet auf deine Freigabe.');

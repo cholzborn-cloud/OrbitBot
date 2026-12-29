@@ -55,6 +55,7 @@
 
 ### Fixed
 
+- When a handoff waits for your approval in another Orbi's chat, the chat you asked in says so and leads there
 - Without its key (`vault.key`), after a backup of only the database or a full disk at the first start, OrbitBot starts and the
   vault says what to do. Before, nothing started. Keys and entries are never replaced
 - A letter cut in two in its memory no longer lets an Orbi begin with no memory at all

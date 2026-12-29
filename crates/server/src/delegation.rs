@@ -1184,6 +1184,10 @@ impl App {
                 .into_iter()
                 .find(|a| a.created_at >= d.created_at)
                 .map(|a| a.id);
+        } else {
+            // The asked Orbi answers "blocked" at once and its card stays open: the chat the user
+            // asked in goes on saying so.
+            view.approval = self.db.open_relay_card(&d.to_bot, d.id);
         }
         let notes = self.db.corrections(d.id);
         if !notes.is_empty() {
@@ -1258,6 +1262,21 @@ impl App {
             if d.to_bot == bot_id {
                 self.refresh_handoff(d.id);
             }
+        }
+    }
+
+    /// A card for the request of another Orbi was decided: the line of that handoff no longer waits,
+    /// also when its work is over.
+    pub(crate) fn refresh_handoff_of(&self, kind: &str) {
+        let scope = kind
+            .strip_prefix("relay:d")
+            .and_then(|rest| rest.split(':').next());
+        if let Some(d) = scope
+            .and_then(|id| id.parse().ok())
+            .and_then(|id| self.db.delegation(id))
+            .filter(|d| !d.is_open())
+        {
+            self.refresh_handoff(d.id);
         }
     }
 
@@ -2177,6 +2196,42 @@ mod tests {
             let mail = app.db.approval_by_kind("mail").unwrap();
             assert!(app.decide(mail.id, "allowed").unwrap().is_none());
         }
+    }
+
+    /// T11: the card stood in Romy's chat only, the user had asked Planer.
+    #[tokio::test]
+    async fn an_answered_handoff_says_that_its_card_still_waits() {
+        let app = crate::runner::test_app();
+        let (ava, bea, _) = three(&app);
+        let d = handed_on(&app, &ava, &bea, "Hol die Datei").await;
+        let kind = format!("relay:d{}:mac_pull:ab", d.id);
+        let card = app
+            .db
+            .add_approval(&bea.id, "system", &kind, "Etwas", None, "background", None)
+            .unwrap();
+        assert!(
+            app.db
+                .move_delegation(d.id, &["queued"], "running", None)
+                .unwrap()
+        );
+        let end = RunEnd {
+            text: Some("Status: blockiert".into()),
+            ..Default::default()
+        };
+        app.finish_delegation(d.id, d.message_id.unwrap(), &end);
+        let line = || {
+            let rows = app.db.messages_of_delegation(d.id);
+            let row = rows.iter().find(|m| m.role == "sent").unwrap();
+            app.user_message(row)["handoff"]["approval"].clone()
+        };
+        assert!(!app.db.delegation(d.id).unwrap().is_open());
+        assert_eq!(line(), serde_json::json!(card.id));
+        let mut events = app.tx.subscribe();
+        app.decide(card.id, "denied").unwrap();
+        assert!(line().is_null());
+        let told = std::iter::from_fn(|| events.try_recv().ok())
+            .any(|(_, event)| event.contains("\"sent\""));
+        assert!(told, "the open window hears it");
     }
 
     /// Only a handoff goes on, and a reminder waits behind it: the stop means the handoff.

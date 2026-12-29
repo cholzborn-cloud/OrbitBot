@@ -23,7 +23,7 @@ export function pairRows(handoffs) {
     if (h.reply || files.length) rows.push({ key: `r${h.id}`, from: h.toBot, text: h.reply || '', files, at: end });
     // No answer text: the quiet line says where the job stands (working, waiting for the approval, failed), under the files it
     // showed so far (same time, pushed after them). An answer without text that showed files needs none: the files are its answer.
-    if (!h.reply && !(files.length && gotAnswer(h))) rows.push({ key: `s${h.id}`, status: h.state, handoff: h, at: WAITING.has(h.state) ? start : end });
+    if (h.approval != null || !h.reply && !(files.length && gotAnswer(h))) rows.push({ key: `s${h.id}`, status: h.state, handoff: h, at: WAITING.has(h.state) ? start : end });
   }
   return rows.map((row, index) => ({ ...row, index })).sort((x, y) => x.at - y.at || x.index - y.index);
 }
@@ -41,7 +41,7 @@ const md = text => markdownHtml(text, { sourceChips: true });
 function statusHtml(row, ctx) {
   const h = row.handoff, name = ctx.nameOf?.(h.toBot) || t('Ein Orbi', 'An Orbi');
   let body;
-  if (h.approval != null && WAITING.has(h.state)) body = `${esc(t(`${name} wartet auf deine Freigabe.`, `${name} is waiting for your approval.`))} <a class="pair-approval" href="#bot=${esc(h.toBot)}">${esc(t(`Zur Freigabe im Chat von ${name}`, `Open it in ${name}'s chat`))}</a>`;
+  if (h.approval != null) body = `${esc(t(`${name} wartet auf deine Freigabe.`, `${name} is waiting for your approval.`))} <a class="pair-approval" href="#bot=${esc(h.toBot)}">${esc(t(`Zur Freigabe im Chat von ${name}`, `Open it in ${name}'s chat`))}</a>`;
   else if (WAITING.has(h.state)) body = esc(h.state === 'working' ? t(`${name} arbeitet daran …`, `${name} is working on it …`) : t(`${name} hat die Nachricht noch nicht gelesen …`, `${name} has not read the message yet …`));
   else body = esc(serverText(h.reason) || stateLabel(h.state));
   return `<div class="pair-status" data-handoff-state="${esc(h.state)}" data-handoff-id="${esc(h.id)}" role="note">${body}</div>`;

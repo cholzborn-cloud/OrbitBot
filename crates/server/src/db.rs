@@ -4354,6 +4354,19 @@ impl Db {
             .is_ok_and(|rows| rows == 1)
     }
 
+    /// The open card this Orbi showed for the handoff `delegation`, also after it answered "blocked".
+    pub fn open_relay_card(&self, bot_id: &str, delegation: i64) -> Option<i64> {
+        self.c()
+            .query_row(
+                "SELECT id FROM approvals WHERE bot_id = ?1 AND status = 'pending' AND kind LIKE 'relay:d' || ?2 || ':%' ORDER BY id LIMIT 1",
+                params![bot_id, delegation],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     /// Whether this Orbi has an allowed relay card of exactly this kind (not used up).
     pub fn has_relay_grant(&self, bot_id: &str, kind: &str) -> bool {
         self.c()

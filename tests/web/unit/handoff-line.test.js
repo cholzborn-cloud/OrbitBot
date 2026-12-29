@@ -151,6 +151,17 @@ describe('labels', () => {
     expect(over.querySelector('.hl-stop')).toBeNull();
   });
 
+  it('says in the chat the person asked in that the other Orbi waits for an approval, also after its answer', async () => {
+    const mod = await load();
+    for (const state of ['working', 'replied']) {
+      const link = line(mod, mod.groupHandoffs([sent(1, hand(11, { state, approval: 4 }))])[0]).querySelector('.hl-approval');
+      expect(link.textContent).toBe('Bea wartet auf deine Freigabe');
+      expect(link.getAttribute('href')).toBe('#bot=bea');
+    }
+    expect(line(mod, mod.groupHandoffs([sent(1, hand(11, { state: 'replied', approval: null }))])[0]).querySelector('.hl-approval')).toBeNull();
+    expect(line(mod, mod.groupHandoffs([{ id: 1, role: 'peer', handoff: hand(11, { approval: 4 }) }])[0]).querySelector('.hl-approval')).toBeNull();
+  });
+
   it('names the asker in a group', async () => {
     expect(await text([sent(1, hand(11))], { group: true })).toBe('Ava Nachricht gesendet Bea');
   });
