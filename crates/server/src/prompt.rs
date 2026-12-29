@@ -2138,7 +2138,10 @@ pub fn turn(role: &str, from: &str, text: &str, now: &str) -> String {
         "routine" => "[routine]".to_string(),
         "event" => "[event]".to_string(),
         "checkin" => "[check-in]".to_string(),
-        "peer" => format!("[agent] {from} hat dir geschrieben."),
+        // With the rule only in the module, seven of eight Orbis left the sentence out (2026-12-29).
+        "peer" => format!(
+            "[agent] {from} hat dir geschrieben. Fang mit `botctl say --here \"…\"` an: ein Satz, worum du gebeten wurdest."
+        ),
         "reply" => format!("[task done] Antwort von {from} auf deine Anfrage."),
         _ => return format!("Jetzt: {now}\n\n{text}"),
     };
@@ -3679,8 +3682,9 @@ mod tests {
             "[routine]\nJetzt: Mo\n\nBriefing: Termine prüfen"
         );
         assert!(
-            turn("peer", "Rechercheur", "Such X", "Mo")
-                .starts_with("[agent] Rechercheur hat dir geschrieben.\n")
+            turn("peer", "Rechercheur", "Such X", "Mo").starts_with(
+                "[agent] Rechercheur hat dir geschrieben. Fang mit `botctl say --here"
+            )
         );
         assert!(turn("reply", "Rechercheur", "X gefunden", "Mo").starts_with("[task done] "));
         assert_eq!(

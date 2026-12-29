@@ -53,6 +53,7 @@
 
 ### Fixed
 
+- An Orbi that gets a job from another one again says in its own chat what it was asked
 - In a group nobody sums up what another Orbi summed up already, and "what do we all watch on Friday" no longer makes
   every Orbi answer
 - After a job was handed on, the chat no longer says a second time that the other Orbi works on it, and such a sentence is
