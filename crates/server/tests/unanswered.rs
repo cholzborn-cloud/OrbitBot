@@ -159,6 +159,35 @@ fn a_message_during_a_handoff_is_not_forgotten() {
     );
 }
 
+/// A correction the Orbi passed on to a job that still runs is answered by that job's result.
+#[test]
+fn a_correction_passed_on_to_a_running_job_waits_for_its_result() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    let b = id(&server.create_bot("Bea"));
+    server.write_control("ask-silent", "1");
+    server.write_control(&format!("taskdone-text.{a}"), "Blau.");
+    server.send_text(&a, "job:askquiet:Bea_macht_das:Bea:sleep:8:tool:reply:alt");
+    wait_for("Bea to work", Duration::from_secs(20), || {
+        let jobs = server.get("/api/delegations").body;
+        let jobs = jobs.as_array().cloned().unwrap_or_default();
+        jobs.into_iter().find(|d| d["status"] == "running")
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    let more = "job:askquiet:Gebe_ich_weiter:Bea:reply:blau";
+    server.send_text(&a, more);
+    wait_for("Bea to hear it", Duration::from_secs(30), || {
+        let heard = std::fs::read_to_string(server.control.join(format!("{b}.tools")));
+        heard
+            .is_ok_and(|text| text.contains("Nachtrag von"))
+            .then_some(())
+    });
+    settle(&server, &a);
+    let messages = server.messages(&a);
+    assert_eq!(asks(&server, &a), 0, "{messages:?}");
+    assert_eq!(notices(&below(&server, &a, more)), 0, "{messages:?}");
+}
+
 #[test]
 fn the_word_for_silence_never_stands_next_to_an_answer() {
     let server = Server::start_ready(30);

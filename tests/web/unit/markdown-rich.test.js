@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { markdownHtml, inlineMarkdown, parseBlocks, handleMarkdownEvent } from '../../../crates/server/assets/core/markdown.js';
 import { codeBlockHtml, isDiff, highlight } from '../../../crates/server/assets/core/code-block.js';
+import markdownStyles from '../../../crates/server/assets/core/markdown.css?inline';
 
 afterEach(() => { document.body.innerHTML = ''; });
 const mount = html => { document.body.innerHTML = html; return document.body.firstElementChild; };
@@ -134,5 +135,22 @@ describe('wide tables', () => {
     const wrap = el.querySelector('[data-slot="markdown-table"]');
     expect(wrap.tabIndex).toBe(0);
     expect(wrap.querySelectorAll('th').length).toBe(12);
+  });
+});
+
+describe('the file chip in a narrow bubble', () => {
+  it('a file name longer than the bubble ends with three dots instead of being cut, and its line number stays', () => {
+    const style = document.createElement('style');
+    style.textContent = markdownStyles;
+    const box = document.createElement('div');
+    box.style.width = '240px';
+    box.innerHTML = markdownHtml('`meine_sehr_wichtige_datei_fuer_das_projekt_in_informatik_version_3_final.txt:12`');
+    document.body.append(style, box);
+    const name = box.querySelector('[data-slot="markdown-path-text"] > b'), around = name.parentElement;
+    expect(name.scrollWidth).toBeGreaterThan(name.clientWidth);
+    expect(getComputedStyle(name).textOverflow).toBe('ellipsis');
+    expect(around.scrollWidth).toBeLessThanOrEqual(around.clientWidth);
+    expect(around.querySelector('em').getBoundingClientRect().right).toBeLessThanOrEqual(box.getBoundingClientRect().right);
+    style.remove(); box.remove();
   });
 });

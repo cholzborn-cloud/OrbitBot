@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { markdownHtml, inlineMarkdown, repairMarkdown, createMarkdown } from '../../../crates/server/assets/core/markdown.js';
 import { texToMathml, inlineMathAt, blockMathAt } from '../../../crates/server/assets/core/math.js';
 import { parseFlowchart, mermaidSvg } from '../../../crates/server/assets/core/diagram.js';
+import markdownCss from '../../../crates/server/assets/core/markdown.css?inline';
 import { pillify } from '../../../crates/server/assets/core/mentions.js';
 
 afterEach(() => { document.body.innerHTML = ''; });
@@ -49,6 +50,31 @@ describe('formulas (core/math.js)', () => {
     expect(el.querySelector('msub').textContent).toBe('α1');
     const text = el.querySelector('math semantics').firstElementChild.textContent;
     for (const symbol of ['≤', '⋅', 'Ω', '±', '∞']) expect(text).toContain(symbol);
+  });
+
+  it('a power after \\left( … \\right) belongs to the whole bracket, so both brackets grow with a fraction (pq formula)', () => {
+    const el = mount(`<div>${texToMathml('\\sqrt{\\left(\\frac{5}{2}\\right)^2-6}', true)}</div>`);
+    const base = el.querySelector('msqrt msup').firstElementChild;
+    expect(base.localName).toBe('mrow');
+    expect(base.querySelector('mfrac')).not.toBeNull();
+    expect([...base.children].filter(node => node.localName === 'mo').map(node => node.textContent)).toEqual(['(', ')']);
+    // Open to one side, nested and never closed stay readable.
+    expect(mount(`<div>${texToMathml('\\left. x \\right|_0^1')}</div>`).querySelector('msubsup > mrow').textContent).toBe('x|');
+    expect(mount(`<div>${texToMathml('\\left[ \\left( a \\right)^2 + b \\right]_n')}</div>`).querySelector('msub > mrow msup > mrow').textContent).toBe('(a)');
+    expect(mount(`<div>${texToMathml('\\left( x + 1')}</div>`).querySelector('math semantics').firstElementChild.textContent).toBe('(x+1');
+  });
+
+  it('the stylesheet names a font with math measurements, so brackets are drawn as high as the fraction in every browser', () => {
+    const style = document.createElement('style');
+    style.textContent = markdownCss;
+    document.body.innerHTML = `<div>${texToMathml('\\left(\\frac{5}{2}\\right)^2', true)}</div>`;
+    document.body.append(style);
+    const first = getComputedStyle(document.querySelector('math')).fontFamily.split(',')[0];
+    expect(first).toContain('STIX Two Math');
+    // The font ships with macOS; other systems only check its name.
+    if (!/Mac/.test(navigator.platform)) return;
+    const fraction = document.querySelector('mfrac').getBoundingClientRect().height;
+    for (const bracket of document.querySelectorAll('mo[stretchy="true"]')) expect(bracket.getBoundingClientRect().height).toBeGreaterThan(fraction * 0.9);
   });
 
   it('sums with limits under and over in a block, beside in a sentence; \\left( \\right) and \\mathbb', () => {

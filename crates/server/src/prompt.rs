@@ -1097,13 +1097,36 @@ fn card_wishes(text: &str) -> Wishes {
     // Work on a program is no wish for a card (2026-12-23: "Installier mit apt das Paket cowsay"
     // counted as a parcel and cost a turn).
     let work = tech_work(&words);
+    // Words and names that only begin like rain or snow (2026-12-29: "text übern regenwald").
+    let no_weather = |w: &str| {
+        [
+            "regener",
+            "regensburg",
+            "regent",
+            "regenwald",
+            "regenwurm",
+            "regenbogen",
+            "rainer",
+            "rainbow",
+            "rainforest",
+            "schneewitt",
+            "schneemann",
+            "schneeball",
+            "schneekonigin",
+            "snowboard",
+            "snowden",
+            "snowman",
+        ]
+        .iter()
+        .any(|p| w.starts_with(p))
+    };
     let rain = words.iter().any(|w| {
         [
             "regen", "regnet", "regn", "schnee", "schneit", "rain", "snow",
         ]
         .iter()
         .any(|p| w.starts_with(p))
-            && !w.starts_with("regener")
+            && !no_weather(w)
             // "schneeflocke24" is a password, not the weather.
             && !w.chars().any(|c| c.is_ascii_digit())
     });
@@ -1518,8 +1541,13 @@ fn card_wishes(text: &str) -> Wishes {
         "in typescript",
         "in html",
     ]);
+    // A train has no card, and "günstig" beside it means the ticket.
+    let train = is(&["zug", "zuge", "bahn", "train", "trains"])
+        || starts(&["zugverbind", "zugticket", "bahnticket", "bahnkarte"])
+        || (is(&["ice"]) && is(&["nach", "to"]));
     let products = !parcel
         && !watch
+        && !(train && !product_thing)
         && !grid
         && !in_hand
         && !building
@@ -3018,6 +3046,17 @@ mod tests {
             "leg mir die drei nachrichten auf einer karte zum bestätigen vor",
             "in unserem shop stimmt die anschrift nicht",
             "schau mal ob der shop wieder erreichbar ist",
+            // 2026-12-29: words that only begin like rain or snow, and a train beside "günstig".
+            "text übern regenwald, schule schreibt ihn",
+            "was macht man in regensburg an einem tag",
+            "wie entsteht ein regenbogen",
+            "wer war der letzte regent von bayern",
+            "schreib rainer dass ich später komme",
+            "wie geht schneewittchen aus",
+            "was frisst ein regenwurm",
+            "zug münchen hamburg freitag vormittag günstig",
+            "was ist das billigste bahnticket nach köln",
+            "günstiger ice nach berlin",
         ];
         let wrong: Vec<_> = plain
             .iter()
@@ -3041,6 +3080,12 @@ mod tests {
             ("zeig mir laptops für python", &["products"]),
             ("statt stiefeln will ich sneaker kaufen", &["products"]),
             ("zeig mir die parks auf einer karte", &["map"]),
+            ("cafes in regensburg", &["places"]),
+            ("regnets morgen in regensburg", &["weather"]),
+            ("wie viel regen kommt am samstag", &["weather"]),
+            ("regenwahrscheinlichkeit heute", &["weather"]),
+            ("schneefall im harz?", &["weather"]),
+            ("günstige kopfhörer für die bahn", &["products"]),
             ("ich will heute shoppen gehen", &["products"]),
             ("such mir im shop neue sneaker", &["products"]),
             ("wo ist mein paket", &["parcel"]),

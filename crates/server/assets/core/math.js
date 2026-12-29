@@ -29,6 +29,9 @@ const FONTS = { mathrm: 'normal', mathbf: 'bold', mathit: 'italic', mathsf: 'san
 const TEXT = new Set(['text', 'textrm', 'textup', 'mbox', 'textnormal']);
 const OPEN = '([{⟨⌈⌊|‖', CLOSE = ')]}⟩⌉⌋|‖';
 const MAX_DEPTH = 40;
+// Where a \left group ends: its \right (not \rightarrow), or the end of the group or cell around it when \right is missing.
+const CLOSING = /^\\right(?![A-Za-z])/;
+const FENCE_END = /^(?:\\right(?![A-Za-z])|\\end(?![A-Za-z])|[}&])/;
 
 const mo = (text, attrs = '') => `<mo${attrs}>${esc(text)}</mo>`;
 const row = parts => parts.length === 1 ? parts[0] : `<mrow>${parts.join('')}</mrow>`;
@@ -142,9 +145,16 @@ function convert(source, display) {
       if (FONTS[name]) return fontOf(argument(), FONTS[name]);
       if (ACCENTS[name]) { const body = argument(); return `<mover accent="true">${body}${mo(ACCENTS[name])}</mover>`; }
       if (name === 'underline') { const body = argument(); return `<munder accentunder="true">${body}${mo('_')}</munder>`; }
-      if (name === 'left' || name === 'right' || name === 'big' || name === 'Big' || name === 'bigg' || name === 'Bigg' || name === 'bigl' || name === 'bigr' || name === 'Bigl' || name === 'Bigr') {
+      if (name === 'left') {
+        // The whole bracket is one group: a power after \right belongs to all of it, and both marks grow with what stands between.
+        const fence = delim => delim ? [mo(delim, ' stretchy="true"')] : [];
+        const open = fence(delimiter()), inner = sequence(FENCE_END);
+        const close = CLOSING.test(source.slice(i, i + 7)) ? (command(), fence(delimiter())) : [];
+        return `<mrow>${[...open, ...inner, ...close].join('')}</mrow>`;
+      }
+      if (name === 'right' || name === 'big' || name === 'Big' || name === 'bigg' || name === 'Bigg' || name === 'bigl' || name === 'bigr' || name === 'Bigl' || name === 'Bigr') {
         const delim = delimiter();
-        return delim ? mo(delim, name === 'left' || name === 'right' ? ' stretchy="true"' : '') : '';
+        return delim ? mo(delim, name === 'right' ? ' stretchy="true"' : '') : '';
       }
       if (name === 'begin') {
         const env = rawGroup() || '';
@@ -207,7 +217,7 @@ function convert(source, display) {
     if (++depth > MAX_DEPTH) { depth--; const rest = source.slice(i); i = source.length; return [`<mtext>${esc(rest)}</mtext>`]; }
     while (i < source.length) {
       skipSpace();
-      if (until && source[i] === until) break;
+      if (until === FENCE_END ? FENCE_END.test(source.slice(i, i + 7)) : until && source[i] === until) break;
       if (!until && source[i] === '}') { i++; continue; }
       if (source[i] === '&') { i++; continue; }
       const piece = scripted();

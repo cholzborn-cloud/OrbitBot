@@ -36,4 +36,17 @@ describe('files on the Mac', () => {
     expect(openOnMac(onMac, { invoke: (...args) => { calls.push(args); return Promise.resolve({}); } })).toBe(true);
     expect(calls).toEqual([['file_original', { id: '1', reveal: false }]]);
   });
+  test('a Mac app from before opens the copy, or asks for its update', async () => {
+    // What Tauri 2 answers for a command the app does not have.
+    const invoke = () => Promise.reject('Command file_original not allowed by ACL');
+    const said = [], shown = [];
+    const press = (file, more) => { openOnMac(file, { invoke, toast: text => said.push(text), preview: () => shown.push(file.id), ...more }); return new Promise(done => setTimeout(done)); };
+    await press({ ...onMac, onlyOnMac: false });
+    expect([shown, said]).toEqual([['1'], []]);
+    await press(onMac);
+    await press({ ...onMac, onlyOnMac: false }, { reveal: true });
+    expect(shown).toEqual(['1']);
+    expect(said).toHaveLength(2);
+    expect(said.join()).not.toContain('ACL');
+  });
 });

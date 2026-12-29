@@ -111,9 +111,8 @@
 .markdown__inline-code[data-slot="markdown-path"][data-copied] { background-color: var(--default-hover); }
 [data-slot="markdown-path"] > svg { flex: none; color: var(--muted); }
 [data-slot="markdown-path-text"] { display: flex; min-width: 0; overflow: hidden; white-space: pre; }
-[data-slot="markdown-path-text"] > :is(b, em) { flex: none; }
 [data-slot="markdown-path-text"] > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: var(--font-weight-semibold); }
-[data-slot="markdown-path-text"] > em { color: var(--muted); font-style: normal; }
+[data-slot="markdown-path-text"] > em { flex: none; color: var(--muted); font-style: normal; }
 [data-slot="markdown-path"] > :is(svg:first-child, [data-slot="markdown-path-text"]) { transition: opacity .15s var(--ease-smooth); }
 [data-slot="markdown-path"][data-copied] > :is(svg:first-child, [data-slot="markdown-path-text"]) { opacity: 0; }
 [data-slot="markdown-path-ok"] { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 5px; animation: markdown-fade-in .2s var(--ease-out) both; }
@@ -139,9 +138,10 @@ html[data-motion="reduce"] [data-slot="markdown-path"] > *, [data-reduce-motion=
 .markdown table { width: max-content; min-width: 100%; }
 .markdown :is(th, td) { min-width: 8ch; max-width: 42ch; }
 
-/* Formulas (core/math.js): MathML in the system's math font, a little larger than the text as in TeX.
+/* Formulas (core/math.js): MathML in the system's math font, a little larger than the text as in TeX. The font is named because
+   Chromium on the Mac falls back to Times, where roots and brackets do not grow with a fraction.
    A block formula stands on its own line, left-aligned like the text (the browser would centre it) and scrolls when wide. */
-.markdown__math { font-size: 1.12em; }
+.markdown__math { font-family: "STIX Two Math", "Cambria Math", "Latin Modern Math", math; font-size: 1.12em; }
 .markdown__math-block { display: flex; max-width: 100%; overflow-x: auto; overflow-y: hidden; padding-block: calc(var(--spacing) * .5); scrollbar-width: thin; }
 .markdown__math-block > .markdown__math { flex: none; margin: 0; }
 .markdown__block:has(> .markdown__math-block) + .markdown__block, .markdown__block + .markdown__block:has(> .markdown__math-block) { margin-top: calc(var(--spacing) * 2); }

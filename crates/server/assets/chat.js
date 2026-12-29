@@ -995,11 +995,12 @@ export function wireFileCards(root, files) {
   return root.querySelector('.fp-thumb') ? observeFileThumbnails(root, files, { native: hasNative() ? { invoke: nativeInvoke } : null }) : null;
 }
 export function previewFiles(files, id) {
-  if (openOnMac((files || []).find(file => String(file.id) === String(id)), macFileActions())) return;
-  const list = (files || []).filter(file => file.mediaType !== FOLDER_TYPE && !file.onlyOnMac); // a folder has no preview (ADR 27)
-  const index = list.findIndex(file => String(file.id) === String(id));
-  if (index < 0) return;
-  openFilePreview({ files: list, index, native: hasNative() ? { invoke: nativeInvoke, toast } : null });
+  const preview = () => {
+    const list = (files || []).filter(file => file.mediaType !== FOLDER_TYPE && !file.onlyOnMac); // a folder has no preview (ADR 27)
+    const index = list.findIndex(file => String(file.id) === String(id));
+    if (index >= 0) openFilePreview({ files: list, index, native: hasNative() ? { invoke: nativeInvoke, toast } : null });
+  };
+  if (!openOnMac((files || []).find(file => String(file.id) === String(id)), { ...macFileActions(), preview })) preview();
 }
 /** m:ss for the player's time. */
 const clock = seconds => (Number.isFinite(seconds) ? `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}` : '0:00');
@@ -3253,10 +3254,8 @@ function filesOfMessage(message) { return [...message?.attachments || [], ...mes
 /** The preview window for a file of this chat. Left and right arrow keys leaf through the files of the same message. */
 function openPreview(id) {
   const file = fileById(id); if (!file) return;
-  if (openOnMac(file, macFileActions())) return;
   const message = listFor(activeKey).find(item => filesOfMessage(item).some(own => String(own.id) === String(id)));
-  const files = (message ? filesOfMessage(message) : [file]).filter(own => !own.onlyOnMac);
-  openFilePreview({ files, index: Math.max(0, files.findIndex(own => String(own.id) === String(id))), native: hasNative() ? { invoke: nativeInvoke, toast } : null });
+  previewFiles(message ? filesOfMessage(message) : [file], id);
 }
 /** A path chip of a file this chat shows opens its preview (a picture, a player or the text); one whose original lies on
  *  this Mac offers to open it, show it in Finder or copy its path. Any other chip copies its path (core/markdown.js). */

@@ -39,14 +39,21 @@ export function withoutCardChips(text, files) {
 
 export const onlyOnMacText = () => t('Diese Datei liegt auf deinem Mac. Öffne sie in der OrbitBot-App auf dem Mac.', 'This file is on your Mac. Open it in the OrbitBot app on the Mac.');
 
+// A Mac app from before 0.5.16 cannot open originals: Tauri refuses a command it does not know with these words.
+const unknownToApp = error => /^Command \S+ not (allowed|found)/.test(String(error?.message || error));
+
 /** A press on a card: the Mac app opens (or shows) the original, a browser says where a file without a copy is.
- *  `false`: nothing to do here, the caller shows its preview. */
-export function openOnMac(file, { invoke, toast, reveal = false } = {}) {
+ *  `false`: nothing to do here, the caller shows its preview. `preview` shows it when the app is too old to open the original. */
+export function openOnMac(file, { invoke, toast, preview, reveal = false } = {}) {
   if (!file?.macPath) return false;
   if (invoke) {
     Promise.resolve(invoke('file_original', { id: String(file.id), reveal })).then(
       answer => { if (answer?.revealed && !reveal) toast?.(t('Im Finder gezeigt.', 'Shown in Finder.')); },
-      error => toast?.(String(error?.message || error), true));
+      error => {
+        if (!unknownToApp(error)) return toast?.(String(error?.message || error), true);
+        if (preview && !file.onlyOnMac && !reveal) return preview();
+        toast?.(t('Diese Datei liegt auf deinem Mac. Aktualisiere die OrbitBot-App, um sie von hier zu öffnen.', 'This file is on your Mac. Update the OrbitBot app to open it from here.'), true);
+      });
     return true;
   }
   if (!file.onlyOnMac) return false;

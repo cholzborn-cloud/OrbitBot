@@ -1774,6 +1774,24 @@ impl App {
         })
     }
 
+    /// What the user wrote went as a correction to a job another Orbi still works on, or whose answer
+    /// waits for its turn: that answer covers it (2026-12-29: the chat said "no answer" meanwhile).
+    pub(crate) fn corrected_job_goes_on(&self, owed: &Message) -> bool {
+        let corrected = |id: i64| {
+            let mut corrections = self.db.corrections(id).into_iter();
+            corrections.any(|c| c.created_at >= owed.created_at)
+        };
+        let waits = |m: &Message| m.role == "reply" && m.delegation_id.is_some_and(corrected);
+        let mut jobs = self.db.open_delegations();
+        jobs.extend(self.db.undelivered_delegations());
+        jobs.iter()
+            .any(|d| d.from_bot == owed.bot_id && corrected(d.id))
+            || self
+                .state()
+                .get(&owed.bot_id)
+                .is_some_and(|s| s.queue.iter().any(waits))
+    }
+
     /// The request ended a turn. With `Release::Post`, a request without a final answer gets the
     /// last held text as it: the last one the budget held or the gate refused (held noise only
     /// when nothing else was posted). With `Release::Drop` the texts are closed without a bubble.
