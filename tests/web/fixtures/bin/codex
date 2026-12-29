@@ -3,8 +3,9 @@
 # stops at the code (never finishes), a run answers with one short test reply.
 case "$*" in
   "login status")
-    if [ -f "$HOME/.codex/auth.json" ]; then echo "Logged in using ChatGPT"; else echo "Not logged in"; fi
-    exit 0 ;;
+    if [ -f "$HOME/.codex/auth.json" ]; then echo "Logged in using ChatGPT" >&2; exit 0; fi
+    echo "Not logged in" >&2 # the real one answers on stderr, signed out with exit code 1
+    exit 1 ;;
   "login --device-auth")
     echo "1. Open this link in your browser and sign in to your account"
     echo "   https://auth.openai.com/codex/device"
