@@ -106,7 +106,7 @@ describe('labels', () => {
   it('says kindly when an answer did not come, without state colours', async () => {
     for (const state of ['failed', 'expired']) expect(await text([{ id: 5, role: 'reply', handoff: hand(14, { state, reason: 'Zeitlimit.' }) }])).toBe('Keine Antwort von Bea');
     expect(await text([{ id: 5, role: 'reply', handoff: hand(14, { state: 'stopped' }) }])).toBe('Angehalten: Bea');
-    expect(await text([{ id: 5, role: 'reply', handoff: hand(14, { state: 'quiet' }) }])).toBe('Nachricht von Bea');
+    expect(await text([{ id: 5, role: 'reply', handoff: hand(14, { state: 'quiet' }) }])).toBe('Keine Antwort von Bea');
     const mod = await load();
     const failed = line(mod, mod.groupHandoffs([{ id: 5, role: 'reply', handoff: hand(14, { state: 'failed', reason: 'Bea war zu lange dran.' }) }])[0]);
     expect(failed.querySelector('.hl-button').textContent).toBe('Keine Antwort von Bea');

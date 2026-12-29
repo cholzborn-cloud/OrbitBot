@@ -41,7 +41,7 @@ export function groupHandoffs(messages) {
     // Lines that would read the same become one: "Nachricht von Orbi" three times in a row is one line (first live user test).
     // A sent row with its own sentence keeps its own line, or the sentence would be lost.
     const merges = last?.kind === 'line' && last.role === role && (handoff && last.handoffs.length
-      ? role === 'reply' && gotAnswer(last.handoffs[0]) === gotAnswer(handoff)
+      ? role === 'reply' && (last.handoffs[0].state === 'replied') === (handoff.state === 'replied')
         || role === 'sent' && (last.handoffs[0].rootId != null && last.handoffs[0].rootId === handoff.rootId || last.handoffs[0].toBot === handoff.toBot && !handoff.say)
         || role === 'peer' && last.handoffs.every(h => h.fromBot === handoff.fromBot)
       : role === 'peer' && !handoff && !last.handoffs.length && !!message.fromBot && last.messages[0].fromBot === message.fromBot);
@@ -149,7 +149,7 @@ export function lineText(group, ctx = {}) {
 
 /** The words before the name(s). A reply row of a handoff that ended without an answer says so kindly, in the same quiet grey (no red,
  *  no error): "Keine Antwort von Bea", "Angehalten: Bea". The asking Orbi then tells the person what happens next in its own bubble. */
-const NO_ANSWER = new Set(['failed', 'expired']);
+const NO_ANSWER = new Set(['quiet', 'failed', 'expired']);
 export function prefixOf(group) {
   if (group.role === 'sent') return t('Nachricht gesendet', 'Message sent');
   const hands = group.handoffs;

@@ -492,7 +492,7 @@ fn a_silent_answer_closes_the_delegation_and_adds_nothing_to_the_chat() {
     let said = |server: &Server| {
         let all = server.messages(&a);
         let bot = |m: &&Value| m["role"] == "bot" && m["text"] != "";
-        all.iter().filter(bot).last().unwrap()["text"].clone()
+        all.iter().rfind(bot).unwrap()["text"].clone()
     };
     assert_eq!(said(&server), "asked-0");
     let heard = taskdone(&server, &a);
