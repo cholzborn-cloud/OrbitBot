@@ -92,9 +92,6 @@ body.sb-dragging, body.sb-dragging * { cursor: grabbing !important; }
 .side .sb-dot { display: block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--sb-done); }
 .side .sb-dot[data-dot="needs-you"] { background: var(--sb-needs); }
 .side .sb-dot.ring { width: 6px; height: 6px; border: 2px solid var(--flaeche-seitenleiste); box-sizing: content-box; }
-/* From two new messages on the dot is a pill with their number (99+ at most). */
-.side .sb-dot.count { width: auto; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; box-sizing: border-box; color: var(--text-auf-akzent-hell); font: var(--t-mini); font-size: var(--text-3xs); line-height: 16px; font-weight: var(--font-weight-semibold); text-align: center; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.side .sb-dot.ring.count { min-width: 18px; height: 18px; padding: 0 3px; line-height: 14px; }
 .side .sb-mini-dot { position: absolute; top: -4px; right: -4px; }
 
 /* The foot: the person at the left on the same columns as a chat row (its menu opens above), round buttons at the right,
@@ -154,9 +151,8 @@ body.mini .side .sb-row, body.mini .side .sb-archive { justify-content: center; 
 body.mini .side .sb-empty { display: none; }
 body.mini .side .sb-cat { justify-content: center; gap: 2px; min-height: 24px; padding: 0; margin-top: 4px; }
 body.mini .side .sb-cat-name { display: none; }
-/* A collapsed category still shows that something waits in it: a small dot, its number only for screen readers. */
+/* A collapsed category still shows that something waits in it: a small dot. */
 body.mini .side .sb-cat-end { margin: 0; }
-body.mini .side .sb-cat-end .sb-dot { display: block; width: 8px; min-width: 8px; height: 8px; padding: 0; font-size: 0; }
 body.mini .side .sb-cat-short { display: block; font-weight: var(--font-weight-semibold); }
 /* The rest has no heading there, only the line that parts it from the category above. */
 body.mini .side .sb-cat-rest { display: grid; place-items: center; min-height: var(--abstand-16); padding: 0; margin: 0; }

@@ -11,7 +11,7 @@ import { groupFigure, lookOf, openEditor, openGroupEditor, orbOf, showContextMen
 import { openContextMenu } from './core/context-menu.js';
 import { appUpdates, isLooking, onAppUpdates, openUpdate, startAppUpdates, updateLabel } from './core/app-update.js';
 import { openWhatsNew, RELEASE, setMainFigure } from './core/whats-new.js';
-import { badgeText, titleWith, unreadLabel, unreadOf } from './core/unread.js';
+import { titleWith, unreadLabel, unreadOf } from './core/unread.js';
 
 /** The shortcut key as the person's system names it. */
 export const MOD = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Strg '; // Strg + K / N / B off the Mac
@@ -275,11 +275,11 @@ const lookKey = (entry, size) => `${size}|${theme()}|${entry.bot ? `${JSON.strin
 // white filled star at 55 % of the badge, bottom-right of the figure. 18 px on the big tile, 14 px on small figures.
 const star = size => `<span class="sb-star${size > 14 ? ' large' : ''}" role="img" title="${t('Koordinator', 'Coordinator')}" aria-label="${t('Koordinator', 'Coordinator')}">${svg('star-fill', Math.round(size * .5))}</span>`;
 const dotLabel = (value, entry) => value === 'done' ? unreadLabel(unreadCount(entry)) : t('Braucht dich', 'Needs you');
-// From two new messages on, the dot carries their number (a pill); "needs you" stays a plain dot.
+// A plain dot, however many messages wait; how many says only its label.
 function dotMarkup(value, ring, entry) {
   if (!value) return '';
-  const number = value === 'done' ? badgeText(unreadCount(entry)) : '', label = dotLabel(value, entry);
-  return `<span class="sb-dot${ring ? ' ring' : ''}${number ? ' count' : ''}" data-dot="${value}" role="img" title="${label}" aria-label="${label}">${number}</span>`;
+  const label = dotLabel(value, entry);
+  return `<span class="sb-dot${ring ? ' ring' : ''}" data-dot="${value}" role="img" title="${label}" aria-label="${label}"></span>`;
 }
 
 function element(map, entry, build) {
@@ -407,7 +407,7 @@ function paintHeader(category, items) {
   const waiting = hidden.some(entry => dot(entry) === 'needs-you');
   const count = hidden.reduce((sum, entry) => sum + (dot(entry) === 'done' ? unreadCount(entry) : 0), 0);
   const end = waiting ? `<span class="sb-dot" data-dot="needs-you" role="img" aria-label="${t('Braucht dich', 'Needs you')}"></span>`
-    : count ? `<span class="sb-dot count" data-dot="done" role="img" aria-label="${esc(unreadLabel(count))}">${badgeText(count) || ''}</span>` : '';
+    : count ? `<span class="sb-dot" data-dot="done" role="img" aria-label="${esc(unreadLabel(count))}"></span>` : '';
   el.querySelector('.sb-cat-end').innerHTML = end;
   if (category.id) el.setAttribute('aria-expanded', String(!category.collapsed));
   return el;

@@ -228,7 +228,7 @@ function cardsOf(stack) {
   return drawn.get(stack);
 }
 /** The cards at the places `run` of `cards`: one alone as itself, several as a stack. */
-const group = (cards, run, id) => (run.length > 1 ? `<div class="blk-stack" role="group" aria-label="${run.length} ${t('Karten', 'cards')}">${run.map((i, at) => { const html = one(cards[i], id, i); return at && cards[run[at - 1]].type === cards[i].type ? html.replace('class="blk ', 'class="blk blk--again ') : html; }).join('')}</div>` : one(cards[run[0]], id, run[0]));
+const group = (cards, run, id) => (run.length > 1 ? `<div class="blk-stack" role="group" aria-label="${run.length} ${t('Karten', 'cards')}">${run.map(i => one(cards[i], id, i)).join('')}</div>` : one(cards[run[0]], id, run[0]));
 /** The HTML of a block message's card, or of every card of a stack, one under the other. The text of the message is drawn by the chat (the fallback). */
 export function blockHtml(message) {
   const card = message.card;

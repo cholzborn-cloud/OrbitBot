@@ -23,7 +23,7 @@ const styles = locator => locator.evaluate(element => {
     corners: [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomRightRadius, s.borderBottomLeftRadius].join(' ') };
 });
 
-test('bubbles and documents keep the measures and hold together with tight corners', async ({ page, request }) => {
+test('bubbles hold together with tight corners, a document stands on its own', async ({ page, request }) => {
   const upload = await request.post(`/api/bots/${bot.id}/attachments?name=plan.pdf`, { data: readFileSync(new URL('../fixtures/media/bericht.pdf', import.meta.url)), headers: { 'Content-Type': 'application/pdf' } });
   const file = await upload.json();
   const long = 'Ein Satz, der die Blase bis an ihre größte Breite füllt. '.repeat(6);
@@ -32,12 +32,14 @@ test('bubbles and documents keep the measures and hold together with tight corne
   const bot1 = page.locator('.chat-bubble.bot').nth(0), bot2 = page.locator('.chat-bubble.bot').nth(1), card = page.locator('a.chat-doc');
   expect((await bot1.boundingBox()).width).toBe(560);
   expect(await styles(bot1)).toEqual({ padding: '7px 13px 7px 13px', border: '1px', font: '15px/22px', spacing: 'normal', corners: '19px 19px 19px 4px' });
-  expect((await styles(bot2)).corners).toBe('4px 19px 19px 4px');
-  expect((await styles(card)).corners).toBe('4px 19px 19px 19px');
+  expect((await styles(bot2)).corners).toBe('4px 19px 19px 19px');
+  expect((await styles(card)).corners, 'a document stands on its own').toBe('19px 19px 19px 19px');
   // Two paragraphs: 2 × 22 px lines, 10 px between them, 8 px above and below.
   expect((await bot2.boundingBox()).height).toBe(2 * 22 + 10 + 16);
   const top = await bot1.boundingBox(), next = await bot2.boundingBox();
   expect(next.y - top.y - top.height).toBeCloseTo(4, 1);
+  const file1 = await card.boundingBox();
+  expect(file1.y - next.y - next.height).toBeCloseTo(8, 1);
   const users = page.locator('.chat-bubble.user');
   expect((await styles(users.nth(0))).corners).toBe('19px 19px 4px 19px');
   expect((await styles(users.nth(1))).corners).toBe('19px 4px 19px 19px');

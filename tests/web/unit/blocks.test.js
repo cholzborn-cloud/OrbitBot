@@ -44,16 +44,6 @@ describe('block cards: drawing', () => {
     expect(inert(parts[0].html).querySelector('.blk-stack')).toBeNull();
   });
 
-  it('marks a card of the same kind as the one above it, so the two join into a group', () => {
-    const grid = { kind: 'block', v: 1, rev: 1, type: 'grid', columns: ['a'], rows: [['x']] };
-    const table = { kind: 'block', v: 1, rev: 1, type: 'table', place: 'Sal', people: 2, when: 'Mi., 19:00' };
-    const marks = cards => [...inert(blockHtml(message({ kind: 'stack', v: 1, rev: 1, cards }))).querySelectorAll('.blk[data-block]')].map(el => el.classList.contains('blk--again'));
-    expect(marks([grid, grid, table, grid, grid, grid])).toEqual([false, true, false, false, true, true]);
-    // A text under a card ends the group: the next card starts anew.
-    const parts = blockParts(message({ kind: 'stack', v: 1, rev: 2, cards: [{ ...grid, afterText: 'So.' }, grid] }));
-    expect(parts.map(p => p.html).join('')).not.toContain('blk--again');
-  });
-
   it('draws every card of the gallery flows', () => {
     const found = new Set();
     for (const { flow, card } of flowCards()) {
