@@ -149,3 +149,10 @@ The note is delivered exactly once to the working Orbi, at its next tool call, f
 (keine Freigabe)", or in front of the peer prompt if the turn is still queued. The delegation key, the
 status and the one-answer-per-delegation rule do not change. The handoff line shows the note as
 "Korrektur an X weitergegeben"; no extra bubble is sent.
+
+## Addendum (2026-12-29: nothing sent is lost on the way)
+
+A note brings the files it names, like a brief: the list of the copies is stored behind its text and only
+the working Orbi reads it. If the job ends while they are copied, the ask becomes a delegation of its own.
+What `botctl say` sent in a turn that a usage limit or a takeover of the screen cut off is kept with its
+files and stands in front of the answer of the turn that goes on.

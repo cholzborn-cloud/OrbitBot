@@ -338,6 +338,25 @@ fn switching_the_model_or_program_ends_a_limit_hold() {
 }
 
 #[test]
+fn a_result_sent_before_a_limit_reaches_the_asker_with_the_end_of_the_job() {
+    let server = ready();
+    let a = id(&server.primary());
+    id(&server.create_bot("Bea"));
+    server.send_text(
+        &a,
+        "job:asknowait:Bea:saylimit:das-ergebnis:2:reply:Erledigt",
+    );
+    // The reply itself: the [task done] turn also quotes the job, with both words in it.
+    let reply = wait_for("the answer of Bea", SOON, || {
+        let all = delegations(&server);
+        all.first()?["reply"].as_str().map(String::from)
+    });
+    assert!(reply.contains("das-ergebnis"), "{reply}");
+    assert!(reply.contains("Erledigt"), "{reply}");
+    server.wait_idle(&a);
+}
+
+#[test]
 fn a_limit_in_a_task_done_turn_keeps_the_answer() {
     let server = ready();
     let a = id(&server.primary());
