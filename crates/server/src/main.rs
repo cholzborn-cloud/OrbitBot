@@ -4532,7 +4532,7 @@ async fn run_routine_now(
 
 /// Starts a run unless one is open. Look and start are one step: two clicks at once, or a click
 /// and the Orbi itself, would otherwise both start one.
-fn start_by_hand(app: &Arc<App>, r: &Routine, trigger: &str) -> Res<i64> {
+fn start_by_hand(app: &Arc<App>, r: &db::Routine, trigger: &str) -> Res<i64> {
     let _ops = app
         .card_ops
         .lock()
