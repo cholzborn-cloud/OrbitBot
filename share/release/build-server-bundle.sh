@@ -12,8 +12,10 @@ out=$out_dir/orbitbot-server-linux-$arch.tar.gz
 
 cd "$repo"
 rustup target add "$target" >/dev/null
-# Panic messages name source files: without this the binaries carry the builder's home folder.
+# Panic messages and the assertions of C code name source files: without this the binaries carry the builder's
+# home folder.
 export CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=$HOME=/build$'\x1f'--remap-path-prefix=$repo=/build/orbitbot
+export "CFLAGS_${arch}_unknown_linux_musl=-ffile-prefix-map=$HOME=/build"
 cargo build --release --locked --target "$target" --bin orbitbotd --bin botctl
 
 stage=$(mktemp -d)

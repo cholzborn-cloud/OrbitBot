@@ -721,6 +721,32 @@ else
     fail "live-delegation: an unknown mode must stop with 2 before any request (exit $code, requests: $(cat "$ld/curl-calls" 2>/dev/null | wc -l))"
 fi
 
+# --- build-server-bundle.sh: C code writes the paths of its files into the program, too. The builder's home
+# folder must not be among them, on both processors.
+bundle=$work/bundle
+mkdir -p "$bundle/bin"
+printf '#!/bin/sh\nexit 0\n' > "$bundle/bin/rustup"
+printf '#!/bin/sh\nenv > "%s/env"\nexit 7\n' "$bundle" > "$bundle/bin/cargo"
+for arch in x86_64 aarch64; do
+    printf '#!/bin/sh\necho %s\n' "$arch" > "$bundle/bin/uname"
+    chmod +x "$bundle/bin/"*
+    rm -f "$bundle/env"
+    HOME=/home/builder PATH=$bundle/bin:$PATH bash "$repo/share/release/build-server-bundle.sh" >/dev/null 2>&1 || true
+    if grep -qxF "CFLAGS_${arch}_unknown_linux_musl=-ffile-prefix-map=/home/builder=/build" "$bundle/env"; then
+        pass "build-server-bundle: C code for $arch keeps the home folder out"
+    else
+        fail "build-server-bundle: C code for $arch must not name the builder's home folder"
+    fi
+done
+
+# --- ShellCheck before 0.11 names a function only a trap calls SC2317, later ones SC2329. A script that silences
+# one of them alone fails the check of whoever has the other version.
+if lone=$(cd "$repo" && git grep -nE 'shellcheck disable=[^#]*SC2329' -- '*.sh' ':!tests/shell/release-scripts.test.sh' | grep -vE 'disable=[^#]*SC2317'); then
+    fail "shellcheck: SC2329 is silenced without SC2317: $lone"
+else
+    pass 'shellcheck: a function only a trap calls passes with old and new versions'
+fi
+
 if (( failures )); then
     echo "$failures failure(s)" >&2
     exit 1

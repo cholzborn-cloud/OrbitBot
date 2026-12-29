@@ -53,8 +53,8 @@ pub const QUIT_STOP: Duration = Duration::from_secs(1);
 const KEEP_BACKUPS: usize = 3;
 const MAX_LOG: u64 = 5 * 1024 * 1024;
 
-const SIGTERM: i32 = 15;
-const SIGKILL: i32 = 9;
+pub(crate) const SIGTERM: i32 = 15;
+pub(crate) const SIGKILL: i32 = 9;
 
 unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
@@ -98,7 +98,7 @@ struct Last {
 
 /// Start time of a running process, `None` once it has ended. Not its name: that changes when a
 /// program hands over to another one.
-fn birth(pid: u32) -> Option<String> {
+pub(crate) fn birth(pid: u32) -> Option<String> {
     let output = Command::new("/bin/ps")
         .env("TZ", "UTC")
         .env("LC_ALL", "C")
@@ -111,11 +111,11 @@ fn birth(pid: u32) -> Option<String> {
     (!state.starts_with('Z')).then(|| rest.trim().to_string())
 }
 
-fn signal(pid: u32, signal: i32) {
+pub(crate) fn signal(pid: u32, signal: i32) {
     if let Ok(pid) = i32::try_from(pid)
         && pid > 0
     {
-        // SAFETY: a plain system call; the callers checked that the number is their server.
+        // SAFETY: a plain system call; the callers checked that the number is their process.
         unsafe { kill(pid, signal) };
     }
 }
@@ -284,7 +284,7 @@ fn answer(program: &str, args: &[&str], path: Option<&Path>) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-fn free_space(path: &Path) -> Option<u64> {
+pub(crate) fn free_space(path: &Path) -> Option<u64> {
     let table = answer("/bin/df", &["-Pk"], Some(path))?;
     let blocks: u64 = table
         .lines()

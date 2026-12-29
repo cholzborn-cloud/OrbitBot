@@ -1,5 +1,6 @@
 mod access;
 mod bridge;
+mod carry;
 mod connection;
 mod cua;
 mod dictation;
@@ -11,6 +12,7 @@ mod lang;
 mod lima;
 mod mac_apps;
 mod native;
+mod origin;
 mod prefs;
 mod provision;
 mod system;
@@ -83,6 +85,26 @@ fn connection_status(
         "screen": screen,
         "input": input
     }))
+}
+
+/// Everything the page of the server at `url` finds when the window goes there. Never on the main thread.
+fn prepare(webview: &tauri::Webview, connections: &connection::Manager, url: &str) {
+    bring_texts(webview.app_handle(), connections);
+    sign_in(webview, connections, url);
+}
+
+/// The server has another local port than before: its page finds the unsent texts there, too. What could
+/// not be copied is tried again with the next connect.
+fn bring_texts(app: &AppHandle, connections: &connection::Manager) {
+    let Some((port, earlier)) = connections.uncopied() else {
+        return;
+    };
+    for old in earlier {
+        match carry::over(app, old, port) {
+            Ok(()) => connections.copied(old),
+            Err(error) => eprintln!("Unsent texts stay at the port before: {error}"),
+        }
+    }
 }
 
 /// Signs the window in to the server at `url` before it goes there (ADR 35): the login key as a
@@ -178,7 +200,7 @@ fn connect(
             eprintln!("The note about the server stays: {error}");
         }
         update::settle(APP_ID);
-        sign_in(&webview, &state.connections, url);
+        prepare(&webview, &state.connections, url);
     })
 }
 
@@ -218,7 +240,7 @@ fn perform_update(
         .connect_after_update(settings, ticket)
         .inspect(|url| {
             update::settle(APP_ID);
-            sign_in(webview, &state.connections, url);
+            prepare(webview, &state.connections, url);
         })
 }
 
@@ -272,7 +294,7 @@ fn setup_server(
     if request.kind == connection::Kind::Native {
         let url = state.connections.setup_native(&report)?;
         report(json!({"phase":"connect-app","text":"App mit dem Server verbinden"}));
-        sign_in(&webview, &state.connections, &url);
+        prepare(&webview, &state.connections, &url);
         return Ok(url);
     }
     if request.kind == connection::Kind::Local {
@@ -288,7 +310,7 @@ fn setup_server(
     state
         .connections
         .connect_with(settings)
-        .inspect(|url| sign_in(&webview, &state.connections, url))
+        .inspect(|url| prepare(&webview, &state.connections, url))
 }
 
 /// "Neu aufgesetzt, alten Eintrag entfernen": the person confirmed that the server changed.
@@ -1827,7 +1849,7 @@ fn main() {
                 let on_server = window.url().is_ok_and(|now| now.scheme() == "http");
                 if let (true, Ok(target)) = (on_server, url.parse()) {
                     let connections = &handle.state::<AppState>().connections;
-                    sign_in(window.as_ref(), connections, url);
+                    prepare(window.as_ref(), connections, url);
                     let _ = window.navigate(target);
                 }
             });
@@ -1931,7 +1953,9 @@ fn main() {
             }
         })
         .on_page_load(|webview, payload| {
-            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished
+                && !webview.label().starts_with(carry::LABEL)
+            {
                 let _ = webview.eval("document.documentElement.dataset.native='mac';");
                 update::started(APP_ID);
                 let port = webview.state::<AppState>().connections.port();

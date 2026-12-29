@@ -1,11 +1,12 @@
 //! Private Lima runtime and VM. Every limactl invocation uses the app's LIMA_HOME.
-use crate::{connection::app_dir, provision};
+use crate::{connection::app_dir, host, provision};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const ARCHIVE: &str =
@@ -63,10 +64,84 @@ fn on_this_macos(error: String) -> String {
 }
 
 fn runtime(dir: &Path, report: &dyn Fn(Value)) -> Result<(), String> {
-    if dir.join(RUNTIME).join("bin/limactl").is_file() {
+    runtime_from(dir, &|archive| fetch(archive, report))
+}
+
+/// What one attempt to load Lima writes, with its process in the name: a second app may load it at the same time.
+const ARCHIVE_PART: &str = "lima.tar.gz.";
+const STAGING_PART: &str = "lima-install.";
+
+/// Where this attempt loads and unpacks.
+fn own_places(dir: &Path) -> (PathBuf, PathBuf) {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let own = format!(
+        "{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    (
+        dir.join(format!("{ARCHIVE_PART}{own}")),
+        dir.join(format!("{STAGING_PART}{own}")),
+    )
+}
+
+/// Removes what attempts left that broke off: those of a process that has ended, and the names of older apps.
+fn tidy(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let owner = [ARCHIVE_PART, STAGING_PART]
+            .iter()
+            .find_map(|start| name.strip_prefix(start))
+            .and_then(|own| own.split('.').next()?.parse::<u32>().ok());
+        let old = name == "lima.tar.gz.part" || name == "lima-install";
+        if old || owner.is_some_and(|pid| host::birth(pid).is_none()) {
+            discard(&entry.path());
+        }
+    }
+}
+
+fn discard(path: &Path) {
+    let _ = fs::remove_dir_all(path).or_else(|_| fs::remove_file(path));
+}
+
+/// `fetch` loads the checked archive to the path it gets.
+fn runtime_from(dir: &Path, fetch: &dyn Fn(&Path) -> Result<(), String>) -> Result<(), String> {
+    let home = dir.join(RUNTIME);
+    let there = || home.join("bin/limactl").is_file();
+    if there() {
         return Ok(());
     }
-    let archive = dir.join("lima.tar.gz.part");
+    tidy(dir);
+    let (archive, staging) = own_places(dir);
+    let unpacked = fetch(&archive).and_then(|()| {
+        fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+        output(
+            Command::new("/usr/bin/tar")
+                .arg("-xzf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&staging),
+        )
+    });
+    let result = unpacked.and_then(|_| {
+        // Another app was faster, and its Lima may run already.
+        if there() {
+            return Ok(());
+        }
+        // What is left of a runtime that lost its program.
+        match fs::remove_dir_all(&home) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+        fs::rename(&staging, &home).or_else(|e| if there() { Ok(()) } else { Err(e.to_string()) })
+    });
+    discard(&archive);
+    discard(&staging);
+    result
+}
+
+fn fetch(archive: &Path, report: &dyn Fn(Value)) -> Result<(), String> {
     let mut download = Command::new("/usr/bin/curl")
         .args([
             "-fsSL",
@@ -86,7 +161,7 @@ fn runtime(dir: &Path, report: &dyn Fn(Value)) -> Result<(), String> {
             "60",
             "-o",
         ])
-        .arg(&archive)
+        .arg(archive)
         .arg(ARCHIVE)
         .spawn()
         .map_err(|e| e.to_string())?;
@@ -97,31 +172,14 @@ fn runtime(dir: &Path, report: &dyn Fn(Value)) -> Result<(), String> {
             }
             break;
         }
-        let mb = fs::metadata(&archive).map_or(0, |f| f.len() / 1_000_000);
+        let mb = fs::metadata(archive).map_or(0, |f| f.len() / 1_000_000);
         report(json!({"phase":"connect","text":format!("Lima wird geladen ({mb} MB).")}));
         std::thread::sleep(Duration::from_millis(500));
     }
-    if provision::checksum(&archive)? != SHA256 {
+    if provision::checksum(archive)? != SHA256 {
         return Err("Die Lima-Prüfsumme stimmt nicht.".into());
     }
-    let staging = dir.join("lima-install");
-    // What is left of a runtime that lost its program, or of an unpacking that broke off.
-    for old in [&staging, &dir.join(RUNTIME)] {
-        match fs::remove_dir_all(old) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
-            _ => {}
-        }
-    }
-    fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-    output(
-        Command::new("/usr/bin/tar")
-            .arg("-xzf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(&staging),
-    )?;
-    fs::rename(staging, dir.join(RUNTIME)).map_err(|e| e.to_string())?;
-    fs::remove_file(archive).map_err(|e| e.to_string())
+    Ok(())
 }
 
 /// LIMA_HOME. Short on purpose: Lima's SSH socket path must stay under 104 bytes, which
@@ -368,6 +426,73 @@ pub fn setup(report: &dyn Fn(Value)) -> Result<u16, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Lima archive whose program says `who`.
+    fn pack(archive: &Path, who: &str) -> Result<(), String> {
+        let content = archive.with_extension("content");
+        fs::create_dir_all(content.join("bin")).unwrap();
+        fs::write(content.join("bin/limactl"), who).unwrap();
+        let mut tar = Command::new("/usr/bin/tar");
+        output(
+            tar.arg("-czf")
+                .arg(archive)
+                .arg("-C")
+                .arg(&content)
+                .arg("bin"),
+        )
+        .unwrap();
+        fs::remove_dir_all(content).unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn two_apps_that_load_lima_at_once_do_not_disturb_each_other() {
+        let dir = std::env::temp_dir().join(format!("orbit-lima-two-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let first = runtime_from(&dir, &|archive| {
+            pack(archive, "first")?;
+            // The second one starts now and is done before the first goes on.
+            runtime_from(&dir, &|archive| pack(archive, "second"))
+        });
+        assert_eq!(first, Ok(()));
+        // It may run already: the first one must not put its own in place.
+        let program = dir.join(RUNTIME).join("bin/limactl");
+        assert_eq!(fs::read_to_string(program).unwrap(), "second");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "something is left");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_off_load_of_lima_is_removed_and_a_running_one_stays() {
+        let dir = std::env::temp_dir().join(format!("orbit-lima-tidy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut ended = Command::new("/usr/bin/true").spawn().unwrap();
+        ended.wait().unwrap();
+        let gone = [
+            "lima.tar.gz.part".to_string(),
+            format!("lima.tar.gz.{}.0", ended.id()),
+        ];
+        let stays = format!("lima.tar.gz.{}.x", std::process::id());
+        fs::create_dir_all(dir.join(format!("lima-install.{}.0", ended.id()))).unwrap();
+        fs::create_dir_all(dir.join("lima-install/bin")).unwrap();
+        fs::create_dir_all(dir.join("instance")).unwrap();
+        for name in gone.iter().chain([&stays]) {
+            fs::write(dir.join(name), "").unwrap();
+        }
+        let failed = runtime_from(&dir, &|archive| {
+            fs::write(archive, "half").unwrap();
+            Err("offline".into())
+        });
+        assert_eq!(failed, Err("offline".into()));
+        let mut left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["instance".to_string(), stays]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_broken_image_download_goes_on_and_says_what_failed() {
