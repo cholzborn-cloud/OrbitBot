@@ -202,3 +202,13 @@ test('an answer that arrives behind the pair page stays unread until the chat is
   await expect.poll(count).toBe(before);
   expect(reads).toHaveLength(1);
 });
+
+test('on a narrow window two short names stand in the head in full', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page);
+  await page.locator('.hl-line .hl-button').click();
+  const pill = page.locator('#pairView .pair-pill');
+  await expect(pill).toBeVisible();
+  await pill.evaluate(node => { const [a, b] = node.querySelectorAll('.pair-who > :last-child'); a.textContent = 'Romy'; b.textContent = 'Research'; });
+  expect(await pill.locator('.pair-who > :last-child').evaluateAll(all => all.map(node => node.scrollWidth <= node.clientWidth + 1))).toEqual([true, true]);
+});

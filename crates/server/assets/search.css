@@ -8,11 +8,15 @@
 .search-command .command__item { padding: 8px 12px; border-radius: var(--radius-karte); }
 .search-hit { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; color: var(--foreground); text-align: left; }
 .search-symbol { display: grid; place-items: center; flex: none; width: 48px; height: 48px; color: var(--muted); }
-.search-symbol.search-orbi { width: 56px; height: 56px; }
+.search-symbol.search-orbi { width: 56px; height: 56px; margin-inline: -4px; } /* larger, but every title starts at the same edge */
 .search-symbol.icon { border-radius: 50%; background: var(--default); }
 .search-hit-copy { display: flex; flex-direction: column; justify-content: center; min-width: 0; flex: 1; }
 .search-hit-copy b, .search-hit-copy small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-hit-copy b { font: var(--t-suche-treffer); letter-spacing: 0; }
+.search-area { display: flex; }
+.search-area > span { white-space: pre; }
+.search-area > :first-child { overflow: hidden; text-overflow: ellipsis; }
+.search-area > :last-child { flex: none; }
 .search-hit-copy small { color: var(--muted); font: var(--t-klein); letter-spacing: var(--ls); }
 .search-hit-copy mark { border-radius: 3px; background: var(--zustand-aktiv); color: inherit; font-weight: 600; }
 .command__item[data-focused="true"] .search-hit-copy mark { background: var(--zustand-gedrueckt); }
