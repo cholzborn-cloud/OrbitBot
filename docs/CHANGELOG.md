@@ -64,6 +64,10 @@
 - Settings in a second window follow changes to Proactive, exceptions, the vault, skills and own MCP servers
 - Editing an Orbi or a group no longer undoes what another window changed meanwhile, and an Orbi deleted there does not come
   back
+- A file let go beside the chat no longer opens in place of OrbitBot
+- A video, sound or picture the window cannot show is a file card with its name instead of *File not loaded*
+- Files with very long names can be attached. A waiting file that was deleted meanwhile says so
+- A file sent in one window leaves the message box of the other, where removing it deleted it from the sent message
 - Two quick choices in the settings: the last one counts. A choice that could not be saved says so, also on another page
 - **Working at once** and typed shared instructions survive a reload or a change of language right after
 - Escape asks before it throws away what you typed into a window

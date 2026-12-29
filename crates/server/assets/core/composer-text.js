@@ -23,6 +23,37 @@ export function pastedFiles(clipboard) {
   return lines.every(line => [line.normalize('NFC'), plain(line)].some(text => names.has(text) || names.has(text.split('/').at(-1)))) ? files : [];
 }
 
+/** The name a file is uploaded under: the server takes at most 200 characters, macOS allows more. The ending stays. */
+export function uploadName(name) {
+  const letters = [...String(name).replace(/[\\/\p{Cc}]/gu, '_').trim()];
+  if (letters.length <= 200) return letters.join('') || '_';
+  const ending = /\.[A-Za-z0-9]{1,10}$/.exec(letters.join(''))?.[0] || '';
+  return `${letters.slice(0, 199 - ending.length).join('')}…${ending}`;
+}
+
+/**
+ * Uploads one file. A cancel stops it while bytes are on their way. After that the server is about to store the file: the
+ * answer is awaited, and `onLate` gets the file nobody wants any more.
+ */
+export function uploadFile(url, file, type, { signal, onLate } = {}) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest(), cancelled = () => reject(new DOMException('Aborted', 'AbortError'));
+    let sent = false;
+    request.open('POST', url);
+    request.setRequestHeader('content-type', type);
+    request.upload.addEventListener('load', () => { sent = true; });
+    request.addEventListener('load', () => {
+      let result = {};
+      try { result = JSON.parse(request.responseText) || {}; } catch {}
+      const ok = request.status >= 200 && request.status < 300;
+      if (signal?.aborted) { if (ok && result.id) onLate?.(result); } else resolve({ response: { ok, status: request.status }, result });
+    });
+    request.addEventListener('error', () => reject(new TypeError('Failed to fetch')));
+    signal?.addEventListener('abort', () => { if (!sent) request.abort(); cancelled(); }, { once: true });
+    if (signal?.aborted) cancelled(); else request.send(file);
+  });
+}
+
 /**
  * The addresses typed in a field of a mail draft. `known` is the list the field was filled from: untouched, it goes back as it
  * is, and an address of it that is still there stays whole. A comma or semicolon inside "…" or <…> belongs to a name or an address.
@@ -65,7 +96,7 @@ export function saveDraft(key, text, storage = globalThis.localStorage) {
 }
 
 /** The uploaded files of messages that are not sent yet, per chat, beside their text. Only what the server has (an id). */
-const FILES_KEY = 'chat-anhaenge';
+export const FILES_KEY = 'chat-anhaenge';
 const uploaded = files => files.filter(file => file?.id && !file.error).map(({ id, name, size, mediaType, files }) => ({ id, name, size, mediaType, files }));
 export function loadFiles(storage = globalThis.localStorage) {
   try {
