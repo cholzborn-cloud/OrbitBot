@@ -40,6 +40,7 @@ export async function openSkillEditor(name = null) {
       $('#skillDescription').value = skill?.description || '';
       $('#skillBody').value = skill?.body || '';
       $('#skillDelete')?.addEventListener('click', () => deleteSkill(skill));
+      let stored = null; // the new short name that is on the server already
       layer.onsubmit = async event => {
         event.preventDefault();
         const title = $('#skillName').value.trim();
@@ -50,10 +51,11 @@ export async function openSkillEditor(name = null) {
         if (error) return;
         setBusy($('#skillSave'));
         try {
-          if (slugged !== editingSkill && (await api('skills', 'GET', undefined, true)).some(entry => entry.name === slugged)) { showFailure($('#skillError'), t('Einen Skill mit diesem Namen gibt es schon.', 'A skill with this name already exists.')); setBusy($('#skillSave'), false); return; }
+          if (slugged !== editingSkill && slugged !== stored && (await api('skills', 'GET', undefined, true)).some(entry => entry.name === slugged)) { showFailure($('#skillError'), t('Einen Skill mit diesem Namen gibt es schon.', 'A skill with this name already exists.')); setBusy($('#skillSave'), false); return; }
           await api('skills', 'POST', { name: slugged, title, description, body }, true);
-          // A new name is a new skill; the old one goes away.
-          if (editingSkill && editingSkill !== slugged) await api(`skills/${encodeURIComponent(editingSkill)}`, 'DELETE', undefined, true);
+          // A new name is a new skill; the old one goes away. When that fails, sending again finds its own new skill, not a foreign one.
+          stored = slugged;
+          if (editingSkill && editingSkill !== slugged) await api(`skills/${encodeURIComponent(editingSkill)}`, 'DELETE', undefined, true).catch(error => { if (error.status !== 404) throw error; });
           ctl.close(true);
           toast(editingSkill ? t('Skill gespeichert', 'Skill saved') : t('Skill für alle Orbis hinzugefügt', 'Skill added for all Orbis'));
           changed();

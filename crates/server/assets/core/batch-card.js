@@ -92,7 +92,8 @@ function cardResult(card) {
 
 /** What the line says: a deletion names its files; the checked text of the server for everything else. */
 const said = item => (item.sentence ? t(item.sentence.de, item.sentence.en) : deletionTitle(item.text, item.detail) || serverText(item.text));
-const code = item => `<pre class="batch-card__code" tabindex="0">${esc([item.sentence ? serverText(item.text) : '', readableDetail(item.detail)].filter(Boolean).join('\n') || serverText(item.text))}</pre>`;
+// The text and the detail of a plain request are the same words: they stand there once.
+const code = item => `<pre class="batch-card__code" tabindex="0">${esc([...new Set([item.sentence ? serverText(item.text) : '', readableDetail(item.detail)])].filter(Boolean).join('\n') || serverText(item.text))}</pre>`;
 const detailsAttrs = (state, item, loud = false) => ` data-bc="detail" data-n="${item.n}"${loud ? ' data-loud' : ''}${(loud ? !state.shut.has(item.n) : state.open.has(item.n)) ? ' open' : ''}`;
 
 /** An open action: what it does, where, why, the tick; the whole command below it. */

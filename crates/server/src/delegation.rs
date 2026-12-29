@@ -1234,17 +1234,24 @@ impl App {
     fn delivery_text(&self, d: &Delegation) -> Option<String> {
         let line = self.step_line_of_delegation(d.id);
         compose_delivery(d, &self.user().label(), line.as_deref()).or_else(|| {
-            // A silent answer wakes nobody, unless a job of the asker waits for it.
-            d.parent_id
+            // A silent answer wakes nobody, unless a job of the asker waits for it, or the user
+            // does: below the message there is only "Bea looks into it."
+            let job_waits = d
+                .parent_id
                 .and_then(|id| self.db.delegation(id))
-                .filter(|parent| parent.is_open() && parent.to_bot == d.from_bot)
-                .map(|_| {
-                    format!(
-                        "Übergabe #{} („{}“) ist still beendet, ohne Ergebnis.",
-                        d.id,
-                        adapters::short(crate::mission::text::without_frame(&d.brief))
-                    )
-                })
+                .is_some_and(|parent| parent.is_open() && parent.to_bot == d.from_bot);
+            let more = if job_waits {
+                String::new()
+            } else {
+                let turn = self.db.message(d.turn_id)?;
+                let owed = self.owed_answer(&turn, None, Some(d.turn_id))?;
+                self.after_a_quiet_handoff(&owed)
+            };
+            Some(format!(
+                "Übergabe #{} („{}“) ist still beendet, ohne Ergebnis.{more}",
+                d.id,
+                adapters::short(crate::mission::text::without_frame(&d.brief))
+            ))
         })
     }
 

@@ -98,7 +98,7 @@ impl Adapter for Antigravity {
         SESSIONS
     }
 
-    fn prepare(&self, input: &RunInput, pc: &Computer, bot_id: &str) -> Result<(), String> {
+    fn prepare(&mut self, input: &RunInput, pc: &Computer, bot_id: &str) -> Result<(), String> {
         let script = Self::script_path(input);
         write_computer_files(pc, bot_id, &[(script.clone(), HOOK_SCRIPT.into())])?;
         let path = format!(

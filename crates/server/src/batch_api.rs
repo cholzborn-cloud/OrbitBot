@@ -514,7 +514,7 @@ pub(crate) async fn create(
         return Ok(reply("none", lines));
     };
     let id = created.approval_id;
-    app.mark_card(&me);
+    let before = app.mark_card(&me);
     let wait = app
         .cfg
         .approval_timeout
@@ -528,6 +528,7 @@ pub(crate) async fn create(
     {
         return Ok(reply("pending", vec![PENDING.into()]));
     }
+    app.card_decided(&me, before);
     let closed = app
         .db
         .approval(id)

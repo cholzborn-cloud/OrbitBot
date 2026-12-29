@@ -18,7 +18,9 @@
 //! | `POST /mac/ui` | passes a GUI tool call to the bundled Cua Driver |
 //! | `POST /screen` | pixel fallbacks: `shot` (optional `display`), `displays`, `click`, `type`, `key` |
 
+use crate::folder::Folder;
 use serde_json::{Value, json};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
@@ -638,7 +640,7 @@ pub fn save_paused(paused: bool) -> Result<(), String> {
 
 fn write_pause(file: &Path, paused: bool) -> Result<(), String> {
     let done = if paused {
-        fs::write(file, b"")
+        crate::folder::fresh(file).map(drop)
     } else {
         match fs::remove_file(file) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -679,11 +681,9 @@ fn record(dir: &Path, path: &str, paused: bool) -> Result<(), Failure> {
     };
     let time = local_time(i64::try_from(time).unwrap_or_default());
     let line = format!("{time}\t{action}\t{status}\n");
-    fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(dir.join(LOG_NAME))
+    let mut log = fs::OpenOptions::new();
+    log.create(true).append(true).mode(0o600);
+    crate::folder::keep(&mut log, &dir.join(LOG_NAME))
         .and_then(|mut file| file.write_all(line.as_bytes()))
         .map_err(|e| Failure(500, format!("Mac-Protokoll: {e}")))?;
     if paused {
@@ -1361,29 +1361,26 @@ fn store(
         .file_name()
         .ok_or_else(|| format!("Not a file path: {}", path.display()))?;
     let parent = path.parent().ok_or("The path has no folder")?;
-    if !parent.is_dir() {
-        return Err(Failure(
-            404,
-            format!("Folder not found: {}", parent.display()),
-        ));
+    let folder = open_folder(parent)?;
+    // From here on only this folder, so one swapped for a link while the body arrives leads nowhere else.
+    let real = folder
+        .true_path()
+        .map_err(|error| error.to_string())?
+        .join(name);
+    if own.is_some_and(|own| inside(&real, own))
+        || inside(&real, &backups_folder(&home()?))
+        || holds_keys(&real)
+    {
+        return Err(closed());
     }
-    // From here on the true folder, so a link swapped while the body arrives leads nowhere else.
-    let real = match own {
-        Some(own) => {
-            let folder = File::open(parent).map_err(|error| error.to_string())?;
-            Some(checked(&folder, own)?.join(name))
-        }
-        None => None,
-    };
-    let path = real.as_deref().unwrap_or(path);
-    if starts.is_some_and(|starts| starts.holds(path)) {
+    let path = if own.is_some() { &real } else { path };
+    if starts.is_some_and(|starts| starts.holds(&real)) {
         return Err(needs_permission());
     }
-    let parent = path.parent().ok_or("The path has no folder")?;
-    if path.is_dir() {
+    if folder.leads_to_folder(name) {
         return Err(format!("A folder already has this name: {}", path.display()).into());
     }
-    if !overwrite && fs::symlink_metadata(path).is_ok() {
+    if !overwrite && folder.has(name) {
         return Err(Failure(
             409,
             format!(
@@ -1394,16 +1391,16 @@ fn store(
     }
     // Not the whole name: a valid name near the 255-byte limit would make the part's name too long.
     let short: String = name.to_string_lossy().chars().take(40).collect();
-    let part = parent.join(format!(
+    let part = std::ffi::OsString::from(format!(
         ".{short}.orbitbot-{}-{}.part",
         std::process::id(),
         PARTS.fetch_add(1, Ordering::Relaxed)
     ));
     let result = (|| -> Result<(), Failure> {
-        let mut file = File::create_new(&part).map_err(|error| error.to_string())?;
-        if let Some(own) = own {
-            checked(&file, own)?;
-        }
+        // The usual rights of a new file, like a program the user starts.
+        let mut file = folder
+            .create_new(&part, 0o666)
+            .map_err(|error| error.to_string())?;
         let first = head.rest.len().min(head.content_length);
         file.write_all(&head.rest[..first])
             .map_err(|error| error.to_string())?;
@@ -1420,10 +1417,12 @@ fn store(
             return Err(Failure(403, PAUSED_TEXT.into()));
         }
         if overwrite {
-            fs::rename(&part, path).map_err(|error| error.to_string())?;
+            folder
+                .rename(&part, name)
+                .map_err(|error| error.to_string())?;
         } else {
             // A hard link fails if the name appeared meanwhile, so nothing is replaced.
-            link_new(&part, path, |from, to| fs::hard_link(from, to)).map_err(|error| {
+            link_new(&folder, &part, name, Folder::link).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::AlreadyExists {
                     Failure(409, format!("{} already exists", path.display()))
                 } else {
@@ -1433,18 +1432,29 @@ fn store(
         }
         Ok(())
     })();
-    let _ = fs::remove_file(&part);
+    let _ = folder.remove(&part);
     result?;
     Ok(json!({ "path": path.display().to_string(), "bytes": head.content_length }))
+}
+
+/// The folder of a file to write; what comes after works from it (`folder.rs`).
+fn open_folder(folder: &Path) -> Result<Folder, Failure> {
+    Folder::open(folder).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+            Failure(404, format!("Folder not found: {}", folder.display()))
+        }
+        _ => error.to_string().into(),
+    })
 }
 
 /// Gives `part` its final name without ever replacing a file. A hard link does that in one
 /// step; exFAT, FAT and many SMB shares can't link, so there the file is created
 /// exclusively and copied instead.
 fn link_new(
-    part: &Path,
-    path: &Path,
-    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    folder: &Folder,
+    part: &OsStr,
+    name: &OsStr,
+    link: impl Fn(&Folder, &OsStr, &OsStr) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     // macOS answers `link(2)` on SMB and msdos/exFAT volumes with ENOTSUP or EOPNOTSUPP, which
     // std does not map to `ErrorKind::Unsupported`.
@@ -1452,7 +1462,7 @@ fn link_new(
     const NO_LINKS: [i32; 2] = [45, 102];
     #[cfg(not(target_os = "macos"))]
     const NO_LINKS: [i32; 1] = [95];
-    match link(part, path) {
+    match link(folder, part, name) {
         Err(error)
             if matches!(
                 error.kind(),
@@ -1461,14 +1471,13 @@ fn link_new(
                 .raw_os_error()
                 .is_some_and(|code| NO_LINKS.contains(&code)) =>
         {
-            let mut target = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)?;
-            let result =
-                std::io::copy(&mut File::open(part)?, &mut target).and_then(|_| target.sync_all());
+            let mut target = folder.create_new(name, 0o666)?;
+            let result = folder
+                .read(part)
+                .and_then(|mut part| std::io::copy(&mut part, &mut target))
+                .and_then(|_| target.sync_all());
             if result.is_err() {
-                let _ = fs::remove_file(path);
+                let _ = folder.remove(name);
             }
             result
         }
@@ -1668,15 +1677,17 @@ mod tests {
     #[test]
     fn a_volume_without_hard_links_gets_a_copy_but_never_replaces_a_file() {
         let dir = temp_dir("link");
-        let part = dir.join("a.part");
-        let target = dir.join("a.txt");
-        fs::write(&part, "hello").unwrap();
-        let no_links =
-            |_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
-        link_new(&part, &target, no_links).unwrap();
+        let folder = Folder::open(&dir).unwrap();
+        let (part, name) = (OsStr::new("a.part"), OsStr::new("a.txt"));
+        let target = dir.join(name);
+        fs::write(dir.join(part), "hello").unwrap();
+        let no_links = |_: &Folder, _: &OsStr, _: &OsStr| {
+            Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+        };
+        link_new(&folder, part, name, no_links).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "hello");
-        fs::write(&part, "other").unwrap();
-        let error = link_new(&part, &target, no_links).unwrap_err();
+        fs::write(dir.join(part), "other").unwrap();
+        let error = link_new(&folder, part, name, no_links).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_to_string(&target).unwrap(), "hello");
         let _ = fs::remove_dir_all(dir);
@@ -1686,15 +1697,17 @@ mod tests {
     fn enotsup_from_link_also_gets_the_copy() {
         // Review rust F7: macOS reports ENOTSUP (45) / EOPNOTSUPP (102), Linux 95.
         let dir = temp_dir("enotsup");
-        let part = dir.join("a.part");
-        let target = dir.join("a.txt");
-        fs::write(&part, "hello").unwrap();
+        let folder = Folder::open(&dir).unwrap();
+        let (part, name) = (OsStr::new("a.part"), OsStr::new("a.txt"));
+        let target = dir.join(name);
+        fs::write(dir.join(part), "hello").unwrap();
         #[cfg(target_os = "macos")]
         let code = 45;
         #[cfg(not(target_os = "macos"))]
         let code = 95;
-        let no_links = move |_: &Path, _: &Path| Err(std::io::Error::from_raw_os_error(code));
-        link_new(&part, &target, no_links).unwrap();
+        let no_links =
+            move |_: &Folder, _: &OsStr, _: &OsStr| Err(std::io::Error::from_raw_os_error(code));
+        link_new(&folder, part, name, no_links).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "hello");
         let _ = fs::remove_dir_all(dir);
     }
@@ -2155,6 +2168,86 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(names.len(), 2, "{names:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Swaps `d` for a link to `outside`, once, when the first byte of the body is read. What `d` holds
+    /// is copied there first: the case that the swap was already in place when the part was made.
+    struct Swap<'a>(&'a Path, bool);
+
+    impl Read for Swap<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.1 {
+                return Ok(0);
+            }
+            self.1 = true;
+            let (d, outside) = (self.0.join("d"), self.0.join("outside"));
+            for entry in fs::read_dir(&d)? {
+                let entry = entry?;
+                if entry.file_name() != "a.plist" {
+                    fs::copy(entry.path(), outside.join(entry.file_name()))?;
+                }
+            }
+            fs::rename(&d, self.0.join("old"))?;
+            std::os::unix::fs::symlink(&outside, &d)?;
+            out[0] = b'x';
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn a_folder_swapped_for_a_link_during_a_write_leads_nowhere() {
+        for overwrite in [false, true] {
+            let dir = temp_dir("swap");
+            let (d, outside) = (dir.join("d"), dir.join("outside"));
+            fs::create_dir_all(&d).unwrap();
+            fs::create_dir_all(&outside).unwrap();
+            if overwrite {
+                fs::write(d.join("a.plist"), "old").unwrap();
+                fs::write(outside.join("a.plist"), "the user's").unwrap();
+            }
+            let mut request = head(b"");
+            request.content_length = 1;
+            let own = dir.join("own");
+            let keep = Keep {
+                own: Some(&own),
+                starts: None,
+            };
+            let path = d.join("a.plist");
+            let _ = store(
+                &mut Swap(&dir, false),
+                &request,
+                &path,
+                overwrite,
+                keep,
+                &|| false,
+            );
+            let there = fs::read_to_string(outside.join("a.plist")).ok();
+            assert_eq!(there.as_deref(), overwrite.then_some("the user's"));
+            // The folder that was checked got it, and no part stays there.
+            assert_eq!(fs::read_to_string(dir.join("old/a.plist")).unwrap(), "x");
+            assert_eq!(fs::read_dir(dir.join("old")).unwrap().count(), 1);
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_link_to_the_folder_of_the_keys_takes_no_file() {
+        let keys = keys_folder().unwrap();
+        fs::create_dir_all(&keys).unwrap();
+        let dir = temp_dir("keys-link");
+        std::os::unix::fs::symlink(&keys, dir.join("d")).unwrap();
+        let path = dir.join("d/write-test");
+        let refused = store(
+            &mut &b""[..],
+            &head(b"x"),
+            &path,
+            false,
+            Keep::default(),
+            &|| false,
+        );
+        assert!(!keys.join("write-test").exists());
+        assert_eq!(refused.unwrap_err(), closed());
         fs::remove_dir_all(dir).unwrap();
     }
 

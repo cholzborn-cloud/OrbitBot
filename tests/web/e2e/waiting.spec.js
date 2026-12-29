@@ -65,8 +65,7 @@ test('the shared instructions say that they load, and saving them turns in the b
 
 for (const [name, mime, tag] of [['bild.svg', 'image/svg+xml', 'img'], ['brief.pdf', 'application/pdf', 'iframe']])
   test(`a slow ${name} says that it loads, until it is there`, async ({ page }) => {
-    // The stand-in for the PDF is a plain page: a browser without a PDF viewer would download it.
-    const release = await hold(page, 'GET', '**/api/attachments/slow', () => ({ contentType: tag === 'img' ? mime : 'text/html', body: '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"/>' }));
+    const release = await hold(page, 'GET', '**/api/attachments/slow', () => ({ contentType: mime, body: tag === 'iframe' ? '%PDF-1.4\n%%EOF' : '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"/>' }));
     await page.goto('/');
     await page.waitForFunction(() => document.documentElement.classList.contains('ob-clear'));
     await page.evaluate(async file => {
@@ -79,7 +78,7 @@ for (const [name, mime, tag] of [['bild.svg', 'image/svg+xml', 'img'], ['brief.p
     expect(await turning(page, '#slowPreview')).toBe(1);
     release();
     await expect(page.locator('#slowPreview .loading-ring')).toHaveCount(0);
-    await expect(page.locator(`#slowPreview ${tag}`)).toHaveCount(1);
+    await expect(page.locator(`#slowPreview ${tag}`)).toHaveCSS('visibility', 'visible'); // no browser says "load" for a PDF: it must not stay hidden
   });
 
 test('an Orbi added to a group from its menu stands there at once, and goes again when the server refuses', async ({ page }) => {

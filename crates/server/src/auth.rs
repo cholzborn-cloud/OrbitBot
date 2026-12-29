@@ -203,12 +203,24 @@ struct Session {
     screen: Option<Screen>,
 }
 
+/// Between a typed code and its Enter, at least; and how long to wait until the program has drawn the code.
+const ENTER_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
+const ECHO_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 const NO_CREDENTIALS: &str = "Die Anmeldung hat keine Zugangsdaten hinterlassen.";
 const NOT_FINISHED: &str = "Die Anmeldung wurde nicht abgeschlossen.";
 const EXPIRED: &str = "Die Anmeldung ist abgelaufen. Starte sie noch einmal.";
 const REPLACED: &str = "Die Anmeldung wurde an anderer Stelle neu gestartet.";
 const CODE_REFUSED: &str =
     "Der Code wurde nicht angenommen. Starte die Anmeldung noch einmal und nimm den neuen Code.";
+
+/// Why Claude Code ended without a login, from its own words. The other programs never say this.
+fn why_not_finished(output: &str) -> &'static str {
+    match output.contains("code wasn't accepted") {
+        true => CODE_REFUSED,
+        false => NOT_FINISHED,
+    }
+}
 
 impl Session {
     /// Draws the output of `claude setup-token`. It asks again after a refused code, but with a sign-in
@@ -223,10 +235,7 @@ impl Session {
         }
         let error = settled.find("OAuth error:").map(|at| &settled[at..]);
         let error = error.filter(|_| self.status == "running")?;
-        self.error = Some(match error.contains("code wasn't accepted") {
-            true => CODE_REFUSED.into(),
-            false => NOT_FINISHED.into(),
-        });
+        self.error = Some(why_not_finished(error).into());
         self.status = "failed";
         self.stdin = None;
         self.screen = None;
@@ -1284,7 +1293,10 @@ impl App {
                 }
                 error
             } else {
-                Some(NOT_FINISHED.into())
+                // `claude auth login` ends with a refused code instead of asking again.
+                let sessions = app.logins.lock();
+                let said = sessions.get(&session_id).map_or("", |s| &s.output);
+                Some(why_not_finished(said).into())
             };
             if let Some(session) = app.logins.lock().get_mut(&session_id) {
                 if session.status == "running" {
@@ -1722,7 +1734,33 @@ impl App {
         }))
     }
 
+    /// Types the code and presses Enter. As two steps: Claude Code takes a longer text that arrives together
+    /// with its Enter as one paste and then waits for ever (measured with 2.1.352). So Enter only follows
+    /// once the program has drawn the code. Blocking.
     pub fn login_input(&self, id: &str, text: &str) -> Result<Value, String> {
+        let line = text.trim();
+        if line.is_empty() || line.len() > 4096 || line.contains(char::is_control) {
+            return Err("Der Code ist ungültig.".into());
+        }
+        let before = self.type_into_login(id, line)?;
+        let start = std::time::Instant::now();
+        loop {
+            std::thread::sleep(ENTER_PAUSE);
+            let drawn = self
+                .logins
+                .lock()
+                .get(id)
+                .is_none_or(|session| session.output != before);
+            if drawn || start.elapsed() >= ECHO_LIMIT {
+                break;
+            }
+        }
+        self.type_into_login(id, "\r")?;
+        Ok(json!({"ok":true}))
+    }
+
+    /// Sends `text` to a running sign-in and returns what it had drawn until then.
+    fn type_into_login(&self, id: &str, text: &str) -> Result<String, String> {
         let mut sessions = self.logins.lock();
         let session = sessions
             .get_mut(id)
@@ -1732,15 +1770,11 @@ impl App {
             .stdin
             .as_mut()
             .ok_or_else(|| "Diese Anmeldung nimmt keine Eingabe an.".to_string())?;
-        let line = text.trim();
-        if line.is_empty() || line.len() > 4096 || line.contains('\n') {
-            return Err("Der Code ist ungültig.".into());
-        }
         stdin
-            .write_all(format!("{line}\r").as_bytes())
+            .write_all(text.as_bytes())
             .and_then(|()| stdin.flush())
             .map_err(|e| e.to_string())?;
-        Ok(json!({"ok":true}))
+        Ok(session.output.clone())
     }
 
     pub fn cancel_login(&self, id: &str) {
@@ -2384,13 +2418,23 @@ mod tests {
         crate::runner::test_app_on(data, pc.unwrap().with_mac(roots))
     }
 
+    /// The words of `claude auth login` (2.1.352) after an invented code; it ends with status 1.
+    #[test]
+    fn a_refused_code_is_named_also_when_the_program_ends() {
+        let said = "Finishing sign-in…\nCouldn't log in: That code wasn't accepted. It may be incomplete, \
+                    expired, already used, or from an earlier sign-in attempt.";
+        assert_eq!(why_not_finished(said), CODE_REFUSED);
+        assert_eq!(why_not_finished("Couldn't log in: timed out"), NOT_FINISHED);
+    }
+
     /// An invented token in the form of `claude setup-token`.
     fn token(mark: &str) -> String {
         format!("sk-ant-oat01-{}{mark}", "Ab3_-xYz9".repeat(10))
     }
 
     /// Claude Code's `setup-token` as 2.1.352 draws it: jumps for spaces, a link in two pieces, and a token
-    /// without the characters that already stand there. `right-code` is the code it takes.
+    /// without the characters that already stand there. `right-code` is the code it takes. As in the real one,
+    /// an Enter that arrives together with the code does not count.
     #[cfg(target_os = "macos")]
     fn fake_claude(app: &App, token: &str) {
         use std::os::unix::fs::PermissionsExt;
@@ -2407,7 +2451,12 @@ printf '\033[2G\033[1mOpening\033[10Gbrowser\r\n'
 printf '\033]8;id=1;https://claude.ai/oauth/x\007https://claude.ai/oauth/auth'
 sleep 0.3
 printf 'orize?FIRST_LINK\033]8;;\007\r\n\r\n\033[2GPaste\033[8Gcode\033[13Ghere\033[18Gif\033[21Gprompted\r\n > '
-read -r code
+stty raw -echo
+code=$(dd bs=4096 count=1 2>/dev/null)
+printf '****'
+enter=$(dd bs=4096 count=1 2>/dev/null | od -An -tx1 | tr -d ' ')
+stty -raw
+[ "$enter" = 0d ] || sleep 60
 if [ "$code" != right-code ]; then
   printf "\r\nOAuth error: That code wasn't accepted.\r\n Press Enter to retry\r\n"
   sleep 60

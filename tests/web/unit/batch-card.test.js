@@ -126,6 +126,12 @@ describe('the batch approval card', () => {
     expect(show(card({ status: 'closed' }))).not.toContain('Erlaubt');
   });
 
+  it('says a detail that repeats the text once', () => {
+    const said = { de: 'Toni bittet um Erlaubnis: „Beitrag veröffentlichen“', en: 'x' };
+    document.body.innerHTML = batchCardHtml(card({ items: [item(1, 'veroeffentlichen', { sentence: said, text: 'Beitrag veröffentlichen', detail: 'Beitrag veröffentlichen' })] }), createBatchState(), { name: 'Toni' });
+    expect(document.querySelector('.batch-card__code').textContent).toBe('Beitrag veröffentlichen');
+  });
+
   it('escapes what the Orbi and the server wrote, and keeps opened details across a re-render', async () => {
     const data = card({ items: [item(1, 'system', { text: 'Löscht ~/a/<img src=x>', detail: '</pre><script>x()</script>', why: '"<b>' })] });
     const { mounted } = mount(data);

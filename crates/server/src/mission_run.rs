@@ -939,11 +939,21 @@ impl App {
 
     /// An approval of this Orbi is pending or a handoff card waits for the user.
     pub(crate) fn waits_for_user(&self, bot_id: &str) -> bool {
-        !self.db.pending_approvals(Some(bot_id)).is_empty()
+        self.waits_for_user_since(bot_id, 0)
+    }
+
+    /// The same, only for cards below message `after`: an older one has nothing to do with it.
+    pub(crate) fn waits_for_user_since(&self, bot_id: &str, after: i64) -> bool {
+        let newer = |id: Option<i64>| id.is_none_or(|id| id > after);
+        self.db
+            .pending_approvals(Some(bot_id))
+            .iter()
+            .any(|a| newer(a.message_id))
             || lock(&self.waiters).keys().any(|id| {
-                self.db.message(*id).is_some_and(|m| {
-                    m.bot_id == bot_id && m.card.is_some_and(|card| card["kind"] == "handoff")
-                })
+                newer(Some(*id))
+                    && self.db.message(*id).is_some_and(|m| {
+                        m.bot_id == bot_id && m.card.is_some_and(|card| card["kind"] == "handoff")
+                    })
             })
     }
 

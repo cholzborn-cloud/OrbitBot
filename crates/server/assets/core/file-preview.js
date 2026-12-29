@@ -316,15 +316,14 @@ export function observeFileThumbnails(root, files, { native = null } = {}) {
   return () => { live = false; observer.disconnect(); };
 }
 
-/** A picture or a PDF fetches its bytes by itself: until they are here the box says that it loads (after a moment, so a quick one does not flicker). */
-function loadsIn(box, node) {
+/** A picture or a PDF fetches its bytes by itself: until `here` settles the box says that it loads (after a moment, so a quick one does not flicker). */
+function loadsIn(box, node, here) {
   const line = document.createElement('div');
   line.className = 'fp-wait';
   line.innerHTML = loadingLine();
   const show = setTimeout(() => { if (node.isConnected) box.prepend(line); }, 150);
-  const done = () => { clearTimeout(show); clearTimeout(end); line.remove(); };
-  const end = node.tagName === 'IFRAME' ? setTimeout(done, 60_000) : 0; // a browser that hands a PDF to its downloads never says "load"
-  for (const type of ['load', 'error']) node.addEventListener(type, done, { once: true });
+  const done = () => { clearTimeout(show); line.remove(); };
+  here.then(done, done);
 }
 
 /**
@@ -338,7 +337,8 @@ export async function fillPreview(box, file, { thumbnail } = {}) {
   const name = esc(file.name);
   if (kind === 'image') {
     box.innerHTML = `<img src="${url}" alt="${name}">`;
-    loadsIn(box, box.querySelector('img'));
+    const picture = box.querySelector('img');
+    loadsIn(box, picture, new Promise(done => { picture.addEventListener('load', done, { once: true }); picture.addEventListener('error', done, { once: true }); }));
     box.querySelector('img').addEventListener('error', () => { box.innerHTML = cardHtml(file, t('Dieses Bild kann hier nicht angezeigt werden. Lade es herunter.', 'This picture cannot be shown here. Download it.')); box.className = 'chat-preview fp-none'; });
     return;
   }
@@ -350,7 +350,7 @@ export async function fillPreview(box, file, { thumbnail } = {}) {
   if (kind === 'pdf') {
     // Not in the Mac app: a new tab there is the browser, which is not signed in; "Öffnen mit" stands above.
     box.innerHTML = `<iframe class="fp-frame" src="${url}" title="${name}"></iframe>${thumbnail ? '' : `<p class="chat-link fp-note">${t('Siehst du das PDF nicht?', 'Do you not see the PDF?')} <a href="${url}" target="_blank" rel="noopener">${t('In neuem Tab öffnen', 'Open in a new tab')}</a></p>`}`;
-    loadsIn(box, box.querySelector('iframe'));
+    loadsIn(box, box.querySelector('iframe'), prefix(url, 1)); // no browser says "load" for a PDF in a frame: the first byte from the server ends the wait
     return;
   }
   if (kind === 'office') {

@@ -198,11 +198,16 @@ fn verdict_of_reasons(risk: &Risk) -> Auto {
 static PRIVATE_READ: LazyLock<Mutex<HashMap<String, [Option<i64>; 2]>>> =
     LazyLock::new(Default::default);
 
-/// Files by name, with their text.
-type Files = Vec<(String, String)>;
+/// A file an Orbi wrote.
+struct Written {
+    path: String,
+    text: String,
+    /// Whether anything written into it goes online, also behind what `text` keeps.
+    online: bool,
+}
 
 /// The files each Orbi wrote: what a later start of one runs.
-static WRITTEN: LazyLock<Mutex<HashMap<String, Files>>> = LazyLock::new(Default::default);
+static WRITTEN: LazyLock<Mutex<HashMap<String, Vec<Written>>>> = LazyLock::new(Default::default);
 
 /// Written files kept per Orbi, and the most text of one.
 const MOST_WRITTEN: usize = 32;
@@ -247,8 +252,9 @@ impl App {
     /// last message, a computer or person the user did not name is one to look at. What goes
     /// along in plain words (`curl -d …`) would else ask nobody.
     pub(crate) fn after_private(&self, bot_id: &str, command: &str, risk: Risk) -> Risk {
+        let adds = command.contains(">>") || command.contains("tee -a");
         for (path, text) in crate::approvals::written_scripts(command) {
-            self.note_written(bot_id, &path, &text);
+            self.note_written(bot_id, &path, &text, adds);
         }
         let read = crate::runner::lock(&PRIVATE_READ).get(bot_id).copied();
         let Some(read) = read.and_then(|read| read.into_iter().flatten().max()) else {
@@ -291,16 +297,30 @@ impl App {
 }
 
 impl App {
-    /// Remembers a file an Orbi writes: a script may be started by a later command.
-    pub(crate) fn note_written(&self, bot_id: &str, path: &str, text: &str) {
-        let name = file_name(path);
-        let text: String = text.chars().take(MOST_WRITTEN_TEXT).collect();
+    /// Remembers a file an Orbi writes: a script may be started by a later command. With `adds`
+    /// (an edit, `>>`) the text comes to what the file is known to hold: a harmless edit does not
+    /// make the rest of a script forgotten.
+    pub(crate) fn note_written(&self, bot_id: &str, path: &str, text: &str, adds: bool) {
+        let mut online = crate::approvals::goes_online(text);
         let mut written = crate::runner::lock(&WRITTEN);
         let files = written.entry(bot_id.to_string()).or_default();
-        files.retain(|(known, _)| known != name);
-        files.push((name.to_string(), text));
+        let known = files.iter().position(|file| file.path == path);
+        let before = known.map(|at| files.remove(at)).filter(|_| adds);
+        let mut whole = String::new();
+        if let Some(before) = before {
+            online |= before.online;
+            whole = before.text + "\n";
+        }
+        whole.push_str(text);
+        files.push(Written {
+            path: path.to_string(),
+            text: clip_middle(&whole, MOST_WRITTEN_TEXT),
+            online,
+        });
         if files.len() > MOST_WRITTEN {
-            files.remove(0);
+            // Many harmless files do not push out a script that goes online.
+            let at = files.iter().position(|file| !file.online).unwrap_or(0);
+            files.remove(at);
         }
     }
 
@@ -311,12 +331,12 @@ impl App {
         crate::approvals::script_starts_of(command)
             .iter()
             .find_map(|start| {
+                // The folder a command runs in is not known here: every file of that name counts.
                 files
                     .iter()
-                    .find(|(name, text)| {
-                        name == file_name(&start.path) && crate::approvals::goes_online(text)
-                    })
-                    .cloned()
+                    .rev()
+                    .find(|file| file.online && file_name(&file.path) == file_name(&start.path))
+                    .map(|file| (file_name(&file.path).to_string(), file.text.clone()))
             })
     }
 

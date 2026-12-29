@@ -180,6 +180,8 @@ struct RunEnd {
     unbegun: bool,
     /// The same, also for a turn that had run before: this time it only gave way.
     gave_way: bool,
+    /// Asked for its result, the Orbi said that what stands in the chat was its answer (`owed.rs`).
+    settled: bool,
 }
 
 /// So many turns of an Orbi may give way to a newer message one after the other before one of them
@@ -1198,6 +1200,12 @@ impl App {
         Ok(app)
     }
 
+    /// Tells every open window that a list of the settings changed, so the page showing it reads it
+    /// again. Only the area: vault names and values never travel in an event.
+    pub fn changed(&self, area: &str) {
+        self.send(json!({ "type": "changed", "area": area }));
+    }
+
     pub fn send(&self, v: Value) {
         let text = v.to_string();
         // Numbering, remembering and sending happen under one lock, so the ids a client sees
@@ -2044,9 +2052,11 @@ impl App {
             return;
         }
         if s.deleting {
+            // Its routine run ends with it: when the deletion fails, an open run would keep every
+            // later one "busy".
             self.db
-                .set_status(msg.id, "done")
-                .report("mark a message done");
+                .finish_routine_turn(msg.id, "stopped")
+                .report("end a turn of an Orbi being deleted");
             return;
         }
         let was_quiet = s.quiet();
@@ -2173,13 +2183,22 @@ impl App {
             unbegun: fresh,
             ..
         } = s;
+        let card = |key: &str| msg.card.as_ref().map_or(&Value::Null, |c| &c[key]);
+        // The continuation of a routine carries its run (`move_routine_run`): it is the
+        // routine's work, not an order of this chat.
+        let of_chat = matches!(msg.role.as_str(), "user" | "wake")
+            || card("continues").is_i64() && self.db.routine_of_message(msg.id).is_none();
+        // Saved before this turn but queued after it, the message that cut it off has the smaller
+        // id. Other work goes on after that one too, or it would be lost.
+        let any_age = !of_chat && msg.role != "group";
+        // Words written before a continuation was queued are newer than the order it goes on with.
+        let since = card("continues").as_i64().unwrap_or(msg.id);
         let Some(by) = queue
             .iter_mut()
-            .find(|m| steers.contains(&m.id) && m.id > msg.id)
+            .find(|m| steers.contains(&m.id) && (any_age || m.id > since))
         else {
             return false;
         };
-        let card = |key: &str| msg.card.as_ref().map_or(&Value::Null, |c| &c[key]);
         if server_reminder(msg) {
             return false;
         }
@@ -2190,10 +2209,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|c| &c["groupId"] == card("groupId"))
         } else {
-            // The continuation of a routine carries its run (`move_routine_run`): it is the
-            // routine's work, not an order of this chat.
-            matches!(msg.role.as_str(), "user" | "wake")
-                || card("continues").is_i64() && self.db.routine_of_message(msg.id).is_none()
+            of_chat
         };
         if same_chat {
             let order = card("continues").as_i64().unwrap_or(msg.id);
@@ -2219,6 +2235,18 @@ impl App {
         s.queue = words.into_iter().chain(old).collect();
         s.queue.insert(first, again);
         true
+    }
+
+    /// Lets the first message of the user that waits and came after `owed` take over `order`, whose
+    /// turn has ended without an answer. Its id; `None` when none waits or it has an order already.
+    pub(crate) fn link_waiting_words(&self, bot_id: &str, owed: i64, order: i64) -> Option<i64> {
+        let mut state = self.state();
+        let next = state.get_mut(bot_id)?.queue.iter_mut().find(|m| {
+            m.role == "user" && m.id > owed && m.request_id.is_none() && m.heard_at.is_none()
+        })?;
+        next.request_id = Some(order);
+        self.db.link_cut_order(next.id, order);
+        Some(next.id)
     }
 
     /// The orders a message of the user cut off, the newest first. The oldest is mostly the job itself and
@@ -2824,10 +2852,11 @@ impl App {
                     self.settle_heard_words(&bot_id, request);
                 }
             }
-            // Last, after held texts and heard words: still nothing below the user's message.
-            if end.abort.is_none() && end.errors.is_empty() && msg.role != "group" {
+            // Last, after held texts and heard words: still no answer below the user's message.
+            if end.abort.is_none() && end.errors.is_empty() && msg.role != "group" && !end.settled {
                 let harness = self.db.bot(&bot_id).map(|b| b.harness).unwrap_or_default();
                 self.say_unanswered(&msg, serving, end.request, &harness);
+                self.hand_open_order_on(&msg, serving, end.request);
             }
             if msg.role == "group" {
                 self.release_group_held(
@@ -3650,6 +3679,7 @@ impl App {
         let mut fell_back = 0;
         // The second try for an answer (`owed.rs`): asked at most once a turn.
         let mut asked = false;
+        let mut announced = self.may_leave_it_at_that(msg);
         let mut worked = false;
         let mut only_answer = false;
         let mut said_all: Vec<String> = Vec::new();
@@ -4499,6 +4529,7 @@ impl App {
             let mute = msg.role == "user"
                 && !shown
                 && !job_checked
+                && !asked
                 && errors.is_empty()
                 && abort_rx.borrow().is_none()
                 && last_text
@@ -4754,7 +4785,7 @@ impl App {
                 }
                 _ => {}
             }
-            // The user wrote and nothing stands below it: the Orbi is asked for its answer, once.
+            // The user wrote and no answer stands below it: the Orbi is asked for it, once.
             // Not after the word for silence (asked already) or in the check for heard words.
             worked |= !tools.is_empty() || !acts_all.is_empty();
             let checked = msg.card.as_ref().is_some_and(|c| c["answersUser"] == true);
@@ -4764,6 +4795,7 @@ impl App {
                 && !group_turn
                 && errors.is_empty()
                 && abort_rx.borrow().is_none()
+                && !(announced && last_text.as_deref().is_some_and(crate::group::silent))
                 && let Some(owed) = self.owed_answer(msg, serving, request_id)
             {
                 only_answer = worked
@@ -4783,11 +4815,14 @@ impl App {
                     .mark_cut(owed.id)
                     .report("note an unanswered message");
                 bot.session_id = self.db.bot(&id).and_then(|b| b.session_id);
-                prompt = self.ask_for_answer(&owed, only_answer);
+                let said = self.only_announced(&owed);
+                announced = said.is_some();
+                prompt = self.ask_for_answer(&owed, said.as_deref(), only_answer);
                 asked = true;
                 attempt += 1;
                 continue;
             }
+            let settled = announced && last_text.as_deref().is_some_and(crate::group::silent);
             return RunEnd {
                 text: last_text,
                 files: String::new(),
@@ -4804,6 +4839,7 @@ impl App {
                 gave_way: aborted_before_start
                     && *abort_rx.borrow() == Some(STEERED)
                     && attempt == 0,
+                settled,
                 ..Default::default()
             };
         }
@@ -5515,6 +5551,7 @@ impl App {
         }
         self.note_task(&bot.id, &mut card);
         self.retire_next_cards(&bot.id);
+        self.move_handoff_card(&bot.id, text)?;
         let m = self
             .db
             .add_message(&bot.id, "bot", "", Some(&card), false, None)?;
@@ -5547,6 +5584,32 @@ impl App {
         drop(waiting);
         self.reconcile_mission_hold(&bot.id);
         Ok(answer)
+    }
+
+    /// The Orbi asks for the same once more, after a restart or a message in between: the card comes
+    /// again at the end of the chat, and the open one before it goes, so that it stands there once.
+    /// A card its turn still waits for stays.
+    fn move_handoff_card(&self, bot_id: &str, text: &str) -> DbResult<()> {
+        let open: Vec<i64> = {
+            let conn = self.db.conn();
+            let mut rows = conn.prepare(
+                "SELECT id FROM messages WHERE bot_id = ?1 AND role = 'bot' AND card LIKE '%handoff%'
+                 AND json_extract(card, '$.kind') = 'handoff'
+                 AND json_extract(card, '$.picked') IS NULL
+                 AND json_extract(card, '$.question') = ?2",
+            )?;
+            rows.query_map(rusqlite::params![bot_id, text], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        for id in open {
+            if !lock(&self.waiters).contains_key(&id) {
+                self.update_card(id, |card| {
+                    *card = json!({ "kind": "moved", "rev": card["rev"] });
+                    true
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Takes the waiter for a handoff card, if its Orbi is still waiting.
@@ -5847,11 +5910,20 @@ impl App {
     }
 
     /// A card went out in this run: it counts as shown, and the closing text is not added to it.
-    pub fn mark_card(&self, bot_id: &str) {
+    /// Returns what stood there before it, for `card_decided`.
+    pub fn mark_card(&self, bot_id: &str) -> (bool, bool) {
         self.with_run(bot_id, |r| {
+            let before = (r.shown, r.card);
             r.shown = true;
             r.card = true;
-        });
+            before
+        })
+    }
+
+    /// The user decided the card while the run waited for it. What the Orbi says now is its answer
+    /// to that, so the card no longer keeps the closing text out of the chat.
+    pub(crate) fn card_decided(&self, bot_id: &str, before: (bool, bool)) {
+        self.with_run(bot_id, |r| (r.shown, r.card) = before);
     }
 
     /// `botctl say`: into the group chat during a group turn, into the answer during a
@@ -10257,6 +10329,83 @@ mod tests {
         assert!(app.state()[&bot.id].newer_words(&old));
         assert!(app.after_cut(&bot.id, &old, false));
         assert_eq!(app.queued_ids(&bot.id), [words.id, old.id]);
+    }
+
+    /// A message saved before a routine, but queued after it began, has the smaller id. The routine
+    /// it cuts off goes on after it like any other, instead of counting as done.
+    #[tokio::test]
+    async fn work_cut_off_by_an_older_message_goes_on() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let add = |role: &str, status: &str| {
+            app.db
+                .add_message(&bot.id, role, "x", None, false, Some(status))
+                .unwrap()
+        };
+        let words = add("user", "queued");
+        for role in ["routine", "peer"] {
+            let work = add(role, "running");
+            app.with_state(&bot.id, |s| {
+                s.queue.clear();
+                s.steers.insert(words.id);
+                s.queue.push_back(words.clone());
+            });
+            assert!(app.after_cut(&bot.id, &work, false), "{role}");
+            assert_eq!(app.queued_ids(&bot.id), [words.id, work.id], "{role}");
+        }
+    }
+
+    /// Words written before a continuation was queued take its order over: they are older than its
+    /// row, but newer than the order. Words older than the order itself do not.
+    #[tokio::test]
+    async fn words_before_a_continuation_take_its_order_over() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let add = |role: &str, card: Option<Value>| {
+            let status = Some(if card.is_some() { "running" } else { "queued" });
+            let text = "x";
+            app.db
+                .add_message(&bot.id, role, text, card.as_ref(), false, status)
+                .unwrap()
+        };
+        let before = add("user", None);
+        let order = add("user", None);
+        let words = add("user", None);
+        let work = add("event", Some(json!({ "continues": order.id })));
+        for (cutter, takes_over) in [(&words, Some(order.id)), (&before, None)] {
+            app.with_state(&bot.id, |s| {
+                s.queue.clear();
+                s.steers.insert(cutter.id);
+                s.queue.push_back(cutter.clone());
+            });
+            assert!(!app.after_cut(&bot.id, &work, false));
+            let request = app.db.message(cutter.id).unwrap().request_id;
+            assert_eq!(request, takes_over);
+        }
+    }
+
+    /// A routine that comes due while its Orbi is being deleted does not run. When the deletion
+    /// fails, its run must not stay open: every later one would be "busy".
+    #[tokio::test]
+    async fn a_run_that_met_a_failed_deletion_is_over() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let routine = app
+            .db
+            .add_routine(&bot.id, "R", "x", crate::db::RoutinePatch::default())
+            .unwrap();
+        app.with_state(&bot.id, |s| s.deleting = true);
+        let turn = app
+            .db
+            .queue_routine(&routine, "schedule", None, "R", "x", None)
+            .unwrap();
+        app.enqueue(app.db.message(turn).unwrap());
+        app.with_state(&bot.id, |s| s.deleting = false);
+        assert!(app.queued_ids(&bot.id).is_empty());
+        assert!(!app.db.routine_active(&routine.id));
     }
 
     /// Whatever the queue does wrong: turns that only give way to each other end that, one of them

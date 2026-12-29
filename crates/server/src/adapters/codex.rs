@@ -8,15 +8,64 @@
 //! Approvals: Codex has Claude-compatible hooks (feature `hooks`); the PreToolUse hook is
 //! passed as a session config flag.
 
-use super::{Adapter, AgentEvent, ModelOption, Name, Place, RunInput, short, str_of};
-use crate::computer::Computer;
+use super::{Adapter, AgentEvent, ModelOption, Name, Place, RunInput, quote, short, str_of};
+use crate::computer::{Computer, limited_output};
 use serde_json::Value;
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 
 #[derive(Default)]
 pub struct Codex {
     /// The last failure sent: Codex repeats a final `error` as `turn.failed`.
     failed: Option<String>,
     acted: bool,
+    /// This program can run without terminals (`without_terminals`).
+    no_terminals: bool,
+}
+
+const NO_TERMINALS: &str = "features.unified_exec_tty=false";
+/// The programs that were seen to do as `NO_TERMINALS` says, with their file and version.
+static ASKED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Whether the Codex this Orbi runs knows `NO_TERMINALS`: with a name it does not know, Codex would
+/// not start at all (*measured* with 0.180.0). Its own list says so, without a sign-in. Asked where
+/// the run will be, and again only when the file there is another one; "no" and no answer are never
+/// kept.
+fn without_terminals(pc: &Computer, bot_id: &str) -> bool {
+    let known: Vec<String> = {
+        let asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        asked.iter().map(|id| quote(id)).collect()
+    };
+    // npm gives every version the same date: its `package.json` tells them apart.
+    let script = format!(
+        "p=$(command -v codex) || exit 1; p=$(readlink -f \"$p\") || exit 1; \
+         id=\"$(ls -lLi \"$p\") $(cat \"${{p%/*}}/../package.json\" 2>/dev/null | cksum)\"; printf '%s\\n' \"$id\"; \
+         for k in {}; do [ \"$k\" = \"$id\" ] && exit 0; done; exec \"$p\" -c {NO_TERMINALS} features list",
+        known.join(" ")
+    );
+    let command = pc.command("sh", &["-c".into(), script], &[], Some(bot_id));
+    let said = match limited_output(command) {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ => return false,
+    };
+    let Some((id, list)) = said.split_once('\n') else {
+        return false;
+    };
+    if known.contains(&quote(id)) {
+        return true;
+    }
+    // `name  stage  value`: a removed one is only still taken and changes nothing.
+    let works = list.lines().any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        words.first() == Some(&"unified_exec_tty")
+            && words.last() == Some(&"false")
+            && !words.contains(&"removed")
+    });
+    if works {
+        let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        asked.insert(id.into());
+    }
+    works
 }
 
 /// `rollout-<time>-<thread id>.jsonl` in a folder per day; older ones are packed.
@@ -60,7 +109,12 @@ impl Adapter for Codex {
         }
     }
 
-    fn args(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Vec<String> {
+    fn prepare(&mut self, _input: &RunInput, pc: &Computer, bot_id: &str) -> Result<(), String> {
+        self.no_terminals = without_terminals(pc, bot_id);
+        Ok(())
+    }
+
+    fn args(&mut self, input: &RunInput, out: &mut Vec<AgentEvent>) -> Vec<String> {
         let mut a: Vec<String> = vec!["exec".into()];
         if input.session_id.is_some() {
             a.push("resume".into());
@@ -78,17 +132,26 @@ impl Adapter for Codex {
             "developer_instructions={}",
             Value::String(input.system.clone())
         ));
-        // shortcut: hook flags checked against `codex --help` 0.171 only, not in a live run;
-        // if Codex ignores them, the user is told so (`acted`, `WARNS_ONLY`).
-        let (hook, timeout) = &input.hook;
+        // *Measured* with the real 0.180.0 and an invented model: the hook is asked before every command
+        // and patch, also inside code mode, and its "no" holds. If a version ignores it, the user is
+        // told so (`acted`, `WARNS_ONLY`).
+        let (hook, timeout) = (super::closed(&input.hook.0), input.hook.1);
         a.extend([
             "-c".into(),
             format!(
                 "hooks.PreToolUse=[{{hooks=[{{type=\"command\",command={},timeout={timeout}}}]}}]",
-                Value::String(hook.clone())
+                Value::String(hook)
             ),
             "--dangerously-bypass-hook-trust".into(),
         ]);
+        // Into a terminal Codex types with `write_stdin`, and no hook hears of that: the check saw
+        // only `/bin/sh`. Without a terminal nothing can be typed. Where that cannot be had, the user
+        // hears that approvals have a hole, as in `WARNS_ONLY`.
+        if self.no_terminals {
+            a.extend(["-c".into(), NO_TERMINALS.into()]);
+        } else {
+            out.push(AgentEvent::Unchecked);
+        }
         if let Some(m) = &input.model {
             a.extend(["-m".into(), m.clone()]);
         }
@@ -188,6 +251,8 @@ impl Adapter for Codex {
             "--ephemeral",
             "--ignore-user-config",
             "--ignore-rules",
+            // Without it `apply_patch`, which no setting takes away, writes files (*measured* with 0.180.0).
+            // It also works in OrbitBot's own sandbox on a Mac: no command runs, so Codex starts none inside.
             "--sandbox",
             "read-only",
         ]
@@ -212,17 +277,6 @@ impl Adapter for Codex {
         }
         a.extend(["-m".into(), model.into(), "--".into(), prompt.into()]);
         Some(a)
-    }
-
-    /// macOS starts no sandbox inside a sandbox. OrbitBot's own is stricter than Codex's, and the tools
-    /// stay off.
-    fn oneshot_on_mac(&mut self, args: &mut Vec<String>, _env: &[(String, String)]) {
-        if let Some(at) = args.iter().position(|a| a == "--sandbox") {
-            args.splice(
-                at..at + 2,
-                ["--dangerously-bypass-approvals-and-sandbox".to_string()],
-            );
-        }
     }
 
     fn models(
@@ -281,23 +335,67 @@ mod tests {
             ["--".to_string(), "t9".into(), "@hi".into()]
         );
         assert!(a.iter().any(|x| x.starts_with("hooks.PreToolUse=")
-            && x.contains(r#"command="/bin/botctl check-tool""#)));
+            && x.contains(r#"command="/bin/botctl check-tool || exit 2""#)));
+    }
+
+    /// Each kind of Codex by its answer to `-c features.unified_exec_tty=false features list`.
+    #[test]
+    fn terminals_are_off_where_codex_knows_how_else_the_user_is_told() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::runner::test_dir();
+        let bin = dir.join("codex");
+        let root = dir.display().to_string();
+        let pc = Computer::parse("local", root, dir.clone(), 0).unwrap();
+        let calls = dir.join("calls");
+        let put = |answer: &str| {
+            let text = format!(
+                "#!/bin/sh\n[ \"$*\" = '-c {NO_TERMINALS} features list' ] || exit 9\necho x >> {}\n{answer}\n",
+                quote(&calls.display().to_string())
+            );
+            std::fs::write(&bin, text).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let run = || {
+            let (mut codex, mut out) = (Codex::default(), vec![]);
+            codex.prepare(&input(), &pc, "b1").unwrap();
+            let args = codex.args(&input(), &mut out);
+            let off = args.windows(2).any(|w| w == ["-c", NO_TERMINALS]);
+            (off, out == [AgentEvent::Unchecked])
+        };
+        let count = || std::fs::read_to_string(&calls).unwrap().lines().count();
+        let (safe, told) = ((true, false), (false, true));
+
+        // An old one, word for word as 0.180.0 speaks of a name it does not know.
+        put(
+            "echo 'Error: unknown configuration field `features.unified_exec_tty` for -c/--config.' >&2; exit 1",
+        );
+        assert_eq!(run(), told, "not known");
+        put("echo 'shell_tool  stable  true'");
+        assert_eq!(run(), told, "not in the list");
+        put("echo 'unified_exec_tty  removed  false'");
+        assert_eq!(run(), told, "taken, but without effect");
+        put("exec sleep 60");
+        assert_eq!(run(), told, "no answer");
+        // Updated: asked again, once.
+        put("echo 'shell_tool  stable  true'; echo 'unified_exec_tty   stable   false'");
+        let before = count();
+        assert_eq!(run(), safe, "known");
+        assert_eq!(run(), safe);
+        assert_eq!(count(), before + 1, "the answer is kept");
+        // Another file is another program.
+        put("exit 1");
+        assert_eq!(run(), told, "no more");
+        std::fs::remove_file(&bin).unwrap();
     }
 
     #[test]
-    fn a_oneshot_on_a_mac_starts_no_sandbox_of_its_own() {
+    fn a_oneshot_writes_nothing_also_on_a_mac() {
         let mut a = Codex::default()
             .oneshot_args("gpt-x", None, "--sandbox")
             .unwrap();
-        assert!(a.windows(2).any(|w| w == ["--sandbox", "read-only"]));
         Codex::default().oneshot_on_mac(&mut a, &[]);
-        assert!(!a.contains(&"read-only".to_string()));
-        assert_eq!(
-            a.iter()
-                .filter(|x| *x == "--dangerously-bypass-approvals-and-sandbox")
-                .count(),
-            1
-        );
+        assert!(a.windows(2).any(|w| w == ["--sandbox", "read-only"]));
+        assert!(!a.iter().any(|x| x.starts_with("--dangerously-bypass")));
         // The tools stay off, and a prompt that looks like the option stays a prompt.
         assert!(a.contains(&"features.shell_tool=false".to_string()));
         assert_eq!(a[a.len() - 2..], ["--", "--sandbox"]);

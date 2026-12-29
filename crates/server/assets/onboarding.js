@@ -671,7 +671,7 @@ function stepPlugins() {
   function keyPhase() {
     const headerEl = h('div', 'ob-header', `<h1>${t('Plugins verbinden', 'Connect plugins')}</h1><p>${t('Optional. Du kannst das jederzeit unter Einstellungen → Plugins nachholen.', 'Optional. You can do this at any time under Settings → Plugins.')}</p>`);
     const holder = h('div', 'ob-composio');
-    const block = mountComposio(holder, { inline: false, onSaved: () => { if (alive()) { show(load(), false); tilePhase(); } } });
+    const block = mountComposio(holder, { inline: false, onPaste: () => go.click(), onSaved: () => { if (alive()) { show(load(), false); tilePhase(); } } });
     const buttons = h('div', 'ob-buttons', `<button class="btn primary large ob-large" type="button">${t('Überspringen', 'Skip')}</button><button class="btn quiet large ob-large" type="button" hidden>${t('Überspringen', 'Skip')}</button>`);
     const [go, skip] = buttons.children, input = holder.querySelector('input');
     skip.addEventListener('click', next);

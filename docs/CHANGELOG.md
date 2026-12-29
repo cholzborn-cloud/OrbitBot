@@ -24,6 +24,9 @@
   appointments still come. The server itself reads only Gmail and the main Google calendar
 - The live line speaks in the first person, is there at once and changes less often
 - **Activity** on the right lists the routines of the Orbi again and starts a new one with one click
+- Directly on your Mac, **Activity** says that the work computer is this Mac without a live screen. This line and the one of
+  the browser lead to what is different there
+- **New routine** says so when no program is signed in and leads to the sign-in
 - The right side has two tabs, **Activity** and **Library**. Files can be searched, sorted and filtered
 - Messages, pictures, videos and files in the chat have a new look, and the preview fills the window
 - Text and cards of one answer stand close together and have one width. New cards no longer push down what is already in
@@ -40,9 +43,29 @@
 
 - Mac: signing in to Claude Code with your account works again. The code from the browser was typed in but never sent
 - The sign-in window shows that it is working while it gets ready and while it checks the code
+- A click beside the sign-in window or an early Enter no longer ends the sign-in, and the code field has the keyboard when
+  you come back from the browser
+- A slow check of the code is waited for (up to 40 seconds). A refused code is named as such on a server too
+- The page that asks for the key of a new server speaks the language of the browser
+- A sign-in or an installation goes on when the server is out of reach for up to a minute, before it gave up after a few
+  seconds
+- In a narrow window the reason why a Composio key was refused is in view
+- Setup: a pasted Composio key shows that it is being checked
+- Signing in to Claude Code: half a code or a web address in the code field is named at once, and the next try goes to the
+  same sign-in
 - After private data was read, loading pages and writing files no longer show a card in *Auto*. A command that sends data
   or a file is still checked
+- A one-time routine that was missed no longer stands as *Done* on the right
+- Directly on your Mac, the search no longer offers purchase limits, which do not exist there
 - Switches in the settings flip at once, also while saving takes time
+- Settings in a second window follow changes to Proactive, exceptions, the vault, skills and own MCP servers
+- Editing an Orbi or a group no longer undoes what another window changed meanwhile, and an Orbi deleted there does not come
+  back
+- Two quick choices in the settings: the last one counts. A choice that could not be saved says so, also on another page
+- **Working at once** and typed shared instructions survive a reload or a change of language right after
+- Escape asks before it throws away what you typed into a window
+- On the Mac the vault no longer offers a payment card, which it cannot keep there, and Usage names only programs the Mac has
+- The search finds *Working at once*, *Reset settings*, the memory summary and the Mac apps
 - Every message gets an answer, or a note with **Try again**
 - When even a second try stays silent, the chat says so again
 - A pause or taking over the screen just before an Orbi starts now holds, and no message is lost while it prepares

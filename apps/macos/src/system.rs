@@ -60,11 +60,8 @@ static INSTANCE: OnceLock<File> = OnceLock::new();
 /// Locks `path` for this process. `None` means another process holds it. The file is opened
 /// close-on-exec, so the `ssh` and shell children never inherit (and outlive) the lock.
 fn try_lock(path: &Path) -> std::io::Result<Option<File>> {
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)?;
+    let mut file = OpenOptions::new();
+    let file = crate::folder::keep(file.create(true).truncate(false).write(true), path)?;
     if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
         return Ok(Some(file));
     }

@@ -54,9 +54,13 @@ it('a slow status read never overlaps, repeated errors stop with a visible messa
   await vi.advanceTimersByTimeAsync(6000);
   expect(fetch).toHaveBeenCalledTimes(2);
   finish(reply({ status: 'running' }));
-  await vi.advanceTimersByTimeAsync(20_000);
-  expect(fetch).toHaveBeenCalledTimes(5);
+  await vi.advanceTimersByTimeAsync(20_000); // a new Wi-Fi or a tunnel that connects again: the job goes on, so does the dialog
+  expect(dialog('.dialog-error').hidden).toBe(true);
+  await vi.advanceTimersByTimeAsync(60_000);
   expect(dialog('.dialog-error').hidden).toBe(false);
+  const reads = fetch.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(fetch).toHaveBeenCalledTimes(reads);
   expect(dialog('.lg-progress').hidden).toBe(true);
 });
 

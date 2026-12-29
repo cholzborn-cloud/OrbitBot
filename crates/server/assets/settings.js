@@ -87,7 +87,7 @@ const listRow = ({ title, text = '', end = '', icon = '', cls = '', lead = '', u
 const switches = switchSaves(); // what is on its way to the server shows over what is saved
 const toggleSwitch = (key, checked, label, disabled = false) => switchHtml({ selected: !!(switches.wanted(key) ?? checked), disabled, ariaLabel: label, inputAttrs: { 'data-toggle': key }, className: 'st-switch' });
 /** A setting with a few fixed values: a list button at the end of the row. `name` is what a screen reader says for it (the row's title). */
-const choice = (setting, choices, current, name) => dropdownHtml({ id: `setting-${setting}`, className: 'st-choice', options: choices, value: current, label: name });
+const choice = (setting, choices, current, name) => dropdownHtml({ id: `setting-${setting}`, className: 'st-choice', options: choices, value: switches.wanted(`setting.${setting}`) ?? current, label: name });
 /** `attributes` with aria-busy="true": a ring turns in front of the words ("Wird installiert …"). */
 const button = (text, attributes = '', kind = '') => `<button type="button" class="btn ${kind}" ${attributes}>${attributes.includes('aria-busy="true"') ? loadingRing(14) : ''}${esc(text)}</button>`;
 const value = (text, small = false) => `<span class="st-value${small ? ' small' : ''}">${esc(text)}</span>`;
@@ -137,10 +137,13 @@ function adoptSettings(value) {
   const same = JSON.stringify(value) === JSON.stringify(currentSettings);
   currentSettings = value;
   if (same || languageReloading() || !root?.classList.contains('open')) return;
+  if (savingOwn || inUse()) paintProfile(); else render();
+}
+/** A list is open or a field is being typed in: a repaint would take it away. */
+function inUse() {
   const active = document.activeElement;
   // An open list hangs on the page's body, not in the content.
-  const busy = document.querySelector('.popover:not([data-exiting])') || (content.contains(active) && active.matches('textarea, [contenteditable="true"], input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"])'));
-  if (savingOwn || busy) paintProfile(); else render();
+  return !!document.querySelector('.popover:not([data-exiting])') || (content.contains(active) && active.matches('textarea, [contenteditable="true"], input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"])'));
 }
 
 async function updateSettings(patch, message = t('Gespeichert', 'Saved')) {
@@ -208,7 +211,7 @@ function build() {
     if (button) openSettings(button.dataset.page);
   });
   content.addEventListener('click', guarded(onClick));
-  const changed = guarded(event => saveField(event.target)), left = guarded(event => saveField(event.target, true));
+  const changed = guarded(event => saveField(event.target), true), left = guarded(event => saveField(event.target, true), true);
   content.addEventListener('change', event => { if (!painting) changed(event); }); // Chromium also reports a change when a field is taken out of the page
   // A field that was drawn anew while something was typed into it holds that text without the browser calling it a change.
   // Not when only the program is changed (the field keeps the focus there). And only then: a guarded handler clears the reason of the last failure, and the focus moves all the time.
@@ -221,13 +224,14 @@ function build() {
 }
 
 /** Event handlers never leak a rejected promise: a failed action shows its reason under the page title. */
-function guarded(handler) {
+function guarded(handler, saves = false) {
   return async event => {
     const sequence = loadSequence;
     pageError = '';
     try { await handler(event); }
     catch (error) {
-      if (sequence !== loadSequence || !root?.classList.contains('open')) return;
+      // On another page by now, or closed: the band there would not say what failed, so a toast does.
+      if (sequence !== loadSequence || !root?.classList.contains('open')) { if (!languageReloading()) toast(`${saves ? t('Nicht gespeichert. ', 'Not saved. ') : ''}${germanError(error)}`, true); return; }
       pageError = germanError(error);
       render();
     }
@@ -328,7 +332,8 @@ function pageTitle(page, failed = false) {
     ? [t('So erledigen alle Orbis wiederkehrende Aufgaben.', 'How your Orbis handle recurring tasks.'),
       cache.skills.length ? `<button type="button" class="btn primary" data-action="skill-add">${svg('plus', 16)}${t('Skill hinzufügen', 'Add skill')}</button>` : '']
     : page === 'vault' && cache.secrets
-      ? [t('Passwörter, Schlüssel, Karten, Notizen und Lieferadressen, die deine Orbis benutzen dürfen. Geheimes wird nie angezeigt.', 'Passwords, keys, cards, notes and delivery addresses your Orbis may use. Secrets are never shown.'),
+      ? [paysSelf() ? t('Passwörter, Schlüssel, Notizen und Lieferadressen, die deine Orbis benutzen dürfen. Geheimes wird nie angezeigt.', 'Passwords, keys, notes and delivery addresses your Orbis may use. Secrets are never shown.')
+        : t('Passwörter, Schlüssel, Karten, Notizen und Lieferadressen, die deine Orbis benutzen dürfen. Geheimes wird nie angezeigt.', 'Passwords, keys, cards, notes and delivery addresses your Orbis may use. Secrets are never shown.'),
         `<button type="button" class="btn primary" data-action="open-vault">${svg('plus', 16)}${t('Neuer Eintrag', 'New entry')}</button>`]
       : [];
   return `<header class="st-title"><div><h1>${esc(pageName(page))}</h1>${lead ? `<p>${lead}</p>` : ''}</div>${action || ''}</header>`;
@@ -389,7 +394,9 @@ function keepFocus() {
   };
 }
 
-async function loadPage(page, sequence = loadSequence) {
+/** `quiet`: read again behind an open page. It repaints only when something changed: a repaint could take a button away under a press. */
+async function loadPage(page, sequence = loadSequence, quiet = false) {
+  const shown = quiet && JSON.stringify(cache);
   const valid = () => sequence === loadSequence && currentPage === page;
   // A late response must not replace a newer page's data on its next repaint.
   const read = async (key, path) => {
@@ -398,7 +405,7 @@ async function loadPage(page, sequence = loadSequence) {
     if (valid() && cache[key] === before) cache[key] = key === 'instructions' ? value.text : value;
   };
   if (page === 'general') {
-    loadRuns(valid);
+    if (!quiet) loadRuns(valid);
     await Promise.all([read('checkin', 'checkin'), read('mac', 'mac').catch(() => {}), read('macMoves', 'mac-moves').catch(() => {}), loadNative(valid)]);
   } else if (page === 'profile') {
     // Name, job and picture need no server read: a failure only affects "Gemeinsame Anweisungen".
@@ -419,7 +426,7 @@ async function loadPage(page, sequence = loadSequence) {
     const before = cache.secrets, secrets = await readVault(); // the entries and the facts their rows show
     if (valid() && cache.secrets === before) cache.secrets = secrets;
   }
-  if (valid()) render();
+  if (valid() && !(quiet && JSON.stringify(cache) === shown)) render();
 }
 
 async function loadNative(valid) {
@@ -493,7 +500,7 @@ const LANGUAGE_RETURN = 'orbit.settings.language-return';
 const keepOnReload = (event) => {
   // A page kept in the back-forward cache comes back as it was; only a real unload saves the page.
   if (event?.persisted || !root?.classList.contains('open')) return;
-  try { sessionStorage.setItem(LANGUAGE_RETURN, JSON.stringify({ page: currentPage, scroll: scroller().scrollTop, open: [...openSections], at: Date.now() })); } catch {}
+  try { sessionStorage.setItem(LANGUAGE_RETURN, JSON.stringify({ page: currentPage, scroll: scroller().scrollTop, open: [...openSections], drafts: [...drafts].filter(([field]) => !SAVED_ON_LEAVE.includes(field)), at: Date.now() })); } catch {}
 };
 window.addEventListener('orbit:language-reload', keepOnReload);
 window.addEventListener('pagehide', keepOnReload);
@@ -503,6 +510,7 @@ queueMicrotask(() => {
   if (!restore || !TITLES[restore.page] || !(Date.now() - restore.at < 30000)) return; // only right after a reload, not a later visit in this tab
   scrollPositions.set(restore.page, restore.scroll);
   for (const name of restore.open || []) openSections.add(name);
+  for (const [field, text] of restore.drafts || []) if (DRAFT_FIELDS.includes(field)) drafts.set(field, text);
   build();
   root.dataset.restoringLanguage = '';
   openSettings(restore.page);
@@ -652,6 +660,16 @@ function chooseRuns(value) {
   clearTimeout(runTimer);
   runTimer = setTimeout(saveRuns, 600);
 }
+
+/** The page goes away: what saves itself a moment later, or when its field is left, is sent now. The answer is not awaited. */
+window.addEventListener('pagehide', () => {
+  const patch = runDraft === null ? {} : { maxConcurrentRuns: runDraft };
+  for (const [selector, key] of [['[data-input-setting="name"]', 'name'], ['[data-input-setting="occupation"]', 'occupation']]) {
+    const text = drafts.get(selector)?.trim();
+    if (text !== undefined && text !== String(currentSettings?.[key] || '') && (text || key !== 'name')) patch[key] = text;
+  }
+  if (Object.keys(patch).length) fetch('/api/settings', { method: 'PUT', keepalive: true, headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).catch(() => {});
+});
 
 async function saveRuns() {
   const value = runDraft;
@@ -1129,7 +1147,10 @@ function renderLimits() {
   if (!cache.limits?.length) return '';
   const when = at => new Date(at).toLocaleString(locale, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const renews = at => at ? t(`erneuert sich ${when(at)}`, `renews ${when(at)}`) : '';
-  const rows = cache.limits.slice().sort((a, b) => byOrder(a.harness, b.harness)).map(provider => {
+  // Straight on the Mac only the programs it can have (as under Programme), and any other that has something to say.
+  const mine = ['claude', 'codex', ...(store.get().serverState?.harnesses || [])];
+  const known = cache.limits.filter(({ harness, windows, limitedUntil }) => !onThisMac() || mine.includes(harness) || windows?.length || limitedUntil);
+  const rows = known.sort((a, b) => byOrder(a.harness, b.harness)).map(provider => {
     const name = harnessName(provider.harness);
     const until = provider.limitedUntil ? t(`Limit erreicht, weiter ${when(provider.limitedUntil)}`, `Limit reached, continues ${when(provider.limitedUntil)}`) : '';
     const bars = (provider.windows || []).map(window => {
@@ -1396,14 +1417,13 @@ const REASON_HINTS = {
 /** A bot's mode is its own only when the user chose it; a server before this flag: own when it differs from the standard. */
 const ownsMode = bot => typeof bot.approvalModeOwn === 'boolean' ? bot.approvalModeOwn : approvalMode(bot.approvalMode).id !== approvalMode(currentSettings.approvalMode).id;
 
-let modeWish = null; // the standard on its way to the server: a repaint during the save shows it
 const openSections = new Set(); // what is unfolded on the approvals page: 'add', 'rules', 'apps', 'allowed', 'limits'
 const ownPicked = new Set(); // Orbis just picked for an own rule: they keep their row until a mode is chosen
 /** A line that unfolds what stands below it. */
 const unfold = (name, icon, title, value) => `<button type="button" class="st-row st-unfold" id="sec-${name}" data-action="sec-toggle" data-section="${name}" aria-expanded="${openSections.has(name)}">${svg(icon, 16)}<span class="st-text"><b>${esc(title)}</b></span><span class="st-value">${esc(value)}</span>${svg('chevr', 16)}</button>`;
 
 function modeSections() {
-  const standard = approvalMode(modeWish || currentSettings.approvalMode);
+  const standard = approvalMode(switches.wanted('setting.approvalMode') || currentSettings.approvalMode);
   const line = {
     ask: t('Deine Orbis fragen vor jedem riskanten Schritt.', 'Your Orbis ask before every risky step.'),
     auto: t('Deine Orbis prüfen selbst und fragen nur, wenn es heikel ist. Bei Geld fragen sie immer.', 'Your Orbis check for themselves and ask only when something is risky. They always ask about money.'),
@@ -1517,8 +1537,12 @@ function paintRules(newId, focus) {
   content.querySelector(focus)?.focus({ preventScroll: true });
 }
 
+let rulesReload = 0;
 async function reloadSecurity() {
-  cache.rules = await api('approval-rules', 'GET', undefined, true);
+  const reload = ++rulesReload, rules = await api('approval-rules', 'GET', undefined, true);
+  if (reload !== rulesReload) return; // the answer of an earlier change came last: it does not know the newer one
+  if (JSON.stringify(rules) === JSON.stringify(cache.rules)) return; // already shown: a repaint could take a button away under a press
+  cache.rules = rules;
   if (currentPage === 'security') render();
 }
 
@@ -1550,7 +1574,7 @@ function renderVault() {
   const heading = kind => { const word = VAULT_KIND_WORDS[kind]?.[1] || VAULT_KINDS[kind] || t('Weitere Einträge', 'Other entries'); return `${word.charAt(0).toUpperCase() + word.slice(1)} (${groups.find(([k]) => k === kind)[1].length})`; };
   if (!groups.length) {
     // The empty page offers the five kinds as rows: one press opens the form for that kind.
-    const tiles = Object.keys(VAULT_KINDS).map(kind => `<button type="button" class="st-row vt-kind" data-vault-new="${kind}">${svg(VAULT_ICONS[kind], 16)}<span class="st-text"><b>${esc(VAULT_KINDS[kind])}</b><small>${esc(VAULT_KIND_HINTS[kind])}</small></span><span class="st-end">${svg('chevr', 16)}</span></button>`).join('');
+    const tiles = newVaultKinds().map(kind => `<button type="button" class="st-row vt-kind" data-vault-new="${kind}">${svg(VAULT_ICONS[kind], 16)}<span class="st-text"><b>${esc(VAULT_KINDS[kind])}</b><small>${esc(VAULT_KIND_HINTS[kind])}</small></span><span class="st-end">${svg('chevr', 16)}</span></button>`).join('');
     return section(t('Noch nichts im Tresor. Was möchtest du speichern?', 'Nothing in the vault yet. What do you want to save?'), card(tiles), 'vault');
   }
   return `<div class="st-groups" data-anchor="vault">${groups.map(([kind, list]) => section(heading(kind), card(list.map(vaultRow).join('')))).join('')}</div>`;
@@ -1795,30 +1819,19 @@ async function saveField(input, leaving = false) {
     render();
     return;
   }
-  if (input.id === 'setting-approvalMode') {
-    const wish = input.value, sequence = loadSequence;
-    modeWish = wish;
-    render();
-    try { await updateSettings({ approvalMode: wish }); }
-    catch (error) {
-      modeWish = null;
-      // The page line only shows on the page that asked: elsewhere the failure is a toast.
-      if (sequence === loadSequence && root?.classList.contains('open')) throw error;
-      toast(germanError(error), true);
-    } finally { if (modeWish === wish) modeWish = null; }
-    return;
-  }
   if (input.id === 'setting-dictation') {
-    await updateSettings({ dictationOn: input.value });
+    await switches.set('setting.dictation', input.value, dictationOn => updateSettings({ dictationOn }));
     window.dispatchEvent(new CustomEvent('orbit:dictation'));
     return;
   }
   if (input.matches('.st-choice')) {
-    const key = input.id.replace('setting-', ''), saved = key === 'avatarFont' ? currentSettings.avatarFont || 'schlicht' : currentSettings[key];
+    const key = input.id.replace('setting-', '');
     // The numbers of the other range replace the shown ones when they come.
     if (key === 'usageRange') { usageRange = input.value; await refreshUsage({ drop: true }); return; }
-    try { await updateSettings({ [key]: input.value }); }
-    catch (error) { input.value = saved; throw error; }
+    // Like a switch: the last choice counts and is sent after the one on its way. A refused one goes back with the repaint of the error.
+    const saving = switches.set(`setting.${key}`, input.value, wish => updateSettings({ [key]: wish }));
+    if (key === 'approvalMode') render(); // its text and the rows of the Orbis follow at once
+    await saving;
     return;
   }
   if (input.matches('[data-input-setting]')) {
@@ -1956,13 +1969,34 @@ onServerEvent(value => {
   if (value.type === 'instructions' && open && currentPage === 'profile' && !content.querySelector('[data-instructions]:focus')) {
     cache.instructions = value.text;
     render();
-  } else if (value.type === 'usage' && open && currentPage === 'usage') refreshUsage();
+  } else if (value.type === 'changed') followChange(CHANGED_PAGE[value.area]);
+  else if (value.type === 'usage' && open && currentPage === 'usage') refreshUsage();
 });
 
-// The stream was down (or the first state came late): the purchase limits of the open Approvals page may be stale.
 // The Mac's dictation changed (installed, or chosen in another place): the open page follows.
 window.addEventListener('orbit:dictation', () => { if (root?.classList.contains('open') && currentPage === 'workspace' && !content.contains(document.activeElement)) render(); });
-window.addEventListener('orbit:resync', () => { if (root?.classList.contains('open') && currentPage === 'security') loadPage('security').catch(() => {}); }); // a failed reload keeps the page as it was
+window.addEventListener('orbit:resync', () => followChange(currentPage, true));
+
+/** What another window (or an Orbi) changed shows on the open page: `changed` names the area, never its content. */
+const CHANGED_PAGE = { checkin: 'general', rules: 'security', vault: 'vault', skills: 'skills' };
+const CHANGED_LIST = { general: ['checkin', 'checkin'], security: ['rules', 'approval-rules'], vault: ['secrets', 'secrets'], skills: ['skills', 'skills'] };
+const FOLLOWS = ['general', 'profile', 'security', 'vault', 'skills'];
+let followTimer = 0;
+function followChange(page, all = false) {
+  if (!FOLLOWS.includes(page) || page !== currentPage || !root?.classList.contains('open')) return;
+  clearTimeout(followTimer);
+  // A moment later: this window's own change has answered by then. Never under an open list or a field being typed in.
+  followTimer = setTimeout(async () => {
+    if (page !== currentPage || !root.classList.contains('open')) return;
+    if (inUse() || runDraft !== null) { followChange(page, all); return; }
+    try {
+      // This window's own change shows already.
+      const [key, path] = all ? [] : CHANGED_LIST[page];
+      if (key && JSON.stringify(await api(path, 'GET', undefined, true)) === JSON.stringify(cache[key])) return;
+      if (page === currentPage) await (page === 'vault' && !all ? loadVault() : loadPage(page, loadSequence, true));
+    } catch {} // a failed reload keeps the page as it was
+  }, 400);
+}
 
 store.subscribe((state, previous) => {
   if (state.appSettings && state.appSettings !== previous.appSettings) adoptSettings(state.appSettings); // a change event or the reload after a lost connection
@@ -1982,6 +2016,8 @@ store.subscribe((state, previous) => {
 const VAULT_KINDS = { login: t('Passwort für eine Website', 'Password for a website'), api_key: t('Schlüssel (API-Key)', 'Key (API key)'), payment_card: t('Zahlungskarte', 'Payment card'), note: t('Geheime Notiz', 'Secret note'), address: t('Lieferadresse', 'Delivery address') };
 // Short words for running text (one, many); a kind without words falls back to its label, so no kind goes missing.
 const VAULT_KIND_WORDS = { login: [t('Passwort', 'Password'), t('Passwörter', 'Passwords')], api_key: [t('Schlüssel', 'key'), t('Schlüssel', 'keys')], payment_card: [t('Zahlungskarte', 'payment card'), t('Karten', 'cards')], note: [t('Notiz', 'note'), t('Notizen', 'notes')], address: [t('Lieferadresse', 'delivery address'), t('Lieferadressen', 'delivery addresses')] };
+/** Where the user pays, the server keeps no card data: a new entry does not offer a card there. */
+const newVaultKinds = () => Object.keys(VAULT_KINDS).filter(kind => kind !== 'payment_card' || !paysSelf());
 const VAULT_ICONS = { login: 'lock', api_key: 'key', payment_card: 'card', note: 'note', address: 'mappin' };
 /** The kind choice of the form: one short word each, so all five fit in one row. */
 /** What each kind is for: the empty page and the form say it in the same words. */
@@ -2015,10 +2051,11 @@ async function readVault() {
 }
 
 /** Reloads the entries of the Tresor page. The answer of an earlier reload that comes last is dropped. */
-let vaultReload = 0;
-async function loadVault() {
+let vaultReload = 0, vaultJob;
+const loadVault = () => (vaultJob = reloadVault());
+async function reloadVault() {
   const reload = ++vaultReload, secrets = await readVault();
-  if (reload !== vaultReload) return;
+  if (reload !== vaultReload) return vaultJob; // the newer reload paints, the caller waits for it
   cache.secrets = secrets;
   if (!root?.classList.contains('open') || currentPage !== 'vault') return;
   // An entry that was added or deleted shows where: the others glide, it fades.
@@ -2070,7 +2107,7 @@ export function openVault(entry, startKind = 'login') {
   const typed = {}; // what was typed per kind and field ("login:password"), kept when the kind changes and back; a key never lands in a note's plain field
   const kindChoice = edit ? '' : `<div class="fld vt-kind-field"><span>${t('Was möchtest du speichern?', 'What do you want to save?')}</span>${dropdownHtml({
     id: 'vaultKind', value: kind, label: t('Was möchtest du speichern?', 'What do you want to save?'),
-    options: Object.keys(VAULT_KINDS).map(key => [key, VAULT_KINDS[key]]),
+    options: newVaultKinds().map(key => [key, VAULT_KINDS[key]]),
   })}</div>`;
   modal({
     title: edit ? t(`„${entry.name}“ bearbeiten`, `Edit “${entry.name}”`) : t('Neuer Eintrag', 'New entry'), form: true, className: 'medium', start: '#vaultName',

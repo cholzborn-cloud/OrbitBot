@@ -73,7 +73,7 @@ describe('confirmDialog({ run })', () => {
       do { if (text[end] === '(') depth++; else if (text[end] === ')') depth--; end++; } while (depth && end < text.length);
       if (!/\brun\b/.test(text.slice(match.index, end))) without[file] = (without[file] || 0) + 1;
     }
-    expect(without).toEqual({ 'chat.js': 3, 'core/cart-window.js': 1, 'settings.js': 1, 'sidebar.js': 1 });
+    expect(without).toEqual({ 'chat.js': 3, 'core/cart-window.js': 1, 'routines.js': 1, 'settings.js': 1, 'sidebar.js': 1 });
   });
 });
 

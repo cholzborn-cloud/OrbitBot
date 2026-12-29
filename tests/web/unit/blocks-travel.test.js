@@ -79,6 +79,13 @@ describe('flight choices', () => {
     expect(text).not.toContain('262 €');
   });
 
+  it('writes a fare like the total under it, other words stay', () => {
+    const row = (price, no) => ({ airline: 'TAP', code: 'TAP', dep: '12:50', arr: '15:20', dur: '3 h', stops: 'Direkt', price, no });
+    const feed = mount(block('flights', { pax: '1 Erwachsener', legs: [{ route: 'MUC → LIS', date: 'Fr.', rows: [row('EUR 1,318.50', 'A'), row('€262', 'B'), row('ab 90 €', 'C')] }] }));
+    expect([...feed.querySelectorAll('.blk-flight__price')].map(el => el.textContent)).toEqual(['1.318,50 €', '262 €', 'ab 90 €']);
+    expect(feed.querySelector('[data-roll="total"]').textContent).toBe('1.318,50 €');
+  });
+
   it('quotes only the selected supplement', () => {
     const feed = mount(flights([row('A', '262 €')], [row('B', '0 €'), row('C', '+25 €'), row('D', '+15 €')]));
     feed.querySelector('[data-step="1"]').click();

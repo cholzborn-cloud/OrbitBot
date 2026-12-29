@@ -376,7 +376,9 @@ export function openEditor(bot = null, tab = 'customize') {
   const server = store.get().serverState;
   const coordinator = store.get().bots.find(item => item.primary && item.id !== bot?.id);
   // The model and the approval level are chosen in the chat (model picker, plus), never here: an edit must not reset them.
-  editorState = { botId: bot?.id || null, figure: look.shape, color: look.color, harness: server.defaultHarness || server.harnesses?.[0], tab };
+  // `before` is what the form starts with: an edit sends only what was changed here, so it never undoes another window's change.
+  const before = bot && { name: bot.name, job: bot.job || '', primary: !!bot.primary, figure: look.shape, color: look.color };
+  editorState = { botId: bot?.id || null, before, figure: look.shape, color: look.color, harness: server.defaultHarness || server.harnesses?.[0], tab };
   if (!bot) { const state = editorState; state.ready = pickHarness(state.harness).then(harness => { state.harness = harness; }); }
   const pick = (title, id, label) => `<div class="${label}" id="${id}" role="radiogroup" aria-label="${title}"></div>`;
   editorCtl = modal({
@@ -445,32 +447,38 @@ function nameError(message) {
 async function saveEditor(event) {
   event.preventDefault();
   if (!editorState || $('#orbiSave').disabled) return;
+  const state = editorState;
   const name = $('#orbiName').value.trim();
   if (!name || nameTaken(name)) { nameError(name ? duplicateText(name) : t('Gib deinem Orbi einen Namen.', 'Give your Orbi a name.')); editorTab('customize'); $('#orbiName').focus(); return; }
   nameError('');
   const existing = botById(editorState.botId);
+  // Deleted in another window meanwhile: saving must not bring it back as a new one.
+  if (editorState.botId && !existing) { showFailure($('#orbiEditorError'), t('Diesen Orbi gibt es nicht mehr. Er wurde inzwischen gelöscht.', 'This Orbi no longer exists. It was deleted in the meantime.')); return; }
   const primary = isOn('#orbiPrimary');
   const other = store.get().bots.find(bot => bot.primary && bot.id !== existing?.id);
-  if (primary && other && !existing?.primary) {
+  if (primary && other && !existing?.primary && !state.before?.primary) {
     const look = { id: existing?.id || 'new', name, figure: editorState.figure, color: editorState.color };
     if (!await confirmPrimary(look, other)) return;
   }
-  const button = $('#orbiSave'), line = $('#orbiEditorError'), state = editorState, ctl = editorCtl; // the dialog may be closed while it saves
+  const button = $('#orbiSave'), line = $('#orbiEditorError'), ctl = editorCtl; // the dialog may be closed while it saves
   setBusy(button); line.textContent = '';
   // An edit sends no program, model or effort: those were chosen in the chat and stay as they are.
-  const body = { name, job: $('#orbiJob').value.trim(), primary, confirm: true };
+  const body = { name, job: $('#orbiJob').value.trim(), primary };
   // Older servers keep the look only in this browser (legacy localStorage).
   if (store.get().bots.some(bot => Object.hasOwn(bot, 'figure'))) Object.assign(body, { figure: editorState.figure, color: editorState.color });
+  const legacyLook = !('figure' in body);
+  if (state.before) for (const key of Object.keys(body)) if (body[key] === state.before[key]) delete body[key];
   try {
     let saved;
-    if (existing) saved = await api(`bots/${existing.id}`, 'PATCH', { ...body, version: existing.version }, true);
+    if (existing && !Object.keys(body).length) saved = existing;
+    else if (existing) saved = await api(`bots/${existing.id}`, 'PATCH', { ...body, confirm: true, version: existing.version }, true);
     else {
       await state.ready;
-      saved = await api('bots', 'POST', { ...body, harness: state.harness }, true);
+      saved = await api('bots', 'POST', { ...body, confirm: true, harness: state.harness }, true);
       // From here on a retry patches this Orbi instead of creating a second one with the same name.
       putSavedBot(saved); state.botId = saved.id;
     }
-    if (!('figure' in body)) saveLegacyLook(saved, { shape: state.figure, color: state.color });
+    if (legacyLook) saveLegacyLook(saved, { shape: state.figure, color: state.color });
     putSavedBot(saved);
     ctl.close(false); await selectChat('bot', saved.id);
     toast(existing ? t('Orbi gespeichert', 'Orbi saved') : t(`${saved.name} ist jetzt in deinem Team`, `${saved.name} is now on your team`));
@@ -482,7 +490,9 @@ let groupState = null, groupCtl = null, groupMembers = null;
 export function openGroupEditor(group = null, preselected = null) {
   closeMenus(); groupCtl?.close(false);
   if (store.get().bots.length < 2) return toast(t('Für eine Gruppe brauchst du mindestens zwei Orbis. Lege zuerst einen weiteren Orbi an.', 'A group needs at least two Orbis. Create another Orbi first.'), true);
-  groupState = { groupId: group?.id || null, members: group ? [...group.members] : preselected ? [preselected] : [] };
+  // `before`: an edit sends only what was changed here, like the Orbi editor.
+  const before = group && { name: group.name, members: [...group.members], instruction: group.instruction || '' };
+  groupState = { groupId: group?.id || null, before, members: group ? [...group.members] : preselected ? [preselected] : [] };
   groupCtl = modal({
     title: group ? t(`${group.name} bearbeiten`, `Edit ${group.name}`) : t('Neue Gruppe', 'New group'), form: true, className: 'medium oo-group-editor', start: '#orbisGroupName',
     body: `<label class="fld" id="orbisGroupNameField"><span>Name</span><input class="field" id="orbisGroupName" required maxlength="60" placeholder="${t('Zum Beispiel: Reiseplanung', 'For example: Trip planning')}" autocomplete="off" aria-describedby="orbisGroupNameError"><small id="orbisGroupNameError" role="alert"></small></label>
@@ -552,10 +562,13 @@ async function saveGroup(event) {
   const id = groupState.groupId;
   const button = $('#orbisGroupSave');
   if (button.disabled) return; // a double click or a second Enter must not create the group twice
-  const line = $('#orbisGroupError'), ctl = groupCtl;
+  const line = $('#orbisGroupError'), ctl = groupCtl, { before } = groupState;
+  if (id && !groupById(id)) { showFailure(line, t('Diese Gruppe gibt es nicht mehr. Sie wurde inzwischen gelöscht.', 'This group no longer exists. It was deleted in the meantime.')); return; }
+  const body = { name, members: groupState.members, instruction: $('#orbisGroupInstruction').value.trim() };
+  if (before) for (const key of Object.keys(body)) if (JSON.stringify(body[key]) === JSON.stringify(before[key])) delete body[key];
   setBusy(button); line.textContent = '';
   try {
-    const saved = await api(id ? `groups/${id}` : 'groups', id ? 'PATCH' : 'POST', { name, members: groupState.members, instruction: $('#orbisGroupInstruction').value.trim(), ...(id ? {} : { welcome: true }) }, true); // a new group introduces itself
+    const saved = await api(id ? `groups/${id}` : 'groups', id ? 'PATCH' : 'POST', { ...body, ...(id ? {} : { welcome: true }) }, true); // a new group introduces itself
     putGroup(saved); ctl.close(true); await selectChat('group', saved.id); toast(t('Gruppe gespeichert', 'Group saved'));
   } catch (error) { showFailure(line, germanError(error)); }
   finally { setBusy(button, false); }
@@ -666,7 +679,8 @@ function buildPanel() {
         <section class="oo-section" id="orbRoutines"></section>
         <section class="oo-section"><div class="oo-lines">
           <button type="button" class="oo-line" id="orbisComputerCard"><i class="oo-tile">${svg('screen', 18)}</i><span class="oo-row-text"><b>${t('Arbeitsrechner', 'Work computer')}</b><small><i class="oo-dot" id="orbisComputerDot"></i><span id="orbisComputerSummary"></span></small></span><span class="oo-line-end" id="orbisComputerTile">${t('Bildschirm', 'Screen')}</span>${svg('chevr', 16)}</button>
-          <div class="oo-line" id="orbisBrowserRow" hidden><i class="oo-tile">${svg('globe', 18)}</i><span class="oo-row-text"><b>Browser</b><small><i class="oo-dot off" id="orbisBrowserDot"></i><span id="orbisBrowserText"></span></small></span></div>
+          <button type="button" class="oo-line" data-this-mac id="orbisThisMac" hidden><i class="oo-tile">${svg('desktop', 18)}</i><span class="oo-row-text"><b>${t('Arbeitsrechner', 'Work computer')}</b><small>${t('Dieser Mac, ohne Live-Bildschirm', 'This Mac, no live screen')}</small></span>${svg('chevr', 16)}</button>
+          <button type="button" class="oo-line" data-this-mac id="orbisBrowserRow" hidden><i class="oo-tile">${svg('globe', 18)}</i><span class="oo-row-text"><b>Browser</b><small><i class="oo-dot off" id="orbisBrowserDot"></i><span id="orbisBrowserText"></span></small></span>${svg('chevr', 16)}</button>
         </div></section>
       </div>
       <div class="pane oo-group" data-p="group" hidden>
@@ -735,6 +749,7 @@ function buildPanel() {
     else if (button.matches(".oo-file")) rowMenu.open(button, button); // a folder has no preview
   };
   $('#orbisComputerCard').onclick = () => openComputer(currentBot()?.id);
+  $$('.right [data-this-mac]').forEach(row => { row.onclick = () => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'workspace', anchor: 'this-mac' }, cancelable: true })); });
   $('#orbAboutMore').onclick = () => { aboutOpen = !aboutOpen; fitAbout(); };
   new ResizeObserver(fitAbout).observe($('#orbAboutText'));
   // "Today" moves at midnight; a timer stands still while the computer sleeps, so coming back counts too.
@@ -821,9 +836,10 @@ function renderPanel() {
   if (nav.get().panel) selectPanelTab(nav.get().panel);
 }
 
-/** Straight on the Mac the Orbi has a browser but no screen: one line says whether it is there. */
+/** Straight on the Mac the Orbi has no computer of its own and no screen to watch: one line says so, one whether its browser is
+ *  there. Both lead to the settings that explain what is different here and what to install. */
 function renderBrowser() {
-  $('#orbisBrowserRow').hidden = !onThisMac() || can('liveScreen');
+  $('#orbisThisMac').hidden = $('#orbisBrowserRow').hidden = !onThisMac() || can('liveScreen');
   const state = macBrowser();
   $('#orbisBrowserDot').className = `oo-dot ${state === 'ready' ? 'ok' : 'off'}`;
   const text = $('#orbisBrowserText');
