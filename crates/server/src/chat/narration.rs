@@ -290,6 +290,12 @@ fn content_words(norm: &str) -> std::collections::HashSet<&str> {
         .collect()
 }
 
+/// `interim` shares words with `final_text` but says far less: the start of the work, not the answer.
+pub(crate) fn says_far_less(interim: &str, final_text: &str) -> bool {
+    let count = |text: &str| content_words(&normalise(text)).len();
+    count(interim) * 3 < count(final_text)
+}
+
 /// True when `interim` is the answer said once too early: not a short status line, an
 /// announcement, or a problem, warning or money text, and at least [`DUPLICATE_SHARE`] of its
 /// distinct content words come back in `final_text` (the model sent its whole answer as `say`

@@ -53,6 +53,7 @@
 
 ### Fixed
 
+- A result that came after a handoff no longer appears above the handoff line
 - The weather card names days, hours and the sky in English after an English question, and an answer that comes late keeps the
   language of its own question
 - "Stop" ends only the job that runs in the chat, with what the Orbi handed on for it. Older handoffs go on, and the line in
