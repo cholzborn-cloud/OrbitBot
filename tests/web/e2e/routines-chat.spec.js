@@ -98,6 +98,20 @@ test('without a signed-in program "Neue Routine" says what to do first and leads
   await expect(page.locator('#settingsContent h1')).toHaveText('Programme');
 });
 
+test('"Neue Routine" shows that it waits for the check of the programs', async ({ page }) => {
+  let release;
+  const free = new Promise(resolve => { release = resolve; });
+  await page.route(isAuth, async route => { await free; await route.fulfill({ json: { cached: true, harnesses: [signedOut] } }).catch(() => {}); });
+  await openPanel(page);
+  const button = page.locator('#orbRoutines [data-panel-new]');
+  await button.click();
+  await expect(button.locator('.loading-ring')).toBeVisible();
+  release();
+  await expect(page.getByRole('alertdialog', { name: 'Melde zuerst ein Programm an' })).toHaveCount(1);
+  await expect(button.locator('.loading-ring')).toHaveCount(0);
+  await expect(button.locator('svg').first()).toBeVisible();
+});
+
 test('an old "signed out" gives way to the fresh check, and an unknown state never stands in the way', async ({ page }) => {
   let known = signedOut;
   await page.route(isAuth, route => route.fulfill({ json: { cached: true, harnesses: [route.request().url().includes('known=1') ? known : { ...signedOut, state: 'ok' }] } }));

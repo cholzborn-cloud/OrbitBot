@@ -17,6 +17,20 @@ if (( EUID != 0 )); then
     exit 1
 fi
 
+# The account the service runs as: with another name its account and home folder would stay without a word.
+own_user=$({ sed -n 's/^User=//p' /etc/systemd/system/orbitbotd.service 2>/dev/null || true; } | tail -n 1)
+if [[ -n $own_user && $own_user != "$service_user" ]]; then
+    echo "OrbitBot runs with the account \"$own_user\" on this server. Run this again with \"$own_user\" instead of \"$service_user\". Nothing was removed." >&2
+    exit 1
+fi
+
+# Data the user put somewhere else (DATA_DIR) is not deleted: only this script's own folders are surely OrbitBot's.
+# Read like install-server.sh does.
+data_dir=$({ sed -n 's/^[[:space:]]*DATA_DIR[[:space:]]*=//p' /etc/orbitbot/orbitbot.env 2>/dev/null || true; } | tail -n 1 |
+    sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/")
+data_dir=${data_dir%/}
+[[ $data_dir == /* && $data_dir/ != /opt/orbitbot/* ]] || data_dir=
+
 # Read before /etc/orbitbot is removed: the installer notes an account it created itself.
 created_user=$(cat /etc/orbitbot/created-user 2>/dev/null || true)
 [[ -e /etc/orbitbot/added-docker-group ]] && added_docker_group=1 || added_docker_group=0
@@ -89,6 +103,9 @@ fi
 
 if command -v docker >/dev/null; then
     echo "Docker's build cache stays (up to 6 GB). To remove it: docker builder prune -a"
+fi
+if [[ -n $data_dir && -e $data_dir ]]; then
+    echo "Your data stays: chats, sign-ins and the vault are in $data_dir (DATA_DIR). Delete that folder yourself if you do not need it any more."
 fi
 if [[ -e /etc/ssh/sshd_config.d/00-orbitbot-harden.conf ]]; then
     echo 'The firewall and the SSH login by key only stay on. To allow the SSH password again: rm /etc/ssh/sshd_config.d/00-orbitbot-harden.conf && systemctl reload ssh'

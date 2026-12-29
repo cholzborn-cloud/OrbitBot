@@ -48,6 +48,7 @@ fn target(access: &Access, path: &str, id: &str, make: bool) -> Result<Target, F
     let refused = |path: &Path| {
         super::inside(path, &super::backups_folder(&home))
             || super::holds_keys(path)
+            || super::holds_app(path)
             || own.as_deref().is_some_and(|own| super::inside(path, own))
     };
     if refused(&path) {

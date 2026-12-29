@@ -661,6 +661,38 @@ fn read_here(value: &str, command: &str) -> bool {
         })
 }
 
+/// Words of a script that reach another computer, also without a web address (`https://`) in it. Not the
+/// ones that are plain words, too (`mail`, `requests`).
+const CARRIES: &[&str] = &[
+    "curl",
+    "wget",
+    "scp",
+    "sftp",
+    "rsync",
+    "ssh",
+    "nc",
+    "ncat",
+    "netcat",
+    "telnet",
+    "socat",
+    "websocat",
+    "s_client",
+    "smtplib",
+    "ftplib",
+    "paramiko",
+    "HTTPConnection",
+    "HTTPSConnection",
+    "create_connection",
+    "SOCK_STREAM",
+    "SOCK_DGRAM",
+    "TCPSocket",
+    "fsockopen",
+    "mutt",
+    "sendmail",
+    "msmtp",
+    "swaks",
+];
+
 /// Whether the text of a script goes to another computer.
 pub(in crate::private) fn online(text: &str) -> bool {
     text.match_indices("://").any(|(at, _)| {
@@ -670,10 +702,16 @@ pub(in crate::private) fn online(text: &str) -> bool {
             .next()
             .unwrap_or_default();
         !host.is_empty() && !bash::local_host(host)
-    }) || text
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-        .any(|word| ["curl", "wget", "scp", "smtplib", "sendmail"].contains(&word))
-        && !text.contains("localhost")
+    }) || text.lines().any(|line| {
+        // Only this line: another one that names this computer says nothing about it.
+        !["localhost", "127.0.0.1", "[::1]"]
+            .iter()
+            .any(|here| line.contains(here))
+            && (line.contains("/dev/tcp/")
+                || line
+                    .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                    .any(|word| CARRIES.contains(&word)))
+    })
 }
 
 /// The computer of a web address, this computer left out.

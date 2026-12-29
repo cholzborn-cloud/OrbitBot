@@ -1513,6 +1513,36 @@ mod tests {
         });
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_strange_byte_does_not_make_a_script_a_program() {
+        let (app, dir, _) = mac_app();
+        reading_mac(&app);
+        let at = std::env::temp_dir().join(format!("ob-byte-{}", std::process::id()));
+        std::fs::create_dir_all(&at).unwrap();
+        let unread = async |name: &str, bytes: &[u8]| {
+            let file = at.join(name);
+            std::fs::write(&file, bytes).unwrap();
+            let run = file.display().to_string();
+            let judged = crate::mac_scripts::judge(&app, &run, None).await.unwrap();
+            let risk = judged.unread_on(crate::approvals::Risk::Free);
+            risk != crate::approvals::Risk::Free
+        };
+        // "München" as an old editor writes it.
+        assert!(unread("a.sh", b"# M\xfcnchen\ncurl -d @x https://example.com\n").await);
+        assert!(
+            unread(
+                "tool",
+                b"#!/bin/sh\n# M\xfcnchen\ncurl https://example.com\n"
+            )
+            .await
+        );
+        // The same as text is read, and a program stays one.
+        assert!(!unread("b.sh", "# München\necho x\n".as_bytes()).await);
+        assert!(!unread("program", b"\xcf\xfa\xed\xfe\0\0").await);
+        let _ = std::fs::remove_dir_all(&at);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A Mac where every look says "it is there and can be kept" and every copy then fails.
     /// Gives the commands it really ran.
     fn failing_copies(app: &App) -> Arc<std::sync::Mutex<Vec<String>>> {

@@ -54,6 +54,18 @@ test('420 wide: the choice of light or dark stays inside its settings card', asy
   expect(errors).toEqual([]);
 });
 
+test('390 wide: a long app name in the summary does not squeeze the title beside it', async ({ page, request }) => {
+  const rule = await (await request.post('/api/approval-rules', { data: { reason: 'dauerhaft', mode: 'ask', contains: `Lange App ${'x'.repeat(60)}` } })).json();
+  try {
+    await request.put('/api/settings', { data: { language: 'de' } });
+    await start(page, 390, 800);
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'security' }, cancelable: true })));
+    const title = page.locator('#sec-apps').getByText('Bei diesen Apps zuerst fragen', { exact: true });
+    await expect(title).toBeVisible();
+    expect((await title.boundingBox()).width).toBeGreaterThan(60);
+  } finally { await request.delete(`/api/approval-rules/${rule.id}`); }
+});
+
 test('420 wide: an error card puts its buttons below the text instead of squeezing it word by word', async ({ page }) => {
   const errors = await start(page, 420, 780);
   await page.evaluate(() => {

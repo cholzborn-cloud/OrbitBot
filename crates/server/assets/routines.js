@@ -1,5 +1,5 @@
 import { api, botById, copyButton, currentBot, currentGroup, groupById, nav, onServerEvent, onThisMac, paysSelf, stateLoaded, showFailure, store, toast } from './core/app.js';
-import { $, confirmDialog, copyText, curve, dropdownHtml, errorBand, esc, escAddress, fieldLine, germanError, glideHeight, loadingLine, loadingText, modal, ms, outsideOrigin, pillTabs, reducedMotion, setBusy, watchRows } from './core/ui.js';
+import { $, confirmDialog, copyText, curve, dropdownHtml, errorBand, esc, escAddress, fieldLine, germanError, glideHeight, loadingLine, loadingText, modal, ms, outsideOrigin, pillTabs, reducedMotion, ringWhile, setBusy, watchRows } from './core/ui.js';
 import { svg } from './core/icons.js';
 import { switchHtml, switchSaves } from './core/cell-switch.js';
 import { createCheckboxButtonGroup } from './core/checkbox-button-group.js';
@@ -268,15 +268,15 @@ function nextRunText(value, now = new Date()) {
 // ---------------------------------------------------------------------------- start a routine in the chat
 /** Without a signed-in program nobody can set the routine up: that is said before the user writes it. The server's last check
  *  answers at once; a fresh one runs behind the question and takes it away when a program works after all. An unknown state
- *  asks nothing. Resolves true when the user can write. */
+ *  asks nothing. `pressed`: the button, a ring stands in it while the check runs. Resolves true when the user can write. */
 let askingSignIn = false;
-async function programReady() {
-  if (askingSignIn) return false; // a double click asks once
+async function programReady(pressed) {
   askingSignIn = true;
   try {
     // 'unknown' (the program did not answer) is no "signed out".
     const works = auth => !auth || Object.values(auth).some(entry => !['login', 'missing'].includes(entry.state) || entry.via === 'key');
-    if (works(await Promise.race([loadKnownAuth().then(known => known || loadAuth()), new Promise(resolve => setTimeout(resolve, 2000, null))]))) return true;
+    const check = Promise.race([loadKnownAuth().then(known => known || loadAuth()), new Promise(resolve => setTimeout(resolve, 2000, null))]);
+    if (works(await ringWhile(pressed?.querySelector('svg'), check))) return true;
     let ready = false;
     const go = await confirmDialog({
       title: t('Melde zuerst ein Programm an', 'Sign in to a program first'),
@@ -289,10 +289,11 @@ async function programReady() {
   } finally { askingSignIn = false; }
 }
 
-/** "Neue Routine" is written in the chat: the current Orbi's (or the named one's), a group stays open. */
-async function newRoutineInChat(botId) {
+/** "Neue Routine" is written in the chat: the current Orbi's (or the named one's), a group stays open. `pressed`: its button. */
+async function newRoutineInChat(botId, pressed) {
+  if (askingSignIn) return; // a double click asks once
   if (!store.get().bots.length) { toast(t('Lege zuerst einen Orbi an.', 'Create an Orbi first.'), true); return; }
-  if (!await programReady()) return;
+  if (!await programReady(pressed)) return;
   const { bots } = store.get();
   overview?.dialog.close();
   const id = botById(botId)?.id || (currentGroup() ? undefined : currentBot()?.id || (bots.find(bot => bot.primary) || bots[0]).id);
@@ -554,7 +555,7 @@ function initPanelRoutines() {
     if (button.dataset.panelRoutine) openOverview(button.dataset.panelRoutine);
     else if (button.hasAttribute('data-panel-all')) openOverview();
     else if (button.hasAttribute('data-panel-retry')) loadPanelRoutines();
-    else newRoutineInChat(panelView.botId);
+    else newRoutineInChat(panelView.botId, button);
   });
 }
 
@@ -935,7 +936,7 @@ function initRoutines() {
     const hit = selector => event.target.closest(selector);
     const { root, routines, expanded } = overview;
     const find = id => routines.find(routine => routine.id === id);
-    if (hit('[data-new]')) newRoutineInChat();
+    if (hit('[data-new]')) newRoutineInChat(undefined, hit('[data-new]'));
     else if (hit('[data-limits]')) {
       overview.dialog.close();
       window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'security', anchor: 'limits' }, cancelable: true }));

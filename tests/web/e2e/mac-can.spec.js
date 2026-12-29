@@ -32,7 +32,8 @@ for (const [name, state, inSettings, inPanel] of [
     await page.evaluate(async () => { (await import('/assets/core/app.js')).nav.setPanel('activity'); });
     await expect(page.locator('#orbisBrowserRow')).toBeVisible();
     await expect(page.locator('#orbisBrowserText')).toHaveText(inPanel);
-    await expect(page.locator('#orbisBrowserDot')).toBeVisible({ visible: state.browserMissing !== 'loading' }); // the ring stands alone
+    // One sign at a time: the ring while it loads, else the dot.
+    await expect(page.locator('#orbisBrowserDot')).toBeVisible({ visible: state.browserMissing !== 'loading' });
     await expect(page.locator('#orbisThisMac')).toContainText('Dieser Mac, ohne Live-Bildschirm');
     // Both lines lead to what is different here.
     for (const line of ['#orbisThisMac', '#orbisBrowserRow']) {

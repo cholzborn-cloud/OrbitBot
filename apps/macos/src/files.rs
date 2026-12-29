@@ -625,6 +625,14 @@ pub fn cache_dir(app_id: &str) -> Result<PathBuf, String> {
         .join("files"))
 }
 
+/// Where Quick Look puts its pictures, next to the files. Commands of Orbis cannot write into it
+/// (`bridge.rs`), so no link there leads the picture elsewhere.
+pub const PREVIEWS: &str = "previews";
+
+pub fn previews_dir(app_id: &str) -> Result<PathBuf, String> {
+    Ok(cache_dir(app_id)?.with_file_name(PREVIEWS))
+}
+
 /// Runs a tool and gives its output, or an error after `limit` (the tool is killed).
 pub fn run(command: &mut Command, limit: Duration) -> Result<Vec<u8>, String> {
     let mut child = command

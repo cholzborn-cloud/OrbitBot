@@ -38,6 +38,9 @@
 - Temporary files are only tidied when space runs short
 - In *Auto*, a 1Password login on its own website goes through without a check
 - All menus open and close with the same movement
+- Everything that waits for the server shows it at once and keeps moving, also with *Reduce motion*. A sent message stands in
+  the chat at once, and large pictures and PDFs show that they load
+- Programs that need a terminal of their own no longer run in Codex, because what is typed into them could not be checked
 
 ### Fixed
 
@@ -68,9 +71,26 @@
 - The search finds *Working at once*, *Reset settings*, the memory summary and the Mac apps
 - Every message gets an answer, or a note with **Try again**
 - When even a second try stays silent, the chat says so again
+- An Orbi that only says it will look and then stops still brings a result or a clear note, also when a task it handed on
+  comes back without a word
+- After **Done** on a card you see what the Orbi says, and a question answered in your own words stays in the chat
+- The same request no longer stands in the chat twice, and reports of a Claude Code helper no longer appear as the answer
+- Reactions show on messages with cards, and prices on flight cards look the same everywhere
+- Files that Codex writes with a patch are checked like any other writing, also a script that is started later. Commands that
+  Claude Code watches in the background are checked, too
+- If the check of an action cannot run, the action is stopped. A Codex version that does not know the needed switch says so
+  in the chat
+- While reviewing on the Mac, Codex can no longer write files
+- **Run now** pressed twice starts one run, and routines and handed-on tasks that were interrupted go on
+- A routine keeps its run when the chat is cleared or the server restarts, and a failed deletion no longer keeps it busy
+- Transfers to the Mac: an Orbi sees and stops only its own, and a returned file stays safely in its work folder
 - A pause or taking over the screen just before an Orbi starts now holds, and no message is lost while it prepares
 - An address for a gift no longer becomes the default address, and a new address reaches the pay card
 - Sending a message no longer makes the chat jump
+- Directly on your Mac, a command of an Orbi can change neither the app itself nor an update that waits to be installed
+- In *Auto*, a script with a strange character in it, or one that goes online without a web address, is looked at like any other
+- **Remove OrbitBot** on the Mac also deletes what the page kept, such as a message that was never sent
+- Removing OrbitBot from a server: a wrong account name removes nothing, and data in a folder of your own is named
 
 ## [0.5.15] - 2026-12-27
 

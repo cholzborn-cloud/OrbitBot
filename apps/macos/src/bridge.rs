@@ -294,6 +294,48 @@ fn keep_keys(home: &Path) -> String {
     format!("(deny file-read* file-write* file-link (regex #\"^{app}/{keys}(/|$)\"))\n")
 }
 
+/// Folders of the app in `Library/Caches` that Orbis never write: a downloaded update waits in the
+/// first until the app is replaced, and Quick Look puts its pictures into the second.
+const APP_CACHES: [&str; 2] = [crate::update::FOLDER, crate::files::PREVIEWS];
+
+fn app_caches(home: &Path) -> PathBuf {
+    real_folder(&home.join("Library/Caches")).join(crate::APP_ID)
+}
+
+/// Whether a path lies in one of these folders or in the running app: what is changed there runs
+/// later, with everything the app may do.
+fn holds_app(path: &Path) -> bool {
+    let caches = home().map(|home| app_caches(&home));
+    caches.is_ok_and(|caches| {
+        APP_CACHES
+            .iter()
+            .any(|name| inside(path, &caches.join(name)))
+    }) || crate::update::bundle().is_some_and(|app| inside(path, &app))
+}
+
+/// The same for every command in a sandbox, also after a yes on a card. The folders around them
+/// cannot be moved away either; a link could take their place. `app` is the running app.
+fn keep_app(home: &Path, app: Option<&Path>) -> String {
+    let caches = app_caches(home);
+    let own = pattern(&caches.to_string_lossy(), true);
+    let around = caches.parent().unwrap_or(&caches).to_string_lossy();
+    let around = pattern(&around, true);
+    let names = APP_CACHES.map(|name| pattern(name, true)).join("|");
+    let mut rules = format!(
+        "(deny file-write* file-link (regex #\"^{own}/({names})(/|$)\"))\n\
+         (deny file-write-create file-write-unlink (regex #\"^{own}$\") (regex #\"^{around}$\"))\n"
+    );
+    if let Some(app) = app.map(real_folder) {
+        let at = pattern(&app.to_string_lossy(), true);
+        rules += &format!("(deny file-write* file-link (regex #\"^{at}(/|$)\"))\n");
+        for folder in app.ancestors().skip(1).filter(|at| at.parent().is_some()) {
+            let at = pattern(&folder.to_string_lossy(), true);
+            rules += &format!("(deny file-write-unlink (regex #\"^{at}$\"))\n");
+        }
+    }
+    rules
+}
+
 fn backups_folder(home: &Path) -> PathBuf {
     real_folder(home).join(APP_DIR).join(BACKUPS)
 }
@@ -1049,9 +1091,11 @@ fn shell(
             let (rules, params) = starts.map(Starts::rules).unwrap_or_default();
             let mut sandbox = Command::new("/usr/bin/sandbox-exec");
             let processes = if native { PRIVATE } else { ELSEWHERE };
+            let app = crate::update::bundle();
+            let always = |home: &Path| keep_keys(home) + &keep_app(home, app.as_deref());
             let keys = match kept {
-                Some(home) => keep_keys(home),
-                None => home().map(|home| keep_keys(&home)).unwrap_or_default(),
+                Some(home) => always(home),
+                None => home().map(|home| always(&home)).unwrap_or_default(),
             };
             let copies = kept.map(keep_backups).unwrap_or_default();
             sandbox.args(["-p", &format!("{CLOSED}{processes}{rules}{copies}{keys}")]);
@@ -1325,7 +1369,7 @@ fn write_file(stream: &mut UnixStream, head: &Head, access: &Access) -> Result<V
         .transpose()?
         .map(|home| Starts::new(&home));
     // The copies of replaced files are not written over, whoever asks.
-    if inside(&path, &backups_folder(&home()?)) || holds_keys(&path) {
+    if inside(&path, &backups_folder(&home()?)) || holds_keys(&path) || holds_app(&path) {
         return Err(closed());
     }
     let own = access.closed();
@@ -1370,6 +1414,7 @@ fn store(
     if own.is_some_and(|own| inside(&real, own))
         || inside(&real, &backups_folder(&home()?))
         || holds_keys(&real)
+        || holds_app(&real)
     {
         return Err(closed());
     }
@@ -2832,6 +2877,66 @@ mod tests {
             );
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn no_command_changes_the_app_or_the_update_that_waits() {
+        let home = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("orbitbot-app-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let own = home.join(".orbitbot-mac");
+        let caches = format!("Library/Caches/{}", crate::APP_ID);
+        fs::create_dir_all(&own).unwrap();
+        for folder in ["files", "update/before.app", "update/OrbitBot.app"] {
+            fs::create_dir_all(home.join(&caches).join(folder)).unwrap();
+        }
+        let app = home.join("Apps/OrbitBot.app");
+        fs::create_dir_all(app.join("Contents")).unwrap();
+        let starts = Starts::new(&home);
+        let run = |command: &str, starts: Option<&Starts>| {
+            let mut shell = shell(command, Some(&own), true, starts, Some(&home));
+            // The tests run in no app: its rules are added for the one above.
+            let args: Vec<_> = shell.get_args().map(|arg| arg.to_os_string()).collect();
+            let mut rules = args[1].to_string_lossy().into_owned();
+            rules += &keep_app(&home, Some(&app));
+            shell = Command::new("/usr/bin/sandbox-exec");
+            shell.arg("-p").arg(rules).args(&args[2..]);
+            run_shell(&mut shell, &home, Duration::from_secs(9), &|| false).unwrap()["exitCode"]
+                .clone()
+        };
+        for command in [
+            format!("echo x > {caches}/update/OrbitBot.app/x"),
+            format!("mv {caches}/update/before.app aside"),
+            format!("mkdir {caches}/UPDATE/evil.app"),
+            format!("mv {caches}/update aside"),
+            format!("mv {caches} aside"),
+            "mv Library/Caches aside".into(),
+            format!("mkdir {caches}/{}", crate::files::PREVIEWS),
+            format!("ln -s /tmp {caches}/{}", crate::files::PREVIEWS),
+            "echo x > Apps/OrbitBot.app/Contents/x".into(),
+            "mv Apps/OrbitBot.app aside".into(),
+            "mv Apps aside".into(),
+        ] {
+            // Also after a yes on a card, which takes the rules of `Starts` away.
+            for starts in [Some(&starts), None] {
+                assert_ne!(run(&command, starts), 0, "{command}");
+            }
+        }
+        // Beside it everything goes on.
+        let free = format!(
+            "echo x > {caches}/files/x && mkdir Library/Caches/other Apps/Other.app && ls {caches}/update Apps/OrbitBot.app"
+        );
+        assert_eq!(run(&free, Some(&starts)), 0);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_written_into_the_update_that_waits() {
+        let update = app_caches(&home().unwrap()).join(crate::update::FOLDER);
+        assert!(holds_app(&update.join("before.app/Contents/MacOS/x")));
+        assert!(!holds_app(&update.with_file_name("files").join("a")));
     }
 
     #[test]
