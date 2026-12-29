@@ -198,3 +198,14 @@ test('pictures', async ({ page, request }) => {
   await shot(page, 'leiste-schmal-englisch');
   await request.put('/api/settings', { data: { language: 'de' } });
 });
+
+test('the window never slides sideways to the closed panel', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('#connection')).toHaveText(/Live/);
+  // What a browser does by itself to bring something into view. Nothing in the app could scroll back.
+  const left = await page.evaluate(() => {
+    document.querySelector('.right').scrollIntoView();
+    return document.querySelector('.app').scrollLeft;
+  });
+  expect(left).toBe(0);
+});

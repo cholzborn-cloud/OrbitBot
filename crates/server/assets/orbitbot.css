@@ -99,7 +99,7 @@
   inset: 0;
   display: grid;
   grid-template-columns: var(--sw) minmax(0, 1fr) var(--rcol, 0px);
-  overflow: hidden;
+  overflow: clip; /* not hidden: the closed panel lies outside on the right, a browser could scroll the window there */
   background: var(--flaeche-hintergrund);
 }
 body.mini { --sw: var(--raster-schiene); }
