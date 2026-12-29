@@ -15,6 +15,7 @@ mod exact;
 mod looks;
 mod mac;
 mod macrun;
+mod order;
 mod own;
 mod private;
 mod rebuilt;
@@ -38,6 +39,8 @@ mod tests_cover;
 mod tests_leaving;
 #[cfg(test)]
 mod tests_logins;
+#[cfg(test)]
+mod tests_order;
 #[cfg(test)]
 mod tests_sends;
 #[cfg(test)]
@@ -564,9 +567,32 @@ fn ask(
     Risk::Ask {
         reason,
         kind: kind.into(),
-        text: clip(text.as_ref(), 120, 119, "…"),
+        text: clip_card(text.as_ref()),
         detail,
     }
+}
+
+/// The line of a card, kept short. What it says about an old version that is lost and about what
+/// shows only later stays whole: the server and "Auto" read it there (`cannot_keep`, `is_unsure`).
+fn clip_card(text: &str) -> String {
+    let mut line = text;
+    let (mut lost, mut later) = (false, false);
+    loop {
+        if let Some(before) = line.strip_suffix(NOT_KEPT) {
+            (line, lost) = (before.trim_end(), true);
+        } else if let Some(before) = line.strip_suffix(UNSURE) {
+            (line, later) = (before.trim_end(), true);
+        } else {
+            break;
+        }
+    }
+    let mut line = clip(line, 120, 119, "…");
+    for (says, mark) in [(later, UNSURE), (lost, NOT_KEPT)] {
+        if says {
+            line = format!("{line} {mark}").trim_start().to_string();
+        }
+    }
+    line
 }
 
 fn clip(text: &str, max: usize, keep: usize, suffix: &str) -> String {
@@ -1225,7 +1251,8 @@ pub fn user_said_covers_listed(
         .as_deref()
         .and_then(|detail| detail.rsplit_once(PARTS_HEADING))
     else {
-        return said_reason(&said, *reason);
+        return said_reason(&said, *reason)
+            && (!needs_order(*reason) || ordered(last_user_message, *reason).any());
     };
     let own = said::Said::new(&text, at..at + said.len());
     let listed = if own.takes_the_whole_list() {
@@ -1240,6 +1267,7 @@ pub fn user_said_covers_listed(
     {
         return false;
     }
+    let mut orders: Vec<(RiskReason, order::Orders)> = Vec::new();
     lines.all(|line| {
         let Some((label, targets)) = line.split_once(": ") else {
             return false;
@@ -1264,11 +1292,34 @@ pub fn user_said_covers_listed(
                         && (!store.contains('@') || private::said_store(&text, store))
                 });
         }
+        // A word for the action and the name of its target are not enough: "Kann ich ~/x löschen?"
+        // has both and orders nothing.
+        if needs_order(reason) && !orders.iter().any(|(of, _)| *of == reason) {
+            orders.push((reason, ordered(last_user_message, reason)));
+        }
+        let orders = orders.iter().find(|(of, _)| *of == reason);
+        let orders = orders.map(|(_, orders)| orders);
         said_reason(&said, reason)
+            && orders.is_none_or(order::Orders::any)
             && targets.iter().all(|group| {
-                own.names(group, reason) || group.iter().any(|target| names_path(&listed, target))
+                own.names(group, reason, orders)
+                    || group.iter().any(|target| names_path(&listed, target))
             })
     })
+}
+
+/// What the user's words only cover when a sentence orders it.
+fn needs_order(reason: RiskReason) -> bool {
+    matches!(reason, Message | Delete | Publish)
+}
+
+fn ordered(message: &str, reason: RiskReason) -> order::Orders {
+    // "Schreib a@b und zeig sie mir, bevor du sie abschickst" orders no mail yet.
+    let own = match wants_to_be_asked(message) {
+        true => String::new(),
+        false => said::own_lines(message).to_string(),
+    };
+    order::Orders::new(&own, reason)
 }
 
 /// The text, normalized like a quote, with the home folder (`/Users/name/`, `/home/name/`,
