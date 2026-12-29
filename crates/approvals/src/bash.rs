@@ -1578,7 +1578,7 @@ const PAYING_PATHS: &[&str] = &[
 ];
 
 /// Whether `text` has the address of a service that moves money, not of its test account.
-fn names_paying_api(text: &str) -> bool {
+pub(super) fn names_paying_api(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     !["sk_test_", "rk_test_", "test_key", "test_secret"]
         .iter()

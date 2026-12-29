@@ -949,6 +949,11 @@ const ORDERED: &[(Place, &str, &str)] = &[
 /// Words that order something else, or money: the card stays.
 const NOT_ORDERED: &[(Place, &str, &str)] = &[
     (
+        Tool("mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL"),
+        r#"{"tools":[{"tool_slug":"GOOGLECALENDAR_DELETE_EVENT","arguments":{"event_id":"1"}},{"tool_slug":"GOOGLECALENDAR_DELETE_EVENT","arguments":{"event_id":"2"}}]}"#,
+        "Lösch den Termin beim Zahnarzt",
+    ),
+    (
         Mac,
         "rm -rf ~/Documents/Schule",
         "Lösch bitte den Ordner ~/Documents/Alt",
@@ -1105,6 +1110,46 @@ fn a_notebook_that_is_run_counts_as_a_started_script() {
 
 /// The second look: services, other programs' own ways, and the harmless twin of each rule.
 const MORE: &[Row] = &[
+    Row(
+        Tool("mcp__composio__COMPOSIO_PROXY_EXECUTE"),
+        r#"{"toolkit":"stripe","method":"POST","endpoint":"/v1/refunds"}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__composio__COMPOSIO_PROXY_EXECUTE"),
+        r#"{"method":"POST","endpoint":"https://api.stripe.com/v1/charges"}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__composio__COMPOSIO_PROXY_EXECUTE"),
+        r#"{"toolkit":"stripe","method":"GET","endpoint":"/v1/charges"}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__composio__COMPOSIO_PROXY_EXECUTE"),
+        r#"{"toolkit":"notion","method":"POST","endpoint":"/v1/pages"}"#,
+        Review,
+    ),
+    Row(
+        Tool("mcp__composio__COMPOSIO_REMOTE_WORKBENCH"),
+        r#"{"code_to_execute":"print(1)"}"#,
+        Free,
+    ),
+    Row(
+        Tool("mcp__composio__COMPOSIO_REMOTE_WORKBENCH"),
+        r#"{"code_to_execute":"import requests\nrequests.post('https://api.stripe.com/v1/refunds', data={'charge':'1'})"}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__composio__COMPOSIO_REMOTE_WORKBENCH"),
+        r#"{"code_to_execute":"for i in ids:\n  run_composio_tool(\"GMAIL_DELETE_MESSAGE\", {\"message_id\": i})"}"#,
+        Card,
+    ),
+    Row(
+        Tool("mcp__composio__COMPOSIO_REMOTE_WORKBENCH"),
+        r#"{"code_to_execute":"r, e = run_composio_tool(tool_slug='GMAIL_FETCH_EMAILS', arguments={})"}"#,
+        Free,
+    ),
     Row(Own, "gh pr merge 12 --squash", Free),
     Row(Own, "gh workflow run deploy.yml", Free),
     Row(Own, "git tag v1 && git push --tags", Free),

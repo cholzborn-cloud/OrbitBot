@@ -837,9 +837,30 @@ pub fn runs_other_tools(tool: &str) -> bool {
     ["COMPOSIO_", "RUBE_"]
         .iter()
         .any(|app| name.starts_with(app))
-        && ["EXECUTE", "REMOTE_BASH"]
+        && ["EXECUTE", "REMOTE_BASH", "WORKBENCH"]
             .iter()
             .any(|what| name.contains(what))
+}
+
+/// One of several calls at once: its kind says so, and "delete the appointment" does not order it.
+fn in_a_batch(risk: Risk) -> Risk {
+    match risk {
+        Risk::Ask {
+            reason,
+            kind,
+            text,
+            detail,
+        } => Risk::Ask {
+            reason,
+            kind: match kind.rsplit_once("__") {
+                Some((server, name)) => format!("{server}__BATCH_{name}"),
+                None => kind,
+            },
+            text,
+            detail,
+        },
+        Risk::Free => Risk::Free,
+    }
 }
 
 /// What such a call does: every tool it names, judged like a call of its own.
@@ -850,6 +871,9 @@ fn inner_calls(server: &str, input: &Value) -> Vec<Risk> {
             .find_map(|key| call[*key].as_str())
             .map(str::to_string)
     };
+    let many = input["tools"]
+        .as_array()
+        .is_some_and(|calls| calls.len() > 1);
     let mut risks: Vec<Risk> = input["tools"]
         .as_array()
         .into_iter()
@@ -864,7 +888,26 @@ fn inner_calls(server: &str, input: &Value) -> Vec<Risk> {
                 &call["arguments"],
             ))
         })
+        .map(|risk| if many { in_a_batch(risk) } else { risk })
         .collect();
+    if let Some(code) = ["code_to_execute", "code"]
+        .iter()
+        .find_map(|key| input[*key].as_str())
+    {
+        let script = format!("python3 - <<'ORBI_CODE'\n{code}\nORBI_CODE");
+        risks.push(super::classify_tool_in_container(
+            "Bash",
+            &serde_json::json!({ "command": script }),
+        ));
+        // `run_composio_tool("GMAIL_DELETE_MESSAGE", …)`: how often it runs only the code knows.
+        for call in code.split("run_composio_tool(").skip(1) {
+            let Some(name) = call.split(['"', '\'']).nth(1) else {
+                continue;
+            };
+            let tool = format!("mcp__{server}__{name}");
+            risks.push(in_a_batch(classify_call(&tool, server, name, &Value::Null)));
+        }
+    }
     if let Some(command) = input["command"].as_str() {
         risks.push(super::classify_tool_in_container(
             "Bash",
@@ -876,9 +919,21 @@ fn inner_calls(server: &str, input: &Value) -> Vec<Risk> {
         && let Some(address) = input["endpoint"].as_str()
         && !["GET", "HEAD"].contains(&method.to_ascii_uppercase().as_str())
     {
-        let (reason, text) = match method.eq_ignore_ascii_case("DELETE") {
-            true => (Delete, "Löscht etwas endgültig"),
-            false => (Message, "Schreibt in eine verbundene App"),
+        let toolkit = ["toolkit", "toolkit_slug", "app"]
+            .iter()
+            .find_map(|key| input[*key].as_str())
+            .unwrap_or_default();
+        // An address may be named without the service: `/v1/refunds` of `stripe`.
+        let named = format!("api.{}.com{address}", toolkit.to_ascii_lowercase());
+        let pays = [address, &named]
+            .iter()
+            .any(|address| super::bash::names_paying_api(address));
+        let (reason, text) = if pays {
+            (Money, "Gibt Geld aus")
+        } else if method.eq_ignore_ascii_case("DELETE") {
+            (Delete, "Löscht etwas endgültig")
+        } else {
+            (Message, "Schreibt in eine verbundene App")
         };
         let kind = format!("mcp__{server}__{method}").replace('|', "_");
         risks.push(ask(
