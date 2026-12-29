@@ -288,13 +288,18 @@ export function askTable(p, ask, now = new Date(), wanted = null) {
 const pinRow = p => `<li class="blk-pin"><span class="blk-pin__n" aria-hidden="true">${esc(String(p.n))}</span><span class="blk-pin__text"><b>${esc(p.name)}</b>${p.note ? `<span class="blk-sub">${esc(p.note)}</span>` : ''}</span></li>`;
 /** The large map of numbered places, with their names beside it. */
 const namesWindow = (spec, title, host) => openMapWindow({ title, spec, source: host?.querySelector('.mv'), list: `<ol class="blk-list blk-pins">${spec.pins.map(pinRow).join('')}</ol>`, host });
+/** The places of the map card. An Orbi that numbers them itself ("1. Prager Burg", all in order) would show every number twice. */
+const spotsOf = ({ items }) => {
+  const bare = items.map((p, i) => { const [, n, name] = String(p.name).match(/^\s*(\d+)[.):]\s+(.+)$/) || []; return Number(n) === i + 1 ? { ...p, name } : null; });
+  return bare.every(Boolean) ? bare : items;
+};
 function map(card) {
-  const pins = pinsOf(card.items), title = card.title || t('Karte', 'Map');
+  const spots = spotsOf(card), pins = pinsOf(spots), title = card.title || t('Karte', 'Map');
   return `<div class="blk-card blk-places blk-map">${head(esc(title))}${mapBox({ pins, center: card.center, zoom: card.zoom, label: title })}
-    <ol class="blk-list blk-pins">${card.items.map((p, i) => pinRow({ name: p.name, note: p.note, n: i + 1 })).join('')}</ol></div>`;
+    <ol class="blk-list blk-pins">${spots.map((p, i) => pinRow({ name: p.name, note: p.note, n: i + 1 })).join('')}</ol></div>`;
 }
 function mapAct({ card, d, host }) {
-  if (d?.bigmap) namesWindow({ pins: pinsOf(card.items, p => ({ note: p.note })), center: card.center, zoom: card.zoom }, card.title || t('Karte', 'Map'), host);
+  if (d?.bigmap) namesWindow({ pins: pinsOf(spotsOf(card), p => ({ note: p.note })), center: card.center, zoom: card.zoom }, card.title || t('Karte', 'Map'), host);
 }
 
 /**
