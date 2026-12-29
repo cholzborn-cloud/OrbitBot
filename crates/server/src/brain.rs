@@ -481,17 +481,20 @@ pub fn backup_name(path: &str) -> String {
 pub fn write_script(path: &str, mode: Mode, text: &str) -> String {
     let mut script = String::from(START);
     script.push_str(&locate(path, mode == Mode::Create));
-    script.push_str(&format!("t={}\n", quote(text)));
+    script.push_str(&format!("t={}\nl={}\n", quote(text), text.len()));
+    // `printf` of zsh reports no write that stopped on a full disk: the length tells.
+    script.push_str("size() { echo $(($(wc -c < \"$1\"))); }\n");
     match mode {
         Mode::Create => script.push_str(
             "if [ -e \"$f\" ]; then exit 45; fi\n\
              ( set -C; : > \"$f\" ) 2>/dev/null || { if [ -e \"$f\" ] || [ -L \"$f\" ]; then exit 45; fi; exit 94; }\n\
-             printf '%s' \"$t\" >> \"$f\" || { rm -f -- \"$f\"; exit 94; }\n",
+             printf '%s' \"$t\" >> \"$f\" && [ \"$(size \"$f\")\" -eq \"$l\" ] || { rm -f -- \"$f\"; exit 94; }\n",
         ),
         Mode::Append => script.push_str(
             "[ -f \"$f\" ] || exit 44\n\
              if [ -s \"$f\" ] && [ -n \"$(tail -c 1 -- \"$f\")\" ]; then printf '\\n' >> \"$f\" || exit 94; fi\n\
-             printf '%s' \"$t\" >> \"$f\" || exit 94\n",
+             n=$(size \"$f\")\n\
+             printf '%s' \"$t\" >> \"$f\" && [ \"$(size \"$f\")\" -eq \"$((n + l))\" ] || exit 94\n",
         ),
         Mode::Replace => {
             let name = backup_name(path);
@@ -513,7 +516,7 @@ pub fn write_script(path: &str, mode: Mode, text: &str) -> String {
                  if [ -e \"$b\" ]; then b=\"$bdir/\"{}\"-$(date +%Y%m%d-%H%M%S)-$$.md\"; fi\n\
                  cp -p -- \"$f\" \"$b\" || exit 93\n\
                  tmp=$(mktemp \"$nd/.orbit-tmp.XXXXXX\") || {{ printf 'BACKUP:%s\\n' \"$b\"; exit 94; }}\n\
-                 if cp -p -- \"$f\" \"$tmp\" && printf '%s' \"$t\" > \"$tmp\" && mv -f -- \"$tmp\" \"$f\"; then :; else rm -f -- \"$tmp\"; printf 'BACKUP:%s\\n' \"$b\"; exit 94; fi\n\
+                 if cp -p -- \"$f\" \"$tmp\" && printf '%s' \"$t\" > \"$tmp\" && [ \"$(size \"$tmp\")\" -eq \"$l\" ] && mv -f -- \"$tmp\" \"$f\"; then :; else rm -f -- \"$tmp\"; printf 'BACKUP:%s\\n' \"$b\"; exit 94; fi\n\
                  printf 'BACKUP:%s\\n' \"$b\"\n",
                 quote(BACKUP_DIR),
                 quote(&name),
@@ -1931,6 +1934,17 @@ mod tests {
             assert!(!dir.join("neu.md").exists());
             assert_eq!(sh(&dir, &script).0, 0);
             assert_eq!(sh(&dir, &script).0, 45);
+            // zsh says nothing of a write that stopped: neither may count as done.
+            for mode in [Mode::Append, Mode::Replace] {
+                fs::write(dir.join("alt.md"), "alt\n").unwrap();
+                let script = write_script("alt.md", mode, &"Zeile\n".repeat(2000));
+                let (code, _) = sh(&dir, &format!("trap '' XFSZ\nulimit -f 1\n{script}"));
+                assert_eq!(code, EXIT_WRITE);
+                if mode == Mode::Replace {
+                    assert_eq!(fs::read_to_string(dir.join("alt.md")).unwrap(), "alt\n");
+                }
+                assert_eq!(sh(&dir, &script).0, 0);
+            }
             fs::remove_dir_all(&dir).unwrap();
         });
     }
