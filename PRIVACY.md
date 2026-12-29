@@ -75,7 +75,7 @@ clear them. It reads the login key of your server
 each time; only a key you typed in yourself is kept, in the macOS keychain.
 
 While the app is connected, your Orbis can run commands and use files on that Mac. What they read there goes the same way as
-everything else they read, see below. **Settings → Orbis may use this Mac** stops it. A log on the Mac notes when and what kind of
+everything else they read, see below. **Settings → General → Orbis may use this Mac** stops it. A log on the Mac notes when and what kind of
 access, never the command or the content.
 
 Before a command of an Orbi replaces a file on that Mac, the old one is copied to
@@ -111,7 +111,7 @@ that. What a provider keeps, and whether it trains on it, depends on your plan a
 
 ## Speech
 
-If you install voice input on your server, the server turns speech into text itself, in a container without network. The
+The setup of a server installs voice input as well: the server turns speech into text itself, in a container without network. The
 recording is deleted afterwards. The Mac app can dictate on the Mac instead, see [above](#what-stays-on-your-mac); you
 choose under **Settings → Mac and dictation**.
 
@@ -129,7 +129,8 @@ OrbitBot does not call home. Downloads come from the usual places, which see the
   again. The image used before is kept to go back to, unless space runs short; it holds programs, none of your data,
 - during setup Ubuntu and Debian packages, Docker images and a browser for the Orbis; in the VM on your Mac also Lima from GitHub and an
   Ubuntu image, directly on the Mac only Claude Code and Codex from their makers and, if Google Chrome is installed, the browser
-  driver from npm; with voice input the speech model from Hugging Face.
+  driver from npm; with voice input Python packages from PyPI and the speech model from Hugging Face. A server
+  installed by hand is built from source and also loads Rust and the packages it needs from crates.io.
 
 ## Logs
 

@@ -583,9 +583,9 @@ fi
 # ---------------------------------------------------------------- foreground part
 
 # Ends the installation. The Mac app shows the first text (German; `apps/macos/ui/i18n.js` has the
-# English one), the second is for a terminal.
+# English one), the second is for a terminal: without --start nobody but a person reads along.
 fail() {
-    echo "::orbitbot-error $1"
+    (( ! start )) || echo "::orbitbot-error $1"
     echo "$2" >&2
     exit 1
 }
@@ -664,7 +664,7 @@ if [[ -n $own_user && $own_user != "$service_user" ]]; then
 fi
 
 # Progress lines for the Mac app's setup: "::orbitbot-step <n>/<total> <text>".
-step() { echo "::orbitbot-step $1/3 $2"; }
+step() { (( ! start )) || echo "::orbitbot-step $1/3 $2"; }
 
 if (( ! prebuilt )); then
     apt_update

@@ -82,7 +82,7 @@ test('a small picture keeps its real size in a place that is there before it loa
 });
 
 for (const theme of ['light', 'dark']) test(`${theme}: the name at the foot gets no surface, only greyer words`, async ({ page, request }) => {
-  await request.put('/api/settings', { data: { theme, name: 'Constantin', sidebar: { width: 335, collapsed: false } } });
+  await request.put('/api/settings', { data: { theme, name: 'Charlotte', sidebar: { width: 335, collapsed: false } } });
   await page.goto('/');
   const button = page.locator('#sbProfile');
   const look = () => button.evaluate(element => { const s = getComputedStyle(element); return { background: s.backgroundColor, shadow: s.boxShadow, color: s.color }; });

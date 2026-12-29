@@ -4774,9 +4774,14 @@ impl App {
                     if failure_kind == crate::errors::Kind::DiskFull && !self.pc.uses_containers() {
                         line = line
                             .replace("Auf dem Server", "Auf dem Computer")
-                            .replace("gib dem Server mehr Speicher", "räum ihn auf")
+                            .replace(" oder gib dem Server mehr Speicher", "")
+                            .replace(
+                                "komme ich nicht an meinen Computer",
+                                "kann ich nicht arbeiten",
+                            )
                             .replace("on the server", "on the computer")
-                            .replace("give the server more storage", "free up its storage");
+                            .replace(" or give the server more storage", "")
+                            .replace("I cannot reach my computer", "I cannot work");
                     }
                     // A job for another Orbi has told its asker already: `retry_failed` refuses it,
                     // so its line offers no button for that.

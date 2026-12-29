@@ -64,6 +64,12 @@
 - A map or picture that cannot be loaded no longer has its card built anew with every message
 - Shopping: a card shows the price of its page and a range as "from"; what is sold out cannot be bought; a wished color or
   size is chosen; one order never mixes shops; a new price replaces the open pay card; a paid order blocks no other
+- A correction you send while another Orbi already works on the job reaches it, and its result still comes. Before, the chat
+  said that no answer came
+- PDFs on the Mac: the arrow in the bar saves the file, and Escape closes the preview also after a click into it
+- Wide tables fade out where columns are out of view, brackets in formulas grow with the fraction, and a long file name
+  ends with three dots
+- A click counts also when the settings or the right side are redrawn at that moment
 - A paused Orbi no longer blocks the routines of its group: they run without it and it makes up for nothing. When all are
   paused, the run stands in the history as *Skipped* with the reason
 - After *Stop* in a group, a member that was waiting for another Orbi no longer adds an answer

@@ -25,7 +25,7 @@ This protects you:
   login details that leave the computer do (*Allow everything* lets login details go, except in a run that a mail or a
   webhook started). A saved login on its own site, also one from 1Password, is filled without a card in *Auto* and
   *Allow everything*; on another site every mode asks.
-- **Some things always ask,** in every mode: money, what you listed under **Always ask**, what you refused in the same
+- **Some things always ask,** in every mode: money, what you listed under **Ask first**, what you refused in the same
   request, commands OrbitBot cannot read. Directly on the Mac, *Ask* also asks before anything runs outside the lock of macOS.
   The one exception for money will be a routine with a purchase limit you approved; no shop is enabled for that yet.
 - **Orbis see each other's work.** Any Orbi can search what the others did and read their chats. A run that a mail, a
