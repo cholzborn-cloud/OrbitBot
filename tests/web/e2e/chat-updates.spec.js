@@ -253,6 +253,11 @@ test('a table wider than the bubble fades out on the side where columns are hidd
   expect(await small.evaluate(mask)).toBe('none');
   // The card around it keeps its edge, and at the end the last column stands clear.
   expect(await wide.evaluate(el => getComputedStyle(el.closest('.blk-card')).maskImage)).toBe('none');
+  // The fade must not eat the focus ring: a masked box clips its own outline, so the card carries it.
+  await page.keyboard.press('Tab');
+  await wide.focus();
+  expect(await wide.evaluate(el => { const card = getComputedStyle(el.closest('.blk-card')); return [card.outlineStyle, getComputedStyle(el).outlineStyle]; })).toEqual(['solid', 'none']);
+  if (process.env.FOKUSBILD) await page.screenshot({ path: process.env.FOKUSBILD });
   await wide.evaluate(el => { el.scrollLeft = el.scrollWidth; });
   await expect(wide).toHaveClass(/has-before/);
   await expect(wide).not.toHaveClass(/has-after/);

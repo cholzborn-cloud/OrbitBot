@@ -59,7 +59,7 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
   color: var(--button-fg);
 }
 .blk .btn { font: var(--t-text-betont, inherit); letter-spacing: var(--ls); } /* the same button text as every other card */
-.blk button:focus-visible, .blk-table:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 2px; }
+.blk button:focus-visible, .blk-card--table:has(> .blk-table:focus-visible) { outline: 2px solid var(--fokus-ring); outline-offset: 2px; }
 .blk .blk-grid button:focus-visible { outline-offset: -2px; }
 .blk .btn, .blk-dialog .btn { max-width: 100%; height: auto; padding-block: 6px; white-space: normal; overflow-wrap: break-word; } /* a long carrier or label wraps inside its button */
 
@@ -662,6 +662,7 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
 
 /* data table */
 .blk-card--table { padding: 0; }
+.blk-table:focus-visible { outline: none; } /* its fade would cut the ring off: the card around it has it */
 .blk-table { padding: 10px var(--rechts) 8px var(--links); border-radius: inherit; overflow-x: auto; }
 .blk-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .blk-table :is(th, td) { min-width: 6.5em; overflow-wrap: normal; word-break: normal; } /* many columns scroll sideways instead of breaking words */
