@@ -812,7 +812,7 @@ export function modal({ title = '', text = '', body = '', foot = '', logo = '', 
   });
   const openedAt = performance.now();
   // The second click of a double click on the opener lands outside the new dialog: it must not close it.
-  // A form with typed input asks first, so nothing typed is lost by a stray click.
+  // A form with typed input asks first, so nothing typed is lost by a stray click or key.
   let dirty = false;
   // An error line goes as soon as the user changes a field, in every dialog: it only told what to fix before sending again.
   const hiddenErrors = new Set(card.querySelectorAll('.dialog-error[hidden]'));
@@ -826,12 +826,16 @@ export function modal({ title = '', text = '', body = '', foot = '', logo = '', 
   });
   layer.addEventListener('mousedown', event => {
     if (!outsideCloses || !closable || locked || event.target !== layer || performance.now() - openedAt <= 500) return;
+    dismiss();
+  });
+  /** Closed by a click outside or by Escape, not by a button: a form with typed input asks first. */
+  function dismiss() {
     if (!form || !dirty) { close(false); return; }
     confirmDialog({ title: t('Eingaben verwerfen?', 'Discard your input?'), text: t('Was du hier eingetragen hast, geht verloren.', 'What you entered here will be lost.'), confirm: t('Verwerfen', 'Discard'), cancel: t('Weiter bearbeiten', 'Keep editing'), danger: true })
       .then(discard => { if (discard) close(false); });
-  });
+  }
   layer.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && closable && !locked) { event.preventDefault(); event.stopPropagation(); close(false); }
+    if (event.key === 'Escape' && closable && !locked) { event.preventDefault(); event.stopPropagation(); dismiss(); }
     else if (event.key === 'Tab') trapFocus(event, card);
   });
   // WebKit counts a field under the sticky title row or buttons as in view and leaves it there (scroll-padding is ignored
@@ -844,7 +848,7 @@ export function modal({ title = '', text = '', body = '', foot = '', logo = '', 
     if (event.key !== 'Escape' || !closable || locked || layer.contains(event.target) || document.querySelector('.pop.open')) return;
     if ([...document.querySelectorAll('.modal.open')].at(-1) !== layer) return;
     event.preventDefault();
-    close(false);
+    dismiss();
   }
   document.addEventListener('keydown', escapeOutside);
   document.body.append(layer);
