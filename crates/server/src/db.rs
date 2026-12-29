@@ -1261,7 +1261,8 @@ impl Db {
             CREATE UNIQUE INDEX IF NOT EXISTS group_messages_client ON group_messages(group_id,client_id) WHERE client_id IS NOT NULL;
             UPDATE routine_runs SET status='stopped' WHERE status='queued' AND message_id IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM messages WHERE id=routine_runs.message_id)
-            AND NOT EXISTS (SELECT 1 FROM group_messages WHERE id=routine_runs.message_id);
+            AND NOT EXISTS (SELECT 1 FROM group_messages WHERE id=routine_runs.message_id)
+            AND (chain IS NULL OR NOT EXISTS (SELECT 1 FROM delegations WHERE delivered_at IS NULL AND idempotency_key LIKE 'chain:' || routine_runs.id || ':%'));
             UPDATE routine_runs SET status='error' WHERE status='queued' AND EXISTS
             (SELECT 1 FROM messages WHERE id=routine_runs.message_id AND role IN ('routine', 'event') AND status='done')
             AND (chain IS NULL OR NOT EXISTS (SELECT 1 FROM delegations WHERE delivered_at IS NULL AND idempotency_key LIKE 'chain:' || routine_runs.id || ':%'));")?;
@@ -5036,6 +5037,41 @@ mod tests {
         assert_eq!(texts[0], "kuchen");
         assert!(texts.len() == 3 && texts[1].starts_with("nr "), "{texts:?}");
         assert_eq!(found_texts(&db, "kuchen", 1), ["kuchen"]);
+    }
+
+    /// A cleared chat takes the message of a routine run with it. While its chain still works at
+    /// another Orbi, the run stays open over a restart; without one it ends.
+    #[test]
+    fn a_run_without_its_message_stays_open_while_its_chain_works() {
+        let path = crate::runner::test_dir().join("chain.sqlite");
+        let db = Db::open(&path).unwrap();
+        let bot = db.create_bot("A", None, "claude", None, None, true);
+        let run = |name: &str| {
+            let r = db
+                .add_routine(&bot.id, name, "x", RoutinePatch::default())
+                .unwrap();
+            db.add_routine_run(&r.id, "manual", "queued", Some(999_999))
+                .unwrap();
+            db.c()
+                .execute(
+                    "UPDATE routine_runs SET chain = '[]' WHERE routine_id = ?",
+                    [&r.id],
+                )
+                .unwrap();
+            r.id
+        };
+        let (works, over) = (run("Works"), run("Over"));
+        db.c()
+            .execute(
+                "INSERT INTO delegations(from_bot, to_bot, brief, idempotency_key, created_at)
+                 SELECT ?1, ?1, 'x', 'chain:' || id || ':0', 1 FROM routine_runs WHERE routine_id = ?2",
+                params![bot.id, works],
+            )
+            .unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert!(db.routine_active(&works));
+        assert!(!db.routine_active(&over));
     }
 
     /// The tidying looks for open cards every 15 seconds: not through every decided one.
