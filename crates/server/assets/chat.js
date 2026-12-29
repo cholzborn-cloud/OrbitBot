@@ -1619,7 +1619,7 @@ function blocksFor(list, cur) {
       if (html) push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${html}</div>`);
       // Answered with a message of one's own, a question reads as the chat it was, like a decided "Du bist dran": without it the
       // order above it would stand there without an answer. Only the questions before the user's first words go (onboarding).
-      else if (asked) push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(group.map(item => serverText(item.card.question)).filter(Boolean).join('\n\n'))}</div>${hoverBarHtml()}</article></div>`);
+      else if (asked) push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(group.map(item => serverText(item.card.question)).filter(Boolean).join('\n\n'))}</div>${reactionsHtml(message)}${hoverBarHtml()}</article></div>`);
       continue;
     }
     // A group bubble with result cards stays a bubble under its Orbi's name; the cards follow it.
@@ -1633,13 +1633,13 @@ function blocksFor(list, cur) {
       // A decided "Du bist dran" reads as the chat it was (maintainer, 2026-12-11): the Orbi's request as its
       // bubble, the user's answer as theirs. Closed by the server: the request alone.
       if (card.kind === 'handoff' && card.picked != null) {
-        push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(serverText(card.question || message.text || ''))}</div>${hoverBarHtml()}</article></div>`);
+        push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(serverText(card.question || message.text || ''))}</div>${reactionsHtml(message)}${hoverBarHtml()}</article></div>`);
         const answer = card.picked < 0 ? '' : handoffOption(card.options?.[card.picked] || '');
         if (answer) push(`<div class="chat-run from-user"><article class="chat-entry"><div class="chat-bubble user">${esc(answer)}</div></article></div>`);
         continue;
       }
       if (card.kind === 'question') {
-        if (message.text) push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(withoutCardChips(message.text, message.attachments))}</div>${hoverBarHtml()}</article></div>`);
+        if (message.text) push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(withoutCardChips(message.text, message.attachments))}</div>${reactionsHtml(message)}${hoverBarHtml()}</article></div>`);
         const html = questionGroupHtml([message], closedBefore);
         if (html) push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${html}</div>`);
         continue;
@@ -1651,7 +1651,7 @@ function blocksFor(list, cur) {
         push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${noticeHtml(message.id, inlineMarkdown(serverText(message.text || '')), fix ? `<button class="btn" type="button" data-error-fix="${esc(card.fix)}"${busyCards.has(message.id) ? ' disabled' : ''}>${fix()}</button>${again ? `<button class="btn" type="button" data-error-fix="retry"${busyCards.has(message.id) ? ' disabled' : ''}>${ERROR_FIXES.retry()}</button>` : ''}` : '')}</div>`);
         continue;
       }
-      if (message.text && card.kind !== 'approval' && card.kind !== 'batch') push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(withoutCardChips(message.text, message.attachments))}</div>${hoverBarHtml()}</article></div>`);
+      if (message.text && card.kind !== 'approval' && card.kind !== 'batch') push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${markdown(withoutCardChips(message.text, message.attachments))}</div>${reactionsHtml(message)}${hoverBarHtml()}</article></div>`);
       if (card.kind === 'block' || card.kind === 'stack') {
         // The Orbi's text under a card (`botctl show --text-after`) follows that card as a bubble of its own.
         // Its key (message and part) keeps a keyboard focus on it through a render, like the other blocks of SPOT_ATTRS.

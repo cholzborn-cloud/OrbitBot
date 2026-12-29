@@ -155,3 +155,18 @@ test('unanswered first questions leave with the first typed message', async ({ p
   await expect(page.locator('#chatColumn')).toContainText('Such mir Schuhe.');
   await expect(page.locator('#chatColumn')).not.toContainText('Wie heißt du?');
 });
+
+test('a reaction shows on every bubble that offers one, also above cards and on a decided card', async ({ page }) => {
+  const heart = [{ emoji: '❤️', count: 1, me: true }];
+  const row = (id, now, text, card) => ({ id, botId: 'x', role: 'bot', text, at: now - 100000 + id, status: 'done', card, reactions: heart });
+  await open(page, { messages: (_id, now) => [
+    user(1, 'Plane die Reise', now - 120000),
+    row(2, now, 'Nimm Shop A.', { kind: 'block', block: { type: 'grid', columns: ['Shop', 'Preis'], rows: [['A', '5 €'], ['B', '6 €']] } }),
+    row(3, now, '', { kind: 'handoff', question: 'Bitte anmelden', options: ['Erledigt'], picked: 0 }),
+    row(4, now, '', { kind: 'question', question: 'Welches Hotel?', options: ['Nord', 'Süd'] }),
+    user(5, 'Egal, such selbst.', now - 60000),
+  ] });
+  for (const text of ['Nimm Shop A.', 'Bitte anmelden', 'Welches Hotel?']) {
+    await expect(page.locator('.chat-entry', { has: page.locator('.chat-bubble.bot', { hasText: text }) }).locator('[data-reaction]')).toHaveCount(1);
+  }
+});
