@@ -121,7 +121,7 @@ describe('the sentences on an approval card', () => {
   const ELSEWHERE = ['OrbitBot bedient nur der Nutzer', 'Dialog des Systems', 'Feld für Passwort, Code oder Karte', 'Return kann senden oder bestätigen'];
   const cards = () => [...new Set(code.flatMap(([, raw]) => [...raw.matchAll(/"([A-ZÄÖÜ][^"\\\n]* [^"\\\n]*)"/g)].map(match => match[1])))]
     .filter(line => (GERMAN.test(line) || /^\S+t /.test(line)) && !ELSEWHERE.includes(line) && !line.startsWith('Das läuft ohne'))
-    .map(line => line.replace('Liest private Daten ({}){}{how}', 'Liest private Daten (Kontakte): x').replace('Schickt {what}{from}{names} an {to}', 'Schickt Zugangsdaten von deinem Mac (.env) an fremd.example').replace('auf deinem Mac ({labels}){how}', 'auf deinem Mac (SSH-Schlüssel): x').replace('{name}“ {text}', 'x“ löscht').replace('{}. Das', 'Öffnet etwas auf deinem Mac. Das').replace(/\{\w*\}/g, 'x'));
+    .map(line => line.replace('Liest private Daten ({}){}{how}', 'Liest private Daten (Kontakte): x').replace('Schickt {what}{from}{names} an {to}', 'Schickt Zugangsdaten von deinem Mac (.env) an fremd.example').replace('auf deinem Mac ({labels}){how}', 'auf deinem Mac (SSH-Schlüssel): x').replace('{name}“ {text}', 'x“ löscht').replace('Löscht {thing} endgültig{app}', 'Löscht einen Termin endgültig: Google Calendar').replace('Löscht etwas endgültig{app}{joint}{}', 'Löscht etwas endgültig: Google Calendar, x').replace('{}. Das', 'Öffnet etwas auf deinem Mac. Das').replace(/\{\w*\}/g, 'x'));
   const ways = () => code.find(([file]) => file === 'escape.rs')[1];
 
   it('are all there in English', () => {
