@@ -53,6 +53,8 @@
 
 ### Fixed
 
+- The weather card names days, hours and the sky in English after an English question, and an answer that comes late keeps the
+  language of its own question
 - "Stop" ends only the job that runs in the chat, with what the Orbi handed on for it. Older handoffs go on, and the line in
   both chats says when one was stopped. "Stop" beside a handoff ends just that one. Stopped work ends with a quiet line "Stopped"
 - A script that only cleans up the text of a web page no longer asks whether it may send login details

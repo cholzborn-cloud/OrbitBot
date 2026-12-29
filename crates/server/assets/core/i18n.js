@@ -33,6 +33,15 @@ export function detectLanguage(text) {
   return de === en ? null : de > en ? 'de' : 'en';
 }
 
+/** Which language each message of a chat speaks: that of the request it answers (`requestId`), else what the user wrote last. */
+export function chatVoice() {
+  const asked = new Map(); let said = null;
+  return message => {
+    if (message.role === 'user') { said = detectLanguage(message.text) || said; asked.set(message.id, said); }
+    return asked.get(message.requestId) ?? said;
+  };
+}
+
 /** The text in the UI language: t('Speichern', 'Save'). Both texts are written out in place. */
 export const t = (de, en) => (lang === 'en' ? en : de);
 

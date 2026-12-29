@@ -3,7 +3,7 @@ import { $, esc, loadingRing, copyText, closePops, reducedMotion, confirmDialog,
 import { brandLogo, svg } from './core/icons.js';
 import { batchCardHtml, batchEvent, createBatchState, syncBatchCard } from './core/batch-card.js';
 import { approvalCardHtml, clickAction, createState, focusQuestion, isConfirmation, keyAction, normalizeQuestions, optionOf, reduce, syncCard } from './core/approval-card.js';
-import { detectLanguage, lang, serverText, speak, t } from './core/i18n.js';
+import { chatVoice, lang, serverText, speak, t } from './core/i18n.js';
 import { mountAll, orb, O, setState, liven } from './core/orbi.js';
 import { HARNESS_LABELS, approvalMode, approvalModeItems, canAlwaysAllow, groupModels } from './core/models.js';
 import { loadAuth, openLogin } from './login.js';
@@ -1638,9 +1638,11 @@ function blocksFor(list, cur) {
   const lastError = Math.max(0, ...list.filter(message => message.error).map(message => Number(message.id) || 0));
   const retryRefused = message => Number(message.id) < lastError || working(cur) || !!chat.waiting;
   // The fixed words on a card follow the language the user wrote in before it (core/i18n.js speak).
-  let said = null, asked = false;
+  const voice = chatVoice();
+  let asked = false;
   for (const message of list) {
-    if (message.role === 'user') { said = detectLanguage(message.text) || said; asked ||= !message.cardAnswer; }
+    const said = voice(message); // an answer that comes late speaks the language of its own request
+    if (message.role === 'user') asked ||= !message.cardAnswer;
     speak(null); // only the cards themselves speak the user's language
     const spoken = said ? ` data-lang="${said}"` : '';
     if (type === 'bot' && isHidden(message)) continue;
