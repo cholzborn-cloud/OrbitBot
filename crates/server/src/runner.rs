@@ -5542,6 +5542,7 @@ impl App {
         }
         self.note_task(&bot.id, &mut card);
         self.retire_next_cards(&bot.id);
+        self.move_handoff_card(&bot.id, text)?;
         let m = self
             .db
             .add_message(&bot.id, "bot", "", Some(&card), false, None)?;
@@ -5574,6 +5575,32 @@ impl App {
         drop(waiting);
         self.reconcile_mission_hold(&bot.id);
         Ok(answer)
+    }
+
+    /// The Orbi asks for the same once more, after a restart or a message in between: the card comes
+    /// again at the end of the chat, and the open one before it goes, so that it stands there once.
+    /// A card its turn still waits for stays.
+    fn move_handoff_card(&self, bot_id: &str, text: &str) -> DbResult<()> {
+        let open: Vec<i64> = {
+            let conn = self.db.conn();
+            let mut rows = conn.prepare(
+                "SELECT id FROM messages WHERE bot_id = ?1 AND role = 'bot' AND card LIKE '%handoff%'
+                 AND json_extract(card, '$.kind') = 'handoff'
+                 AND json_extract(card, '$.picked') IS NULL
+                 AND json_extract(card, '$.question') = ?2",
+            )?;
+            rows.query_map(rusqlite::params![bot_id, text], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        for id in open {
+            if !lock(&self.waiters).contains_key(&id) {
+                self.update_card(id, |card| {
+                    *card = json!({ "kind": "moved", "rev": card["rev"] });
+                    true
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Takes the waiter for a handoff card, if its Orbi is still waiting.

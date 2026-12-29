@@ -224,3 +224,24 @@ fn after_a_decided_handoff_card_the_orbi_answers() {
         assert_eq!(texts(&below(&server, &a, job)), ["", answer], "{job}");
     }
 }
+
+/// After a restart (or a message in between) the Orbi asks for the same again: one open card.
+#[test]
+fn the_same_handoff_card_stands_in_the_chat_once() {
+    let server = Server::start_ready(30);
+    let a = id(&server.primary());
+    let cards = |kind: &str| {
+        let messages = server.messages(&a);
+        let of_kind = |m: &&Value| m["card"]["kind"] == kind && m["card"]["picked"].is_null();
+        messages.iter().filter(of_kind).count()
+    };
+    let shown = |moved: usize| {
+        wait_for("the card", Duration::from_secs(15), || {
+            (cards("handoff") == 1 && cards("moved") == moved).then_some(())
+        });
+    };
+    server.send_text(&a, "job:handoff:reply:ja");
+    shown(0);
+    server.send_text(&a, "und bitte job:handoff:reply:ja");
+    shown(1);
+}

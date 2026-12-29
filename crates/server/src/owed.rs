@@ -101,7 +101,7 @@ impl App {
                  AND NOT (COALESCE(m.msg_kind, '') = 'interim' AND m.card IS NULL
                           AND m.attachments IN ('', '[]'))
                  AND COALESCE(json_extract(NULLIF(m.card, ''), '$.kind'), '')
-                     NOT IN ('line', 'approval', 'batch')
+                     NOT IN ('line', 'approval', 'batch', 'moved')
                  AND NOT (COALESCE(json_extract(NULLIF(m.card, ''), '$.kind'), '') = 'handoff'
                           AND json_extract(m.card, '$.picked') IS NOT NULL)
                  AND COALESCE(json_extract(NULLIF(m.card, ''), '$.retried'), 0) != 1
