@@ -212,6 +212,18 @@ impl App {
         }
     }
 
+    /// `stop_plan` after a stop in the chat of `bot_id`: a plan with a handoff that goes on belongs
+    /// to an earlier job and goes on with it.
+    pub(crate) fn stop_plan_of_job(&self, bot_id: &str) {
+        let chat = ChatRef::Direct(bot_id.to_owned());
+        let goes_on = self
+            .current_mission(&chat)
+            .is_some_and(|m| self.open_linked(m.mission.id, None, 0) > 0);
+        if !goes_on {
+            self.stop_plan(&chat);
+        }
+    }
+
     /// Drops the task note that `mirror_note` wrote for this mission (direct chats with a plan);
     /// a note of a chat without a plan is the Orbi's own and stays.
     fn clear_mirrored_note(&self, m: &MissionWithSteps, what: &str) {

@@ -33,7 +33,7 @@ import { askCart, cartOf, setCart } from './core/cart.js';
 import { createCartPill, openCart } from './core/cart-window.js';
 import { brandOf, cardBrand, logoHtml as brandLogoHtml } from './core/brand-logos.js';
 import { MARKS } from './core/brand-marks.js';
-import { bindHandoffLines, fromOrbi, groupChatItems, groupHandoffs, handoffLineHtml, routeLineHtml, saidBefore } from './handoff-line.js';
+import { bindHandoffLines, fromOrbi, groupChatItems, groupHandoffs, handoffLineHtml, routeLineHtml, saidBefore, stopLineHtml } from './handoff-line.js';
 import { decodeText, extensionOf, fileSizeLabel, fileThumbnailHtml, observeFileThumbnails, openFilePreview, previewKind } from './core/file-preview.js';
 import { deleteTarget, groupFigure, liveMembers, onServerEvent, openGroupEditor, orbOf, lookOf, showContextMenu } from './orbis.js';
 
@@ -1678,6 +1678,7 @@ function blocksFor(list, cur) {
       push(item.kind === 'route' ? routeLineHtml(item, ctx) : handoffLineHtml(item, ctx));
       continue;
     }
+    if (message.msgKind === 'stopped') { push(stopLineHtml(message)); continue; }
     if (type === 'bot' ? message.role === 'status' : message.kind === 'status_answer') { // the server's answer to "Stand?": a plain Orbi bubble, no label
       const text = String(message.text || '').trim();
       if (text) push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${esc(message.id)}"><div class="chat-bubble bot chat-status-answer">${esc(text)}</div></article></div>`);
@@ -2269,7 +2270,7 @@ function render(options = {}) {
   if (pressHeld) { heldRender = mergeRender(heldRender, options); return; }
   if (heldRender) { options = mergeRender(heldRender, options); heldRender = null; }
   const feed = $('#chatFeed'), column = $('#chatColumn'); if (!feed || !column) return;
-  bindHandoffLines(column);
+  bindHandoffLines(column, { stop: id => { const asked = api(`delegations/${encodeURIComponent(id)}/stop`, 'POST', {}, true); void act(asked).catch(() => {}); return asked; } });
   const carried = stopGlide(true); // before anything is measured
   const cur = current(), previousHeight = feed.scrollHeight, previousTop = feed.scrollTop;
   // Following stops only when the user scrolls up themselves (see onScroll), never because the

@@ -7224,7 +7224,16 @@ impl App {
     /// `stop`, with what else has to be saved before the computer runs end: that can take seconds,
     /// and a restart in between must not find half a stop.
     pub fn stop_then(self: &Arc<Self>, bot_id: &str, save: impl FnOnce()) -> (bool, usize) {
-        let (stopped, mut kills) = self.stop_marked(bot_id);
+        let marked = self.stop_marked(bot_id);
+        self.finish_stop(bot_id, marked, save)
+    }
+
+    fn finish_stop(
+        self: &Arc<Self>,
+        bot_id: &str,
+        ((running, dropped), mut kills): ((bool, usize), StopKills),
+        save: impl FnOnce(),
+    ) -> (bool, usize) {
         save();
         // Straight on a Mac, what earlier runs left running ends too, also when nothing works.
         if self.on_mac() && !kills.runs.iter().any(|kill| kill.bot == bot_id) {
@@ -7235,13 +7244,22 @@ impl App {
             });
         }
         self.end_stop(kills);
-        stopped
+        (running, dropped)
     }
 
     /// `stop` up to the computer: everything is saved and signalled, queued turns are dropped
     /// and no new turn of the Orbi starts. What is left is ending the computer runs, which can
     /// take seconds over SSH or docker: `end_stop`, which then lets the Orbi go on.
     pub(super) fn stop_marked(self: &Arc<Self>, bot_id: &str) -> ((bool, usize), StopKills) {
+        self.stop_marked_with(bot_id, None)
+    }
+
+    /// `stop_marked`; without a `scope` it ends what runs in the chat (`stop_scope`).
+    fn stop_marked_with(
+        self: &Arc<Self>,
+        bot_id: &str,
+        scope: Option<delegation::StopScope>,
+    ) -> ((bool, usize), StopKills) {
         // No new turn starts until `end_stop`: its computer run must never be the one ended.
         self.state().entry(bot_id.to_owned()).or_default().stopping += 1;
         let mut kills = StopKills {
@@ -7255,12 +7273,16 @@ impl App {
         // stopped work must not start it again.
         self.close_open_cards(bot_id);
         crate::teach::stopped(self, bot_id);
-        // What this Orbi delegated stops with it; who waits for it is told.
-        let delegated = self.cancel_delegations_from(bot_id);
+        // What this Orbi delegated for the stopped work stops with it, older handoffs go on; who
+        // waits for it is told.
+        let scope = scope.unwrap_or_else(|| self.stop_scope(bot_id));
+        let delegated = self.cancel_delegations_in(bot_id, &scope);
         // A chain between two Orbis has no job that could end above.
-        self.db
-            .stop_waiting_chains(bot_id)
-            .report("stop the chain of a routine");
+        if !matches!(scope, delegation::StopScope::Jobs(_)) {
+            self.db
+                .stop_waiting_chains(bot_id)
+                .report("stop the chain of a routine");
+        }
         let name = self
             .db
             .bot(bot_id)
@@ -7286,8 +7308,17 @@ impl App {
                     s.paused = false;
                     s.takeover = false;
                 }
-                let dropped = s.queue.len();
-                for m in s.queue.drain(..) {
+                for m in std::mem::take(&mut s.queue) {
+                    // The answer to a handoff of an earlier job still comes.
+                    let answers = (m.role == "reply")
+                        .then(|| self.db.delegation_for_reply(m.id))
+                        .flatten();
+                    if !matches!(scope, delegation::StopScope::All)
+                        && answers.is_some_and(|d| !self.stop_covers(&scope, bot_id, &d))
+                    {
+                        s.queue.push_back(m);
+                        continue;
+                    }
                     dropped_ids.push(m.id);
                     // The discussion first: a restart in between still finds the stop mark.
                     self.stop_discussion(&m);
@@ -7295,6 +7326,7 @@ impl App {
                     self.db.stop_turn(m.id).report("save manual stop");
                     self.push_group_of(&m);
                 }
+                let dropped = dropped_ids.len();
                 // Persist the stop before signalling the process. Recovery may begin before
                 // the process has had time to exit and the drain has finished its bookkeeping.
                 if s.popped
@@ -7365,6 +7397,16 @@ impl App {
                 .report("note a manual stop");
         }
         self.tell_slot_wait(bot_id, waited_before, self.slot_wait_shown(bot_id));
+        // Stopped work of this chat never ends silently. A group and an asker have their own line.
+        let here = turn
+            .or(stopped_turn)
+            .into_iter()
+            .chain(dropped_ids)
+            .filter_map(|id| self.db.message(id))
+            .any(|m| matches!(m.role.as_str(), "user" | "reply" | "event" | "routine"));
+        if here && let Ok(line) = self.db.add_stop_line(bot_id) {
+            self.push_message(&line);
+        }
         self.push_bot(bot_id); // a held queue is empty now
         if held {
             crate::shop::pay_a::say_still_open(self, bot_id);
@@ -7544,7 +7586,8 @@ impl App {
         if let Some(why) = &why {
             self.end_delegations_to(bot_id, "failed", why);
         }
-        self.stop(bot_id);
+        let marked = self.stop_marked_with(bot_id, Some(delegation::StopScope::All));
+        self.finish_stop(bot_id, marked, || {});
         // An open plan would stay "running" for good: nobody is left to end it.
         self.stop_plan(&crate::mission::ChatRef::Direct(bot_id.to_owned()));
         let cleanup = (|| {

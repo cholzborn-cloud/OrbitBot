@@ -57,6 +57,8 @@
   vault says what to do. Before, nothing started. Keys and entries are never replaced
 - A letter cut in two in its memory no longer lets an Orbi begin with no memory at all
 - On a full disk, bringing back a memory entry keeps the old memory whole, and a new brain note leaves no half file
+- "Stop" ends only the job that runs in the chat, with what the Orbi handed on for it. Older handoffs go on, and the line in
+  both chats says when one was stopped. "Stop" beside a handoff ends just that one. Stopped work ends with a quiet line "Stopped"
 - A script that only cleans up the text of a web page no longer asks whether it may send login details
 - An Orbi that gets a job from another one again says in its own chat what it was asked
 - In a group nobody sums up what another Orbi summed up already, and "what do we all watch on Friday" no longer makes

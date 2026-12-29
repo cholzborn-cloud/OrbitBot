@@ -165,7 +165,7 @@ impl App {
     }
 
     /// "Stopp" typed while a turn of the user runs in the direct chat of `bot_id`, or while
-    /// work of the Orbi waits (`holds_work`): saved as a done
+    /// work of the Orbi waits (`holds_work`) or only a handoff goes on: saved as a done
     /// message and handled like the stop button (the run ends, queued turns and the Orbi's
     /// delegations are cancelled). `None` when it is no stop request or nothing runs or waits: then it is
     /// an ordinary message. The caller holds `chat_ops`: everything is saved and signalled under
@@ -177,14 +177,17 @@ impl App {
         text: &str,
         key: Option<&str>,
     ) -> DbResult<Option<Message>> {
-        if !text::is_stop_request(text) || !(self.works_for_user(bot_id) || self.holds_work(bot_id))
+        if !text::is_stop_request(text)
+            || !(self.works_for_user(bot_id)
+                || self.holds_work(bot_id)
+                || self.waits_for_handoff(bot_id))
         {
             return Ok(None);
         }
         let message = self.db.save_handled_message(bot_id, text, key, false)?;
         self.push_message(&message);
         let (_, kills) = self.stop_marked(bot_id);
-        self.stop_plan(&ChatRef::Direct(bot_id.to_owned()));
+        self.stop_plan_of_job(bot_id);
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
                 let app = self.clone();

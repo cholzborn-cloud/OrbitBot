@@ -119,8 +119,8 @@ pub struct Message {
     #[serde(rename = "requestId")]
     pub request_id: Option<i64>,
     /// "interim", "final" or "notice" (a server text) for a bubble of a request; "here" for the
-    /// asked Orbi's one sentence about a delegation (`botctl say --here`, no request); None
-    /// otherwise.
+    /// asked Orbi's one sentence about a delegation (`botctl say --here`, no request); "stopped"
+    /// for the server's line under stopped work (role "status"); None otherwise.
     #[serde(rename = "msgKind")]
     pub msg_kind: Option<String>,
     /// Set when a final bubble got a new text.
@@ -2484,6 +2484,18 @@ impl Db {
         c.execute(
             "INSERT INTO messages (id, bot_id, role, text, reply_to, status, created_at) VALUES (?, ?, 'status', ?, ?, 'done', ?)",
             params![id, bot_id, text, reply_to, now()],
+        )?;
+        drop(c);
+        found(self.message(id))
+    }
+
+    /// The quiet line under work the user stopped: a server row no Orbi reads (`role` "status").
+    pub fn add_stop_line(&self, bot_id: &str) -> DbResult<Message> {
+        let c = self.c();
+        let id = Self::next_message_id(&c)?;
+        c.execute(
+            "INSERT INTO messages (id, bot_id, role, text, msg_kind, status, created_at) VALUES (?, ?, 'status', 'Angehalten', 'stopped', 'done', ?)",
+            params![id, bot_id, now()],
         )?;
         drop(c);
         found(self.message(id))

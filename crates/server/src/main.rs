@@ -608,6 +608,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .route("/provider-limits", get(provider_limits))
         .route("/turns/{turn}/steps", get(turn_steps))
         .route("/delegations", get(delegations))
+        .route("/delegations/{id}/stop", post(stop_delegation))
         .route("/pairs/{a}/{b}", get(pair_conversation))
         .route("/harnesses/{name}/models", get(list_models))
         .route("/harnesses/auth", get(harnesses_auth))
@@ -2489,7 +2490,7 @@ async fn stop_bot(State(app): State<AppState>, Path(id): Path<String>) -> Res {
         let (app, id) = (app.clone(), id.clone());
         tokio::task::spawn_blocking(move || {
             app.stop_then(&id, || {
-                app.stop_plan(&mission::ChatRef::Direct(id.clone()));
+                app.stop_plan_of_job(&id);
             })
         })
         .await
@@ -5757,6 +5758,17 @@ async fn delegations(
     Ok(Json(json!(rows)))
 }
 
+/// "Anhalten" on the line of a handoff: exactly this one ends, both chats show it.
+async fn stop_delegation(State(app): State<AppState>, Path(id): Path<i64>) -> Res {
+    if app.db.delegation(id).is_none() {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "unknown delegation"));
+    }
+    let stopped = tokio::task::spawn_blocking(move || app.stop_handoff(id))
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({ "ok": true, "stopped": stopped })))
+}
+
 /// `GET /api/pairs/{a}/{b}`: everything two Orbis ever wrote to each other, oldest first. Each
 /// entry is a handoff as the chat shows it (brief and answer cleaned, corrections as notes); the
 /// page lays the brief of the asker and the answer of the asked Orbi out as one conversation.
@@ -7422,6 +7434,9 @@ async fn orbi_app(
     );
     // What two other Orbis wrote each other stays theirs.
     access = app_bridge::for_pair(pattern, &path, access, &me);
+    let handoff = app_bridge::handoff_of(pattern, &path).and_then(|id| app.db.delegation(id));
+    let from = handoff.as_ref().map(|d| d.from_bot.as_str());
+    access = app_bridge::for_handoff(pattern, access, from, &me);
     let (mut parts, body) = req.into_parts();
     let Ok(body) = axum::body::to_bytes(body, 26 * 1024 * 1024).await else {
         return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Body too large").into_response();
