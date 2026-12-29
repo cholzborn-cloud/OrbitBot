@@ -50,6 +50,12 @@ describe('germanError maps every server error code', () => {
     expect(germanError({ message: '', code: 'unprocessable' }, FALLBACK)).toMatch(/Da stimmt noch etwas nicht/);
   });
 
+  it('a vault without its key says what to do', () => {
+    const text = germanError({ message: 'The vault cannot be read: its key is missing or does not fit. Put vault.key back from the backup and restart OrbitBot.', code: 'bad_request' }, FALLBACK);
+    expect(text).toMatch(/vault\.key aus deiner Sicherung/);
+    expect(germanError({ message: 'Could not decrypt the vault entry', code: 'bad_request' }, FALLBACK)).toMatch(/beschädigt/);
+  });
+
   it('a finished German sentence of the server passes a generic code, an unknown or technical one does not', () => {
     for (const message of ['Claude Code ist noch nicht installiert.', 'Diese Anmeldung läuft nicht mehr.', 'Diese Anmeldung nimmt keine Eingabe an.', 'Der Code ist ungültig.',
       'Das gehört zu einem Claude-Konto und ist kein API-Schlüssel. Wähl „Konto“, um dich damit anzumelden.', 'Für Diktieren ist nicht genug Platz auf dem Server. Es braucht 6 GB.', 'Warte, bis Diktieren fertig installiert ist.']) {

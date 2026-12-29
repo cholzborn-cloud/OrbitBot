@@ -193,7 +193,8 @@ The usual values of an installation: `<orbitbot-port>` is `7420`, `<data-dir>` i
    environment file separately. This includes `login.key` (delete it and restart to sign every window out), `vault.key`
    and the encrypted vault table. The last two are required to restore secrets. Keep the key file mode at `0600`. If
    `ORBITBOT_VAULT_KEY` is set instead, restore that exact value through the protected
-   environment file; losing either form of the key makes vault entries unreadable.
+   environment file; losing either form of the key makes vault entries unreadable: the server
+   still starts and **Settings → Vault** says so.
 
    ```sh
    umask 077   # the archives hold the keys: only you may read them

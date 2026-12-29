@@ -485,7 +485,8 @@ pub fn write_script(path: &str, mode: Mode, text: &str) -> String {
     match mode {
         Mode::Create => script.push_str(
             "if [ -e \"$f\" ]; then exit 45; fi\n\
-             ( set -C; printf '%s' \"$t\" > \"$f\" ) 2>/dev/null || exit 45\n",
+             ( set -C; : > \"$f\" ) 2>/dev/null || { if [ -e \"$f\" ] || [ -L \"$f\" ]; then exit 45; fi; exit 94; }\n\
+             printf '%s' \"$t\" >> \"$f\" || { rm -f -- \"$f\"; exit 94; }\n",
         ),
         Mode::Append => script.push_str(
             "[ -f \"$f\" ] || exit 44\n\
@@ -1915,6 +1916,22 @@ mod tests {
             assert_eq!(started_tools, 0, "processes per note");
             assert!(took < std::time::Duration::from_secs(5), "{took:?}");
             fs::remove_dir_all(&root).unwrap();
+        });
+    }
+
+    /// A note that does not fit on the disk is no note that is there already.
+    #[test]
+    fn a_new_note_that_cannot_be_written_whole_leaves_nothing_behind() {
+        each_shell(|| {
+            let dir = temp("voll");
+            let script = write_script("neu.md", Mode::Create, &"Zeile\n".repeat(2000));
+            // A file may grow to one block only, like on a full disk.
+            let (code, _) = sh(&dir, &format!("trap '' XFSZ\nulimit -f 1\n{script}"));
+            assert_eq!(code, EXIT_WRITE);
+            assert!(!dir.join("neu.md").exists());
+            assert_eq!(sh(&dir, &script).0, 0);
+            assert_eq!(sh(&dir, &script).0, 45);
+            fs::remove_dir_all(&dir).unwrap();
         });
     }
 }

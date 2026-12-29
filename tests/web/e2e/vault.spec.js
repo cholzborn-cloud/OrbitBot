@@ -54,6 +54,23 @@ test('Tresor: the empty page offers each kind, and a kind opens its own form', a
   expect(errors).toEqual([]);
 });
 
+test('Tresor: without its key the page says what to do, and a lost entry can only be deleted', async ({ page }) => {
+  const lost = { id: 'verloren', name: 'Erfunden', kind: 'login', updatedAt: 1, unreadable: true };
+  let list = [lost];
+  await page.route('**/api/secrets', route => route.request().method() === 'GET' ? route.fulfill(json(list)) : route.continue());
+  const errors = await start(page);
+  const settings = page.locator('#settingsContent');
+  await expect(settings).toContainText('vault.key aus deiner Sicherung');
+  await expect(row(page, 'verloren')).toContainText('Nicht lesbar');
+  await expect(row(page, 'verloren').locator('[data-vault-edit]')).toHaveCount(0);
+  await expect(row(page, 'verloren').locator('[data-vault-delete]')).toBeVisible();
+  list = [lost, { id: 'gut', name: 'Erfunden 2', kind: 'login', updatedAt: 1 }];
+  await start(page);
+  await expect(settings).toContainText('Manche Einträge sind beschädigt');
+  await expect(row(page, 'gut').locator('[data-vault-edit]')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test('Tresor: a delivery address is saved through the form, shown in full, filled in when edited, and an emptied field is removed', async ({ page, request }) => {
   const errors = await start(page);
   const name = `${PREFIX} Zuhause`;
