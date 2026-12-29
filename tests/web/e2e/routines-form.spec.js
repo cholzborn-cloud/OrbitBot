@@ -225,9 +225,13 @@ test('a routine can be aimed at a group of its Orbi', async ({ page, request }) 
     const [routine] = await routinesOf(request);
     expect(routine.groupId).toBe(group.id);
 
-    // No program runs here: paused Orbis keep the discussion open, so a second run is refused.
-    for (const id of [botId, other.id]) await request.post(`/api/bots/${id}/pause`, { data: { paused: true } });
+    // A group whose Orbis are all paused is told so; one that pauses right after the start still shows the routine in its chat.
+    const pause = paused => Promise.all([botId, other.id].map(id => request.post(`/api/bots/${id}/pause`, { data: { paused } })));
+    await pause(true);
+    expect((await request.post(`/api/routines/${routine.id}/run`)).status()).toBe(409);
+    await pause(false);
     expect((await request.post(`/api/routines/${routine.id}/run`)).status()).toBe(200);
+    await pause(true);
     await page.goto(`/#group=${group.id}`);
     await page.reload();
     await expect(page.locator('#chatName')).toHaveText('Zielteam');
@@ -237,8 +241,9 @@ test('a routine can be aimed at a group of its Orbi', async ({ page, request }) 
     await page.waitForTimeout(400); // the message has faded in
     await page.screenshot({ path: test.info().outputPath('routine-group.png') });
     await request.post(`/api/groups/${group.id}/stop`);
-    const [run] = await (await request.get(`/api/routines/${routine.id}/runs`)).json();
-    expect(run.status).toBe('stopped');
+    const [run, refused] = await (await request.get(`/api/routines/${routine.id}/runs`)).json();
+    expect(['skipped', 'stopped', 'error']).toContain(run.status); // how far a turn came before the pause is up to the computer
+    expect(refused).toMatchObject({ status: 'skipped', messageId: null, note: 'Alle Orbis der Gruppe waren pausiert.' });
 
     // Back to its own chat.
     await page.goto(`/#bot=${botId}`);

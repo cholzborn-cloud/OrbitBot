@@ -302,10 +302,13 @@ test('the header pill opens the right panel for an Orbi AND for a group; the men
   await page.goto(`/#group=${group.id}`);
   await expect(page.locator('#connection')).toHaveText(/Live/);
   await motionDone(page);
+  await expect(page.locator('body.panel')).toHaveCount(1); // stays open from the Orbi to the group
+  await page.locator('#pill').click();
+  await expect(page.locator('body.panel')).toHaveCount(0);
   await page.locator('#pill').click();
   await expect(page.locator('body.panel')).toHaveCount(1);
   await expect(page.locator('.right .oo-group-row')).toHaveCount(2); // the group's members
-  await expect(page.locator('.right .oo-tabs')).toBeHidden();
+  await expect(page.locator('.right .oo-tabs [role="tab"]')).toHaveText(['Mitglieder', 'Bibliothek']);
   await expect(page.locator('.right #orbisPanelAvatar .stack')).toHaveCount(1); // the one group avatar: stacked members
   await page.locator('#chatMore').click();
   await expect(page.locator('#orbisMenu')).toBeVisible();

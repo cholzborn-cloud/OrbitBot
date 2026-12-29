@@ -104,6 +104,7 @@ test('a row opens its menu by keyboard, deleting moves on to the next file', asy
 test('head: settings opens the editor, the filter keeps its place, a group shows its members first', async ({ page, request }) => {
   await open(page, older);
   const place = () => page.locator('#tabs').evaluate(element => element.getBoundingClientRect().left);
+  await page.evaluate(() => Promise.all(document.querySelector('.right').getAnimations().map(animation => animation.finished))); // the panel has slid in
   const before = await place();
   await page.getByRole('tab', { name: 'Aktivität' }).click();
   await expect(page.locator('#orbFileFilter')).toBeHidden();

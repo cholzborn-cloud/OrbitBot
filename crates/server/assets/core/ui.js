@@ -765,6 +765,30 @@ const startFocus = (card, start) => {
 let lastPressed = null;
 document.addEventListener('pointerdown', event => { if (!event.target.closest?.('.popover')) lastPressed = event.target.closest?.('button, a[href], [tabindex="0"]') || null; }, true); // a press in a menu leaves the menu's opener as the one to return to
 
+// Settings and the right panel redraw whole pages when an answer arrives. A redraw between press and release takes the pressed
+// button away and the browser sends no click at all: its unchanged copy in the same place gets it. Never for anything red, and
+// not in the chat, where another card could have moved under the pointer.
+const looks = button => { const { left, top } = button.getBoundingClientRect(); return { html: button.cloneNode(false).outerHTML + button.textContent, left, top }; };
+let heldPress = null;
+document.addEventListener('pointerdown', event => {
+  const button = event.isPrimary && event.button === 0 && event.target.closest?.('button');
+  heldPress = button && !button.disabled && !button.matches('.danger') && button.closest('#settingsWindow, .right') ? { button, ...looks(button) } : null;
+}, true);
+document.addEventListener('pointercancel', () => { heldPress = null; }, true);
+document.addEventListener('pointerup', event => {
+  const held = heldPress;
+  heldPress = null;
+  if (!held || held.button.isConnected) return;
+  const copy = document.elementFromPoint(event.clientX, event.clientY)?.closest('button');
+  if (!copy || copy.disabled) return;
+  const now = looks(copy);
+  if (now.html !== held.html || Math.abs(now.left - held.left) > 2 || Math.abs(now.top - held.top) > 2) return;
+  let clicked = false;
+  const seen = () => { clicked = true; };
+  copy.addEventListener('click', seen, { once: true, capture: true });
+  setTimeout(() => { copy.removeEventListener('click', seen, true); if (!clicked && copy.isConnected && !copy.disabled) copy.click(); });
+}, true);
+
 /** A button that waits for the server: a ring takes the place of its words (CSS .btn.busy), the width stays, a second press does nothing. */
 export function setBusy(button, on = true) {
   if (!button) return;

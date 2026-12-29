@@ -299,7 +299,12 @@ test('own MCP server: add with a plain form, then remove after a question', asyn
   await entry.locator('.pl-open').click({ position: { x: 24, y: 12 } }); // left of the buttons
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
   await expect(entry).toBeHidden(); // the detail page is alone
-  await page.locator('.pl-back').click();
+  // The page is redrawn (an answer arrives) while the mouse is down: the press still counts, once.
+  const box = await page.locator('.pl-back').boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.evaluate(() => { const body = document.querySelector('.pl-body'), html = body.innerHTML; body.innerHTML = html; });
+  await page.mouse.up();
   await entry.getByRole('button', { name: 'Entfernen' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Entfernen' }).click();
   await expect(entry).toHaveCount(0);
