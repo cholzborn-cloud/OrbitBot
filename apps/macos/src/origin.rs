@@ -171,7 +171,11 @@ mod tests {
         let (pid, port) = orphan();
         started(&path, pid);
         end_left_behind(&path);
-        assert_eq!(birth(pid), None);
+        let ended = birth(pid).is_none();
+        if !ended {
+            signal(pid, SIGKILL);
+        }
+        assert!(ended);
         TcpListener::bind(("127.0.0.1", port)).unwrap();
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }

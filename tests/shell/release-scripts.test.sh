@@ -741,7 +741,7 @@ done
 
 # --- ShellCheck before 0.11 names a function only a trap calls SC2317, later ones SC2329. A script that silences
 # one of them alone fails the check of whoever has the other version.
-if lone=$(cd "$repo" && git grep -nE 'shellcheck disable=[^#]*SC2329' -- '*.sh' ':!tests/shell/release-scripts.test.sh' | grep -v SC2317); then
+if lone=$(cd "$repo" && git grep -nE 'shellcheck disable=[^#]*SC2329' -- '*.sh' ':!tests/shell/release-scripts.test.sh' | grep -vE 'disable=[^#]*SC2317'); then
     fail "shellcheck: SC2329 is silenced without SC2317: $lone"
 else
     pass 'shellcheck: a function only a trap calls passes with old and new versions'
