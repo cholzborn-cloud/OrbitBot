@@ -316,6 +316,16 @@ export function observeFileThumbnails(root, files, { native = null } = {}) {
   return () => { live = false; observer.disconnect(); };
 }
 
+/** A picture or a PDF fetches its bytes by itself: until they are here the box says that it loads (after a moment, so a quick one does not flicker). */
+function loadsIn(box, node) {
+  const line = document.createElement('div');
+  line.innerHTML = loadingLine();
+  const show = setTimeout(() => { if (node.isConnected) box.prepend(line); }, 150);
+  const done = () => { clearTimeout(show); clearTimeout(end); line.remove(); };
+  const end = setTimeout(done, 60_000); // a browser that hands a PDF to its downloads never says "load"
+  for (const type of ['load', 'error']) node.addEventListener(type, done, { once: true });
+}
+
 /**
  * Fills `box` (the .chat-preview element) with the preview of `file`. `thumbnail` (the Mac app only) is an async function that
  * returns a data: URL of the macOS thumbnail, or throws. Resolves when done; errors turn into a card, never into an exception.
@@ -327,6 +337,7 @@ export async function fillPreview(box, file, { thumbnail } = {}) {
   const name = esc(file.name);
   if (kind === 'image') {
     box.innerHTML = `<img src="${url}" alt="${name}">`;
+    loadsIn(box, box.querySelector('img'));
     box.querySelector('img').addEventListener('error', () => { box.innerHTML = cardHtml(file, t('Dieses Bild kann hier nicht angezeigt werden. Lade es herunter.', 'This picture cannot be shown here. Download it.')); box.className = 'chat-preview fp-none'; });
     return;
   }
@@ -338,6 +349,7 @@ export async function fillPreview(box, file, { thumbnail } = {}) {
   if (kind === 'pdf') {
     // Not in the Mac app: a new tab there is the browser, which is not signed in; "Öffnen mit" stands above.
     box.innerHTML = `<iframe class="fp-frame" src="${url}" title="${name}"></iframe>${thumbnail ? '' : `<p class="chat-link fp-note">${t('Siehst du das PDF nicht?', 'Do you not see the PDF?')} <a href="${url}" target="_blank" rel="noopener">${t('In neuem Tab öffnen', 'Open in a new tab')}</a></p>`}`;
+    loadsIn(box, box.querySelector('iframe'));
     return;
   }
   if (kind === 'office') {

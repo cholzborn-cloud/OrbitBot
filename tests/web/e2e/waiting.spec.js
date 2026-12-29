@@ -62,3 +62,22 @@ test('the shared instructions say that they load, and saving them turns in the b
   await expect(save).toBeDisabled();
   await expect(save).not.toHaveAttribute('aria-busy', 'true');
 });
+
+for (const [name, mime, tag] of [['bild.svg', 'image/svg+xml', 'img'], ['brief.pdf', 'application/pdf', 'iframe']])
+  test(`a slow ${name} says that it loads, until it is there`, async ({ page }) => {
+    // The stand-in for the PDF is a plain page: a browser without a PDF viewer would download it.
+    const release = await hold(page, 'GET', '**/api/attachments/slow', () => ({ contentType: tag === 'img' ? mime : 'text/html', body: '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"/>' }));
+    await page.goto('/');
+    await page.waitForFunction(() => document.documentElement.classList.contains('ob-clear'));
+    await page.evaluate(async file => {
+      const box = document.body.appendChild(document.createElement('div'));
+      box.id = 'slowPreview';
+      await (await import('/assets/core/file-preview.js')).fillPreview(box, file);
+      box.id = 'slowPreview';
+    }, { id: 'slow', name, mime, size: 9 });
+    await expect(page.locator('#slowPreview .loading-ring')).toHaveCount(1);
+    expect(await turning(page, '#slowPreview')).toBe(1);
+    release();
+    await expect(page.locator('#slowPreview .loading-ring')).toHaveCount(0);
+    await expect(page.locator(`#slowPreview ${tag}`)).toHaveCount(1);
+  });
