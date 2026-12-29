@@ -699,6 +699,10 @@ input.chat-subject:not(:focus) { text-overflow: ellipsis; } /* a long subject en
 @media (max-width: 520px) { .chat-top .round.glass { width: 32px; height: 32px; } }
 @media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) :is(.chat-entry-in,.chat-live-in,.chat-live > .chat-live-text.new,.chat-reply.on) { animation: none; } }
 html[data-motion="reduce"] :is(.chat-entry-in,.chat-live-in,.chat-live > .chat-live-text.new,.chat-reply.on) { animation: none; }
+/* The shimmer over the line of a working Orbi is gone with reduced motion: its words breathe slowly instead, so work of minutes never looks stuck. */
+@keyframes chat-live-breath { 50% { opacity: .5; } }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .chat-live .text-shimmer__text { animation: chat-live-breath 2.4s ease-in-out infinite !important; } }
+html[data-motion="reduce"] .chat-live .text-shimmer__text { animation: chat-live-breath 2.4s ease-in-out infinite !important; }
 /* Dictation: the input bar becomes a voice bubble. Its own controls fade out, the bubble's fade in
    on the same spot, so the bar keeps its size and only its content changes. */
 .chat-dictation { position: absolute; inset: 0; display: flex; align-items: center; gap: 8px; border-radius: inherit; opacity: 0; transform: scale(.98); pointer-events: none; transition: opacity var(--orbit-dur-slow) var(--orbit-ease-out), transform var(--orbit-dur-slow) var(--orbit-ease-out); }

@@ -134,6 +134,7 @@
 /* Slide: the grid column (.app) animates 0 <-> --rw; the content keeps its final width, so nothing reflows or wraps. */
 .right { overflow-x: hidden; min-width: 0; visibility: hidden; transition: visibility 0s linear var(--orbit-dur-leiste); }
 body.panel .right { visibility: visible; transition-delay: 0s; }
+body:not(.panel) .right .loading-ring { animation: none; } /* nobody sees it there, and it would cost time for nothing */
 /* Narrow window (core/app.js sets body.panel-over when the chat would get too small): the panel floats over the chat instead of taking a column. */
 body.panel-over { --rcol: 0px; }
 body.panel-over .right { position: absolute; top: 0; right: 0; bottom: 0; z-index: 30; width: min(var(--rw), 94vw); box-shadow: inset 1px 0 0 var(--linie-fein), var(--schatten-menue); }

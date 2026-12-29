@@ -3,7 +3,10 @@ import '../../../crates/server/assets/core/tokens.css';
 import '../../../crates/server/assets/core/motion.css';
 import '../../../crates/server/assets/orbitbot.css';
 import '../../../crates/server/assets/onboarding.css';
+import '../../../crates/server/assets/chat.css';
+import '../../../crates/server/assets/core/text-shimmer.css';
 import macStart from '../../../apps/macos/ui/index.html?raw';
+import { textShimmerHtml } from '../../../crates/server/assets/core/text-shimmer.js';
 import * as ui from '../../../crates/server/assets/core/ui.js';
 
 // Whatever waits for a slow server shows that it does: something that keeps moving, from the click to the answer.
@@ -92,6 +95,7 @@ describe('with reduced motion a wait still moves, slowly', () => {
     ['a progress bar in the first setup', `<div class="ob">${ui.loadingBar()}</div>`],
     ['a waiting button', '<button class="btn busy">Speichern</button>', '::after'],
     ['a waiting button in the first setup', '<div class="ob"><button class="btn busy">Weiter</button></div>', '::after'],
+    ['the line of a working Orbi', `<div class="chat-live">${textShimmerHtml('Ich schaue mir Dateien an')}</div>`],
     ['a decision on its way', '<div class="approval-card" data-deciding><button class="btn" data-chosen disabled>Erlauben</button></div>', '::after'],
   ]) it(name, () => {
     root.dataset.motion = 'reduce';
