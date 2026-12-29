@@ -676,9 +676,19 @@ pub fn same_hotel(a: &str, b: &str, town: &str) -> Same {
     }
 }
 
-/// `title` (a photo's file name) says the whole name of the place.
+/// Of `COMMON`, what kind of place it is.
+const KINDS: &[&str] = &["cafe", "caffe", "restaurant", "bar", "hotel", "museum"];
+
+/// `title` (a photo's file name) says the whole name of the place, the kind in it too: a photo of
+/// the Rhein is none of the "Café Rhein".
 pub fn names(title: &str, name: &str) -> bool {
     let title = words(title);
+    if words(name)
+        .iter()
+        .any(|w| KINDS.contains(&w.as_str()) && !title.contains(w))
+    {
+        return false;
+    }
     let name: Vec<String> = words(name)
         .into_iter()
         .filter(|w| !COMMON.contains(&w.as_str()))

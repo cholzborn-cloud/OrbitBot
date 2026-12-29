@@ -59,7 +59,7 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
   color: var(--button-fg);
 }
 .blk .btn { font: var(--t-text-betont, inherit); letter-spacing: var(--ls); } /* the same button text as every other card */
-.blk button:focus-visible, .blk-table:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 2px; }
+.blk button:focus-visible, .blk-card--table:has(> .blk-table:focus-visible) { outline: 2px solid var(--fokus-ring); outline-offset: 2px; }
 .blk .blk-grid button:focus-visible { outline-offset: -2px; }
 .blk .btn, .blk-dialog .btn { max-width: 100%; height: auto; padding-block: 6px; white-space: normal; overflow-wrap: break-word; } /* a long carrier or label wraps inside its button */
 
@@ -90,9 +90,9 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
 .prod-strip { position: relative; display: flex; gap: 12px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
 .prod-strip::-webkit-scrollbar { display: none; }
 /* It fades out on the side where it goes on (blocks-shop.js sets the classes). */
-.prod-strip.has-after { mask-image: linear-gradient(to left, transparent, #000 28px); }
-.prod-strip.has-before { mask-image: linear-gradient(to right, transparent, #000 28px); }
-.prod-strip.has-before.has-after { mask-image: linear-gradient(to right, transparent, #000 28px calc(100% - 28px), transparent); }
+:is(.prod-strip, .blk-table).has-after { mask-image: linear-gradient(to left, transparent, #000 28px); }
+:is(.prod-strip, .blk-table).has-before { mask-image: linear-gradient(to right, transparent, #000 28px); }
+:is(.prod-strip, .blk-table).has-before.has-after { mask-image: linear-gradient(to right, transparent, #000 28px calc(100% - 28px), transparent); }
 .prod-strip > .blk-prod { flex: 0 0 min(var(--chat-product), 100%); min-width: 0; }
 /* With at least three products, share any spare space. Longer rows still scroll at the base tile width; on a narrow row
    the tiles give up a little, so the next one shows clearly past the fade and the row reads as one that goes on. */
@@ -661,7 +661,9 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
 .blk-week dd { margin: 0; text-align: right; }
 
 /* data table */
-.blk-table { padding: 10px var(--rechts) 8px var(--links); overflow-x: auto; }
+.blk-card--table { padding: 0; }
+.blk-table:focus-visible { outline: none; } /* its fade would cut the ring off: the card around it has it */
+.blk-table { padding: 10px var(--rechts) 8px var(--links); border-radius: inherit; overflow-x: auto; }
 .blk-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .blk-table :is(th, td) { min-width: 6.5em; overflow-wrap: normal; word-break: normal; } /* many columns scroll sideways instead of breaking words */
 .blk-table :is(th, td) { padding: 7px 20px 7px 0; text-align: left; vertical-align: top; }
