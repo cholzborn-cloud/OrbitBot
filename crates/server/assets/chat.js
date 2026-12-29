@@ -708,7 +708,9 @@ function renderComposer() {
     send.disabled = true; $('#chatMic').hidden = true; $('#chatModel').hidden = true;
     renderReply(); renderAttachments(); return;
   }
-  input.placeholder = t(`Nachricht an ${[...cur.chat.name].length > 28 ? `${[...cur.chat.name].slice(0, 26).join('')}…` : cur.chat.name}`, `Message ${[...cur.chat.name].length > 28 ? `${[...cur.chat.name].slice(0, 26).join('')}…` : cur.chat.name}`); // one line, also for long names
+  const letters = [...cur.chat.name], room = innerWidth <= 480 ? 16 : 28; // one line, also for long names: a text area cuts its placeholder in the middle of a letter
+  const short = letters.length > room ? `${letters.slice(0, room - 2).join('').trimEnd()}…` : cur.chat.name;
+  input.placeholder = t(`Nachricht an ${short}`, `Message ${short}`);
   const busy = stoppable(cur), uploading = list.some(file => file.uploading), empty = !input.value.trim() && !list.length;
   const speech = speechReady();
   const mode = busy && empty ? 'stop' : 'send';
@@ -946,7 +948,7 @@ function attachmentHtml(file, own) {
   const card = (preview, kind) => `<span class="chat-doc-line"><a class="chat-card row chat-doc" href="${url}" data-preview="${id}" download="${name}" title="${name}"><span class="chat-doc-preview">${preview}</span><span class="chat-texts"><b>${name}</b><small>${kind} · ${fileSizeLabel(file.size)}</small></span></a>${save}</span>`;
   const ext = (file.name.includes('.') ? file.name.split('.').pop() : '').toLowerCase(), label = ext.toUpperCase().slice(0, 5);
   if (type.startsWith('image/')) return card(`<span class="chat-doc-page">${svg('image', 20)}</span>`, label || t('Bild', 'Picture'));
-  if (TEXT_TYPES.test(type)) return card(`<pre data-snippet="${id}">${esc(snippets.get(String(file.id)) ?? '')}</pre>`, label || t('Text', 'Text'));
+  if (TEXT_TYPES.test(type)) return card(`<pre data-snippet="${id}">${esc(snippets.get(String(file.id)) ?? '')}</pre>${fileThumbnailHtml(file).replace(/ data-thumbnail="[^"]*"/, '')}`, label || t('Text', 'Text'));
   return card(fileThumbnailHtml(file), type === 'application/pdf' ? 'PDF' : label || t('Datei', 'File'));
 }
 /** The pair page (pair.js) shows the files an asked Orbi showed (`handoff.files`) with the chat's own cards: the markup, then the wiring
@@ -1389,7 +1391,7 @@ function cardHtml(message, chat) {
   if (card.kind === 'payCard') return payCardHtml(message, card, id);
   if (card.kind === 'draft') {
     const open = card.status === 'draft' || card.status === 'error', mail = isMail(card), reply = !!card.inReplyTo;
-    const channel = mail ? t('E-Mail', 'Email') : esc(card.channel || t('Nachricht', 'Message'));
+    const channel = mail ? t('E-Mail', 'Email') : card.channel ? esc(pluginOf(card.channel).name) : t('Nachricht', 'Message');
     // The card reads like a letter: logo and subject on top, then one sheet with the addresses, the text and the files.
     const logo = brandLogo(card.channel, 24) ? logoHtml({ slug: card.channel, name: card.channel }) : tile(mail ? 'mail' : 'message');
     const row = (label, key, value, placeholder) => `<div><span>${label}</span><input class="chat-field" data-df="${key}" data-keep="draft:${id}:${key}" value="${esc(value)}" placeholder="${placeholder}" aria-label="${label}" autocomplete="off" spellcheck="false"></div>`;
@@ -1469,7 +1471,7 @@ function cardHtml(message, chat) {
     const target = [files, hits].filter(Boolean).map(line => `<p class="fg-target">${esc(line)}</p>`).join('');
     const state = { allowed: t('Erlaubt', 'Allowed'), denied: t('Abgelehnt', 'Denied'), expired: t('Abgelaufen', 'Expired'), closed: t('Geschlossen', 'Closed') }[card.status] || esc(card.status);
     const heading = what
-      ? `<span class="fg-what${long ? '' : ' full'}">${named ? esc(what).replace(/„[^“]*“|“[^”]*”/g, '<span class="fg-name">$&</span>') : esc(what)}</span>`
+      ? `<span class="fg-what${long ? '' : ' full'}">${named ? esc(what).replace(/„[^“]*“|“[^”]*”/g, '<span class="fg-name">$&</span>') : esc(what).replace(/(\d) (?=€)/g, '$1\u00a0')}</span>`
       : `${esc(name)} ${title}`;
     // No keys here: an approval is only ever decided by a click (a stray Enter must not allow a deletion).
     // No clock either: a card stays open until it is decided (only money cards run out, on the server).

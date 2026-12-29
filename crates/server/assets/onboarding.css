@@ -182,7 +182,6 @@ html[data-motion="reduce"] :is(.ob-word, .ob-on) { transform: none; }
 
 @media (max-width: 760px) {
   .ob-tiles.three { grid-template-columns: repeat(2, 1fr); }
-  .ob-back { top: 16px; }
 }
 /* Narrow: the colour row (442 wide) breaks into two rows and the welcome keeps a margin, nothing is cut at the edge. */
 @media (max-width: 480px) {

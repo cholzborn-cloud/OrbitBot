@@ -101,6 +101,7 @@
 /* Derived and mode-independent HeroUI values (same formulas in light and dark). */
 :root {
   --accent-app: var(--accent); /* the app blue, resolved here: a chat view overrides --accent with its Orbi colour */
+  --accent-app-schrift: color-mix(in oklab, var(--accent-app) 70%, var(--white)); /* the same blue as a word or a tick on a dark surface */
   --muted-tertiary: color-mix(in oklab, var(--muted) 95%, var(--background));
   --background-secondary: color-mix(in oklab, var(--background) 96%, var(--foreground) 4%);
   --background-tertiary: color-mix(in oklab, var(--background) 92%, var(--foreground) 8%);
@@ -240,6 +241,7 @@
 }
 
 :root[data-theme="light"] {
+  --accent-app-schrift: var(--accent-app);
   --anbieter-claude-code: #d97757;
   --blase-oben: #ffffff;
   --blase-unten: #fbfbfc;

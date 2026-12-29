@@ -15,7 +15,7 @@ export function pillify(html, { bots = [], plugins = [], botPill }) {
   const alt = list => list.map(item => regexEscape(esc(item.name))).sort((a, b) => b.length - a.length).join('|');
   const all = alt([...bots, ...plugins]);
   if (!all) return html;
-  const edge = '(?<![\\p{L}\\p{N}_@-])', after = '(?![\\p{L}\\p{N}_-])';
+  const edge = '(?<![\\p{L}\\p{N}_@-])', after = '(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}])'; // "@schule.de" is an address
   const pattern = new RegExp(`${edge}@(${all})${after}`, 'giu');
   const root = document.createElement('template'); root.innerHTML = html;
   const walker = document.createTreeWalker(root.content, NodeFilter.SHOW_TEXT), nodes = [];

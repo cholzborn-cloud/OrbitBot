@@ -99,7 +99,7 @@
   inset: 0;
   display: grid;
   grid-template-columns: var(--sw) minmax(0, 1fr) var(--rcol, 0px);
-  overflow: hidden;
+  overflow: hidden; /* not clip: Chrome then loads the pictures above the screen too late and the chat jumps (orbis.js keeps it from scrolling) */
   background: var(--flaeche-hintergrund);
 }
 body.mini { --sw: var(--raster-schiene); }
@@ -550,9 +550,9 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
 .dialog.wide { width: min(760px, 94vw); }
 .dialog.free { --dialog-pad: 24px; width: auto; max-width: none; max-height: none; overflow: visible; }
 .dialog.free .dialog-header { margin: 0; padding: 0; position: static; } .dialog.free .dialog-footer { margin: 0; padding: 0; position: static; }
-/* A tall dialog scrolls its middle only: the header and the buttons stay (sticky, over the card's padding). */
+/* A tall dialog scrolls its middle only: the header and the buttons stay (sticky, over the card's padding). Square: the dialog cuts its corners itself, round ones let the text below look through. */
 .dialog > :is(.dialog-header, .dialog-footer) { flex: none; } /* in a tall dialog the middle gives way, never the title row */
-.dialog .dialog-header { display: flex; align-items: center; gap: 10px; min-height: 32px; position: sticky; top: calc(-1 * var(--dialog-pad)); z-index: 2; margin: calc(-1 * var(--dialog-pad)) calc(-1 * var(--dialog-pad)) 0; padding: 22px var(--dialog-pad) 6px; border-radius: var(--dialog-radius) var(--dialog-radius) 0 0; background: var(--flaeche-erhoeht); }
+.dialog .dialog-header { display: flex; align-items: center; gap: 10px; min-height: 32px; position: sticky; top: calc(-1 * var(--dialog-pad)); z-index: 2; margin: calc(-1 * var(--dialog-pad)) calc(-1 * var(--dialog-pad)) 0; padding: 22px var(--dialog-pad) 6px; background: var(--flaeche-erhoeht); }
 .dialog-header > .close {
   width: var(--abstand-32); height: var(--abstand-32);
   margin: calc(-1 * var(--menu-row-gap)) -4px calc(-1 * var(--menu-row-gap)) 0;
@@ -566,9 +566,9 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
 .dialog > :is(p, small) { overflow-wrap: anywhere; }
 /* the one error line of a dialog (and its hint) */
 .dialog > p.dialog-error { font: var(--t-klein); color: var(--status-gefahr-text); }
-.dialog > p.dialog-hint { font: var(--t-klein); color: var(--text-sekundaer); }
+.dialog > p.dialog-hint, .dialog small.dialog-hint { font: var(--t-klein); color: var(--text-sekundaer); }
 .dialog > p:empty { display: none; }
-.dialog .dialog-footer { display: flex; align-items: center; justify-content: flex-end; gap: 10px; position: sticky; bottom: calc(-1 * var(--dialog-pad)); z-index: 2; margin: 0 calc(-1 * var(--dialog-pad)) calc(-1 * var(--dialog-pad)); padding: 8px var(--dialog-pad) 24px; border-radius: 0 0 var(--dialog-radius) var(--dialog-radius); background: var(--flaeche-erhoeht); }
+.dialog .dialog-footer { display: flex; align-items: center; justify-content: flex-end; gap: 10px; position: sticky; bottom: calc(-1 * var(--dialog-pad)); z-index: 2; margin: 0 calc(-1 * var(--dialog-pad)) calc(-1 * var(--dialog-pad)); padding: 8px var(--dialog-pad) 24px; background: var(--flaeche-erhoeht); }
 @media (max-width: 520px) {
   .dialog:not(.free) { padding: var(--abstand-16); gap: var(--abstand-16); }
   .dialog:not(.free) > :is(.dialog-header, .dialog-footer) {
@@ -577,7 +577,7 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
   .dialog:not(.free) > .dialog-header { top: calc(-1 * var(--abstand-16)); margin-top: calc(-1 * var(--abstand-16)); padding-top: var(--abstand-16); }
   .dialog:not(.free) > .dialog-footer { bottom: calc(-1 * var(--abstand-16)); margin-bottom: calc(-1 * var(--abstand-16)); padding-bottom: var(--abstand-16); flex-wrap: wrap; }
 }
-.dialog .dialog-footer > .btn.danger:first-child { margin-right: auto; } /* a delete button sits at the far left */
+.dialog .dialog-footer > .btn.danger:first-child { margin-left: calc(-3.5 * var(--spacing)); margin-right: auto; } /* a delete button sits at the far left, its words under those above */
 .dialog > small { color: var(--text-sekundaer); font: var(--t-klein); }
 .dialog .dialog-fields { display: flex; flex-direction: column; gap: 18px; } /* a group of fields inside a dialog */
 
@@ -734,7 +734,7 @@ html[data-motion="reduce"] .loading-bar.indeterminate i { animation: loading-bre
 .wn-track > .wn-pane { flex: 0 0 100%; min-width: 0; }
 .wn-stage .wn-pane { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; padding: 16px; overflow: hidden; }
 .wn-words { flex: none; overflow: hidden; margin: 18px 16px 8px; }
-.wn-kicker { margin: 0 0 6px; font: var(--t-klein); font-weight: var(--font-weight-semibold); color: var(--accent-app); }
+.wn-kicker { margin: 0 0 6px; font: var(--t-klein); font-weight: var(--font-weight-semibold); color: var(--accent-app-schrift); }
 .wn-words h3 { margin: 0; font-size: var(--text-xl); font-weight: var(--font-weight-semibold); line-height: 1.3; letter-spacing: -.01em; text-wrap: balance; overflow-wrap: anywhere; }
 .wn-words .wn-pane > p { margin: 8px 0 0; font: var(--t-klein); line-height: 1.45; color: var(--text-sekundaer); overflow-wrap: anywhere; }
 .wn-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; padding: 8px 4px 4px 12px; }

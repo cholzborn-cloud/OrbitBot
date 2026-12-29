@@ -78,13 +78,13 @@
 /* Code in an answer (maintainer, 2026-12-16): no header, a surface a step darker than the bubble with a fine rim,
    12 px mono at 17 px, a soft palette (keyword sage, function peach, string lilac) and the copy button on hover (core/code-block.css). */
 .markdown .code-block {
-  --code-k: #2f7268; --code-s: #8a4a8a; --code-c: #7a7a80; --code-n: #2d6688; --code-f: #9a5a22; --code-v: #9a5a22; --code-t: #2f7268; --code-a: #9a5a22;
+  --code-k: #2f7268; --code-s: #8a4a8a; --code-c: #6c6c72; --code-n: #2d6688; --code-f: #9a5a22; --code-v: #9a5a22; --code-t: #2f7268; --code-a: #9a5a22;
   border: 1px solid var(--linie-fein, var(--separator)); border-radius: var(--radius-blase-innen, 8px);
   --code-surface: color-mix(in oklab, var(--background) 72%, var(--surface));
   background-color: var(--code-surface); color: color-mix(in oklab, var(--foreground) 78%, transparent);
 }
 :root:not([data-theme="light"]) .markdown .code-block {
-  --code-k: #96bab4; --code-s: #c49ec4; --code-c: #7c7c82; --code-n: #a9bcd8; --code-f: #d2b096; --code-v: #d2b096; --code-t: #96bab4; --code-a: #d2b096;
+  --code-k: #96bab4; --code-s: #c49ec4; --code-c: #86868c; --code-n: #a9bcd8; --code-f: #d2b096; --code-v: #d2b096; --code-t: #96bab4; --code-a: #d2b096;
 }
 .markdown .code-block__code { font-size: 12px; line-height: 17px; }
 .markdown .code-block__code pre { padding: calc(var(--spacing) * 2) calc(var(--spacing) * 2.5); }

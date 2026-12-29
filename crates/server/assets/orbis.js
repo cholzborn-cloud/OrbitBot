@@ -765,6 +765,8 @@ function buildPanel() {
   };
   midnight();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) renderFiles(); });
+  // The closed panel waits right of the window: selecting text towards it would push the whole window aside, for good.
+  $('.app')?.addEventListener('scroll', ({ currentTarget: app }) => { app.scrollLeft = 0; });
 }
 
 // "Über": what the user wrote as the Orbi's job. Five lines, the rest behind "Mehr anzeigen". The memory is not in the panel; it

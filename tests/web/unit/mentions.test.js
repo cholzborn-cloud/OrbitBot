@@ -27,6 +27,7 @@ describe('mention pills', () => {
   });
   it('does not match an address and keeps unknown names and the markup intact', () => {
     expect(run('<p>mail@nova.example.com und @Unbekannt</p>')).toBe('<p>mail@nova.example.com und @Unbekannt</p>');
+    expect(run('<p>Mails von <strong>@nova.example</strong>, frag @Nova.</p>')).toBe('<p>Mails von <strong>@nova.example</strong>, frag <b class="chat-brand">Nova</b>.</p>');
     expect(run('<p>a &amp; @Nova &lt;b&gt;</p>')).toBe('<p>a &amp; <b class="chat-brand">Nova</b> &lt;b&gt;</p>');
     expect(pillify('<p>@Nova</p>', { bots: [], plugins: [], botPill })).toBe('<p>@Nova</p>');
   });

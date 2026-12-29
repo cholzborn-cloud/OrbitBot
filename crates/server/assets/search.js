@@ -85,6 +85,13 @@ function marked(title, ranges) {
   return output + esc(title.slice(position));
 }
 
+/** "Name · Bibliothek": a long name is cut, never the area, or its hits all look the same. */
+function areaTitle(title, ranges) {
+  const cut = title.lastIndexOf(' · ');
+  const part = (from, to) => marked(title.slice(from, to), ranges.map(([start, end]) => [Math.max(start, from) - from, Math.min(end, to) - from]).filter(([start, end]) => start < end));
+  return `<span class="search-area"><span>${part(0, cut)}</span><span>${part(cut, title.length)}</span></span>`;
+}
+
 function candidates() {
   const { bots, groups } = store.get();
   const list = [];
@@ -149,7 +156,7 @@ function render() {
   command.setGroups(grouped.map(group => ({
     id: group.type, heading: group.type === 'message' && moreHits && hitLimit >= MOST_HITS ? t(`Nachrichten (die neuesten ${MOST_HITS})`, `Messages (the newest ${MOST_HITS})`) : GROUPS[group.type],
     items: group.items.map(item => {
-      const title = item.type === 'message' ? esc(item.title) : marked(item.title, item.marks || []);
+      const title = item.type === 'message' ? esc(item.title) : (item.type === 'area' ? areaTitle : marked)(item.title, item.marks || []);
       const line = item.line || { text: item.subtitle || '', marks: [] };
       const number = shortcutOf(item), unread = item.bot && item.type === 'orbi' && item.bot.unread;
       const tail = `${unread ? `<span class="search-dot" role="img" aria-label="${t('Ungelesen', 'Unread')}"></span>` : ''}${number >= 0 ? `<kbd class="search-key">${MOD}${number + 1}</kbd>` : ''}<span class="search-enter" aria-hidden="true">↵</span>`;
