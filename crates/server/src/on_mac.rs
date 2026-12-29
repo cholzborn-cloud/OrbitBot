@@ -1013,7 +1013,9 @@ mod tests {
         pay_a::sweep(&app);
         assert_eq!(app.db.order(&id).unwrap().status, "paying");
 
+        app.pretend_run(&bot); // the Orbi reports in its turn, not after it
         pay_a::handoff_answered(&app, &bot, &id, true);
+        assert_eq!(card(&app, &bot, "payCard").unwrap()["status"], "confirming");
         let told = app.db.last_message(&bot, "event").unwrap().text;
         assert!(told.contains("paid --total 1290"), "{told}");
         assert!(!told.contains("Lies die"), "{told}");
@@ -1021,6 +1023,106 @@ mod tests {
         pay_a::claim(&app, &bot, &id, &done).await.unwrap();
         assert_eq!(app.db.order(&id).unwrap().status, "paid");
         assert_eq!(card(&app, &bot, "payCard").unwrap()["status"], "paid");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The turns of this Orbi end without a word about the order.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_order_the_orbi_never_reports_is_asked_for_once_and_then_unconfirmed() {
+        use crate::shop::{order, pay_a, pay_b};
+        use serde_json::json;
+        let (app, dir, _) = mac_app();
+        address(&app);
+        let (bot, id) = ordered(&app).await;
+        let click = json!({"totalCents": 1290, "self": true});
+        pay_b::pay(&app, &id, &click).await.unwrap();
+        // A turn that ends while the user still pays asks for nothing.
+        pay_a::after_turn(&app, &bot, crate::db::now(), false);
+        assert!(app.db.last_message(&bot, "event").is_none());
+        pay_a::handoff_answered(&app, &bot, &id, true);
+        until("the order is no longer being paid", || {
+            app.db.order(&id).unwrap().status != "paying"
+        })
+        .await;
+        until("the Orbi is quiet", || {
+            app.queue_state(&bot) == (false, false, 0)
+        })
+        .await;
+
+        // Never booked, and the Orbi was asked exactly once.
+        let left = app.db.order(&id).unwrap();
+        assert_eq!(left.status, "unknown");
+        assert!(left.error.unwrap().contains("im Shop nachsehen"));
+        assert_eq!(card(&app, &bot, "payCard").unwrap()["status"], "unknown");
+        let events = app.db.messages_page(&bot, None, 80, None);
+        let told = |words: &str| {
+            events
+                .iter()
+                .filter(|m| m.role == "event" && m.text.contains(words))
+                .count()
+        };
+        assert_eq!(
+            (told("auf Erledigt getippt: "), told("noch nicht gemeldet")),
+            (1, 1)
+        );
+        assert_eq!(told("ist nicht bestätigt"), 1);
+
+        // Something else may be bought at once, the same thing only when the user asks for it again.
+        let wish = |name: &str, key: &str| {
+            json!({"checkoutUrl": "https://shop.example/kaffee",
+                "items": [{"name": name, "qty": 1}], "totalCents": 1290, "idemKey": key})
+        };
+        let again = order::create(&app, &bot, &wish("Kaffeebohnen", "c"))
+            .await
+            .unwrap_err();
+        assert!(again.error.contains("nicht nochmal"), "{}", again.error);
+        assert_eq!(
+            order::create(&app, &bot, &wish("Tee", "d")).await.unwrap()["status"],
+            "pending"
+        );
+        // The report comes too late: nothing is booked by it.
+        let late = json!({"status": "paid", "totalCents": 1290});
+        assert!(pay_a::claim(&app, &bot, &id, &late).await.is_err());
+        assert_eq!(app.db.order(&id).unwrap().status, "unknown");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        app.db
+            .add_message(
+                &bot,
+                "user",
+                "War nicht drin, bestell die Bohnen neu",
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            order::create(&app, &bot, &wish("Kaffeebohnen", "c"))
+                .await
+                .unwrap()["status"],
+            "pending"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The user stopped the Orbi: it is not set to work again, and the order still ends.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_turn_ends_the_order_without_waking_the_orbi() {
+        use crate::shop::{pay_a, pay_b};
+        let (app, dir, _) = mac_app();
+        address(&app);
+        let (bot, id) = ordered(&app).await;
+        let click = serde_json::json!({"totalCents": 1290, "self": true});
+        pay_b::pay(&app, &id, &click).await.unwrap();
+        app.pretend_run(&bot);
+        pay_a::handoff_answered(&app, &bot, &id, true);
+        let told = app.db.last_message(&bot, "event").unwrap();
+        // The [event] still waits: whatever turn ended here was not about the order.
+        pay_a::after_turn(&app, &bot, crate::db::now(), true);
+        assert_eq!(app.db.order(&id).unwrap().status, "paying");
+        app.db.set_status(told.id, "done").unwrap();
+        pay_a::after_turn(&app, &bot, crate::db::now(), true);
+        assert_eq!(app.db.order(&id).unwrap().status, "unknown");
+        assert_eq!(app.db.last_message(&bot, "event").unwrap().id, told.id);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -79,6 +79,8 @@ fn items_text(items: &Value) -> String {
 pub fn block_of(order: &Order) -> Value {
     let domain = domain_of(&order.shop_origin);
     let container_paying = order.payment_kind == "container" && order.status == "paying";
+    // The user tapped "Erledigt"; the Orbi has not reported yet.
+    let confirming = order.confirmed_by_user && order.status == "paying" && !container_paying;
     let mut block = json!({
         "type": "order",
         "shop": order.shop_name.chars().take(80).collect::<String>(),
@@ -86,10 +88,12 @@ pub fn block_of(order: &Order) -> Value {
         "color": color_of(&domain),
         "status": if container_paying {
             "Wird bezahlt"
+        } else if confirming {
+            "Wird bestätigt"
         } else {
             status_text(&order.status)
         },
-        "state": if container_paying { "container_paying" } else { order.status.as_str() },
+        "state": if container_paying { "container_paying" } else if confirming { "confirming" } else { order.status.as_str() },
         "items": items_text(&order.items),
     });
     if let Some(no) = order.order_no.as_deref().filter(|n| !n.is_empty()) {
@@ -520,6 +524,25 @@ pub async fn create(app: &std::sync::Arc<App>, me: &str, v: &Value) -> Result<Va
             "order_state",
             in_payment(&open),
         ));
+    }
+    if app.on_mac() && app.db.order_by_key(&key)?.is_none() {
+        let names: Vec<&str> = req
+            .items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i["name"].as_str())
+            .collect();
+        if let Some(open) = app.db.order_unclear(me, &req.origin, &names)? {
+            return Err(ApiError::coded(
+                StatusCode::CONFLICT,
+                "order_state",
+                format!(
+                    "Ob diese Artikel bei {} schon gekauft sind, ist nicht bestätigt (Bestellung {}). Bestell sie nicht nochmal. Sag dem Nutzer, er soll im Shop nachsehen; erst wenn er danach schreibt, dass er sie noch will, bestellst du neu.",
+                    open.shop_name, open.id
+                ),
+            ));
+        }
     }
     if let Some(shops) = super::cart_paid::different_shops(&app.db.cart_items(me), &req.items) {
         return Err(ApiError::coded(

@@ -1278,7 +1278,9 @@ User routes (app and `botctl app`):
   card shows `paying`, and the handoff card (`options:["Erledigt","Gerade nicht"]`, `screen:false`, `orderId`) comes at
   once. Answer `{status:"paying"}`. The Orbi is not paused. "Erledigt" wakes it to report `paid` with the total of the
   order; "Gerade nicht" ends the order as `cancelled`. A restart leaves the order `paying`; after 30 minutes without an
-  answer it is `unknown`, or `paid` when the user tapped "Erledigt" and the Orbi never reported it. Without `self:true`, or with `card` or `savedCard`: `mac_pay_yourself` (409), nothing changes.
+  answer it is `unknown`. After "Erledigt" the pay card is `confirming`; a turn that ends without the report asks the
+  Orbi once more, the next one makes the order `unknown` (never `paid`) and other purchases are free. The same article
+  at that shop is refused until the user has written again. Without `self:true`, or with `card` or `savedCard`: `mac_pay_yourself` (409), nothing changes.
   On every other computer `self` means nothing.
 - `POST /api/orders/{id}/pay` `{totalCents, card:{number?, expiry?, cvc?, holder?}, savedCard?, save?}`: the user
   submitted the pay card; this is the one approval of the order and amount (ADR 31). Checks: the order is

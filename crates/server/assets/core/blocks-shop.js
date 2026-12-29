@@ -231,14 +231,14 @@ const ORDER_STATE = {
   container_paying: ['Wird bezahlt', 'Paying'], paid: ['Bestellt, wird verpackt', 'Ordered, being packed'],
   shipped: ['Unterwegs', 'On its way'], out_for_delivery: ['Unterwegs', 'On its way'], delivered: ['Zugestellt', 'Delivered'],
   declined: ['Nicht bezahlt', 'Not paid'], failed: ['Problem', 'Problem'], problem: ['Problem', 'Problem'],
-  price_changed: ['Preis geändert, neue Karte', 'Price changed, new card'], unknown: ['Unklar', 'Unclear'],
+  price_changed: ['Preis geändert, neue Karte', 'Price changed, new card'], unknown: ['Unklar', 'Unclear'], confirming: ['Wird bestätigt', 'Being confirmed'],
   cancelled: ['Nicht bestellt', 'Not ordered'], expired: ['Nicht bestellt', 'Not ordered'],
 };
 export const orderStatus = card => (['paying', 'waiting_3ds'].includes(card.state) && paysSelf() ? t('Du bezahlst im Browser', 'You pay in your browser')
   : Object.hasOwn(ORDER_STATE, card.state || '') ? t(...ORDER_STATE[card.state]) : card.status);
 const BAD = ['declined', 'failed', 'problem', 'cancelled', 'expired'];
 /** An unclear order: the user can say that it was paid. It pays nothing. */
-const unclear = card => `<p class="blk-sub">${t(`Es ist unklar, ob bezahlt wurde (freigegeben: ${esc(card.total)}). Der Knopf bezahlt nichts, er hält nur fest, dass du schon bezahlt hast.`, `It is unclear whether this was paid (approved: ${esc(card.total)}). The button pays nothing, it only records that you have already paid.`)}</p>
+const unclear = card => `<p class="blk-sub">${paysSelf() ? t(`Bestellung nicht bestätigt, bitte im Shop nachsehen. Der Knopf bezahlt nichts, er hält nur fest, dass du ${esc(card.total)} bezahlt hast.`, `Order not confirmed, please check the shop. The button pays nothing, it only records that you have paid ${esc(card.total)}.`) : t(`Es ist unklar, ob bezahlt wurde (freigegeben: ${esc(card.total)}). Der Knopf bezahlt nichts, er hält nur fest, dass du schon bezahlt hast.`, `It is unclear whether this was paid (approved: ${esc(card.total)}). The button pays nothing, it only records that you have already paid.`)}</p>
   <div class="blk-foot"><button type="button" class="btn" data-paid="${esc(card.orderId)}">${t('Ja, wurde bezahlt', 'Yes, it was paid')}</button></div>`;
 function order(card) {
   const logo = logoHtml({ name: card.shop, domain: card.domain, kinds: SHOP_KINDS }, { cls: 'blk-logo', letter: String(card.shop).slice(0, 1), color: card.color });

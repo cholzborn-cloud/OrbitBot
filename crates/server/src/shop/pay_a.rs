@@ -398,6 +398,9 @@ fn go_on(app: &Arc<App>, order: &Order, done: bool) {
         unpause(app, bot_id);
         if confirmed == Some(true) {
             if app.on_mac() {
+                // Until the Orbi reports: the card no longer says that the user is paying.
+                super::pay_b::set_pay_card(app, order, "confirming", None);
+                refreshed(app, order_id);
                 wake(
                     app,
                     bot_id,
@@ -441,6 +444,44 @@ fn go_on(app: &Arc<App>, order: &Order, done: bool) {
             ),
         );
     }
+}
+
+/// A turn of this Orbi that began at `started_at` is over. Straight on a Mac only the Orbi's report ends
+/// an order after "Erledigt": without one it is asked once, then the order is `unknown`. The tap
+/// alone never books a purchase. `stopped`: the user stopped the turn, so the Orbi is not set to
+/// work again.
+pub fn after_turn(app: &Arc<App>, bot_id: &str, started_at: i64, stopped: bool) {
+    if !app.on_mac() {
+        return;
+    }
+    for order in app.db.orders_unreported(bot_id, started_at) {
+        if !stopped
+            && app
+                .db
+                .order_ask_report(&order.id)
+                .report("ask for an order's result")
+                == Some(true)
+        {
+            wake(
+                app,
+                bot_id,
+                &format!(
+                    "Du hast die Bestellung {0} noch nicht gemeldet. Der Nutzer hat dort auf Erledigt getippt. Melde sie jetzt: `botctl order status {0} paid --total {1}` (oder declined / failed, wenn er dir das gesagt hat). Bestell nichts nochmal. Ohne Meldung gilt sie als nicht bestätigt.",
+                    order.id, order.total_cents
+                ),
+            );
+            continue;
+        }
+        if settle_unknown(app, &order, "never reported") && !stopped {
+            wake(app, bot_id, &unconfirmed(&order.id));
+        }
+    }
+}
+
+fn unconfirmed(order_id: &str) -> String {
+    format!(
+        "Die Bestellung {order_id} ist nicht bestätigt. Sag nicht, dass sie bestellt oder bezahlt ist, und bestell dasselbe nicht nochmal. Sag dem Nutzer, er soll im Shop nachsehen; war sie dort bezahlt, tippt er auf der Karte auf „Ja, wurde bezahlt“. Anderes darfst du wieder bestellen."
+    )
 }
 
 /// `picked` of a handoff card the server closed (nobody tapped an option).
@@ -887,7 +928,14 @@ fn settle_unknown(app: &Arc<App>, order: &Order, detail: &str) -> bool {
             to: "unknown",
             actor: "server",
             detail: detail.into(),
-            error: Some("Unklar, ob bezahlt. Prüf Bank oder Bestellmail.".into()),
+            error: Some(
+                if app.on_mac() {
+                    "Bestellung nicht bestätigt, bitte im Shop nachsehen."
+                } else {
+                    "Unklar, ob bezahlt. Prüf Bank oder Bestellmail."
+                }
+                .into(),
+            ),
             finished: true,
             ..Default::default()
         },
@@ -1005,20 +1053,19 @@ fn expire_approved(app: &Arc<App>, before: i64) {
 pub fn expire_paying(app: &Arc<App>, before: i64) {
     for order in app.db.orders_idle(&["paying", "waiting_3ds"], before) {
         if settle_unknown(app, &order, "pay timeout") {
-            // Straight on a Mac "Erledigt" is all there is to know: the user paid in their own browser. The Orbi
-            // only did not report it.
-            if app.on_mac() && order.confirmed_by_user && confirm_paid(app, &order.id).is_ok() {
-                continue;
-            }
             cleaned_then(app, order, |app, order| {
                 unpause(app, &order.bot_id);
                 wake(
                     app,
                     &order.bot_id,
-                    &format!(
-                        "Die Bestellung {} blieb zu lange beim Bezahlen. Sie steht auf unklar. Bestell nichts nochmal; sag dem Nutzer, er soll Bank oder Bestellmail prüfen.",
-                        order.id
-                    ),
+                    &if app.on_mac() {
+                        unconfirmed(&order.id)
+                    } else {
+                        format!(
+                            "Die Bestellung {} blieb zu lange beim Bezahlen. Sie steht auf unklar. Bestell nichts nochmal; sag dem Nutzer, er soll Bank oder Bestellmail prüfen.",
+                            order.id
+                        )
+                    },
                 );
             });
         }
@@ -1830,7 +1877,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn on_a_mac_a_paid_order_the_orbi_never_reported_blocks_nothing() {
+    async fn on_a_mac_the_refusal_says_what_ends_a_payment() {
         let (app, _, _) = crate::on_mac::test_jail::mac_app();
         let (done, open) = (order_in(&app, true), order_in(&app, true));
         assert!(app.db.order_confirm(&done.id).unwrap());
@@ -1855,12 +1902,12 @@ pub(crate) mod tests {
             "{after}"
         );
         assert!(during.contains("bezahlt gerade"), "{during}");
-        // Nobody reports it: the user's word counts, only the unanswered one is unclear.
+        // Nobody reports it: after half an hour both are unclear, never booked.
         expire_paying(&app, crate::db::now() + 1000);
         let status = |id: &str| app.db.order(id).unwrap().status;
         assert_eq!(
             (status(&done.id), status(&open.id)),
-            ("paid".into(), "unknown".into())
+            ("unknown".into(), "unknown".into())
         );
     }
 
