@@ -608,7 +608,7 @@ export function button({ text = '', kind = '', size = '', icon = '', type = 'but
 
 // A double click goes one step only. A card that redraws itself, one that moves up or a dialog that opens puts another
 // button under the pointer: the second click must not press what was not there for the first one.
-const ONE_STEP = '.btn, .button--primary, .button--danger, .approval-card__dismiss';
+const ONE_STEP = '.btn, .button--primary, .button--danger, .approval-card__dismiss, .dm-mic';
 let firstPressed = null;
 window.addEventListener('click', event => {
   const control = event.target.closest?.(ONE_STEP);

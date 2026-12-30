@@ -240,3 +240,43 @@ test('dark, English and a narrow window', async ({ page }) => {
   await shot(page, 'schmal');
   expect(errors).toEqual([]);
 });
+
+test('a double click on the round button starts the try and does not end it at once, and a held Enter neither', async ({ page }) => {
+  await mac(page);
+  const mic = page.locator('.dm-mic'), box = await mic.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(mic).toHaveAccessibleName('Fertig'); // the slow double click of a hurried hand: it records by now
+  await page.mouse.down({ clickCount: 2 });
+  await page.mouse.up({ clickCount: 2 });
+  await page.waitForTimeout(300);
+  await expect(mic).toHaveAccessibleName('Fertig');
+  expect(await calls(page)).toEqual([]);
+  await mic.click(); // an own click ends it
+  await expect(page.locator('.dm-heard')).toHaveText('Morgen um acht treffen wir uns am Bahnhof.');
+  await mic.focus();
+  await page.keyboard.down('Enter');
+  await expect(mic).toHaveAccessibleName('Fertig');
+  await page.keyboard.down('Enter'); // the same key, still held
+  await page.waitForTimeout(300);
+  await page.keyboard.up('Enter');
+  await expect(mic).toHaveAccessibleName('Fertig');
+  expect((await calls(page)).filter(([what]) => what === 'transcribe')).toHaveLength(1);
+});
+
+test('the questions before Apple is turned off and a model is deleted say what is left to dictate with', async ({ page }) => {
+  const canary = { 'canary-180m-flash': { state: 'ready', active: true } };
+  await mac(page, { change: canary });
+  const dialog = page.locator('.modal.open');
+  await row(page, 'apple').getByRole('button', { name: 'Ausschalten' }).click();
+  await expect(dialog).toContainText('Apple-Spracherkennung ausschalten?');
+  await expect(dialog).toContainText('Du diktierst weiter mit Canary 180M Flash.');
+  await expect(dialog.getByRole('button', { name: 'Ausschalten' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Abbrechen' }).click();
+  await expect(dialog).toHaveCount(0);
+  await mac(page, { change: canary, apple: 'absent' });
+  await row(page, 'canary-180m-flash').getByRole('button', { name: 'Löschen' }).click();
+  await expect(dialog).toContainText('Danach kannst du hier nicht mehr diktieren');
+  await expect(dialog).not.toContainText('Danach diktierst du mit Apple');
+});

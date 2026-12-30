@@ -18,7 +18,7 @@ import { HARNESS_ORDER, harnessName, modelName, APPROVAL_MODES, approvalMode } f
 import { appUpdates, isLooking, lookForUpdate, onAppUpdates, openUpdate, updateLabel } from './core/app-update.js';
 import { openWhatsNew, RELEASE, releaseDate } from './core/whats-new.js';
 import { dictationChoice, refreshMacDictation } from './core/dictation.js';
-import { dictationAction, endTrial, hasModels, modelsBusy, modelsHtml, showProgress } from './dictation-page.js';
+import { appleOffWords, dictationAction, endTrial, hasModels, modelsBusy, modelsHtml, showProgress } from './dictation-page.js';
 import { mountProviders, providersMounted, showProvidersTab } from './providers.js';
 import { memoryEntries, orbOf, tintOf } from './orbis.js';
 import { frontMatterAsCode, markdownHtml } from './core/markdown.js';
@@ -413,6 +413,7 @@ function keepFocus() {
   const model = element.closest('[data-model-row]')?.dataset.modelRow;
   return () => {
     let next = selector && content.querySelector(selector);
+    if (!next && element.id.startsWith('approval-')) next = content.querySelector('#sec-add'); // back to the standard: the Orbi's row is gone
     if (!next && model) {
       const row = content.querySelector(`[data-model-row="${CSS.escape(model)}"]`);
       next = row?.querySelector(':is([data-action="dictation-load"], [data-action="dictation-cancel"]):not(:disabled)') || row;
@@ -1779,7 +1780,9 @@ async function onClick(event) {
   else if (action?.startsWith('dictation-')) await dictationAction(action, event.target.closest('[data-action]').dataset.model, { reload: loadDictation, chooseMac: () => updateSettings({ dictationOn: 'mac' }, null) });
   else if (action === 'mac-dictation-install') { await nativeInvoke('dictation_install'); await updateSettings({ dictationOn: 'mac' }, null); await loadDictation(); }
   else if (action === 'mac-dictation-remove') {
-    if (!await confirmDialog({ run: () => nativeInvoke('dictation_remove'), title: t('Diktieren entfernen?', 'Remove dictation?'), text: t('Du kannst Diktieren hier wieder installieren.', 'You can reinstall dictation here.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
+    const words = hasModels(cache.dictation) ? appleOffWords() // among the models it is only one of them
+      : { title: t('Diktieren entfernen?', 'Remove dictation?'), text: t('Du kannst Diktieren hier wieder installieren.', 'You can reinstall dictation here.'), confirm: t('Entfernen', 'Remove') };
+    if (!await confirmDialog({ run: () => nativeInvoke('dictation_remove'), ...words, danger: true })) return;
     await loadDictation();
   }
   else if (action === 'whats-new') openWhatsNew();
@@ -2060,13 +2063,28 @@ function followChange(page, all = false) {
   }, 400);
 }
 
+let ownTimer = 0;
+/** An own rule set in another window gets its row here, and one that went back to the standard loses it. Never under an open list. */
+function followOwnRules() {
+  clearTimeout(ownTimer);
+  if (currentPage !== 'security' || !currentSettings || !root?.classList.contains('open')) return;
+  const shown = [...content.querySelectorAll('.cell-select[id^="approval-"]')].map(field => field.id.slice(9));
+  const wanted = bots().filter(bot => ownsMode(bot) || ownPicked.has(bot.id)).map(bot => bot.id);
+  if (shown.join() === wanted.join()) return;
+  if (inUse()) ownTimer = setTimeout(followOwnRules, 400);
+  else render();
+}
+
 store.subscribe((state, previous) => {
   if (state.appSettings && state.appSettings !== previous.appSettings) adoptSettings(state.appSettings); // a change event or the reload after a lost connection
   if (state.serverState?.speech !== previous.serverState?.speech && onDictationPage()) render();
   if (JSON.stringify([state.serverState?.computer, state.serverState?.can]) !== JSON.stringify([previous.serverState?.computer, previous.serverState?.can])) showAbilities();
-  if (state.bots !== previous.bots && currentPage === 'security') for (const bot of state.bots) {
-    const field = content?.querySelector(`#${CSS.escape(`approval-${bot.id}`)}`), mode = ownsMode(bot) ? approvalMode(bot.approvalMode).id : 'standard';
-    if (field && field.value !== mode) field.value = mode;
+  if (state.bots !== previous.bots && currentPage === 'security') {
+    for (const bot of state.bots) {
+      const field = content?.querySelector(`#${CSS.escape(`approval-${bot.id}`)}`), mode = ownsMode(bot) ? approvalMode(bot.approvalMode).id : 'standard';
+      if (field && field.value !== mode) field.value = mode;
+    }
+    followOwnRules();
   }
   // Wissen, Nutzung and Freigaben list every Orbi: a page restored before the first state (or open while an Orbi comes or goes) follows the list.
   const roster = list => (list || []).map(bot => `${bot.id}:${bot.name}`).join('|'); // not every status change of a working Orbi
