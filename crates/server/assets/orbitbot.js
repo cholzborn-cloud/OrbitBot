@@ -9,6 +9,12 @@ import './core/slider.js';
 
 iconize();
 
+// Safari on an iPhone or iPad zooms into every field with text under 16 px and stays there. This stops that; two fingers still
+// zoom there. Elsewhere the limit would take the zoom away, so only there.
+if (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+  document.querySelector('meta[name="viewport"]').content += ',maximum-scale=1';
+}
+
 // No native right-click menu (it offers "Reload"). The app's own menus call preventDefault themselves.
 document.addEventListener('contextmenu', event => event.preventDefault(), true);
 

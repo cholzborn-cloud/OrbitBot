@@ -89,7 +89,7 @@ test('save failure stays editable and retry creates only one Orbi', async ({ pag
   await expect(dialog.locator('h1')).toContainText('Nova ist gespeichert');
   expect(bots).toHaveLength(1);
   expect(writes.filter(w => w.path === '/api/bots')).toHaveLength(1);
-  expect(writes.find(w => w.path === '/api/settings').data).toEqual({ name: 'Jana', setupDone: true });
+  expect(writes.find(w => w.path === '/api/settings').data).toEqual({ name: 'Jana', avatarColor: 'blau', setupDone: true }); // the blue shown as chosen
   await dialog.locator('[data-to-chat]').click();
   await expect(dialog).toHaveCount(0);
 });
@@ -441,4 +441,34 @@ test('"Alle erlauben" goes on to screen and control after a no to notifications'
   // The row alone still leads to the settings: macOS asks only once.
   await page.locator('.ob-row', { hasText: 'Benachrichtigungen' }).click();
   await expect.poll(() => page.evaluate(() => window.opened)).toEqual(['notifications']);
+});
+
+test('setup keeps the picked look over a reload and over settings that arrive meanwhile, and "Continue later" drops it', async ({ page }) => {
+  const { base, settings } = await fixture(page);
+  settings.theme = 'dark';
+  await page.goto(base);
+  const dialog = page.locator('.ob'), html = page.locator('html');
+  await dialog.getByRole('button', { name: 'Los geht’s' }).click();
+  await expect(html).toHaveAttribute('data-theme', 'dark');
+  await dialog.getByRole('tab', { name: 'Hell' }).click();
+  await expect(html).toHaveAttribute('data-theme', 'light');
+  await page.reload();
+  await expect(dialog.getByRole('tab', { name: 'Hell' })).toHaveAttribute('aria-selected', 'true');
+  await page.evaluate(async () => { const { applyAppSettings, store } = await import('/assets/core/app.js'); applyAppSettings({ ...store.get().appSettings }); });
+  await expect(html).toHaveAttribute('data-theme', 'light');
+  await dialog.locator('.ob-cancel').click();
+  await expect(html).toHaveAttribute('data-theme', 'dark');
+});
+
+test('320 px wide: the back arrow, the progress dots and "Später fortsetzen" stand side by side', async ({ page }) => {
+  const { base } = await fixture(page);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(base);
+  const dialog = page.locator('.ob');
+  await dialog.getByRole('button', { name: 'Los geht’s' }).click();
+  const [back, dots, cancel] = await Promise.all(['.ob-back', '.ob-dots', '.ob-cancel'].map(part => dialog.locator(part).boundingBox()));
+  expect(back.x).toBeGreaterThanOrEqual(0);
+  expect(dots.x).toBeGreaterThanOrEqual(back.x + back.width);
+  expect(cancel.x).toBeGreaterThanOrEqual(dots.x + dots.width);
+  expect(cancel.x + cancel.width).toBeLessThanOrEqual(320);
 });

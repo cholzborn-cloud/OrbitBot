@@ -442,7 +442,7 @@ button.vt-kind { border: 0; background: transparent; font: inherit; cursor: var(
 
 @container (max-width: 340px) {
   .st-profile-header { flex-direction: column; padding: var(--abstand-16) var(--abstand-12); gap: var(--abstand-12); text-align: center; }
-  .st-profile-header .avatar-circle { width: calc(16 * var(--spacing)); height: calc(16 * var(--spacing)); }
+  .st-profile-header .avatar-circle { width: calc(16 * var(--spacing)); height: calc(16 * var(--spacing)); font: var(--t-seitentitel); } /* two wide letters ("MW") stay in the smaller circle */
   .st-profile-intro { width: 100%; }
   .st-profile-intro b { white-space: normal; overflow-wrap: anywhere; }
   .st-avatar-choice { flex-wrap: wrap; justify-content: center; gap: var(--abstand-8); }

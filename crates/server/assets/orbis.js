@@ -29,7 +29,7 @@ const PALETTE = [
 ];
 // German names of the colours (as in the first-start screen) and of the figures, for the labels of the choices.
 const COLOR_NAMES = { rot: t('Rot', 'Red'), orange: t('Orange', 'Orange'), gelborange: t('Bernstein', 'Amber'), limette: t('Limette', 'Lime'), gruen: t('Grün', 'Green'), tuerkis: t('Türkis', 'Turquoise'), himmel: t('Himmelblau', 'Sky blue'), blau: t('Blau', 'Blue'), indigo: t('Indigo', 'Indigo'), violett: t('Violett', 'Purple'), fuchsia: t('Fuchsia', 'Fuchsia'), pink: t('Rosa', 'Pink'), braun: t('Braun', 'Brown'), grau: t('Grau', 'Gray') };
-const shapeName = shape => (shape.charAt(0).toUpperCase() + shape.slice(1));
+const shapeName = shape => shape === 'kirby' ? 'Puffee' : (shape.charAt(0).toUpperCase() + shape.slice(1));
 const FORMS = O.SHAPES?.length ? O.SHAPES : ['strobi'];
 const PANEL_TABS = [['activity', t('Aktivität', 'Activity')], ['bibliothek', t('Bibliothek', 'Library')]];
 const PANES = PANEL_TABS.map(([id]) => id);

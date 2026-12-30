@@ -505,6 +505,13 @@ export function applySettings(patch = {}) {
   window.dispatchEvent(new CustomEvent('orbit:theme', { detail: { theme } }));
 }
 
+/** The look picked in the first-run setup, shown until it is saved or dropped (null): settings that arrive meanwhile keep it. */
+let themePreview = null;
+export function previewTheme(theme) {
+  themePreview = theme || null;
+  applySettings({ theme: themePreview || store.get().appSettings?.theme || 'dark' });
+}
+
 systemTheme.addEventListener('change', () => {
   if (uiSettings.theme === 'system') applySettings();
 });
@@ -525,7 +532,7 @@ export function applyAppSettings(value) {
   }
   serverSide = { categories: Array.isArray(value.orbiCategories) ? value.orbiCategories : [], pins: Array.isArray(value.pins) ? value.pins : null };
   store.set({ appSettings: value, archived: archiveOf(value), ...shownSide() });
-  applySettings({ theme: value.theme || 'dark', reduceMotion: motionValue(value.reduceMotion), accent: DEFAULT_ACCENT });
+  applySettings({ theme: themePreview || value.theme || 'dark', reduceMotion: motionValue(value.reduceMotion), accent: DEFAULT_ACCENT });
   const sidebar = value.sidebar;
   if (!sidebar) return;
   applyingServer = true;
