@@ -1262,6 +1262,9 @@ impl App {
             self.push_message(&m);
             return Gate::Restated(Some(m.id));
         }
+        if let Some(gate) = self.files_to_same_words(bot_id, request, &text, files, is_final) {
+            return gate;
+        }
         let earlier_turn = prior_final.is_some_and(|id| {
             let old = self.db.message(id).map(|m| m.text);
             let old = old.as_deref();
@@ -1315,6 +1318,60 @@ impl App {
                 self.gate_post(bot_id, request, &text, files, kind)
             }
         }
+    }
+
+    /// Files that come with the very words of the request's last bubble ("So sieht das aus", first
+    /// without and then with the picture) join that bubble: the user reads the words once. With
+    /// something below it already, the files alone stand at the bottom. `None`: other words, or the
+    /// user wrote since.
+    fn files_to_same_words(
+        self: &Arc<Self>,
+        bot_id: &str,
+        request: i64,
+        text: &str,
+        files: &[Attachment],
+        is_final: bool,
+    ) -> Option<Gate> {
+        if files.is_empty() || text.is_empty() {
+            return None;
+        }
+        let last = self.db.last_request_bubble(request, 0)?;
+        if last.text != text || last.bot_id != bot_id || self.db.user_wrote_after(bot_id, last.id) {
+            return None;
+        }
+        if self.db.stands_below(bot_id, last.id) {
+            let kind = if is_final { "final" } else { "interim" };
+            return Some(self.gate_post(bot_id, request, "", files, kind));
+        }
+        let m = self
+            .db
+            .add_files_to_bubble(
+                last.id,
+                &self.not_yet_in(&last.attachments, files),
+                is_final,
+            )
+            .report("add files to a bubble")
+            .flatten()?;
+        self.mark_shown(bot_id);
+        if m.msg_kind.as_deref() == Some("final") {
+            self.db.release_held_says(request, m.id);
+            self.note_final(bot_id, m.id);
+        }
+        self.push_message(&m);
+        Some(Gate::Restated(Some(m.id)))
+    }
+
+    /// The `files` whose content the bubble does not show yet: sent again with the same words, one
+    /// picture stands there once.
+    pub(super) fn not_yet_in(&self, shown: &[Attachment], files: &[Attachment]) -> Vec<Attachment> {
+        let same = |a: &Attachment, b: &Attachment| {
+            a.id == b.id || {
+                let sha1 = self.db.attachment_sha1(&a.id);
+                sha1.is_some() && sha1 == self.db.attachment_sha1(&b.id)
+            }
+        };
+        let new = |file: &&Attachment| !shown.iter().any(|old| same(old, file));
+        files.iter().filter(new).cloned().collect()
     }
 
     /// Posts the bubble the gate let through. Only a saved one counts as shown.
@@ -2297,6 +2354,57 @@ mod tests {
 
     fn picture(bot: &str, name: &str) -> crate::db::Attachment {
         serde_json::from_value(json!({"id": name, "botId": bot, "name": name, "mediaType": "image/png", "size": 1, "createdAt": 0})).unwrap()
+    }
+
+    #[test]
+    fn the_same_words_with_a_picture_are_one_bubble() {
+        let (app, bot, turn) = asked();
+        let words = "So sieht das aus.";
+        let bubbles = || -> Vec<(String, usize)> {
+            app.db
+                .bot_messages_after(&bot, turn)
+                .into_iter()
+                .map(|m| (m.text, m.attachments.len()))
+                .collect()
+        };
+        app.gate_say(&bot, words, &[picture(&bot, "seite.html")], true);
+        let again = app.gate_say(&bot, words, &[picture(&bot, "liste.png")], true);
+        assert!(matches!(again, Gate::Restated(Some(_))));
+        assert_eq!(bubbles(), [(words.to_string(), 2)]);
+        // Once more with the same picture: it does not stand there twice.
+        app.gate_say(&bot, words, &[picture(&bot, "liste.png")], true);
+        assert_eq!(bubbles(), [(words.to_string(), 2)]);
+        // Other words are a bubble of their own, as before.
+        app.gate_say(&bot, "Und größer.", &[picture(&bot, "gross.png")], true);
+        assert_eq!(bubbles().len(), 2);
+        // Something stands below: the picture comes at the bottom, without the words again.
+        app.add_card(&bot, json!({"kind": "question", "question": "Passt das?"}))
+            .unwrap();
+        app.gate_say(&bot, "Und größer.", &[picture(&bot, "noch.png")], true);
+        assert_eq!(bubbles().last().unwrap(), &(String::new(), 1));
+        // Said first in between, then as the result with the picture.
+        let next = user_says(&app, &bot, "Nochmal");
+        app.with_run(&bot, |r| r.request_id = Some(next));
+        app.gate_say(&bot, "Hier ist die neue Zeichnung.", &[], false);
+        app.gate_say(
+            &bot,
+            "Hier ist die neue Zeichnung.",
+            &[picture(&bot, "neu.png")],
+            true,
+        );
+        let new = app.db.bot_messages_after(&bot, next);
+        assert_eq!(new.len(), 1);
+        assert_eq!(new[0].msg_kind.as_deref(), Some("final"));
+        assert_eq!(new[0].attachments.len(), 1);
+        // The user wrote since: it is an answer to that.
+        user_says(&app, &bot, "Schick das nochmal");
+        app.gate_say(
+            &bot,
+            "Hier ist die neue Zeichnung.",
+            &[picture(&bot, "neu.png")],
+            true,
+        );
+        assert_eq!(app.db.bot_messages_after(&bot, next).len(), 2);
     }
 
     #[test]

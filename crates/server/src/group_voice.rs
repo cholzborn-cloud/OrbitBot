@@ -245,6 +245,30 @@ impl App {
                     gate => gate,
                 }
             }
+            // The same words, now with a file: it joins the bubble (`files_to_same_words`).
+            Decision::Replace(id)
+                if self.db.last_group_message(&group) == Some(id)
+                    && self
+                        .db
+                        .group_message(id)
+                        .is_some_and(|old| !text.is_empty() && old.text == text) =>
+            {
+                let mut all = self
+                    .db
+                    .group_message(id)
+                    .map(|m| m.attachments)
+                    .unwrap_or_default();
+                all.extend(self.not_yet_in(&all, files));
+                self.db
+                    .set_group_message_files(id, &all)
+                    .report("add files to a group bubble");
+                self.mark_shown(bot_id);
+                self.note_final(bot_id, id);
+                if let Some(m) = self.db.group_message(id) {
+                    self.push_group_message(&m);
+                }
+                Gate::Restated(None)
+            }
             Decision::Post | Decision::PostNew | Decision::Replace(_) => {
                 let kind = if is_final { "final" } else { "interim" };
                 self.post_group(bot_id, &group, &text, files, Some(kind), None);
@@ -497,6 +521,22 @@ mod tests {
 
     /// A second final after the user answered the first is a new bubble: `gate_group_say` says
     /// `Posted` and sends it, the answered final keeps its text.
+    #[tokio::test]
+    async fn the_same_words_with_another_file_are_one_bubble_in_a_group() {
+        let (app, group, one, root) = request_scene();
+        let file = |name: &str| -> crate::db::Attachment {
+            serde_json::from_value(serde_json::json!({"id": name, "botId": one, "name": name, "mediaType": "image/png", "size": 1, "createdAt": 0})).unwrap()
+        };
+        app.gate_group_say(&one, "So sieht das aus.", &[file("seite.html")], true);
+        let first = app.db.group_final_of(root, &one).unwrap();
+        assert!(matches!(
+            app.gate_group_say(&one, "So sieht das aus.", &[file("bild.png")], true),
+            Some(Gate::Restated(_))
+        ));
+        assert_eq!(app.db.last_group_message(&group), Some(first));
+        assert_eq!(app.db.group_message(first).unwrap().attachments.len(), 2);
+    }
+
     #[tokio::test]
     async fn a_final_after_the_users_answer_is_posted_as_a_new_bubble() {
         let (app, group, one, root) = request_scene();

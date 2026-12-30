@@ -23,26 +23,31 @@ fn check_shot_kept_out_even_after_copy() {
     server.wait_idle(&a);
     let log = server.control(&format!("{a}.shots"));
     let lines: Vec<&str> = log.lines().collect();
-    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines.len(), 3, "{lines:?}");
     // The copy has the same bytes under another name. It stayed out of the chat.
     assert!(
         lines[0].starts_with("0|") && lines[0].contains("Prüfbild"),
         "{lines:?}"
     );
     assert!(lines[0].contains("--show"), "{lines:?}");
+    // With a text about it nothing goes out: the words without the picture would be untrue, and
+    // they came a second time with it (B046).
+    assert!(
+        !lines[1].starts_with("0|") && lines[1].contains("--show"),
+        "{lines:?}"
+    );
     // `--show` posts it, with the text.
     assert_eq!(
-        lines[1], "0|Gesendet, mit 1 Datei(en) im Chat.",
+        lines[2], "0|Gesendet, mit 1 Datei(en) im Chat.",
         "{lines:?}"
     );
     let with_file: Vec<Value> = server
         .messages(&a)
         .into_iter()
-        .filter(|m| {
-            m["role"] == "bot" && m["attachments"].as_array().is_some_and(|f| !f.is_empty())
-        })
+        .filter(|m| m["role"] == "bot" && m["text"] == "Das Ergebnis ist da")
         .collect();
-    assert_eq!(with_file.len(), 1, "{with_file:?}");
+    assert_eq!(with_file.len(), 1, "one bubble: {with_file:?}");
+    assert_eq!(with_file[0]["attachments"].as_array().unwrap().len(), 1);
     assert_eq!(with_file[0]["text"], "Das Ergebnis ist da");
     // The picture is on record by hash, and the attachment of the withheld copy stays.
     let db = Connection::open(server.root.join("data/orbitbot.sqlite")).unwrap();

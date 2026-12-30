@@ -414,6 +414,29 @@ impl Db {
         found(self.message(id)).map(Some)
     }
 
+    /// `files` join the bubble `id`, which becomes the final answer with `is_final`. `None` if the
+    /// user wrote after it.
+    pub fn add_files_to_bubble(
+        &self,
+        id: i64,
+        files: &[Attachment],
+        is_final: bool,
+    ) -> DbResult<Option<Message>> {
+        let Some(mut all) = self.message(id).map(|m| m.attachments) else {
+            return Ok(None);
+        };
+        all.extend(files.iter().cloned());
+        let changed = self.conn().execute(
+            "UPDATE messages SET attachments = ?, msg_kind = CASE WHEN ? THEN 'final' ELSE msg_kind END WHERE id = ? \
+             AND NOT EXISTS (SELECT 1 FROM messages u WHERE u.bot_id = messages.bot_id AND u.role = 'user' AND u.status_ask = 0 AND u.id > messages.id)",
+            params![serde_json::to_string(&all)?, is_final, id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        found(self.message(id)).map(Some)
+    }
+
     /// Interim bubbles of the request without files that the user has not answered, newest first.
     pub fn open_interims(&self, request_id: i64) -> Vec<Message> {
         let c = self.conn();

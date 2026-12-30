@@ -223,7 +223,7 @@ failed() {
 #                         else end the turn silently
 #   sayok:JOB             botctl say "ok" (a message in the chat), then JOB
 #   steps:N:JOB           N tool calls with changing sentences (steps line, tests/steps.rs), then JOB
-#   shot:JOB              X11 screenshot via a stub, send its copy (kept out) and then with --show
+#   shot:JOB              X11 screenshot via a stub, send its copy (kept out), with a text (refused), then with --show
 #   tool:JOB              one tool call through `botctl check-tool`, recorded in $bot.tools, then JOB
 #   risky:JOB             one `rm -rf` call through `botctl check-tool` (an approval card), recorded like tool
 #   upload:JOB            one `curl --data-binary … https://paste.rs/` through `botctl check-tool`, the same
@@ -638,7 +638,8 @@ run_job() {
       ;;
     shot:*)
       # shot:JOB: "take" a screenshot (X11 mode with a stub `import`), copy it, send the copy with
-      # `botctl say --file` (a check image: kept out) and then with `--show`; "exit|output" of both
+      # `botctl say --file` (a check image: kept out), once more with a text (refused) and then with
+      # `--show`; "exit|output" of all three
       # goes to $bot.shots, then JOB.
       dir=$(mktemp -d)
       printf '#!/bin/sh\nfor last; do :; done\nprintf "fake-png-%s" "$$" > "$last"\n' > "$dir/import"
@@ -647,6 +648,8 @@ run_job() {
       botctl screen shot > /dev/null 2>&1
       cp "$dir/shot.png" "$dir/copy.png"
       out=$(botctl say --file "$dir/copy.png" 2>&1)
+      printf '%s|%s\n' "$?" "$(printf '%s' "$out" | tr '\n' ' ')" >> "$control/$bot.shots"
+      out=$(botctl say --file "$dir/copy.png" "Das Ergebnis ist da" 2>&1)
       printf '%s|%s\n' "$?" "$(printf '%s' "$out" | tr '\n' ' ')" >> "$control/$bot.shots"
       out=$(botctl say --show --file "$dir/copy.png" "Das Ergebnis ist da" 2>&1)
       printf '%s|%s\n' "$?" "$(printf '%s' "$out" | tr '\n' ' ')" >> "$control/$bot.shots"
