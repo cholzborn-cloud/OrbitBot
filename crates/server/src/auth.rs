@@ -1024,13 +1024,6 @@ impl App {
         }
     }
 
-    /// Tests in other modules: this is what the last check of the programs said.
-    #[cfg(test)]
-    pub(crate) fn test_know_auth(&self, auth: Value) {
-        let check = self.known_auth().start();
-        self.known_auth().store(check, 1, auth);
-    }
-
     /// Adds `installing` to every missing program that is being loaded right now, whoever started it, and
     /// `progress` (0 to 1) once its download has begun. Live, also on a cached answer.
     pub fn add_install_state(&self, auth: &mut Value) {

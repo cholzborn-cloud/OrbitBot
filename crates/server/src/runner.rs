@@ -9828,7 +9828,7 @@ mod tests {
             let dir = test_dir();
             // `docker stop` takes a while and says when it is over; preparing a run never ends.
             let hangs = format!(
-                "stop*) sleep 1.5; echo stopped >> '{}/calls' ;;\n  \"image inspect\"*",
+                "stop*) sleep 0.7; echo stopped >> '{}/calls' ;;\n  \"image inspect\"*",
                 dir.display()
             );
             let mut app = Arc::into_inner(on_hanging_docker(&dir, &hangs)).expect("the only owner");
