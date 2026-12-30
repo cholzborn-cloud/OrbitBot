@@ -36,6 +36,10 @@ carry everything along, and it can look up the rest at any time.
   card with its order and prices, and both memory files: slips and other forms of a word count, newest first, at most 6,000
   characters. The prompt has one fixed line that says so. Nothing from there is added to a turn.
 - **Notes in the prompt are cut, too**: the first 8 KB of `MEMORY.md` and `USER.md` (32 KB before), without the work log.
+- **A module goes into a session once** (`session_modules.rs`). The shopping module went in 22 times in one chat (*measured*). The next
+  message only names it, with its file; the line on how to fulfil the wish, the safety rules and the approval mode stay in
+  every turn. It goes in whole again after every summary, also Claude Code's own, in another session, after a run that
+  did not end well and when its text changed. Only for programs that tell of their summaries.
 - **"Vergiss das"**: `botctl history forget` takes messages and notes out of every search of every Orbi, and the session is summed
   up without them. The user still sees the message; clearing the chat deletes it.
 

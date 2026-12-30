@@ -53,9 +53,12 @@ pub(crate) use relay::{RelayAsk, users_alone_from_outside};
 mod reminder;
 #[path = "run_slots.rs"]
 mod run_slots;
+#[path = "session_modules.rs"]
+mod session_modules;
 #[path = "setup_wait.rs"]
 mod setup_wait;
 use run_slots::{ParkedSlot, RunSlots};
+use session_modules::Module;
 
 const WORK_LOG: &str = "## Arbeitslog";
 
@@ -3670,14 +3673,15 @@ impl App {
             "peer" | "reply" => Some("uebergaben"),
             _ => None,
         };
+        // Their text comes with the run, once per session (`session_modules.rs`).
+        let mut modules: Vec<Module> = Vec::new();
         if let Some(name) = module
             && let Ok(text) =
                 std::fs::read_to_string(self.prompt_library().join(format!("modules/{name}.md")))
         {
-            prompt.push_str(&format!(
-                "\n\nDas Modul `{name}.md` für diesen Turn (nicht noch einmal öffnen, nicht ankündigen):\n\n{}",
-                text.trim()
-            ));
+            let module = Module::new(name, "", &text);
+            prompt.push_str(&module.place());
+            modules.push(module);
         }
         // A wish with a fixed step-7 way (weather, places, travel, shopping, mail routines,
         // learning) brings its module, too: Orbis skipped opening it and drew their own maps.
@@ -3703,10 +3707,9 @@ impl App {
                 if let Ok(text) =
                     std::fs::read_to_string(library.join(format!("modules/{name}.md")))
                 {
-                    prompt.push_str(&format!(
-                        "\n\n{hint} Das Modul `{name}.md` für diesen Turn (nicht noch einmal öffnen, nicht ankündigen):\n\n{}",
-                        text.trim()
-                    ));
+                    let module = Module::new(name, &hint, &text);
+                    prompt.push_str(&module.place());
+                    modules.push(module);
                 }
             }
             if brings && msg.role == "routine" {
@@ -4055,12 +4058,15 @@ impl App {
                 .unwrap_or_default();
             let own_news = own_change.unwrap_or_default();
             let changes = format!("{own_news}\n{parts_news}");
+            let modules_key = session_modules::key(&bot.id, member_of.as_deref().unwrap_or(chat));
+            let session = bot.session_id.as_deref();
+            let whole = self.put_modules(&prompt, &modules, &bot.harness, &modules_key, session);
             let input = RunInput {
                 // Some programs keep the system prompt from the first session. The current reply
                 // preferences must reach them with each new turn, including resumed ones.
                 prompt: prompt::with_line(
                     &prompt::with_line(
-                        &prompt::with_line(&prompt, changes.trim()),
+                        &prompt::with_line(&whole, changes.trim()),
                         &prompt::approval_mode_line(
                             &self.user(),
                             bot.approval_mode,
@@ -4259,7 +4265,10 @@ impl App {
                                 }
                             }
                             AgentEvent::Context(tokens) => seen.context(tokens),
-                            AgentEvent::Compacted => seen.summed_up(),
+                            AgentEvent::Compacted => {
+                                seen.summed_up();
+                                self.forget_modules(&modules_key);
+                            }
                             AgentEvent::Summary(_) => {}
                             AgentEvent::Windows(w) => self.note_limit_windows(&limit_program, &w),
                             AgentEvent::Error(m) => errors.push(self.vault.mask(&m)),
@@ -4320,6 +4329,9 @@ impl App {
                             abort_rx.borrow().is_none() && limit.is_none() && errors.is_empty();
                         let place = member_of.as_deref().unwrap_or(chat);
                         self.note_context(&bot, place, session, &seen, news, well);
+                        if well && !seen.compacted {
+                            self.modules_told(&prompt, &modules, &modules_key, session);
+                        }
                     }
                     let pc = self.pc.clone();
                     let id = id.clone();

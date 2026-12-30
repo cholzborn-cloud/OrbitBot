@@ -351,6 +351,8 @@ impl App {
         let Some(prompt) = adapter.compact_prompt(KEEP) else {
             return;
         };
+        // Before it: a server that goes down in the middle must not leave the mark behind.
+        self.forget_modules(&session_modules::key(bot_id, place));
         let done = self.sum_up(&bot, place, adapter, prompt, &claim).await;
         let reason = *claim.it.abort.borrow();
         match &done {

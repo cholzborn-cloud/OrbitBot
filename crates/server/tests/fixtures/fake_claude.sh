@@ -185,6 +185,11 @@ printf '%s|%s\n' "${CLAUDE_CODE_OAUTH_TOKEN-}" "${CLAUDE_SECURESTORAGE_CONFIG_DI
 printf '%s\n---\n' "$prompt" >> "$control/$bot.prompts"
 printf '%s\n' "$system" > "$control/$bot.system"
 
+# Claude Code summed up by itself in the middle of this run.
+if [ -e "$control/$bot.boundary" ]; then
+  rm "$control/$bot.boundary"
+  printf '%s\n' '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":267000}}'
+fi
 # How large the session is after this call.
 if [ -e "$control/$bot.context" ]; then
   printf '{"type":"assistant","message":{"content":[],"usage":{"input_tokens":3,"cache_read_input_tokens":%s,"output_tokens":0}}}\n' "$(cat "$control/$bot.context")"

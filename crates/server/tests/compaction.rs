@@ -306,3 +306,55 @@ fn what_lasts_is_put_away_and_found_and_can_be_forgotten() {
             .any(|m| m["text"].as_str().unwrap().contains("Erdnüsse"))
     );
 }
+
+/// A module goes into a session once, and again when nobody knows whether the session still holds it.
+#[test]
+fn a_module_goes_along_once_until_the_session_is_summed_up_or_another() {
+    let (server, me) = start();
+    let modules = server.root.join("share/prompts/modules");
+    std::fs::create_dir_all(&modules).unwrap();
+    let file = modules.join("alltag.md");
+    std::fs::write(&file, "# Alltag\nREGEL-EINS\n").unwrap();
+    let ask = |name: &str| {
+        server.send_text(
+            &me,
+            &format!("Wie wird das Wetter morgen? job:reply:{name}"),
+        );
+        server.wait_message(&me, name, LONG);
+        server.wait_idle(&me);
+        let prompts = server.prompts(&me);
+        // Not the server's reminder of the missing card.
+        let turns = prompts
+            .split("\n---\n")
+            .filter(|p| !p.starts_with("[event]"));
+        let turn = turns
+            .filter(|p| p.contains(&format!("job:reply:{name}")))
+            .last();
+        turn.unwrap().to_owned()
+    };
+    size(&server, &me, 40_000);
+    let first = ask("Eins");
+    assert!(first.contains("REGEL-EINS"), "{first}");
+    let again = ask("Zwei");
+    assert!(!again.contains("REGEL-EINS"), "{again}");
+    // Its name, where it stands and how the wish is fulfilled stay in every turn.
+    assert!(again.contains("Modul `alltag.md`") && again.contains("/modules/alltag.md"));
+    assert!(again.contains("botctl weather"), "{again}");
+    // A changed text is a new one.
+    std::fs::write(&file, "# Alltag\nREGEL-ZWEI\n").unwrap();
+    assert!(ask("Drei").contains("REGEL-ZWEI"));
+    // Summed up: whole again, once.
+    size(&server, &me, 130_000);
+    assert!(!ask("Vier").contains("REGEL-ZWEI"));
+    wait_step(&server, &me, "end");
+    size(&server, &me, 45_000);
+    assert!(ask("Fuenf").contains("REGEL-ZWEI"));
+    assert!(!ask("Sechs").contains("REGEL-ZWEI"));
+    // So is it after Claude Code summed up by itself in the middle of a run.
+    server.write_control(&format!("{me}.boundary"), "");
+    assert!(!ask("Mitten").contains("REGEL-ZWEI"));
+    assert!(ask("Danach").contains("REGEL-ZWEI"));
+    // A new session knows nothing.
+    server.delete(&format!("/api/bots/{me}/messages"));
+    assert!(ask("Sieben").contains("REGEL-ZWEI"));
+}

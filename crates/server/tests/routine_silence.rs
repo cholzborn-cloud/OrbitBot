@@ -368,7 +368,7 @@ fn a_routine_brings_the_module_of_its_wish() {
     assert!(
         !turn
             .expect("the turn of the reminder")
-            .contains("Das Modul `alltag.md`")
+            .contains("alltag.md")
     );
 
     let fields = json!({"webhook": true});
@@ -387,11 +387,7 @@ fn a_routine_brings_the_module_of_its_wish() {
     let turn = prompts
         .split("\n---\n")
         .find(|p| p.contains("[routine]") && p.contains("Wie wird das Wetter morgen?"));
-    assert!(
-        !turn
-            .expect("the turn of the webhook")
-            .contains("Das Modul `alltag.md`")
-    );
+    assert!(!turn.expect("the turn of the webhook").contains("alltag.md"));
 }
 
 const GAVE_UP: &str = "job:saythen:Ich_konnte_in_diesem_Lauf_nichts_abrufen.:STILL";
