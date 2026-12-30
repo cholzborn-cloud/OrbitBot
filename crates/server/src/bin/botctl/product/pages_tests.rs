@@ -16,7 +16,7 @@ struct Seen {
 }
 
 /// It takes 400 ms to start. `…/200` is there after 200 ms, `…/tot` never answers, `…/halb` never gets complete,
-/// `…/ende` ends the browser, at `…/absturz` the tab dies. `…/to/URL` leads on to `URL`.
+/// `…/ende` ends the browser, at `…/absturz` the tab dies, at `…/einmal/to/URL` the first time only. `…/to/URL` leads on to `URL`.
 fn browser() -> (String, Arc<Mutex<Seen>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("ws://{}/token", listener.local_addr().unwrap());
@@ -80,7 +80,8 @@ fn serve(stream: TcpStream, all: Arc<Mutex<Seen>>) {
                     if url.ends_with("/ende") {
                         return;
                     }
-                    if url.ends_with("/absturz") {
+                    let first = seen.asked.iter().filter(|one| **one == url).count() == 1;
+                    if url.ends_with("/absturz") || first && url.contains("/einmal/") {
                         let said = json!({ "method": "Inspector.targetCrashed", "sessionId": tab, "params": {} });
                         let _ = socket.send(Message::text(said.to_string()));
                     } else if let Some((_, next)) = url.split_once("/to/") {
@@ -311,14 +312,30 @@ fn a_page_that_leads_into_a_private_network_is_never_asked_for() {
 }
 
 #[test]
-fn a_dead_tab_is_known_at_once() {
+fn a_dead_tab_is_opened_once_more() {
     let (address, seen) = browser();
-    let urls = links(&["a.example/absturz", "b.example/10"]);
+    let urls = links(&[
+        "a.example/absturz",
+        "b.example/10",
+        "c.example/einmal/to/https://d.example/10",
+        "e.example/einmal/to/https://router.example/admin",
+    ]);
     let start = Instant::now();
     let pages = read_all(&address, &urls, &limits());
-    assert_eq!(pages, [Page::Lost, said(&urls[1])]);
+    let read = said("https://d.example/10");
+    assert_eq!(pages, [Page::Lost, said(&urls[1]), read, Page::Private]);
     assert!(start.elapsed() < limits().page, "{:?}", start.elapsed());
-    assert_eq!(seen.lock().unwrap().closed, 2);
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        (seen.open.len(), seen.closed),
+        (0, 7),
+        "three are tried again"
+    );
+    let inside = seen
+        .asked
+        .iter()
+        .any(|url| url.starts_with("https://router"));
+    assert!(!inside, "{:?}", seen.asked);
 }
 
 #[test]

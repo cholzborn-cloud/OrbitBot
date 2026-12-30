@@ -81,6 +81,8 @@ struct Tab {
     until: Instant,
     target: Option<String>,
     session: Option<String>,
+    /// It died once and was opened again.
+    again: bool,
     said: Page,
 }
 
@@ -248,6 +250,7 @@ pub fn read(
             until: caller.start,
             target: None,
             session: None,
+            again: false,
             said: Page::Read(None),
         })
         .collect();
@@ -355,8 +358,19 @@ fn work(
             }
             Some(Heard::Crashed(session)) => {
                 if let Some(at) = tab_of(tabs, &session) {
-                    tabs[at].said = Page::Lost;
-                    close(line, at, &mut tabs[at])?;
+                    let tab = &mut tabs[at];
+                    close(line, at, tab)?;
+                    if tab.again {
+                        tab.said = Page::Lost;
+                    } else {
+                        // Once more here, where every address is checked before it is asked for. What the
+                        // dead tab still owes does not count for the new one.
+                        line.open
+                            .retain(|_, (of, what)| *of != at || *what == Asked::Close);
+                        tab.step = Step::Waiting;
+                        tab.session = None;
+                        tab.again = true;
+                    }
                 }
             }
             None => {}
