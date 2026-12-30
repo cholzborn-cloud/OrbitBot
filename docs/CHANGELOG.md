@@ -1,13 +1,12 @@
 # Changelog
 
-## 0.5.17 (unreleased)
+## [0.5.17] - 2026-12-30
 
 ### Added
 
 - The Mac app has a page **Settings → Dictation**. On a Mac with an Apple chip you download a speech model there with one
   click, such as Parakeet Ultra (740 MB, recommended), and try it at once. Your recordings stay on the Mac, and Apple's
   recognition remains a choice without a download
-
 - An Orbi built a game or a web page? A click on its card opens it right in OrbitBot, ready to play, also from the **Library** on
   the right and on the phone, with full screen, reload and download. The page runs sealed off: it cannot reach your login, your chats,
   other files or the internet. High scores last until the page reloads or closes

@@ -11,12 +11,11 @@ import { liven, mountAll, orb } from './orbi.js';
 import { I, svg } from './icons.js';
 
 export const RELEASE = {
-  version: '0.5.16', date: '2026-12-30',
+  version: '0.5.17', date: '2026-12-30',
   notes: [
-    [t('Jeder Orbi macht, was er am besten kann.', 'Every Orbi does what it does best.'), t('', ''), 'categories'],
-    [t('Fertige Dateien öffnest du mit einem Klick.', 'Open finished files with one click.'), t('', ''), 'file'],
-    [t('Farbe und Größe wählst du direkt im Chat.', 'Pick color and size right in the chat.'), t('', ''), 'cart'],
-    [t('Du bestimmst, wie viele gleichzeitig arbeiten.', 'You decide how many work at once.'), t('', '')],
+    [t('Spiele und Webseiten deiner Orbis startest du mit einem Klick.', 'Start the games and web pages of your Orbis with one click.'), t('', ''), 'play'],
+    [t('In der Mac-App lädst du dir Sprachmodelle zum Diktieren.', 'Get speech models for dictation in the Mac app.'), t('Einstellungen → Diktieren', 'Settings → Dictation'), 'voice'],
+    [t('Mit so einem Modell bleiben deine Aufnahmen auf dem Mac.', 'With such a model your recordings stay on your Mac.'), t('', '')],
   ],
 };
 /** "22. Dezember 2026" */

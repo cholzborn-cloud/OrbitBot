@@ -50,6 +50,9 @@ separate `E2E_PORT` per checkout keeps parallel runs apart.
 ## Building the macOS app
 
 The macOS app is a separate workspace so server builds need no native window libraries.
+Its speech models need [CMake](https://cmake.org), a CMake that stands on its own: `brew install cmake`, or the program
+`cmake/data/bin/cmake` out of the `cmake` package on PyPI, which needs no Python. The build takes the first `cmake` of
+`PATH`; the variable `CMAKE` with a full path overrides it.
 For a DMG, start from a clean checkout on the Mac. Build the Linux server packages from the same commit
 with `share/release/build-server-bundle.sh` on Linux, then run
 `apps/macos/build-dmg.sh --server-bundle-arm64 <path> [--server-bundle-x86_64 <path>]`.
