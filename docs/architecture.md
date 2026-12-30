@@ -411,7 +411,12 @@ rests.
 Each finished run appends a dated entry with trigger, outcome and tool kinds to the
 SQLite work log. The user can read it through the API and the Orbi through `botctl
 log`. Direct-chat history is paginated with `before`/`limit` and searchable with
-`q`; `botctl history` exposes the same functions to the Orbi.
+`q`; `botctl history` pages the same way for the Orbi.
+
+`botctl history --search` is what an Orbi looks things up with (`chat_search.rs`, [ADR 50](adr/0050-quiet-summaries.md)):
+messages, cards in words, its notes and both memory files. The prompt carries only the first 8 KB of each
+memory file, without the work log. After an answer `compaction.rs` lets Claude Code sum up a long session
+in the background; what lasts from it becomes notes in the work log (`note = 1`), which only this search shows.
 
 With `BROWSER` on, `botctl browser …` runs `agent-browser` with a profile in the
 Orbi's private folder.

@@ -140,6 +140,7 @@ impl App {
             .is_none_or(|end| now - end >= 24 * HOUR);
         rested
             && !self.is_held_or_busy(bot_id)
+            && !self.is_compacting(bot_id)
             && now - self.screen_seen(bot_id, now) >= STILL_IN_USE
             && !self.can_be_paid(bot_id, 0)
             && !self.db.handoff_in_use(bot_id, i64::MAX, now - LEFT_HANDOFF)

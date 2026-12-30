@@ -153,6 +153,30 @@ done
 memory=$(printf '%s\n' "$system" | sed -n 's/^Deine Datei: //p')
 bot_dir=${memory%/MEMORY.md}
 bot=${bot_dir##*/}
+
+# The quiet summary of a session (tests/compaction.rs), each step a line in $bot.compacts. Goes on
+# only when $control/compact.hang is gone, fails while $control/compact.fail exists; the text is
+# in $control/compact.summary.
+case "$prompt" in
+  "/compact "*)
+    printf '%s\n' "$prompt" > "$control/compact.prompt"
+    trap 'echo cut >> "$control/$bot.compacts"; exit 143' TERM
+    echo "begin $session_id" >> "$control/$bot.compacts"
+    while [ -e "$control/compact.hang" ]; do sleep 0.05; done
+    if [ -e "$control/compact.fail" ]; then
+      printf '%s\n' '{"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"Not enough messages to compact."}'
+      printf '%s\n' '{"type":"result","is_error":false,"total_cost_usd":0.5,"usage":{"input_tokens":0,"output_tokens":0}}'
+      echo failed >> "$control/$bot.compacts"
+      exit 0
+    fi
+    echo end >> "$control/$bot.compacts"
+    printf '%s\n' '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":130000}}'
+    printf '{"type":"user","isSynthetic":true,"message":{"role":"user","content":"%s"}}\n' "$(cat "$control/compact.summary" 2> /dev/null || echo Kurz)"
+    printf '%s\n' '{"type":"result","is_error":false,"total_cost_usd":0.5,"usage":{"input_tokens":0,"output_tokens":0},"model_usage_since_last_result":{"m":{"inputTokens":5,"cacheReadInputTokens":129995,"cacheCreationInputTokens":0,"outputTokens":900}}}'
+    exit 0
+    ;;
+esac
+echo turn >> "$control/$bot.compacts"
 printf '%s\n' "$session_id" >> "$control/$bot.sessions"
 printf '%s %s\n' "$resumed" "${model:-none}" >> "$control/$bot.models"
 printf '%s\n' "$all_args" | grep -o -- '--effort [a-z]*' >> "$control/$bot.effort"
@@ -160,6 +184,11 @@ printf '%s|%s|%s|%s\n' "${ANTHROPIC_API_KEY-}" "${OPENAI_API_KEY-}" "${GEMINI_AP
 printf '%s|%s\n' "${CLAUDE_CODE_OAUTH_TOKEN-}" "${CLAUDE_SECURESTORAGE_CONFIG_DIR-}" >> "$control/$bot.login"
 printf '%s\n---\n' "$prompt" >> "$control/$bot.prompts"
 printf '%s\n' "$system" > "$control/$bot.system"
+
+# How large the session is after this call.
+if [ -e "$control/$bot.context" ]; then
+  printf '{"type":"assistant","message":{"content":[],"usage":{"input_tokens":3,"cache_read_input_tokens":%s,"output_tokens":0}}}\n' "$(cat "$control/$bot.context")"
+fi
 
 text() {
   printf '%s' "$1" > "$control/$bot.last-text"
@@ -249,6 +278,19 @@ run_job() {
     mute) text "STILL" ;;
     mutebelow:*) text "${1#mutebelow:}\\n\\nSTILL" ;;
     noanswer) text "(Keine Antwort.)" ;;
+    # topic:TEXT, forget:WORD: botctl say --final --new-topic, and history forget of what WORD finds.
+    topic:*) botctl say --final --new-topic "${1#topic:}" > /dev/null ;;
+    forget:*)
+      # Every message ("(id 12)") and every note ("Notiz n3").
+      ids=$(botctl history --search "${1#forget:}" | sed -n -e 's/.*Notiz \(n[0-9]*\):.*/\1/p' -e 's/.*(id \([0-9][0-9]*\)).*/\1/p')
+      # shellcheck disable=SC2086
+      botctl history forget $ids > "$control/forget.out" 2>&1
+      text vergessen
+      ;;
+    find:*)
+      botctl history --search "${1#find:}" > "$control/$bot.found" 2>&1
+      text gefunden
+      ;;
     say:*)
       botctl say "${1#say:}" > /dev/null
       ;;

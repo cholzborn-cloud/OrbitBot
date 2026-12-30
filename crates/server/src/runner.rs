@@ -32,6 +32,8 @@ mod card_target;
 pub(crate) use card_target::{argument_lines, named_folder, shown_path};
 #[path = "chat_run.rs"]
 pub mod chat_run;
+#[path = "compaction.rs"]
+mod compaction;
 #[path = "delegation.rs"]
 mod delegation;
 #[path = "group_run.rs"]
@@ -54,6 +56,8 @@ mod run_slots;
 #[path = "setup_wait.rs"]
 mod setup_wait;
 use run_slots::{ParkedSlot, RunSlots};
+
+const WORK_LOG: &str = "## Arbeitslog";
 
 /// Under the 10 minute limit most harnesses put on one shell command.
 pub const BOTCTL_WAIT: Duration = Duration::from_secs(9 * 60);
@@ -151,6 +155,10 @@ struct Run {
     only_answer: bool,
     /// Whether the approval hook of this run has asked (`check_tool`).
     hook_asked: adapters::Asked,
+    /// It said that the user began a new topic, or took something out of its memory of this chat
+    /// (`compaction.rs`).
+    new_topic: bool,
+    forget: bool,
 }
 
 /// The abort reason of a turn that a new message of the user cut off: that message runs at once.
@@ -461,6 +469,9 @@ pub struct App {
     /// The last background-setup stage the server looked for new images after.
     setup_seen: Mutex<String>,
     bots: Mutex<HashMap<String, BotState>>,
+    /// The sessions that are summed up just now, by Orbi (`compaction.rs`), and the one place for it.
+    compacting: Mutex<HashMap<String, Arc<compaction::Compaction>>>,
+    compact_one: tokio::sync::Semaphore,
     /// Notices the server wrote into a chat lately, by (chat, kind): when. A notice says the
     /// same thing once per chat, however many runs hit it (`notice_once`).
     notices: Mutex<HashMap<(String, String), i64>>,
@@ -1197,6 +1208,8 @@ impl App {
             next_wait: AtomicU64::new(0),
             tokens: Mutex::default(),
             run_slots,
+            compacting: Mutex::default(),
+            compact_one: tokio::sync::Semaphore::new(1),
             delegation_turns: Mutex::new(()),
             group_rounds: Mutex::new(()),
             botctl_final: Mutex::default(),
@@ -1672,7 +1685,7 @@ impl App {
     pub fn bot_dir(&self, id: &str) -> PathBuf {
         self.cfg.data_dir.join("bots").join(id)
     }
-    fn memory_file(&self, id: &str) -> PathBuf {
+    pub(crate) fn memory_file(&self, id: &str) -> PathBuf {
         self.bot_dir(id).join("MEMORY.md")
     }
     /// The Orbi's private memory for the user's panel: plain file only, vault values masked.
@@ -1709,7 +1722,7 @@ impl App {
     pub fn skills_dir(&self) -> PathBuf {
         self.cfg.data_dir.join("skills")
     }
-    fn user_file(&self) -> PathBuf {
+    pub(crate) fn user_file(&self) -> PathBuf {
         self.cfg.data_dir.join("USER.md")
     }
 
@@ -2728,7 +2741,10 @@ impl App {
                 }
                 m
             };
-            let Some(msg) = next else { break };
+            let Some(msg) = next else {
+                self.compact_later(&bot_id);
+                break;
+            };
             // A finish reminder of a mission that no longer runs (it ended while the reminder
             // waited) does not run either.
             if let Some(mission) = msg.card.as_ref().and_then(|c| c["finishCheck"].as_i64())
@@ -2766,6 +2782,7 @@ impl App {
             }
             // The check script of a routine looks first; no model runs for it (ADR 39).
             if crate::routine::check::is_look(&msg) {
+                self.after_compaction(&bot_id, None).await;
                 crate::routine::check::turn(&self, &msg).await;
                 if let Some(state) = self.state().get_mut(&bot_id) {
                     state.popped = false;
@@ -3111,11 +3128,10 @@ impl App {
             .collect();
         // Only plain files: an Orbi must not swap its memory for a link to a host file.
         let read = |p: PathBuf| {
-            crate::attachments::read_plain_text(&p).map_or_else(
-                |_| String::new(),
-                |text| crate::sandbox::memory_excerpt(self.vault.mask(&text)),
-            )
+            crate::attachments::read_plain_text(&p)
+                .map_or_else(|_| String::new(), |text| self.vault.mask(&text))
         };
+        let excerpt = crate::sandbox::memory_excerpt;
         let botctl = self.pc.botctl();
         let prompts_dir = self.pc.prompts_dir(&self.prompt_library());
         let features = self.library_features();
@@ -3135,16 +3151,17 @@ impl App {
         };
         let memory_path = self.memory_file(&bot.id);
         let user_path = self.bot_dir(&bot.id).join("USER.md");
-        let text = read(memory_path.clone());
+        // The work log grows with every task: the Orbi looks it up instead of carrying it along.
+        let whole = read(memory_path.clone());
+        let mut text = prompt::without_work_log(&whole);
+        if group.is_none() && text.trim().len() < whole.replace(WORK_LOG, "").trim().len() {
+            text.push_str("\n[Dein Arbeitslog steht nur in der Datei. `botctl history --search` sucht darin mit.]");
+        }
         let memory = Memory {
             path: self.pc.memory_file(&memory_path, &bot.id),
-            text: if group.is_some() {
-                prompt::without_work_log(&text)
-            } else {
-                text
-            },
+            text: excerpt(text),
             user_path: self.pc.user_file(&user_path, &bot.id),
-            user_text: read(self.user_file()),
+            user_text: excerpt(read(self.user_file())),
         };
         let skills: Vec<(String, String)> = crate::skills::list(&self.skills_dir())
             .into_iter()
@@ -3872,8 +3889,11 @@ impl App {
                     acts: Vec::new(),
                     only_answer,
                     hook_asked: hook_asked.clone(),
+                    new_topic: false,
+                    forget: false,
                 });
             }
+            self.after_compaction(&bot.id, Some(abort_rx.clone())).await;
             self.init_bot_files(&bot);
             let user_base = self.start_user_file(&bot.id);
             // A program that keeps the system prompt of the session's start never sees what other
@@ -4160,6 +4180,7 @@ impl App {
                     let totals = adapter.running_totals();
                     let mut session = bot.session_id.clone();
                     let mut told = false; // the run got as far as naming its session
+                    let mut seen = compaction::Seen::default();
                     adapters::run(
                         adapter,
                         input,
@@ -4237,6 +4258,9 @@ impl App {
                                     self.set_status(&id, &phrase);
                                 }
                             }
+                            AgentEvent::Context(tokens) => seen.context(tokens),
+                            AgentEvent::Compacted => seen.summed_up(),
+                            AgentEvent::Summary(_) => {}
                             AgentEvent::Windows(w) => self.note_limit_windows(&limit_program, &w),
                             AgentEvent::Error(m) => errors.push(self.vault.mask(&m)),
                             // Asking for the version takes a moment: the run does not wait.
@@ -4289,6 +4313,13 @@ impl App {
                     );
                     if let Some(run) = run.report("save the usage of a run") {
                         self.send(json!({ "type": "usage", "run": run }));
+                    }
+                    if let Some(session) = &session {
+                        let news = self.with_run(&id, |r| (r.new_topic, r.forget));
+                        let well =
+                            abort_rx.borrow().is_none() && limit.is_none() && errors.is_empty();
+                        let place = member_of.as_deref().unwrap_or(chat);
+                        self.note_context(&bot, place, session, &seen, news, well);
                     }
                     let pc = self.pc.clone();
                     let id = id.clone();
@@ -6983,6 +7014,9 @@ impl App {
                 false
             }
         };
+        if paused {
+            self.end_compaction(bot_id, "paused");
+        }
         if interrupt {
             self.push_bot(bot_id); // at once: ending the run on the computer takes a moment
             if let Err(error) = self.pc.pause_run(bot_id) {
@@ -7310,6 +7344,7 @@ impl App {
             bot: bot_id.to_owned(),
             runs: Vec::new(),
         };
+        self.end_compaction(bot_id, "stopped");
         // A stopped Orbi is not woken for the Mac later.
         self.forget_mac_wait(bot_id);
         // Nothing of a batch card stays usable or open (ADR 34), and a tap on a card of the
@@ -7547,6 +7582,7 @@ impl App {
             }
             s.resetting = true;
         }
+        self.end_compaction_now(bot_id);
         let done = work();
         self.lift_gate(bot_id, |s| s.resetting = false);
         Some(done)
@@ -7640,6 +7676,7 @@ impl App {
         // An open plan would stay "running" for good: nobody is left to end it.
         self.stop_plan(&crate::mission::ChatRef::Direct(bot_id.to_owned()));
         let cleanup = (|| {
+            self.end_compaction_now(bot_id);
             let deadline = std::time::Instant::now() + Duration::from_secs(15);
             while self.state().get(bot_id).is_some_and(|s| s.run.is_some()) {
                 if std::time::Instant::now() >= deadline {
@@ -7806,6 +7843,11 @@ impl App {
             if self.state().get(&gone.bot_id).is_some_and(stopping) {
                 continue;
             }
+            // So may a summary: its end comes back here, too.
+            if self.compacts_session(&gone.bot_id, &gone.session_id) {
+                self.end_compaction(&gone.bot_id, "stopped");
+                continue;
+            }
             // Without a home of its own the Orbi shares the folder with the user's own sessions.
             if self.pc.own_root(&gone.bot_id).is_none() {
                 continue;
@@ -7905,6 +7947,7 @@ impl App {
             }
             s.resetting = true;
         }
+        self.end_compaction_now(bot_id);
         let result = work();
         let mut state = self.state();
         if let Some(s) = state.get_mut(bot_id) {
@@ -8035,6 +8078,7 @@ impl App {
     /// Kills running agents. Queued messages run after the restart.
     pub fn shutdown(&self) {
         self.closing.store(true, Ordering::SeqCst);
+        self.end_compactions("shutdown");
         let running: Vec<String> = self
             .state()
             .iter()
@@ -8085,6 +8129,7 @@ impl App {
         self.state()
             .values()
             .all(|s| s.run.is_none() && s.stopping == 0 && s.in_flight.is_none())
+            && lock(&self.compacting).is_empty()
     }
 
     /// Recover queued work and continue interrupted turns using the original order.
@@ -8983,6 +9028,8 @@ impl App {
             acts: Vec::new(),
             only_answer: false,
             hook_asked: Default::default(),
+            new_topic: false,
+            forget: false,
         });
     }
 
@@ -9071,6 +9118,7 @@ mod tests {
 
     #[test]
     fn the_library_has_step7_only_when_every_known_botctl_reports_it() {
+        let all = "final,step7,botctl512,botctl515,botctl516,topic";
         let app = test_app();
         // No Orbi has called yet: no step-7 line.
         assert!(app.library_features().is_empty());
@@ -9095,6 +9143,11 @@ mod tests {
         assert_eq!(app.library_features(), ["step7", "vor516"]);
         app.note_botctl_features(&b, "final,step7,botctl512,botctl515,botctl516");
         assert_eq!(app.library_features(), ["step7"]);
+        // `--new-topic` is named only once everybody knows it.
+        app.note_botctl_features(&b, all);
+        assert_eq!(app.library_features(), ["step7"]);
+        app.note_botctl_features(&a, all);
+        assert_eq!(app.library_features(), ["step7", "topic"]);
     }
 
     #[tokio::test]
@@ -9368,6 +9421,8 @@ mod tests {
             acts: Vec::new(),
             only_answer: false,
             hook_asked: Default::default(),
+            new_topic: false,
+            forget: false,
         });
         (app, bot, sender)
     }
@@ -9517,6 +9572,8 @@ mod tests {
             acts: Vec::new(),
             only_answer: false,
             hook_asked: Default::default(),
+            new_topic: false,
+            forget: false,
         }
     }
 

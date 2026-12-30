@@ -52,6 +52,7 @@ Codes the web app and the Mac app map to German sentences:
 | `text_too_long` | 413 | A message of the user is longer than 100,000 characters; it is refused, not cut |
 | `name_required` / `text_required` / `routine_incomplete` / `version_required` | 400 | A required field is missing or empty (an empty `name` or `instruction` in a `PATCH` is refused, not ignored) |
 | `figure_invalid` / `effort_invalid` / `emoji_invalid` / `query_invalid` / `approval_mode_invalid` | 400 | A value is not one of the allowed ones |
+| `ids_invalid` | 400 | `POST /api/orbi/history/forget` names no message or note, or something that is neither |
 | `schedule_invalid` / `at_in_past` | 400 | A routine's `cron` or `at` is not valid or not in the future |
 | `mail_account_missing` / `mail_trigger_invalid` | 400 | A mail trigger names a mailbox that is not connected (or not active), or does not fit (toolkit not `gmail`/`outlook`, a group routine, a schedule together with a trigger, bad filters, a manual run of a mail routine) |
 | `routine_model_invalid` / `routine_check_invalid` / `routine_next_invalid` | 400 | A routine's own model, its check script or the Orbis after it are not possible |
@@ -844,7 +845,8 @@ token's Orbi.
 | `POST /mission/steps` `{step}` | `botctl step add "<title>[ @Orbi][ #kind]"`. `{mission, step, text}` |
 | `POST /mission/steps/:position` `{action:"start"\|"done"\|"fail"\|"skip", proof?:{kind,value}, reason?}` | `botctl step start\|done\|fail\|skip N`; `proof` only with `done` (kinds `file url text command screenshot`; the server alone sets `delegation` and `user_confirmed`), `reason` is required for `fail` and `skip`. `botctl step done --file|--screenshot` checks the local path first (it exists, is a file, is not empty) and sends nothing otherwise. `{mission, step, text}` |
 | `POST /mission/finish` `{outcome?:"done"\|"failed"\|"cancelled", reason?}` | `botctl finish [--failed "<reason>" \| --cancel "<reason>"]`; `done` only passes when every step has its proof, else `409 mission_open` lists what is missing. `{mission, text}` |
-| `GET /history?before=&limit=&q=&chat=&orbi=` | `botctl history [--search TEXT] [--before ID] [--limit N] [--chat direct\|GROUP] [--orbi NAME]`; default is the chat of the turn, `404` for a group the Orbi is not in. `orbi` (name or id) reads that Orbi's direct chat (one user, [ADR 24](adr/0024-orbis-use-the-app.md)); the gates of `find` below apply, an unknown name is `404`. In a group turn `task/note` stays empty |
+| `GET /history?before=&limit=&q=&chat=&orbi=` | `botctl history [--search TEXT] [--before ID] [--limit N] [--chat direct\|GROUP] [--orbi NAME]`; default is the chat of the turn, `404` for a group the Orbi is not in. `orbi` (name or id) reads that Orbi's direct chat (one user, [ADR 24](adr/0024-orbis-use-the-app.md)); the gates of `find` below apply, an unknown name is `404`. In a group turn `task/note` stays empty. With `q` it is a search: `[{id,role,text,at}]`, the newest first, 8 hits (`limit` up to 30) and 6,000 characters at most. It covers messages, cards in words (order, names, prices) and, in the own chat of the turn, the notes of earlier summaries (`Notiz n…`) and the memory files; typing slips and other forms of a word count. Without `q` a page of messages, a card in words under its text |
+| `POST /history/forget {ids:["12","n3"]}` | `botctl history forget ID [nID…]`: takes messages and notes (`n…`) of the chat of the turn out of every search of an Orbi, and in a direct chat the message that asked for it. `{forgotten}`; `400 ids_invalid`. The user still sees them |
 | `GET /find?q=&limit=1..30` | `botctl find "<words>" [--limit N]`: searches orders (with their pictures), result cards and messages of all direct chats and groups, the names of files sent in them and the work logs of every Orbi. `{hits:[{kind,orbi,group,at,text,pictures:[attachment id],links:[picture URL],message}]}`, best first: orders weigh more than messages, then with a picture, then newest; default 8. Short and filler words only count when there is nothing else. The running turn of the caller is left out; what "Chat leeren" removed is not found, orders stay. Vault values are masked; memory files and the vault are not searched. An empty `q` is `400 query_invalid`. **Gates** (also `find/copy` and `history?orbi=`): a check-in is refused (`nudge_only_reads`); a run that mail, a webhook or a check script started, a routine such a run made or changed (also over the app bridge, until the user writes a new instruction) and every turn that goes on from one is refused in every approval mode (`403 outside_run`); a relayed turn needs the user's card. **Outside runs:** the mark is stored on the turn when it starts and goes on to everything it causes (approval answers and expiry, question and connect cards, jobs for other Orbis, group rounds, routines, order events, continuations after a limit or restart), also after its routine is deleted. Such a run also reads no other group or pair (`history --chat`, `/groups/{id}/messages`, `/pairs/…`, group missions; only the group of the run itself), and new skills, Orbi and group changes, and the asked Orbi's own chat need a card in every approval mode |
 | `POST /find/copy` `{attachment}` | `botctl find show ID ["sentence"]`: copies another Orbi's file into the caller's files and returns the Attachment (then `say` shows it). Same gates as `find`; a folder or an unknown id is refused |
 | `GET /log?limit=` | `botctl log [--limit N]` |
@@ -925,6 +927,9 @@ check can queue a hidden `event` with `continues` and `textCheck:true` up to twi
 is set. The response includes `kept` and `message` for hidden images or `duplicates` (some files left out) and `message`
 for [duplicate files](#attachments). With no remaining files or text the response is still
 `200` with `ok:true` and nothing is posted.
+
+`newTopic:true` (`--new-topic`, also at `POST /api/orbi/show`) says that the user began something that has nothing to do with the
+talk before. It changes nothing in the answer; the session is summed up earlier ([ADR 50](adr/0050-quiet-summaries.md)).
 
 `botctl` sends `X-Botctl-Features: final,step7`. Older clients without `final` bypass the direct
 reply budget. Prompt modules starting with `<!-- feature: step7 -->` load without that line
@@ -1100,7 +1105,8 @@ with `&runs=false` only `providers`.
 Both timestamps are optional milliseconds since epoch.
 
 - **UsageRun**: `{id,botId,harness,model,startedAt,durationMs,inputTokens,outputTokens,costUsd,status}`.
-  `status` describes one program invocation (`done`, `error`, `interrupted` or `null` for older rows).
+  `status` describes one program invocation (`done`, `error`, `interrupted` or `null` for older rows),
+  or `compact`: the quiet summary of a session ([ADR 50](adr/0050-quiet-summaries.md)), which is no run of the Orbi.
   Retries count separately. This is not the completion status of a multi-step mission.
   Token and cost values are `null` when the harness does not report them.
 - **UsageProvider**: `{harness,runs,inputTokens,outputTokens,costUsd,limit}`, one per

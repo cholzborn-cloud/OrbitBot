@@ -294,7 +294,7 @@ impl App {
             own,
             "SELECT id, bot_id, text, card, attachments, created_at,
                     CASE role WHEN 'reply' THEN COALESCE(from_bot, '') END FROM messages
-             WHERE role IN ('user', 'bot', 'reply') ORDER BY id DESC LIMIT ?",
+             WHERE role IN ('user', 'bot', 'reply') AND forgotten = 0 ORDER BY id DESC LIMIT ?",
             [SCAN],
             |r| {
                 Ok((
@@ -347,7 +347,7 @@ impl App {
         for (id, group, sender, text, files, at) in self.db.find_rows(
             own,
             "SELECT id, group_id, sender, text, attachments, created_at FROM group_messages
-             ORDER BY id DESC LIMIT ?",
+             WHERE forgotten = 0 ORDER BY id DESC LIMIT ?",
             [SCAN],
             |r| {
                 Ok((
@@ -387,7 +387,7 @@ impl App {
         // removed stays gone.
         for (bot, text, at) in self.db.find_rows(
             own,
-            "SELECT bot_id, text, at FROM worklog ORDER BY id DESC LIMIT ?",
+            "SELECT bot_id, text, at FROM worklog WHERE note = 0 ORDER BY id DESC LIMIT ?",
             [SCAN],
             |r| {
                 Ok((

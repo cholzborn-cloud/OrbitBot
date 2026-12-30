@@ -132,6 +132,9 @@ async fn show(
     // Before anything is fetched or stored: a text is shown as it is or refused, never cut.
     short_enough(&v)?;
     let next = v.as_object_mut().and_then(|o| o.remove("next"));
+    if v.as_object_mut().and_then(|o| o.remove("newTopic")) == Some(json!(true)) {
+        app.note_new_topic(&me);
+    }
     if v["replace"] != true {
         // More results come: an open "how do we go on" card would stand between them.
         app.retire_next_cards(&me);

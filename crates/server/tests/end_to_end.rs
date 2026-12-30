@@ -1083,7 +1083,9 @@ fn group_members_may_stay_silent_and_chats_stay_apart() {
     server.send_text(&p, "private-topic");
     server.wait_message(&p, "fake-response", Duration::from_secs(10));
     server.wait_idle(&p);
-    assert!(server.control(&format!("{p}.system")).contains("log-y"));
+    // The rules come along, the work log is only looked up.
+    let system = server.control(&format!("{p}.system"));
+    assert!(system.contains("regel-x") && !system.contains("log-y"));
     let group = server.post("/api/groups", json!({"name": "Team", "members": [p, h]}));
     let g = group.body["id"].as_str().unwrap().to_string();
     let other = server.create_bot("Third")["id"]
@@ -1715,10 +1717,10 @@ fn memory_merges_concurrent_edits_logs_runs_and_searches_history() {
     server.send_text(&p, "history-e2e");
     server.wait_message(&p, "history-done", Duration::from_secs(10));
     server.wait_idle(&p);
+    let found = server.control("history.out");
     assert!(
-        server
-            .control("history.out")
-            .contains("user: alpha-old-e2e")
+        found.starts_with("user: [") && found.contains("] alpha-old-e2e (id "),
+        "{found}"
     );
     assert!(
         server

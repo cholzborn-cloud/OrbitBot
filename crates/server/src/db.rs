@@ -1205,6 +1205,12 @@ impl Db {
             // The chat it belongs to (`sessions::clear`); NULL: from before or without a turn.
             ("approvals", "chat TEXT"),
             ("worklog", "chat TEXT"),
+            // A note a summary left (`chat_search.rs`), and the message it is about.
+            ("worklog", "note INTEGER NOT NULL DEFAULT 0"),
+            ("worklog", "message INTEGER"),
+            // "Vergiss das": the user still sees it, no Orbi finds it any more.
+            ("messages", "forgotten INTEGER NOT NULL DEFAULT 0"),
+            ("group_messages", "forgotten INTEGER NOT NULL DEFAULT 0"),
             ("groups", "read_up_to INTEGER NOT NULL DEFAULT 0"),
             ("bots", "peer_session_id TEXT"),
             // ADR 33: Orbis that exist already become "auto".
@@ -1647,6 +1653,15 @@ impl Db {
             )
             ?;
         Ok(())
+    }
+
+    /// Every key that begins with `prefix`, with its value.
+    pub fn meta_from(&self, prefix: &str) -> DbResult<Vec<(String, String)>> {
+        let c = self.c();
+        let mut s =
+            c.prepare("SELECT key, value FROM meta WHERE substr(key, 1, length(?1)) = ?1")?;
+        let rows = s.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.filter_map(Result::ok).collect())
     }
 
     /// Removes `key`; with `only_if`, only while it still holds that value (a newer writer's
@@ -2247,7 +2262,7 @@ impl Db {
     pub fn worklog(&self, bot_id: &str, limit: i64) -> Vec<Value> {
         let c = self.c();
         let mut s = c
-            .prepare("SELECT at, text FROM worklog WHERE bot_id = ? ORDER BY id DESC LIMIT ?")
+            .prepare("SELECT at, text FROM worklog WHERE bot_id = ? AND note = 0 ORDER BY id DESC LIMIT ?")
             .unwrap();
         s.query_map(params![bot_id, limit], |r| {
             Ok(json!({ "at": r.get::<_, i64>(0)?, "text": r.get::<_, String>(1)? }))
@@ -4077,7 +4092,7 @@ impl Db {
     pub fn a_run_worked(&self) -> bool {
         self.conn()
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM usage_runs WHERE status = 'done' OR output_tokens > 0)",
+                "SELECT EXISTS(SELECT 1 FROM usage_runs WHERE status IS NOT 'compact' AND (status = 'done' OR output_tokens > 0))",
                 [],
                 |r| r.get(0),
             )
@@ -4088,7 +4103,7 @@ impl Db {
     pub fn last_run(&self, bot_id: &str) -> Option<(i64, i64)> {
         self.conn()
             .query_row(
-                "SELECT started_at, started_at + duration_ms FROM usage_runs WHERE bot_id = ? ORDER BY id DESC LIMIT 1",
+                "SELECT started_at, started_at + duration_ms FROM usage_runs WHERE bot_id = ? AND status IS NOT 'compact' ORDER BY id DESC LIMIT 1",
                 [bot_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -4132,7 +4147,7 @@ impl Db {
     pub fn last_run_end(&self, bot_id: &str) -> Option<i64> {
         self.conn()
             .query_row(
-                "SELECT MAX(started_at + duration_ms) FROM usage_runs WHERE bot_id = ?",
+                "SELECT MAX(started_at + duration_ms) FROM usage_runs WHERE bot_id = ? AND status IS NOT 'compact'",
                 [bot_id],
                 |r| r.get(0),
             )

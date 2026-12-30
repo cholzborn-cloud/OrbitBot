@@ -1320,7 +1320,7 @@ fn query_within(
 
 /// How much of one memory file goes into the prompt. The whole prompt can be one argument of the
 /// program, and Linux allows 128 KiB for one.
-const MEMORY_LIMIT: usize = 32 * 1024;
+const MEMORY_LIMIT: usize = 8 * 1024;
 
 /// The memory text for the prompt: cut when it is too long, with a note that says so.
 pub fn memory_excerpt(mut text: String) -> String {
@@ -1332,9 +1332,8 @@ pub fn memory_excerpt(mut text: String) -> String {
             .unwrap_or(0);
         text.truncate(cut);
         text.push_str(&format!(
-            "\n[Gekürzt: Die Datei ist {} KB groß, hier stehen nur die ersten {} KB. Lies den Rest in der Datei und kürze sie jetzt auf unter {} KB: fasse zusammen und lösche Veraltetes.]",
+            "\n[Gekürzt: Die Datei ist {} KB groß, hier stehen nur die ersten {} KB. Den Rest findest du mit `botctl history --search`. Was in jedem Turn gelten muss, gehört nach oben; Veraltetes lösch bei Gelegenheit.]",
             size.div_ceil(1024),
-            MEMORY_LIMIT / 1024,
             MEMORY_LIMIT / 1024
         ));
     }
@@ -1900,7 +1899,7 @@ mod tests {
         // "ä" has two bytes, so the limit falls inside one.
         let text = memory_excerpt(format!("a{}", "ä".repeat(MEMORY_LIMIT)));
         assert!(text.len() < MEMORY_LIMIT + 500);
-        assert!(text.starts_with("aää") && text.contains("[Gekürzt: Die Datei ist 65 KB"));
+        assert!(text.starts_with("aää") && text.contains("[Gekürzt: Die Datei ist 17 KB"));
     }
 
     #[test]

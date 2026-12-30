@@ -53,6 +53,7 @@ fn shape(first: &[&str]) -> Option<Shape> {
         ["brain", "search"] => shape(2, ANY, &[], &[]),
         ["brain", "read"] => shape(2, 1, &["--heading"], &[]),
         ["brain", "write"] => shape(2, 1, &["--mode", "--text"], &[]),
+        ["history", "forget"] => shape(2, ANY, &[], &[]),
         ["history", ..] => shape(
             1,
             0,
@@ -114,13 +115,13 @@ fn shape(first: &[&str]) -> Option<Shape> {
             1,
             ANY,
             &["--file", "--next"],
-            &["--final", "--show", "--here"],
+            &["--final", "--show", "--here", "--new-topic"],
         ),
         ["show", ..] => shape(
             1,
             ANY,
             &["--text", "--text-after", "--file", "--next"],
-            &["--replace"],
+            &["--replace", "--new-topic"],
         ),
         ["weather", ..] => shape(1, ANY, &["--days", "--day"], &[]),
         ["place", "search"] => shape(2, ANY, &["--limit"], &[]),

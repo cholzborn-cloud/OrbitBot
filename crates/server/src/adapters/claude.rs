@@ -18,10 +18,11 @@ pub const KEY_FILE_ENV: &str = "ORBITBOT_CLAUDE_KEY_FILE";
 /// five minutes (*measured* with 2.1.352). The file does not change, so a few are enough.
 const REFUSED_KEY_TRIES: i64 = 3;
 
-/// From this many tokens on Claude Code sums up the older part of a chat. Left alone, a model with a
-/// window of a million waits until that is full: a chat of one day grew to 810,000 tokens, all of it
-/// read again with every call and written anew after each longer break (*measured* 2026-12-30).
-const COMPACT_WINDOW: u32 = 200_000;
+/// The most tokens a session may hold. Only an emergency brake for one very long run, because the user
+/// waits while Claude Code sums up in the middle of an answer; `compaction.rs` does it before, after an
+/// answer. Claude Code keeps 33,000 tokens free below it: it sums up before the first call that would
+/// begin above 267,000 (*measured* with 2.1.347, also for models with a window of a million).
+const COMPACT_WINDOW: u32 = 300_000;
 
 #[derive(Default)]
 pub struct Claude {
@@ -32,7 +33,20 @@ pub struct Claude {
     /// Calls under way of the tools in `ASKS`.
     calls: std::collections::HashSet<String>,
     acted: bool,
+    /// The session was summed up in this run, and how many tokens those summaries read.
+    compacted: bool,
+    read_for_summary: i64,
+    /// The next synthetic message is the summary.
+    summary_next: bool,
 }
+
+/// What one call read and wrote (`message.usage`): all of it is there again at the next one.
+const CONTEXT_PARTS: [&str; 4] = [
+    "input_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "output_tokens",
+];
 
 /// The tools that have to ask first in every mode of the hook, and always ran when they succeed.
 const ASKS: [&str; 6] = [
@@ -93,6 +107,12 @@ impl Adapter for Claude {
 
     fn keeps_first_system_prompt(&self) -> bool {
         true
+    }
+
+    /// Keeps the id of the session, and cut off before its end it leaves the session as it was
+    /// (*measured* with 2.1.347: SIGTERM and SIGKILL at 15 moments; only added lines without content).
+    fn compact_prompt(&self, keep: &str) -> Option<String> {
+        Some(format!("/compact {keep}"))
     }
 
     fn args(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Vec<String> {
@@ -160,6 +180,19 @@ impl Adapter for Claude {
                     "Failed to authenticate. API Error: 401 the API key was refused",
                 ));
             }
+            // Both say it: the first comes before the session file changes.
+            "system"
+                if str_of(e, "subtype") == "compact_boundary"
+                    || str_of(e, "compact_result") == "success" =>
+            {
+                if str_of(e, "subtype") == "compact_boundary" {
+                    self.read_for_summary +=
+                        e["compact_metadata"]["pre_tokens"].as_i64().unwrap_or(0);
+                    self.summary_next = true;
+                }
+                self.compacted = true;
+                out.push(AgentEvent::Compacted);
+            }
             "rate_limit_event" => {
                 if let Some(w) = crate::limits::claude_window(&e["rate_limit_info"]) {
                     out.push(AgentEvent::Windows(vec![w]));
@@ -178,6 +211,14 @@ impl Adapter for Claude {
                 if !self.saw_turn {
                     self.saw_turn = true;
                     out.push(AgentEvent::Session(self.id.clone()));
+                }
+                // A helper has a context of its own, and an error line of Claude Code none at all.
+                if !e["parent_tool_use_id"].is_string() {
+                    let u = &e["message"]["usage"];
+                    let size: i64 = CONTEXT_PARTS.iter().filter_map(|k| u[k].as_i64()).sum();
+                    if size > 0 {
+                        out.push(AgentEvent::Context(size));
+                    }
                 }
                 for c in e["message"]["content"].as_array().into_iter().flatten() {
                     match str_of(c, "type") {
@@ -200,6 +241,12 @@ impl Adapter for Claude {
                 }
             }
             "user" => {
+                if self.summary_next
+                    && let Some(text) = e["message"]["content"].as_str()
+                {
+                    self.summary_next = false;
+                    out.push(AgentEvent::Summary(text.into()));
+                }
                 for c in e["message"]["content"].as_array().into_iter().flatten() {
                     self.acted |= str_of(c, "type") == "tool_result"
                         && self.calls.remove(str_of(c, "tool_use_id"))
@@ -225,13 +272,38 @@ impl Adapter for Claude {
                     out.push(super::failure(msg));
                 }
                 let u = &e["usage"];
+                // Cached prompt tokens are reported separately from input_tokens.
+                let mut input = u["input_tokens"].as_i64().map(|i| {
+                    i + u["cache_creation_input_tokens"].as_i64().unwrap_or(0)
+                        + u["cache_read_input_tokens"].as_i64().unwrap_or(0)
+                });
+                let mut output = u["output_tokens"].as_i64();
+                // `usage` leaves out what a summary took (0 after `/compact`); the list by model has it.
+                if self.compacted {
+                    let models = || {
+                        let list = e["model_usage_since_last_result"].as_object();
+                        list.into_iter().flat_map(|list| list.values())
+                    };
+                    let all = |names: &[&str]| -> i64 {
+                        models()
+                            .flat_map(|m| names.iter().filter_map(|n| m[*n].as_i64()))
+                            .sum()
+                    };
+                    let read = all(&[
+                        "inputTokens",
+                        "cacheReadInputTokens",
+                        "cacheCreationInputTokens",
+                    ]);
+                    if read > 0 {
+                        input = Some(read);
+                        output = Some(all(&["outputTokens"]));
+                    } else {
+                        input = Some(input.unwrap_or(0) + self.read_for_summary);
+                    }
+                }
                 out.push(AgentEvent::Usage {
-                    // Cached prompt tokens are reported separately from input_tokens.
-                    input: u["input_tokens"].as_i64().map(|i| {
-                        i + u["cache_creation_input_tokens"].as_i64().unwrap_or(0)
-                            + u["cache_read_input_tokens"].as_i64().unwrap_or(0)
-                    }),
-                    output: u["output_tokens"].as_i64(),
+                    input,
+                    output,
                     cost: e["total_cost_usd"].as_f64(),
                 });
             }
@@ -477,7 +549,7 @@ mod tests {
             "/bin/botctl check-tool || exit 2"
         );
         assert_eq!(s["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"], 1860);
-        assert_eq!(s["autoCompactWindow"], 200_000); // a long chat does not grow to a million
+        assert_eq!(s["autoCompactWindow"], 300_000); // only a brake: `compaction.rs` comes first
         assert_eq!(a[a.len() - 2..], ["--".to_string(), "@hi".into()]);
         assert!(a.contains(&"--session-id".to_string()));
         assert!(s.get("fastMode").is_none());
@@ -525,6 +597,58 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_summary_is_told_with_its_text_and_its_usage() {
+        // Claude Code 2.1.347, `/compact` with `-p --resume` (shortened).
+        let events = feed(
+            &mut Claude::default(),
+            r#"
+{"type":"system","subtype":"status","status":"compacting"}
+{"type":"system","subtype":"status","status":null,"compact_result":"success"}
+{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":5007,"post_tokens":2543}}
+{"type":"user","isSynthetic":true,"parent_tool_use_id":null,"message":{"role":"user","content":"This session is being continued. Summary: Zinnober"}}
+{"type":"user","isReplay":true,"message":{"role":"user","content":"<local-command-stdout>Compacted </local-command-stdout>"}}
+{"type":"result","is_error":false,"total_cost_usd":0.004,"usage":{"input_tokens":0,"output_tokens":0},"model_usage_since_last_result":{"claude-opus-5-6[1m]":{"inputTokens":3,"outputTokens":7,"cacheReadInputTokens":4897,"cacheCreationInputTokens":100}}}
+"#,
+        );
+        assert_eq!(
+            events,
+            [
+                AgentEvent::Compacted,
+                AgentEvent::Compacted,
+                AgentEvent::Summary("This session is being continued. Summary: Zinnober".into()),
+                AgentEvent::Usage {
+                    input: Some(5000),
+                    output: Some(7),
+                    cost: Some(0.004)
+                },
+            ]
+        );
+        // Too short to sum up: no error, and nothing happened.
+        let events = feed(
+            &mut Claude::default(),
+            r#"{"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"Not enough messages to compact."}"#,
+        );
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn the_context_is_that_of_one_call_of_the_orbi_itself() {
+        let sizes: Vec<_> = feed(
+            &mut Claude::default(),
+            r#"
+{"type":"assistant","message":{"content":[],"usage":{"input_tokens":3,"cache_read_input_tokens":40000,"cache_creation_input_tokens":2000,"output_tokens":7}}}
+{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[],"usage":{"input_tokens":900000}}}
+{"type":"assistant","message":{"model":"<synthetic>","content":[],"usage":{"input_tokens":0,"output_tokens":0}}}
+{"type":"result","is_error":false,"usage":{"input_tokens":3,"cache_read_input_tokens":800000,"output_tokens":7}}
+"#,
+        )
+        .into_iter()
+        .filter(|e| matches!(e, AgentEvent::Context(_)))
+        .collect();
+        assert_eq!(sizes, [AgentEvent::Context(42_010)]);
     }
 
     #[test]

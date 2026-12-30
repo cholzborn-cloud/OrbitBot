@@ -174,7 +174,10 @@
 - Directly on your Mac, a command of an Orbi can change neither the app itself nor an update that waits to be installed
 - When an update does not work, the app before is checked before it comes back. A changed copy is not used, and a message says what to do
 - In *Auto*, a script with a strange character in it, or one that goes online without a web address, is looked at like any other
-- A long chat with Claude Code uses far less of your limit: its older part is summed up from 200,000 tokens on
+- Long chats with Claude Code use far less of your limit, and the Orbi keeps the thread: older parts are summed up quietly
+  after an answer, never while you wait for one
+- An Orbi finds earlier things by itself: old messages, shown lists with their prices, decisions. Newer ones come first, and
+  slips do not matter. Say "forget that" and it is gone from its search and its notes, too
 - An Orbi's name with **@** in the text above a card shows as the Orbi, like in any other message
 - **Remove OrbitBot** on the Mac also deletes what the page kept, such as a message that was never sent
 - Removing OrbitBot from a server: a wrong account name removes nothing, and data in a folder of your own is named

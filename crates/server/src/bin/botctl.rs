@@ -50,6 +50,8 @@ const HELP: &str = r#"botctl: tools for Orbis.
                                                     request; the server holds the rest)
   botctl say --final "<text>"                       Send the result. A second --final replaces the first
                                                     quietly
+  … say / show … --new-topic                        The user began something that has nothing to do with the
+                                                    talk before
   botctl say --here "<text>"                        In a task from another Orbi: one short sentence in
                                                     your own chat about what you were asked (once per
                                                     task, without --file and --final)
@@ -142,7 +144,9 @@ const HELP: &str = r#"botctl: tools for Orbis.
   botctl grant request --routine ID --per-order CENT --per-month CENT --origin URL [--days N] [--what TEXT]
                                                     Ask once whether a routine may buy within these limits
   botctl history [--search TEXT] [--before ID] [--limit N] [--chat direct|GROUP] [--orbi NAME]
-                                                    Search and page through this chat
+                                                    Search and page through this chat: messages, cards with
+                                                    their entries and prices, your notes and memory. Newest first
+  botctl history forget ID [nID…]                   The user wants it forgotten: you never find it again
   botctl find "<words>" [--limit N]                 Search what ALL Orbis did: orders (with product pictures), result
                                                     cards, files, chats, work log. Use it when the user asks about
                                                     something that is not in your chat
@@ -302,7 +306,7 @@ impl Reply {
 /// What this `botctl` can do, told to the server with every call: the server only tells an Orbi
 /// to use `say --final` when its sandbox has a `botctl` that knows it (an older image sends no
 /// header at all). Add a word when a new switch matters to the server.
-const FEATURES: &str = "final,step7,botctl512,botctl515,botctl516";
+const FEATURES: &str = "final,step7,botctl512,botctl515,botctl516,topic";
 
 /// The request target of `path`: a space, a control character (CR, LF) or a non-ASCII byte in an
 /// id, a name or an app PATH (`botctl skill "my skill"`, `botctl app GET "/x?q=a b"`) would break
@@ -893,6 +897,11 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             let v = api("POST", path, Some(body))?;
             ok(brain_text(path, &v))
         }
+        ["history", "forget"] if args.len() > 2 => {
+            let body = json!({ "ids": args[2..] });
+            let gone = api("POST", "/history/forget", Some(body))?;
+            ok(format!("Vergessen: {}.", gone["forgotten"]))
+        }
         ["history", ..] => {
             let search = flag(&mut args, "--search");
             let before = flag(&mut args, "--before");
@@ -1194,6 +1203,8 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             let show = take_switch(&mut args, "--show");
             // `--here`: in a task from another Orbi, one short sentence in your own chat.
             let here = take_switch(&mut args, "--here");
+            // The user began something that has nothing to do with the talk before.
+            let new_topic = take_switch(&mut args, "--new-topic");
             let next = next_card(&mut args)?;
             // `--file PATH` (repeatable): the file is uploaded and shown in the chat (images,
             // videos and audio play right there).
@@ -1214,7 +1225,7 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             for path in &paths {
                 ids.push(upload(path)?);
             }
-            let mut body = json!({ "text": text, "attachments": ids, "final": is_final, "show": show, "here": here });
+            let mut body = json!({ "text": text, "attachments": ids, "final": is_final, "show": show, "here": here, "newTopic": new_topic });
             if let Some(next) = next {
                 if !is_final {
                     return Err(
@@ -1251,6 +1262,7 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
             let text = flag(&mut args, "--text");
             let after = flag(&mut args, "--text-after");
             let replace = take_switch(&mut args, "--replace");
+            let new_topic = take_switch(&mut args, "--new-topic");
             let next = next_card(&mut args)?;
             let mut paths = Vec::new();
             while let Some(path) = flag(&mut args, "--file") {
@@ -1280,6 +1292,9 @@ fn run(mut args: Vec<String>) -> Result<(String, u8), String> {
                 upload_card_files(card, &mut upload)?;
             }
             let mut body = show_body(list, text, after, replace);
+            if new_topic {
+                body["newTopic"] = json!(true);
+            }
             if let Some(next) = next {
                 body["next"] = next;
             }
@@ -2189,6 +2204,8 @@ mod tests {
             ],
             &["history", "--search", "ältere Nachricht", "--limit", "5"],
             &["history", "--orbi", "Milo"],
+            &["history", "forget", "12", "n3"],
+            &["say", "--final", "--new-topic", "Hallo"],
             &["find", "Anstecker", "--limit", "3"],
             &["log", "--limit", "5"],
             &["plugin", "list"],

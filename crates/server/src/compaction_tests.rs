@@ -1,0 +1,164 @@
+use super::*;
+use crate::runner::test_app;
+
+fn seen(first: i64, last: i64) -> Seen {
+    let mut seen = Seen::default();
+    seen.context(first);
+    seen.context(last);
+    seen
+}
+
+/// A mark whose last run ended just now.
+fn ended(mark: Mark) -> Mark {
+    Mark { at: 1, ..mark }
+}
+
+#[test]
+fn a_new_topic_is_summed_up_much_earlier_than_one_that_goes_on() {
+    let long = |tokens, topic| {
+        let mark = Mark::default().after(&seen(40_000, tokens), (topic, false));
+        ended(mark).is_due(2)
+    };
+    assert!(!long(119_999, false) && long(120_000, false));
+    assert!(!long(59_999, true) && long(60_000, true));
+    // A small start: from 50,000 on.
+    let small = |tokens| ended(Mark::default().after(&seen(20_000, tokens), (true, false)));
+    assert!(!small(49_999).is_due(2) && small(50_000).is_due(2));
+}
+
+#[test]
+fn the_new_topic_stays_known_until_a_summary() {
+    let mark = Mark::default().after(&seen(40_000, 45_000), (true, false));
+    assert!(!mark.is_long());
+    let mark = mark.after(&seen(46_000, 62_000), (false, false));
+    assert!(mark.topic && mark.is_long());
+    // The program did it in the middle of the run: it counts from there.
+    let mut own = seen(200_000, 268_000);
+    own.summed_up();
+    own.context(48_000);
+    own.context(60_000);
+    let mark = mark.after(&own, (false, false));
+    assert_eq!(
+        (mark.floor, mark.tokens, mark.topic),
+        (Some(48_000), 60_000, false)
+    );
+}
+
+#[test]
+fn one_summary_does_not_follow_the_other() {
+    // Straight after one the session is large already: only what comes on top counts.
+    let mark = Mark::default().after(&seen(110_000, 125_000), (true, false));
+    assert!(!mark.is_long());
+    assert!(
+        mark.after(&seen(126_000, 130_000), (false, false))
+            .is_long()
+    );
+    // It failed at this size: again only when there is more.
+    let failed = Mark {
+        failed_at: Some(130_000),
+        tokens: 149_000,
+        floor: Some(40_000),
+        ..Mark::default()
+    };
+    assert!(!failed.is_long());
+    assert!(
+        Mark {
+            tokens: 150_000,
+            ..failed
+        }
+        .is_long()
+    );
+}
+
+#[test]
+fn only_a_session_that_was_just_used_and_ended_well() {
+    let mark = Mark {
+        tokens: 200_000,
+        ..Mark::default()
+    };
+    assert!(!mark.is_due(5)); // the last run was cut off or failed
+    assert!(ended(mark.clone()).is_due(5));
+    assert!(!ended(mark).is_due(FRESH + 1));
+    let forget = Mark {
+        tokens: 41_000,
+        forget: true,
+        ..Mark::default()
+    };
+    assert!(ended(forget).is_due(5));
+}
+
+#[test]
+fn nothing_starts_while_the_orbi_is_held_works_or_has_no_room() {
+    let app = test_app();
+    let bot = app
+        .db
+        .create_bot("Orbi", None, "claude", None, None, true)
+        .id;
+    let mark = Mark {
+        harness: "claude".into(),
+        ..Mark::default()
+    };
+    let free = |app: &Arc<App>| app.claim(&bot, &mark).is_some();
+    assert!(free(&app) && !app.is_compacting(&bot));
+    for hold in [
+        |s: &mut BotState| s.paused = true,
+        |s: &mut BotState| s.draining = true,
+        |s: &mut BotState| s.stopping = 1,
+        |s: &mut BotState| s.resetting = true,
+        |s: &mut BotState| s.deleting = true,
+        |s: &mut BotState| s.limited_until = Some(i64::MAX),
+    ] {
+        app.with_state(&bot, hold);
+        assert!(!free(&app));
+        app.state().remove(&bot);
+    }
+    assert!(app.has_room(&mark));
+    let window = |used| crate::limits::Window {
+        kind: "session".into(),
+        scope: String::new(),
+        used_percent: used,
+        resets_at: Some(i64::MAX),
+        seen_at: crate::db::now(),
+    };
+    app.note_limit_windows("claude", &[window(89.0)]);
+    assert!(app.has_room(&mark));
+    app.note_limit_windows("claude", &[window(90.0)]);
+    assert!(!app.has_room(&mark));
+    app.forget_limit_windows("claude");
+    app.mark_auth_failed("claude");
+    assert!(!app.has_room(&mark));
+}
+
+#[test]
+fn the_server_waits_for_the_end_and_a_deletion_ends_it() {
+    let app = test_app();
+    let bot = app
+        .db
+        .create_bot("Orbi", None, "claude", None, None, true)
+        .id;
+    let claim = app.claim(&bot, &Mark::default()).unwrap();
+    assert!(!app.is_idle() && app.is_compacting(&bot));
+    let it = claim.it.clone();
+    let ending = std::thread::spawn(move || {
+        while claim.it.abort.borrow().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(claim);
+    });
+    assert_eq!(
+        app.while_idle(&bot, || app.is_compacting(&bot)),
+        Some(false)
+    );
+    ending.join().unwrap();
+    assert_eq!(*it.abort.borrow(), Some("stopped"));
+    assert!(app.is_idle());
+}
+
+#[test]
+fn other_programs_are_left_to_themselves() {
+    assert!(sums_up("claude"));
+    for harness in ["codex", "cursor", "antigravity", "unknown"] {
+        assert!(!sums_up(harness), "{harness}");
+    }
+    assert!(!KEEP.contains('\n'));
+}

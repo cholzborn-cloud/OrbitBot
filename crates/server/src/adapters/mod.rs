@@ -46,6 +46,13 @@ pub enum AgentEvent {
         output: Option<i64>,
         cost: Option<f64>,
     },
+    /// How many tokens one call of the model read and wrote: the size of the session after it. The
+    /// last one of a run counts; `Usage` adds up all calls.
+    Context(i64),
+    /// The program summed up the older part of the session: what stood there is gone for the model.
+    Compacted,
+    /// The text that stands in its place now.
+    Summary(String),
 }
 
 pub struct RunInput {
@@ -110,6 +117,12 @@ pub trait Adapter: Send {
     /// deletes them (`sessions::delete`). Only names that hold the whole session id.
     fn sessions(&self) -> &'static [Place] {
         &[]
+    }
+    /// The prompt that sums up a session (`compaction.rs`), with what the summary has to keep. `None`:
+    /// the program does that by itself, or not at all, and nobody hears when. One that has it reports
+    /// every summary as `AgentEvent::Compacted`.
+    fn compact_prompt(&self, _keep: &str) -> Option<String> {
+        None
     }
     /// Whether the harness has a fast mode that `RunInput::fast` switches on.
     fn fast(&self) -> bool {

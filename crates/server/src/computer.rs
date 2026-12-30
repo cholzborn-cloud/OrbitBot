@@ -874,6 +874,36 @@ impl Computer {
         }
     }
 
+    /// `prepare_run` for the server's own call on a session (`compaction.rs`): no browser opens, and a
+    /// container the Orbi has stays as it is.
+    pub fn prepare_quiet(
+        &self,
+        bot_id: &str,
+        harness: &str,
+        prompts: &Path,
+        data_dir: &Path,
+        claude_login: Option<&Path>,
+    ) -> Result<(), String> {
+        if self.kind == Kind::Mac {
+            valid_id(bot_id)?;
+            return self.jail.prepare(bot_id);
+        }
+        let keep = Duration::MAX;
+        self.prepare_run(bot_id, harness, prompts, data_dir, claude_login, keep, &[])
+    }
+
+    /// The end of such a call. `ended`: it was cut off; in a container or over SSH only its client is
+    /// gone then, the program there is ended here.
+    pub fn finish_quiet(&self, bot_id: &str, data_dir: &Path, ended: bool) -> Result<(), String> {
+        if ended && matches!(self.kind, Kind::Docker | Kind::Ssh { .. }) {
+            self.pause_run(bot_id)?;
+        }
+        if self.kind == Kind::Mac {
+            return self.jail.finish(bot_id);
+        }
+        self.finish_run(bot_id, data_dir)
+    }
+
     /// Makes the Orbi's folders and the way to its browser ready.
     fn open_browser(&self, browsers: &Browsers, bot_id: &str) -> Result<(), String> {
         browsers.before_run(bot_id);

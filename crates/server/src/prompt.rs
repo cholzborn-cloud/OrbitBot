@@ -146,6 +146,9 @@ pub const BEFORE_515: &str = "vor515";
 /// `order create --text`): gated with `!vor516`, what to do instead with `vor516`.
 pub const BEFORE_516: &str = "vor516";
 
+/// Every Orbi's `botctl` has `say --new-topic`, `show --new-topic` and `history forget`.
+pub const TOPIC: &str = "topic";
+
 /// A block of lines: between `<!-- nur: GATE -->` and `<!-- /nur -->`, each on a line of its own.
 const BLOCK_START: &str = "<!-- nur: ";
 const BLOCK_END: &str = "<!-- /nur -->";
@@ -865,7 +868,7 @@ pub fn brain_line(brain: Option<&str>, botctl: &str) -> String {
 
 /// A user message folded for matching: lower case, umlauts as plain vowels, `ß` as `ss`, split
 /// into words of letters and digits.
-fn fold_words(text: &str) -> (String, Vec<String>) {
+pub fn fold_words(text: &str) -> (String, Vec<String>) {
     let mut folded = String::with_capacity(text.len());
     for c in text.to_lowercase().chars() {
         match c {
@@ -889,7 +892,7 @@ fn fold_words(text: &str) -> (String, Vec<String>) {
 
 /// `a` and `b` differ by at most one dropped, added or swapped letter. No substitution: it would
 /// make "weiter" a typo of "wetter" and "lieber" one of "liefer".
-fn one_slip(a: &[char], b: &[char]) -> bool {
+pub fn one_slip(a: &[char], b: &[char]) -> bool {
     if a == b {
         return true;
     }
@@ -907,7 +910,7 @@ fn one_slip(a: &[char], b: &[char]) -> bool {
 
 /// `word` starts with `stem`, allowing one slip (see `one_slip`) in the part that should be the
 /// stem. Only for long, distinctive stems; the first letter has to match.
-fn starts_near(word: &str, stem: &str) -> bool {
+pub fn starts_near(word: &str, stem: &str) -> bool {
     if word.starts_with(stem) {
         return true;
     }
@@ -3572,7 +3575,8 @@ mod tests {
                 "<!-- nur: !altbild -->" | BLOCK_END => open = true,
                 "<!-- nur: altbild -->" => open = false,
                 _ if line.ends_with("<!-- feature: altbild -->")
-                    || line.ends_with("<!-- feature: vor516 !mac -->") => {}
+                    || line.ends_with("<!-- feature: vor516 !mac -->")
+                    || line.ends_with("<!-- feature: topic -->") => {}
                 _ if open => kept.push(
                     line.replace(" <!-- feature: !altbild -->", "")
                         .replace(" <!-- feature: !vor515 -->", "")

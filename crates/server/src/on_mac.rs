@@ -1277,7 +1277,10 @@ mod tests {
     #[test]
     fn the_prompts_know_that_this_is_a_mac() {
         let (app, dir, _) = mac_app();
-        assert_eq!(app.library_features(), [crate::prompt::MAC]);
+        assert_eq!(
+            app.library_features(),
+            [crate::prompt::MAC, crate::prompt::TOPIC]
+        );
         let hint =
             |app: &App| app.wish_modules_here("Ich zeig dir, wie das geht", false)[0].clone();
         assert_eq!(hint(&app).0, "lernen");

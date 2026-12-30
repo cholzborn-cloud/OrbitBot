@@ -33,6 +33,7 @@ mod cards;
 mod cards_api;
 mod carried;
 mod chat;
+mod chat_search;
 mod computer;
 mod computer_rest;
 mod cron;
@@ -548,6 +549,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .route("/find", get(orbi_find))
         .route("/find/copy", post(orbi_find_copy))
         .route("/history", get(orbi_history))
+        .route("/history/forget", post(orbi_forget))
         .route("/log", get(orbi_log))
         .route("/ask", post(ask))
         .route("/delegations", get(orbi_delegations))
@@ -2689,6 +2691,61 @@ struct HistoryQuery {
     orbi: Option<String>,
 }
 
+impl HistoryQuery {
+    fn words(&self) -> Option<String> {
+        let q = self.q.as_deref().map(str::trim);
+        q.filter(|q| !find::words(q).is_empty()).map(String::from)
+    }
+}
+
+/// `botctl history --search` (`chat_search.rs`). `own`: with the caller's notes and memory.
+async fn search_chat(
+    app: AppState,
+    bot_id: String,
+    chat: String,
+    q: String,
+    h: &HistoryQuery,
+    own: bool,
+) -> Res {
+    let limit = h
+        .limit
+        .map_or(chat_search::HITS, |n| n.clamp(1, 30) as usize);
+    let before = h.before;
+    blocking(move || {
+        app.search_chat(&bot_id, &chat, &q, before, limit, own)
+            .map(|hits| json!(hits))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// `POST /api/orbi/history/forget {ids}`: "Vergiss das". A note's id begins with `n`.
+async fn orbi_forget(
+    State(app): State<AppState>,
+    Extension(Caller(me)): Extension<Caller>,
+    Json(v): Json<Value>,
+) -> Res {
+    let (mut ids, mut notes) = (Vec::new(), Vec::new());
+    for id in v["ids"].as_array().into_iter().flatten() {
+        let id = id.as_str().unwrap_or_default().trim();
+        let (list, number) = match id.strip_prefix('n') {
+            Some(number) => (&mut notes, number),
+            None => (&mut ids, id),
+        };
+        list.push(number.parse::<i64>().map_err(|_| {
+            ApiError::bad(
+                "ids_invalid",
+                "Nenn die Nummern aus `botctl history --search`.",
+            )
+        })?);
+    }
+    if ids.is_empty() && notes.is_empty() {
+        return Err(ApiError::bad("ids_invalid", "Welche Nachricht oder Notiz?"));
+    }
+    let gone = app.forget_in_chat(&me, &ids, &notes)?;
+    Ok(Json(json!({ "forgotten": gone })))
+}
+
 fn history(app: &App, bot_id: &str, h: &HistoryQuery, default: i64, for_user: bool) -> Value {
     let q = h.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
     let limit = h.limit.unwrap_or(default).clamp(1, 500);
@@ -2717,6 +2774,14 @@ fn history(app: &App, bot_id: &str, h: &HistoryQuery, default: i64, for_user: bo
     }
     if page.len() > want {
         page.drain(..page.len() - want);
+    }
+    if !for_user {
+        // An Orbi reads what a card showed, and nothing it was to forget.
+        let gone = app.db.forgotten_of(bot_id).unwrap_or_default();
+        page.retain(|m| !gone.contains(&m.id));
+        for m in &mut page {
+            m.text = chat_search::with_card(&m.text, m.card.as_ref());
+        }
     }
     if for_user {
         // A row of a handoff carries its state, the sentence and the cleaned brief and reply (ADR 23).
@@ -2854,6 +2919,10 @@ async fn orbi_history(
             if app.reads_along(&me, "orbi_history", &asked).is_none() {
                 app.other_chats_gate(&me, "orbi_history", asked).await?;
             }
+            if let Some(q) = h.words() {
+                return search_chat(app.clone(), other.id, sessions::DIRECT.into(), q, &h, false)
+                    .await;
+            }
             // Another chat leaves without vault values, like a find.
             return Ok(Json(
                 app.vault
@@ -2893,16 +2962,22 @@ async fn orbi_history(
             app.other_chats_gate(&me, "history", asked).await?;
         }
     }
+    if let Some(q) = h.words() {
+        let chat = group
+            .as_deref()
+            .map_or_else(|| sessions::DIRECT.into(), sessions::group);
+        return search_chat(app.clone(), me, chat, q, &h, true).await;
+    }
     let Some(group) = group else {
         return Ok(Json(history(&app, &me, &h, 20, false)));
     };
-    let q = h.q.as_deref().unwrap_or("").trim().to_lowercase();
+    let gone = app.db.forgotten_in(&group).unwrap_or_default();
     let until = h.before.map_or(i64::MAX, |id| id - 1);
     let mut page: Vec<_> = app
         .db
-        .group_dialogue(&group, until, if q.is_empty() { 500 } else { 5000 })
+        .group_dialogue(&group, until, 500)
         .into_iter()
-        .filter(|m| m.text.to_lowercase().contains(&q))
+        .filter(|m| !gone.contains(&m.id))
         .collect();
     page.drain(
         ..page
@@ -6668,6 +6743,9 @@ async fn say_text(app: AppState, me: String, v: Value) -> Res {
     } else {
         result_files::before_post(&app, &me, &text, files).await
     };
+    if v["newTopic"] == true {
+        app.note_new_topic(&me);
+    }
     // The say gate (ADR 23): cap, `--final`, narration, shape. Not gated: the old path.
     let is_final = v["final"].as_bool() == Some(true);
     if app.text_after_pay_card(&me, &text, &files) {

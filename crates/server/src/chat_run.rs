@@ -962,6 +962,15 @@ impl App {
         {
             features.push(crate::prompt::BEFORE_516);
         }
+        // An older `botctl say` would send the switch as text: only when all are known to have it.
+        if self.on_mac()
+            || !known.is_empty()
+                && known
+                    .iter()
+                    .all(|features| features.iter().any(|f| f == crate::prompt::TOPIC))
+        {
+            features.push(crate::prompt::TOPIC);
+        }
         features
     }
 
