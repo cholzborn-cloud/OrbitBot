@@ -786,7 +786,7 @@ not Rust dependencies or a cloud transcription service. See [Deploy](deploy.md).
 The Mac app has a second way (setting `dictationOn`): `dictation_transcribe` recognises on the Mac and the server is not
 asked. A downloaded model goes first (`speech_models.rs` has the list and the download, `speech_worker.rs` runs it with
 transcribe.cpp in a helper process), Apple's on-device recognition (`dictation.rs`) without one or when it fails
-([ADR 50](adr/0050-speech-models-on-the-mac.md)).
+([ADR 52](adr/0052-speech-models-on-the-mac.md)).
 
 ## Limits
 

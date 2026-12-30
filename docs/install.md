@@ -163,7 +163,7 @@ On a Mac with an Apple chip you can download a speech model there: Parakeet Ultr
 (218 MB) or Cohere Transcribe 2.0 (2.4 GB). Nothing is loaded before you click, a stopped download goes on where it was,
 and a model can be deleted again. Without one, Apple's recognition does it (macOS asks for the permission; the language must
 be available for on-device recognition); set it up as well, then it steps in when a model fails. Say a sentence under
-**Try it** to hear how well it works for you. See [ADR 50](adr/0050-speech-models-on-the-mac.md).
+**Try it** to hear how well it works for you. See [ADR 52](adr/0052-speech-models-on-the-mac.md).
 
 #### Build the app yourself
 

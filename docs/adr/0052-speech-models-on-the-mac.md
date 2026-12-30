@@ -1,4 +1,4 @@
-# 50. Speech models on the Mac
+# 52. Speech models on the Mac
 
 Date: 2026-12-27 · Status: proposed · Asked for by: the maintainer ("two or three models, a recommendation, a really nice
 page, so that you then have a really good speech model")
