@@ -818,8 +818,9 @@ server is not asked (`apps/macos/src/dictation.rs`).
   sharing limits or make untrusted model output safe outside the configured approval
   rules.
 - The chat shows an attachment in one preview window (`core/file-preview.js`): pictures, PDF in a frame, video, audio, text and
-  code with colours, Markdown, CSV and TSV as a table, JSON, HTML as source text only. Nothing from a file runs: Markdown is
-  escaped, SVG is only an `<img>`, no inline handlers or styles (the page's CSP). The server's attachment answer carries
+  code with colours, Markdown, CSV and TSV as a table, JSON, HTML as a running page. Nothing from a file runs in the app's own page: Markdown is
+  escaped, SVG is only an `<img>`, no inline handlers or styles (the page's CSP). An HTML file runs in a sandboxed frame of its own
+  origin without network ([ADR 51](adr/0051-html-files-run-in-the-preview.md), `preview.rs`, `preview-prelude.js`). The server's attachment answer carries
   `Content-Security-Policy: sandbox; default-src 'none'`, except a PDF (`default-src 'none'` only): Safari and Chrome show no
   PDF in a sandboxed document (checked in both, 2026-12-08). In a browser the window still offers "open in a new tab"; the Mac app does not.
 - Direct and group attachments reach local, Docker and SSH computers. For SSH, each

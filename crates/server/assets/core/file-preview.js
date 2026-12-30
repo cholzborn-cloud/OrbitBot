@@ -1,8 +1,8 @@
 // File preview: one window for every kind of attachment (a picture, a PDF, a video, audio, text and code with colours, Markdown,
-// CSV as a table, JSON, HTML as source text). Office and iWork files get a card (and, in the Mac app, a thumbnail from macOS).
+// CSV as a table, JSON, HTML as a running page). Office and iWork files get a card (and, in the Mac app, a thumbnail from macOS).
 // The window opens through modal() (core/ui.js), so Escape, the focus trap and returning the focus are the dialog's own.
-// Safety: nothing from a file runs. Markdown goes through markdownHtml (it escapes), HTML is only shown as source text,
-// SVG only as <img>. No inline handlers or style attributes (the page's CSP forbids them).
+// Safety: nothing from a file runs in this page. Markdown goes through markdownHtml (it escapes), SVG only as <img>. HTML runs in a
+// sealed-off frame without network, login or a way to this window (ADR 51, runPage below). No inline handlers or style attributes (the page's CSP forbids them).
 import { esc, loadingLine, modal } from './ui.js';
 import { svg } from './icons.js';
 import { t } from './i18n.js';
@@ -326,11 +326,74 @@ function loadsIn(box, node, here) {
   here.then(done, done);
 }
 
+const STARTS = 5, STARTS_IN = 10000, ANSWER_MS = 5000; // a game may start itself again (location.reload()), a page may not keep running away
+/**
+ * Runs the HTML file in `box`. The frame has no `allow-same-origin`: its page is a stranger to this one, with no cookies, API or
+ * window of ours, and the policy on the server's answer (preview.rs) gives it no network. All that comes out of it are the words
+ * 'escape' and 'missing' (something it wanted is not in the file). A page that led itself elsewhere is started again, a few times.
+ */
+function runPage(box, file, { onEscape, onMissing } = {}) {
+  let frame, port, timer, starts = [], silent = 0;
+  const giveUp = sentence => {
+    stop();
+    box.className = 'chat-preview fp-none';
+    box.innerHTML = cardHtml(file, sentence);
+  };
+  const start = () => {
+    clearTimeout(timer);
+    port?.close(); port = null;
+    const now = Date.now();
+    starts = [...starts.filter(at => now - at < STARTS_IN), now];
+    if (starts.length > STARTS || silent > 1) { giveUp(t('Diese Seite will immer wieder woanders hin. Die Vorschau hat sie angehalten.', 'This page keeps trying to go elsewhere. The preview stopped it.')); return; }
+    const focused = !frame || document.activeElement === frame;
+    const fresh = document.createElement('iframe');
+    fresh.className = 'fp-frame';
+    fresh.title = file.name;
+    fresh.setAttribute('sandbox', 'allow-scripts allow-pointer-lock');
+    fresh.src = `${urlOf(file)}/preview`;
+    fresh.addEventListener('load', () => {
+      if (frame !== fresh) return;
+      if (focused && box.closest('.dialog')?.contains(document.activeElement) !== false) fresh.focus({ preventScroll: true }); // keys go to the game at once
+      clearTimeout(timer);
+      port?.postMessage('there?');
+      timer = setTimeout(() => { if (frame === fresh && fresh.isConnected) { silent++; start(); } }, ANSWER_MS); // the browser's own error page, or a page that hangs
+    });
+    if (frame) frame.replaceWith(fresh); else box.replaceChildren(fresh);
+    frame = fresh;
+  };
+  const hear = event => {
+    if (!frame || event.source !== frame.contentWindow) return;
+    if (event.data === 'orbitbot-preview-left') { start(); return; }
+    if (event.data !== 'orbitbot-preview' || !event.ports[0]) return;
+    port?.close();
+    clearTimeout(timer);
+    port = event.ports[0];
+    port.onmessage = ({ data }) => {
+      if (data === 'here') clearTimeout(timer);
+      else if (data === 'escape') onEscape?.();
+      else if (data === 'missing') onMissing?.();
+    };
+  };
+  const stop = () => {
+    clearTimeout(timer);
+    removeEventListener('message', hear);
+    port?.close(); port = null;
+    frame?.remove(); frame = null;
+  };
+  addEventListener('message', hear);
+  start();
+  const first = prefix(urlOf(file), 1);
+  loadsIn(box, frame, first);
+  first.catch(() => { if (frame) giveUp(t('Die Datei wurde nicht geladen.', 'The file was not loaded.')); }); // the frame would show the server's raw answer
+  return { stop, focus: () => { frame?.focus({ preventScroll: true }); return !!frame; } };
+}
+
 /**
  * Fills `box` (the .chat-preview element) with the preview of `file`. `thumbnail` (the Mac app only) is an async function that
- * returns a data: URL of the macOS thumbnail, or throws. Resolves when done; errors turn into a card, never into an exception.
+ * returns a data: URL of the macOS thumbnail, or throws. `page` hears of an HTML file (runPage); its `running` gets the page's
+ * controls, and who opened it calls `stop`. Resolves when done; errors turn into a card, never into an exception.
  */
-export async function fillPreview(box, file, { thumbnail } = {}) {
+export async function fillPreview(box, file, { thumbnail, page = {} } = {}) {
   const kind = previewKind(file), url = urlOf(file);
   box.className = `chat-preview fp-${kind}`;
   box.removeAttribute('aria-busy');
@@ -367,6 +430,7 @@ export async function fillPreview(box, file, { thumbnail } = {}) {
     first.catch(() => { if (frame.isConnected) { box.innerHTML = cardHtml(file, t('Die Datei wurde nicht geladen.', 'The file was not loaded.')); box.className = 'chat-preview fp-none'; } });
     return;
   }
+  if (kind === 'html') { page.running = runPage(box, file, page); return; }
   if (kind === 'office') {
     if (thumbnail && OFFICE.has(extensionOf(file.name))) { // the Mac app judges by extension only: no fetch for a file it would refuse
       box.setAttribute('aria-busy', 'true');
@@ -418,34 +482,61 @@ const arrowSkip = 'input, textarea, select, [contenteditable="true"], .cp-track,
 export function openFilePreview({ files, index = 0, native = null } = {}) {
   const list = (files || []).filter(Boolean);
   if (!list.length) return null;
-  let at = Math.min(Math.max(index, 0), list.length - 1), menu = null, gone = false, turn = 0; // `turn` counts what changed under a slow "Öffnen mit"
+  let at = Math.min(Math.max(index, 0), list.length - 1), menu = null, gone = false, page = {}, turn = 0; // `turn` counts what changed under a slow "Öffnen mit"
   const many = list.length > 1;
-  const foot = `<span class="fp-caption"><span data-fp-name></span><span data-fp-size></span></span>${many ? `<span class="fp-pager"><button type="button" class="round glass" data-fp="prev" aria-label="${t('Vorherige Datei', 'Previous file')}">${svg('chevl', 16)}</button><span class="chat-link" data-fp-count aria-live="polite"></span><button type="button" class="round glass" data-fp="next" aria-label="${t('Nächste Datei', 'Next file')}">${svg('chevr', 16)}</button></span>` : ''}`;
+  const foot = `<span class="fp-caption"><span data-fp-name></span><span data-fp-size></span><span data-fp-missing role="status"></span></span>${many ? `<span class="fp-pager"><button type="button" class="round glass" data-fp="prev" aria-label="${t('Vorherige Datei', 'Previous file')}">${svg('chevl', 16)}</button><span class="chat-link" data-fp-count aria-live="polite"></span><button type="button" class="round glass" data-fp="next" aria-label="${t('Nächste Datei', 'Next file')}">${svg('chevr', 16)}</button></span>` : ''}`;
   // A slim bar: the kind's icon and the name at the left, "Öffnen mit", download and close at the right. Under the content the
   // full name with the size, and the two buttons to leaf through the files.
-  const head = `<span class="fp-actions">${native ? `<button type="button" class="btn" data-fp="open-with" aria-haspopup="menu" aria-expanded="false">${t('Öffnen mit', 'Open with')} ${svg('chevd', 14)}</button>` : ''}<a class="fp-download" data-fp-download aria-label="${t('Herunterladen', 'Download')}" title="${t('Herunterladen', 'Download')}">${svg('cloudDownload', 16)}</a></span>`;
-  const dialog = modal({ title: list[at].name, layerClass: 'chat-modal fp-layer', className: 'chat-media-dialog fp-dialog', body: '<div class="chat-preview" aria-busy="true"></div>', foot, onClose: () => { gone = true; menu?.close?.(); } });
+  // A page (HTML) can also start again and fill the screen; an iPhone has no full screen for pages, the preview fills it already.
+  const pageButton = (name, icon, label) => `<button type="button" class="fp-download" data-fp-page="${name}" aria-label="${label}" title="${label}" hidden>${svg(icon, 16)}</button>`;
+  const fullOn = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const canFill = document.fullscreenEnabled || document.webkitFullscreenEnabled;
+  const head = `<span class="fp-actions">${pageButton('restart', 'reload', t('Neu laden', 'Reload'))}${canFill ? pageButton('full', 'expand', t('Vollbild', 'Full screen')) : ''}${native ? `<button type="button" class="btn" data-fp="open-with" aria-haspopup="menu" aria-expanded="false">${t('Öffnen mit', 'Open with')} ${svg('chevd', 14)}</button>` : ''}<a class="fp-download" data-fp-download aria-label="${t('Herunterladen', 'Download')}" title="${t('Herunterladen', 'Download')}">${svg('cloudDownload', 16)}</a></span>`;
+  const dialog = modal({ title: list[at].name, layerClass: 'chat-modal fp-layer', className: 'chat-media-dialog fp-dialog', body: '<div class="chat-preview" aria-busy="true"></div>', foot, onClose: () => { gone = true; menu?.close?.(); page.running?.stop(); document.removeEventListener('fullscreenchange', filled); document.removeEventListener('webkitfullscreenchange', filled); } });
   const { card, layer } = dialog;
   card.querySelector('.dialog-header [data-close]')?.insertAdjacentHTML('beforebegin', head);
   card.querySelector('.dialog-header h2')?.insertAdjacentHTML('beforebegin', '<span class="fp-kind" aria-hidden="true"></span>');
   let box = card.querySelector('.chat-preview');
+  // The whole window goes full screen, not the page alone: the bar with the close button stays, and no page can pass for another app.
+  let leftFull = -Infinity;
+  const leaveFull = () => (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  function filled() {
+    const on = !!fullOn(), button = card.querySelector('[data-fp-page="full"]');
+    if (!on) leftFull = performance.now();
+    if (!button) return;
+    button.title = on ? t('Vollbild beenden', 'Leave full screen') : t('Vollbild', 'Full screen');
+    button.setAttribute('aria-label', button.title);
+  }
+  document.addEventListener('fullscreenchange', filled); document.addEventListener('webkitfullscreenchange', filled);
+  // Escape in full screen only ends that. Browsers differ in who hears the key, before or after the change.
+  const endsFull = () => { if (fullOn()) { leaveFull(); return true; } return performance.now() - leftFull < 400; };
+  layer.addEventListener('keydown', event => { if (event.key === 'Escape' && endsFull()) { event.preventDefault(); event.stopImmediatePropagation(); } }, true);
   const title = card.querySelector('h2');
   const render = () => {
     const file = list[at];
     title.textContent = file.name; title.title = file.name;
-    card.classList.toggle('chat-text-dialog', ['text', 'markdown', 'csv', 'tsv', 'json', 'html'].includes(previewKind(file)));
+    card.classList.toggle('chat-text-dialog', ['text', 'markdown', 'csv', 'tsv', 'json'].includes(previewKind(file)));
     card.querySelector('[data-fp-size]').textContent = fileSizeLabel(file.size || 0);
     card.querySelector('[data-fp-name]').textContent = file.name;
     card.querySelector('.fp-kind').innerHTML = svg(fileStyle(file, previewKind(file), extensionOf(file.name))[1], 16);
     const link = card.querySelector('[data-fp-download]');
     link.href = urlOf(file); link.setAttribute('download', file.name);
     const count = card.querySelector('[data-fp-count]'); if (count) count.textContent = `${at + 1} / ${list.length}`;
+    const isPage = previewKind(file) === 'html';
+    for (const button of card.querySelectorAll('[data-fp-page]')) button.hidden = !isPage;
+    card.querySelector('[data-fp-missing]').textContent = '';
+    page.running?.stop();
+    const mine = {
+      onEscape: () => { if (!gone && page === mine && !endsFull()) dialog.close(false); },
+      onMissing: () => { if (page === mine) card.querySelector('[data-fp-missing]').textContent = t('Ein Teil fehlt: Die Vorschau lädt nichts aus dem Internet und keine anderen Dateien.', 'A part is missing: the preview loads nothing from the internet and no other files.'); },
+    };
+    page = mine;
     const hadFocus = box.contains(document.activeElement);
     const fresh = document.createElement('div'); // a new box per file: a slow load of the file before cannot write into this one, and old listeners go away
     fresh.className = 'chat-preview'; fresh.setAttribute('aria-busy', 'true');
     box.replaceWith(fresh); box = fresh;
     if (hadFocus) card.focus({ preventScroll: true });
-    fillPreview(fresh, file, native ? { thumbnail: () => thumbnailOf(native, file) } : {});
+    fillPreview(fresh, file, { page, ...(native ? { thumbnail: () => thumbnailOf(native, file) } : {}) });
   };
   const go = step => { menu?.close?.(); turn++; card.querySelector('[data-fp="open-with"]')?.removeAttribute('aria-busy'); // a slow "Öffnen mit" of the file before must not block this one
     at = (at + step + list.length) % list.length; render(); };
@@ -454,7 +545,16 @@ export function openFilePreview({ files, index = 0, native = null } = {}) {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     if (event.target.closest?.(arrowSkip)) return;
     event.preventDefault();
+    if (page.running?.focus()) return; // the arrows steer the game; the two buttons below leaf on
     go(event.key === 'ArrowRight' ? 1 : -1);
+  });
+  layer.addEventListener('click', event => {
+    const action = event.target.closest('[data-fp-page]')?.dataset.fpPage;
+    if (action === 'restart') render();
+    else if (action === 'full') {
+      if (fullOn()) leaveFull(); else Promise.resolve((card.requestFullscreen || card.webkitRequestFullscreen).call(card)).catch(() => {});
+      page.running?.focus();
+    }
   });
   layer.addEventListener('click', async event => {
     const button = event.target.closest('[data-fp]');
