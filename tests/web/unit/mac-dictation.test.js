@@ -31,3 +31,16 @@ it('while a model loads the Mac app is asked until it is ready, and only then', 
     expect(asked).toBe(6);
   } finally { window.removeEventListener('orbit:dictation', count); }
 });
+
+it('Apple\'s setup is followed to its end too', async () => {
+  vi.useFakeTimers();
+  let asked = 0, state = 'installing';
+  window.__TAURI__ = { core: { invoke: async () => { asked++; return { supported: true, state, models: [] }; } } };
+  await refreshMacDictation();
+  expect(dictationSource(false)).toBe(null);
+  state = 'ready';
+  await vi.advanceTimersByTimeAsync(3000);
+  expect([asked, dictationSource(false)]).toEqual([2, 'mac']);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(asked).toBe(2);
+});

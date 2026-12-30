@@ -29,7 +29,7 @@ async function mac(page, { language = 'de', theme = 'light', change = {}, apple 
       return { supported: true, state: active ? 'ready' : state.apple, progress: null, error: null, models: structuredClone(state.models), apple: { state: state.apple, error: null, active: !active } };
     };
     window.__TAURI__ = { core: { invoke: async (command, args) => {
-      if (command === 'dictation_state') { window.__asked = (window.__asked || 0) + 1; return say(); }
+      if (command === 'dictation_state') return say();
       if (command === 'permission_status') return { screen: true, input: true };
       if (command === 'dictation_transcribe') { calls.push(['transcribe', args.mime]); return answer; }
       if (command === 'dictation_model') {
@@ -250,10 +250,6 @@ test('a model that is ready after the settings were closed brings the microphone
   await page.waitForTimeout(1500); // the last question of the closed page has passed
   await set(page, 'parakeet-ultra', { state: 'ready', active: true });
   await expect(page.locator('#chatMic')).toBeVisible({ timeout: 8000 });
-  // Nothing loads any more: nobody asks again.
-  const asked = await page.evaluate(() => window.__asked);
-  await page.waitForTimeout(3500);
-  expect(await page.evaluate(() => window.__asked)).toBe(asked);
   expect(errors).toEqual([]);
 });
 

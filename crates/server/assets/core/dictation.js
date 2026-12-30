@@ -4,6 +4,7 @@ import { hasNative, nativeInvoke, store, toast } from './app.js';
 import { t } from './i18n.js';
 
 let mac = null; // {supported, state: 'absent'|'installing'|'ready'|'error', progress, error}; null: not asked or unknown
+let again = 0;
 
 /** 'server' or 'mac', the setting `dictationOn`; null: not chosen yet. */
 export function dictationChoice() {
@@ -22,15 +23,15 @@ export async function macDictationProblem() {
 
 // The numbers of a running download are no change of the state: the chat need not follow every megabyte.
 const known = state => JSON.stringify(state, (key, value) => (key === 'loaded' || key === 'free' ? undefined : value));
-let again = 0;
-/** Asks the Mac app again; a Mac app without the command (or no Mac) leaves null. While a model loads it goes on asking,
- *  whatever page is open: only so does the chat learn that this Mac can dictate now. */
+/** Asks the Mac app again; a Mac app without the command (or no Mac) leaves null. */
 export async function refreshMacDictation() {
   if (!hasNative()) return null;
   const before = known(mac);
   try { mac = await nativeInvoke('dictation_state'); } catch { mac = null; }
+  // While a model loads or macOS asks about Apple's recognition, it goes on asking, whatever page is open: only so does the
+  // chat learn that this Mac can dictate now.
   clearTimeout(again);
-  if (mac?.models?.some(model => ['loading', 'checking'].includes(model.state))) again = setTimeout(refreshMacDictation, 3000);
+  if (mac?.state === 'installing' || mac?.models?.some(model => ['loading', 'checking'].includes(model.state))) again = setTimeout(refreshMacDictation, 3000);
   if (known(mac) !== before) window.dispatchEvent(new CustomEvent('orbit:dictation'));
   return mac;
 }
