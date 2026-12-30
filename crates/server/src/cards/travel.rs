@@ -162,6 +162,8 @@ const PLACES: Spec = Spec::Obj(&[
     // The day the user asked about ("2027-01-02"), set by the server only: the card then says whether a
     // place is open on that day instead of now.
     opt("day", Spec::Text(10)),
+    // When the card was shown (milliseconds), set by the server only: the Orbi's `open` goes stale.
+    opt("seenAt", Spec::Num(0.0, 1e14)),
     opt("source", Spec::Text(60)),
     opt("view", Spec::View),
 ]);

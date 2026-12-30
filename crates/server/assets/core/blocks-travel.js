@@ -136,6 +136,8 @@ function stateOf(p, card) {
   // A holiday the source treats differently: no claim, also not the Orbi's.
   if (now?.open === null) return null;
   if (now) return { open: now.open, word: now.open ? t('Geöffnet', 'Open') : t('Geschlossen', 'Closed'), more: now.text };
+  // What the Orbi said was true when the card was shown; an hour later it may not be.
+  if (card?.seenAt && Date.now() - card.seenAt > 36e5) return null;
   return p.open == null ? null : { open: p.open, word: p.open ? t('Geöffnet', 'Open') : t('Geschlossen', 'Closed'), more: p.hours || '' };
 }
 const stateHtml = state => (state ? `<span class="${state.open ? 'blk-open' : 'blk-closed'}">${state.word}</span>${state.more ? ` <span class="blk-sub">${esc(state.more)}</span>` : ''}` : '');

@@ -728,12 +728,37 @@ pub fn names(title: &str, name: &str) -> bool {
     !name.is_empty() && name.iter().all(|w| title.contains(w))
 }
 
-/// Both names share a word that names the place (or are the same).
+/// The words of a name that are the place's own, each once.
+fn own_of(name: &str) -> Vec<String> {
+    let mut own = words(name);
+    own.retain(|w| !COMMON.contains(&w.as_str()));
+    own.sort();
+    own.dedup();
+    own
+}
+
+/// The names are the same, or one says all of the other's own words and more. A shared "Pizzeria"
+/// or "Apotheke" alone is not enough.
 fn same_name(a: &str, b: &str) -> bool {
-    let (a, b) = (words(a), words(b));
-    (!a.is_empty() && a == b)
-        || a.iter()
-            .any(|w| !COMMON.contains(&w.as_str()) && b.contains(w))
+    let (all_a, all_b) = (words(a), words(b));
+    if !all_a.is_empty() && all_a == all_b {
+        return true;
+    }
+    let (own_a, own_b) = (own_of(a), own_of(b));
+    let (short, long, all_short, all_long) = if own_a.len() <= own_b.len() {
+        (own_a, own_b, all_a, all_b)
+    } else {
+        (own_b, own_a, all_b, all_a)
+    };
+    if short.is_empty() || !short.iter().all(|w| long.contains(w)) {
+        return false;
+    }
+    // "Deutsches Museum" is not the "Deutsches Theater": what the shorter name calls itself has to
+    // stand in the longer one once that says something else.
+    short.len() == long.len()
+        || all_short
+            .iter()
+            .all(|w| !KINDS.contains(&w.as_str()) || all_long.contains(w))
 }
 
 pub fn point(value: &Value) -> Option<(f64, f64)> {
@@ -749,8 +774,9 @@ fn metres(a: (f64, f64), b: (f64, f64)) -> f64 {
 
 /// Whether `found` is the place the card's entry `item` names.
 fn is_it(item: &Value, found: &Value) -> bool {
-    if item["osm"].is_string() && item["osm"] == found["osm"] {
-        return true;
+    // Two ids of OpenStreetMap settle it, whatever name and point say.
+    if item["osm"].is_string() && found["osm"].is_string() {
+        return item["osm"] == found["osm"];
     }
     let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
     let named = same_name(&text(item, "name"), &text(found, "name"));
@@ -759,8 +785,36 @@ fn is_it(item: &Value, found: &Value) -> bool {
             let far = metres(a, b);
             far <= 3.0 || named && far <= 200.0
         }
-        _ => named && shared(&text(item, "address"), &text(found, "address")),
+        _ => {
+            let (ours, theirs) = (text(item, "address"), text(found, "address"));
+            // Another number is another door, also of the same chain in the same town.
+            let apart = house_number(&ours)
+                .zip(house_number(&theirs))
+                .is_some_and(|(a, b)| a != b);
+            named && !apart && shared(&ours, &theirs)
+        }
     }
+}
+
+/// The words of the street (what stands before the first comma) that begin with a digit.
+fn numbers_of(address: &str) -> Vec<String> {
+    plain(address.split(',').next().unwrap_or(""))
+        .split(' ')
+        .filter(|w| w.starts_with(|c: char| c.is_ascii_digit()))
+        .map(String::from)
+        .collect()
+}
+
+/// The leading digits of the house number; five of them are a postcode.
+fn house_number(address: &str) -> Option<String> {
+    numbers_of(address)
+        .iter()
+        .map(|w| {
+            w.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+        })
+        .find(|digits| digits.len() != 5)
 }
 
 /// What OpenStreetMap calls a place to sleep (`place::kind_of`).
@@ -779,10 +833,7 @@ const SLEEPS: &[&str] = &[
 fn same_door(a: &str, b: &str) -> bool {
     let door = |address: &str| {
         let street = address.split(',').next().unwrap_or("").to_string();
-        let number = plain(&street)
-            .split(' ')
-            .find(|w| w.starts_with(|c: char| c.is_ascii_digit()))
-            .map(String::from);
+        let number = numbers_of(address).into_iter().next();
         (street, number)
     };
     let ((street_a, number_a), (street_b, number_b)) = (door(a), door(b));
@@ -830,8 +881,17 @@ impl Entry<'_> {
     fn is_it(&self, found: &Value) -> Same {
         match &self.hotel {
             Some(town) => is_hotel(self.item, town, found),
-            None if is_it(self.item, found) => Same::Whole,
-            None => Same::No,
+            None if !is_it(self.item, found) => Same::No,
+            // The same id or the same own words; "Roma Express" only counts where no "Roma" is.
+            None => {
+                let name = |v: &Value| own_of(v["name"].as_str().unwrap_or(""));
+                let same_id = self.item["osm"].is_string() && self.item["osm"] == found["osm"];
+                if same_id || name(self.item) == name(found) {
+                    Same::Whole
+                } else {
+                    Same::Partly
+                }
+            }
         }
     }
 
@@ -1077,6 +1137,48 @@ mod tests {
         ));
         // "Café" alone says nothing.
         assert!(!same_name("Café Credo", "Café Dukatz"));
+    }
+
+    #[test]
+    fn a_shared_kind_of_place_is_not_its_name() {
+        let roma =
+            json!({"name": "Pizzeria Roma", "address": "Hohenzollernstraße 5, 80801 München"});
+        let napoli = json!({"osm": "N2", "name": "Pizzeria Napoli", "address": "Leopoldstraße 60, 80802 München"});
+        assert!(!is_it(&roma, &napoli));
+        for (a, b) in [
+            ("Trattoria Bella", "Trattoria Da Paolo"),
+            ("Stern Apotheke", "Rosen Apotheke"),
+            ("Deutsches Museum", "Deutsches Theater"),
+            ("Eiscafé Venezia", "Eiscafé Dolomiti"),
+        ] {
+            assert!(!same_name(a, b), "{a} / {b}");
+        }
+        assert!(same_name(
+            "Café Kreutzkamm",
+            "Conditorei und Café Kreutzkamm"
+        ));
+        // Two ids are two places, however close and alike.
+        let one = json!({"osm": "N1", "name": "Pizzeria Roma", "lat": 48.1600, "lon": 11.58});
+        let two = json!({"osm": "N2", "name": "Pizzeria Roma", "lat": 48.1609, "lon": 11.58});
+        assert!(!is_it(&one, &two));
+        // Without a point another house number is another house, a shorter street name is not.
+        let other = json!({"name": "Pizzeria Roma", "address": "Leopoldstraße 90, 80802 München"});
+        assert!(!is_it(&roma, &other));
+        let short = json!({"name": "Pizzeria Roma", "address": "Leopoldstr. 5, München"});
+        let long = json!({"name": "Pizzeria Roma", "address": "Leopoldstraße 5, 80802 München"});
+        assert!(is_it(&short, &long));
+        // The whole name wins over a longer one that stands first.
+        let express = json!({"name": "Pizzeria Roma Express", "address": "Hohenzollernstraße 5, 80801 München"});
+        let right = roma.clone();
+        let mut item = roma.clone();
+        let entry = Entry {
+            hotel: None,
+            item: &mut item,
+        };
+        assert_eq!(
+            entry.pick([&napoli, &express, &right].into_iter()),
+            Some(&right)
+        );
     }
 
     #[test]

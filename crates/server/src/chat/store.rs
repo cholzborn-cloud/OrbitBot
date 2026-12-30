@@ -700,6 +700,22 @@ impl Db {
             .flatten()
     }
 
+    /// The newest picture of a card (`karte-…`) of this Orbi with these bytes.
+    pub fn card_image_with(&self, bot_id: &str, sha1: &str) -> Option<Attachment> {
+        let id: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT id FROM attachments WHERE bot_id = ? AND sha1 = ? AND name LIKE 'karte-%' \
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                params![bot_id, sha1],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        self.attachment(&id?)
+    }
+
     /// Records a picture the Orbi took to check its own work. The same picture twice is one row.
     pub fn add_check_image(&self, bot_id: &str, sha1: &str, source: &str) -> DbResult<()> {
         self.conn().execute(

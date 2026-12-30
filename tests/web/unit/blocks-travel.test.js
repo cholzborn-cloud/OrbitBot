@@ -588,6 +588,18 @@ describe('places card', () => {
     try { await run(); } finally { sheet.remove(); }
   };
 
+  it('what the Orbi said about open now holds for an hour, opening hours stay', () => {
+    const shown = new Date(2026, 11, 29, 21, 0).getTime();
+    const items = [{ name: 'Nur gesagt', address: 'Hier 1', open: true, hours: 'bis 22 Uhr' }, { name: 'Mit Zeiten', address: 'Hier 2', countrycode: 'DE', opening_hours: 'Mo-Su 00:00-24:00', open: true }];
+    const words = () => { document.body.innerHTML = ''; return [...mount(block('places', { items, seenAt: shown })).querySelectorAll('.blk-place__text')].map(e => e.querySelector('.blk-open, .blk-closed')?.textContent ?? ''); };
+    vi.useFakeTimers({ now: shown + 10 * 60e3, toFake: ['Date'] });
+    try {
+      expect(words()).toEqual(['Geöffnet', 'Geöffnet']);
+      vi.setSystemTime(shown + 864e5);
+      expect(words()).toEqual(['', 'Geöffnet']);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('asked about another day it says whether the place is open then, not now', () => {
     vi.useFakeTimers({ now: new Date(2026, 11, 29, 15, 0), toFake: ['Date'] }); // a Tuesday between two meals
     try {

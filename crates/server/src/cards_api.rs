@@ -217,11 +217,15 @@ async fn show_cards(app: AppState, me: String, mut v: Value) -> Res {
     let day = app.current_request(&me).and_then(|request| {
         crate::weather::day_from_request(&request, chrono::Local::now().date_naive())
     });
+    // `seenAt`: what the Orbi says about "open now" holds only for a while.
     for card in list.iter_mut().filter(|c| c["type"] == "places") {
-        match (day, card.as_object_mut()) {
-            (Some(day), Some(card)) => card.insert("day".into(), json!(day.to_string())),
-            (None, Some(card)) => card.remove("day"),
-            _ => None,
+        let Some(card) = card.as_object_mut() else {
+            continue;
+        };
+        card.insert("seenAt".into(), json!(crate::db::now()));
+        match day {
+            Some(day) => card.insert("day".into(), json!(day.to_string())),
+            None => card.remove("day"),
         };
     }
     for id in list.iter().flat_map(cards::attachment_ids) {
@@ -407,13 +411,16 @@ fn short_enough(v: &Value) -> Result<(), ApiError> {
 
 /// Names the places of the cards that have no picture, with the way to add one.
 fn without_photo(list: &[Value]) -> Option<String> {
+    // Counted over hotels and places like `card_images` does: a further place gets no photo of its
+    // page, so naming it would only send the Orbi on a search that brings nothing.
     let names: Vec<&str> = list
         .iter()
-        .filter(|card| card["type"] == "places")
-        .filter_map(|card| card["items"].as_array())
-        .flatten()
-        .filter(|item| item["image"].is_null())
-        .filter_map(|item| item["name"].as_str())
+        .filter(|card| card["type"] == "places" || card["type"] == "hotels")
+        .filter_map(|card| Some((card["type"] == "places", card["items"].as_array()?)))
+        .flat_map(|(place, items)| items.iter().map(move |item| (place, item)))
+        .take(crate::card_images::MAX_PLACES)
+        .filter(|(place, item)| *place && item["image"].is_null())
+        .filter_map(|(_, item)| item["name"].as_str())
         .take(6)
         .collect();
     (!names.is_empty()).then(|| {
@@ -492,6 +499,27 @@ mod tests {
         assert!(hint.contains("für: B."), "{hint}");
         assert!(hint.contains("noch einmal"), "{hint}");
         assert_eq!(without_photo(&cards[..1]), None);
+    }
+
+    #[test]
+    fn a_place_beyond_those_whose_pages_are_read_is_not_named() {
+        let places = |bare: &dyn Fn(usize) -> bool| {
+            let items: Vec<_> = (0..15)
+                .map(|i| {
+                    let mut item = json!({ "name": format!("Ort {i}") });
+                    if !bare(i) {
+                        item["image"] = json!("attachment:a");
+                    }
+                    item
+                })
+                .collect();
+            json!({ "type": "places", "items": items })
+        };
+        assert_eq!(without_photo(&[places(&|i| i >= 12)]), None);
+        let hint = without_photo(&[places(&|i| i == 2 || i >= 12)]).unwrap();
+        assert!(hint.contains("für: Ort 2."), "{hint}");
+        let hotels = json!({ "type": "hotels", "items": vec![json!({ "name": "H" }); 12] });
+        assert_eq!(without_photo(&[hotels, places(&|_| true)]), None);
     }
 
     #[test]
