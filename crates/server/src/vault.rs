@@ -1982,10 +1982,11 @@ impl crate::runner::App {
         key_spec(program)?;
         if let Some(entry) = self.db.vault_entry_by_name(&program_entry(program)) {
             self.vault.delete(&self.db, &entry.id)?;
+            // The program runs on its login again, and a mark was about the key.
+            self.clear_auth_failed(program);
             if crate::refresh::renews(program) {
-                // The program runs on its login again. A mark was about the key, and a login that was
-                // refused meanwhile was not reported (`login_renewal_said`): the next renewal asks again.
-                self.clear_auth_failed(program);
+                // A login that was refused meanwhile was not reported (`login_renewal_said`): the
+                // next renewal asks again.
                 self.db
                     .set_meta(&format!("auth_renew_dead:{program}"), "")
                     .report("forget a refused login");
@@ -2481,6 +2482,15 @@ mod tests {
         assert_eq!(entry["state"], "ok");
         assert_eq!(entry["via"], "key");
         assert!(entry["keyInvalid"].is_null());
+
+        // A rejected key that is deleted leaves no failure on the login behind it, for any program.
+        for program in ["claude", "cursor"] {
+            app.set_program_key(program, "sk-ant-third-key-9012")
+                .unwrap();
+            app.mark_auth_failed(program);
+            app.delete_program_key(program).unwrap();
+            assert!(!app.failed_logins().contains_key(program), "{program}");
+        }
     }
 
     #[test]
