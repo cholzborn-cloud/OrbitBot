@@ -79,6 +79,8 @@ impl Owned {
 }
 
 struct Item {
+    /// Its number in the Orbi's list: errors name it, also when others need no approval.
+    n: usize,
     owned: Owned,
     risk: Risk,
     why: Option<String>,
@@ -338,6 +340,7 @@ async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
         return Err(bad("needs mac, shell, push, plugin, send or approve"));
     };
     Ok(Item {
+        n,
         owned,
         risk,
         why,
@@ -426,25 +429,25 @@ pub(crate) async fn create(
         .collect();
     items.retain(|item| !item.free);
     // Everything is checked before a reviewer is asked or a row is written.
-    for (n, item) in items.iter().enumerate() {
+    for item in &items {
         item.owned
             .action()
             .check(&item.risk)
-            .map_err(|error| batch_error(n + 1, &error))?;
+            .map_err(|error| batch_error(item.n, &error))?;
     }
     let shown: Vec<(Risk, String)> = items
         .iter()
         .map(|item| (item.risk.clone(), item.content.clone()))
         .collect();
     let waived = app.batch_waivers(&me, &shown).await;
-    for (n, (item, waived)) in items.iter().zip(&waived).enumerate() {
+    for (item, waived) in items.iter().zip(&waived) {
         let said = item.why.as_deref().map_or(0, |why| why.chars().count());
         if waived.is_none() && needs_why(&item.risk) && said < 10 {
             return Err(ApiError::bad(
                 "batch_why",
                 format!(
                     "Punkt {} löscht etwas: gib \"why\" mit, ein einfacher Satz, was gelöscht wird und warum.",
-                    n + 1
+                    item.n
                 ),
             ));
         }

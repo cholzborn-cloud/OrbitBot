@@ -19,13 +19,31 @@ pub const ORDER_CARD_MINUTES: u64 = 15;
 /// A login read from 1Password (D14): no rule, no earlier card and no word of the user waives it,
 /// and the card has no "Immer erlauben". The same holds for a way out of the sandbox on a Mac
 /// (`mac_escape:`). The approval mode decides whether there is a card at all (ADR 33).
-pub fn always_asks(kind: &str) -> bool {
+fn always_asks(kind: &str) -> bool {
     kind.starts_with("1password:")
         || kind.starts_with(crate::approvals::ESCAPE_KIND)
         || kind.starts_with(crate::approvals::SCRIPT_KIND)
         || kind.starts_with(crate::approvals::FOREIGN_LOGIN_KIND)
         // No rule is read for the user's own login in "Nachfragen": the button would do nothing.
         || kind == "login_own"
+}
+
+/// Whether an "Immer erlauben" rule would spare the user this card the next time. Where no rule is
+/// read (`allowed_by_rules`, `app_card`, a relayed request) the button would do nothing here and
+/// still allow everything else with the same reason, so it is not offered.
+pub(crate) fn rule_can_waive(risk: &Risk) -> bool {
+    let Risk::Ask { reason, kind, .. } = risk else {
+        return false;
+    };
+    reason.can_be_always_allowed()
+        && !always_asks(kind)
+        && !kind.starts_with("mac_ui:")
+        && !kind.ends_with(":unklar")
+        && !kind.starts_with("relay:")
+        // A change in the app (`botctl app`).
+        && kind != "app"
+        && !crate::approvals::sends_logins(risk)
+        && !crate::approvals::is_private_load(risk)
 }
 
 /// A click, a key or a script that does the same: the call says how, the screen says what. A yes
@@ -640,7 +658,7 @@ impl App {
         let expires_at = expires_in.map(|limit| crate::db::now() + limit.as_millis() as i64);
         let mut card = json!({
             "kind": "approval", "reason": reason.as_str(), "label": reason.label_de(),
-            "alwaysAllow": reason.can_be_always_allowed() && !always_asks(kind) && !kind.starts_with("relay:")
+            "alwaysAllow": rule_can_waive(risk)
                 // An app's rule outlives the button, so it is not offered.
                 && !self.named_ask_rule(
                     bot_id,
@@ -2398,6 +2416,52 @@ mod tests {
             card.unwrap().card.unwrap()["target"][0],
             json!(["amount", "500 (currency unknown)"])
         );
+    }
+
+    /// "Immer erlauben" only where the rule it makes spares the next card.
+    #[tokio::test]
+    async fn always_allow_is_offered_only_where_the_rule_helps() {
+        use crate::approvals::{merge, private_load};
+        use RiskReason::{Calendar, Permanent, Private, System};
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.db
+            .set_new_approval_mode(&bot.id, ApprovalMode::Ask)
+            .unwrap();
+        for reason in [Calendar, Permanent, Private, System] {
+            app.db
+                .add_approval_rule(reason.as_str(), "allow", Some(&bot.id), None)
+                .unwrap();
+        }
+        let risk = |reason, kind: &str| Risk::Ask {
+            reason,
+            kind: kind.into(),
+            text: format!("Etwas tun ({kind})"),
+            detail: None,
+        };
+        let load = || private_load("shop.example", "eine Adresse", "curl shop.example".into());
+        for (risk, offered) in [
+            (risk(Calendar, "tool"), true),
+            (risk(Permanent, "approve"), true),
+            (risk(Private, "mac_run:privat"), true),
+            (risk(System, "mac_ui:system"), false),
+            (risk(System, "app"), false),
+            (risk(Permanent, "app"), false),
+            (risk(System, "bash:unklar"), false),
+            (load(), false),
+            (merge([risk(Private, "mac_run:privat"), load()]), false),
+        ] {
+            assert_eq!(app.approval(&bot.id, &risk, Duration::ZERO).await, None);
+            let card = app.db.last_message(&bot.id, "bot").unwrap().card.unwrap();
+            assert_eq!(card["alwaysAllow"], offered, "{risk:?}");
+            let saved = app.db.approval(card["approvalId"].as_i64().unwrap());
+            assert_eq!(saved.unwrap().always_allow, offered, "{risk:?}");
+            // `app_card` reads no rule at all and does not come by here.
+            if !matches!(&risk, Risk::Ask { kind, .. } if kind == "app") {
+                let waived = app.allowed_without_card(&bot.id, &risk, "").is_some();
+                assert_eq!(waived, offered, "{risk:?}");
+            }
+        }
     }
 
     /// Whatever a text of a card is made of, no login details stand on it, and nothing hides.

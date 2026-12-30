@@ -303,6 +303,26 @@ fn what_cannot_be_shown_or_bound_exactly_gets_no_card() {
     assert!(pending(&server, &a).is_empty());
 }
 
+/// An item that needs no approval keeps its number: the Orbi looks for the mistake in its own list.
+#[test]
+fn an_error_names_the_item_by_its_place_in_the_list() {
+    let (server, a) = server("ask");
+    let free = || json!({"shell": "ls", "cwd": "/w"});
+    let calls = [
+        json!({"shell": "rm -rf old/a", "cwd": "/w"}),
+        shell("rm -rf old/*"),
+    ]
+    .map(|wrong| approve(vec![free(), wrong], Vec::new()));
+    start(&server, &a, "place", &calls);
+    let (out, cards) = finish(&server, &a, "place", 2);
+    assert_eq!((cards, exits(&out)), (0, vec!["1", "1"]), "{out:?}");
+    assert!(out[0].contains("Punkt 2 löscht etwas"), "{out:?}");
+    assert!(
+        out[1].contains("Punkt 2:") && out[1].contains("exact"),
+        "{out:?}"
+    );
+}
+
 #[test]
 fn a_relayed_turn_gets_no_batch_card() {
     let (server, a) = server("ask");

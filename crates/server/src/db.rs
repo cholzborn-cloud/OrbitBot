@@ -847,22 +847,26 @@ fn approval_row(r: &Row) -> rusqlite::Result<Approval> {
     let reason: String = r.get("reason")?;
     let kind: String = r.get("kind")?;
     let bot_id: String = r.get("bot_id")?;
+    let detail: Option<String> = r.get("detail")?;
     Ok(Approval {
         id: r.get("id")?,
         chat_type: "bot",
         chat_id: bot_id.clone(),
         bot_id,
         message_id: r.get("message_id")?,
-        // A login from 1Password is asked every time (D14).
-        // A card a worker shows for another Orbi's request (relay) has no rule either.
-        always_allow: !crate::runner::always_asks(&kind)
-            && !kind.starts_with("relay:")
-            && crate::approvals::RiskReason::parse(&reason)
-                .is_some_and(|reason| reason.can_be_always_allowed()),
+        // The same answer as on the card in the chat.
+        always_allow: crate::approvals::RiskReason::parse(&reason).is_some_and(|reason| {
+            crate::runner::rule_can_waive(&crate::approvals::Risk::Ask {
+                reason,
+                kind: kind.clone(),
+                text: String::new(),
+                detail: detail.clone(),
+            })
+        }),
         reason,
         kind,
         text: r.get("text")?,
-        detail: r.get("detail")?,
+        detail,
         status: r.get("status")?,
         origin: r.get("origin")?,
         expires_at: r.get("expires_at")?,
@@ -4476,13 +4480,13 @@ impl Db {
             .flatten()
     }
 
-    /// Whether a bridge card for exactly this call (its fingerprint) is open, created since
-    /// `since` (ms).
-    pub fn app_card_open(&self, bot_id: &str, fingerprint: &str, since: i64) -> bool {
+    /// Whether a bridge card for exactly this call (its fingerprint) is open, however old it is:
+    /// the user may still answer it.
+    pub fn app_card_open(&self, bot_id: &str, fingerprint: &str) -> bool {
         self.c()
             .query_row(
-                "SELECT 1 FROM approvals WHERE bot_id = ? AND kind = 'app' AND status = 'pending' AND fingerprint = ? AND created_at >= ? LIMIT 1",
-                params![bot_id, fingerprint, since],
+                "SELECT 1 FROM approvals WHERE bot_id = ? AND kind = 'app' AND status = 'pending' AND fingerprint = ? LIMIT 1",
+                params![bot_id, fingerprint],
                 |_| Ok(()),
             )
             .is_ok()
@@ -4496,6 +4500,16 @@ impl Db {
         self.c()
             .execute(
                 "UPDATE approvals SET kind = 'app-used' WHERE id = (SELECT id FROM approvals WHERE bot_id = ? AND kind = 'app' AND status = 'allowed' AND fingerprint = ? AND created_at >= ? ORDER BY id LIMIT 1)",
+                params![bot_id, fingerprint, since],
+            )
+            .is_ok_and(|rows| rows == 1)
+    }
+
+    /// Like `use_app_card`, for a card the user allowed since `since`, however long it was open.
+    pub fn use_decided_app_card(&self, bot_id: &str, fingerprint: &str, since: i64) -> bool {
+        self.c()
+            .execute(
+                "UPDATE approvals SET kind = 'app-used' WHERE id = (SELECT id FROM approvals WHERE bot_id = ? AND kind = 'app' AND status = 'allowed' AND fingerprint = ? AND decided_at >= ? ORDER BY id LIMIT 1)",
                 params![bot_id, fingerprint, since],
             )
             .is_ok_and(|rows| rows == 1)
@@ -6437,9 +6451,9 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert!(!db.app_card_open(&bot.id, "a", 0), "nobody knows for what");
+        assert!(!db.app_card_open(&bot.id, "a"), "nobody knows for what");
         db.set_approval_fingerprint(card.id, "a").unwrap();
-        assert!(db.app_card_open(&bot.id, "a", 0) && !db.app_card_open(&bot.id, "b", 0));
+        assert!(db.app_card_open(&bot.id, "a") && !db.app_card_open(&bot.id, "b"));
         assert!(!db.use_app_card(&bot.id, "a", 0));
         assert!(db.decide_approval(card.id, "allowed").unwrap());
         // The same words for another call.
@@ -6447,7 +6461,7 @@ mod tests {
         assert!(db.use_app_card(&bot.id, "a", 0));
         // Used for good: the database says so, no memory of the process is needed.
         assert!(!db.use_app_card(&bot.id, "a", 0));
-        assert!(!db.app_card_open(&bot.id, "a", 0));
+        assert!(!db.app_card_open(&bot.id, "a"));
     }
 
     #[test]
