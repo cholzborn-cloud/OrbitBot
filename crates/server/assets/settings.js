@@ -408,9 +408,16 @@ function keepFocus() {
   const selector = element.matches('[data-setting]') ? `[data-setting="${element.dataset.setting}"][data-value="${element.dataset.value}"]`
     : attribute ? `[${attribute}="${CSS.escape(element.getAttribute(attribute))}"]` : null;
   const { selectionStart, selectionEnd } = element;
-  const model = element.closest('[data-model-row]')?.dataset.modelRow; // its button changes with the state: "Download" becomes "Cancel"
+  // A model's button changes with its state: "Download" becomes "Cancel". Never on to "Delete" or "Turn off", which a second
+  // Enter would press: then the row itself has the focus.
+  const model = element.closest('[data-model-row]')?.dataset.modelRow;
   return () => {
-    const next = (selector && content.querySelector(selector)) || (model && content.querySelector(`[data-model-row="${CSS.escape(model)}"] .st-end button:not(:disabled, .dm-bin, .danger)`));
+    let next = selector && content.querySelector(selector);
+    if (!next && model) {
+      const row = content.querySelector(`[data-model-row="${CSS.escape(model)}"]`);
+      next = row?.querySelector(':is([data-action="dictation-load"], [data-action="dictation-cancel"]):not(:disabled)') || row;
+      if (next === row && row) row.tabIndex = -1;
+    }
     next?.focus({ preventScroll: true });
     if (next && selectionStart != null) next.setSelectionRange?.(selectionStart, selectionEnd);
   };

@@ -134,6 +134,19 @@ test('by keyboard the focus stays in the row of the model, and a paused download
   await expect(ultra).toContainText('312 MB von 740 MB');
   await page.keyboard.press('Enter');
   await expect(ultra.getByRole('button', { name: 'Fortsetzen' })).toBeFocused();
+  // After "Benutzen" only "Löschen" or "Ausschalten" are left: a second Enter must not press them.
+  await page.keyboard.press('Enter');
+  await expect(ultra.getByRole('button', { name: 'Abbrechen' })).toBeFocused();
+  await set(page, 'parakeet-ultra', { state: 'ready' });
+  await ultra.getByRole('button', { name: 'Benutzen' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(ultra).toContainText('Aktiv');
+  await expect(ultra).toBeFocused();
+  const apple = row(page, 'apple');
+  await apple.getByRole('button', { name: 'Benutzen' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(apple).toContainText('Aktiv');
+  await expect(apple).toBeFocused();
   await mac(page, { change: { 'parakeet-ultra': { state: 'paused', loaded: 312 * MB, fits: false, free: 100 * MB } } });
   await expect(ultra).toContainText('Angehalten: 312 MB von 740 MB');
   await expect(ultra).toContainText('zu wenig Platz auf dem Mac (100 MB frei)');
