@@ -33,7 +33,9 @@ async function open(page, { native } = {}) {
   if (native) await page.addInitScript(native);
   await page.route(url => url.pathname === `/api/bots/${me.id}/messages` && !url.search, route => route.request().method() === 'GET' ? route.fulfill({ json: messages }) : route.continue());
   for (const file of FILES) await page.route(`**/api/attachments/${file.id}`, route => route.fulfill({ status: 200, contentType: file.mediaType, body: file.body }));
-  await page.route('**/api/attachments/fp-html/preview', route => route.fulfill({ status: 200, contentType: 'text/html', body: FILES.find(file => file.id === 'fp-html').body }));
+  // The server puts its small script in front of the page. This one answers the window like it: a silent page is started again after 5 s and then stopped.
+  const answers = `<script>const c=new MessageChannel();c.port1.onmessage=()=>c.port1.postMessage('here');parent.postMessage('orbitbot-preview','*',[c.port2])</script>`;
+  await page.route('**/api/attachments/fp-html/preview', route => route.fulfill({ status: 200, contentType: 'text/html', body: answers + FILES.find(file => file.id === 'fp-html').body }));
   await page.goto('/');
   await expect(page.locator('#chatColumn .chat-entry').first()).toBeVisible();
 }

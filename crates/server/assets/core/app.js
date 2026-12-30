@@ -53,8 +53,10 @@ export const toast = (text, error = false) => {
     pill.id = 'toast';
     pill.className = 'toast error';
     pill.setAttribute('role', 'alert');
-    document.body.append(pill);
   }
+  // In full screen the browser draws only what is inside the element that fills it (the file preview's window), as in core/popover.js.
+  const full = document.fullscreenElement || document.webkitFullscreenElement, home = full && !full.matches('video') ? full : document.body;
+  if (pill.parentElement !== home) home.append(pill);
   pill.innerHTML = svg('alert', 16);
   pill.append(Object.assign(document.createElement('span'), { textContent: text }));
   void pill.offsetWidth; // a new error while one is shown starts the entry again
