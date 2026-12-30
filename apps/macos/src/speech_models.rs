@@ -120,10 +120,8 @@ impl Model {
     fn languages(&self) -> &'static str {
         match self.id {
             "parakeet-ultra" => t("25 Sprachen", "25 languages"),
-            "canary-180m-flash" => t(
-                "Deutsch, Englisch, Französisch, Spanisch",
-                "German, English, French, Spanish",
-            ),
+            // It also knows French and Spanish, but is told the language of the app.
+            "canary-180m-flash" => t("Deutsch und Englisch", "German and English"),
             _ => t("14 Sprachen", "14 languages"),
         }
     }

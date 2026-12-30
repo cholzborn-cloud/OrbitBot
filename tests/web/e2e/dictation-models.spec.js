@@ -9,12 +9,12 @@ const MB = 1e6;
 const MODELS = {
   de: [
     { id: 'parakeet-ultra', name: 'Parakeet Ultra', by: 'Moondream', base: 'NVIDIA', size: 740363168, languages: '25 Sprachen', text: 'Schnell und genau. Erkennt die gesprochene Sprache selbst.', recommended: true },
-    { id: 'canary-180m-flash', name: 'Canary 180M Flash', by: 'NVIDIA', size: 218447648, languages: 'Deutsch, Englisch, Französisch, Spanisch', text: 'Klein und sehr schnell, macht aber mehr Fehler. Schreibt in der Sprache der App.' },
+    { id: 'canary-180m-flash', name: 'Canary 180M Flash', by: 'NVIDIA', size: 218447648, languages: 'Deutsch und Englisch', text: 'Klein und sehr schnell, macht aber mehr Fehler. Schreibt in der Sprache der App.' },
     { id: 'cohere-transcribe-2', name: 'Cohere Transcribe 2.0', by: 'Cohere', size: 2352361856, languages: '14 Sprachen', text: 'Am genauesten, aber groß und langsamer. Für Macs mit mindestens 16 GB Speicher.', license: 'Apache 2.0', licenseUrl: 'https://www.apache.org/licenses/LICENSE-2.0' },
   ],
   en: [
     { id: 'parakeet-ultra', name: 'Parakeet Ultra', by: 'Moondream', base: 'NVIDIA', size: 740363168, languages: '25 languages', text: 'Fast and accurate. Recognises the spoken language by itself.', recommended: true },
-    { id: 'canary-180m-flash', name: 'Canary 180M Flash', by: 'NVIDIA', size: 218447648, languages: 'German, English, French, Spanish', text: 'Small and very fast, but makes more mistakes. Writes in the language of the app.' },
+    { id: 'canary-180m-flash', name: 'Canary 180M Flash', by: 'NVIDIA', size: 218447648, languages: 'German and English', text: 'Small and very fast, but makes more mistakes. Writes in the language of the app.' },
     { id: 'cohere-transcribe-2', name: 'Cohere Transcribe 2.0', by: 'Cohere', size: 2352361856, languages: '14 languages', text: 'The most accurate, but large and slower. For Macs with at least 16 GB of memory.', license: 'Apache 2.0', licenseUrl: 'https://www.apache.org/licenses/LICENSE-2.0' },
   ],
 };
@@ -124,13 +124,19 @@ test('with the server in use the models are still there, and "Benutzen" changes 
   await expect(page.locator('#settingsContent')).not.toContainText('Deine Aufnahmen bleiben auf diesem Mac');
   await shot(page, 'server');
   // The list of places opens and closes with the motion of the app, also while a download goes on.
-  await set(page, 'parakeet-ultra', { state: 'loading', loaded: 9 * MB });
+  await row(page, 'parakeet-ultra').getByRole('button', { name: 'Laden' }).click();
+  await expect(row(page, 'parakeet-ultra').getByRole('progressbar')).toBeVisible();
   await page.locator('#settingsContent').getByRole('button', { name: 'Spracherkennung' }).click();
   const list = page.locator('.popover');
   await expect(list).toBeVisible();
+  await set(page, 'parakeet-ultra', { state: 'checking', loaded: 740363168 });
+  await page.waitForTimeout(2300); // the page asks every second: what it hears is not drawn under the open list
+  await expect(list).toBeVisible();
+  await expect(row(page, 'parakeet-ultra')).toHaveAttribute('data-state', 'loading');
   await shot(page, 'auswahl');
   await page.keyboard.press('Escape');
   await expect(list).toHaveCount(0);
+  await expect(row(page, 'parakeet-ultra')).toContainText('Wird geprüft'); // and then it is
   await row(page, 'canary-180m-flash').getByRole('button', { name: 'Benutzen' }).click();
   await expect(row(page, 'canary-180m-flash')).toContainText('Aktiv');
   expect((await (await page.request.get('/api/settings')).json()).dictationOn).toBe('mac');

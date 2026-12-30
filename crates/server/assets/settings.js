@@ -449,6 +449,7 @@ async function loadNative(valid) {
   } catch {}
 }
 
+const listOpen = () => !!document.querySelector('.popover:not([data-exiting])');
 const onDictationPage = () => root?.classList.contains('open') && ['workspace', 'dictation'].includes(currentPage);
 /** Dictation on this Mac: its state, asked again while it installs. */
 let dictationTimer = 0;
@@ -459,7 +460,7 @@ async function loadDictation() {
   clearTimeout(dictationTimer);
   if (!onDictationPage()) return;
   if (modelsBusy(state) && currentPage === 'dictation' && state.models.every(model => content.querySelector(`[data-model-row="${CSS.escape(model.id)}"][data-state="${model.state}"]`))) showProgress(content, state);
-  else if (document.querySelector('.popover:not([data-exiting])')) { dictationTimer = setTimeout(loadDictation, 1000); return; } // not under an open list
+  else if (listOpen()) { dictationTimer = setTimeout(loadDictation, 1000); return; } // not under an open list
   else render();
   if (modelsBusy(state) || state?.state === 'installing') dictationTimer = setTimeout(loadDictation, modelsBusy(state) ? 1000 : 3000);
 }
@@ -2006,7 +2007,7 @@ onServerEvent(value => {
 });
 
 // The Mac's dictation changed (installed, or chosen in another place): the open page follows.
-window.addEventListener('orbit:dictation', () => { if (onDictationPage() && !content.contains(document.activeElement)) render(); });
+window.addEventListener('orbit:dictation', () => { if (onDictationPage() && !listOpen() && !content.contains(document.activeElement)) render(); });
 window.addEventListener('orbit:resync', () => followChange(currentPage, true));
 
 /** What another window (or an Orbi) changed shows on the open page: `changed` names the area, never its content. */
