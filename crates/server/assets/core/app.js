@@ -360,6 +360,8 @@ export async function selectChat(type, id) {
   let chat = type === 'group' ? groupById(id) : botById(id);
   if (!chat) { await reloadState().catch(() => {}); chat = type === 'group' ? groupById(id) : botById(id); }
   if (!chat) return false;
+  // On a phone the right panel lies over the chat: who picks a chat wants to see it, not the details of the last one.
+  if (nav.get().panel && matchMedia('(max-width: 760px)').matches) nav.setPanel(null);
   if (!(store.get().currentType === type && store.get().current?.id === id)) {
     store.set({ current: chat, currentType: type });
   }

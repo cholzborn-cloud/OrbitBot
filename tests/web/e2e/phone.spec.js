@@ -46,6 +46,21 @@ test('an empty chat with a very long one-word name stays inside the window', asy
   }
 });
 
+test('picking another chat closes the details that lie over it', async ({ page, request }) => {
+  const second = await (await request.post('/api/bots', { data: { name: 'Zweiter' } })).json();
+  try {
+    await open(page);
+    await page.locator('#pill').tap();
+    await expect(page.locator('body')).toHaveClass(/\bpanel\b/);
+    await page.locator('#toggleSide').tap();
+    await page.locator('.side').getByRole('button', { name: /^Zweiter/ }).tap();
+    await expect(page.locator('#pill')).toContainText('Zweiter');
+    await expect(page.locator('body')).not.toHaveClass(/\bpanel\b/);
+    await page.locator('#chatInput').tap(); // nothing lies over the message box
+    await expect(page.locator('#chatInput')).toBeFocused();
+  } finally { await request.delete(`/api/bots/${second.id}`); }
+});
+
 test('wide initials stay inside the circle of the profile', async ({ page, request }) => {
   const { name } = await (await request.get('/api/settings')).json();
   await request.put('/api/settings', { data: { name: 'Maximilian Weber' } });
