@@ -27,7 +27,7 @@ fn found(app: &App, bot: &str, q: &str) -> Vec<String> {
 }
 
 fn headphones() -> Value {
-    json!({"kind": "block", "type": "products", "title": "Kopfhörer", "items": [
+    json!({"kind": "block", "rev": 1, "v": 1, "type": "products", "title": "Kopfhörer", "items": [
         {"name": "Anker Q20", "price": "39,99 €", "image": "https://x.test/a.jpg", "shop": "Alza"},
         {"name": "Sony CH-520", "price": "44,90 €", "url": "https://x.test/b"},
         {"name": "JBL Tune 520", "price": "34,95 €"}]})
@@ -56,7 +56,8 @@ fn a_card_is_found_with_its_order_and_prices() {
     let hits = found(&app, &bot, "Kopfhörer Liste Preis");
     let card = hits.iter().find(|h| h.contains("Karte Produkte")).unwrap();
     assert!(card.contains("1. Anker Q20 · 39,99 €") && card.contains("2. Sony CH-520 · 44,90 €"));
-    assert!(card.contains("3. JBL Tune 520") && !card.contains("https://"));
+    assert!(card.contains("3. JBL Tune 520 · 34,95 €") && !card.contains("https://"));
+    assert!(!card.contains("· 1"), "{card}");
 }
 
 #[test]

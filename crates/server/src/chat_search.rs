@@ -23,7 +23,9 @@ const NOTE_CLIP: usize = 300;
 pub const NOTES_HEADING: &str = "Merkzettel";
 
 /// Fields of a card that say nothing to somebody who reads.
-const SILENT: [&str; 22] = [
+const SILENT: [&str; 24] = [
+    "v",
+    "rev",
     "kind",
     "type",
     "image",
