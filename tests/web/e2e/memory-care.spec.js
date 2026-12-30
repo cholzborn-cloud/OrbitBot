@@ -87,10 +87,12 @@ test('a removed entry can be deleted for good', async ({ page, request }) => {
   await dialog.getByRole('button', { name: 'Löschen' }).first().click();
   await sure.getByRole('button', { name: 'Abbrechen' }).click();
   await expect(dialog.locator('.st-row')).toHaveCount(2);
+  await expect(dialog.getByRole('button', { name: 'Löschen' }).first()).toBeFocused();
   expect(deleted).toEqual([]);
   await dialog.getByRole('button', { name: 'Löschen' }).first().click();
   await sure.getByRole('button', { name: 'Löschen' }).click();
   await expect(dialog.locator('.st-row')).toHaveCount(1);
+  await expect(dialog).toBeFocused(); // the pressed button is gone: the keyboard stays in the dialog
   expect(deleted).toEqual(['DELETE /api/memory/trash/1']);
 });
 

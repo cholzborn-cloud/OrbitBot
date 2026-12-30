@@ -312,6 +312,16 @@ describe('the keyboard in a dialog', () => {
     expect(document.activeElement).toBe(input);
   });
 
+  it('the settings hold the focus of their waiting button, too', () => {
+    document.body.innerHTML = '<div role="dialog" aria-modal="true" id="window"><button type="button" class="btn" id="save">Save</button></div>';
+    const save = document.querySelector('#save');
+    save.focus();
+    setBusy(save);
+    expect(document.activeElement.id).toBe('window');
+    setBusy(save, false);
+    expect(document.activeElement).toBe(save);
+  });
+
   it('a question that works on its answer keeps the focus on the card', async () => {
     let finish;
     const answer = confirmDialog({ title: 'T', run: () => new Promise(resolve => { finish = resolve; }) });

@@ -819,8 +819,8 @@ const lentFocus = new WeakSet();
 /** A button that waits for the server: a ring takes the place of its words (CSS .btn.busy), the width stays, a second press does nothing. */
 export function setBusy(button, on = true) {
   if (!button) return;
-  const dialog = button.closest('.dialog');
-  // A disabled button drops the focus to the page, where the dialog hears no Tab: the card holds it until the button is back.
+  const dialog = button.closest('[aria-modal="true"]'); // a dialog's card, the settings, the setup
+  // A disabled button drops the focus to the page, where the dialog hears no Tab: the dialog holds it until the button is back.
   if (on && dialog && button === document.activeElement) {
     lentFocus.add(button);
     dialog.tabIndex = -1;
