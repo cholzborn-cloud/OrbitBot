@@ -576,11 +576,14 @@ fn day_number(word: &str) -> Option<u32> {
         .into_iter()
         .find_map(|end| word.strip_suffix(end))
         .unwrap_or(word);
-    digits.parse().ok().filter(|day| (1..=31).contains(day))
+    digits
+        .parse::<u32>()
+        .ok()
+        .filter(|day| (1..=31).contains(day))
 }
 
-/// The dates written out in a request as (day, month): "9. Januar", "January 9", "9.1.". The flag
-/// says that the month was named, so that the text surely means a date.
+/// The dates written out in a request as (day, month): "9. Januar", "January 9", "9.1.", "9.1.2027".
+/// The flag says that the month was named or the year given, so that the text surely means a date.
 fn written_dates(lower: &str) -> Vec<(u32, u32, bool)> {
     let tokens: Vec<&str> = lower
         .split(|c: char| !(c.is_alphanumeric() || c == '.'))
@@ -599,12 +602,18 @@ fn written_dates(lower: &str) -> Vec<(u32, u32, bool)> {
             if let Some(day) = day {
                 found.push((day, month, true));
             }
-        } else if let Some(numbers) = token.strip_suffix('.')
-            // Only with the dot at the end: "4.5" stars and "19.30" o'clock are no dates.
-            && let Some((day, month)) = numbers.split_once('.')
-            && let (Ok(day), Ok(month)) = (day.parse::<u32>(), month.parse::<u32>())
-        {
-            found.push((day, month, false));
+        } else {
+            // "9.1." or "9.1.2027": without the second dot "4.5" may be stars and "19.30" o'clock.
+            let numbers: Vec<&str> = token.splitn(3, '.').collect();
+            if let [day, month, year] = numbers[..]
+                && let (Ok(day), Ok(month)) = (day.parse::<u32>(), month.parse::<u32>())
+            {
+                let year = year.trim_end_matches('.');
+                let written = matches!(year.len(), 2 | 4) && year.parse::<u32>().is_ok();
+                if written || year.is_empty() {
+                    found.push((day, month, written));
+                }
+            }
         }
     }
     found
@@ -624,14 +633,14 @@ fn weekday_date(lower: &str, today: NaiveDate) -> Option<Option<NaiveDate>> {
         [today.year(), today.year() + 1]
             .into_iter()
             .filter_map(|year| NaiveDate::from_ymd_opt(year, month, day))
-            .find(|date| {
-                *date >= today && named.contains(&(date.weekday().num_days_from_monday() as usize))
-            })
+            // Only the next such date: a mistake must not lead to a year in which the two fit.
+            .find(|date| *date >= today)
+            .filter(|date| named.contains(&(date.weekday().num_days_from_monday() as usize)))
     });
     if let Some(date) = fitting {
         return Some(Some(date));
     }
-    if dates.iter().any(|&(_, _, month_named)| month_named) {
+    if dates.iter().any(|&(_, _, certain)| certain) {
         return Some(None);
     }
     let is_weekday = |word: &str| WEEKDAY_NAMES.iter().any(|(names, _)| names.contains(&word));
@@ -646,20 +655,25 @@ fn weekday_date(lower: &str, today: NaiveDate) -> Option<Option<NaiveDate>> {
                 | "vergangene"
                 | "vergangenen"
                 | "vergangener"
+                | "vorige"
+                | "vorigen"
+                | "voriger"
                 | "last"
         );
         (other && is_weekday(pair[1]))
             || (after_next(pair[0]) && (pair[1] == "woche" || is_weekday(pair[1])))
     });
     let joined = format!(" {} ", words.join(" "));
-    // Digits are no words: "in 2 Wochen" reads "in wochen".
+    // Digits are no words: "in 2 Wochen" reads "in wochen", "in 1 Woche" "in woche".
     let later = [
         " in einer woche ",
         " in zwei wochen ",
         " in drei wochen ",
+        " in woche ",
         " in wochen ",
         " in a week ",
         " in two weeks ",
+        " in weeks ",
     ]
     .iter()
     .any(|phrase| joined.contains(phrase));
@@ -769,6 +783,8 @@ mod tests {
         for text in [
             "Tisch am Samstag, 9. Januar um 19 Uhr",
             "Samstag 9.1. 19 Uhr",
+            "Samstag, 9.1.2027, 19 Uhr",
+            "Samstag, den 09.01.27.",
             "a table on Saturday, January 9th",
         ] {
             assert_eq!(day(text), date("2027-01-09"), "{text}");
@@ -777,8 +793,15 @@ mod tests {
         assert_eq!(day("nächste Woche Freitag"), date("2027-01-08"));
         assert_eq!(day("nächste Woche Montag"), date("2027-01-04"));
         assert_eq!(day("Freitag in einer Woche"), None);
+        assert_eq!(day("Freitag in 1 Woche"), None);
+        assert_eq!(day("a table on friday in 2 weeks"), None);
         assert_eq!(day("letzten Samstag"), None);
+        assert_eq!(day("vorigen Samstag"), None);
+        assert_eq!(day("Sonntag, 9.1.2027"), None, "the two do not fit");
         assert_eq!(day("Sonntag, 9. Januar"), None, "the two do not fit");
+        // 9 January is a Sunday in 2028.
+        let later = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        assert_eq!(day_from_request("Sonntag, 9. Januar", later), None);
         assert_eq!(day("Samstag 19.30 Uhr, ab 4.5 Sterne"), saturday);
     }
 
