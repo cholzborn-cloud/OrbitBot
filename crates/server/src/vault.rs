@@ -931,6 +931,7 @@ impl crate::runner::App {
         // The Orbi's own request: its run shows the card, so no closing text follows it.
         self.mark_card(bot_id);
         let message = self.add_card(bot_id, card)?;
+        self.replace_older_forms(&message);
         Ok(json!({
             "status":"form",
             "messageId":message.id,
@@ -940,6 +941,38 @@ impl crate::runner::App {
                 format!("Für „{name}“ ist noch nichts gespeichert. Der Nutzer hat jetzt eine sichere Karte dafür und füllt sie selbst aus.")
             }
         }))
+    }
+
+    /// A new form for the same thing (same Orbi, name, kind, shop, website and purchase) takes the
+    /// place of one that is still open: two forms asked for one address, and the second to be
+    /// filled could only fail, because the name was taken by then.
+    pub(crate) fn replace_older_forms(&self, new: &crate::db::Message) {
+        let same = |card: &Value, other: &Value| {
+            ["kind", "secretName", "secretKind", "shop", "site"]
+                .iter()
+                .all(|key| card[*key] == other[*key])
+                && card["wake"]["idemKey"] == other["wake"]["idemKey"]
+        };
+        let Some(asked) = new.card.as_ref() else {
+            return;
+        };
+        for mut old in self.db.messages_page(&new.bot_id, Some(new.id), 200, None) {
+            let Some(card) = old.card.as_mut() else {
+                continue;
+            };
+            if card["status"] == "pending" && same(card, asked) {
+                card["status"] = json!("replaced");
+                card["replacedBy"] = json!(new.id);
+                if self
+                    .db
+                    .set_card(old.id, card)
+                    .report("replace a secure form")
+                    .is_some()
+                {
+                    self.push_message(&old);
+                }
+            }
+        }
     }
 
     /// The address `id` was saved from a purchase: it is for that order alone. Only the user's own
@@ -973,6 +1006,16 @@ impl crate::runner::App {
         values: &Value,
     ) -> Result<Value, crate::error::ApiError> {
         use crate::error::ApiError;
+        // The user had the form open while the Orbi asked again: what they typed fills the new one.
+        let newer = self
+            .db
+            .message(message_id)
+            .and_then(|m| m.card)
+            .filter(|card| card["kind"] == "secureForm" && card["status"] == "replaced")
+            .and_then(|card| card["replacedBy"].as_i64());
+        if let Some(newer) = newer.filter(|id| *id > message_id) {
+            return self.fill_secure_form(newer, values);
+        }
         let mut message = self
             .db
             .message(message_id)

@@ -1,6 +1,6 @@
 import { api, botById, can, currentBot, groupById, failure, nav, store, stateIsLoaded, applyAppSettings, paysSelf, toast, selectChat, putBot, putGroup, putSavedBot, hasNative, nativeInvoke, chatInView, resync, RESYNC_RETRY_MS, REOPEN_MAX_MS } from './core/app.js';
 import { dayBefore } from './core/plan-time.js';
-import { $, esc, loadingRing, copyText, closePops, reducedMotion, confirmDialog, modal, germanError, isReplacedDraft, ghost, ghostFadeOut, ms, curve, setBusy, ringWhile, closeButton, composing, dropdownHtml, watchRows } from './core/ui.js';
+import { $, esc, loadingRing, copyText, closePops, reducedMotion, confirmDialog, modal, germanError, isReplacedCard, ghost, ghostFadeOut, ms, curve, setBusy, ringWhile, closeButton, composing, dropdownHtml, watchRows } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { batchCardHtml, batchEvent, createBatchState, syncBatchCard } from './core/batch-card.js';
 import { approvalCardHtml, clickAction, createState, focusQuestion, isConfirmation, keyAction, normalizeQuestions, optionOf, reduce, syncCard } from './core/approval-card.js';
@@ -42,7 +42,7 @@ import { deleteTarget, groupFigure, liveMembers, onServerEvent, openGroupEditor,
 const HIDDEN = new Set(['wake', 'event', 'group', 'checkin']);
 /** The mark on the start line of a routine run by hand that found nothing: not a card of its own. */
 const onlyQuiet = card => card.quiet === true && !card.kind;
-const isHidden = message => HIDDEN.has(message.role) || message.card?.kind === 'moved' || message.cardAnswer === true || isReplacedDraft(message); // a card answer shows inside its card only
+const isHidden = message => HIDDEN.has(message.role) || message.card?.kind === 'moved' || message.cardAnswer === true || isReplacedCard(message); // a card answer shows inside its card only
 /** The one button of an error message (card {kind:'error', fix}): its label per fix id; the click is in the feed handler. */
 const ERROR_FIXES = { login: () => t('Anmelden', 'Sign in'), key: () => t('Schlüssel ändern', 'Change key'), model: () => t('Modell wählen', 'Choose model'), retry: () => t('Erneut versuchen', 'Try again') };
 const SYSTEM_ROLES = new Set(['routine', 'peer', 'reply', 'sent']);
