@@ -262,7 +262,7 @@ longer draws a live mission card or a separate report card.
   `recover` restores both for open missions. The event carries
   `continues` (the order) and `finishCheck`; it is a reminder, not a new approval
   ([ADR 16](adr/0016-one-approval-per-request.md)). In a group, when a round goes quiet, the owner of
-  the open planned group mission gets a `finish` turn under the same cap ([ADR 20](adr/0020-group-conversations.md)).
+  the open planned group mission gets a `finish` turn under the same cap, also not while the next open step is the user's ([ADR 20](adr/0020-group-conversations.md)).
 - **Proof files.** `botctl step done --file|--screenshot` checks locally that the path exists, is a
   file and is not empty before the API call; otherwise it fails and the step stays open. The server
   does no file check, so there is nothing to undo.

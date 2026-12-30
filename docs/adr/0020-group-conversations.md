@@ -77,7 +77,7 @@ answer each other, and a group turn ran in the Orbi's direct session with its di
 - Added 2026-12-07 (night plan of step 6): when a round goes quiet and the group has an open mission
   with a plan whose gate is not empty, its owner gets one `finish` turn with what is missing (the
   `[Auftrag offen]` reminder). It follows the cap of the direct chat (at most 2, the second only
-  after step progress), `MAX_CHAIN` and `MAX_TURNS` still end everything, and it is no message of
+  after step progress; none while the next open step is the user's), `MAX_CHAIN` and `MAX_TURNS` still end everything, and it is no message of
   the user, so it waives no approval. The one-time `close` turn stays. "Lead decides first" and
   step-driven member turns were dropped: `@Name` already wakes members. See [ADR 22](0022-auftraege.md).
 - Added 2026-12-07 (chat plan, D15: groups speak with one voice). Superseded by the changes of

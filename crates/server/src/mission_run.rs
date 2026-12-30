@@ -848,7 +848,7 @@ impl App {
     }
 
     /// The chat whose mission the turn of `msg` belongs to.
-    fn chat_of_turn(&self, bot_id: &str, msg: &Message) -> ChatRef {
+    fn mission_chat_of(&self, bot_id: &str, msg: &Message) -> ChatRef {
         let group = match msg.role.as_str() {
             "group" => msg
                 .card
@@ -878,7 +878,7 @@ impl App {
         queued.iter().any(|m| {
             m.role != "peer"
                 && !m.status_ask
-                && self.chat_of_turn(bot_id, m) == *chat
+                && self.mission_chat_of(bot_id, m) == *chat
                 && !self.db.in_nudge(m.id)
         })
     }
@@ -897,7 +897,7 @@ impl App {
         if serving.is_some() || self.db.in_nudge(msg.id) {
             return;
         }
-        let chat = self.chat_of_turn(bot_id, msg);
+        let chat = self.mission_chat_of(bot_id, msg);
         // Also a turn that did not end well saves the report of a mission it ended (D3).
         self.report_after_turn(bot_id, &chat, started_at);
         if !ended_well {
