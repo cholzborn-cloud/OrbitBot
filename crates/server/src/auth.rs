@@ -1947,6 +1947,8 @@ impl App {
         sandbox.after_build(problem.is_none());
         let Some(problem) = problem else {
             sandbox.keep_reserve();
+            // A wait the installer noted before this build must not come back after it.
+            self.note_installer_wait();
             self.db
                 .set_meta(UPDATE_WAITS, "")
                 .report("forget the waiting update");
@@ -1998,7 +2000,8 @@ impl App {
 
     /// `install-server.sh` found no room for the new image and only wrote it into `setup.json`.
     /// Taken over once per run of it, so that a later build of the server still ends the wait. A run that worked
-    /// built the image and ends the wait, too; one that says an error may have kept the old image.
+    /// built the image and ends the wait, too, also when only speech input is missing (`speech_failed` there);
+    /// any other error may have kept the old image.
     fn note_installer_wait(&self) {
         const SEEN: &str = "installer_wait_seen";
         let Some(progress) = self.background_setup() else {
@@ -2011,7 +2014,7 @@ impl App {
         let waits = &progress["imageWaits"];
         let worked = progress["state"] == "done"
             && progress["updatedAt"].is_number()
-            && progress["error"] == "";
+            && (progress["error"] == "" || progress["text"] == "Spracheingabe einrichten");
         let waits = if waits.is_object() {
             waits.to_string()
         } else if worked {
@@ -2376,6 +2379,12 @@ mod tests {
             "{calls}"
         );
 
+        // The installer noted a wait, too, and nobody looked before the server built the image.
+        std::fs::write(
+            dir.join("setup.json"),
+            r#"{"state":"done","updatedAt":7,"error":"x","imageWaits":{"freeGb":5,"needGb":6}}"#,
+        )
+        .unwrap();
         assert_eq!(app.finish_sandbox_image(true), None);
         assert_eq!(app.update_waits(), None);
         let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
@@ -2410,13 +2419,19 @@ mod tests {
         assert_eq!(app.update_waits(), Some(waits.clone()));
         for state in [
             r#"{"state":"failed","updatedAt":8,"error":""}"#,
-            r#"{"state":"done","updatedAt":8,"error":"Das hat nicht geklappt."}"#,
+            r#"{"state":"done","updatedAt":8,"text":"Fertig","error":"Das hat nicht geklappt."}"#,
         ] {
             std::fs::write(&file, state).unwrap();
             assert_eq!(app.update_waits(), Some(waits.clone()), "{state}");
         }
-        std::fs::write(&file, r#"{"state":"done","updatedAt":9,"error":""}"#).unwrap();
-        assert_eq!(app.update_waits(), None);
+        for state in [
+            r#"{"state":"done","updatedAt":9,"text":"Fertig","error":""}"#,
+            r#"{"state":"done","updatedAt":10,"text":"Spracheingabe einrichten","error":"x"}"#,
+        ] {
+            app.db.set_meta(UPDATE_WAITS, &waits.to_string()).unwrap();
+            std::fs::write(&file, state).unwrap();
+            assert_eq!(app.update_waits(), None, "{state}");
+        }
     }
 
     #[test]
