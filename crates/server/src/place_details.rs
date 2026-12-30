@@ -787,34 +787,37 @@ fn is_it(item: &Value, found: &Value) -> bool {
         }
         _ => {
             let (ours, theirs) = (text(item, "address"), text(found, "address"));
-            // Another number is another door, also of the same chain in the same town.
-            let apart = house_number(&ours)
-                .zip(house_number(&theirs))
-                .is_some_and(|(a, b)| a != b);
+            // Another number is another door, also of the same chain in the same town. But "350 5th
+            // Avenue" is "5th Avenue 350", and "1010 Wien" is the town of "Graben 5, 1010 Wien".
+            let (a, b) = (door_numbers(&ours), door_numbers(&theirs));
+            let said = |numbers: &[String], address: &str| {
+                let all = digits_of(address);
+                numbers.iter().any(|n| all.contains(n))
+            };
+            let apart = !a.is_empty() && !b.is_empty() && !said(&a, &theirs) && !said(&b, &ours);
             named && !apart && shared(&ours, &theirs)
         }
     }
 }
 
-/// The words of the street (what stands before the first comma) that begin with a digit.
-fn numbers_of(address: &str) -> Vec<String> {
-    plain(address.split(',').next().unwrap_or(""))
+/// The numbers in a text, of "5a" the 5.
+fn digits_of(text: &str) -> Vec<String> {
+    plain(text)
         .split(' ')
-        .filter(|w| w.starts_with(|c: char| c.is_ascii_digit()))
-        .map(String::from)
-        .collect()
-}
-
-/// The leading digits of the house number; five of them are a postcode.
-fn house_number(address: &str) -> Option<String> {
-    numbers_of(address)
-        .iter()
         .map(|w| {
             w.chars()
                 .take_while(char::is_ascii_digit)
                 .collect::<String>()
         })
-        .find(|digits| digits.len() != 5)
+        .filter(|digits| !digits.is_empty())
+        .collect()
+}
+
+/// The numbers beside the street; five digits are a postcode.
+fn door_numbers(address: &str) -> Vec<String> {
+    let mut numbers = digits_of(address.split(',').next().unwrap_or(""));
+    numbers.retain(|digits| digits.len() != 5);
+    numbers
 }
 
 /// What OpenStreetMap calls a place to sleep (`place::kind_of`).
@@ -833,7 +836,10 @@ const SLEEPS: &[&str] = &[
 fn same_door(a: &str, b: &str) -> bool {
     let door = |address: &str| {
         let street = address.split(',').next().unwrap_or("").to_string();
-        let number = numbers_of(address).into_iter().next();
+        let number = plain(&street)
+            .split(' ')
+            .find(|w| w.starts_with(|c: char| c.is_ascii_digit()))
+            .map(String::from);
         (street, number)
     };
     let ((street_a, number_a), (street_b, number_b)) = (door(a), door(b));
@@ -843,8 +849,13 @@ fn same_door(a: &str, b: &str) -> bool {
 /// How sure `found` is the hotel of the entry `item`; `town` is the town in the card's title.
 fn is_hotel(item: &Value, town: &str, found: &Value) -> Same {
     let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
-    if item["osm"].is_string() && item["osm"] == found["osm"] {
-        return Same::Whole;
+    // Like in `is_it`: the other house of a chain is not this one, however near and alike.
+    if item["osm"].is_string() && found["osm"].is_string() {
+        return if item["osm"] == found["osm"] {
+            Same::Whole
+        } else {
+            Same::No
+        };
     }
     if !SLEEPS.contains(&text(found, "kind").as_str()) {
         return Same::No;
@@ -1167,6 +1178,19 @@ mod tests {
         let short = json!({"name": "Pizzeria Roma", "address": "Leopoldstr. 5, München"});
         let long = json!({"name": "Pizzeria Roma", "address": "Leopoldstraße 5, 80802 München"});
         assert!(is_it(&short, &long));
+        for (ours, theirs) in [
+            ("350 5th Avenue, New York", "5th Avenue 350, 10118 New York"),
+            ("1010 Wien", "Graben 5, 1010 Wien"),
+            ("80802 München", "Leopoldstraße 5, 80802 München"),
+            (
+                "Leopoldstraße 5-7, München",
+                "Leopoldstraße 7, 80802 München",
+            ),
+        ] {
+            let ours = json!({"name": "Pizzeria Roma", "address": ours});
+            let theirs = json!({"name": "Pizzeria Roma", "address": theirs});
+            assert!(is_it(&ours, &theirs), "{ours} / {theirs}");
+        }
         // The whole name wins over a longer one that stands first.
         let express = json!({"name": "Pizzeria Roma Express", "address": "Hohenzollernstraße 5, 80801 München"});
         let right = roma.clone();
@@ -1291,6 +1315,16 @@ mod tests {
         assert_eq!(entry.pick([&chain, &fair].into_iter()), Some(&fair));
         let door = json!({"name": "Motel One München-Sendlinger Tor", "address": "Herzog-Wilhelm-Straße 28"});
         assert_eq!(is_hotel(&door, "", &chain), Same::Partly);
+        // Two ids are two houses, also of the same name nearby.
+        let numbered = |id: &str| json!({"osm": id, "name": "Motel One", "kind": "Hotel", "lat": 48.13, "lon": 11.5});
+        assert_eq!(
+            is_hotel(&numbered("N1"), "München", &numbered("N2")),
+            Same::No
+        );
+        assert_eq!(
+            is_hotel(&numbered("N1"), "München", &numbered("N1")),
+            Same::Whole
+        );
         // "Rua" and the country are in every address.
         let porto = one(
             "Hotel Central",
