@@ -54,4 +54,14 @@ describe('the reader of shop pages', () => {
     expect(near.split(/\n+/)).toEqual(['Leimholz', '25,00 € / m²', '10,00 € / Pack']);
     expect(read('<p>25,00 €</p>').near).toBe('');
   });
+
+  it('takes the picture of the product when the page previews its logo', () => {
+    const big = (src, link) => `${link ? `<a href="${link}">` : ''}<img src="${src}" style="display:block;width:400px;height:300px">${link ? '</a>' : ''}`;
+    const page = preview => `<meta property="og:image" content="${preview}"><h1>Scott Sportster</h1>${big('https://i.example/other.jpg', 'https://shop.example/other')}${big('https://i.example/bike.jpg')}`;
+    expect(read(page('https://i.example/preview.jpg')).image).toBe('https://i.example/preview.jpg');
+    expect(read(page('https://i.example/logo-shop-og.png')).image).toBe('https://i.example/bike.jpg');
+    expect(read('<meta property="og:image" content="https://i.example/no-image.png"><h1>Rad</h1>').image).toBe('https://i.example/no-image.png'); // nothing better: product_page.rs leaves it out
+    expect(read(page('https://i.example/tee-logo.jpg').replace('Scott Sportster', 'Logo Tee')).image).toBe('https://i.example/tee-logo.jpg');
+    expect(read(`<h1>Rad</h1>${big('https://i.example/bike.jpg')}`).image).toBe('');
+  });
 });

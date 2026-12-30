@@ -19,6 +19,9 @@
 - Shopping: a card and the cart show what you pay for the article. A price per square metre or litre, or a price that
   needs a voucher or a subscription, no longer takes its place
 
+- Shopping: more cards have the picture of the product, also when the Orbi names its color or size. The logo of a shop or
+  an empty stand-in picture is never shown as the product
+
 ## [0.5.16] - 2026-12-30
 
 The first public version. What OrbitBot is and what came before is in the sections below.
