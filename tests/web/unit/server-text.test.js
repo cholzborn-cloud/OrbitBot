@@ -229,6 +229,49 @@ describe('the status lines of a payment', () => {
   });
 });
 
+describe('the status lines of a price watch', () => {
+  const watch = Object.values(import.meta.glob('../../../crates/server/src/shop/watch.rs', { query: '?raw', import: 'default', eager: true }))[0];
+  const code = withoutTests(watch).replace(/\\\n\s*/g, '');
+  const titles = () => {
+    const [block] = code.match(/let \(title, what\) = match [\s\S]*?\n\s*\};/);
+    return [...new Set([
+      ...[...block.matchAll(/"([^"{}]+)",\s*(?:format!|"[^"]+"\s*\.into)/g)].map(match => match[1]),
+      ...[...code.matchAll(/status_line\(\s*app,\s*[\w.&]+,\s*"([^"]+)"/g)].map(match => match[1]),
+    ])];
+  };
+
+  it('have every title in English', () => {
+    expect(titles()).toEqual(expect.arrayContaining(['Seite gesperrt', 'Seite nicht erreichbar', 'Seite nicht lesbar', 'Beobachtung läuft', 'Treffer']));
+    expect(titles().filter(title => english.serverText(title) === title)).toEqual([]);
+    for (const title of titles()) expect(german.serverText(title)).toBe(title);
+  });
+
+  it('say in English why no hint comes', () => {
+    const texts = [...code.matchAll(/"((?:Der Shop|Zweimal|\{\}: Der Server)[^"]+)"/g)].map(match => match[1]);
+    expect(texts).toHaveLength(4);
+    const lines = texts.map(text => (text.startsWith('{}') ? text.replace('{}', 'Kopfhörer') : `Kopfhörer: ${text}`).replace('{status}', text.startsWith('Zweimal') ? '503.' : '403'));
+    for (const line of lines) {
+      expect(english.serverText(line), line).not.toBe(line);
+      expect(german.serverText(line)).toBe(line);
+    }
+    expect(english.serverText('Kopfhörer: Der Shop lässt die Abfrage nicht zu (403). So kommt kein Hinweis.')).toBe('Kopfhörer: The shop does not allow the check (403). You will get no hint this way.');
+    expect(english.serverText('Kopfhörer: Zweimal antwortete die Seite mit Fehler 503. Der Server versucht es alle 6 Stunden weiter.')).toBe('Kopfhörer: The page answered with error 503 twice. The server keeps trying every 6 hours.');
+  });
+});
+
+describe('the card that asks for the 1Password key', () => {
+  it('has its title in English', () => {
+    const rust = Object.values(import.meta.glob('../../../crates/server/src/onepassword.rs', { query: '?raw', import: 'default', eager: true }))[0];
+    const [, label] = rust.match(/"secretName":TOKEN_SECRET, "label":"([^"]+)"/);
+    expect(english.serverText(label)).toBe('Key of the 1Password service account');
+    expect(german.serverText(label)).toBe(label);
+    // The card and its dialog take their title from secureMeta: it has to ask for the translation.
+    const chat = Object.values(import.meta.glob('../../../crates/server/assets/chat.js', { query: '?raw', import: 'default', eager: true }))[0];
+    const meta = chat.split('function secureMeta(')[1].split('function secureFieldsHtml(')[0];
+    expect(meta).toContain('title: serverText(card.label) || name');
+  });
+});
+
 describe('single server lines a person acts on', () => {
   it('the warning about a sign-in page that does not belong to the 1Password item', () => {
     const warning = own => `Achtung: Der Eintrag „GitHub“ ${own}, die Seite ist aber githud.com. Trotzdem mit dem Login aus 1Password anmelden?`;

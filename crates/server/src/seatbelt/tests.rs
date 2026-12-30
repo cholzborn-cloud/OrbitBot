@@ -1562,6 +1562,16 @@ fn an_orbi_that_uses_up_the_mac_is_ended() {
         assert!(alive(other.pid()));
         let told = mac.jail.finish(ME).unwrap_err();
         assert!(told.contains(reason), "{told}");
+        // The chat names the real reason, not the signal of the killed program.
+        let errors = ["claude exited with signal: 9 (SIGKILL)".to_string(), told];
+        let kind = crate::errors::classify(&errors);
+        assert_eq!(kind, crate::errors::Kind::TooMuch);
+        for english in [false, true] {
+            let (line, _) = crate::errors::shown(kind, "claude", english);
+            assert!(line.contains("Mac"), "{line}");
+            assert!(!line.contains("nicht erreichbar"), "{line}");
+            assert!(!line.contains("cannot be reached"), "{line}");
+        }
         assert_eq!(mac.jail.finish(ME), Ok(()), "told once");
         assert_eq!(mac.jail.finish(OTHER), Ok(()));
     }
