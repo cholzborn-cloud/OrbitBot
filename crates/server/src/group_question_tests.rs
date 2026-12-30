@@ -273,3 +273,286 @@ async fn the_asker_does_not_stay_silent_after_the_answer() {
     works(&app, &group, &bots[0], root);
     assert!(app.silences_the_user(&bots[0].id, "STILL"));
 }
+
+/// Its turn of `root` that got the answer is over; `cut`: a newer message or a pause ended it.
+fn answer_ends(app: &Arc<App>, bot: &Bot, root: i64, cut: bool) {
+    let turn = app.db.group_turns(root).pop().unwrap();
+    assert!(turn.bot_id == bot.id && crate::group::brings_answer(&turn));
+    app.state().get_mut(&bot.id).unwrap().run = None;
+    if cut {
+        app.note_cut_group_turn(turn.id);
+    }
+    app.db.set_status(turn.id, "done").unwrap();
+}
+
+/// The user tapped an answer and wrote again at once: the job the answer belongs to stays open.
+#[tokio::test]
+async fn a_tapped_answer_cut_off_by_the_next_message_leaves_its_job_open() {
+    let scene = async |before: &str, tapped: bool, result: &str| {
+        let (app, group, bots, root) = asked(&["Orbi", "Milo"], "@Orbi such ein Hotel");
+        let orbi = &bots[0];
+        let say = |text: &str| {
+            if !text.is_empty() {
+                app.post_group(&orbi.id, &group, text, &[], Some("final"), None);
+            }
+        };
+        say(before);
+        let ids = app
+            .ask_in_group(&orbi.id, &group, card("Welche Stadt?"))
+            .await
+            .unwrap();
+        if tapped {
+            ends(&app, orbi, root);
+            app.answer_in_group(&group, &pick(ids[0], 0), None).unwrap();
+            works(&app, &group, orbi, root);
+            say(result);
+            answer_ends(&app, orbi, root, true);
+        } else {
+            let turn = app.db.group_turns(root).pop().unwrap();
+            app.note_cut_group_turn(turn.id);
+            ends(&app, orbi, root);
+        }
+        let next = app
+            .post_to_group(&group, None, "@Orbi wie spät ist es?", None, &[])
+            .unwrap();
+        let turn = app.db.group_turns(next.id).pop().unwrap();
+        let open = app.open_in_group(&turn);
+        open.iter().any(|(m, _)| m.id == root)
+    };
+    assert!(scene("", true, "").await);
+    // A sentence above the card is no result either.
+    assert!(scene("Ich such dir ein Hotel.", true, "").await);
+    // The result came before the cut.
+    assert!(!scene("", true, "Hotel Roma ist frei.").await);
+    // Nobody answered the card yet: the user is next.
+    assert!(!scene("", false, "").await);
+}
+
+/// A pause queues the turn with the answer again: nobody else takes the job over meanwhile.
+#[tokio::test]
+async fn an_answer_that_waits_through_a_pause_stays_with_the_asker() {
+    let (app, group, bots, root) = asked(&["Orbi", "Milo"], "Macht einen Flyer");
+    let (orbi, milo) = (&bots[0], &bots[1]);
+    let ids = app
+        .ask_in_group(&orbi.id, &group, card("Welche Farbe?"))
+        .await
+        .unwrap();
+    ends(&app, orbi, root);
+    ends(&app, milo, root);
+    app.answer_in_group(&group, &pick(ids[0], 0), None).unwrap();
+    let turn = app.db.group_turns(root).pop().unwrap();
+    app.group_turn_again(&orbi.id, &turn.text, turn.card.as_ref().unwrap());
+    app.note_cut_group_turn(turn.id);
+    app.db.set_status(turn.id, "done").unwrap();
+    app.state().get_mut(&orbi.id).unwrap().paused = true;
+    let next = app
+        .post_to_group(&group, None, "@Milo wie spät ist es?", None, &[])
+        .unwrap()
+        .id;
+    works(&app, &group, milo, next);
+    app.post_group(&milo.id, &group, "Zehn Uhr.", &[], Some("final"), None);
+    ends(&app, milo, next);
+    assert_eq!(whys(&app, next, 1), []);
+}
+
+/// Two members ask, each its own question, and both turns end.
+async fn both_ask(text: &str) -> (Arc<App>, String, Vec<Bot>) {
+    let (app, group, bots, root) = asked(&["Orbi", "Milo"], text);
+    app.ask_in_group(&bots[0].id, &group, card("Welche Farbe?"))
+        .await
+        .unwrap();
+    let ask = || app.ask_in_group(&bots[1].id, &group, card("Wie groß?"));
+    // It hears of the other card first.
+    assert!(ask().await.is_err());
+    ask().await.unwrap();
+    for bot in &bots {
+        ends(&app, bot, root);
+    }
+    (app, group, bots)
+}
+
+#[tokio::test]
+async fn one_typed_answer_to_two_askers_wakes_both_for_their_own_part() {
+    let (app, group, bots) = both_ask("Orbi: Flyer. Milo: Plakat.").await;
+    let post = |app: &Arc<App>, group: &str| {
+        let m = app.post_to_group(group, None, "Grün und A3", None, &[]);
+        m.unwrap().id
+    };
+    let typed = post(&app, &group);
+    let turns = app.db.group_turns(typed);
+    assert_eq!(turns.len(), 2);
+    for turn in &turns {
+        assert!(!flag(turn, "all"));
+        assert!(app.one_answer_does(turn).is_none());
+        let prompt = app.group_prompt(turn).unwrap();
+        assert!(
+            prompt.contains("mach damit deinen Auftrag fertig"),
+            "{prompt}"
+        );
+    }
+    // The answer of the first one does not hold the second one's back.
+    for bot in &bots {
+        works(&app, &group, bot, typed);
+    }
+    let done = "Der Flyer ist grün.";
+    app.post_group(&bots[0].id, &group, done, &[], Some("final"), None);
+    assert!(
+        app.job_check(&bots[1].id, "Das Plakat ist A3.")
+            .await
+            .is_ok()
+    );
+
+    // One job for all: one of them may finish it for both. Not when each was asked.
+    for (text, all) in [
+        ("Macht einen Flyer", true),
+        ("Jeder von euch: macht einen Flyer", false),
+    ] {
+        let (app, group, _) = both_ask(text).await;
+        let turns = app.db.group_turns(post(&app, &group));
+        assert_eq!(turns.len(), 2, "{text}");
+        assert!(turns.iter().all(|t| flag(t, "all") == all), "{text}");
+    }
+}
+
+/// After a stop the next message is for all again, and nobody is told to finish the stopped job.
+#[tokio::test]
+async fn a_message_after_a_stop_is_no_answer_to_the_open_card() {
+    let stopped = async || {
+        let (app, group, bots, root) = asked(&["Orbi", "Milo"], "Macht einen Flyer");
+        let ids = app
+            .ask_in_group(&bots[0].id, &group, card("Welche Farbe?"))
+            .await
+            .unwrap();
+        ends(&app, &bots[0], root);
+        // The other one's turn is still open; no program runs that the stop would have to end.
+        app.state().get_mut(&bots[1].id).unwrap().run = None;
+        app.stop_group(&group);
+        (app, group, bots, root, ids[0])
+    };
+    let post = |app: &Arc<App>, group: &str, text: &str| {
+        let m = app.post_to_group(group, None, text, None, &[]).unwrap();
+        app.db.group_turns(m.id)
+    };
+    let (app, group, bots, ..) = stopped().await;
+    let turns = post(&app, &group, "Was kochen wir heute?");
+    assert_eq!(turns.len(), 2);
+    assert!(turns.iter().all(|t| flag(t, "all")));
+    let own = turns.iter().find(|t| t.bot_id == bots[0].id).unwrap();
+    let prompt = app.group_prompt(own).unwrap();
+    assert!(prompt.contains("gestoppt. Mach nichts davon"), "{prompt}");
+    assert!(
+        !prompt.contains("mach damit deinen Auftrag fertig"),
+        "{prompt}"
+    );
+
+    // A tap after the stop takes the work up again: a pause does not end that turn, a new stop does.
+    let (app, group, bots, root, id) = stopped().await;
+    let orbi = &bots[0];
+    app.answer_in_group(&group, &pick(id, 1), None).unwrap();
+    let turns = app.db.group_turns(root);
+    let answer = turns.last().unwrap();
+    assert!(app.stop_met(&turns[0], root));
+    assert!(!app.stop_met(answer, root));
+    // And its next question is answered by typing as usual.
+    works(&app, &group, orbi, root);
+    app.ask_in_group(&orbi.id, &group, card("Wie groß?"))
+        .await
+        .unwrap();
+    ends(&app, orbi, root);
+    let turns = post(&app, &group, "lieber groß");
+    let team: Vec<&str> = turns.iter().map(|t| t.bot_id.as_str()).collect();
+    assert_eq!(team, [orbi.id.as_str()]);
+    app.stop_discussion(&app.db.message(answer.id).unwrap());
+    assert!(app.stop_met(answer, root));
+}
+
+/// Who waits for the asker's result does not start because another member answered something else.
+#[tokio::test]
+async fn a_part_that_waits_for_a_card_is_collected_only_after_the_answer() {
+    let text = "@Orbi such ein Hotel und @Milo mach danach den Ablauf";
+    let (app, group, bots, root) = asked(&["Orbi", "Milo", "Ada"], text);
+    let (orbi, milo, ada) = (&bots[0], &bots[1], &bots[2]);
+    let ids = app
+        .ask_in_group(&orbi.id, &group, card("Welche Stadt?"))
+        .await
+        .unwrap();
+    ends(&app, orbi, root);
+    ends(&app, milo, root);
+    let aside = app
+        .post_to_group(&group, None, "@Ada wie spät ist es?", None, &[])
+        .unwrap()
+        .id;
+    works(&app, &group, ada, aside);
+    app.post_group(&ada.id, &group, "Zehn Uhr.", &[], Some("final"), None);
+    ends(&app, ada, aside);
+    assert_eq!(whys(&app, aside, 1), []);
+
+    app.answer_in_group(&group, &pick(ids[0], 0), None).unwrap();
+    works(&app, &group, orbi, root);
+    let found = "Hotel Roma ist frei.";
+    app.post_group(&orbi.id, &group, found, &[], Some("final"), None);
+    ends(&app, orbi, root);
+    assert_eq!(whys(&app, aside, 1), [(milo.id.clone(), json!("collect"))]);
+    let turn = app.db.group_turns(aside).pop().unwrap();
+    assert_eq!(turn.card.unwrap()["collect"], json!([root]));
+    // Once.
+    works(&app, &group, milo, aside);
+    let plan = "Der Ablauf steht.";
+    app.post_group(&milo.id, &group, plan, &[], Some("final"), None);
+    ends(&app, milo, aside);
+    assert_eq!(app.db.group_turns(aside).len(), 2);
+}
+
+/// A paused member leaves the routines of its group, but not the answer the user gave to its card.
+#[tokio::test]
+async fn an_answered_card_of_a_routine_waits_through_a_pause() {
+    let (app, group, bots, hello) = asked(&["Orbi", "Milo"], "@Orbi Hallo");
+    let (orbi, milo) = (&bots[0], &bots[1]);
+    app.post_group(&orbi.id, &group, "Hallo!", &[], Some("final"), None);
+    ends(&app, orbi, hello);
+    let start = |team: &[String]| {
+        let round = crate::db::FirstRound {
+            team,
+            all: true,
+            together: false,
+            why: None,
+        };
+        let root = app
+            .db
+            .add_routine_round(&group, "Morgens", "Was steht an?", &round)
+            .unwrap();
+        app.start_first_round(root);
+        root
+    };
+    let root = start(&[orbi.id.clone(), milo.id.clone()]);
+    works(&app, &group, orbi, root);
+    works(&app, &group, milo, root);
+    let ids = app
+        .ask_in_group(&orbi.id, &group, card("Welcher Tag?"))
+        .await
+        .unwrap();
+    ends(&app, orbi, root);
+    ends(&app, milo, root);
+    // What ran is no longer in the queue.
+    app.state().get_mut(&orbi.id).unwrap().queue.clear();
+    app.answer_in_group(&group, &pick(ids[0], 0), None).unwrap();
+    let answer = app.db.group_turns(root).pop().unwrap();
+    let next = start(std::slice::from_ref(&orbi.id));
+
+    app.pause_by_user(&orbi.id, true);
+    app.leave_group_routines(&orbi.id);
+    let queued: Vec<i64> = {
+        let state = app.state();
+        let queue = &state.get(&orbi.id).unwrap().queue;
+        queue.iter().map(|m| m.id).collect()
+    };
+    assert_eq!(queued, [answer.id]);
+    let answer = app.db.message(answer.id).unwrap();
+    assert_eq!(answer.status.as_deref(), Some("queued"));
+    assert!(!flag(&answer, "left"));
+    // The run by the clock goes on without it, and the answer holds up no later one.
+    let run = app.db.group_turns(next).pop().unwrap();
+    assert_eq!(run.status.as_deref(), Some("done"));
+    assert!(flag(&run, "left"));
+    assert!(!app.group_works(&group));
+}

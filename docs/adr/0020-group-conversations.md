@@ -125,5 +125,6 @@ answer each other, and a group turn ran in the Orbi's direct session with its di
   its text, so history, previews and search read it. A tapped answer is no new message: it joins the card, and the asker goes on
   in the same discussion, so work of others and the summary at the end stay in place. While a card waits only an `@` wakes
   a member. A typed message to nobody in particular goes to the members whose cards wait; one to another member leaves the card
-  open. The same words are never asked twice; whether other words mean the same the second member decides, once, like for answers.
-  An answer waives no approval.
+  open. After a stop of the group a card still takes a tap, but the next typed message is for all again. The same words are
+  never asked twice; whether other words mean the same the second member decides, once, like for answers. An answer waives no
+  approval.

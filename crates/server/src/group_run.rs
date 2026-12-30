@@ -30,7 +30,7 @@ pub(super) fn is_users(m: &GroupMessage) -> bool {
     m.sender.is_none() && m.routine.is_none() && m.kind.is_none()
 }
 
-fn flag(t: &Message, key: &str) -> bool {
+pub(super) fn flag(t: &Message, key: &str) -> bool {
     t.card.as_ref().is_some_and(|c| c[key] == true)
 }
 
@@ -103,11 +103,12 @@ impl App {
             .and_then(|r| r.sender);
         let named = crate::group::route(text, &members, replied.as_deref());
         // While a question card waits, a message to nobody in particular is its answer.
-        let askers = match &named {
+        let (askers, one_job) = match &named {
             None => self.typed_answer_goes_to(group, text),
-            Some(_) => Vec::new(),
+            Some(_) => (Vec::new(), false),
         };
-        let all = named.is_none() && askers.len() != 1;
+        // Askers with a part each go on with their own: there one answer is not enough for all.
+        let all = named.is_none() && (askers.is_empty() || askers.len() > 1 && one_job);
         let mut team = named.unwrap_or(if askers.is_empty() { g.members } else { askers });
         let names: Vec<&str> = members.iter().map(|b| b.name.as_str()).collect();
         let by_name = !crate::group::called(text, &names).is_empty();
@@ -219,6 +220,16 @@ impl App {
                 .finish_routine_run(root, "stopped")
                 .report("finish a routine run");
         }
+    }
+
+    /// A stop met the discussion `root` of this turn, so it does not run again after a pause. An
+    /// answer the user tapped after the stop goes on: only a stop that came later ends it.
+    pub(super) fn stop_met(&self, turn: &Message, root: i64) -> bool {
+        let tapped = crate::group::brings_answer(turn);
+        let turns = self.db.group_turns(root);
+        turns
+            .iter()
+            .any(|t| flag(t, "stopped") && (!tapped || t.id >= turn.id))
     }
 
     /// The running turns are done: who comes next? Orbis another one named with @ answer, at once
@@ -398,6 +409,10 @@ impl App {
             queue.unwrap_or_default()
         };
         for turn in waiting {
+            // The user answered its question card: that waits for it like a message of theirs.
+            if crate::group::brings_answer(&turn) {
+                continue;
+            }
             let root = turn.card.as_ref().filter(|_| turn.role == "group");
             let root = root.and_then(|card| card["groupMessageId"].as_i64());
             let discussion = root.is_some_and(|root| self.is_routines(root));
@@ -1074,6 +1089,7 @@ impl App {
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         self.replies_in_group(said, m.id, only)
             .iter()
+            .filter(|(x, _)| !self.before_a_cut_answer(x))
             .any(|(x, alone)| {
                 let own = x.sender.as_deref().and_then(|id| self.db.bot(id));
                 *alone
@@ -1089,6 +1105,18 @@ impl App {
                         ),
                     )
             })
+    }
+
+    /// The user tapped an answer after the line `x`, and the turn that got it was cut off: neither
+    /// the card nor what its Orbi wrote before it finishes the job. A pause queues that turn again
+    /// as a newer one, which is not cut.
+    fn before_a_cut_answer(&self, x: &GroupMessage) -> bool {
+        let turns = x.request_id.map(|id| self.db.group_turns(id));
+        let turns = turns.unwrap_or_default();
+        let answer = turns.iter().rfind(|t| {
+            Some(t.bot_id.as_str()) == x.sender.as_deref() && crate::group::brings_answer(t)
+        });
+        answer.is_some_and(|t| flag(t, "cut") && x.id < t.id)
     }
 
     /// The names of the members of a group.
@@ -1211,10 +1239,17 @@ impl App {
                 flag(t, "failed") && lists(t, "open", id) && bot.is_none_or(|bot| bot == t.bot_id)
             })
         };
+        // While a card waits the user decides first: the other parts come after the answer.
+        let asks = self.open_questions(group);
+        let waits = |id: i64| {
+            let mut cards = asks.iter().filter_map(|m| m.card.as_ref());
+            cards.any(|c| c["root"] == id)
+        };
         let mut lists_of: Vec<(String, Vec<i64>)> = Vec::new();
         for (m, turns) in roots.iter().rev() {
             // A failure was said in the chat already; handed on work answers by itself.
             if collected(m.id)
+                || waits(m.id)
                 || turns.iter().any(|t| flag(t, "failed"))
                 || turns
                     .iter()
