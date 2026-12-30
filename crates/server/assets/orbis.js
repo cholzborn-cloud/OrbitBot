@@ -434,11 +434,10 @@ export function openEditor(bot = null, tab = 'customize') {
 
 /** Figma 03_10: "Koordinator an Nova übertragen?" with both figures. */
 function confirmPrimary(next, other) {
-  const job = other.job ? t(`dein Orbi für ${other.job}`, `your Orbi for ${other.job}`) : t('in deinem Team', 'on your team');
   return question({
     title: t(`Koordinator an ${next.name} übertragen?`, `Hand over the coordinator role to ${next.name}?`),
     body: `<div class="oo-from-to">${orbOf(other, 48)}${svg('arrowright', 16)}${orbOf(next, 48)}</div>`,
-    text: t(`${next.name} nimmt neue Aufgaben an und verteilt sie. ${other.name} bleibt ${job} und kann jederzeit wieder Koordinator werden.`, `${next.name} takes on new tasks and hands them out. ${other.name} stays ${job} and can become the coordinator again at any time.`),
+    text: t(`${next.name} nimmt neue Aufgaben an und verteilt sie. ${other.name} bleibt in deinem Team und kann jederzeit wieder Koordinator werden.`, `${next.name} takes on new tasks and hands them out. ${other.name} stays on your team and can become the coordinator again at any time.`),
     confirm: t('Koordinator übertragen', 'Hand over coordinator'), kind: 'primary',
   });
 }
