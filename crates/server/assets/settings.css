@@ -95,6 +95,7 @@ button.st-row:hover, a.st-row:hover { background: var(--zustand-aktiv); }
 button.st-row:disabled { opacity: var(--deckkraft-deaktiviert); }
 .st-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
 .st-text > b { font: var(--t-text-betont); letter-spacing: var(--ls); color: var(--text-primaer); overflow-wrap: anywhere; }
+[data-page="workspace"] .st-text > b { hyphens: auto; -webkit-hyphens: auto; hyphenate-limit-chars: 14 4 4; } /* "Bildschirmauf-nahme", not "Bildschirmaufna|hme"; only here: other pages show names as they are */
 .st-text > small { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); overflow-wrap: anywhere; }
 .st-end { display: flex; align-items: center; gap: 8px; flex: none; max-width: 70%; }
 .st-value { font: var(--t-chat); letter-spacing: var(--ls); color: var(--text-sekundaer); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

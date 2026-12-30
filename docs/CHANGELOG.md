@@ -22,6 +22,9 @@
   out at that edge
 - Tables on a narrow window: columns wrap first. If some still do not fit, an arrow at the top brings the next ones
 - The line about what an Orbi is doing ends with "…" when there is no room for all of it
+- In light mode the words of a working Orbi, comments in the preview of a code file and the file icon in your own
+  message are easier to read. The preview of a text file no longer colors words as if they were code
+- Settings on a narrow window: long German words such as "Bildschirmaufnahme" break at a syllable
 
 ## [0.5.16] - 2026-12-30
 

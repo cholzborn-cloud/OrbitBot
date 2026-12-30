@@ -1,9 +1,10 @@
 /* HeroUI Pro Code Block (ADR 19), measured on the live HeroUI docs: surface-secondary card, radius 16,
    header row with a muted uppercase label and a 24 px ghost copy button, 13 px mono code with
-   leading-relaxed. Token colours are GitHub light / dark, the Shiki themes HeroUI uses.
+   leading-relaxed. Token colours are GitHub light / dark, the Shiki themes HeroUI uses; in light the comment and the function are a step
+   darker, so they keep 4.5 : 1 on the grey box.
    Needs core/heroui.css (.button). */
 .code-block {
-  --code-k: #cf222e; --code-s: #0a3069; --code-c: #6e7781; --code-n: #0550ae; --code-f: #8250df; --code-v: #953800; --code-t: #116329; --code-a: #8250df;
+  --code-k: #cf222e; --code-s: #0a3069; --code-c: #59636e; --code-n: #0550ae; --code-f: #7340d0; --code-v: #953800; --code-t: #116329; --code-a: #7340d0;
   display: flex; flex-direction: column; width: 100%; margin-block: calc(var(--spacing) * 2); overflow: clip;
   border-radius: calc(var(--radius) * 2); background-color: var(--surface-secondary); color: var(--surface-secondary-foreground, var(--foreground));
 }

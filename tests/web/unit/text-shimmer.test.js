@@ -26,6 +26,15 @@ describe('text-shimmer', () => {
     expect(html).toContain('a&quot;b');
   });
 
+  it('stands out in light as much as in dark, and is solid with reduced motion in both', () => {
+    const share = theme => { document.documentElement.dataset.theme = theme; const el = createTextShimmer({ text: 'A' }); el.style.color = 'rgb(0, 0, 0)'; document.body.append(el); return Number(/\/ ([\d.]+)\)/.exec(getComputedStyle(el.firstElementChild).color)?.[1] ?? 1); };
+    try {
+      expect(share('dark')).toBeCloseTo(.45); expect(share('light')).toBeCloseTo(.6);
+      document.documentElement.dataset.motion = 'reduce';
+      expect(share('light')).toBe(1);
+    } finally { delete document.documentElement.dataset.theme; }
+  });
+
   it('setText changes both layers and refuses other elements', () => {
     const el = createTextShimmer({ text: 'A' });
     expect(setText(el, 'Saving a file')).toBe(true);

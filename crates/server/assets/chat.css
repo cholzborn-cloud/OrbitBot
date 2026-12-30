@@ -175,6 +175,7 @@
 /* A done task on the coloured bubble: the box in the bubble's text colour, the cut-out tick shows the bubble (core/markdown.css);
    the Orbi colour would sit on a bubble of nearly the same colour. */
 .chat-bubble.user .markdown .task-list-item > input:checked { background: currentColor; }
+.chat-bubble.user [data-slot="markdown-path"] > svg { color: inherit; } /* the grey file icon was lost on the coloured bubble in light */
 .chat-bubble.user .chat-source__trigger-link { background-color: rgb(0 0 0 / .2); border-color: transparent; color: inherit; } /* a link chip on the coloured bubble: readable in the bubble's own text colour */
 
 /* THE mention (chat messages, the line "Nachricht gesendet an …"): the Orbi's small figure and its name in the Orbi's own colour, no
@@ -703,7 +704,7 @@ input.chat-subject:not(:focus) { text-overflow: ellipsis; } /* a long subject en
 @media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) :is(.chat-entry-in,.chat-live-in,.chat-live > .chat-live-text.new,.chat-reply.on) { animation: none; } }
 html[data-motion="reduce"] :is(.chat-entry-in,.chat-live-in,.chat-live > .chat-live-text.new,.chat-reply.on) { animation: none; }
 /* The shimmer over the line of a working Orbi is gone with reduced motion: its words breathe slowly instead, so work of minutes never looks stuck. */
-@keyframes chat-live-breath { 50% { opacity: .5; } }
+@keyframes chat-live-breath { 50% { opacity: .7; } } /* 3 : 1 at its faintest, also in light */
 @media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) .chat-live .text-shimmer__text { animation: chat-live-breath 2.4s ease-in-out infinite !important; } }
 html[data-motion="reduce"] .chat-live .text-shimmer__text { animation: chat-live-breath 2.4s ease-in-out infinite !important; }
 /* Dictation: the input bar becomes a voice bubble. Its own controls fade out, the bubble's fade in
