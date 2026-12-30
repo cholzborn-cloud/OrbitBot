@@ -3236,7 +3236,7 @@ function secureMeta(card) {
   if (kind === 'address') return { icon: 'mappin', title: card.shop ? t(`Lieferadresse für ${card.shop}`, `Delivery address for ${card.shop}`) : card.label || t(`Adresse ${name}`, `Address ${name}`), note: t('Wird im Tresor gespeichert. Bei späteren Käufen gilt weiter deine Standardadresse; das ist die erste, die du einträgst.', 'Stored in the vault. Later purchases keep using your default address, the first one you enter.') };
   if (kind === 'payment_card') return { icon: 'card', title: card.label || t(`Karte ${name}`, `Card ${name}`), note: t('Wird verschlüsselt im Tresor gespeichert. Dein Orbi sieht die Kartennummer nie.', 'Stored encrypted in the vault. Your Orbi never sees the card number.') };
   if (kind === 'note') return { icon: 'fileText', title: card.label || name, note: t('Wird verschlüsselt im Tresor gespeichert.', 'Stored encrypted in the vault.') };
-  return { icon: 'key', title: card.label || name, note: t('Wird verschlüsselt im Tresor gespeichert. Dein Orbi sieht den Wert nie.', 'Stored encrypted in the vault. Your Orbi never sees the value.') };
+  return { icon: 'key', title: serverText(card.label) || name, note: t('Wird verschlüsselt im Tresor gespeichert. Dein Orbi sieht den Wert nie.', 'Stored encrypted in the vault. Your Orbi never sees the value.') };
 }
 /** The fields of the secure-form dialog: only what the card lists, a password with an eye to show it. */
 function secureFieldsHtml(message) {

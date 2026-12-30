@@ -36,10 +36,15 @@ pub enum Kind {
     PathTooLong,
     /// The program used a tool without its approval hook, so the run was ended.
     Unchecked,
+    /// Straight on a Mac: the watcher ended the Orbi because it used too much of the Mac.
+    TooMuch,
 }
 
 /// The text `on_mac.rs` puts in front of `Kind::AppMoved`.
 pub const APP_MOVED: &str = "the OrbitBot app was moved";
+
+/// How `seatbelt.rs` begins when its watcher ended an Orbi that used too much of the Mac.
+pub const TOO_MUCH: &str = "Dieser Orbi hat zu viel von deinem Mac gebraucht";
 
 /// A status code as a word of its own ("529", not "15291" or "a529bc").
 fn has_code(text: &str, code: &str) -> bool {
@@ -94,6 +99,10 @@ pub fn classify(errors: &[String]) -> Kind {
     // OrbitBot ended the run itself: what the program says after that does not matter.
     if errors.iter().any(|e| e == crate::adapters::UNCHECKED) {
         return Kind::Unchecked;
+    }
+    // Also ended by OrbitBot: the killed program only reports the signal.
+    if errors.iter().any(|e| e.contains(TOO_MUCH)) {
+        return Kind::TooMuch;
     }
     if auth::looks_like_auth_failure(errors.iter().map(String::as_str)) {
         return Kind::Auth;
@@ -282,6 +291,11 @@ pub fn shown(kind: Kind, harness: &str, english: bool) -> (String, &'static str)
             format!("Ich habe zur Sicherheit angehalten: {name} hat einen Schritt ausgeführt, ohne dass OrbitBot ihn vorher prüfen konnte. Schau kurz nach, was schon geschehen ist. Aktualisiere {name} oder wähl unten im Chat ein anderes Programm."),
             format!("I stopped to be safe: {name} took a step before OrbitBot could check it. Have a quick look at what already happened. Update {name} or choose another program at the bottom of the chat."),
             "model",
+        ),
+        Kind::TooMuch => (
+            "Ich habe zu viel von deinem Mac gebraucht, deshalb hat OrbitBot meine Programme beendet. Teil den Auftrag in kleinere Schritte.".to_string(),
+            "I used too much of your Mac, so OrbitBot ended my programs. Split the task into smaller steps.".to_string(),
+            "retry",
         ),
         Kind::Unknown => (
             // The raw text is in the Orbi's work log (`botctl log`), which the app does not show:
@@ -508,6 +522,7 @@ mod tests {
             Kind::DockerOff,
             Kind::MachineOff,
             Kind::AppMoved,
+            Kind::TooMuch,
             Kind::Unknown,
         ] {
             let (german, fix) = shown(kind, "claude", false);

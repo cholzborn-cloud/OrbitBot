@@ -151,8 +151,8 @@ impl Limits {
             return None;
         };
         Some(format!(
-            "Dieser Orbi hat zu viel von deinem Mac gebraucht ({what}). OrbitBot hat seine Programme \
-             beendet, damit der Mac weiter läuft."
+            "{} ({what}). OrbitBot hat seine Programme beendet, damit der Mac weiter läuft.",
+            crate::errors::TOO_MUCH
         ))
     }
 }
