@@ -189,6 +189,32 @@ fn compose_delivery(d: &Delegation, user: &str, step_line: Option<&str>) -> Opti
     ))
 }
 
+/// The words of an Orbi above the line of a handoff: one or two short sentences.
+const SAY_MAX: usize = 400;
+
+/// `text`, at most `max` characters long, and never cut in the middle of a word: up to its last whole
+/// sentence, else up to its last whole word with "…" (user test 2026-12-30: "jeder zwei pro Woche, un").
+fn whole_sentences(text: &str, max: usize) -> String {
+    let Some((end, _)) = text.char_indices().nth(max) else {
+        return text.to_owned();
+    };
+    let head = &text[..end];
+    let sentence = head
+        .char_indices()
+        .filter(|(i, c)| {
+            let rest = &head[i + c.len_utf8()..];
+            ".!?".contains(*c) && rest.starts_with(char::is_whitespace)
+        })
+        .map(|(i, c)| i + c.len_utf8())
+        .next_back()
+        .filter(|at| *at * 2 > end);
+    if let Some(at) = sentence {
+        return head[..at].to_owned();
+    }
+    let word = head.rfind(char::is_whitespace).unwrap_or(end);
+    format!("{}…", head[..word].trim_end_matches([',', ' ', ';', ':']))
+}
+
 impl App {
     /// `botctl ask`: `from` gives `to` a job. The delegation is a durable row (ADR 14). When `to`
     /// is free, this waits up to `wait` for the answer; when `to` is busy, the chain would
@@ -209,13 +235,7 @@ impl App {
         } = opts;
         let text = self.vault.mask(text);
         let say = say
-            .map(|say| {
-                self.vault
-                    .mask(say.trim())
-                    .chars()
-                    .take(200)
-                    .collect::<String>()
-            })
+            .map(|say| whole_sentences(&self.vault.mask(say.trim()), SAY_MAX))
             .filter(|say| !say.trim().is_empty());
         let (turn, serving, followup, origin) = self
             .state()
@@ -1688,11 +1708,31 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{Interim, compose_delegation_text, compose_delivery, final_answer};
+    use super::{
+        Interim, compose_delegation_text, compose_delivery, final_answer, whole_sentences,
+    };
     use crate::db::Delegation;
     use crate::runner::RunEnd;
     use crate::runner::mission_run::AskOptions;
     use std::time::Duration;
+
+    #[test]
+    fn a_long_sentence_above_a_handoff_never_ends_in_the_middle_of_a_word() {
+        let cut = |text| whole_sentences(text, 30);
+        assert_eq!(cut("Kurz und gut."), "Kurz und gut.");
+        assert_eq!(
+            cut("Lea baut den Putzplan. Und jeder zwei"),
+            "Lea baut den Putzplan."
+        );
+        assert_eq!(
+            cut("Lea baut den Plan, jeder zwei pro Woche, und"),
+            "Lea baut den Plan, jeder zwei…"
+        );
+        assert_eq!(
+            cut("Ja. Lea baut den Plan mit 3.5 Punkten je"),
+            "Ja. Lea baut den Plan mit 3.5…"
+        );
+    }
 
     #[tokio::test]
     async fn no_slot_is_lent_to_an_orbi_that_cannot_start() {

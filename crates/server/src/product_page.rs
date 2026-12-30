@@ -276,7 +276,8 @@ fn says_something(name: &str, value: &str) -> bool {
 /// The shop's name for a card: what the page calls its site (`og:site_name`), when that is a name.
 /// An advert there ("Treedom: Pflanze Bäume …") gives the part that the address also carries; a
 /// cut-off or a long sentence gives the address itself.
-fn shop_name(site: Option<&str>, host: Option<&str>) -> Option<String> {
+/// A shop that calls its site like the product (bergzeit.de, 2026-12-30) is named by its address, too.
+fn shop_name(site: Option<&str>, host: Option<&str>, product: Option<&str>) -> Option<String> {
     const MAX: usize = 30;
     let address: String = host
         .unwrap_or_default()
@@ -300,9 +301,11 @@ fn shop_name(site: Option<&str>, host: Option<&str>) -> Option<String> {
             .collect();
         !letters.is_empty() && address.contains(&letters)
     };
+    let product = product.unwrap_or_default().to_lowercase();
+    let is_product = |part: &str| product.contains(&part.to_lowercase());
     let named = parts.iter().copied().find(in_address);
     named
-        .or_else(|| parts.first().copied())
+        .or_else(|| parts.first().copied().filter(|part| !is_product(part)))
         .or(host)
         .map(String::from)
 }
@@ -541,7 +544,8 @@ fn facts(page: &Value, found: &[&Value]) -> Map<String, Value> {
                     u.host_str()
                         .map(|h| h.trim_start_matches("www.").to_string())
                 });
-            let shop = shop_name(text(&page["site"]), host.as_deref());
+            let title = found.iter().find_map(|p| text(&p["name"])).or(heading);
+            let shop = shop_name(text(&page["site"]), host.as_deref(), title);
             put("shop", shop.map(|s| json!(cut(&s, 80))));
             out.remove("offerCount");
         }
@@ -1189,6 +1193,7 @@ mod tests {
         assert_eq!(shop("https://www.amazon.de/dp/1", "Amazon.de"), "Amazon.de");
         assert_eq!(shop("https://www.mueller.de/p", "Müller"), "Müller");
         assert_eq!(shop(treedom, ""), "treedom.net");
+        assert_eq!(shop(treedom, "Baum"), "treedom.net"); // the product is not the shop
     }
 
     #[test]

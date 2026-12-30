@@ -14,6 +14,8 @@ describe('the language of a card', () => {
   it('a word both languages have tells nothing: "in" and "an" do not make a German message English', () => {
     for (const text of ['Wetter in Hamburg', 'Hotel in Lissabon vom 15. bis 22. Januar', 'Schreib an Anna', 'Fasse alle Mails in Stichpunkten zusammen']) expect(detectLanguage(text), text).not.toBe('en');
     expect(detectLanguage('hotel in lisbon from january 15 to 22')).toBe('en');
+    for (const text of ['ne jetz is es zu nett', 'is das nich zu teuer', 'was is billiger']) expect(detectLanguage(text), text).toBe('de');
+    for (const text of ['is it too expensive', 'what is cheaper']) expect(detectLanguage(text), text).not.toBe('de');
   });
 
   it('an answer that comes late speaks the language of its own request', () => {

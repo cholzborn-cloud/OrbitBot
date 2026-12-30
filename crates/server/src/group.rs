@@ -1077,7 +1077,7 @@ pub fn prompt(
             "Diese Gruppe ist neu, du koordinierst sie. Schick genau eine Nachricht: ein kurzer Satz, wer du bist, und darunter in derselben Nachricht 2 bis 3 kurze, konkrete Fragen als Liste: wofür die Gruppe da ist, was als Erstes ansteht und was sonst zum Auftrag fehlt. Frag nichts, was schon im Auftrag der Gruppe oder in deinem Gedächtnis steht. Keine Karten, keine @Namen, keine Arbeit."
         }
         Why::Others => {
-            "Das haben die anderen gerade geschrieben. Antworte ihnen direkt, wenn du widersprichst, etwas ergänzt oder fragst. Ist es die Antwort auf deine Frage, mach damit deinen Auftrag fertig. Im Zweifel, bei Zustimmung oder wenn alles gesagt ist, ist deine ganze Antwort das eine Wort STILL, ohne `botctl say` und ohne jeden weiteren Satz."
+            "Das haben die anderen gerade geschrieben. Antworte ihnen direkt, wenn du widersprichst, etwas ergänzt oder fragst. Wollte der Nutzer eine Wahl, ein Urteil oder eine einzelne Antwort und steht schon eine da, bleibst du still, außer sie ist sachlich falsch oder er will mehrere Meinungen. Ist es die Antwort auf deine Frage, mach damit deinen Auftrag fertig. Im Zweifel, bei Zustimmung oder wenn alles gesagt ist, ist deine ganze Antwort das eine Wort STILL, ohne `botctl say` und ohne jeden weiteren Satz."
         }
     };
     let lines = |list: &[&GroupMessage], room: usize| {

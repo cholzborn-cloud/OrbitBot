@@ -184,6 +184,10 @@
   after an answer, never while you wait for one
 - An Orbi finds earlier things by itself: old messages, shown lists with their prices, decisions. Newer ones come first, and
   slips do not matter. Say "forget that" and it is gone from its search and its notes, too
+- The sentence above a handoff is no longer cut off in the middle of a word
+- A card stays German when you type "is" for "ist"
+- A shop that names its pages after the product appears on the card with its address
+- What you ask an Orbi to forget also leaves its work log
 - An Orbi's name with **@** in the text above a card shows as the Orbi, like in any other message
 - **Remove OrbitBot** on the Mac also deletes what the page kept, such as a message that was never sent
 - Removing OrbitBot from a server: a wrong account name removes nothing, and data in a folder of your own is named

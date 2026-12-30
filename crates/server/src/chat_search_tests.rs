@@ -197,7 +197,11 @@ fn what_is_forgotten_is_found_by_nobody_and_stays_in_the_users_chat() {
     app.keep_notes(&bot, DIRECT, "s1", "Merkzettel\n- Türcode Regenbogen")
         .unwrap();
     assert_eq!(found(&app, &bot, "Regenbogen").len(), 2);
+    let log = |text| app.db.add_log(&bot, Some(DIRECT), text).unwrap();
+    log("Nachricht von dem Nutzer „Mein Türcode ist Regenbogen“: fertig");
+    log("Nachricht von dem Nutzer „Hallo“: fertig");
     assert_eq!(app.db.forget(&bot, DIRECT, &[id], &[]).unwrap(), 1);
+    assert_eq!(app.db.worklog(&bot, 10).len(), 1); // nor does the work log quote it
     assert!(found(&app, &bot, "Regenbogen").is_empty());
     assert!(
         app.find_for(None, None, "Regenbogen", 8)

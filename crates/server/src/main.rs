@@ -5761,7 +5761,7 @@ async fn ask(
                 },
                 fresh,
                 link,
-                say: text_field(&v, "say", 200).ok(),
+                say: text_field(&v, "say", 2000).ok(), // cut at a sentence by `ask`
             },
         )
         .await?;

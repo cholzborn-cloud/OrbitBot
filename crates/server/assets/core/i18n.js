@@ -20,10 +20,11 @@ document.documentElement.lang = lang;
  *  app's language again. `lang`, `t` and serverText follow until the next call. */
 export function speak(value) { lang = value === 'de' || value === 'en' ? value : own; }
 
-// Only words that tell the two apart: "in" and "an" are both German and English.
+// Only words that tell the two apart: "in", "an" and "am" are both German and English, and so is the
+// typed "is" ("ne jetz is es zu nett").
 const WORDS = {
-  de: new Set('ich du der die das den ist sind nicht und oder ein eine einen für mit mir mich mein meine dein bitte wie was wo wann zeig such suche buch buche reservier heute morgen abend uhr tisch mal auf im am ob kannst gib mach'.split(' ')),
-  en: new Set('i you the a is are am not and or for with me my your please how what where when show find search book reserve today tonight tomorrow table can could to of on at give make some any'.split(' ')),
+  de: new Set('ich du der die das den ist sind nicht und oder ein eine einen für mit mir mich mein meine dein bitte wie was wo wann zeig such suche buch buche reservier heute morgen abend uhr tisch mal auf im am ob kannst gib mach es zu ne nich nochmal jetz jetzt noch doch aber auch schon von bis'.split(' ')),
+  en: new Set('i you the a are not and or for with me my your please how what where when show find search book reserve today tonight tomorrow table can could to of on at give make some any'.split(' ')),
 };
 /** The language of a message the user wrote, or null when it does not tell ("ok", "2"). */
 export function detectLanguage(text) {

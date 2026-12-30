@@ -429,6 +429,24 @@ impl Db {
                     "DELETE FROM worklog WHERE bot_id = ? AND chat = ? AND message = ?",
                     params![bot_id, chat, id],
                 )?;
+                // The work log quotes how the message began ("Nachricht von … „…“").
+                let table = if chat.starts_with("group:") {
+                    "group_messages"
+                } else {
+                    "messages"
+                };
+                let said: String = c.query_row(
+                    &format!("SELECT coalesce(text, '') FROM {table} WHERE id = ?"),
+                    params![id],
+                    |row| row.get(0),
+                )?;
+                let quote = crate::adapters::short(&said);
+                if !quote.is_empty() {
+                    c.execute(
+                        "DELETE FROM worklog WHERE bot_id = ? AND chat = ? AND note = 0 AND instr(text, ?) > 0",
+                        params![bot_id, chat, format!("„{quote}“")],
+                    )?;
+                }
             }
         }
         Ok(gone)
