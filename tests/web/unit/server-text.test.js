@@ -84,6 +84,9 @@ describe('serverText in English', () => {
   it('translates the lines of delegations, the mailbox card, the login card and the summary', () => {
     expect(english.serverText('Ava war zu lange dran und hat aufgehört.')).toBe('Ava took too long and stopped.');
     expect(english.serverText('Ava ist nicht weitergekommen: Fehler')).toBe('Ava did not get any further: Fehler');
+    for (const [why, reason] of [['Ava ist nicht weitergekommen: Fehler', 'Ava did not get any further: Fehler'], ['Ava wurde gestoppt.', 'Ava was stopped.'], ['Ava wurde pausiert.', 'Ava was paused.']]) {
+      expect(english.serverText(`${why}\n\nDas hatte Ava schon:\nKapitel 1\n\nKapitel 2`)).toBe(`${reason}\n\nAva already had this:\nKapitel 1\n\nKapitel 2`);
+    }
     expect(english.serverText('Ava wurde pausiert, bevor die Aufgabe fertig war.')).toBe('Ava was paused before the task was done.');
     expect(english.serverText('Dein Login für Gmail auf mail.google.com eintragen?')).toBe('Enter your login for Gmail on mail.google.com?');
     expect(english.serverText('Dein Login auf example.com eintragen?')).toBe('Enter your login for example.com?');

@@ -13,6 +13,8 @@ const FILES_MARK: &str = " liegen als Kopie ";
 /// Start and end of the line that names the files which stayed behind.
 const LEFT_OUT_START: &str = "\n\nNicht mitgegeben: ";
 const LEFT_OUT_END: &str = ". Frag nach einer kleineren Fassung oder einzeln danach.";
+/// In the line of `carry_files` about whole folders.
+const FOLDERS_MARK: &str = " gezeigt, aber ganze Ordner werden nicht weitergegeben.";
 
 /// One handoff as the user's chat shows it (`handoff` on a `sent` or `peer` message).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -116,6 +118,7 @@ fn without_files(text: &str) -> &str {
                 || line.starts_with("- ")
                 || starts(FILES_START)
                 || starts(LEFT_OUT_START)
+                || line.contains(FOLDERS_MARK)
         })
     };
     while let Some(at) = last_block(own).filter(|at| only_files(&own[*at..])) {
@@ -256,6 +259,8 @@ mod tests {
         // Two turns of one job brought a block each.
         assert_eq!(shown_reply(&format!("Ja.{list}{left}{list}")), "Ja.");
         assert_eq!(shown_reply(&format!("Ja.{left}{left}")), "Ja.");
+        let folder = "\n\nAva hat dir „app“ gezeigt, aber ganze Ordner werden nicht weitergegeben. Frag nach den Dateien, die du brauchst.";
+        assert_eq!(shown_reply(&format!("Ja.{list}{folder}{list}")), "Ja.");
         // The Orbi's own words stay.
         let between = format!("Eins.{list}\n\nZwei.{list}");
         assert!(shown_reply(&between).ends_with("Zwei."));

@@ -247,7 +247,7 @@ const ERROR_CODES = {
   card_not_answerable: t('Diese Karte lässt sich hier nicht beantworten.', 'This card cannot be answered here.'),
   composio_wrapper_refused: t('OrbitBot führt Composios eigene Werkzeuge nicht aus.', 'OrbitBot does not run Composio’s own tools.'),
   draft_field_fixed: t('Dieses Feld lässt sich hier nicht ändern. Verwirf den Entwurf und bitte den Orbi um einen neuen.', 'This field cannot be changed here. Discard the draft and ask the Orbi for a new one.'),
-  draft_too_long: t('Das ist zu viel für eine Nachricht: höchstens 500 Empfänger je Feld, 1.000 Zeichen im Betreff und 100.000 im Text. Es wurde nichts gesendet.', 'This is too much for one message: at most 500 recipients per field, 1,000 characters in the subject and 100,000 in the text. Nothing was sent.'),
+  draft_too_long: t('Das ist zu viel für eine Nachricht: höchstens 500 Empfänger je Feld, 500 Zeichen je Adresse, 1.000 im Betreff und 100.000 im Text. Es wurde nichts gesendet.', 'This is too much for one message: at most 500 recipients per field, 500 characters per address, 1,000 in the subject and 100,000 in the text. Nothing was sent.'),
   draft_attachment_unknown: t('Diese Datei gehört nicht zu diesem Chat.', 'This file does not belong to this chat.'),
   draft_attachments_unsupported: (_name, text) => /nur eine Datei/i.test(text)
     ? t('Diese Aktion kann nur eine Datei senden. Entferne die übrigen und sende noch einmal.', 'This action can send only one file. Remove the others and send again.')
