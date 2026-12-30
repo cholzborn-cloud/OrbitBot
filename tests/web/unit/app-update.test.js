@@ -190,6 +190,17 @@ describe('a newer version of the Mac app', () => {
     expect(title()).toBe('Das Update hat nicht geklappt');
   });
 
+  it('a look by hand answers over "did not work"', async () => {
+    answers.app_update_status = { state: 'none', cameBack: true };
+    const update = await load();
+    update.startAppUpdates();
+    await vi.waitFor(() => expect(title()).toBe('Das Update hat nicht geklappt'));
+    answers.app_update_status = answers.app_update_check = { state: 'ready', version: '9.9.9', notes: [] };
+    expect(await update.lookForUpdate(true)).toBe(true);
+    expect(title()).toBe('Update bereit');
+    press('.up-x');
+  });
+
   it('shows the newer download when the app says the ready version is gone', async () => {
     answers.app_update_status = { state: 'ready', version: '9.9.9', notes: [] };
     const update = await load();

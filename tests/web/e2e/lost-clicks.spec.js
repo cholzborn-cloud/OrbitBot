@@ -273,6 +273,6 @@ test('a press on an approval tile counts although the rules arrive and redraw th
     await expect(page.locator('.st-grid')).toBeVisible();
     await page.mouse.up();
     await expect(tile).toHaveAttribute('aria-checked', 'true');
-    expect(saved).toEqual([{ approvalMode: 'ask' }]);
+    await expect.poll(() => saved).toEqual([{ approvalMode: 'ask' }]);
   } finally { await request.put('/api/settings', { data: { approvalMode: 'auto' } }); }
 });

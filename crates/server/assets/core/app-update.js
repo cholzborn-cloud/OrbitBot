@@ -357,6 +357,7 @@ export function openUpdate({ failed = null } = {}) {
   });
   const stopUpdates = onAppUpdates(state => {
     if (step === 'install') return;
+    if (isLooking()) told = false; // the user looks by hand (the menu of the Mac app): that answer counts
     // While the app looks, it still reports the old failure; a version on its way ends it.
     if (COMING.includes(state?.state)) { if (!told) error = null; }
     else if (retrying) return;
