@@ -335,7 +335,10 @@ fn wait_for_stop(dir: &Path, cancelled: &dyn Fn() -> bool) {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    let _ = fs::remove_file(file);
+    // A cancelled wait leaves the note: the stop still asks, and the next start must not meet it.
+    if !cancelled() {
+        let _ = fs::remove_file(file);
+    }
 }
 
 /// Megabytes of the Ubuntu image Lima has loaded so far; `None` while nothing is loading.
@@ -731,6 +734,9 @@ exit 1"#,
             .unwrap();
         fs::write(dir.join(STOPPING), stop.id().to_string()).unwrap();
         let waiting = std::thread::spawn(move || stop.wait());
+        // "Cancel" meanwhile: the next start still knows of the stop.
+        wait_for_stop(&dir, &|| true);
+        assert!(dir.join(STOPPING).exists());
         let started = std::time::Instant::now();
         wait_for_stop(&dir, &|| false);
         assert!(started.elapsed() >= Duration::from_millis(400));
