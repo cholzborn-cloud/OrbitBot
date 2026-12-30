@@ -16,6 +16,9 @@
 - Chat: when you add something to an order while other Orbis work on it, a note about what is still missing no longer
   appears in the chat as if it were the answer
 
+- Shopping: a card and the cart show what you pay for the article. A price per square metre or litre, or a price that
+  needs a voucher or a subscription, no longer takes its place
+
 ## [0.5.16] - 2026-12-30
 
 The first public version. What OrbitBot is and what came before is in the sections below.

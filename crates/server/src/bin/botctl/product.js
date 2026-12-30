@@ -8,6 +8,19 @@
   const price = new RegExp(`${sign}[^\\S\\n]?${sum}|(?<![\\d.,'’]|\\d )${sum}[^\\S\\n]?${sign}`); // on one line: "Galaxy S22" above "CHF 1'299" is not 22 CHF
   /** The text as one sees it, with its lines and fixed spaces: a name and the price below it do not run into each other. */
   const seen = el => String(el?.innerText ?? '').replace(/\u00ad/g, '').replace(/[^\S\u00a0\u202f\n]+/g, ' ').trim();
+  // "25,00 € / m²", "1 l = 3,33 €": the price of a measure, not of the article.
+  const measure = '(?:m[²³23]?|qm|cbm|lfm|cm|kg|g|l|ml|cl|meter|liter)(?![\\p{L}\\d²³])';
+  const EACH = new RegExp(`^[\\s*)]*(?:/|(?:pro|je|per)\\s)\\s*[\\d.,]*\\s*${measure}`, 'iu'), IS = new RegExp(`(?:${measure}\\s*=|grundpreis:?)\\s*\\(?$`, 'iu');
+  /** The first amount of a text that is the price of an article. If there is none, the first one with its measure. */
+  const costIn = text => {
+    let first;
+    for (const found of text.matchAll(new RegExp(price, 'g'))) {
+      const [each] = text.slice(found.index + found[0].length).match(EACH) ?? [];
+      if (!each && !IS.test(text.slice(0, found.index))) return found[0];
+      first ??= `${found[0]}${each ? ` ${clean(each)}` : ' Grundpreis'}`;
+    }
+    return first;
+  };
   const https = value => { try { const url = value ? new URL(value, location.href) : null; return url?.protocol === 'https:' ? url.href : ''; } catch { return ''; } };
   const products = [];
   // Of a variant only what tells it apart and what it costs (product_variants.rs reads it).
@@ -16,7 +29,7 @@
   // Shops put shipping and returns into every offer: of a hundred variants only what is read goes to the server.
   const offer = one => {
     const out = only(['price', 'priceCurrency', 'availability', 'url', 'priceSpecification', 'itemOffered', 'color', 'size', 'material', 'pattern', 'additionalProperty'], one);
-    if (out?.priceSpecification) out.priceSpecification = [].concat(out.priceSpecification).slice(0, 3).map(row => only(['price', 'priceType', 'priceCurrency'], row));
+    if (out?.priceSpecification) out.priceSpecification = [].concat(out.priceSpecification).slice(0, 3).map(row => only(['price', 'priceType', 'priceCurrency', 'validForMemberTier', 'referenceQuantity'], row));
     if (out?.itemOffered) out.itemOffered = slim(out.itemOffered);
     return out;
   };
@@ -88,7 +101,7 @@
     if (!box || box === document.body || own.size > 6 || box.textContent.length > 4000) continue;
     const link = image.closest('a[href]') ?? links.find(a => clean(a.textContent).length > 8) ?? links[0], url = https(link?.href).split('#')[0];
     const name = clean(image.alt) || clean(links.map(a => a.textContent).find(text => clean(text).length > 8));
-    if (url && name && !list.some(one => one.url === url)) list.push({ name: name.slice(0, 160), price: seen(box).match(price)?.[0], image: https(image.currentSrc || image.src), url });
+    if (url && name && !list.some(one => one.url === url)) list.push({ name: name.slice(0, 160), price: costIn(seen(box)), image: https(image.currentSrc || image.src), url });
   }
   // What a shop system keeps about its variants (the form of Shopify): the names of the options and per variant its values.
   let shop = null;
@@ -124,5 +137,7 @@
     if (radios.length && name) fields.push({ name, values: radios.slice(0, 41).map(r => ({ text: clean(words(r.labels?.[0]) || r.value), off: r.disabled, on: r.checked })) });
   }
   const meta = name => document.querySelector(`meta[property="${name}"], meta[name="${name}"]`)?.content ?? '';
-  return JSON.stringify({ url: location.href, title: clean(document.title).slice(0, 200), heading: clean(document.querySelector('h1')?.textContent).slice(0, 200), image: https(meta('og:image')), site: clean(meta('og:site_name')).slice(0, 80), amount: meta('product:price:amount') || meta('og:price:amount'), currency: meta('product:price:currency') || meta('og:price:currency'), products: products.slice(0, 60), specs, offers, list, shop, fields: fields.slice(0, 12) });
+  // What stands beside the buy button: it tells the price from a price per square metre or with a voucher (product_price.rs).
+  const head = seen(title ?? document.querySelector('h1')), all = seen(document.body), near = head ? all.slice(Math.max(all.indexOf(head), 0)).slice(0, 5000) : '';
+  return JSON.stringify({ url: location.href, title: clean(document.title).slice(0, 200), heading: clean(document.querySelector('h1')?.textContent).slice(0, 200), image: https(meta('og:image')), site: clean(meta('og:site_name')).slice(0, 80), amount: meta('product:price:amount') || meta('og:price:amount'), currency: meta('product:price:currency') || meta('og:price:currency'), products: products.slice(0, 60), specs, offers, list, shop, near, fields: fields.slice(0, 12) });
 })()

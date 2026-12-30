@@ -42,4 +42,16 @@ describe('the reader of shop pages', () => {
     const [english] = read(page('€11.99', '4.7 out of 5 stars', '(35,242)', 'Usually dispatched within 6 days')).products;
     expect([english.offers, english.aggregateRating]).toEqual([{ price: '€11.99', priceCurrency: 'EUR', availability: '' }, { ratingValue: '4.7', ratingCount: '35242' }]);
   });
+
+  it('a price per measure is not the price of a tile', () => {
+    const prices = ['25,00 € / m² 10,00 € / Pack', '(1 l = 3,33 €) 9,99 €', '2,95 € (1,18 € / 100 ml)', 'Grundpreis: 4,00 € 8,00 €', '12,99 € / m'];
+    const found = read(`<main>${prices.map((price, i) => tile(`Artikel ${i}`, price, i)).join('')}</main>`).list;
+    expect(found.map(one => one.price)).toEqual(['10,00 €', '9,99 €', '2,95 €', '8,00 €', '12,99 € / m']);
+  });
+
+  it('sends the text beside the buy button along', () => {
+    const { near } = read('<nav>Start 1,00 €</nav><h1>Leimholz</h1><p>25,00 € / m²</p><p>10,00 € / Pack</p><script>"3,00 €"</script>');
+    expect(near.split(/\n+/)).toEqual(['Leimholz', '25,00 € / m²', '10,00 € / Pack']);
+    expect(read('<p>25,00 €</p>').near).toBe('');
+  });
 });

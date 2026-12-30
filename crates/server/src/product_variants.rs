@@ -147,28 +147,11 @@ fn picture(value: &Value) -> Option<String> {
 
 /// The price of a schema.org offer; a range ("lowPrice") is no price of a variant.
 fn offer_price(offer: &Value) -> (Option<String>, Option<String>) {
-    let rows: Vec<&Value> = match &offer["priceSpecification"] {
-        Value::Array(list) => list.iter().collect(),
-        one => vec![one],
-    };
-    let old = |row: &&&Value| {
-        text(&row["priceType"])
-            .is_some_and(|t| t.contains("ListPrice") || t.contains("Strikethrough"))
-    };
-    let currency = text(&offer["priceCurrency"])
-        .or_else(|| rows.iter().find_map(|r| text(&r["priceCurrency"])))
-        .unwrap_or("EUR");
-    let amount = |value: &Value| amount(value, currency);
-    let now = amount(&offer["price"]).or_else(|| {
-        rows.iter()
-            .find(|r| !old(r))
-            .and_then(|r| amount(&r["price"]))
-    });
-    let was = rows.iter().find(old).and_then(|r| amount(&r["price"]));
+    let (now, was, currency) = crate::product_price::of_offer(offer);
     let was = was.zip(now).filter(|(was, now)| was > now).map(|w| w.0);
     (
-        now.and_then(|a| money(a, currency)),
-        was.and_then(|a| money(a, currency)),
+        now.and_then(|a| money(a, &currency)),
+        was.and_then(|a| money(a, &currency)),
     )
 }
 

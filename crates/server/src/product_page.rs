@@ -13,6 +13,7 @@
 //! one of the page that was read ([`own_price`]), and with several shops shop and price come from one offer ([`settle`]). A page speaks for its own shop only ([`same_site`]).
 
 use crate::hotel_page::{blocks, count, number, text};
+use crate::product_price as prices;
 use crate::product_variants as variants;
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
@@ -343,28 +344,12 @@ fn cost_of(product: &Value, page_url: &str) -> Cost {
     };
     // (now, before, currency, a range)
     let read = |offer: &Value| {
-        let rows: Vec<&Value> = match &offer["priceSpecification"] {
-            Value::Array(list) => list.iter().collect(),
-            one => vec![one],
-        };
-        let old = |row: &&&Value| {
-            text(&row["priceType"])
-                .is_some_and(|t| t.contains("ListPrice") || t.contains("Strikethrough"))
-        };
-        let currency = text(&offer["priceCurrency"])
-            .or_else(|| rows.iter().find_map(|r| text(&r["priceCurrency"])))
-            .unwrap_or("EUR");
-        let amount = |value: &Value| amount(value, currency);
+        let (own, was, currency) = prices::of_offer(offer);
+        let amount = |value: &Value| amount(value, &currency);
         let (low, high) = (amount(&offer["lowPrice"]), amount(&offer["highPrice"]));
-        let own = amount(&offer["price"]).or_else(|| {
-            rows.iter()
-                .find(|r| !old(r))
-                .and_then(|r| amount(&r["price"]))
-        });
         let range =
             own.is_none() && low.is_some() && low != high && count(&offer["offerCount"]) != Some(1);
-        let was = rows.iter().find(old).and_then(|r| amount(&r["price"]));
-        (own.or(low), was, currency.to_uppercase(), range)
+        (own.or(low), was, currency, range)
     };
     let own = key(page_url);
     let here: Vec<&Value> = offers
@@ -694,13 +679,16 @@ pub fn read(body: &Value) -> String {
         let url = text(&page["url"])
             .filter(|u| crate::cards::is_link(u) && same_site(u, asked))
             .unwrap_or(asked);
-        match look_at(page) {
+        let mut page = page.clone();
+        let note = prices::correct(&mut page);
+        match look_at(&page) {
             Page::Product(facts) => {
                 shown = true;
                 for address in [asked, url] {
                     remember(address, true, &facts);
                 }
-                out.push(told(&facts, asked));
+                let note = note.map_or(String::new(), |n| format!(" | Achtung: {n}"));
+                out.push(format!("{}{note}", told(&facts, asked)));
             }
             Page::List(list) => {
                 out.push(format!("Trefferliste {asked}:"));
@@ -1063,7 +1051,8 @@ pub fn from_html(html: &str, url: &str, image: Option<String>) -> Map<String, Va
     }
     let mut products = Vec::new();
     blocks(html).iter().for_each(|b| walk(b, 0, &mut products));
-    let page = json!({ "url": url, "heading": title(html), "image": image, "products": products });
+    let mut page = json!({ "url": url, "heading": title(html), "image": image, "products": products, "near": prices::near(html) });
+    prices::correct(&mut page);
     match look_at(&page) {
         Page::Product(facts) => facts,
         _ => Map::new(),
@@ -1574,6 +1563,43 @@ mod tests {
         // Only the brand is the same.
         let bag = json!({"name": "Schlafsack TR 300", "brand": "High Peak"});
         assert!(!same_product("High Peak Minto M", bag.as_object().unwrap()));
+    }
+
+    /// Live tests of 2026-12-30 (B084, B034): the card said 25,00 € for a board that costs 10,00 €, and 9,89 € for a
+    /// harness that costs 10,99 € without a voucher.
+    #[test]
+    fn a_card_and_the_cart_get_the_price_of_the_article() {
+        let url = "https://www.baumarkt.example/leimholz";
+        let page = json!({"asked": url, "url": url, "heading": "Leimholz Fichte", "amount": "25", "currency": "EUR",
+            "near": "Leimholz Fichte\n25,00 € / m²\n10,00 € / Pack\nIn den Warenkorb",
+            "products": [{"name": "Leimholz Fichte", "image": "https://b.example/1.jpg", "offers": {"price": "25", "priceCurrency": "EUR"}}]});
+        let told = read(&json!({"pages": [page]}));
+        assert!(told.contains("| 10,00 € bei"), "{told}");
+        assert!(
+            told.contains("25,00 € ist hier nur der Grundpreis"),
+            "{told}"
+        );
+        for said in ["10,00 €", "25,00 €", "12,00 €"] {
+            let mut body = json!({"card": {"type": "products", "items": [{"name": "Leimholz Fichte", "price": said, "url": url}]}});
+            complete(&mut body);
+            let price = &body["card"]["items"][0]["price"];
+            assert_eq!(price, "10,00 €", "{said}");
+            // What `cart.rs` counts for an entry of a card.
+            let cents = crate::shop::watch::fixed_price(price.as_str().unwrap());
+            assert_eq!(cents, Some((1000, "EUR".into())));
+        }
+        let url = "https://www.tier.example/geschirr";
+        let page = json!({"asked": url, "url": url, "heading": "Geschirr Neopren", "near": "Geschirr Neopren\n10,99 €\n-10% Extra-Rabatt aktivieren",
+            "products": [{"name": "Geschirr Neopren", "image": "https://t.example/1.jpg", "offers": {"price": 9.89, "priceSpecification": [
+                {"price": 10.99, "priceType": "https://schema.org/StrikethroughPrice"}, {"price": 9.89}]}}]});
+        read(&json!({"pages": [page]}));
+        let mut body = json!({"card": {"type": "products", "items": [{"name": "Geschirr Neopren", "price": "9,89 €", "url": url}]}});
+        complete(&mut body);
+        let item = &body["card"]["items"][0];
+        assert_eq!(
+            (&item["price"], &item["was"]),
+            (&json!("10,99 €"), &Value::Null)
+        );
     }
 
     #[test]
