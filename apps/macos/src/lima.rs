@@ -272,12 +272,28 @@ pub fn stop() {
     }
 }
 
+/// `limactl stop` refuses a VM that is still starting, and its host agent would then finish the start without the app.
+/// So it is asked again as long as that agent ($0 is its `ha.pid`) is there, but well within `STOP_WAIT`: a later start
+/// must not meet it.
+const STOP: &str = "end=$(($(date +%s) + 20)); \
+    until \"$@\"; do [ -e \"$0\" ] && [ \"$(date +%s)\" -lt \"$end\" ] || exit 1; sleep 1; done";
+
 fn stop_in(dir: &Path, vm: PathBuf) {
-    let Ok(mut command) = ctl_in(dir, vm) else {
+    let agent = vm.join(VM).join("ha.pid");
+    let Ok(mut limactl) = ctl_in(dir, vm) else {
         return;
     };
-    let child = command
-        .args(["stop", VM])
+    limactl.args(["stop", VM]);
+    let child = Command::new("/bin/sh")
+        .args(["-c", STOP])
+        .arg(agent)
+        .arg(limactl.get_program())
+        .args(limactl.get_args())
+        .envs(
+            limactl
+                .get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -293,7 +309,7 @@ fn stop_in(dir: &Path, vm: PathBuf) {
     }
 }
 
-/// Holds the process of the `limactl stop` that may still run.
+/// Holds the process of the stop that may still run.
 const STOPPING: &str = "vm-stop.pid";
 /// A shutdown that is not over by now is stuck: `limactl` then says what is wrong.
 const STOP_WAIT: Duration = Duration::from_secs(30);
@@ -333,8 +349,32 @@ fn image_loaded(dir: &Path) -> Option<u64> {
 
 type Start<'a> = &'a dyn Fn(&dyn Fn() -> bool) -> Result<(), String>;
 
-/// The first start loads the Ubuntu image (about 600 MB). A connection that breaks off must not
-/// end the setup: Lima goes on where it stopped, so a load that fails gets three more tries.
+/// Makes the VM where there is none, then starts it. `create` already loads the Ubuntu image and leaves `lima.yaml`
+/// behind when that breaks off: the next call goes on with `start`, which loads the rest.
+fn create_and_start(
+    dir: &Path,
+    vm: PathBuf,
+    config: &Path,
+    start: Start,
+    watch: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    if !vm.join(VM).join("lima.yaml").is_file() {
+        let output = provision::output_unless(
+            ctl_in(dir, vm)?
+                .args(["create", "--name", VM])
+                .arg(config)
+                .stdin(Stdio::null()),
+            watch,
+        )?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+    }
+    start(watch)
+}
+
+/// The first time loads the Ubuntu image (about 600 MB), see `create_and_start`. A connection that breaks off must
+/// not end the setup: Lima goes on where it stopped, so a load that fails gets three more tries.
 fn first_start(
     dir: &Path,
     report: &dyn Fn(Value),
@@ -371,7 +411,8 @@ fn first_start(
 
 pub fn setup(report: &dyn Fn(Value)) -> Result<u16, String> {
     let dir = app_dir()?;
-    let exists = vm_home()?.join(VM).join("lima.yaml").is_file();
+    let vm = vm_home()?;
+    let exists = vm.join(VM).join("lima.yaml").is_file();
     // Before anything is downloaded.
     let size = if exists {
         None
@@ -393,16 +434,21 @@ pub fn setup(report: &dyn Fn(Value)) -> Result<u16, String> {
     };
     // Also for a VM that is already there: somebody may have deleted the app folder with `limactl`.
     runtime(&dir, report)?;
+    let config = dir.join("orbitbot.yaml");
     if let Some(size) = size {
         let port = std::net::TcpListener::bind(("127.0.0.1", 0))
             .and_then(|l| l.local_addr())
             .map_err(|e| e.to_string())?
             .port();
-        let config = dir.join("orbitbot.yaml");
         fs::write(&config, machine_yaml(size, port)).map_err(|e| e.to_string())?;
-        output(ctl(&dir)?.args(["create", "--name", VM]).arg(config)).map_err(on_this_macos)?;
     }
-    first_start(&dir, report, &start, Duration::from_secs(5)).map_err(on_this_macos)?;
+    first_start(
+        &dir,
+        report,
+        &|watch| create_and_start(&dir, vm.clone(), &config, &start, watch),
+        Duration::from_secs(5),
+    )
+    .map_err(on_this_macos)?;
     let instance: Value = serde_json::from_str(&output(ctl(&dir)?.args(["list", "--json", VM]))?)
         .map_err(|e| e.to_string())?;
     let port = instance["sshLocalPort"]
@@ -559,13 +605,65 @@ mod tests {
     }
 
     fn fake_limactl(dir: &Path) -> Result<(), String> {
+        fake_limactl_that(dir, "");
+        Ok(())
+    }
+
+    /// It also does what the shell lines in `then` say.
+    fn fake_limactl_that(dir: &Path, then: &str) {
         use std::os::unix::fs::PermissionsExt;
         let bin = dir.join(RUNTIME).join("bin");
         fs::create_dir_all(&bin).unwrap();
         let program = bin.join("limactl");
-        fs::write(&program, "#!/bin/sh\necho \"$*\" >> \"$HOME/asked\"\n").unwrap();
+        let script = format!("#!/bin/sh\necho \"$*\" >> \"$HOME/asked\"\n{then}\n");
+        fs::write(&program, script).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        Ok(())
+    }
+
+    #[test]
+    fn a_new_vm_shows_the_load_of_ubuntu_and_goes_on_after_a_break() {
+        let (dir, vm) = lost_app_folder("create");
+        fs::remove_dir_all(&vm).unwrap();
+        fake_limactl_that(
+            &dir,
+            r#"case "$*" in *create*) ;; *) exit 0 ;; esac
+mkdir -p "$LIMA_HOME/orbitbot" "$HOME/Library/Caches/lima/download/by-url-sha256/ab"
+echo "vmType: vz" > "$LIMA_HOME/orbitbot/lima.yaml"
+head -c 2500000 /dev/zero > "$HOME/Library/Caches/lima/download/by-url-sha256/ab/data.part"
+sleep 1
+echo 'level=fatal msg="failed to download \"https://x/ubuntu-server.img\""' >&2
+exit 1"#,
+        );
+        let config = dir.join("orbitbot.yaml");
+        let texts = std::cell::RefCell::new(Vec::new());
+        let report = |value: Value| texts.borrow_mut().push(value["text"].to_string());
+        let loading = "\"Ubuntu wird geladen (2 MB).\"".to_owned();
+        let set_up = || {
+            first_start(
+                &dir,
+                &report,
+                &|watch| {
+                    let start: Start = &|_| {
+                        // Already said while `create` loaded.
+                        assert!(texts.borrow().contains(&loading));
+                        output(ctl_in(&dir, vm.clone())?.args(["start", VM])).map(|_| ())
+                    };
+                    create_and_start(&dir, vm.clone(), &config, start, watch)
+                },
+                Duration::ZERO,
+            )
+        };
+        assert_eq!(set_up(), Ok(()));
+        let asked = || fs::read_to_string(dir.join("asked")).unwrap();
+        let create = format!("--tty=false create --name orbitbot {}\n", config.display());
+        assert_eq!(asked(), format!("{create}--tty=false start orbitbot\n"));
+        // Anything else is no download and ends the setup at once, with its own words.
+        fs::remove_dir_all(&vm).unwrap();
+        fs::remove_file(dir.join("asked")).unwrap();
+        fake_limactl_that(&dir, "echo 'no vz' >&2\nexit 1");
+        assert_eq!(set_up(), Err("no vz".into()));
+        assert_eq!(asked(), create);
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -598,6 +696,28 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_vm_that_still_starts_is_asked_to_stop_until_it_does() {
+        let asked = |dir: &Path| {
+            // Until the stop has ended, whose process the note holds.
+            wait_for_stop(dir, &|| false);
+            fs::read_to_string(dir.join("asked")).unwrap()
+        };
+        let line = "--tty=false stop orbitbot\n";
+        let (dir, vm) = lost_app_folder("stop-early");
+        fs::write(vm.join(VM).join("ha.pid"), "1").unwrap();
+        fake_limactl_that(&dir, "[ \"$(grep -c stop \"$HOME/asked\")\" -ge 3 ]");
+        stop_in(&dir, vm);
+        assert_eq!(asked(&dir), line.repeat(3));
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+        // Without a host agent the VM is off: once is enough.
+        let (dir, vm) = lost_app_folder("stop-off");
+        fake_limactl_that(&dir, "exit 1");
+        stop_in(&dir, vm);
+        assert_eq!(asked(&dir), line);
         fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
