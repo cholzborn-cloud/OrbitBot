@@ -1,18 +1,19 @@
 /* HeroUI Text Shimmer (ADR 19), rebuilt from the values measured on the HeroUI docs.
-   The readable text sits at 45 % of currentColor; an inert copy on top masks a gradient that sweeps
+   The readable text sits at 45 % of currentColor (60 % in light); an inert copy on top masks a gradient that sweeps
    with `translate` only (GPU-composited, no repaint per frame). --spread sets the falloff width.
    Reduced motion (html[data-motion="reduce"], prefers-reduced-motion, [data-reduce-motion="true"]):
    the copy is removed and the text is solid. */
 @keyframes text-shimmer { from { translate: -100%; } to { translate: 100%; } }
 
-.text-shimmer { --spread: 4ch; position: relative; display: inline-block; width: fit-content; min-width: 0; max-width: 100%; }
+.text-shimmer { --spread: 4ch; --dim: .45; position: relative; display: inline-block; width: fit-content; min-width: 0; max-width: 100%; }
+:root[data-theme="light"] .text-shimmer { --dim: .6; } /* the same share is much fainter on a pale ground: 2.0 : 1 against 2.6 : 1 in dark */
 .text-shimmer__text, .text-shimmer__highlight {
   display: inherit; align-items: inherit; gap: inherit;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; /* max-width: a box of its own would grow past the line and be cut without "…" */
 }
-.text-shimmer__text { color: color-mix(in oklab, currentColor 45%, transparent); }
+.text-shimmer__text { color: color-mix(in oklab, currentColor calc(var(--dim) * 100%), transparent); }
 @supports (color: oklch(from red l c h / calc(alpha * .5))) {
-  .text-shimmer__text { color: oklch(from currentColor l c h / calc(.45 * alpha)); }
+  .text-shimmer__text { color: oklch(from currentColor l c h / calc(var(--dim) * alpha)); }
 }
 .text-shimmer__highlight {
   position: absolute; inset: 0; overflow: clip; contain: strict; pointer-events: none; user-select: none;

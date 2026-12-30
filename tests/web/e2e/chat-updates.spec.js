@@ -154,7 +154,7 @@ test('a deletion at a web service says why without a click: "nachrichten/100" sa
 
 test('marked text and a table scrolled sideways stay while other Orbis work', async ({ page }) => {
   const wide = 'Donaudampfschifffahrtsgesellschaft-Kapitänsmütze';
-  const { me, bea } = await open(page, args => [...base(args), { id: 5, botId: args.me.id, role: 'bot', text: 'Tabelle', at: args.at(1), status: 'done', card: { kind: 'block', v: 1, rev: 1, type: 'grid', columns: [...'ABCDEFGH'], rows: [Array(8).fill(wide)] } }]);
+  const { me, bea } = await open(page, args => [...base(args), { id: 5, botId: args.me.id, role: 'bot', text: 'Tabelle', at: args.at(1), status: 'done', card: { kind: 'block', v: 1, rev: 1, type: 'grid', columns: [...'ABCDEFGHIJKLMNOP'], rows: [Array(16).fill(wide)] } }]);
   const table = page.locator('#chatColumn .blk-table');
   await table.evaluate(el => { el.scrollLeft = 200; });
   expect(await table.evaluate(el => el.scrollLeft)).toBe(200);
@@ -173,7 +173,7 @@ test('marked text and a table scrolled sideways stay while other Orbis work', as
   expect(await page.evaluate(() => window.kept.isConnected)).toBe(true);
   // The table itself changes and is drawn anew: it stays where it was all the same.
   await table.evaluate(el => { window.table = el; });
-  await push(page, me, { id: 5, card: { ...shown.at(-1).card, rev: 2, rows: [Array(8).fill(wide), Array(8).fill('Neu')] } });
+  await push(page, me, { id: 5, card: { ...shown.at(-1).card, rev: 2, rows: [Array(16).fill(wide), Array(16).fill('Neu')] } });
   await expect.poll(() => page.evaluate(() => window.table.isConnected)).toBe(false);
   await expect.poll(() => table.evaluate(el => el.scrollLeft)).toBe(200);
   await push(page, me, { id: 31, role: 'bot', text: 'Noch eine Nachricht.', msgKind: 'final' });
@@ -245,12 +245,17 @@ test('a table wider than the bubble fades out on the side where columns are hidd
   await page.setViewportSize({ width: 390, height: 800 });
   const card = (columns, rows) => ({ kind: 'block', v: 1, rev: 1, type: 'grid', columns, rows });
   await open(page, args => [...base(args),
-    { id: 5, botId: args.me.id, role: 'bot', text: 'Aufräumen', at: args.at(1), status: 'done', card: card(['Datei', 'Größe', 'Alter'], [['video_export_final_FINAL_neu2_kopie_kopie.mov', '860 MB', '3 Monate']]) },
+    { id: 5, botId: args.me.id, role: 'bot', text: 'Aufräumen', at: args.at(1), status: 'done', card: card(['Datei', 'Größe', 'Alter', 'Ordner', 'Zuletzt', 'Von'], [['video_export_final_FINAL_neu2_kopie_kopie.mov', '860 MB', '3 Monate', 'Schreibtisch', 'Dienstag', 'Kamera']]) },
+    { id: 7, botId: args.me.id, role: 'bot', text: 'Passt', at: args.at(0), status: 'done', card: card(['Datei', 'Größe', 'Alter'], [['video_export_final_FINAL_neu2_kopie_kopie.mov', '860 MB', '3 Monate']]) },
     { id: 6, botId: args.me.id, role: 'bot', text: 'Klein', at: args.at(0), status: 'done', card: card(['Was', 'Preis'], [['Zelt', '59,99 €']]) }]);
   const wide = page.locator('[data-message-id="5"] .blk-table'), small = page.locator('[data-message-id="6"] .blk-table');
   const mask = el => getComputedStyle(el).maskImage;
   await expect.poll(() => wide.evaluate(mask)).toContain('linear-gradient');
   expect(await small.evaluate(mask)).toBe('none');
+  // A long file name wraps first: three columns fit, so nothing has to be scrolled.
+  const wrapped = page.locator('[data-message-id="7"] .blk-table');
+  expect(await wrapped.evaluate(mask)).toBe('none');
+  expect(await wrapped.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
   // The card around it keeps its edge, and at the end the last column stands clear.
   expect(await wide.evaluate(el => getComputedStyle(el.closest('.blk-card')).maskImage)).toBe('none');
   // The fade must not eat the focus ring: a masked box clips its own outline, so the card carries it.

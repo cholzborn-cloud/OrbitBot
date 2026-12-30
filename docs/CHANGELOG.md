@@ -24,6 +24,17 @@
 - A very long chat is summed up right after the answer, also when you write again within seconds. Before, it could keep
   growing until you took a break
 
+### Fixed
+
+- Bold letters inside words in italics, such as a Latin ending, show as bold. Before, stars stood in the sentence
+- A text to copy wraps inside its box instead of running out on the right. Long lines of code still scroll and now fade
+  out at that edge
+- Tables on a narrow window: columns wrap first. If some still do not fit, an arrow at the top brings the next ones
+- The line about what an Orbi is doing ends with "…" when there is no room for all of it
+- In light mode the words of a working Orbi, comments in the preview of a code file and the file icon in your own
+  message are easier to read. The preview of a text file no longer colors words as if they were code
+- Settings on a narrow window: long German words such as "Bildschirmaufnahme" break at a syllable
+
 ## [0.5.16] - 2026-12-30
 
 The first public version. What OrbitBot is and what came before is in the sections below.

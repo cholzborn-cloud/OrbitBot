@@ -180,6 +180,14 @@ describe('streaming', () => {
       '**a _b_ ~~c~~ d**': '<strong>a <em>b</em> <s>c</s> d</strong>',
       '~~a **b** c~~': '<s>a <strong>b</strong> c</s>',
       '*a `x*y` **b***': '<em>a <code class="markdown__inline-code">x*y</code> <strong>b</strong></em>',
+      // B060: bold inside a word inside italics, the raw stars stood in the sentence.
+      '*Puella**e** in horto rosas carp**unt**.*': '<em>Puella<strong>e</strong> in horto rosas carp<strong>unt</strong>.</em>',
+      '**Wort*teil* und *mehr*es**': '<strong>Wort<em>teil</em> und <em>mehr</em>es</strong>',
+      '_puell**ae** und **ros**as_': '<em>puell<strong>ae</strong> und <strong>ros</strong>as</em>',
+      '*(**Fett**)*, *„**Zitat**“*': '<em>(<strong>Fett</strong>)</em>, <em>„<strong>Zitat</strong>“</em>',
+      '**Hinweis:**Text und *so*': '<strong>Hinweis:</strong>Text und <em>so</em>',
+      '*a**b*': '<em>a**b</em>',
+      '*a <b>**x**</b><img src=x onerror=alert(1)>y**z** <i>*': '<em>a &lt;b&gt;<strong>x</strong>&lt;/b&gt;&lt;img src=x onerror=alert(1)&gt;y<strong>z</strong> &lt;i&gt;</em>',
       '*a* und **b**, *c **d***': '<em>a</em> und <strong>b</strong>, <em>c <strong>d</strong></em>',
     };
     for (const [text, html] of Object.entries(cases)) expect(inlineMarkdown(text), text).toBe(html);
@@ -202,6 +210,7 @@ describe('streaming', () => {
 
   it('never flashes a raw mark while an answer is being written', () => {
     const texts = [
+      '*Puella**e** in horto rosas carp**unt**.* Die **Mäd*chen*** pflücken.', '**Wort*teil* und *mehr*es**',
       '*Yesterday I **went** to the cinema, and it was **great.*** So **good**.', 'Das ist ***sehr* wichtig** und ***noch** mehr*.', '_Ich **war** da_ und __hier _auch___ ~~nie *mehr*~~.',
       '- **Erstens:** *a **b***\n- *Zweitens **c** d*\n- **drittens**', '> *Zitat **fett***\n> weiter **so**', '## *Kopf **fett***\nText *kursiv **fett***',
       '| **A** | *B **c*** |\n| --- | --- |\n| *d **e*** | **f** |', '1. *a **b***\n2. **c *d***', '`a*b` und *k `c**d` **e***',

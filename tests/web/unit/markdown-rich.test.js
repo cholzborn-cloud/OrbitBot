@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { markdownHtml, inlineMarkdown, parseBlocks, handleMarkdownEvent } from '../../../crates/server/assets/core/markdown.js';
-import { codeBlockHtml, isDiff, highlight } from '../../../crates/server/assets/core/code-block.js';
+import { codeBlockHtml, isDiff, isText, highlight } from '../../../crates/server/assets/core/code-block.js';
 import markdownStyles from '../../../crates/server/assets/core/markdown.css?inline';
 
 afterEach(() => { document.body.innerHTML = ''; });
@@ -31,6 +31,27 @@ describe('diff blocks', () => {
   });
   it('escapes diff text', () => {
     expect(highlight('+<b>x</b>', 'diff')).toContain('+&lt;b&gt;x&lt;/b&gt;');
+  });
+});
+
+describe('words to copy are not code', () => {
+  const letter = `Hey, spülst du bitte heute noch dein Geschirr? ${'Ich brauch die Küche auch. '.repeat(6)}Danke!`;
+  it('B062, B068: a block without a language that holds words wraps, has no numbers and copies the same text', () => {
+    for (const mark of ['', 'text', 'txt']) {
+      const el = mount(markdownHtml(`\`\`\`${mark}\n${letter}\n${'eine Zeile\n'.repeat(6)}\`\`\``)), block = el.querySelector('.code-block');
+      expect(block.dataset.wrap, mark).toBe('true');
+      expect(block.querySelector('.code-block__wrap-button')).toBeNull();
+      expect(block.querySelector('pre').dataset.numbers).toBeUndefined();
+      expect(block.querySelector('[class^="tok-"]')).toBeNull();
+      expect(block.querySelector('code').textContent).toBe(`${letter}\n${'eine Zeile\n'.repeat(5)}eine Zeile`);
+    }
+  });
+  it('code, columns and drawings keep their lines', () => {
+    for (const code of ['const a = 1;\nlet b', 'if (x) {', '<div class="a">', 'npm run check -- --all', 'Name      Preis\nZelt      59 €', '┌──┐\n│a │', '+---+\n| a |', '@@ -1,2 +1,2 @@\n-a\n+b', 'import os', 'let total = 1'])
+      expect(isText(code), code).toBe(false);
+    expect(isText('Hallo', 'python')).toBe(false);
+    expect(isText('Name      Preis', 'text')).toBe(false);
+    for (const words of [letter, 'let me know if Saturday works', '1. Frage\n   ja / nein', 'import duties are extra', 'Git kannst du später lernen']) expect(isText(words), words).toBe(true);
   });
 });
 

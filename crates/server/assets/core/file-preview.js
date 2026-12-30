@@ -6,7 +6,7 @@
 import { esc, loadingLine, modal } from './ui.js';
 import { svg } from './icons.js';
 import { t } from './i18n.js';
-import { codeBlockHtml, handleCodeBlockClick, highlight } from './code-block.js';
+import { codeBlockHtml, handleCodeBlockClick, highlight, isText } from './code-block.js';
 import { markdownHtml } from './markdown.js';
 import { openContextMenu } from './context-menu.js';
 import { formatBytes } from './drop-zone.js';
@@ -464,7 +464,7 @@ export async function fillPreview(box, file, { thumbnail, page = {} } = {}) {
     } else {
       const language = languageOf(file, kind), shown = kind === 'json' && file.size <= TEXT_PREVIEW_BYTES ? prettyJson(text) : text;
       const colours = shown.length > HIGHLIGHT_BYTES && language !== 'diff' ? '' : language; // a diff only colours whole lines: cheap at any size
-      box.innerHTML = `${codeBlockHtml({ code: shown, language: colours, label: language || t('Text', 'Text') })}${cutNote}`;
+      box.innerHTML = `${codeBlockHtml({ code: shown, language: colours, label: language || t('Text', 'Text'), prose: extensionOf(file.name) === 'txt' && isText(shown, language) })}${cutNote}`;
       box.addEventListener('click', event => handleCodeBlockClick(event, () => {})); // the copy button of the code block
     }
   } catch {

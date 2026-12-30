@@ -1,5 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import tokens from '../../../crates/server/assets/core/tokens.css?raw';
+import blocks from '../../../crates/server/assets/core/blocks.css?raw';
+import shimmer from '../../../crates/server/assets/core/text-shimmer.css?raw';
+import { textShimmerHtml } from '../../../crates/server/assets/core/text-shimmer.js';
+import { escName } from '../../../crates/server/assets/core/ui.js';
 import heroui from '../../../crates/server/assets/core/heroui.css?raw';
 import codeBlock from '../../../crates/server/assets/core/code-block.css?raw';
 import markdown from '../../../crates/server/assets/core/markdown.css?raw';
@@ -9,7 +13,7 @@ import { markdownHtml } from '../../../crates/server/assets/core/markdown.js';
 // How the text building blocks of an answer look (the maintainer's choice): the computed styles, so a rule that is lost
 // or too narrow shows up here.
 let style;
-beforeAll(() => { style = document.createElement('style'); style.textContent = [tokens, heroui, codeBlock, markdown, chat].join('\n'); document.head.append(style); });
+beforeAll(() => { style = document.createElement('style'); style.textContent = [tokens, heroui, codeBlock, markdown, blocks, shimmer, chat].join('\n'); document.head.append(style); });
 afterAll(() => style.remove());
 afterEach(() => { document.body.innerHTML = ''; });
 const mount = html => { document.body.innerHTML = html; return document.body.firstElementChild; };
@@ -123,6 +127,71 @@ describe('code block buttons', () => {
         button.removeAttribute(state);
       }
     }
+  });
+});
+
+describe('what is wider than its place shows it', () => {
+  const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+  const wide = `| ${'Spalte | '.repeat(9)}\n| ${'--- | '.repeat(9)}\n| ${'Wert | '.repeat(9)}`;
+  const narrow = text => { const el = mount(`<div class="chat-bubble bot">${markdownHtml(text)}</div>`); el.style.width = '320px'; return el; };
+  it('B008, B020: a wide table fades and its arrow brings the last column, also in the header row of a long one', async () => {
+    const el = narrow(wide), table = el.querySelector('[data-slot="markdown-table"]');
+    await frame();
+    const [back, next] = el.querySelectorAll('.scroll-go');
+    expect(css(table).maskImage).toMatch(/linear-gradient/);
+    expect([back.hidden, next.hidden]).toEqual([true, false]);
+    expect(next.getBoundingClientRect().top - table.getBoundingClientRect().top).toBeLessThan(10);
+    document.documentElement.dataset.motion = 'reduce';
+    for (let n = 0; n < 9 && !next.hidden; n++) { next.click(); await frame(); }
+    delete document.documentElement.dataset.motion;
+    expect(table.scrollWidth - table.clientWidth - table.scrollLeft).toBeLessThan(8);
+    expect([back.hidden, next.hidden]).toEqual([false, true]);
+  });
+  it('a table that fits has neither, and one that grows while it is written gets both', async () => {
+    const el = narrow('| a | b |\n| --- | --- |\n| 1 | 2 |'), table = el.querySelector('[data-slot="markdown-table"]');
+    await frame();
+    expect(css(table).maskImage).toBe('none');
+    expect(el.querySelector('.scroll-go')).toBeNull();
+    table.querySelector('tr').insertAdjacentHTML('beforeend', '<th>Spalte</th>'.repeat(9));
+    await frame();
+    expect(table.classList.contains('has-after')).toBe(true);
+  });
+  it('one hidden letter is enough for the fade', async () => {
+    let box, size = 20;
+    do box = narrow(`\`\`\`js\nlet a = '${'x'.repeat(size++)}';\n\`\`\``).querySelector('.code-block__code'); while (box.scrollWidth <= box.clientWidth && size < 200);
+    await frame();
+    expect(box.scrollWidth).toBeGreaterThan(box.clientWidth);
+    expect(box.scrollWidth - box.clientWidth).toBeLessThan(8);
+    expect(css(box).maskImage).toMatch(/linear-gradient/);
+  });
+  it('a file name, path or address in a table gets no hyphen of its own, a long word does', () => {
+    const el = mount('<div class="blk-table"><table><tr><td></td></tr></table></div>'), cell = el.querySelector('td');
+    for (const name of ['video_export_final.mov', 'Bilder/Urlaub', 'plan.md', 'anna@example.com', 'a_<b>_c']) {
+      cell.innerHTML = escName(`Datei ${name}`);
+      expect(cell.textContent).toBe(`Datei ${name}`);
+      expect(cell.querySelector('b')).toBeNull();
+      expect(css(cell.querySelector('.as-is')).hyphens, name).toBe('none');
+    }
+    cell.innerHTML = escName('Wohnungsgeberbescheinigung für 3.500 € z.B. am 3. Mai');
+    expect(cell.querySelector('.as-is')).toBeNull();
+    expect(css(cell).hyphens).toBe('auto');
+    const chip = narrow('| a |\n| --- |\n| `ein_langer_name` und plan.md |');
+    for (const part of chip.querySelectorAll('td :is(code, [data-slot="markdown-path"])')) expect(css(part).hyphens).toBe('none');
+  });
+  it('B010: a long line of code fades, a short one does not', async () => {
+    const el = narrow('```bash\nvenv/bin/python -m pip install pygame-ce && venv/bin/python spiel.py\n```\n\n```bash\nls\n```');
+    await frame();
+    expect([...el.querySelectorAll('.code-block__code')].map(box => css(box).maskImage !== 'none')).toEqual([true, false]);
+  });
+  it('B012, B050, B066: the line of a working Orbi ends with "…" in its own box, nothing around it cuts first', () => {
+    const el = mount(`<div class="chat-live"><span class="chat-live-text">${textShimmerHtml('Ich vergleiche leise kabellose Mäuse für Linkshänder in vielen Shops')}</span></div>`);
+    el.style.width = '200px';
+    for (const layer of el.querySelectorAll('.text-shimmer__text, .text-shimmer__highlight')) {
+      expect(layer.scrollWidth).toBeGreaterThan(layer.clientWidth);
+      expect(css(layer).textOverflow).toBe('ellipsis');
+    }
+    const line = el.querySelector('.chat-live-text');
+    expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth);
   });
 });
 

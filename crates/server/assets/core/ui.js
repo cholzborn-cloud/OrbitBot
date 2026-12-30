@@ -28,6 +28,9 @@ export const esc = value => String(value ?? '').replace(/[&<>"']/g, character =>
  *  breaks before the address when it fits on a line of its own, else right after its "@" ("anna.berg@" / "example.com"),
  *  never at a random letter. `overflow-wrap: anywhere` stays the last resort for a part that still does not fit. */
 export const escAddress = value => esc(value).replace(/([^\s@]+)@([^\s@]+)/g, '<span class="address">$1@<wbr>$2</span>');
+/** Escaped text for a table cell: a file name, path or address breaks after "_", "/", "\\" or "@", never with a hyphen that is not part of it. */
+export const escName = value => String(value ?? '').split(/(\s+)/).map(word => /\S[_/\\@]\S|\w\.[a-z]\w/i.test(word)
+  ? `<span class="as-is">${word.split(/(?<=[_/\\@])/).map(esc).join('<wbr>')}</span>` : esc(word)).join('');
 
 // ---------------------------------------------------------------- German errors
 
@@ -1246,3 +1249,42 @@ export function ghostFadeOut(ghost, root) {
 
 /** A card the server replaced by a newer one for the same thing is never shown. */
 export const isReplacedCard = message => ['draft', 'secureForm', 'connect'].includes(message?.card?.kind) && message.card.status === 'replaced';
+
+// ---------------------------------------------------------------- what is wider than its place shows it
+
+/** Boxes that scroll sideways. A table also gets an arrow: its columns can end right at the edge, so that a fade alone says nothing. */
+const SIDEWAYS = '.blk-table, .code-block__code, [data-slot="markdown-table"], .markdown__diagram, .markdown__math-block';
+const WITH_ARROWS = '.blk-table, [data-slot="markdown-table"]';
+/** Sets has-before / has-after (blocks.css fades that side) and shows the arrow to it. */
+function markEdges(box) {
+  const rest = box.scrollWidth - box.clientWidth, sides = { before: box.scrollLeft, after: rest - box.scrollLeft };
+  if (rest >= 8 && !box._arrows && box.matches(WITH_ARROWS)) {
+    box._arrows = [-1, 1].map(way => {
+      const arrow = document.createElement('button');
+      Object.assign(arrow, { type: 'button', className: `mv-round prod-go scroll-go${way > 0 ? ' prod-go--next' : ''}`, tabIndex: -1, hidden: true, innerHTML: svg(way > 0 ? 'chevr' : 'chevl', 15) });
+      arrow.setAttribute('aria-hidden', 'true'); // the box itself takes the focus and the arrow keys
+      arrow.addEventListener('click', () => box.scrollBy({ left: way * box.clientWidth * .7, behavior: reducedMotion() ? 'auto' : 'smooth' }));
+      box.before(arrow);
+      return arrow;
+    });
+  }
+  for (const [index, side] of ['before', 'after'].entries()) {
+    box.classList.toggle(`has-${side}`, sides[side] > 1); // more than rounding: one hidden letter counts
+    if (box._arrows) box._arrows[index].hidden = sides[side] < 8;
+  }
+}
+const edgeSizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(entries => {
+  for (const box of new Set(entries.map(entry => entry.target.closest(SIDEWAYS)))) if (box?.isConnected) markEdges(box);
+});
+function watchEdges(root) {
+  for (const box of [...(root.matches(SIDEWAYS) ? [root] : []), ...root.querySelectorAll(SIDEWAYS)]) {
+    edgeSizes?.observe(box);
+    if (box.firstElementChild) edgeSizes?.observe(box.firstElementChild);
+  }
+}
+// Answers are drawn in many places (chat, preview, settings, a pair's page): one watcher finds the boxes in all of them.
+new MutationObserver(records => {
+  for (const record of records) for (const node of record.addedNodes) if (node.nodeType === 1 && node.isConnected && !(node instanceof SVGElement)) watchEdges(node);
+}).observe(document.documentElement, { subtree: true, childList: true });
+document.addEventListener('scroll', event => { if (event.target.matches?.(SIDEWAYS)) markEdges(event.target); }, { capture: true, passive: true });
+watchEdges(document.documentElement);
