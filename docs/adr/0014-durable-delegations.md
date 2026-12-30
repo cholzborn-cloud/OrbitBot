@@ -44,7 +44,9 @@ with a lot of back and forth. `botctl ask` was an in-memory oneshot with a fixed
   asker; stopping the asker cancels everything below it (by `parent_id`) without waking anybody
   and stops only the turns that work on those delegations. After a restart a queued delegation
   runs, a running one continues from the task note or fails with a message, and every finished
-  but undelivered answer is delivered. A 15-second sweep expires delegations after
+  but undelivered answer is delivered. Time in which nobody could answer does not count: a start
+  gives every open delegation the full deadline again, and a computer that slept moves it by the
+  time it slept. A 15-second sweep expires delegations after
   `DELEGATION_DEADLINE_MINUTES` (default 24 h) unless the asked Orbi is working on them, and
   delivers anything nobody picked up.
 - Delivery: a silent answer closes without a turn; a failure arrives as a failure with its reason;

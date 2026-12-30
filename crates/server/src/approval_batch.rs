@@ -997,6 +997,25 @@ impl Db {
         )
     }
 
+    /// A stopped handoff: only the unused items of the cards the Orbi put up for it (`note_task`).
+    pub fn end_batch_items_for(&self, bot_id: &str, delegation: i64) -> DbResult<Vec<i64>> {
+        const OF_HANDOFF: &str = "approval_id IN (SELECT a.id FROM approvals a
+             JOIN messages m ON m.id = a.message_id
+             WHERE a.bot_id = ?1 AND json_extract(m.card, '$.delegation') = ?2)";
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        let ids = end_where(&tx, OF_HANDOFF, (bot_id, delegation))?;
+        // As in `end_items_of`: one that runs right now must not come back.
+        tx.execute(
+            &format!(
+                "UPDATE approval_items SET decided_at = NULL WHERE status = 'used' AND {OF_HANDOFF}"
+            ),
+            (bot_id, delegation),
+        )?;
+        tx.commit()?;
+        Ok(ids)
+    }
+
     /// "Chat leeren": the same without the cards that still wait for the user.
     pub fn end_decided_batch_items(&self, bot_id: &str) -> DbResult<Vec<i64>> {
         self.end_items_of(

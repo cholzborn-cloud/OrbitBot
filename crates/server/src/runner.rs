@@ -8241,6 +8241,20 @@ impl App {
             }
         }
         self.drop_stale_mac_waiters();
+        // Nobody could answer while the server was off: open delegations get their usual time again.
+        // Else the first tick would end those whose turn still waits.
+        let deadline = crate::db::now() + self.cfg.delegation_deadline.as_millis() as i64;
+        let asked: HashSet<String> = self
+            .db
+            .open_delegations()
+            .into_iter()
+            .map(|d| d.to_bot)
+            .collect();
+        for bot in &asked {
+            self.db
+                .extend_delegations_to(bot, deadline)
+                .report("keep delegations open through a restart");
+        }
         let pending = self.db.pending();
         // Orders an earlier start already goes on with, when it was cut off right after that.
         let gone_on: HashSet<i64> = pending.iter().filter_map(continued_order).collect();

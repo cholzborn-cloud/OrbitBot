@@ -63,7 +63,7 @@ pub(crate) fn lifted(ask: &ApprovalRule, rules: &[ApprovalRule]) -> bool {
 }
 
 /// Whether a card of this kind outlives a new message from the user (D20).
-fn survives_user_message(kind: &str) -> bool {
+pub(super) fn survives_user_message(kind: &str) -> bool {
     kind.starts_with("order:") || kind.starts_with("grant:")
 }
 
@@ -848,13 +848,8 @@ impl App {
     /// Order and grant cards (D20) stay: the user may write something else while they decide,
     /// and they expire on their own after 15 minutes.
     pub fn close_open_cards(self: &Arc<Self>, bot_id: &str) {
-        self.close_open_cards_since(bot_id, 0);
-    }
-
-    /// `close_open_cards` for those made since `since` (ms).
-    pub(crate) fn close_open_cards_since(self: &Arc<Self>, bot_id: &str, since: i64) {
         for a in self.db.pending_approvals(Some(bot_id)) {
-            if a.created_at < since || survives_user_message(&a.kind) {
+            if survives_user_message(&a.kind) {
                 continue;
             }
             self.decide(a.id, "closed").report("close an approval card");

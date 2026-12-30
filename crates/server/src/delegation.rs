@@ -1,6 +1,7 @@
 //! Delegations (`botctl ask`, ADR 14): asking, limits, the answer, cancelling and the sweep.
 //! A child module of `runner`, so it shares its private state.
 
+use super::approval_cards::survives_user_message;
 use super::mission_run::AskOptions;
 use super::{App, RunEnd, RunKill, lock};
 use crate::adapters;
@@ -22,6 +23,11 @@ pub const MAX_DELEGATION_DEPTH: i64 = 4;
 
 /// Two Orbis ask each other at most this often inside one root task (either direction).
 pub const MAX_PAIR_DELEGATIONS: i64 = 6;
+
+/// At most this many files a text names travel with it, and this many of its paths are tried: the
+/// ones that name no file must not use up the room of those that do.
+const MAX_CARRIED: usize = 10;
+const MAX_NAMED: usize = 20;
 
 /// What an ask of a turn hears that was stopped, paused or cut off.
 fn turn_is_over() -> crate::error::ApiError {
@@ -64,8 +70,9 @@ struct Interim {
     text: String,
     /// The list of the files carried to the asker (`carry_files`).
     files: String,
-    /// What `botctl say` sent in a turn that was cut off (a usage limit, a takeover of the screen):
-    /// the turn that goes on is told not to repeat it, so it belongs to that turn's answer.
+    /// What `botctl say` sent in a turn that was cut off. A turn that goes on (a usage limit, a
+    /// takeover of the screen) is told not to repeat it, so it belongs to that turn's answer; when
+    /// none does (an error, the time limit), the asker hears it with the reason.
     #[serde(default)]
     said: Vec<String>,
 }
@@ -757,19 +764,27 @@ impl App {
         end.said = said;
     }
 
-    /// The turn `message_id` of delegation `id` was cut off and goes on later, in another turn or
-    /// again as it is. What it had sent with `botctl say` stands only in `end`, so it is kept,
-    /// together with its files, for the answer (`carry_answer`). Not its last text: that may be
-    /// the provider's words about the limit.
+    /// The turn `message_id` of delegation `id` was cut off: it goes on later, in another turn or
+    /// again as it is, or it failed or ran out of time. What it had sent with `botctl say` stands
+    /// only in `end`, so it is kept, together with its files, for the answer (`carry_answer`) or
+    /// the reason (`closing_reason`). Not its last text: that may be the provider's words about the
+    /// limit or its error.
     pub(super) async fn keep_cut_off(&self, id: i64, message_id: i64, end: &RunEnd) {
-        if !matches!(end.abort, Some("limit" | "paused" | super::STEERED)) {
+        let ends = !end.requeued
+            && match end.abort {
+                Some("timeout") => true,
+                // While the server stops, the turn is left for the next start.
+                None => !end.errors.is_empty() && !self.closing.load(Ordering::SeqCst),
+                _ => false,
+            };
+        if !ends && !matches!(end.abort, Some("limit" | "paused" | super::STEERED)) {
             return;
         }
         let Some(d) = self.db.delegation(id).filter(|d| d.is_open()) else {
             return;
         };
         // The same turn again finds what it showed by itself.
-        let shown = if d.message_id == Some(message_id) {
+        let shown = if !ends && d.message_id == Some(message_id) {
             Vec::new()
         } else {
             self.db
@@ -789,14 +804,19 @@ impl App {
             return;
         }
         let mut interim = self.interim(id).unwrap_or_default();
-        for text in &end.said {
+        self.add_said(&mut interim, &end.said);
+        interim.files = joined(&[&interim.files, &files]);
+        self.save_interim(id, &interim);
+    }
+
+    /// Adds what `botctl say` sent to `interim`, each text once.
+    fn add_said(&self, interim: &mut Interim, said: &[String]) {
+        for text in said {
             let text = self.vault.mask(text.trim());
             if !text.is_empty() && !interim.said.contains(&text) {
                 interim.said.push(text);
             }
         }
-        interim.files = joined(&[&interim.files, &files]);
-        self.save_interim(id, &interim);
     }
 
     /// After a restart: delegation `d` cannot go on. `recover` delivers the answer afterwards.
@@ -851,19 +871,37 @@ impl App {
     /// Why delegation `id` ends without its last turn's answer, as the asker hears it: with what
     /// the asked Orbi already had, and a correction of the asker that never arrived.
     pub(super) fn closing_reason(&self, id: i64, name: &str, reason: String) -> String {
-        let reason = match self.interim(id) {
-            Some(had) if !had.text.is_empty() || !had.said.is_empty() || !had.files.is_empty() => {
-                let had = joined(&[&had.text, &had.said.join("\n\n"), &had.files]);
-                format!("{reason}\n\nDas hatte {name} schon:\n{had}")
-            }
-            _ => reason,
+        self.closing_reason_with(id, name, reason, &[])
+    }
+
+    /// `closing_reason` with what the running turn `said` so far.
+    fn closing_reason_with(&self, id: i64, name: &str, reason: String, said: &[String]) -> String {
+        let mut had = self.interim(id).unwrap_or_default();
+        self.add_said(&mut had, said);
+        let texts = joined(&[&had.text, &had.said.join("\n\n")]);
+        let reason = if texts.is_empty() {
+            joined(&[&reason, &had.files]) // the list of the files says itself what it is
+        } else {
+            let had = joined(&[&texts, &had.files]);
+            format!("{reason}\n\nDas hatte {name} schon:\n{had}")
         };
         self.with_lost_corrections(id, name, reason)
     }
 
+    /// What the turn that works on delegation `d` right now has sent with `botctl say`: until it
+    /// ends, that stands only in its run.
+    fn said_so_far(&self, d: &Delegation) -> Vec<String> {
+        self.state()
+            .get(&d.to_bot)
+            .and_then(|state| state.run.as_ref())
+            .filter(|run| run.serving == Some(d.id))
+            .map(|run| run.said.clone())
+            .unwrap_or_default()
+    }
+
     /// Copies the files of `from`'s sandbox that `text` names, and `shown`, into `to`'s private
-    /// folder. Returns the list with the paths on `to`'s side, or "". Only with one sandbox per
-    /// Orbi: on a local or SSH computer the Orbis share the disk.
+    /// folder. Returns the list with the paths on `to`'s side and what did not go along, or "".
+    /// Only with one sandbox per Orbi: on a local or SSH computer the Orbis share the disk.
     pub(crate) async fn carry_files(
         &self,
         from: &Bot,
@@ -884,24 +922,33 @@ impl App {
         };
         // (how the text calls it, file name, content)
         let mut files: Vec<(String, String, Vec<u8>)> = Vec::new();
+        // (file name, why it stays behind)
+        let mut left_out: Vec<(String, &str)> = Vec::new();
         for path in crate::chat::files::sandbox_paths(text, &self.own_folders(&from.id))
             .into_iter()
-            .take(10)
+            .take(MAX_NAMED)
         {
             let base = path.rsplit('/').next().unwrap_or_default();
+            let too_large = |why: &String| why == crate::computer::TOO_LARGE;
             let file = match self.read_in_sandbox(&from.id, &path, file_script).await {
-                Ok(bytes) => Some((base.to_string(), bytes)),
+                Ok(bytes) => Ok((base.to_string(), bytes)),
+                Err(why) if too_large(&why) => Err(why),
                 Err(_) => self
                     .read_in_sandbox(&from.id, &path, folder_script)
                     .await
-                    .ok()
                     .map(|bytes| (format!("{base}.tar.gz"), bytes)),
             };
-            // A path that does not exist is often where the other Orbi should save something.
-            if let Some((name, bytes)) = file.filter(|(_, bytes)| !bytes.is_empty())
-                && let Ok(name) = crate::attachments::file_name(&name)
-            {
-                files.push((path, name, bytes));
+            match file {
+                Ok((name, bytes)) if !bytes.is_empty() => {
+                    if files.len() == MAX_CARRIED {
+                        left_out.push((name, "mehr als 10 Dateien"));
+                    } else if let Ok(name) = crate::attachments::file_name(&name) {
+                        files.push((path, name, bytes));
+                    }
+                }
+                Err(why) if too_large(&why) => left_out.push((base.to_string(), "über 25 MB")),
+                // A path that does not exist is often where the other Orbi should save something.
+                _ => {}
             }
         }
         // A folder is a tree, not a file: it is never passed on as bytes.
@@ -915,6 +962,7 @@ impl App {
                     .iter()
                     .any(|(_, name, old)| *name == a.name && *old == bytes)
             {
+                left_out.retain(|(name, _)| *name != a.name);
                 files.push((a.name.clone(), a.name.clone(), bytes));
             }
         }
@@ -929,10 +977,22 @@ impl App {
                 .and_then(|()| crate::attachments::ensure_dir(&own))
                 .and_then(|()| crate::attachments::write_new(&own, &name, &bytes));
             match saved {
-                Ok(_) => list.push_str(&format!("\n- {path} → {home}/attachments/{folder}/{name}")),
+                Ok(_) => {
+                    let copy = format!("{home}/attachments/{folder}/{name}");
+                    // Handed on as it stands here, a name with a blank is read whole only in backticks.
+                    let quote = copy.contains(crate::chat::files::ends_bare) && !copy.contains('`');
+                    let quote = if quote { "`" } else { "" };
+                    list.push_str(&format!("\n- {path} → {quote}{copy}{quote}"));
+                }
                 Err(e) => warn!("delegation", "Could not pass on {name}: {e}"),
             }
         }
+        // Who gets the text hears what did not come along, instead of missing it without a word.
+        let left: Vec<String> = left_out
+            .iter()
+            .map(|(name, why)| format!("„{name}“ ({why})"))
+            .collect();
+        let left = handoff::left_out_line(&left);
         // The asked Orbi is told about a folder it does not get, instead of not hearing of it.
         let folders: Vec<String> = shown
             .iter()
@@ -940,10 +1000,10 @@ impl App {
             .map(|a| format!("„{}“", a.name))
             .collect();
         let note = if folders.is_empty() {
-            String::new()
+            left
         } else {
             format!(
-                "\n\n{} hat dir {} gezeigt, aber ganze Ordner werden nicht weitergegeben. Frag nach den Dateien, die du brauchst.",
+                "{left}\n\n{} hat dir {} gezeigt, aber ganze Ordner werden nicht weitergegeben. Frag nach den Dateien, die du brauchst.",
                 from.name,
                 folders.join(", ")
             )
@@ -1410,7 +1470,9 @@ impl App {
             .into_iter()
             .filter(|d| d.to_bot == bot_id && which(d))
         {
-            let why = self.closing_reason(d.id, &name, why.to_string());
+            // Its running turn never answers any more: what it sent already goes along.
+            let said = self.said_so_far(&d);
+            let why = self.closing_reason_with(d.id, &name, why.to_string(), &said);
             if self
                 .db
                 .move_delegation(d.id, &DELEGATION_OPEN, status, Some(&why))
@@ -1634,10 +1696,20 @@ impl App {
     }
 
     /// The cards the asked Orbi put up for a stopped delegation: a later tap must not wake it for
-    /// that work again. One that only waited in the queue has none.
+    /// that work again. One that only waited in the queue has none. The cards of its other work,
+    /// also what the user asked it directly meanwhile, stay as they are.
     fn close_cards_of(self: &Arc<Self>, d: &Delegation) {
-        if d.status == "running" {
-            self.close_open_cards_since(&d.to_bot, d.created_at);
+        if d.status != "running" {
+            return;
+        }
+        for a in self.db.pending_approvals(Some(&d.to_bot)) {
+            if self.approval_is_for(&a, d.id) && !survives_user_message(&a.kind) {
+                self.decide(a.id, "closed").report("close an approval card");
+            }
+        }
+        let ended = self.db.end_batch_items_for(&d.to_bot, d.id);
+        if let Some(ids) = ended.report("end batch items") {
+            self.refresh_batches(&ids);
         }
     }
 
@@ -1709,8 +1781,10 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{
-        Interim, compose_delegation_text, compose_delivery, final_answer, whole_sentences,
+        Interim, MAX_CARRIED, compose_delegation_text, compose_delivery, final_answer,
+        whole_sentences,
     };
+    use crate::approval_batch::{Action, Decision, NewBatch, NewItem};
     use crate::db::Delegation;
     use crate::runner::RunEnd;
     use crate::runner::mission_run::AskOptions;
@@ -2130,6 +2204,143 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Bea's program broke, or she ran out of time: the asker still hears what she had sent.
+    #[tokio::test]
+    async fn what_was_sent_before_a_failure_reaches_the_asker_once_with_its_file() {
+        for (abort, errors) in [
+            (None, vec!["kaputt".to_string()]),
+            (Some("timeout"), vec![]),
+        ] {
+            let (app, dir, _) = crate::on_mac::test_jail::mac_app();
+            let (bea, d, work) = job_in_work(&app).await;
+            let own = app.pc.mac.orbi(&bea.id).join("workspace");
+            std::fs::create_dir_all(&own).unwrap();
+            std::fs::create_dir_all(app.pc.mac.orbi(&d.from_bot)).unwrap();
+            std::fs::write(own.join("kapitel.txt"), "Es war einmal").unwrap();
+            let sent = format!("Kapitel 1 steht: {}", own.join("kapitel.txt").display());
+            let mut end = RunEnd {
+                text: Some("API Error".into()),
+                said: vec![sent.clone(), sent.clone()],
+                errors,
+                abort,
+                ..Default::default()
+            };
+            app.keep_cut_off(d.id, work.id, &end).await;
+            app.carry_answer(d.id, &mut end).await;
+            app.finish_delegation(d.id, work.id, &end);
+            let ended = app.db.delegation(d.id).unwrap();
+            assert_eq!(ended.status, "failed");
+            let reply = ended.reply.unwrap();
+            assert_eq!(reply.matches("Kapitel 1 steht").count(), 1, "{reply}");
+            assert!(!reply.contains("API Error"), "{reply}");
+            let copied = reply.rsplit(" → ").next().unwrap().trim();
+            assert_eq!(std::fs::read_to_string(copied).unwrap(), "Es war einmal");
+            assert!(app.interim(d.id).is_none(), "nothing stays behind");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn what_a_stopped_orbi_had_sent_reaches_the_asker() {
+        let app = crate::runner::test_app();
+        let (bea, d, _) = job_in_work(&app).await;
+        app.pretend_serving(&bea.id, d.id);
+        app.say_from_run(&bea.id, "Kapitel 1 steht");
+        app.stop(&bea.id);
+        let ended = app.db.delegation(d.id).unwrap();
+        assert_eq!(ended.status, "cancelled");
+        let reply = ended.reply.unwrap();
+        assert!(reply.starts_with("Bea wurde gestoppt."), "{reply}");
+        assert!(reply.contains("Kapitel 1 steht"), "{reply}");
+        assert!(app.interim(d.id).is_none(), "nothing stays behind");
+    }
+
+    /// The server was off, or the Mac slept, for longer than a handoff may take.
+    #[tokio::test]
+    async fn a_start_after_a_weekend_ends_no_waiting_handoff() {
+        let app = crate::runner::test_app();
+        let (ava, bea, _) = three(&app);
+        let one = handed_on(&app, &ava, &bea, "Such einen Rucksack").await;
+        let fresh = AskOptions {
+            fresh: true,
+            ..at_once()
+        };
+        let (two, _) = app.ask(&ava, &bea, "Such Laufschuhe", fresh).await.unwrap();
+        assert_ne!(one.id, two.id);
+        app.db
+            .conn()
+            .execute("UPDATE delegations SET deadline = 1", [])
+            .unwrap();
+        app.recover();
+        app.sweep_delegations();
+        for d in [one, two] {
+            assert!(app.db.delegation(d.id).unwrap().is_open());
+        }
+    }
+
+    /// Names every second download has; the copy goes on from Orbi to Orbi as the list writes it.
+    #[tokio::test]
+    async fn a_file_with_blanks_and_brackets_goes_from_orbi_to_orbi() {
+        let (app, dir, _) = crate::on_mac::test_jail::mac_app();
+        let (ava, bea, cy) = three(&app);
+        let own = app.pc.mac.orbi(&ava.id).join("workspace");
+        std::fs::create_dir_all(&own).unwrap();
+        for bot in [&bea, &cy] {
+            std::fs::create_dir_all(app.pc.mac.orbi(&bot.id)).unwrap();
+        }
+        std::fs::write(own.join("Plan (1).pdf"), "Umzug").unwrap();
+        let text = format!("Prüf `{}/Plan (1).pdf`", own.display());
+        let first = app.carry_files(&ava, &bea.id, &text, &[]).await;
+        assert_eq!(first.matches("\n- ").count(), 1, "{first}");
+        let path = first.rsplit(" → ").next().unwrap().trim();
+        let second = app
+            .carry_files(&bea, &cy.id, &format!("Lies {path}"), &[])
+            .await;
+        let copied = second.rsplit(" → ").next().unwrap().trim();
+        let copied = copied.trim_matches('`');
+        assert!(copied.starts_with(&app.pc.mac.orbi(&cy.id).display().to_string()));
+        assert!(copied.ends_with("/Plan (1).pdf"), "{second}");
+        assert_eq!(std::fs::read_to_string(copied).unwrap(), "Umzug");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn files_that_stay_behind_are_named_and_missing_ones_are_not() {
+        let (app, dir, _) = crate::on_mac::test_jail::mac_app();
+        let (ava, bea, _) = three(&app);
+        let own = app.pc.mac.orbi(&ava.id).join("workspace");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(app.pc.mac.orbi(&bea.id)).unwrap();
+        let film = std::fs::File::create(own.join("film.mp4")).unwrap();
+        film.set_len(crate::attachments::MAX_BYTES as u64 + 1)
+            .unwrap();
+        let mut text = format!("Speicher es in {0}/ziel.txt. {0}/film.mp4", own.display());
+        for number in 0..=MAX_CARRIED {
+            let name = format!("teil{number}.txt");
+            std::fs::write(own.join(&name), &name).unwrap();
+            text.push_str(&format!(" {}/{name}", own.display()));
+        }
+        let list = app.carry_files(&ava, &bea.id, &text, &[]).await;
+        assert_eq!(list.matches("\n- ").count(), MAX_CARRIED, "{list}");
+        assert!(list.contains("„film.mp4“ (über 25 MB)"), "{list}");
+        assert!(
+            list.contains("„teil10.txt“ (mehr als 10 Dateien)"),
+            "{list}"
+        );
+        assert!(!list.contains("ziel.txt"), "{list}");
+        // Alone it is a note for the Orbi, never for the user.
+        let film = format!("{}/film.mp4", own.display());
+        let note = app.carry_files(&ava, &bea.id, &film, &[]).await;
+        assert!(note.contains("film.mp4"), "{note}");
+        assert_eq!(
+            crate::chat::handoff::shown_reply(&format!("Ja.{note}")),
+            "Ja."
+        );
+        let gone = format!("{}/ziel.txt", own.display());
+        assert_eq!(app.carry_files(&ava, &bea.id, &gone, &[]).await, "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn work_a_second_restart_ends_tells_what_was_there_and_what_got_lost() {
         let app = crate::runner::test_app();
@@ -2279,28 +2490,85 @@ mod tests {
         for by_line in [true, false] {
             let app = crate::runner::test_app();
             let (ava, bea, _) = three(&app);
-            let card = |kind: &str| {
-                app.db
+            // A card in Bea's chat, `job`: the handoff it was asked for (`note_task`).
+            let link = |approval: i64, kind: &str, job: Option<i64>| {
+                let card =
+                    serde_json::json!({"kind": kind, "approvalId": approval, "delegation": job});
+                let message = app
+                    .db
+                    .add_message(&bea.id, "bot", "", Some(&card), false, None)
+                    .unwrap();
+                app.db.set_approval_message(approval, message.id).unwrap();
+            };
+            let card = |kind: &str, job: Option<i64>| {
+                let made = app
+                    .db
                     .add_approval(&bea.id, "nachricht", kind, "Etwas", None, "user", None)
+                    .unwrap();
+                link(made.id, "approval", job);
+            };
+            // A batch card with one allowed item.
+            let batch = |command: &str, job: Option<i64>| {
+                let made = app
+                    .db
+                    .create_batch(
+                        &NewBatch {
+                            bot_id: &bea.id,
+                            origin: "user",
+                            turn: 0,
+                            order_id: None,
+                            request_since: 0,
+                            items: vec![NewItem {
+                                action: Action::Mac { command, cwd: None },
+                                risk: crate::approvals::classify_mac_run(command),
+                                why: None,
+                                rule: false,
+                                waived_by: None,
+                                account: None,
+                            }],
+                            questions: &[],
+                        },
+                        &str::to_owned,
+                    )
+                    .unwrap();
+                app.db
+                    .decide_batch(made.approval_id, &Decision::Allow(&[1]))
+                    .unwrap();
+                link(made.approval_id, "batch", job);
+                made.approval_id
+            };
+            let state = |approval: i64| -> String {
+                app.db
+                    .conn()
+                    .query_row(
+                        "SELECT status FROM approval_items WHERE approval_id = ?1",
+                        [approval],
+                        |r| r.get(0),
+                    )
                     .unwrap()
             };
-            card("vorher");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            card("vorher", None);
             let d = handed_on(&app, &ava, &bea, "Schreib Anna").await;
             assert!(
                 app.db
                     .move_delegation(d.id, &["queued"], "running", None)
                     .unwrap()
             );
-            card("mail");
+            card("mail", Some(d.id));
+            // Meanwhile the user asks Bea for something else.
+            card("eigenes", None);
+            let ours = batch("rm -rf ~/a", Some(d.id));
+            let theirs = batch("rm -rf ~/b", None);
             if by_line {
                 assert!(app.stop_handoff(d.id));
             } else {
                 app.stop(&ava.id);
             }
             let open = app.db.pending_approvals(Some(&bea.id));
-            assert_eq!(open.len(), 1, "another job's card stays");
-            assert_eq!(open[0].kind, "vorher");
+            let open: Vec<&str> = open.iter().map(|a| a.kind.as_str()).collect();
+            assert_eq!(open, ["vorher", "eigenes"], "another job's cards stay");
+            assert_eq!(state(ours), "ended");
+            assert_eq!(state(theirs), "allowed");
             let mail = app.db.approval_by_kind("mail").unwrap();
             assert!(app.decide(mail.id, "allowed").unwrap().is_none());
         }

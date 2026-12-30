@@ -576,13 +576,26 @@ pub fn start(app: Arc<App>) {
             .await;
         }
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+        let mut last = crate::db::now();
         loop {
             tick.tick().await;
+            let now = crate::db::now();
+            if let Some(gap) = slept(last, now) {
+                app.db
+                    .shift_delegation_deadlines(gap)
+                    .report("keep delegations open through a sleep");
+            }
+            last = now;
             // One failed tick (for example a database write that failed) must not end
             // routines, check-ins and approval expiry for the rest of the process's life.
             guarded(&app, run_tick);
         }
     });
+}
+
+/// How long the computer slept between two ticks (ms), if it did: they come every 15 seconds.
+fn slept(last: i64, now: i64) -> Option<i64> {
+    Some(now - last).filter(|gap| *gap > 5 * 60 * 1000)
 }
 
 /// Straight on a Mac: the empty folders of single answers (`sandbox::query_name`) a stopped server left
@@ -924,6 +937,15 @@ fn run_due(app: &Arc<App>, now: &DateTime<Local>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_weekend_asleep_is_no_time_to_answer_in() {
+        let weekend = 60 * 60 * 60 * 1000;
+        assert_eq!(slept(1_000, 1_000 + weekend), Some(weekend));
+        // A slow tick, and a clock that was set back.
+        assert_eq!(slept(1_000, 61_000), None);
+        assert_eq!(slept(1_000 + weekend, 1_000), None);
+    }
 
     #[test]
     fn a_failing_tick_does_not_end_the_scheduler() {

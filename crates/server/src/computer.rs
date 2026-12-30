@@ -11,6 +11,9 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// What `Computer::read_as` says about a file or folder over `attachments::MAX_BYTES`.
+pub const TOO_LARGE: &str = "larger than 25 MB";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Local,
@@ -1113,7 +1116,7 @@ impl Computer {
             Kind::Local | Kind::Ssh { .. } => return Err("the Orbis share this computer".into()),
         };
         if bytes.len() > MAX {
-            return Err("larger than 25 MB".into());
+            return Err(TOO_LARGE.into());
         }
         Ok(bytes)
     }

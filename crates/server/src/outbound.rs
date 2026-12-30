@@ -96,6 +96,13 @@ pub struct DraftFile {
 /// At most this many files go out with one message.
 const MAX_DRAFT_FILES: usize = 10;
 
+/// What one draft may hold: people in one field, characters of one of them, of the subject and of
+/// the text. More is refused, never cut: nobody would notice who or what is missing.
+const MAX_PEOPLE: usize = 500;
+const MAX_PERSON: usize = 500;
+const MAX_SUBJECT: usize = 1000;
+const MAX_BODY: usize = 100_000;
+
 /// `attachments: [id]` of a request: `None` when the key is absent.
 pub fn attachment_ids(v: &Value) -> Result<Option<Vec<String>>, ApiError> {
     let Some(list) = v.get("attachments").filter(|list| !list.is_null()) else {
@@ -135,22 +142,57 @@ pub fn plugin_server(tool: &str) -> Option<&str> {
 }
 
 impl Draft {
-    pub fn from_request(v: &Value) -> Result<Self, String> {
-        let channel = text(v, "channel", 60, true)?;
-        let body = text(v, "body", 100_000, true)?;
-        let recipients = v["recipients"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.chars().take(500).collect())
-            .take(50)
-            .collect::<Vec<String>>();
-        if recipients.is_empty() {
-            return Err("At least one recipient is required".into());
+    pub fn from_request(v: &Value) -> Result<Self, ApiError> {
+        let draft = Self::parse(v)?;
+        draft.check_size(None)?;
+        Ok(draft)
+    }
+
+    /// Refuses a draft that holds too much. Of a changed one (`before`) only what the change made
+    /// larger counts: a plugin's own call may hold more, and it goes out as the card shows it.
+    fn check_size(&self, before: Option<&Self>) -> Result<(), ApiError> {
+        let refuse = |field: &str, most: usize, what: &str| {
+            Err(ApiError::bad(
+                "draft_too_long",
+                format!("{field} is too long: at most {most} {what}. Nothing was cut or sent."),
+            ))
+        };
+        let people = [
+            (
+                "recipients",
+                &self.recipients,
+                before.map(|b| &b.recipients),
+            ),
+            ("cc", &self.cc, before.map(|b| &b.cc)),
+            ("bcc", &self.bcc, before.map(|b| &b.bcc)),
+        ];
+        for (field, now, old) in people {
+            if now.len() > MAX_PEOPLE.max(old.map_or(0, Vec::len)) {
+                return refuse(field, MAX_PEOPLE, "addresses");
+            }
+            let known = |one: &String| old.is_some_and(|old| old.iter().any(|o| o.trim() == one));
+            if now
+                .iter()
+                .any(|one| one.chars().count() > MAX_PERSON && !known(one))
+            {
+                return refuse(field, MAX_PERSON, "characters for each address");
+            }
         }
+        let length = |text: &str| text.chars().count();
+        let subject = |draft: &Self| draft.subject.as_deref().map_or(0, length);
+        if subject(self) > MAX_SUBJECT.max(before.map_or(0, subject)) {
+            return refuse("subject", MAX_SUBJECT, "characters");
+        }
+        if length(&self.body) > MAX_BODY.max(before.map_or(0, |b| length(&b.body))) {
+            return refuse("body", MAX_BODY, "characters");
+        }
+        Ok(())
+    }
+
+    /// The fields of a request as they are, whatever their size (`check_size`).
+    fn parse(v: &Value) -> Result<Self, ApiError> {
+        let channel = text(v, "channel")?.chars().take(60).collect();
+        let body = text(v, "body")?.to_string();
         let list = |key: &str| {
             v[key]
                 .as_array()
@@ -159,16 +201,19 @@ impl Draft {
                 .filter_map(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(500).collect())
-                .take(50)
+                .map(String::from)
                 .collect::<Vec<String>>()
         };
+        let recipients = list("recipients");
+        if recipients.is_empty() {
+            return Err("At least one recipient is required".into());
+        }
         let (cc, bcc) = (list("cc"), list("bcc"));
         let subject = v["subject"]
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| s.chars().take(1000).collect());
+            .map(String::from);
         // The Orbi may name a plugin tool to send with, but never trust it: it must be a
         // message or post tool, and its arguments are rebuilt from what the card shows.
         let delivery = v["delivery"]
@@ -364,7 +409,9 @@ impl Draft {
             }
         }
         let delivery = self.delivery.clone();
-        *self = Self::from_request(&merged)?;
+        let edited = Self::parse(&merged)?;
+        edited.check_size(Some(&before))?;
+        *self = edited;
         self.delivery = delivery;
         // Files change only through `App::edit_draft`, which checks the ids.
         self.attachments = before.attachments.clone();
@@ -1237,16 +1284,12 @@ impl crate::runner::App {
     }
 }
 
-fn text(v: &Value, key: &str, max: usize, required: bool) -> Result<String, String> {
-    let value = v[key]
+fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
+    v[key]
         .as_str()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| format!("{key} is required"))?;
-    if required && value.is_empty() {
-        return Err(format!("{key} is required"));
-    }
-    Ok(value.chars().take(max).collect())
+        .ok_or_else(|| format!("{key} is required"))
 }
 
 #[cfg(test)]
@@ -1573,6 +1616,52 @@ mod tests {
 
     fn tool_draft(input: &Value) -> Draft {
         Draft::from_tool(SEND, input, &crate::approvals::classify_tool(SEND, input))
+    }
+
+    #[test]
+    fn a_draft_never_loses_people_or_text_without_a_word() {
+        let people =
+            |n: usize| -> Vec<String> { (0..n).map(|i| format!("p{i}@example.invalid")).collect() };
+        let long = "x".repeat(MAX_BODY + 1);
+        // "Senden" saves every field of the card first, also when nothing was changed.
+        let (to, cc) = (people(MAX_PEOPLE + 1), people(60));
+        let mut draft = tool_draft(&json!({"to": to, "cc": cc, "subject": "S", "body": long}));
+        draft
+            .edit(&json!({"recipients": to, "cc": cc, "bcc": [], "subject": "S", "body": long}))
+            .unwrap();
+        draft.edit(&json!({"subject": "Neu"})).unwrap();
+        assert_eq!((&draft.recipients, &draft.cc), (&to, &cc));
+        assert_eq!(draft.body, long);
+        let arguments = draft.delivery.as_ref().unwrap()["arguments"].clone();
+        assert_eq!(arguments["to"], json!(to));
+        assert_eq!(arguments["cc"], json!(cc));
+        assert_eq!(arguments["body"], json!(long));
+        // Fewer is fine, more is refused and leaves the draft as it was.
+        let more = json!({"recipients": people(MAX_PEOPLE + 2)});
+        assert_eq!(draft.edit(&more).unwrap_err().code, "draft_too_long");
+        assert_eq!(draft.recipients, to);
+        draft.edit(&json!({"recipients": people(2)})).unwrap();
+
+        let mut wish = request(Value::Null);
+        wish["recipients"] = json!(people(60));
+        assert_eq!(
+            Draft::from_request(&wish).unwrap().recipients,
+            people(60),
+            "all of them"
+        );
+        for (field, value) in [
+            ("recipients", json!(people(MAX_PEOPLE + 1))),
+            ("cc", json!(people(MAX_PEOPLE + 1))),
+            ("bcc", json!(["x".repeat(MAX_PERSON + 1)])),
+            ("subject", json!("x".repeat(MAX_SUBJECT + 1))),
+            ("body", json!(long)),
+        ] {
+            let mut wish = request(Value::Null);
+            wish[field] = value;
+            let error = Draft::from_request(&wish).unwrap_err();
+            assert_eq!(error.code, "draft_too_long", "{field}");
+            assert!(error.error.starts_with(field), "{}", error.error);
+        }
     }
 
     #[test]
