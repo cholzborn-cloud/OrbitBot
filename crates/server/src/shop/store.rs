@@ -300,6 +300,11 @@ fn watch_row(r: &Row) -> rusqlite::Result<Watch> {
     })
 }
 
+/// The `cancelled` details of an open order that was closed so that the Orbi builds its checkout again.
+pub(super) const CHECKOUT_TAKEN: &str = "another checkout is open";
+pub(super) const NEW_ADDRESS: &str = "another address";
+pub(super) const NEW_DELIVERY: &str = "another delivery";
+
 impl Db {
     // ------------------------------------------------------------ cart
 
@@ -501,6 +506,28 @@ impl Db {
             .query_map([bot_id], order_row)?
             .collect::<Result<_, _>>()?;
         Ok(orders)
+    }
+
+    /// Whether another purchase at the shop of `order` came into the Orbi's browser after `order` was
+    /// made: a newer order, or an older one that was closed since and is being built again. By the
+    /// ids of the events, two of them can have the same time.
+    pub fn order_overtaken(&self, order: &Order) -> DbResult<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM order_events e JOIN orders o ON o.id = e.order_id
+               WHERE o.bot_id = ?1 AND o.shop_origin = ?2 AND o.id != ?3
+                 AND e.id > (SELECT MIN(id) FROM order_events WHERE order_id = ?3)
+                 AND (e.from_status IS NULL
+                   OR (e.to_status = 'cancelled' AND e.detail IN (?4, ?5, ?6))))",
+            params![
+                order.bot_id,
+                order.shop_origin,
+                order.id,
+                CHECKOUT_TAKEN,
+                NEW_ADDRESS,
+                NEW_DELIVERY
+            ],
+            |r| r.get(0),
+        )?)
     }
 
     /// Orders in these states whose last event is older than `before`.

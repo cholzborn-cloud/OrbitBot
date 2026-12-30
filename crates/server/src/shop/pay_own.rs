@@ -1745,6 +1745,10 @@ mod tests {
         let scans = vec![checkout(), checkout(), thanks];
         let browser = drive(&app, &order, fake(&app, &bot, scans)).await;
         assert_eq!(browser.clicks, 1);
+        // Another price now would be a second pay card for money that may be gone.
+        let dearer = json!({"status": "price_changed", "totalCents": 1390});
+        let refused = super::super::pay_a::claim(&app, &bot, &order.id, &dearer).await;
+        assert_eq!(refused.unwrap_err().code, "order_state");
         assert_eq!(app.db.order(&order.id).unwrap().status, "paying");
         super::super::pay_a::handoff_answered(&app, &bot, &order.id, false);
         assert_eq!(app.db.order(&order.id).unwrap().status, "unknown");

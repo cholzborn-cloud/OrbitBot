@@ -788,6 +788,14 @@ async fn successor(app: &Arc<App>, me: &str, old: &Order, v: &Value) -> Result<V
             "Der Nutzer hat schon auf Erledigt getippt, also bezahlt. Melde paid, declined oder failed, nicht price_changed.",
         ));
     }
+    // The bank may still say yes to the first amount: a new card would ask for the money twice.
+    if clicked_by_the_server(app, &old.id) {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "order_state",
+            "Der Server hat bei dieser Bestellung schon auf Bezahlen geklickt, ihr Preis ändert sich nicht mehr. Leg keine neue Bestellung an. Der Nutzer tippt auf der Karte auf Erledigt oder Gerade nicht; das kommt als [event].",
+        ));
+    }
     let total = v["totalCents"]
         .as_i64()
         .filter(|t| *t > 0 && *t != old.total_cents)

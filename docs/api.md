@@ -1269,7 +1269,7 @@ treats an order as allowed without the card. Orbi routes (`botctl cart|order|par
   `totalCents` equal to the approved total (required; another total makes the order `unknown`, never
   `failed`, because the money may have moved) and, with a sandbox, with the browser on the shop's
   origin (a browser that cannot be asked counts as a mismatch). `declined` and `failed` from
-  `paying` also need the user's "Fertig". `price_changed` is refused once the user tapped "Fertig", and with `COMPUTER=mac`
+  `paying` also need the user's "Fertig". `price_changed` is refused once the user tapped "Fertig" or the server clicked (path B), and with `COMPUTER=mac`
   while the user is paying (`paying`, `waiting_3ds`): a new card would ask for the money twice. Other values: `declined`, `failed`,
   `waiting_3ds` (after a "Fertig" that no longer counts: the user gets a new handoff card), `price_changed` (needs the new `totalCents`; the old order never pays and a successor
   order with a new card is created), `shipped`, `out_for_delivery`, `delivered`, `problem`. Errors:
@@ -1329,7 +1329,7 @@ User routes (app and `botctl app`):
   (or its form is still being emptied) the answer is `payment_busy` 409, during a lesson on the live screen
   `recording_active` 409, and this card stays open (not with `COMPUTER=mac`, where the user's own browser keeps both pages).
   When the Orbi's own browser would be filled (path B) and the same Orbi made a newer order at this shop, whatever became
-  of it, its checkout took the place of this one: nothing is paid, the order becomes `cancelled`, its card `replaced`, the
+  of it, or is building an older one again (this rule, or another address or gift), that checkout took the place of this one: nothing is paid, the order becomes `cancelled`, its card `replaced`, the
   answer is `order_state` 409, and the Orbi is woken to build the checkout again with a new `idemKey`. An order still `approved` when its payment broke off, or after
   10 minutes, becomes `cancelled` (nothing was sent). Answer `{status:"paying", last4}`. The server then reads the checkout total
   (a different total gives `price_changed` and a new pay card before any card data leaves), moves `approved → paying`

@@ -482,7 +482,7 @@ fn same_delivery(
                     from: &["awaiting_approval"],
                     to: "cancelled",
                     actor: "server",
-                    detail: "another delivery".into(),
+                    detail: super::store::NEW_DELIVERY.into(),
                     finished: true,
                     ..Default::default()
                 },
