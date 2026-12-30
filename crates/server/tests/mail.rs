@@ -6,7 +6,7 @@ use common::{Server, wait_for};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 const KEY: &str = "ak_valid_test_key_123";
@@ -20,6 +20,25 @@ struct Fake {
     calls: Vec<String>,
     mode: String,
     links: usize,
+    hold: Option<Hold>,
+}
+
+/// Holds back the next answer to `GET /connected_accounts`: a slow Composio.
+struct Hold {
+    asked: mpsc::Sender<()>,
+    go_on: mpsc::Receiver<()>,
+}
+
+/// Waits outside the lock of the fake until the test lets the answer go, at most 5 seconds.
+fn hold_back(fake: &Mutex<Fake>, target: &str) {
+    if !target.starts_with("/connected_accounts?") {
+        return;
+    }
+    let hold = fake.lock().unwrap().hold.take();
+    if let Some(hold) = hold {
+        let _ = hold.asked.send(());
+        let _ = hold.go_on.recv_timeout(Duration::from_secs(5));
+    }
 }
 
 fn account(id: &str, toolkit: &str, status: &str) -> Value {
@@ -198,6 +217,7 @@ fn start_fake() -> (u16, Arc<Mutex<Fake>>) {
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
             let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            hold_back(&shared, &target);
             let (status, response) = handle(&shared, &method, &target, &key, &body);
             let text = response.to_string();
             let _ = write!(
@@ -348,6 +368,45 @@ fn a_mail_routine_is_made_from_a_connected_mailbox_only() {
             .get(&format!("/api/routines/{id}/mail-events"))
             .status,
         404
+    );
+}
+
+/// The mailbox check of a changed trigger goes over the network. While it waits, messages to every
+/// Orbi still go through.
+#[test]
+fn a_slow_mailbox_check_never_holds_up_a_message() {
+    let (server, fake) = start();
+    let bot = server.primary()["id"].as_str().unwrap().to_string();
+    let other = server.create_bot("Bea")["id"].as_str().unwrap().to_string();
+    let routine = make_routine(&server, &bot, gmail_trigger(), "Lies die Post");
+    let path = format!("/api/routines/{}", routine["id"].as_str().unwrap());
+    let (asked, was_asked) = mpsc::channel();
+    let (let_go, go_on) = mpsc::channel();
+    fake.lock().unwrap().hold = Some(Hold { asked, go_on });
+    let mut trigger = gmail_trigger();
+    trigger["from"] = json!(["anna@example.com"]);
+    let changed = std::thread::scope(|scope| {
+        let change = scope.spawn(|| server.patch(&path, json!({"trigger": trigger})));
+        was_asked
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the change asks Composio for the mailbox");
+        let sent = server.post(
+            &format!("/api/bots/{other}/messages"),
+            json!({"text": "Hallo"}),
+        );
+        assert_eq!(sent.status, 202, "{:?}", sent.body);
+        // Fails when the check gave up waiting first: then the message had to wait for it.
+        let_go
+            .send(())
+            .expect("the message went through while the mailbox check was still waiting");
+        change.join().unwrap()
+    });
+    assert_eq!(changed.status, 200, "{:?}", changed.body);
+    assert_eq!(
+        changed.body["trigger"]["from"],
+        json!(["anna@example.com"]),
+        "{:?}",
+        changed.body
     );
 }
 

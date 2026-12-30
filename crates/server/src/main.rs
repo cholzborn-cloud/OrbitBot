@@ -4153,6 +4153,9 @@ fn routine_view(app: &App, r: &db::Routine, user: bool) -> Value {
     v
 }
 
+const TRIGGER_IN_GROUP: &str =
+    "Ein Mail-Auslöser geht nur in einem Einzelchat, nicht in einer Gruppe.";
+
 /// The mail trigger of a routine request (`trigger:{kind:"mail",…}`), checked. User routes only:
 /// an Orbi gets it through the bridge, where the connect card or the user's turn is the consent (D5).
 fn routine_trigger(app: &App, v: &Value, user: bool) -> Res<Option<mail::store::MailTrigger>> {
@@ -4167,9 +4170,7 @@ fn routine_trigger(app: &App, v: &Value, user: bool) -> Res<Option<mail::store::
     }
     // A routine in a group chat has no mail trigger (D23).
     if !v["groupId"].is_null() {
-        return Err(invalid(
-            "Ein Mail-Auslöser geht nur in einem Einzelchat, nicht in einer Gruppe.",
-        ));
+        return Err(invalid(TRIGGER_IN_GROUP));
     }
     if !v["cron"].is_null() || !v["at"].is_null() {
         return Err(invalid(
@@ -4276,10 +4277,10 @@ fn find_routine(app: &App, id: &str, owner: Option<&str>) -> Res<db::Routine> {
         .ok_or_else(|| not_found("Routine"))
 }
 
-/// A checked change of the routine `r`, as it is written.
-fn routine_change(app: &App, r: &db::Routine, v: &Value, user: bool) -> Res<db::RoutinePatch> {
+/// Whether the routine `r` can start the way a change asks for: a watch keeps its own way, and a
+/// routine in a group gets no mail trigger. Asks nobody outside this server.
+fn trigger_allowed(app: &App, r: &db::Routine, v: &Value, user: bool) -> Res<()> {
     let invalid = |text: &str| ApiError::bad("mail_trigger_invalid", text);
-    let in_group = "Ein Mail-Auslöser geht nur in einem Einzelchat, nicht in einer Gruppe.";
     let schedule = !v["cron"].is_null() || !v["at"].is_null();
     // A watch keeps its trigger: the server checks the page every 6 hours, there is no schedule to set.
     let watch = r.trigger.as_ref().is_some_and(|t| t["kind"] == "watch");
@@ -4295,17 +4296,39 @@ fn routine_change(app: &App, r: &db::Routine, v: &Value, user: bool) -> Res<db::
             "Eine Beobachtung hat keinen Zeitplan: Der Server prüft die Seite alle 6 Stunden. Lösch sie oder pausier sie.",
         ));
     }
-    let trigger = if v["trigger"].is_null() {
-        None
-    } else {
-        if user && r.group_id.is_some() && v["groupId"].is_null() {
-            return Err(invalid(in_group));
-        }
-        routine_trigger(app, v, user)?
-    };
+    if user && !v["trigger"].is_null() && r.group_id.is_some() && v["groupId"].is_null() {
+        return Err(invalid(TRIGGER_IN_GROUP));
+    }
+    Ok(())
+}
+
+/// The new mail trigger a change of the routine `r` asks for. It may ask Composio about the
+/// mailbox, which can take minutes: never call it with `card_ops` held.
+fn trigger_change(
+    app: &App,
+    r: &db::Routine,
+    v: &Value,
+    user: bool,
+) -> Res<Option<mail::store::MailTrigger>> {
+    trigger_allowed(app, r, v, user)?;
+    routine_trigger(app, v, user)
+}
+
+/// A checked change of the routine `r`, as it is written. `trigger` is what [`trigger_change`]
+/// made of the same request: nothing here waits for the network.
+fn routine_change(
+    app: &App,
+    r: &db::Routine,
+    v: &Value,
+    user: bool,
+    trigger: Option<mail::store::MailTrigger>,
+) -> Res<db::RoutinePatch> {
+    // Again: the routine may have changed while the mailbox was checked.
+    trigger_allowed(app, r, v, user)?;
+    let schedule = !v["cron"].is_null() || !v["at"].is_null();
     // A mail routine does not move into a group either (D23).
     if user && (trigger.is_some() || r.trigger.is_some()) && v["groupId"].is_string() {
-        return Err(invalid(in_group));
+        return Err(ApiError::bad("mail_trigger_invalid", TRIGGER_IN_GROUP));
     }
     let mut p = routine_patch(v, user)?;
     p.group_id = routine_group(app, &r.bot_id, v, user)?;
@@ -4370,6 +4393,14 @@ fn change_routine(app: &App, id: &str, by: By, v: Option<&Value>) -> Res {
         By::User | By::Bridge => None,
     };
     let by_orbi = !matches!(by, By::User);
+    let user = owner.is_none();
+    // The mailbox check goes over the network: every chat message waits for the lock below.
+    let trigger = match v {
+        Some(v) if !v["trigger"].is_null() => {
+            trigger_change(app, &find_routine(app, id, owner)?, v, user)?
+        }
+        _ => None,
+    };
     let _ops = app
         .card_ops
         .lock()
@@ -4381,8 +4412,7 @@ fn change_routine(app: &App, id: &str, by: By, v: Option<&Value>) -> Res {
         app.send(json!({"type":"routinesChanged", "botId":r.bot_id}));
         return Ok(Json(json!({ "ok": true })));
     };
-    let user = owner.is_none();
-    let mut p = routine_change(app, &r, v, user)?;
+    let mut p = routine_change(app, &r, v, user, trigger)?;
     p.outside = if owner.is_some_and(|me| app.outside_run(me)) {
         Some(true)
     } else {
@@ -4435,7 +4465,8 @@ async fn routine_gate(
         }
         Some(id) => {
             let r = find_routine(app, id, Some(me))?;
-            let p = routine_change(app, &r, v, user)?;
+            let trigger = trigger_change(app, &r, v, user)?;
+            let p = routine_change(app, &r, v, user, trigger)?;
             let same = p.name.as_ref().is_none_or(|name| *name == r.name)
                 && p.instruction.as_ref().is_none_or(|i| *i == r.instruction)
                 && p.cron.as_ref().is_none_or(|cron| *cron == r.cron)
@@ -14371,15 +14402,42 @@ mod tests {
         let id = made["routineId"].as_str().unwrap();
         let routine = app.db.routine(id).unwrap();
         let on = json!({"enabled": true});
-        assert!(routine_change(&app, &routine, &on, true).is_ok());
+        assert!(routine_change(&app, &routine, &on, true, None).is_ok());
         app.db.watch_delete(id).unwrap();
-        let refused = routine_change(&app, &routine, &on, true).err().unwrap();
+        let refused = routine_change(&app, &routine, &on, true, None)
+            .err()
+            .unwrap();
         assert_eq!(
             (refused.status, refused.code),
             (StatusCode::CONFLICT, "watch_over")
         );
         // Off is always possible.
-        assert!(routine_change(&app, &routine, &json!({"enabled": false}), true).is_ok());
+        let off = json!({"enabled": false});
+        assert!(routine_change(&app, &routine, &off, true, None).is_ok());
+    }
+
+    /// A watch refuses a mail trigger by itself, before anyone asks Composio for the mailbox: here
+    /// no mailbox is connected, which would be `mail_account_missing`.
+    #[tokio::test]
+    async fn a_watch_refuses_a_mail_trigger_without_asking_for_the_mailbox() {
+        let app = runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let made = shop::watch::create(
+            &app,
+            &bot.id,
+            &json!({"url": "https://shop.example/p", "belowCents": 5000}),
+            None,
+        )
+        .unwrap();
+        let id = made["routineId"].as_str().unwrap();
+        let change = json!({"trigger": {"kind": "mail", "toolkit": "gmail"}});
+        let refused = change_routine(&app, id, By::User, Some(&change))
+            .err()
+            .unwrap();
+        assert_eq!(
+            (refused.status, refused.code),
+            (StatusCode::BAD_REQUEST, "mail_trigger_invalid")
+        );
     }
 
     #[tokio::test]

@@ -443,6 +443,7 @@ pub struct App {
     /// One per group: see `answers_alone`.
     group_answers: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Held while a question card is checked and answered, so one card gets one answer.
+    /// Every chat message takes it too: never hold it while waiting for the network.
     pub card_ops: std::sync::Mutex<()>,
     /// One writer of the batch cards at a time (ADR 34).
     batch_ops: Mutex<()>,
