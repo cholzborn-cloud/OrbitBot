@@ -251,3 +251,28 @@ test.describe('in Berlin after the change to summer time', () => {
     expect(html).toMatch(/28\. März: [^"<]*2,00/);
   });
 });
+
+test('a press on an approval tile counts although the rules arrive and redraw the page under it', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { approvalMode: 'auto' } });
+  try {
+    const held = gate(), saved = [];
+    await page.route(url => url.pathname === '/api/approval-rules', async route => {
+      if (route.request().method() === 'GET') await held.wait;
+      return route.fallback();
+    });
+    page.on('request', sent => { if (sent.method() === 'PUT' && new URL(sent.url()).pathname === '/api/settings') saved.push(sent.postDataJSON()); });
+    await page.goto('/');
+    await live(page);
+    await settings(page, 'security');
+    const tile = page.locator('.st-mode[data-mode="ask"]');
+    await expect(tile).toBeVisible();
+    await motionDone(page);
+    await tile.hover();
+    await page.mouse.down();
+    held.open();
+    await expect(page.locator('.st-grid')).toBeVisible();
+    await page.mouse.up();
+    await expect(tile).toHaveAttribute('aria-checked', 'true');
+    expect(saved).toEqual([{ approvalMode: 'ask' }]);
+  } finally { await request.put('/api/settings', { data: { approvalMode: 'auto' } }); }
+});

@@ -779,7 +779,11 @@ document.addEventListener('pointerdown', event => { if (!event.target.closest?.(
 // Settings and the right panel redraw whole pages when an answer arrives. A redraw between press and release takes the pressed
 // button away and the browser sends no click at all: its unchanged copy in the same place gets it. Never for anything red, and
 // not in the chat, where another card could have moved under the pointer.
-const looks = button => { const { left, top } = button.getBoundingClientRect(); return { html: button.cloneNode(false).outerHTML + button.textContent, left, top }; };
+const looks = button => {
+  const { left, top } = button.getBoundingClientRect(), bare = button.cloneNode(false);
+  bare.removeAttribute('tabindex'); // it travels with the focus and says nothing about whether this is the same button
+  return { html: bare.outerHTML + button.textContent, left, top };
+};
 let heldPress = null;
 document.addEventListener('pointerdown', event => {
   const button = event.isPrimary && event.button === 0 && event.target.closest?.('button');
