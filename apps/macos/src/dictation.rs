@@ -702,7 +702,12 @@ fn with_model(
     let sound = Scratch::new(&[], "wav")?;
     speech_worker::wav(recording, &sound.0)?;
     let lang = if lang.starts_with("de") { "de" } else { "en" };
-    speech_worker::transcribe(path, &sound.0, (!model.finds_language).then_some(lang))
+    speech_worker::transcribe(
+        path,
+        &sound.0,
+        (!model.finds_language).then_some(lang),
+        model.longest,
+    )
 }
 
 /// The answer for the page from what the model said, and Apple where it failed or none is chosen.

@@ -459,6 +459,7 @@ async function loadDictation() {
   clearTimeout(dictationTimer);
   if (!onDictationPage()) return;
   if (modelsBusy(state) && currentPage === 'dictation' && state.models.every(model => content.querySelector(`[data-model-row="${CSS.escape(model.id)}"][data-state="${model.state}"]`))) showProgress(content, state);
+  else if (document.querySelector('.popover:not([data-exiting])')) { dictationTimer = setTimeout(loadDictation, 1000); return; } // not under an open list
   else render();
   if (modelsBusy(state) || state?.state === 'installing') dictationTimer = setTimeout(loadDictation, modelsBusy(state) ? 1000 : 3000);
 }
@@ -1331,7 +1332,8 @@ function dictationSection(state) {
   const chosen = !server ? 'mac' : macChosen ? 'mac' : !mac ? 'server' : dictationChoice() || (state.speech || mac.state !== 'ready' ? 'server' : 'mac');
   const choiceRow = server && (mac || macChosen) ? listRow({ title: t('Spracherkennung', 'Speech recognition'), end: choice('dictation', [['server', t('Auf dem Server', 'On the server')], ['mac', t('Auf diesem Mac', 'On this Mac')]], chosen, t('Spracherkennung', 'Speech recognition')) }) : '';
   const used = t('Tippe im Chat auf das Mikrofon, um zu diktieren.', 'Use the microphone in chat to dictate.');
-  if (chosen === 'mac' && hasModels(mac)) return (choiceRow ? section('', card(choiceRow)) : '') + modelsHtml({ section, card, button }, mac, () => { if (onDictationPage()) render(); });
+  const models = hasModels(mac) ? modelsHtml({ section, card, button }, mac, () => { if (onDictationPage()) render(); }, chosen === 'mac') : '';
+  if (chosen === 'mac' && models) return (choiceRow ? section('', card(choiceRow)) : '') + models;
   let row;
   if (chosen === 'server') {
     row = listRow({
@@ -1356,7 +1358,8 @@ function dictationSection(state) {
         : t('Läuft nur auf diesem Mac, nichts verlässt ihn.', 'Runs only on this Mac, nothing leaves it.'),
     });
   }
-  return section(t('Spracheingabe', 'Voice input'), card(choiceRow + row), 'speech');
+  // Also with the server in use the models are here to see: "Use" changes to this Mac.
+  return section(t('Spracheingabe', 'Voice input'), card(choiceRow + row), 'speech') + models;
 }
 
 function browserRow() {

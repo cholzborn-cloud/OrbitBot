@@ -64,27 +64,26 @@ fn start(program: &Path, model: &Path) -> Result<Worker, String> {
     })
 }
 
-/// The text of a WAV file ([`wav`]). `lang`: the language spoken, `None` lets the model find it.
-pub fn transcribe(model: &Path, wav: &Path, lang: Option<&str>) -> Result<String, String> {
+/// The text of a WAV file ([`wav`]). `lang`: the language spoken, `None` lets the model find it. `longest`: the seconds
+/// the model hears at once.
+pub fn transcribe(
+    model: &Path,
+    wav: &Path,
+    lang: Option<&str>,
+    longest: Option<usize>,
+) -> Result<String, String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     // Loading takes seconds, the work a small part of the recording's length; without a GPU a good part.
     let seconds = std::fs::metadata(wav).map_or(0, |file| file.len()) / (2 * RATE as u64);
     ask(
         &program,
         model,
-        wav,
-        lang,
+        &json!({"wav": wav, "lang": lang, "longest": longest}),
         Duration::from_secs(60 + seconds),
     )
 }
 
-fn ask(
-    program: &Path,
-    model: &Path,
-    wav: &Path,
-    lang: Option<&str>,
-    limit: Duration,
-) -> Result<String, String> {
+fn ask(program: &Path, model: &Path, request: &Value, limit: Duration) -> Result<String, String> {
     let mut slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
     if slot
         .as_mut()
@@ -96,7 +95,7 @@ fn ask(
         Some(worker) => worker,
         none => none.insert(start(program, model)?),
     };
-    let request = format!("{}\n", json!({"wav": wav, "lang": lang}));
+    let request = format!("{request}\n");
     let answer = worker
         .to
         .write_all(request.as_bytes())
@@ -162,6 +161,24 @@ fn samples(file: &[u8]) -> Result<Vec<f32>, String> {
     Err("no sound in the file".into())
 }
 
+/// Cuts a long recording into pieces of at most `longest` samples, each at the quietest moment of its last third.
+fn pieces(mut sound: &[f32], longest: usize) -> Vec<&[f32]> {
+    let moment = RATE / 10;
+    let mut all = Vec::new();
+    while sound.len() > longest {
+        let loud = |at: &usize| -> f32 { sound[*at..at + moment].iter().map(|s| s * s).sum() };
+        let quiet = (longest * 2 / 3..=longest - moment)
+            .step_by(moment)
+            .min_by(|a, b| loud(a).total_cmp(&loud(b)))
+            .unwrap_or(longest - moment);
+        let (piece, rest) = sound.split_at(quiet + moment / 2);
+        all.push(piece);
+        sound = rest;
+    }
+    all.push(sound);
+    all
+}
+
 /// The helper process: loads the model, answers until nobody asks for a while or the app is gone.
 pub fn serve(model: &Path) {
     let (send, requests) = mpsc::channel();
@@ -213,10 +230,19 @@ fn hear(
         language: request["lang"].as_str().map(Into::into),
         ..Default::default()
     };
-    session
-        .run(&sound, &options)
-        .map(|heard| heard.text)
-        .map_err(|e| e.to_string())
+    let longest = request["longest"]
+        .as_u64()
+        .map_or(usize::MAX, |s| s as usize * RATE);
+    let mut text = Vec::new();
+    for piece in pieces(&sound, longest) {
+        // What is left after the last cut can be too short to be speech.
+        if piece.len() >= RATE / 10 {
+            let heard = session.run(piece, &options).map_err(|e| e.to_string())?;
+            text.push(heard.text.trim().to_owned());
+        }
+    }
+    text.retain(|piece| !piece.is_empty());
+    Ok(text.join(" "))
 }
 
 #[cfg(not(target_arch = "aarch64"))]
@@ -262,7 +288,7 @@ mod tests {
     #[test]
     fn a_helper_that_crashes_hangs_or_ends_is_replaced() {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        let (model, wav) = (Path::new("/m"), Path::new("/w"));
+        let (model, wav) = (Path::new("/m"), &json!({"wav": "/w"}));
         let long = Duration::from_secs(10);
         let good = script(
             "good",
@@ -295,6 +321,42 @@ mod tests {
         }
     }
 
+    /// Deleting a model while it works waits for the answer, then nothing holds the file any more.
+    #[test]
+    fn deleting_waits_for_the_recording_at_work() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let slow = script(
+            "slow",
+            "read -r line; sleep 1; echo '{\"text\":\"Da.\"}'; read -r line",
+        );
+        let program = slow.clone();
+        let works = std::thread::spawn(move || {
+            ask(
+                &program,
+                Path::new("/m"),
+                &json!({}),
+                Duration::from_secs(10),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        stop(Some(Path::new("/m")));
+        assert!(WORKER.lock().unwrap().is_none());
+        assert_eq!(works.join().unwrap(), Ok("Da.".into()));
+        let _ = std::fs::remove_file(slow);
+    }
+
+    #[test]
+    fn a_long_recording_is_cut_where_it_is_quiet() {
+        let mut sound = vec![0.5; 70 * RATE];
+        sound[25 * RATE..26 * RATE].fill(0.0);
+        let cut = pieces(&sound, 30 * RATE);
+        assert!((25 * RATE..26 * RATE).contains(&cut[0].len()));
+        assert!(cut.iter().all(|piece| piece.len() <= 30 * RATE));
+        assert_eq!(cut.concat(), sound);
+        assert_eq!(pieces(&sound, usize::MAX).len(), 1);
+        assert_eq!(pieces(&[], 30 * RATE).len(), 1);
+    }
+
     #[test]
     fn a_wav_file_is_read_past_its_filler() {
         let mut file =
@@ -306,7 +368,8 @@ mod tests {
         }
     }
 
-    /// The real thing, by hand: `ORBITBOT_TEST_MODEL=<gguf> ORBITBOT_TEST_AUDIO=<files split by :>`.
+    /// The real thing, by hand: `ORBITBOT_TEST_MODEL=<gguf> ORBITBOT_TEST_AUDIO=<files split by :>`,
+    /// and for a model that must be told `ORBITBOT_TEST_LANG=de ORBITBOT_TEST_LONGEST=30`.
     #[test]
     #[ignore = "needs a model file"]
     #[cfg(target_arch = "aarch64")]
@@ -318,7 +381,10 @@ mod tests {
             let start = Instant::now();
             wav(Path::new(audio), &to).unwrap();
             let converted = start.elapsed();
-            let line = json!({ "wav": to, "lang": null }).to_string();
+            let lang = std::env::var("ORBITBOT_TEST_LANG").ok();
+            let longest = std::env::var("ORBITBOT_TEST_LONGEST").ok();
+            let longest = longest.map(|s| s.parse::<usize>().unwrap());
+            let line = json!({ "wav": to, "lang": lang, "longest": longest }).to_string();
             let start = Instant::now();
             let heard = hear(&mut hears, &model, &line).unwrap();
             println!(

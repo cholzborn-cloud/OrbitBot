@@ -8,19 +8,19 @@ const SHOTS = process.env.DICTATION_SHOTS;
 const MB = 1e6;
 const MODELS = {
   de: [
-    { id: 'parakeet-ultra', name: 'Parakeet Ultra', by: 'Moondream', size: 740363168, languages: '25 Sprachen', text: 'Schnell und genau. Erkennt die gesprochene Sprache selbst.', recommended: true },
+    { id: 'parakeet-ultra', name: 'Parakeet Ultra', by: 'Moondream', base: 'NVIDIA', size: 740363168, languages: '25 Sprachen', text: 'Schnell und genau. Erkennt die gesprochene Sprache selbst.', recommended: true },
     { id: 'canary-180m-flash', name: 'Canary 180M Flash', by: 'NVIDIA', size: 218447648, languages: 'Deutsch, Englisch, Französisch, Spanisch', text: 'Klein und sehr schnell, macht aber mehr Fehler. Schreibt in der Sprache der App.' },
-    { id: 'cohere-transcribe-2', name: 'Cohere Transcribe 2.0', by: 'Cohere', size: 2352361856, languages: '14 Sprachen', text: 'Am genauesten, aber groß und langsamer. Für Macs mit mindestens 16 GB Speicher.', license: 'Apache 2.0' },
+    { id: 'cohere-transcribe-2', name: 'Cohere Transcribe 2.0', by: 'Cohere', size: 2352361856, languages: '14 Sprachen', text: 'Am genauesten, aber groß und langsamer. Für Macs mit mindestens 16 GB Speicher.', license: 'Apache 2.0', licenseUrl: 'https://www.apache.org/licenses/LICENSE-2.0' },
   ],
   en: [
-    { id: 'parakeet-ultra', name: 'Parakeet Ultra', by: 'Moondream', size: 740363168, languages: '25 languages', text: 'Fast and accurate. Recognises the spoken language by itself.', recommended: true },
+    { id: 'parakeet-ultra', name: 'Parakeet Ultra', by: 'Moondream', base: 'NVIDIA', size: 740363168, languages: '25 languages', text: 'Fast and accurate. Recognises the spoken language by itself.', recommended: true },
     { id: 'canary-180m-flash', name: 'Canary 180M Flash', by: 'NVIDIA', size: 218447648, languages: 'German, English, French, Spanish', text: 'Small and very fast, but makes more mistakes. Writes in the language of the app.' },
-    { id: 'cohere-transcribe-2', name: 'Cohere Transcribe 2.0', by: 'Cohere', size: 2352361856, languages: '14 languages', text: 'The most accurate, but large and slower. For Macs with at least 16 GB of memory.', license: 'Apache 2.0' },
+    { id: 'cohere-transcribe-2', name: 'Cohere Transcribe 2.0', by: 'Cohere', size: 2352361856, languages: '14 languages', text: 'The most accurate, but large and slower. For Macs with at least 16 GB of memory.', license: 'Apache 2.0', licenseUrl: 'https://www.apache.org/licenses/LICENSE-2.0' },
   ],
 };
 
-async function mac(page, { language = 'de', theme = 'light', change = {}, apple = 'ready', answer = { text: 'Morgen um acht treffen wir uns am Bahnhof.', by: 'Parakeet Ultra' } } = {}) {
-  const models = MODELS[language].map(model => ({ license: 'CC BY 4.0', url: 'https://huggingface.co/x', state: 'absent', loaded: 0, free: 48 * 1e9, fits: true, active: false, error: null, ...model, ...change[model.id] }));
+async function mac(page, { language = 'de', theme = 'light', change = {}, apple = 'ready', dictationOn = 'mac', answer = { text: 'Morgen um acht treffen wir uns am Bahnhof.', by: 'Parakeet Ultra' } } = {}) {
+  const models = MODELS[language].map(model => ({ license: 'CC BY 4.0', licenseUrl: 'https://creativecommons.org/licenses/by/4.0/', base: null, url: 'https://huggingface.co/x', state: 'absent', loaded: 0, free: 48 * 1e9, fits: true, active: false, error: null, ...model, ...change[model.id] }));
   await page.addInitScript(({ models, apple, answer }) => {
     const calls = [], state = { models, apple };
     Object.assign(window, { __calls: calls, __mac: state });
@@ -37,6 +37,7 @@ async function mac(page, { language = 'de', theme = 'light', change = {}, apple 
         const model = state.models.find(one => one.id === args.id);
         if (args.action === 'load') Object.assign(model, { state: 'loading', error: null, loaded: model.loaded || 3e6 });
         if (args.action === 'cancel') model.state = 'paused';
+        if (args.action === 'remove') await new Promise(done => setTimeout(done, window.__slow || 0));
         if (args.action === 'remove') Object.assign(model, { state: 'absent', loaded: 0, active: false });
         if (args.action === 'use') for (const one of state.models) one.active = one.id === args.id;
         return say();
@@ -53,7 +54,7 @@ async function mac(page, { language = 'de', theme = 'light', change = {}, apple 
   }, { models, apple, answer });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.request.put('/api/settings', { data: { setupDone: true, name: 'Test', language, theme, dictationOn: 'mac' } });
+  await page.request.put('/api/settings', { data: { setupDone: true, name: 'Test', language, theme, dictationOn } });
   await page.goto('/');
   await expect(page.locator('#connection')).toHaveText(/Live/);
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'dictation' }, cancelable: true })));
@@ -79,6 +80,9 @@ test('a model is downloaded after a click, can be stopped and resumed, used and 
   await expect(ultra).toContainText('740 MB');
   await expect(row(page, 'cohere-transcribe-2')).toContainText('2,4 GB');
   await expect(row(page, 'apple')).toContainText('Aktiv');
+  const credits = page.locator('.dm-credits');
+  await expect(credits).toContainText('Parakeet Ultra (Moondream, auf Basis von NVIDIA, CC BY 4.0)');
+  await expect(credits.getByRole('link', { name: 'Apache 2.0' })).toHaveAttribute('href', 'https://www.apache.org/licenses/LICENSE-2.0');
   expect(await calls(page)).toEqual([]); // nothing is loaded by itself
   await shot(page, 'start');
 
@@ -101,10 +105,33 @@ test('a model is downloaded after a click, can be stopped and resumed, used and 
   await shot(page, 'aktiv');
   await ultra.getByRole('button', { name: 'Löschen' }).click();
   await expect(page.locator('.modal.open')).toContainText('Danach diktierst du mit Apple.');
+  // A recording at work is finished first: the dialog waits and says so.
+  await page.evaluate(() => { window.__slow = 600; });
   await page.locator('.modal.open').getByRole('button', { name: 'Löschen' }).click();
+  await expect(page.locator('.modal.open .btn.busy')).toBeVisible();
   await expect(ultra.getByRole('button', { name: 'Laden' })).toBeVisible();
   expect(await calls(page)).toEqual([['load', 'parakeet-ultra'], ['cancel', 'parakeet-ultra'], ['load', 'parakeet-ultra'], ['use', 'parakeet-ultra'], ['remove', 'parakeet-ultra']]);
   expect(errors).toEqual([]);
+});
+
+test('with the server in use the models are still there, and "Benutzen" changes to this Mac', async ({ page }) => {
+  await page.route('**/api/state', async route => { const answer = await route.fetch(); const state = await answer.json(); await route.fulfill({ response: answer, json: { ...state, speech: true, can: { ...state.can, speech: true } } }); });
+  await mac(page, { dictationOn: 'server', change: { 'canary-180m-flash': { state: 'ready', active: true } } });
+  await expect(page.locator('#settingsContent')).toContainText('Bereit');
+  await expect(row(page, 'canary-180m-flash')).not.toContainText('Aktiv');
+  await expect(row(page, 'apple')).not.toContainText('Aktiv');
+  await shot(page, 'server');
+  // The list of places opens and closes with the motion of the app, also while a download goes on.
+  await set(page, 'parakeet-ultra', { state: 'loading', loaded: 9 * MB });
+  await page.locator('#settingsContent').getByRole('button', { name: 'Spracherkennung' }).click();
+  const list = page.locator('.popover');
+  await expect(list).toBeVisible();
+  await shot(page, 'auswahl');
+  await page.keyboard.press('Escape');
+  await expect(list).toHaveCount(0);
+  await row(page, 'canary-180m-flash').getByRole('button', { name: 'Benutzen' }).click();
+  await expect(row(page, 'canary-180m-flash')).toContainText('Aktiv');
+  expect((await (await page.request.get('/api/settings')).json()).dictationOn).toBe('mac');
 });
 
 test('a failed download says why, and one without room cannot start', async ({ page }) => {

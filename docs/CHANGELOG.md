@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.17 (unreleased)
+
+### Added
+
+- The Mac app has a page **Settings → Dictation**. On a Mac with an Apple chip you download a speech model there with one
+  click, such as Parakeet Ultra (740 MB, recommended), and try it at once. Your recordings stay on the Mac, and Apple's
+  recognition remains a choice without a download
+
 ## [0.5.16] - 2026-12-27
 
 ### Added

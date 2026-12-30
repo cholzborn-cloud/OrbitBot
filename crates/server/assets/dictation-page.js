@@ -24,19 +24,19 @@ export const modelsBusy = mac => hasModels(mac) && mac.models.some(model => ['lo
 const used = text => `<span class="st-allowed">${svg('check', 16)}${esc(text)}</span>`;
 const act = (ui, text, action, id, kind = 'small', more = '') => ui.button(text, `id="dictation-${action}-${esc(id)}" data-action="dictation-${action}" data-model="${esc(id)}" ${more}`, kind);
 
-/** What stands at the end of a model's row. */
-function modelEnd(ui, model, primary) {
+/** What stands at the end of a model's row. `here`: dictation happens on this Mac, not on the server. */
+function modelEnd(ui, model, primary, here) {
   const name = `aria-label="${esc(model.name)}: `;
   const remove = act(ui, t('Löschen', 'Delete'), 'remove', model.id, 'small danger quiet', `${name}${t('Löschen', 'Delete')}"`);
   if (model.state === 'checking') return `<span class="st-value small" role="status">${t('Wird geprüft …', 'Checking …')}</span>`;
   if (model.state === 'loading') return act(ui, t('Abbrechen', 'Cancel'), 'cancel', model.id, 'small quiet', `${name}${t('Abbrechen', 'Cancel')}"`);
-  if (model.state === 'ready') return remove + (model.active ? used(t('Aktiv', 'Active')) : act(ui, t('Benutzen', 'Use'), 'use', model.id, 'small', `${name}${t('Benutzen', 'Use')}"`));
+  if (model.state === 'ready') return remove + (model.active && here ? used(t('Aktiv', 'Active')) : act(ui, t('Benutzen', 'Use'), 'use', model.id, 'small', `${name}${t('Benutzen', 'Use')}"`));
   const word = model.state === 'error' ? t('Erneut versuchen', 'Try again') : model.state === 'paused' ? t('Fortsetzen', 'Resume') : t('Laden', 'Download');
   return (model.loaded ? act(ui, t('Verwerfen', 'Discard'), 'remove', model.id, 'small danger quiet', `${name}${t('Verwerfen', 'Discard')}"`) : '')
     + act(ui, word, 'load', model.id, primary ? 'small primary' : 'small', `${name}${word}" ${model.fits ? '' : 'disabled'}`);
 }
 
-function modelRow(ui, model, primary) {
+function modelRow(ui, model, primary, here) {
   const facts = [sizeText(model.size), model.languages, model.by].map(esc).join(' · ');
   const loading = model.state === 'loading';
   const note = model.state === 'error' ? `<small class="dm-problem" role="alert">${esc(model.error || t('Das Laden hat nicht geklappt.', 'The download did not work.'))}</small>`
@@ -46,10 +46,10 @@ function modelRow(ui, model, primary) {
       <b>${esc(model.name)}${model.recommended ? `<span class="chip chip--soft chip--accent">${t('Empfohlen', 'Recommended')}</span>` : ''}</b>
       <small class="dm-use">${esc(model.text)}</small><small>${facts}</small>${note}
       ${loading ? `<span class="dm-progress">${loadingBar()}<small data-loaded>${esc(loadedText(model))}</small></span>` : ''}
-    </span><span class="st-end">${modelEnd(ui, model, primary)}</span></div>`;
+    </span><span class="st-end">${modelEnd(ui, model, primary, here)}</span></div>`;
 }
 
-function appleRow(ui, apple) {
+function appleRow(ui, apple, here) {
   const busy = apple.state === 'installing';
   const set = ui.button(busy ? t('Wird eingerichtet …', 'Setting up …') : t('Einrichten', 'Set up'), `data-action="mac-dictation-install" ${busy ? 'disabled' : ''}`, 'small');
   const off = ui.button(t('Ausschalten', 'Turn off'), 'data-action="mac-dictation-remove"', 'small quiet');
@@ -58,7 +58,7 @@ function appleRow(ui, apple) {
       <small class="dm-use">${t('Schon auf deinem Mac. Springt auch ein, wenn ein anderes Modell ausfällt.', 'Already on your Mac. Also steps in when another model fails.')}</small>
       <small>${t('Ohne Download · Sprache der App', 'No download · language of the app')}</small>
       ${apple.state === 'error' && apple.error ? `<small class="dm-problem">${esc(apple.error)}</small>` : ''}</span>
-    <span class="st-end">${!ready ? set : off + (apple.active ? used(t('Aktiv', 'Active')) : act(ui, t('Benutzen', 'Use'), 'use', 'apple'))}</span></div>`;
+    <span class="st-end">${!ready ? set : off + (apple.active && here ? used(t('Aktiv', 'Active')) : act(ui, t('Benutzen', 'Use'), 'use', 'apple'))}</span></div>`;
 }
 
 // ---------------------------------------------------------------- the try
@@ -164,13 +164,15 @@ async function toggleTrial() {
 
 // ---------------------------------------------------------------- the page
 
-/** The models and the try. `paint` draws the page again. */
-export function modelsHtml(ui, mac, paint) {
+const licence = model => model.licenseUrl ? `<a href="${esc(model.licenseUrl)}" target="_blank" rel="noopener noreferrer">${esc(model.license)}</a>` : esc(model.license);
+
+/** The models and the try. `paint` draws the page again; without `here` the server is in use and "Use" changes to this Mac. */
+export function modelsHtml(ui, mac, paint, here = true) {
   repaint = paint;
   const chosen = mac.models.some(model => model.active) || mac.models.some(model => ['loading', 'checking'].includes(model.state));
-  const rows = mac.models.map(model => modelRow(ui, model, model.recommended && !chosen)).join('');
-  const credits = mac.models.map(model => `<a href="${esc(model.url)}" target="_blank" rel="noopener noreferrer">${esc(model.name)}</a> (${esc(model.by)}, ${esc(model.license)})`).join(', ');
-  return `<section class="st-section" data-anchor="speech"><h2>${t('Sprachmodell auf diesem Mac', 'Speech model on this Mac')}</h2>${ui.card(rows + appleRow(ui, mac.apple))}
+  const rows = mac.models.map(model => modelRow(ui, model, model.recommended && !chosen, here)).join('');
+  const credits = mac.models.map(model => `<a href="${esc(model.url)}" target="_blank" rel="noopener noreferrer">${esc(model.name)}</a> (${esc(model.by)}${model.base ? esc(t(`, auf Basis von ${model.base}`, `, based on ${model.base}`)) : ''}, ${licence(model)})`).join(', ');
+  return `<section class="st-section" data-anchor="speech"><h2>${t('Sprachmodell auf diesem Mac', 'Speech model on this Mac')}</h2>${ui.card(rows + appleRow(ui, mac.apple, here))}
       <p class="st-hint-text">${t('Deine Aufnahmen bleiben auf diesem Mac und werden nach dem Umwandeln gelöscht. Nur das Modell wird aus dem Internet geladen, und nur, wenn du auf „Laden“ klickst.', 'Your recordings stay on this Mac and are deleted once they are text. Only the model comes from the internet, and only when you click “Download”.')}</p></section>`
     + trialCard(ui, mac)
     + (credits ? `<p class="st-hint-text dm-credits">${t('Modelle', 'Models')}: ${credits}. ${t('Umgewandelt und verkleinert von handy-computer für transcribe.cpp (MIT), geladen von huggingface.co.', 'Converted and reduced by handy-computer for transcribe.cpp (MIT), downloaded from huggingface.co.')}</p>` : '');
@@ -197,13 +199,18 @@ export async function dictationAction(action, id, { reload, chooseMac }) {
   const model = macDictation()?.models?.find(one => one.id === id);
   if (what === 'remove') {
     const part = model?.state !== 'ready';
-    if (!await confirmDialog({
-      title: part ? t('Angefangenen Download verwerfen?', 'Discard the started download?') : t(`${model.name} löschen?`, `Delete ${model.name}?`),
-      text: part ? t('Beim nächsten Mal lädt das Modell von vorn.', 'Next time the model loads from the start.')
-        : model.active ? t('Danach diktierst du mit Apple. Du kannst das Modell jederzeit wieder laden.', 'You then dictate with Apple. You can download the model again at any time.')
-          : t('Du kannst das Modell jederzeit wieder laden.', 'You can download the model again at any time.'),
-      confirm: part ? t('Verwerfen', 'Discard') : t('Löschen', 'Delete'), danger: true,
-    })) return;
+    try {
+      // The dialog stays with a busy button until the file is gone: a recording at work is finished first.
+      await confirmDialog({
+        run: () => nativeInvoke('dictation_model', { id, action: what }),
+        title: part ? t('Angefangenen Download verwerfen?', 'Discard the started download?') : t(`${model.name} löschen?`, `Delete ${model.name}?`),
+        text: part ? t('Beim nächsten Mal lädt das Modell von vorn.', 'Next time the model loads from the start.')
+          : model.active ? t('Danach diktierst du mit Apple. Du kannst das Modell jederzeit wieder laden.', 'You then dictate with Apple. You can download the model again at any time.')
+            : t('Du kannst das Modell jederzeit wieder laden.', 'You can download the model again at any time.'),
+        confirm: part ? t('Verwerfen', 'Discard') : t('Löschen', 'Delete'), danger: true,
+      });
+    } finally { await reload(); }
+    return;
   }
   try {
     await nativeInvoke('dictation_model', { id, action: what });

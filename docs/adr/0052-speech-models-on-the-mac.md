@@ -17,7 +17,11 @@ Dictation in the Mac app only knew Apple's recognition. The maintainer dictates 
 - **A process of its own.** The app starts its own program again as a helper. A crash in the model ends the helper and not
   the app, Apple steps in, and after five minutes without dictation the helper ends and its memory is free.
 - **The download** only starts with a click, from a fixed commit on huggingface.co, checked by size and SHA-256 before the
-  file gets its name. It goes on where it broke off and needs 1 GB left over afterwards.
+  file gets its name. It goes on where it broke off and needs 1 GB left over afterwards; the room is looked at again while it runs.
+- **Long recordings.** Canary hears about 40 seconds at once, so the helper cuts longer ones at a pause into pieces of at
+  most 30 seconds. The other two do that themselves.
+- **On the page of the Mac app also with the server in use.** The setup installs dictation on the server, so the models
+  would otherwise stay hidden; "Use" changes the place to this Mac.
 - **Only with an Apple chip.** Other Macs keep Apple's recognition.
 
 ## Consequences

@@ -19,13 +19,20 @@ const HOST: &str = "https://huggingface.co";
 const RESERVE: u64 = 1_000_000_000;
 /// Tries in a row that bring nothing new before the user is asked.
 const TRIES: u32 = 4;
+/// The free space is looked at again after so many bytes: something else may fill the Mac, too.
+const LOOK: u64 = 50_000_000;
+/// The licences by name and address, both name the makers on the page.
+const CC_BY: (&str, &str) = ("CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/");
+const APACHE: (&str, &str) = ("Apache 2.0", "https://www.apache.org/licenses/LICENSE-2.0");
 
 #[derive(Debug)]
 pub struct Model {
     pub id: &'static str,
     pub name: &'static str,
     by: &'static str,
-    license: &'static str,
+    /// Whose model it was trained from.
+    base: Option<&'static str>,
+    license: (&'static str, &'static str),
     /// `owner/name` on Hugging Face.
     repo: &'static str,
     commit: &'static str,
@@ -34,6 +41,8 @@ pub struct Model {
     sha256: &'static str,
     /// It hears by itself which language is spoken; otherwise it is told the language of the app.
     pub finds_language: bool,
+    /// Seconds it hears at once; longer recordings are cut at a pause. `None`: it does that by itself.
+    pub longest: Option<usize>,
 }
 
 /// GGUF files by handy-computer for transcribe.cpp, all `Q8_0`. Parakeet TDT 0.6B v3 is left out on purpose:
@@ -43,37 +52,43 @@ pub static MODELS: [Model; 3] = [
         id: "parakeet-ultra",
         name: "Parakeet Ultra",
         by: "Moondream",
-        license: "CC BY 4.0",
+        base: Some("NVIDIA"),
+        license: CC_BY,
         repo: "handy-computer/parakeet-ultra-gguf",
         commit: "a1539be1b849ea7463b88343e5277b373d0c4ea9",
         file: "parakeet-ultra-Q8_0.gguf",
         size: 740_363_168,
         sha256: "007a59761e9258779f189df396b50d12b83bb5b79e66df4b955c230d2f2a0a59",
         finds_language: true,
+        longest: None,
     },
     Model {
         id: "canary-180m-flash",
         name: "Canary 180M Flash",
         by: "NVIDIA",
-        license: "CC BY 4.0",
+        base: None,
+        license: CC_BY,
         repo: "handy-computer/canary-180m-flash-gguf",
         commit: "8b01fc77ac169a0a05c5c0332bbfe54acf65c26f",
         file: "canary-180m-flash-Q8_0.gguf",
         size: 218_447_648,
         sha256: "f942ab746040b531a29ab78ca3afc8dc9564efd8e4c942b5541e53644be9c408",
         finds_language: false,
+        longest: Some(30),
     },
     Model {
         id: "cohere-transcribe-2",
         name: "Cohere Transcribe 2.0",
         by: "Cohere",
-        license: "Apache 2.0",
+        base: None,
+        license: APACHE,
         repo: "handy-computer/cohere-transcribe-2.0-gguf",
         commit: "c5ee570b152bafdede71a08da15a10526d889209",
         file: "cohere-transcribe-2.0-Q8_0.gguf",
         size: 2_352_361_856,
         sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
         finds_language: true,
+        longest: None,
     },
 ];
 
@@ -225,7 +240,8 @@ impl Store {
         seen.iter()
             .map(|(model, state, loaded, error, fits)| {
                 json!({
-                    "id": model.id, "name": model.name, "by": model.by, "license": model.license,
+                    "id": model.id, "name": model.name, "by": model.by, "base": model.base,
+                    "license": model.license.0, "licenseUrl": model.license.1,
                     "url": format!("{HOST}/{}", model.repo), "size": model.size,
                     "languages": model.languages(), "text": model.text(),
                     "state": state, "loaded": loaded, "error": error, "free": free, "fits": fits,
@@ -294,15 +310,34 @@ impl Store {
         })
     }
 
+    /// Stops the download and waits until it has: the answer to the page is the new state, and "Resume" works at once.
     pub fn cancel(&self, model: &Model) {
+        let file = self.file(model);
         with_loads(|loads| {
-            if let Some(load) = loads.get_mut(&self.file(model)) {
+            if let Some(load) = loads.get_mut(&file) {
                 load.stop = true;
                 if let Some(curl) = &mut load.curl {
                     let _ = curl.kill();
                 }
             }
         });
+        let running = || {
+            with_loads(|loads| {
+                loads
+                    .get(&file)
+                    .is_some_and(|load| matches!(load.phase, Phase::Loading))
+            })
+        };
+        for _ in 0..250 {
+            if !running() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn stopped(&self, model: &Model) -> bool {
+        with_loads(|loads| loads.get(&self.file(model)).is_none_or(|load| load.stop))
     }
 
     /// Deletes the model, or the part that was loaded of it.
@@ -352,18 +387,24 @@ impl Store {
             if before == model.size {
                 break;
             }
-            if !self.piece(model, &part, before)? {
+            let Some(code) = self.piece(model, &part, before)? else {
                 return Ok(false);
-            }
+            };
             let now = size_of(&part).unwrap_or(0);
             if now == model.size {
                 break;
             }
             idle = if now > before { 0 } else { idle + 1 };
             if idle == TRIES {
-                return Err(offline());
+                // 22: an answer, but not the file.
+                return Err(if code == 22 { refused() } else { offline() });
             }
-            std::thread::sleep(Duration::from_secs(u64::from(idle)));
+            for _ in 0..idle * 10 {
+                if self.stopped(model) {
+                    return Ok(false);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
         with_loads(|loads| {
             if let Some(load) = loads.get_mut(&file) {
@@ -379,9 +420,9 @@ impl Store {
         Ok(true)
     }
 
-    /// One run of curl, from byte `from` on. `false`: the user stopped it. The app writes the file itself, so a
+    /// One run of curl, from byte `from` on, and its exit code. `None`: the user stopped it. The app writes the file itself, so a
     /// curl that outlives the app has nobody to give its bytes to and ends.
-    fn piece(&self, model: &Model, part: &Path, from: u64) -> Result<bool, String> {
+    fn piece(&self, model: &Model, part: &Path, from: u64) -> Result<Option<i32>, String> {
         let url = format!(
             "{}/{}/resolve/{}/{}",
             self.host, model.repo, model.commit, model.file
@@ -410,10 +451,10 @@ impl Store {
             out.map(Ok)
         });
         let Some(out) = started else {
-            return Ok(false);
+            return Ok(None);
         };
         let mut out = out?;
-        let (mut at, mut buffer) = (from, vec![0; 256 * 1024]);
+        let (mut at, mut looked, mut buffer) = (from, from, vec![0; 256 * 1024]);
         let copied = loop {
             let count = match out.read(&mut buffer) {
                 Ok(0) | Err(_) => break Ok(()),
@@ -421,6 +462,12 @@ impl Store {
             };
             if at + count as u64 > model.size {
                 break Err(damaged());
+            }
+            if at - looked >= LOOK {
+                looked = at;
+                if host::free_space(&self.folder).is_some_and(|free| free < RESERVE) {
+                    break Err(no_room());
+                }
             }
             if let Err(error) = file.write_all(&buffer[..count]) {
                 // 28: ENOSPC.
@@ -443,16 +490,17 @@ impl Store {
                 .get_mut(&key)
                 .map_or((None, true), |load| (load.curl.take(), load.stop))
         });
+        let mut code = 0;
         if let Some(mut curl) = curl {
             if copied.is_err() {
                 let _ = curl.kill();
             }
-            let _ = curl.wait();
+            code = curl.wait().ok().and_then(|end| end.code()).unwrap_or(0);
         }
         if copied == Err(damaged()) {
             let _ = gone(part);
         }
-        copied.map(|()| !stopped)
+        copied.map(|()| (!stopped).then_some(code))
     }
 }
 
@@ -468,6 +516,14 @@ fn offline() -> String {
     t(
         "Die Verbindung ist abgebrochen. Das Geladene bleibt erhalten.",
         "The connection was lost. What was downloaded is kept.",
+    )
+    .into()
+}
+
+fn refused() -> String {
+    t(
+        "Hugging Face gibt das Modell gerade nicht heraus. Versuch es später noch einmal.",
+        "Hugging Face does not hand out the model right now. Try again later.",
     )
     .into()
 }
@@ -661,5 +717,31 @@ mod tests {
             assert!(find(model.id).is_some() == speech_worker::HERE);
         }
         assert!(find("apple").is_none() && find("../x").is_none());
+    }
+
+    /// The real thing, by hand: loads the smallest model from Hugging Face into `ORBITBOT_TEST_FOLDER`, stops in the
+    /// middle, goes on and checks it.
+    #[test]
+    #[ignore = "loads 218 MB"]
+    fn the_smallest_model_loads_from_its_address() {
+        let store = Arc::new(Store::new(Path::new(
+            &std::env::var_os("ORBITBOT_TEST_FOLDER").unwrap(),
+        )));
+        let model = find("canary-180m-flash").unwrap();
+        assert!(store.claim(model));
+        let runs = {
+            let store = store.clone();
+            std::thread::spawn(move || store.load(model))
+        };
+        while store.state(model).1 < 30_000_000 {
+            assert_eq!(store.state(model).2, None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        store.cancel(model);
+        let (state, loaded, _) = store.state(model);
+        println!("stopped: {state}, {loaded} bytes");
+        assert!(!runs.join().unwrap() && state == "paused" && loaded < model.size);
+        assert!(store.claim(model) && store.load(model));
+        println!("ready: {:?}", store.ready(model).unwrap());
     }
 }
