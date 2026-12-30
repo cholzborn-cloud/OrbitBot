@@ -1055,6 +1055,22 @@ fn own_price(item: &mut Value, facts: &Map<String, Value>) {
         return;
     };
     let said = item.get("price");
+    // The page of a price comparison: what the named shop asks is not its lowest price.
+    let foreign = item
+        .get("shop")
+        .and_then(text)
+        .zip(item.get("url").and_then(text))
+        .is_some_and(|(shop, url)| !sells_itself(shop, url));
+    if let (true, Some((cents, currency)), Some((from, theirs))) =
+        (foreign, fixed(said), now.as_str().and_then(start_price))
+        && currency == theirs
+        && cents > from
+    {
+        let price = crate::shop::money(cents, &currency);
+        item.insert("price".into(), json!(format!("ab {price}")));
+        item.remove("was");
+        return;
+    }
     let same = said == Some(now) || (fixed(said).is_some() && fixed(said) == fixed(Some(now)));
     if said.and_then(text).is_none() || other || same || corrects_start(said, now) {
         return;
@@ -1065,6 +1081,25 @@ fn own_price(item: &mut Value, facts: &Map<String, Value>) {
             None => item.remove(key),
         };
     }
+}
+
+/// Whether the shop an entry names is the one its page belongs to: "Otto" on otto.de, not "Otto" on billiger.de.
+fn sells_itself(shop: &str, url: &str) -> bool {
+    let host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(letters))
+        .unwrap_or_default();
+    let shop = letters(shop);
+    shop.is_empty()
+        || host.contains(&shop)
+        || shop
+            .strip_suffix("de")
+            .or_else(|| shop.strip_suffix("com"))
+            .is_some_and(|s| s.len() > 2 && host.contains(s))
+        || host
+            .trim_start_matches("www")
+            .get(..5)
+            .is_some_and(|start| shop.contains(start))
 }
 
 /// "ab 68,90 €" as its amount and currency.
@@ -1577,6 +1612,20 @@ mod tests {
         // A lower one, a fixed one and one in another currency do not beat the page.
         for said in ["ab 59,00 €", "95,95 €", "ab 95,95 $"] {
             assert_eq!(price(json!(said)), "ab 68,90 €", "{said}");
+        }
+        // Live test B003, 2026-12-30: Limango and Galaxus both stood there with the lowest price of the comparison.
+        let of = |shop: &str, said: &str| {
+            let mut body = json!({"card": {"type": "products", "items": [{"name": "Evo SL", "url": url, "price": said, "shop": shop}]}});
+            complete(&mut body);
+            body["card"]["items"][0]["price"].clone()
+        };
+        assert_eq!(of("Limango", "95,95 €"), "ab 95,95 €");
+        for (shop, said) in [
+            ("Limango", "59,00 €"),
+            ("Limango", "95,95 $"),
+            ("Vergleich", "95,95 €"),
+        ] {
+            assert_eq!(of(shop, said), "ab 68,90 €", "{shop} {said}");
         }
     }
 

@@ -36,6 +36,7 @@
 - Shopping: a card and the cart show what you pay for the article. A price per square metre or litre, or a price that
   needs a voucher or a subscription, no longer takes its place. The price watch
   does not take one for a drop either
+- Shopping: two shops from one price comparison each show their own price. Before, both had the lowest one of the page
 - Shopping: more cards have the picture of the product, also when the Orbi names its color or size. The logo of a shop or
   an empty stand-in picture is never shown as the product
 
