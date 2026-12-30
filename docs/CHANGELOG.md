@@ -23,9 +23,6 @@
   opinions, say so ("each of you", "disagree with each other", "one for it, one against it")
 - A very long chat is summed up right after the answer, also when you write again within seconds. Before, it could keep
   growing until you took a break
-
-### Fixed
-
 - Bold letters inside words in italics, such as a Latin ending, show as bold. Before, stars stood in the sentence
 - A text to copy wraps inside its box instead of running out on the right. Long lines of code still scroll and now fade
   out at that edge
