@@ -547,17 +547,30 @@ document.addEventListener('keydown', event => {
   items[next].focus();
 });
 
-const FOCUS_TARGETS = 'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], iframe, [tabindex="0"]';
+const FOCUS_TARGETS = 'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], iframe, details > summary:first-of-type, [tabindex="0"]';
+
+/** In an inert part (the hidden half of a button that turns into steps) or inside a closed <details>, of which only the summary shows. */
+function shutAway(item) {
+  if (item.closest('[inert]')) return true;
+  for (let details = item.closest('details:not([open])'); details; details = details.parentElement.closest('details:not([open])')) {
+    if (!details.querySelector(':scope > summary')?.contains(item)) return true;
+  }
+  return false;
+}
 
 /** Keeps Tab inside a dialog: call it from the dialog's keydown handler for the Tab key. */
 export function trapFocus(event, container) {
   // Every Tab is moved here: WebKit (the Mac app) skips buttons on Tab and would leave the dialog mid-way.
-  const items = [...container.querySelectorAll(FOCUS_TARGETS)].filter(item => item.offsetParent !== null && item.tabIndex >= 0);
+  const items = [...container.querySelectorAll(FOCUS_TARGETS)].filter(item => item.offsetParent !== null && item.tabIndex >= 0 && !shutAway(item));
   event.preventDefault();
   if (!items.length) return;
-  const index = items.indexOf(document.activeElement);
-  const next = index < 0 ? (event.shiftKey ? items.length - 1 : 0) : (index + (event.shiftKey ? -1 : 1) + items.length) % items.length;
-  items[next].focus();
+  const before = document.activeElement, step = event.shiftKey ? -1 : 1, index = items.indexOf(before);
+  let next = index < 0 ? (event.shiftKey ? items.length - 1 : 0) : (index + step + items.length) % items.length;
+  // A target that refuses the focus (visibility: hidden) must not hold Tab: go on, one round at most.
+  for (let tried = 0; tried < items.length; tried++, next = (next + step + items.length) % items.length) {
+    items[next].focus();
+    if (document.activeElement !== before) return;
+  }
 }
 
 export function field({ label, type = 'text', value = '', placeholder = '', hint = '', size = '', multiline = false, onInput } = {}) {
@@ -800,12 +813,24 @@ document.addEventListener('pointerup', event => {
   setTimeout(() => { copy.removeEventListener('click', seen, true); if (!clicked && copy.isConnected && !copy.disabled) copy.click(); });
 }, true);
 
+// Buttons whose focus their dialog holds while they are off.
+const lentFocus = new WeakSet();
+
 /** A button that waits for the server: a ring takes the place of its words (CSS .btn.busy), the width stays, a second press does nothing. */
 export function setBusy(button, on = true) {
   if (!button) return;
+  const dialog = button.closest('.dialog');
+  // A disabled button drops the focus to the page, where the dialog hears no Tab: the card holds it until the button is back.
+  if (on && dialog && button === document.activeElement) {
+    lentFocus.add(button);
+    dialog.tabIndex = -1;
+    dialog.focus({ preventScroll: true });
+  }
   button.disabled = on;
   button.classList.toggle('busy', on);
   if (on) button.setAttribute('aria-busy', 'true'); else button.removeAttribute('aria-busy');
+  // Only if the person has not gone on to something else meanwhile.
+  if (!on && lentFocus.delete(button) && button.isConnected && [dialog, document.body].includes(document.activeElement)) button.focus({ preventScroll: true });
 }
 
 /** Work started by something that is no `.btn` (a row, a round button): a ring takes the place of its picture until `work` is over. */
@@ -1060,6 +1085,7 @@ export function confirmDialog({ title, text = '', body = '', confirm = t('Bestä
         if (work) return;
         setBusy(button);
         ctl.card.querySelector('.dialog-footer [data-close]').disabled = true;
+        ctl.card.tabIndex = -1;
         ctl.card.focus({ preventScroll: true }); // both buttons are off now: the keyboard stays in the dialog
         work = Promise.resolve().then(run);
         work.then(() => { ctl.close(true); resolve(true); }, error => { ctl.close(false); reject(error); });

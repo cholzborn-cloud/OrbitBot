@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { confirmDialog, glideHeight, modal } from '../../../crates/server/assets/core/ui.js';
+import { confirmDialog, glideHeight, modal, setBusy } from '../../../crates/server/assets/core/ui.js';
 
 // CUI-04 / round 2: ONE dialog building block (modal) behind every dialog of the app.
 const press = (target, key, init = {}) => target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
@@ -268,5 +268,58 @@ describe('modal(): where focus starts (D1/D2)', () => {
       expect(card.offsetTop).toBe(top);
       close();
     } finally { style.remove(); }
+  });
+});
+
+describe('the keyboard in a dialog', () => {
+  const tab = shiftKey => { press(document.activeElement, 'Tab', { shiftKey }); return document.activeElement.id; };
+
+  it('Tab steps over an inert part, also an invisible one, in both directions', () => {
+    const { card } = modal({ title: 'T', body: '<button id="a">A</button><span inert style="opacity:0"><button id="b">B</button></span><button id="c">C</button>' });
+    card.querySelector('#a').focus();
+    expect(tab(false)).toBe('c');
+    expect(tab(true)).toBe('a');
+  });
+
+  it('Tab goes on past a target that refuses the focus', () => {
+    const { card } = modal({ title: 'T', body: '<button id="a">A</button><button id="b" style="visibility:hidden">B</button><button id="c">C</button>' });
+    card.querySelector('#a').focus();
+    expect(tab(false)).toBe('c');
+    expect(tab(true)).toBe('a');
+  });
+
+  it('a closed <details> is reached on its summary, its content only once it is open', () => {
+    const { card } = modal({ title: 'T', closable: false, body: '<input id="a"><details><summary id="s">Mehr</summary><button id="b">B</button></details>', foot: '<button type="button" id="c">C</button>' });
+    card.querySelector('#a').focus();
+    expect([tab(false), tab(false), tab(false)]).toEqual(['s', 'c', 'a']);
+    expect([tab(true), tab(true)]).toEqual(['c', 's']);
+    card.querySelector('details').open = true;
+    expect([tab(false), tab(false)]).toEqual(['b', 'c']);
+    expect([tab(true), tab(true)]).toEqual(['b', 's']);
+  });
+
+  it('a button that waits lends its focus to the card and takes it back, unless the person went on', () => {
+    const { card } = modal({ title: 'T', body: '<input id="a">', foot: '<button type="button" class="btn" id="save">Save</button>' });
+    const save = card.querySelector('#save'), input = card.querySelector('#a');
+    save.focus();
+    setBusy(save);
+    expect(document.activeElement).toBe(card);
+    setBusy(save, false);
+    expect(document.activeElement).toBe(save);
+    setBusy(save);
+    input.focus();
+    setBusy(save, false);
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('a question that works on its answer keeps the focus on the card', async () => {
+    let finish;
+    const answer = confirmDialog({ title: 'T', run: () => new Promise(resolve => { finish = resolve; }) });
+    const card = document.querySelector('.modal.open .dialog');
+    card.querySelector('[data-yes]').click();
+    expect(document.activeElement).toBe(card);
+    await Promise.resolve();
+    finish();
+    await expect(answer).resolves.toBe(true);
   });
 });

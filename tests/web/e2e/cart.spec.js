@@ -82,6 +82,10 @@ test('the page of a product: the button becomes the steps, the cart opens over i
   const sheet = page.locator('.modal.open .pw'), own = sheet.locator('.cart-pill');
   await product(page).locator('[data-open="1"]').click();
   await expect(own).toBeHidden();
+  // Tab goes past the steps that lie hidden behind "In den Warenkorb".
+  await sheet.locator('[data-act="cart"]').focus();
+  await page.keyboard.press('Tab');
+  await expect(sheet.locator('[data-act="buy"]')).toBeFocused();
   await sheet.getByRole('button', { name: 'In den Warenkorb' }).dblclick(); // the second one neither takes it out nor adds one
   await expect(own).toHaveText('1');
   await expect(sheet.locator('.cart-steps output')).toHaveText('1');
@@ -95,6 +99,10 @@ test('the page of a product: the button becomes the steps, the cart opens over i
   await expect(cart(page)).toHaveCount(0);
   await expect(sheet.locator('.pw-name')).toHaveText('Wollsocken');
   await expect(own).toBeFocused();
+  // In the cart now: from the top Tab gets past the button that lies hidden behind the steps.
+  const reach = async target => { for (let n = 0; n < 12 && !await target.evaluate(element => element === document.activeElement); n++) await page.keyboard.press('Tab'); await expect(target).toBeFocused(); };
+  await reach(sheet.getByRole('button', { name: 'Mehr', exact: true }));
+  await reach(sheet.locator('[data-act="buy"]'));
   await sheet.getByRole('button', { name: 'Weniger' }).click();
   await sheet.getByRole('button', { name: /Entfernen/ }).click({ delay: 500 });
   await expect(sheet.getByRole('button', { name: 'In den Warenkorb' })).toBeVisible();
