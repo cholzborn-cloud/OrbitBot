@@ -848,8 +848,8 @@ impl App {
             .filter(|m| m.mission.revision >= 1 && m.mission.status == MissionStatus::Running)?;
         let owner = m.mission.owner.clone();
         let held = self.state().get(&owner).is_some_and(BotState::held);
-        // A handed-over step the owner waits for is no reason to remind it.
-        let waiting = self.open_linked(m.mission.id, None, 0) > 0;
+        // A handed-over step the owner waits for, or one of the user, is no reason to remind it.
+        let waiting = m.next_is_users() || self.open_linked(m.mission.id, None, 0) > 0;
         (!held && !waiting && self.finish_nudge_due(&m)).then(|| {
             self.note_finish_nudge(m.mission.id);
             owner
@@ -2247,6 +2247,35 @@ mod tests {
         let ids: Vec<String> = bots.iter().map(|b| b.id.clone()).collect();
         let group = app.db.save_group(None, Some("Team"), Some(&ids)).unwrap();
         (group, bots)
+    }
+
+    #[test]
+    fn a_group_plan_whose_next_step_is_the_users_brings_no_finish_turn() {
+        use crate::mission::{ChatRef, NewMission, NewStep, Owner};
+        for users in [true, false] {
+            let app = test_app();
+            let (group, bots) = team(&app, &["Eins", "Zwei"]);
+            let step = |title: &str, owner: Option<Owner>| NewStep {
+                title: title.into(),
+                owner,
+                proof_kind: None,
+            };
+            let new = NewMission {
+                chat: ChatRef::Group(group.clone()),
+                owner: bots[0].id.clone(),
+                title: "Vertrag".into(),
+                goal: "Vertrag".into(),
+                done_when: "alles fertig".into(),
+                origin_message: None,
+                status: MissionStatus::Running,
+                steps: vec![
+                    step("Unterschreiben", users.then_some(Owner::User)),
+                    step("Abschicken", None),
+                ],
+            };
+            app.db.create_mission(&new).unwrap();
+            assert_eq!(app.finish_owner(&group).is_none(), users);
+        }
     }
 
     #[tokio::test]

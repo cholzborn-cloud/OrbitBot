@@ -288,6 +288,14 @@ impl MissionWithSteps {
     pub fn active_steps(&self) -> impl Iterator<Item = &Step> {
         self.steps.iter().filter(|s| s.revised_out.is_none())
     }
+
+    /// Whether the first step that still needs work is the user's: the Orbi has nothing to do.
+    pub fn next_is_users(&self) -> bool {
+        self.active_steps()
+            .filter(|s| !s.status.is_closed())
+            .min_by_key(|s| s.position)
+            .is_some_and(|s| s.owner == Some(Owner::User))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

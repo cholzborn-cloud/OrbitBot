@@ -968,10 +968,7 @@ impl App {
             // An older card still waits, unless it is from before the plan.
             || self.db.open_question(bot_id, m.mission.created_at)
             || self.waits_for_user(bot_id)
-            || m.active_steps()
-                .filter(|s| !s.status.is_closed())
-                .min_by_key(|s| s.position)
-                .is_some_and(|s| s.owner == Some(Owner::User))
+            || m.next_is_users()
             || self.looked_at_later(bot_id, chat);
         // An empty gate still reminds: every step is resolved, but `botctl finish` is missing.
         if waits || !self.finish_nudge_due(&m) {

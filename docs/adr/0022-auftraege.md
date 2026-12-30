@@ -40,10 +40,11 @@ needs `chat`.
 
 - **Finish reminder.** After a turn that ends with an open own plan in the direct chat, while the
   Orbi waits for nothing (no open delegation, no open question card since the plan began, the next
-  open step is not the user's, no queued turn that looks at this plan again), the server queues one `[Auftrag offen]` event that says what is missing, also when only `botctl
-  finish` is missing. Not after an `[agent]` turn for another Orbi and not after a status
-  question. At most 2 per Auftrag, the second only after step progress. In a group, the owner of the
-  open planned mission gets a `finish` turn under the same cap ([ADR 20](0020-group-conversations.md)).
+  open step is not the user's, no queued turn that looks at this plan again), the server queues one
+  `[Auftrag offen]` event that says what is missing, also when only `botctl finish` is missing. Not
+  after an `[agent]` turn for another Orbi and not after a status question. At most 2 per Auftrag, the second only after step progress. In a group, the owner of the
+  open planned mission gets a `finish` turn under the same cap, also not while the next open step is
+  the user's ([ADR 20](0020-group-conversations.md)).
   The counter lives in memory.
 - **Proof files.** `botctl step done --file|--screenshot` checks that the path exists, is a file and
   is not empty; otherwise it fails and the step stays open. It runs in `botctl` before the API call.
