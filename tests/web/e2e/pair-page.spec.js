@@ -11,9 +11,12 @@ test.beforeAll(async ({ request }) => {
   for (const name of ['Orbi', 'Nova']) if (!bots.some(bot => bot.name === name)) await request.post('/api/bots', { data: { name } });
 });
 
+// Never yesterday: the page says "Heute", also when this runs right after midnight.
+const ago = min => Math.max(Date.now() - min * 60000, new Date().setHours(0, 0, 0, 0));
+
 const hand = (id, from, to, extra = {}) => ({
   id, rootId: id, fromBot: from.id, toBot: to.id, say: 'kurz fragen', brief: 'Wie viel Geld ist diesen Monat übrig?',
-  reply: 'Es sind **412 Euro** übrig.', state: 'replied', reason: null, createdAt: Date.now() - 20 * 60000, finishedAt: Date.now() - 19 * 60000,
+  reply: 'Es sind **412 Euro** übrig.', state: 'replied', reason: null, createdAt: ago(20), finishedAt: ago(19),
   notes: [], files: [], approval: null, ...extra,
 });
 
@@ -22,10 +25,10 @@ async function open(page, { handoffs } = {}) {
   const me = bots.find(bot => bot.primary) || bots[0], nova = bots.find(bot => bot.name === 'Nova');
   const list = handoffs?.({ me, nova }) ?? [
     hand(1, me, nova),
-    hand(2, nova, me, { brief: 'Kannst du mir den Bericht schicken?', reply: 'Ja, ist unterwegs.', createdAt: Date.now() - 10 * 60000, finishedAt: Date.now() - 9 * 60000 }),
+    hand(2, nova, me, { brief: 'Kannst du mir den Bericht schicken?', reply: 'Ja, ist unterwegs.', createdAt: ago(10), finishedAt: ago(9) }),
   ];
   const state = { list };
-  const sent = { id: 2, botId: me.id, role: 'sent', fromBot: nova.id, text: 'geheimer Rohtext', at: Date.now() - 20 * 60000, status: 'done', delegationId: 1, handoff: list[0] };
+  const sent = { id: 2, botId: me.id, role: 'sent', fromBot: nova.id, text: 'geheimer Rohtext', at: ago(20), status: 'done', delegationId: 1, handoff: list[0] };
   await page.addInitScript(() => { window.EventSource = class { constructor() { window.__stream = this; } close() {} }; });
   await page.route(url => url.pathname === `/api/bots/${me.id}/messages` && !url.search, route => route.request().method() === 'GET' ? route.fulfill({ json: [sent] }) : route.continue());
   await page.route(url => url.pathname.startsWith('/api/pairs/'), route => route.fulfill({ json: { a: me.id, b: nova.id, handoffs: state.list } }));

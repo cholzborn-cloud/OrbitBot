@@ -83,11 +83,11 @@ test('a game that starts itself again with location.reload() comes back', async 
   await expect(dialog).toHaveCount(0);
 });
 
-test('full screen keeps the bar, and Escape there does not close the window', async ({ page }) => {
+test('full screen keeps the bar, and Escape there does not close the window', async ({ page, browserName }) => {
   const { dialog, frame } = await open(page, ['spiel.html', GAME]);
   await expect(frame.locator('#b')).toBeVisible();
   const full = dialog.locator('[data-fp-page="full"]');
-  test.skip(!(await full.count()), 'this browser has no full screen for pages');
+  test.skip(browserName === 'webkit' && !(await full.count()), 'this browser has no full screen for pages');
   await full.click();
   await expect.poll(() => page.evaluate(() => (document.fullscreenElement || document.webkitFullscreenElement)?.className ?? '')).toContain('fp-dialog');
   await expect(dialog.locator('[data-close]').first()).toBeVisible();
@@ -171,7 +171,8 @@ for (const [name, script] of [
   test.setTimeout(60_000);
   const answers = [];
   page.on('response', response => { if (response.request().frame() !== page.mainFrame()) answers.push([new URL(response.url()).pathname, response.status()]); });
-  const { dialog } = await open(page, ['weg.html', html(`const OUT='http://localhost:${outside.address().port}';${script}`)]);
+  const { dialog, said } = await open(page, ['weg.html', html(`const OUT='http://localhost:${outside.address().port}';r('go');${script}`)]);
+  await expect.poll(() => said).toContain('R go'); // "nothing arrived" means nothing before the page has run
   await page.waitForTimeout(2500);
   expect(reached).toEqual([]);
   expect(answers.filter(([path, status]) => !path.endsWith('/preview') && status < 400)).toEqual([]);

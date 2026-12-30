@@ -59,12 +59,14 @@ test('Orbis at once: the section holds its place while it loads and offers to tr
   const section = await open(page);
   await expect(section).toContainText('wird gerade geprüft');
   const below = page.locator('[data-anchor="notifications"]');
-  const before = (await below.boundingBox()).y;
+  // null while the page draws itself again: ask until there is a box
+  let before;
+  await expect.poll(async () => (before = (await below.boundingBox())?.y ?? 0)).toBeGreaterThan(0);
   answer();
   await expect(section.getByRole('button', { name: 'Erneut versuchen' })).toBeVisible();
   await page.unroute('**/api/run-limit');
   await section.getByRole('button', { name: 'Erneut versuchen' }).click();
   await expect(section.locator('#settingsRunLimit')).toBeAttached();
   // Loaded, the section is as high as while it loaded: nothing below has moved.
-  await expect.poll(async () => Math.abs((await below.boundingBox()).y - before)).toBeLessThanOrEqual(2);
+  await expect.poll(async () => Math.abs(((await below.boundingBox())?.y ?? Infinity) - before)).toBeLessThanOrEqual(2);
 });

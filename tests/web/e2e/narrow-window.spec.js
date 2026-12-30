@@ -62,7 +62,7 @@ test('390 wide: a long app name in the summary does not squeeze the title beside
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-settings', { detail: { page: 'security' }, cancelable: true })));
     const title = page.locator('#sec-apps').getByText('Bei diesen Apps zuerst fragen', { exact: true });
     await expect(title).toBeVisible();
-    expect((await title.boundingBox()).width).toBeGreaterThan(60);
+    await expect.poll(async () => (await title.boundingBox())?.width ?? 0).toBeGreaterThan(60); // null while the page draws itself again
   } finally { await request.delete(`/api/approval-rules/${rule.id}`); }
 });
 
