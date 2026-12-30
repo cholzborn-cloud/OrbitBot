@@ -47,9 +47,11 @@ test('420 wide: the choice of light or dark stays inside its settings card', asy
   const pills = page.locator('#setting-theme');
   await expect(pills).toBeVisible();
   await motionDone(page);
-  const box = await pills.boundingBox();
-  const cardBox = await pills.locator('xpath=ancestor::*[contains(concat(" ", @class, " "), " card ")][1]').boundingBox();
-  expect(box.x + box.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1);
+  const card = pills.locator('xpath=ancestor::*[contains(concat(" ", @class, " "), " card ")][1]');
+  await expect.poll(async () => { // null while the page draws itself again
+    const box = await pills.boundingBox(), cardBox = await card.boundingBox();
+    return box && cardBox ? box.x + box.width - cardBox.x - cardBox.width : Infinity;
+  }).toBeLessThanOrEqual(1);
   expect(await pills.locator('.cell-select__value').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true); // "System" is not cut
   expect(errors).toEqual([]);
 });

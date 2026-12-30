@@ -39,9 +39,11 @@ test('Tresor: the empty page offers each kind, and a kind opens its own form', a
   await expect(kinds).toHaveCount(5);
   await expect(page.locator('#settingsContent')).toContainText('Noch nichts im Tresor. Was möchtest du speichern?');
   // Each row fits its card: the arrow at its end is inside, not clipped.
-  const box = await page.locator('#settingsContent .vt-kind').first().locator('..').boundingBox();
-  const arrow = await page.locator('#settingsContent .vt-kind .st-end svg').first().boundingBox();
-  expect(arrow.x + arrow.width).toBeLessThanOrEqual(box.x + box.width);
+  await expect.poll(async () => { // null while the page draws itself again
+    const box = await page.locator('#settingsContent .vt-kind').first().locator('..').boundingBox();
+    const arrow = await page.locator('#settingsContent .vt-kind .st-end svg').first().boundingBox();
+    return box && arrow ? arrow.x + arrow.width - box.x - box.width : Infinity;
+  }).toBeLessThanOrEqual(0);
   await page.locator('[data-vault-new="payment_card"]').click();
   await expect(page.locator('#vault')).toBeVisible();
   expect(await page.locator('#vaultKind').evaluate(element => element.value)).toBe('payment_card');

@@ -137,7 +137,7 @@ test('a new handoff between the two updates the open page, and a waiting job kee
   await page.locator('.hl-line .hl-button').click();
   await expect(page.locator('#pairView .chat-bubble')).toHaveCount(4);
   const draft = { id: 'f-draft', name: 'vormonat.csv', mediaType: 'text/csv', size: 30 };
-  state.list = [...state.list, hand(3, me, nova, { brief: 'Und der Monat davor?', reply: null, state: 'working', finishedAt: null, approval: 9, createdAt: Date.now() - 60000, files: [draft] })];
+  state.list = [...state.list, hand(3, me, nova, { brief: 'Und der Monat davor?', reply: null, state: 'working', finishedAt: null, approval: 9, createdAt: ago(1), files: [draft] })];
   await page.evaluate(({ me, nova, hand }) => window.__stream.onmessage({ data: JSON.stringify({ type: 'message', message: { id: 9, botId: me.id, role: 'sent', fromBot: nova.id, text: 'x', at: Date.now(), status: 'done', handoff: hand }, bot: { id: me.id, working: false } }), lastEventId: '9' }), { me, nova, hand: state.list[2] });
   await expect(page.locator('#pairView .chat-bubble')).toHaveCount(5);
   // The file Nova showed so far is a card; the line that it waits for the approval stays under it.
@@ -157,7 +157,7 @@ test('the files the asked Orbi showed are file cards under its answer; a correct
   await page.route('**/api/attachments/f-csv', route => route.fulfill({ body: 'Monat;Betrag\nDezember;412', contentType: 'text/csv' }));
   await open(page, { handoffs: ({ me, nova }) => [
     hand(1, me, nova, { reply: 'Hier ist die Tabelle.', files: [{ id: 'f-csv', name: 'monat.csv', mediaType: 'text/csv', size: 120 }] }),
-    hand(2, me, nova, { brief: 'Und der Vormonat?', reply: null, state: 'working', finishedAt: null, createdAt: Date.now() - 60000, notes: [{ text: 'Bitte in Euro.', at: Date.now() - 30000, delivered: false }] }),
+    hand(2, me, nova, { brief: 'Und der Vormonat?', reply: null, state: 'working', finishedAt: null, createdAt: ago(1), notes: [{ text: 'Bitte in Euro.', at: ago(.5), delivered: false }] }),
   ] });
   await page.locator('.hl-line .hl-button').click();
   const files = page.locator('#pairView .pair-files');
@@ -172,7 +172,7 @@ test('a line to several Orbis opens a menu with one conversation per Orbi', asyn
   const bots = await (await request.get('/api/bots')).json();
   const me = bots.find(bot => bot.primary) || bots[0], nova = bots.find(bot => bot.name === 'Nova'), lio = bots.find(bot => bot.name === 'Lio');
   const toNova = hand(1, me, nova, { rootId: 'r' }), toLio = hand(2, me, lio, { rootId: 'r', brief: 'Und du, Lio?', reply: 'Alles gut.' });
-  const rows = [toNova, toLio].map((h, i) => ({ id: 20 + i, botId: me.id, role: 'sent', fromBot: h.toBot, text: 'roh', at: Date.now() - 20 * 60000, status: 'done', delegationId: h.id, handoff: h }));
+  const rows = [toNova, toLio].map((h, i) => ({ id: 20 + i, botId: me.id, role: 'sent', fromBot: h.toBot, text: 'roh', at: ago(20), status: 'done', delegationId: h.id, handoff: h }));
   await page.addInitScript(() => { window.EventSource = class { constructor() { window.__stream = this; } close() {} }; });
   await page.route(url => url.pathname === `/api/bots/${me.id}/messages` && !url.search, route => route.request().method() === 'GET' ? route.fulfill({ json: rows }) : route.continue());
   await page.route(url => url.pathname.startsWith('/api/pairs/'), route => route.fulfill({ json: { a: me.id, b: lio.id, handoffs: route.request().url().includes(encodeURIComponent(lio.id)) ? [toLio] : [toNova] } }));
