@@ -40,8 +40,8 @@ pub(crate) fn rule_can_waive(risk: &Risk) -> bool {
         && !kind.starts_with("mac_ui:")
         && !kind.ends_with(":unklar")
         && !kind.starts_with("relay:")
-        // A change in the app (`botctl app`).
-        && kind != "app"
+        // A change in the app (`botctl app`), and a batch card: only its items are decided.
+        && !matches!(kind.as_str(), "app" | "batch")
         && !crate::approvals::sends_logins(risk)
         && !crate::approvals::is_private_load(risk)
 }
@@ -2462,6 +2462,8 @@ mod tests {
                 assert_eq!(waived, offered, "{risk:?}");
             }
         }
+        // A batch takes the reason of its heaviest item, and "always" decides nothing there.
+        assert!(!rule_can_waive(&risk(Permanent, "batch")));
     }
 
     /// Whatever a text of a card is made of, no login details stand on it, and nothing hides.
