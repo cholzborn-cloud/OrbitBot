@@ -13,6 +13,7 @@
 //! one of the page that was read ([`own_price`]), and with several shops shop and price come from one offer ([`settle`]). A page speaks for its own shop only ([`same_site`]).
 
 use crate::hotel_page::{blocks, count, number, text};
+use crate::product_price as prices;
 use crate::product_variants as variants;
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
@@ -343,28 +344,12 @@ fn cost_of(product: &Value, page_url: &str) -> Cost {
     };
     // (now, before, currency, a range)
     let read = |offer: &Value| {
-        let rows: Vec<&Value> = match &offer["priceSpecification"] {
-            Value::Array(list) => list.iter().collect(),
-            one => vec![one],
-        };
-        let old = |row: &&&Value| {
-            text(&row["priceType"])
-                .is_some_and(|t| t.contains("ListPrice") || t.contains("Strikethrough"))
-        };
-        let currency = text(&offer["priceCurrency"])
-            .or_else(|| rows.iter().find_map(|r| text(&r["priceCurrency"])))
-            .unwrap_or("EUR");
-        let amount = |value: &Value| amount(value, currency);
+        let (own, was, currency) = prices::of_offer(offer);
+        let amount = |value: &Value| amount(value, &currency);
         let (low, high) = (amount(&offer["lowPrice"]), amount(&offer["highPrice"]));
-        let own = amount(&offer["price"]).or_else(|| {
-            rows.iter()
-                .find(|r| !old(r))
-                .and_then(|r| amount(&r["price"]))
-        });
         let range =
             own.is_none() && low.is_some() && low != high && count(&offer["offerCount"]) != Some(1);
-        let was = rows.iter().find(old).and_then(|r| amount(&r["price"]));
-        (own.or(low), was, currency.to_uppercase(), range)
+        (own.or(low), was, currency, range)
     };
     let own = key(page_url);
     let here: Vec<&Value> = offers
@@ -433,7 +418,7 @@ fn facts(page: &Value, found: &[&Value]) -> Map<String, Value> {
     };
     let mut pictures = Vec::new();
     for product in found {
-        put("name", text(&product["name"]).map(|n| json!(cut(n, 120))));
+        put("name", text(&product["name"]).map(|n| json!(cut(n, 240))));
         let brand = text(&product["brand"]["name"]).or_else(|| text(&product["brand"]));
         put("brand", brand.map(|b| json!(cut(b, 80))));
         links(&product["image"], &mut pictures);
@@ -474,8 +459,12 @@ fn facts(page: &Value, found: &[&Value]) -> Map<String, Value> {
     }
     let heading = text(&page["heading"]).or_else(|| text(&page["title"]));
     put("name", heading.map(|n| json!(cut(n, 120))));
+    let own = found.iter().find_map(|p| text(&p["name"])).or(heading);
+    let own = own.unwrap_or("");
+    pictures.retain(|link| !is_stand_in(link, own));
     if pictures.is_empty() {
         links(&page["image"], &mut pictures);
+        pictures.retain(|link| !is_stand_in(link, own));
     }
     pictures.truncate(MAX_PICTURES);
     put("images", (!pictures.is_empty()).then(|| json!(pictures)));
@@ -694,13 +683,16 @@ pub fn read(body: &Value) -> String {
         let url = text(&page["url"])
             .filter(|u| crate::cards::is_link(u) && same_site(u, asked))
             .unwrap_or(asked);
-        match look_at(page) {
+        let mut page = page.clone();
+        let note = prices::correct(&mut page);
+        match look_at(&page) {
             Page::Product(facts) => {
                 shown = true;
                 for address in [asked, url] {
                     remember(address, true, &facts);
                 }
-                out.push(told(&facts, asked));
+                let note = note.map_or(String::new(), |n| format!(" | Achtung: {n}"));
+                out.push(format!("{}{note}", told(&facts, asked)));
             }
             Page::List(list) => {
                 out.push(format!("Trefferliste {asked}:"));
@@ -771,28 +763,172 @@ fn told(facts: &Map<String, Value>, url: &str) -> String {
     format!("- {} | {url}", parts.join(" | "))
 }
 
+/// Words that name no product: a colour, a size, what it is for. An Orbi adds them ("rot/grau, Größe XS-S"), a page
+/// mostly keeps them apart from its name.
+fn says_no_product(word: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "cm",
+        "mm",
+        "ml",
+        "kg",
+        "zoll",
+        "größe",
+        "grösse",
+        "size",
+        "farbe",
+        "color",
+        "für",
+        "fürs",
+        "for",
+        "mit",
+        "with",
+        "ohne",
+        "und",
+        "and",
+        "the",
+        "neu",
+        "new",
+        "gebraucht",
+        "used",
+        "ganz",
+        "xxs",
+        "xs",
+        "xl",
+        "xxl",
+        "xxxl",
+        "xss",
+        "sm",
+        "lxl",
+    ];
+    const COLORS: &[&str] = &[
+        "schwarz",
+        "weiß",
+        "weiss",
+        "grau",
+        "rot",
+        "blau",
+        "grün",
+        "gelb",
+        "orange",
+        "rosa",
+        "pink",
+        "lila",
+        "violett",
+        "braun",
+        "beige",
+        "silber",
+        "gold",
+        "türkis",
+        "bordeaux",
+        "champagner",
+        "creme",
+        "taupe",
+        "anthrazit",
+        "transparent",
+        "durchsichtig",
+        "bunt",
+        "black",
+        "white",
+        "grey",
+        "gray",
+        "red",
+        "blue",
+        "green",
+        "yellow",
+        "purple",
+        "brown",
+        "silver",
+    ];
+    let plain = ["hell", "dunkel", "light", "dark"]
+        .iter()
+        .find_map(|shade| word.strip_prefix(shade))
+        .unwrap_or(word);
+    WORDS.contains(&word) || COLORS.contains(&plain)
+}
+
 /// Whether the page of `found` is about the product the Orbi names: an address that leads to the
 /// front page of a shop would give pictures of something else. Some shops keep the brand apart from the name ("Minto M",
 /// brand "High Peak"): then the rest of "High Peak Minto M" has to fit, or another model of the brand would.
 pub fn same_product(name: &str, found: &Map<String, Value>) -> bool {
     let said = |key: &str| letters(found.get(key).and_then(Value::as_str).unwrap_or(""));
-    let (page, brand) = (said("name"), said("brand"));
+    let sheet = found.get("details").and_then(Value::as_object);
+    let rows = || sheet.into_iter().flatten();
+    let page = said("name");
+    let brand = rows()
+        .filter(|(key, _)| matches!(key.to_lowercase().as_str(), "marke" | "brand"))
+        .filter_map(|(_, value)| value.as_str())
+        .fold(said("brand"), |all, more| all + &letters(more));
     let words: Vec<String> = name
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '/'))
         .map(letters)
         .filter(|w| w.chars().count() >= 2 || w.chars().any(|c| c.is_ascii_digit()))
         .collect();
-    let fits = |words: &[&String]| {
-        let hits = words.iter().filter(|w| page.contains(w.as_str())).count();
-        hits > 0 && hits * 2 >= words.len()
-    };
+    let hits = |words: &[&String]| words.iter().filter(|w| page.contains(w.as_str())).count();
+    let fits = |words: &[&String]| hits(words) > 0 && hits(words) * 2 >= words.len();
     let all: Vec<&String> = words.iter().collect();
+    let of_brand = |w: &&&String| !brand.contains(w.as_str());
     // The size alone tells no product: "80 cm".
-    let rest: Vec<&String> = words
+    let rest: Vec<&String> = all
         .iter()
-        .filter(|w| !brand.contains(w.as_str()) && !["cm", "mm", "ml", "kg"].contains(&w.as_str()))
+        .filter(of_brand)
+        .filter(|w| !["cm", "mm", "ml", "kg"].contains(&w.as_str()))
+        .copied()
         .collect();
-    words.is_empty() || fits(&all) || rest.len() < all.len() && fits(&rest)
+    // The model alone. What the name of the page leaves out may stand in its data sheet ("Kompatibel mit: Galaxy A56").
+    let model: Vec<&String> = all
+        .iter()
+        .filter(of_brand)
+        .filter(|w| !says_no_product(w))
+        .copied()
+        .collect();
+    let values: Vec<String> = rows()
+        .filter_map(|(_, v)| v.as_str())
+        .map(letters)
+        .collect();
+    let in_sheet = model.iter().filter(|w| {
+        !page.contains(w.as_str())
+            && w.chars().count() >= 3
+            && values.iter().any(|v| v.contains(w.as_str()))
+    });
+    let named = hits(&model);
+    // Without a known brand one word may be just that: "PUMA Suede" is no "PUMA Rebound".
+    let model_fits = named >= if brand.is_empty() { 2 } else { 1 }
+        && (named + in_sheet.count()) * 2 >= model.len();
+    words.is_empty() || fits(&all) || rest.len() < all.len() && fits(&rest) || model_fits
+}
+
+/// Whether a link leads to a stand-in and not to a picture of the product `name`: a placeholder, or the logo of the
+/// shop ("logo-kleinanzeigen-og-vertical.png"). A shirt with a logo on it is a product.
+pub(crate) fn is_stand_in(link: &str, name: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(link) else {
+        return false;
+    };
+    let file = url.path().rsplit('/').next().unwrap_or("").to_lowercase();
+    let joined = letters(&file);
+    if [
+        "placeholder",
+        "platzhalter",
+        "noimage",
+        "nopicture",
+        "nophoto",
+        "keinbild",
+        "imagenotavailable",
+        "comingsoon",
+        "spacer",
+    ]
+    .iter()
+    .any(|word| joined.contains(word))
+    {
+        return true;
+    }
+    let words: Vec<&str> = file.split(|c: char| !c.is_alphanumeric()).collect();
+    // The first word is mostly the brand, and so is the logo.
+    let model = letters(name.trim().split_once(' ').map_or("", |(_, rest)| rest));
+    words.iter().any(|w| matches!(*w, "logo" | "logos"))
+        && !letters(name).contains("logo")
+        && !words
+            .iter()
+            .any(|w| w.chars().count() >= 4 && *w != "logos" && model.contains(w))
 }
 
 /// The entries of every `products` card in the body of a show (`card` or `cards`).
@@ -976,7 +1112,12 @@ fn take_over(item: &mut Value, facts: &Map<String, Value>) {
             _ => false,
         };
         if !skip && missing(item, key) {
-            item.insert(key.clone(), value.clone());
+            // Shops write whole sentences into a name; a card takes this much.
+            let value = match (key.as_str(), value) {
+                ("name", Value::String(name)) => json!(cut(name, 120)),
+                _ => value.clone(),
+            };
+            item.insert(key.clone(), value);
         }
     }
     // The Orbi's own rows first, then the data sheet.
@@ -1043,6 +1184,15 @@ pub fn picture(url: &str) -> Option<String> {
     facts.get("images")?.get(0)?.as_str().map(String::from)
 }
 
+/// The pictures of the page at `url`, when it is about the product `name`.
+pub fn pictures_of(url: &str, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some((facts, _)) = known(url).filter(|(facts, _)| same_product(name, facts)) {
+        links(facts.get("images").unwrap_or(&Value::Null), &mut out);
+    }
+    out
+}
+
 /// What a page fetched without a browser says about the product `name`; it counts as opened.
 pub fn from_html(html: &str, url: &str, image: Option<String>) -> Map<String, Value> {
     fn walk(value: &Value, depth: usize, out: &mut Vec<Value>) {
@@ -1063,7 +1213,8 @@ pub fn from_html(html: &str, url: &str, image: Option<String>) -> Map<String, Va
     }
     let mut products = Vec::new();
     blocks(html).iter().for_each(|b| walk(b, 0, &mut products));
-    let page = json!({ "url": url, "heading": title(html), "image": image, "products": products });
+    let mut page = json!({ "url": url, "heading": title(html), "image": image, "products": products, "near": prices::near(html) });
+    prices::correct(&mut page);
     match look_at(&page) {
         Page::Product(facts) => facts,
         _ => Map::new(),
@@ -1566,6 +1717,62 @@ mod tests {
             let page = json!({"name": page, "brand": brand});
             assert!(same_product(name, page.as_object().unwrap()), "{name}");
         }
+        // Real tests, 2026-12-30 (B003, B034, B050): no picture, since the Orbi named the colour, the size or the use, too.
+        for (name, page, brand, sheet) in [
+            (
+                "Samsung Clear Case fürs Galaxy A56",
+                "Clear Case, Schutzhülle",
+                "Samsung",
+                json!({"Kompatibel mit": "Samsung Galaxy A56 5G"}),
+            ),
+            (
+                "PUMA Rebound V6 Low, schwarz/weiß/blau",
+                "Puma Unisex Rebound V6Sneaker",
+                "",
+                json!({"Marke": "PUMA"}),
+            ),
+            (
+                "PUMA ST Runner v2 Full L, schwarz/weiß",
+                "PUMA Unisex St Runner L Low-Top",
+                "",
+                json!({}),
+            ),
+            (
+                "HUNTER Maldon UP, rot/grau, Größe XS-S",
+                "HUNTER Maldon UP Hundegeschirr",
+                "",
+                json!({"Marke": "HUNTER"}),
+            ),
+            (
+                "Petlando Basic Comfort, bordeaux, Größe XS",
+                "Petlando Hundegeschirr leicht anzulegen, Ohne Über-Kopf-Ziehen, Brustgeschirr stufenlos verstellbar, robust, komfortabel & pflegeleicht, Basic Comfort Geschirr",
+                "",
+                json!({"Marke": "Petlando"}),
+            ),
+        ] {
+            let page = facts(
+                &json!({"url": "https://s.example/p"}),
+                &[
+                    &json!({"name": page, "brand": brand, "additionalProperty": sheet.as_object().unwrap().iter()
+                    .map(|(k, v)| json!({"name": k, "value": v})).collect::<Vec<_>>()}),
+                ],
+            );
+            assert!(same_product(name, &page), "{name}");
+        }
+        // The same brand and colour are not enough.
+        for (page, sheet) in [
+            (
+                "PUMA Suede Classic",
+                json!({"Marke": "PUMA", "Farbe": "schwarz/weiß"}),
+            ),
+            ("PUMA Suede Classic", json!({"Farbe": "schwarz/weiß"})),
+        ] {
+            let page = json!({"name": page, "details": sheet});
+            assert!(!same_product(
+                "PUMA Rebound V6 Low, schwarz/weiß",
+                page.as_object().unwrap()
+            ));
+        }
         // Another model of the same brand and line.
         let pacer = json!({"name": "Adizero Pacer M", "brand": "adidas"});
         for name in ["Adizero Evo SL", "adidas Adizero Evo SL"] {
@@ -1574,6 +1781,85 @@ mod tests {
         // Only the brand is the same.
         let bag = json!({"name": "Schlafsack TR 300", "brand": "High Peak"});
         assert!(!same_product("High Peak Minto M", bag.as_object().unwrap()));
+    }
+
+    /// Live tests of 2026-12-30 (B084, B034): the card said 25,00 € for a board that costs 10,00 €, and 9,89 € for a
+    /// harness that costs 10,99 € without a voucher.
+    #[test]
+    fn a_card_and_the_cart_get_the_price_of_the_article() {
+        let url = "https://www.baumarkt.example/leimholz";
+        let page = json!({"asked": url, "url": url, "heading": "Leimholz Fichte", "amount": "25", "currency": "EUR",
+            "near": "Leimholz Fichte\n25,00 € / m²\n10,00 € / Pack\nIn den Warenkorb",
+            "products": [{"name": "Leimholz Fichte", "image": "https://b.example/1.jpg", "offers": {"price": "25", "priceCurrency": "EUR"}}]});
+        let told = read(&json!({"pages": [page]}));
+        assert!(told.contains("| 10,00 € bei"), "{told}");
+        assert!(
+            told.contains("25,00 € ist hier nur der Grundpreis"),
+            "{told}"
+        );
+        for said in ["10,00 €", "25,00 €", "12,00 €"] {
+            let mut body = json!({"card": {"type": "products", "items": [{"name": "Leimholz Fichte", "price": said, "url": url}]}});
+            complete(&mut body);
+            let price = &body["card"]["items"][0]["price"];
+            assert_eq!(price, "10,00 €", "{said}");
+            // What `cart.rs` counts for an entry of a card.
+            let cents = crate::shop::watch::fixed_price(price.as_str().unwrap());
+            assert_eq!(cents, Some((1000, "EUR".into())));
+        }
+        let url = "https://www.tier.example/geschirr";
+        let page = json!({"asked": url, "url": url, "heading": "Geschirr Neopren", "near": "Geschirr Neopren\n10,99 €\n-10% Extra-Rabatt aktivieren",
+            "products": [{"name": "Geschirr Neopren", "image": "https://t.example/1.jpg", "offers": {"price": 9.89, "priceSpecification": [
+                {"price": 10.99, "priceType": "https://schema.org/StrikethroughPrice"}, {"price": 9.89}]}}]});
+        read(&json!({"pages": [page]}));
+        let mut body = json!({"card": {"type": "products", "items": [{"name": "Geschirr Neopren", "price": "9,89 €", "url": url}]}});
+        complete(&mut body);
+        let item = &body["card"]["items"][0];
+        assert_eq!(
+            (&item["price"], &item["was"]),
+            (&json!("10,99 €"), &Value::Null)
+        );
+    }
+
+    #[test]
+    fn the_logo_of_a_shop_and_a_placeholder_are_no_picture_of_the_product() {
+        let logo = "https://static.kleinanzeigen.example/logo/logo-kleinanzeigen-og-vertical.png";
+        for link in [
+            logo,
+            "https://s.example/img/no-image.png",
+            "https://s.example/img/Placeholder_600x600.jpg?w=2",
+            "https://s.example/puma_logo.svg.png",
+        ] {
+            assert!(is_stand_in(link, "PUMA Rebound V6 Low"), "{link}");
+        }
+        for (link, name) in [
+            (
+                "https://s.example/puma-ess-logo-tee.jpg",
+                "PUMA Essentials Logo T-Shirt",
+            ),
+            (
+                "https://s.example/adicolor-trefoil-logo.jpg",
+                "adidas Adicolor Shirt",
+            ),
+            (
+                "https://s.example/logo/rebound-v6.jpg",
+                "PUMA Rebound V6 Low",
+            ),
+        ] {
+            assert!(!is_stand_in(link, name), "{link}");
+        }
+        // The picture of the page takes its place, else there is none.
+        let product = json!({"name": "Scott Sportster", "image": "https://s.example/noimage.png"});
+        for (image, found) in [
+            (
+                "https://s.example/1.jpg",
+                json!(["https://s.example/1.jpg"]),
+            ),
+            (logo, Value::Null),
+        ] {
+            let page = json!({"url": "https://s.example/p", "image": image});
+            let images = facts(&page, &[&product]).remove("images");
+            assert_eq!(images.unwrap_or_default(), found);
+        }
     }
 
     #[test]

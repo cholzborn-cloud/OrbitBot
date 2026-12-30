@@ -132,6 +132,7 @@ impl App {
         let answered = answers.map_or(true, |all| all.into_iter().any(covers));
         if answered
             || self.request_goes_on(&msg.bot_id, request)
+            || self.goes_on_in_later_order(&msg.bot_id, request)
             || self.corrected_job_goes_on(&owed)
             || !self.db.held_says(request).is_empty()
             || self.waits_for_user_since(&msg.bot_id, owed.id)

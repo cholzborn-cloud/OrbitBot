@@ -82,6 +82,7 @@ mod place_details;
 mod plugins;
 mod preview;
 mod product_page;
+mod product_price;
 mod product_variants;
 mod programs;
 mod prompt;

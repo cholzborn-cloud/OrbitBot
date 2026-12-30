@@ -559,13 +559,20 @@ async fn store(app: &AppState, bot: &str, bytes: Vec<u8>, media: &'static str) -
 pub async fn resolve(app: &AppState, bot: &str, body: &mut Value) {
     galleries(app, bot, body).await;
     products(app, bot, body).await;
-    fill(app, bot, body, wanted(body)).await;
+    fill(app, bot, body, wanted(body), |_| true).await;
 }
 
-/// A product picture: any shape a shop uses, but no icon.
+/// The least a product picture has as a PNG, in bytes per pixel. Of the 290 product pictures of the real tests until
+/// 2026-12-30 only the logo of a shop had less (0.038); the plainest product had 0.072.
+const PNG_PRODUCT: f64 = 0.05;
+
+/// A product picture: any shape a shop uses, but no icon and no logo on an empty ground.
 fn is_product_photo(bytes: &[u8]) -> bool {
-    picture_size(bytes)
-        .is_some_and(|(w, h)| w.min(h) >= 90 && w.max(h) >= 160 && w.max(h) <= 4 * w.min(h))
+    picture_size(bytes).is_some_and(|(w, h)| {
+        let logo = picture_type(bytes) == Some("image/png")
+            && (bytes.len() as f64) < PNG_PRODUCT * f64::from(w) * f64::from(h);
+        w.min(h) >= 90 && w.max(h) >= 160 && w.max(h) <= 4 * w.min(h) && !logo
+    })
 }
 
 /// The pictures behind `links`, in their order, each once.
@@ -647,7 +654,17 @@ async fn products(app: &AppState, bot: &str, body: &mut Value) {
             MAX_PLACES..MAX_SHOWN => 1,
             _ => 0,
         });
-        tasks.spawn(async move { (i, shoot.own, product_pictures(shoot.links).await) });
+        let url = item["url"].as_str().unwrap_or("").to_string();
+        tasks.spawn(async move {
+            let mut pictures = product_pictures(shoot.links.clone()).await;
+            // The link of the Orbi gave none: the pictures of the page.
+            if pictures.is_empty() && shoot.own.is_empty() && !shoot.links.is_empty() {
+                let mut more = crate::product_page::pictures_of(&url, &shoot.name);
+                more.retain(|link| !shoot.links.contains(link));
+                pictures = product_pictures(more).await;
+            }
+            (i, shoot.own, pictures)
+        });
     }
     let mut all = HashMap::new();
     while let Some(done) = tasks.join_next().await {
@@ -935,10 +952,16 @@ pub async fn resolve_entry(app: &AppState, bot: &str, entry: &mut Value) {
         entry["image"] = Value::String(picture);
     }
     let wants = wanted_from(entry, true);
-    fill(app, bot, entry, wants).await;
+    fill(app, bot, entry, wants, is_product_photo).await;
 }
 
-async fn fill(app: &AppState, bot: &str, body: &mut Value, wants: Vec<Want>) {
+async fn fill(
+    app: &AppState,
+    bot: &str,
+    body: &mut Value,
+    wants: Vec<Want>,
+    good: fn(&[u8]) -> bool,
+) {
     if wants.is_empty() {
         return;
     }
@@ -965,6 +988,9 @@ async fn fill(app: &AppState, bot: &str, body: &mut Value, wants: Vec<Want>) {
         let Ok((i, Some((bytes, media)))) = done else {
             continue;
         };
+        if !good(&bytes) {
+            continue;
+        }
         if let Some(id) = store(app, bot, bytes, media).await {
             stored.insert(sources[i].clone(), id);
         }
@@ -1177,6 +1203,19 @@ mod tests {
             from_srcset("/k.jpg 300w, /m.jpg 600w").as_deref(),
             Some("/m.jpg")
         );
+    }
+
+    #[test]
+    fn the_logo_of_a_shop_is_no_product_picture() {
+        let png = |side: u8, bytes: usize| {
+            let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            png.extend([0, 0, 2, side, 0, 0, 2, side]);
+            png.resize(bytes, 0);
+            png
+        };
+        // Kleinanzeigen, 2026-12-30: 600 x 600 in 13.8 KB. The plainest product had 0.072 bytes per pixel.
+        assert!(!is_product_photo(&png(88, 13_814)));
+        assert!(is_product_photo(&png(88, 25_900)));
     }
 
     #[test]
