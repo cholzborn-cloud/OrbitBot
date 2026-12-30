@@ -4084,6 +4084,7 @@ impl App {
                 model: bot.model.clone(),
                 effort: bot.effort.clone(),
                 fast: bot.fast,
+                brake: self.may_brake(&bot.id, member_of.as_deref().unwrap_or(chat), session),
                 env,
                 state_dir: state_dir.clone(),
                 hook: hook.clone(),

@@ -49,3 +49,7 @@ carry everything along, and it can look up the rest at any time.
 - Until the session file is deleted (clearing the chat), it still holds what was forgotten. No Orbi is told to read it.
 - Other programs sum up by themselves or not at all; nothing changes for them.
 - A quick talk pays for summaries that are cut off: each has read the session from the cache.
+
+A session that begins a run above 250,000 tokens, or whose size is not known (from before 0.5.16), runs
+without the brake of Claude Code: otherwise the first message after the update waited for the summary
+(58 seconds with 810,000 tokens). It answers first and is summed up afterwards.

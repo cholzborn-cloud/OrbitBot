@@ -46,6 +46,9 @@ Beträge, Daten, Namen und Pfade genau wie im Verlauf. Lass Werkzeugausgaben, An
 Verweise nicht auf Sitzungsdateien: Älteres findet der Orbi mit `botctl history --search`. \
 Schließ mit der Überschrift „Merkzettel“ und darunter höchstens 15 Zeilen mit „- “ am Anfang, je eine dauerhafte Tatsache, die seit der letzten Zusammenfassung neu ist: Vorlieben, Entscheidungen und ihre Rücknahme, Zusagen, Ergebnisse, jede mit Datum, wenn es bekannt ist. Der Merkzettel wird abgelegt und ist später durchsuchbar; den einer früheren Zusammenfassung wiederholst du nicht.";
 
+/// From here on the next run could begin with the brake of Claude Code (it takes hold at 267,000).
+const BRAKE_BEGINS: i64 = 250_000;
+
 /// What the server knows of one session: `session_context:<Orbi>:<place>`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -183,6 +186,15 @@ impl App {
 
     /// After a run of `bot` in `session`: how large the session is now. `ended_well`: only then
     /// it may be summed up; a turn that was cut off goes on in it.
+    /// Whether the program may sum up in the middle of the next run. Not when the session is too large
+    /// already, or from before this version and of unknown size: the user would wait for the summary
+    /// (58 seconds with 810,000 tokens, *measured* 2026-12-30). The answer comes first, then we sum up.
+    pub(super) fn may_brake(&self, bot_id: &str, place: &str, session: Option<&str>) -> bool {
+        let Some(session) = session else { return true };
+        let mark = self.mark(bot_id, place).filter(|m| m.session == session);
+        mark.is_some_and(|m| m.tokens < BRAKE_BEGINS)
+    }
+
     pub(super) fn note_context(
         &self,
         bot: &Bot,
@@ -452,6 +464,7 @@ impl App {
             model: bot.model.clone(),
             effort: bot.effort.clone(),
             fast: bot.fast,
+            brake: false, // it is summed up anyway
             env,
             state_dir: self.pc.bot_dir(&self.bot_dir(&bot.id), &bot.id),
             hook: (

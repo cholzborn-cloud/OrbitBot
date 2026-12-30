@@ -197,3 +197,21 @@ fn a_turn_that_goes_on_knows_the_message_it_began_with() {
     app.state().get_mut(&id).unwrap().run = None;
     assert!(found().is_empty());
 }
+
+#[test]
+fn a_chat_that_is_too_large_already_answers_before_it_is_summed_up() {
+    let app = test_app();
+    let brake = |session| app.may_brake("b", "", session);
+    assert!(brake(None)); // a fresh session
+    assert!(!brake(Some("s"))); // from before this version: its size is not known
+    let mut mark = Mark {
+        session: "s".into(),
+        tokens: BRAKE_BEGINS - 1,
+        ..Mark::default()
+    };
+    app.save_mark("b", "", &mark);
+    assert!(brake(Some("s")) && !brake(Some("other")));
+    mark.tokens = BRAKE_BEGINS;
+    app.save_mark("b", "", &mark);
+    assert!(!brake(Some("s")));
+}

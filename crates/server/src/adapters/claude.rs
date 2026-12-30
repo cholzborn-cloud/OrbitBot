@@ -120,7 +120,10 @@ impl Adapter for Claude {
         let (hook, timeout) = (super::closed(&input.hook.0), input.hook.1);
         // Claude Code's own memory is off: it would carry topics from one chat into all others.
         // No "Co-Authored-By: Claude" in commits the Orbi makes in a repository of the user.
-        let mut settings = json!({ "autoMemoryEnabled": false, "autoCompactWindow": COMPACT_WINDOW, "attribution": { "commit": "", "pr": "" }, "disableAllHooks": false, "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": hook, "timeout": timeout }] }] } });
+        let mut settings = json!({ "autoMemoryEnabled": false, "attribution": { "commit": "", "pr": "" }, "disableAllHooks": false, "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": hook, "timeout": timeout }] }] } });
+        if input.brake {
+            settings["autoCompactWindow"] = json!(COMPACT_WINDOW);
+        }
         if input.fast {
             // Claude Code keeps `/fast` as this setting.
             settings["fastMode"] = json!(true);
@@ -550,6 +553,12 @@ mod tests {
         );
         assert_eq!(s["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"], 1860);
         assert_eq!(s["autoCompactWindow"], 300_000); // only a brake: `compaction.rs` comes first
+        let large = RunInput {
+            brake: false,
+            ..input()
+        };
+        let a = Claude::default().args(&large, &mut Vec::new());
+        assert!(!a.join(" ").contains("autoCompactWindow")); // answers first
         assert_eq!(a[a.len() - 2..], ["--".to_string(), "@hi".into()]);
         assert!(a.contains(&"--session-id".to_string()));
         assert!(s.get("fastMode").is_none());

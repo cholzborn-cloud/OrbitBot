@@ -66,6 +66,8 @@ pub struct RunInput {
     pub effort: Option<String>,
     /// The harness's fast mode (only where `Adapter::fast` is true).
     pub fast: bool,
+    /// The program may sum up its session in the middle of this run (`App::may_brake`).
+    pub brake: bool,
     pub env: Vec<(String, String)>,
     /// The Orbi's private folder on the computer.
     pub state_dir: String,
@@ -966,6 +968,7 @@ pub fn input() -> RunInput {
         model: Some("m".into()),
         effort: None,
         fast: false,
+        brake: true,
         env: vec![],
         state_dir: "/s".into(),
         hook: ("/bin/botctl check-tool".into(), 1860),
