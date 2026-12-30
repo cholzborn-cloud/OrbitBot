@@ -36,7 +36,7 @@
   font-size: 13px; line-height: 1.625;
 }
 .code-block__code pre { margin: 0; padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3); background: none; outline: none; white-space: pre; }
-.code-block__code pre:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); border-radius: calc(var(--radius) * 2); }
+.code-block:has(pre:focus-visible) { box-shadow: 0 0 0 2px var(--focus); } /* on the block: the fade of long lines would cut it off inside */
 .code-block__code code { padding: 0; background: none; color: inherit; font-family: var(--font-mono); font-size: inherit; }
 .code-block__code .line { padding-inline: 0; }
 .code-block .tok-k { color: var(--code-k); }
@@ -79,6 +79,8 @@ html[data-motion="reduce"] .code-block__copy-button-icon-motion > svg,
 .code-block .line--meta { color: var(--muted); font-weight: var(--font-weight-medium); }
 /* Wrap toggle: long lines wrap instead of scrolling sideways. */
 .code-block[data-wrap="true"] .code-block__code pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Text to copy wraps from the start and keeps clear of the copy button in the corner. */
+.code-block--text .code-block__code pre { padding-inline-end: calc(var(--spacing) * 9); }
 /* No header (Markdown answers): the copy button floats in the top right corner and shows while the
    pointer is over the block or the keyboard is in it; on a touch screen (no hover) it always shows, so a copy stays possible. */
 .code-block:has(> .code-block__tools--floating) { position: relative; }

@@ -667,7 +667,8 @@ and Gravity UI Icons 2.24.0 vendored in `core/icons.js`.
   `confirmDialog` is built on it); `placePop()` and `closePops()` for every menu, context menu
   and submenu (one `.pop` look, one keyboard handler); one moving slider indicator
   (`slider.js`) for every tab bar, segmented control and pill group, in the server UI and in
-  the Mac window (reduced motion: no glide); `loadingRing()`/`loadingBar()` for every wait state;
+  the Mac window (reduced motion: no glide); one watcher in `core/ui.js` for what scrolls sideways (tables, code, drawings):
+  it fades the side that goes on and gives a table its arrow; `loadingRing()`/`loadingBar()` for every wait state;
   `layoutGlide()` for the sidebar and panel toggles (compositor-only `transform`, no layout
   animation); `core/model-picker.js` for every model choice (chat bar, Orbi editor, settings); `<orbit-dropdown>` (`dropdown()`/`dropdownHtml()`) for every other choice list, so no native
   `<select>` (macOS would draw its own popup menu) is left; one avatar palette and tabular numbers in

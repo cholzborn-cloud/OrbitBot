@@ -18,6 +18,10 @@
 ### Fixed
 
 - Bold letters inside words in italics, such as a Latin ending, show as bold. Before, stars stood in the sentence
+- A text to copy wraps inside its box instead of running out on the right. Long lines of code still scroll and now fade
+  out at that edge
+- Tables on a narrow window: columns wrap first. If some still do not fit, an arrow at the top brings the next ones
+- The line about what an Orbi is doing ends with "…" when there is no room for all of it
 
 ## [0.5.16] - 2026-12-30
 

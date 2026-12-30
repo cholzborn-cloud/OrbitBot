@@ -8,7 +8,7 @@
 .text-shimmer { --spread: 4ch; position: relative; display: inline-block; width: fit-content; min-width: 0; max-width: 100%; }
 .text-shimmer__text, .text-shimmer__highlight {
   display: inherit; align-items: inherit; gap: inherit;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; /* max-width: a box of its own would grow past the line and be cut without "…" */
 }
 .text-shimmer__text { color: color-mix(in oklab, currentColor 45%, transparent); }
 @supports (color: oklch(from red l c h / calc(alpha * .5))) {

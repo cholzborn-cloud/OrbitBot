@@ -83,10 +83,10 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
 .prod-row { position: relative; min-width: 0; }
 .prod-strip { position: relative; display: flex; gap: 12px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
 .prod-strip::-webkit-scrollbar { display: none; }
-/* It fades out on the side where it goes on (blocks-shop.js sets the classes). */
-:is(.prod-strip, .blk-table).has-after { mask-image: linear-gradient(to left, transparent, #000 28px); }
-:is(.prod-strip, .blk-table).has-before { mask-image: linear-gradient(to right, transparent, #000 28px); }
-:is(.prod-strip, .blk-table).has-before.has-after { mask-image: linear-gradient(to right, transparent, #000 28px calc(100% - 28px), transparent); }
+/* It fades out on the side where it goes on (blocks-shop.js sets the classes; core/ui.js for tables, code and drawings). */
+:is(.prod-strip, .blk-table, .code-block__code, [data-slot="markdown-table"], .markdown__diagram, .markdown__math-block).has-after { mask-image: linear-gradient(to left, transparent, #000 28px); }
+:is(.prod-strip, .blk-table, .code-block__code, [data-slot="markdown-table"], .markdown__diagram, .markdown__math-block).has-before { mask-image: linear-gradient(to right, transparent, #000 28px); }
+:is(.prod-strip, .blk-table, .code-block__code, [data-slot="markdown-table"], .markdown__diagram, .markdown__math-block).has-before.has-after { mask-image: linear-gradient(to right, transparent, #000 28px calc(100% - 28px), transparent); }
 .prod-strip > .blk-prod { flex: 0 0 min(var(--chat-product), 100%); min-width: 0; }
 /* With at least three products, share any spare space. Longer rows still scroll at the base tile width; on a narrow row
    the tiles give up a little, so the next one shows clearly past the fade and the row reads as one that goes on. */
@@ -120,7 +120,10 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
 .prod-go { position: absolute; left: 0; top: calc(50% - 17px); z-index: 2; width: 34px; height: 34px; }
 .prod-go--next { left: auto; right: 0; }
 .prod-go[hidden] { display: none; }
-@media (hover: none) { .prod-go { display: none; } }
+@media (hover: none) { .prod-go:not(.scroll-go) { display: none; } }
+/* The arrow of a wide table stands in its header row: a long table has its middle far below. */
+.scroll-go { top: 3px; left: 3px; }
+.scroll-go.prod-go--next { left: auto; right: 3px; }
 .prod-badge, .blk-off { color: var(--text-sekundaer); font: var(--t-klein); font-variant-numeric: tabular-nums; }
 .blk .prod-add.is-in { --button-bg: var(--default); --button-bg-hover: var(--default-hover); --button-bg-pressed: var(--default-hover); --button-fg: var(--text-primaer); color: var(--text-primaer); }
 .blk-sent.is-still, .blk-sent.is-still > svg { animation: none; }
@@ -659,7 +662,8 @@ i.brand-logo::after, .brand-site::after { content: ""; position: absolute; inset
 .blk-table:focus-visible { outline: none; } /* its fade would cut the ring off: the card around it has it */
 .blk-table { padding: 10px var(--rechts) 8px var(--links); border-radius: inherit; overflow-x: auto; }
 .blk-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.blk-table :is(th, td) { min-width: 6.5em; overflow-wrap: normal; word-break: normal; } /* many columns scroll sideways instead of breaking words */
+.blk-table :is(th, td) { min-width: 6.5em; overflow-wrap: normal; word-break: normal; hyphens: auto; -webkit-hyphens: auto; hyphenate-limit-chars: 14 5 5; } /* many columns scroll sideways instead of breaking words; only a very long one is hyphenated */
+.blk-table .as-is { hyphens: none; -webkit-hyphens: none; }
 .blk-table :is(th, td) { padding: 7px 20px 7px 0; text-align: left; vertical-align: top; }
 .blk-table :is(th, td):last-child { padding-right: 0; }
 .blk-table th { color: var(--text-tertiaer); font: var(--t-klein); }

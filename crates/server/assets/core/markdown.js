@@ -10,7 +10,7 @@ import { esc, copyText } from './ui.js';
 import { withoutLine } from './mac-file.js';
 import { svg, brandLogo } from './icons.js';
 import { t } from './i18n.js';
-import { codeBlockHtml, handleCodeBlockClick } from './code-block.js';
+import { codeBlockHtml, handleCodeBlockClick, isText } from './code-block.js';
 import { MARKS } from './brand-marks.js';
 import { byDomain, hostOf, logoSrc, siteLabel } from './brand-logos.js';
 import { texToMathml, sentenceMathAt, blockMathAt, mathAsText } from './math.js';
@@ -305,7 +305,7 @@ export function parseBlocks(text, options = {}) {
       // A finished ```mermaid flowchart is drawn; while it streams, and for other Mermaid kinds, it stays code.
       const diagram = closed && options.diagrams !== false && fence[2].toLowerCase() === 'mermaid' ? mermaidSvg(code.join('\n')) : '';
       if (diagram) { add(start, i, `<div class="markdown__diagram" data-slot="markdown-diagram" tabindex="0">${diagram}</div>`); continue; }
-      add(start, i, codeBlockHtml({ code: code.join('\n'), language: fence[2], header: false, copy: options.copy !== false })); continue;
+      add(start, i, codeBlockHtml({ code: code.join('\n'), language: fence[2], header: false, copy: options.copy !== false, prose: isText(code.join('\n'), fence[2]) })); continue;
     }
     if (!line.trim()) { flush(); i++; continue; }
     // A block formula: "$$ … $$" (one or more lines) or "\[ … \]"; an unclosed one stays text until it is closed.

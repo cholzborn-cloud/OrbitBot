@@ -21,6 +21,7 @@ const LANGUAGE = {
   css: 'css', scss: 'css', less: 'css', html: 'html', xml: 'html', svg: 'html', vue: 'html',
   toml: 'conf', ini: 'conf', yaml: 'conf', yml: 'conf', env: 'conf', dotenv: 'conf', sql: 'sql',
 };
+const TEXT_NAMES = new Set(['', 'text', 'txt', 'log', 'plaintext', 'plain', 'message', 'mail', 'email']); // words, not code: no colours
 const words = list => new Set(list.split(' '));
 const KEYWORDS = {
   js: words('as async await break case catch class const continue debugger default delete do else enum export extends finally for from function get if implements import in instanceof interface let new of package private protected public readonly return satisfies set static super switch this throw try type typeof var void while with yield declare abstract keyof infer is namespace'),
@@ -37,7 +38,7 @@ const HASH_COMMENT = new Set(['python', 'shell', 'conf']);
 
 /** Tokens [kind, text] for `code`. Kinds: k keyword, s string, c comment, n constant/number/type, f function, v variable/parameter, t tag, a attribute, p punctuation, '' plain. */
 export function tokenize(code, language = 'plaintext') {
-  const lang = LANGUAGE[String(language).toLowerCase()] || (String(language).toLowerCase() === 'plaintext' || !language ? 'plain' : 'c');
+  const lang = LANGUAGE[String(language).toLowerCase()] || (TEXT_NAMES.has(String(language).toLowerCase()) ? 'plain' : 'c');
   const out = [];
   if (lang === 'plain') return [['', code]];
   const keywords = KEYWORDS[lang === 'jsx' ? 'js' : lang] || new Set();
@@ -148,6 +149,13 @@ export function isDiff(code, language = '') {
 const diffKind = line => /^(?:\+\+\+ |--- |diff |index |new file|deleted file|similarity |rename )/.test(line) ? 'meta'
   : line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : '';
 
+// Drawings and columns stand on their spaces: box lines, a tab or a gap of three spaces inside a line, "+---+".
+const ALIGNED = /[\u2500-\u259F]|\S(?:\t| {3,})\S|\+-{2,}|-{2,}\+/;
+// Code without a language: a line that ends like a statement or a block, a tag, or a start only code has.
+const CODE_LINE = /[{};]\s*$|^\s*(?:[{}[\]]|<[a-z!/]|\/\/|#!|\$ |(?:const|let|var)\s+\w+\s*=|(?:import|from)\s+\S+\s*$|(?:def|fn|function)\s+\w+\s*\(|SELECT\s|(?:sudo|npm|npx|git|curl|pip|python3?|brew|docker)\s\S)/m;
+/** Is this block words to copy (a message, a list, an address) and not code? It wraps then instead of running out of the bubble. */
+export const isText = (code, language = '') => TEXT_NAMES.has(String(language || '').toLowerCase()) && !isDiff(code, language) && !ALIGNED.test(code) && (!!language || !CODE_LINE.test(code));
+
 /** Lines of code that get line numbers (more than this). */
 export const NUMBERS_OVER = 5;
 const LONG_LINE = 60;
@@ -185,21 +193,21 @@ const wrapButtonHtml = () => `<button type="button" class="button button--sm but
  * (false hides the whole row), copy (false hides the button), label (header text; defaults to the
  * language), labelClass (extra class of the label: 'markdown__code-language' in Markdown),
  * numbers (line numbers; default: more than NUMBERS_OVER lines). Diffs (also unlabeled ones) get +/- colouring.
- * Code is never folded: it scrolls sideways, and the wrap toggle shows up for long lines.
+ * Code is never folded: it scrolls sideways, and the wrap toggle shows up for long lines. prose: words to copy (isText), wrapped, without numbers.
  */
-export function codeBlockHtml({ code = '', language = '', header = true, copy = true, label, labelClass = '', numbers } = {}) {
+export function codeBlockHtml({ code = '', language = '', header = true, copy = true, label, labelClass = '', numbers, prose = false } = {}) {
   // header: false keeps the copy button: it floats in the top right corner and shows on hover or focus.
   code = String(code ?? '');
   const diff = isDiff(code, language);
   if (diff && !language) language = 'diff';
   const text = label ?? language, rows = code.split('\n').length;
-  const numbered = numbers ?? rows > NUMBERS_OVER;
-  const wrappable = (header || copy) && code.split('\n').some(line => line.length > LONG_LINE);
+  const numbered = numbers ?? (!prose && rows > NUMBERS_OVER);
+  const wrappable = !prose && (header || copy) && code.split('\n').some(line => line.length > LONG_LINE);
   const head = header && (text || copy)
     ? `<div class="code-block__header" data-slot="code-block-header"><span data-slot="code-block-language"${labelClass ? ` class="${esc(labelClass)}"` : ''}>${esc(text || '')}</span>${wrappable || copy ? `<span class="code-block__tools">${wrappable ? wrapButtonHtml() : ''}${copy ? copyButtonHtml() : ''}</span>` : ''}</div>` : '';
   const floating = !header && copy ? `<span class="code-block__tools code-block__tools--floating" data-slot="code-block-tools">${wrappable ? wrapButtonHtml() : ''}${copyButtonHtml()}</span>` : '';
   const attrs = `${numbered ? ` data-numbers="true" data-digits="${Math.min(4, String(rows).length)}"` : ''}${diff ? ' data-diff="true"' : ''}`;
-  return `<div class="code-block" data-slot="code-block"${language ? ` data-language="${esc(language)}"` : ''}>${head}<div class="code-block__code" data-slot="code-block-code"><pre class="shiki" tabindex="0"${attrs}><code>${highlight(code, language)}</code></pre></div>${floating}</div>`;
+  return `<div class="code-block${prose ? ' code-block--text' : ''}" data-slot="code-block"${prose ? ' data-wrap="true"' : ''}${language ? ` data-language="${esc(language)}"` : ''}>${head}<div class="code-block__code" data-slot="code-block-code"><pre class="shiki" tabindex="0"${attrs}><code>${highlight(code, language)}</code></pre></div>${floating}</div>`;
 }
 
 // ------------------------------------------------------------------ behaviour

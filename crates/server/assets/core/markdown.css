@@ -88,7 +88,6 @@
 }
 .markdown .code-block__code { font-size: 12px; line-height: 17px; }
 .markdown .code-block__code pre { padding: calc(var(--spacing) * 2) calc(var(--spacing) * 2.5); }
-.markdown .code-block__code pre:focus-visible { border-radius: var(--radius-blase-innen, 8px); }
 .markdown .code-block__copy-button.button--icon-only.button--sm { border-radius: calc(var(--radius-blase-innen, 8px) - 2px); }
 
 /* The site's icon in front of a chat link (core/markdown.js linkIconHtml): a mark in the link's colour or the site's favicon, a globe without. */
@@ -133,10 +132,13 @@ html[data-motion="reduce"] [data-slot="markdown-path"] > *, [data-reduce-motion=
   :root:not([data-motion="allow"]) .markdown__path-check path { animation: none; stroke-dashoffset: 0; }
 }
 
-/* Wide tables scroll sideways instead of squashing their columns (step 6 phase 5). */
-.markdown [data-slot="markdown-table"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: calc(var(--radius) * .5); }
-.markdown table { width: max-content; min-width: 100%; }
-.markdown :is(th, td) { min-width: 8ch; max-width: 42ch; }
+/* Columns wrap down to 8 characters or their longest word (a very long one is hyphenated), then the table scrolls sideways (step 6 phase 5). */
+.markdown__block:has(> [data-slot="markdown-table"]) { position: relative; } /* holds the arrows (core/ui.js) */
+.markdown [data-slot="markdown-table"]:focus-visible, .markdown__diagram:focus-visible { outline: none; } /* the fade would cut the ring off: the block has it */
+.markdown__block:has(> :is([data-slot="markdown-table"], .markdown__diagram):focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: calc(var(--radius) * .5); }
+.markdown table { width: auto; min-width: 100%; }
+.markdown :is(th, td) { min-width: 8ch; max-width: 42ch; overflow-wrap: normal; hyphens: auto; -webkit-hyphens: auto; hyphenate-limit-chars: 14 5 5; }
+.markdown :is(th, td) :is(a, code, [data-slot="markdown-path"]) { hyphens: none; -webkit-hyphens: none; } /* no hyphen that is not part of the name */
 
 /* Formulas (core/math.js): MathML in the system's math font, a little larger than the text as in TeX. The font is named because
    Chromium on the Mac falls back to Times, where roots and brackets do not grow with a fraction.
@@ -149,7 +151,6 @@ html[data-motion="reduce"] [data-slot="markdown-path"] > *, [data-reduce-motion=
 /* Flowcharts (core/diagram.js): boxes a step darker than the bubble with a fine border, thin grey curved arrows.
    The drawing keeps its size and scrolls sideways when it is wider than the bubble, like a table. */
 .markdown__diagram { max-width: 100%; overflow-x: auto; padding-block: calc(var(--spacing) * 2); scrollbar-width: thin; outline: none; }
-.markdown__diagram:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: calc(var(--radius) * .5); }
 .markdown__diagram-svg { display: block; max-width: none; overflow: visible; font-family: inherit; }
 .markdown__diagram-node { fill: var(--background); stroke: color-mix(in oklab, var(--foreground) 16%, var(--background)); stroke-width: 1; }
 .markdown__diagram-text { fill: var(--foreground); font-size: 14px; }
