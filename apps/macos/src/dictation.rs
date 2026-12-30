@@ -6,7 +6,7 @@
 use crate::lang::t;
 use crate::native::{Owned, cf_string};
 use crate::speech_models::Model;
-use crate::speech_worker;
+use crate::speech_worker::{self, Failed};
 use crate::system::{Block, BlockDescriptor, Id, Released, class, require_bundle, sel, send};
 use crate::system::{send_int, send_with, text};
 use serde_json::{Value, json};
@@ -490,15 +490,18 @@ fn all(text: String) -> Result<Transcript, String> {
     Ok(Transcript { text, notice: None })
 }
 
-/// What was heard until something went wrong, with a word about it.
-fn part(text: String) -> Result<Transcript, String> {
-    let notice = t(
+fn only_a_part() -> &'static str {
+    t(
         "Nur ein Teil der Aufnahme wurde in Text umgewandelt.",
         "Only a part of the recording was turned into text.",
-    );
+    )
+}
+
+/// What was heard until something went wrong, with a word about it.
+fn part(text: String) -> Result<Transcript, String> {
     Ok(Transcript {
         text,
-        notice: Some(notice.into()),
+        notice: Some(only_a_part().into()),
     })
 }
 
@@ -674,7 +677,8 @@ pub fn sweep(folder: &std::path::Path) {
 pub type Engine = (&'static Model, PathBuf);
 
 /// Text of a recording as the page gets it: `{text,by,partial?,notice?,fallback?}`. With a downloaded model
-/// that one does it; if it fails, Apple does, and `fallback` says so. Waits, so never on the main thread.
+/// that one does it; if it fails, Apple does, and `fallback` says so. If Apple cannot either, the page gets the
+/// part the model had (`partial`). Waits, so never on the main thread.
 pub fn transcribe(
     audio: &str,
     mime: &str,
@@ -698,7 +702,7 @@ fn with_model(
     path: &std::path::Path,
     recording: &std::path::Path,
     lang: &str,
-) -> Result<String, String> {
+) -> Result<String, Failed> {
     let sound = Scratch::new(&[], "wav")?;
     speech_worker::wav(recording, &sound.0)?;
     let lang = if lang.starts_with("de") { "de" } else { "en" };
@@ -712,30 +716,43 @@ fn with_model(
 
 /// The answer for the page from what the model said, and Apple where it failed or none is chosen.
 fn answer_with(
-    model: Option<(&str, Result<String, String>)>,
+    model: Option<(&str, Result<String, Failed>)>,
     apple: impl FnOnce() -> Result<Transcript, String>,
 ) -> Result<Value, String> {
     let failed = match model {
         Some((name, Ok(text))) => return Ok(json!({ "text": text, "by": name })),
-        Some((name, Err(error))) => {
+        Some((name, Err(Failed { error, so_far }))) => {
             eprintln!("Dictation with {name} failed: {error}");
-            Some(name)
+            Some((name, so_far))
         }
         None => None,
     };
-    let heard = apple().map_err(|error| match failed {
-        Some(name) => format!(
-            "{name} {} {error}",
-            t("hat nicht geklappt.", "did not work.")
-        ),
-        None => error,
-    })?;
+    let heard = match (apple(), &failed) {
+        (Ok(heard), _) => heard,
+        (Err(error), None) => return Err(error),
+        (Err(error), Some((name, so_far))) if so_far.is_empty() => {
+            return Err(format!(
+                "{name} {} {error}",
+                t("hat nicht geklappt.", "did not work.")
+            ));
+        }
+        // The same recording ends at the same place again: the part is all there is to get.
+        (Err(error), Some((name, so_far))) => {
+            eprintln!("Apple could not step in: {error}");
+            return Ok(json!({
+                "text": so_far,
+                "by": name,
+                "partial": true,
+                "notice": only_a_part(),
+            }));
+        }
+    };
     let mut answer = json!({ "text": heard.text, "by": "Apple" });
     if let Some(notice) = heard.notice {
         answer["partial"] = json!(true);
         answer["notice"] = json!(notice);
     }
-    if let Some(name) = failed {
+    if let Some((name, _)) = failed {
         answer["fallback"] = json!(format!(
             "{name} {}",
             t(
@@ -1045,6 +1062,24 @@ mod tests {
         );
         let both = both.unwrap_err();
         assert!(both.starts_with("Ultra ") && both.ends_with(&no_permission()));
+        // Unless the model had a part: that one is kept, and the page says that it is not all.
+        let broke_off = || {
+            let failed = Failed {
+                error: "repeats".into(),
+                so_far: "Hallo".into(),
+            };
+            Some(("Ultra", Err(failed)))
+        };
+        let kept = answer_with(broke_off(), || Err(no_permission())).unwrap();
+        let expected =
+            json!({"text": "Hallo", "by": "Ultra", "partial": true, "notice": only_a_part()});
+        assert_eq!(kept, expected);
+        let apple = answer_with(broke_off(), || all("Hallo Welt.".into())).unwrap();
+        assert_eq!(
+            (&apple["text"], &apple["by"]),
+            (&json!("Hallo Welt."), &json!("Apple"))
+        );
+        assert!(apple["fallback"].is_string() && apple["partial"].is_null());
         let alone = answer_with(None, || part("Hal".into())).unwrap();
         assert!(alone["partial"] == true && alone["fallback"].is_null());
     }
