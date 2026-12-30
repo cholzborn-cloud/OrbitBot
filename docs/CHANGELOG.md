@@ -13,6 +13,9 @@
 - Groups: a question that needs one answer gets one, also when two Orbis start at the same moment. If you want several
   opinions, say so ("each of you", "disagree with each other", "one for it, one against it")
 
+- Chat: when you add something to an order while other Orbis work on it, a note about what is still missing no longer
+  appears in the chat as if it were the answer
+
 ## [0.5.16] - 2026-12-30
 
 The first public version. What OrbitBot is and what came before is in the sections below.

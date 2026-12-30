@@ -1651,7 +1651,9 @@ impl App {
                 let text = self.vault.mask(text.trim());
                 // An Orbi this request asked still works: the closing text is a status, the
                 // answer comes later (live test 2026-12-07, "Research arbeitet noch" was final).
-                let kind = if self.request_goes_on(bot_id, request) {
+                let kind = if self.request_goes_on(bot_id, request)
+                    || self.goes_on_in_later_order(bot_id, request)
+                {
                     "interim"
                 } else {
                     "final"
@@ -1744,11 +1746,13 @@ impl App {
             Some("routine") => self.db.interim_or_notice_count(request) > 0,
             _ => return false,
         };
+        let answered = self.db.final_of_request(request);
         !said
-            && self.db.final_of_request(request).is_none()
+            && answered.is_none_or(|id| self.is_before_older_result(bot_id, request, id))
             && !self.db.request_sent_file(request)
             && self.db.held_says(request).is_empty()
             && !self.request_goes_on(bot_id, request)
+            && !self.goes_on_in_later_order(bot_id, request)
     }
 
     /// Whether the closing text of a background turn says nothing. "Nichts Neues" is the result of
@@ -1824,33 +1828,73 @@ impl App {
                 && !self.db.request_sent_file(r)
                 && self.db.interim_or_notice_count(r) > 0
                 && !self.request_goes_on(bot_id, r)
+                && !self.goes_on_in_later_order(bot_id, r)
         })
     }
 
     /// Whether something else of this request still runs or waits: an open handoff of the
     /// Orbi's turn, or a queued continuation of it.
     pub fn request_goes_on(&self, bot_id: &str, request: i64) -> bool {
+        self.work_is_open(bot_id, |id| id == request)
+    }
+
+    /// Whether a later message of the user that cut this order off, and so took it over, still
+    /// waits for another Orbi: the result comes with that one. Without this, the note "Still
+    /// missing: the jackets of Shopping" of the older order was posted as its answer (B092).
+    pub(crate) fn goes_on_in_later_order(&self, bot_id: &str, request: i64) -> bool {
+        self.work_is_open(bot_id, |id| {
+            self.db
+                .message(id)
+                .is_some_and(|m| self.cut_orders(&m).iter().any(|o| o.id == request))
+        })
+    }
+
+    /// An open handoff, or a queued continuation or answer, whose request `of` accepts.
+    fn work_is_open(&self, bot_id: &str, of: impl Fn(i64) -> bool) -> bool {
         // A second handoff asked in the turn that brought the first answer belongs to the request,
         // too: "Schule prüft gerade …" went out as the final answer (2026-12-29).
         let of_request = |d: &crate::db::Delegation| {
             d.from_bot == bot_id
-                && (d.turn_id == request
+                && (of(d.turn_id)
                     || self
                         .db
                         .message(d.turn_id)
-                        .is_some_and(|m| self.root_of(&m).id == request))
+                        .is_some_and(|m| of(self.root_of(&m).id)))
         };
         let open = self.db.open_delegations().iter().any(of_request);
         open || self.state().get(bot_id).is_some_and(|s| {
             s.queue.iter().any(|m| {
                 let continues = m.card.as_ref().and_then(|c| c["continues"].as_i64());
-                (m.role == "event" && continues == Some(request))
+                (m.role == "event" && continues.is_some_and(&of))
                     || (m.role == "reply"
                         && self
                             .db
                             .delegation_for_reply(m.id)
                             .is_some_and(|d| of_request(&d)))
             })
+        })
+    }
+
+    /// Whether the final bubble `answer` of `request` came before the answer another Orbi gave to
+    /// an order this request took over, and that order has no answer of its own. "All right, a
+    /// child's jacket" is not the result then: the closing text of the last turn still is news.
+    fn is_before_older_result(&self, bot_id: &str, request: i64, answer: i64) -> bool {
+        let Some(request) = self.db.message(request) else {
+            return false;
+        };
+        let orders = self.cut_orders(&request);
+        let mut open = orders
+            .iter()
+            .filter(|o| self.db.final_of_request(o.id).is_none())
+            .peekable();
+        if open.peek().is_none() {
+            return false;
+        }
+        let handoffs = self.db.delegations_of(bot_id, 50);
+        open.any(|o| {
+            handoffs
+                .iter()
+                .any(|d| d.turn_id == o.id && d.reply_message_id.is_some_and(|id| id > answer))
         })
     }
 
@@ -1991,6 +2035,7 @@ impl App {
             return;
         };
         let waits = self.request_goes_on(bot_id, request)
+            || self.goes_on_in_later_order(bot_id, request)
             || self.db.asked_since(bot_id, before)
             || self.waits_for_user(bot_id)
             // The pay card ends the answer: "Ich leg die Bestellung an." above it is done.
@@ -2693,6 +2738,76 @@ mod tests {
         let later = add("event", Some(json!({"continues": checkin.id})));
         assert!(!news(&later, Some(checkin.id)));
         assert!(!news(&add("peer", None), None));
+    }
+
+    /// B092: "Zwischenstand, nur intern: …" was the final answer of an order, although the message
+    /// that had cut it off still waited for two Orbis.
+    #[test]
+    fn an_order_goes_on_while_the_message_that_took_it_over_waits() {
+        let (app, bot, order) = asked();
+        let bea = app
+            .db
+            .create_bot("Bea", None, "claude", None, None, false)
+            .id;
+        let ask = |turn: i64, key: &str| {
+            let new = crate::db::NewDelegation {
+                from_bot: &bot,
+                to_bot: &bea,
+                origin: None,
+                parent_id: None,
+                root_id: None,
+                depth: 1,
+                brief: key,
+                idempotency_key: key,
+                turn_id: turn,
+                deadline: None,
+                say: None,
+                join: false,
+            };
+            app.db.create_delegation(&new).unwrap().0.id
+        };
+        let answer = |id: i64| {
+            app.db
+                .move_delegation(id, &["queued"], "answered", Some("Da."))
+                .unwrap();
+            let reply = app
+                .db
+                .deliver_delegation(id, Some("Da."))
+                .unwrap()
+                .flatten();
+            app.db.message(reply.unwrap()).unwrap()
+        };
+        let news = |reply: &crate::db::Message, request: i64| {
+            app.closing_is_news(
+                &bot,
+                reply,
+                None,
+                Some(request),
+                "Es fehlen noch die Jacken.",
+            )
+        };
+        let sights = ask(order, "Orte");
+        let later = user_says(&app, &bot, "Jacke für ein Kind");
+        app.db.link_cut_order(later, order);
+        let jackets = ask(later, "Jacke");
+        app.db
+            .add_request_message(&bot, "Alles klar.", &[], later, "final")
+            .unwrap();
+        // The first answer: its order has no result yet, and the jackets are still missing.
+        let reply = answer(sights);
+        assert!(!news(&reply, order));
+        // An order of its own in between is not kept back by them.
+        let other = user_says(&app, &bot, "Etwas anderes");
+        let reply = answer(ask(other, "Anderes"));
+        assert!(news(&reply, other));
+        // The last answer: "Alles klar." came before the result, so this text is it.
+        let reply = answer(jackets);
+        assert!(!app.goes_on_in_later_order(&bot, order));
+        assert!(news(&reply, later));
+        app.db
+            .add_request_message(&bot, "Der Plan steht.", &[], later, "final")
+            .unwrap();
+        assert!(!news(&reply, later));
     }
 
     /// Live test A086: the answer took the place of "Ich schau im Fahrplan nach …" and so stood
