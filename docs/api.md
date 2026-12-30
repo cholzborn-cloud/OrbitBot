@@ -29,7 +29,7 @@ Codes the web app and the Mac app map to German sentences:
 
 | Code | Status | When |
 | --- | --- | --- |
-| `orbi_working` / `group_working` | 409 | The Orbi or group is busy. Queued turns and open missions also block clearing the chat. |
+| `orbi_working` / `group_working` | 409 | The Orbi or group is busy. Queued turns, open plans and open handoffs also block clearing the chat; what is left of an ended plain ask does not. |
 | `group_empty` | 409 | The group has no members. Add Orbis before sending a new message. |
 | `stale_version` | 409 | The Orbi changed since `version` was read |
 | `already_decided` / `already_answered` | 409 | Approval or card was answered before (also from another window) |

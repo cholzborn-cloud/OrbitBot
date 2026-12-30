@@ -234,15 +234,26 @@ impl App {
         }
     }
 
+    /// Whether an open mission keeps this chat from being cleared: a plan, or a handoff that still
+    /// runs. What is left of a plain ask is bookkeeping the user never sees and cannot stop.
+    pub(crate) fn blocks_clearing(&self, chat: &ChatRef) -> bool {
+        self.current_mission(chat)
+            .is_some_and(|m| m.mission.revision >= 1 || self.open_linked(m.mission.id, None, 0) > 0)
+    }
+
     /// The open mission of a chat, if any. One that did not change for 12 hours and waits for no
-    /// delegation is cancelled here (E2).
+    /// delegation is cancelled here (E2). A wait for the Mac has its own, longer limit: when it runs
+    /// out, `drop_stale_mac_waiters` sets the mission back to running and the 12 hours start anew.
     pub(crate) fn current_mission(&self, chat: &ChatRef) -> Option<MissionWithSteps> {
         let m = self
             .db
             .latest_mission(chat)
             .filter(|m| !m.mission.status.is_terminal())?;
         let idle = crate::db::now() - m.mission.updated_at;
-        if idle >= MISSION_STALE_MS && self.open_linked(m.mission.id, None, 0) == 0 {
+        if idle >= MISSION_STALE_MS
+            && m.mission.status != MissionStatus::WaitingMac
+            && self.open_linked(m.mission.id, None, 0) == 0
+        {
             match self.mission_write(m.mission.id, |db| {
                 db.set_mission_status(
                     m.mission.id,
@@ -508,21 +519,42 @@ impl App {
         Ok((m, step))
     }
 
+    /// Closes a mission as done, also one that a wait for the Mac holds: that wait belongs to the
+    /// Orbi and may be for other work, so it stays.
+    fn close_done(&self, id: MissionId, reason: Option<&str>) -> Result<(), MissionError> {
+        self.mission_write(id, |db| {
+            let held = db
+                .mission(id)
+                .is_some_and(|m| m.mission.status == MissionStatus::WaitingMac);
+            if held {
+                db.set_mission_status(id, MissionStatus::Running, None)?;
+            }
+            db.close_mission_done(id, reason).map(|_| ())
+        })
+    }
+
     /// `botctl finish`.
     pub(crate) fn end_mission(
         &self,
         bot_id: &str,
         outcome: Outcome,
     ) -> Result<MissionWithSteps, MissionCallError> {
-        // Closing ends the wait for the Mac; a held status would refuse the close.
-        self.forget_mac_wait(bot_id);
-        self.reconcile_mission_hold(bot_id);
         let open = self.open_turn_mission(bot_id)?;
         let id = open.mission.id;
-        match outcome {
-            Outcome::Done => {
-                self.mission_write(id, |db| db.close_mission_done(id, None))?;
+        // A refused finish changes nothing, the promised wake-up included.
+        if outcome == Outcome::Done {
+            let missing = gate::check(&open);
+            if !missing.is_empty() {
+                return Err(MissionError::GateOpen(missing).into());
             }
+        }
+        // Closing ends the wait for the Mac. Only a direct chat has one: a group must not end it.
+        if matches!(open.mission.chat, ChatRef::Direct(_)) {
+            self.forget_mac_wait(bot_id);
+        }
+        self.reconcile_mission_hold(bot_id);
+        match outcome {
+            Outcome::Done => self.close_done(id, None)?,
             Outcome::Failed(reason) => {
                 self.mission_write(id, |db| {
                     db.set_mission_status(id, MissionStatus::Failed, Some(&reason))
@@ -815,6 +847,42 @@ impl App {
         }
     }
 
+    /// The chat whose mission the turn of `msg` belongs to.
+    fn chat_of_turn(&self, bot_id: &str, msg: &Message) -> ChatRef {
+        let group = match msg.role.as_str() {
+            "group" => msg
+                .card
+                .as_ref()
+                .and_then(|c| c["groupId"].as_str().map(String::from)),
+            "reply" => self
+                .db
+                .delegation_for_reply(msg.id)
+                .and_then(|d| d.origin)
+                .filter(|g| self.db.group(g).is_some()),
+            _ => None,
+        };
+        match group {
+            Some(group) => ChatRef::Group(group),
+            None => ChatRef::Direct(bot_id.to_string()),
+        }
+    }
+
+    /// Whether a turn waits whose end looks at the plan of `chat` again. A turn for another Orbi,
+    /// for another chat or of a check-in never does: the plan would be left lying.
+    fn looked_at_later(&self, bot_id: &str, chat: &ChatRef) -> bool {
+        let queued: Vec<Message> = self
+            .state()
+            .get(bot_id)
+            .map(|s| s.queue.iter().cloned().collect())
+            .unwrap_or_default();
+        queued.iter().any(|m| {
+            m.role != "peer"
+                && !m.status_ask
+                && self.chat_of_turn(bot_id, m) == *chat
+                && !self.db.in_nudge(m.id)
+        })
+    }
+
     /// End of a turn of the owner: closes a minimal mission when its work is done (E6).
     pub(crate) fn mission_after_turn(
         self: &Arc<Self>,
@@ -829,22 +897,7 @@ impl App {
         if serving.is_some() || self.db.in_nudge(msg.id) {
             return;
         }
-        let group = match msg.role.as_str() {
-            "group" => msg
-                .card
-                .as_ref()
-                .and_then(|c| c["groupId"].as_str().map(String::from)),
-            "reply" => self
-                .db
-                .delegation_for_reply(msg.id)
-                .and_then(|d| d.origin)
-                .filter(|g| self.db.group(g).is_some()),
-            _ => None,
-        };
-        let chat = match group {
-            Some(group) => ChatRef::Group(group),
-            None => ChatRef::Direct(bot_id.to_string()),
-        };
+        let chat = self.chat_of_turn(bot_id, msg);
         // Also a turn that did not end well saves the report of a mission it ended (D3).
         self.report_after_turn(bot_id, &chat, started_at);
         if !ended_well {
@@ -862,18 +915,11 @@ impl App {
         {
             return;
         }
-        // A waiting status would refuse the close: look at the real state first.
-        self.forget_mac_wait(bot_id);
-        self.reconcile_mission_hold(bot_id);
         if gate::check(&m).is_empty() {
-            self.mission_write(id, |db| {
-                db.close_mission_done(
-                    id,
-                    Some("Vom Server abgeschlossen: die Übergabe ist erledigt."),
-                )
-            })
-            .map(|_| ())
-            .unwrap_or_else(|error| warn!("mission", "Could not close a mission: {error}"));
+            let reason = "Vom Server abgeschlossen: die Übergabe ist erledigt.";
+            if let Err(error) = self.close_done(id, Some(reason)) {
+                warn!("mission", "Could not close a mission: {error}");
+            }
             return;
         }
         let linked = self
@@ -919,11 +965,14 @@ impl App {
             .iter()
             .any(|d| d.from_bot == bot_id)
             || self.db.asked_since(bot_id, msg.id)
+            // An older card still waits, unless it is from before the plan.
+            || self.db.open_question(bot_id, m.mission.created_at)
             || self.waits_for_user(bot_id)
-            || self
-                .state()
-                .get(bot_id)
-                .is_some_and(|s| !s.queue.is_empty());
+            || m.active_steps()
+                .filter(|s| !s.status.is_closed())
+                .min_by_key(|s| s.position)
+                .is_some_and(|s| s.owner == Some(Owner::User))
+            || self.looked_at_later(bot_id, chat);
         // An empty gate still reminds: every step is resolved, but `botctl finish` is missing.
         if waits || !self.finish_nudge_due(&m) {
             return;
@@ -1997,6 +2046,259 @@ mod tests {
             .unwrap();
         app.mission_after_turn(&ava.id, &msg, None, true, 0);
         assert_eq!(latest(&app, &ava).mission.status, MissionStatus::Done);
+    }
+
+    /// The messages of the server in this chat: reminders and wake-ups.
+    fn events(app: &App, bot: &Bot) -> Vec<Message> {
+        let mut all = app.db.messages_page(&bot.id, None, 100, None);
+        all.retain(|m| m.role == "event");
+        all
+    }
+
+    fn age_mission(app: &App, id: MissionId, by: i64) {
+        app.db
+            .conn()
+            .execute(
+                "UPDATE missions SET updated_at = ? WHERE id = ?",
+                rusqlite::params![crate::db::now() - by, id],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn closing_a_plain_ask_keeps_the_promised_wake_up_for_the_mac() {
+        let (app, ava, bea) = setup();
+        // As in a real turn: the queue is draining, so the wake-up only queues.
+        app.hold_drain(&ava.id);
+        let (msg, d) = minimal_with_delegation(&app, &ava, &bea);
+        let id = latest(&app, &ava).mission.id;
+        end(&app, &d, "answered");
+        app.db
+            .finish_step(id, 1, Some(&proof(ProofKind::Delegation)))
+            .unwrap();
+        assert!(app.wait_for_mac(&ava.id));
+        // The runner looks at the hold before the end of the turn does.
+        app.reconcile_mission_hold(&ava.id);
+        assert_eq!(latest(&app, &ava).mission.status, MissionStatus::WaitingMac);
+        app.mission_after_turn(&ava.id, &msg, None, true, 0);
+        assert_eq!(latest(&app, &ava).mission.status, MissionStatus::Done);
+        assert!(app.waits_for_mac(&ava.id));
+        app.wake_mac_waiters(crate::db::now());
+        assert_eq!(events(&app, &ava).len(), 1);
+    }
+
+    #[test]
+    fn a_plain_ask_that_stays_open_keeps_the_wait_for_the_mac() {
+        let (app, ava, bea) = setup();
+        let (msg, d) = minimal_with_delegation(&app, &ava, &bea);
+        end(&app, &d, "failed");
+        app.step_after_delegation(d.id);
+        assert!(app.wait_for_mac(&ava.id));
+        app.reconcile_mission_hold(&ava.id);
+        app.mission_after_turn(&ava.id, &msg, None, true, 0);
+        assert_eq!(latest(&app, &ava).mission.status, MissionStatus::WaitingMac);
+        assert!(app.waits_for_mac(&ava.id));
+    }
+
+    #[test]
+    fn a_refused_finish_and_one_in_a_group_keep_the_wait_for_the_mac() {
+        let (app, ava, _) = setup();
+        user_turn(&app, &ava);
+        // Nothing to finish at all.
+        assert!(app.wait_for_mac(&ava.id));
+        assert!(matches!(
+            app.end_mission(&ava.id, Outcome::Done),
+            Err(MissionCallError::NoMission)
+        ));
+        assert!(app.waits_for_mac(&ava.id));
+        app.plan_mission(&ava.id, plan("Ziel", &["a", "b"]))
+            .unwrap();
+        assert!(matches!(
+            app.end_mission(&ava.id, Outcome::Done),
+            Err(MissionCallError::Store(MissionError::GateOpen(_)))
+        ));
+        assert!(app.waits_for_mac(&ava.id));
+        assert_eq!(latest(&app, &ava).mission.status, MissionStatus::Running);
+        // The wait belongs to the direct chat: a plan that ends in a group leaves it alone.
+        run_with(&app, &ava.id, |r| {
+            r.turn = 90;
+            r.group = Some("g1".into());
+        });
+        app.plan_mission(&ava.id, plan("Gruppe", &["x"])).unwrap();
+        app.move_mission_step(&ava.id, 1, StepAction::Skip("egal".into()))
+            .unwrap();
+        app.reconcile_mission_hold(&ava.id);
+        let ended = app.end_mission(&ava.id, Outcome::Done).unwrap();
+        assert_eq!(ended.mission.status, MissionStatus::Done);
+        assert!(app.waits_for_mac(&ava.id));
+    }
+
+    #[test]
+    fn a_plan_that_waits_for_the_mac_outlives_the_twelve_hours() {
+        let (app, ava, _) = setup();
+        user_turn(&app, &ava);
+        let id = app
+            .plan_mission(&ava.id, plan("Ziel", &["a", "b"]))
+            .unwrap()
+            .mission
+            .id;
+        assert!(app.wait_for_mac(&ava.id));
+        app.reconcile_mission_hold(&ava.id);
+        age_mission(&app, id, MISSION_STALE_MS + 1000);
+        assert!(
+            app.mission_prompt(&ava.id, None, None)
+                .contains("Offener Auftrag #")
+        );
+        assert_eq!(latest(&app, &ava).mission.status, MissionStatus::WaitingMac);
+        assert!(app.db.task_note(&ava.id).is_some());
+        // After a day the wait is over: the plan runs again, and the 12 hours count anew.
+        lock(&app.mac_waiters).get_mut(&ava.id).unwrap().since -= 24 * 3_600_000 + 1;
+        app.drop_stale_mac_waiters();
+        let chat = ChatRef::Direct(ava.id.clone());
+        let open = app.current_mission(&chat).unwrap();
+        assert_eq!(open.mission.status, MissionStatus::Running);
+        age_mission(&app, id, MISSION_STALE_MS + 1000);
+        assert!(app.current_mission(&chat).is_none());
+    }
+
+    #[test]
+    fn no_finish_reminder_while_an_older_question_card_waits_for_the_user() {
+        let (app, ava, _) = setup();
+        app.hold_drain(&ava.id);
+        user_turn(&app, &ava);
+        app.plan_mission(&ava.id, plan("Ziel", &["a", "b"]))
+            .unwrap();
+        let card = json!({"kind": "question", "question": "A oder B?"});
+        app.add_card(&ava.id, card).unwrap();
+        let turn = |role: &str| {
+            let msg = app
+                .db
+                .add_message(&ava.id, role, "x", None, false, Some("done"))
+                .unwrap();
+            app.mission_after_turn(&ava.id, &msg, None, true, 0);
+        };
+        turn("routine");
+        assert!(events(&app, &ava).is_empty(), "the card is still open");
+        turn("user");
+        assert_eq!(events(&app, &ava).len(), 1, "the user answered");
+
+        // A card from before the plan has nothing to do with it.
+        let (app, ava, _) = setup();
+        app.hold_drain(&ava.id);
+        user_turn(&app, &ava);
+        let card = json!({"kind": "question", "question": "A oder B?"});
+        let old = app.add_card(&ava.id, card).unwrap();
+        app.db
+            .conn()
+            .execute(
+                "UPDATE messages SET created_at = created_at - 1000 WHERE id = ?",
+                [old.id],
+            )
+            .unwrap();
+        app.plan_mission(&ava.id, plan("Ziel", &["a", "b"]))
+            .unwrap();
+        let msg = app
+            .db
+            .add_message(&ava.id, "routine", "x", None, false, Some("done"))
+            .unwrap();
+        app.mission_after_turn(&ava.id, &msg, None, true, 0);
+        assert_eq!(events(&app, &ava).len(), 1);
+    }
+
+    #[test]
+    fn no_finish_reminder_while_the_next_step_is_the_users() {
+        for users in [true, false] {
+            let (app, ava, bea) = setup();
+            app.hold_drain(&ava.id);
+            let msg = user_turn(&app, &ava);
+            let mut request = plan("Ziel", &["Vertrag schreiben", "Unterschreiben"]);
+            request.steps[1].owner = Some(if users {
+                Owner::User
+            } else {
+                Owner::Orbi(bea.id.clone())
+            });
+            app.plan_mission(&ava.id, request).unwrap();
+            app.move_mission_step(&ava.id, 1, StepAction::Skip("egal".into()))
+                .unwrap();
+            app.mission_after_turn(&ava.id, &msg, None, true, 0);
+            assert_eq!(events(&app, &ava).is_empty(), users);
+        }
+    }
+
+    #[test]
+    fn work_for_another_orbi_or_a_group_in_the_queue_does_not_cost_the_finish_reminder() {
+        for (role, card) in [("peer", None), ("group", Some(json!({"groupId": "g1"})))] {
+            let (app, ava, _) = setup();
+            app.hold_drain(&ava.id);
+            let msg = user_turn(&app, &ava);
+            app.plan_mission(&ava.id, plan("Ziel", &["a", "b"]))
+                .unwrap();
+            let queued = app
+                .db
+                .add_message(
+                    &ava.id,
+                    role,
+                    "wartet",
+                    card.as_ref(),
+                    false,
+                    Some("queued"),
+                )
+                .unwrap();
+            app.state()
+                .entry(ava.id.clone())
+                .or_default()
+                .queue
+                .push_back(queued);
+            app.mission_after_turn(&ava.id, &msg, None, true, 0);
+            let sent = events(&app, &ava);
+            assert_eq!(sent.len(), 1, "{role}");
+            let id = latest(&app, &ava).mission.id;
+            assert_eq!(sent[0].card.as_ref().unwrap()["finishCheck"], id);
+        }
+    }
+
+    #[test]
+    fn a_direct_chat_with_what_is_left_of_a_plain_ask_can_be_cleared() {
+        let (app, ava, bea) = setup();
+        let rest = |msg: &Message| {
+            app.db.set_status(msg.id, "done").unwrap();
+            app.state().get_mut(&ava.id).unwrap().run = None;
+        };
+        let (msg, d) = minimal_with_delegation(&app, &ava, &bea);
+        let id = latest(&app, &ava).mission.id;
+        rest(&msg);
+        assert!(!app.clear_chat(&ava.id).unwrap(), "the handoff still runs");
+        end(&app, &d, "failed");
+        app.step_after_delegation(d.id);
+        assert!(app.clear_chat(&ava.id).unwrap());
+        let left = app.db.mission(id).unwrap().mission.status;
+        assert_eq!(left, MissionStatus::Cancelled);
+        // An open plan still blocks it.
+        let msg = user_turn(&app, &ava);
+        app.plan_mission(&ava.id, plan("Ziel", &["a", "b"]))
+            .unwrap();
+        rest(&msg);
+        assert!(!app.clear_chat(&ava.id).unwrap());
+        assert_eq!(latest(&app, &ava).mission.status, MissionStatus::Running);
+    }
+
+    #[test]
+    fn a_group_with_what_is_left_of_a_plain_ask_can_be_cleared() {
+        let (app, ava, bea) = setup();
+        let group = app
+            .db
+            .save_group(None, Some("Team"), Some(&[ava.id.clone(), bea.id.clone()]))
+            .unwrap();
+        let chat = ChatRef::Group(group.clone());
+        let new = NewMission::minimal(chat, ava.id.clone(), "Zahlen".into(), None);
+        let id = app.db.create_mission(&new).unwrap().mission.id;
+        let d = delegation(&app, &ava, &bea, "k1");
+        app.db.link_delegation(d.id, id, 1).unwrap();
+        assert!(crate::clear_group(&app, &group).is_err());
+        end(&app, &d, "failed");
+        assert!(crate::clear_group(&app, &group).is_ok());
+        let left = app.db.mission(id).unwrap().mission.status;
+        assert_eq!(left, MissionStatus::Cancelled);
     }
 
     #[test]

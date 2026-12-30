@@ -7938,6 +7938,7 @@ impl App {
     /// Clears an idle Orbi's direct chat. False while it works.
     pub fn clear_chat(self: &Arc<Self>, bot_id: &str) -> DbResult<bool> {
         let _operation = lock(&self.chat_ops);
+        let chat = crate::mission::ChatRef::Direct(bot_id.to_owned());
         // Card updates push the Orbi view, which takes the state lock: check, then release it.
         if self.state().get(bot_id).is_some_and(|s| {
             s.run.is_some()
@@ -7948,9 +7949,7 @@ impl App {
                 || s.resetting
                 || s.takeover
         }) || self.waits_for_mac(bot_id)
-            || self
-                .current_mission(&crate::mission::ChatRef::Direct(bot_id.to_owned()))
-                .is_some()
+            || self.blocks_clearing(&chat)
         {
             return Ok(false);
         }
@@ -7961,6 +7960,8 @@ impl App {
         if !self.db.clear_messages(bot_id)? {
             return Ok(false);
         }
+        // What is left of a plain ask goes with its chat.
+        self.stop_plan(&chat);
         self.drop_stale_archive(&key, newest);
         self.end_batches_of_cleared(bot_id);
         let kept = self.kept_messages(bot_id);

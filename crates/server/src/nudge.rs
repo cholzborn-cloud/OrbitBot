@@ -964,6 +964,10 @@ impl Finder<'_> {
         let on_user = format!("wartet auf {}", self.app.user().acc());
         let mut found = Vec::new();
         for mission in self.app.db.open_missions() {
+            // A plain ask is bookkeeping, never a job the user knows of (ADR 22).
+            if mission.revision < 1 {
+                continue;
+            }
             let (min, why) = match mission.status {
                 MissionStatus::Planning | MissionStatus::Running | MissionStatus::Verifying => {
                     (6 * HOUR, "steht still")
@@ -1009,6 +1013,7 @@ impl Finder<'_> {
             .db
             .open_missions()
             .into_iter()
+            .filter(|mission| mission.revision >= 1)
             .map(|mission| mission.owner)
             .collect();
         let mut found = Vec::new();

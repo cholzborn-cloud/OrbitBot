@@ -2417,6 +2417,25 @@ impl Db {
             .unwrap_or(false)
     }
 
+    /// Whether a question card of this Orbi from `since` on still waits for the user: nobody
+    /// answered or closed it, and the user wrote nothing after it. Never the "how do we go on" card.
+    pub fn open_question(&self, bot_id: &str, since: i64) -> bool {
+        self.c()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages q WHERE q.bot_id = ?1 AND q.created_at >= ?2
+                   AND json_extract(q.card, '$.kind') = 'question'
+                   AND json_extract(q.card, '$.next') IS NOT 1
+                   AND coalesce(json_extract(q.card, '$.picked'), json_extract(q.card, '$.answer'),
+                     json_extract(q.card, '$.skipped'), json_extract(q.card, '$.confirmed'),
+                     json_extract(q.card, '$.answeredBy')) IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM messages u WHERE u.bot_id = q.bot_id
+                     AND u.role = 'user' AND u.status_ask = 0 AND u.id > q.id))",
+                params![bot_id, since],
+                |r| r.get(0),
+            )
+            .unwrap_or(false)
+    }
+
     /// Whether the user has only answered cards so far, up to message `id` (the first questions).
     pub fn only_card_answers(&self, bot_id: &str, id: i64) -> bool {
         self.c()

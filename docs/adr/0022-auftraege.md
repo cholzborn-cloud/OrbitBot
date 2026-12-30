@@ -39,8 +39,8 @@ needs `chat`.
 **Added to finish the work (night of 2026-12-07).**
 
 - **Finish reminder.** After a turn that ends with an open own plan in the direct chat, while the
-  Orbi waits for nothing (no open delegation, no new question card, no queued user message), the
-  server queues one `[Auftrag offen]` event that says what is missing, also when only `botctl
+  Orbi waits for nothing (no open delegation, no open question card since the plan began, the next
+  open step is not the user's, no queued turn that looks at this plan again), the server queues one `[Auftrag offen]` event that says what is missing, also when only `botctl
   finish` is missing. Not after an `[agent]` turn for another Orbi and not after a status
   question. At most 2 per Auftrag, the second only after step progress. In a group, the owner of the
   open planned mission gets a `finish` turn under the same cap ([ADR 20](0020-group-conversations.md)).
@@ -50,7 +50,8 @@ needs `chat`.
 - **Mac wait.** If `need_mac` fails in a turn for the user, the server remembers the Orbi, the
   Auftrag becomes `waiting_mac`, and a watcher wakes the Orbi once with an event when the Mac is
   connected ([ADR 9](0009-orbi-controls-the-mac.md)). Not after newer words of the user, not after a day
-  (6 hours before 0.5.12).
+  (6 hours before 0.5.12). A plan with no change for 12 hours is cancelled, but never while it waits
+  for the Mac.
 - **Mac UI lock.** One Orbi at a time drives `mac ui` tool calls; the lease ends 60 seconds after
   its last call. Others get `409 mac_busy`. `describe`, `run`, `pull` and `push` are free.
 - **One card per draft.** A new draft of the same Orbi to the same recipients with the same subject,
