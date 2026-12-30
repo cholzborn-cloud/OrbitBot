@@ -2045,12 +2045,16 @@ impl App {
         ];
         // A server that never reads its input would block this write for good if it ran here,
         // before the timeout starts. The thread ends when the process is killed below.
+        // Over stdio the end of the input tells the server to stop, and some then drop the call they
+        // are working on: the input stays open until the answer is there (`hold`).
+        let (hold, held) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
             for value in requests {
                 if writeln!(input, "{value}").is_err() {
                     break;
                 }
             }
+            let _ = held.recv();
         });
         let output = child.stdout.take().expect("piped stdout");
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2078,8 +2082,9 @@ impl App {
                     ))
                 })
             });
-        let _ = child.kill();
-        let _ = child.wait();
+        // A starter like `npx` runs the server as a child of its own: all of them end.
+        crate::computer::kill_group(&mut child);
+        drop(hold);
         result
             .map(|value| self.vault.mask_json(&value))
             .map_err(|error| CallFailed {
@@ -2576,19 +2581,22 @@ fn hide_composio(plugins: &mut Vec<Value>) {
     });
 }
 
-/// A third-party command server never gets the login password or the vault key.
 /// How long a command-based MCP server may take to answer (also when it never reads its input).
 #[cfg(not(test))]
 const MCP_COMMAND_TIMEOUT: Duration = Duration::from_secs(45);
 #[cfg(test)]
 const MCP_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// A third-party command server never gets the login password or the vault key. It leads a process
+/// group of its own, so what it starts can be ended with it (`kill_group`).
 fn mcp_process(server: &McpServer) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
     let mut command = std::process::Command::new(&server.command);
     command
         .args(&server.args)
         .env_remove("AUTH_PASSWORD")
-        .env_remove("ORBITBOT_VAULT_KEY");
+        .env_remove("ORBITBOT_VAULT_KEY")
+        .process_group(0);
     command
 }
 
@@ -4377,6 +4385,55 @@ mod opus_tests {
         assert!(error.error.contains("Unknown tool"), "{}", error.error);
         assert!(!error.error.contains("geheimwert-4711"), "{}", error.error);
         assert!(started.elapsed() < Duration::from_millis(1500));
+    }
+
+    /// The Python SDK drops the calls it is working on when its input ends. This one dies then.
+    #[test]
+    fn a_command_server_keeps_its_input_until_it_has_answered() {
+        let app = crate::runner::test_app();
+        let server = command_server(
+            r#"read a; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; read b; read c; exec 3<&0; (cat <&3 >/dev/null; kill -9 $$) & sleep 0.4; echo '{"jsonrpc":"2.0","id":2,"result":{"ok":true}}'"#,
+        );
+        let answer = app
+            .mcp_command(&server, "tools/call", json!({"name":"x"}))
+            .unwrap();
+        assert_eq!(answer, json!({"ok":true}));
+    }
+
+    /// `npx` starts the real server as a child: that one must not stay behind, neither after an
+    /// answer nor after a timeout.
+    #[test]
+    fn what_a_command_server_started_ends_with_it() {
+        let app = crate::runner::test_app();
+        for (name, answer) in [
+            (
+                "answered",
+                r#"echo '{"jsonrpc":"2.0","id":2,"result":{"ok":true}}';"#,
+            ),
+            ("silent", ""),
+        ] {
+            let file = app.cfg.data_dir.join(name);
+            let server = command_server(&format!(
+                "sleep 300 & echo $! > '{}'; read a; read b; read c; {answer} wait",
+                file.display()
+            ));
+            let result = app.mcp_command(&server, "tools/call", json!({"name":"x"}));
+            assert_eq!(result.is_ok(), !answer.is_empty(), "{name}: {result:?}");
+            let child = std::fs::read_to_string(&file).unwrap();
+            let runs = || {
+                std::process::Command::new("kill")
+                    .args(["-0", child.trim()])
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            };
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            while runs() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!runs(), "{name}: process {} still runs", child.trim());
+        }
     }
 
     /// A server that took the call and ended without an answer may have run it. One that never got
