@@ -1748,7 +1748,7 @@ impl App {
         };
         let answered = self.db.final_of_request(request);
         !said
-            && answered.is_none_or(|id| self.is_before_older_result(bot_id, request, id))
+            && answered.is_none_or(|id| self.is_before_older_result(bot_id, msg, request, id))
             && !self.db.request_sent_file(request)
             && self.db.held_says(request).is_empty()
             && !self.request_goes_on(bot_id, request)
@@ -1875,27 +1875,31 @@ impl App {
         })
     }
 
-    /// Whether the final bubble `answer` of `request` came before the answer another Orbi gave to
-    /// an order this request took over, and that order has no answer of its own. "All right, a
-    /// child's jacket" is not the result then: the closing text of the last turn still is news.
-    fn is_before_older_result(&self, bot_id: &str, request: i64, answer: i64) -> bool {
-        let Some(request) = self.db.message(request) else {
-            return false;
-        };
-        let orders = self.cut_orders(&request);
-        let mut open = orders
-            .iter()
-            .filter(|o| self.db.final_of_request(o.id).is_none())
-            .peekable();
-        if open.peek().is_none() {
+    /// Whether the final bubble `answer` of `request` is no result for the turn of `msg`, the answer of another
+    /// Orbi that came later: this request took over an order that waited for an Orbi, too, and has no answer of its
+    /// own. "All right, a child's jacket" is not the result then: the closing text of the last turn still is news.
+    fn is_before_older_result(
+        &self,
+        bot_id: &str,
+        msg: &Message,
+        request: i64,
+        answer: i64,
+    ) -> bool {
+        if msg.role != "reply" || msg.id < answer {
             return false;
         }
-        let handoffs = self.db.delegations_of(bot_id, 50);
-        open.any(|o| {
-            handoffs
-                .iter()
-                .any(|d| d.turn_id == o.id && d.reply_message_id.is_some_and(|id| id > answer))
-        })
+        let orders = self
+            .db
+            .message(request)
+            .map(|m| self.cut_orders(&m))
+            .unwrap_or_default();
+        orders
+            .iter()
+            .filter(|o| self.db.final_of_request(o.id).is_none())
+            .any(|o| {
+                let mut handoffs = self.db.delegations_of(bot_id, 50).into_iter();
+                handoffs.any(|d| d.turn_id == o.id && d.reply_message_id.is_some())
+            })
     }
 
     /// What the user wrote went as a correction to a job another Orbi still works on, or whose answer
@@ -2744,6 +2748,13 @@ mod tests {
     /// that had cut it off still waited for two Orbis.
     #[test]
     fn an_order_goes_on_while_the_message_that_took_it_over_waits() {
+        // The first Orbi may also answer while the user writes, before "Alles klar.".
+        for answered_first in [false, true] {
+            order_taken_over(answered_first);
+        }
+    }
+
+    fn order_taken_over(answered_first: bool) {
         let (app, bot, order) = asked();
         let bea = app
             .db
@@ -2789,12 +2800,13 @@ mod tests {
         let sights = ask(order, "Orte");
         let later = user_says(&app, &bot, "Jacke für ein Kind");
         app.db.link_cut_order(later, order);
+        let early = answered_first.then(|| answer(sights));
         let jackets = ask(later, "Jacke");
         app.db
             .add_request_message(&bot, "Alles klar.", &[], later, "final")
             .unwrap();
         // The first answer: its order has no result yet, and the jackets are still missing.
-        let reply = answer(sights);
+        let reply = early.unwrap_or_else(|| answer(sights));
         assert!(!news(&reply, order));
         // An order of its own in between is not kept back by them.
         let other = user_says(&app, &bot, "Etwas anderes");
