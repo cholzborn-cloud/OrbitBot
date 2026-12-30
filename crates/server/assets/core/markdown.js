@@ -97,7 +97,7 @@ const PRODUCT = /^(?:node|vue|next|nuxt|three|d3|react|express|alpine|ember|back
 // Inline code that is a shell command, not a path: a known command word, a flag, a pipe or redirect, a "$ " prompt.
 const COMMAND = /^\$\s|^(?:cd|ls|cat|rm|cp|mv|mkdir|touch|open|git|npm|npx|cargo|brew|sudo|curl|ssh|scp|node|python3?|bash|sh|make|tar|grep|find|echo|chmod|kill|pkill|killall|docker|tauri|rustup|systemctl|launchctl|swift|xcodebuild|botctl)\s|\s--?[A-Za-z]|\s(?:\|\||&&|[|;>])\s|\$\(/;
 export const looksLikeCommand = code => COMMAND.test(code);
-const FILE_PATH = /^(?:(?:~|\.{1,2})?\/)?(?:[\w@.+-]+\/)+[\w@.+-]*(?::\d+(?::\d+)?)?$|^[\w@+-][\w@.+-]*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?::\d+)?)?$/;
+const FILE_PATH = new RegExp(`^(?:(?:~|\\.{1,2})?/)?(?:[${NAME}@.+-]+/)+[${NAME}@.+-]*(?::\\d+(?::\\d+)?)?$|^[${NAME}@+-][${NAME}@.+-]*\\.[A-Za-z][A-Za-z0-9]{0,7}(?::\\d+(?::\\d+)?)?$`, 'u');
 // In inline code a "/" alone does not make a path ("origin/main", "/compact", "1/2", "km/h"): it needs a start a path has, a
 // closing "/" or a file name with an ending. The chip shows only the last part, so anything else must stay whole.
 const ROOTED = new RegExp(`^(?:~/|\\.{1,2}/|/(?:${ROOTS}|usr|private|System)(?:/|$))`);
@@ -270,13 +270,14 @@ const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 
 // An opening fence: the marks, the language, and what models add behind it ("{1,3}", title="app.js", a file name), which is
 // ignored. Other words behind it keep the line text.
-const FENCE = /^(\s*)(`{3,}|~{3,})\s*([\w+#.-]*)(?:\s*\{[^{}`~]*\}|\s+(?:[\w-]+=(?:"[^"`~]*"|'[^'`~]*'|[^\s`~"'{}]+)|[^\s`~{}=]*\.[A-Za-z0-9]{1,8}))*\s*$/;
+const FENCE = /^(\s*)(`{3,}|~{3,})\s*(?!\s)([\w+#.-]*)(?:\s*\{[^{}`~]*\}|\s+(?:[\w-]+=(?:"[^"`~]*"|'[^'`~]*'|[^\s`~"'{}]+)|[^\s`~{}=]*\.[A-Za-z0-9]{1,8}))*\s*$/;
 /**
  * The code block that opens at lines[i] → { code, language, closed, end } (end: the line after it), else null. It closes with at
- * least as many of the same marks and nothing else; each code line loses at most the indent of the opening line.
+ * least as many of the same marks and nothing else; each code line loses at most the indent of the opening line. `first` stands in
+ * for lines[i].
  */
-function readFence(lines, i) {
-  const open = FENCE.exec(lines[i]);
+function readFence(lines, i, first = lines[i]) {
+  const open = FENCE.exec(first);
   if (!open) return null;
   const [, indent, marks, language] = open, close = new RegExp(`^\\s*${marks[0]}{${marks.length},}\\s*$`), margin = new RegExp(`^[ \\t]{0,${indent.length}}`);
   const code = [];
@@ -284,6 +285,12 @@ function readFence(lines, i) {
   while (end < lines.length && !close.test(lines[end])) code.push(lines[end++].replace(margin, ''));
   const closed = end < lines.length;
   return { code: code.join('\n'), language, closed, end: closed ? end + 1 : end };
+}
+
+/** The code block that opens right behind a list marker ("- ```sh", "- [ ] ```sh"), else null: its closing line must not open a block of its own. */
+function itemFence(lines, i) {
+  const item = ITEM.exec(lines[i]);
+  return item && readFence(lines, i, ' '.repeat(lines[i].length - item[3].length) + item[3].replace(/^\[[ xX]\]\s+/, ''));
 }
 
 /** Nested <ul>/<ol> from flat items { depth, ordered, start, parts, task }; a part is Markdown text or the { html } of a code block. */
@@ -367,9 +374,9 @@ export function parseBlocks(text, options = {}) {
         const next = ITEM.exec(lines[i]);
         const depth = next ? Math.min(2, Math.floor(next[1].replace(/\t/g, '  ').length / 2)) : 0;
         if (next && (/\d/.test(next[2]) === ordered || depth > 0)) {
-          const task = /^\[([ xX])\]\s+(.*)$/.exec(next[3]);
-          items.push({ depth, ordered: /\d/.test(next[2]), start: /\d/.test(next[2]) ? parseInt(next[2], 10) : 1, parts: [task ? task[2] : next[3]], task: task ? (task[1] === ' ' ? 'open' : 'done') : '' });
-          i++;
+          const task = /^\[([ xX])\]\s+(.*)$/.exec(next[3]), block = itemFence(lines, i);
+          items.push({ depth, ordered: /\d/.test(next[2]), start: /\d/.test(next[2]) ? parseInt(next[2], 10) : 1, parts: [block ? { html: fenceHtml(block) } : task ? task[2] : next[3]], task: task ? (task[1] === ' ' ? 'open' : 'done') : '' });
+          i = block ? block.end : i + 1;
           continue;
         }
         const indented = !next && items.length && /^\s{2,}\S/.test(lines[i]);
@@ -381,7 +388,7 @@ export function parseBlocks(text, options = {}) {
         i++;
       }
       // Hard rule (maintainer, 2026-11-29): a lone "12. bis 23. Juli" is a sentence with a date, not a one-item list.
-      if (ordered && items.length === 1 && !items[0].task) { i = start; if (!paragraph.length) paragraphStart = i; paragraph.push(lines[i++]); continue; }
+      if (ordered && items.length === 1 && !items[0].task && typeof items[0].parts[0] === 'string') { i = start; if (!paragraph.length) paragraphStart = i; paragraph.push(lines[i++]); continue; }
       add(start, i, listHtml(items, inline)); continue;
     }
     if (!paragraph.length) paragraphStart = i;
@@ -415,9 +422,9 @@ export function repairMarkdown(text) {
   const value = String(text || '');
   const lines = value.split('\n');
   for (let i = 0; i < lines.length;) {
-    const fence = readFence(lines, i);
+    const fence = readFence(lines, i) || itemFence(lines, i);
     // An open fence renders to the end by itself; an opening line that is still arriving is left alone.
-    if (fence ? !fence.closed : i === lines.length - 1 && /^\s*(```|~~~)/.test(lines[i])) return value;
+    if (fence ? !fence.closed : i === lines.length - 1 && /^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:```|~~~)/.test(lines[i])) return value;
     i = fence ? fence.end : i + 1;
   }
   const lastBreak = value.lastIndexOf('\n\n');

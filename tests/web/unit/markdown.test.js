@@ -321,6 +321,20 @@ describe('code blocks inside a list item', () => {
   });
 });
 
+describe('a code block right behind the list marker', () => {
+  it.each([['- ```bash\n  npm i\n  ```\n- b\n\nDanach **wichtig**', 2], ['1. ```bash\n   npm i\n   ```\n2. b\n\nDanach **wichtig**', 2], ['1. ```bash\n   npm i\n   ```\n\nDanach **wichtig**', 1], ['- [ ] ```bash\n  npm i\n  ```\n- b\n\nDanach **wichtig**', 2]])('ends with its fence, the text after it stays text: %s', (text, items) => {
+    const el = mount(markdownHtml(text));
+    expect(el.querySelectorAll('li').length).toBe(items);
+    expect(el.querySelectorAll('.code-block').length).toBe(1);
+    expect(el.querySelector('li .code-block code').textContent).toBe('npm i');
+    expect(el.querySelector('p strong').textContent).toBe('wichtig');
+  });
+  it('is left alone while it streams', () => {
+    for (const text of ['- ```bash\n  echo **x', '- ```js title="a']) expect(repairMarkdown(text)).toBe(text);
+    expect(repairMarkdown('- ```\n  x\n  ```\n- **b')).toBe('- ```\n  x\n  ```\n- **b**');
+  });
+});
+
 describe('fence lines with more than the language', () => {
   it.each(['```js title="app.js"', '```js {1,3}', '```js src/app.js'])('%s stays one code block', fence => {
     const el = mount(markdownHtml(`${fence}\nconst a = 1;\n\`\`\`\n\nDanach **wichtig**`));

@@ -180,6 +180,7 @@ describe('file names with umlauts', () => {
   it.each(['NFC', 'NFD'])('chips the whole name (%s)', form => {
     const n = text => text.normalize(form);
     expect(chips(n('Ich habe Prüfung.pdf und Hausaufgaben_Größe.md.'))).toEqual([n('Prüfung.pdf'), n('Hausaufgaben_Größe.md')]);
+    expect(chips(n('In `Prüfung.pdf` und `Übungen/Lösung.pdf`'))).toEqual([n('Prüfung.pdf'), n('Übungen/Lösung.pdf')]);
     expect(chips(n('Liegt in /Users/x/Schule/Übungen/Lösung.pdf jetzt'))).toEqual([n('/Users/x/Schule/Übungen/Lösung.pdf')]);
   });
   it('still starts a name after another script', () => { expect(chips('请打开README.md')).toEqual(['README.md']); });
