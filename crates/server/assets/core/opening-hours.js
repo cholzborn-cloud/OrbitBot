@@ -150,28 +150,44 @@ function localTime(country, now) {
   };
 }
 
+/** The times of a day `at` (`{ year, month, date, day }`) with the holidays and dates of `hours`; null when it cannot be said. */
+export function timesOn(week, country, at, hours = '') {
+  const other = special(hours, String(country || '').toUpperCase(), at, week[at.day]);
+  if (other === undefined) return week[at.day];
+  return other ? other.times : null;
+}
+
 /**
  * `{ open, text }` for now ("bis 18:00", "öffnet 8:00", "öffnet Montag 8:00"), or null when it cannot be known. `hours` is
- * the source text of `week`: its holidays and dates count for today; `open: null` when they leave it open either way.
+ * the source text of `week`: its holidays and dates count for today, for last night and for the next opening; `open: null`
+ * when they leave it open either way.
  */
 export function openNow(week, country, now = new Date(), hours = '') {
   const here = week && localTime(country, now);
   if (!here) return null;
-  const today = special(hours, String(country).toUpperCase(), here, week[here.day]);
-  if (today !== undefined) {
-    const running = today && [...today.times, ...week[(here.day + 6) % 7].map(([a, b]) => [a - 1440, b - 1440])].find(([a, b]) => a <= here.minute && here.minute < b);
-    // Not to be said, or yesterday's late night into a closed day.
-    if (!today || (running && !today.times.length)) return { open: null, text: '' };
-    if (running) return { open: true, text: t(`bis ${clock(running[1] + 1440 * (running[1] < 0))}`, `until ${clock(running[1])}`) };
-    return { open: false, text: '' };
+  const dayAt = i => {
+    const d = new Date(Date.UTC(here.year, here.month - 1, here.date + i));
+    return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, date: d.getUTCDate(), day: (d.getUTCDay() + 6) % 7 };
+  };
+  const timesAt = i => timesOn(week, country, dayAt(i), hours);
+  const today = timesAt(0);
+  if (!today) return { open: null, text: '' };
+  const other = today !== week[here.day]; // a holiday or a date of the source
+  if (!other && week.every(day => day.length === 1 && day[0][0] === 0 && day[0][1] === 1440)) return { open: true, text: t('rund um die Uhr', '24 hours') };
+  const runningOf = times => times.find(([a, b]) => a <= here.minute && here.minute < b);
+  let running = runningOf(today);
+  if (!running) {
+    const before = timesAt(-1);
+    running = runningOf((before ?? week[(here.day + 6) % 7]).map(([a, b]) => [a - 1440, b - 1440]));
+    // Yesterday's hours cannot be said, or its late night runs into a closed day.
+    if (running && (!before || (other && !today.length))) return { open: null, text: '' };
   }
-  if (week.every(day => day.length === 1 && day[0][0] === 0 && day[0][1] === 1440)) return { open: true, text: t('rund um die Uhr', '24 hours') };
-  const running = [...week[here.day].map(([a, b]) => [a, b]), ...week[(here.day + 6) % 7].map(([a, b]) => [a - 1440, b - 1440])]
-    .find(([a, b]) => a <= here.minute && here.minute < b);
   if (running) return { open: true, text: t(`bis ${clock(running[1] + 1440 * (running[1] < 0))}`, `until ${clock(running[1])}`) };
+  if (other) return { open: false, text: '' };
   for (let i = 0; i < 8; i++) {
-    const day = (here.day + i) % 7;
-    const next = week[day].map(([a]) => a).filter(a => i > 0 || a > here.minute).sort((a, b) => a - b)[0];
+    const times = timesAt(i), { day } = dayAt(i);
+    if (!times) break; // a day that cannot be said: no next opening
+    const next = times.map(([a]) => a).filter(a => i > 0 || a > here.minute).sort((a, b) => a - b)[0];
     if (next != null) return { open: false, text: i === 0 ? t(`öffnet ${clock(next)}`, `opens ${clock(next)}`) : t(`öffnet ${i === 1 ? 'morgen' : NAMES()[day]} ${clock(next)}`, `opens ${i === 1 ? 'tomorrow' : NAMES()[day]} ${clock(next)}`) };
   }
   return { open: false, text: '' };
@@ -184,11 +200,8 @@ export function openNow(week, country, now = new Date(), hours = '') {
 export function openOn(week, country, day, hours = '') {
   const [year, month, date] = String(day).split('-').map(Number);
   if (!week || !year) return null;
-  const at = { year, month, date, day: (new Date(Date.UTC(year, month - 1, date)).getUTCDay() + 6) % 7 };
-  const other = special(hours, String(country || '').toUpperCase(), at, week[at.day]);
-  if (other === null) return null;
-  const times = other ? other.times : week[at.day];
-  return { open: times.length > 0, text: timesText(times) };
+  const times = timesOn(week, country, { year, month, date, day: (new Date(Date.UTC(year, month - 1, date)).getUTCDay() + 6) % 7 }, hours);
+  return times && { open: times.length > 0, text: timesText(times) };
 }
 
 const timesText = times => times.map(([a, b]) => (a === 0 && b === 1440 ? t('rund um die Uhr', '24 hours') : `${clock(a)}–${clock(b)}`)).join(', ');

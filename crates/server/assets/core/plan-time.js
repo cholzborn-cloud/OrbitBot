@@ -3,6 +3,22 @@
 /** The calendar day before `now`. Not 24 hours earlier: after a clock change that can be two days back. */
 export const dayBefore = (now = new Date()) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
 
+/** Runs `fn` when the calendar day changes while the page stays open: at midnight, and when the page comes back, because
+ *  timers stand still while the computer sleeps. */
+export function onNewDay(fn) {
+  let day = new Date().toDateString(), timer = 0;
+  const check = () => {
+    const today = new Date().toDateString();
+    if (today !== day) { day = today; fn(); }
+    clearTimeout(timer);
+    const next = new Date();
+    next.setHours(24, 0, 1, 0);
+    timer = setTimeout(check, next - Date.now());
+  };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+  check();
+}
+
 const pad = number => String(number).padStart(2, '0');
 
 // Spoken times: "halb 8" is 7:30, "viertel nach 8" 8:15, "viertel vor 8" and "dreiviertel 8" 7:45,
