@@ -14,7 +14,7 @@ carry everything along, and it can look up the rest at any time.
 
 - **After the answer, in the background** (`compaction.rs`). When the Orbi has nothing left to do, the server runs `/compact` in
   the same session with the same model. It is no run of the Orbi: no line, no event, no message, no unread mark. A failure
-  is only in the server log. The usage has a row of its own (`status: "compact"`).
+  is only in the server log. The usage has a row of its own (`status: "compact"`): its cost counts, but it is no task.
 - **Size** is what the last single call read and wrote, kept for each session: direct chat, group, routine, work for others.
 
   | When | From | Why |
@@ -41,7 +41,7 @@ carry everything along, and it can look up the rest at any time.
   every turn. It goes in whole again after every summary, also Claude Code's own, in another session, after a run that
   did not end well and when its text changed. Only for programs that tell of their summaries.
 - **"Vergiss das"**: `botctl history forget` takes messages and notes out of every search of every Orbi, and the session is summed
-  up without them. The user still sees the message; clearing the chat deletes it.
+  up again, with the order to leave them out. The server keeps them out of the notes; the summary itself is up to the model. The user still sees the message; clearing the chat deletes it.
 
 ## Consequences
 

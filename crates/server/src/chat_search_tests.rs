@@ -114,6 +114,42 @@ fn a_search_stays_short_however_long_the_chat_is() {
     assert!(texts.iter().all(|t| t.contains("Projekt Alpha")));
 }
 
+/// An old list is what was asked for: many newer ones that share a word must not take its room.
+#[test]
+fn newer_long_cards_do_not_push_out_the_best_hit() {
+    let (app, bot) = chat();
+    let list = |name: &str| {
+        let item = |n| json!({"name": format!("{name} {n}"), "price": format!("{n},90 €"), "shop": "Laden mit einem langen Namen"});
+        json!({"kind": "block", "type": "products", "title": name, "items": (1..30).map(item).collect::<Vec<_>>()})
+    };
+    let old = say(
+        &app,
+        &bot,
+        "bot",
+        "Die Kopfhörer im Angebot",
+        Some(list("Kopfhörer")),
+    );
+    for name in ["Lampe", "Tisch", "Stuhl", "Regal", "Teppich", "Vase", "Uhr"] {
+        let text = format!("{name} im Angebot");
+        say(&app, &bot, "bot", &text, Some(list(name)));
+    }
+    let hits = app.search_chat(
+        &bot,
+        DIRECT,
+        "Kopfhörer Angebot Laden Namen",
+        None,
+        HITS,
+        true,
+    );
+    let hits = hits.unwrap();
+    assert!(hits.iter().any(|h| h["id"] == old), "{hits:?}");
+    // What is shown stands with the newest first.
+    assert!(
+        hits.windows(2)
+            .all(|two| two[0]["at"].as_i64() >= two[1]["at"].as_i64())
+    );
+}
+
 #[test]
 fn notes_of_a_summary_are_found_with_the_day_of_their_message_and_go_with_the_chat() {
     let (app, bot) = chat();

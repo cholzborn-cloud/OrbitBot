@@ -1106,7 +1106,8 @@ Both timestamps are optional milliseconds since epoch.
 
 - **UsageRun**: `{id,botId,harness,model,startedAt,durationMs,inputTokens,outputTokens,costUsd,status}`.
   `status` describes one program invocation (`done`, `error`, `interrupted` or `null` for older rows),
-  or `compact`: the quiet summary of a session ([ADR 50](adr/0050-quiet-summaries.md)), which is no run of the Orbi.
+  or `compact`: the quiet summary of a session ([ADR 50](adr/0050-quiet-summaries.md)), which is no run of the Orbi
+  and not in the `runs` of its provider; its tokens and costs are.
   Retries count separately. This is not the completion status of a multi-step mission.
   Token and cost values are `null` when the harness does not report them.
 - **UsageProvider**: `{harness,runs,inputTokens,outputTokens,costUsd,limit}`, one per

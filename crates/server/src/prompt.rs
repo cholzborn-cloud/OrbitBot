@@ -3633,6 +3633,11 @@ mod tests {
             assert!(!old.contains(word), "{word}");
             assert!(new.contains(word), "{word}");
         }
+        // Said by its own word, so an image without it hears nothing of these.
+        for word in ["--new-topic", "history forget"] {
+            assert!(!old.contains(word) && !new.contains(word), "{word}");
+            assert!(all(&["step7", TOPIC]).contains(word), "{word}");
+        }
         assert!(!old.contains("botctl routine update <id> --model"));
         assert!(old.contains("nach dem Update") && !new.contains("nach dem Update"));
         assert!(old.contains("botctl routine add") && !old.contains("<!--"));

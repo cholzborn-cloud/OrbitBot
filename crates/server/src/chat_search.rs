@@ -229,14 +229,12 @@ fn ranked(q: &str, docs: &[Doc]) -> Vec<(f64, usize)> {
     hits
 }
 
-/// The best hits, the newest first.
+/// The best hits, the best first.
 fn best(q: &str, docs: Vec<Doc>, limit: usize) -> Vec<Doc> {
     let mut places: Vec<usize> = ranked(q, &docs).into_iter().map(|(_, i)| i).collect();
     places.truncate(limit);
     let mut docs: Vec<Option<Doc>> = docs.into_iter().map(Some).collect();
-    let mut hits: Vec<Doc> = places.into_iter().filter_map(|i| docs[i].take()).collect();
-    hits.sort_by_key(|doc| std::cmp::Reverse(doc.at));
-    hits
+    places.into_iter().filter_map(|i| docs[i].take()).collect()
 }
 
 /// At most `most` letters of `text`, from around letter `at`.
@@ -271,7 +269,8 @@ fn first_hit(q: &str, text: &str) -> usize {
     0
 }
 
-/// The hits as `botctl history` prints them, short enough for every search.
+/// The hits as `botctl history` prints them, the newest first and short enough for every search.
+/// The room goes to the best ones: newer lists must not push out the one that was asked for.
 fn shown(q: &str, hits: Vec<Doc>) -> Vec<Value> {
     let mut room = ALL;
     let mut out = Vec::new();
@@ -288,12 +287,13 @@ fn shown(q: &str, hits: Vec<Doc>) -> Vec<Value> {
             .map_or_else(String::new, |n| format!("Notiz n{n}: "));
         let text = format!("[{day}] {note}{}", text.trim());
         let long = text.chars().count();
-        if long > room && !out.is_empty() {
-            break;
+        if long > room {
+            continue;
         }
-        room = room.saturating_sub(long);
+        room -= long;
         out.push(json!({ "id": doc.id, "role": doc.role, "text": text, "at": doc.at }));
     }
+    out.sort_by_key(|hit| std::cmp::Reverse(hit["at"].as_i64()));
     out
 }
 
@@ -515,10 +515,11 @@ impl App {
             docs.extend(self.db.notes_of(bot_id, chat)?);
             docs.extend(self.memory_docs(bot_id, chat != crate::sessions::DIRECT));
         }
-        // The question that runs now is no answer to itself.
-        let turn = self
-            .current_turn(bot_id)
-            .filter(|_| own && chat == crate::sessions::DIRECT);
+        // The question that runs now is no answer to itself, also in a turn that goes on with it.
+        let asks = own && chat == crate::sessions::DIRECT;
+        let turn = self.current_turn(bot_id).filter(|_| asks);
+        let order = self.current_order(bot_id).filter(|_| asks);
+        docs.retain(|doc| doc.note.is_some() || Some(doc.id) != order);
         let until = [before, turn]
             .into_iter()
             .flatten()
@@ -581,8 +582,9 @@ impl App {
         let gone = self.db.forget(bot_id, &chat, ids, notes)?;
         // "Vergiss, dass ich in X wohne" says it itself.
         if chat == crate::sessions::DIRECT {
-            self.db
-                .forget(bot_id, &chat, self.current_turn(bot_id).as_slice(), &[])?;
+            let said = [self.current_turn(bot_id), self.current_order(bot_id)];
+            let said: Vec<i64> = said.into_iter().flatten().collect();
+            self.db.forget(bot_id, &chat, &said, &[])?;
         }
         self.note_forget(bot_id);
         Ok(gone)

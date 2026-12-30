@@ -3581,7 +3581,10 @@ async fn get_usage(State(app): State<AppState>, Query(uq): Query<UsageQuery>) ->
             }
         };
         let p = &mut providers[at];
-        p["runs"] = json!(p["runs"].as_i64().unwrap_or(0) + 1);
+        // A quiet summary costs, but it is no task of the Orbi.
+        if run.status.as_deref() != Some("compact") {
+            p["runs"] = json!(p["runs"].as_i64().unwrap_or(0) + 1);
+        }
         for (key, value) in [
             ("inputTokens", run.input_tokens),
             ("outputTokens", run.output_tokens),

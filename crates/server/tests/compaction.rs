@@ -114,6 +114,11 @@ fn the_answer_comes_first_and_nobody_sees_the_summary() {
         (&row["inputTokens"], &row["outputTokens"]),
         (&json!(130_000), &json!(900))
     );
+    // Its tokens count, but it is no task (the page shows this number as one).
+    let tasks = usage["runs"].as_array().unwrap().len() - 1;
+    let of = |p: &&Value| p["harness"] == "claude";
+    let provider = usage["providers"].as_array().unwrap().iter().find(of);
+    assert_eq!(provider.unwrap()["runs"], tasks);
     // The session goes on, and one summary is enough.
     size(&server, &me, 45_000);
     server.send_text(&me, "job:reply:Danach");

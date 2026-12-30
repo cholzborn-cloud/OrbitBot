@@ -1194,6 +1194,8 @@ function niceMax(value) {
 }
 
 const byOrder = (a, b) => (HARNESS_ORDER.indexOf(a) + 1 || 99) - (HARNESS_ORDER.indexOf(b) + 1 || 99);
+/** A quiet summary of a long chat (`compact`) costs, but it is no task. */
+const tasksOf = rows => rows.filter(run => run.status !== 'compact');
 const costOf = rows => rows.some(run => run.costUsd != null) ? rows.reduce((total, run) => total + (run.costUsd || 0), 0) : null;
 const listed = names => new Intl.ListFormat(locale, { type: 'conjunction' }).format(names);
 
@@ -1239,7 +1241,7 @@ function renderUsage() {
   // task without a cost (stopped early, failed): those are only counted, without blaming the program.
   const priced = new Set(runs.filter(run => run.costUsd != null).map(run => run.harness));
   const unpriced = [...new Set(runs.filter(run => !priced.has(run.harness)).map(run => run.harness))].sort(byOrder).map(harnessName);
-  const missing = runs.filter(run => run.costUsd == null && priced.has(run.harness)).length;
+  const missing = tasksOf(runs).filter(run => run.costUsd == null && priced.has(run.harness)).length;
   const notes = !runs.length ? [t('In diesem Zeitraum hat kein Orbi gearbeitet.', 'No Orbi worked in this period.')] : [
     // The programs work the amount out at API prices, also for a subscription login (Claude Pro or Max), where nothing of it
     // is charged per task: say it is an estimate, so nobody takes it for a bill.
@@ -1250,15 +1252,15 @@ function renderUsage() {
     missing && !unpriced.length ? t(missing === 1 ? 'Eine Aufgabe ohne Kostenangabe ist nur gezählt.' : `${number(missing)} Aufgaben ohne Kostenangabe sind nur gezählt.`, missing === 1 ? 'One task without a reported cost is only counted.' : `${number(missing)} tasks without a reported cost are only counted.`) : '',
   ].filter(Boolean);
   const overview = `<div class="card st-usage"><div class="st-usage-header">${choice('usageRange', [['week', t('Woche', 'Week')], ['month', t('Monat', 'Month')]], usageRange, t('Zeitraum', 'Period'))}<span>${esc(range(days))}</span></div>
-    <div class="st-numbers"><div data-metric="cost"><small>${t('Geschätzte Kosten', 'Estimated cost')}</small><b>${money(cost)}</b></div><div data-metric="tasks"><small>${t('Aufgaben', 'Tasks')}</small><b>${number(runs.length)}</b></div></div>
+    <div class="st-numbers"><div data-metric="cost"><small>${t('Geschätzte Kosten', 'Estimated cost')}</small><b>${money(cost)}</b></div><div data-metric="tasks"><small>${t('Aufgaben', 'Tasks')}</small><b>${number(tasksOf(runs).length)}</b></div></div>
     ${cost ? renderChart(days, runs) : ''}
     <p class="st-hint-text">${esc(notes.join(' '))}</p></div>`;
   // How much of it all went to whom: by cost, or by tasks while no program reports a cost.
   sharesAt ??= Date.now();
   const share = (part, all, bot) => all > 0 ? `<span class="st-share" aria-hidden="true"><i data-css="--w:${Math.max(2, Math.round(part / all * 100))}%;--age:${Date.now() - sharesAt}ms;--c:${tintOf(bot)}"></i></span>` : '';
   const perOrbi = bots().map(bot => ({ bot, own: runs.filter(run => run.botId === bot.id) })).filter(({ own }) => own.length)
-    .map(({ bot, own }) => ({ bot, own, cost: costOf(own) })).sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1) || b.own.length - a.own.length)
-    .map(({ bot, own, cost: ownCost }) => listRow({ lead: orbOf(bot, 30), title: bot.name, text: tasks(own.length), under: share(cost ? ownCost || 0 : own.length, cost || runs.length, bot), end: ownCost == null ? '' : value(money(ownCost), true) })).join('');
+    .map(({ bot, own }) => ({ bot, own, cost: costOf(own) })).sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1) || tasksOf(b.own).length - tasksOf(a.own).length)
+    .map(({ bot, own, cost: ownCost }) => listRow({ lead: orbOf(bot, 30), title: bot.name, text: tasks(tasksOf(own).length), under: share(cost ? ownCost || 0 : tasksOf(own).length, cost || tasksOf(runs).length, bot), end: ownCost == null ? '' : value(money(ownCost), true) })).join('');
   const providers = (usage.providers || []).slice().sort((a, b) => byOrder(a.harness, b.harness));
   const perProgram = providers.map(provider => {
     const limit = provider.limit && !provider.limit.error ? ` · ${t('Limit', 'Limit')} ${number(provider.limit.used)} / ${number(provider.limit.total)}${provider.limit.resetAt ? t(`, zurück am ${date(provider.limit.resetAt)}`, `, resets on ${date(provider.limit.resetAt)}`) : ''}` : '';

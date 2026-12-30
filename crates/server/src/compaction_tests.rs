@@ -162,3 +162,38 @@ fn other_programs_are_left_to_themselves() {
     }
     assert!(!KEEP.contains('\n'));
 }
+
+/// The server's own turn goes on with an order: that order is no answer to a search in it, and
+/// "Vergiss, dass ..." is forgotten itself.
+#[test]
+fn a_turn_that_goes_on_knows_the_message_it_began_with() {
+    use crate::sessions::DIRECT;
+    let app = test_app();
+    let id = app.db.create_bot("A", None, "claude", None, None, false).id;
+    let say = |role: &str, text: &str| {
+        app.db
+            .add_message(&id, role, text, None, false, Some("done"))
+            .unwrap()
+            .id
+    };
+    let fact = say("user", "Ich wohne in Regenbogenstadt");
+    let order = say("user", "Vergiss, dass ich in Regenbogenstadt wohne");
+    let turn = say("event", "Weiter");
+    app.pretend_run(&id);
+    {
+        let mut state = app.state();
+        let run = state.get_mut(&id).unwrap().run.as_mut().unwrap();
+        (run.turn, run.mac_order) = (turn, Some(order));
+    }
+    let found = || {
+        let hits = app.search_chat(&id, DIRECT, "Regenbogenstadt", None, 8, true);
+        let hits = hits.unwrap();
+        hits.iter()
+            .map(|h| h["id"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found(), [fact]);
+    app.forget_in_chat(&id, &[fact], &[]).unwrap();
+    app.state().get_mut(&id).unwrap().run = None;
+    assert!(found().is_empty());
+}

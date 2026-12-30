@@ -89,6 +89,14 @@ test('Nutzung shows one measure, the costs: a program without reported costs is 
   await chooseOption(page, '#setting-usageRange', 'week');
   await expect(content.locator('[data-metric="tasks"] b')).toHaveText('3');
   await expect(content.locator('.st-usage .st-hint-text')).toHaveText('Geschätzte Beträge in US-Dollar, so wie die Programme sie melden. Mit einem Abo sind das nur Richtwerte, bezahlt wird das Abo. 2 Aufgaben ohne Kostenangabe sind nur gezählt.');
+  // A quiet summary of a long chat costs, but nobody hears of it as a task.
+  body = { runs: [run('claude', 0.5), { ...run('claude', 0.25), status: 'compact' }, { ...run('claude', null), status: 'compact' }], providers: [] };
+  await chooseOption(page, '#setting-usageRange', 'month');
+  await expect(content.locator('[data-metric="cost"] b')).toHaveText('0,75 $');
+  await expect(content.locator('[data-metric="tasks"] b')).toHaveText('1');
+  await expect(content.locator('.st-usage .st-hint-text')).not.toContainText('ohne Kostenangabe');
+  body = { runs: [run('claude', 0.5)], providers: [] };
+  await chooseOption(page, '#setting-usageRange', 'week');
   // Both kinds at once: one sentence, "nur gezählt" once.
   body = { runs: [run('claude', 0.5), run('claude', null), run('codex', null)], providers: [] };
   await chooseOption(page, '#setting-usageRange', 'month');

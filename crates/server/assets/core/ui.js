@@ -80,6 +80,7 @@ const ERROR_CODES = {
   emoji_invalid: t('Bitte wähle genau ein Emoji.', 'Please choose exactly one emoji.'),
   approval_mode_invalid: t('Diesen Freigabe-Modus gibt es nicht.', 'This approval mode does not exist.'),
   effort_invalid: t('Diese Denkstufe gibt es nicht.', 'This thinking level does not exist.'),
+  ids_invalid: t('Diese Nachricht oder Notiz gibt es nicht.', 'This message or note does not exist.'),
   query_invalid: t('Der Suchbegriff ist nicht gültig.', 'The search term is not valid.'),
   at_in_past: t('Der Zeitpunkt muss in der Zukunft liegen.', 'The time must be in the future.'),
   schedule_invalid: t('Der Zeitplan ist nicht gültig.', 'The schedule is not valid.'),
