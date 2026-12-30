@@ -173,7 +173,8 @@ export function modelsHtml(ui, mac, paint, here = true) {
   const rows = mac.models.map(model => modelRow(ui, model, model.recommended && !chosen, here)).join('');
   const credits = mac.models.map(model => `<a href="${esc(model.url)}" target="_blank" rel="noopener noreferrer">${esc(model.name)}</a> (${esc(model.by)}${model.base ? esc(t(`, auf Basis von ${model.base}`, `, based on ${model.base}`)) : ''}, ${licence(model)})`).join(', ');
   return `<section class="st-section" data-anchor="speech"><h2>${t('Sprachmodell auf diesem Mac', 'Speech model on this Mac')}</h2>${ui.card(rows + appleRow(ui, mac.apple, here))}
-      <p class="st-hint-text">${t('Deine Aufnahmen bleiben auf diesem Mac und werden nach dem Umwandeln gelöscht. Nur das Modell wird aus dem Internet geladen, und nur, wenn du auf „Laden“ klickst.', 'Your recordings stay on this Mac and are deleted once they are text. Only the model comes from the internet, and only when you click “Download”.')}</p></section>`
+      <p class="st-hint-text">${here ? t('Deine Aufnahmen bleiben auf diesem Mac und werden nach dem Umwandeln gelöscht.', 'Your recordings stay on this Mac and are deleted once they are text.')
+        : t('Zurzeit wandelt dein Server die Aufnahmen um. Mit „Benutzen“ bleiben sie auf diesem Mac.', 'Your server turns recordings into text right now. With “Use” they stay on this Mac.')} ${t('Nur das Modell wird aus dem Internet geladen, und nur, wenn du auf „Laden“ klickst.', 'Only the model comes from the internet, and only when you click “Download”.')}</p></section>`
     + trialCard(ui, mac)
     + (credits ? `<p class="st-hint-text dm-credits">${t('Modelle', 'Models')}: ${credits}. ${t('Umgewandelt und verkleinert von handy-computer für transcribe.cpp (MIT), geladen von huggingface.co.', 'Converted and reduced by handy-computer for transcribe.cpp (MIT), downloaded from huggingface.co.')}</p>` : '');
 }

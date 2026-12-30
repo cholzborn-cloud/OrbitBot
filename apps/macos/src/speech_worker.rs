@@ -153,8 +153,8 @@ fn samples(file: &[u8]) -> Result<Vec<f32>, String> {
         let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
         if head.starts_with(b"data") {
             let data = &body[..size.min(body.len())];
-            let sample = |pair: &[u8]| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0;
-            return Ok(data.chunks_exact(2).map(sample).collect());
+            let sample = |pair: &[u8; 2]| f32::from(i16::from_le_bytes(*pair)) / 32768.0;
+            return Ok(data.as_chunks::<2>().0.iter().map(sample).collect());
         }
         rest = body.get(size + size % 2..).unwrap_or_default();
     }
@@ -177,6 +177,19 @@ fn pieces(mut sound: &[f32], longest: usize) -> Vec<&[f32]> {
     }
     all.push(sound);
     all
+}
+
+/// Canary writes "Ich komme ." in German: the space before a mark at the end of a word goes.
+fn close_marks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        let mark = word.chars().all(|c| ".,?!:;".contains(c));
+        if !out.is_empty() && !mark {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
 }
 
 /// The helper process: loads the model, answers until nobody asks for a while or the app is gone.
@@ -242,7 +255,13 @@ fn hear(
         }
     }
     text.retain(|piece| !piece.is_empty());
-    Ok(text.join(" "))
+    let text = text.join(" ");
+    // Only for a model that is told the language, German or English: French wants its space before "?".
+    Ok(if options.language.is_some() {
+        close_marks(&text)
+    } else {
+        text
+    })
 }
 
 #[cfg(not(target_arch = "aarch64"))]
@@ -294,7 +313,7 @@ mod tests {
             "good",
             "while read -r line; do echo '{\"text\":\" Hallo. \"}'; done",
         );
-        assert_eq!(ask(&good, model, wav, None, long), Ok("Hallo.".into()));
+        assert_eq!(ask(&good, model, wav, long), Ok("Hallo.".into()));
         assert!(
             !ended(Duration::from_millis(50)),
             "it stays for the next one"
@@ -304,17 +323,17 @@ mod tests {
         slot.as_mut().unwrap().child.kill().unwrap();
         slot.as_mut().unwrap().child.wait().unwrap();
         drop(slot);
-        assert_eq!(ask(&good, model, wav, None, long), Ok("Hallo.".into()));
+        assert_eq!(ask(&good, model, wav, long), Ok("Hallo.".into()));
         stop(None);
         let crash = script("crash", "read -r line; kill -ABRT $$");
-        assert!(ask(&crash, model, wav, None, long).is_err());
+        assert!(ask(&crash, model, wav, long).is_err());
         assert!(WORKER.lock().unwrap().is_none());
         let hang = script("hang", "exec sleep 60");
         let start = Instant::now();
-        assert!(ask(&hang, model, wav, None, Duration::from_millis(300)).is_err());
+        assert!(ask(&hang, model, wav, Duration::from_millis(300)).is_err());
         assert!(start.elapsed() < Duration::from_secs(5));
         let error = script("error", "read -r line; echo '{\"error\":\"no\"}'");
-        assert_eq!(ask(&error, model, wav, None, long), Err("no".into()));
+        assert_eq!(ask(&error, model, wav, long), Err("no".into()));
         stop(None);
         for file in [good, crash, hang, error] {
             let _ = std::fs::remove_file(file);
@@ -355,6 +374,13 @@ mod tests {
         assert_eq!(cut.concat(), sound);
         assert_eq!(pieces(&sound, usize::MAX).len(), 1);
         assert_eq!(pieces(&[], 30 * RATE).len(), 1);
+    }
+
+    #[test]
+    fn marks_stand_at_their_word() {
+        let heard = close_marks("Käse , Brot und .NET . Kommst du ? Ja ...");
+        assert_eq!(heard, "Käse, Brot und .NET. Kommst du? Ja...");
+        assert_eq!(close_marks(""), "");
     }
 
     #[test]

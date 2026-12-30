@@ -120,6 +120,8 @@ test('with the server in use the models are still there, and "Benutzen" changes 
   await expect(page.locator('#settingsContent')).toContainText('Bereit');
   await expect(row(page, 'canary-180m-flash')).not.toContainText('Aktiv');
   await expect(row(page, 'apple')).not.toContainText('Aktiv');
+  await expect(page.locator('#settingsContent')).toContainText('Zurzeit wandelt dein Server die Aufnahmen um.');
+  await expect(page.locator('#settingsContent')).not.toContainText('Deine Aufnahmen bleiben auf diesem Mac');
   await shot(page, 'server');
   // The list of places opens and closes with the motion of the app, also while a download goes on.
   await set(page, 'parakeet-ultra', { state: 'loading', loaded: 9 * MB });
