@@ -586,7 +586,9 @@ fn day_number(word: &str) -> Option<u32> {
 /// The flag says that the month was named or the year given, so that the text surely means a date.
 fn written_dates(lower: &str) -> Vec<(u32, u32, bool)> {
     let tokens: Vec<&str> = lower
-        .split(|c: char| !(c.is_alphanumeric() || c == '.'))
+        // With its colon "19:30" stays one token and is no day.
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | ':')))
+        .map(|t| t.trim_matches(':'))
         .filter(|t| !t.is_empty())
         .collect();
     let mut found = Vec::new();
@@ -596,11 +598,14 @@ fn written_dates(lower: &str) -> Vec<(u32, u32, bool)> {
                 Some("of") => i.checked_sub(2).map(|j| tokens[j]),
                 other => other,
             };
+            let o_clock = matches!(tokens.get(i + 2), Some(&("uhr" | "pm")));
+            let after = tokens.get(i + 1).copied().filter(|_| !o_clock);
             let day = before
                 .and_then(day_number)
-                .or_else(|| tokens.get(i + 1).copied().and_then(day_number));
+                .or_else(|| after.and_then(day_number));
             if let Some(day) = day {
-                found.push((day, month, true));
+                // "Jan" is a first name too: "Samstag für 4, Jan kommt mit".
+                found.push((day, month, *token != "jan"));
             }
         } else {
             // "9.1." or "9.1.2027": without the second dot "4.5" may be stars and "19.30" o'clock.
@@ -799,6 +804,16 @@ mod tests {
         assert_eq!(day("vorigen Samstag"), None);
         assert_eq!(day("Sonntag, 9.1.2027"), None, "the two do not fit");
         assert_eq!(day("Sonntag, 9. Januar"), None, "the two do not fit");
+        // "Jan" is a guest here, and the number the time or how many come.
+        for text in [
+            "Samstag mit Jan 19 Uhr",
+            "Samstag mit Jan 16 Uhr",
+            "Samstag mit Jan, 16:30",
+            "Samstag für 4, Jan kommt mit",
+        ] {
+            assert_eq!(day(text), saturday, "{text}");
+        }
+        assert_eq!(day("Saturday, Jan 9"), date("2027-01-09"));
         // 9 January is a Sunday in 2028.
         let later = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
         assert_eq!(day_from_request("Sonntag, 9. Januar", later), None);
