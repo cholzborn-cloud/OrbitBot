@@ -91,15 +91,37 @@ pub fn left_out_line(files: &[String]) -> String {
     format!("{LEFT_OUT_START}{}{LEFT_OUT_END}", files.join(", "))
 }
 
-/// Removes the block that lists the files copied to the asked Orbi and those that stayed behind.
-fn without_files(text: &str) -> &str {
+/// Where the last block of `carry_files` starts in `text`, if there is one.
+fn last_block(text: &str) -> Option<usize> {
     let block = |start: &str, mark: &str| {
         text.rfind(start)
             .filter(|at| text[*at..].contains(mark))
             .unwrap_or(text.len())
     };
-    let list = block(FILES_START, FILES_MARK);
-    &text[..list.min(block(LEFT_OUT_START, LEFT_OUT_END))]
+    let at = block(FILES_START, FILES_MARK).min(block(LEFT_OUT_START, LEFT_OUT_END));
+    (at < text.len()).then_some(at)
+}
+
+/// Removes the block that lists the files copied to the asked Orbi and those that stayed behind.
+fn without_files(text: &str) -> &str {
+    let Some(at) = last_block(text) else {
+        return text;
+    };
+    let mut own = &text[..at];
+    // Every turn of a job brings a block of its own: they stand one behind the other.
+    let only_files = |part: &str| {
+        part.lines().all(|line| {
+            let starts = |start: &str| line.starts_with(start.trim_start());
+            line.is_empty()
+                || line.starts_with("- ")
+                || starts(FILES_START)
+                || starts(LEFT_OUT_START)
+        })
+    };
+    while let Some(at) = last_block(own).filter(|at| only_files(&own[*at..])) {
+        own = &own[..at];
+    }
+    own
 }
 
 /// The block that lists the files copied to the asked Orbi, or "".
@@ -231,7 +253,12 @@ mod tests {
             assert_eq!(shown_reply(&raw), "Ja.");
             assert_eq!(files_block(&raw), block);
         }
+        // Two turns of one job brought a block each.
+        assert_eq!(shown_reply(&format!("Ja.{list}{left}{list}")), "Ja.");
+        assert_eq!(shown_reply(&format!("Ja.{left}{left}")), "Ja.");
         // The Orbi's own words stay.
+        let between = format!("Eins.{list}\n\nZwei.{list}");
+        assert!(shown_reply(&between).ends_with("Zwei."));
         let own = "Fertig.\n\nNicht mitgegeben: die Preise.";
         assert_eq!(shown_reply(own), own);
     }
