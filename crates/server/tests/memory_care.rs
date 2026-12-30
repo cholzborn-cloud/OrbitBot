@@ -80,3 +80,22 @@ fn switched_off_no_model_runs() {
     let file = server.root.join(format!("data/bots/{id}/MEMORY.md"));
     assert_eq!(std::fs::read_to_string(file).unwrap(), FILE);
 }
+
+/// A full disk: without the kept time every look would ask the model again.
+#[test]
+fn without_the_kept_time_no_model_runs() {
+    let mut server = Server::start_ready(30);
+    let db = rusqlite::Connection::open(server.root.join("data/orbitbot.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_run BEFORE INSERT ON meta WHEN NEW.key LIKE 'memory_care_run:%'
+         BEGIN SELECT RAISE(FAIL, 'full'); END",
+    )
+    .unwrap();
+    drop(db);
+    let id = prepare(&mut server, true);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(server.control("summary.prompt"), "");
+    assert!(entries(&server).is_empty());
+    let file = server.root.join(format!("data/bots/{id}/MEMORY.md"));
+    assert_eq!(std::fs::read_to_string(file).unwrap(), FILE);
+}

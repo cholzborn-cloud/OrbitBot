@@ -6843,12 +6843,15 @@ impl App {
         const KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
         self.folder_uploads.sweep(&self.cfg.data_dir);
         for bot in self.db.bots() {
-            let own: HashSet<String> = self
+            // Without the whole list a file of the chat would look like a loose copy.
+            let Some(files) = self
                 .db
-                .attachments(&bot.id)
-                .iter()
-                .map(crate::attachments::stored_entry)
-                .collect();
+                .attachments_read(&bot.id)
+                .report("read the files of a chat before tidying")
+            else {
+                continue;
+            };
+            let own: HashSet<String> = files.iter().map(crate::attachments::stored_entry).collect();
             let dir = self.attachment_dir(&bot.id);
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
@@ -7777,6 +7780,10 @@ impl App {
             return Err(error);
         }
         self.state().remove(bot_id);
+        // Before a round goes on below: it would remind the deleted Orbi of its plan.
+        for group in &groups {
+            self.stop_orphaned_plan(group);
+        }
         self.forget_chat(&format!("bot:{bot_id}"));
         // The memory summary is made from every Orbi's memory, this one's included.
         self.forget_summary();
@@ -12426,6 +12433,39 @@ mod tests {
         assert!(folder.join("passed").exists(), "a fresh folder stays");
         assert!(folder.join(&chat).exists() && folder.join("copy-new.txt").exists());
         assert!(!folder.join("copy-old.txt").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A row that cannot be read must not make its file look like a loose copy: that is for good.
+    #[test]
+    fn an_unreadable_file_list_deletes_nothing() {
+        let dir = std::env::temp_dir().join(format!("orbitbot-unread-{}", std::process::id()));
+        let app = test_app_in(dir.clone());
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let folder = app.attachment_dir(&bot.id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut names = vec!["copy-old.txt".to_string()];
+        for id in ["chat1", "chat2"] {
+            app.db
+                .add_attachment(id, &bot.id, "a.txt", "text/plain", 1)
+                .unwrap();
+            names.push(crate::attachments::stored_name(id, "a.txt"));
+        }
+        let week = std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60);
+        for name in &names {
+            let file = std::fs::File::create(folder.join(name)).unwrap();
+            file.set_modified(week).unwrap();
+        }
+        let there = || -> Vec<bool> { names.iter().map(|n| folder.join(n).exists()).collect() };
+        let size = |sql: &str| {
+            app.db.conn().execute(sql, []).unwrap();
+        };
+        size("UPDATE attachments SET size = 'x' WHERE id = 'chat1'");
+        app.drop_old_copies();
+        assert_eq!(there(), [true, true, true]);
+        size("UPDATE attachments SET size = 1 WHERE id = 'chat1'");
+        app.drop_old_copies();
+        assert_eq!(there(), [false, true, true]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
