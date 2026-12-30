@@ -378,13 +378,17 @@ fn variant_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The words of a node's own fields, and of the article an offer names (`itemOffered`). With `more`, the traits
+/// The fields that say which one it is, and those that also name it.
+const TRAITS: &[&str] = &["size", "color", "material", "pattern"];
+const NAMED: &[&str] = &["name", "sku", "size", "color", "material", "pattern"];
+
+/// The words of these fields of a node, and of the article an offer names (`itemOffered`). With `more`, the traits
 /// that stand as name and value count too (storage, sets): "Speicher" "256 GB".
-fn words_of(node: &Value, more: bool) -> Vec<String> {
+fn words_of(node: &Value, keys: &[&str], more: bool) -> Vec<String> {
     let mut texts = Vec::new();
     for product in [node, &node["itemOffered"]] {
-        for key in ["name", "sku", "size", "color", "material", "pattern"] {
-            let value = &product[key];
+        for key in keys {
+            let value = &product[*key];
             match value.as_str().or_else(|| value["name"].as_str()) {
                 Some(text) => texts.push(text.to_string()),
                 None if value.is_number() => texts.push(value.to_string()),
@@ -401,24 +405,42 @@ fn words_of(node: &Value, more: bool) -> Vec<String> {
     variant_words(&texts.join(" "))
 }
 
-/// Whether a node holds every word of the wish.
-fn holds(node: &Value, wanted: &[String], more: bool) -> bool {
-    let words = words_of(node, more);
+/// Whether these fields of a node hold every word of the wish.
+fn holds(node: &Value, keys: &[&str], wanted: &[String], more: bool) -> bool {
+    let words = words_of(node, keys, more);
     wanted.iter().all(|word| words.contains(word))
 }
 
-/// The ones of `items` that are wanted: those whose own fields hold every word, else the only one whose named
-/// traits do. A size named in a model's measurements is no size.
+/// The ones of `items` that are wanted: those whose traits hold every word, else those whose names do too, else
+/// the only one whose named traits do (a size named in a model's measurements is no size).
 fn fitting<'a>(items: &[&'a Value], wanted: &[String]) -> Vec<&'a Value> {
-    let with = |more: bool| -> Vec<&'a Value> {
-        let all = items.iter().copied();
-        all.filter(|item| holds(item, wanted, more)).collect()
+    // A letter of a name all of them carry ("H&M", "s.Oliver") is no size.
+    let shared = match items {
+        [first, rest @ ..]
+            if !rest.is_empty() && rest.iter().all(|item| item["name"] == first["name"]) =>
+        {
+            variant_words(first["name"].as_str().unwrap_or_default())
+        }
+        _ => Vec::new(),
     };
-    let own = with(false);
-    if !own.is_empty() {
-        return own;
+    let letter = |word: &String| {
+        word.chars().count() == 1 && word.chars().all(char::is_alphabetic) && shared.contains(word)
+    };
+    let keys = if wanted.iter().any(letter) {
+        TRAITS
+    } else {
+        NAMED
+    };
+    let with = |keys: &[&str], more: bool| -> Vec<&'a Value> {
+        let all = items.iter().copied();
+        all.filter(|item| holds(item, keys, wanted, more)).collect()
+    };
+    for found in [with(TRAITS, false), with(keys, false)] {
+        if !found.is_empty() {
+            return found;
+        }
     }
-    let named = with(true);
+    let named = with(keys, true);
     if named.len() == 1 { named } else { Vec::new() }
 }
 
@@ -429,6 +451,25 @@ fn has_traits(node: &Value) -> bool {
             .iter()
             .any(|key| !n[*key].is_null())
     })
+}
+
+/// Whether an entry holds choices of its own, among which `offer_of` has applied the wish already.
+fn narrowed(node: &Value) -> bool {
+    !node["hasVariant"].is_null()
+        || node["offers"]
+            .as_array()
+            .is_some_and(|list| list.iter().filter(|o| has_traits(o)).count() >= 2)
+}
+
+/// Whether several products say which one they are, and not all the same.
+fn differ(products: &[&Value]) -> bool {
+    let mut words = products
+        .iter()
+        .filter(|p| has_traits(p))
+        .map(|p| words_of(p, TRAITS, true));
+    words
+        .next()
+        .is_some_and(|first| words.any(|other| other != first))
 }
 
 /// The cheapest one that is available, else the cheapest.
@@ -448,9 +489,16 @@ fn among(list: &[Value], variant: &[String], above: &Value) -> Option<Offer> {
         .iter()
         .filter_map(|node| Some((node, offer_of(node, variant)?)))
         .collect();
-    if variant.is_empty() || entries.iter().filter(|(node, _)| has_traits(node)).count() < 2 {
+    let told = entries
+        .iter()
+        .filter(|(node, _)| has_traits(node) || narrowed(node))
+        .count();
+    if variant.is_empty() || told < 2 {
         return cheapest(entries.into_iter().map(|(_, offer)| offer).collect());
     }
+    // An entry with choices of its own (a colour with its sizes) is wanted when one of them was.
+    let (deep, entries): (Vec<_>, Vec<_>) =
+        entries.into_iter().partition(|(node, _)| narrowed(node));
     let nodes: Vec<&Value> = entries.iter().map(|(node, _)| *node).collect();
     let mut own = fitting(&nodes, variant);
     if own.is_empty() {
@@ -459,7 +507,7 @@ fn among(list: &[Value], variant: &[String], above: &Value) -> Option<Offer> {
         if let Some(map) = traits.as_object_mut() {
             map.remove("name");
         }
-        let mut known = words_of(&traits, false);
+        let mut known = words_of(&traits, NAMED, false);
         let name = variant_words(above["name"].as_str().unwrap_or_default());
         known.extend(name.into_iter().filter(|w| {
             w.chars().count() > 1 && !w.chars().all(|c| c.is_ascii_digit() || c == '.')
@@ -475,10 +523,12 @@ fn among(list: &[Value], variant: &[String], above: &Value) -> Option<Offer> {
             fitting(&nodes, &rest)
         };
     }
+    let own = entries
+        .into_iter()
+        .filter(|(node, _)| own.iter().any(|one| std::ptr::eq(*one, *node)));
     cheapest(
-        entries
-            .into_iter()
-            .filter(|(node, _)| own.iter().any(|one| std::ptr::eq(*one, *node)))
+        deep.into_iter()
+            .chain(own)
             .map(|(_, offer)| offer)
             .collect(),
     )
@@ -777,9 +827,7 @@ pub fn parse_offer(html: &str, pages: &[&str], variant: Option<&str>) -> Option<
     match main {
         Ok(Some(one)) => offer_of(&priced(&[one]), &variant),
         // Products of one name that differ in size or colour are one list, also from blocks of their own.
-        Ok(None)
-            if !variant.is_empty() && products.iter().filter(|p| has_traits(p)).count() >= 2 =>
-        {
+        Ok(None) if !variant.is_empty() && differ(&products) => {
             offer_of(&priced(&products), &variant)
         }
         Ok(None) => blocks.iter().find_map(|block| {
@@ -2090,6 +2138,38 @@ mod tests {
     }
 
     #[test]
+    fn a_wish_reaches_sizes_below_a_colour_and_a_brand_letter_is_no_size() {
+        let size =
+            |size: &str, stock: &str| json!({"size": size, "price": 59, "availability": stock});
+        let color = |color: &str, stock: &str| {
+            json!({"@type": "Product", "name": "Schuh", "color": color,
+                "offers": [size("38", "InStock"), size("42", stock)]})
+        };
+        let there = |data: Value, wish: &str| read(data, &[], Some(wish)).map(|o| o.available);
+        let colors = json!([color("Schwarz", "OutOfStock"), color("Weiß", "InStock")]);
+        assert_eq!(there(colors.clone(), "Schwarz, 42"), Some(Some(false)));
+        assert_eq!(there(colors, "42"), Some(Some(true)));
+        // The same product in two blocks.
+        let twice = format!(
+            r#"<script type="application/ld+json">{}</script>"#,
+            color("Schwarz", "OutOfStock")
+        )
+        .repeat(2);
+        let seen = parse_offer(&twice, &[], Some("42"));
+        assert_eq!(seen.and_then(|o| o.available), Some(false));
+        let shirt = |size: &str, stock: &str| json!({"name": "H&M Shirt", "size": size, "price": 9, "availability": stock});
+        let shirts = |other: Value| {
+            json!({"@type": "Product", "name": "H&M Shirt",
+                "offers": [shirt("S", "InStock"), other]})
+        };
+        assert_eq!(
+            there(shirts(shirt("M", "OutOfStock")), "M"),
+            Some(Some(false))
+        );
+        assert_eq!(there(shirts(shirt("L", "InStock")), "M"), None);
+    }
+
+    #[test]
     fn a_half_size_is_not_the_whole_one_and_every_fitting_variant_counts() {
         let group = |variants: Value| json!({"@type": "ProductGroup", "name": "Schuh", "hasVariant": variants});
         let one = |size: &str, color: &str, stock: &str| json!({"@type": "Product", "size": size, "color": color, "offers": {"price": 59, "availability": stock}});
@@ -2127,6 +2207,12 @@ mod tests {
             let plain = read(data, &["https://shop.example/p/x"], None).unwrap();
             assert_eq!(plain.cents, Some(1900));
         }
+        // A wish goes before the link.
+        let sized = json!({"@type": "ProductGroup", "hasVariant": [
+            {"@type": "Product", "size": "S", "offers": offer(19, "/p/x?variant=1", "InStock")},
+            {"@type": "Product", "size": "L", "offers": offer(59, second, "InStock")}]});
+        let wished = read(sized, &[second], Some("S"));
+        assert_eq!(wished.and_then(|o| o.cents), Some(1900));
         let gone = read(group("OutOfStock"), &[second], None).unwrap();
         assert_eq!((gone.cents, gone.available), (Some(5900), Some(false)));
     }
