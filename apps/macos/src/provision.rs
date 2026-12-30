@@ -406,24 +406,33 @@ pub fn checksum(file: &Path) -> Result<String, String> {
         .ok_or("SHA-256 konnte nicht berechnet werden.".into())
 }
 
+/// What the server says when another upload or installation holds the lock. English, for `upload_error`.
+const UPLOAD_BUSY: &str = "orbitbot-upload-busy";
+
 // The caller changes to /opt. Verify the complete download before replacing an installation. On a full
 // disk the unfinished copy goes again: the running server needs the space. English, for `upload_error`.
+// Every attempt loads into a file of its own and takes the lock only to unpack: a server does not notice for
+// up to hours that the Mac at the other end is gone, and the dead upload would block every new one.
 fn unpack_command(sha: &str) -> String {
     format!(
         "set -eu; \
          export LC_ALL=C; \
          umask 077; \
+         part=orbitbot-dist.tgz.part.$$; \
+         staging=orbitbot-dist.staging.$$; \
+         find . -maxdepth 1 \"(\" -name \"orbitbot-dist.tgz.part*\" -o -name \"orbitbot-dist.staging*\" \")\" \
+         -mmin +60 -exec rm -rf \"{{}}\" + 2>/dev/null || true; \
+         trap 'rm -rf \"$part\" \"$staging\"' EXIT; \
+         cat > \"$part\"; \
+         echo \"{sha}  $part\" | sha256sum -c -; \
          exec 9>orbitbot-upload.lock; \
-         flock -x 9; \
-         trap 'rm -rf orbitbot-dist.tgz.part orbitbot-dist.staging' EXIT; \
-         cat > orbitbot-dist.tgz.part; \
-         echo '{sha}  orbitbot-dist.tgz.part' | sha256sum -c -; \
-         rm -rf orbitbot-dist.staging; \
-         mkdir orbitbot-dist.staging; \
-         tar -xzf orbitbot-dist.tgz.part -C orbitbot-dist.staging --strip-components=1; \
-         echo '{sha}' > orbitbot-dist.staging/.bundle-sha256; \
+         flock -w 120 9 || {{ echo {UPLOAD_BUSY} >&2; exit 1; }}; \
+         rm -rf \"$staging\"; \
+         mkdir \"$staging\"; \
+         tar -xzf \"$part\" -C \"$staging\" --strip-components=1; \
+         echo {sha} > \"$staging/.bundle-sha256\"; \
          rm -rf orbitbot-dist; \
-         mv orbitbot-dist.staging orbitbot-dist"
+         mv \"$staging\" orbitbot-dist"
     )
 }
 
@@ -500,6 +509,9 @@ fn upload(
 fn upload_error(said: &str) -> String {
     if said.contains("No space left on device") {
         "Auf dem Server ist kein Speicherplatz mehr frei. Lösche dort, was du nicht brauchst, und versuche es noch einmal.".into()
+    } else if said.contains(UPLOAD_BUSY) {
+        // The words of `install-server.sh` for the same case.
+        "Auf dem Server läuft schon eine Installation. Warte ein paar Minuten und versuche es noch einmal.".into()
     } else {
         format!("Das Hochladen hat nicht geklappt ({}).", said.trim())
     }
@@ -647,6 +659,43 @@ pub fn can_update(settings: &Settings, resources: &Path) -> Result<(), String> {
     enough_room(&run(command).map_err(|error| friendly(&error))?)
 }
 
+/// Why the app was not swapped: what `can_update` found out, as finished sentences in the language of the app.
+pub fn refusal(reason: &str, english: bool) -> String {
+    if !english {
+        // The card shows only what ends like a sentence.
+        let end = if reason.ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "."
+        };
+        return format!(
+            "Es wurde nichts installiert, weil sich dein Server von hier nicht aktualisieren lässt. {reason}{end}"
+        );
+    }
+    let room = reason
+        .strip_prefix("Auf dem Server sind nur ")
+        .and_then(|rest| rest.strip_suffix(" MB."))
+        .and_then(|rest| rest.split_once(" MB frei. OrbitBot braucht "));
+    // The openings of `friendly`. A server that refuses the key does answer.
+    let silent = !reason.contains("Permission denied")
+        && [
+            "Der Server antwortet nicht",
+            "Der Server lehnt die Verbindung ab",
+            "Diese Adresse gibt es nicht",
+            "Die Verbindung zum Server hat nicht geklappt",
+        ]
+        .iter()
+        .any(|start| reason.starts_with(start));
+    let why = match room {
+        Some((free, needed)) => {
+            format!("The server has only {free} MB of free disk space. OrbitBot needs {needed} MB.")
+        }
+        None if silent => "It does not answer right now. Check your internet connection and that the server is running, then try again.".into(),
+        None => "Update it on the server itself first.".into(),
+    };
+    format!("Nothing was installed, because your server cannot be updated from here. {why}")
+}
+
 /// In MB: free, all copies of earlier updates (the installer lets old ones go when it needs the room), the database.
 const ROOM: &str = "df -Pm /opt | awk 'NR==2 {print $4}'; for p in backup 'data/orbitbot.sqlite*'; do \
     du -cm /opt/orbitbot/$p 2>/dev/null | awk 'END {print $1+0}'; done";
@@ -752,6 +801,44 @@ mod tests {
         assert!(enough_room("").is_ok());
         assert!(enough_room("what?\n").is_ok());
     }
+
+    #[test]
+    fn an_app_that_is_not_swapped_says_why_in_both_languages() {
+        let own_way = "Update it on the server itself first.";
+        let full = enough_room("900\n0\n100\n").unwrap_err();
+        let said = refusal(&full, true);
+        assert!(
+            said.contains("900 MB") && said.contains("1200 MB"),
+            "{said}"
+        );
+        assert!(!said.contains(own_way), "{said}");
+        for error in [
+            "Operation timed out",
+            "Connection refused",
+            "Could not resolve hostname x",
+            "",
+            "Connection reset by peer",
+        ] {
+            let said = refusal(&friendly(error), true);
+            assert!(said.contains("does not answer"), "{error}: {said}");
+            assert!(!said.contains(own_way), "{error}: {said}");
+        }
+        for reason in [
+            update_error(NOT_ROOT.into()),
+            friendly("root@192.0.2.1: Permission denied (publickey)."),
+        ] {
+            assert!(refusal(&reason, true).ends_with(own_way), "{reason}");
+        }
+        assert_eq!(
+            refusal(&full, false),
+            format!(
+                "Es wurde nichts installiert, weil sich dein Server von hier nicht aktualisieren lässt. {full}"
+            )
+        );
+        // Without its end the card would show another text.
+        assert!(refusal("Der Server hat unerwartet geantwortet", false).ends_with("geantwortet."));
+    }
+
     use std::os::unix::fs::PermissionsExt as _;
 
     fn request(host: &str, user: &str) -> Request {
@@ -868,6 +955,100 @@ mod tests {
             "Das Hochladen hat nicht geklappt (lost connection)."
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_dead_upload_does_not_block_the_next_one() {
+        let dir = std::env::temp_dir().join(format!("orbit-dead-upload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (opt, tools) = (dir.join("opt"), dir.join("tools"));
+        std::fs::create_dir_all(dir.join("bundle/share")).unwrap();
+        std::fs::create_dir_all(&opt).unwrap();
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::write(dir.join("bundle/share/new"), "new").unwrap();
+        // This `flock` really locks what the shell has open as 9, and waits for it without an end.
+        for (name, body) in [
+            (
+                "flock",
+                "#!/usr/bin/perl\nopen(my $lock, '>&=', 9) or exit 2;\nexit(flock($lock, 2) ? 0 : 1);\n",
+            ),
+            ("sha256sum", "#!/bin/sh\nexec /usr/bin/shasum -a 256 -c -\n"),
+        ] {
+            let tool = tools.join(name);
+            std::fs::write(&tool, body).unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let bundle = dir.join("bundle.tgz");
+        let packed = Command::new("/usr/bin/tar")
+            .arg("-czf")
+            .arg(&bundle)
+            .arg("-C")
+            .arg(&dir)
+            .arg("bundle")
+            .status()
+            .unwrap();
+        assert!(packed.success());
+        let script = in_sh(&unpack_command(&checksum(&bundle).unwrap()));
+        let unpack = || {
+            let mut command = Command::new("/bin/sh");
+            command
+                .args(["-c", &script])
+                .current_dir(&opt)
+                .env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+            command
+        };
+        let names = || {
+            let mut names: Vec<_> = std::fs::read_dir(&opt)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        // What an upload left whose server went down: too old to be one that still runs.
+        std::fs::write(opt.join("orbitbot-dist.tgz.part.1"), "half").unwrap();
+        std::fs::create_dir(opt.join("orbitbot-dist.staging.1")).unwrap();
+        let aged = Command::new("/usr/bin/touch")
+            .args(["-t", "202001010000"])
+            .arg(opt.join("orbitbot-dist.tgz.part.1"))
+            .arg(opt.join("orbitbot-dist.staging.1"))
+            .status()
+            .unwrap();
+        assert!(aged.success());
+        // The Mac of the first upload is gone: nothing comes any more, and nothing ends either.
+        let mut dead = unpack()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !names()
+            .iter()
+            .any(|name| name.starts_with("orbitbot-dist.tgz.part") && !name.ends_with("part.1"))
+        {
+            assert!(std::time::Instant::now() < deadline, "no upload began");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let next = output_unless(
+            unpack().stdin(std::fs::File::open(&bundle).unwrap()),
+            &|| std::time::Instant::now() >= end,
+        )
+        .expect("the next upload waits for the dead one");
+        let said = String::from_utf8_lossy(&next.stderr);
+        assert!(next.status.success(), "{said}");
+        // Only now the server learns of the end. What the second one brought stays.
+        drop(dead.stdin.take());
+        assert!(!dead.wait().unwrap().success());
+        assert!(opt.join("orbitbot-dist/share/new").exists());
+        assert_eq!(names(), ["orbitbot-dist", "orbitbot-upload.lock"]);
+        std::fs::remove_dir_all(dir).unwrap();
+        // An older app still holds the lock while it loads.
+        let busy = upload_error(&format!("{UPLOAD_BUSY}\n"));
+        assert!(busy.starts_with("Auf dem Server läuft schon eine Installation."));
+        let english = include_str!("../ui/i18n.js").replace('\\', "");
+        assert!(english.contains(&format!("[/^{busy}$/")), "{busy}");
     }
 
     #[test]
