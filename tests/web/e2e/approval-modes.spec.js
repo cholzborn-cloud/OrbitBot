@@ -153,13 +153,14 @@ test('a group chat has no sign', async ({ page }) => {
   await expect(page.locator('#chatMode')).toBeHidden();
 });
 
-test('settings: the default is a dropdown, the Orbis show it as "Standard" or their own mode, with a way back', async ({ page }) => {
+test('settings: the default is one of three tiles, the Orbis show it as "Standard" or their own mode, with a way back', async ({ page }) => {
   const state = await start(page, { mode: 'auto' });
   await settings(page);
-  const standard = page.locator('#setting-approvalMode');
-  await expect.poll(() => standard.evaluate(el => el.value)).toBe('auto');
+  const standard = page.locator('.st-mode[aria-checked="true"]');
+  await expect(standard).toHaveAttribute('data-mode', 'auto');
+  await expect(page.getByRole('radiogroup', { name: 'Standard für deine Orbis' }).getByRole('radio')).toHaveText([/^\s*Nachfragen/, /^\s*Auto/, /^\s*Alles erlauben/]);
   await expect(own(page)).toHaveCount(0);
-  await chooseOption(page, '#setting-approvalMode', 'all');
+  await page.locator('.st-mode[data-mode="all"]').click();
   await expect.poll(() => state.settings).toEqual([{ approvalMode: 'all' }]);
   await pick(page);
   await expect(page.locator(`#approval-${bot.id} .select__trigger`)).toContainText('Standard (Alles erlauben)');
@@ -177,17 +178,44 @@ test('settings: the default is a dropdown, the Orbis show it as "Standard" or th
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-action="own-add"]')).toHaveCount(0);
   await expect(page.locator('#settingsWindow')).toHaveClass(/\bopen\b/);
-  // Also from a switch inside an open list.
-  await page.locator('#sec-rules').click();
-  await page.locator('input[data-toggle="except.loeschen"]').focus();
+  // Also from a field's button inside an unfolded line.
+  await page.locator('#sec-apps').click();
+  await page.locator('#settingsRule button').focus();
   await page.keyboard.press('Escape');
-  await expect(page.locator('input[data-toggle="except.loeschen"]')).toHaveCount(0);
-  await expect(page.locator('#sec-rules')).toBeFocused();
+  await expect(page.locator('#settingsRule')).toHaveCount(0);
+  await expect(page.locator('#sec-apps')).toBeFocused();
   await expect(page.locator('#settingsWindow')).toHaveClass(/\bopen\b/);
   state.fail = true;
-  await chooseOption(page, '#setting-approvalMode', 'ask');
+  await page.locator('.st-mode[data-mode="ask"]').click();
   await expect(page.locator('#settingsContent > .st-error')).toBeVisible();
-  await expect.poll(() => standard.evaluate(el => el.value)).toBe('all');
+  await expect(standard).toHaveAttribute('data-mode', 'all');
+  expect(state.errors).toEqual([]);
+});
+
+test('settings: the arrow keys only move along the three modes, Space chooses, and the full sentence follows', async ({ page }) => {
+  const state = await start(page);
+  await settings(page);
+  const tile = id => page.locator(`.st-mode[data-mode="${id}"]`);
+  await tile('auto').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(tile('all')).toBeFocused();
+  await page.keyboard.press('ArrowRight'); // around the end
+  await expect(tile('ask')).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(tile('all')).toBeFocused();
+  await page.keyboard.press('Tab'); // on to what follows, not back to the start of the settings
+  expect(await page.evaluate(() => { const tiles = document.querySelector('.st-modes'), at = document.activeElement; return !tiles.contains(at) && !!(tiles.compareDocumentPosition(at) & Node.DOCUMENT_POSITION_FOLLOWING); })).toBe(true);
+  await page.keyboard.press('Shift+Tab');
+  await expect(tile('auto')).toBeFocused(); // from outside, the chosen one
+  await page.keyboard.press('Home');
+  await expect(tile('ask')).toBeFocused();
+  await expect(tile('auto')).toHaveAttribute('aria-checked', 'true');
+  expect(state.settings).toEqual([]); // passing "Alles erlauben" must not allow everything
+  await page.keyboard.press('Space');
+  await expect(tile('ask')).toHaveAttribute('aria-checked', 'true');
+  await expect(tile('ask')).toBeFocused();
+  await expect(page.locator('#modeLine')).toHaveText('Deine Orbis fragen vor jedem riskanten Schritt.');
+  await expect.poll(() => state.settings).toEqual([{ approvalMode: 'ask' }]);
   expect(state.errors).toEqual([]);
 });
 
@@ -195,7 +223,6 @@ test('settings: an exception is one switch, an app rule one field', async ({ pag
   for (const rule of await (await request.get('/api/approval-rules')).json()) await request.delete(`/api/approval-rules/${rule.id}`);
   const state = await start(page);
   await settings(page);
-  await page.locator('#sec-rules').click();
   await page.locator('#sec-apps').click();
   const toggle = page.locator('#settingsContent input[data-toggle="except.loeschen"]');
   await expect(toggle).not.toBeChecked();

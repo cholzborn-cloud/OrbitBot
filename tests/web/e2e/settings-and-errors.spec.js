@@ -650,7 +650,7 @@ test('settings: a redraw keeps unsaved instructions and an unsaved rule, a save 
   await expect(rule).toHaveValue('E2E-Werkzeug');
   fail = false;
   await add.click();
-  await expect(page.locator('#settingsContent .card .st-row', { hasText: 'E2E-Werkzeug' })).toBeVisible();
+  await expect(page.locator('#settingsContent .st-fold-body .st-row', { hasText: 'E2E-Werkzeug' })).toBeVisible();
   await expect(rule).toHaveValue('');
   await settings(page, 'profile');
   await expect(area).toHaveValue('Noch nicht gespeichert');

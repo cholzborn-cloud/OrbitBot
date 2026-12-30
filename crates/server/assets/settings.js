@@ -214,6 +214,20 @@ function build() {
     if (button) openSettings(button.dataset.page);
   });
   content.addEventListener('click', guarded(onClick));
+  content.addEventListener('keydown', event => {
+    const tile = event.target.closest('.st-mode');
+    if (!tile || event.altKey || event.metaKey || event.ctrlKey) return;
+    const tiles = [...tile.parentElement.children], at = tiles.indexOf(tile), last = tiles.length - 1;
+    const next = { ArrowLeft: at - 1, ArrowUp: at - 1, ArrowRight: at + 1, ArrowDown: at + 1, Home: 0, End: last }[event.key];
+    if (next === undefined) return;
+    event.preventDefault(); // also keeps core/ui.js from choosing the one that is reached
+    tiles[(next + tiles.length) % tiles.length].focus();
+  });
+  // The tile with the focus is the one Tab leaves from; from outside, Tab reaches the chosen one.
+  for (const type of ['focusin', 'focusout']) content.addEventListener(type, event => {
+    const tile = event.target.closest('.st-mode');
+    if (tile) for (const each of tile.parentElement.children) each.tabIndex = (type === 'focusin' ? each === tile : each.getAttribute('aria-checked') === 'true') ? 0 : -1;
+  });
   const changed = guarded(event => saveField(event.target), true), left = guarded(event => saveField(event.target, true), true);
   content.addEventListener('change', event => { if (!painting) changed(event); }); // Chromium also reports a change when a field is taken out of the page
   // A field that was drawn anew while something was typed into it holds that text without the browser calling it a change.
@@ -394,8 +408,9 @@ function keepFocus() {
   const selector = element.matches('[data-setting]') ? `[data-setting="${element.dataset.setting}"][data-value="${element.dataset.value}"]`
     : attribute ? `[${attribute}="${CSS.escape(element.getAttribute(attribute))}"]` : null;
   const { selectionStart, selectionEnd } = element;
+  const model = element.closest('[data-model-row]')?.dataset.modelRow; // its button changes with the state: "Download" becomes "Cancel"
   return () => {
-    const next = selector && content.querySelector(selector);
+    const next = (selector && content.querySelector(selector)) || (model && content.querySelector(`[data-model-row="${CSS.escape(model)}"] .st-end button:not(:disabled, .dm-bin, .danger)`));
     next?.focus({ preventScroll: true });
     if (next && selectionStart != null) next.setSelectionRange?.(selectionStart, selectionEnd);
   };
@@ -1436,10 +1451,15 @@ const REASON_HINTS = {
 /** A bot's mode is its own only when the user chose it; a server before this flag: own when it differs from the standard. */
 const ownsMode = bot => typeof bot.approvalModeOwn === 'boolean' ? bot.approvalModeOwn : approvalMode(bot.approvalMode).id !== approvalMode(currentSettings.approvalMode).id;
 
-const openSections = new Set(); // what is unfolded on the approvals page: 'add', 'rules', 'apps', 'allowed', 'limits'
+const openSections = new Set(); // what is unfolded on the approvals page: 'add', 'apps', 'allowed', 'limits'
 const ownPicked = new Set(); // Orbis just picked for an own rule: they keep their row until a mode is chosen
-/** A line that unfolds what stands below it. */
-const unfold = (name, icon, title, value) => `<button type="button" class="st-row st-unfold" id="sec-${name}" data-action="sec-toggle" data-section="${name}" aria-expanded="${openSections.has(name)}">${svg(icon, 16)}<span class="st-text"><b>${esc(title)}</b></span><span class="st-value">${esc(value)}</span>${svg('chevr', 16)}</button>`;
+/** A line of a card that unfolds `inside` below it, in the same card. */
+const fold = (name, icon, title, value, inside) => `<div class="st-fold" data-anchor="${name}"><button type="button" class="st-row st-unfold" id="sec-${name}" data-action="sec-toggle" data-section="${name}" aria-expanded="${openSections.has(name)}">${svg(icon, 16)}<span class="st-text"><b>${esc(title)}</b></span><span class="st-value">${esc(value)}</span>${svg('chevr', 16)}</button>${openSections.has(name) ? `<div class="st-fold-body">${inside}</div>` : ''}</div>`;
+
+/** The three modes side by side. A choice holds at once for every Orbi without a rule of its own, so the arrow keys, Home and End only
+ *  move along: a click, Space or Enter chooses (unlike core/radio-button-group.js, where the arrows choose). */
+const modeTiles = (current, name) => `<div class="st-modes" role="radiogroup" aria-label="${esc(name)}" aria-describedby="modeLine">${APPROVAL_MODES.map(mode => `<button type="button" class="st-mode" role="radio" data-mode="${mode.id}" aria-checked="${mode.id === current}" tabindex="${mode.id === current ? 0 : -1}">
+    ${svg(mode.icon, 20)}<b>${esc(mode.label)}</b><small>${esc(mode.line)}</small></button>`).join('')}</div>`;
 
 function modeSections() {
   const standard = approvalMode(switches.wanted('setting.approvalMode') || currentSettings.approvalMode);
@@ -1454,14 +1474,15 @@ function modeSections() {
     title: bot.name, lead: orbOf(bot, 32),
     end: dropdownHtml({ id: `approval-${bot.id}`, className: 'st-choice', options: [['standard', t(`Standard (${standard.label})`, `Default (${standard.label})`)], ...modes], value: ownsMode(bot) ? approvalMode(bot.approvalMode).id : 'standard', label: t(`Freigaben von ${bot.name}`, `Approvals of ${bot.name}`) }),
   })).join('');
-  const add = others.length ? `<button type="button" class="btn quiet st-add" id="sec-add" data-action="sec-toggle" data-section="add" aria-expanded="${openSections.has('add')}">${svg('plus', 16)} ${t('Orbi mit eigener Regel hinzufügen', 'Add an Orbi with its own rule')}</button>`
+  const add = others.length ? `<button type="button" class="st-row st-add" id="sec-add" data-action="sec-toggle" data-section="add" aria-expanded="${openSections.has('add')}">${svg('plus', 16)}<span class="st-text"><b>${t('Orbi mit eigener Regel hinzufügen', 'Add an Orbi with its own rule')}</b></span></button>`
     + (openSections.has('add') ? `<div class="st-picks">${others.map(bot => `<button type="button" class="st-pick" data-action="own-add" data-bot="${esc(bot.id)}">${orbOf(bot, 24)}<span>${esc(bot.name)}</span></button>`).join('')}</div>` : '') : '';
-  return section('', listRow({ cls: 'st-mode-row', title: t('Standard für deine Orbis', 'Default for your Orbis'), text: line, end: choice('approvalMode', modes, standard.id, t('Standard für deine Orbis', 'Default for your Orbis')) }), 'mode')
-    + (all.length ? section(mine.length ? t('Deine Orbis mit eigener Regel', 'Your Orbis with their own rule') : '', rows + add, 'orbis') : '');
+  const title = t('Standard für deine Orbis', 'Default for your Orbis');
+  return section(title, modeTiles(standard.id, title) + `<p class="st-hint-text" id="modeLine">${esc(line)}</p>`, 'mode')
+    + (all.length ? section(mine.length ? t('Deine Orbis mit eigener Regel', 'Your Orbis with their own rule') : '', card(rows + add), 'orbis') : '');
 }
 
 function renderSecurity() {
-  if (['rules', 'apps', 'allowed', 'limits'].includes(pendingAnchor)) openSections.add(pendingAnchor); // a search hit unfolds its part
+  if (['apps', 'allowed', 'limits'].includes(pendingAnchor)) openSections.add(pendingAnchor); // a search hit unfolds its part
   const { rules } = cache;
   const standard = modeSections();
   if (!rules) return `${standard}<p class="st-load" role="status">${loadingRing()}${t('Ausnahmen werden geladen …', 'Loading exceptions …')}</p>`;
@@ -1479,11 +1500,10 @@ function renderSecurity() {
   const money = listRow({ icon: 'store', cls: 'st-rule', title: t('Geld ausgeben', 'Spend money'), text: paysSelf() ? t('Du bezahlst jeden Kauf selbst in deinem Browser.', 'You pay for every purchase yourself in your browser.') : t('Nur Routinen mit Kauflimit zahlen selbst.', 'Only routines with a purchase limit pay on their own.'), end: value(t('Immer', 'Always'), true) });
   const label = t('Name der App', 'Name of the app');
   const apps = asks.filter(rule => rule.contains || rule.botId || !EXCEPTIONS.some(([reason]) => reason === rule.reason));
-  const asked = [t('Geld', 'Money'), ...EXCEPTIONS.filter(([reason]) => asks.some(rule => wholeReason(rule, reason))).map(([, , title]) => title)];
-  const exceptions = `<p class="st-hint-text">${t('Eingeschaltet fragt jeder Orbi vorher, auch bei „Alles erlauben“.', 'Switched on, every Orbi asks first, even with “Allow everything”.')}</p>`
-    + card(money + switches);
+  const exceptions = card(`<div class="st-grid">${money + switches}</div>`)
+    + `<p class="st-hint-text">${t('Eingeschaltet fragt jeder Orbi vorher, auch bei „Alles erlauben“.', 'Switched on, every Orbi asks first, even with “Allow everything”.')}</p>`;
   const appRules = `<p class="st-hint-text">${t('Vor jedem Schritt mit dieser App wird gefragt.', 'Every step with this app is asked first.')}</p>`
-    + card(apps.map(ruleRow).join('')
+    + (apps.map(ruleRow).join('')
       + `<form class="st-rule-form" id="settingsRule"><input class="field small" id="settingsRuleContains" maxlength="200" required placeholder="${label}" aria-label="${label}" autocomplete="off"><button class="btn small" type="submit">${t('Hinzufügen', 'Add')}</button></form>`);
   const grants = cache.grants?.map(({ routine, grant, pending }) => listRow({
     title: `${routine.name} · ${botName(routine.botId)}`, text: grantLines(grant, pending).map(line => line.text),
@@ -1491,18 +1511,14 @@ function renderSecurity() {
   })).join('');
   const none = t('Keine', 'None');
   const appNames = apps.map(rule => toolApp(rule.contains) || rule.contains || botName(rule.botId)).filter(Boolean);
-  const always = listRow({
-    cls: 'st-mode-row', title: t('Zuerst fragen', 'Ask first'), text: asked.join(', '),
-    end: button(t('Ändern', 'Change'), `id="sec-rules" data-action="sec-toggle" data-section="rules" aria-expanded="${openSections.has('rules')}"`, 'small'),
-  });
   const limits = paysSelf() && !grants ? '' // no routine can pay where the user pays; a limit from before can still be revoked
     : cache.grants === null ? errorBand(t('Kauflimits konnten nicht geladen werden.', 'Purchase limits could not be loaded.'), 'reload-page')
-      : unfold('limits', 'wallet', t('Kauflimits für Routinen', 'Routine purchase limits'), cache.grants.length ? number(cache.grants.length) : none)
-        + (openSections.has('limits') ? card(grants || listRow({ icon: 'clock', title: t('Keine Kauflimits eingerichtet', 'No purchase limits set') })) : '');
-  return standard + section('', always + (openSections.has('rules') ? exceptions : ''), 'rules')
-    + section('', unfold('apps', 'plug', t('Bei diesen Apps zuerst fragen', 'Ask first for these apps'), appNames.length > 2 ? number(appNames.length) : appNames.join(', ') || none) + (openSections.has('apps') ? appRules : ''), 'apps')
-    + (allows.length ? section('', unfold('allowed', 'check', t('Immer erlaubt', 'Always allowed'), number(allows.length)) + (openSections.has('allowed') ? card(allows.map(ruleRow).join('')) : ''), 'allowed') : '')
-    + (limits ? section('', limits, 'limits') : '');
+      : fold('limits', 'wallet', t('Kauflimits für Routinen', 'Routine purchase limits'), cache.grants.length ? number(cache.grants.length) : none,
+        grants || `<p class="st-hint-text">${t('Keine Kauflimits eingerichtet', 'No purchase limits set')}</p>`);
+  const more = fold('apps', 'plug', t('Bei diesen Apps zuerst fragen', 'Ask first for these apps'), appNames.length > 2 ? number(appNames.length) : appNames.join(', ') || none, appRules)
+    + (allows.length ? fold('allowed', 'check', t('Immer erlaubt', 'Always allowed'), number(allows.length), allows.map(ruleRow).join('')) : '');
+  return standard + section(t('Zuerst fragen', 'Ask first'), exceptions, 'rules')
+    + (cache.grants === null ? section(t('Weitere Regeln', 'More rules'), card(more) + limits) : section(t('Weitere Regeln', 'More rules'), card(more + limits)));
 }
 
 /** The Orbi takes its own mode, or goes back to the standard ('standard' is sent as null). It shows at once, is saved behind it,
@@ -1686,7 +1702,7 @@ async function onClick(event) {
     if (currentPage !== 'security') return;
     // The confirmed button is gone with its row: focus the next limit, else the line that unfolds them.
     const next = neighbour && content.querySelector(`[data-revoke-grant="${CSS.escape(neighbour)}"]`);
-    (next || content.querySelector('#sec-limits') || content.querySelector('#sec-rules'))?.focus();
+    (next || content.querySelector('#sec-limits') || content.querySelector('#sec-apps'))?.focus();
     return;
   }
   const setting = event.target.closest('[data-setting]');
@@ -1694,6 +1710,14 @@ async function onClick(event) {
     const key = setting.dataset.setting, value = setting.dataset.value;
     // A second click on the chosen colour returns to the default.
     await updateSettings({ [key]: key === 'avatarColor' && currentSettings.avatarColor === value ? null : value });
+    return;
+  }
+  const mode = event.target.closest('.st-mode');
+  if (mode) {
+    // Like a switch: the last choice counts and is sent after the one on its way. A refused one goes back with the repaint of the error.
+    const saving = switches.set('setting.approvalMode', mode.dataset.mode, approvalMode => updateSettings({ approvalMode }));
+    render(); // the tiles, the sentence and the rows of the Orbis follow at once
+    await saving;
     return;
   }
   const toggleButton = event.target.closest('[data-toggle]');
@@ -1807,7 +1831,7 @@ async function onClick(event) {
     try {
       await ask(`approval-rules/${id}`, 'DELETE');
       cache.rules = (cache.rules || []).filter(rule => String(rule.id) !== id);
-      paintRules(null, next ? `[data-rule-delete="${next.dataset.ruleDelete}"]` : '#settingsRuleContains');
+      paintRules(null, next ? `[data-rule-delete="${next.dataset.ruleDelete}"]` : content.querySelector('#settingsRuleContains') ? '#settingsRuleContains' : '#sec-apps');
       await reloadSecurity().catch(() => {});
     } finally { setBusy(remove, false); }
     return;
@@ -1853,9 +1877,7 @@ async function saveField(input, leaving = false) {
     // The numbers of the other range replace the shown ones when they come.
     if (key === 'usageRange') { usageRange = input.value; await refreshUsage({ drop: true }); return; }
     // Like a switch: the last choice counts and is sent after the one on its way. A refused one goes back with the repaint of the error.
-    const saving = switches.set(`setting.${key}`, input.value, wish => updateSettings({ [key]: wish }));
-    if (key === 'approvalMode') render(); // its text and the rows of the Orbis follow at once
-    await saving;
+    await switches.set(`setting.${key}`, input.value, wish => updateSettings({ [key]: wish }));
     return;
   }
   if (input.matches('[data-input-setting]')) {

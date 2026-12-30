@@ -1,5 +1,5 @@
-// Settings > "Diktieren" in the Mac app: which speech model turns speech into text on this Mac, its download, and a short
-// try. The Mac app says everything about the models (`models` in `dictation_state`, apps/macos/src/speech_models.rs);
+// Settings > "Diktieren" in the Mac app: a short try on top, below it the speech models that turn speech into text on this
+// Mac, and their download. The Mac app says everything about the models (`models` in `dictation_state`, apps/macos/src/speech_models.rs);
 // an older Mac app has none, then settings.js keeps its plain row. The building blocks (`ui`) come from settings.js.
 import { hasNative, nativeInvoke } from './core/app.js';
 import { macDictation, recognizeOnMac } from './core/dictation.js';
@@ -21,28 +21,32 @@ export const hasModels = mac => Array.isArray(mac?.models);
 /** A download runs: the page asks again soon. */
 export const modelsBusy = mac => hasModels(mac) && mac.models.some(model => ['loading', 'checking'].includes(model.state));
 
-const used = text => `<span class="st-allowed">${svg('check', 16)}${esc(text)}</span>`;
+const used = text => `<span class="st-value small dm-used">${esc(text)}</span>`;
+/** The sign in front of a model: in use, here to use, or still to be loaded. */
+const sign = kind => `<span class="dm-sign" data-kind="${kind}" aria-hidden="true">${kind === 'used' ? svg('check', 14) : kind === 'load' ? svg('cloudDownload', 18) : kind === 'off' ? svg('desktop', 18) : kind === 'problem' ? svg('alert', 18) : ''}</span>`;
 const act = (ui, text, action, id, kind = 'small', more = '') => ui.button(text, `id="dictation-${action}-${esc(id)}" data-action="dictation-${action}" data-model="${esc(id)}" ${more}`, kind);
 
 /** What stands at the end of a model's row. `here`: dictation happens on this Mac, not on the server. */
 function modelEnd(ui, model, primary, here) {
   const name = `aria-label="${esc(model.name)}: `;
-  const remove = act(ui, t('Löschen', 'Delete'), 'remove', model.id, 'small danger quiet', `${name}${t('Löschen', 'Delete')}"`);
+  const remove = `<button type="button" class="btn small quiet dm-bin" id="dictation-remove-${esc(model.id)}" data-action="dictation-remove" data-model="${esc(model.id)}" title="${t('Löschen', 'Delete')}" ${name}${t('Löschen', 'Delete')}">${svg('trash', 16)}</button>`;
   if (model.state === 'checking') return `<span class="st-value small" role="status">${t('Wird geprüft …', 'Checking …')}</span>`;
   if (model.state === 'loading') return act(ui, t('Abbrechen', 'Cancel'), 'cancel', model.id, 'small quiet', `${name}${t('Abbrechen', 'Cancel')}"`);
   if (model.state === 'ready') return remove + (model.active && here ? used(t('Aktiv', 'Active')) : act(ui, t('Benutzen', 'Use'), 'use', model.id, 'small', `${name}${t('Benutzen', 'Use')}"`));
   const word = model.state === 'error' ? t('Erneut versuchen', 'Try again') : model.state === 'paused' ? t('Fortsetzen', 'Resume') : t('Laden', 'Download');
-  return (model.loaded ? act(ui, t('Verwerfen', 'Discard'), 'remove', model.id, 'small danger quiet', `${name}${t('Verwerfen', 'Discard')}"`) : '')
+  return (model.loaded ? '' : `<span class="st-value small dm-size">${esc(sizeText(model.size))}</span>`)
+    + (model.loaded ? act(ui, t('Verwerfen', 'Discard'), 'remove', model.id, 'small danger quiet', `${name}${t('Verwerfen', 'Discard')}"`) : '')
     + act(ui, word, 'load', model.id, primary ? 'small primary' : 'small', `${name}${word}" ${model.fits ? '' : 'disabled'}`);
 }
 
 function modelRow(ui, model, primary, here) {
-  const facts = [sizeText(model.size), model.languages, model.by].map(esc).join(' · ');
+  const waits = model.state !== 'ready' && !model.loaded; // then its size stands beside the button
+  const facts = [waits ? '' : sizeText(model.size), model.languages, model.by].filter(Boolean).map(esc).join(' · ');
   const loading = model.state === 'loading';
+  const full = model.state !== 'ready' && !loading && !model.fits ? `<small class="dm-problem">${esc(t(`Dafür ist zu wenig Platz auf dem Mac (${sizeText(model.free)} frei).`, `There is too little space on the Mac (${sizeText(model.free)} free).`))}</small>` : '';
   const note = model.state === 'error' ? `<small class="dm-problem" role="alert">${esc(model.error || t('Das Laden hat nicht geklappt.', 'The download did not work.'))}</small>`
-    : model.state === 'paused' ? `<small>${esc(t(`Angehalten: ${loadedText(model)}`, `Paused: ${loadedText(model)}`))}</small>`
-      : model.state !== 'ready' && !loading && !model.fits ? `<small class="dm-problem">${esc(t(`Dafür ist zu wenig Platz auf dem Mac (${sizeText(model.free)} frei).`, `There is too little space on the Mac (${sizeText(model.free)} free).`))}</small>` : '';
-  return `<div class="st-row dm-row" data-model-row="${esc(model.id)}" data-state="${esc(model.state)}">${svg('mic', 16)}<span class="st-text">
+    : model.state === 'paused' ? `<small>${esc(t(`Angehalten: ${loadedText(model)}`, `Paused: ${loadedText(model)}`))}</small>${full}` : full;
+  return `<div class="st-row dm-row" data-model-row="${esc(model.id)}" data-state="${esc(model.state)}">${sign(model.state === 'ready' ? (model.active && here ? 'used' : 'ready') : model.state === 'error' ? 'problem' : 'load')}<span class="st-text">
       <b>${esc(model.name)}${model.recommended ? `<span class="chip chip--soft chip--accent">${t('Empfohlen', 'Recommended')}</span>` : ''}</b>
       <small class="dm-use">${esc(model.text)}</small><small>${facts}</small>${note}
       ${loading ? `<span class="dm-progress">${loadingBar()}<small data-loaded>${esc(loadedText(model))}</small></span>` : ''}
@@ -54,7 +58,7 @@ function appleRow(ui, apple, here) {
   const set = ui.button(busy ? t('Wird eingerichtet …', 'Setting up …') : t('Einrichten', 'Set up'), `data-action="mac-dictation-install" ${busy ? 'disabled' : ''}`, 'small');
   const off = ui.button(t('Ausschalten', 'Turn off'), 'data-action="mac-dictation-remove"', 'small quiet');
   const ready = apple.state === 'ready';
-  return `<div class="st-row dm-row" data-model-row="apple">${svg('desktop', 16)}<span class="st-text"><b>${t('Apple-Spracherkennung', 'Apple speech recognition')}</b>
+  return `<div class="st-row dm-row" data-model-row="apple">${sign(ready && apple.active && here ? 'used' : ready ? 'ready' : 'off')}<span class="st-text"><b>${t('Apple-Spracherkennung', 'Apple speech recognition')}</b>
       <small class="dm-use">${t('Schon auf deinem Mac. Springt auch ein, wenn ein anderes Modell ausfällt.', 'Already on your Mac. Also steps in when another model fails.')}</small>
       <small>${t('Ohne Download · Sprache der App', 'No download · language of the app')}</small>
       ${apple.state === 'error' && apple.error ? `<small class="dm-problem">${esc(apple.error)}</small>` : ''}</span>
@@ -69,18 +73,26 @@ let repaint = () => {};
 const clock = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 const spoken = () => Math.floor((Date.now() - trial.start) / 1000);
 
-function trialCard(ui, mac) {
-  const step = trial?.step, ready = mac.state === 'ready' || mac.retry === true;
-  const again = step === 'done' || step === 'error';
-  const end = step === 'recording' ? ui.button(t('Fertig', 'Done'), 'id="dictation-try" data-action="dictation-try"', 'small primary')
-    : ['asking', 'working'].includes(step) ? `<span class="st-value small dm-wait" role="status">${loadingRing()}${step === 'asking' ? t('Mikrofon …', 'Microphone …') : t('Wird zu Text …', 'Turning into text …')}</span>`
-      : ui.button(again ? t('Nochmal', 'Again') : t('Aufnehmen', 'Record'), `id="dictation-try" data-action="dictation-try" ${ready ? '' : 'disabled'}`, 'small');
+/** The large round button records and stops; what it heard stands right under it. */
+function stage(ui, mac, here) {
+  const step = trial?.step || 'idle', ready = mac.state === 'ready' || mac.retry === true;
+  const waits = ['asking', 'working'].includes(step);
+  const name = step === 'recording' ? t('Fertig', 'Done') : waits ? (step === 'asking' ? t('Mikrofon …', 'Microphone …') : t('Wird zu Text …', 'Turning into text …'))
+    : ['done', 'error'].includes(step) ? t('Nochmal', 'Again') : t('Aufnehmen', 'Record');
+  // Not `disabled` while it waits: that would drop the keyboard focus.
+  const mic = `<button type="button" class="dm-mic" id="dictation-try" data-action="dictation-try" aria-label="${esc(name)}" title="${esc(name)}" ${ready ? '' : 'disabled'} ${waits ? 'aria-disabled="true" aria-busy="true"' : ''}>${waits ? loadingRing(24) : svg(step === 'recording' ? 'stop' : 'mic', 28)}</button>`;
+  const active = mac.models.find(model => model.active)?.name || (mac.apple.state === 'ready' ? t('Apple-Spracherkennung', 'Apple speech recognition') : '');
   const facts = step === 'done' ? [trial.by, t(`${formatNumber(trial.seconds, { locale })} Sekunden`, `${formatNumber(trial.seconds, { locale })} seconds`)].filter(Boolean).join(' · ') : '';
-  const under = step === 'recording' ? `<span class="dm-live"><span class="chat-wave" aria-hidden="true">${'<i></i>'.repeat(32)}</span><small data-clock>${clock(spoken())}</small></span>`
-    : step === 'done' ? `<p class="dm-heard" role="status">${esc(trial.text || t('Ich habe nichts verstanden. Sprich etwas lauter und versuch es noch einmal.', 'I did not catch that. Speak a little louder and try again.'))}</p>${trial.text ? `<small>${esc(facts)}</small>` : ''}${trial.note ? `<small class="dm-problem">${esc(trial.note)}</small>` : ''}`
-      : step === 'error' ? `<small class="dm-problem" role="alert">${esc(trial.problem)}</small>` : '';
-  return ui.section(t('Ausprobieren', 'Try it'), ui.card(`<div class="st-row dm-row">${svg('mic', 16)}<span class="st-text"><b>${t('Sprich einen Satz', 'Say a sentence')}</b>
-      <small>${ready ? t('Danach siehst du hier, was angekommen ist. Die Aufnahme wird sofort gelöscht.', 'You then see here what came through. The recording is deleted at once.') : t('Lade zuerst ein Modell oder richte Apple ein.', 'Download a model or set up Apple first.')}</small>${under}</span><span class="st-end">${end}</span></div>`), 'dictation-try');
+  const words = {
+    recording: () => `<span class="dm-live"><span class="chat-wave" aria-hidden="true">${'<i></i>'.repeat(32)}</span><small data-clock>${clock(spoken())}</small></span>`,
+    asking: () => `<b role="status">${esc(name)}</b>`,
+    working: () => `<b role="status">${esc(name)}</b>`,
+    done: () => `<p class="dm-heard" role="status">${esc(trial.text || t('Ich habe nichts verstanden. Sprich etwas lauter und versuch es noch einmal.', 'I did not catch that. Speak a little louder and try again.'))}</p>${trial.text ? `<small>${esc(facts)}</small>` : ''}${trial.note ? `<small class="dm-problem">${esc(trial.note)}</small>` : ''}`,
+    error: () => `<small class="dm-problem" role="alert">${esc(trial.problem)}</small>`,
+    idle: () => `<b>${t('Sprich einen Satz', 'Say a sentence')}</b><small>${ready ? t('Danach siehst du hier, was angekommen ist. Die Aufnahme wird sofort gelöscht.', 'You then see here what came through. The recording is deleted at once.') : t('Lade zuerst ein Modell oder richte Apple ein.', 'Download a model or set up Apple first.')}</small>`,
+  }[step]();
+  const with_ = active && `<p class="dm-now">${here ? t('Du diktierst mit', 'You dictate with') : t('Probe auf diesem Mac mit', 'A try on this Mac with')} <b>${esc(active)}</b></p>`;
+  return ui.section('', ui.card(`<div class="dm-stage" data-step="${step}">${with_}${mic}<div class="dm-words">${words}</div></div>`), 'dictation-try');
 }
 
 function stopTracks() {
@@ -112,6 +124,8 @@ function showLevel(run) {
     const draw = () => {
       if (trial !== run || run.step !== 'recording') return;
       analyser.getByteFrequencyData(values);
+      // The ring around the button breathes with the voice.
+      document.querySelector('.dm-mic')?.style.setProperty('--level', (Math.max(...values.subarray(2, 40)) / 255).toFixed(3));
       document.querySelectorAll('.dm-live .chat-wave i').forEach((bar, i) => { bar.style.transform = `scaleY(${(0.15 + 0.85 * Math.min(1, values[2 + i * 2] / 255 * 1.4)).toFixed(3)})`; });
       run.frame = requestAnimationFrame(draw);
     };
@@ -166,17 +180,18 @@ async function toggleTrial() {
 
 const licence = model => model.licenseUrl ? `<a href="${esc(model.licenseUrl)}" target="_blank" rel="noopener noreferrer">${esc(model.license)}</a>` : esc(model.license);
 
-/** The models and the try. `paint` draws the page again; without `here` the server is in use and "Use" changes to this Mac. */
+/** The try and the models. `paint` draws the page again; without `here` the server is in use and "Use" changes to this Mac. */
 export function modelsHtml(ui, mac, paint, here = true) {
   repaint = paint;
   const chosen = mac.models.some(model => model.active) || mac.models.some(model => ['loading', 'checking'].includes(model.state));
   const rows = mac.models.map(model => modelRow(ui, model, model.recommended && !chosen, here)).join('');
   const credits = mac.models.map(model => `<a href="${esc(model.url)}" target="_blank" rel="noopener noreferrer">${esc(model.name)}</a> (${esc(model.by)}${model.base ? esc(t(`, auf Basis von ${model.base}`, `, based on ${model.base}`)) : ''}, ${licence(model)})`).join(', ');
-  return `<section class="st-section" data-anchor="speech"><h2>${t('Sprachmodell auf diesem Mac', 'Speech model on this Mac')}</h2>${ui.card(rows + appleRow(ui, mac.apple, here))}
+  const open = document.querySelector('.dm-credits')?.open; // a repaint keeps it unfolded
+  return stage(ui, mac, here)
+    + `<section class="st-section" data-anchor="speech"><h2>${t('Sprachmodell auf diesem Mac', 'Speech model on this Mac')}</h2>${ui.card(rows + appleRow(ui, mac.apple, here))}
       <p class="st-hint-text">${here ? t('Deine Aufnahmen bleiben auf diesem Mac und werden nach dem Umwandeln gelöscht.', 'Your recordings stay on this Mac and are deleted once they are text.')
         : t('Zurzeit wandelt dein Server die Aufnahmen um. Mit „Benutzen“ bleiben sie auf diesem Mac.', 'Your server turns recordings into text right now. With “Use” they stay on this Mac.')} ${t('Nur das Modell wird aus dem Internet geladen, und nur, wenn du auf „Laden“ klickst.', 'Only the model comes from the internet, and only when you click “Download”.')}</p></section>`
-    + trialCard(ui, mac)
-    + (credits ? `<p class="st-hint-text dm-credits">${t('Modelle', 'Models')}: ${credits}. ${t('Umgewandelt und verkleinert von handy-computer für transcribe.cpp (MIT), geladen von huggingface.co.', 'Converted and reduced by handy-computer for transcribe.cpp (MIT), downloaded from huggingface.co.')}</p>` : '');
+    + (credits ? `<details class="dm-credits" ${open ? 'open' : ''}><summary>${svg('chevr', 14)}${t('Herkunft und Lizenzen', 'Origin and licences')}</summary><p>${t('Modelle', 'Models')}: ${credits}. ${t('Umgewandelt und verkleinert von handy-computer für transcribe.cpp (MIT), geladen von huggingface.co.', 'Converted and reduced by handy-computer for transcribe.cpp (MIT), downloaded from huggingface.co.')}</p></details>` : '');
 }
 
 /** After a paint, and while only the numbers of a download change. */

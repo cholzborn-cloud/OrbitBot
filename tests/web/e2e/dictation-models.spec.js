@@ -84,7 +84,14 @@ test('a model is downloaded after a click, can be stopped and resumed, used and 
   await expect(row(page, 'apple')).toContainText('Aktiv');
   const credits = page.locator('.dm-credits');
   await expect(credits).toContainText('Parakeet Ultra (Moondream, auf Basis von NVIDIA, CC BY 4.0)');
+  await expect(credits.locator('p')).toBeHidden(); // folded, one click away
+  await credits.locator('summary').click();
+  await expect(credits.getByRole('link', { name: 'Apache 2.0' })).toBeVisible();
   await expect(credits.getByRole('link', { name: 'Apache 2.0' })).toHaveAttribute('href', 'https://www.apache.org/licenses/LICENSE-2.0');
+  await credits.locator('summary').click();
+  // The try stands above the models and names what is in use.
+  expect(await page.locator('#settingsContent [data-anchor]').evaluateAll(parts => parts.map(part => part.dataset.anchor))).toEqual(['dictation-try', 'speech']);
+  await expect(page.locator('.dm-now')).toHaveText('Du diktierst mit Apple-Spracherkennung');
   expect(await calls(page)).toEqual([]); // nothing is loaded by itself
   await shot(page, 'start');
 
@@ -103,6 +110,7 @@ test('a model is downloaded after a click, can be stopped and resumed, used and 
   await set(page, 'parakeet-ultra', { state: 'ready' });
   await ultra.getByRole('button', { name: 'Benutzen' }).click();
   await expect(ultra).toContainText('Aktiv');
+  await expect(page.locator('.dm-now')).toHaveText('Du diktierst mit Parakeet Ultra');
   await expect(row(page, 'apple').getByRole('button', { name: 'Benutzen' })).toBeVisible();
   await shot(page, 'aktiv');
   await ultra.getByRole('button', { name: 'Löschen' }).click();
@@ -114,6 +122,22 @@ test('a model is downloaded after a click, can be stopped and resumed, used and 
   await expect(ultra.getByRole('button', { name: 'Laden' })).toBeVisible();
   expect(await calls(page)).toEqual([['load', 'parakeet-ultra'], ['cancel', 'parakeet-ultra'], ['load', 'parakeet-ultra'], ['use', 'parakeet-ultra'], ['remove', 'parakeet-ultra']]);
   expect(errors).toEqual([]);
+});
+
+test('by keyboard the focus stays in the row of the model, and a paused download says when the room is gone', async ({ page }) => {
+  await mac(page);
+  const ultra = row(page, 'parakeet-ultra');
+  await ultra.getByRole('button', { name: 'Laden' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(ultra.getByRole('button', { name: 'Abbrechen' })).toBeFocused();
+  await set(page, 'parakeet-ultra', { loaded: 312 * MB });
+  await expect(ultra).toContainText('312 MB von 740 MB');
+  await page.keyboard.press('Enter');
+  await expect(ultra.getByRole('button', { name: 'Fortsetzen' })).toBeFocused();
+  await mac(page, { change: { 'parakeet-ultra': { state: 'paused', loaded: 312 * MB, fits: false, free: 100 * MB } } });
+  await expect(ultra).toContainText('Angehalten: 312 MB von 740 MB');
+  await expect(ultra).toContainText('zu wenig Platz auf dem Mac (100 MB frei)');
+  await expect(ultra.getByRole('button', { name: 'Fortsetzen' })).toBeDisabled();
 });
 
 test('with the server in use the models are still there, and "Benutzen" changes to this Mac', async ({ page }) => {

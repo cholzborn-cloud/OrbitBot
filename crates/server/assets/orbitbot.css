@@ -537,9 +537,9 @@ button.row:hover, a.row:hover { background: var(--zustand-aktiv); }
 .dialog, .dialog:focus, .dialog:focus-visible { outline: 1px solid var(--dialog-line); outline-offset: 0; } /* outside the card: the sticky header and foot cannot cover it */
 .modal.open > .dialog { animation: dialog-in var(--orbit-dur-slow) var(--orbit-ease-out) both; transform-origin: center; }
 /* The card settles into place and its parts follow one after the other, quickly: title, content, buttons. */
-.modal.open > .dialog:not(.free, .blk-dialog, .update-pill, .wn-pages, .st-summary) > :not(.dialog-header) { animation: dialog-part var(--orbit-dur-leiste) var(--orbit-ease-out) backwards; animation-delay: calc(40ms * var(--orbit-tempo)); }
-.modal.open > .dialog:not(.free, .blk-dialog, .update-pill, .wn-pages, .st-summary) > :nth-child(3) { animation-delay: calc(70ms * var(--orbit-tempo)); }
-.modal.open > .dialog:not(.free, .blk-dialog, .update-pill, .wn-pages, .st-summary) > :nth-child(n + 4) { animation-delay: calc(100ms * var(--orbit-tempo)); }
+.modal.open > .dialog:not(.free, .blk-dialog, .update-card, .wn-pages, .st-summary) > :not(.dialog-header) { animation: dialog-part var(--orbit-dur-leiste) var(--orbit-ease-out) backwards; animation-delay: calc(40ms * var(--orbit-tempo)); }
+.modal.open > .dialog:not(.free, .blk-dialog, .update-card, .wn-pages, .st-summary) > :nth-child(3) { animation-delay: calc(70ms * var(--orbit-tempo)); }
+.modal.open > .dialog:not(.free, .blk-dialog, .update-card, .wn-pages, .st-summary) > :nth-child(n + 4) { animation-delay: calc(100ms * var(--orbit-tempo)); }
 .dialog.gliding, .dialog.gliding > * { scrollbar-width: none; } /* glideHeight (core/ui.js) */
 @keyframes dialog-in { from { transform: scale(.97); } to { transform: none; } }
 @keyframes dialog-part { from { opacity: 0; translate: 0 6px; } }
@@ -766,48 +766,60 @@ html[data-motion="reduce"] .loading-bar.indeterminate i { animation: loading-bre
 :root[data-motion="reduce"] :is(.wn-track, .wn-depth, .wn-words .wn-pane) { transition: none; }
 @media (prefers-reduced-motion: reduce) { :root:not([data-motion="allow"]) :is(.wn-track, .wn-depth, .wn-words .wn-pane) { transition: none; } }
 
-/* ---------------------------------------------------------------- the update pill (core/app-update.js): lies over the sidebar's
-   foot, grows out of the blue button and fills itself with the download. The layer does not dim. */
+/* ---------------------------------------------------------------- the update card (core/app-update.js): lies over the sidebar's
+   foot and grows out of the blue button. The layer does not dim. */
 .modal.up-layer { display: block; padding: 0; background: transparent; }
 .modal.open.up-layer { animation: none; }
-.modal.up-layer > .dialog.update-pill {
-  position: absolute; display: block; min-height: 60px; max-height: none; padding: 0; overflow: visible; border-radius: 30px;
-  box-shadow: var(--schatten-dialog); outline: 1px solid var(--dialog-line);
+.modal.up-layer > .dialog.update-card {
+  position: absolute; display: flex; flex-direction: column; max-height: calc(100dvh - 24px); padding: 0; gap: 0; overflow: hidden; border-radius: var(--radius-dialog);
+  box-shadow: var(--schatten-dialog); outline: 1px solid var(--dialog-line); animation: none;
 }
-.modal.up-layer > .dialog.update-pill { animation: none; }
-.dialog.update-pill > .dialog-header { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; min-height: 0; overflow: hidden; clip-path: inset(50%); }
-.up-content { display: flex; align-items: center; gap: 8px; min-height: 60px; padding: 8px; }
-.up-fill, .up-blue { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
-.up-fill, .up-blue { border-radius: 30px; }
-.up-blue { background: var(--accent-app); opacity: 0; }
-/* The fill flows from one report to the next (they come once a second); it fades once it has nothing left to show. */
-.up-fill { transition: opacity var(--orbit-dur-slow) var(--orbit-ease); }
-.up-fill.gone { opacity: 0; }
-.up-fill i { position: absolute; inset: 0; background: color-mix(in oklab, var(--accent-app) 22%, transparent); transform-origin: left; transform: scaleX(var(--share, 0)); transition: transform calc(1000ms * var(--orbit-tempo)) linear; }
+.dialog.update-card > .dialog-header { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; min-height: 0; overflow: hidden; clip-path: inset(50%); }
+.up-content { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; padding: 16px; }
+.up-head { display: flex; align-items: center; gap: 12px; flex: none; min-height: 40px; }
+.up-fig { display: grid; place-items: center; flex: none; width: 40px; height: 40px; }
+.up-text { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; font: var(--t-text-betont); letter-spacing: var(--ls); overflow-wrap: anywhere; }
+.up-text > b { font: inherit; }
+.up-text small { font: var(--t-klein); color: var(--text-sekundaer); }
+.up-side { flex: none; font: var(--t-text-betont); font-variant-numeric: tabular-nums; }
+.up-head > .close.up-x { flex: none; align-self: flex-start; width: 28px; height: 28px; margin: -4px -4px 0 0; }
+.up-head > .close.up-x[hidden] { display: none; }
+
+/* How far the download is. It only moves on while something loads. */
+.up-fill { position: relative; flex: none; height: 6px; margin-top: 14px; border-radius: var(--radius-voll); overflow: hidden; background: var(--default); }
+.up-fill.gone { display: none; }
+.up-fill i { position: absolute; inset: 0; border-radius: inherit; background: var(--accent-app); transform: translateX(calc(-100% * (1 - var(--share, 0)))); transition: transform calc(1000ms * var(--orbit-tempo)) linear; }
 .up-fill.jump i { transition: none; }
 .up-fill.indeterminate i { transform: none; width: 40%; transition: none; animation: up-slide 1.4s ease-in-out infinite; }
-.update-pill[data-state="preparing"] .up-fill i { animation: up-breathe 1.4s ease-in-out infinite; }
+.update-card[data-state="preparing"] .up-fill i { animation: up-breathe 1.4s ease-in-out infinite; }
 @keyframes up-slide { from { translate: -100% 0; } to { translate: 250% 0; } }
-@keyframes up-breathe { 50% { opacity: .6; } }
-/* The hand-over to the restart: the pill turns blue and stays so. */
-.up-blue { transition: opacity var(--orbit-dur-slow) var(--orbit-ease-out); }
-.update-pill[data-state="install"] .up-blue { opacity: 1; }
-.update-pill .up-content .up-text, .update-pill .up-content .up-text small { transition: color var(--orbit-dur-slow) var(--orbit-ease); }
-.update-pill[data-state="install"] .up-content :is(.up-text, .up-text small) { color: var(--white); }
-.up-content > :not(.up-fill, .up-blue) { position: relative; }
-.up-fig { display: grid; place-items: center; flex: none; width: 40px; height: 40px; }
-.up-text { display: flex; flex-direction: column; flex: 1; min-width: 0; font: var(--t-text-betont); line-height: 1.3; overflow-wrap: anywhere; }
-.up-text small { font: var(--t-mini); line-height: 1.35; color: var(--text-sekundaer); }
-.up-news { align-self: flex-start; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; text-align: left; }
-@media (hover: hover) { .up-news:hover { text-decoration: underline; } }
-.up-side { flex: none; display: flex; align-items: center; font: var(--t-text-betont); font-variant-numeric: tabular-nums; }
-.up-side .btn { height: 40px; padding: 0 12px; border-radius: var(--radius-voll); }
-.up-content > .close.up-x { flex: none; width: 28px; height: 28px; background: var(--default-soft); color: var(--text-primaer); }
-.up-content > .close.up-x[hidden] { display: none; }
+@keyframes up-breathe { 50% { opacity: .5; } }
+
+/* What is new, in short sentences. */
+.up-list:empty, .up-foot:empty { display: none; }
+.up-list { flex: 0 1 auto; min-height: 0; margin-top: 14px; overflow-y: auto; }
+.up-list ul { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.up-list li { position: relative; padding-left: 16px; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-primaer); text-wrap: pretty; overflow-wrap: anywhere; }
+.up-list li::before { content: ""; position: absolute; left: 2px; top: 7px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent-app); }
+.up-news { display: inline-flex; align-items: center; gap: 4px; margin: 10px 0 0 16px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-sekundaer); font: var(--t-klein-mittel); letter-spacing: var(--ls); cursor: var(--cursor-interactive); }
+.up-news:focus-visible { outline-offset: -2px; }
+.up-news > svg { width: 14px; height: 14px; }
+@media (hover: hover) { .up-news:hover { color: var(--text-primaer); } }
+.up-foot { flex: none; margin-top: 16px; }
+.up-foot .btn { width: 100%; height: 40px; }
+
+/* The restart: blue all over, the Orbi in the middle. `.up-blue` is also the button's colour while the card grows out of it. */
+.up-blue { position: absolute; inset: 0; background: var(--accent-app); opacity: 0; pointer-events: none; }
+.update-card[data-state="install"] .up-blue { opacity: 1; }
+.update-card[data-state="install"] .up-content { justify-content: center; }
+.update-card[data-state="install"] .up-head { flex-direction: column; text-align: center; }
+.update-card[data-state="install"] .up-fig { margin: 10px; scale: 1.5; }
+.update-card[data-state="install"] .up-text { flex: none; color: var(--white); }
+.update-card[data-state="install"] .up-fill { position: absolute; visibility: hidden; }
 :root[data-motion="reduce"] .up-fill.indeterminate i { animation: none; width: 100%; opacity: .5; }
-:root[data-motion="reduce"] .update-pill .up-fill i { animation: none; }
+:root[data-motion="reduce"] .update-card .up-fill i { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion="allow"]) .up-fill.indeterminate i { animation: none; width: 100%; opacity: .5; }
-  :root:not([data-motion="allow"]) .update-pill .up-fill i { animation: none; }
+  :root:not([data-motion="allow"]) .update-card .up-fill i { animation: none; }
 }
 .side .sb-update:not(.ready) { cursor: pointer; }

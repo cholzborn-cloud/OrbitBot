@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- **Settings → Approvals** has a new look: the three modes stand side by side and are chosen with one click, "Ask first" is open
+  at once with all its switches, and the rarer rules are together in one card below
+- **Settings → Dictation** has a new look: on top a large microphone to try it, with what was heard right below, then the speech
+  models with a sign for in use, ready and not loaded yet. Origin and licences fold out at the end
+- The update has a new look: the button in the sidebar says **Update**, and its card shows right away what is new, how far the
+  download is, and one button to update
+
 ## [0.5.17] - 2026-12-30
 
 ### Added

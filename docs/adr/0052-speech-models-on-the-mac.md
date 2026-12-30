@@ -26,5 +26,5 @@ Dictation in the Mac app only knew Apple's recognition. The maintainer dictates 
 
 ## Consequences
 
-- The licences (CC BY 4.0, Apache 2.0) ask for the names of the makers: the page has them with links.
+- The licences (CC BY 4.0, Apache 2.0) ask for the names of the makers: the page has them with links, folded at its end.
 - A new version of a model is a change of the list in `speech_models.rs`: commit, size and checksum.

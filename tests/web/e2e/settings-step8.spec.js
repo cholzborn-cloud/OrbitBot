@@ -50,7 +50,7 @@ test('the same "Vorher fragen" rule is added once', async ({ page, request }) =>
   await settings(page, 'security');
   await page.locator('#sec-apps').click();
   const field = page.locator('#settingsRuleContains'), add = page.locator('#settingsRule [type="submit"]');
-  const rows = page.locator('#settingsContent .card .st-row', { hasText: 'E2E-Doppelt' });
+  const rows = page.locator('#settingsContent .st-fold-body .st-row', { hasText: 'E2E-Doppelt' });
   await field.fill('E2E-Doppelt');
   await add.click();
   await expect(rows).toHaveCount(1);

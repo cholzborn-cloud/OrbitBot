@@ -172,7 +172,6 @@ test('two quick choices: the last one stays shown and is what is saved', async (
 test('an exception switched on right after an app rule stays on when the older list answers last', async ({ page, request }) => {
   await start(page);
   await openSettings(page, 'security');
-  await page.locator('#sec-rules').click();
   await page.locator('#sec-apps').click();
   let reads = 0;
   await page.route('**/api/approval-rules', async route => {

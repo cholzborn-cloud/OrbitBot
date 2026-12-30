@@ -73,7 +73,7 @@ everything "except buying and so on", computer use and permanent deletion includ
   reached by a redirect, and nothing is remembered without the user's yes (since 0.5.15).
 - A reviewer call costs a few seconds and a little of the user's plan.
 
-- Where the mode is chosen (2026-12-26): in Settings, Approvals: one dropdown for the default, and a row only for an Orbi with its own mode (added by hand, 2026-12-27). The plus menu of the chat holds only files, folders,
+- Where the mode is chosen (2026-12-26): in Settings, Approvals: three tiles for the default (a dropdown until 0.5.17; the arrow keys only move, because a choice is saved at once), and a row only for an Orbi with its own mode (added by hand, 2026-12-27). The plus menu of the chat holds only files, folders,
   mentions and plugins; the sign for `all` stays beside the plus and opens the three modes.
 
 Several actions can be asked on one card: [ADR 34](0034-batch-approvals.md).

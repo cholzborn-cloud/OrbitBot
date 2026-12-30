@@ -4,6 +4,7 @@
 import { hasNative, nativeInvoke, store, toast } from './app.js';
 import { closeButton, curve, esc, modal, ms, reducedMotion } from './ui.js';
 import { t } from './i18n.js';
+import { svg } from './icons.js';
 import { mountAll } from './orbi.js';
 import { mainFigure, openWhatsNew, RELEASE } from './whats-new.js';
 
@@ -85,13 +86,14 @@ export function updateLabel(update = known) {
   return '';
 }
 
-/* The pill. One small window for the whole update: it grows out of the blue button and lies over the sidebar's foot,
-   carries the question, fills itself with the download, says when the app restarts or what went wrong, and goes back
-   into the button. Closing it never stops the download. */
+/* The card. One small window for the whole update: it grows out of the blue button and lies over the sidebar's foot. It
+   shows how far the download is, then what is new and the question, says when the app restarts or what went wrong, and
+   goes back into the button. Closing it never stops the download. */
 
-let card = null; // { ctl, show, done } of the open pill
+let card = null; // { ctl, show, done } of the open card
+const NEWS = 3; // so many points stand in the card; the window with all of them is one click away
 
-/** The button in the sidebar, when it can be seen: the pill grows out of it and goes back into it. */
+/** The button in the sidebar, when it can be seen: the card grows out of it and goes back into it. */
 function source(own = null) {
   const button = document.querySelector('#sbUpdate');
   const box = button?.getBoundingClientRect();
@@ -102,42 +104,46 @@ function source(own = null) {
   return button.contains(top) ? box : null;
 }
 
-/** As wide as the sidebar, centred on the button's line; without a visible button in the corner where it lives. */
+/** Inside the sidebar's edges, over its foot; without a visible button, or beside a narrow sidebar, in that corner. */
 function place(element, from) {
-  const side = document.querySelector('.side')?.getBoundingClientRect();
-  const width = Math.min(innerWidth - 16, Math.max(320, from && side ? side.width - 16 : 0));
+  const side = from && document.querySelector('.side')?.getBoundingClientRect();
+  const wide = side?.width >= 296;
+  const width = Math.min(innerWidth - 16, wide ? Math.min(380, side.width - 16) : 320);
   element.style.width = `${width}px`;
-  element.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, from && side ? side.left + 8 : 8))}px`;
-  element.style.bottom = `${Math.max(8, from ? innerHeight - from.bottom - 12 : 16)}px`;
+  element.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, side ? side.left + 8 : 8))}px`;
+  element.style.bottom = `${Math.max(8, from ? innerHeight - from.bottom - 4 : 16)}px`;
 }
 
-// The clip reaches 48 px past the pill at the end, so that its shadow grows along with it.
+// The clip reaches 48 px past the card at the end, so that its shadow grows along with it.
 function clips(element, from) {
   const to = element.getBoundingClientRect();
   const inset = [from.top - to.top, to.right - from.right, to.bottom - from.bottom, from.left - to.left].map(value => `${value}px`).join(' ');
-  return [{ clipPath: `inset(${inset} round ${from.width / 2}px)` }, { clipPath: 'inset(-48px round 60px)' }];
+  return [{ clipPath: `inset(${inset} round ${from.height / 2}px)` }, { clipPath: 'inset(-48px round 60px)' }];
 }
 
-const parts = element => [...element.querySelectorAll('.up-content > :not(.up-fill, .up-blue), .dialog-header > .x')];
+const parts = element => [...element.querySelectorAll('.up-content > *')];
 
-/** The words and the button of the step before fade where they stood, the new ones come up into their place. */
-function handOver(element, before, after) {
+/** From one step to the next: the old words and buttons fade where they stood, the new ones come up into their place, and
+ *  the card grows or shrinks at its upper edge. */
+function handOver(element, before, after, height) {
   if (reducedMotion()) return;
   for (const [old, box] of before) {
     old.style.cssText = `position:absolute;left:${box.x}px;top:${box.y}px;width:${box.w}px;height:${box.h}px;margin:0;pointer-events:none;z-index:3`;
     old.setAttribute('aria-hidden', 'true');
     old.setAttribute('inert', '');
     for (const button of old.querySelectorAll('button')) for (const name of ['data-go', 'data-force', 'data-retry']) button.removeAttribute(name);
-    // Before the content, so that the last of its kind in the pill is always the one that counts.
+    // Before the content, so that the last of its kind in the card is always the one that counts.
     element.querySelector('.up-content').before(old);
     const gone = old.animate({ opacity: [1, 0] }, { duration: ms(100), easing: curve('orbit-ease'), fill: 'forwards' });
     gone.finished.then(() => old.remove(), () => old.remove());
   }
   // A moment later, so that two sentences are never read on top of each other.
   for (const part of after) part.animate([{ opacity: 0, translate: '0 4px' }, { opacity: 1, translate: '0 0' }], { duration: ms(150), delay: ms(80), easing: curve('orbit-ease-out'), fill: 'backwards' });
+  const now = element.offsetHeight;
+  if (Math.abs(now - height) > 1) element.animate({ height: [`${height}px`, `${now}px`] }, { duration: ms(240), easing: curve('orbit-ease-out') });
 }
 
-/** Only the button of a ready version is blue: from the grey ring the pill grows white, and goes back the same way. */
+/** Only the button of a ready version is blue: from the grey ring the card grows white, and goes back the same way. */
 const blueButton = element => element.dataset.state === 'ready';
 
 function grow(element, from) {
@@ -164,9 +170,9 @@ function shrink(layer) {
 /** Quitting stops what Orbis do on this Mac and the server running on it. */
 const working = () => store.get().bots.filter(bot => bot.working && !bot.paused).length;
 
-/** What the pill says for what the app knows, null when there is nothing to say. `failed` is a sentence once something
+/** What the card says for what the app knows, null when there is nothing to say. `failed` is a sentence once something
  *  did not work. `share` is the real share of the download (0..1), null while its size is unknown, undefined while
- *  nothing runs. */
+ *  nothing runs. `notes`: what is new stands in it. */
 function content(update, step, failed, searching) {
   const action = (words, attrs) => `<button type="button" class="btn primary up-go" ${attrs}>${esc(words)}</button>`;
   if (step === 'install') return { key: 'install', title: t('OrbitBot wird aktualisiert …', 'Updating OrbitBot …'), label: t('Startet neu', 'Restarting'), share: null, locked: true };
@@ -177,7 +183,7 @@ function content(update, step, failed, searching) {
   }
   if (update?.state === 'move') {
     return { key: 'move', title: update.foreign ? t('Update nicht möglich', 'Update not possible') : t('OrbitBot verschieben', 'Move OrbitBot'),
-      label: t(`${update.version} ist da`, `${update.version} is here`),
+      label: t(`OrbitBot ${update.version} ist da`, `OrbitBot ${update.version} is here`),
       detail: update.foreign ? t('Dein Konto darf OrbitBot hier nicht ersetzen. Nutze das Konto, das es installiert hat.', 'Your account may not replace OrbitBot here. Use the account that installed it.')
         : t('Zieh OrbitBot in den Ordner „Programme“ und öffne es dort.', 'Drag OrbitBot into the “Applications” folder and open it there.') };
   }
@@ -185,9 +191,9 @@ function content(update, step, failed, searching) {
     const restarts = t('Startet kurz neu', 'Restarts briefly'), busy = step === 'ask' ? working() : 0;
     if (busy) {
       const words = t(`${busy} ${busy === 1 ? 'Orbi arbeitet' : 'Orbis arbeiten'} noch`, `${busy} ${busy === 1 ? 'Orbi is' : 'Orbis are'} still working`);
-      return { key: 'working', title: words, label: words, detail: restarts, action: action(t('Trotzdem', 'Anyway'), 'data-force') };
+      return { key: 'working', title: words, label: words, detail: restarts, notes: true, action: action(t('Trotzdem', 'Anyway'), 'data-force') };
     }
-    return { key: 'ready', title: t('Update bereit', 'Update ready'), label: t(`${update.version} ist da`, `${update.version} is here`), detail: restarts, notes: !!update.notes?.length,
+    return { key: 'ready', title: t('Update bereit', 'Update ready'), label: t(`OrbitBot ${update.version} ist da`, `OrbitBot ${update.version} is here`), detail: restarts, notes: true,
       action: action(t('Aktualisieren', 'Update'), 'data-go') };
   }
   if (update?.state === 'downloading') {
@@ -198,34 +204,59 @@ function content(update, step, failed, searching) {
   return { key: 'preparing', title: t('Neue Version wird geladen', 'Loading the new version'), label: t('Wird vorbereitet', 'Getting ready'), share: null };
 }
 
+/** The restart: the blue of the button floods the card, and the Orbi hops from its corner into the middle. */
+function restart(element, figure, start, pressed) {
+  const box = element.getBoundingClientRect(), end = figure.getBoundingClientRect();
+  const at = `${pressed.left + pressed.width / 2 - box.left}px ${pressed.top + pressed.height / 2 - box.top}px`;
+  element.querySelector('.up-blue').animate({ clipPath: [`circle(0 at ${at})`, `circle(150% at ${at})`] }, { duration: ms(420), easing: curve('orbit-ease-out') });
+  const x = start.left + start.width / 2 - end.left - end.width / 2, y = start.top + start.height / 2 - end.top - end.height / 2;
+  figure.animate([{ translate: `${x}px ${y}px`, scale: '1' }, { translate: `${x * .3}px ${y * .5 - 12}px`, scale: '1.42 1.6', offset: .5 },
+    { translate: '0 0', scale: '1.62 1.38', offset: .82 }, { translate: '0 0', scale: '1.5' }], { duration: ms(480), easing: curve('orbit-ease-out') });
+}
+
 const COMING = ['downloading', 'preparing', 'ready', 'move'];
 
-/** Opens the pill (or brings the open one up to date). Resolves once it is closed or an install did not work. */
+/** The first points of what is new, and the way to all of them. The words come from outside: only as text. */
+function newsHtml(notes) {
+  const titles = (Array.isArray(notes) ? notes : []).map(([title]) => title).filter(Boolean);
+  return titles.length ? `<ul>${titles.slice(0, NEWS).map(title => `<li>${esc(title)}</li>`).join('')}</ul><button type="button" class="up-news">${esc(t('Alles Neue ansehen', 'See everything new'))}${svg('chevr', 14)}</button>` : '';
+}
+
+/** Opens the card (or brings the open one up to date). Resolves once it is closed or an install did not work. */
 export function openUpdate({ failed = null } = {}) {
   const update = known;
   if (failed == null && !COMING.includes(update?.state) && update?.state !== 'error') return Promise.resolve();
   if (card?.ctl.layer.isConnected) { card.show(failed); return card.done; }
   let step = '', error = failed ?? (update?.state === 'error' ? update.error : null), retrying = false, shown = '', stop = () => {}, settle;
-  let phase = '', level = null; // what the pill last showed, and how full it was
+  let phase = '', level = null; // what the card last showed, and how full it was
   const done = new Promise(resolve => { settle = resolve; });
   const from = source();
   const searching = () => (retrying || isLooking()) && !COMING.includes(known?.state);
   const first = content(update, step, error, searching());
   const ctl = modal({
-    title: first.title, className: 'anchored update-pill', layerClass: 'up-layer', role: 'alertdialog',
-    body: `<div class="up-content"><span class="up-fill"><i></i></span><span class="up-blue" aria-hidden="true"></span>
-      <span class="up-fig" aria-hidden="true">${mainFigure(36)}</span><span class="up-text"></span><span class="up-side"></span>
-      ${closeButton({ className: 'up-x', attrs: 'data-close' })}</div>`,
+    title: first.title, className: 'anchored update-card', layerClass: 'up-layer', role: 'alertdialog',
+    body: `<span class="up-blue" aria-hidden="true"></span><div class="up-content">
+      <div class="up-head"><span class="up-fig" aria-hidden="true">${mainFigure(40)}</span><span class="up-text"></span><span class="up-side"></span>
+        ${closeButton({ className: 'up-x', attrs: 'data-close' })}</div>
+      <span class="up-fill"><i></i></span><div class="up-list"></div><div class="up-foot"></div></div>`,
     start: '.up-go', leave: shrink,
     onClose: () => { card = null; stop(); settle(); },
   });
   const element = ctl.card, find = selector => element.querySelector(selector);
-  find('.dialog-header > .x').remove(); // the pill has its own X; Escape and a click beside it still close
-  const heading = find('h2'), text = find('.up-text'), aside = find('.up-side'), fill = find('.up-fill');
+  find('.dialog-header > .x').remove(); // the card has its own X; Escape and a click beside it still close
+  const heading = find('h2'), text = find('.up-text'), aside = find('.up-side'), fill = find('.up-fill'), list = find('.up-list'), foot = find('.up-foot');
   mountAll(element);
   function draw() {
     const next = content(known, step, error, searching());
     if (!next) { ctl.close(); return; }
+    // Where the old words stand, measured before anything of the next step is drawn.
+    const changed = phase && phase !== next.key && !reducedMotion();
+    const around = element.getBoundingClientRect(), pieces = [text, aside, list, foot];
+    const old = pieces.map(part => part.innerHTML);
+    const before = changed ? pieces.map(part => {
+      const box = part.getBoundingClientRect();
+      return [part.cloneNode(true), { x: box.left - around.left, y: box.top - around.top, w: box.width, h: box.height }];
+    }) : [];
     heading.textContent = next.title;
     find('.up-x').hidden = !!next.locked;
     ctl.lock(!!next.locked);
@@ -255,27 +286,31 @@ export function openUpdate({ failed = null } = {}) {
       return;
     }
     shown = view;
-    // Where the old words stand, measured before they are written over.
-    const changed = phase && phase !== next.key && !reducedMotion();
-    const before = changed ? [text, aside].filter(part => part.childNodes.length).map(part => {
-      const box = part.getBoundingClientRect(), around = element.getBoundingClientRect();
-      return [part.cloneNode(true), { x: box.left - around.left, y: box.top - around.top, w: box.width, h: box.height }];
-    }) : [];
+    const first = !phase;
     phase = next.key;
-    const name = next.notes ? `<button type="button" class="up-news" title="${esc(t('Was ist neu?', 'What is new?'))}">${esc(next.label)}</button>` : `<b>${esc(next.label)}</b>`;
-    text.innerHTML = `${name}${next.detail ? `<small>${esc(next.detail)}</small>` : ''}`;
-    aside.innerHTML = next.action || (next.share != null ? esc(percent(next.share)) : '');
-    if (changed) handOver(element, before, [text, aside]);
+    text.innerHTML = `<b>${esc(next.label)}</b>${next.detail ? `<small>${esc(next.detail)}</small>` : ''}`;
+    aside.innerHTML = next.share != null ? esc(percent(next.share)) : '';
+    list.innerHTML = next.notes ? newsHtml(known?.notes) : '';
+    foot.innerHTML = next.action || '';
+    // The restart fills the card as it stands; every other step has its own height.
+    element.style.height = next.key === 'install' ? `${around.height}px` : '';
+    if (changed) {
+      const moved = pieces.map((part, i) => part.innerHTML !== old[i]); // what stays the same stands still
+      handOver(element, before.filter(([part], i) => moved[i] && part.childNodes.length), pieces.filter((_, i) => moved[i]), around.height);
+    }
+    // Whoever reads in the window over the card stays there: the next Enter would otherwise restart the app.
+    const at = document.activeElement;
+    if (!first && at && at !== document.body && !element.contains(at)) return;
     // Not on "Anyway": a second Enter or click must not restart over working Orbis.
-    ((next.key !== 'working' && aside.querySelector('button')) || (next.locked ? element : find('.up-x')))?.focus?.({ preventScroll: true });
+    ((next.key !== 'working' && foot.querySelector('button')) || (next.locked ? element : find('.up-x')))?.focus?.({ preventScroll: true });
   }
   const percent = share => t(`${Math.round(share * 100)} %`, `${Math.round(share * 100)}%`);
   async function install() {
     step = 'install';
     error = null;
+    const figure = find('.up-fig'), start = figure.getBoundingClientRect(), pressed = foot.getBoundingClientRect();
     draw();
-    if (!reducedMotion()) find('.up-fig').animate([{ translate: '0 0', scale: '1 1' }, { translate: '0 3px', scale: '1.12 .86', offset: .18 }, { translate: '0 -14px', scale: '.94 1.08', offset: .5 },
-      { translate: '0 0', scale: '1.1 .9', offset: .8 }, { translate: '0 0', scale: '1 1' }], { duration: ms(480), easing: curve('orbit-ease-out') });
+    if (!reducedMotion()) restart(element, figure, start, pressed);
     try { await nativeInvoke('app_update_install'); } // the app quits: this page does not hear the end
     catch (problem) {
       step = '';

@@ -1,17 +1,55 @@
-/* Settings > "Diktieren" (dictation-page.js): the speech models of this Mac as rows of a card. */
+/* Settings > "Diktieren" (dictation-page.js): the try as a stage with one large button, below it the speech models of this
+   Mac as rows of a card with a sign in front: in use, here to use, or still to be loaded. */
+.dm-stage { display: flex; flex-direction: column; align-items: center; min-height: 250px; padding: 20px 24px 24px; text-align: center; }
+.dm-now { margin: 0 0 24px; font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.dm-now > b { font: var(--t-klein-mittel); color: var(--text-primaer); }
+.dm-stage > .dm-mic:first-child { margin-top: 32px; }
+.dm-mic {
+  --level: 0; position: relative; display: grid; place-items: center; flex: none; width: 72px; height: 72px; margin-bottom: 18px; padding: 0; border: 0; border-radius: 50%;
+  background: var(--accent-app); color: var(--white); cursor: var(--cursor-interactive); transition: filter var(--orbit-dur) var(--orbit-ease), scale var(--orbit-dur) var(--orbit-ease-out);
+}
+.dm-mic > svg { width: 28px; height: 28px; }
+.dm-mic::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: color-mix(in oklab, var(--accent-app) 24%, transparent); opacity: 0; transition: transform 90ms linear; pointer-events: none; }
+.dm-stage[data-step="recording"] > .dm-mic::before { opacity: 1; transform: scale(calc(1.12 + .3 * var(--level))); }
+.dm-mic > * { position: relative; }
+@media (hover: hover) { .dm-mic:not(:disabled, [aria-disabled="true"]):hover { filter: brightness(1.08); } }
+.dm-mic:not(:disabled, [aria-disabled="true"]):active { scale: .96; }
+.dm-mic:is(:disabled, [aria-disabled="true"]) { background: var(--default); color: var(--text-sekundaer); cursor: default; }
+.card .dm-mic:focus-visible { outline: 2px solid var(--fokus-ring); outline-offset: 3px; }
+.dm-words { display: flex; flex-direction: column; align-items: center; gap: 4px; max-width: 460px; }
+.dm-words > b { font: var(--t-chat-betont); letter-spacing: var(--ls); }
+.dm-words > small, .dm-live > small { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); font-variant-numeric: tabular-nums; text-wrap: pretty; }
+.dm-words > .dm-problem { color: var(--status-gefahr-text); }
+.dm-live { display: flex; align-items: center; gap: 12px; }
+.dm-heard { margin: 0; font: var(--t-titel); letter-spacing: 0; color: var(--text-primaer); text-wrap: balance; overflow-wrap: anywhere; }
+
+.dm-sign { box-sizing: border-box; display: grid; place-items: center; flex: none; width: 22px; height: 22px; margin-top: -1px; color: var(--text-sekundaer); }
+.dm-sign[data-kind="used"] { border-radius: 50%; background: var(--accent-app); color: var(--white); }
+.dm-sign[data-kind="ready"] { border: 1.5px solid var(--linie-bedienelement); border-radius: 50%; }
+.dm-sign[data-kind="problem"] { color: var(--status-gefahr-text); }
+.dm-sign > svg { width: 18px; height: 18px; }
+.dm-sign[data-kind="used"] > svg { width: 14px; height: 14px; }
 .dm-row { align-items: flex-start; }
-.dm-row > .st-end { min-height: 36px; }
+.dm-row > .st-end { min-height: 36px; margin-top: -4px; }
 .dm-row .st-text > b { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font: var(--t-text-betont); }
 .dm-row .st-text > .dm-use { color: var(--text-primaer); text-wrap: pretty; }
 .dm-row .st-text > .dm-problem { color: var(--status-gefahr-text); }
+.dm-row .dm-used { color: var(--text-primaer); }
+.dm-row .dm-size { font-variant-numeric: tabular-nums; }
+.dm-row .dm-bin { width: 32px; padding: 0; color: var(--text-sekundaer); }
+@media (hover: hover) { .dm-row .dm-bin:hover { color: var(--status-gefahr-text); } }
 .dm-progress { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
-.dm-progress > small, .dm-live > small { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); font-variant-numeric: tabular-nums; }
-.dm-live { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
-.dm-live > .chat-wave { justify-content: flex-start; }
-.dm-wait { display: inline-flex; align-items: center; gap: 8px; }
-.dm-heard { margin: 8px 0 2px; font: var(--t-chat); letter-spacing: var(--ls); color: var(--text-primaer); overflow-wrap: anywhere; }
+.dm-progress > small { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); font-variant-numeric: tabular-nums; }
+
+.dm-credits { font: var(--t-klein); letter-spacing: var(--ls); color: var(--text-sekundaer); }
+.dm-credits > summary { display: inline-flex; align-items: center; gap: 6px; border-radius: 6px; list-style: none; cursor: var(--cursor-interactive); }
+.dm-credits > summary::-webkit-details-marker { display: none; }
+.dm-credits > summary > svg { width: 14px; height: 14px; transition: transform var(--orbit-dur) var(--orbit-ease-out); }
+.dm-credits[open] > summary > svg { transform: rotate(90deg); }
+@media (hover: hover) { .dm-credits > summary:hover { color: var(--text-primaer); } }
+.dm-credits > p { margin: 8px 0 0; }
 .dm-credits a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 @container (max-width: 520px) {
   .dm-row { flex-wrap: wrap; }
-  .dm-row > .st-end { width: 100%; max-width: 100%; justify-content: flex-end; }
+  .dm-row > .st-end { width: 100%; max-width: 100%; margin-top: 0; justify-content: flex-end; }
 }

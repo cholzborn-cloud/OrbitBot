@@ -82,7 +82,6 @@ test('an approval exception: the last press counts, a failure moves it back', as
   for (const rule of await (await request.get('/api/approval-rules')).json()) await request.delete(`/api/approval-rules/${rule.id}`);
   await start(page);
   await settings(page, 'security');
-  await page.locator('#sec-rules').click();
   const selector = 'input[data-toggle="except.loeschen"]';
   await shows(page, selector, false);
   const held = await hold(page, '**/api/approval-rules**');

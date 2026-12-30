@@ -120,10 +120,11 @@ body.sb-dragging, body.sb-dragging * { cursor: grabbing !important; }
   transition: background-color var(--orbit-dur) var(--orbit-ease), scale var(--orbit-dur) var(--orbit-ease-out);
 }
 .side .sb-plugins:active { scale: .95; }
-/* A newer version of the Mac app, right of the plugins: a ring while it loads, then a filled blue button. */
+/* A newer version of the Mac app, right of the plugins: a ring while it loads, then a blue button that says "Update" (narrow: the sign alone). */
 .side .sb-update { display: grid; place-items: center; flex: none; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text-sekundaer); cursor: default; }
 .side .sb-update[hidden] { display: none; }
 .side .sb-update.ready { background: var(--accent-app); color: var(--white); transition: filter var(--orbit-dur) var(--orbit-ease), scale var(--orbit-dur) var(--orbit-ease-out); animation: sb-update-in var(--orbit-dur-slow) var(--orbit-ease-out) both; }
+.side .sb-update.ready:not([hidden]) { display: flex; align-items: center; justify-content: center; gap: 6px; width: auto; min-width: 36px; padding: 0 14px 0 11px; border-radius: var(--radius-voll); font: var(--t-klein-mittel); letter-spacing: var(--ls); }
 @media (hover: hover) { .side .sb-update.ready:hover { filter: brightness(1.08); } }
 .side .sb-update.ready:active { scale: .95; }
 .side .sb-update.failed { background: color-mix(in oklab, var(--text-primaer) 8%, transparent); color: var(--warning-soft-foreground); }
@@ -131,7 +132,7 @@ body.sb-dragging, body.sb-dragging * { cursor: grabbing !important; }
 .side .sb-update.failed svg { width: 18px; height: 18px; }
 .side .sb-update circle { fill: none; stroke: color-mix(in oklab, var(--text-primaer) 14%, transparent); stroke-width: 2.5; }
 .side .sb-update circle.done { stroke: var(--accent-app); stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; transition: stroke-dasharray calc(1000ms * var(--orbit-tempo)) linear; }
-.side .sb-update:not(.ready) svg { width: 30px; height: 30px; }
+.side .sb-update:not(.ready, .failed) svg { width: 30px; height: 30px; }
 .side .sb-update.turning svg { animation: sb-turn 1s linear infinite; }
 @keyframes sb-update-in { from { opacity: 0; scale: .9; } }
 @keyframes sb-turn { to { transform: rotate(360deg); } }
@@ -142,6 +143,8 @@ body.sb-dragging, body.sb-dragging * { cursor: grabbing !important; }
 
 /* Mini sidebar: 88 px, figures only. */
 body.mini .side { align-items: center; }
+body.mini .side .sb-update.ready:not([hidden]) { padding: 0; }
+body.mini .side .sb-update > span { display: none; }
 body.mini .side .sb-pins { flex-direction: column; align-items: center; gap: 4px; max-height: none; }
 body.mini .side .sb-tile { width: 52px; height: 52px; min-width: 0; padding: 0; }
 body.mini .side .sb-tile .sb-fig { width: 36px; height: 36px; }

@@ -92,7 +92,7 @@ describe('a newer version of the Mac app', () => {
     expect(document.querySelector('.wn h3').textContent).toBe('<img src=x>');
     expect(document.querySelector('.dialog img')).toBeNull();
     document.querySelector('.wn .wn-x').click();
-    document.querySelector('.update-pill .up-x').click();
+    document.querySelector('.update-card .up-x').click();
     await no;
     expect(names()).not.toContain('app_update_install');
     answers.app_update_install = 'Dein Server lässt sich von hier nicht aktualisieren.';
@@ -143,7 +143,7 @@ describe('a newer version of the Mac app', () => {
     await done;
   });
 
-  it('"Erneut" says the new reason, and a look that fails says its own, both in the pill', async () => {
+  it('"Erneut" says the new reason, and a look that fails says its own, both in the card', async () => {
     vi.useFakeTimers();
     answers.app_update_status = failedDownload;
     const update = await load();

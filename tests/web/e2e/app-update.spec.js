@@ -40,7 +40,7 @@ const ready = { state: 'ready', version: '0.5.99', date: '2027-01-02', notes: NO
 const calls = page => page.evaluate(() => window.calls.map(([command]) => command));
 
 for (const theme of ['light', 'dark']) for (const mini of [false, true]) {
-  test(`${theme}, ${mini ? 'narrow' : 'full'}: a round blue button stands in the foot when a version is ready`, async ({ page }) => {
+  test(`${theme}, ${mini ? 'narrow' : 'full'}: a blue button stands in the foot when a version is ready`, async ({ page }) => {
     await start(page, ready, { theme, mini });
     const button = page.locator('#sbUpdate');
     await expect(button).toBeVisible();
@@ -51,10 +51,12 @@ for (const theme of ['light', 'dark']) for (const mini of [false, true]) {
       return { size: [a.width, a.height], beside: b.left - a.right, above: b.top - a.bottom, level: a.top - b.top, middle: a.left + a.width / 2 - b.left - b.width / 2, inside: a.left > side.left && a.right < side.right,
         colour: getComputedStyle(document.querySelector('#sbUpdate')).backgroundColor, app: getComputedStyle(document.querySelector('.sb-dot, #sbUpdate')).getPropertyValue('--accent-app') };
     });
-    expect(place.size).toEqual([36, 36]);
+    expect(place.size[1]).toBe(36);
+    if (mini) expect(place.size[0]).toBe(36); // the sign alone
+    else await expect(button).toHaveText('Update');
     expect(place.inside).toBe(true);
     if (mini) expect(Math.abs(place.middle)).toBeLessThan(.6);
-    else { expect(Math.abs(Math.abs(place.level))).toBeLessThan(.6); expect(place.beside > 0 ? place.beside : -place.beside - 72).toBeCloseTo(8, 0); }
+    else { expect(Math.abs(Math.abs(place.level))).toBeLessThan(.6); expect(place.beside > 0 ? place.beside : -place.beside - 36 - place.size[0]).toBeCloseTo(8, 0); }
     await shot(page, `update-knopf-${mini ? 'mini' : 'voll'}-${theme}`);
   });
 }
@@ -64,7 +66,11 @@ test('the click asks first, "not now" keeps the button, "update" hands over to t
   await page.locator('#sbUpdate').click();
   const dialog = page.getByRole('alertdialog', { name: 'Update bereit' });
   await expect(dialog).toContainText('0.5.99 ist da');
+  // What is new stands in the card, and the card inside the edges of the sidebar.
+  await expect(dialog.getByRole('listitem')).toHaveText(['Neue Karten', 'Schneller']);
   await motionDone(page);
+  const edges = await dialog.evaluate(card => { const a = card.getBoundingClientRect(), b = document.querySelector('.side').getBoundingClientRect(); return [a.left - b.left, b.right - a.right, b.bottom - a.bottom]; });
+  for (const edge of edges) expect(edge).toBeGreaterThan(4);
   await shot(page, 'update-frage');
   await dialog.locator('.up-news').click();
   const news = page.getByRole('dialog', { name: 'Neu in OrbitBot 0.5.99' });
@@ -93,7 +99,7 @@ test('when the app refuses, the page says why and the button stays', async ({ pa
   await expect(page.locator('#sbUpdate')).toBeVisible();
 });
 
-test('a ring shows how far the download is, and pressing it opens the pill with the progress', async ({ page }) => {
+test('a ring shows how far the download is, and pressing it opens the card with the progress', async ({ page }) => {
   await start(page, { state: 'downloading', version: '0.5.99', percent: 45 });
   const ring = page.locator('#sbUpdate');
   await expect(ring).toHaveAttribute('title', 'Update wird heruntergeladen … 45 %');
@@ -106,7 +112,7 @@ test('a ring shows how far the download is, and pressing it opens the pill with 
   await page.evaluate(status => { window.update = status; }, ready);
   // The same card turns into the question once the version is there.
   await expect(page.getByRole('alertdialog', { name: 'Update bereit' })).toBeVisible();
-  await expect(page.locator('.update-pill')).toHaveCount(1);
+  await expect(page.locator('.update-card')).toHaveCount(1);
 });
 
 test('the profile menu names the new version and opens the question', async ({ page }) => {
@@ -163,12 +169,12 @@ test('"Nach Updates suchen" in the menu of the app always gets an answer', async
 
 const broken = { state: 'error', version: '0.5.99', error: 'Das Laden ist abgebrochen.' };
 
-test('a download that fails after the pill was closed keeps the button, and "Erneut" shows the new one', async ({ page }) => {
+test('a download that fails after the card was closed keeps the button, and "Erneut" shows the new one', async ({ page }) => {
   await start(page, { state: 'downloading', version: '0.5.99', percent: 45 });
   const button = page.locator('#sbUpdate');
   await button.click();
-  await page.locator('.update-pill .up-x').click();
-  await expect(page.locator('.update-pill')).toBeHidden();
+  await page.locator('.update-card .up-x').click();
+  await expect(page.locator('.update-card')).toBeHidden();
   await page.evaluate(status => { window.update = status; }, broken);
   await expect(button).toHaveClass(/failed/);
   await expect(button).toHaveAccessibleName('Update gescheitert');
@@ -192,38 +198,63 @@ test('working Orbis are named before the restart, and "Trotzdem" restarts', asyn
     store.set({ bots: store.get().bots.map(bot => ({ ...bot, working: true })) });
   });
   await page.locator('#sbUpdate').click();
-  const dialog = page.locator('.update-pill');
+  const dialog = page.locator('.update-card');
   await dialog.getByRole('button', { name: 'Aktualisieren' }).dblclick();
   await expect(dialog).toContainText(/(arbeitet|arbeiten) noch/);
   // Neither the double click nor what follows it may answer: "Anyway" never has the keyboard.
   await expect(dialog.getByRole('button', { name: 'Trotzdem' })).not.toBeFocused();
   expect(await calls(page)).not.toContain('app_update_install');
+  await motionDone(page);
+  const height = await dialog.evaluate(card => card.offsetHeight);
   await dialog.getByRole('button', { name: 'Trotzdem' }).click();
   await expect.poll(() => calls(page)).toContain('app_update_install');
+  await expect(dialog).toHaveAttribute('data-state', 'install');
+  await motionDone(page);
+  expect(await dialog.evaluate(card => card.offsetHeight)).toBe(height); // the restart fills the card as it stands
+});
+
+test('the news window over the card keeps the keyboard when the last Orbi finishes', async ({ page }) => {
+  await start(page, ready);
+  const work = working => page.evaluate(async working => {
+    const { store } = await import('/assets/core/app.js');
+    store.set({ bots: store.get().bots.map(bot => ({ ...bot, working })) });
+  }, working);
+  await work(true);
+  await page.locator('#sbUpdate').click();
+  const dialog = page.locator('.update-card');
+  await dialog.getByRole('button', { name: 'Aktualisieren' }).click();
+  await expect(dialog).toHaveAttribute('data-state', 'working');
+  await dialog.getByRole('button', { name: 'Alles Neue ansehen' }).click();
+  const above = () => page.evaluate(() => !!document.activeElement.closest('.modal') && !document.activeElement.closest('.update-card'));
+  await expect.poll(above).toBe(true);
+  await work(false);
+  await expect(dialog).toHaveAttribute('data-state', 'ready');
+  expect(await above()).toBe(true); // Enter belongs to the news, not to the restart below
+  expect(await calls(page)).not.toContain('app_update_install');
 });
 
 test('the fill only moves forward from loading to restart, and the install does not wait for the motion', async ({ page }) => {
   await start(page, { state: 'downloading', version: '0.5.99', percent: 45 });
   await page.locator('#sbUpdate').click();
-  const fill = page.locator('.update-pill .up-fill');
+  const fill = page.locator('.update-card .up-fill');
   const share = () => fill.evaluate(element => Number(element.style.getPropertyValue('--share')));
   expect(await share()).toBeCloseTo(.45);
   await page.evaluate(() => { window.update = { state: 'preparing', version: '0.5.99' }; });
-  await expect(page.locator('.update-pill')).toHaveAttribute('data-state', 'preparing', { timeout: 5000 });
+  await expect(page.locator('.update-card')).toHaveAttribute('data-state', 'preparing', { timeout: 5000 });
   expect(await share()).toBe(1);
   await expect(fill).not.toHaveClass(/indeterminate|gone|jump/);
   await expect(fill).not.toHaveAttribute('aria-valuenow'); // full to the eye only: nothing claims 100 %
   await page.evaluate(status => { window.update = status; }, ready);
-  await expect(page.locator('.update-pill')).toHaveAttribute('data-state', 'ready', { timeout: 5000 });
+  await expect(page.locator('.update-card')).toHaveAttribute('data-state', 'ready', { timeout: 5000 });
   expect(await share()).toBe(1);
   await expect(fill).toHaveClass(/gone/);
-  const after = await page.locator('.update-pill').getByRole('button', { name: 'Aktualisieren' }).evaluate(button => {
+  const after = await page.locator('.update-card').getByRole('button', { name: 'Aktualisieren' }).evaluate(button => {
     const before = window.calls.length;
     button.click();
     return window.calls.slice(before).map(([command]) => command);
   });
   expect(after).toContain('app_update_install'); // in the same task as the click
-  await expect(page.locator('.update-pill .up-blue')).toHaveCSS('opacity', '1');
+  await expect(page.locator('.update-card .up-blue')).toHaveCSS('opacity', '1');
 });
 
 test('“What is new” plays once per page, the arrow keys turn at once, and hurried clicks end on the right page', async ({ page }) => {

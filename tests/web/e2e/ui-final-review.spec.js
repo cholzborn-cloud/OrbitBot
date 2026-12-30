@@ -46,10 +46,10 @@ test('the chosen standard stays when the page repaints while it saves', async ({
   const release = await holdMode(page);
   await start(page);
   await openSettings(page, 'security');
-  await chooseOption(page, '#setting-approvalMode', 'all');
+  await page.locator('.st-mode[data-mode="all"]').click();
   rules.open(); // the late load repaints the page
-  await expect(page.locator('#sec-rules')).toBeVisible();
-  await expect.poll(() => page.locator('#setting-approvalMode').evaluate(el => el.value)).toBe('all');
+  await expect(page.locator('[data-anchor="rules"]')).toBeVisible();
+  await expect(page.locator('.st-mode[data-mode="all"]')).toHaveAttribute('aria-checked', 'true');
   const saved = page.waitForResponse(response => response.request().method() === 'PUT');
   release();
   await saved;
@@ -59,7 +59,7 @@ test('a standard that cannot be saved says so on another page too', async ({ pag
   const release = await holdMode(page, 500);
   await start(page);
   await openSettings(page, 'security');
-  await chooseOption(page, '#setting-approvalMode', 'all');
+  await page.locator('.st-mode[data-mode="all"]').click();
   await openSettings(page, 'general');
   release();
   await expect(page.locator('#toast')).toBeVisible();
@@ -103,7 +103,6 @@ test('the focus stays on an exception when the page repaints', async ({ page }) 
   await page.locator('#settingsRuleContains').fill('Gmail');
   await page.locator('#settingsRule button[type="submit"]').click();
   await expect(page.getByRole('button', { name: 'Gmail entfernen' })).toBeVisible(); // saved and drawn
-  await page.locator('#sec-rules').click();
   const chip = page.locator('input[data-toggle="except.loeschen"]');
   await chip.focus();
   // A rule that came while the stream was down: only a changed list is drawn again.

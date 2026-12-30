@@ -844,7 +844,7 @@ function paintUpdate() {
   const look = waits ? 'ready' : failed && !searching ? 'failed' : 'ring';
   if (button.dataset.look !== look) {
     button.dataset.look = look;
-    button.innerHTML = waits ? svg('cloudDownload', 18) : look === 'failed' ? svg('alert', 18) : '<svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13"/><circle class="done" cx="15" cy="15" r="13" pathLength="100"/></svg>';
+    button.innerHTML = waits ? `${svg('cloudDownload', 18)}<span>Update</span>` : look === 'failed' ? svg('alert', 18) : '<svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13"/><circle class="done" cx="15" cy="15" r="13" pathLength="100"/></svg>';
   }
   button.querySelector('.done')?.setAttribute('stroke-dasharray', `${update.state === 'preparing' || searching ? 25 : Math.max(2, update.percent)} 100`);
 }
