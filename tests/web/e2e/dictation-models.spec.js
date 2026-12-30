@@ -29,7 +29,7 @@ async function mac(page, { language = 'de', theme = 'light', change = {}, apple 
       return { supported: true, state: active ? 'ready' : state.apple, progress: null, error: null, models: structuredClone(state.models), apple: { state: state.apple, error: null, active: !active } };
     };
     window.__TAURI__ = { core: { invoke: async (command, args) => {
-      if (command === 'dictation_state') return say();
+      if (command === 'dictation_state') { window.__asked = (window.__asked || 0) + 1; return say(); }
       if (command === 'permission_status') return { screen: true, input: true };
       if (command === 'dictation_transcribe') { calls.push(['transcribe', args.mime]); return answer; }
       if (command === 'dictation_model') {
@@ -227,6 +227,34 @@ test('when Apple stood in, the try says so', async ({ page }) => {
   await card.getByRole('button', { name: 'Aufnehmen' }).click();
   await card.getByRole('button', { name: 'Fertig' }).click();
   await expect(card).toContainText('Apple hat übernommen.');
+});
+
+test('a model that is ready after the settings were closed brings the microphone into the chat', async ({ page }) => {
+  // The server cannot dictate and nobody chose a place yet; "not chosen" cannot be stored again once it was.
+  const change = (path, fields) => page.route(path, async route => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const answer = await route.fetch();
+    return route.fulfill({ response: answer, json: { ...await answer.json(), ...fields } });
+  });
+  await change('**/api/settings', { dictationOn: null });
+  await change('**/api/state', { speech: false });
+  if (!(await (await page.request.get('/api/bots')).json()).length) await page.request.post('/api/bots', { data: { name: 'Orbi' } });
+  const errors = await mac(page, { apple: 'absent', dictationOn: 'server' });
+  const ultra = row(page, 'parakeet-ultra');
+  await ultra.getByRole('button', { name: 'Laden' }).click();
+  await expect(ultra.getByRole('progressbar')).toBeVisible();
+  await page.locator('[data-close-settings]').click();
+  await expect(page.locator('#settingsWindow.open')).toHaveCount(0);
+  await expect(page.locator('#chatInput')).toBeEnabled();
+  await expect(page.locator('#chatMic')).toBeHidden();
+  await page.waitForTimeout(1500); // the last question of the closed page has passed
+  await set(page, 'parakeet-ultra', { state: 'ready', active: true });
+  await expect(page.locator('#chatMic')).toBeVisible({ timeout: 8000 });
+  // Nothing loads any more: nobody asks again.
+  const asked = await page.evaluate(() => window.__asked);
+  await page.waitForTimeout(3500);
+  expect(await page.evaluate(() => window.__asked)).toBe(asked);
+  expect(errors).toEqual([]);
 });
 
 test('dark, English and a narrow window', async ({ page }) => {
