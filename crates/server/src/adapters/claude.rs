@@ -18,6 +18,11 @@ pub const KEY_FILE_ENV: &str = "ORBITBOT_CLAUDE_KEY_FILE";
 /// five minutes (*measured* with 2.1.352). The file does not change, so a few are enough.
 const REFUSED_KEY_TRIES: i64 = 3;
 
+/// From this many tokens on Claude Code sums up the older part of a chat. Left alone, a model with a
+/// window of a million waits until that is full: a chat of one day grew to 810,000 tokens, all of it
+/// read again with every call and written anew after each longer break (*measured* 2026-12-30).
+const COMPACT_WINDOW: u32 = 200_000;
+
 #[derive(Default)]
 pub struct Claude {
     id: String,
@@ -95,7 +100,7 @@ impl Adapter for Claude {
         let (hook, timeout) = (super::closed(&input.hook.0), input.hook.1);
         // Claude Code's own memory is off: it would carry topics from one chat into all others.
         // No "Co-Authored-By: Claude" in commits the Orbi makes in a repository of the user.
-        let mut settings = json!({ "autoMemoryEnabled": false, "attribution": { "commit": "", "pr": "" }, "disableAllHooks": false, "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": hook, "timeout": timeout }] }] } });
+        let mut settings = json!({ "autoMemoryEnabled": false, "autoCompactWindow": COMPACT_WINDOW, "attribution": { "commit": "", "pr": "" }, "disableAllHooks": false, "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": hook, "timeout": timeout }] }] } });
         if input.fast {
             // Claude Code keeps `/fast` as this setting.
             settings["fastMode"] = json!(true);
@@ -472,6 +477,7 @@ mod tests {
             "/bin/botctl check-tool || exit 2"
         );
         assert_eq!(s["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"], 1860);
+        assert_eq!(s["autoCompactWindow"], 200_000); // a long chat does not grow to a million
         assert_eq!(a[a.len() - 2..], ["--".to_string(), "@hi".into()]);
         assert!(a.contains(&"--session-id".to_string()));
         assert!(s.get("fastMode").is_none());
