@@ -31,17 +31,34 @@ pub trait Driver {
     fn sleep(&self, time: Duration) {
         std::thread::sleep(time);
     }
+    /// The turn this works for was stopped, paused or is over: nothing more happens in the browser.
+    fn stopped(&self) -> bool {
+        false
+    }
 }
+
+/// What a login answers whose turn ended in the middle of it.
+const STOPPED: &str = "Der Zug wurde angehalten.";
 
 /// `agent-browser` with the Orbi's profile and session: in its container, or on this machine.
 pub struct OrbiBrowser<'a> {
     app: &'a App,
     bot: &'a str,
+    /// `Some`: only as long as this is the running turn (`App::current_turn`).
+    turn: Option<Option<i64>>,
 }
 
 impl<'a> OrbiBrowser<'a> {
+    /// For work that goes on whatever the Orbi does: a payment the user approved.
     pub fn new(app: &'a App, bot: &'a str) -> Self {
-        Self { app, bot }
+        let turn = None;
+        Self { app, bot, turn }
+    }
+
+    /// For work that ends with the Orbi's `turn`: after it the browser belongs to the next one.
+    pub fn in_turn(app: &'a App, bot: &'a str, turn: Option<i64>) -> Self {
+        let turn = Some(turn);
+        Self { app, bot, turn }
     }
 }
 
@@ -53,7 +70,17 @@ pub fn batch_args(base: &[String]) -> Vec<String> {
 }
 
 impl Driver for OrbiBrowser<'_> {
+    fn stopped(&self) -> bool {
+        self.turn.is_some_and(|turn| {
+            self.app.run_aborted(self.bot) || self.app.current_turn(self.bot) != turn
+        })
+    }
+
     fn batch(&self, commands: &[Value]) -> Result<Vec<Value>, String> {
+        // Before the command is made: on a Mac that alone opens a closed browser again.
+        if self.stopped() {
+            return Err(STOPPED.into());
+        }
         let args = batch_args(&self.app.browser_base(self.bot));
         let command = if self.app.pc.uses_containers() {
             self.app
@@ -676,6 +703,10 @@ pub fn login(
     let mut slept = 0;
     // The limit is only the last resort: every branch of `next_step` ends by its own time.
     for _ in 0..400 {
+        // Not a page that cannot be read for a moment: nothing is tried again.
+        if driver.stopped() {
+            return Err(STOPPED.into());
+        }
         let seen = match look::<LoginLook>(driver, "orbitForms.login()", |l| &l.frames) {
             Ok(seen) => seen,
             // Between two pages there is nothing to read.
@@ -708,11 +739,8 @@ pub fn login(
                 slept += 500;
             }
             Step::End(end) => {
-                // A password that was refused does not stay in the page.
-                if matches!(end, End::Refused | End::Stuck) && form.look.password {
-                    let mut steps = enter(&form.path);
-                    steps.push(call(r#"orbitForms.clear(["password"])"#));
-                    let _ = driver.batch(&steps);
+                if matches!(end, End::Refused | End::Stuck) {
+                    forget_password(driver, form);
                 }
                 return Ok(end);
             }
@@ -748,13 +776,27 @@ pub fn login(
                 let origin = origin
                     .ok_or("Der Browser zeigt keine Webseite; es wurde nichts eingetragen.")?;
                 match fill_page(driver, login, form, main, &origin, &mut p)? {
-                    Some(end) => return Ok(end),
+                    Some(end) => {
+                        if end == End::Stuck {
+                            forget_password(driver, form);
+                        }
+                        return Ok(end);
+                    }
                     None => continue,
                 }
             }
         }
     }
     Ok(End::Stuck)
+}
+
+/// A password the page refused or did not take does not stay in it: the Orbi looks at the page next.
+fn forget_password(driver: &dyn Driver, form: &Seen<LoginLook>) {
+    if form.look.password {
+        let mut steps = enter(&form.path);
+        steps.push(call(r#"orbitForms.clear(["password"])"#));
+        let _ = driver.batch(&steps);
+    }
 }
 
 /// Fills what the page asks for and sends it. `Some`: the login ends here.
@@ -875,7 +917,7 @@ pub mod lab;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     /// A browser that answers from a list of pages; typed text and keys are written down.
     pub(crate) struct Script {
@@ -942,6 +984,62 @@ pub(crate) mod tests {
         }
 
         fn sleep(&self, _: Duration) {}
+    }
+
+    /// A `Script` whose password field takes nothing, or whose turn ends in the middle.
+    struct Trouble {
+        script: Script,
+        refuses: bool,
+        /// The turn is stopped after so many looks at the page.
+        stops_after: usize,
+        looks: Cell<usize>,
+        /// How often the password was taken out of the page
+        cleared: Cell<usize>,
+    }
+
+    impl Trouble {
+        fn new(pages: Vec<Value>) -> Self {
+            Self {
+                script: Script::new(pages),
+                refuses: false,
+                stops_after: usize::MAX,
+                looks: Cell::new(0),
+                cleared: Cell::new(0),
+            }
+        }
+
+        fn login(&self) -> Result<End, String> {
+            let anna = Credentials {
+                username: "anna",
+                password: "geheim",
+                code: &|| None,
+            };
+            login(self, &anna, &|_| false)
+        }
+    }
+
+    impl Driver for Trouble {
+        fn batch(&self, commands: &[Value]) -> Result<Vec<Value>, String> {
+            let mut answers = self.script.batch(commands)?;
+            for (step, answer) in commands.iter().zip(answers.iter_mut()) {
+                let text = step[1].as_str().unwrap_or_default();
+                let asked = text.rsplit("JSON.stringify(").next().unwrap_or_default();
+                if asked.starts_with("orbitForms.login()") {
+                    self.looks.set(self.looks.get() + 1);
+                } else if asked.starts_with(r#"orbitForms.clear(["password"])"#) {
+                    self.cleared.set(self.cleared.get() + 1);
+                } else if self.refuses && asked.starts_with(r#"orbitForms.check("password""#) {
+                    answer["result"]["result"] = json!(r#"{"ok":false}"#);
+                }
+            }
+            Ok(answers)
+        }
+
+        fn sleep(&self, _: Duration) {}
+
+        fn stopped(&self) -> bool {
+            self.looks.get() >= self.stops_after
+        }
     }
 
     const SITE: &str = "https://shop.example/login";
@@ -1084,6 +1182,48 @@ pub(crate) mod tests {
             run(vec![page(json!({"passkey": true}))], None).0,
             End::NeedsUser { filled: false }
         );
+    }
+
+    #[test]
+    fn a_password_the_page_did_not_take_does_not_stay_in_it() {
+        let form = page(json!({"user": true, "password": true, "submit": true}));
+        let site = Trouble {
+            refuses: true,
+            ..Trouble::new(vec![form])
+        };
+        assert_eq!(site.login(), Ok(End::Stuck));
+        let log = site.script.log();
+        assert!(log.contains(&"keyboard geheim".into()), "{log:?}");
+        assert!(!log.contains(&"press Enter".into()), "{log:?}");
+        assert_eq!(site.cleared.get(), 1);
+        // Whoever goes on with the form still needs it there: with a code, or after a captcha.
+        let code = page(json!({"password": true, "otp": 6, "submit": true}));
+        let site = Trouble::new(vec![code]);
+        assert_eq!(site.login(), Ok(End::NeedsCode));
+        assert_eq!(site.cleared.get(), 0);
+        let captcha = page(json!({"password": true, "submit": true, "captcha": true}));
+        let site = Trouble::new(vec![captcha]);
+        assert_eq!(site.login(), Ok(End::NeedsUser { filled: true }));
+        assert_eq!(site.cleared.get(), 0);
+    }
+
+    #[test]
+    fn a_stopped_turn_types_and_presses_nothing_more() {
+        let pages = || {
+            vec![
+                page(json!({})),
+                page(json!({"user": true, "password": true, "submit": true})),
+                json!({"url": "https://shop.example/home", "signedIn": true}),
+            ]
+        };
+        let site = Trouble {
+            stops_after: 1,
+            ..Trouble::new(pages())
+        };
+        assert_eq!(site.login(), Err(STOPPED.into()));
+        assert_eq!(site.looks.get(), 1);
+        assert!(site.script.log().is_empty());
+        assert_eq!(Trouble::new(pages()).login(), Ok(home()));
     }
 
     #[test]

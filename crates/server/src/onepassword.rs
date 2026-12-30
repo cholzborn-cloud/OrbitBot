@@ -452,6 +452,7 @@ impl App {
         login: &OpLogin,
         url: &str,
     ) -> Result<Value, String> {
+        let turn = self.current_turn(bot_id); // first: 1Password takes its time to answer
         if !self.browser() {
             return Err("The browser is off on this computer".into());
         }
@@ -473,7 +474,7 @@ impl App {
         // From here on the values are masked in every card, log line and error, for 10 minutes.
         self.vault.add_temp_mask(&username);
         self.vault.add_temp_mask(&password);
-        let driver = OrbiBrowser::new(self, bot_id);
+        let driver = OrbiBrowser::in_turn(self, bot_id, turn);
         browser_form::open(&driver, url)?;
         let end = browser_form::login(
             &driver,
@@ -666,13 +667,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn onepassword_values_masked_and_cleared() {
+    /// An app whose `agent-browser` is a stand-in, the login it may fill, and the folder of the stand-in.
+    fn signing_in() -> (Arc<App>, OpLogin, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("orbitbot-op-login-{}", crate::short_id()));
         std::fs::create_dir_all(&dir).unwrap();
         // Stands in for agent-browser: logs its arguments and what comes in on stdin, and answers each
-        // step. The page has a login form until Enter was pressed.
+        // step. The page has a login form until Enter was pressed. As long as there is a file `hold`,
+        // the look at it takes, and `looked` says that it began.
         let script = format!(
             r#"#!/bin/sh
 cd '{}' || exit 1
@@ -680,7 +682,8 @@ echo "$*" >> argv
 cat > now
 cat now >> fills
 case "$(cat now)" in
-*'stringify(orbitForms.login()'*) if [ -e sent ]; then r='{{\"url\":\"https://www.otto.de/konto\",\"signedIn\":true}}'; else r='{{\"url\":\"https://www.otto.de/login\",\"user\":true,\"password\":true,\"submit\":true}}'; fi;;
+*'stringify(orbitForms.login()'*) while [ -e hold ]; do touch looked; sleep 0.05; done
+if [ -e sent ]; then r='{{\"url\":\"https://www.otto.de/konto\",\"signedIn\":true}}'; else r='{{\"url\":\"https://www.otto.de/login\",\"user\":true,\"password\":true,\"submit\":true}}'; fi;;
 *'stringify(orbitForms.ready('*) r='\"key\"';;
 *) r='{{\"ok\":true}}';;
 esac
@@ -723,6 +726,12 @@ printf '[%s]' "${{steps#,}}"
             site: "https://www.otto.de".into(),
             hosts: vec!["www.otto.de".into()],
         };
+        (app, login, dir)
+    }
+
+    #[test]
+    fn onepassword_values_masked_and_cleared() {
+        let (app, login, dir) = signing_in();
         let done = app
             .onepassword_login("bot", &login, "https://www.otto.de/login")
             .unwrap();
@@ -771,6 +780,49 @@ printf '[%s]' "${{steps#,}}"
         let fills = std::fs::read_to_string(dir.join("fills")).unwrap();
         assert!(!fills.contains("geheim-pass-99"), "nothing was filled");
         assert!(!fills.contains("ich@example.org"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stopped_turn_signs_in_nowhere() {
+        const SHOP: &str = "https://www.otto.de/login";
+        let (app, login, dir) = signing_in();
+        let fills = || std::fs::read_to_string(dir.join("fills")).unwrap_or_default();
+        let entry =
+            json!({"url": SHOP, "username": "ich@example.org", "password": "geheim-pass-99"});
+        app.vault
+            .save(&app.db, None, "laden", "login", &entry)
+            .unwrap();
+        // Stopped while the login looks at the page: the form it finds then stays empty.
+        app.test_set_run("bot", "user", 1);
+        std::fs::write(dir.join("hold"), "").unwrap();
+        let signing = std::thread::spawn({
+            let (app, login) = (app.clone(), login.clone());
+            move || app.onepassword_login("bot", &login, SHOP)
+        });
+        let started = Instant::now();
+        while !dir.join("looked").exists() {
+            assert!(started.elapsed() < Duration::from_secs(20), "no look");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.test_abort_run("bot");
+        std::fs::remove_file(dir.join("hold")).unwrap();
+        let error = signing.join().unwrap().unwrap_err();
+        assert!(error.contains("angehalten"), "{error}");
+        let seen = fills();
+        assert!(!seen.contains("geheim-pass-99") && !seen.contains("ich@example.org"));
+        assert!(!seen.contains(r#"["press","#));
+        // The same for a login of the vault: the browser is not even asked.
+        let error = app.browser_login("bot", "laden", None, None).unwrap_err();
+        assert!(error.contains("angehalten"), "{error}");
+        assert_eq!(fills(), seen);
+        // A payment the user approved goes on.
+        browser_form::open(&OrbiBrowser::new(&app, "bot"), SHOP).unwrap();
+        // The next turn has the browser now, not the one before it.
+        app.test_set_run("bot", "user", 2);
+        assert!(browser_form::open(&OrbiBrowser::in_turn(&app, "bot", Some(1)), SHOP).is_err());
+        let done = app.onepassword_login("bot", &login, SHOP).unwrap();
+        assert_eq!(done["status"], "done");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

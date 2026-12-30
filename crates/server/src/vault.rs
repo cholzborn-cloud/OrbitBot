@@ -690,6 +690,7 @@ impl crate::runner::App {
         allowed_once: Option<&str>,
         fields: &[String],
     ) -> Result<Login, String> {
+        let turn = self.current_turn(bot_id); // first: the reading below takes time
         self.reject_server_secret(name)?;
         // The browser must be on before anybody is asked for a login that could not be filled.
         if !self.browser() {
@@ -786,13 +787,25 @@ impl crate::runner::App {
                 });
             }
         };
-        self.fill_login(
-            &OrbiBrowser::new(self, bot_id),
+        let login = self.fill_login(
+            &OrbiBrowser::in_turn(self, bot_id, turn),
             &entry,
             (username, password),
             (saved, sites),
             &url,
-        )
+        )?;
+        if let Login::Done(answer) = &login {
+            self.keep_page_for_code(bot_id, answer);
+        }
+        Ok(login)
+    }
+
+    /// The Orbi asks the user for the code and ends its turn (`login_answer`): the page has to be there
+    /// when the answer comes.
+    pub fn keep_page_for_code(&self, bot_id: &str, answer: &Value) {
+        if answer["status"] == "needs_code" {
+            self.pc.wait_for_user(bot_id);
+        }
     }
 
     /// The host of a saved login that would be filled on its own site: `None` for another entry,
