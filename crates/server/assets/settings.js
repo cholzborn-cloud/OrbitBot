@@ -366,7 +366,7 @@ function pageTitle(page, failed = false) {
 
 function render() {
   if (!content) return;
-  if (scrollSettled) scrollPositions.set(currentPage, pageError && pageError !== bandShown ? 0 : scroller().scrollTop); // restoreScroll() puts it back
+  if (scrollSettled) scrollPositions.set(currentPage, pageError && pageError !== bandShown && !['providers', 'programs'].includes(currentPage) ? 0 : scroller().scrollTop); // restoreScroll() puts it back
   bandShown = pageError;
   paintProfile();
   if (loadError?.page === currentPage) {
