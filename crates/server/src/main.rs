@@ -84,6 +84,7 @@ mod product_page;
 mod product_variants;
 mod programs;
 mod prompt;
+mod public_net;
 mod recordings;
 mod refresh;
 mod result_files;

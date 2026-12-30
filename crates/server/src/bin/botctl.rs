@@ -17,6 +17,8 @@ mod mac;
 mod mission;
 #[path = "botctl/product.rs"]
 mod product;
+#[path = "../public_net.rs"]
+mod public_net;
 #[path = "botctl/routine.rs"]
 mod routine;
 #[path = "botctl/shape.rs"]

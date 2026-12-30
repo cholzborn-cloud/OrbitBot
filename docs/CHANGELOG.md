@@ -2,7 +2,13 @@
 
 ## 0.5.17 (unreleased)
 
+### Changed
+
+- Shopping: an Orbi reads up to four shop pages at the same time. A shop that does not answer no longer holds up the others
+
 ### Fixed
+
+- Shopping: a shop page that leads to a private or local address, for example your router, is turned away
 
 - Groups: a question that needs one answer gets one, also when two Orbis start at the same moment. If you want several
   opinions, say so ("each of you", "disagree with each other", "one for it, one against it")
