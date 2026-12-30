@@ -82,7 +82,11 @@ test('"Braucht dich" survives a reload when a line follows the open card', async
 // Live events fed in by hand: what the sidebar keeps of a chat depends on their order, which the real server cannot be told.
 async function stream(page) {
   await page.addInitScript(() => { window.EventSource = class { constructor() { window.__stream = this; } close() {} }; });
-  return event => page.evaluate(event => window.__stream.onmessage({ data: JSON.stringify(event) }), event);
+  // Two frames later the sidebar is painted: a mark that should stay is checked on the new picture, not on the old one.
+  return event => page.evaluate(event => {
+    window.__stream.onmessage({ data: JSON.stringify(event) });
+    return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+  }, event);
 }
 
 test('"Braucht dich" stays while the question is open, whatever other cards arrive', async ({ page, request }) => {
@@ -113,10 +117,41 @@ test('"Braucht dich" stays while the question is open, whatever other cards arri
   await message(14, null, 'user');
   await expect(dot).toHaveCount(0);
 
-  await message(15, approval('pending'));
+  // The person's earlier message comes again once the Orbi has heard it: the question asked since stays open.
+  await message(16, question(null));
+  await message(14, null, 'user');
   await expect(dot).toHaveCount(1);
-  await message(15, approval('allowed'));
+  await message(16, question(0));
   await expect(dot).toHaveCount(0);
+
+  await message(17, approval('pending'));
+  await expect(dot).toHaveCount(1);
+  // "Chat leeren" keeps the open approval, and its mark with it.
+  await send({ type: 'messagesCleared', chatType: 'bot', chatId: bot.id, kept: [{ id: 17, botId: bot.id, role: 'bot', text: 'Zeile', card: approval('pending'), attachments: [], reactions: [], at: Date.now() }] });
+  await expect(dot).toHaveCount(1);
+  await message(17, approval('allowed'));
+  await expect(dot).toHaveCount(0);
+});
+
+test('an older handoff line sent again does not take the place of the answer in a direct row', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  const [main] = await (await request.get('/api/bots')).json();
+  const helper = await (await request.post('/api/bots', { data: { name: 'Zeilenhelfer' } })).json();
+  try {
+    await page.route(url => url.pathname === `/api/bots/${helper.id}/messages` && url.searchParams.get('limit') === '12', route => route.fulfill(json([])));
+    const send = await stream(page);
+    await page.goto(`/#bot=${main.id}`);
+    const row = page.locator(`#sbList [data-key="bot:${helper.id}"]`);
+    await expect(row).toHaveCount(1);
+    const bot = { ...helper, preview: 'Das Paket ist da.', working: false, paused: false };
+    const message = (id, role) => send({ type: 'message', message: { id, botId: helper.id, role, text: 'Zeile', attachments: [], reactions: [], at: Date.now() }, bot });
+    await message(20, 'sent');
+    await expect(row).toContainText('Hat mit anderen Orbis gesprochen');
+    await message(21, 'bot');
+    await expect(row).toContainText('Das Paket ist da.');
+    await message(20, 'sent');
+    await expect(row).toContainText('Das Paket ist da.');
+  } finally { await request.delete(`/api/bots/${helper.id}`); }
 });
 
 test('a group row keeps its newest message: an older one sent again and a silent routine change nothing', async ({ page, request }) => {

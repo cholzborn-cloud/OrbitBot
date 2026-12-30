@@ -657,12 +657,14 @@ async function loadLast(entry) {
     const visible = list.filter(message => !HIDDEN_ROLES.has(message.role) && !message.cardAnswer && !message.statusAsk && message.kind !== 'status_answer' && message.kind !== 'status_ask');
     const message = visible[visible.length - 1];
     if (!message) return;
+    // Only an older line came again while the list was on its way (its steps): the list's newest message is the news.
+    const known = newest.get(entry.key), ahead = known != null && message.id > known;
     seen(entry.key, message.id);
-    if (!last.has(entry.key)) last.set(entry.key, time(message.at));
+    if (ahead || !last.has(entry.key)) last.set(entry.key, time(message.at));
     // A live event that came while the list was on its way is newer: what it set or cleared (role, group preview, open card mark) stays.
     const overtaken = (touched.get(entry.key) || 0) !== mark;
-    if (entry.type === 'bot' && !roles.has(entry.key)) roles.set(entry.key, message.role);
-    if (entry.type === 'group' && !overtaken && !previews.has(entry.key)) previews.set(entry.key, groupPreview(message));
+    if (entry.type === 'bot' && (ahead || !roles.has(entry.key))) roles.set(entry.key, message.role);
+    if (entry.type === 'group' && (ahead || !overtaken && !previews.has(entry.key))) previews.set(entry.key, groupPreview(message));
     if (entry.type === 'bot' && !overtaken) markOpenCards(entry.id, visible);
     schedule();
   } catch { loaded.delete(entry.key); }
@@ -703,9 +705,14 @@ function onEvent(value) {
     touch(key);
     if (message.role === 'bot') heard(message.botId, message);
     if (message.cardAnswer) takenBack('bot', message.botId, message);
-    else if (!HIDDEN_ROLES.has(message.role) && !message.statusAsk) { last.set(key, Math.max(last.get(key) || 0, time(message.at) || Date.now())); roles.set(key, message.role); seen(key, message.id); }
-    // An answer given on a card closes only that card, which the server sends again; a message the user writes closes all.
-    if (message.role === 'user' && !message.statusAsk && !message.cardAnswer) needs.delete(message.botId);
+    else if (!HIDDEN_ROLES.has(message.role) && !message.statusAsk) {
+      last.set(key, Math.max(last.get(key) || 0, time(message.at) || Date.now()));
+      if (message.id >= (newest.get(key) || 0)) roles.set(key, message.role); // an older handoff or routine line sent again
+      seen(key, message.id);
+    }
+    // An answer given on a card closes only that card, which the server sends again; a message the user writes closes all
+    // before it. The server sends it again once the Orbi has heard it: that closes no question asked since.
+    if (message.role === 'user' && !message.statusAsk && !message.cardAnswer) [...needs.get(message.botId) || []].filter(id => id < message.id).forEach(id => questionOpen(message.botId, id, false));
     else if (message.role === 'bot' && message.card) {
       const open = openCard(message.card);
       if (message.card.approvalId != null) approvalOpen(message.botId, message.card.approvalId, open); else questionOpen(message.botId, message.id, open);
@@ -743,7 +750,7 @@ function onEvent(value) {
     touch(key);
     previews.delete(key);
     newest.delete(key);
-    if (value.chatType === 'bot') { needs.delete(value.chatId); asks.delete(value.chatId); } else groupUnread.delete(value.chatId);
+    if (value.chatType === 'bot') { needs.delete(value.chatId); asks.delete(value.chatId); markOpenCards(value.chatId, value.kept || []); } else groupUnread.delete(value.chatId);
     schedule();
   }
 }
