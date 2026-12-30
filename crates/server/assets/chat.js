@@ -3026,6 +3026,11 @@ function dictationUnready(problem) {
 function dropUnheard() { if (!unheard) return; unheard = null; hideChatError(); }
 /** Longer than the server works on one recording (5 minutes), with time for the upload. */
 const TRANSCRIBE_LIMIT_MS = 10 * 60_000;
+/** A finished dictation takes the keyboard only while nobody works elsewhere: in another chat, the settings, a dialog or a
+ *  list, what is typed next would land unseen in this chat's box. */
+const dictationHasFocus = key => key === activeKey
+  && !document.querySelector('#settingsWindow.open, .modal.open, .pop.open, .popover:not([data-exiting]), .command__backdrop')
+  && (!document.activeElement || document.activeElement === document.body || !!document.activeElement.closest('#chatComposer'));
 /** The recording as text at the end of the draft of chat `key`. */
 async function transcribe(blob, key) {
   // A second try after a partial answer replaces the part that is already in the field.
@@ -3053,6 +3058,7 @@ async function transcribe(blob, key) {
     const input = $('#chatInput'), text = String(result.text || '').trim();
     // A second try that gives nothing does not throw the kept recording away.
     if (!text && !result.partial && unheard?.blob === blob) throw new Error(t('Ich habe nichts verstanden.', 'I did not catch that.'));
+    const takeFocus = dictationHasFocus(key); // asked while the focused button still shows
     dropUnheard();
     if (text && key !== activeKey) setDraft(key, joinDictation(without(drafts.get(key)), text));
     else if (text) {
@@ -3065,7 +3071,7 @@ async function transcribe(blob, key) {
       dictationFailed();
     }
     resizeInput(); renderComposer();
-    input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+    if (takeFocus) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
   } catch (error) {
     dictation = null; dictationMode(null);
     unheard = { blob, key, partial: earlier, settings: !!error?.dictationSettings, reason: error?.dictationSettings || error?.dictationStopped ? error.message : germanError(error, t('Das Diktat hat nicht geklappt.', 'Dictation did not work.')) };
@@ -3133,7 +3139,12 @@ async function toggleRecording() {
   rec.onstop = async () => {
     const { discard } = dictation;
     dictationEnd();
-    if (discard || !chunks.length) { dictation = null; dictationMode(null); $('#chatInput').focus(); return; }
+    if (discard || !chunks.length) {
+      const takeFocus = dictationHasFocus(discard ? activeKey : key); // discarding is a press in the chat that shows now
+      dictation = null; dictationMode(null);
+      if (takeFocus) $('#chatInput').focus();
+      return;
+    }
     await transcribe(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }), key);
   };
   rec.start();

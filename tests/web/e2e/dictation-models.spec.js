@@ -31,6 +31,8 @@ async function mac(page, { language = 'de', theme = 'light', change = {}, apple 
     window.__TAURI__ = { core: { invoke: async (command, args) => {
       if (command === 'dictation_state') return say();
       if (command === 'permission_status') return { screen: true, input: true };
+      if (command === 'dictation_install') { calls.push(['install']); state.apple = 'ready'; return say(); }
+      if (command === 'dictation_remove') { calls.push(['off']); state.apple = 'absent'; return say(); }
       if (command === 'dictation_transcribe') { calls.push(['transcribe', args.mime]); return answer; }
       if (command === 'dictation_model') {
         calls.push([args.action, args.id]);
@@ -239,4 +241,82 @@ test('dark, English and a narrow window', async ({ page }) => {
   expect(await page.locator('#settingsContent').evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   await shot(page, 'schmal');
   expect(errors).toEqual([]);
+});
+
+const serverSpeaks = (page, speaks) => page.route('**/api/state', async route => { const answer = await route.fetch(); const state = await answer.json(); await route.fulfill({ response: answer, json: { ...state, speech: speaks, can: { ...state.can, speech: true } } }); });
+const chosenPlace = async page => (await (await page.request.get('/api/settings')).json()).dictationOn;
+
+test('a model that finishes loading behind closed settings brings the microphone into the chat', async ({ page }) => {
+  if (!(await (await page.request.get('/api/bots')).json()).length) await page.request.post('/api/bots', { data: { name: 'Orbi' } });
+  await serverSpeaks(page, false);
+  await mac(page, { apple: 'absent', dictationOn: 'server' });
+  await row(page, 'parakeet-ultra').getByRole('button', { name: 'Laden' }).click();
+  await expect(row(page, 'parakeet-ultra').getByRole('progressbar')).toBeVisible();
+  await page.locator('#settingsWindow [data-close-settings]').click();
+  await expect(page.locator('#chatMic')).toBeHidden();
+  await set(page, 'parakeet-ultra', { state: 'ready', active: true });
+  await expect(page.locator('#chatMic')).toBeVisible({ timeout: 8000 });
+});
+
+test('"Benutzen" and "Ausschalten" show at once while another model loads', async ({ page }) => {
+  await mac(page, { change: { 'parakeet-ultra': { state: 'loading', loaded: 312 * MB }, 'canary-180m-flash': { state: 'ready' } } });
+  const canary = row(page, 'canary-180m-flash'), apple = row(page, 'apple');
+  await canary.getByRole('button', { name: 'Benutzen' }).click();
+  await expect(canary).toContainText('Aktiv');
+  await expect(page.locator('.dm-now')).toHaveText('Du diktierst mit Canary 180M Flash');
+  await apple.getByRole('button', { name: 'Ausschalten' }).click();
+  await page.locator('.modal.open').getByRole('button', { name: 'Entfernen' }).click();
+  await expect(apple.getByRole('button', { name: 'Einrichten' })).toBeVisible();
+  await expect(row(page, 'parakeet-ultra').getByRole('progressbar')).toBeVisible();
+});
+
+test('a repaint keeps the place the page is scrolled to, and every page keeps its own', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 500 });
+  await mac(page);
+  const scroll = page.locator('#settingsWindow .st-scroll'), top = () => scroll.evaluate(element => element.scrollTop);
+  const big = row(page, 'cohere-transcribe-2');
+  await page.waitForTimeout(300); // the page stands
+  await big.getByRole('button', { name: 'Laden' }).scrollIntoViewIfNeeded();
+  const before = await top();
+  expect(before).toBeGreaterThan(0);
+  await big.getByRole('button', { name: 'Laden' }).click();
+  await expect(big.getByRole('progressbar')).toBeVisible();
+  expect(Math.abs(await top() - before)).toBeLessThan(2);
+  await page.locator('.st-nav [data-page="general"]').click();
+  await expect.poll(top).toBe(0);
+  await page.locator('.st-nav [data-page="dictation"]').click();
+  await expect.poll(async () => Math.abs(await top() - before)).toBeLessThan(2);
+});
+
+test('the page "Mac" is not drawn anew while only the numbers of a download change', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 360 });
+  await mac(page, { change: { 'parakeet-ultra': { state: 'loading', loaded: 312 * MB } } });
+  await page.locator('.st-nav [data-page="workspace"]').click();
+  const scroll = page.locator('#settingsWindow .st-scroll'), title = page.locator('#settingsContent .st-title');
+  await page.waitForTimeout(1500); // the page and its permissions stand
+  await scroll.evaluate(element => { element.scrollTop = 40; });
+  await title.evaluate(element => { element.dataset.same = '1'; });
+  await set(page, 'parakeet-ultra', { loaded: 400 * MB });
+  await page.waitForTimeout(2500);
+  await expect(title).toHaveAttribute('data-same', '1');
+  expect(await scroll.evaluate(element => element.scrollTop)).toBe(40);
+});
+
+test('setting up Apple leaves dictation on the server until "Benutzen"', async ({ page }) => {
+  await serverSpeaks(page, true);
+  await mac(page, { apple: 'absent', dictationOn: 'server' });
+  await expect(page.locator('#settingsContent')).toContainText('Bereit');
+  const apple = row(page, 'apple');
+  await apple.getByRole('button', { name: 'Einrichten' }).click();
+  await expect(apple.getByRole('button', { name: 'Benutzen' })).toBeVisible();
+  expect(await chosenPlace(page)).toBe('server');
+  await apple.getByRole('button', { name: 'Benutzen' }).click();
+  await expect.poll(() => chosenPlace(page)).toBe('mac');
+});
+
+test('without speech on the server, setting up Apple chooses this Mac', async ({ page }) => {
+  await serverSpeaks(page, false);
+  await mac(page, { apple: 'absent', dictationOn: 'server' });
+  await row(page, 'apple').getByRole('button', { name: 'Einrichten' }).click();
+  await expect.poll(() => chosenPlace(page)).toBe('mac');
 });
